@@ -4,8 +4,12 @@ import { unified } from "unified";
 import { parseFrontmatter } from "@schlessera/brain-common/internal/frontmatter";
 
 import {
+  createDocumentScopeReader,
   frontmatterLength,
   readDocumentPart,
+  ScopeSectionAmbiguousError,
+  ScopeSectionNotFoundError,
+  SectionAmbiguousError,
   SectionNotFoundError,
 } from "../src/lib/document-parts";
 
@@ -355,5 +359,133 @@ describe("outlining a selected section", () => {
       "- ## A (~16 tokens)\n  - ### A1 (~12 tokens)\n  - ### A2 (~3 tokens)\n",
     );
     expect(outline).not.toContain("B1");
+  });
+});
+
+describe("a unique leading label selects its heading (#5706)", () => {
+  const LETTERED = [
+    "## A. Ithaca",
+    "home",
+    "## B. Ogygia",
+    "island",
+    "## J. Raft",
+    "timber",
+    "## Jobs",
+    "chores",
+    "## J. Journal",
+    "log",
+    "",
+  ].join("\n");
+
+  const thrown = (fn: () => unknown): unknown => {
+    try {
+      fn();
+    } catch (e) {
+      return e;
+    }
+    throw new Error("expected a throw");
+  };
+
+  test("an exact heading is still selected", () => {
+    expect(section(LETTERED, "J. Raft")).toBe("## J. Raft\ntimber\n");
+  });
+
+  test("a label that leads exactly one heading selects it", () => {
+    expect(section(LETTERED, "B")).toBe("## B. Ogygia\nisland\n");
+    expect(section(LETTERED, "b")).toBe("## B. Ogygia\nisland\n");
+    expect(section("## Ithaca: the suitors\nbow\n", "Ithaca")).toBe(
+      "## Ithaca: the suitors\nbow\n",
+    );
+    expect(section("## J Logistics\nmules\n", "J")).toBe("## J Logistics\nmules\n");
+  });
+
+  test("a label that leads several headings is ambiguous and lists only those", () => {
+    const e = thrown(() => section(LETTERED, "J"));
+    expect(e).toBeInstanceOf(SectionAmbiguousError);
+    expect(e).toBeInstanceOf(SectionNotFoundError);
+    expect((e as Error).message).toBe(
+      'section "J" matches several headings: "J. Raft", "J. Journal"',
+    );
+  });
+
+  test("a label must end at a boundary, so Jo is not found, unchanged", () => {
+    const e = thrown(() => section(LETTERED, "Jo"));
+    expect(e).not.toBeInstanceOf(SectionAmbiguousError);
+    expect((e as Error).message).toBe(
+      'section "Jo" not found; available headings: "A. Ithaca", "B. Ogygia", "J. Raft", "Jobs", "J. Journal"',
+    );
+  });
+
+  test("an exact heading wins over the headings it leads", () => {
+    expect(section("## J. Raft\ntimber\n## J\nletter\n", "J")).toBe("## J\nletter\n");
+  });
+
+  test("a digit after the label is no boundary: 2 is not 20", () => {
+    expect(section("## 2. Calypso\nseven years\n## 20. Scheria\nships\n", "2")).toBe(
+      "## 2. Calypso\nseven years\n",
+    );
+  });
+
+  test("a combining mark after the label is no boundary: E is not École", () => {
+    const doc = "## École\nschool\n## E. Aeaea\nCirce\n";
+    expect(section(doc, "E")).toBe("## E. Aeaea\nCirce\n");
+    expect(section(doc, "école")).toBe("## École\nschool\n");
+    // É leads École only up to a letter, so the boundary rule refuses it too.
+    expect(() => section(doc, "É")).toThrow(
+      'section "É" not found; available headings: "École", "E. Aeaea"',
+    );
+  });
+
+  test("hierarchical numbering is ambiguous: 2 leads 2. and 2.1", () => {
+    const e = thrown(() => section("## 2. Calypso\nisle\n## 2.1 Raft\nlogs\n", "2"));
+    expect(e).toBeInstanceOf(SectionAmbiguousError);
+    expect((e as Error).message).toBe(
+      'section "2" matches several headings: "2. Calypso", "2.1 Raft"',
+    );
+  });
+
+  test("a label ending in punctuation needs no boundary after it", () => {
+    expect(section("## J.Raft\ntimber\n## Jobs\nchores\n", "J.")).toBe("## J.Raft\ntimber\n");
+  });
+
+  test("two equal headings a label leads are one match: the first is returned", () => {
+    expect(section("## B. Ogygia\nfirst\n## b. ogygia\nsecond\n", "B")).toBe(
+      "## B. Ogygia\nfirst\n",
+    );
+  });
+
+  test("an empty or blank section leads no heading", () => {
+    for (const name of ["", " "])
+      expect(thrown(() => section("## (aside)\nx\n", name))).not.toBeInstanceOf(
+        SectionAmbiguousError,
+      );
+    expect(() => section("## (aside)\nx\n", "")).toThrow(SectionNotFoundError);
+  });
+
+  test("exactSection refuses a label", () => {
+    expect(() =>
+      readDocumentPart("## MCP tools (draft)\nx\n", {
+        section: "MCP tools",
+        exactSection: true,
+        sectionHint: hint,
+      }),
+    ).toThrow('section "MCP tools" not found; available headings: "MCP tools (draft)"');
+  });
+
+  test("the scope reader lists only the candidates on ambiguity, every heading otherwise", () => {
+    const read = createDocumentScopeReader(LETTERED);
+    expect(read("B").content).toBe("## B. Ogygia\nisland\n");
+    const ambiguous = thrown(() => read("J"));
+    expect(ambiguous).toBeInstanceOf(ScopeSectionAmbiguousError);
+    expect((ambiguous as ScopeSectionNotFoundError).available).toEqual(["J. Raft", "J. Journal"]);
+    const unknown = thrown(() => read("Jo"));
+    expect(unknown).not.toBeInstanceOf(ScopeSectionAmbiguousError);
+    expect((unknown as ScopeSectionNotFoundError).available).toEqual([
+      "A. Ithaca",
+      "B. Ogygia",
+      "J. Raft",
+      "Jobs",
+      "J. Journal",
+    ]);
   });
 });

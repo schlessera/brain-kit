@@ -193,7 +193,8 @@ describe("instruction filenames in real Git and sync CLI", () => {
     expect(git(root, "rev-parse", "MERGE_HEAD")).toBe(mergeHead);
   });
 
-  test("clean Git line merges retain independent user and managed-region edits for exact instruction filenames", () => {
+  // Runs no brain command: kept in the product tier because the managed-region design depends on this Git merge result (#3862).
+  test("pins the Git merge behaviour the managed-region design relies on: independent user and managed-region edits in instruction files merge cleanly", () => {
     const root = fixture();
     const base = [
       "User prefix from base.",

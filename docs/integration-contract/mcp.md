@@ -117,7 +117,7 @@ applies one:
 |------|--------|
 | `brain_search` | `query`, `type?`, `tag?`, `relevance?`, `mode?` (`fts`\|`vector`\|`hybrid`\|`grep`\|`semantic-grep`, default `hybrid`; the last two additive in 0.46.0), `regex?` (default `false`; `grep` only, additive in 0.46.0), `rerank?` (`none`\|`heuristic`\|`jev`; omitted → the configured provider when `reranker.enabled` is true and available, otherwise local heuristic. An explicit `jev` cannot enable judgment while off; it warns and falls back. 0.39.0 added `jev` and dropped the schema default of `heuristic`), `include_archived?` (default `false`), `assets_only?` (default `false`), `limit?` (default `10`), `updated_since?`, `updated_before?`, `deadline_from?`, `deadline_to?` (`YYYY-MM-DD`, inclusive), `sort?` (`score`\|`updated`\|`deadline`, default `score`), `upcoming?` (default `false`) — the six date inputs added in 0.38.0, additively; an invalid date is a tool error |
 | `brain_context` | `query`, `max_tokens?` (default `4000`), `include_identity?` (default `true`), `include_current_focus?` (default `true`), `include?`, `exclude?` (each at most 64 paths of 1 to 512 characters; additive in 0.45.0, see [Scoped context](#scoped-context-additive-0450-3644)) |
-| `brain_read` | `path`, `section?` (a heading's visible text, compared under Unicode canonical caseless matching (full case folding); the body is parsed as GFM, and only top-level ATX and setext headings count, never one inside code, HTML, a table, a list or a blockquote; the section runs to the next heading of the same or higher level; of two equal headings the first is returned; an unknown one is an error naming the document's headings), `max_tokens?` (positive safe integer; the threshold for the outline, not an output cap; no default, so the whole file comes back unless it is given). Both additive in 0.38.0 |
+| `brain_read` | `path`, `section?` (a heading's visible text, compared under Unicode canonical caseless matching (full case folding); the body is parsed as GFM, and only top-level ATX and setext headings count, never one inside code, HTML, a table, a list or a blockquote; the section runs to the next heading of the same or higher level; of two equal headings the first is returned; with no equal heading, a non-empty `section` that leads one or more headings' text selects one when they all share one text: keys are compared by code point after canonical decomposition, and the code point after the label must not be a letter, a combining mark or a digit unless the label itself ends in something else, so `J` selects `J. Logistics` but not `Jobs`, `2` not `20. …`, `E` not `École` (additive in 0.46.0, #5706); a label that leads headings of different text is an error naming only those headings; an unknown one is an error naming the document's headings), `max_tokens?` (positive safe integer; the threshold for the outline, not an output cap; no default, so the whole file comes back unless it is given). Both additive in 0.38.0 |
 | `brain_list` | `type?`, `tag?`, `status?`, `relevance?`, `limit?` (integer `1`–`100`, default `20`; the schema says `"type": "integer", "minimum": 1, "maximum": 100`. A fraction, `0`, a negative or a value over `100` is rejected as invalid input, a tool result with `isError: true` and no `structuredContent`, the convention every schema violation follows. **Breaking in 0.41.0 (#1351):** the schema was a plain `number` and the server clamped the value into 1–100, so `0` listed 1 and `500` listed 100), `path_prefix?`, `overview?` (boolean), `cursor?` (the three additive in 0.45.0, #3643) |
 | `brain_graph` | `path`, `depth?` (default `1`), `direction?` (`outgoing`\|`incoming`\|`both`, default `both`) |
 | `brain_read_many` | `requests` (1–20 of `{ path, section?, offset?, column?, expected_sha256? }`; no other key), `max_total_chars?` (integer `2000`–`40000`; `24000` when omitted), `max_item_chars?` (integer `512`–`40000` and at most `max_total_chars`; `8000`, or `max_total_chars` if smaller, when omitted). Additive in 0.45.0; see [Bounded multi-read](#bounded-multi-read-additive-0450-3642) |
@@ -330,7 +330,8 @@ threshold are what they were, and so is the hosted `brain_read_base`.
     each time and joining every page's `text` reproduces the scope exactly.
   - `duplicate`: `of`, the index of an earlier request that resolves to the
     same file (through spelling and in-root links) with the same section
-    (compared as `section` matches headings), `offset`, `column` and
+    (compared as `section` text matches a heading's text, so a leading label
+    and the full heading it selects are not duplicates), `offset`, `column` and
     `expected_sha256`. That item stands for both, whatever its kind.
   - `error`: `code`, `message` (fixed text, never a host path), and `sha256`
     and `headings` where noted.
@@ -339,7 +340,11 @@ threshold are what they were, and so is the hosted `brain_read_base`.
   `not_found`, `not_a_file`, `too_large` (over 4 MiB, checked again after the
   read), `work_limit` (the call has read 16 MiB of distinct files),
   `read_failed`, `section_not_found` (with `sha256` and as many of the
-  document's heading texts as fit in `headings`), `source_changed` (the file's
+  document's heading texts as fit in `headings`; for a leading label that
+  selects headings of different text, `brain_read`'s rule, only those
+  headings, with the message "Several sections match; headings lists them."
+  or, when not all fit, "Several sections match; headings lists N of the M
+  that match.", additive in 0.46.0, #5706), `source_changed` (the file's
   SHA-256 is not `expected_sha256`; carries the current `sha256`),
   `bad_offset` (past the last line, past the end of the offset line, or a
   `column` that splits a surrogate pair; carries `sha256`) and
