@@ -2277,6 +2277,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         governance: activity.governance,
         governanceDb: db,
         governanceWrites: activity.governanceWrites,
+        questionWaiting: (input) => activity.notifier.questionWaiting(input),
       },
     });
     // Refuse new requests immediately; every remaining owner drains even when a

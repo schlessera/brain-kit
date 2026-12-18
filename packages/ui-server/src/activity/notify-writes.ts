@@ -6,6 +6,8 @@
  * commit on the `ui.db` write worker at `synchronous=FULL`. The tick runs the
  * same notifier against the write connection, with who is watching taken
  * where the tick was submitted; its log records come back to the app's log.
+ * A question waiting for its answer (#6495) commits there too, with who is
+ * watching taken where it deferred.
  * Reads (the inbox, the pending queue) stay on the app connection.
  */
 import type { Database } from "bun:sqlite";
@@ -50,6 +52,19 @@ export function setup(db: Database) {
       watched = scopes;
       try {
         notifier.tick(now);
+      } finally {
+        watched = { index: false, runs: [], sessions: [] };
+      }
+      return records.splice(0);
+    },
+    questionWaiting(
+      input: { sessionId: string; turnId: string },
+      now: number,
+      scopes: WatchedScopes,
+    ) {
+      watched = scopes;
+      try {
+        notifier.questionWaiting(input, now);
       } finally {
         watched = { index: false, runs: [], sessions: [] };
       }
@@ -107,6 +122,12 @@ export function createOffloopNotifier(
       body: "notifier tick failed",
       attributes: { error: error instanceof Error ? error.message : String(error) },
     });
+  const questionFailed = (error: unknown) =>
+    options.log?.emit({
+      severityText: "WARN",
+      body: "question notification failed",
+      attributes: { error: error instanceof Error ? error.message : String(error) },
+    });
   const notifier: ActivityNotifier = {
     tick(now) {
       if (ticking) return ticking;
@@ -119,6 +140,11 @@ export function createOffloopNotifier(
         });
       return ticking;
     },
+    // Who watches the chat is taken now, where the question deferred.
+    questionWaiting: (input, now) =>
+      call("questionWaiting", input, now ?? Date.now(), options.watched()).then((records) => {
+        for (const record of records) options.log?.emit(record);
+      }, questionFailed),
     inbox: (limit) => reads.inbox(limit),
     pending: (limit) => reads.pending(limit),
     markDelivered: (id, status, pushCount) => call("markDelivered", id, status, pushCount),
