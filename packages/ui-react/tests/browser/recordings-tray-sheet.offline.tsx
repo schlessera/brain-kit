@@ -18,6 +18,7 @@ import {
   sizeViewport,
 } from "./harness.js";
 import { TEXT, wait, settled, fixture, tap, button, expand } from "./recordings-tray-scene.js";
+import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 
 // The recordings tray and local recording sheet at every width and theme: copy,
 // focus, reach and axe, split from recordings-tray.offline.tsx (#5266).
@@ -78,7 +79,7 @@ for (const theme of ["dark", "light"])
       await expect
         .poll(() => c.net.requests.some((r) => r.url.endsWith("/google/inverses")), {
           message: "the chat's own Google inverses read has landed",
-          timeout: 10_000,
+          timeout: watchdogMs(10_000),
         })
         .toBe(true);
       const requestsBefore = c.net.requests.length;

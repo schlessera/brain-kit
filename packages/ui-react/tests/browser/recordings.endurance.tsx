@@ -342,5 +342,8 @@ if (ENDURANCE_FULL) {
         stressDecodedSeconds: decodedStress.duration,
       }),
     );
+    // A raw watchdog: watchdogMs lives under scripts/, which would make every
+    // endurance input git-dependent, and browser_determinism never repeats this
+    // spec, so its deadline factor is always 1.
   }, 240_000);
 }
