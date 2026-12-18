@@ -53,8 +53,13 @@ export async function divergent() {
   return { a, b, original };
 }
 
-/** Tab `a` saves a new-chat draft; tab `b` diverges from it and sends. */
-export async function newChatDivergence() {
+/**
+ * Tab `a` saves a new-chat draft; tab `b` diverges from it and sends.
+ * `beforeDiverge` runs on `b` before its first divergent change: from then
+ * on, `b`'s next draft write (its own delayed snapshot or an explicit save)
+ * is the native fork.
+ */
+export async function newChatDivergence(beforeDiverge?: (b: SceneHandle) => Promise<unknown>) {
   const a = await openOwnedScene(SCENE);
   await a.call("ready", 320, "dark");
   await a.call("navigate", null);
@@ -64,6 +69,7 @@ export async function newChatDivergence() {
   await b.call("ready", 320, "dark");
   await a.call("edit", ORIGINAL);
   await a.call("save");
+  await beforeDiverge?.(b);
   await b.call("edit", INCOMING);
   await b.call("send", true);
   return { a, b };
