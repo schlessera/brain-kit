@@ -1,4 +1,8 @@
 import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
+import {
   createNativeJournalFixture,
   fixtureDelta,
   inventory,
@@ -26,10 +30,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createActivityStore } from "../src/activity/store.js";
-import { createUiDb } from "../src/db/client.js";
+
 import { createNativeJournalCapture } from "../src/brain/native-journal-capture.js";
 import { createTurnJournal } from "../src/brain/turn-journal.js";
-import { openSqliteWriter, type SqliteWriter } from "../src/db/write-worker.js";
+import { type SqliteWriter } from "../src/db/write-worker.js";
 import { JOURNAL_SCHEMA, journalDatabasePath } from "../src/db/journal-database.js";
 import { FINISH_REFERENCE_CLEANUP_WITHOUT_CODE } from "../src/brain/journal-reference-cleanup.js";
 import { journalStatement, type JournalStatement } from "../src/brain/journal-store.js";

@@ -18,6 +18,10 @@
  * read approvals, governance writes and Activity recorder, the loopback MCP
  * fake and a fake OAuth endpoint. Keyless, offline, Odysseus fixtures only.
  */
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
@@ -79,9 +83,9 @@ import { googlePolicy } from "../../core/tests/support/google.js";
 import { createTurnRecorder } from "../src/activity/recorder.js";
 import type { AppEnv } from "../src/app-env.js";
 import { googleHostEnv } from "../src/config/env.js";
-import { createUiDb } from "../src/db/client.js";
+
 import { createPrincipal } from "../src/db/principals.js";
-import { openSqliteWriter } from "../src/db/write-worker.js";
+
 import { createOffloopActivityStore } from "../src/activity/store-writes.js";
 import { createGoogleCredential } from "../src/google/credential.js";
 import { createGoogleDisconnect, GOOGLE_DISCONNECT_UNREACHABLE } from "../src/google/disconnect.js";

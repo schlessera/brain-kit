@@ -15,7 +15,7 @@ import type { Database } from "bun:sqlite";
 import { isFailureOutcome, type ActivityDigest } from "@schlessera/brain-ui-sdk/protocol";
 
 import { getSetting, setSetting } from "../db/settings.js";
-import { rowToRunRollup, sumEffectiveCost, type RunRollupDbRow } from "./store.js";
+import { rowToRunRollup, sumEffectiveCost, type RunRollupDbRow } from "./rollup-helpers.js";
 
 const DIGEST_LATEST_KEY = "activity.digest.latest";
 const DIGEST_COVERED_KEY = "activity.digest.coveredUntil";

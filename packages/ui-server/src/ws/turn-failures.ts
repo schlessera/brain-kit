@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import type { Database } from "bun:sqlite";
 import type { Logger } from "@opentelemetry/api-logs";
 import {
@@ -11,19 +10,14 @@ import { nativeMessageIdentity, turnFailureSchema } from "@schlessera/brain-ui-s
 import { inferenceRefusalText } from "@schlessera/brain-host-runtime/internal";
 import type { SessionCatalog } from "./session-catalog.js";
 import { failureClass } from "./session-run/outcome.js";
+import { saveTurnFailure, type RecordedTurnFailure } from "./turn-failure-store.js";
+
+export { saveTurnFailure, type RecordedTurnFailure };
 
 /** Who a turn's replay record is read for: its turn, and whether it serves a voice conversation. */
 export interface ReplayAttribution {
   turnId: string;
   actor: "interactive" | "voice";
-}
-
-export interface RecordedTurnFailure {
-  turnId: string;
-  assistantOrdinal: number;
-  /** The answer's transcript digest, with the entry that ended it where the transcript names one (`recordDigest`). */
-  prefixDigest: string;
-  failure: TurnFailure;
 }
 
 /** Position is among backend-normalized assistants, before local exchanges are inserted. */
@@ -139,35 +133,6 @@ function answerDigest(messages: SessionHistoryMessage[], end: number): string {
   const hash = new Bun.CryptoHasher("sha256");
   for (const message of messages.slice(0, end + 1)) updatePrefix(hash, message);
   return recordDigest(hash, nativeMessageIdentity(messages[end]!));
-}
-
-export function saveTurnFailure(
-  db: Database,
-  sessionId: string,
-  backendId: string,
-  record: RecordedTurnFailure,
-): boolean {
-  db.query(`INSERT INTO turn_failures (session_id, backend_id, assistant_ordinal, turn_id, prefix_digest, failure_json)
-    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(session_id, backend_id, assistant_ordinal, prefix_digest) DO NOTHING`).run(
-    sessionId,
-    backendId,
-    record.assistantOrdinal,
-    record.turnId,
-    record.prefixDigest,
-    JSON.stringify(record.failure),
-  );
-  const stored = db
-    .query(
-      "SELECT turn_id,failure_json FROM turn_failures WHERE session_id=? AND backend_id=? AND assistant_ordinal=? AND prefix_digest=?",
-    )
-    .get(sessionId, backendId, record.assistantOrdinal, record.prefixDigest) as {
-    turn_id: string;
-    failure_json: string;
-  } | null;
-  return (
-    stored?.turn_id === record.turnId &&
-    isDeepStrictEqual(JSON.parse(stored.failure_json), JSON.parse(JSON.stringify(record.failure)))
-  );
 }
 
 /**

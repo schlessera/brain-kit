@@ -1,7 +1,23 @@
 /** Push registration, revocation and lazy VAPID creation off the app connection (#3002). */
+import { createECDH } from "node:crypto";
 import type { Database } from "bun:sqlite";
-import webpush from "web-push";
 import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
+
+/** Generates a P-256 VAPID keypair in web-push's base64url format without loading web-push in write workers. */
+function generateVapidKeys(): { publicKey: string; privateKey: string } {
+  const curve = createECDH("prime256v1");
+  curve.generateKeys();
+  let publicKey = curve.getPublicKey();
+  let privateKey = curve.getPrivateKey();
+  if (privateKey.length < 32)
+    privateKey = Buffer.concat([Buffer.alloc(32 - privateKey.length), privateKey]);
+  if (publicKey.length < 65)
+    publicKey = Buffer.concat([Buffer.alloc(65 - publicKey.length), publicKey]);
+  return {
+    publicKey: publicKey.toString("base64url"),
+    privateKey: privateKey.toString("base64url"),
+  };
+}
 
 export const url = import.meta.url;
 type Subscription = { endpoint: string; keys: { p256dh: string; auth: string } };
@@ -17,7 +33,7 @@ export function setup(db: Database) {
     vapid() {
       const row = readKeys();
       if (row) return row;
-      const generated = webpush.generateVAPIDKeys();
+      const generated = generateVapidKeys();
       db.query(
         "INSERT OR IGNORE INTO vapid_keys (id, public_key, private_key, created_at) VALUES (1, ?, ?, ?)",
       ).run(generated.publicKey, generated.privateKey, Date.now());

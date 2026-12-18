@@ -5101,7 +5101,11 @@ export interface ActivityIntent {
   id: number;
   runId: string;
   spanId: string | null;
-  kind: "failure" | "completion" | "stuck";
+  /**
+   * `question`: a chat's question nobody answered within its grace window
+   * (#6495); `runId` is the turn that asked and `sessionId` the chat.
+   */
+  kind: "failure" | "completion" | "stuck" | "question";
   tag: string;
   title: string;
   body: string;
@@ -5118,6 +5122,8 @@ export interface ActivityIntent {
   version?: number;
   /** A scheduled job's failure item: when its latest failing run started. */
   lastFailedAt?: number;
+  /** A waiting question (#6495): the chat that asked. Only that kind carries it. */
+  sessionId?: string;
 }
 
 // ============================================================

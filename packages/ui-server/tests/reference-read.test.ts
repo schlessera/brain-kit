@@ -1,3 +1,7 @@
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -5,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import type { NativePoolRecord } from "@schlessera/brain-host-runtime/internal";
-import { createUiDb } from "../src/db/client";
+
 import { createPrincipal } from "../src/db/principals";
 import { createReferenceReads } from "../src/brain/reference-read";
 import { readWrites } from "../src/brain/reference-read-writes";
@@ -13,7 +17,7 @@ import { sourceAuthority } from "../src/brain/reference-source-authority";
 import { sourceWrites } from "../src/brain/reference-source-writes";
 import { ReferenceSourceError, type ReferenceSourceLease } from "../src/brain/reference-source";
 import { githubReferenceRepository } from "../src/brain/github-reference-identity";
-import { openSqliteWriter } from "../src/db/write-worker";
+
 import { registerReferenceWrites } from "../src/brain/reference-writes";
 import { inputTaintSignals } from "../src/activity/ingestion-taint";
 import type { ReferenceBlob } from "../src/brain/reference-blob";

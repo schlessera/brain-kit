@@ -1,5 +1,5 @@
 import packageInfo from "@schlessera/brain-ui-server/package.json" with { type: "json" };
-import { parseBuildRevision } from "../config/env.js";
+import { parseBuildRevision } from "../config/build-revision.js";
 import type {
   ActivityTurnLifecycle,
   ActivityTurnSubPhase,

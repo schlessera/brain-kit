@@ -45,7 +45,99 @@ export function openSharedUiDb(dbPath: string): Database {
   return openUiDb(dbPath, {}, false);
 }
 
+interface MemoryTemplate {
+  readonly signature: string;
+  readonly mainBytes: Uint8Array;
+  readonly journalDdl: readonly string[];
+  readonly journalRows: readonly {
+    readonly table: string;
+    readonly columns: readonly string[];
+    readonly rows: readonly unknown[][];
+  }[];
+}
+
+const memoryTemplates = new Map<boolean, MemoryTemplate>();
+
+function migrationsDirectorySignature(): string | undefined {
+  const migrationsDir = join(import.meta.dir, "../../migrations");
+  try {
+    const files = readdirSync(migrationsDir)
+      .filter((f) => f.endsWith(".sql"))
+      .sort();
+    return files
+      .map((file) => {
+        const stats = statSync(join(migrationsDir, file));
+        return `${file}:${stats.size}:${stats.mtimeMs}`;
+      })
+      .join("\0");
+  } catch {
+    return undefined;
+  }
+}
+
+function captureMemoryTemplate(db: Database, signature: string): MemoryTemplate {
+  const mainBytes = db.serialize("main");
+  const journalDdl = (
+    db
+      .query(
+        'SELECT sql FROM journal.sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE "sqlite_%" ORDER BY CASE type WHEN "table" THEN 1 WHEN "index" THEN 2 WHEN "trigger" THEN 3 WHEN "view" THEN 4 ELSE 5 END, rowid',
+      )
+      .all() as { sql: string }[]
+  ).map((row) =>
+    row.sql.replace(
+      /^(CREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX|TRIGGER|VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?)(?!journal\.)(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))/i,
+      (_, prefix, quoted, plain) => `${prefix}journal.${quoted ? `"${quoted}"` : plain}`,
+    ),
+  );
+  const journalTables = db
+    .query(
+      'SELECT name FROM journal.sqlite_master WHERE type = "table" AND name NOT LIKE "sqlite_%" ORDER BY name',
+    )
+    .all() as { name: string }[];
+  const journalRows: { table: string; columns: string[]; rows: unknown[][] }[] = [];
+  for (const { name } of journalTables) {
+    const quoted = `"${name.replaceAll('"', '""')}"`;
+    const columns = (
+      db.query(`PRAGMA journal.table_info(${quoted})`).all() as { name: string }[]
+    ).map((col) => col.name);
+    const rows = db.query(`SELECT * FROM journal.${quoted}`).values();
+    if (rows.length > 0 && columns.length > 0) {
+      journalRows.push({ table: name, columns, rows });
+    }
+  }
+  return { signature, mainBytes, journalDdl, journalRows };
+}
+
+function cloneMemoryTemplate(template: MemoryTemplate): Database {
+  const db = Database.deserialize(template.mainBytes, { readonly: false, strict: false });
+  db.exec("PRAGMA busy_timeout = 5000");
+  db.exec("PRAGMA journal_mode = WAL");
+  db.exec("PRAGMA foreign_keys = ON");
+  attachJournalDatabase(db, ":memory:");
+  db.exec("PRAGMA journal.busy_timeout = 5000");
+  db.exec("PRAGMA journal.foreign_keys = ON");
+  db.transaction(() => {
+    for (const sql of template.journalDdl) db.exec(sql);
+    for (const entry of template.journalRows) {
+      const table = `"${entry.table.replaceAll('"', '""')}"`;
+      const cols = entry.columns.map((c) => `"${c.replaceAll('"', '""')}"`).join(", ");
+      const placeholders = entry.columns.map(() => "?").join(", ");
+      const insert = db.query(`INSERT INTO journal.${table} (${cols}) VALUES (${placeholders})`);
+      for (const row of entry.rows) insert.run(...(row as any[]));
+    }
+  })();
+  return db;
+}
+
 function openUiDb(dbPath: string, options: CreateUiDbOptions, serverBoot: boolean): Database {
+  const memorySignature =
+    dbPath === ":memory:" && !options.log ? migrationsDirectorySignature() : undefined;
+  if (memorySignature !== undefined) {
+    const cached = memoryTemplates.get(serverBoot);
+    if (cached && cached.signature === memorySignature) {
+      return cloneMemoryTemplate(cached);
+    }
+  }
   const db = new Database(dbPath, { create: true });
   // Server and cron can race WAL recovery or startup. Install the existing
   // timeout before journal_mode so that initialization waits for its lock.
@@ -67,6 +159,9 @@ function openUiDb(dbPath: string, options: CreateUiDbOptions, serverBoot: boolea
       body: "moved journal tables into the journal database",
       attributes: { tables: moved },
     });
+  if (memorySignature !== undefined) {
+    memoryTemplates.set(serverBoot, captureMemoryTemplate(db, memorySignature));
+  }
   return db;
 }
 
@@ -100,7 +195,6 @@ interface MigrationEntry {
 
 interface MigrationBatch {
   readonly afterSplit: boolean;
-  readonly journal: boolean;
   readonly entries: MigrationEntry[];
 }
 
@@ -127,10 +221,13 @@ function loadMigrations(migrationsDir: string, files: readonly string[]): Loaded
     journal: file.endsWith(".journal.sql"),
     afterSplit: file.slice(0, JOURNAL_SPLIT_MIGRATION.length) > JOURNAL_SPLIT_MIGRATION,
   }));
-  // Batch contiguous runs of same-schema migrations in strict filename order so
-  // a failing journal migration can never leave later main migrations committed
-  // and migration logs stay in exact sorted order. If a pre-split journal
-  // migration exists, disable batching so the sequential loop handles it.
+  // Batch contiguous pre-split and post-split migrations in strict filename
+  // order so a failing journal migration rolls back the whole batch without
+  // leaving later main migrations committed, and migration logs stay in exact
+  // sorted order. Both `main` and `journal` share this connection, so one
+  // atomic post-split transaction preserves schema-isolation checks while
+  // avoiding 20+ alternating WAL fsyncs. If a pre-split journal migration
+  // exists, disable batching so the sequential loop handles it.
   const batches: MigrationBatch[] = [];
   for (const entry of entries) {
     if (!entry.afterSplit && entry.journal) {
@@ -138,10 +235,10 @@ function loadMigrations(migrationsDir: string, files: readonly string[]): Loaded
       break;
     }
     const last = batches.at(-1);
-    if (last && last.afterSplit === entry.afterSplit && last.journal === entry.journal) {
+    if (last && last.afterSplit === entry.afterSplit) {
       last.entries.push(entry);
     } else {
-      batches.push({ afterSplit: entry.afterSplit, journal: entry.journal, entries: [entry] });
+      batches.push({ afterSplit: entry.afterSplit, entries: [entry] });
     }
   }
   const loaded: LoadedMigrations = {
@@ -209,25 +306,24 @@ function runMigrations(database: Database, log?: Logger) {
           moved = true;
         }
         database.transaction(() => {
-          const insert = batch.journal ? insertJournal : insertMain;
           for (const entry of batch.entries) {
             log?.emit({
               severityText: "INFO",
               body: "applying migration",
               attributes: { file: entry.file },
             });
-            const uiSchema = batch.journal
+            const uiSchema = entry.journal
               ? (schemaVersion.get() as { schema_version: number }).schema_version
               : 0;
             database.exec(entry.sql);
             if (
-              batch.journal &&
+              entry.journal &&
               (schemaVersion.get() as { schema_version: number }).schema_version !== uiSchema
             )
               throw new Error(
                 `Journal migration ${entry.file} changed the UI database; create journal objects as journal.<name>.`,
               );
-            insert.run(entry.file, Date.now());
+            (entry.journal ? insertJournal : insertMain).run(entry.file, Date.now());
           }
         })();
       }

@@ -1,4 +1,8 @@
 /** Pending cards follow their canonical safety scope; real FULL writers and replies. */
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -10,9 +14,9 @@ import { prepareTurnEgress } from "../src/brain/turn-egress";
 import { join } from "node:path";
 import type { PermissionDecision } from "@schlessera/brain-ui-sdk/server";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
-import { createUiDb } from "../src/db/client";
+
 import { createPrincipal } from "../src/db/principals";
-import { openSqliteWriter } from "../src/db/write-worker";
+
 import { createGovernanceWrites } from "../src/governance/event-writes";
 import { occurrence } from "../src/governance/occurrence";
 import { queryGovernanceEvents } from "../src/governance/events";

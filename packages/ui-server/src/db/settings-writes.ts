@@ -4,7 +4,7 @@ import type { Database } from "bun:sqlite";
 import { procedureCaller, type SqliteWriter } from "./write-worker.js";
 import * as settings from "./settings.js";
 import { dismissActivityDigest, generateActivityDigest } from "../activity/digest.js";
-import { keepSubscriptionProof, lastSubscriptionTurnAt } from "../agent/subscription.js";
+import { keepSubscriptionProof, lastSubscriptionTurnAt } from "./subscription-proof.js";
 
 export const url = import.meta.url;
 function operations(db: Database, log?: Logger) {

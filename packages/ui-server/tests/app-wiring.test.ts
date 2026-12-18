@@ -28,6 +28,9 @@ import { makeFakeBackend } from "./helpers/fake-backend";
 import { createUiDb } from "../src/db/client";
 import { createHealthRoutes } from "../src/routes/health";
 import { resolveAmbientPrincipal, resolvePrincipal } from "../src/db/principals";
+import { workerHostBoundary } from "@schlessera/brain-host-runtime/internal";
+import { withCachedOrdinaryHostProbe } from "./helpers/boot-probe-cache.js";
+import { testPasswordHash } from "../../../tests/helpers/test-password";
 
 // Hermetic wiring test: boots the real app in a deployed-like config and asserts
 // the wiring that the three prod lockouts (auth-guard ordering, CORS, WS origin)
@@ -108,7 +111,7 @@ afterEach(closeOwnedApps);
 
 beforeAll(async () => {
   for (const key of ENV) saved[key] = process.env[key];
-  passwordHash = await Bun.password.hash(PASSWORD);
+  passwordHash = await testPasswordHash(PASSWORD);
   process.env.AUTH_MODE = "password";
   process.env.BRAIN_UI_PASSWORD_HASH = passwordHash;
   process.env.COOKIE_SECRET = "test-cookie-secret-0123456789abcdef";
@@ -990,5 +993,39 @@ describe("app wiring — fixture ownership", () => {
       // Preserve real resource cleanup even when the regression assertion fails.
       await Promise.allSettled([firstClose(), secondClose()]);
     }
+  });
+
+  test("boot-probe cache bypasses custom worker-host env vars even alongside an active cached boot", async () => {
+    const missingBrain = join(TEST_ROOT, "missing-brain-probe-bypass");
+    await withCachedOrdinaryHostProbe(async () => {
+      const warmed = workerHostBoundary.probe(TEST_BRAIN);
+      expect(warmed.ok, "BOOT_PROBE_CACHE_WARMED").toBe(true);
+      // Confirm the active cache really intercepts while no worker-host override is set.
+      expect(workerHostBoundary.probe(missingBrain).ok, "BOOT_PROBE_CACHE_ACTIVE_HIT").toBe(true);
+
+      for (const key of [
+        "BRAIN_UI_WORKER_IDENTITY_HELPER",
+        "BRAIN_UI_WORKER_LIMITS",
+        "BRAIN_UI_EXEC_WRAPPER",
+      ] as const) {
+        const viaArg = await withCachedOrdinaryHostProbe(
+          async () => workerHostBoundary.probe(missingBrain),
+          { [key]: "/nonexistent/override" },
+        );
+        expect(viaArg.ok, `BOOT_PROBE_CACHE_BYPASS_ARG_${key}`).toBe(false);
+
+        const prev = process.env[key];
+        process.env[key] = "/nonexistent/override";
+        try {
+          const viaProcessEnv = await withCachedOrdinaryHostProbe(async () =>
+            workerHostBoundary.probe(missingBrain),
+          );
+          expect(viaProcessEnv.ok, `BOOT_PROBE_CACHE_BYPASS_PROCESS_ENV_${key}`).toBe(false);
+        } finally {
+          if (prev === undefined) delete process.env[key];
+          else process.env[key] = prev;
+        }
+      }
+    });
   });
 });

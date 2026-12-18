@@ -5,6 +5,7 @@
  * The caller (`captureOffline`) confines everything to loopback and hides the
  * host's managed Claude settings; the model is a local stub.
  */
+import { createHash } from "node:crypto";
 import { chmodSync, cpSync, linkSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -17,7 +18,11 @@ import {
   restrictedReadPaths,
   startInferenceRelay,
 } from "@schlessera/brain-host-runtime/internal";
-import { createKeyedLock, sessionPromptContextLocation } from "@schlessera/brain-ui-sdk/server";
+import {
+  createKeyedLock,
+  sessionPromptContext,
+  sessionPromptContextLocation,
+} from "@schlessera/brain-ui-sdk/server";
 import type { ClientEnvironment } from "@schlessera/brain-ui-sdk/protocol";
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { until } from "../../../../tests/helpers/until.js";
@@ -96,6 +101,7 @@ export interface SurfaceExchange {
   turn: number;
   main: boolean;
   raw: string;
+  answer: Record<string, unknown>;
 }
 /** One turn of a chat, changing only what it names from the turn before. */
 export interface SurfaceTurn {
@@ -107,7 +113,31 @@ export interface SurfaceTurn {
   codeChanges?: boolean;
   turnBudgetMs?: number;
   budgetContext?: string;
+  /** Turn 0 only: run as a hosted session 0.46.0's pins never reached (#6501, #6502). */
+  preRelease?: boolean;
+  /** Before this turn, the owner edits `CLAUDE.md`, one skill's description and adds a skill. */
+  guidanceChanged?: boolean;
 }
+
+/** The CLI built-ins 0.46.0 keeps out of a new hosted session (#6501). */
+export const HOSTED_UNUSED_0460 = [
+  "Workflow",
+  "EnterPlanMode",
+  "ExitPlanMode",
+  "EnterWorktree",
+  "ExitWorktree",
+  "ReportFindings",
+];
+/** The runtime switches 0.46.0 pins for a new hosted session (#6502). */
+export const BUNDLED_SWITCHES = ["CLAUDE_CODE_DISABLE_BUNDLED_SKILLS", "CLAUDE_CODE_DISABLE_WORKFLOWS"];
+/** What the owner writes before a `guidanceChanged` turn. */
+export const CHANGED_GUIDANCE = {
+  claudeMd: "Odysseus keeps the mast log in notes/voyage.md.",
+  skill: "penelope-weaves",
+  description: "Odysseus reviews the day's voyage notes before landfall.",
+  /** The new description of the fixture's first existing skill. */
+  edited: "Odysseus captures one thought from the voyage.",
+};
 /**
  * The configured warn/stop limits as `inferenceBudgetLimits`
  * (packages/ui-server/src/brain/turn-budgets.ts) renders the default policy:
@@ -125,6 +155,17 @@ delete FIRST_LOAD.microphone;
 /** Each turn after the first changes exactly one input from the turn before it. */
 export const SURFACE_CHATS: Record<string, SurfaceTurn[]> = {
   plain: [{ label: "new chat" }, { label: "plain follow-up" }, { label: "plain follow-up" }],
+  // A hosted chat created before 0.46.0, resumed by it (#6501, #6502).
+  legacy: [
+    { label: "chat created before 0.46.0", preRelease: true },
+    { label: "plain follow-up" },
+    { label: "plain follow-up" },
+  ],
+  // #5697 C6: does a resumed session see the owner's changed guidance?
+  guidance: [
+    { label: "new chat" },
+    { label: "CLAUDE.md and skills changed", guidanceChanged: true },
+  ],
   variants: [
     { label: "new chat, before the device probe answered", client: FIRST_LOAD },
     { label: "device probe answered (camera, microphone)" },
@@ -160,6 +201,51 @@ export interface SurfaceCapture {
   apiKeySources: string[];
   /** The MCP servers and their state as the runtime reported them at start, per turn. */
   mcpServers: unknown[];
+}
+
+/**
+ * What a release before 0.46.0 left for a hosted session it created: none of
+ * this release's six removals in its retained selection or SDK input, and no
+ * bundled-skill switch in the environment or the flag settings. Its digest is
+ * that release's.
+ */
+function asPreReleaseSession(brain: string, turn: ReturnType<typeof createClaudeSdkTurn>) {
+  turn.options.disallowedTools = turn.options.disallowedTools!.filter(
+    (name) => !HOSTED_UNUSED_0460.includes(name),
+  );
+  for (const name of BUNDLED_SWITCHES) {
+    delete turn.options.env?.[name];
+    delete (turn.options.settings as { env?: Record<string, string> }).env?.[name];
+  }
+  const env = envSnapshot();
+  sessionPromptContext(
+    env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude"),
+    brain,
+    turn.options.sessionId!,
+  ).retained(["claudeRequestShape"], ({ claudeRequestShape }) => {
+    const earlier = { ...(claudeRequestShape as Record<string, unknown>) };
+    delete earlier.bundledSkillsAndWorkflows;
+    earlier.disallowedTools = (earlier.disallowedTools as string[]).filter(
+      (name) => !HOSTED_UNUSED_0460.includes(name),
+    );
+    const { version, disallowedTools, toolSearch, brainBridge, totalTokensReminder } = earlier;
+    return {
+      claudeRequestShape: {
+        ...earlier,
+        selectionDigest: createHash("sha256")
+          .update(
+            JSON.stringify({
+              version,
+              disallowedTools,
+              toolSearch,
+              ...(brainBridge ? { brainBridge } : {}),
+              ...(totalTokensReminder ? { totalTokensReminder } : {}),
+            }),
+          )
+          .digest("hex"),
+      },
+    };
+  });
 }
 
 function stubBridge() {
@@ -257,8 +343,13 @@ async function run(chat: string): Promise<SurfaceCapture> {
       const raw = await request.text();
       const body = JSON.parse(raw);
       const main = body.tools?.some((tool: { name: string }) => tool.name === "Read") === true;
-      capture.exchanges.push({ turn: turnIndex, main, raw });
       const text = main ? "Odysseus checks the mast." : JSON.stringify({ title: "Odysseus checks the mast" });
+      capture.exchanges.push({
+        turn: turnIndex,
+        main,
+        raw,
+        answer: { role: "assistant", content: [{ type: "text", text }] },
+      });
       const events = [
         {
           type: "message_start",
@@ -318,6 +409,20 @@ async function run(chat: string): Promise<SurfaceCapture> {
     let sessionId: string | undefined;
     for (turnIndex = 0; turnIndex < turns.length; turnIndex++) {
       const spec = turns[turnIndex]!;
+      if (spec.guidanceChanged) {
+        writeFileSync(join(brain, "CLAUDE.md"), `${TEMPLATE_CLAUDE_MD}\n${CHANGED_GUIDANCE.claudeMd}\n`);
+        const added = join(brain, ".claude/skills", CHANGED_GUIDANCE.skill);
+        mkdirSync(added, { recursive: true });
+        writeFileSync(
+          join(added, "SKILL.md"),
+          `---\nname: ${CHANGED_GUIDANCE.skill}\ndescription: ${CHANGED_GUIDANCE.description}\n---\n\nRead notes/voyage.md.\n`,
+        );
+        const edited = join(brain, ".claude/skills", skills[0]!, "SKILL.md");
+        const before = readFileSync(edited, "utf8");
+        const after = before.replace(/^description: .*$/m, `description: ${CHANGED_GUIDANCE.edited}`);
+        if (after === before) throw new Error("The fixture skill's description was not edited");
+        writeFileSync(edited, after);
+      }
       const controller = new AbortController();
       const view = createFixtureWorkerStartupView(brain);
       const sandbox = {
@@ -386,6 +491,7 @@ async function run(chat: string): Promise<SurfaceCapture> {
           turnLock,
           log() {},
         });
+        if (spec.preRelease) asPreReleaseSession(brain, turn);
         capture.appends.push(turn.options.systemPrompt);
         turn.startBrainTools?.();
         let success = false;

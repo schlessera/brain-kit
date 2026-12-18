@@ -24,6 +24,16 @@ export const HOST_UNUSED_BUILTINS = Object.freeze([
   "RemoteTrigger",
   "SendMessage",
   "ListAgents",
+  // #6501: no hosted surface uses these. Plan mode resets to `default` at the
+  // next turn and has no plan-review card; the runtime's own worktrees sit
+  // outside the host's managed ones; a Workflow outlives the turn's worker;
+  // and no hosted view renders ReportFindings.
+  "Workflow",
+  "EnterPlanMode",
+  "ExitPlanMode",
+  "EnterWorktree",
+  "ExitWorktree",
+  "ReportFindings",
 ]);
 export interface ClaudeSessionRequestShape {
   version: 4 | 5;
@@ -39,6 +49,12 @@ export interface ClaudeSessionRequestShape {
    * its system prompt stays byte-identical on resume.
    */
   totalTokensReminder?: "off";
+  /**
+   * Present only on hosted sessions created with the runtime's bundled skills
+   * and its Workflow tool pinned off (#6502). A session created before keeps
+   * the runtime's own default, so its tools stay byte-identical on resume.
+   */
+  bundledSkillsAndWorkflows?: "off";
 }
 const invalid = () => new Error("Invalid saved Claude session request shape");
 const digest = (
@@ -46,6 +62,7 @@ const digest = (
   toolSearch: ClaudeSessionRequestShape["toolSearch"],
   brainBridge?: 1,
   totalTokensReminder?: "off",
+  bundledSkillsAndWorkflows?: "off",
 ) =>
   createHash("sha256")
     .update(
@@ -56,6 +73,8 @@ const digest = (
         ...(brainBridge ? { brainBridge } : {}),
         // Absent from the digest of a record that predates it (#5696).
         ...(totalTokensReminder ? { totalTokensReminder } : {}),
+        // Absent from the digest of a record that predates it (#6502).
+        ...(bundledSkillsAndWorkflows ? { bundledSkillsAndWorkflows } : {}),
       }),
     )
     .digest("hex");
@@ -67,6 +86,7 @@ const shapeKeys = (shape: ClaudeSessionRequestShape) =>
     "version",
     ...(shape.version === 5 ? ["brainBridge"] : []),
     ...("totalTokensReminder" in shape ? ["totalTokensReminder"] : []),
+    ...("bundledSkillsAndWorkflows" in shape ? ["bundledSkillsAndWorkflows"] : []),
   ]
     .sort()
     .join(",");
@@ -86,6 +106,8 @@ export function retainSessionRequestShape(
   env: Readonly<Record<string, string | undefined>> = envSnapshot(),
   toolSearch: "true" | "false" | null = null,
   brainBridge?: 1,
+  /** Whether a new session pins the runtime's bundled skills and workflows off (#6502). */
+  bundledOff = false,
 ): ClaudeSessionRequestShape {
   const root = env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude");
   const validate = (value: unknown): ClaudeSessionRequestShape => {
@@ -98,6 +120,7 @@ export function retainSessionRequestShape(
       Object.keys(shape).sort().join(",") !== shapeKeys(shape) ||
       (shape.version === 5 && shape.brainBridge !== 1) ||
       ("totalTokensReminder" in shape && shape.totalTokensReminder !== "off") ||
+      ("bundledSkillsAndWorkflows" in shape && shape.bundledSkillsAndWorkflows !== "off") ||
       !Array.isArray(shape.disallowedTools) ||
       shape.disallowedTools.length === 0 ||
       !shape.disallowedTools.every((name) => typeof name === "string" && name.length > 0) ||
@@ -109,6 +132,7 @@ export function retainSessionRequestShape(
           shape.toolSearch,
           shape.brainBridge,
           shape.totalTokensReminder,
+          shape.bundledSkillsAndWorkflows,
         ) ||
       ![null, "true", "false"].includes(shape.toolSearch)
     )
@@ -135,13 +159,17 @@ export function retainSessionRequestShape(
       // Only a session this release creates is pinned: a legacy snapshot
       // already sent the runtime's countdown in its system prompt (#5696).
       const reminder = resumed ? undefined : ("off" as const);
+      // Likewise: a legacy snapshot already listed the bundled skills and the
+      // Workflow tool (#6502).
+      const bundled = resumed || !bundledOff ? undefined : ("off" as const);
       selected = validate({
         version: bridge ? 5 : 4,
-        selectionDigest: digest(selectedRoster, selectedPin, bridge, reminder),
+        selectionDigest: digest(selectedRoster, selectedPin, bridge, reminder, bundled),
         disallowedTools: selectedRoster,
         toolSearch: selectedPin,
         ...(bridge ? { brainBridge: bridge } : {}),
         ...(reminder ? { totalTokensReminder: reminder } : {}),
+        ...(bundled ? { bundledSkillsAndWorkflows: bundled } : {}),
       });
       return { claudeRequestShapeInitialized: true, claudeRequestShape: selected };
     },

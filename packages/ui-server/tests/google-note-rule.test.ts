@@ -19,6 +19,10 @@
  * Keyless and offline: the loopback MCP fake and a file-backed SQLite write
  * worker. Odysseus fixtures only.
  */
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import {
@@ -48,8 +52,7 @@ import {
   type GoogleToolCall,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
-import { createUiDb } from "../src/db/client.js";
-import { openSqliteWriter } from "../src/db/write-worker.js";
+
 import { createGoogleToolsHost, type GoogleToolsTurn } from "../src/google/host.js";
 import { createGoogleNoteGuard, type GoogleNoteTurn } from "../src/google/note-guard.js";
 import { createGoogleReadGrants } from "../src/google/read-grants.js";

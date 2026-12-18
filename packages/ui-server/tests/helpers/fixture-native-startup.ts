@@ -1,12 +1,37 @@
 /** Policy unit fixtures replace only native acquisition; native runtime proof is separate. */
+import { existsSync } from "node:fs";
 import { afterEach, beforeEach, spyOn } from "bun:test";
 import * as startup from "../../../host-runtime/src/server/worker-startup-view.js";
 import * as output from "../../../host-runtime/src/server/worker-native-output.js";
 import {
   createFixtureWorkerStartupView,
+  createStartupInputStorage,
   prepareFixtureNativeWorkerOutput,
+  type WorkerStartupStorage,
 } from "../../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 let references = 0;
+let sharedStorage: WorkerStartupStorage | undefined;
+let exitHookRegistered = false;
+
+function getSharedFixtureStorage(): WorkerStartupStorage {
+  if (sharedStorage && !existsSync(sharedStorage.root)) {
+    sharedStorage.release();
+    sharedStorage = undefined;
+  }
+  if (!sharedStorage) {
+    sharedStorage = createStartupInputStorage({ unref: true });
+    sharedStorage.retain();
+    if (!exitHookRegistered) {
+      exitHookRegistered = true;
+      process.once("exit", () => {
+        const storage = sharedStorage;
+        sharedStorage = undefined;
+        storage?.release();
+      });
+    }
+  }
+  return sharedStorage;
+}
 let acquisition:
   | ReturnType<typeof spyOn<typeof startup, "prepareNativeWorkerStartupView">>
   | undefined;
@@ -40,12 +65,18 @@ export function replaceNativeStartupAcquisitionForFixture(): () => void {
   // Each explicit acquisition re-establishes its test-only boundary.
   {
     outputAcquisition = spyOn(output, "prepareNativeWorkerOutput").mockImplementation(
-      prepareFixtureNativeWorkerOutput,
+      (brain, options) =>
+        prepareFixtureNativeWorkerOutput(brain, {
+          ...options,
+          storage: getSharedFixtureStorage(),
+        }),
     );
     acquisition = spyOn(startup, "prepareNativeWorkerStartupView").mockImplementation(
       async (brain, _manager, signal) => {
         signal?.throwIfAborted();
-        const view = createFixtureWorkerStartupView(brain);
+        const view = createFixtureWorkerStartupView(brain, {
+          storage: getSharedFixtureStorage(),
+        });
         acquired.add(view);
         return view;
       },
