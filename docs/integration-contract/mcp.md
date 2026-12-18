@@ -1639,9 +1639,10 @@ bytes per call. All reads share the 262,144-byte turn budget. Past that budget t
 
 **Word documents (additive, 0.46.0, #5702).** An original with `reader: "docx"`
 is read in the extractor child. Of the ZIP it inflates only `word/document.xml`
-and, when present, `word/comments.xml`, at most 32 MiB each and 40 MiB
-together, checked as the bytes decompress; it never starts, lists or returns
-another member. A ZIP64 archive, a member whose local header disagrees with
+and, when present, `word/comments.xml`. A recorded size past 32 MiB each or
+40 MiB together is `failed`/`resource_limit` before anything is inflated, and
+a member that inflates past its recorded size stops at once as `malformed`; it
+never starts, lists or returns another member. A ZIP64 archive, a member whose local header disagrees with
 the central directory, an encrypted member or one that does not match its
 recorded size and CRC-32 is `malformed`. The text has one line per paragraph:
 `#` to `######` for `Heading1`–`Heading6`, `- ` for a list item, and

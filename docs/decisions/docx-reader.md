@@ -32,14 +32,18 @@ extractor child, is a reader for one document format, not archive expansion.
   package (`.docm`, `.dotm`), which names a VBA project part
   (`vbaProject.bin` or `vbaData.xml`) beside the same two names. Originals stored before
   the reader keep the kind they were stored with.
-- **The reader inflates two members, capped as they decompress.** In the
-  extractor child (`docxText`, `packages/ui-server/src/attachments/docx.ts`),
+- **The reader inflates two members, each bounded by its recorded size.** In
+  the extractor child (`docxText`, `packages/ui-server/src/attachments/docx.ts`),
   the central directory locates `word/document.xml` and `word/comments.xml`;
-  no other member is started. Each is inflated with `fflate` in 512-byte
-  compressed steps, so one step adds at most about 520 KiB before the count is
-  checked against 32 MiB per part and 40 MiB together (`DOCX_BOUNDS`). A
-  directory that declares a larger size is refused before inflating. Past a cap
-  the read is `failed`/`resource_limit`.
+  no other member is started. A recorded size past 32 MiB per part or 40 MiB
+  together (`DOCX_BOUNDS`) is refused before anything is inflated, as
+  `failed`/`resource_limit`. Each member is inflated with `fflate` in 512-byte
+  compressed steps, so one step adds at most about 520 KiB; a member that
+  outgrows its recorded size stops at that step as `malformed`. A bomb that
+  understates its size therefore costs no more than the size it states. The
+  child's data limit makes allocation slow enough that a cap checked only
+  against the inflated count was reached after the wall clock on a loaded
+  host, and ended as `timeout` instead.
 - **Inconsistent archives are malformed.** A local header that disagrees with
   the central directory, ZIP64, an encrypted member, a compression method
   other than stored or deflate, a member that runs into the directory, or one
