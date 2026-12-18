@@ -20,6 +20,9 @@ function matchesViewRoute(
   return hash === route || (prefixMatch && hash.startsWith(`${route}/`));
 }
 
+/** A waiting question's push link (#6495): `#/chat/<sessionId>`. */
+const CHAT_LINK = /^#\/chat\/(.+)$/;
+
 function viewForHash(hash: string): Exclude<ActiveView, "chat"> | null {
   for (const { view, prefixMatch } of VIEW_ROUTES) {
     if (matchesViewRoute(hash, view, prefixMatch)) return view;
@@ -29,7 +32,8 @@ function viewForHash(hash: string): Exclude<ActiveView, "chat"> | null {
 
 /**
  * Synchronize the shell's file and full-screen view routes with ui-react's
- * stores.
+ * stores. `#/chat/<sessionId>` selects that chat once, after sign-in and the
+ * account's restored view, and clears itself.
  */
 export function useHashRoutes(): void {
   const root = useBrainUiRoot();
@@ -118,6 +122,58 @@ export function useHashRoutes(): void {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
+  // A waiting question's push opens the chat that asked (#6495):
+  // `#/chat/<sessionId>` selects that chat and leaves the plain chat route,
+  // which has no hash, so a reload or a later view switch does not repeat it.
+  // The link waits while signed out and until the account's saved view is
+  // restored: that restore selects the chat the reader left, and would
+  // otherwise replace the one the link opened.
+  useEffect(() => {
+    let cancelled = false;
+    let waiting = false;
+    const ready = () =>
+      root.authLock.state.getState().phase === "active" &&
+      root.stores.connection.getState().vpnStatus === "connected";
+    const linked = (): { sessionId: string | null } | null => {
+      const match = CHAT_LINK.exec(window.location.hash);
+      if (!match) return null;
+      try {
+        return { sessionId: decodeURIComponent(match[1]!) || null };
+      } catch {
+        return { sessionId: null };
+      }
+    };
+    const openChatLink = () => {
+      if (waiting || cancelled || !linked() || !ready()) return;
+      waiting = true;
+      // A restore the same change starts is under way once its own listener ran.
+      void Promise.resolve()
+        .then(() => root.localWork?.restoring())
+        .catch(() => {})
+        .then(() => {
+          waiting = false;
+          const link = linked();
+          if (cancelled || !link || !ready()) return;
+          history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+          if (link.sessionId) {
+            root.stores.chat.getState().setActiveSession(link.sessionId);
+            if (root.stores.ui.getState().activeView !== "chat") setActiveView("chat");
+          }
+          setHash(window.location.hash);
+        });
+    };
+    openChatLink();
+    window.addEventListener("hashchange", openChatLink);
+    const stopAuth = root.authLock.state.subscribe(openChatLink);
+    const stopConnection = root.stores.connection.subscribe(openChatLink);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("hashchange", openChatLink);
+      stopAuth();
+      stopConnection();
+    };
+  }, [root, setActiveView]);
+
   /**
    * Open the file panel + load a file when the URL hash points at
    * `#/files/<path>`. This only runs on hashchange (or initial mount); it does
@@ -160,8 +216,10 @@ export function useHashRoutes(): void {
       return;
     }
 
-    // Preserve the authenticated Settings deep link while its authority read settles.
-    if (window.location.hash === "#/settings/storage") return;
+    // Preserve the authenticated Settings deep link while its authority read settles,
+    // and a chat link while it waits for sign-in and the restored view (#6495).
+    if (window.location.hash === "#/settings/storage" || CHAT_LINK.test(window.location.hash))
+      return;
     if (activeView === "chat") {
       if (viewForHash(window.location.hash)) {
         history.replaceState(null, "", window.location.pathname);

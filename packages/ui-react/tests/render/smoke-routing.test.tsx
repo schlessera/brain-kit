@@ -16,7 +16,9 @@ import {
   flushPromises,
   render,
   renderHook,
+  fixtureRoot,
   setHash,
+  useChatStore,
   useConnectionStore,
   useFileStore,
   useUIStore,
@@ -627,6 +629,103 @@ describe("useHashRoutes", () => {
     act(() => setHash("#/activity/run-42"));
     expect(useUIStore.getState().activeView).toBe("activity");
     expect(window.location.hash).toBe("#/activity/run-42");
+  });
+
+  /** A signed-in, connected client: a chat link acts only then (#6495). */
+  const signedIn = () =>
+    act(() => {
+      fixtureRoot.authLock.state.setState({ phase: "active" });
+      useConnectionStore.getState().setVpnStatus("connected", "penelope");
+    });
+
+  test("a chat deep link selects that chat once and leaves the plain chat route (#6495)", async () => {
+    signedIn();
+    history.replaceState(null, "", "#/graph");
+    renderHook(() => useHashRoutes());
+    expect(useUIStore.getState().activeView).toBe("graph");
+
+    act(() => setHash("#/chat/scheria%2Fharbour"));
+    await act(flushPromises);
+    expect(useChatStore.getState().activeSessionId, "CHAT_LINK_SELECTS_CHAT").toBe(
+      "scheria/harbour",
+    );
+    expect(useUIStore.getState().activeView, "CHAT_LINK_SHOWS_CHAT").toBe("chat");
+    expect(window.location.hash, "CHAT_LINK_CLEARS_ITSELF").toBe("");
+
+    // Another view later is not pulled back to the chat.
+    act(() => useUIStore.getState().setActiveView("activity"));
+    expect(window.location.hash).toBe("#/activity");
+    expect(useUIStore.getState().activeView).toBe("activity");
+
+    // A link whose id cannot be decoded selects nothing and is dropped.
+    act(() => setHash("#/chat/%E0%A4%A"));
+    await act(flushPromises);
+    expect(useChatStore.getState().activeSessionId).toBe("scheria/harbour");
+    expect(window.location.hash).toBe("");
+  });
+
+  test("a chat deep link the app opens on is applied on mount (#6495)", async () => {
+    signedIn();
+    act(() => useUIStore.getState().setActiveView("activity"));
+    history.replaceState(null, "", "#/chat/ithaca");
+    renderHook(() => useHashRoutes());
+    await act(flushPromises);
+    expect(useChatStore.getState().activeSessionId, "CHAT_LINK_ON_MOUNT").toBe("ithaca");
+    expect(useUIStore.getState().activeView).toBe("chat");
+    expect(window.location.hash).toBe("");
+  });
+
+  test("a chat deep link waits while signed out or not connected, then opens its chat (#6495)", async () => {
+    act(() => {
+      fixtureRoot.authLock.state.setState({ phase: "locked" });
+      useConnectionStore.getState().setVpnStatus("unauthorized");
+    });
+    history.replaceState(null, "", "#/chat/ithaca");
+    renderHook(() => useHashRoutes());
+    await act(flushPromises);
+    expect(useChatStore.getState().activeSessionId, "CHAT_LINK_WAITS_SIGNED_OUT").toBeNull();
+    expect(window.location.hash, "CHAT_LINK_KEPT_SIGNED_OUT").toBe("#/chat/ithaca");
+
+    // Signed in again, but the socket has not connected yet.
+    act(() => fixtureRoot.authLock.state.setState({ phase: "active" }));
+    await act(flushPromises);
+    expect(useChatStore.getState().activeSessionId, "CHAT_LINK_WAITS_CONNECTED").toBeNull();
+
+    act(() => useConnectionStore.getState().setVpnStatus("connected", "penelope"));
+    await act(flushPromises);
+    expect(useChatStore.getState().activeSessionId, "CHAT_LINK_AFTER_SIGN_IN").toBe("ithaca");
+    expect(window.location.hash).toBe("");
+  });
+
+  test("a chat deep link opens its chat after the account's saved view is restored, not before (#6495)", async () => {
+    // The account's restore is still out; when it lands it selects the chat
+    // the reader left, as the device-local restore does.
+    let finishRestore!: () => void;
+    const restored = new Promise<void>((resolve) => {
+      finishRestore = () => {
+        fixtureRoot.stores.chat.getState().setActiveSession("pylos");
+        resolve();
+      };
+    });
+    fixtureRoot.localWork = { restoring: () => restored } as unknown as NonNullable<
+      typeof fixtureRoot.localWork
+    >;
+    try {
+      signedIn();
+      history.replaceState(null, "", "#/chat/ithaca");
+      renderHook(() => useHashRoutes());
+      await act(flushPromises);
+      expect(useChatStore.getState().activeSessionId, "CHAT_LINK_WAITS_FOR_RESTORE").toBeNull();
+      expect(window.location.hash).toBe("#/chat/ithaca");
+      await act(async () => {
+        finishRestore();
+        await flushPromises();
+      });
+      expect(useChatStore.getState().activeSessionId, "CHAT_LINK_WINS_OVER_RESTORE").toBe("ithaca");
+      expect(window.location.hash).toBe("");
+    } finally {
+      fixtureRoot.localWork = null;
+    }
   });
 
   test("store-driven replaceState sync is silent and does not loop", () => {

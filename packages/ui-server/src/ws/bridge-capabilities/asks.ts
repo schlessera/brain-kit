@@ -31,6 +31,22 @@ export function createAsks(
   const { host, turn, turnId, principalId } = ctx;
   const { coordinator } = host;
 
+  /** A notification failure is logged; it never touches the deferral itself. */
+  const notifyQuestionWaiting = (sessionId: string) => {
+    const failed = (error: unknown) =>
+      host.log.emit({
+        severityText: "WARN",
+        body: "question notification failed",
+        attributes: { error: error instanceof Error ? error.message : String(error) },
+      });
+    try {
+      const raised = host.activity?.questionWaiting?.({ sessionId, turnId });
+      if (raised instanceof Promise) raised.catch(failed);
+    } catch (error) {
+      failed(error);
+    }
+  };
+
   /** Once the ask has opened: a later ask in the chat ends its earlier awaiting questions. */
   const opened = () => {
     if (turn.sessionId !== null) coordinator.endAwaitingAsks(turn.sessionId, turnId);
@@ -86,6 +102,9 @@ export function createAsks(
           if (!pending || pending.entry.turn !== turn || pending.entry.turnId !== turnId) return;
           if (turn.turnId !== turnId || !coordinator.deferAsk(pending)) return;
           resolve({ deferred: true });
+          // The owner is told a question waits, not that the turn completed
+          // (#6495). Every ask this turn deferred shares the one notification.
+          if (turn.sessionId !== null) notifyQuestionWaiting(turn.sessionId);
         }, window);
       },
     };

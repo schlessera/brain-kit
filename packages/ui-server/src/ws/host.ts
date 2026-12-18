@@ -83,6 +83,12 @@ export interface ActivityRuntime {
   governanceDb?: import("bun:sqlite").Database;
   /** Where governance rows commit: the write worker, off the event loop (#2850). Absent: on `governanceDb`. */
   governanceWrites?: import("../governance/event-writes.js").GovernanceWrites;
+  /**
+   * A question in chat `sessionId` deferred past its grace window (#6495):
+   * raise its "Question waiting" notification. A returned promise settles
+   * once it has committed and never rejects.
+   */
+  questionWaiting?: (input: { sessionId: string; turnId: string }) => unknown;
 }
 
 /** Host-side turn timeout. The backend no longer times out — the host owns it. */
