@@ -1,5 +1,13 @@
 # Design kit — Offline continuity
 
+> **Partially superseded (2026-12-17):** the
+> [recording clocks entry](#recording-clocks-2026-11-01-3225)'s native endurance
+> soak now runs in full only on nightly `schedule` and manual
+> `BRAIN_ENDURANCE_FULL=1` runs; `main` pushes and pull requests run the tiered
+> proof in
+> [browser-shards-and-endurance-cadence.md](../browser-shards-and-endurance-cadence.md).
+> The record below stays as written.
+
 Part of the [design-kit decision record](../design-kit.md). Entries retain their
 original dates and order within this subject; the index maps the complete chronology
 and relationships with [other subjects](../design-kit.md#subjects).
@@ -303,9 +311,5 @@ A suspended browser cannot preempt itself: overdue checks act on resume.
 Monotonic time may exclude system sleep; this is not a calendar-time promise.
 The eleven-minute bound is policy grace, not an empirical host-health guarantee.
 Native endurance retains its original 650,000 ms timeout and <605,000 ms wall
-assertion, so a broken audio limit cannot pass via the later backstop *(partially
-superseded 2026-12-17: nightly `schedule` and manual `BRAIN_ENDURANCE_FULL=1`
-runs keep this full ten-minute soak, while `main` pushes and PR confirmations
-run the tiered 150 s real-time + synthetic 10-minute WebM/Opus endurance proof;
-see [browser-shards-and-endurance-cadence.md](../browser-shards-and-endurance-cadence.md))*. Historical
+assertion, so a broken audio limit cannot pass via the later backstop. Historical
 endurance failures remain failures; these controls establish no historical cause.
