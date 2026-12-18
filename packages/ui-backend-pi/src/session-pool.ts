@@ -82,6 +82,9 @@ export function createSessionPool(
       ...(req.workerLock ? { workerLock: req.workerLock } : {}),
       ...(req.autonomous ? { autonomous: req.autonomous } : {}),
       ...(req.client ? { client: req.client } : {}),
+      ...(req.configuredCapabilities && !req.autonomous
+        ? { configuredCapabilities: req.configuredCapabilities }
+        : {}),
       // An autonomous roster never lists compute (#3108), Apify (#3162), attachment reads (#3154), the web tools (#3685), GitHub (#3797) or Gmail (#4207).
       caps: req.autonomous
         ? {

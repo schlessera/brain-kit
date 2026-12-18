@@ -25,9 +25,13 @@ test("review: a retained new-chat branch still blocks ordinary duplicate Send", 
 }, 60000);
 
 test("review: acceptance during a native fork keeps subsequent edits in the accepted session view", async () => {
-  const { b } = await newChatDivergence();
+  // Hold b's first draft write, the fork, before b diverges: under load b's
+  // 250 ms delayed snapshot can commit the fork before an explicit save
+  // starts, and acceptance would then follow the committed branch instead
+  // (#6549; "a pending new-chat send accepts onto its retained branch" in
+  // draft-store.test.ts).
+  const { b } = await newChatDivergence((tab) => tab.call("hold"));
   await b.call("edit", "Telemachus keeps subsequent edits.");
-  await b.call("hold");
   await b.call("startSave");
   await b.call("waitHeld");
   await b.call("acceptNew");

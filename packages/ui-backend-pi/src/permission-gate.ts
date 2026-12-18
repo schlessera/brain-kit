@@ -40,6 +40,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import {
   APIFY_TOOL_NAMES,
+  DEPLOYMENT_CAPABILITIES,
   GITHUB_TOOL_NAMES,
   GITHUB_TOOL_NAME_LIST,
   GOOGLE_TOOL_NAMES,
@@ -169,14 +170,19 @@ function compiledCommandPolicy(turn: TurnContext) {
 /** Registered bridge tools refuse before remembered grants or permission cards. */
 export function piToolAvailabilityRefusal(turn: TurnContext, name: string): string | undefined {
   if (turn.autonomous) return undefined;
+  const handler = Object.hasOwn(PI_TOOL_BRIDGE_HANDLERS, name)
+    ? PI_TOOL_BRIDGE_HANDLERS[name]
+    : undefined;
+  // A capability the session did not retain is no member of its roster (#6511).
+  // Each capability's bridge handler has the capability's own name.
+  const capability = DEPLOYMENT_CAPABILITIES.find((candidate) => candidate === handler);
+  if (capability && turn.capabilities && !turn.capabilities.includes(capability))
+    return `Tool "${name}" is not in this session's roster: this deployment had not configured it when the session started.`;
   if (
     INTERACTIVE_GRANT_SURFACE_TOOLS.has(name) &&
     (turn.noGrantSurface || turn.posture === "voice")
   )
     return `Tool "${name}" requires an interactive typed grant surface.`;
-  const handler = Object.hasOwn(PI_TOOL_BRIDGE_HANDLERS, name)
-    ? PI_TOOL_BRIDGE_HANDLERS[name]
-    : undefined;
   if (
     handler &&
     typeof (turn.bridge as unknown as Record<string, unknown> | null)?.[handler] !== "function"

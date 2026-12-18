@@ -12,7 +12,7 @@ import {
   BackendRequestError,
   textOfParts,
 } from "@schlessera/brain-ui-sdk/server";
-import type { sessionPromptContext } from "@schlessera/brain-ui-sdk/server";
+import type { DeploymentCapability, sessionPromptContext } from "@schlessera/brain-ui-sdk/server";
 import type {
   LaunchedWorker,
   NativeFileVersions,
@@ -64,6 +64,8 @@ export interface PiWorkerReader {
   sessionBudgetLimits: SessionEnv["sessionBudgetLimits"];
   autonomous: boolean;
   resumed: boolean;
+  /** The session's per-deployment capabilities (#6511), kept beside a new session's first append. */
+  capabilities?: readonly DeploymentCapability[];
   turnContext: TurnContext;
   nativeVersions: NativeFileVersions;
   receipts: PiWorkerReceipts;
@@ -102,6 +104,7 @@ export async function readPiWorkerProtocol(reader: PiWorkerReader): Promise<void
     sessionBudgetLimits,
     autonomous,
     resumed,
+    capabilities,
     turnContext,
     nativeVersions,
     receipts,
@@ -191,6 +194,7 @@ export async function readPiWorkerProtocol(reader: PiWorkerReader): Promise<void
           sessionBudgetLimits ? { limits: sessionBudgetLimits } : {},
           !resumed,
           !resumed,
+          resumed ? undefined : capabilities,
         );
       state.model = msg.model as Model<any> | undefined;
       state.cost = msg.cost;
