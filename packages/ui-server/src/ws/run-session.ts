@@ -323,7 +323,7 @@ function queueFollowUp(
   /** A running turn or a session start: its principal's account is told (#4594). */
   slot: { queue: QueuedFollowUp[]; principalId: string },
   entry: QueuedFollowUp,
-): void {
+): boolean {
   const parked = queuedBytes(slot);
   const incoming = queuedFollowUpBytes(entry);
   // A single message can never exceed the budget on its own: the frame cap
@@ -354,7 +354,7 @@ function queueFollowUp(
     // discoverable forever and the registry would never empty.
     entry.work?.settle("refused", { reason: "This session's queue is full." });
     entry.releaseAuthorization();
-    return;
+    return false;
   }
 
   // Queue it as the session's next turn; report queued immediately.
@@ -450,6 +450,7 @@ function queueFollowUp(
       ? { fileIds: entry.attachmentFiles.map((f) => f.fileId) }
       : {}),
   });
+  return true;
 }
 
 /** Dispatch a chat_message: follow-up to a running session, or a new session. */
@@ -490,8 +491,14 @@ export async function handleChatMessage(
     handoffHooks?: HandoffHooks;
     /** Host-orchestrated work (#957); always queues as its own turn. */
     work?: HostWork;
+    /**
+     * Runs as a turn of its own, never joined natively to a running turn: a
+     * late answer to a deferred question (#5691), which the turn that asked
+     * could no longer act on.
+     */
+    ownTurn?: boolean;
   },
-): Promise<void> {
+): Promise<boolean> {
   const {
     authorization,
     text,
@@ -515,7 +522,7 @@ export async function handleChatMessage(
   if (sessionId && !mayActOnSession(host, sessionId, authorization.principalId)) {
     host.sendMessage(ws, sessionNotFound(sessionId, requestId));
     work?.settle("refused", { reason: "This conversation is not available on this host." });
-    return;
+    return false;
   }
   const sendOrder = ++host.nextSendOrder;
   // A retry never stamps the retry time as its send time (#5713).
@@ -550,7 +557,7 @@ export async function handleChatMessage(
       ...(requestId ? { requestId } : {}),
       message: "A share must acquire its own session/item ownership after this turn ends.",
     });
-    return;
+    return false;
   }
   if (starting && sessionId) {
     if (starting.cancelled) {
@@ -562,8 +569,9 @@ export async function handleChatMessage(
         message: "This session is cancelling. Wait before sending again.",
       });
       work?.settle("refused", { reason: "This session is cancelling." });
+      return false;
     } else {
-      queueFollowUp(host, ws, sessionId, starting, {
+      return queueFollowUp(host, ws, sessionId, starting, {
         principalId: authorization.principalId,
         authorization,
         text,
@@ -581,7 +589,6 @@ export async function handleChatMessage(
         sendOrder,
       });
     }
-    return;
   }
 
   if (runningTurn && sessionId) {
@@ -624,7 +631,8 @@ export async function handleChatMessage(
       requestId === undefined &&
       draftRef === undefined &&
       work === undefined &&
-      runningTurn.work === undefined
+      runningTurn.work === undefined &&
+      msg.ownTurn !== true
     ) {
       // Inject into the running turn; frames flow through its bridge. The
       // device snapshot is deliberately not forwarded: a follow-up joins a
@@ -705,10 +713,9 @@ export async function handleChatMessage(
       })();
       deliveries.add(delivery);
       void delivery.finally(() => deliveries.delete(delivery));
-    } else {
-      queueFollowUp(host, ws, sessionId, runningTurn, followUpEntry());
+      return true;
     }
-    return;
+    return queueFollowUp(host, ws, sessionId, runningTurn, followUpEntry());
   }
 
   // New session (or resume of an idle one) — gated by the concurrency cap.
@@ -723,7 +730,7 @@ export async function handleChatMessage(
     });
     work?.settle("refused", { reason: `Too many concurrent sessions (max ${cap}).` });
     msg.handoffHooks?.onSettled();
-    return;
+    return false;
   }
 
   let revision: number | undefined;
@@ -784,4 +791,5 @@ export async function handleChatMessage(
       }),
     );
   else void running;
+  return true;
 }

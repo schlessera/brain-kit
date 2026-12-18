@@ -1134,6 +1134,18 @@ export class TurnCoordinator {
     });
   }
 
+  /**
+   * Undo `acceptAwaitingAsk` when the chat did not take the answer's message
+   * (#5691): the question awaits again, and its outcome is forgotten, so the
+   * same submission may be sent again.
+   */
+  reinstateAwaitingAsk(awaiting: AwaitingAsk): void {
+    const { requestId } = awaiting.ask.entry;
+    if (this.#awaiting.has(requestId)) return;
+    this.#askOutcomes.delete(requestId);
+    this.#awaiting.set(requestId, awaiting);
+  }
+
   private endAwaiting(
     requestId: string,
     awaiting: AwaitingAsk,

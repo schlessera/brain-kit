@@ -249,15 +249,30 @@ async function answerAwaiting(
     });
     return;
   }
+  // Settled before the message is handed over, so no other submission or a
+  // later turn's end can take it meanwhile; undone when the chat refuses the
+  // message (at its concurrency cap, cancelling, or no longer this account's),
+  // so a refused answer is never lost as accepted.
   host.coordinator.acceptAwaitingAsk(awaiting, { submissionId, principalId });
-  sendReceipt(host, ws, msg.requestId, submissionId, { state: "accepted", ...scope });
-  await handleChatMessage(host, ws, {
+  const admitted = await handleChatMessage(host, ws, {
     authorization,
     text,
     sessionId: awaiting.sessionId,
     attachments: [],
     source: "ask_answer",
+    // Its own turn: the turn that asked denies every further tool call.
+    ownTurn: true,
   });
+  if (!admitted) {
+    host.coordinator.reinstateAwaitingAsk(awaiting);
+    sendReceipt(host, ws, msg.requestId, submissionId, {
+      state: "closed",
+      reason: "refused",
+      ...scope,
+    });
+    return;
+  }
+  sendReceipt(host, ws, msg.requestId, submissionId, { state: "accepted", ...scope });
 }
 
 /** Answer `ask_answer_status` without settling anything. */

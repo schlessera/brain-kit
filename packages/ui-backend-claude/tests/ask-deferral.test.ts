@@ -49,6 +49,7 @@ test("nothing is guarded or stopped before an ask defers", async () => {
 
 test("a sibling of the deferring ask runs; every later call is denied and its batch ends the turn", async () => {
   const d = createAskDeferral();
+  await run(d.hooks.preToolUse, pre("toolu_ask"));
   expect(await d.ask("toolu_ask", async (o) => ({ deferred: true as const, o }))).toMatchObject({
     deferred: true,
     o: { deferrable: true },
@@ -72,6 +73,18 @@ test("a sibling of the deferring ask runs; every later call is denied and its ba
   });
 });
 
+test("an ask whose id the runtime did not supply never defers, so its batch stays knowable", async () => {
+  const d = createAskDeferral();
+  await run(d.hooks.preToolUse, pre("toolu_other"));
+  let options: unknown;
+  // `askRequestId` minted this id: no PreToolUse of the main thread carried it.
+  await d.ask("0b0e8c8e-minted", async (o) => {
+    options = o;
+    return { answers: {} };
+  });
+  expect(options, "MINTED_ID_NOT_DEFERRABLE").toEqual({ deferrable: false });
+});
+
 test("an answered ask arms nothing", async () => {
   const d = createAskDeferral();
   await d.ask("toolu_ask", async () => ({ answers: { q: "Ithaca" } }));
@@ -89,6 +102,7 @@ test("a subagent's ask never defers, and a subagent's calls are neither guarded 
   });
   expect(options, "SUBAGENT_ASK_NOT_DEFERRABLE").toEqual({ deferrable: false });
 
+  await run(d.hooks.preToolUse, pre("toolu_ask"));
   await d.ask("toolu_ask", async () => ({ deferred: true as const }));
   await run(d.hooks.postToolBatch, batch(["toolu_ask"]));
   expect(denied(await run(d.hooks.preToolUse, pre("toolu_child", "agent-1")))).toBe(false);

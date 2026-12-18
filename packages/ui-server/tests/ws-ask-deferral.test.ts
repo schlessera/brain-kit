@@ -22,7 +22,13 @@ import { parseAskAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { createWsHandlers } from "../src/ws/connection";
 import { handleClientMessage as dispatch } from "../src/ws/dispatch";
 import { fakeClient } from "./helpers/fake-socket";
-import { closeDb, resetForTests, setBackendForTests, testHost } from "./helpers/test-host";
+import {
+  closeDb,
+  resetForTests,
+  setBackendForTests,
+  setMaxConcurrentSessions,
+  testHost,
+} from "./helpers/test-host";
 import { testAuthorization, testPrincipal } from "./helpers/principal";
 import { until as waitFor } from "../../../tests/helpers/until";
 
@@ -202,7 +208,12 @@ function graceClock() {
  * nothing), with the options the script gives, and then succeed, as a model
  * that ends its own turn after the deferred result does.
  */
-function scriptedBackend(kind: Kind, script: Array<string | null>, options?: AskOptions) {
+function scriptedBackend(
+  kind: Kind,
+  script: Array<string | null>,
+  options?: AskOptions,
+  extra: { holdAfterAsk?: Promise<void>; followUps?: string[] } = {},
+) {
   const prompts: string[] = [];
   const settlements: unknown[] = [];
   const failures: Error[] = [];
@@ -216,8 +227,15 @@ function scriptedBackend(kind: Kind, script: Array<string | null>, options?: Ask
       askUser: true,
       costReporting: true,
       concurrentSessions: true,
-      followUp: false,
+      followUp: extra.followUps !== undefined,
     },
+    ...(extra.followUps
+      ? {
+          async followUp({ prompt }: { prompt: string }) {
+            extra.followUps!.push(prompt);
+          },
+        }
+      : {}),
     listProfiles: () => [{ id: "default", label: "Default" }],
     async startTurn({ prompt, bridge, signal }) {
       const turn = prompts.push(prompt) - 1;
@@ -234,6 +252,8 @@ function scriptedBackend(kind: Kind, script: Array<string | null>, options?: Ask
         } catch (error) {
           failures.push(error as Error);
         }
+      // The model still writing its closing reply after the deferral.
+      if (turn === 0 && extra.holdAfterAsk) await extra.holdAfterAsk;
       bridge.emit({
         type: "result",
         sessionId: "s1",
@@ -268,8 +288,13 @@ const receipts = (frames: ServerMessage[]) =>
 const results = (frames: ServerMessage[]) =>
   frames.filter((f): f is Extract<ServerMessage, { type: "result" }> => f.type === "result");
 
-async function started(kind: Kind, script: Array<string | null>, options?: AskOptions) {
-  const fixture = scriptedBackend(kind, script, options);
+async function started(
+  kind: Kind,
+  script: Array<string | null>,
+  options?: AskOptions,
+  extra?: Parameters<typeof scriptedBackend>[3],
+) {
+  const fixture = scriptedBackend(kind, script, options, extra);
   setBackendForTests(fixture.backend);
   const host = testHost();
   host.askGraceMs = GRACE;
@@ -513,5 +538,69 @@ describe("a question not answered within its grace window", () => {
         prompt: LIST.prompt,
       }),
     ]);
+  });
+  test("an answer sent while the asking turn still finishes runs as its own next turn, never joined to it", async () => {
+    let release!: () => void;
+    const holdAfterAsk = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const followUps: string[] = [];
+    const f = await started("ask_user", ["req-1", null], { deferrable: true }, {
+      holdAfterAsk,
+      followUps,
+    });
+    clock.pass();
+    await waitFor(() => f.host.coordinator.awaitingAsk("req-1") !== undefined);
+    // The asking turn has not ended: its backend could take a follow-up.
+    expect(results(f.c.sent)).toEqual([]);
+    const late = await f.send(
+      answerFrame("ask_user", "req-1", {
+        submissionId: "sub-late",
+        turnId: f.request.turnId,
+        sessionId: "s1",
+      }),
+    );
+    expect(receipts(late)).toEqual([expect.objectContaining({ state: "accepted" })]);
+    expect(followUps, "NOT_JOINED_TO_THE_ASKING_TURN").toEqual([]);
+    release();
+    await waitFor(() => results(f.c.sent).length === 2);
+    expect(f.prompts).toHaveLength(2);
+    expect(f.prompts[1]).toContain("Answer to your earlier question (req-1, ask_user)");
+  });
+
+  test("an answer the chat cannot take now is refused and the question still awaits it", async () => {
+    const f = await started("ask_user", ["req-1", null], { deferrable: true });
+    clock.pass();
+    await waitFor(() => results(f.c.sent).length === 1);
+    await waitFor(() => f.host.coordinator.running.size === 0);
+    setMaxConcurrentSessions(0);
+    const refused = await f.send(
+      answerFrame("ask_user", "req-1", {
+        submissionId: "sub-late",
+        turnId: f.request.turnId,
+        sessionId: "s1",
+      }),
+    );
+    expect(receipts(refused)).toEqual([
+      expect.objectContaining({ state: "closed", reason: "refused" }),
+    ]);
+    expect(refused.some((frame) => frame.type === "error" && frame.code === "SESSION_LIMIT")).toBe(
+      true,
+    );
+    expect(f.host.coordinator.awaitingAsk("req-1"), "STILL_AWAITING").toBeDefined();
+    expect(f.host.coordinator.askOutcome("req-1"), "NOTHING_SETTLED").toBeUndefined();
+    expect(f.prompts).toHaveLength(1);
+    // Once the chat can take it, the same submission starts the turn.
+    setMaxConcurrentSessions(4);
+    const again = await f.send(
+      answerFrame("ask_user", "req-1", {
+        submissionId: "sub-late",
+        turnId: f.request.turnId,
+        sessionId: "s1",
+      }),
+    );
+    expect(receipts(again)).toEqual([expect.objectContaining({ state: "accepted" })]);
+    await waitFor(() => results(f.c.sent).length === 2);
+    expect(f.prompts).toHaveLength(2);
   });
 });

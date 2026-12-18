@@ -22,9 +22,9 @@ import type { AskDeferredResult, AskOptions } from "@schlessera/brain-ui-sdk/ser
  * and that batch's `PostToolBatch` is a sibling.
  *
  * A subagent's ask never defers: its Task call would be left without a
- * result. Hook input carries `agent_id` only inside a subagent, so the ask's
- * own `PreToolUse` says which asks are a subagent's, and a subagent's calls
- * are neither guarded nor counted as a batch of the main turn.
+ * result. Hook input carries `agent_id` only inside a subagent, so only an ask
+ * whose own main-thread `PreToolUse` was seen may defer, and a subagent's
+ * calls are neither guarded nor counted as a batch of the main turn.
  */
 export interface AskDeferral {
   /** Run one ask through the bridge with its deferrability, and note a deferral. */
@@ -37,15 +37,20 @@ export interface AskDeferral {
 }
 
 export function createAskDeferral(): AskDeferral {
-  /** Asks raised inside a subagent: they keep waiting in the turn. */
-  const subagentAsks = new Set<string>();
+  /**
+   * The main thread's calls, by the runtime's own tool_use id. Only an ask
+   * found here may defer: a subagent's ask is not, and neither is one whose
+   * request id the runtime did not supply (`askRequestId` then mints one), so
+   * the batch it ran in could not be known.
+   */
+  const mainCalls = new Set<string>();
   /** Asks of this turn that deferred. */
   const deferred = new Set<string>();
   /** `open` while the batch that deferred runs; `closed` once it finished. */
   let phase: "none" | "open" | "closed" = "none";
   return {
     async ask(requestId, call) {
-      const result = await call({ deferrable: !subagentAsks.has(requestId) });
+      const result = await call({ deferrable: mainCalls.has(requestId) });
       if (result && typeof result === "object" && "deferred" in result && result.deferred) {
         deferred.add(requestId);
         if (phase === "none") phase = "open";
@@ -55,10 +60,8 @@ export function createAskDeferral(): AskDeferral {
     hooks: {
       preToolUse: async (input) => {
         if (input.hook_event_name !== "PreToolUse") return { continue: true };
-        if (input.agent_id !== undefined) {
-          subagentAsks.add(input.tool_use_id);
-          return { continue: true };
-        }
+        if (input.agent_id !== undefined) return { continue: true };
+        mainCalls.add(input.tool_use_id);
         if (phase !== "closed") return { continue: true };
         return {
           hookSpecificOutput: {
