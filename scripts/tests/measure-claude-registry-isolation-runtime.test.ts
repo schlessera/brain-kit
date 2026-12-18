@@ -39,9 +39,10 @@ test("inside the isolation the CLI reads no registry policy through reg.exe", as
     { isolateManagedSettings: true, windowsSystem32: system32 },
   )) as unknown as { control: Run; isolated: Run };
   const { control, isolated } = outcome;
-  expect(control.calls, "CONTROL_CLI_QUERIES_THE_REGISTRY_THROUGH_REG_EXE").toEqual([
-    "query HKLM\\SOFTWARE\\Policies\\ClaudeCode /v Settings",
+  // The CLI runs both queries at once, so they are recorded in either order.
+  expect(control.calls.toSorted(), "CONTROL_CLI_QUERIES_THE_REGISTRY_THROUGH_REG_EXE").toEqual([
     "query HKCU\\SOFTWARE\\Policies\\ClaudeCode /v Settings",
+    "query HKLM\\SOFTWARE\\Policies\\ClaudeCode /v Settings",
   ]);
   expect(isolated.calls, "ISOLATED_CLI_RUNS_NO_REG_EXE").toEqual([]);
   expect(control.result, "CONTROL_CLI_PRINTS_ITS_RESULT").toMatchObject({ type: "result" });
