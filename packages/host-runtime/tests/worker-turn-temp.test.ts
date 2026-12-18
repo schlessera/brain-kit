@@ -31,6 +31,7 @@ import {
   createTurnTempPromoter,
   type TurnTempPromoterOptions,
 } from "../src/server/worker-turn-temp";
+import { registerIdentityReadRoot } from "../src/server/worker-identity-reader";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 const TURN = "5e1c7a2b-0d3f-4b8e-9a61-7c2d4e5f6a7b";
@@ -1187,6 +1188,160 @@ describe("a host's gate on promotion (#6062 review F1)", () => {
             [...c.unread],
           ]);
           expect(tree(promotedDir(f.brain)), `PROMOTION_SHORT_READ_COPIED ${c.name}`).toEqual([
+            "chart.md",
+          ]);
+        }));
+  });
+
+  // #6114: the bytes a read for the gate took are charged even when it fails after reading them: in the retained
+  // root's reader, or once the whole file is read, while its bytes are assembled or digested.
+  describe("a read for the gate that fails after reading is charged to the turn's read bound (#6114)", () => {
+    const LINKS =
+      "[raft](/tmp/brain-worker-scratch/raft.md) [chart](/tmp/brain-worker-scratch/chart.md) " +
+      "[list](/tmp/brain-worker-scratch/list.md)";
+    /** Within the 64-byte file bound; the read that fails takes its first 50 bytes, or all of it. */
+    const RAFT = "Odysseus lashes the raft at first light, and sails.\n".padEnd(60, "~");
+    const CHART = "The chart puts Calypso to the west.\n";
+    /** Room for it is left only if the raft's 50 bytes are not charged: 100 - 50 - 36 = 14 < 18 <= 100 - 36. */
+    const LIST = "Ithaca lies east.\n";
+    const cases = [
+      {
+        name: "a file shown whole",
+        cap: undefined,
+        clearsUnread: false,
+        shown: ["chart.md:36"],
+        unread: [],
+        // The retained raft's reads for the gate: its part at 0, then the one that fails.
+        retainedReads: ["raft.md@0", "raft.md@50"],
+      },
+      // Above the 32-byte cap, every file is only digested, then cleared unread.
+      {
+        name: "a file cleared unread",
+        cap: 32,
+        clearsUnread: true,
+        shown: [],
+        unread: ["chart.md"],
+        // Refused whole above the cap, before any part; then digested: its part at 0, then the one that fails.
+        retainedReads: ["raft.md@0", "raft.md@0", "raft.md@50"],
+      },
+    ] as const;
+
+    function gate(c: (typeof cases)[number], shown: string[], unread: string[]) {
+      return {
+        reason: "google_note_rule" as const,
+        ...(c.cap === undefined ? {} : { maxBytes: c.cap }),
+        async check(file: { source: string; content: Buffer }) {
+          shown.push(`${file.source.split("/").pop()}:${file.content.length}`);
+          return true;
+        },
+        ...(c.clearsUnread
+          ? {
+              async checkUnread(file: { source: string }) {
+                unread.push(file.source.split("/").pop()!);
+                return true;
+              },
+            }
+          : {}),
+      };
+    }
+
+    for (const c of cases)
+      test(`${c.name}: a retained-root read that fails after its first part is charged that part, and a later file that fits only without it is refused`, () =>
+        withFixture(async (f) => {
+          expect(
+            [RAFT.length, CHART.length, LIST.length],
+            `PROMOTION_RETAINED_SIZES ${c.name}`,
+          ).toEqual([60, 36, 18]);
+          // The raft is gone from turn temp; only the retained root's reader still holds it. It hands back its
+          // first 50 bytes, then fails, as a broker that goes away mid-file does.
+          mkdirSync(inTmp(f.tmp, "brain-worker-scratch"));
+          writeFileSync(inTmp(f.tmp, "brain-worker-scratch/chart.md"), CHART);
+          writeFileSync(inTmp(f.tmp, "brain-worker-scratch/list.md"), LIST);
+          const requests: string[] = [];
+          const reader = registerIdentityReadRoot(
+            f.tmp,
+            "temp",
+            1024,
+            <T extends object>(_operation: string, input?: object): T => {
+              const { path, maxBytes, offset, chunkBytes } = input as {
+                path: string;
+                maxBytes: number;
+                offset: number;
+                chunkBytes: number;
+              };
+              requests.push(`${path.split("/").pop()}@${offset}`);
+              if (path !== "brain-worker-scratch/raft.md") throw new Error("not retained");
+              if (RAFT.length > maxBytes) throw new Error("exceeds bound");
+              if (offset > 0) throw new Error("broker closed");
+              const part = Buffer.from(RAFT).subarray(0, Math.min(chunkBytes, 50));
+              return { data: part.toString("base64"), size: RAFT.length } as T;
+            },
+            async () => {
+              throw new Error("unused");
+            },
+          );
+          f.onCleanup(() => {
+            reader.close();
+            reader.confirmCleanup();
+          });
+          const shown: string[] = [],
+            unread: string[] = [];
+          const p = promoter(f, {
+            limits: { fileBytes: 64, turnBytes: 100 },
+            gate: gate(c, shown, unread),
+          });
+          await p.check(LINKS);
+          // The raft's 50-byte part was read for the gate before the reader failed.
+          expect(requests, `PROMOTION_RETAINED_READ_PART ${c.name}`).toEqual([...c.retainedReads]);
+          p.rewrite(LINKS);
+          expect(outcome(p.records), `PROMOTION_RETAINED_CHARGED ${c.name}`).toEqual([
+            ["raft.md", "io_error"],
+            ["chart.md", "promoted"],
+            ["list.md", "google_note_rule"],
+          ]);
+          expect([shown, unread], `PROMOTION_RETAINED_GATE_ASKED ${c.name}`).toEqual([
+            [...c.shown],
+            [...c.unread],
+          ]);
+          expect(tree(promotedDir(f.brain)), `PROMOTION_RETAINED_COPIED ${c.name}`).toEqual([
+            "chart.md",
+          ]);
+        }));
+
+    for (const c of cases)
+      test(`${c.name}: a read that fails after reading the whole file is charged it, and a later file that fits only without it is refused`, () =>
+        withFixture(async (f) => {
+          mkdirSync(inTmp(f.tmp, "brain-worker-scratch"));
+          // 50 bytes, so a whole read of it is charged exactly what the 60-byte raft above was charged.
+          writeFileSync(inTmp(f.tmp, "brain-worker-scratch/raft.md"), RAFT.slice(0, 50));
+          writeFileSync(inTmp(f.tmp, "brain-worker-scratch/chart.md"), CHART);
+          writeFileSync(inTmp(f.tmp, "brain-worker-scratch/list.md"), LIST);
+          const failed: string[] = [];
+          const shown: string[] = [],
+            unread: string[] = [];
+          const p = promoter(f, {
+            limits: { fileBytes: 64, turnBytes: 100 },
+            // As exhausted memory would, once the raft is read in full.
+            afterCheckRead: (source) => {
+              if (!source.endsWith("/raft.md")) return;
+              failed.push("raft.md");
+              throw new Error("out of memory");
+            },
+            gate: gate(c, shown, unread),
+          });
+          await p.check(LINKS);
+          p.rewrite(LINKS);
+          expect(failed, `PROMOTION_AFTER_READ_FAILED ${c.name}`).toEqual(["raft.md"]);
+          expect(outcome(p.records), `PROMOTION_AFTER_READ_CHARGED ${c.name}`).toEqual([
+            ["raft.md", "google_note_rule"],
+            ["chart.md", "promoted"],
+            ["list.md", "google_note_rule"],
+          ]);
+          expect([shown, unread], `PROMOTION_AFTER_READ_GATE_ASKED ${c.name}`).toEqual([
+            [...c.shown],
+            [...c.unread],
+          ]);
+          expect(tree(promotedDir(f.brain)), `PROMOTION_AFTER_READ_COPIED ${c.name}`).toEqual([
             "chart.md",
           ]);
         }));
