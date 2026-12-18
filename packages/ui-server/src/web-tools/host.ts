@@ -108,25 +108,34 @@ const DEFAULT_MAX_EGRESS_BYTES = 64 * 1024 * 1024;
 
 /**
  * The host config's own CIDR exceptions (`ssrf.allowRanges`), the owner's
- * choice of private ranges to reach. A malformed entry allows nothing and is
- * passed to `ignored`; the valid ones still apply (#6480).
+ * choice of private ranges to reach. Anything there that is not one valid
+ * range (a malformed string, a non-string entry, a non-array value or a
+ * non-object `ssrf`) allows nothing and is passed to `ignored`, as the trimmed
+ * string or as JSON; the valid ones still apply (#6480). Absent: none.
  */
 function hostAllowRanges(
   config: Record<string, unknown>,
   ignored?: (entry: string) => void,
 ): string[] {
+  const shown = (value: unknown) =>
+    typeof value === "string" ? value.trim() : (JSON.stringify(value) ?? String(value));
   const ssrf = config.ssrf;
-  const ranges =
-    ssrf && typeof ssrf === "object" ? (ssrf as Record<string, unknown>).allowRanges : undefined;
-  if (!Array.isArray(ranges)) return [];
-  return ranges
-    .filter((entry): entry is string => typeof entry === "string" && entry.trim() !== "")
-    .map((entry) => entry.trim())
-    .filter((entry) => {
-      if (isEgressAllowRange(entry)) return true;
-      ignored?.(entry);
-      return false;
-    });
+  if (ssrf === undefined) return [];
+  if (!ssrf || typeof ssrf !== "object" || Array.isArray(ssrf)) {
+    ignored?.(shown(ssrf));
+    return [];
+  }
+  const ranges = (ssrf as Record<string, unknown>).allowRanges;
+  if (ranges === undefined) return [];
+  if (!Array.isArray(ranges)) {
+    ignored?.(shown(ranges));
+    return [];
+  }
+  return ranges.flatMap((entry: unknown) => {
+    if (typeof entry === "string" && isEgressAllowRange(entry)) return [entry.trim()];
+    ignored?.(shown(entry));
+    return [];
+  });
 }
 
 /**

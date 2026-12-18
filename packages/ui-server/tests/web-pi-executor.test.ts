@@ -653,7 +653,7 @@ test("a blocked budget scope refuses the next provider request with the budget's
 
 test("a malformed ssrf.allowRanges entry allows nothing and is reported once; the valid range still applies and the executor runs (#6480)", async () => {
   const config = JSON.parse(readFileSync(hostConfig, "utf8"));
-  config.ssrf = { allowRanges: ["not-a-range", "10.0.0.0/99", "127.0.0.0/8"] };
+  config.ssrf = { allowRanges: ["not-a-range", 10, "10.0.0.0/99", "127.0.0.0/8"] };
   writeFileSync(hostConfig, JSON.stringify(config, null, 2));
   const ignored: string[] = [];
   const web = startBroker(piInternal, { onIgnoredAllowRange: (entry) => ignored.push(entry) });
@@ -696,5 +696,20 @@ test("a malformed ssrf.allowRanges entry allows nothing and is reported once; th
   // A second session's launch reads the same config and reports nothing new.
   expect((await call("second-session", "again", `${pagesOrigin()}/ithaca/log`)).ok).toBe(true);
   expect(executorPids().length, "a second executor session launched").toBeGreaterThan(firstSession);
-  expect(ignored, "WEB_MALFORMED_RANGE_REPORTED_ONCE").toEqual(["not-a-range", "10.0.0.0/99"]);
+  expect(ignored, "WEB_MALFORMED_RANGE_REPORTED_ONCE").toEqual([
+    "not-a-range",
+    "10",
+    "10.0.0.0/99",
+  ]);
+  // A value that is not a list of ranges allows nothing and is reported too, at the next launch.
+  config.ssrf = { allowRanges: "10.0.0.0/8" };
+  writeFileSync(hostConfig, JSON.stringify(config, null, 2));
+  await call("third-session", "string", `${pagesOrigin()}/ithaca/log`);
+  config.ssrf = ["127.0.0.0/8"];
+  writeFileSync(hostConfig, JSON.stringify(config, null, 2));
+  await call("fourth-session", "list", `${pagesOrigin()}/ithaca/log`);
+  expect(ignored.slice(3), "WEB_MALFORMED_RANGE_VALUE_REPORTED").toEqual([
+    "10.0.0.0/8",
+    '["127.0.0.0/8"]',
+  ]);
 });
