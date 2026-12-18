@@ -1,5 +1,6 @@
 /** Host-owned append snapshots and exact user-message ownership. Never mounted into a worker. */
 import type { CalendarRoster } from "../tool-contracts/google.js";
+import { DEPLOYMENT_CAPABILITIES, type DeploymentCapability } from "./deployment-capabilities.js";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -105,6 +106,11 @@ interface Snapshot {
   calendarFreeBusyGuidance?: true;
   /** The session opened with the secret capture card (#5703); one retained before it never gains it. */
   secretTools?: true;
+  /**
+   * The per-deployment capabilities the session opened with (#6503), in roster
+   * order. Absent on a session retained before them: it keeps every one.
+   */
+  capabilities?: DeploymentCapability[];
   delivered: SessionPromptFacts;
   /** Once-per-chat facts queued for the next turn and not yet acknowledged (#5715). */
   oncePending?: SessionPromptFacts;
@@ -133,6 +139,7 @@ const OWN_KEYS = new Set([
   "calendarInvitations",
   "calendarFreeBusyGuidance",
   "secretTools",
+  "capabilities",
 ]);
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -245,15 +252,29 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
     secretTools(): boolean {
       return read().secretTools === true;
     },
+    // Like the Calendar roster, kept beside the first append (#6503): which
+    // per-deployment capabilities' tools and briefs the session carries. One
+    // retained before the choice existed carries every one, as it did then.
+    capabilities(): readonly DeploymentCapability[] {
+      const kept = read().capabilities;
+      return Array.isArray(kept)
+        ? DEPLOYMENT_CAPABILITIES.filter((capability) => kept.includes(capability))
+        : DEPLOYMENT_CAPABILITIES;
+    },
     retainAppend(
       candidate: string,
       initialFacts: SessionPromptFacts = {},
       calendarTools = false,
       secretTools = false,
+      capabilities?: readonly DeploymentCapability[],
     ): string {
       const state = read();
       if (state.append === undefined) {
         state.append = candidate;
+        if (capabilities)
+          state.capabilities = DEPLOYMENT_CAPABILITIES.filter((capability) =>
+            capabilities.includes(capability),
+          );
         if (calendarTools) {
           state.calendarTools = true;
           state.calendarWrites = true;

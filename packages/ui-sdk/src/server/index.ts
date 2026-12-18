@@ -11,6 +11,7 @@ export type {
   ActivityQueryResult,
   BackendCapabilities,
   StartTurnRequest,
+  DeploymentCapability,
   AutonomousTurnOptions,
   CompletedAutonomousToolCall,
   FollowUpRequest,
@@ -33,6 +34,7 @@ export type {
   TurnTempPromotionRefusal,
 } from "./backend.js";
 export {
+  DEPLOYMENT_CAPABILITIES,
   BackendBusyError,
   BackendRequestError,
   FastOutputUnavailableError,

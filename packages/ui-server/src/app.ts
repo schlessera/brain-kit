@@ -125,6 +125,7 @@ import {
   apifyTokenSource,
   computeConfigForDbPath,
   githubToolsTokenSource,
+  configuredDeploymentCapabilities,
   googleHostEnv,
   secretsHostEnv,
   referenceCredentialValues,
@@ -1658,9 +1659,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // Hosted compute jobs outlive turns; those without remote expiry are cancelled (R7).
     disposal.own("compute", () => computeHost.close());
     // Apify (#3159): off unless the governance policy enables it; the token never leaves the host.
+    const apifyToken = apifyTokenSource();
     const apify = createApifyAuthority({
       policy: governanceApifyPolicy(config.brainPath),
-      token: apifyTokenSource(),
+      token: apifyToken,
       store: {
         read: () => getSetting<unknown>(db, APIFY_AUTHORITY_SETTING, null),
         write: (record) => settingsWrites.setSetting(APIFY_AUTHORITY_SETTING, record),
@@ -2154,6 +2156,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       turnReverts: reverts,
       workerLock,
       computeTools: computeHost,
+      // Each capability the operator set up in the server's environment (#6503):
+      // a new chat lists only these tools and briefs, and keeps them for its life.
+      configuredCapabilities: configuredDeploymentCapabilities({
+        computeKeys: computeSettings.keys,
+        apifyToken: apifyToken(),
+        githubToolsToken: githubToolsToken(),
+        googleHome: googleEnv.home,
+      }),
       identitySentinelDirectory,
       scope,
       policyProposals,

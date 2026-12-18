@@ -1,6 +1,6 @@
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { WorkerHostError } from "@schlessera/brain-host-runtime/internal";
-import { textOfParts } from "@schlessera/brain-ui-sdk/server";
+import { textOfParts, type DeploymentCapability } from "@schlessera/brain-ui-sdk/server";
 import type { HostContextMiss } from "@schlessera/brain-ui-sdk/protocol";
 import {
   closeSync,
@@ -71,8 +71,15 @@ export function claudePromptContext(
       initialFacts: Record<string, string> = {},
       calendarTools = false,
       secretTools = false,
+      capabilities?: readonly DeploymentCapability[],
     ) {
-      const retained = context.retainAppend(candidate, initialFacts, calendarTools, secretTools);
+      const retained = context.retainAppend(
+        candidate,
+        initialFacts,
+        calendarTools,
+        secretTools,
+        capabilities,
+      );
       // Record provenance before returning any append to SDK assembly. A failed
       // marker write releases no prompt; retry retains the already-saved append.
       directory(provenance.dir);
