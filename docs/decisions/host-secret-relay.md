@@ -96,7 +96,9 @@ worker's own conditional request is relayed), and response scrubbing.
   - the base64 and base64url characters that depend only on the value, at all
     three alignments.
 
-  A response header holding any of those forms is dropped.
+  A response header holding any of those forms is dropped. A worker's `Range`
+  and `If-Range` headers are dropped and a `206` is refused, so an echo cannot
+  be fetched in pieces too short to match.
 
 - **Private addresses.** The relay resolves the bound host itself. Any address
   that is loopback, private, link-local or otherwise non-public is refused,

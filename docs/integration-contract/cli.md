@@ -843,7 +843,9 @@ Relay reasons:
 - `destination_refused` (403), for a host that resolves to a non-public address
   outside the owner's `ssrf.allowRanges`, or 502 when it does not resolve;
 - `request_too_large` (413) and `upload_timeout` (408);
-- `upstream_redirected`, `upstream_unreachable` and `response_too_large` (502);
+- `upstream_redirected`, `upstream_unreachable`, `response_too_large` and
+  `response_partial` (502). The relay drops a worker's `Range` and `If-Range`
+  headers and refuses a `206`: it scrubs only whole answers;
 - `relay_busy` (503).
 
 An egress refusal carries the turn proxy's cause instead, such as

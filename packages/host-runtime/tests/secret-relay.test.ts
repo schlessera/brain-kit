@@ -476,6 +476,24 @@ describe("secret relay: threats", () => {
     }
   });
 
+  test("a ranged request is sent whole, and a partial answer is refused", async () => {
+    const full = await relayed({}, { headers: { range: "bytes=0-3", "if-range": '"argo-1"' } });
+    expect(full.status).toBe(200);
+    expect(
+      ["range", "if-range"].filter((name) => name in full.upstream[0]!.headers),
+      "RANGE_HEADERS_STRIPPED",
+    ).toEqual([]);
+    reply = () =>
+      new Response("Bear", { status: 206, headers: { "content-range": "bytes 0-3/40" } });
+    try {
+      const partial = await relayed({});
+      expect(partial.status).toBe(502);
+      expect(reason(partial.body), "PARTIAL_ANSWER_REFUSED").toBe("response_partial");
+    } finally {
+      reply = () => Response.json({ ok: true });
+    }
+  });
+
   test("a 304 to a conditional request is relayed, not refused as a redirect", async () => {
     reply = () => new Response(null, { status: 304, headers: { etag: '"argo-1"' } });
     try {

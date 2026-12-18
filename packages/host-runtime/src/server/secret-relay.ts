@@ -138,7 +138,9 @@ export interface SecretRelayRefusal {
     | "cancelled"
     | "upstream_unreachable"
     | "upstream_redirected"
-    | "response_too_large";
+    | "response_too_large"
+    /** The upstream answered with part of a resource; the relay scrubs only whole answers. */
+    | "response_partial";
   /** The turn proxy's cause for an egress refusal (`outward_not_approved`, `taint_allowlist`, ...). */
   cause?: string;
 }
@@ -260,6 +262,11 @@ function echoes(text: string, pattern: RegExp): boolean {
 }
 
 const ROUTING_HEADERS = new Set([SECRET_RELAY_NAME_HEADER, SECRET_RELAY_ORIGIN_HEADER]);
+/**
+ * Partial-content requests: an echo fetched in byte ranges comes back in
+ * pieces too short to scrub, so the relay asks only for whole answers.
+ */
+const PARTIAL_HEADERS: ReadonlySet<string> = new Set(["range", "if-range"]);
 const PLACEMENT_HEADERS: ReadonlySet<string> = new Set(
   Object.values(SECRET_PLACEMENTS).map((entry) => entry.header),
 );
@@ -543,6 +550,7 @@ export function startSecretRelay(options: SecretRelayOptions): SecretRelay {
       if (
         !RELAY_REQUEST_STRIPPED.has(lower) &&
         !ROUTING_HEADERS.has(lower) &&
+        !PARTIAL_HEADERS.has(lower) &&
         !PLACEMENT_HEADERS.has(lower)
       )
         headers.set(header, item);
@@ -617,6 +625,15 @@ export function startSecretRelay(options: SecretRelayOptions): SecretRelay {
         502,
         "upstream_redirected",
         "The upstream redirected; redirects are not followed",
+      );
+    }
+    if (response.status === 206) {
+      operation?.finish("failed", "response_partial");
+      await incoming.cancel().catch(() => {});
+      return refuse(
+        502,
+        "response_partial",
+        "The upstream answered with part of a resource; only whole answers are relayed",
       );
     }
     // Read whole, so an echo split across chunks or encoded is found.
