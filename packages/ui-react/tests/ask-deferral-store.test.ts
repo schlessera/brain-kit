@@ -279,6 +279,26 @@ describe("a late answer lost before its turn (#6497)", () => {
     });
   }
 
+  test("on another device, the started answer message leaves when the host says the question awaits again", () => {
+    deferredLive();
+    const text = askAnswerMessage("toolu_ask", { kind: "ask_user", answers: { q1: "Ithaca" } });
+    frame({
+      type: "session_queue",
+      followUps: [],
+      started: { id: "queued-answer", turnId: "turn-2", text, source: "ask_answer", queuedAt: 0 },
+    });
+    expect(answerMessages()).toHaveLength(1);
+    frame({
+      type: "ask_user_request",
+      turnId: "turn-1",
+      requestId: "toolu_ask",
+      questions: QUESTIONS,
+      awaiting: true,
+    });
+    expect(answerMessages(), "PHANTOM_ANSWER_WITHDRAWN").toEqual([]);
+    expect(exchange("toolu_ask")).toMatchObject({ awaiting: true });
+  });
+
   test("a re-sent awaiting request that crosses an answer not yet confirmed leaves that answer", () => {
     deferredLive();
     const state = useChatStore.getState();
