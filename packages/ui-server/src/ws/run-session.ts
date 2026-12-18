@@ -62,13 +62,14 @@ function leaseFor(
   authorization: AuthorizationContext,
   work: HostWork | undefined,
   lateAnswer: LateAnswer | undefined,
+  sendOrder: number,
 ): () => void {
   const release = authorization.retain();
   if (!work && !lateAnswer) return release;
   return () => {
     release();
     work?.settle("cancelled", { reason: "Removed from the session queue before it ran" });
-    lateAnswer?.lost();
+    lateAnswer?.lost(sendOrder);
   };
 }
 
@@ -235,6 +236,7 @@ async function runRetainedSession(
         slot.resolvedProvider = undefined;
         dropHandedOver(slot, current, REVOKED_REASON);
         next = dequeueRequest(turn);
+        host.coordinator.requestEnded(turn);
         continue;
       }
       next = null;
@@ -253,6 +255,7 @@ async function runRetainedSession(
         releaseActive(slot);
         dropHandedOver(slot, current, REVOKED_REASON);
         next = dequeueRequest(turn);
+        host.coordinator.requestEnded(turn);
         continue;
       }
       publishTurnStatus(
@@ -276,6 +279,8 @@ async function runRetainedSession(
       // as before; a delivery may outlive its turn.
       if (!turn.cancelled && turn.queue.length > 0) await settleDeliveries(turn);
       if (!turn.cancelled) next = dequeueRequest(turn);
+      // Its result is out: a late answer dropped meanwhile may give its question back (#6497).
+      host.coordinator.requestEnded(turn);
     }
   } catch (error) {
     // A host stop is recorded before any cancel and is never a timeout (#4565).
@@ -604,7 +609,7 @@ export async function handleChatMessage(
         ...(draftRef ? { draftRef } : {}),
         ...(work ? { work } : {}),
         ...(lateAnswer ? { lateAnswer } : {}),
-        releaseAuthorization: leaseFor(authorization, work, lateAnswer),
+        releaseAuthorization: leaseFor(authorization, work, lateAnswer, sendOrder),
         sendOrder,
       });
     }
@@ -628,7 +633,7 @@ export async function handleChatMessage(
       ...(draftRef ? { draftRef } : {}),
       ...(work ? { work } : {}),
       ...(lateAnswer ? { lateAnswer } : {}),
-      releaseAuthorization: leaseFor(authorization, work, lateAnswer),
+      releaseAuthorization: leaseFor(authorization, work, lateAnswer, sendOrder),
       sendOrder,
     });
     // Inject natively only into a turn that has not streamed its result yet,

@@ -377,12 +377,7 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
     recorder?.finish(failed.recorder, failed.recorderReason);
   } finally {
     keepStopNote(run);
-    try {
-      await teardownTurn(run, outcome);
-    } finally {
-      // Its result is out: a late answer it dropped may give its question back (#6497).
-      host.coordinator.leftBackend(turn);
-    }
+    await teardownTurn(run, outcome);
   }
   return outcome;
 }

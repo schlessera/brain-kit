@@ -82,7 +82,8 @@ export interface HostWorkSettlement {
  */
 export interface LateAnswer {
   delivered(): void;
-  lost(): void;
+  /** `sendOrder`: when the host received the message, if it was queued. */
+  lost(sendOrder?: number): void;
 }
 
 export interface QueuedFollowUp {
@@ -714,8 +715,8 @@ export class TurnCoordinator {
    * question happened meanwhile, so a lost answer cannot give it back.
    */
   readonly #answering = new Map<string, { awaiting: AwaitingAsk; ended: boolean }>();
-  /** What waits for a slot's turn to leave its backend, its result out (#6497). */
-  readonly #afterBackend = new Map<RunningTurn, Array<() => void>>();
+  /** What waits for a slot to finish the requests sent before a lost late answer (#6497). */
+  readonly #afterEarlier = new Map<RunningTurn, Array<{ order?: number; fn: () => void }>>();
   /** The last drain of each turn's interactive requests, by the turn id it ended (#3553). */
   readonly #drained = new WeakMap<RunningTurn, { turnId: string; reason: string }>();
   readonly #authorizationRegistry = new Map<AuthorizationContext, number>();
@@ -943,29 +944,44 @@ export class TurnCoordinator {
       this.#bySession.delete(turn.sessionId);
     }
     this.#running.delete(turn);
-    this.leftBackend(turn);
+    this.requestEnded(turn, true);
   }
 
   /**
-   * Run `fn` once `turn` has left its backend, its result frame out (#6497),
-   * or now when it is not in its backend.
+   * Run `fn` once `turn`'s slot has finished the request it runs now and
+   * every request it holds that the host received before `order` (#6497),
+   * each one's result out; now when no slot runs. An undefined `order` waits
+   * for the current request only; a held request without one counts as
+   * earlier.
    */
-  afterBackend(turn: RunningTurn, fn: () => void): void {
-    if (turn.backendStarted !== true || !this.#running.has(turn)) {
+  afterEarlierRequests(turn: RunningTurn | undefined, order: number | undefined, fn: () => void) {
+    if (!turn || !this.#running.has(turn)) {
       fn();
       return;
     }
-    const waiting = this.#afterBackend.get(turn);
-    if (waiting) waiting.push(fn);
-    else this.#afterBackend.set(turn, [fn]);
+    const waiting = this.#afterEarlier.get(turn);
+    if (waiting) waiting.push({ order, fn });
+    else this.#afterEarlier.set(turn, [{ order, fn }]);
   }
 
-  /** `turn` left its backend: run what waited for that, once. */
-  leftBackend(turn: RunningTurn): void {
-    const waiting = this.#afterBackend.get(turn);
+  /**
+   * `turn`'s slot finished a request: run each waiter no request sent before
+   * its order is still held for, once; every waiter when the slot `closed`.
+   */
+  requestEnded(turn: RunningTurn, closed = false): void {
+    const waiting = this.#afterEarlier.get(turn);
     if (!waiting) return;
-    this.#afterBackend.delete(turn);
-    for (const fn of waiting) {
+    const held = [turn.handingOver, ...turn.queue].filter((e) => e !== undefined);
+    const due = waiting.filter(
+      ({ order }) =>
+        closed ||
+        order === undefined ||
+        !held.some((entry) => entry.sendOrder === undefined || entry.sendOrder < order),
+    );
+    const rest = waiting.filter((w) => !due.includes(w));
+    if (rest.length) this.#afterEarlier.set(turn, rest);
+    else this.#afterEarlier.delete(turn);
+    for (const { fn } of due) {
       try {
         fn();
       } catch {
