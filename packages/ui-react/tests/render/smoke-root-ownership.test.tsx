@@ -1471,6 +1471,10 @@ describe("authentication and passkey root ownership", () => {
       view.rerender(security(b.root));
       await reply(b.matching("/auth/passkey/list")[0], keys("Beta key"));
       await reply(a.matching("/auth/passkey/register-options", "POST")[0], registrationOptions);
+      await import("@simplewebauthn/browser");
+      await act(async () => {
+        await flushPromises();
+      });
       expect(platform.ceremonies).toHaveLength(0);
       expect(view.getByText("Beta key")).toBeTruthy();
       expect(
@@ -1493,11 +1497,12 @@ describe("authentication and passkey root ownership", () => {
       await reply(a.matching("/auth/passkey/list")[0], { credentials: [] });
       fireEvent.click(view.getByRole("button", { name: "Add a passkey" }));
       await reply(a.matching("/auth/passkey/register-options", "POST")[0], registrationOptions);
-      expect(platform.ceremonies).toHaveLength(1);
+      await waitFor(() => expect(platform.ceremonies).toHaveLength(1));
       view.rerender(security(b.root));
       await reply(b.matching("/auth/passkey/list")[0], { credentials: [] });
       fireEvent.click(view.getByRole("button", { name: "Add a passkey" }));
       await reply(b.matching("/auth/passkey/register-options", "POST")[0], registrationOptions);
+      await waitFor(() => expect(platform.ceremonies).toHaveLength(2));
       await act(async () => {
         platform.ceremonies[0].resolve(credential());
         await flushPromises();
@@ -1536,6 +1541,7 @@ describe("authentication and passkey root ownership", () => {
         rpId: "example",
         allowCredentials: [],
       });
+      await waitFor(() => expect(platform.ceremonies).toHaveLength(1));
       view.rerender(login(b.root));
       await reply(b.requests[0], { passkey: true, password: true });
       fireEvent.click(view.getByRole("button", { name: "Sign in with a passkey" }));
@@ -1544,6 +1550,7 @@ describe("authentication and passkey root ownership", () => {
         rpId: "example",
         allowCredentials: [],
       });
+      await waitFor(() => expect(platform.ceremonies).toHaveLength(2));
       await act(async () => {
         platform.ceremonies[0].resolve(credential());
         await flushPromises();

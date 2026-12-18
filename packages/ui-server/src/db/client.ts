@@ -111,8 +111,9 @@ function captureMemoryTemplate(db: Database, signature: string): MemoryTemplate 
 function cloneMemoryTemplate(template: MemoryTemplate): Database {
   const db = Database.deserialize(template.mainBytes, { readonly: false, strict: false });
   db.exec("PRAGMA busy_timeout = 5000");
+  db.exec("PRAGMA journal_mode = WAL");
   db.exec("PRAGMA foreign_keys = ON");
-  db.exec("ATTACH DATABASE ':memory:' AS journal");
+  attachJournalDatabase(db, ":memory:");
   db.exec("PRAGMA journal.busy_timeout = 5000");
   db.exec("PRAGMA journal.foreign_keys = ON");
   db.transaction(() => {

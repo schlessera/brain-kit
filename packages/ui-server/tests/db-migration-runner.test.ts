@@ -527,6 +527,18 @@ describe("migration runner", () => {
         schemaOf(logged, "journal"),
       );
       expect(
+        second.query("PRAGMA journal.auto_vacuum").all(),
+        "MEMORY_TEMPLATE_JOURNAL_AUTO_VACUUM",
+      ).toEqual(logged.query("PRAGMA journal.auto_vacuum").all());
+      expect(
+        second.query("PRAGMA journal.foreign_keys").all(),
+        "MEMORY_TEMPLATE_JOURNAL_FOREIGN_KEYS",
+      ).toEqual(logged.query("PRAGMA journal.foreign_keys").all());
+      expect(
+        second.query("PRAGMA main.foreign_keys").all(),
+        "MEMORY_TEMPLATE_MAIN_FOREIGN_KEYS",
+      ).toEqual(logged.query("PRAGMA main.foreign_keys").all());
+      expect(
         second.query("SELECT * FROM journal.turn_journal_allocation").all(),
         "MEMORY_TEMPLATE_JOURNAL_SEED_ROWS",
       ).toEqual(logged.query("SELECT * FROM journal.turn_journal_allocation").all());
