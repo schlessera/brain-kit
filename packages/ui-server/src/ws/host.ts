@@ -1156,6 +1156,8 @@ export class WsHost {
     for (const retiredSessionId of retirement.identities.sessions) {
       this.trackedGrantSessions.delete(retiredSessionId);
       this.lastGrantSnapshots.delete(retiredSessionId);
+      // A deleted chat's questions are never re-sent or answered (#5691).
+      this.coordinator.endAwaitingAsks(retiredSessionId);
     }
     this.safetyHistory?.retire(
       retirement.identities.sessions,

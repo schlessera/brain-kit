@@ -2876,7 +2876,12 @@ never the question's text. Replayed history carries it as a user message with
 
 A question stays awaiting until a later ask in its chat, the end of a later
 turn there (an ordinary or queued message sent instead starts that turn), a
-dismissal (`ask_user_cancel`, recorded `cancelled`) or a handoff of its chat.
+dismissal (`ask_user_cancel`, recorded `cancelled`), a handoff of its chat or
+the chat's deletion. While the asking turn still finishes, a message sent to
+the chat waits and runs as the next turn; it never joins the asking turn,
+which refuses every tool. The grace window always ends before the turn's own
+hard limit, leaving room for the closing reply, so a question asked late in a
+turn defers rather than timing out.
 Then it ends: an answer gets `closed`/`ended`, and the card offers Send as
 message. The re-delivery above includes awaiting questions, with
 `awaiting: true` and the turn that asked as `turnId`; a client draws a replayed

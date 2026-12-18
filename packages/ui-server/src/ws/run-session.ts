@@ -632,7 +632,10 @@ export async function handleChatMessage(
       draftRef === undefined &&
       work === undefined &&
       runningTurn.work === undefined &&
-      msg.ownTurn !== true
+      msg.ownTurn !== true &&
+      // A turn whose question deferred refuses every tool: a message sent now
+      // starts the next turn instead (#5691).
+      runningTurn.deferredTurnId !== runningTurn.turnId
     ) {
       // Inject into the running turn; frames flow through its bridge. The
       // device snapshot is deliberately not forwarded: a follow-up joins a

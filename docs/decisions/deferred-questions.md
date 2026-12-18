@@ -21,7 +21,8 @@ requested.` instead of as an answer.
 **A grace window, then the next turn.** Each of the four asks (`ask_user`,
 `ask_user_list`, `ask_user_rank`, `ask_user_form`) waits up to
 `ASK_GRACE_WINDOW_MS`, two minutes (`packages/ui-sdk/src/tool-contracts/ask-deferral.ts`).
-An answer in that time returns today's payload in the same turn. Otherwise the
+An answer in that time returns today's payload in the same turn. The window
+always ends before the turn's hard limit, with room for the closing reply. Otherwise the
 ask returns the fixed `ASK_DEFERRED_PAYLOAD`, the question becomes an awaiting
 question, and its answer starts the chat's next turn.
 
@@ -68,7 +69,8 @@ apart.
 
 **How long the card stays answerable.** The awaiting question takes its answer
 until a later ask in the chat, the end of a later turn there (an ordinary or
-queued message sent instead starts that turn), a dismissal or a handoff. Then
+queued message sent instead starts that turn, never joining the turn that
+asked), a dismissal, a handoff or the chat's deletion. Then
 it ends, and its card offers Send as message as #3356 does. A handoff does
 not carry it; the drafted summary says, in fixed words, that a question stayed
 behind. The host re-sends an awaiting question on reconnect and resume,

@@ -10,6 +10,9 @@ import { askUserFormSpec } from "@schlessera/brain-ui-sdk/internal/client";
 import { withTurnScope } from "../frames.js";
 import type { BridgeContext, BridgeSlice } from "./context.js";
 
+/** The time a deferring turn keeps for the model's closing reply before its hard limit (#5691). */
+const ASK_DEFERRAL_HEADROOM_MS = 30_000;
+
 /**
  * The four ask-user kinds. They share one request-id space: a single
  * `ask_user_cancel` dismisses any of them, so an id pending as one kind must
@@ -68,13 +71,20 @@ export function createAsks(
       arm: () => {
         if (options?.deferrable !== true || ctx.work) return;
         if (!Number.isFinite(host.askGraceMs)) return;
+        // Never past the turn's own limit: the window ends early enough for
+        // the model's closing reply, so an unanswered question defers rather
+        // than ending in a timeout (#5691).
+        const remaining = turn.deadlineAt === undefined ? Infinity : turn.deadlineAt - Date.now();
+        const headroom = Math.min(ASK_DEFERRAL_HEADROOM_MS, host.turnTimeoutMs / 4);
+        const window = Math.max(0, Math.min(host.askGraceMs, remaining - headroom));
         timer = setTimeout(() => {
           timer = undefined;
           const pending = coordinator.pendingAsk(requestId);
           if (!pending || pending.entry.turn !== turn || pending.entry.turnId !== turnId) return;
           if (turn.turnId !== turnId || !coordinator.deferAsk(pending)) return;
+          turn.deferredTurnId = turnId;
           resolve({ deferred: true });
-        }, host.askGraceMs);
+        }, window);
       },
     };
   };

@@ -251,6 +251,14 @@ export interface TurnFields {
   revision?: number;
   /** When host admission started for the CURRENT turn; cleared after it ends. */
   startedAt?: number;
+  /** When the host's hard limit ends the CURRENT turn: a deferrable ask's window ends before it (#5691). */
+  deadlineAt?: number;
+  /**
+   * The turn in which an ask deferred its answer (#5691). That turn refuses
+   * every further tool call, so no message joins it natively: one sent now
+   * runs as the next turn.
+   */
+  deferredTurnId?: string;
   /** True only while the backend owns this turn; preparation cannot accept live injection. */
   backendStarted?: boolean;
   /** Principal responsible for the CURRENT turn in this session slot. */

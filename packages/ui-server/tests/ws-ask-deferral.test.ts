@@ -158,19 +158,19 @@ function ask(bridge: BackendBridge, kind: Kind, requestId: string, options?: Ask
 }
 
 /** The host's grace-window timers, held on a logical clock; every other timer runs natively. */
-function graceClock() {
+function graceClock(held: (delay: number | undefined) => boolean = (delay) => delay === GRACE) {
   const descriptors = (["setTimeout", "clearTimeout"] as const).map((name) =>
     Object.getOwnPropertyDescriptor(globalThis, name)!,
   );
   const nativeSet = globalThis.setTimeout;
   const nativeClear = globalThis.clearTimeout;
-  type Held = { fn: () => void; cleared: boolean; fired: boolean };
+  type Held = { delay: number | undefined; fn: () => void; cleared: boolean; fired: boolean };
   const registrations: Held[] = [];
   Object.defineProperty(globalThis, "setTimeout", {
     ...descriptors[0],
     value: ((fn: (...a: unknown[]) => void, delay?: number, ...args: unknown[]) => {
-      if (delay !== GRACE) return nativeSet(fn, delay, ...args);
-      const timer: Held = { fn: () => fn(...args), cleared: false, fired: false };
+      if (!held(delay)) return nativeSet(fn, delay, ...args);
+      const timer: Held = { delay, fn: () => fn(...args), cleared: false, fired: false };
       registrations.push(timer);
       return timer as unknown as ReturnType<typeof setTimeout>;
     }) as typeof setTimeout,
@@ -212,7 +212,7 @@ function scriptedBackend(
   kind: Kind,
   script: Array<string | null>,
   options?: AskOptions,
-  extra: { holdAfterAsk?: Promise<void>; followUps?: string[] } = {},
+  extra: { holdAfterAsk?: Promise<void>; followUps?: string[]; turnTimeoutMs?: number } = {},
 ) {
   const prompts: string[] = [];
   const settlements: unknown[] = [];
@@ -298,6 +298,8 @@ async function started(
   setBackendForTests(fixture.backend);
   const host = testHost();
   host.askGraceMs = GRACE;
+  // A turn limit far past the window, unless the case sets its own.
+  host.turnTimeoutMs = extra?.turnTimeoutMs ?? 2 * GRACE;
   const c = fakeClient();
   await createWsHandlers(host, testPrincipal()).onOpen({} as Event, c.ws);
   const send = async (msg: ClientMessage, principal = "test-principal") => {
@@ -545,10 +547,15 @@ describe("a question not answered within its grace window", () => {
       release = resolve;
     });
     const followUps: string[] = [];
-    const f = await started("ask_user", ["req-1", null], { deferrable: true }, {
-      holdAfterAsk,
-      followUps,
-    });
+    const f = await started(
+      "ask_user",
+      ["req-1", null],
+      { deferrable: true },
+      {
+        holdAfterAsk,
+        followUps,
+      },
+    );
     clock.pass();
     await waitFor(() => f.host.coordinator.awaitingAsk("req-1") !== undefined);
     // The asking turn has not ended: its backend could take a follow-up.
@@ -602,5 +609,88 @@ describe("a question not answered within its grace window", () => {
     expect(receipts(again)).toEqual([expect.objectContaining({ state: "accepted" })]);
     await waitFor(() => results(f.c.sent).length === 2);
     expect(f.prompts).toHaveLength(2);
+  });
+
+  test("a message sent while the asking turn still finishes runs as the next turn, never joined to it", async () => {
+    let release!: () => void;
+    const holdAfterAsk = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const followUps: string[] = [];
+    const f = await started(
+      "ask_user",
+      ["req-1", null],
+      { deferrable: true },
+      {
+        holdAfterAsk,
+        followUps,
+      },
+    );
+    clock.pass();
+    await waitFor(() => f.host.coordinator.awaitingAsk("req-1") !== undefined);
+    expect(results(f.c.sent)).toEqual([]);
+    await f.send({ type: "chat_message", text: "Sail on without me", sessionId: "s1" });
+    expect(followUps, "ORDINARY_MESSAGE_NOT_JOINED").toEqual([]);
+    release();
+    await waitFor(() => results(f.c.sent).length === 2);
+    expect(f.prompts[1]).toContain("Sail on without me");
+  });
+
+  test("a deleted chat's awaiting question is ended: never re-sent or answerable", async () => {
+    const f = await started("ask_user", ["req-1"], { deferrable: true });
+    clock.pass();
+    await waitFor(() => results(f.c.sent).length === 1);
+    f.host.chatRetired("test-principal", {
+      identities: {
+        sessions: ["s1"],
+        dialogueOwners: [],
+        conversations: [],
+        tasks: [],
+        requests: [],
+        nativeTasks: [],
+      },
+      generation: 1,
+    });
+    expect(f.host.coordinator.awaitingAsk("req-1")).toBeUndefined();
+    const again = fakeClient();
+    await createWsHandlers(f.host, testPrincipal()).onOpen({} as Event, again.ws);
+    expect(again.sent.filter((frame) => frame.type === "ask_user_request")).toEqual([]);
+    const late = await f.send(
+      answerFrame("ask_user", "req-1", { submissionId: "sub-late", turnId: f.request.turnId }),
+    );
+    expect(receipts(late)[0]).toMatchObject({ state: "closed", reason: "ended" });
+  });
+});
+
+describe("a question asked near the turn's hard limit", () => {
+  const LIMIT = 60_000;
+  let clock: ReturnType<typeof graceClock>;
+  beforeEach(() => {
+    resetForTests();
+    closeDb();
+    // Only the window: shorter than the limit, never the limit's own timer.
+    clock = graceClock((delay) => delay !== undefined && delay > 1_000 && delay < LIMIT);
+  });
+  afterEach(() => {
+    clock.restore();
+    resetForTests();
+    closeDb();
+  });
+
+  test("defers before the limit, leaving room for the closing reply, and never ends in a timeout", async () => {
+    const f = await started("ask_user", ["req-1"], { deferrable: true }, { turnTimeoutMs: LIMIT });
+    // The limit less its headroom (a quarter of a short limit), less the time
+    // the turn already ran before it asked.
+    expect(clock.registrations).toHaveLength(1);
+    const window = clock.registrations[0]!.delay!;
+    expect(window, "WINDOW_ENDS_BEFORE_THE_LIMIT").toBeLessThanOrEqual(LIMIT - LIMIT / 4);
+    expect(window, "WINDOW_NOT_SPENT_BY_STARTUP").toBeGreaterThan(LIMIT / 2);
+    clock.pass();
+    await waitFor(() => results(f.c.sent).length === 1);
+    expect(f.settlements).toEqual([{ deferred: true }]);
+    expect(results(f.c.sent)[0]).toMatchObject({ outcome: "success" });
+    expect(
+      f.c.sent.some((frame) => frame.type === "status" && frame.detail === "Turn timed out"),
+    ).toBe(false);
   });
 });
