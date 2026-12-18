@@ -883,6 +883,8 @@ test("write-only openSync is ignored while read/dynamic openSync and computed ca
     "dynamic-import.ts": 'const fs = await import("node:fs"); (await import("node:fs"))[op](p);',
     "local-table.ts":
       "const table = { a: (x: string) => x, b() {}, c: helper, ...others }; table[kind](msg);",
+    "require-table.ts": "const loaders = { load: require }; loaders[name](path);",
+    "shorthand-require-table.ts": "const loaders = { require }; loaders[name](path);",
     "read-table.ts":
       'import { readFileSync } from "node:fs"; const table = { read: readFileSync }; table[kind](p);',
   });
@@ -916,6 +918,10 @@ test("write-only openSync is ignored while read/dynamic openSync and computed ca
     'Undeclared input dynamic-import.ts: (await import("node:fs"))[op](p)',
   );
   expect(discoverInputClosure(root, ["local-table.ts"]).unresolved).toEqual([]);
+  for (const file of ["require-table.ts", "shorthand-require-table.ts"])
+    expect(discoverInputClosure(root, [file]).unresolved, file).toContain(
+      `Undeclared input ${file}: loaders[name](path)`,
+    );
   expect(discoverInputClosure(root, ["read-table.ts"]).unresolved).toContain(
     "Undeclared input read-table.ts: table[kind](p)",
   );

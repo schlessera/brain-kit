@@ -300,12 +300,12 @@ export function discoverInputClosure(
     // own files. Any entry that could name a filesystem or process binding, or
     // any other expression, keeps the table's computed calls fail-closed.
     const dispatchTables = new Set<string>();
+    const plainName = (name: string) =>
+      !aliases.has(name) && !namespaces.has(name) && !HOST_ENTRY_NAMES.has(name);
     const plainEntry = (expression: ts.Expression) =>
       ts.isArrowFunction(expression) ||
       ts.isFunctionExpression(expression) ||
-      (ts.isIdentifier(expression) &&
-        !aliases.has(expression.text) &&
-        !namespaces.has(expression.text));
+      (ts.isIdentifier(expression) && plainName(expression.text));
     for (const statement of ast.statements)
       if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const)
         for (const declaration of statement.declarationList.declarations) {
@@ -325,7 +325,7 @@ export function discoverInputClosure(
               ts.isPropertyAssignment(property)
                 ? plainEntry(property.initializer)
                 : ts.isShorthandPropertyAssignment(property)
-                  ? !aliases.has(property.name.text) && !namespaces.has(property.name.text)
+                  ? plainName(property.name.text)
                   : ts.isSpreadAssignment(property)
                     ? plainEntry(property.expression)
                     : ts.isMethodDeclaration(property),
@@ -623,6 +623,20 @@ export function closureSelects(
 }
 
 export type BrowserClosures = Record<BrowserCategory, InputClosure>;
+/** Host bindings that reach code or inputs by name; a table holding one is no dispatch table. */
+const HOST_ENTRY_NAMES = new Set([
+  "require",
+  "eval",
+  "Function",
+  "Bun",
+  "globalThis",
+  "window",
+  "self",
+  "process",
+  "module",
+  "fetch",
+]);
+
 /**
  * The `setupFiles` a Vitest config names as strings. Vitest loads them by path,
  * so no import edge reaches them; without them as entries a closure with no
