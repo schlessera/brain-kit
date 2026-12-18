@@ -10,7 +10,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import ts from "typescript";
 import {
   enterIsolation,
@@ -23,6 +23,7 @@ import {
   netDevLinks,
   REFUSED,
   WSL_PROGRAM_FILES,
+  WSL_SYSTEM32,
   type IsolatedChild,
   type IsolationDeps,
 } from "../measure/claude-runtime-isolation.ts";
@@ -71,6 +72,8 @@ interface Spawned {
   etcEntries: string[];
   managedEntries: string[];
   marker: string;
+  /** Whether the child's TMPDIR existed when it was spawned. */
+  tempStaged: boolean;
   killed: NodeJS.Signals[];
 }
 
@@ -84,7 +87,8 @@ function host(
     links?: string[] | null;
     /** The relaunched child's status; "on-signal" exits 143 only once a signal is forwarded. */
     exit?: number | "on-signal";
-    programFiles?: boolean;
+    /** The Windows-side paths that exist on this host. */
+    windows?: string[];
     alive?: (pid: number) => boolean;
   } = {},
 ) {
@@ -113,6 +117,7 @@ function host(
         etcEntries: etc ? readdirSync(etc).sort() : [],
         managedEntries: etc ? readdirSync(`${etc}/claude-code`) : [],
         marker: etc ? readFileSync(`${etc}/${ISOLATION_MARKER}`, "utf8") : "",
+        tempStaged: env.TMPDIR !== undefined && existsSync(env.TMPDIR),
         killed: [],
       };
       spawned.push(record);
@@ -142,7 +147,7 @@ function host(
     },
     exists(path) {
       asked.push(path);
-      return options.programFiles === true && path === WSL_PROGRAM_FILES;
+      return (options.windows ?? []).includes(path);
     },
   };
   /** Runs the entry; "inside" when it returned, the status it ended with otherwise. */
@@ -232,6 +237,11 @@ test("a run started outside the isolation relaunches inside bwrap and ends with 
   ]);
   expect(relaunch!.managedEntries, "PRIVATE_ETC_HAS_NO_MANAGED_SETTINGS").toEqual([]);
   expect(relaunch!.env.PATH, "RELAUNCH_KEEPS_THE_ENVIRONMENT").toBe("/usr/bin:/bin");
+  // #6117 F3: the script's temp directories go with the staged directory.
+  expect(relaunch!.env.TMPDIR, "RELAUNCH_TMPDIR_IS_BESIDE_ITS_PRIVATE_ETC").toBe(
+    join(dirname(relaunch!.etc), "tmp"),
+  );
+  expect(relaunch!.tempStaged, "RELAUNCH_TMPDIR_STAGED_BEFORE_THE_SPAWN").toBe(true);
   const [nonce, launcher] = relaunch!.marker.split("\n");
   expect(relaunch!.env[ISOLATION_ENV], "RELAUNCH_NONCE_IS_THE_MARKER").toBe(nonce);
   expect(nonce!.length, "RELAUNCH_NONCE_IS_NOT_EMPTY").toBeGreaterThan(0);
@@ -243,6 +253,7 @@ test("a run started outside the isolation relaunches inside bwrap and ends with 
   expect(relaunch!.cwd, "RELAUNCH_RUNS_IN_THE_CALLER_CWD").toBe("/srv/ithaca");
   expect(status, "HAND_RUN_ENDS_WITH_THE_ISOLATED_STATUS").toBe(3);
   expect(existsSync(relaunch!.etc), "PRIVATE_ETC_REMOVED_AFTER_THE_RUN").toBe(false);
+  expect(existsSync(relaunch!.env.TMPDIR!), "RELAUNCH_TMPDIR_REMOVED_AFTER_THE_RUN").toBe(false);
   expect(run.handlers.size, "SIGNAL_FORWARDING_ENDS_WITH_THE_RUN").toBe(0);
 });
 
@@ -288,22 +299,26 @@ test("a launcher that cannot read its own network namespace refuses before it sp
   expect(run.spawned, "UNREAD_LAUNCHER_NAMESPACE_SPAWNS_NOTHING").toEqual([]);
 });
 
-test("under WSL the Windows-side policy directory's parent is masked inside, and nothing else is asked", async () => {
-  const wsl = host({ programFiles: true });
-  await wsl.enter();
-  // The relaunch's guard requires the mask it asked for (#6107 review F8).
-  expect(wsl.logs, "WSL_RELAUNCH_REFUSES_NOTHING").toEqual([]);
-  expect(wsl.spawned, "WSL_RUN_SPAWNS_ONE_RELAUNCH").toHaveLength(1);
-  expect(wsl.spawned[0]!.argv, "WSL_POLICY_PARENT_IS_MASKED").toEqual(
-    isolation(wsl.spawned[0]!.etc, [WSL_PROGRAM_FILES]),
-  );
-  expect(wsl.asked, "ONLY_THE_PARENT_IS_ASKED").toEqual([WSL_PROGRAM_FILES]);
-  const linux = host({ programFiles: false });
-  await linux.enter();
-  expect(linux.spawned[0]!.argv, "NO_MASK_WITHOUT_THE_WINDOWS_SIDE").toEqual(
-    isolation(linux.spawned[0]!.etc),
-  );
-});
+test.each([
+  ["both Windows-side paths", [WSL_PROGRAM_FILES, WSL_SYSTEM32]],
+  ["only the policy directory's parent", [WSL_PROGRAM_FILES]],
+  // #6117 F1: the CLI reads registry policy by running reg.exe from here.
+  ["only reg.exe's directory", [WSL_SYSTEM32]],
+  ["neither, off WSL", []],
+] as const)(
+  "under WSL each Windows-side policy path that exists is masked inside, and nothing else is asked: %s",
+  async (_name, windows) => {
+    const run = host({ windows: [...windows] });
+    await run.enter();
+    // The relaunch's guard requires the masks it asked for (#6107 review F8).
+    expect(run.logs, "WSL_RELAUNCH_REFUSES_NOTHING").toEqual([]);
+    expect(run.spawned, "WSL_RUN_SPAWNS_ONE_RELAUNCH").toHaveLength(1);
+    expect(run.spawned[0]!.argv, "EVERY_EXISTING_POLICY_PATH_IS_MASKED").toEqual(
+      isolation(run.spawned[0]!.etc, [...windows]),
+    );
+    expect(run.asked, "ONLY_THE_POLICY_PATHS_ARE_ASKED").toEqual([WSL_PROGRAM_FILES, WSL_SYSTEM32]);
+  },
+);
 
 test("a stopping signal is forwarded to the child, and the private /etc goes once it has exited", async () => {
   const run = host({ exit: "on-signal" });
@@ -315,6 +330,7 @@ test("a stopping signal is forwarded to the child, and the private /etc goes onc
   expect(await pending, "SIGNALLED_RUN_ENDS_WITH_THE_CHILD_STATUS").toBe(143);
   expect(relaunch!.killed, "SIGNAL_FORWARDED_TO_THE_CHILD").toEqual(["SIGTERM"]);
   expect(existsSync(relaunch!.etc), "PRIVATE_ETC_REMOVED_AFTER_A_SIGNAL").toBe(false);
+  expect(existsSync(relaunch!.env.TMPDIR!), "RELAUNCH_TMPDIR_REMOVED_AFTER_A_SIGNAL").toBe(false);
   expect(run.handlers.size, "SIGNAL_FORWARDING_ENDS_WITH_THE_RUN").toBe(0);
 });
 
@@ -342,9 +358,14 @@ const after = (...extra: string[]) => [...BUILT.slice(0, PROC), ...extra, ...BUI
 /** BUILT with the WSL mask, then `extra` options. */
 const masked = (...extra: string[]) => after("--tmpfs", WSL_PROGRAM_FILES, ...extra);
 const POLICY = `${WSL_PROGRAM_FILES}/ClaudeCode`;
+/** BUILT with both WSL masks, then `extra` options. */
+const bothMasked = (...extra: string[]) =>
+  after("--tmpfs", WSL_PROGRAM_FILES, "--tmpfs", WSL_SYSTEM32, ...extra);
+const REG_EXE = `${WSL_SYSTEM32}/reg.exe`;
 test.each([
   ["the built argv", BUILT, null],
   ["the built argv with the WSL mask", after("--tmpfs", WSL_PROGRAM_FILES), null],
+  ["the built argv with both WSL masks", bothMasked(), null],
   ["a wrapper ahead of bwrap", ["/usr/bin/env", ...BUILT], "its command does not start bwrap"],
   [
     "no network namespace",
@@ -482,6 +503,17 @@ test.each([
     masked("--tmpfs", `${WSL_PROGRAM_FILES} (x86)`),
     null,
   ],
+  // #6117 F1: once laid, the mask over reg.exe's directory stays in effect too.
+  [
+    "reg.exe bound back under its directory's mask",
+    bothMasked("--ro-bind", "/srv/ithaca/reg.exe", REG_EXE),
+    `its command mounts ${REG_EXE} after masking ${WSL_SYSTEM32}`,
+  ],
+  [
+    "the Windows directory bound back over reg.exe's mask",
+    bothMasked("--bind", "/mnt/c/Windows", "/mnt/c/Windows"),
+    `its command mounts /mnt/c/Windows after masking ${WSL_SYSTEM32}`,
+  ],
 ] as const)("the relaunch guard on %s", (_name, argv, problem) => {
   expect(isolationArgvProblem(argv), "RELAUNCH_GUARD").toBe(problem);
 });
@@ -495,6 +527,11 @@ test("a relaunch that must mask the Windows side is refused without its mask", (
     "ONLY_AN_EMPTY_TMPFS_MASKS",
   ).toBe(`its command does not mask ${WSL_PROGRAM_FILES}`);
   expect(isolationArgvProblem(masked(), [WSL_PROGRAM_FILES]), "LAID_MASK_PASSES").toBeNull();
+  const both = [WSL_PROGRAM_FILES, WSL_SYSTEM32];
+  expect(isolationArgvProblem(masked(), both), "MISSING_REG_EXE_MASK_REFUSED").toBe(
+    `its command does not mask ${WSL_SYSTEM32}`,
+  );
+  expect(isolationArgvProblem(bothMasked(), both), "BOTH_LAID_MASKS_PASS").toBeNull();
 });
 
 test("the built argv ends its options with -- so the command is never read as one", () => {
