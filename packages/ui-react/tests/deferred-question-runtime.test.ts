@@ -64,6 +64,8 @@ const QUESTIONS = [
     ],
   },
 ];
+/** A message whose turn keeps working until it is stopped. */
+const HOLD = "Hold the ship while I think.";
 /** The host's grace window for every ask in this suite. */
 const GRACE_MS = 400;
 
@@ -127,8 +129,27 @@ beforeAll(async () => {
     listProfiles: () => [{ id: "deferred-scripted", label: "Local fixture" }],
     listSessions: async () => [],
     getHistory: async (sessionId) => histories.get(sessionId) ?? [],
-    async startTurn({ prompt, bridge, sessionId: resumed }) {
+    async startTurn({ prompt, bridge, sessionId: resumed, signal }) {
       prompts.push(prompt);
+      if (prompt.includes(HOLD)) {
+        // A later turn of the chat, still working until the owner stops it (#6497).
+        const sessionId = resumed!;
+        bridge.emit({ type: "session_info", sessionId, isNew: false });
+        bridge.emit({ type: "text_delta", sessionId, text: "Checking the rigging." });
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) resolve();
+          else signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        bridge.emit({
+          type: "result",
+          sessionId,
+          outcome: "cancelled",
+          durationMs: 0,
+          numTurns: 1,
+          isError: false,
+        });
+        return;
+      }
       const answer = parseAskAnswerMessage(prompt.slice(Math.max(0, prompt.indexOf("Answer to"))));
       if (answer) {
         // The late answer: an ordinary new turn in the same session.
@@ -353,4 +374,65 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
       }
     }, 120_000);
   }
+  test("an answer queued behind a turn the owner stops leaves the card awaiting again, and a second answer starts one turn (#6497)", async () => {
+    const { context, up } = await newContext(390);
+    try {
+      const page = await openPage(context, "light");
+      const composer = page.locator("textarea.bk-composer");
+      const send = async (text: string) => {
+        await composer.fill(text);
+        await page.waitForFunction(() => {
+          const button = document.querySelector<HTMLElement>('[role="button"][aria-label="Send"]');
+          return button !== null && button.getAttribute("aria-disabled") !== "true";
+        });
+        await composer.press("Enter");
+      };
+      await send("Ask me where to sail");
+      const awaiting = page.locator("[data-ask-awaiting]");
+      await awaiting.waitFor({ timeout: 30_000 });
+      await page.waitForFunction(() =>
+        document.body.textContent?.includes("I will wait for your answer."),
+      );
+      const requestId = [...settlements.keys()].at(-1)!;
+
+      // A later turn is still working when the answer comes: the answer queues behind it.
+      const turnsBefore = prompts.length;
+      await send(HOLD);
+      await page.waitForFunction(() =>
+        document.body.textContent?.includes("Checking the rigging."),
+      );
+      expect(await awaiting.count(), "STILL_AWAITING_WHILE_THAT_TURN_RUNS").toBe(1);
+      await page.getByRole("radio", { name: /Ithaca/ }).click();
+      await page.getByRole("button", { name: "Submit", exact: true }).click();
+      await page.waitForFunction(() => document.querySelector("[data-ask-awaiting]") === null);
+
+      // The owner stops that turn; the queued answer is dropped with it.
+      await page.locator('[role="button"][aria-label="Stop generating"]').click();
+      await awaiting.waitFor({ timeout: 30_000 });
+      expect(await awaiting.textContent(), "CARD_SAYS_IT_AWAITS").toContain(
+        "Waiting for your answer",
+      );
+      expect(await page.locator("[data-ask-ended]").count(), "NOT_DRAWN_AS_ENDED").toBe(0);
+      expect(prompts.length - turnsBefore, "ANSWER_NEVER_RAN").toBe(1);
+
+      // The lost pick is still chosen: Submit sends it again, and it starts exactly one turn.
+      expect(
+        await page.getByRole("radio", { name: /Ithaca/ }).getAttribute("aria-checked"),
+        "LOST_PICK_KEPT",
+      ).toBe("true");
+      await page.getByRole("button", { name: "Submit", exact: true }).click();
+      await page.waitForFunction(() => document.body.textContent?.includes("Ithaca it is."));
+      expect(prompts.length - turnsBefore, "ONE_ANSWER_ONE_TURN").toBe(2);
+      expect(
+        parseAskAnswerMessage(prompts.at(-1)!.slice(prompts.at(-1)!.indexOf("Answer to"))),
+      ).toEqual({ requestId, body: { kind: "ask_user", answers: { q1: "Ithaca" } } });
+      expect(
+        up.filter((f) => f.type === "ask_user_response").map((f) => f.requestId),
+        "TWO_ANSWER_FRAMES",
+      ).toEqual([requestId, requestId]);
+      expect(await awaiting.count()).toBe(0);
+    } finally {
+      await context.close();
+    }
+  }, 120_000);
 });

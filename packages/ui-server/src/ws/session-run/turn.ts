@@ -272,6 +272,8 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
     await prepareRelayedEgress(run, bridge, budget);
     held.enteredBackend = true;
     turn.backendStarted = true;
+    // From here the model may read it: a late answer stays answered (#6497).
+    run.current.lateAnswer?.delivered();
     lifecycle?.mark("backendInvokedAt");
     try {
       await backend.startTurn(turnRequest(run, prompt, bridge));
@@ -375,7 +377,12 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
     recorder?.finish(failed.recorder, failed.recorderReason);
   } finally {
     keepStopNote(run);
-    await teardownTurn(run, outcome);
+    try {
+      await teardownTurn(run, outcome);
+    } finally {
+      // Its result is out: a late answer it dropped may give its question back (#6497).
+      host.coordinator.leftBackend(turn);
+    }
   }
   return outcome;
 }

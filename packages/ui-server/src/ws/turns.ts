@@ -73,9 +73,23 @@ export interface HostWorkSettlement {
   googleChat?: boolean;
 }
 
+/**
+ * The late answer to a deferred question a message carries (#5691, #6497).
+ * Admission is not the end of its path: it is `delivered` once its turn
+ * reaches the backend, and `lost` when it leaves without reaching it (dropped
+ * from the queue, or its run refused first), which gives the question back.
+ * Every exit after `delivered` is a no-op.
+ */
+export interface LateAnswer {
+  delivered(): void;
+  lost(): void;
+}
+
 export interface QueuedFollowUp {
   /** Host-orchestrated work this entry carries; absent for client messages. */
   work?: HostWork;
+  /** The late answer this message carries (#6497); absent for any other message. */
+  lateAnswer?: LateAnswer;
   principalId: string;
   authorization: AuthorizationContext;
   text: string;
@@ -694,6 +708,14 @@ export class TurnCoordinator {
   readonly #askOutcomes = new Map<string, AskOutcome>();
   /** Questions that deferred their answer to the next turn (#5691), oldest first. */
   readonly #awaiting = new Map<string, AwaitingAsk>();
+  /**
+   * Awaiting questions whose late answer the chat took and has not yet handed
+   * to the backend (#6497), and whether something that ends an awaiting
+   * question happened meanwhile, so a lost answer cannot give it back.
+   */
+  readonly #answering = new Map<string, { awaiting: AwaitingAsk; ended: boolean }>();
+  /** What waits for a slot's turn to leave its backend, its result out (#6497). */
+  readonly #afterBackend = new Map<RunningTurn, Array<() => void>>();
   /** The last drain of each turn's interactive requests, by the turn id it ended (#3553). */
   readonly #drained = new WeakMap<RunningTurn, { turnId: string; reason: string }>();
   readonly #authorizationRegistry = new Map<AuthorizationContext, number>();
@@ -921,6 +943,35 @@ export class TurnCoordinator {
       this.#bySession.delete(turn.sessionId);
     }
     this.#running.delete(turn);
+    this.leftBackend(turn);
+  }
+
+  /**
+   * Run `fn` once `turn` has left its backend, its result frame out (#6497),
+   * or now when it is not in its backend.
+   */
+  afterBackend(turn: RunningTurn, fn: () => void): void {
+    if (turn.backendStarted !== true || !this.#running.has(turn)) {
+      fn();
+      return;
+    }
+    const waiting = this.#afterBackend.get(turn);
+    if (waiting) waiting.push(fn);
+    else this.#afterBackend.set(turn, [fn]);
+  }
+
+  /** `turn` left its backend: run what waited for that, once. */
+  leftBackend(turn: RunningTurn): void {
+    const waiting = this.#afterBackend.get(turn);
+    if (!waiting) return;
+    this.#afterBackend.delete(turn);
+    for (const fn of waiting) {
+      try {
+        fn();
+      } catch {
+        /* One waiter's failure never strands the others. */
+      }
+    }
   }
 
   /** Record whether a session's newest acceptance was stored, ordering its recovery (#964). */
@@ -1103,14 +1154,27 @@ export class TurnCoordinator {
    * deferred, and record them closed as ended: an answer sent to one later
    * gets `closed`/`ended`, and its card offers Send as message (#3356).
    * Returns the request ids it ended.
+   *
+   * A question whose late answer the chat already took is ended too, unless
+   * `keepAnswered`: if that answer is then lost before its turn, the question
+   * does not come back (#6497). The end of a turn passes `keepAnswered`, since
+   * every turn that ends before an answer's own turn was sent before it.
    */
-  endAwaitingAsks(sessionId: string, keepTurnId?: string, now = Date.now()): string[] {
+  endAwaitingAsks(
+    sessionId: string,
+    keepTurnId?: string,
+    { keepAnswered = false, now = Date.now() }: { keepAnswered?: boolean; now?: number } = {},
+  ): string[] {
     const ended: string[] = [];
     for (const [id, awaiting] of this.#awaiting) {
       if (awaiting.sessionId !== sessionId || awaiting.turnId === keepTurnId) continue;
       this.endAwaiting(id, awaiting, "ended", now);
       ended.push(id);
     }
+    if (!keepAnswered)
+      for (const answering of this.#answering.values())
+        if (answering.awaiting.sessionId === sessionId && answering.awaiting.turnId !== keepTurnId)
+          answering.ended = true;
     return ended;
   }
 
@@ -1130,6 +1194,7 @@ export class TurnCoordinator {
   ): void {
     const { requestId } = awaiting.ask.entry;
     if (this.#awaiting.get(requestId) === awaiting) this.#awaiting.delete(requestId);
+    this.#answering.set(requestId, { awaiting, ended: false });
     this.recordAskOutcome({
       requestId,
       sessionId: awaiting.sessionId,
@@ -1149,9 +1214,43 @@ export class TurnCoordinator {
    */
   reinstateAwaitingAsk(awaiting: AwaitingAsk): void {
     const { requestId } = awaiting.ask.entry;
+    if (this.#answering.get(requestId)?.awaiting === awaiting) this.#answering.delete(requestId);
     if (this.#awaiting.has(requestId)) return;
     this.#askOutcomes.delete(requestId);
     this.#awaiting.set(requestId, awaiting);
+  }
+
+  /** The late answer to `awaiting` reached the backend (#6497): it stays settled. */
+  lateAnswerDelivered(awaiting: AwaitingAsk): void {
+    const { requestId } = awaiting.ask.entry;
+    if (this.#answering.get(requestId)?.awaiting === awaiting) this.#answering.delete(requestId);
+  }
+
+  /**
+   * The late answer to `awaiting` left without reaching the backend (#6497):
+   * the question awaits again, its outcome forgotten so the same submission
+   * may be sent again, or, if something ended it meanwhile, it is recorded
+   * closed as ended. Undefined when the answer is not in flight.
+   */
+  lateAnswerLost(awaiting: AwaitingAsk, now = Date.now()): "reinstated" | "ended" | undefined {
+    const { requestId } = awaiting.ask.entry;
+    const answering = this.#answering.get(requestId);
+    if (answering?.awaiting !== awaiting) return undefined;
+    this.#answering.delete(requestId);
+    if (answering.ended) {
+      this.recordAskOutcome({
+        requestId,
+        sessionId: awaiting.sessionId,
+        turnId: awaiting.turnId,
+        turnPrincipalId: awaiting.turnPrincipalId,
+        state: "closed",
+        reason: "ended",
+        at: now,
+      });
+      return "ended";
+    }
+    this.reinstateAwaitingAsk(awaiting);
+    return "reinstated";
   }
 
   private endAwaiting(

@@ -212,7 +212,13 @@ function scriptedBackend(
   kind: Kind,
   script: Array<string | null>,
   options?: AskOptions,
-  extra: { holdAfterAsk?: Promise<void>; followUps?: string[]; turnTimeoutMs?: number } = {},
+  extra: {
+    holdAfterAsk?: Promise<void>;
+    followUps?: string[];
+    turnTimeoutMs?: number;
+    /** Turns (by index) that keep running until released or stopped. */
+    hold?: Record<number, Promise<void>>;
+  } = {},
 ) {
   const prompts: string[] = [];
   const settlements: unknown[] = [];
@@ -254,6 +260,13 @@ function scriptedBackend(
         }
       // The model still writing its closing reply after the deferral.
       if (turn === 0 && extra.holdAfterAsk) await extra.holdAfterAsk;
+      // A turn still working: until it is released, or the owner stops it.
+      const held = extra.hold?.[turn];
+      if (held)
+        await Promise.race([
+          held,
+          new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve())),
+        ]);
       bridge.emit({
         type: "result",
         sessionId: "s1",
@@ -671,6 +684,193 @@ describe("a question not answered within its grace window", () => {
       answerFrame("ask_user", "req-1", { submissionId: "sub-late", turnId: f.request.turnId }),
     );
     expect(receipts(late)[0]).toMatchObject({ state: "closed", reason: "ended" });
+  });
+});
+
+describe("a late answer lost after the chat took it (#6497)", () => {
+  let clock: ReturnType<typeof graceClock>;
+  beforeEach(() => {
+    resetForTests();
+    closeDb();
+    clock = graceClock();
+  });
+  afterEach(() => {
+    clock.restore();
+    resetForTests();
+    closeDb();
+  });
+
+  /** A deferred question, and a later turn of the chat still running when the answer comes. */
+  async function answerBehindRunningTurn(extra: { release?: Promise<void> } = {}) {
+    const f = await started(
+      "ask_user",
+      ["req-1", null, null],
+      { deferrable: true },
+      {
+        hold: { 1: extra.release ?? new Promise<void>(() => {}) },
+      },
+    );
+    clock.pass();
+    await waitFor(() => results(f.c.sent).length === 1);
+    await waitFor(() => f.host.coordinator.running.size === 0);
+    await f.send({ type: "chat_message", text: "Check the rigging first", sessionId: "s1" });
+    await waitFor(() => f.prompts.length === 2);
+    // That turn has not ended, so the question still takes its answer.
+    expect(f.host.coordinator.awaitingAsk("req-1")).toBeDefined();
+    return f;
+  }
+  const lateAnswer = (f: Awaited<ReturnType<typeof started>>, submissionId = "sub-late") =>
+    answerFrame("ask_user", "req-1", { submissionId, turnId: f.request.turnId, sessionId: "s1" });
+  const awaitingFrames = (frames: ServerMessage[]) =>
+    frames.filter(
+      (frame) =>
+        frame.type === "ask_user_request" &&
+        (frame as { awaiting?: boolean }).awaiting === true &&
+        frame.requestId === "req-1",
+    );
+
+  test("queued behind a running turn and dropped by Stop, it leaves the question answerable, and the card is told after that turn's end", async () => {
+    const f = await answerBehindRunningTurn();
+    const queued = await f.send(lateAnswer(f));
+    expect(receipts(queued)).toEqual([expect.objectContaining({ state: "accepted" })]);
+    expect(f.host.coordinator.awaitingAsk("req-1"), "SETTLED_WHILE_QUEUED").toBeUndefined();
+
+    const before = f.c.sent.length;
+    await f.send({ type: "cancel", sessionId: "s1" });
+    await waitFor(() => f.host.coordinator.running.size === 0);
+    await waitFor(() => awaitingFrames(f.c.sent.slice(before)).length === 1);
+    expect(f.prompts, "ANSWER_NEVER_REACHED_THE_BACKEND").toHaveLength(2);
+    expect(f.host.coordinator.awaitingAsk("req-1"), "QUESTION_AWAITS_AGAIN").toMatchObject({
+      sessionId: "s1",
+      turnId: f.request.turnId,
+    });
+    // The card hears it after the stopped turn's result, which ends other awaiting cards.
+    const after = f.c.sent.slice(before);
+    const stoppedResult = after.findIndex((frame) => frame.type === "result");
+    expect(stoppedResult, "STOPPED_TURN_RESULT_SENT").toBeGreaterThanOrEqual(0);
+    expect(
+      after.indexOf(awaitingFrames(after)[0]!),
+      "REINSTATED_AFTER_STOPPED_TURN_RESULT",
+    ).toBeGreaterThan(stoppedResult);
+    expect(awaitingFrames(after)[0]).toMatchObject({ turnId: f.request.turnId, sessionId: "s1" });
+
+    // The same submission is taken again, and starts exactly one turn.
+    const again = await f.send(lateAnswer(f));
+    expect(receipts(again)).toEqual([expect.objectContaining({ state: "accepted" })]);
+    await waitFor(() => f.prompts.length === 3);
+    expect(f.prompts[2]).toContain("Answer to your earlier question (req-1, ask_user)");
+    await waitFor(() => f.host.coordinator.running.size === 0);
+    expect(f.host.coordinator.awaitingAsk("req-1")).toBeUndefined();
+    await Bun.sleep(20);
+    expect(f.prompts, "ONE_ANSWER_ONE_TURN").toHaveLength(3);
+  });
+
+  test("whose run is refused before the backend because its sender was revoked, it leaves the question answerable", async () => {
+    let release!: () => void;
+    const f = await answerBehindRunningTurn({
+      release: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    });
+    const sender = testAuthorization("test-principal");
+    const before = f.c.sent.length;
+    await dispatch(f.host, f.c.ws, lateAnswer(f), {
+      principal: testPrincipal("test-principal"),
+      authorization: sender,
+    });
+    expect(receipts(f.c.sent.slice(before))).toEqual([
+      expect.objectContaining({ state: "accepted" }),
+    ]);
+    // Revoked after admission: its run is refused when it is bound.
+    sender.valid = false;
+    release();
+    await waitFor(() => f.host.coordinator.running.size === 0);
+    await waitFor(() => awaitingFrames(f.c.sent.slice(before)).length === 1);
+    expect(f.prompts, "ANSWER_NEVER_REACHED_THE_BACKEND").toHaveLength(2);
+    expect(f.host.coordinator.awaitingAsk("req-1"), "QUESTION_AWAITS_AGAIN").toBeDefined();
+    // A signed-in sender of the account answers it again.
+    const again = await f.send(lateAnswer(f, "sub-again"));
+    expect(receipts(again)).toEqual([expect.objectContaining({ state: "accepted" })]);
+    await waitFor(() => f.prompts.length === 3);
+    expect(f.prompts[2]).toContain("Answer to your earlier question (req-1, ask_user)");
+  });
+
+  test("whose own run fails in routing, before the backend, it leaves the question answerable", async () => {
+    const f = await started("ask_user", ["req-1", null], { deferrable: true });
+    clock.pass();
+    await waitFor(() => results(f.c.sent).length === 1);
+    await waitFor(() => f.host.coordinator.running.size === 0);
+    const catalog = f.host.catalog as { getStoredOutputSpeed?: (sessionId: string) => unknown };
+    const read = catalog.getStoredOutputSpeed;
+    catalog.getStoredOutputSpeed = () => {
+      throw new Error("The chat's stored speed could not be read.");
+    };
+    try {
+      const before = f.c.sent.length;
+      const sent = await f.send(lateAnswer(f));
+      expect(receipts(sent)).toEqual([expect.objectContaining({ state: "accepted" })]);
+      await waitFor(() => awaitingFrames(f.c.sent.slice(before)).length === 1);
+      expect(
+        f.c.sent.some((frame) => frame.type === "error" && frame.code === "BACKEND_ERROR"),
+      ).toBe(true);
+      expect(f.prompts, "ANSWER_NEVER_REACHED_THE_BACKEND").toHaveLength(1);
+      expect(f.host.coordinator.awaitingAsk("req-1"), "QUESTION_AWAITS_AGAIN").toBeDefined();
+    } finally {
+      catalog.getStoredOutputSpeed = read;
+    }
+    const again = await f.send(lateAnswer(f));
+    expect(receipts(again)).toEqual([expect.objectContaining({ state: "accepted" })]);
+    await waitFor(() => f.prompts.length === 2);
+  });
+
+  test("ended meanwhile, it is not given back: the sender is told the question ended", async () => {
+    const f = await answerBehindRunningTurn();
+    const queued = await f.send(lateAnswer(f));
+    expect(receipts(queued)).toEqual([expect.objectContaining({ state: "accepted" })]);
+    // A handoff of the chat ends its awaiting questions, the answered one too.
+    f.host.coordinator.endAwaitingAsks("s1");
+    const before = f.c.sent.length;
+    await f.send({ type: "cancel", sessionId: "s1" });
+    await waitFor(() => f.host.coordinator.running.size === 0);
+    await waitFor(() => receipts(f.c.sent.slice(before)).length === 1);
+    expect(receipts(f.c.sent.slice(before))).toEqual([
+      expect.objectContaining({
+        state: "closed",
+        reason: "ended",
+        requestId: "req-1",
+        submissionId: "sub-late",
+        turnId: f.request.turnId,
+      }),
+    ]);
+    expect(awaitingFrames(f.c.sent.slice(before)), "NOT_GIVEN_BACK").toEqual([]);
+    expect(f.host.coordinator.awaitingAsk("req-1")).toBeUndefined();
+    const again = await f.send(lateAnswer(f));
+    expect(receipts(again)[0]).toMatchObject({ state: "closed", reason: "ended" });
+    expect(f.prompts).toHaveLength(2);
+  });
+
+  test("once its turn reached the backend, a Stop leaves it answered", async () => {
+    const f = await started(
+      "ask_user",
+      ["req-1", null],
+      { deferrable: true },
+      {
+        hold: { 1: new Promise<void>(() => {}) },
+      },
+    );
+    clock.pass();
+    await waitFor(() => results(f.c.sent).length === 1);
+    await waitFor(() => f.host.coordinator.running.size === 0);
+    await f.send(lateAnswer(f));
+    await waitFor(() => f.prompts.length === 2);
+    const before = f.c.sent.length;
+    await f.send({ type: "cancel", sessionId: "s1" });
+    await waitFor(() => f.host.coordinator.running.size === 0);
+    await Bun.sleep(20);
+    expect(awaitingFrames(f.c.sent.slice(before)), "NOT_GIVEN_BACK").toEqual([]);
+    expect(f.host.coordinator.awaitingAsk("req-1")).toBeUndefined();
+    expect(receipts(await f.send(lateAnswer(f)))[0]).toMatchObject({ state: "accepted" });
+    expect(f.prompts).toHaveLength(2);
   });
 });
 

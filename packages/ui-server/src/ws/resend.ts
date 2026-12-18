@@ -6,7 +6,7 @@ import {
 import { SECRET_CAPTURE_CAPABILITY } from "@schlessera/brain-ui-sdk/protocol";
 import { approvalRequestFrame, withTurnScope } from "./frames.js";
 import type { WSContext } from "./clients.js";
-import type { PendingApproval } from "./turns.js";
+import type { AwaitingAsk, PendingApproval } from "./turns.js";
 import type { WsHost } from "./host.js";
 import { failureClass } from "./session-run/outcome.js";
 
@@ -237,27 +237,31 @@ export function resendPendingAsks(
       ),
     );
   }
-  // Questions that deferred their answer (#5691), marked so the card reads as
-  // awaiting an answer rather than ended, bound to the turn that asked.
+  // Questions that deferred their answer (#5691).
   for (const awaiting of coordinator.awaitingAsks()) {
     if (sessionId !== undefined && awaiting.sessionId !== sessionId) continue;
     if (!mine(awaiting.turnPrincipalId)) continue;
-    const { ask } = awaiting;
-    const scope = {
-      sessionId: awaiting.sessionId,
-      turnId: awaiting.turnId,
-      awaiting: true as const,
-    };
-    const { requestId } = ask.entry;
-    host.sendMessage(
-      ws,
-      ask.kind === "ask_user"
-        ? { type: "ask_user_request", requestId, questions: ask.entry.questions, ...scope }
-        : ask.kind === "ask_user_list"
-          ? { type: "ask_user_list_request", requestId, ...ask.entry.request, ...scope }
-          : ask.kind === "ask_user_rank"
-            ? { type: "ask_user_rank_request", requestId, ...ask.entry.request, ...scope }
-            : { type: "ask_user_form_request", requestId, ...ask.entry.request, ...scope },
-    );
+    host.sendMessage(ws, awaitingAskFrame(awaiting));
   }
+}
+
+/**
+ * An awaiting question's request frame (#5691), marked so the card reads as
+ * awaiting an answer rather than ended, bound to the turn that asked.
+ */
+export function awaitingAskFrame(awaiting: AwaitingAsk) {
+  const { ask } = awaiting;
+  const scope = {
+    sessionId: awaiting.sessionId,
+    turnId: awaiting.turnId,
+    awaiting: true as const,
+  };
+  const { requestId } = ask.entry;
+  return ask.kind === "ask_user"
+    ? ({ type: "ask_user_request", requestId, questions: ask.entry.questions, ...scope } as const)
+    : ask.kind === "ask_user_list"
+      ? ({ type: "ask_user_list_request", requestId, ...ask.entry.request, ...scope } as const)
+      : ask.kind === "ask_user_rank"
+        ? ({ type: "ask_user_rank_request", requestId, ...ask.entry.request, ...scope } as const)
+        : ({ type: "ask_user_form_request", requestId, ...ask.entry.request, ...scope } as const);
 }

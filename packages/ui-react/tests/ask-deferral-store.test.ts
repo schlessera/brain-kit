@@ -147,6 +147,129 @@ describe("a deferred question, live", () => {
   });
 });
 
+describe("a late answer lost before its turn (#6497)", () => {
+  beforeEach(reset);
+  const PAYLOAD = { kind: "ask_user" as const, answers: { [QUESTIONS[0]!.question]: "Ithaca" } };
+
+  /** The card answered from here, the host's receipt accepted, as the answer queue leaves it. */
+  function answeredHere(submissionId = "sub-1") {
+    deferredLive();
+    const state = useChatStore.getState();
+    state.submitAskUserAnswers(SID, "toolu_ask", PAYLOAD.answers);
+    state.setDelivery("toolu_ask", {
+      requestId: "toolu_ask",
+      submissionId,
+      sessionId: SID,
+      state: "answered",
+      payload: PAYLOAD,
+      submittedAt: 1,
+    });
+    frame({
+      type: "ask_answer_receipt",
+      requestId: "toolu_ask",
+      submissionId,
+      state: "accepted",
+      turnId: "turn-1",
+    });
+    expect(useChatStore.getState().buffers[SID]!.messages.at(-1)).toMatchObject({
+      source: "ask_answer",
+    });
+  }
+  const answerMessages = () =>
+    useChatStore.getState().buffers[SID]!.messages.filter((m) => m.source === "ask_answer");
+
+  test("the host re-sending it as awaiting, after the stopped turn's end, opens the card again", () => {
+    answeredHere();
+    // The turn it queued behind was stopped; its end ends nothing here.
+    frame({ type: "text_delta", turnId: "turn-2", text: "Checking the rigging" });
+    frame({
+      type: "result",
+      turnId: "turn-2",
+      outcome: "cancelled",
+      durationMs: 1,
+      numTurns: 1,
+      isError: false,
+    });
+    frame({
+      type: "ask_user_request",
+      turnId: "turn-1",
+      requestId: "toolu_ask",
+      questions: QUESTIONS,
+      awaiting: true,
+    });
+    expect(exchange("toolu_ask"), "CARD_AWAITS_AGAIN").toMatchObject({
+      deferred: true,
+      awaiting: true,
+    });
+    expect(exchange("toolu_ask")?.answers, "LOST_ANSWER_CLEARED").toBeUndefined();
+    expect(exchange("toolu_ask")?.terminal).toBeUndefined();
+    expect(useChatStore.getState().deliveries.toolu_ask, "NOT_SHOWN_ANSWERED").toBeUndefined();
+    expect(answerMessages(), "ANSWER_MESSAGE_WITHDRAWN").toEqual([]);
+  });
+
+  test("a re-sent awaiting request that crosses an answer not yet confirmed leaves that answer", () => {
+    deferredLive();
+    const state = useChatStore.getState();
+    state.submitAskUserAnswers(SID, "toolu_ask", PAYLOAD.answers);
+    state.setDelivery("toolu_ask", {
+      requestId: "toolu_ask",
+      submissionId: "sub-1",
+      sessionId: SID,
+      state: "awaiting",
+      payload: PAYLOAD,
+      submittedAt: 1,
+    });
+    frame({
+      type: "ask_user_request",
+      turnId: "turn-1",
+      requestId: "toolu_ask",
+      questions: QUESTIONS,
+      awaiting: true,
+    });
+    expect(exchange("toolu_ask")?.answers).toEqual(PAYLOAD.answers);
+    expect(useChatStore.getState().deliveries.toolu_ask?.state).toBe("awaiting");
+  });
+
+  test("closed after it was accepted, the card offers Send as message with the answer", () => {
+    answeredHere();
+    frame({
+      type: "ask_answer_receipt",
+      requestId: "toolu_ask",
+      submissionId: "sub-1",
+      state: "closed",
+      reason: "ended",
+      turnId: "turn-1",
+    });
+    expect(useChatStore.getState().deliveries.toolu_ask).toMatchObject({
+      state: "closed",
+      reason: "ended",
+      payload: PAYLOAD,
+    });
+    expect(exchange("toolu_ask")?.answers).toEqual(PAYLOAD.answers);
+    expect(answerMessages(), "ANSWER_MESSAGE_WITHDRAWN").toEqual([]);
+    // Another submission's receipt changes nothing.
+    useChatStore.getState().setDelivery("toolu_ask", {
+      requestId: "toolu_ask",
+      submissionId: "sub-1",
+      sessionId: SID,
+      state: "answered",
+      payload: PAYLOAD,
+      submittedAt: 1,
+    });
+    frame({
+      type: "ask_answer_receipt",
+      requestId: "toolu_ask",
+      submissionId: "sub-other",
+      state: "closed",
+      reason: "ended",
+      turnId: "turn-1",
+    });
+    expect(useChatStore.getState().deliveries.toolu_ask?.state, "OTHER_SUBMISSION").toBe(
+      "answered",
+    );
+  });
+});
+
 describe("a deferred question, replayed", () => {
   beforeEach(reset);
   const asked: SessionHistoryMessage[] = [

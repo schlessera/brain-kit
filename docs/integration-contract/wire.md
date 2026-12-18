@@ -2868,7 +2868,18 @@ of its own, after a turn still running, never joined to it; it starts exactly
 one turn, and a repeated submission repeats the receipt and starts nothing.
 When the chat cannot take the message now (its concurrency cap, a cancelling
 session), the answer gets `closed`/`refused` beside the admission's own
-`error` frame, nothing is settled, and the question still awaits an answer. Its text is `askAnswerMessage(requestId, body)` from
+`error` frame, nothing is settled, and the question still awaits an answer.
+An `accepted` answer may still be lost before its turn reaches the backend: a
+Stop or a closing slot drops it from the queue, its sender is revoked, or its
+run fails before the backend (#6497). The question then awaits again, and the
+host re-sends it to the turn's audience as `awaiting: true`, after the result
+of any turn of the chat still in its backend; the same submission may be sent
+again. A client whose card showed that submission answered opens the card
+again and withdraws the answer's message. If the question ended meanwhile (a
+later ask, a handoff, the chat's deletion), the sending socket instead gets a
+second receipt for the same submission, `closed`/`ended`, and the card offers
+Send as message with the answer. Once the answer's turn reached the backend,
+nothing gives the question back. Its text is `askAnswerMessage(requestId, body)` from
 `@schlessera/brain-ui-sdk/tool-contracts`: a fixed label, the request id, the
 kind and the answers keyed by question position (`q1`…), item id or node id,
 never the question's text. Replayed history carries it as a user message with

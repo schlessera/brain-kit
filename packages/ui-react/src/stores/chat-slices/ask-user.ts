@@ -102,10 +102,32 @@ type AskUserSliceSlice = Pick<
   | "endAwaitingQuestions"
   | "joinAskAnswers"
   | "answeredAwaiting"
+  | "lateAnswerClosed"
 >;
 
+/** An exchange with its submitted answer, in any of the four shapes, taken off. */
+function withoutAnswer(exchange: AskUserExchange): AskUserExchange {
+  const {
+    answers: _a,
+    annotations: _n,
+    notes: _o,
+    order: _r,
+    unchanged: _u,
+    formAnswers: _f,
+    visibleNodes: _v,
+    typed: _t,
+    answeredAt: _w,
+    cancelled: _c,
+    ...rest
+  } = exchange;
+  return rest;
+}
+
+/** The message `answeredAwaiting` adds for a late answer (#5691). */
+const askAnswerMessageId = (requestId: string) => `ask-answer-${requestId}`;
+
 export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
-  const { set, mutateBuffer } = ctx;
+  const { set, get, mutateBuffer } = ctx;
   return {
     setAskUserRequest: (key, requestId, questions, turnId) =>
       mutateBuffer(key, (chat) =>
@@ -214,21 +236,8 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
             ...m,
             askUserExchanges: m.askUserExchanges.map((e) => {
               if (e.requestId !== requestId) return e;
-              const {
-                answers: _a,
-                annotations: _n,
-                notes: _o,
-                order: _r,
-                unchanged: _u,
-                formAnswers: _f,
-                visibleNodes: _v,
-                typed: _t,
-                answeredAt: _w,
-                cancelled: _c,
-                ...rest
-              } = e;
-              reopened = rest;
-              return rest;
+              reopened = withoutAnswer(e);
+              return reopened;
             }),
           };
         });
@@ -270,7 +279,16 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
         };
       }),
 
-    deferAskExchange: (key, requestId, fromHost) =>
+    deferAskExchange: (key, requestId, fromHost) => {
+      // The host accepted this device's late answer, and now says the question
+      // awaits again: the answer was lost before its turn (#6497). Its card
+      // takes an answer again; the receipt and the answer's message go.
+      const lost = fromHost === true && get().deliveries[requestId]?.state === "answered";
+      if (lost)
+        set((state) => {
+          const { [requestId]: _lost, ...deliveries } = state.deliveries;
+          return { deliveries };
+        });
       mutateBuffer(key, (chat) => {
         const defer = (e: AskUserExchange): AskUserExchange => {
           if (e.requestId !== requestId || e.awaiting) return e;
@@ -279,20 +297,25 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
               ? e
               : { ...e, deferred: true, awaiting: true };
           // The host re-sent it as awaiting: a card that history or a missed
-          // frame drew as ended takes its answer again, unless answered here.
-          if (e.answers || e.order || e.formAnswers) return e;
-          const { terminal: _t, endedBy: _b, cancelled: _c, ...rest } = e;
+          // frame drew as ended takes its answer again, unless answered here
+          // and not lost.
+          if (!lost && (e.answers || e.order || e.formAnswers)) return e;
+          const { terminal: _t, endedBy: _b, cancelled: _c, ...rest } = lost ? withoutAnswer(e) : e;
           return { ...rest, deferred: true, awaiting: true };
         };
+        const messages = lost
+          ? chat.messages.filter((m) => m.id !== askAnswerMessageId(requestId))
+          : chat.messages;
         return {
-          messages: chat.messages.map((m) =>
+          messages: messages.map((m) =>
             m.askUserExchanges?.some((e) => e.requestId === requestId)
               ? { ...m, askUserExchanges: m.askUserExchanges.map(defer) }
               : m,
           ),
           askUser: chat.askUser ? defer(chat.askUser) : null,
         };
-      }),
+      });
+    },
 
     joinAskAnswers: (key) =>
       mutateBuffer(key, (chat) => {
@@ -318,7 +341,7 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
         // The host sends the answer as the chat's next message: drawn as that
         // message is replayed, so a reload reads the same.
         messages.push({
-          id: `ask-answer-${requestId}`,
+          id: askAnswerMessageId(requestId),
           role: "user",
           content: "",
           toolCalls: [],
@@ -329,6 +352,21 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
         });
         return { messages, askUser: chat.askUser ? answer(chat.askUser) : null };
       }),
+
+    lateAnswerClosed: (key, requestId, submissionId, reason) => {
+      const delivery = get().deliveries[requestId];
+      if (delivery?.state !== "answered" || delivery.submissionId !== submissionId) return;
+      set((state) => ({
+        deliveries: {
+          ...state.deliveries,
+          [requestId]: { ...delivery, state: "closed", reason, settledAt: Date.now() },
+        },
+      }));
+      mutateBuffer(key, (chat) => {
+        const messages = chat.messages.filter((m) => m.id !== askAnswerMessageId(requestId));
+        return messages.length === chat.messages.length ? {} : { messages };
+      });
+    },
 
     endAwaitingQuestions: (key, keepTurnId) =>
       mutateBuffer(key, (chat) => {

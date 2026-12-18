@@ -167,8 +167,10 @@ export function firstRequest(initial: RunSessionInput): QueuedFollowUp {
     ...(initial.draftRef ? { draftRef: initial.draftRef } : {}),
     ...(initial.revision !== undefined ? { revision: initial.revision } : {}),
     ...(initial.work ? { work: initial.work } : {}),
+    ...(initial.lateAnswer ? { lateAnswer: initial.lateAnswer } : {}),
     releaseAuthorization: () => {
       initial.work?.settle("cancelled", { reason: "The session ended before this request ran" });
+      initial.lateAnswer?.lost();
     },
   };
 }
