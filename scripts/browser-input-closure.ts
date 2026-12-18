@@ -579,6 +579,41 @@ export function closureSelects(
 }
 
 export type BrowserClosures = Record<BrowserCategory, InputClosure>;
+/**
+ * The `setupFiles` a Vitest config names as strings. Vitest loads them by path,
+ * so no import edge reaches them; without them as entries a closure with no
+ * unresolved edges would not select its category when a setup file changes.
+ * A non-literal entry or a missing file throws, so the caller fails closed.
+ */
+export function configSetupFiles(root: string, config: string): string[] {
+  const text = readFileSync(join(root, config), "utf8");
+  const source = ts.createSourceFile(config, text, ts.ScriptTarget.Latest, true);
+  const files: string[] = [];
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isPropertyAssignment(node) &&
+      (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) &&
+      node.name.text === "setupFiles"
+    ) {
+      if (!ts.isArrayLiteralExpression(node.initializer))
+        throw new Error(`${config}: setupFiles is not an array literal`);
+      for (const element of node.initializer.elements) {
+        if (!ts.isStringLiteralLike(element))
+          throw new Error(`${config}: setupFiles entry is not a string literal`);
+        const file = relative(root, resolve(root, dirname(config), element.text)).replaceAll(
+          "\\",
+          "/",
+        );
+        if (!existsSync(join(root, file))) throw new Error(`${config}: missing setup file ${file}`);
+        files.push(file);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return [...new Set(files)].sort();
+}
+
 const LISTING_FAILURES = [
   "Installed Vitest discovery failed",
   "Unknown browser project selection",
@@ -769,9 +804,14 @@ export function discoverBrowserClosures(
       "packages/ui-kit/vite.config.ts",
       "packages/ui-kit/.storybook/main.ts",
       "packages/ui-kit/.storybook/preview.ts",
+      ...configSetupFiles(root, "packages/ui-kit/vitest.config.ts"),
     ];
     const enduranceConfig = existsSync(join(root, "packages/ui-kit/vitest.endurance.config.ts"))
-      ? ["packages/ui-kit/vitest.endurance.config.ts", "packages/ui-kit/vite.config.ts"]
+      ? [
+          "packages/ui-kit/vitest.endurance.config.ts",
+          "packages/ui-kit/vite.config.ts",
+          ...configSetupFiles(root, "packages/ui-kit/vitest.endurance.config.ts"),
+        ]
       : config;
     const entries = (category: BrowserCategory) => [
       ...(category === "endurance" ? enduranceConfig : config),

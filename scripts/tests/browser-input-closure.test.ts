@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
   closureSelects,
+  configSetupFiles,
   discoverInputClosure,
   discoverBrowserClosures,
   listBrowserSpecs,
@@ -796,7 +797,33 @@ test("endurance input closure has zero unresolved edges and ignores unrelated se
     closureSelects(["packages/ui-react/src/voice/local-capture.ts"], closures.endurance, true),
     "LOCAL_CAPTURE_SELECTS_ENDURANCE",
   ).toBe(true);
+  // Vitest loads setupFiles by path, so no import edge reaches them; with zero
+  // unresolved edges nothing else would select endurance when one changes.
+  const setup = configSetupFiles(repoRoot, "packages/ui-kit/vitest.endurance.config.ts");
+  expect(setup).toEqual([
+    "packages/ui-kit/tests/visual/browser-isolation-setup.ts",
+    "packages/ui-kit/tests/visual/worker-boundary-setup.ts",
+  ]);
+  for (const file of setup)
+    expect(
+      closureSelects([file], closures.endurance, false),
+      `SETUP_FILE_SELECTS_ENDURANCE ${file}`,
+    ).toBe(true);
 }, 30_000);
+
+test("configSetupFiles reads string setupFiles and refuses what it cannot resolve", () => {
+  const root = fixture({
+    "pkg/vitest.config.ts":
+      'export default { test: { setupFiles: ["./setup/a.ts"], projects: [{ test: { setupFiles: ["./setup/b.ts", "./setup/a.ts"] } }] } };',
+    "pkg/setup/a.ts": "",
+    "pkg/setup/b.ts": "",
+    "pkg/dynamic.config.ts": "export default { test: { setupFiles: [setup] } };",
+    "pkg/missing.config.ts": 'export default { test: { setupFiles: ["./setup/c.ts"] } };',
+  });
+  expect(configSetupFiles(root, "pkg/vitest.config.ts")).toEqual(["pkg/setup/a.ts", "pkg/setup/b.ts"]);
+  expect(() => configSetupFiles(root, "pkg/dynamic.config.ts")).toThrow("not a string literal");
+  expect(() => configSetupFiles(root, "pkg/missing.config.ts")).toThrow("missing setup file");
+});
 
 test("write-only openSync is ignored while read/dynamic openSync and computed host calls stay fail-closed", () => {
   const root = fixture({
