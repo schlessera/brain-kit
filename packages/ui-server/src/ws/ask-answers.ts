@@ -26,11 +26,13 @@ import { askAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { askAnswerBody, type DeferredAnswer } from "@schlessera/brain-ui-sdk/server";
 import type { WSContext } from "./clients.js";
 import type { WsHost } from "./host.js";
+import { awaitingAskFrame } from "./resend.js";
 import { handleChatMessage } from "./run-session.js";
 import type {
   AskKind,
   AuthorizationContext,
   AwaitingAsk,
+  LateAnswer,
   PendingAsk,
   TurnCoordinator,
 } from "./turns.js";
@@ -254,6 +256,7 @@ async function answerAwaiting(
   // message (at its concurrency cap, cancelling, or no longer this account's),
   // so a refused answer is never lost as accepted.
   host.coordinator.acceptAwaitingAsk(awaiting, { submissionId, principalId });
+  const lateAnswer = lateAnswerDelivery(host, principalId, submissionId, awaiting);
   const admitted = await handleChatMessage(host, ws, {
     authorization,
     text,
@@ -262,8 +265,10 @@ async function answerAwaiting(
     source: "ask_answer",
     // Its own turn: the turn that asked denies every further tool call.
     ownTurn: true,
+    lateAnswer: lateAnswer.answer,
   });
   if (!admitted) {
+    lateAnswer.refused();
     host.coordinator.reinstateAwaitingAsk(awaiting);
     sendReceipt(host, ws, msg.requestId, submissionId, {
       state: "closed",
@@ -273,6 +278,78 @@ async function answerAwaiting(
     return;
   }
   sendReceipt(host, ws, msg.requestId, submissionId, { state: "accepted", ...scope });
+  lateAnswer.admitted();
+}
+
+/**
+ * What becomes of a late answer after its `accepted` receipt (#6497). The
+ * chat may still drop it (Stop, a closing slot, a revoked sender) or refuse
+ * its run before the backend reads it. Then the question awaits again: its
+ * card is re-sent marked awaiting once the chat has finished every turn sent
+ * before the answer, whose end would otherwise end it again. If something
+ * ended the question meanwhile (a later ask, a handoff, the chat's deletion),
+ * every socket of the sender's login is told `closed`/`ended` instead, and
+ * its card offers Send as message with the answer. Before admission answers, a loss is the
+ * admission's own refusal, which `answerAwaiting` reports.
+ */
+function lateAnswerDelivery(
+  host: WsHost,
+  principalId: string,
+  submissionId: string,
+  awaiting: AwaitingAsk,
+): { answer: LateAnswer; admitted(): void; refused(): void } {
+  let phase: "admitting" | "lostWhileAdmitting" | "admitted" | "done" = "admitting";
+  let lostOrder: number | undefined;
+  const { coordinator } = host;
+  const giveBack = () => {
+    const outcome = coordinator.lateAnswerLost(awaiting);
+    if (outcome === "reinstated")
+      host.sendToTurnAudience(awaiting.turnPrincipalId, awaitingAskFrame(awaiting));
+    // Every socket of the sender's login: the one that sent it may be gone.
+    else if (outcome === "ended")
+      host.clients.broadcast(
+        {
+          type: "ask_answer_receipt",
+          requestId: awaiting.ask.entry.requestId,
+          submissionId,
+          state: "closed",
+          reason: "ended",
+          sessionId: awaiting.sessionId,
+          turnId: awaiting.turnId,
+        },
+        principalId,
+      );
+  };
+  // After the chat's turns sent before the answer: their ends would end it again.
+  const lose = () => {
+    phase = "done";
+    coordinator.afterEarlierRequests(
+      coordinator.bySession.get(awaiting.sessionId),
+      lostOrder,
+      giveBack,
+    );
+  };
+  return {
+    answer: {
+      delivered() {
+        if (phase === "done") return;
+        phase = "done";
+        coordinator.lateAnswerDelivered(awaiting);
+      },
+      lost(sendOrder) {
+        lostOrder = sendOrder;
+        if (phase === "admitting") phase = "lostWhileAdmitting";
+        else if (phase === "admitted") lose();
+      },
+    },
+    admitted() {
+      if (phase === "lostWhileAdmitting") lose();
+      else if (phase === "admitting") phase = "admitted";
+    },
+    refused() {
+      phase = "done";
+    },
+  };
 }
 
 /** Answer `ask_answer_status` without settling anything. */

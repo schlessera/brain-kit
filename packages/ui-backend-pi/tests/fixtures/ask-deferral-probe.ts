@@ -7,6 +7,10 @@ import { watchdogMs } from "../../../../scripts/test-deadlines.js";
  *   text; the session is resumed with the answer message.
  * - `backstop`: the model asks beside a sibling `show_block` call, the ask
  *   defers, and the model asks again anyway.
+ * - `followUp`: a message is sent while the model is still choosing to ask.
+ *   pi delivers a follow-up once the model would stop, so it arrives after
+ *   the model's reply to the deferred result, and the model answers that
+ *   message with a tool (#6498).
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -32,6 +36,8 @@ const QUESTION = {
   ],
 };
 const SIBLING = { block: { kind: "suggestions", items: [{ label: "Who keeps the watch?" }] } };
+/** The message the owner sends before the model asks. */
+const STEER = "Also count the oars before we sail.";
 const ANSWER =
   'Answer to your earlier question (call_ask_1, ask_user):\n{"answers":{"q1":"Ithaca"}}';
 
@@ -40,6 +46,9 @@ let queue: Step[] = [];
 let capture: HistoryCapture;
 let turnIndex = 0;
 let sequence = 0;
+/** Runs before the reply to each main request, by its index in the scenario. */
+let beforeReply: ((index: number) => Promise<void>) | undefined;
+let scenarioRequests = 0;
 
 const server = Bun.serve({
   hostname: "127.0.0.1",
@@ -48,6 +57,7 @@ const server = Bun.serve({
     const path = new URL(request.url).pathname;
     if (path !== "/v1/responses") throw new Error(`Unexpected Pi endpoint: ${path}`);
     const raw = await request.text();
+    await beforeReply?.(scenarioRequests++);
     const step = queue.shift() ?? "done";
     sequence++;
     const id = `msg_odysseus_${sequence}`;
@@ -138,8 +148,10 @@ writeFileSync(
 const captures: Captures = {};
 const outcomes: Record<string, unknown> = {};
 
-async function scenario(name: "clean" | "backstop") {
+async function scenario(name: "clean" | "backstop" | "followUp") {
   capture = captures[name] = { sessions: [], exchanges: [], appends: [] };
+  scenarioRequests = 0;
+  beforeReply = undefined;
   const brain = fixtureBrain(scratch, `ask-${name}`);
   const backend = createPiBackend({
     brainPath: brain,
@@ -153,18 +165,32 @@ async function scenario(name: "clean" | "backstop") {
   queue =
     name === "clean"
       ? [[{ id: "call_ask_1", name: "ask_user", input: QUESTION }], "I will wait for your answer."]
-      : [
+      : name === "followUp"
+        ? [
+            [{ id: "call_ask_1", name: "ask_user", input: QUESTION }],
+            "I will wait for your answer.",
+            [{ id: "call_reply_1", name: "show_block", input: SIBLING }],
+            "Twelve oars, and I will still wait for your answer.",
+          ]
+        : [
           [
             { id: "call_ask_1", name: "ask_user", input: QUESTION },
             { id: "call_sibling_1", name: "show_block", input: SIBLING },
           ],
-          [{ id: "call_ask_2", name: "ask_user", input: QUESTION }],
-          "never sent",
-        ];
+            [{ id: "call_ask_2", name: "ask_user", input: QUESTION }],
+            "never sent",
+          ];
   const asks: Array<{ requestId: string; options: AskOptions | undefined }> = [];
   const results: unknown[] = [];
   const turnRequests: number[] = [];
   let sessionId: string | undefined;
+  /** The running turn's session, from its `session_info`. */
+  let live: string | undefined;
+  if (name === "followUp")
+    beforeReply = async (index) => {
+      // The model is still writing the step that asks: the message is sent now.
+      if (index === 0) await backend.followUp!({ sessionId: live!, prompt: STEER });
+    };
   const prompts = name === "clean" ? ["Ask me where to sail.", ANSWER] : ["Ask me where to sail."];
   for (turnIndex = 0; turnIndex < prompts.length; turnIndex++) {
     if (turnIndex === 1) queue = ["Ithaca it is."];
@@ -185,6 +211,7 @@ async function scenario(name: "clean" | "backstop") {
         bridge: {
           emit(frame) {
             frames.push(frame);
+            if (frame.type === "session_info") live = frame.sessionId;
           },
           async requestPermission() {
             return { behavior: "allow" as const };
@@ -212,7 +239,7 @@ async function scenario(name: "clean" | "backstop") {
 }
 
 try {
-  for (const name of ["clean", "backstop"] as const) {
+  for (const name of ["clean", "backstop", "followUp"] as const) {
     try {
       await scenario(name);
     } catch (error) {

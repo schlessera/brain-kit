@@ -10,6 +10,9 @@
  *   text; the session is resumed with the answer message.
  * - `backstop`: the model asks with a slow sibling in the same message, the
  *   ask defers, and the model calls a tool anyway.
+ * - `followUp`: a message is sent while the model is still choosing to ask,
+ *   so the runtime hands it over beside the deferred result, and the model
+ *   answers that message with a tool (#6498).
  */
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,9 +24,12 @@ import { z } from "zod";
 
 import { addAskDeferralBackstop, createAskDeferral } from "../../src/ask-deferral";
 import { createBrainUiMcpServer } from "../../src/ask-user-tool";
+import { createTurnInput, userMessage, type TurnInput } from "../../src/turn-input";
 
 const ASK = "mcp__brain-ui__ask_user";
 const SLOW = "mcp__odysseus__slow";
+/** The message the owner sends before the model asks. */
+const STEER = "Also count the oars before we sail.";
 const ANSWER =
   'Answer to your earlier question (toolu_ask_1, ask_user):\n{"answers":{"q1":"Ithaca"}}';
 
@@ -95,6 +101,8 @@ const out = process.argv[2]!;
 let script: Step[] = [];
 /** Every main-thread model request body, in order. */
 let requests: Array<{ messages: unknown[] }> = [];
+/** Holds the reply to the main request with this index until it is released. */
+let hold: { index: number; arrived: () => void; release: Promise<void> } | undefined;
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -103,8 +111,13 @@ const server = Bun.serve({
     const body = (await req.json()) as { tools?: Array<{ name: string }>; messages: unknown[] };
     // Side requests (titles, summaries) offer no tools; answer them plainly.
     if (!(body.tools ?? []).some((t) => t.name === ASK)) return reply("side");
-    requests.push({ messages: body.messages });
-    return reply(script.shift() ?? "done");
+    const index = requests.push({ messages: body.messages }) - 1;
+    const step = script.shift() ?? "done";
+    if (hold?.index === index) {
+      hold.arrived();
+      await hold.release;
+    }
+    return reply(step);
   },
 });
 
@@ -122,14 +135,17 @@ export interface Scenario {
   /** The asking turn's last request and the answer turn's first, as sent. */
   askTurnLast?: unknown[];
   answerTurnFirst?: unknown[];
+  /** The request after the ask carried the deferred result and the steering message. */
+  steeredWith?: boolean;
 }
 
 function text(content: unknown): string {
   return typeof content === "string" ? content : JSON.stringify(content);
 }
 
-async function scenario(name: "clean" | "backstop"): Promise<Scenario> {
+async function scenario(name: "clean" | "backstop" | "followUp"): Promise<Scenario> {
   requests = [];
+  hold = undefined;
   script =
     name === "clean"
       ? [
@@ -137,15 +153,23 @@ async function scenario(name: "clean" | "backstop"): Promise<Scenario> {
           "I will wait for your answer.",
           "Ithaca it is.",
         ]
-      : [
+      : name === "followUp"
+        ? [
+            [{ id: "toolu_ask_1", name: ASK, input: QUESTION }],
+            [{ id: "toolu_slow_1", name: SLOW, input: { ms: 1 } }],
+            "Twelve oars, and I will still wait for your answer.",
+          ]
+        : [
           [
             { id: "toolu_ask_1", name: ASK, input: QUESTION },
             { id: "toolu_slow_1", name: SLOW, input: { ms: 300 } },
           ],
-          [{ id: "toolu_slow_2", name: SLOW, input: { ms: 1 } }],
-          "never sent",
-        ];
-  const deferral = createAskDeferral();
+            [{ id: "toolu_slow_2", name: SLOW, input: { ms: 1 } }],
+            "never sent",
+          ];
+  /** The steered turn's input, which says whether its message was taken in yet. */
+  let steered: TurnInput | undefined;
+  const deferral = createAskDeferral(() => steered?.undelivered() ?? false);
   const settlements: unknown[] = [];
   const slowRuns: string[] = [];
   const brainUi = createBrainUiMcpServer({
@@ -207,8 +231,51 @@ async function scenario(name: "clean" | "backstop"): Promise<Scenario> {
     }
     turnRequests.push(requests.length - before);
   };
+  /** One turn whose input stays open, with `STEER` sent while the model chooses to ask. */
+  const steeredTurn = async () => {
+    const before = requests.length;
+    const input = createTurnInput(() =>
+      (async function* () {
+        yield userMessage("Ask me where to sail.");
+      })(),
+    );
+    steered = input;
+    let arrived!: () => void;
+    const asking = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    let release!: () => void;
+    hold = { index: before, arrived, release: new Promise<void>((resolve) => (release = resolve)) };
+    let queued!: () => void;
+    const read = new Promise<void>((resolve) => (queued = resolve));
+    const run = (async () => {
+      for await (const message of query({
+        prompt: input.messages,
+        options,
+      }) as AsyncIterable<SDKMessage>) {
+        input.observe(message);
+        const frame = message as unknown as { type?: string; state?: string };
+        if (frame.type === "command_lifecycle" && frame.state === "queued") queued();
+        if (message.type === "system" && message.subtype === "init")
+          apiKeySources.push(message.apiKeySource);
+        if ("session_id" in message && message.session_id) sessionId = message.session_id;
+        if (message.type === "result") {
+          results.push({ subtype: message.subtype, isError: message.is_error });
+          if (!input.settle().continues) input.close();
+        }
+      }
+    })();
+    // The model is still writing the step that asks; the runtime reads the message first.
+    await asking;
+    input.push(STEER);
+    await read;
+    release();
+    await run;
+    turnRequests.push(requests.length - before);
+  };
   try {
-    await turn("Ask me where to sail.");
+    if (name === "followUp") await steeredTurn();
+    else await turn("Ask me where to sail.");
     const askTurnLast = requests.at(-1)?.messages;
     if (name === "clean") await turn(ANSWER, sessionId);
     const answerTurnFirst = name === "clean" ? requests[turnRequests[0]!]?.messages : undefined;
@@ -235,13 +302,20 @@ async function scenario(name: "clean" | "backstop"): Promise<Scenario> {
       transcript,
       askTurnLast,
       ...(answerTurnFirst ? { answerTurnFirst } : {}),
+      ...(name === "followUp"
+        ? {
+            steeredWith:
+              JSON.stringify(requests[1]?.messages ?? []).includes(STEER) &&
+              JSON.stringify(requests[1]?.messages ?? []).includes("toolu_ask_1"),
+          }
+        : {}),
     };
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
 }
 
-async function settle(name: "clean" | "backstop"): Promise<Scenario> {
+async function settle(name: "clean" | "backstop" | "followUp"): Promise<Scenario> {
   try {
     return await scenario(name);
   } catch (error) {
@@ -259,7 +333,11 @@ async function settle(name: "clean" | "backstop"): Promise<Scenario> {
 }
 
 try {
-  const outcome = { clean: await settle("clean"), backstop: await settle("backstop") };
+  const outcome = {
+    clean: await settle("clean"),
+    backstop: await settle("backstop"),
+    followUp: await settle("followUp"),
+  };
   writeFileSync(join(out, "requests.json"), JSON.stringify(outcome));
 } finally {
   server.stop(true);

@@ -857,7 +857,10 @@ instead return `ASK_DEFERRED_PAYLOAD`, the one fixed result
 window (`ASK_GRACE_WINDOW_MS`, two minutes, from
 `@schlessera/brain-ui-sdk/tool-contracts`). The message tells the model to end
 its turn; a further tool call in that turn is refused with
-`ASK_DEFERRED_GUARD_REASON`, and a batch of such calls ends the turn. The
+`ASK_DEFERRED_GUARD_REASON`, and a batch of such calls ends the turn. A message
+the owner sent into the turn before the ask, which the model reads only after
+the deferral, keeps its tools: the model's calls in reply to it run (#6498,
+[decision](../decisions/deferred-question-gaps.md)). The
 answer arrives as the next user message, labelled with the call's id
 ([wire](wire.md#deferred-questions-additive-5691)). A client that switches on
 the payload must accept this shape (`isAskDeferredPayload`,

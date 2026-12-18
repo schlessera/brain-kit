@@ -394,6 +394,8 @@ function observeAssistantAnswers(
   return (event) => {
     if (event.type !== "message_start" && event.type !== "message_end") return;
     const message = event.message;
+    // A message delivered after a deferral is one the owner sent earlier (#6498).
+    if (event.type === "message_end" && message.role === "user") deferral()?.noteUserMessage();
     if (message.role !== "assistant") return;
     // The batch a deferring question asks in is known by its calls' ids (#5691).
     if (event.type === "message_end" && Array.isArray(message.content))

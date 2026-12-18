@@ -1,4 +1,5 @@
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
+import { parseAskAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { StartedFollowUp } from "../stores/follow-up-state.js";
 import type { BrainUiServices } from "../root.js";
 import type { DraftClient } from "../lib/draft-client.js";
@@ -32,6 +33,12 @@ export function createFollowUpPlacement(
     )
       return;
     if (buffer.isStreaming) chat.finishAssistantMessage(started.sessionId);
+    // A late answer queued behind a turn: its receipt already drew it; the
+    // message the turn took replaces that one where the turn starts.
+    if (started.source === "ask_answer") {
+      const answer = parseAskAnswerMessage(started.text);
+      if (answer) chat.withdrawAskAnswerMessage(started.sessionId, answer.requestId);
+    }
     chat.addUserMessage(
       started.sessionId,
       started.text,

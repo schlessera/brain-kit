@@ -901,7 +901,9 @@ export interface ChatState {
   endTurnQuestions: (key: ChatKey, turnId?: string, endedBy?: "timeout" | "host_stop") => void;
   /**
    * The ask's tool result was the deferred result (#5691), or the host re-sent
-   * the request as awaiting (`fromHost`): the card awaits its answer.
+   * the request as awaiting (`fromHost`): the card awaits its answer. A card
+   * whose late answer the host accepted from here takes an answer again: that
+   * answer was lost before its turn (#6497).
    */
   deferAskExchange: (key: ChatKey, requestId: string, fromHost?: boolean) => void;
   /**
@@ -917,6 +919,21 @@ export interface ChatState {
    * joins the transcript.
    */
   answeredAwaiting: (key: ChatKey, requestId: string) => void;
+  /**
+   * The host closed a late answer it had accepted (#6497): the answer was lost
+   * before its turn and the question had ended meanwhile. The card offers Send
+   * as message with that answer, and the answer's message leaves the
+   * transcript. A device without that answered submission only withdraws the
+   * message, and only on `ended`.
+   */
+  /** Remove the message `answeredAwaiting` drew for this request's late answer, if any. */
+  withdrawAskAnswerMessage: (key: ChatKey, requestId: string) => void;
+  lateAnswerClosed: (
+    key: ChatKey,
+    requestId: string,
+    submissionId: string,
+    reason: NonNullable<AnswerDelivery["reason"]>,
+  ) => void;
   /**
    * Record how a turn stopped (#3356) on its assistant message, as
    * `failAssistantMessage` finds it. A turn that already shows a failure

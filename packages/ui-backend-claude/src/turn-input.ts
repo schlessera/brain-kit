@@ -36,6 +36,11 @@ export interface TurnInput {
   settle(): { continues: boolean; unacknowledged: boolean };
   /** A follow-up is pushed that the CLI has not reported reading. */
   unacknowledged(): boolean;
+  /**
+   * A follow-up is pushed that no turn has taken in yet (#6498): the model
+   * has not read it, and reads it at its next step boundary or after.
+   */
+  undelivered(): boolean;
   readonly closed: boolean;
   close(): void;
 }
@@ -110,6 +115,7 @@ export function createTurnInput(
       };
     },
     unacknowledged: () => [...pending.values()].some((state) => state === "pushed"),
+    undelivered: () => [...pending.values()].some((state) => state !== "started"),
     get closed() {
       return closed;
     },
