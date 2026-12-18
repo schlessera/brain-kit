@@ -1,3 +1,4 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { expect, test } from "bun:test";
 import { expectRejection } from "./helpers/expect-rejection.js";
@@ -5,7 +6,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
-import { createUiDb } from "../src/db/client.js";
+
 import { createTurnJournal } from "../src/brain/turn-journal.js";
 import { createWriterGate } from "../src/brain/writer-gate.js";
 import { journalStatement } from "../src/brain/journal-store.js";

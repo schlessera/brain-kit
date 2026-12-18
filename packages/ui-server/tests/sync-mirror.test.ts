@@ -1,3 +1,4 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { tmpdir } from "node:os";
 import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import {
@@ -29,7 +30,7 @@ import {
 } from "../src/brain/sync-mirror";
 import { createHostExecution } from "../src/brain/host-execution";
 import { googleHostLayout, googleWorkerMasks } from "../src/google/home";
-import { createUiDb } from "../src/db/client";
+
 import { createPolicyProposals } from "../src/brain/policy-proposal";
 import {
   createOwnerPolicyReviews,

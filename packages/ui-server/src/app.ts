@@ -386,9 +386,14 @@ export interface CreateAppOptions {
   >;
   /**
    * @internal Test overrides for the host's Google credential (#4206): the
-   * OAuth token endpoint's transport. Production calls Google's endpoint.
+   * OAuth token endpoint's transport, and optional isolated Google host env
+   * (`BRAIN_UI_GOOGLE_HOME`, `BRAIN_UI_GOOGLE_TOKEN_KEY`, `BRAIN_GOOGLE_LEDGER`)
+   * so tests do not mutate `process.env`. Production calls Google's endpoint
+   * and reads `process.env`.
    */
-  googleOverrides?: Pick<import("./google/credential.js").GoogleCredentialOptions, "fetch">;
+  googleOverrides?: Pick<import("./google/credential.js").GoogleCredentialOptions, "fetch"> & {
+    hostEnv?: NodeJS.ProcessEnv;
+  };
   /** Tighten ordinary hosted turns to the read-only brain profile. Default: governed. */
   workerProfile?: "governed" | "strict";
   /** @internal `false` starts no host web executor even where pi is configured (#3686). */
@@ -644,7 +649,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   // boot, held open so a directory put in its place is told from it, and the
   // default homes under the server's HOME, each only where a mask is safe for
   // every launcher and a worker can reach it; never a reason to refuse the boot or a launch.
-  const googleEnv = googleHostEnv(config.dbPath);
+  const googleEnv = googleHostEnv(config.dbPath, options.googleOverrides?.hostEnv);
   const googleBrain = googleBrainId(config.brainPath);
   if (googleEnv.ledgerPath && isAbsolute(googleEnv.ledgerPath)) {
     privateStatePaths.push({ setting: "BRAIN_GOOGLE_LEDGER", path: googleEnv.ledgerPath });
@@ -1770,7 +1775,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       env: googleEnv,
       layout: googleLayout,
       masks: googleMasks,
-      ...options.googleOverrides,
+      ...(options.googleOverrides?.fetch ? { fetch: options.googleOverrides.fetch } : {}),
       report: (message, { severity, state, reason }) =>
         brainLog.emit({
           severityText: severity,

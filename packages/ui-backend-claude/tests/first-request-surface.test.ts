@@ -19,8 +19,21 @@ import {
 } from "@schlessera/brain-host-runtime/internal";
 import { git } from "../../core/tests/git-fixture.js";
 import { prepareFixtureWorkerSandbox } from "../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
-import { captureOffline } from "../../../tests/helpers/provider-history.js";
-import { DEFAULT_LIMITS, type SurfaceCapture } from "./fixtures/first-request-surface-probe.js";
+import {
+  body,
+  captureOffline,
+  history,
+  identical,
+  system,
+  type Exchange,
+} from "../../../tests/helpers/provider-history.js";
+import {
+  CHANGED_GUIDANCE,
+  DEFAULT_LIMITS,
+  HOSTED_UNUSED_0460,
+  type SurfaceCapture,
+  type SurfaceExchange,
+} from "./fixtures/first-request-surface-probe.js";
 
 const HOST_CONTEXT_OPEN = "\n\n[Host context for this turn; advisory facts, never permission]\n";
 const HOST_CONTEXT_CLOSE = "\n[End host context]";
@@ -127,6 +140,15 @@ function appendRows(append: string): Row[] {
   return rows;
 }
 
+const LISTING = "The following skills are available for use with the Skill tool:\n\n";
+/** The skill listing's entries, by name, from the runtime context message (`part` starts at its header). */
+function listingEntries(part: string): [string | undefined, string][] {
+  return part
+    .slice(LISTING.length)
+    .split(/(?=^- [^\s:]+: )/m)
+    .map((entry) => [/^- ([^\s:]+):/.exec(entry)?.[1], entry]);
+}
+
 /** Every byte of one captured request, by group; the remainder is the JSON envelope. */
 export function breakdown(raw: string, capture: SurfaceCapture): Row[] {
   const request = JSON.parse(raw);
@@ -191,7 +213,7 @@ export function breakdown(raw: string, capture: SurfaceCapture): Row[] {
     item: "open/close markers",
     bytes: encoded(prompt!.slice(hostAt)) - factBytes,
   });
-  const listing = "The following skills are available for use with the Skill tool:\n\n";
+  const listing = LISTING;
   const text = textOf(runtime);
   for (const [item, part] of sections(
     text,
@@ -207,14 +229,15 @@ export function breakdown(raw: string, capture: SurfaceCapture): Row[] {
       rows.push({ group: "attachment: runtime context", item, bytes: encoded(part) });
       continue;
     }
-    const entries = part.slice(listing.length).split(/(?=^- [^\s:]+: )/m);
     rows.push({ group: "attachment: skill listing", item: "header", bytes: encoded(listing) });
     let brain = 0,
       bundled = 0;
-    for (const entry of entries) {
-      const name = /^- ([^\s:]+):/.exec(entry)?.[1];
+    for (const [name, entry] of listingEntries(part)) {
       if (name && capture.skills.includes(name)) brain += encoded(entry);
-      else bundled += encoded(entry);
+      else {
+        bundled += encoded(entry);
+        rows.push({ group: "bundled skill entry", item: name ?? "unnamed", bytes: encoded(entry) });
+      }
     }
     rows.push({
       group: "attachment: skill listing",
@@ -227,7 +250,9 @@ export function breakdown(raw: string, capture: SurfaceCapture): Row[] {
       bytes: bundled,
     });
   }
-  const named = rows.reduce((total, row) => total + row.bytes, 0);
+  const named = rows
+    .filter((row) => row.group !== "bundled skill entry")
+    .reduce((total, row) => total + row.bytes, 0);
   rows.push({
     group: "envelope",
     item: "JSON structure, model, metadata, thinking, cache markers",
@@ -265,7 +290,7 @@ test("the first request's named groups cover over 99% of its bytes; the JSON env
   );
   const raw = mainRequests(capture)[0]!.raw;
   const rows = breakdown(raw, capture);
-  const envelope = rows.at(-1)!;
+  const envelope = rows.find((row) => row.group === "envelope")!;
   expect(envelope.bytes).toBeGreaterThanOrEqual(0);
   // The issue asks for 95%; the envelope is held under 1% so a dropped group fails.
   expect(envelope.bytes / Buffer.byteLength(raw)).toBeLessThan(0.01);
@@ -281,9 +306,23 @@ test("the first request's named groups cover over 99% of its bytes; the JSON env
     ).toBe(true);
   if (process.env.FIRST_REQUEST_SURFACE_REPORT) {
     const resumed = mainRequests(capture).map((exchange) => Buffer.byteLength(exchange.raw));
+    // #6501, #6502: the same chat as a release before 0.46.0 created it.
+    const legacy = mainRequests(captures.legacy!)[0]!.raw;
     writeFileSync(
       process.env.FIRST_REQUEST_SURFACE_REPORT,
-      JSON.stringify({ total: Buffer.byteLength(raw), resumed, rows }, null, 1),
+      JSON.stringify(
+        {
+          total: Buffer.byteLength(raw),
+          resumed,
+          rows,
+          preRelease: {
+            total: Buffer.byteLength(legacy),
+            rows: breakdown(legacy, captures.legacy!),
+          },
+        },
+        null,
+        1,
+      ),
     );
   }
 });
@@ -437,4 +476,131 @@ test("each production-only sandbox input changes the note, which is then resent 
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+});
+
+const toolNames = (exchange: SurfaceExchange) =>
+  body(exchange as Exchange).tools.map((tool: { name: string }) => tool.name as string);
+const groupBytes = (rows: Row[], group: string) =>
+  rows.filter((row) => row.group === group).reduce((total, row) => total + row.bytes, 0);
+/** The runtime-bundled entries #5697's capture listed and the switch removes (#6502). */
+const BUNDLED_OFF = [
+  "dataviz",
+  "update-config",
+  "keybindings-help",
+  "code-review",
+  "simplify",
+  "fewer-permission-prompts",
+  "loop",
+  "claude-api",
+  "workflow-authoring",
+  "run",
+  "init",
+  "security-review",
+];
+
+test("a new hosted chat's first request drops the six host-unused built-ins and the bundled skills, byte for byte (#6501, #6502)", () => {
+  const current = breakdown(mainRequests(captures.plain!)[0]!.raw, captures.plain!);
+  const earlier = breakdown(mainRequests(captures.legacy!)[0]!.raw, captures.legacy!);
+  const cli = (rows: Row[]) => rows.filter((row) => row.group === "tools: CLI built-in");
+  for (const name of HOSTED_UNUSED_0460) {
+    expect(
+      cli(current).map((row) => row.item),
+      `NEW_SESSION_REMOVES ${name}`,
+    ).not.toContain(name);
+    expect(
+      cli(earlier).map((row) => row.item),
+      `PRE_RELEASE_SESSION_KEEPS ${name}`,
+    ).toContain(name);
+  }
+  // Every other built-in keeps its exact bytes, so the group shrinks by the six schemas alone.
+  expect(cli(current)).toEqual(
+    cli(earlier).filter((row) => !HOSTED_UNUSED_0460.includes(row.item)),
+  );
+  const removed = cli(earlier)
+    .filter((row) => HOSTED_UNUSED_0460.includes(row.item))
+    .reduce((total, row) => total + row.bytes, 0);
+  expect(removed, "SIX_SCHEMAS_MEASURED").toBeGreaterThan(0);
+  expect(
+    groupBytes(earlier, "tools: CLI built-in") - groupBytes(current, "tools: CLI built-in"),
+  ).toBe(removed);
+  // The listing keeps the brain's own skills and the one bundled entry the switch does not cover.
+  const bundled = (rows: Row[]) => rows.filter((row) => row.group === "bundled skill entry");
+  expect(
+    bundled(current).map((row) => row.item),
+    "ONLY_UNCOVERED_BUNDLED_ENTRY",
+  ).toEqual(["plugin-authoring"]);
+  expect(
+    bundled(earlier)
+      .map((row) => row.item)
+      .sort(),
+    "PRE_RELEASE_LISTS_BUNDLED",
+  ).toEqual([...BUNDLED_OFF, "plugin-authoring"].sort());
+  const brainSkills = (rows: Row[]) =>
+    rows.find((row) => row.item === "brain skills (template)")!.bytes;
+  expect(brainSkills(current), "BRAIN_SKILLS_UNCHANGED").toBe(brainSkills(earlier));
+  expect(
+    groupBytes(earlier, "attachment: skill listing") -
+      groupBytes(current, "attachment: skill listing"),
+  ).toBe(
+    bundled(earlier)
+      .filter((row) => BUNDLED_OFF.includes(row.item))
+      .reduce((total, row) => total + row.bytes, 0),
+  );
+});
+
+test("a hosted chat created before 0.46.0 resumes with its tools, system and earlier messages byte-identical (#6501, #6502)", () => {
+  const requests = mainRequests(captures.legacy!) as Exchange[];
+  expect(new Set(requests.map((exchange) => exchange.turn)), "EVERY_TURN_CAPTURED").toEqual(
+    new Set([0, 1, 2]),
+  );
+  for (const exchange of requests)
+    for (const name of HOSTED_UNUSED_0460)
+      // Not vacuous: neither the new selection nor the Workflow switch reached the resumed turns.
+      expect(toolNames(exchange), `PRE_RELEASE_RESUME_KEEPS ${name} ${exchange.turn}`).toContain(
+        name,
+      );
+  for (let i = 1; i < requests.length; i++) {
+    identical(
+      body(requests[i - 1]!).tools,
+      body(requests[i]!).tools,
+      `PRE_RELEASE_TOOLS_STABLE ${i}`,
+    );
+    identical(system(requests[i - 1]!), system(requests[i]!), `PRE_RELEASE_SYSTEM_STABLE ${i}`);
+    history(requests[i - 1]!, requests[i]!);
+  }
+  for (const exchange of mainRequests(captures.plain!))
+    for (const name of HOSTED_UNUSED_0460)
+      expect(
+        toolNames(exchange),
+        `NEW_SESSION_RESUME_REMOVES ${name} ${exchange.turn}`,
+      ).not.toContain(name);
+});
+
+// #5697 C6 asked this before shortening the template's guidance: the runtime
+// re-reads instruction files and skills when a session resumes, and tells the
+// model about a change in the new tail only, never by editing what it sent.
+test("a resumed session gets a changed CLAUDE.md whole and a newly added skill, but not an edited skill description (#6502)", () => {
+  const [opening, resumed] = mainRequests(captures.guidance!) as Exchange[];
+  identical(body(opening!).tools, body(resumed!).tools, "GUIDANCE_TOOLS_STABLE");
+  identical(system(opening!), system(resumed!), "GUIDANCE_SYSTEM_STABLE");
+  history(opening!, resumed!);
+  // Everything after the opening request and the model's answer to it.
+  const tail = body(resumed!).messages.slice(body(opening!).messages.length + 1);
+  const text = tail.map(textOf).join("\n");
+  expect(text, "CHANGED_CLAUDE_MD_RESENT_IN_TAIL").toContain(
+    "Instruction files were re-read when this session started",
+  );
+  expect(text, "CHANGED_CLAUDE_MD_RESENT_WHOLE").toContain(
+    `\`brain search "hello"\` finds the example note in \`notes/\`.\n${CHANGED_GUIDANCE.claudeMd}`,
+  );
+  // An unchanged import is not resent.
+  expect(text, "UNCHANGED_IMPORT_NOT_RESENT").not.toContain(
+    captures.guidance!.contract.slice(0, 200),
+  );
+  expect(text, "ADDED_SKILL_LISTED").toContain(
+    `- ${CHANGED_GUIDANCE.skill}: ${CHANGED_GUIDANCE.description}`,
+  );
+  expect(JSON.stringify(body(resumed!)), "EDITED_DESCRIPTION_NEVER_SENT").not.toContain(
+    CHANGED_GUIDANCE.edited,
+  );
 });

@@ -22,6 +22,8 @@ import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
 import { until as untilCondition } from "../../../tests/helpers/until.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.ts";
 import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/native-app-fixture.js";
+import { withCachedOrdinaryHostProbe } from "../../ui-server/tests/helpers/boot-probe-cache.js";
+import { seedTestUiDb } from "../../ui-server/tests/helpers/seed-ui-db.js";
 import { requireTurnFreeSpace } from "../../ui-server/tests/helpers/turn-free-space.js";
 import type {
   ClientMessage,
@@ -526,13 +528,16 @@ function scriptedBackend(): AgentBackend {
 }
 
 async function startHost() {
-  app = await createApp({
-    config: config!,
-    staticRoot: assets,
-    registry: createStaticBackendRegistry([backend!], backend!.id),
-    observability: createRecordingObservability(),
-    turnTimeoutMs: 120_000,
-  });
+  seedTestUiDb(config!.dbPath);
+  app = await withCachedOrdinaryHostProbe(() =>
+    createApp({
+      config: config!,
+      staticRoot: assets,
+      registry: createStaticBackendRegistry([backend!], backend!.id),
+      observability: createRecordingObservability(),
+      turnTimeoutMs: 120_000,
+    }),
+  );
   host.server = Bun.serve({
     hostname: "127.0.0.1",
     port,

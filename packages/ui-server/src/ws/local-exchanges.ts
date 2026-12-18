@@ -74,10 +74,15 @@ export function markLocalExchangesDelivered(
   at: number,
 ): void {
   if (!exchangeIds.length) return;
-  db.prepare(
+  const stmt = db.prepare(
     `UPDATE local_exchanges SET delivered_at = ? WHERE session_id = ? AND delivered_at IS NULL
        AND exchange_id IN (${exchangeIds.map(() => "?").join(", ")})`,
-  ).run(at, sessionId, ...exchangeIds);
+  );
+  try {
+    stmt.run(at, sessionId, ...exchangeIds);
+  } finally {
+    stmt.finalize();
+  }
 }
 
 /** Every exchange recorded for a session, in order. */

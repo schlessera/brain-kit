@@ -1,6 +1,7 @@
 /** Partial-write non-delivery settlement, synchronous per-ID latch, and controlled-clock hook sync (#4514, #4940). */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, expect, setSystemTime, test } from "bun:test";
-import { createUiDb } from "../src/db/client";
+
 import { createSafetyCollector } from "../src/governance/safety-collector";
 import { SafetyHistory } from "../src/governance/safety-history";
 import { SafetyRecordingUnavailable } from "../src/governance/safety-store";

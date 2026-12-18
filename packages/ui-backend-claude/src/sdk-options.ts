@@ -606,6 +606,16 @@ const TOKEN_REMINDER_OFF: Readonly<Record<string, string>> = Object.freeze({
   CLAUDE_CODE_TOTAL_TOKENS_REMINDER: "off",
 });
 
+/**
+ * The runtime's bundled skills and its Workflow tool, off (#6502). A hosted brain
+ * chat lists the brain's own skills from its project settings; the bundled ones
+ * maintain the runtime itself. `plugin-authoring` is not covered by the switch.
+ */
+const BUNDLED_SKILLS_AND_WORKFLOWS_OFF: Readonly<Record<string, string>> = Object.freeze({
+  CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1",
+  CLAUDE_CODE_DISABLE_WORKFLOWS: "1",
+});
+
 /** The environment a turn's subprocesses run with, and the provider keys its worker keeps. */
 export function turnChildEnvironment(
   options: Pick<ClaudeSdkTurnOptions, "turnEnvironment" | "hostInference" | "profile">,
@@ -956,6 +966,7 @@ function assembleClaudeSdkTurn(
         undefined,
         bridgeEligible ? bridgedToolSearch(options.hostInference, inheritedEnv) : "false",
         bridgeEligible ? 1 : undefined,
+        hosted,
       );
       if (retained.toolSearch === "true") {
         // Only the relay qualifies the route tool search needs; a direct turn's
@@ -1173,6 +1184,10 @@ function assembleClaudeSdkTurn(
   // system prompt it was created with.
   const tokenReminderOff = Boolean(req.autonomous) || retained?.totalTokensReminder === "off";
   if (tokenReminderOff) Object.assign(childEnv, TOKEN_REMINDER_OFF);
+  // #6502: only a hosted session created since carries this pin; an older one
+  // keeps the skill listing and tools it was created with.
+  const bundledOff = retained?.bundledSkillsAndWorkflows === "off";
+  if (bundledOff) Object.assign(childEnv, BUNDLED_SKILLS_AND_WORKFLOWS_OFF);
   // A drawn block counts as the turn's visible output (#6030).
   withShowBlockTerminal(childEnv);
   sdkOptions.env = childEnv;
@@ -1212,6 +1227,14 @@ function assembleClaudeSdkTurn(
       env: {
         ...(sdkOptions.settings as { env?: Record<string, string> }).env,
         ...TOKEN_REMINDER_OFF,
+      },
+    };
+  if (bundledOff)
+    sdkOptions.settings = {
+      ...(sdkOptions.settings as object),
+      env: {
+        ...(sdkOptions.settings as { env?: Record<string, string> }).env,
+        ...BUNDLED_SKILLS_AND_WORKFLOWS_OFF,
       },
     };
   if (!req.autonomous) reportPromptPrefix(req, sdkOptions, assembledTools);

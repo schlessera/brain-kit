@@ -5,7 +5,7 @@ import { offlineCommand } from "./offline-command";
 import { DOCKER_TEST_FILES, isDockerTest } from "./docker-test-files";
 import { requireCandidate, validateSelections } from "./merge/candidate-proof";
 import { cpus, freemem, totalmem } from "node:os";
-import { appendFileSync, copyFileSync, readFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { localChecks, requireRuntimeTools } from "./check-pr";
 import { runCommands, type Command } from "./ci-runner";
@@ -28,7 +28,7 @@ import {
   type BrowserPartition,
   type BrowserPartitionPlan,
 } from "./browser-determinism-plan";
-import { RUNTIME_HOST_PROOFS } from "./proof-shards";
+import { HOSTED_UNIT_WORKERS, RUNTIME_HOST_PROOFS } from "./proof-shards";
 import { startUnitMemorySampler } from "./unit-memory";
 import { diskSampler, floorProblem } from "./ci-disk";
 import { runtimeBrowserSelection } from "./runtime-test-builds";
@@ -238,12 +238,12 @@ export function categoryCommands(
   plan: CheckPlan,
   root: string,
   shard?: string,
-  unitWorkers = 2,
+  unitWorkers = HOSTED_UNIT_WORKERS,
   dockerDrivers = false,
   artifact?: string,
 ): Command[] {
-  if (![1, 2].includes(unitWorkers))
-    throw new Error("Unit worker measurement supports 1 or 2 workers");
+  if (![1, 2, 3].includes(unitWorkers))
+    throw new Error("Unit worker measurement supports 1, 2 or 3 workers");
   const inventory = localChecks(plan, true);
   const selected = (files: readonly string[]) =>
     files.filter((file) => isDockerTest(file, root) === dockerDrivers);
@@ -256,13 +256,16 @@ export function categoryCommands(
   if (category === "unit")
     return [
       {
-        name: "complete affected unit and integration suite",
+        name: dockerDrivers
+          ? "docker-driving unit and integration tests"
+          : "complete affected unit and integration suite",
         argv:
-          unitWorkers === 2 && !dockerDrivers
+          unitWorkers > 1 && !dockerDrivers
             ? [
                 process.execPath,
                 join(root, "scripts/unit-workers.ts"),
                 "--prepared-tree",
+                `--workers=${unitWorkers}`,
                 ...selected(unitFiles(plan, root, shard)).map((file) => join(root, file)),
               ]
             : [
@@ -271,8 +274,8 @@ export function categoryCommands(
                 "test",
                 ...selected(unitFiles(plan, root, shard)).map((file) => join(root, file)),
                 "--reporter=junit",
-                "--reporter-outfile=tmp/unit-report.xml",
-                "--timings=tmp/unit-timings.json",
+                `--reporter-outfile=tmp/${dockerDrivers ? "docker-driver-" : ""}unit-report.xml`,
+                `--timings=tmp/${dockerDrivers ? "docker-driver-" : ""}unit-timings.json`,
                 "--update-timings",
               ],
         env: { BRAIN_REQUIRE_CHROME: "1" },
@@ -395,17 +398,24 @@ export async function completeUnitReport(
     join(root, "tmp", prefix + "unit-timings.json"),
   ];
   if (dockerDrivers) {
+    const direct =
+      existsSync(reportArgv("docker-driver-")[1]!) && existsSync(reportArgv("docker-driver-")[3]!);
+    const prefix = direct ? "docker-driver-" : "";
     const report = validateUnitReports(
       drivers,
-      await Bun.file(reportArgv()[1]!).text(),
-      await Bun.file(reportArgv()[3]!).json(),
+      await Bun.file(reportArgv(prefix)[1]!).text(),
+      await Bun.file(reportArgv(prefix)[3]!).json(),
     );
-    for (const name of ["unit-report.xml", "unit-timings.json"])
-      copyFileSync(join(root, "tmp", name), join(root, "tmp", `docker-driver-${name}`));
-    copyFileSync(
-      join(root, "tmp/proof-checkout.json"),
-      join(root, "tmp/docker-driver-proof-checkout.json"),
-    );
+    if (!direct) {
+      for (const name of ["unit-report.xml", "unit-timings.json"])
+        copyFileSync(join(root, "tmp", name), join(root, "tmp", `docker-driver-${name}`));
+    }
+    if (!existsSync(join(root, "tmp/docker-driver-proof-checkout.json"))) {
+      copyFileSync(
+        join(root, "tmp/proof-checkout.json"),
+        join(root, "tmp/docker-driver-proof-checkout.json"),
+      );
+    }
     return report;
   }
   if (drivers.length) {
@@ -527,13 +537,15 @@ if (import.meta.main) {
       if (
         args.length !==
           Number(Boolean(shardArg)) + Number(Boolean(workersArg)) + Number(dockerDrivers) ||
-        (workersArg && (category !== "unit" || !/^--workers=[12]$/.test(workersArg)))
+        (workersArg && (category !== "unit" || !/^--workers=[123]$/.test(workersArg)))
       )
         throw new Error("Unexpected proof argument");
       const shard = shardArg?.slice("--shard=".length);
       // A runtime_host job names its one native proof (#5808); refuse any other part before any receipt.
       if (category === "runtime_host") runtimeHostProof(shard);
-      const unitWorkers = workersArg ? Number(workersArg.slice("--workers=".length)) : 2;
+      const unitWorkers = workersArg
+        ? Number(workersArg.slice("--workers=".length))
+        : HOSTED_UNIT_WORKERS;
       const plan = (await Bun.file(
         process.env.CI_PLAN_PATH ?? join(root, "tmp/ci-plan.json"),
       ).json()) as CheckPlan;
@@ -541,8 +553,12 @@ if (import.meta.main) {
         trim: true,
         error: () => "Cannot record actual proof checkout",
       }).split(" ");
+      const checkoutPath =
+        category === "unit" && dockerDrivers
+          ? join(root, "tmp/docker-driver-proof-checkout.json")
+          : join(root, "tmp/proof-checkout.json");
       await Bun.write(
-        join(root, "tmp/proof-checkout.json"),
+        checkoutPath,
         JSON.stringify(
           {
             category,
@@ -676,12 +692,80 @@ if (import.meta.main) {
         disk.sample();
       }, 1000);
       const unitMemory =
-        category === "unit"
+        category === "unit" && !dockerDrivers
           ? await startUnitMemorySampler(join(root, "tmp/unit-memory.jsonl"), 10_000, true)
           : undefined;
+      const unitDrivers =
+        category === "unit" && !dockerDrivers
+          ? selectedFiles.filter((file) => isDockerTest(file, root))
+          : [];
+      const hasPreparedDockerDrivers = async () => {
+        if (!unitDrivers.length) return true;
+        const receiptPath = join(root, "tmp/docker-driver-proof-checkout.json");
+        if (
+          !existsSync(receiptPath) ||
+          !existsSync(join(root, "tmp/docker-driver-unit-report.xml")) ||
+          !existsSync(join(root, "tmp/docker-driver-unit-timings.json"))
+        )
+          return false;
+        try {
+          const existing = await Bun.file(receiptPath).json();
+          return (
+            existing.category === "unit" &&
+            JSON.stringify(existing.checkout) === JSON.stringify({ sha, tree, parents }) &&
+            existing.shard === shard &&
+            JSON.stringify([...existing.files].sort()) === JSON.stringify([...selectedFiles].sort())
+          );
+        } catch {
+          return false;
+        }
+      };
+      const overlapDockerDrivers = unitDrivers.length > 0 && !(await hasPreparedDockerDrivers());
       const phases: { name: string; elapsedSeconds: number; success: boolean }[] = [];
       try {
-        phases.push(...(await executeProofCommands(category, commands, root)));
+        const runOrdinary = async () => {
+          phases.push(...(await executeProofCommands(category, commands, root)));
+        };
+        if (overlapDockerDrivers) {
+          const runDockerDrivers = async () => {
+            const start = performance.now();
+            let success = false;
+            try {
+              await runCommands(
+                [
+                  {
+                    name: "docker-driving tests in network-disabled containers",
+                    argv: [
+                      process.execPath,
+                      join(root, "scripts/ci-proof.ts"),
+                      "unit",
+                      "--docker-drivers",
+                      ...(shardArg ? [shardArg] : []),
+                    ],
+                  },
+                ],
+                root,
+                1,
+              );
+              success = true;
+            } finally {
+              phases.push({
+                name: "docker-driving tests in network-disabled containers",
+                elapsedSeconds: (performance.now() - start) / 1000,
+                success,
+              });
+            }
+          };
+          const settled = await Promise.allSettled([runOrdinary(), runDockerDrivers()]);
+          const failures = settled
+            .filter((entry): entry is PromiseRejectedResult => entry.status === "rejected")
+            .map((entry) => entry.reason);
+          if (failures.length === 1) throw failures[0];
+          if (failures.length > 1)
+            throw new AggregateError(failures, "Both unit workers and docker-driving tests failed");
+        } else {
+          await runOrdinary();
+        }
       } finally {
         clearInterval(sampler);
         sample();
@@ -704,7 +788,11 @@ if (import.meta.main) {
           scope:
             "VM-wide during proof commands, including container work; setup/install and queue are measured separately by job steps. Sampling is not an exact process peak.",
         };
-        await Bun.write(join(root, "tmp/proof-resources.json"), JSON.stringify(resources, null, 2));
+        const resourcesPath =
+          category === "unit" && dockerDrivers
+            ? join(root, "tmp/docker-driver-proof-resources.json")
+            : join(root, "tmp/proof-resources.json");
+        await Bun.write(resourcesPath, JSON.stringify(resources, null, 2));
         console.log(`BRAIN_RESOURCE_RECEIPT ${JSON.stringify(resources)}`);
         const lowDisk = floorProblem(
           resources.disk.path,
@@ -734,14 +822,16 @@ if (import.meta.main) {
           shard,
           dockerDrivers,
         );
-        await Bun.write(
-          join(root, "tmp/unit-report-summary.json"),
-          JSON.stringify(
-            { checkout: { sha, tree, parents }, shard, unitWorkers, ...report },
-            null,
-            2,
-          ),
-        );
+        if (!dockerDrivers) {
+          await Bun.write(
+            join(root, "tmp/unit-report-summary.json"),
+            JSON.stringify(
+              { checkout: { sha, tree, parents }, shard, unitWorkers, ...report },
+              null,
+              2,
+            ),
+          );
+        }
       }
     }
   } catch (error) {

@@ -9,6 +9,7 @@ import {
 } from "@schlessera/brain-host-runtime/internal";
 import { createNativeJournalFixture } from "./native-journal-fixture.js";
 import { replaceNativeStartupAcquisitionForFixture } from "./fixture-native-startup.js";
+import { withSqliteWriterPoolForTest } from "../../src/db/write-worker.js";
 
 /**
  * For an app that boots over the copied startup view. That view is no atomic
@@ -67,10 +68,12 @@ export async function createFixtureApp(options: import("../../src/app.js").Creat
   const native = createNativeAppFixture(config.brainPath);
   generatedNative.add(native.nativeBrain);
   try {
-    const app = await createApp({
-      ...options,
-      config: { ...config, nativeBrain: native.nativeBrain },
-    });
+    const app = await withSqliteWriterPoolForTest(() =>
+      createApp({
+        ...options,
+        config: { ...config, nativeBrain: native.nativeBrain },
+      }),
+    );
     const close = app.close;
     let closing: Promise<void> | undefined;
     app.close = () =>

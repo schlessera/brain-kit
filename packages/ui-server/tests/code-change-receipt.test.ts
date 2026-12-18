@@ -1,3 +1,7 @@
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { expectRejection } from "./helpers/expect-rejection.js";
@@ -112,7 +116,7 @@ test("checkout hooks, filter programs and fsmonitor never run during capture", (
 import { workerCommand } from "../../host-runtime/src/server/worker-launcher.js";
 import { WORKER_AREA_ROOT } from "../../host-runtime/src/server/worker-sandbox.js";
 import { restrictFailedCheckouts } from "../src/brain/checkout-restrictions.js";
-import { createUiDb } from "../src/db/client.js";
+
 import { createTurnJournal } from "../src/brain/turn-journal.js";
 import {
   createNativeJournalFixture,
@@ -1830,7 +1834,6 @@ for (const step of [
     }
   });
 
-import { openSqliteWriter } from "../src/db/write-worker.js";
 import { journalDatabasePath } from "../src/db/journal-database.js";
 import { JournalCapacityError } from "../src/brain/journal-objects.js";
 import { JournalStorageUnavailable } from "../src/brain/journal-accounting.js";

@@ -1,12 +1,16 @@
 /** A safety-recording failure restricts what it puts at risk, never more, and
  * recovers by itself when recovery needs no judgment (#3812, #3810). */
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { afterEach, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createUiDb } from "../src/db/client";
-import { markAppPhase, openSqliteWriter, type SqliteWriter } from "../src/db/write-worker";
+
+import { markAppPhase, type SqliteWriter } from "../src/db/write-worker.js";
 import {
   attemptSafetyRecovery,
   createGovernanceWrites,

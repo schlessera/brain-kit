@@ -1,3 +1,4 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterAll, afterEach, expect, test } from "bun:test";
 import {
   appendFileSync,
@@ -16,7 +17,7 @@ import { tmpdir } from "node:os";
 import { runCliInProcess } from "../../core/tests/cli-in-process-runner";
 import { until } from "../../../tests/helpers/until";
 import type { BrainClient } from "../src/brain/client.js";
-import { createUiDb } from "../src/db/client.js";
+
 import { createPrincipal, revokePrincipal } from "../src/db/principals.js";
 import { createNativeAppFixture } from "./helpers/native-app-fixture.js";
 import { installNativeBrainClientFixtures } from "./helpers/native-brain-client-fixture.js";
