@@ -148,9 +148,16 @@ test("a real contextual task persistence failure drains its owner without waitin
       "DIALOGUE_STORAGE error",
       2_000,
     );
-    await checkpoint();
     expect(armed).toBe(true);
-    expect(Atomics.load(gate, 1)).toBe(1);
+    // The write worker posts the failed INSERT's reply before it starts the
+    // next queued message (`self.onmessage`,
+    // packages/ui-server/src/db/write-worker-thread.ts), so the host can report
+    // DIALOGUE_STORAGE while the hold has not reached its gate yet (#6529).
+    // Wait for the hold itself; it is never released before the assertions
+    // below, so a drain that waited on it could not have finished.
+    await until(() => Atomics.load(gate, 1) === 1, "held native write reached its gate", 2_000);
+    await checkpoint();
+    expect(Atomics.load(gate, 0)).toBe(0);
     expect(
       db.query("SELECT COUNT(*) AS n FROM dialogue_records WHERE owner_id='pylos'").get(),
     ).toEqual({ n: 0 });
