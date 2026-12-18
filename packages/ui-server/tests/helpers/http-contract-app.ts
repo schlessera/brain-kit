@@ -1,4 +1,7 @@
 import { createAppAttachmentRoot, createNativeAppFixture } from "./native-app-fixture.js";
+import { withCachedOrdinaryHostProbe } from "./boot-probe-cache.js";
+import { seedTestUiDb } from "./seed-ui-db.js";
+import { withSqliteWriterPoolForTest } from "../../src/db/write-worker.js";
 import { spyOn } from "bun:test";
 import { Hono } from "hono";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -106,6 +109,7 @@ else if (args[0] === "index") ${FAKE_INDEX_SOURCE}`,
       ...native.env,
     },
   );
+  seedTestUiDb(config.dbPath);
   const observability = createRecordingObservability();
   const backend = makeFakeBackend({
     id: "fixture",
@@ -144,20 +148,24 @@ else if (args[0] === "index") ${FAKE_INDEX_SOURCE}`,
       ...(options.staticRoot ? { staticRoot } : {}),
       ...(options.renderer ? { renderer: options.renderer } : {}),
     };
-    app = await routeCapture.run(
-      {
-        record(candidate) {
-          mounted = candidate;
-        },
-      },
-      async () => {
-        const created = await createApp(appOptions);
-        // Mount contracts exercise an idle supported handler. Join the real boot
-        // maintenance pass so its intentionally full reservation cannot race a
-        // synchronous schedule Git query; no budget or worker guard is replaced.
-        await created.wsHost.scratchPrune?.();
-        return created;
-      },
+    app = await withCachedOrdinaryHostProbe(
+      () =>
+        routeCapture.run(
+          {
+            record(candidate) {
+              mounted = candidate;
+            },
+          },
+          async () => {
+            const created = await withSqliteWriterPoolForTest(() => createApp(appOptions));
+            // Mount contracts exercise an idle supported handler. Join the real boot
+            // maintenance pass so its intentionally full reservation cannot race a
+            // synchronous schedule Git query; no budget or worker guard is replaced.
+            await created.wsHost.scratchPrune?.();
+            return created;
+          },
+        ),
+      options.env,
     );
   } catch (error) {
     await native.close();

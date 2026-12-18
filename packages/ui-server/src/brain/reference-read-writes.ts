@@ -1,13 +1,10 @@
 /** Read evidence shares the reference writer FIFO; it never grants source trust. */
-import {
-  resolveReferenceOwners,
-  type ReferenceOwnerPolicy,
-  type ReferenceOwnerRoot,
-} from "./reference-owner-resolution.js";
+import { resolveReferenceOwners, type ReferenceOwnerPolicy } from "./reference-owner-resolve.js";
+import type { ReferenceOwnerRoot } from "./reference-owner-native-root.js";
 import {
   referenceIdentityObservationMatches,
   type ReferenceIdentityObservation,
-} from "./reference-acquisition.js";
+} from "./reference-identity-observation.js";
 import type { Database } from "bun:sqlite";
 import { isLiveReferenceGrant } from "../db/reference-grants.js";
 import { sourceAuthorityCurrent, type SourceAuthority } from "./reference-source-authority.js";

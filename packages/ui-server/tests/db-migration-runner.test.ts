@@ -498,4 +498,81 @@ describe("migration runner", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("repeated :memory: databases reuse the migrated template with identical schema, seed rows, isolation, and log bypass", async () => {
+    const freshClient = await import("../src/db/client.js");
+    const first = freshClient.createUiDb(":memory:");
+    const second = freshClient.createUiDb(":memory:");
+    const loggedFiles: string[] = [];
+    const logged = freshClient.createUiDb(":memory:", {
+      log: {
+        emit(record: { body?: unknown; attributes?: Record<string, unknown> }) {
+          if (record.body === "applying migration" && typeof record.attributes?.file === "string") {
+            loggedFiles.push(record.attributes.file);
+          }
+        },
+      } as never,
+    });
+    try {
+      const schemaOf = (database: Database, schema: "main" | "journal") =>
+        database
+          .query(
+            `SELECT type, name, tbl_name, sql FROM ${schema}.sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name`,
+          )
+          .all();
+      expect(schemaOf(second, "main"), "MEMORY_TEMPLATE_MAIN_SCHEMA").toEqual(
+        schemaOf(logged, "main"),
+      );
+      expect(schemaOf(second, "journal"), "MEMORY_TEMPLATE_JOURNAL_SCHEMA").toEqual(
+        schemaOf(logged, "journal"),
+      );
+      expect(
+        second.query("PRAGMA journal.auto_vacuum").all(),
+        "MEMORY_TEMPLATE_JOURNAL_AUTO_VACUUM",
+      ).toEqual(logged.query("PRAGMA journal.auto_vacuum").all());
+      expect(
+        second.query("PRAGMA journal.foreign_keys").all(),
+        "MEMORY_TEMPLATE_JOURNAL_FOREIGN_KEYS",
+      ).toEqual(logged.query("PRAGMA journal.foreign_keys").all());
+      expect(
+        second.query("PRAGMA main.foreign_keys").all(),
+        "MEMORY_TEMPLATE_MAIN_FOREIGN_KEYS",
+      ).toEqual(logged.query("PRAGMA main.foreign_keys").all());
+      expect(
+        second.query("SELECT * FROM journal.turn_journal_allocation").all(),
+        "MEMORY_TEMPLATE_JOURNAL_SEED_ROWS",
+      ).toEqual(logged.query("SELECT * FROM journal.turn_journal_allocation").all());
+      expect(
+        second
+          .query("SELECT filename FROM journal.turn_journal_migrations ORDER BY filename")
+          .all(),
+        "MEMORY_TEMPLATE_JOURNAL_RECEIPTS",
+      ).toEqual(
+        logged
+          .query("SELECT filename FROM journal.turn_journal_migrations ORDER BY filename")
+          .all(),
+      );
+      expect(second.query("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
+      expect(second.query("PRAGMA journal.foreign_keys").get()).toEqual({ foreign_keys: 1 });
+
+      // Complete cross-handle isolation: writing to first never leaks into second.
+      first
+        .query("INSERT INTO settings (key, value, updated_at) VALUES ('odysseus.iso', 'ithaca', 1)")
+        .run();
+      expect(
+        second.query("SELECT value FROM settings WHERE key = 'odysseus.iso'").get(),
+        "MEMORY_TEMPLATE_ISOLATED",
+      ).toBeNull();
+
+      // Supplying options.log bypasses the cached template and emits every migration log.
+      const expectedMigrationFiles = readdirSync(join(import.meta.dir, "../migrations"))
+        .filter((file) => file.endsWith(".sql"))
+        .sort();
+      expect(loggedFiles, "MEMORY_LOG_OPTION_BYPASSES_CACHE").toEqual(expectedMigrationFiles);
+    } finally {
+      first.close();
+      second.close();
+      logged.close();
+    }
+  });
 });

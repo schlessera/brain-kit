@@ -1,3 +1,4 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 installFixtureNativeStartupViews();
@@ -23,7 +24,7 @@ import {
   createKeyedLock,
   requestToolPermission,
 } from "@schlessera/brain-ui-sdk/server";
-import { createUiDb } from "../src/db/client.js";
+
 import { createPrincipal, revokePrincipal } from "../src/db/principals.js";
 import { createActivityStore } from "../src/activity/store.js";
 import { createActivityRoutes } from "../src/routes/activity.js";

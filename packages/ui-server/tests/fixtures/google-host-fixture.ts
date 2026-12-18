@@ -1,5 +1,12 @@
 /** Synthetic Odysseus mail on example.com, 2026-07-12, served by the loopback MCP fixture. */
-import { GOOGLE_GMAIL_WRITE_SCOPE, writeGoogleTokenFile } from "@schlessera/brain-common/internal/google-token";
+import { chmod, readFile, rename, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+import {
+  GOOGLE_GMAIL_WRITE_SCOPE,
+  GOOGLE_TOKEN_FILE,
+  writeGoogleTokenFile,
+} from "@schlessera/brain-common/internal/google-token";
 import type { McpMessage } from "@schlessera/brain-common/internal/google-mcp";
 import { fakeMcp, type Listed, type Step } from "../../../common/tests/support/google-mcp.js";
 
@@ -96,11 +103,38 @@ export const googleTokenFetch = async () => Response.json({ access_token: "loom"
 /** The grant `brain google connect` stores; a write needs `connect --write`'s grant, with the Gmail write scope (#5518). */
 export const GOOGLE_READ_GRANT = ["https://www.googleapis.com/auth/gmail.readonly"];
 export const GOOGLE_WRITE_GRANT = [...GOOGLE_READ_GRANT, GOOGLE_GMAIL_WRITE_SCOPE];
-export const seedGoogleToken = (home: string, scopes: readonly string[] = GOOGLE_READ_GRANT, email = "odysseus@example.com") => writeGoogleTokenFile(home, {
-  version: 1, clientId: "ithaca-client.apps.example.com", clientSecret: "loom-client", refreshToken: "loom-refresh",
-  account: { email }, scopes: [...scopes],
-  connectedAt: "2026-07-12T09:00:00Z",
-}, GOOGLE_TEST_KEY);
+const sealedTokenCache = new Map<string, Buffer>();
+
+export async function seedGoogleToken(
+  home: string,
+  scopes: readonly string[] = GOOGLE_READ_GRANT,
+  email = "odysseus@example.com",
+): Promise<void> {
+  const key = JSON.stringify([email, scopes]);
+  const cached = sealedTokenCache.get(key);
+  const target = join(home, GOOGLE_TOKEN_FILE);
+  if (cached) {
+    const tmp = join(home, `.${GOOGLE_TOKEN_FILE}.${randomBytes(8).toString("hex")}.tmp`);
+    await writeFile(tmp, cached, { mode: 0o600 });
+    await chmod(tmp, 0o600);
+    await rename(tmp, target);
+    return;
+  }
+  await writeGoogleTokenFile(
+    home,
+    {
+      version: 1,
+      clientId: "ithaca-client.apps.example.com",
+      clientSecret: "loom-client",
+      refreshToken: "loom-refresh",
+      account: { email },
+      scopes: [...scopes],
+      connectedAt: "2026-07-12T09:00:00Z",
+    },
+    GOOGLE_TEST_KEY,
+  );
+  sealedTokenCache.set(key, await readFile(target));
+}
 
 /**
  * A training gate (#5127) that lets every call run: for tests of what follows

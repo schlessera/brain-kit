@@ -8,6 +8,7 @@
  * both), lost the identity of a queued follow-up, and lost a pending approval
  * whenever the replayed history ended on the user's message.
  */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import {
@@ -30,7 +31,7 @@ import type {
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { createActivityStore } from "../src/activity/store";
 import { createActivityStream } from "../src/activity/stream";
-import { createUiDb } from "../src/db/client";
+
 import type { Principal } from "../src/db/principals";
 import type { WSContext } from "../src/ws/clients";
 import { createWsHandlers } from "../src/ws/connection";

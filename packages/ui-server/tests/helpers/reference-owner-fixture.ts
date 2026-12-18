@@ -11,9 +11,11 @@ import { join } from "node:path";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { startEgressProxy } from "@schlessera/brain-host-runtime/internal";
 import type { TrustRule } from "@schlessera/brain-common/internal/governance-policy";
-import { createUiDb } from "../../src/db/client";
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./seed-ui-db.js";
 import { createPrincipal } from "../../src/db/principals";
-import { openSqliteWriter } from "../../src/db/write-worker";
 import { createGitHubReferenceAccess } from "../../src/brain/github-reference-access";
 import { createTrustGitHubIdentity } from "../../src/brain/trust-github-identity";
 import { createTrustSettings } from "../../src/brain/trust-settings";

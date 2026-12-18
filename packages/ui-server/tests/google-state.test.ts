@@ -1,12 +1,16 @@
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { afterEach, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { expectRejection } from "./helpers/expect-rejection.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createUiDb } from "../src/db/client.js";
+
 import { createPrincipal } from "../src/db/principals.js";
-import { openSqliteWriter } from "../src/db/write-worker.js";
+
 import type { GoogleReadAnswered } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   createGoogleStateWrites,
