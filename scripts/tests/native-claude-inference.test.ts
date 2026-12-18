@@ -303,6 +303,73 @@ test("startClaudeNativeInference enforces host key, preserves offline fetch guar
       "NON_SYSTEM_WIRE_ENCODING_CHANGE_MUST_FAIL",
     ).toThrow();
 
+    // #6499: a breakpoint carrier may have any role, but keeps the role it was
+    // sent with on every later request. Three requests of one conversation: the
+    // first prompt carries the breakpoint, then a second message does, and each
+    // carrier is resent as a plain string afterwards.
+    const carrierTurns = (roles: {
+      first: string;
+      second: string;
+      firstOnTurn2?: string;
+      secondOnTurn2?: string;
+    }): ClaudeCapturedExchange[] => {
+      const answer = captured.exchanges[0]!.answer;
+      const turn = (index: number, messages: unknown[]): ClaudeCapturedExchange => ({
+        ...captured.exchanges[index]!,
+        conversationKey: "Odysseus carrier conversation",
+        answer,
+        raw: JSON.stringify({
+          model: inference.model,
+          system: systemPrompt,
+          tools: baseTools,
+          messages,
+        }),
+      });
+      const block = (text: string) => [
+        { type: "text", text, cache_control: { type: "ephemeral" } },
+      ];
+      return [
+        turn(0, [{ role: roles.first, content: block("Odysseus sails from Troy.") }]),
+        turn(1, [
+          { role: roles.first, content: "Odysseus sails from Troy." },
+          answer,
+          { role: roles.second, content: block("Odysseus reaches Ithaca.") },
+        ]),
+        turn(2, [
+          { role: roles.firstOnTurn2 ?? roles.first, content: "Odysseus sails from Troy." },
+          answer,
+          { role: roles.secondOnTurn2 ?? roles.second, content: "Odysseus reaches Ithaca." },
+          answer,
+          { role: "user", content: "Penelope asks." },
+        ]),
+      ];
+    };
+    // The live wire's first carrier is the runtime's system-role environment
+    // block and every later one is the user's prompt: different carriers may differ.
+    for (const [first, second] of [
+      ["user", "user"],
+      ["system", "system"],
+      ["system", "user"],
+    ])
+      expect(
+        verifyClaudeProviderHistory(carrierTurns({ first, second })).pairsChecked,
+        `CARRIER_ROLES_KEPT_PASS ${first} ${second}`,
+      ).toBe(2);
+    expect(
+      () =>
+        verifyClaudeProviderHistory(
+          carrierTurns({ first: "system", second: "user", secondOnTurn2: "system" }),
+        ),
+      "CARRIER_ROLE_CHANGED_ON_ITS_RESEND_MUST_FAIL",
+    ).toThrow("CARRIER_ROLE_KEPT message 2");
+    expect(
+      () =>
+        verifyClaudeProviderHistory(
+          carrierTurns({ first: "system", second: "user", firstOnTurn2: "user" }),
+        ),
+      "CARRIER_ROLE_CHANGED_ON_A_LATER_TURN_MUST_FAIL",
+    ).toThrow("CARRIER_ROLE_KEPT message 0");
+
     // 6. Claude Ithaca timeline cell 1 (`brain_read`) issues an unmeasured ToolSearch setup call
     //    even when the CLI pre-lists the stub with `defer_loading: true`, then invokes `brain_read` once.
     const cells = claudeIthacaCells("/brain-fixture/brain");
