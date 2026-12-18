@@ -57,6 +57,8 @@ export interface HostSecretRelaySource {
   store: Pick<import("../secrets/store.js").HostSecretStore, "relaySecret">;
   /** The owner's `ssrf.allowRanges`, read when the turn starts. */
   allowRanges(): readonly string[];
+  /** Whether a turn's principal is the host's owner, by the host's owner rule; only an owner's turn gets a relay. */
+  owner(principalId: string): boolean;
 }
 export interface ActivityRuntime {
   buildRevision?: string;

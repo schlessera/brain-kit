@@ -1932,6 +1932,7 @@ signatures (every public export and the types it is made of)
     export interface HostSecretRelaySource {
         store: Pick<import("../secrets/store.js").HostSecretStore, "relaySecret">;
         allowRanges(): readonly string[];
+        owner(principalId: string): boolean;
     }
   HostSecretStore (packages/ui-server/src/secrets/store.ts)
     export interface HostSecretStore {

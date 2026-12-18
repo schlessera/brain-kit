@@ -42,6 +42,7 @@ again on every later turn.
 
   The worker shares the server's uid, so masks, not modes, keep it out. A
   native hosted proof checks that a real worker can neither stat nor read it.
+
 - **Encryption at rest: yes.** The store is one file, `secrets.enc`, sealed
   with the Google token file's envelope (scrypt, then AES-256-GCM,
   `sealGoogleEnvelope`) under `BRAIN_UI_SECRETS_KEY`. The key lives in the
@@ -94,6 +95,7 @@ worker's own conditional request is relayed), and response scrubbing.
     three alignments.
 
   A response header holding any of those forms is dropped.
+
 - **Private addresses.** The relay resolves the bound host itself. Any address
   that is loopback, private, link-local or otherwise non-public is refused,
   unless the owner's `ssrf.allowRanges` allows it. Cloud metadata addresses
@@ -110,7 +112,9 @@ worker's own conditional request is relayed), and response scrubbing.
   The approval card names the method, the host and the secret. Binding a
   destination approves nothing. An "always allow this host" recipient rule
   (#5687) answers only the taint narrowing's Network card, never this one.
-- **Where it runs.** Only interactive governed or strict turns get a relay.
+- **Where it runs.** Only the host owner's interactive governed or strict
+  turns get a relay, by the owner rule the Gmail tools use: a proxy user's or
+  a delegated agent's turn never uses the owner's secrets.
   Voice turns cannot show a card. Autonomous and restricted turns have no
   secrets (#5703, out of scope).
 

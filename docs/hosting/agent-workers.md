@@ -313,9 +313,9 @@ worker starts do not.
 
 ### Configuring the allowance and the budget
 
-| Setting | Default | Meaning |
-| --- | --- | --- |
-| `BRAIN_UI_WORKER_STATE_BYTES` | `67108864` (64 MiB) | Each worker's runtime-state tmpfs, in bytes. |
+| Setting                              | Default                                                         | Meaning                                             |
+| ------------------------------------ | --------------------------------------------------------------- | --------------------------------------------------- |
+| `BRAIN_UI_WORKER_STATE_BYTES`        | `67108864` (64 MiB)                                             | Each worker's runtime-state tmpfs, in bytes.        |
 | `BRAIN_UI_WORKER_STATE_BUDGET_BYTES` | allowance × `MAX_CONCURRENT_SESSIONS` (192 MiB at the defaults) | What all running workers' allowances may add up to. |
 
 Both are whole numbers of bytes, digits only, multiples of 4096; the budget must
@@ -339,11 +339,11 @@ between them.
 
 Turns are refused or stopped with these classes, never with a raw `ENOSPC`:
 
-| Class | When |
-| --- | --- |
-| `session_too_large` | The conversation's settings, memory and resumed history do not fit the allowance. Nothing is copied. The error card offers **Continue in a new conversation** through the existing reviewed handoff flow. |
-| `worker_state_busy` | The budget cannot take another allowance while the running workers hold theirs. Refused before launch: nothing is copied or sent. The card offers **Retry**; nothing waits or retries by itself. |
-| `worker_state_exceeded` | The running turn filled its allowance. Writes past it failed in that worker only. The runtime may still finish its answer, but the turn ends as this failure, because the part written after the limit was not saved. What was written before it is persisted with the usual checks. |
+| Class                     | When                                                                                                                                                                                                                                                                                      |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `session_too_large`       | The conversation's settings, memory and resumed history do not fit the allowance. Nothing is copied. The error card offers **Continue in a new conversation** through the existing reviewed handoff flow.                                                                                 |
+| `worker_state_busy`       | The budget cannot take another allowance while the running workers hold theirs. Refused before launch: nothing is copied or sent. The card offers **Retry**; nothing waits or retries by itself.                                                                                          |
+| `worker_state_exceeded`   | The running turn filled its allowance. Writes past it failed in that worker only. The runtime may still finish its answer, but the turn ends as this failure, because the part written after the limit was not saved. What was written before it is persisted with the usual checks.      |
 | `worker_host_unsupported` | Settings, credentials and memory alone exceed the allowance (raise `BRAIN_UI_WORKER_STATE_BYTES`), the host's bubblewrap is older than 0.7 (no `--size`), or the server cannot reach its worker's tmpfs through `/proc` (bubblewrap installed setuid, or `/proc` mounted with `hidepid`). |
 
 The agent reads a note, generated from the same allowance, saying how large its
@@ -382,9 +382,9 @@ other worker's turn temp, no host directory and no shared tmpfs such as
 `/dev/shm` takes the bytes. Claude's runtime state is a separate tmpfs below
 it with its own allowance, and is never turn temp.
 
-| Setting | Default | Meaning |
-| --- | --- | --- |
-| `BRAIN_UI_TURN_TEMP_BYTES` | `268435456` (256 MiB) | Each worker's `/tmp`, in bytes. |
+| Setting                           | Default                                                         | Meaning                                                       |
+| --------------------------------- | --------------------------------------------------------------- | ------------------------------------------------------------- |
+| `BRAIN_UI_TURN_TEMP_BYTES`        | `268435456` (256 MiB)                                           | Each worker's `/tmp`, in bytes.                               |
 | `BRAIN_UI_TURN_TEMP_BUDGET_BYTES` | allowance × `MAX_CONCURRENT_SESSIONS` (768 MiB at the defaults) | What all running workers' turn-temp allowances may add up to. |
 
 The rules are those of the runtime-state settings above: digits only,
@@ -448,11 +448,11 @@ sets the shipped 0.42.0 profiles. Governed turns write canonical ordinary brain
 paths directly. Strict turns keep the canonical execution view read-only and
 write verified scratch/workspace copies through the aliases below.
 
-| Place | Paths | Lifetime | Link it for the reader? |
-| --- | --- | --- | --- |
-| Turn temp | `$BRAIN_WORKER_SCRATCH`, `/tmp` and the XDG directories in it | Deleted when the turn ends | Never: the reader cannot open it. A file the answer links there anyway is copied into `.brain/scratch/turns/<turnId>/` and a host-owned display mapping makes history show the promoted link; runtime transcript bytes stay unchanged. |
-| Persistent scratch/workspaces | Governed: `.brain/scratch/` and `workspaces/`; strict: `/tmp/brain-worker-areas/scratch` and `/tmp/brain-worker-areas/workspaces` | Existing workspace writes require the session code-changes switch. Governed writes persist directly; strict writes persist after validated publication. Scratch is pruned after 7 days, oldest first past 1 GB | Yes: link the canonical brain destinations, not the strict aliases |
-| The brain | Everything else | Canonical | Yes, as documents |
+| Place                         | Paths                                                                                                                             | Lifetime                                                                                                                                                                                                       | Link it for the reader?                                                                                                                                                                                                                |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Turn temp                     | `$BRAIN_WORKER_SCRATCH`, `/tmp` and the XDG directories in it                                                                     | Deleted when the turn ends                                                                                                                                                                                     | Never: the reader cannot open it. A file the answer links there anyway is copied into `.brain/scratch/turns/<turnId>/` and a host-owned display mapping makes history show the promoted link; runtime transcript bytes stay unchanged. |
+| Persistent scratch/workspaces | Governed: `.brain/scratch/` and `workspaces/`; strict: `/tmp/brain-worker-areas/scratch` and `/tmp/brain-worker-areas/workspaces` | Existing workspace writes require the session code-changes switch. Governed writes persist directly; strict writes persist after validated publication. Scratch is pruned after 7 days, oldest first past 1 GB | Yes: link the canonical brain destinations, not the strict aliases                                                                                                                                                                     |
+| The brain                     | Everything else                                                                                                                   | Canonical                                                                                                                                                                                                      | Yes, as documents                                                                                                                                                                                                                      |
 
 - **The brain** is writable under `governed`, except the resolved protected
   paths. Native and shell writes are journaled at the documented observation
@@ -994,16 +994,16 @@ to running outside the worker or exposing the host's entire temp directory.
 
 What runs there, and how it meets the brain's **writer gate**:
 
-| Work | Credentials and network | Writer gate |
-| --- | --- | --- |
-| Application route planning (`brain_add`) and its index refresh | None | Shared |
-| Interactive `brain hygiene` (excluding the explicit propagation prepass), `skills sync`, `scratch prune`, module settings, enable and disable | None | Shared |
-| Explicit `brain hygiene propagation` and opted-in `hygiene-propagation` cron job | Yes | Exclusive |
-| `brain briefing`, `stats`, `list`, `read`, `validate`, `module list`, `--version` | None | Shared |
-| `brain search` | Yes (the query embedding) | Shared |
-| Hosted `brain sync` (client, streamed route and generated sync cron job) | None in the brain; Git credentials only in the host mirror transport | Exclusive |
-| `brain index`, `add`, module actions, `maintain`, module and hand-written cron jobs | Yes | Exclusive |
-| `git check-ignore` and `rev-parse` against the brain | None | None |
+| Work                                                                                                                                          | Credentials and network                                              | Writer gate |
+| --------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- | ----------- |
+| Application route planning (`brain_add`) and its index refresh                                                                                | None                                                                 | Shared      |
+| Interactive `brain hygiene` (excluding the explicit propagation prepass), `skills sync`, `scratch prune`, module settings, enable and disable | None                                                                 | Shared      |
+| Explicit `brain hygiene propagation` and opted-in `hygiene-propagation` cron job                                                              | Yes                                                                  | Exclusive   |
+| `brain briefing`, `stats`, `list`, `read`, `validate`, `module list`, `--version`                                                             | None                                                                 | Shared      |
+| `brain search`                                                                                                                                | Yes (the query embedding)                                            | Shared      |
+| Hosted `brain sync` (client, streamed route and generated sync cron job)                                                                      | None in the brain; Git credentials only in the host mirror transport | Exclusive   |
+| `brain index`, `add`, module actions, `maintain`, module and hand-written cron jobs                                                           | Yes                                                                  | Exclusive   |
+| `git check-ignore` and `rev-parse` against the brain                                                                                          | None                                                                 | None        |
 
 Every maintenance worker binds the brain read-write and runs code the brain
 supplies, so even a reader takes the gate shared: nothing runs beside an
@@ -1314,10 +1314,10 @@ in a private snapshot in host temporary storage under `/tmp`, outside the
 output allowance. A trusted cleanup
 keeper removes that snapshot even after abrupt server exit.
 
-| Host setting | Default | Meaning |
-| --- | --- | --- |
-| `BRAIN_UI_OUTPUT_STAGING_BYTES` | `268435456` (256 MiB) | The private writable output capacity for one consumer; immutable input bytes are separate. |
-| `BRAIN_UI_OUTPUT_STAGING_BUDGET_BYTES` | allowance × `MAX_CONCURRENT_SESSIONS` (768 MiB at defaults) | Aggregate admitted output-staging capacity. |
+| Host setting                           | Default                                                     | Meaning                                                                                    |
+| -------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `BRAIN_UI_OUTPUT_STAGING_BYTES`        | `268435456` (256 MiB)                                       | The private writable output capacity for one consumer; immutable input bytes are separate. |
+| `BRAIN_UI_OUTPUT_STAGING_BUDGET_BYTES` | allowance × `MAX_CONCURRENT_SESSIONS` (768 MiB at defaults) | Aggregate admitted output-staging capacity.                                                |
 
 Both values must be positive multiples of 4096, with the budget at least one
 allowance; invalid values refuse server startup. A consumer unable to reserve
@@ -1446,14 +1446,14 @@ bubblewrap. The measurements, the alternatives to a fresh `/proc` and why
 each was rejected are in the
 [container fresh-/proc decision](../decisions/container-fresh-proc.md).
 
-| Launcher step | Refusal without the option | What the container needs |
-| --- | --- | --- |
-| util-linux namespace entry is installed | `nsenter` is missing or namespace entry fails | util-linux `nsenter` in the image and `setns` allowed in the namespace seccomp profile for bounded staging. |
-| bubblewrap is installed | `bubblewrap is missing` | bubblewrap in the image. 0.9 is eligible. |
-| Create the user and PID namespaces | `bwrap: No permissions to create new namespace…` | A seccomp profile that allows `clone`, `unshare`, `mount` and `umount2` without `CAP_SYS_ADMIN`. Docker's default profile allows them only with that capability. |
-| Switch to the worker's root | `bwrap: pivot_root: Operation not permitted` | The same profile also allows `pivot_root`, which Docker's default profile never allows. |
-| Mount the worker's fresh `/proc` | "the kernel refused the worker a fresh /proc because the parent /proc has masked or covered paths; in Docker, run the container with --security-opt systempaths=unconfined" | `--security-opt systempaths=unconfined`. Inside a user namespace the kernel mounts a new procfs only when the parent `/proc` has no covered paths, and Docker covers several by default. No other option fixes this step. |
-| (AppArmor hosts) namespace setup | Docker's default profile denies mounts and the quota write used by maintenance's `--disable-userns`. | `--security-opt apparmor=unconfined`, or a derived profile that permits the worker's mounts, `pivot_root` and namespace-local quota setup at `/proc/sys/user/max_user_namespaces`. |
+| Launcher step                           | Refusal without the option                                                                                                                                                  | What the container needs                                                                                                                                                                                                  |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| util-linux namespace entry is installed | `nsenter` is missing or namespace entry fails                                                                                                                               | util-linux `nsenter` in the image and `setns` allowed in the namespace seccomp profile for bounded staging.                                                                                                               |
+| bubblewrap is installed                 | `bubblewrap is missing`                                                                                                                                                     | bubblewrap in the image. 0.9 is eligible.                                                                                                                                                                                 |
+| Create the user and PID namespaces      | `bwrap: No permissions to create new namespace…`                                                                                                                            | A seccomp profile that allows `clone`, `unshare`, `mount` and `umount2` without `CAP_SYS_ADMIN`. Docker's default profile allows them only with that capability.                                                          |
+| Switch to the worker's root             | `bwrap: pivot_root: Operation not permitted`                                                                                                                                | The same profile also allows `pivot_root`, which Docker's default profile never allows.                                                                                                                                   |
+| Mount the worker's fresh `/proc`        | "the kernel refused the worker a fresh /proc because the parent /proc has masked or covered paths; in Docker, run the container with --security-opt systempaths=unconfined" | `--security-opt systempaths=unconfined`. Inside a user namespace the kernel mounts a new procfs only when the parent `/proc` has no covered paths, and Docker covers several by default. No other option fixes this step. |
+| (AppArmor hosts) namespace setup        | Docker's default profile denies mounts and the quota write used by maintenance's `--disable-userns`.                                                                        | `--security-opt apparmor=unconfined`, or a derived profile that permits the worker's mounts, `pivot_root` and namespace-local quota setup at `/proc/sys/user/max_user_namespaces`.                                        |
 
 Derive the seccomp profile from Docker's default profile for your Docker
 version, adding one rule:
@@ -1558,12 +1558,12 @@ worker command. No agent process can raise a hard limit, because that needs
 agent turns with the named requirement, the same way it refuses a missing
 bubblewrap.
 
-| Limit | rlimit | Default | What a step that hits it sees |
-| --- | --- | --- | --- |
-| `processes` | `RLIMIT_NPROC` | 4096 tasks, threads included | `fork: Resource temporarily unavailable` (`EAGAIN`) |
-| `data` | `RLIMIT_DATA` | half the server's memory, per process (below) | `Out of memory` / `Cannot allocate memory` |
-| `file_size` | `RLIMIT_FSIZE` | 16 GiB per file | SIGXFSZ terminates the writer (`File size limit exceeded` when the shell reports it); `File too large` (`EFBIG`) if the runtime handles or ignores the signal |
-| `open_files` | `RLIMIT_NOFILE` | 65536 per process | `Too many open files` |
+| Limit        | rlimit          | Default                                       | What a step that hits it sees                                                                                                                                 |
+| ------------ | --------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `processes`  | `RLIMIT_NPROC`  | 4096 tasks, threads included                  | `fork: Resource temporarily unavailable` (`EAGAIN`)                                                                                                           |
+| `data`       | `RLIMIT_DATA`   | half the server's memory, per process (below) | `Out of memory` / `Cannot allocate memory`                                                                                                                    |
+| `file_size`  | `RLIMIT_FSIZE`  | 16 GiB per file                               | SIGXFSZ terminates the writer (`File size limit exceeded` when the shell reports it); `File too large` (`EFBIG`) if the runtime handles or ignores the signal |
+| `open_files` | `RLIMIT_NOFILE` | 65536 per process                             | `Too many open files`                                                                                                                                         |
 
 `RLIMIT_NPROC` is set inside the user namespace on purpose. The kernel counts
 it per user and namespace. Set outside, it would count every process of the
@@ -1595,11 +1595,11 @@ alone in a cgroup v2 subtree it can write, it creates one child cgroup per
 worker. That is the case for a systemd service with `Delegate=yes`, or a
 `systemd-run --user --scope -p Delegate=yes` scope.
 
-| Limit | cgroup file | Default |
-| --- | --- | --- |
+| Limit    | cgroup file                            | Default                                        |
+| -------- | -------------------------------------- | ---------------------------------------------- |
 | `memory` | `memory.max`, with `memory.swap.max` 0 | half the server's memory, for the whole worker |
-| `pids` | `pids.max` | 4096 tasks for the whole worker |
-| `cpu` | `cpu.max` | all CPUs but one |
+| `pids`   | `pids.max`                             | 4096 tasks for the whole worker                |
+| `cpu`    | `cpu.max`                              | all CPUs but one                               |
 
 The server moves itself into a `brain-server` leaf of its cgroup and creates
 the workers under `brain-workers/`. This is the layout systemd expects of a
@@ -1665,12 +1665,12 @@ records each one's peak resident memory in `tmp/worker-limit-workloads.json`.
 On 2026-10-12, on the Linux x86_64 row below and in its Docker container, the
 peaks were:
 
-| Workload | Peak resident memory (largest process) |
-| --- | --- |
-| A Claude Code turn with one shell tool | 232 MiB |
-| A pi turn with one shell tool | 207–219 MiB |
-| `brain index` of the fixture corpus | 114 MiB |
-| A Chromium render through `brain render` | 189–203 MiB |
+| Workload                                 | Peak resident memory (largest process) |
+| ---------------------------------------- | -------------------------------------- |
+| A Claude Code turn with one shell tool   | 232 MiB                                |
+| A pi turn with one shell tool            | 207–219 MiB                            |
+| `brain index` of the fixture corpus      | 114 MiB                                |
+| A Chromium render through `brain render` | 189–203 MiB                            |
 
 All four also passed with `data=1GiB,processes=256,open_files=1024`, far below
 the defaults. `packages/host-runtime/tests/worker-limits.test.ts` proves the bounds.
@@ -1692,12 +1692,12 @@ fixture inference. Each automatic proof retains its exact tuple in
 `tmp/autonomous-containment-probe.json` and the unit-job logs/artifacts. Changing a tuple still requires the actual
 per-turn capability check; an OS name alone never admits a turn.
 
-| Host / architecture | Kernel / Bun / bubblewrap | Installed adapters and runtimes | Brain / scratch backing filesystems | Required capabilities and proof |
-| --- | --- | --- | --- | --- |
-| Linux x86_64, measured 2026-10-10 | `7.2.5-3-omarchy` / `1.4.2` / `0.12.0` | Claude adapter `0.40.0`, Agent SDK `0.3.293`, native Claude Code `2.1.293`; pi adapter `0.40.0`, coding-agent `0.99.2` | Brain Btrfs (`0x9123683e`); isolated scratch tmpfs (`0x01021994`) | Runnable bubblewrap; permitted unprivileged user/mount/PID/IPC/UTS namespaces; fresh proc/dev; `mkfifo`; Linux proc descriptor metadata and Bun execve. Actual probe, hardlink/scratch-alias bytes and membership checks, scratch readback, stdio/descriptor refusals, and active-gate turn regressions passed. The integrated proof `tests/policy-write-boundary.test.ts` (all 14 tests, both adapters) passed on this tuple on 2026-10-10. |
-| Ubuntu 24.04 CI x86_64, measured 2026-10-10 | `6.17.0-1022-azure` / `1.4.2` / `0.9.0` | Claude adapter `0.40.0`, Agent SDK `0.3.293`, native Claude Code `2.1.293`; pi adapter `0.40.0`, coding-agent `0.99.2` | Brain ext4 (`0xef53`, confirmed with findmnt); isolated scratch tmpfs (`0x01021994`) | Same capabilities as the Linux row above. All seven real launcher/probe tests and all six refusal/authority gate tests passed in [the automatic unit job](https://github.com/schlessera/brain-kit/actions/runs/38014138934/job/114100926349). The exact tuple is retained in its logs/artifact; this component receipt is distinct from the full PR verdict. The integrated proof `tests/policy-write-boundary.test.ts` (all 14 tests, both adapters) passed on this tuple in [its automatic unit job](https://github.com/schlessera/brain-kit/actions/runs/38053535597/job/114217419653) on 2026-10-10; `tmp/policy-boundary-probe.json` in that job's artifact records the tuple. |
-| Docker 29.7.2 container, Ubuntu 24.04 image, on Linux x86_64, measured 2026-10-11 | `7.2.5-3-omarchy` / `1.4.2` / `0.9.0` | Claude adapter `0.41.0`, Agent SDK `0.3.293`, native Claude Code `2.1.292`; pi adapter `0.41.0`, coding-agent `0.99.2` | Launcher tests: brain Btrfs bind mount (`0x9123683e`). Integrated proof: brain on the container's overlayfs (`0x794c7630`). Scratch tmpfs (`0x01021994`) | Same capabilities as the Linux row, with the [container options above](#running-the-server-in-a-docker-container): the derived seccomp profile and `systempaths=unconfined`, run as a non-root user, no added capabilities, on a host without AppArmor. The actual probe passed in both modes. The component proof passed (84 tests across the five files), as did `tests/policy-write-boundary.test.ts` (all 14 tests, both adapters) and `tests/autonomous-containment.test.ts` (all 4) with `packages/host-runtime/tests/inference-relay.test.ts`. Without `systempaths=unconfined` the probe refused at the `/proc` step. With Docker's default seccomp profile it refused at namespace creation, or at `pivot_root` with `SYS_ADMIN` added. |
-| Native macOS / Windows | No qualified tuple | No qualified runtime pair | No qualified backing filesystems | Refused before writer initialization: required Linux namespaces unavailable. |
+| Host / architecture                                                               | Kernel / Bun / bubblewrap               | Installed adapters and runtimes                                                                                        | Brain / scratch backing filesystems                                                                                                                      | Required capabilities and proof                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| --------------------------------------------------------------------------------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Linux x86_64, measured 2026-10-10                                                 | `7.2.5-3-omarchy` / `1.4.2` / `0.12.0`  | Claude adapter `0.40.0`, Agent SDK `0.3.293`, native Claude Code `2.1.293`; pi adapter `0.40.0`, coding-agent `0.99.2` | Brain Btrfs (`0x9123683e`); isolated scratch tmpfs (`0x01021994`)                                                                                        | Runnable bubblewrap; permitted unprivileged user/mount/PID/IPC/UTS namespaces; fresh proc/dev; `mkfifo`; Linux proc descriptor metadata and Bun execve. Actual probe, hardlink/scratch-alias bytes and membership checks, scratch readback, stdio/descriptor refusals, and active-gate turn regressions passed. The integrated proof `tests/policy-write-boundary.test.ts` (all 14 tests, both adapters) passed on this tuple on 2026-10-10.                                                                                                                                                                                                                                                                                                     |
+| Ubuntu 24.04 CI x86_64, measured 2026-10-10                                       | `6.17.0-1022-azure` / `1.4.2` / `0.9.0` | Claude adapter `0.40.0`, Agent SDK `0.3.293`, native Claude Code `2.1.293`; pi adapter `0.40.0`, coding-agent `0.99.2` | Brain ext4 (`0xef53`, confirmed with findmnt); isolated scratch tmpfs (`0x01021994`)                                                                     | Same capabilities as the Linux row above. All seven real launcher/probe tests and all six refusal/authority gate tests passed in [the automatic unit job](https://github.com/schlessera/brain-kit/actions/runs/38014138934/job/114100926349). The exact tuple is retained in its logs/artifact; this component receipt is distinct from the full PR verdict. The integrated proof `tests/policy-write-boundary.test.ts` (all 14 tests, both adapters) passed on this tuple in [its automatic unit job](https://github.com/schlessera/brain-kit/actions/runs/38053535597/job/114217419653) on 2026-10-10; `tmp/policy-boundary-probe.json` in that job's artifact records the tuple.                                                              |
+| Docker 29.7.2 container, Ubuntu 24.04 image, on Linux x86_64, measured 2026-10-11 | `7.2.5-3-omarchy` / `1.4.2` / `0.9.0`   | Claude adapter `0.41.0`, Agent SDK `0.3.293`, native Claude Code `2.1.292`; pi adapter `0.41.0`, coding-agent `0.99.2` | Launcher tests: brain Btrfs bind mount (`0x9123683e`). Integrated proof: brain on the container's overlayfs (`0x794c7630`). Scratch tmpfs (`0x01021994`) | Same capabilities as the Linux row, with the [container options above](#running-the-server-in-a-docker-container): the derived seccomp profile and `systempaths=unconfined`, run as a non-root user, no added capabilities, on a host without AppArmor. The actual probe passed in both modes. The component proof passed (84 tests across the five files), as did `tests/policy-write-boundary.test.ts` (all 14 tests, both adapters) and `tests/autonomous-containment.test.ts` (all 4) with `packages/host-runtime/tests/inference-relay.test.ts`. Without `systempaths=unconfined` the probe refused at the `/proc` step. With Docker's default seccomp profile it refused at namespace creation, or at `pivot_root` with `SYS_ADMIN` added. |
+| Native macOS / Windows                                                            | No qualified tuple                      | No qualified runtime pair                                                                                              | No qualified backing filesystems                                                                                                                         | Refused before writer initialization: required Linux namespaces unavailable.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 
 No new WSL2 tuple has passed this implementation's checks. WSL2 may qualify
 only through the same actual launcher/probe and integrated adapter proof; the
@@ -1807,25 +1807,25 @@ leaving it in the environment. The worker learns which keys it lacks from
 credential the server has, or the launch carried, that the worker does not
 keep.
 
-| Turn | Keeps |
-| --- | --- |
-| Claude through the host inference relay | Only placeholders under the Claude CLI's own variables |
-| pi through the relay | Nothing |
-| Restricted (autonomous) | Unchanged: its envelope's minimum environment |
-| Maintenance workers | No relayed key (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and keys listed in `BRAIN_UI_CLI_PROVIDER_ORIGINS`) and no `.env*`; the CLI reaches those providers through the [metered relay](#metered-provider-relay-1673). Keys the relay does not carry for them stay: `TYPESAFE_API_KEY`, which their sync judge and propagation review send to TypeSafe directly (only turn workers relay it, #3792), and `CLAUDE_CODE_OAUTH_TOKEN` for a `brain sync` agent runner |
+| Turn                                    | Keeps                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude through the host inference relay | Only placeholders under the Claude CLI's own variables                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| pi through the relay                    | Nothing                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| Restricted (autonomous)                 | Unchanged: its envelope's minimum environment                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Maintenance workers                     | No relayed key (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and keys listed in `BRAIN_UI_CLI_PROVIDER_ORIGINS`) and no `.env*`; the CLI reaches those providers through the [metered relay](#metered-provider-relay-1673). Keys the relay does not carry for them stay: `TYPESAFE_API_KEY`, which their sync judge and propagation review send to TypeSafe directly (only turn workers relay it, #3792), and `CLAUDE_CODE_OAUTH_TOKEN` for a `brain sync` agent runner |
 
 **Which commands need a key.** The audit of the first-party commands an agent
 runs in its worker:
 
-| Command | Key it reads (default variable) | In a worker that lacks it |
-| --- | --- | --- |
-| `brain search` (hybrid or vector), and `brain_search` from the brain's own `brain mcp` server | The embeddings provider's `apiKeyEnv` (`GEMINI_API_KEY`) for the query embedding | Keyword results. The warning names the provider, with `degraded_to=keyword_search` (`none` for `--mode vector`) |
-| `brain search` with an enabled `jev` reranker or `--rerank jev` | The reranker's `apiKeyEnv` (`TYPESAFE_API_KEY`) | Lifecycle order, `degraded_to=lifecycle_order`, on a host without the relay; reranked through it otherwise (#3792) |
-| `brain index --embeddings` | The embeddings key | A keyword index, `degraded_to=keyword_index` on stderr |
-| `brain process` | The completions provider's `apiKeyEnv` (`GEMINI_API_KEY` for `gemini-flash`, `ANTHROPIC_API_KEY` for `anthropic-haiku`) | Refused, naming the provider |
-| `brain image` | `OPENAI_API_KEY`, `GEMINI_API_KEY` | Refused, naming each withheld provider (the pinned one with `--provider` or `--model`) |
-| `brain video watch` | The completions provider's key (`GEMINI_API_KEY` for the built-in Gemini model) | Refused, naming the provider: the built-in providers' own missing-key errors carry the notice when the key was withheld |
-| `brain context`, `brain eval`, `brain doctor`, keyword `brain index` | The embeddings or completions key, when configured | The same degraded behaviour a keyless brain has, without a notice |
+| Command                                                                                       | Key it reads (default variable)                                                                                         | In a worker that lacks it                                                                                               |
+| --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `brain search` (hybrid or vector), and `brain_search` from the brain's own `brain mcp` server | The embeddings provider's `apiKeyEnv` (`GEMINI_API_KEY`) for the query embedding                                        | Keyword results. The warning names the provider, with `degraded_to=keyword_search` (`none` for `--mode vector`)         |
+| `brain search` with an enabled `jev` reranker or `--rerank jev`                               | The reranker's `apiKeyEnv` (`TYPESAFE_API_KEY`)                                                                         | Lifecycle order, `degraded_to=lifecycle_order`, on a host without the relay; reranked through it otherwise (#3792)      |
+| `brain index --embeddings`                                                                    | The embeddings key                                                                                                      | A keyword index, `degraded_to=keyword_index` on stderr                                                                  |
+| `brain process`                                                                               | The completions provider's `apiKeyEnv` (`GEMINI_API_KEY` for `gemini-flash`, `ANTHROPIC_API_KEY` for `anthropic-haiku`) | Refused, naming the provider                                                                                            |
+| `brain image`                                                                                 | `OPENAI_API_KEY`, `GEMINI_API_KEY`                                                                                      | Refused, naming each withheld provider (the pinned one with `--provider` or `--model`)                                  |
+| `brain video watch`                                                                           | The completions provider's key (`GEMINI_API_KEY` for the built-in Gemini model)                                         | Refused, naming the provider: the built-in providers' own missing-key errors carry the notice when the key was withheld |
+| `brain context`, `brain eval`, `brain doctor`, keyword `brain index`                          | The embeddings or completions key, when configured                                                                      | The same degraded behaviour a keyless brain has, without a notice                                                       |
 
 The server's own `brain_search` and `brain_add` tools are not on this list:
 they run in a maintenance worker, not the turn's.
@@ -1863,8 +1863,8 @@ sending the placeholder.
 worker, prompt or transcript holds
 ([decision](../decisions/host-secret-relay.md)). The owner stores a named
 secret, bound to exact `https:` origins and one header, on the masked
-`request_secret` card or through `/api/secrets`. An interactive governed or
-strict turn that runs on the turn egress proxy gets a relay, linked beside the
+`request_secret` card or through `/api/secrets`. The host owner's interactive
+governed or strict turn that runs on the turn egress proxy gets a relay, linked beside the
 proxy at `/run/brain-egress/secrets.sock` and named in
 `BRAIN_SECRET_RELAY_SOCKET`. A script sends its request there with
 `x-brain-secret` and `x-brain-secret-origin`
@@ -2008,7 +2008,6 @@ This startup qualification does not provide a separate worker UID or the
 external descriptor broker. The separate-UID implementation remains tracked
 in [#1677](https://github.com/schlessera/brain-kit/issues/1677).
 
-
 ## Egress transport qualification
 
 The first-party internal transport offers HTTP forwarding and opaque CONNECT
@@ -2030,15 +2029,15 @@ in both profiles. All upstreams were fixture loopback listeners. The same
 controls preserve zero effective capabilities and refuse direct TCP access
 and a host home-directory Unix socket.
 
-| Measured path | Result |
-| --- | --- |
-| Bun fetch with explicit HTTP proxy | Fixture response through the Unix transport |
-| Bun fetch with proxy environment only | Fixture response; this installed Bun honors HTTP_PROXY |
-| curl over HTTP | Fixture response and cleartext path and conservative wire accounting |
-| curl over HTTPS with a fixture CA | Verified TLS through CONNECT; only opaque bytes recorded |
-| Destination omitted from allowlist | Refused before upstream contact |
-| Byte budget exhausted across requests | Refused with max_bytes_per_turn |
-| Turn cancelled during outward approval | Pending connection closed and private proxy storage removed |
+| Measured path                          | Result                                                               |
+| -------------------------------------- | -------------------------------------------------------------------- |
+| Bun fetch with explicit HTTP proxy     | Fixture response through the Unix transport                          |
+| Bun fetch with proxy environment only  | Fixture response; this installed Bun honors HTTP_PROXY               |
+| curl over HTTP                         | Fixture response and cleartext path and conservative wire accounting |
+| curl over HTTPS with a fixture CA      | Verified TLS through CONNECT; only opaque bytes recorded             |
+| Destination omitted from allowlist     | Refused before upstream contact                                      |
+| Byte budget exhausted across requests  | Refused with max_bytes_per_turn                                      |
+| Turn cancelled during outward approval | Pending connection closed and private proxy storage removed          |
 
 These controls qualify the transport primitive, not default backend activation
 or credential-free ordinary inference. The remaining inference, authentication,
@@ -2062,16 +2061,16 @@ Measured 2026-10-22 on Linux x86_64 (WSL2 kernel 6.18), Bun 1.4.2,
 bubblewrap 0.9.0, Git 2.51.0, OpenSSH 9.6p1, curl 8.5.0 and Google Chrome 140.
 This is a measurement of the paths, not a qualified host tuple.
 
-| Path | Result |
-| --- | --- |
-| Claude inference | Runs through the host inference relay, not the generic proxy, on the same turn counter and record (`inference: true`). Every governed and strict server turn composes it for subscription and API-key profiles alike; the worker holds a placeholder and the relay adds the host login or the profile's key. The real native CLI qualifies both offline (`packages/ui-backend-claude/tests/native-route-qualification.test.ts`). |
+| Path                           | Result                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude inference               | Runs through the host inference relay, not the generic proxy, on the same turn counter and record (`inference: true`). Every governed and strict server turn composes it for subscription and API-key profiles alike; the worker holds a placeholder and the relay adds the host login or the profile's key. The real native CLI qualifies both offline (`packages/ui-backend-claude/tests/native-route-qualification.test.ts`).                |
 | Pi inference through the relay | Passes (2026-10-23): a real governed worker's pi session reaches inference only through the host relay over the turn proxy's socket, and each request is recorded with `inference: true`. Covered: API keys, the Codex login (with a host-side refresh) and the Anthropic login. Credentials that run a command, and provider and credential types outside the relay's matrix, are refused (`packages/ui-backend-pi/tests/host-relay.test.ts`). |
-| `git` over HTTPS | Passes: clone through CONNECT, opaque bytes recorded. |
-| `git` over SSH | Passes: clone through the first-party CONNECT helper, which the worker bootstrap sets as Git's `ProxyCommand` unless the caller already chose `GIT_SSH_COMMAND`. OpenSSH reads `~/.ssh` from the passwd home, which the worker masks, so keys and host keys must be supplied explicitly. |
-| `curl` | Passes: HTTPS through CONNECT. |
-| The `brain` CLI's providers | Passes: `brain index --embeddings` with the Gemini provider's native endpoint override, through CONNECT. Bun honours the proxy variables and `NODE_EXTRA_CA_CERTS`. |
-| Headless Chromium | Passes: the page loads through CONNECT. Chrome's own background requests also go through the proxy and are recorded. |
-| Socket walk | Passes in both profiles. The relay and proxy sockets are the only sockets below a mask, fixture sockets under `/run` and a home directory are unreachable, and the walk of the rest of the visible filesystem completed without finding a host socket. Before all of `/var` was masked ([#2657](https://github.com/schlessera/brain-kit/pull/2657)), a CUPS socket under `/var/snap` accepted a connection on this host. |
+| `git` over HTTPS               | Passes: clone through CONNECT, opaque bytes recorded.                                                                                                                                                                                                                                                                                                                                                                                           |
+| `git` over SSH                 | Passes: clone through the first-party CONNECT helper, which the worker bootstrap sets as Git's `ProxyCommand` unless the caller already chose `GIT_SSH_COMMAND`. OpenSSH reads `~/.ssh` from the passwd home, which the worker masks, so keys and host keys must be supplied explicitly.                                                                                                                                                        |
+| `curl`                         | Passes: HTTPS through CONNECT.                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| The `brain` CLI's providers    | Passes: `brain index --embeddings` with the Gemini provider's native endpoint override, through CONNECT. Bun honours the proxy variables and `NODE_EXTRA_CA_CERTS`.                                                                                                                                                                                                                                                                             |
+| Headless Chromium              | Passes: the page loads through CONNECT. Chrome's own background requests also go through the proxy and are recorded.                                                                                                                                                                                                                                                                                                                            |
+| Socket walk                    | Passes in both profiles. The relay and proxy sockets are the only sockets below a mask, fixture sockets under `/run` and a home directory are unreachable, and the walk of the rest of the visible filesystem completed without finding a host socket. Before all of `/var` was masked ([#2657](https://github.com/schlessera/brain-kit/pull/2657)), a CUPS socket under `/var/snap` accepted a connection on this host.                        |
 
 Every path passes. Default-on applies on every host: the server boots only on
 managed native storage (#1793), and a turn whose startup view is not on it is
@@ -2101,6 +2100,7 @@ refused (#3314).
   - pi's `auth.json` linked into the brain.
 
   Before this, those turns ran with the credential inside the worker.
+
 - **Status.** `GET /api/status` reports this as
   `runtime.workerHost.governed.egress` (`{ active, detail }`), which is
   `active: true` on every running server. `active: false` describes a brain
@@ -2223,14 +2223,14 @@ below except video and JeV; [#2738](https://github.com/schlessera/brain-kit/issu
 added video and [#3792](https://github.com/schlessera/brain-kit/issues/3792)
 JeV, for turn workers.
 
-| CLI consumer / provider | Credential selection | Native destination and request family | Accounting at the consumer |
-| --- | --- | --- | --- |
-| `index --embeddings`, hybrid `search` / Gemini embeddings | `apiKeyEnv`, default `GEMINI_API_KEY`; SDK client initialized lazily | Installed Google SDK; `GOOGLE_GEMINI_BASE_URL` override; POST model embed/batchEmbed; text/query and inline image/PDF | Vectors only; raw HTTP usage is lost by the installed SDK converter |
-| `process`, enrichment, asset descriptions / Gemini completions | `apiKeyEnv`, default `GEMINI_API_KEY`; lazy SDK client | Same SDK endpoint resolution; POST generateContent; image/PDF inline; video uses Files upload, polling and deletion | Completion text only |
-| Completion consumers / Anthropic | `apiKeyEnv`, default `ANTHROPIC_API_KEY`; lookup per call | Fixed `https://api.anthropic.com/v1/messages`; POST JSON with `x-api-key` | Completion text only; raw response usage is discarded |
-| `image <prompt>` / OpenAI | `OPENAI_API_KEY` | `OPENAI_BASE_URL`, default `https://api.openai.com/v1`; JSON generations or multipart edits with references/mask | Internal raw usage; estimated cost when the current model table supports it |
-| `image <prompt>` / Gemini | `GEMINI_API_KEY` | `GEMINI_BASE_URL`, default `https://generativelanguage.googleapis.com/v1beta`; POST Interactions | Internal raw usage; model/resolution estimate, not a provider invoice |
-| Reranked search / JeV (unqualified by this audit) | Configured `apiKeyEnv`, default `TYPESAFE_API_KEY` | Configured `baseUrl`, default `https://api.typesafe.ai/v1/systemone`; POST JSON | Separate usage-bearing direct request; no CLI relay coverage inferred |
+| CLI consumer / provider                                        | Credential selection                                                 | Native destination and request family                                                                                 | Accounting at the consumer                                                  |
+| -------------------------------------------------------------- | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `index --embeddings`, hybrid `search` / Gemini embeddings      | `apiKeyEnv`, default `GEMINI_API_KEY`; SDK client initialized lazily | Installed Google SDK; `GOOGLE_GEMINI_BASE_URL` override; POST model embed/batchEmbed; text/query and inline image/PDF | Vectors only; raw HTTP usage is lost by the installed SDK converter         |
+| `process`, enrichment, asset descriptions / Gemini completions | `apiKeyEnv`, default `GEMINI_API_KEY`; lazy SDK client               | Same SDK endpoint resolution; POST generateContent; image/PDF inline; video uses Files upload, polling and deletion   | Completion text only                                                        |
+| Completion consumers / Anthropic                               | `apiKeyEnv`, default `ANTHROPIC_API_KEY`; lookup per call            | Fixed `https://api.anthropic.com/v1/messages`; POST JSON with `x-api-key`                                             | Completion text only; raw response usage is discarded                       |
+| `image <prompt>` / OpenAI                                      | `OPENAI_API_KEY`                                                     | `OPENAI_BASE_URL`, default `https://api.openai.com/v1`; JSON generations or multipart edits with references/mask      | Internal raw usage; estimated cost when the current model table supports it |
+| `image <prompt>` / Gemini                                      | `GEMINI_API_KEY`                                                     | `GEMINI_BASE_URL`, default `https://generativelanguage.googleapis.com/v1beta`; POST Interactions                      | Internal raw usage; model/resolution estimate, not a provider invoice       |
+| Reranked search / JeV (unqualified by this audit)              | Configured `apiKeyEnv`, default `TYPESAFE_API_KEY`                   | Configured `baseUrl`, default `https://api.typesafe.ai/v1/systemone`; POST JSON                                       | Separate usage-bearing direct request; no CLI relay coverage inferred       |
 
 The factories and concrete recipient provenance are implemented at
 (`geminiEmbeddings`, `packages/core/src/providers/embeddings/gemini.ts`),
@@ -2244,7 +2244,6 @@ The [qualification and proposed integration contract](paid-cli-provider-qualific
 records actual offline controls, SDK accounting loss, media lifecycle constraints
 and the host-side admission/receipt design needed before activation. Existing
 CLI JSON envelopes and ordinary backend defaults remain unchanged.
-
 
 ### Root dependency protection
 

@@ -2183,6 +2183,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       secretRelay: {
         store: secretStore,
         allowRanges: () => hostSsrfAllowRanges(resolveWebSearchConfigPath(resolveWebSearchEnv())),
+        // The owner's secrets go out only in the owner's turns: the rule the Gmail tools use (#5945).
+        owner: (principalId) => googleOwner({ id: principalId } as Principal),
       },
       applicationPlanner,
       indexBatch,

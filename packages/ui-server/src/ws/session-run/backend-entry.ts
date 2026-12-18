@@ -831,10 +831,17 @@ export async function prepareRelayedEgress(
     writeFileSync(join(egress.dir, PROVIDER_RELAY_KEYS_NAME), `${customKeys.join("\n")}\n`, {
       mode: 0o640,
     });
-  // The secret relay (#5703): interactive turns only, where an outward card
-  // can ask the owner. Autonomous and voice turns get none.
+  // The secret relay (#5703): the owner's interactive turns only, where an
+  // outward card can ask the owner. Autonomous and voice turns, and every
+  // other principal's (a proxy user, a delegated agent), get none.
   const secrets = host.secretRelay;
-  if (secrets && origin === "interactive") {
+  let ownerTurn = false;
+  try {
+    ownerTurn = !!turn.principalId && secrets?.owner(turn.principalId) === true;
+  } catch {
+    /* An owner rule that cannot be read gives this turn no relay. */
+  }
+  if (secrets && origin === "interactive" && ownerTurn) {
     let allowRanges: readonly string[] = [];
     try {
       allowRanges = secrets.allowRanges();

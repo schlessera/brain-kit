@@ -201,6 +201,7 @@ function secretPattern(value: string): RegExp {
     const hex = hexCase(character.charCodeAt(0).toString(16).padStart(2, "0"));
     const forms = [character.replace(/[\\^$.*+?()[\]{}|/-]/g, "\\$&"), `%${hex}`, `\\\\u00${hex}`];
     if (character === "/") forms.push("\\\\/");
+    if (character === '"' || character === "\\") forms.push(`\\\\\\${character}`);
     return `(?:${forms.join("|")})`;
   });
   return new RegExp(parts.join(""), "g");

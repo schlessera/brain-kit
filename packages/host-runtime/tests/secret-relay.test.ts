@@ -21,7 +21,7 @@ import {
 const HOST = "api.ithaca.invalid";
 const SENTINEL = "odysseus-sentinel-7c1f9e2a-harbour";
 /** A value whose characters each encoder treats differently. */
-const SPECIAL = "odysseus/sent+inel~7c1f9e2a=harbour";
+const SPECIAL = 'odysseus/sent+inel~7c1f"9e2a\\harbour=ithaca';
 let pki: string;
 let ca: string;
 let upstream: ReturnType<typeof Bun.serve>;
@@ -339,6 +339,7 @@ describe("secret relay: threats", () => {
       SPECIAL.replaceAll("/", "\\/"),
       encodeURIComponent(SPECIAL),
       encodeURIComponent(SPECIAL).replace(/%[0-9A-F]{2}/g, (hex) => hex.toLowerCase()),
+      JSON.stringify(SPECIAL).slice(1, -1),
       JSON.stringify(SPECIAL).slice(1, -1).replace("o", "\\u006f"),
     ];
     reply = () =>

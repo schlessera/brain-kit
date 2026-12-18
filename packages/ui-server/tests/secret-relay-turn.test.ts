@@ -47,7 +47,7 @@ const bridge = {
 } as unknown as BackendBridge;
 
 /** One governed turn prepared as production prepares it. */
-async function prepared(origin: "interactive" | "voice", withStore: boolean) {
+async function prepared(origin: "interactive" | "voice", withStore: boolean, owner = true) {
   const store = createUiDb(":memory:");
   const policy = resolveGovernancePolicy({ schema_version: 1 });
   const ledger = createTurnBudgets(store, { resolve: () => null });
@@ -78,11 +78,12 @@ async function prepared(origin: "interactive" | "voice", withStore: boolean) {
                 },
               },
               allowRanges: () => ["127.0.0.0/8"],
+              owner: (principalId: string) => owner && principalId === "odysseus",
             },
           }
         : {}),
     },
-    turn: { turnId: "turn-ithaca", sessionId: "session-ithaca" },
+    turn: { turnId: "turn-ithaca", sessionId: "session-ithaca", principalId: "odysseus" },
     resumeId: "session-ithaca",
     slot: { firstTurnId: "turn-first", initial: {} },
     backend: makeFakeBackend({ id: "claude" }),
@@ -209,14 +210,19 @@ describe("a turn's secret relay", () => {
     }
   });
 
-  test("a voice turn and a host without a store get no secret relay", async () => {
-    for (const [origin, withStore] of [
-      ["voice", true],
-      ["interactive", false],
+  test("a voice turn, a host without a store and a non-owner's turn get no secret relay", async () => {
+    for (const [origin, withStore, owner] of [
+      ["voice", true, true],
+      ["interactive", false, true],
+      // A proxy user's or a delegated agent's turn: the owner's secrets are not theirs to use.
+      ["interactive", true, false],
     ] as const) {
-      const t = await prepared(origin, withStore);
+      const t = await prepared(origin, withStore, owner);
       try {
-        expect(t.run.held.secretRelay, `NO_SECRET_RELAY ${origin} ${withStore}`).toBeUndefined();
+        expect(
+          t.run.held.secretRelay,
+          `NO_SECRET_RELAY ${origin} ${withStore} ${owner}`,
+        ).toBeUndefined();
         expect(t.linked).toBeUndefined();
       } finally {
         await t.stop();
