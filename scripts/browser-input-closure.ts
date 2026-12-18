@@ -300,8 +300,35 @@ export function discoverInputClosure(
     // own files. Any entry that could name a filesystem or process binding, or
     // any other expression, keeps the table's computed calls fail-closed.
     const dispatchTables = new Set<string>();
+    // An entry names a function this walk reads where it is defined: one
+    // declared at the top of this file, or a binding imported from a module the
+    // walk follows (a filesystem binding there is reported in that file). A
+    // local alias such as `const h = fs.readFileSync` is neither.
+    const walkedNames = new Set<string>();
+    for (const statement of ast.statements) {
+      if (ts.isFunctionDeclaration(statement) && statement.name)
+        walkedNames.add(statement.name.text);
+      if (
+        ts.isImportDeclaration(statement) &&
+        ts.isStringLiteral(statement.moduleSpecifier) &&
+        !statement.importClause?.isTypeOnly
+      ) {
+        const specifier = statement.moduleSpecifier.text;
+        if (builtins.has(specifier) || specifier.startsWith("bun:")) continue;
+        const clause = statement.importClause;
+        if (clause?.name) walkedNames.add(clause.name.text);
+        const bindings = clause?.namedBindings;
+        if (bindings && ts.isNamespaceImport(bindings)) walkedNames.add(bindings.name.text);
+        if (bindings && ts.isNamedImports(bindings))
+          for (const element of bindings.elements)
+            if (!element.isTypeOnly) walkedNames.add(element.name.text);
+      }
+    }
     const plainName = (name: string) =>
-      !aliases.has(name) && !namespaces.has(name) && !HOST_ENTRY_NAMES.has(name);
+      walkedNames.has(name) &&
+      !aliases.has(name) &&
+      !namespaces.has(name) &&
+      !HOST_ENTRY_NAMES.has(name);
     const plainEntry = (expression: ts.Expression) =>
       ts.isArrowFunction(expression) ||
       ts.isFunctionExpression(expression) ||
