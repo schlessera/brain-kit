@@ -198,10 +198,14 @@ if (ENDURANCE_FULL) {
     expect(row.bytes).toBe(chunks.reduce((sum, chunk) => sum + chunk.data.size, 0));
     expect(row.bytes).toBeLessThanOrEqual(RECORDING_MAX_BYTES);
 
-    // IndexedDB quota accounting reflects retained bytes.
+    // IndexedDB quota accounting reflects retained bytes: the remaining budget
+    // falls by at least what the recording holds.
     const budgetAfter = await c.store.budget();
     expect(budgetAfter.canRecord).toBe(true);
-    expect(budgetAfter.bytes).toBeLessThanOrEqual(budgetBefore.bytes);
+    expect(
+      budgetBefore.bytes - budgetAfter.bytes,
+      "budget falls by the retained recording",
+    ).toBeGreaterThanOrEqual(row.bytes);
 
     expect(microphone.streams).toHaveLength(1);
     expect(microphone.streams[0]!.getTracks().every((track) => track.readyState === "ended")).toBe(

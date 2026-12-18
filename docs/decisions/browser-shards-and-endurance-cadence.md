@@ -26,7 +26,8 @@ This record supersedes two sentences of frozen records, which stay as written:
   `packages/ui-react/tests/browser/recordings.endurance.tsx` runs two
   consecutive proofs inside the pinned offline Chromium container:
   1. A **2.5-minute (150 s) real-time `MediaRecorder` capture** at a 250 ms
-     timeslice (>500 real sequential IndexedDB chunk commits), proving live
+     timeslice (at least 450 real sequential IndexedDB chunk commits; 508 and
+     523 observed), proving live
      encoding, quota accounting, fresh-store IndexedDB recovery, full WebM/Opus
      concatenation, SHA-256 integrity, `AudioContext.decodeAudioData` duration
      agreement, lock release and microphone teardown.
@@ -113,9 +114,9 @@ On hosted `ubuntu-24.04` runners (4 vCPU, 16 GiB RAM):
 - **Dropping the real-time soak from default endurance altogether.** Rejected.
   Synthetic chunks alone do not exercise live Chromium `MediaRecorder`
   encoding, real WebAudio microphone streams or sustained asynchronous
-  IndexedDB writes. Running 150 s at a 250 ms timeslice commits >500 real
-  chunks — matching the commit scale of the 10-minute 1 s run — in a quarter of
-  the wall time.
+  IndexedDB writes. Running 150 s at a 250 ms timeslice commits at least 450
+  real chunks (508 and 523 observed) — the commit scale of the 10-minute 1 s
+  run, whose test asserts more than 500 — in a quarter of the wall time.
 - **Lowering `RECORDING_MAX_MS` in production or under a test flag.** Rejected.
   Test speedups must not alter product limits or introduce test-only branches
   into shipped recording code (`docs/process/testing.md`).
