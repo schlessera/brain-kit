@@ -34,6 +34,7 @@ const GOOGLE_NAMES = [
 
 import { createClaudeSdkTurn } from "../src/sdk-options.js";
 import { claudePromptContext } from "../src/prompt-context.js";
+import { toolAvailabilityRefusal } from "../src/tool-availability.js";
 
 /**
  * D44's guard at the production call site.
@@ -705,6 +706,207 @@ describe("the secret capture card's roster", () => {
       expect(turn.options.allowedTools ?? []).not.toContain(NAME);
       expect(JSON.stringify(turn.options.systemPrompt)).toContain("Odysseus keeps the old brief.");
       expect(JSON.stringify(turn.options.systemPrompt)).not.toContain("**Credentials.**");
+    } finally {
+      await turn.finishWorker();
+      rmSync(brain, { recursive: true, force: true });
+    }
+  });
+});
+
+// #6503: a new interactive session carries a per-deployment capability's tools,
+// auto-allow and brief only when the deployment configured it at creation, and
+// keeps that choice on resume whatever the configuration later says. A session
+// retained before the choice existed keeps every capability. A tool outside the
+// session's set is refused on every permission path.
+describe("the per-deployment capabilities' roster", () => {
+  const CAPABILITY_TOOLS = {
+    compute: sdkServer.COMPUTE_TOOL_CONTRACTS.map((contract) => contract.name),
+    apify: Object.values(APIFY_TOOL_NAMES),
+    github: [...GITHUB_TOOL_NAME_LIST],
+    google: GOOGLE_NAMES,
+  } as const;
+  type Capability = keyof typeof CAPABILITY_TOOLS;
+  const ALL = Object.keys(CAPABILITY_TOOLS) as Capability[];
+  // The brief line that names each capability's tools; Apify has no brief.
+  const BRIEF: Record<Capability, string | undefined> = {
+    compute: "mcp__brain-ui__brain_compute_run",
+    apify: undefined,
+    github: "mcp__brain-ui__brain_github_issue_read",
+    google: "mcp__brain-ui__brain_google_gmail_search",
+  };
+  async function listed(turn: ReturnType<typeof createClaudeSdkTurn>): Promise<string[]> {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "capability-roster", version: "0.1.0" }, {});
+    await (
+      turn.options.mcpServers!["brain-ui"] as { instance: { connect(t: unknown): Promise<void> } }
+    ).instance.connect(serverTransport);
+    await client.connect(clientTransport);
+    const names = (await client.listTools()).tools.map((tool) => tool.name);
+    await client.close();
+    return names;
+  }
+  const unused = async () => {
+    throw new Error("not invoked while enumerating");
+  };
+  function capabilityTurn(
+    brain: string,
+    options: { configured?: readonly Capability[]; sessionId?: string },
+  ) {
+    return createClaudeSdkTurn({
+      backend: { brainPath: brain } as never,
+      req: {
+        prompt: "Odysseus counts the oars.",
+        signal: new AbortController().signal,
+        ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+        ...(options.configured ? { configuredCapabilities: options.configured } : {}),
+        turnBudgetMs: 180_000,
+        // Every handler is live: only the session's set decides membership.
+        bridge: { compute: unused, apify: unused, github: unused, google: unused },
+        client: undefined,
+      } as never,
+      profile: { requiredEnvKeys: [], buildEnv: () => ({}) } as never,
+      abortController: new AbortController(),
+      allowedTools: [],
+      confirmPatterns: [],
+      // A refusal releases the call's lock, of which there is none here.
+      turnLock: {
+        acquire: () => undefined,
+        release: () => undefined,
+        releaseForTool: () => undefined,
+      } as never,
+      log: () => undefined,
+    });
+  }
+  /** Which capabilities the turn registers, auto-allows and briefs, each checked whole. */
+  async function carried(turn: ReturnType<typeof createClaudeSdkTurn>) {
+    const names = await listed(turn);
+    const allowed = turn.options.allowedTools ?? [];
+    const append = JSON.stringify(turn.options.systemPrompt);
+    const registered: Capability[] = [];
+    const autoAllowed: Capability[] = [];
+    const briefed: Capability[] = [];
+    for (const capability of ALL) {
+      const tools = CAPABILITY_TOOLS[capability];
+      const present = tools.filter((name) => names.includes(name));
+      // A capability is all in or all out: never a partial roster.
+      expect([0, tools.length], `CAPABILITY_WHOLE ${capability}`).toContain(present.length);
+      if (present.length) registered.push(capability);
+      if (tools.some((name) => allowed.includes(`mcp__brain-ui__${name}`)))
+        autoAllowed.push(capability);
+      const brief = BRIEF[capability];
+      if (brief && append.includes(brief)) briefed.push(capability);
+    }
+    expect(append, "APIFY_HAS_NO_BRIEF").not.toContain("brain_apify_");
+    return { registered, autoAllowed, briefed };
+  }
+  const briefedOf = (set: readonly Capability[]) => set.filter((c) => BRIEF[c] !== undefined);
+
+  const cases: [string, Capability[] | undefined, Capability[]][] = [
+    ["none configured", [], []],
+    ...ALL.map((c): [string, Capability[], Capability[]] => [`only ${c}`, [c], [c]]),
+    ["every one configured", [...ALL], [...ALL]],
+    ["a host that names none (a direct consumer)", undefined, [...ALL]],
+  ];
+  for (const [label, configured, expected] of cases)
+    test(`a new session with ${label}`, async () => {
+      const brain = mkdtempSync(join(tmpdir(), "capability-roster-"));
+      const turn = capabilityTurn(brain, { configured });
+      try {
+        const { registered, autoAllowed, briefed } = await carried(turn);
+        expect(registered, "CAPABILITY_REGISTERED_ONLY_WHEN_CONFIGURED").toEqual(expected);
+        expect(autoAllowed, "CAPABILITY_AUTO_ALLOWED_ONLY_WHEN_REGISTERED").toEqual(expected);
+        expect(briefed, "CAPABILITY_BRIEF_ONLY_WHEN_REGISTERED").toEqual(briefedOf(expected));
+      } finally {
+        await turn.finishWorker();
+        rmSync(brain, { recursive: true, force: true });
+      }
+    });
+
+  test("a resumed session keeps the set it opened with, whatever is configured now", async () => {
+    const brain = mkdtempSync(join(tmpdir(), "capability-resumed-"));
+    const sessionId = crypto.randomUUID();
+    try {
+      // Opened as a new session would be: GitHub only.
+      const opening = claudePromptContext(brain, sessionId);
+      opening.retainAppend("Odysseus opens with GitHub.", {}, true, true, ["github"]);
+      for (const configured of [[...ALL], [] as Capability[]]) {
+        const turn = capabilityTurn(brain, { sessionId, configured });
+        try {
+          const { registered, autoAllowed } = await carried(turn);
+          expect(registered, "CAPABILITY_RESUME_KEEPS_RETAINED_SET").toEqual(["github"]);
+          expect(autoAllowed, "CAPABILITY_RESUME_KEEPS_RETAINED_SET").toEqual(["github"]);
+          expect(JSON.stringify(turn.options.systemPrompt)).toContain(
+            "Odysseus opens with GitHub.",
+          );
+        } finally {
+          await turn.finishWorker();
+        }
+      }
+    } finally {
+      rmSync(brain, { recursive: true, force: true });
+    }
+  });
+
+  test("a session retained before the choice keeps every capability on resume", async () => {
+    const brain = mkdtempSync(join(tmpdir(), "capability-legacy-"));
+    const sessionId = crypto.randomUUID();
+    // The format before #6503: an append and its pins, no capability set.
+    claudePromptContext(brain, sessionId).retainAppend("Odysseus keeps the old brief.", {}, true);
+    const turn = capabilityTurn(brain, { sessionId, configured: [] });
+    try {
+      const { registered, autoAllowed } = await carried(turn);
+      expect(registered, "CAPABILITY_LEGACY_SESSION_KEEPS_EVERY_ONE").toEqual([...ALL]);
+      expect(autoAllowed).toEqual([...ALL]);
+      expect(JSON.stringify(turn.options.systemPrompt)).toContain("Odysseus keeps the old brief.");
+    } finally {
+      await turn.finishWorker();
+      rmSync(brain, { recursive: true, force: true });
+    }
+  });
+
+  test("a tool outside the session's set is refused on every permission path", async () => {
+    const brain = mkdtempSync(join(tmpdir(), "capability-refused-"));
+    const turn = capabilityTurn(brain, { configured: ["github"] });
+    try {
+      // The kept capability is not refused for its membership (its handler decides each call).
+      const kept = `mcp__brain-ui__${CAPABILITY_TOOLS.github[0]}`;
+      expect(
+        toolAvailabilityRefusal({ bridge: { github: unused } } as never, kept, ["github"]),
+        "CAPABILITY_KEPT_NOT_REFUSED",
+      ).toBeUndefined();
+      for (const capability of ALL.filter((c) => c !== "github")) {
+        const name = `mcp__brain-ui__${CAPABILITY_TOOLS[capability][0]}`;
+        const input = {};
+        const decision = (await turn.options.canUseTool!(name, input, {
+          signal: new AbortController().signal,
+          toolUseID: `toolu_${capability}`,
+        } as never)) as { behavior: string; message?: string };
+        const denials: string[] = [];
+        for (const matcher of turn.options.hooks?.PreToolUse ?? []) {
+          if (matcher.matcher && !new RegExp(matcher.matcher).test(name)) continue;
+          for (const hook of matcher.hooks) {
+            const out = (await hook(
+              {
+                hook_event_name: "PreToolUse",
+                tool_name: name,
+                tool_input: input,
+                tool_use_id: `toolu_${capability}`,
+              } as never,
+              `toolu_${capability}`,
+              { signal: new AbortController().signal },
+            )) as { hookSpecificOutput?: { permissionDecisionReason?: string } };
+            const reason = out?.hookSpecificOutput?.permissionDecisionReason;
+            if (reason) denials.push(reason);
+          }
+        }
+        const outside = (text: string | undefined) =>
+          text?.includes("is not in this session's roster") === true;
+        expect(decision.behavior, `CAPABILITY_OUTSIDE_CAN_USE ${capability}`).toBe("deny");
+        expect(outside(decision.message), `CAPABILITY_OUTSIDE_CAN_USE ${capability}`).toBe(true);
+        expect(denials.some(outside), `CAPABILITY_OUTSIDE_HOOK ${capability}`).toBe(true);
+      }
     } finally {
       await turn.finishWorker();
       rmSync(brain, { recursive: true, force: true });

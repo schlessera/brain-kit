@@ -378,6 +378,67 @@ test("the first request's named groups cover over 99% of its bytes; the JSON env
   }
 });
 
+// #6503: a new chat on a deployment with none of the four per-deployment
+// capabilities configured lists none of their tools and none of their briefs.
+// Everything else in the first request is the plain chat's, byte for byte.
+test("a new chat with no per-deployment capability configured sends none of their tools or briefs", () => {
+  const plain = breakdown(mainRequests(captures.plain!)[0]!.raw, captures.plain!);
+  const bare = breakdown(mainRequests(captures.unconfigured!)[0]!.raw, captures.unconfigured!);
+  const capability = (row: Row) =>
+    (row.group === "tools: bridge" &&
+      /^mcp__brain-ui__brain_(compute|apify|github|google)_/.test(row.item)) ||
+    (row.group === "append: capability brief" &&
+      ["external compute", "GitHub", "Gmail and Calendar"].includes(row.item));
+  expect(bare.filter(capability), "NO_CAPABILITY_TOOLS_OR_BRIEFS").toEqual([]);
+  // The first message's capabilities fact says the same: what is not listed is not available.
+  const fact = (capture: SurfaceCapture) => {
+    const user = JSON.parse(mainRequests(capture)[0]!.raw).messages[0];
+    const prompt = user.content.map((block: any) => block.text as string)[1];
+    const { compute, apify, github } = JSON.parse(hostFacts(prompt).capabilities!);
+    return { compute, apify, github };
+  };
+  expect(fact(captures.unconfigured!), "CAPABILITIES_FACT_MATCHES_ROSTER").toEqual({
+    compute: false,
+    apify: false,
+    github: false,
+  });
+  expect(fact(captures.plain!), "CAPABILITIES_FACT_MATCHES_ROSTER").toEqual({
+    compute: true,
+    apify: true,
+    github: true,
+  });
+  // Twenty-nine bridge tools: Gmail and Calendar 9, Apify 10, compute 6, GitHub 4 (#5697).
+  const removed = plain.filter(capability);
+  expect(removed.filter((row) => row.group === "tools: bridge")).toHaveLength(29);
+  const saved = removed.reduce((total, row) => total + row.bytes, 0);
+  // #5697 measured 36,394 bytes; the capture holds the order of magnitude, not the digits.
+  expect(saved, "CAPABILITY_BYTES_SAVED").toBeGreaterThan(30_000);
+  // Every other tool and brief byte is the plain chat's. (Path-bearing groups
+  // differ by the fixture brain's name, and the capabilities fact says what is off.)
+  const others = (rows: Row[]) => {
+    const sums: Record<string, number> = {};
+    for (const row of rows)
+      if (!capability(row) && /^(tools|append): /.test(row.group))
+        sums[row.group] = (sums[row.group] ?? 0) + row.bytes;
+    return sums;
+  };
+  expect(others(bare), "ONLY_CAPABILITY_BYTES_CHANGE").toEqual(others(plain));
+  if (process.env.FIRST_REQUEST_SURFACE_REPORT)
+    writeFileSync(
+      `${process.env.FIRST_REQUEST_SURFACE_REPORT}.unconfigured.json`,
+      JSON.stringify(
+        {
+          total: Buffer.byteLength(mainRequests(captures.unconfigured!)[0]!.raw),
+          saved,
+          removed,
+          rows: bare,
+        },
+        null,
+        1,
+      ),
+    );
+});
+
 test("a plain follow-up on the same device resends no host fact, because every fact was acknowledged", () => {
   const capture = captures.plain!;
   const [first, ...later] = mainRequests(capture);

@@ -137,7 +137,9 @@ unauthenticated.
    well.
 4. Set it as `BRAIN_UI_GITHUB_TOOLS_TOKEN` in the server's environment and
    recreate the container. No other token stands in for it: without this one
-   the tools answer `unavailable`.
+   a new Claude chat does not list the GitHub tools at all, and a pi chat's
+   tools answer `unavailable`. A Claude chat keeps the tools it started with,
+   so start a new chat after setting the token.
 5. To allow writes, list the repositories under `outward.github.repositories`
    in the brain's governance policy (`owner/repo`, or `owner/*` for every
    repository of one owner). A write anywhere else is refused before any card

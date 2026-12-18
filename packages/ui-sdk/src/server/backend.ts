@@ -1000,6 +1000,11 @@ export type { SubscriptionAuthAction } from "../protocol.js";
 // The failure-class leaf has no value imports of its own (#4310 uses one class).
 import { FIRST_PARTY_FAILURE_CLASSES } from "../failure-classes.js";
 
+// A leaf module, so the session prompt store reads the list without loading this one.
+import type { DeploymentCapability } from "./deployment-capabilities.js";
+export type { DeploymentCapability } from "./deployment-capabilities.js";
+export { DEPLOYMENT_CAPABILITIES } from "./deployment-capabilities.js";
+
 /** @experimental Part of the `AgentBackend` seam. */
 export interface StartTurnRequest {
   /** @internal Host-only startup observations; never serialized or sent to the provider. */
@@ -1148,6 +1153,16 @@ export interface StartTurnRequest {
    * a grant. Omitted direct consumers retain their project MCP writer roster.
    */
   applicationAuthority?: "server";
+  /**
+   * Trusted deployment fact (#6503): the per-deployment capabilities this host
+   * has configured now. A backend reads it only when it creates a session and
+   * retains the choice, so a resumed session keeps the roster and brief it
+   * opened with and a capability configured later reaches new sessions only.
+   * Never supplied by a client or model, and never a grant: a configured
+   * capability still refuses at call time when its provider cannot serve.
+   * Omitted, every capability counts as configured (the roster before #6503).
+   */
+  configuredCapabilities?: readonly DeploymentCapability[];
   /**
    * What the reader is on, as the browser measured it at send time. Absent
    * when the client is older or headless. Backends with a session-stable system

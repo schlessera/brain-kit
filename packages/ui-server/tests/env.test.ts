@@ -3,6 +3,11 @@ import { readFileSync } from "node:fs";
 
 import {
   ENV_VARS,
+  apifyTokenSource,
+  configuredDeploymentCapabilities,
+  githubToolsTokenSource,
+  googleHostEnv,
+  resolveComputeConfig,
   resolveCronConfig,
   resolveServerConfig,
   resolveStandalonePricingConfig,
@@ -326,5 +331,45 @@ describe("config/env numeric variables keep their invalid-value policy", () => {
     expect(resolveServerConfig({ VOICE_KEYTERM_LIMIT: "0" }).voice.keytermLimit).toBe(0);
     expect(resolveServerConfig({ VOICE_KEYTERM_LIMIT: "" }).voice.keytermLimit).toBe(500);
     expect(resolveServerConfig({}).voice.keytermLimit).toBe(500);
+  });
+});
+
+// #6503: a capability counts as configured when the server's environment holds
+// the setting it cannot work without, read the way its own host reads it.
+describe("config/env configured deployment capabilities", () => {
+  const configured = (env: NodeJS.ProcessEnv) =>
+    configuredDeploymentCapabilities({
+      computeKeys: resolveComputeConfig(env, "/data/db/odysseus.db").keys,
+      apifyToken: apifyTokenSource(env)(),
+      githubToolsToken: githubToolsTokenSource(env)(),
+      googleHome: googleHostEnv("/data/db/odysseus.db", env).home,
+    });
+  test("none configured, and blank values are unset", () => {
+    expect(configured({}), "CONFIGURED_NONE").toEqual([]);
+    expect(
+      configured({
+        BRAIN_UI_COMPUTE_KEYS: " ",
+        APIFY_TOKEN: " ",
+        BRAIN_UI_GITHUB_TOOLS_TOKEN: " ",
+        BRAIN_UI_GOOGLE_HOME: " ",
+        // Never a fallback for the GitHub tools' own credential (#3797).
+        GITHUB_TOKEN: "odysseus-sync",
+      }),
+      "CONFIGURED_BLANK_IS_UNSET",
+    ).toEqual([]);
+  });
+  test("each capability alone, then all four in roster order", () => {
+    const settings = {
+      compute: { BRAIN_UI_COMPUTE_KEYS: "boat" },
+      apify: { APIFY_TOKEN: "odysseus-apify" },
+      github: { BRAIN_UI_GITHUB_TOOLS_TOKEN: "odysseus-github" },
+      google: { BRAIN_UI_GOOGLE_HOME: "/srv/ithaca/google" },
+    };
+    for (const [capability, env] of Object.entries(settings))
+      expect(configured(env) as string[], `CONFIGURED_ONLY ${capability}`).toEqual([capability]);
+    expect(
+      configured(Object.assign({}, ...Object.values(settings).reverse())),
+      "CONFIGURED_ALL",
+    ).toEqual(["compute", "apify", "github", "google"]);
   });
 });
