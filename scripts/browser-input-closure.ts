@@ -360,6 +360,30 @@ export function discoverInputClosure(
           )
             dispatchTables.add(declaration.name.text);
         }
+    // A table's name is exempt only where it can mean nothing else: a parameter,
+    // local or other binding of the same name anywhere in the file would let a
+    // call through that binding pass as a call through the table.
+    const bindingCount = new Map<string, number>();
+    const countBindings = (node: ts.Node) => {
+      if (
+        (ts.isVariableDeclaration(node) ||
+          ts.isParameter(node) ||
+          ts.isBindingElement(node) ||
+          ts.isFunctionDeclaration(node) ||
+          ts.isFunctionExpression(node) ||
+          ts.isClassDeclaration(node) ||
+          ts.isImportSpecifier(node) ||
+          ts.isImportClause(node) ||
+          ts.isNamespaceImport(node)) &&
+        node.name &&
+        ts.isIdentifier(node.name)
+      )
+        bindingCount.set(node.name.text, (bindingCount.get(node.name.text) ?? 0) + 1);
+      ts.forEachChild(node, countBindings);
+    };
+    countBindings(ast);
+    for (const name of dispatchTables)
+      if (bindingCount.get(name) !== 1) dispatchTables.delete(name);
     const edge = (specifier: string, typeOnly = false) => {
       if (builtins.has(specifier) || specifier.startsWith("bun:")) return;
       const result = typeOnly

@@ -885,6 +885,8 @@ test("write-only openSync is ignored while read/dynamic openSync and computed ca
       'import { helper } from "./helper.ts"; import * as others from "./others.ts"; function own() {} const table = { a: (x: string) => x, b() {}, c: helper, d: own, own, ...others }; table[kind](msg);',
     "helper.ts": "export const helper = () => 1;",
     "others.ts": "export const more = () => 2;",
+    "shadowed-table.ts":
+      "function own() {} const table = { own }; export async function handler(table: any, verb: string, file: string) { await table[verb]({ path: file }); }",
     "alias-table.ts":
       'import * as fs from "node:fs"; const h = fs.readFileSync; const table = { read: h }; table[k](p);',
     "spread-table.ts":
@@ -924,6 +926,9 @@ test("write-only openSync is ignored while read/dynamic openSync and computed ca
     'Undeclared input dynamic-import.ts: (await import("node:fs"))[op](p)',
   );
   expect(discoverInputClosure(root, ["local-table.ts"]).unresolved).toEqual([]);
+  expect(discoverInputClosure(root, ["shadowed-table.ts"]).unresolved).toEqual([
+    "Undeclared input shadowed-table.ts: table[verb]({ path: file })",
+  ]);
   for (const file of ["alias-table.ts", "spread-table.ts"])
     expect(discoverInputClosure(root, [file]).unresolved, file).toContain(
       `Undeclared input ${file}: table[k](p)`,
