@@ -700,64 +700,62 @@ describe("a follow-up sent before a deferring ask (#6498)", () => {
     let release!: () => void;
     const pushed = new Promise<void>((resolve) => (release = resolve));
     const verdicts: Array<boolean | undefined> = [];
-    const h = harness(
-      async function* (input, _signal, options) {
-        yield init;
-        let followUp: SDKUserMessage | undefined;
-        if (sendFirst) {
-          await pushed;
-          const next = await input.next();
-          followUp = next.done ? undefined : next.value;
-        }
-        // The model asks; the ask defers (the bridge returns the deferred result).
-        const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
-        const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
-        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-        const client = new Client({ name: "deferral", version: "0.1.0" }, {});
-        await (
-          options.mcpServers!["brain-ui"] as { instance: { connect(t: unknown): Promise<void> } }
-        ).instance.connect(serverTransport);
-        await client.connect(clientTransport);
-        await client.callTool({
-          name: "ask_user",
-          arguments: {
-            questions: [
-              {
-                question: "Which harbour first?",
-                header: "Harbour",
-                multiSelect: false,
-                options: [
-                  { label: "Ithaca", description: "Home" },
-                  { label: "Pylos", description: "Nestor’s court" },
-                ],
-              },
-            ],
-          },
-          _meta: { "claudecode/toolUseId": "toolu_ask" },
-        });
-        const backstop = options.hooks!.PostToolBatch!.at(-1)!.hooks[0]!;
-        const batch = (ids: string[]) => ({
-          session_id: "voyage",
-          transcript_path: "/t",
-          cwd: "/w",
-          hook_event_name: "PostToolBatch" as const,
-          tool_calls: ids.map((id) => ({ tool_name: "x", tool_input: {}, tool_use_id: id })),
-        });
-        const signal = { signal: new AbortController().signal };
-        await backstop(batch(["toolu_ask"]), undefined, signal);
-        // The model's next tool batch: the backstop says whether the turn goes on.
-        verdicts.push(
-          ((await backstop(batch(["toolu_reply"]), undefined, signal)) as { continue?: boolean })
-            .continue,
-        );
-        if (followUp) {
-          yield lifecycle(followUp.uuid, "queued");
-          yield lifecycle(followUp.uuid, "started");
-          yield lifecycle(followUp.uuid, "completed");
-        }
-        yield result(3, 10, 0.01);
-      },
-    );
+    const h = harness(async function* (input, _signal, options) {
+      yield init;
+      let followUp: SDKUserMessage | undefined;
+      if (sendFirst) {
+        await pushed;
+        const next = await input.next();
+        followUp = next.done ? undefined : next.value;
+      }
+      // The model asks; the ask defers (the bridge returns the deferred result).
+      const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+      const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "deferral", version: "0.1.0" }, {});
+      await (
+        options.mcpServers!["brain-ui"] as { instance: { connect(t: unknown): Promise<void> } }
+      ).instance.connect(serverTransport);
+      await client.connect(clientTransport);
+      await client.callTool({
+        name: "ask_user",
+        arguments: {
+          questions: [
+            {
+              question: "Which harbour first?",
+              header: "Harbour",
+              multiSelect: false,
+              options: [
+                { label: "Ithaca", description: "Home" },
+                { label: "Pylos", description: "Nestor’s court" },
+              ],
+            },
+          ],
+        },
+        _meta: { "claudecode/toolUseId": "toolu_ask" },
+      });
+      const backstop = options.hooks!.PostToolBatch!.at(-1)!.hooks[0]!;
+      const batch = (ids: string[]) => ({
+        session_id: "voyage",
+        transcript_path: "/t",
+        cwd: "/w",
+        hook_event_name: "PostToolBatch" as const,
+        tool_calls: ids.map((id) => ({ tool_name: "x", tool_input: {}, tool_use_id: id })),
+      });
+      const signal = { signal: new AbortController().signal };
+      await backstop(batch(["toolu_ask"]), undefined, signal);
+      // The model's next tool batch: the backstop says whether the turn goes on.
+      verdicts.push(
+        ((await backstop(batch(["toolu_reply"]), undefined, signal)) as { continue?: boolean })
+          .continue,
+      );
+      if (followUp) {
+        yield lifecycle(followUp.uuid, "queued");
+        yield lifecycle(followUp.uuid, "started");
+        yield lifecycle(followUp.uuid, "completed");
+      }
+      yield result(3, 10, 0.01);
+    });
     return { h, verdicts, pushed: release };
   }
 
