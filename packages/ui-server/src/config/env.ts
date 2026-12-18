@@ -36,6 +36,8 @@ import { SEVERITIES, type Severity } from "../observability/types.js";
 import { envFlag, type DynamicEnvReadSpec } from "@schlessera/brain-common/internal/env";
 import {
   type ConfirmPatternSource,
+  DEPLOYMENT_CAPABILITIES,
+  type DeploymentCapability,
   type ExecWrapperConfig,
   geoConfigSchema,
   type GeoConfigInput,
@@ -1858,6 +1860,30 @@ export function githubToolsTokenSource(
 ): () => string | undefined {
   const token = env.BRAIN_UI_GITHUB_TOOLS_TOKEN?.trim() || undefined;
   return () => token;
+}
+
+/**
+ * The per-deployment capabilities the operator configured (#6503), from the
+ * settings each one cannot work without: a bound compute credential
+ * (`BRAIN_UI_COMPUTE_KEYS`), `APIFY_TOKEN`, `BRAIN_UI_GITHUB_TOOLS_TOKEN` and
+ * `BRAIN_UI_GOOGLE_HOME`. All are read once at boot, so the set is fixed for
+ * the server's life; a new chat carries only these capabilities' tools and
+ * briefs and keeps them. Policy, account and provider checks stay call-time
+ * refusals inside a configured capability.
+ */
+export function configuredDeploymentCapabilities(settings: {
+  computeKeys: Readonly<Record<string, readonly string[]>>;
+  apifyToken: string | undefined;
+  githubToolsToken: string | undefined;
+  googleHome: string | undefined;
+}): DeploymentCapability[] {
+  const configured: Record<DeploymentCapability, boolean> = {
+    compute: Object.keys(settings.computeKeys).length > 0,
+    apify: settings.apifyToken !== undefined,
+    github: settings.githubToolsToken !== undefined,
+    google: settings.googleHome !== undefined,
+  };
+  return DEPLOYMENT_CAPABILITIES.filter((capability) => configured[capability]);
 }
 
 /**

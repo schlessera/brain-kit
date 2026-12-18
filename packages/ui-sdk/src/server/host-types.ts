@@ -270,6 +270,12 @@ export interface WorkerNoteFacts {
   /** Only actual host services and this admitted observation window supply these facts. */
   readonly history?: { readonly journal: boolean; readonly userRevert: boolean };
   readonly hardTimeoutMs?: number;
+  /**
+   * The host fact that states the hard timeout instead (#6506): the note then
+   * names that fact and leaves the duration out, so a changed budget is sent
+   * once. Takes precedence over `hardTimeoutMs`.
+   */
+  readonly hardTimeoutFact?: string;
   /** Set only by a backend that actually routed this worker through its turn proxy. */
   readonly egress?: boolean;
   /**

@@ -10,6 +10,7 @@ import {
   removeDbFile,
   resetForTests,
   setBackendsForTests,
+  setConfiguredCapabilitiesForTests,
   useTestDb,
 } from "./helpers/test-host";
 import { until as waitFor } from "../../../tests/helpers/until";
@@ -89,6 +90,31 @@ describe("client environment over the websocket", () => {
     await handleClientMessage({ send() {} }, { type: "chat_message", text: "Check the voyage" });
     await waitFor(() => requests.length === 1);
     expect(requests[0]!.applicationAuthority, "HOST_OWNS_APPLICATION_ROSTER").toBe("server");
+    // A host that names no configured capabilities leaves the backend's default.
+    expect(requests[0]!.configuredCapabilities).toBeUndefined();
+  });
+
+  // #6503: every turn names what the deployment configured, a resumed one too;
+  // the backend reads it only when it creates a session.
+  test("the host names its configured per-deployment capabilities on every turn", async () => {
+    const requests: StartTurnRequest[] = [];
+    setConfiguredCapabilitiesForTests(["github"]);
+    setBackendsForTests(
+      [backendCapturing([], { sessionId: "odysseus-capabilities", requests })],
+      "claude",
+    );
+    await handleClientMessage({ send() {} }, { type: "chat_message", text: "Check the voyage" });
+    await waitFor(() => requests.length === 1);
+    await handleClientMessage(
+      { send() {} },
+      { type: "chat_message", text: "And the oars", sessionId: "odysseus-capabilities" },
+    );
+    await waitFor(() => requests.length === 2);
+    expect(requests[1]!.sessionId, "SECOND_TURN_RESUMES").toBe("odysseus-capabilities");
+    for (const request of requests)
+      expect(request.configuredCapabilities, "HOST_NAMES_CONFIGURED_CAPABILITIES").toEqual([
+        "github",
+      ]);
   });
 
   test("reaches startTurn on a new session", async () => {

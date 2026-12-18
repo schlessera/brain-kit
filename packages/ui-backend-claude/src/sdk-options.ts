@@ -12,7 +12,11 @@ import {
 } from "@schlessera/brain-host-runtime/internal";
 import { promptPrefixFingerprint } from "@schlessera/brain-ui-sdk/server";
 import { createClaudeTitleUsageCollector } from "./title-usage.js";
-import { NATIVE_WRITE_TOOLS, toolAvailabilityRefusal } from "./tool-availability.js";
+import {
+  NATIVE_WRITE_TOOLS,
+  outsideSessionCapabilities,
+  toolAvailabilityRefusal,
+} from "./tool-availability.js";
 import { claudePromptContext, acknowledgeClaudeContext } from "./prompt-context.js";
 import { describeClient } from "@schlessera/brain-ui-sdk/server";
 import { autonomousSystemPrompt } from "./autonomous-prompt.js";
@@ -52,6 +56,8 @@ import { QUERY_ACTIVITY_TOOL_NAME } from "./activity-tool.js";
 import {
   APIFY_TOOL_NAMES,
   COMPUTE_TOOL_CONTRACTS,
+  DEPLOYMENT_CAPABILITIES,
+  type DeploymentCapability,
   GITHUB_READ_TOOL_NAMES,
   GITHUB_TOOL_NAMES,
   CALENDAR_TOOL_NAMES,
@@ -716,7 +722,10 @@ function prepareSandboxNote(
           ...(options.identity ? { identity: options.identity } : {}),
           ...(options.hostInference ? { egress: true } : {}),
           providerKeys,
-          hardTimeoutMs: req.turnBudgetMs,
+          // An interactive turn states its budget once, in the `timeout` fact (#6506).
+          ...(!req.autonomous && req.turnBudgetMs && req.turnBudgetMs > 0
+            ? { hardTimeoutFact: TIMEOUT_FACT }
+            : { hardTimeoutMs: req.turnBudgetMs }),
           limits: [
             ...workerNoteLimits(limits.status),
             workerStateLimit(stateLimits),
@@ -743,6 +752,10 @@ function prepareSandboxNote(
   };
 }
 
+/** The new-tail fact that states the turn's hard budget; the sandbox note names it (#6506). */
+const TIMEOUT_FACT = "timeout";
+/** The new-tail fact sent as its changed lines once delivered (#6506). */
+const SANDBOX_FACT = "sandbox";
 /** The owned new-tail fact that carries how the chat's previous turn ended (#5690). */
 const PREVIOUS_TURN_FACT = "previousTurn";
 /** The owned new-tail facts, numbered oldest first, for earlier stops' notes not yet known delivered (#5690). */
@@ -780,6 +793,16 @@ export function assemblePromptContext(
   const calendarTools = !!context && (req.sessionId === undefined || context.calendarRoster());
   // The secret capture card (#5703): a new session lists it; one retained before it never does.
   const secretTools = !!context && (req.sessionId === undefined || context.secretTools());
+  // The per-deployment capabilities (#6503): chosen once, when the session is
+  // created, from what the deployment has configured; a resumed session keeps
+  // its own, so configuring one later reaches new sessions only.
+  const capabilities = !context
+    ? undefined
+    : req.sessionId === undefined
+      ? DEPLOYMENT_CAPABILITIES.filter((capability) =>
+          (req.configuredCapabilities ?? DEPLOYMENT_CAPABILITIES).includes(capability),
+        )
+      : context.capabilities();
   let append: string;
   if (context) {
     append = context.retainAppend(
@@ -801,9 +824,9 @@ export function assemblePromptContext(
             block: true,
             turnTemp: true,
             reference: true,
-            compute: true,
-            github: true,
-            google: true,
+            compute: capabilities!.includes("compute"),
+            github: capabilities!.includes("github"),
+            google: capabilities!.includes("google"),
             calendarTools,
             secretTool: secretTools,
           },
@@ -816,6 +839,7 @@ export function assemblePromptContext(
       req.sessionBudgetLimits ? { limits: req.sessionBudgetLimits } : {},
       Boolean(calendarTools),
       secretTools,
+      capabilities,
     );
   } else {
     const brief =
@@ -847,7 +871,7 @@ export function assemblePromptContext(
   }
   if (context) sandboxNote = beforePrepare?.(contextId) ?? sandboxNote;
   const available = (name: string) =>
-    toolAvailabilityRefusal({ ...req, workerSandbox: sandbox }, name) === undefined;
+    toolAvailabilityRefusal({ ...req, workerSandbox: sandbox }, name, capabilities) === undefined;
   const prepare = context
     ? () => {
         // How the previous turn ended, once, in the new tail (#5690): queued in the owned store only as the prompt is
@@ -862,7 +886,7 @@ export function assemblePromptContext(
             device: req.client
               ? describeClient(req.client)
               : "Device unknown; hardware probe results are withheld until known.",
-            sandbox: sandboxNote,
+            [SANDBOX_FACT]: sandboxNote,
             capabilities: JSON.stringify({
               posture: req.posture ?? "default",
               noGrantSurface: req.noGrantSurface === true,
@@ -891,18 +915,18 @@ export function assemblePromptContext(
             }),
             ...(req.turnBudgetMs && req.turnBudgetMs > 0
               ? {
-                  timeout: `The host hard budget for this turn is ${req.turnBudgetMs} ms (about ${Math.round(req.turnBudgetMs / 60000)} minutes); finish inside this cap.`,
+                  [TIMEOUT_FACT]: `The host hard budget for this turn is ${req.turnBudgetMs} ms (about ${Math.round(req.turnBudgetMs / 60000)} minutes); finish inside this cap.`,
                 }
               : {}),
             ...(req.sessionBudgetLimits ? { limits: req.sessionBudgetLimits } : {}),
             ...(req.budgetContext ? { budget: req.budgetContext } : {}),
           },
-          // When it was sent, only when that is news (#5713).
-          { sendTime: req.sendTime, timeZone: req.client?.timeZone },
+          // When it was sent, only when that is news (#5713). A changed sandbox note carries only its changed lines (#6506).
+          { sendTime: req.sendTime, timeZone: req.client?.timeZone, byLine: [SANDBOX_FACT] },
         );
       }
     : undefined;
-  return { contextId, context, append, prepare, calendarTools, secretTools };
+  return { contextId, context, append, prepare, calendarTools, secretTools, capabilities };
 }
 
 function assembleClaudeSdkTurn(
@@ -949,13 +973,8 @@ function assembleClaudeSdkTurn(
   }
   let retained: ReturnType<typeof retainSessionRequestShape> | undefined;
   let bridgeReservation: ReturnType<typeof createBridgedTurnReservation> | undefined;
-  const { contextId, context, append, prepare, calendarTools, secretTools } = assemblePromptContext(
-    backend,
-    req,
-    roster,
-    sandbox,
-    sandboxNote,
-    (id) => {
+  const { contextId, context, append, prepare, calendarTools, secretTools, capabilities } =
+    assemblePromptContext(backend, req, roster, sandbox, sandboxNote, (id) => {
       // Validate before prepare() persists this turn. Refused retries must leave
       // the saved prompt and pending-turn journal byte-identical.
       retained = retainSessionRequestShape(
@@ -991,13 +1010,14 @@ function assembleClaudeSdkTurn(
         bridgeReservation = createBridgedTurnReservation(stateLimits, turnTempLimits);
         return renderSandboxNote(bridgeReservation.runtimeTemp);
       }
-    },
-  );
+    });
   const subscriptionOnly = profile.billing !== "api";
   const secretToolName = visibleToolName(REQUEST_SECRET_TOOL_NAME, "claude");
   const allowed = roster.allowed.filter(
     (name) =>
       !(context && !calendarTools && name.startsWith("mcp__brain-ui__brain_google_calendar_")) &&
+      // A capability the session did not retain is no member of its roster (#6503).
+      !outsideSessionCapabilities(name, capabilities) &&
       // Only a session that lists the card may auto-allow it (#5703).
       !(!secretTools && name === secretToolName),
   );
@@ -1045,6 +1065,7 @@ function assembleClaudeSdkTurn(
     disallowedTools: mandatory,
     ...createPermissionWiring({
       req: { ...req, workerSandbox: sandbox },
+      ...(capabilities ? { capabilities } : {}),
       denyNativeWrites:
         hosted && !req.autonomous && (sandbox.profile !== "governed" || req.posture === "voice"),
       allowedTools: allowed,
@@ -1122,7 +1143,7 @@ function assembleClaudeSdkTurn(
   if (turnTempTool) addTurnTempPressure(sdkOptions, turnTemp);
   if (req.sessionId !== undefined) sdkOptions.resume = req.sessionId;
   else if (context) sdkOptions.sessionId = contextId;
-  // Interactive schema membership is deployment-stable, even without a live
+  // Interactive schema membership is session-stable, even without a live
   // handler. The mandatory hook refuses unavailable calls; fallback tool
   // bodies also return model-readable errors instead of acquiring authority.
   let assembledTools: unknown[] | undefined;
@@ -1135,6 +1156,7 @@ function assembleClaudeSdkTurn(
       turnTemp,
       calendarTools,
       secretTools,
+      capabilities,
       (tools) => {
         assembledTools = tools;
       },
@@ -1400,6 +1422,7 @@ function turnMcpServer(
   turnTemp: TurnTempAccess,
   calendarTools: CalendarRoster,
   secretTools: boolean,
+  capabilities: readonly DeploymentCapability[] | undefined,
   observeTools: (tools: unknown[]) => void,
 ) {
   const {
@@ -1417,6 +1440,7 @@ function turnMcpServer(
   return createBrainUiMcpServer({
     observeTools,
     stableRoster: !req.autonomous,
+    ...(capabilities ? { capabilities } : {}),
     proposePolicyChange,
     application: req.bridge,
     askUser,
@@ -1430,13 +1454,13 @@ function turnMcpServer(
     queryActivity,
     ...(!req.autonomous || req.bridge.inboxList ? { inbox: req.bridge } : {}),
     ...(!req.autonomous || req.bridge.referenceAccess ? { reference: req.bridge } : {}),
+    // Compute, Apify, GitHub and Google: interactive sessions only, and only
+    // the capabilities the session retained at its creation (#6503). Within
+    // one, a provider that cannot serve refuses at call time (#3797, #4207).
     // Never in an autonomous roster: its membership is exact server authority.
     ...(!req.autonomous ? { compute: req.bridge } : {}),
-    // Interactive sessions only: a restricted autonomous roster never lists Apify.
     ...(!req.autonomous ? { apify: req.bridge } : {}),
-    // Interactive sessions only, whether or not the host holds a GitHub credential (#3797).
     ...(!req.autonomous ? { github: req.bridge } : {}),
-    // Interactive sessions only, whether or not the host's policy enables Google (#4207).
     ...(!req.autonomous ? { google: req.bridge, calendarTools } : {}),
     // Every interactive session, with or without attachments, so a file never changes the roster.
     ...(!req.autonomous ? { attachments: req.bridge } : {}),
@@ -1562,7 +1586,7 @@ function buildAppend(
       execution: { parallelToolCalls: true },
       ...(client ? { client } : {}),
       ...(turnBudgetMs ? { turnBudgetMs } : {}),
-      // The host GitHub tools (#3797), in every interactive roster.
+      // The host GitHub tools (#3797), in a session that retained them (#6503).
       ...(tools.github
         ? {
             githubTools: {
@@ -1573,7 +1597,7 @@ function buildAppend(
             },
           }
         : {}),
-      // The host Gmail tools (#4207), in every interactive roster.
+      // The host Gmail tools (#4207), in a session that retained them (#6503).
       ...(tools.google
         ? {
             googleTools: {

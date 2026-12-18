@@ -1903,6 +1903,8 @@ export "./internal/backend" (./src/server/backend.ts)
   type BackendCapabilities
   BackendRequestError
   type CompletedAutonomousToolCall
+  DEPLOYMENT_CAPABILITIES
+  type DeploymentCapability
   FastOutputUnavailableError
   type FollowUpRequest
   type GooglePermissionRequest
@@ -3260,9 +3262,11 @@ export "./server" (./src/server/index.ts)
   type CronJobSchedule
   type CronJobStatus
   DEFAULT_CONFIRM_BASH_PATTERNS
+  DEPLOYMENT_CAPABILITIES
   DOWNSCALE_MAX_EDGE
   DRAFT_PREVIEW_CHARS
   type DeferredAnswer
+  type DeploymentCapability
   type DialogueEvidence
   type DialoguePage
   type DialogueRecord
@@ -9555,6 +9559,8 @@ signatures (every public export and the types it is made of)
     const DEFAULT_CONFIRM_BASH_PATTERNS: readonly ConfirmPattern[];
   DEFAULT_SHARE_TARGET_PATH (packages/ui-sdk/src/client/share-target-handler.ts)
     const DEFAULT_SHARE_TARGET_PATH: "/share-target";
+  DEPLOYMENT_CAPABILITIES (packages/ui-sdk/src/server/deployment-capabilities.ts)
+    const DEPLOYMENT_CAPABILITIES: readonly DeploymentCapability[];
   DOWNSCALE_MAX_EDGE (packages/ui-sdk/src/protocol.ts)
     const DOWNSCALE_MAX_EDGE: 1568;
   DRAFT_PREVIEW_CHARS (packages/ui-sdk/src/protocol.ts)
@@ -9577,6 +9583,8 @@ signatures (every public export and the types it is made of)
         request: AskUserFormSpec;
         result: AskUserFormResult;
     };
+  DeploymentCapability (packages/ui-sdk/src/server/deployment-capabilities.ts)
+    export type DeploymentCapability = "compute" | "apify" | "github" | "google";
   DialogueEvidence (packages/ui-sdk/src/protocol.ts)
     export type DialogueEvidence = {
         kind: "voice";
@@ -20663,6 +20671,7 @@ signatures (every public export and the types it is made of)
         maxBudgetUsd?: number;
         bridge: BackendBridge;
         applicationAuthority?: "server";
+        configuredCapabilities?: readonly DeploymentCapability[];
         client?: ClientEnvironment;
         enforceAllowedTools?: boolean;
         noGrantSurface?: boolean;
@@ -25720,7 +25729,9 @@ signatures (every public export and the types it is made of)
         append(): string | undefined;
         calendarRoster(): CalendarRoster;
         calendarTools(): boolean;
+        capabilities(): readonly DeploymentCapability[];
         prepare(original: string, facts: SessionPromptFacts, turn?: {
+            byLine?: readonly string[];
             sendTime?: TurnSendTime;
             timeZone?: string;
         }): {
@@ -25729,7 +25740,7 @@ signatures (every public export and the types it is made of)
         };
         queueNote(key: string, text: string, id?: string): void;
         queueOnce(key: string, value: () => string | undefined): boolean;
-        retainAppend(candidate: string, initialFacts?: SessionPromptFacts, calendarTools?: boolean, secretTools?: boolean): string;
+        retainAppend(candidate: string, initialFacts?: SessionPromptFacts, calendarTools?: boolean, secretTools?: boolean, capabilities?: readonly DeploymentCapability[]): string;
         retained(keys: readonly string[], update: (values: Record<string, unknown>) => Record<string, unknown> | undefined): void;
         secretTools(): boolean;
         userText(providerId: string, wire: string): string;

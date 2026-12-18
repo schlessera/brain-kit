@@ -951,6 +951,8 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
   if (resumeId && hostNote) held.stopNoteOffered = { sessionId: resumeId, id: hostNote.id };
   return {
     applicationAuthority: "server",
+    // What the deployment has configured (#6503); the backend reads it only for a new session.
+    ...(host.configuredCapabilities ? { configuredCapabilities: host.configuredCapabilities } : {}),
     startupTiming: run.lifecycle?.startupTiming,
     ...(run.workerHostQualification
       ? { workerHostQualification: run.workerHostQualification }

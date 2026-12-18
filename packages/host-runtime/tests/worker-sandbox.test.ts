@@ -1495,3 +1495,34 @@ test("legacy handoff rendering preserves an over-limit qualification without a w
     f.cleanup();
   }
 });
+
+test("the hard timeout is stated in the note, or the note names the fact that states it (#6506)", () => {
+  const sandbox: WorkerSandbox = {
+    brain: "/srv/ithaca/brain",
+    restricted: false,
+    scratchAliasesRemoved: [],
+    home: { mode: "xdg" },
+    profile: "governed",
+    areas: [],
+    scopePolicy: {
+      max_files_changed: 1000,
+      max_minutes: 30,
+      max_tool_calls: 500,
+      max_bytes_written: 1 << 30,
+    },
+  };
+  const rest =
+    "paused time. Outside voice, a question the user leaves unanswered for about two minutes ends the turn instead;";
+  expect(workerSandboxNote(sandbox), "NO_TIMEOUT_NO_LINE").not.toContain("hard timeout");
+  expect(workerSandboxNote(sandbox, { hardTimeoutMs: 1_800_000 }), "TIMEOUT_IN_NOTE").toContain(
+    `The independent host hard timeout is 30 minutes, including ${rest}`,
+  );
+  const named = workerSandboxNote(sandbox, {
+    hardTimeoutMs: 1_800_000,
+    hardTimeoutFact: "timeout",
+  });
+  expect(named, "TIMEOUT_FACT_NAMED").toContain(
+    `The independent host hard timeout, stated in the \`timeout\` host fact, includes ${rest}`,
+  );
+  expect(named, "TIMEOUT_FACT_NO_MINUTES").not.toContain("30 minutes");
+});

@@ -49,6 +49,7 @@ const PLAIN_SCENARIOS = [
   "retained_read",
   "legacy_reminder",
   "subagent",
+  "configured",
 ];
 /**
  * #5696: a session created before the token-reminder pin, which keeps the
@@ -155,8 +156,8 @@ const GOOGLE_TOOLS = [
 ];
 test("Claude lists all nine Google tools throughout sessions opened with the current roster", () => {
   for (const [name, capture] of Object.entries(captures))
-    // A handoff summary is a nonpersistent run with no interactive roster.
-    for (const exchange of name === HANDOFF ? [] : main(capture)) {
+    // A handoff summary is a nonpersistent run with no interactive roster; `configured` opened without Google.
+    for (const exchange of name === HANDOFF || name === CONFIGURED ? [] : main(capture)) {
       const names = (body(exchange).tools as { name: string }[]).map((tool) => tool.name);
       expect(
         GOOGLE_TOOLS.filter((tool) => !names.includes(`mcp__brain-ui__${tool}`)),
@@ -181,6 +182,37 @@ test("Claude lists all nine Google tools throughout sessions opened with the cur
         "`mcp__brain-ui__brain_google_gmail_search`",
       );
     }
+});
+// #6503: the session opened while the deployment configured GitHub alone. All
+// four capabilities configured before turn 1 and none before turn 2 change
+// nothing it sends: its tools, the roster the backend assembled, its append and
+// system, and every earlier message stay byte-identical, and it carries
+// GitHub's tools and brief and no other capability's.
+const CONFIGURED = "configured";
+test("a Claude session keeps the capabilities it opened with when the configuration changes", () => {
+  const capture = captures[CONFIGURED]!;
+  identicalSystemPromptOptions(capture.appends, "CAPABILITIES_RETAINED_SYSTEM_OPTION");
+  expect(capture.rosters, "CAPABILITIES_ASSEMBLED_ROSTER_STABLE").toEqual([
+    capture.rosters![0],
+    capture.rosters![0],
+    capture.rosters![0],
+  ]);
+  expect(capture.rosters![0]).toMatch(/^[a-f0-9]{64}$/);
+  for (const [a, b] of pairs(capture)) {
+    identical(body(a).tools, body(b).tools, "CAPABILITIES_RETAINED_TOOLS_STABLE");
+    identical(system(a), system(b), "CAPABILITIES_RETAINED_SYSTEM_STABLE");
+    history(a, b);
+  }
+  const names = (body(main(capture)[0]!).tools as { name: string }[]).map((tool) => tool.name);
+  const bridge = (prefix: string) =>
+    names.filter((name) => name.startsWith(`mcp__brain-ui__${prefix}`));
+  expect(bridge("brain_github_"), "CAPABILITIES_KEPT_GITHUB").toHaveLength(4);
+  for (const prefix of ["brain_compute_", "brain_apify_", "brain_google_"])
+    expect(bridge(prefix), `CAPABILITIES_NOT_CONFIGURED ${prefix}`).toEqual([]);
+  const text = JSON.stringify(system(main(capture)[0]!));
+  expect(text, "CAPABILITIES_GITHUB_BRIEF").toContain("GitHub goes through the host tools.");
+  expect(text, "CAPABILITIES_NO_GMAIL_BRIEF").not.toContain("Gmail goes through the host tools.");
+  expect(text, "CAPABILITIES_NO_COMPUTE_BRIEF").not.toContain("brain_compute_run");
 });
 // A session retained before the Gmail tools existed keeps its append byte for
 // byte (#4207): the tools join its roster, the brief that names them does not
@@ -644,10 +676,16 @@ test("retained legacy policy wording and earlier taint facts stay byte-identical
   expect(exchanges.at(-1)!.raw, "SAFETY_REVIEW_NEVER_REWRITES_EARLIER_FACTS").toContain(
     "This session is tainted",
   );
-  expect(
-    JSON.stringify(newest(exchanges.at(-1)!)),
-    "SAFETY_REVIEW_CHANGES_ONLY_NEW_TAIL_FACTS",
-  ).not.toContain("This session is tainted");
+  // The new tail states the sandbox note's changed lines (#6506): the earlier
+  // taint line appears there once, only as withdrawn, never as current.
+  const tail = JSON.stringify(newest(exchanges.at(-1)!));
+  const withdrawn = tail.indexOf("Withdrawn, no longer applies:");
+  const added = tail.indexOf("Added or changed:");
+  const tainted = tail.indexOf("This session is tainted");
+  expect(withdrawn, "SAFETY_REVIEW_WITHDRAWS_TAINT").toBeGreaterThanOrEqual(0);
+  expect(tainted, "SAFETY_REVIEW_WITHDRAWS_TAINT").toBeGreaterThan(withdrawn);
+  expect(added < 0 || tainted < added, "SAFETY_REVIEW_CHANGES_ONLY_NEW_TAIL_FACTS").toBe(true);
+  expect(tail.split("This session is tainted").length, "SAFETY_REVIEW_TAINT_NAMED_ONCE").toBe(2);
 });
 
 test("workspace mode changes appear only in the new tail and preserve the provider prefix (#4295)", () => {

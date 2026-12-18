@@ -159,9 +159,11 @@ for (const snapshot of ["snapshot-on", "snapshot-off"])
       // note once, on its next turn, in the new tail; the turn after carries no note.
       const changedText = changedNote.messages.at(-1).content.at(-1).text;
       expect(changedText.split(TURN_TEMP_RULE).length - 1, "CHANGED_NOTE_DELIVERED_ONCE").toBe(1);
+      // Only the note's changed lines go (#6506), the new sentence among them.
       expect(changedText, "CHANGED_NOTE_IS_THE_SANDBOX_FACT").toContain(
-        "\nsandbox: # Where files go",
+        "\nsandbox: Only these lines changed; every other line of the last sandbox fact still applies.\n",
       );
+      expect(changedText, "CHANGED_NOTE_NOT_RESENT_WHOLE").not.toContain("# Where files go");
       expect(
         contentBytes(changedNote.messages.slice(0, missing.messages.length)),
         "CHANGED_NOTE_PRIOR_MESSAGES_UNCHANGED",

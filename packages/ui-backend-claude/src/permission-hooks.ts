@@ -38,7 +38,7 @@ import {
   OUTWARD_VOICE_REFUSAL,
   type OutwardPlan,
 } from "@schlessera/brain-host-runtime/internal";
-import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import type { DeploymentCapability, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import {
   admitToolDispatch,
   checkEditedApproval,
@@ -141,6 +141,12 @@ function toPermissionResult(
 /** What one turn's permission wiring is built from (#2519). */
 export interface PermissionWiringOptions {
   req: StartTurnRequest;
+  /**
+   * The session's retained per-deployment capabilities (#6503): a tool of any
+   * other one is not in the roster and is refused on every path. Omitted, the
+   * request's own roster decides.
+   */
+  capabilities?: readonly DeploymentCapability[];
   /** Hosted strict/voice natives stay registered but cannot gain execution authority. */
   denyNativeWrites?: boolean;
   allowedTools: readonly string[];
@@ -741,6 +747,7 @@ export function createPermissionContext(
   };
   return {
     req,
+    capabilities: options.capabilities,
     brainPath,
     turnLock,
     log,
@@ -800,7 +807,7 @@ export function createPermissionContext(
 // Allowlist escalation remains declaration-scoped. Interactive calls also
 // receive unconditional availability refusals, including auto-allowed tools.
 export function enforcementHookFor(ctx: PermissionContext): HookCallback {
-  const { req, allowed, enforced } = ctx;
+  const { req, capabilities, allowed, enforced } = ctx;
   return async (hookInput) => {
     const safety =
       hookInput.hook_event_name === "PreToolUse"
@@ -808,7 +815,7 @@ export function enforcementHookFor(ctx: PermissionContext): HookCallback {
         : req.bridge.admissionSafety;
     const snapshot = readAdmissionSafety(safety);
     if (hookInput.hook_event_name === "PreToolUse") {
-      const unavailable = toolAvailabilityRefusal(req, hookInput.tool_name);
+      const unavailable = toolAvailabilityRefusal(req, hookInput.tool_name, capabilities);
       if (unavailable)
         return {
           continue: true,
@@ -914,6 +921,7 @@ export function enforcementHookFor(ctx: PermissionContext): HookCallback {
 export function canUseToolFor(ctx: PermissionContext): NonNullable<Options["canUseTool"]> {
   const {
     req,
+    capabilities,
     brainPath,
     turnLock,
     nativeAuthorityRefusal,
@@ -940,7 +948,7 @@ export function canUseToolFor(ctx: PermissionContext): NonNullable<Options["canU
       };
     const nativeDenied = nativeAuthorityRefusal(toolName);
     if (nativeDenied) return { behavior: "deny", message: nativeDenied };
-    const unavailable = toolAvailabilityRefusal(req, toolName);
+    const unavailable = toolAvailabilityRefusal(req, toolName, capabilities);
     if (unavailable) return { behavior: "deny", message: unavailable };
     const denied = denyCommand(toolName, input, opts.toolUseID);
     if (denied) return { behavior: "deny", message: denied };
@@ -1132,6 +1140,7 @@ export function canUseToolFor(ctx: PermissionContext): NonNullable<Options["canU
 export function mutatingHookFor(ctx: PermissionContext): HookCallback {
   const {
     req,
+    capabilities,
     brainPath,
     turnLock,
     nativeAuthorityRefusal,
@@ -1173,7 +1182,7 @@ export function mutatingHookFor(ctx: PermissionContext): HookCallback {
           permissionDecisionReason: nativeDenied,
         },
       };
-    const unavailable = toolAvailabilityRefusal(req, hookInput.tool_name);
+    const unavailable = toolAvailabilityRefusal(req, hookInput.tool_name, capabilities);
     if (unavailable)
       return {
         continue: true,
