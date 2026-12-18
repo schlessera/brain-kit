@@ -717,6 +717,24 @@ shadowing uses the session-stable trusted
 route handler is absent; direct unhosted consumers retain their legacy tools.
 See [the package API](package-api.md#stable-hosted-application-roster-2048).
 
+**Per-deployment capabilities (breaking, 0.46.0, #6503).** On the Claude
+backend, a new interactive session's roster includes external compute, Apify,
+the host GitHub tools and Gmail with Calendar only for the capabilities the
+deployment has configured when the session is created
+(`StartTurnRequest.configuredCapabilities`; omitted, all four). The UI server
+counts one as configured when the server setting it cannot work without is
+present: a credential bound by `BRAIN_UI_COMPUTE_KEYS`, `APIFY_TOKEN`,
+`BRAIN_UI_GITHUB_TOOLS_TOKEN` or `BRAIN_UI_GOOGLE_HOME`. The session keeps
+that set for its life: on resume its tools, auto-allow list and brief stay
+what they were, whatever the configuration says now, so a capability
+configured mid-chat reaches new chats only. A session opened before 0.46.0
+keeps all four. A tool outside the session's set is neither registered nor
+auto-allowed, and every permission path refuses it. Inside a retained
+capability, policy, account and provider checks still refuse at call time, as
+before. The roster never changes within a session; it is chosen once, at
+creation ([the ruling](../decisions/configured-capability-roster.md)). pi
+still lists all four in every interactive session (#6511).
+
 The chat-UI backends register an in-process MCP server under the `brain-ui`
 key; its tool names are equally stable. `ask_user`, `ask_user_form` (additive in 0.40.0), `ask_user_rank` (additive in 0.40.0), `ask_user_list` (additive
 in 0.40.0), `get_current_location`, `request_image_mask` and
@@ -1457,8 +1475,9 @@ On the core server the operator's own policy, `APIFY_TOKEN` and
 nobody can be asked, so a run needs a remembered Actor approval for its principal. In the chat
 backends the host takes principal, session, turn, posture and approvals from
 the authenticated turn and holds the credential and the ledger; the worker
-sends the input only. The tools are in every interactive session's fixed
-roster, after the reference tools, and auto-allowed: the host raises a per-use
+sends the input only. The tools are in the fixed roster of every interactive
+session that carries Apify ([per-deployment capabilities](#chat-ui-in-process-tools-mcp__brain-ui__)),
+after the reference tools, and auto-allowed: the host raises a per-use
 `command` approval for each discovery or inspection under `ask`, and an
 `actor` approval for a run without a remembered Actor approval. A remembered tool grant authorizes none of them.
 Voice and no-grant-surface turns refuse them at call time; restricted
@@ -1600,8 +1619,9 @@ Both first-party backends attach six host-executed tools to their existing UI
 bridge: `brain_compute_health`, `brain_compute_plan`, `brain_compute_run`,
 `brain_compute_status`, `brain_compute_cancel` and `brain_compute_collect`.
 Claude names them `mcp__brain-ui__<name>` and loads them eagerly; pi attaches
-plain names. They stay in every interactive session's fixed roster, after
-`reference_worktree`; a turn without a host handler refuses the call instead.
+plain names. They stay in the fixed roster of every interactive session that
+carries external compute ([per-deployment capabilities](#chat-ui-in-process-tools-mcp__brain-ui__)),
+after `reference_worktree`; a turn without a host handler refuses the call instead.
 They are auto-allowed: the host decides authority and shows its own card for a
 run. Restricted autonomous rosters do not include them. In every Claude
 session the in-worker brain server's `mcp__brain__brain_compute_*` tools are
@@ -1707,9 +1727,10 @@ A hosted turn reaches GitHub through four fixed host tools, declared with
 strict schemas and typed payloads in `@schlessera/brain-ui-sdk/tool-contracts`
 (`github.ts`). Both first-party backends attach the two read tools to their
 UI bridge: Claude names them `mcp__brain-ui__<name>` and loads them eagerly;
-pi attaches plain names. They are in every interactive session's fixed roster
-(typed, voice and no-grant-surface), after `read_attachment`, whether or not
-the host holds a credential, and auto-allowed. Restricted autonomous rosters
+pi attaches plain names. They are in the fixed roster of every interactive
+session that carries GitHub ([per-deployment capabilities](#chat-ui-in-process-tools-mcp__brain-ui__);
+on Claude, one opened while the host held `BRAIN_UI_GITHUB_TOOLS_TOKEN`), typed,
+voice and no-grant-surface, after `read_attachment`, and auto-allowed. Restricted autonomous rosters
 do not include them. Since #3798 (additive) both backends also attach the two
 write tools, after the reads, in the same roster and order and under the same
 conditions; see [Writes](#github-writes-additive-0450-3798).
@@ -1989,8 +2010,8 @@ autonomous turns do not register it.
 
 ## Host Calendar tools (additive, 0.46.0, #4222)
 
-For new interactive sessions, both backends register three more tools after the
-six Gmail tools. Sessions opened before Calendar keep the six Google tools
+For new interactive sessions that carry Google, both backends register three
+more tools after the six Gmail tools. Sessions opened before Calendar keep the six Google tools
 on resume, even when the owner enables Calendar.
 They use the same name prefix, admission, approval relay and strict
 `{ ok, tool, result }` or `{ ok: false, tool, error }` envelope as Gmail.
@@ -2244,9 +2265,10 @@ with the strict input schemas of `@schlessera/brain-common`'s Google catalog
 and typed payloads in `@schlessera/brain-ui-sdk/tool-contracts` (`google.ts`).
 Both first-party backends attach all six to their UI bridge in the catalog's
 order, after the GitHub tools: Claude names them `mcp__brain-ui__<name>` and
-loads them eagerly; pi attaches plain names. They are in every interactive
-session's fixed roster (typed, voice and no-grant-surface) whether or not the
-brain's policy enables Google, and auto-allowed by both backends' default
+loads them eagerly; pi attaches plain names. They are in the fixed roster of
+every interactive session that carries Google ([per-deployment capabilities](#chat-ui-in-process-tools-mcp__brain-ui__);
+on Claude, one opened while `BRAIN_UI_GOOGLE_HOME` was set), typed, voice and
+no-grant-surface, whether or not the brain's policy enables Google, and auto-allowed by both backends' default
 permission lists wherever the turn has a host handler: the host decides every
 call, posture included. (A pi embedder that passes its own `allowedTools`
 list decides its own cards, as for every other host tool.) Restricted and

@@ -8,7 +8,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync, unlinkSync } from "fs";
 import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
-import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
+import type { AgentBackend, DeploymentCapability } from "@schlessera/brain-ui-sdk/server";
 import { createStaticBackendRegistry, type BackendRegistry } from "../../src/agent/backend";
 import { createUiDb } from "../../src/db/client";
 import { seedTestUiDb } from "./seed-ui-db.js";
@@ -79,6 +79,15 @@ export function setToolPermissionsForTests(tp: ToolPermissions | null): void {
   host = null;
 }
 
+let configuredCapabilities: readonly DeploymentCapability[] | null = null;
+/** What the deployment configured (#6503), for hosts built after the call; null names nothing. */
+export function setConfiguredCapabilitiesForTests(
+  capabilities: readonly DeploymentCapability[] | null,
+): void {
+  configuredCapabilities = capabilities;
+  host = null;
+}
+
 /** Record activity (and raise its notifications) through `a` for hosts built after the call. */
 export function setActivityForTests(a: ActivityRuntime | null): void {
   activity = a;
@@ -92,6 +101,7 @@ export function resetForTests(): void {
   registry = null;
   maxConcurrent = 3;
   toolPermissions = null;
+  configuredCapabilities = null;
   activity = null;
 }
 
@@ -106,6 +116,7 @@ export function testHost(): WsHost {
       catalog: createSessionCatalog(() => getDb()),
       maxConcurrentSessions: () => maxConcurrent,
       ...(toolPermissions ? { toolPermissions } : {}),
+      ...(configuredCapabilities ? { configuredCapabilities } : {}),
       ...(activity ? { activity } : {}),
     });
   }

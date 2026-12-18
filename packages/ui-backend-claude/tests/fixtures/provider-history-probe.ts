@@ -401,6 +401,17 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
                 },
               }
             : {}),
+          // #6503: the deployment configures GitHub alone when the session opens, all four
+          // capabilities before turn 1 and none before turn 2; the session keeps GitHub alone.
+          ...(scenario === "configured"
+            ? {
+                configuredCapabilities: [
+                  ["github"] as const,
+                  ["compute", "apify", "github", "google"] as const,
+                  [] as const,
+                ][turnIndex],
+              }
+            : {}),
           ...((scenario === "posture" || scenario === "compute") && turnIndex === 1
             ? { posture: "voice" as const, enforceAllowedTools: true, noGrantSurface: true }
             : {}),
@@ -414,7 +425,7 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
               throw new Error("Unused fixture capability");
             },
             // The local CLI replays turn 0's MCP roster on resume, so the assembled roster is held as well.
-            ...(TOOL_SCENARIOS.includes(scenario)
+            ...(TOOL_SCENARIOS.includes(scenario) || scenario === "configured"
               ? {
                   activity(event: { kind: string; prefix?: { tools: string | null } }) {
                     if (event.kind === "prompt_prefix")
@@ -934,6 +945,7 @@ const STANDARD_SCENARIOS = [
   "retained_read",
   "legacy_reminder",
   "subagent",
+  "configured",
 ] as const;
 
 const ALL_SCENARIOS = [

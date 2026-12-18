@@ -150,6 +150,12 @@ export interface WsHostOptions {
   referenceTools?: import("../brain/reference-tools.js").ReferenceTools;
   /** @internal Hosted external compute (#3108). */
   computeTools?: import("../brain/compute-host.js").ComputeHost;
+  /**
+   * @internal The per-deployment capabilities the operator configured (#6503), fixed at boot.
+   * Every interactive turn names them; a backend retains them when it creates a session.
+   * Omitted, a backend counts every one as configured.
+   */
+  configuredCapabilities?: readonly import("@schlessera/brain-ui-sdk/server").DeploymentCapability[];
   /** @internal The Apify operations (#3162): interactive turns of both backends call them through the bridge. */
   apify?: import("../apify/host.js").ApifyHost;
   /** @internal The host-owned web tools (#3685): Pi's governed and strict interactive turns forward their calls here. */
@@ -400,6 +406,8 @@ export class WsHost {
   readonly referenceTools?: import("../brain/reference-tools.js").ReferenceTools;
   /** @internal Hosted external compute (#3108). */
   readonly computeTools?: import("../brain/compute-host.js").ComputeHost;
+  /** @internal The per-deployment capabilities the operator configured (#6503). */
+  readonly configuredCapabilities?: readonly import("@schlessera/brain-ui-sdk/server").DeploymentCapability[];
   /** @internal The Apify operations (#3162). */
   readonly apify?: import("../apify/host.js").ApifyHost;
   /** @internal The host-owned web tools (#3685). */
@@ -550,6 +558,7 @@ export class WsHost {
     );
     if (this.referenceWorktreeAccess) this.referenceTools = options.referenceTools;
     this.computeTools = options.computeTools;
+    this.configuredCapabilities = options.configuredCapabilities;
     this.apify = options.apify;
     this.webTools = options.webTools;
     this.githubTools = options.githubTools;
