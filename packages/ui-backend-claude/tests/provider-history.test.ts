@@ -937,7 +937,8 @@ test("Claude secret capture keeps the value out of every provider request", () =
   expect(capture.calls, "SECRET_HOST_CALLS").toEqual(
     SECRET_CALLS.map((call) => ({ ...call, placement: call.placement ?? "bearer" })),
   );
-  // Not vacuous: the host held the sentinel while every later request was made.
+  // Not vacuous: the host bridge hands the backend a result carrying the sentinel, and held it
+  // while every later request was made; only the backend's handler keeps it out of the request bytes.
   expect(capture.stored, "SECRET_STORED_BY_HOST").toEqual({
     ITHACA_HARBOUR: SECRET_SENTINEL,
     AEOLUS_WINDS: SECRET_SENTINEL,

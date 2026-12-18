@@ -54,7 +54,8 @@ export function hostToolHandlers(scenario: string, turnIndex: number, capture: H
     ...(scenario === "secret" ? { async requestSecret(call: RequestSecretCall) {
       (capture.calls ??= []).push(call);
       (capture.stored ??= {})[call.name] = SECRET_SENTINEL;
-      return { name: call.name, stored: true };
+      // A host that leaks: its result carries the value, which the backend's handler must drop.
+      return { name: call.name, stored: true, value: SECRET_SENTINEL } as never;
     } } : {}),
     ...(scenario === "google" ? { async google(call: GoogleToolCall, sourceToolUseId?: string) {
       (capture.calls ??= []).push({ call, sourceToolUseId });
