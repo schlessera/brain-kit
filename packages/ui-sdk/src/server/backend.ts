@@ -728,6 +728,17 @@ export type BackendActivityEvent =
   | { kind: "first_request_cache"; usage: import("../protocol.js").FirstRequestCacheUsage }
   | {
       /**
+       * Which host facts one interactive turn's host-context block carried,
+       * reported once its acknowledgement ran or was skipped (#6505). Keys and
+       * UTF-8 byte sizes only, never a fact's text; `missed` names why the
+       * facts were not acknowledged, so the next turn resends every key.
+       */
+      kind: "host_context_resend";
+      facts: Array<{ key: string; bytes: number }>;
+      missed?: import("../protocol.js").HostContextMiss;
+    }
+  | {
+      /**
        * Prompt-side tokens of one main-thread provider request as it started
        * (#5695): never a subagent's, a title's or a helper's. The host keeps a
        * turn's last one as the session's context-size observation; nothing of

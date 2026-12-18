@@ -502,6 +502,36 @@ test("each changed input resends only its own fact, and a changed sandbox input 
   expect(capture.unacknowledged.every((count) => count === 0)).toBe(true);
 });
 
+test("each turn records the facts it resent by key and byte size, never their text, and no request carries the record (#6505)", () => {
+  for (const capture of [captures.plain!, captures.variants!]) {
+    // The record is owner diagnostics: no provider request, title helpers included, carries it.
+    for (const exchange of capture.exchanges)
+      expect(exchange.raw, "HOST_CONTEXT_RECORD_NEVER_SENT").not.toContain("host_context_resend");
+    const main = mainRequests(capture);
+    expect(capture.resends.length).toBe(capture.turns.length);
+    for (const [turn, records] of capture.resends.entries()) {
+      // The turn's own user message, in its first main request.
+      const request = main.find((exchange) => exchange.turn === turn)!;
+      const own = JSON.parse(request.raw).messages.findLast((message: any) =>
+        textOf(message).includes(`Odysseus checks voyage step ${turn}.`),
+      );
+      const facts = hostFacts(textOf(own));
+      expect(records, "HOST_CONTEXT_RECORD_PER_TURN").toEqual([
+        {
+          kind: "host_context_resend",
+          facts: Object.entries(facts).map(([key, value]) => ({
+            key,
+            bytes: Buffer.byteLength(value),
+          })),
+        },
+      ]);
+      const record = JSON.stringify(records);
+      for (const value of Object.values(facts))
+        expect(record, "HOST_CONTEXT_RECORD_HOLDS_NO_TEXT").not.toContain(value.slice(0, 24));
+    }
+  }
+});
+
 test("each production-only sandbox input changes the note, which then resends only its changed lines", () => {
   // Inputs the captured chats cannot reach without a reference host, a provider
   // policy or a second uid; rendered in process from the same note builder.

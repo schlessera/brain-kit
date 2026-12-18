@@ -24,6 +24,7 @@ export "." (./src/index.ts)
   type ActivityAggregate
   type ActivityCacheDiagnostics
   type ActivityDigest
+  type ActivityHostContextResend
   type ActivityIntent
   type ActivityPrincipalKind
   type ActivityRollups
@@ -257,6 +258,7 @@ export "." (./src/index.ts)
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
   type HandoffRequest
+  type HostContextMiss
   type HostStopCause
   type HygieneAction
   type HygieneDiff
@@ -682,6 +684,7 @@ export "./client" (./src/client/index.ts)
   type ActivityAggregate
   type ActivityCacheDiagnostics
   type ActivityDigest
+  type ActivityHostContextResend
   type ActivityIntent
   type ActivityPrincipalKind
   type ActivityRollups
@@ -1203,6 +1206,7 @@ export "./client" (./src/client/index.ts)
   HOST_TIMEOUT_OUTCOME_DETAIL
   type HandoffRequest
   type HelloState
+  type HostContextMiss
   type HostStopCause
   type HygieneAction
   type HygieneDiff
@@ -2071,6 +2075,7 @@ export "./protocol" (./src/protocol.ts)
   type ActivityAggregate
   type ActivityCacheDiagnostics
   type ActivityDigest
+  type ActivityHostContextResend
   type ActivityIntent
   type ActivityPrincipalKind
   type ActivityRollups
@@ -2301,6 +2306,7 @@ export "./protocol" (./src/protocol.ts)
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
   type HandoffRequest
+  type HostContextMiss
   type HostStopCause
   type HygieneAction
   type HygieneDiff
@@ -2963,6 +2969,7 @@ export "./server" (./src/server/index.ts)
   type ActivityAggregate
   type ActivityCacheDiagnostics
   type ActivityDigest
+  type ActivityHostContextResend
   type ActivityIntent
   type ActivityPrincipalKind
   type ActivityQuery
@@ -3566,6 +3573,7 @@ export "./server" (./src/server/index.ts)
   type HistoricalItem
   type HistoricalResultRef
   type HistoryGapReason
+  type HostContextMiss
   type HostStopCause
   type HygieneAction
   type HygieneDiff
@@ -3922,6 +3930,7 @@ export "./server" (./src/server/index.ts)
   type SessionHistoryRemovalResult
   type SessionNetworkGrantsResponse
   type SessionPromptFacts
+  type SessionPromptResent
   type SessionRecovery
   type SessionRecoveryLatest
   type SessionRecoveryPending
@@ -5344,6 +5353,14 @@ signatures (every public export and the types it is made of)
             startedAt: number;
         }>;
     }
+  ActivityHostContextResend (packages/ui-sdk/src/protocol.ts)
+    export interface ActivityHostContextResend {
+        facts: Array<{
+            key: string;
+            bytes: number;
+        }>;
+        missed: HostContextMiss | null;
+    }
   ActivityIntent (packages/ui-sdk/src/protocol.ts)
     export interface ActivityIntent {
         id: number;
@@ -5391,6 +5408,7 @@ signatures (every public export and the types it is made of)
   ActivityRunDetail (packages/ui-sdk/src/protocol.ts)
     export interface ActivityRunDetail {
         cacheDiagnostics?: ActivityCacheDiagnostics;
+        hostContext?: ActivityHostContextResend;
         lifecycleSeq?: number;
         lifecycle?: ActivityTurnLifecycle;
         runId: string;
@@ -5485,6 +5503,16 @@ signatures (every public export and the types it is made of)
                 cacheCreationTokens: number;
                 suspectedBreaks: number;
                 unknownBreakRuns: number;
+            };
+            hostContext?: {
+                scope: "retained_detail";
+                observedRuns: number;
+                missed: Record<HostContextMiss, number>;
+                facts: Array<{
+                    key: string;
+                    turns: number;
+                    bytes: number;
+                }>;
             };
             runs: number;
             failures: number;
@@ -7618,6 +7646,13 @@ signatures (every public export and the types it is made of)
     } | {
         kind: "first_request_cache";
         usage: import("../protocol.js").FirstRequestCacheUsage;
+    } | {
+        kind: "host_context_resend";
+        facts: Array<{
+            key: string;
+            bytes: number;
+        }>;
+        missed?: import("../protocol.js").HostContextMiss;
     } | {
         kind: "main_request_context";
         promptTokens: number;
@@ -16354,6 +16389,8 @@ signatures (every public export and the types it is made of)
     }
   HistoryGapReason (packages/ui-sdk/src/server/conversation.ts)
     export type HistoryGapReason = "older_omitted" | "pre_upgrade" | "write_gap" | "source_unavailable" | "ambiguous_order";
+  HostContextMiss (packages/ui-sdk/src/protocol.ts)
+    export type HostContextMiss = "no_transcript" | "text_differs" | "worker_finish_failed" | "transcript_refused";
   HostStopCause (packages/ui-sdk/src/protocol.ts)
     export type HostStopCause = (typeof HOST_STOP_CAUSES)[number];
   HygieneAction (packages/ui-sdk/src/protocol.ts)
@@ -20464,6 +20501,11 @@ signatures (every public export and the types it is made of)
     }
   SessionPromptFacts (packages/ui-sdk/src/server/session-prompt-context.ts)
     export type SessionPromptFacts = Record<string, string>;
+  SessionPromptResent (packages/ui-sdk/src/server/session-prompt-context.ts)
+    export type SessionPromptResent = Array<{
+        key: string;
+        bytes: number;
+    }>;
   SessionRecovery (packages/ui-sdk/src/protocol.ts)
     export interface SessionRecovery {
         sessionId: string;
@@ -25736,6 +25778,7 @@ signatures (every public export and the types it is made of)
             timeZone?: string;
         }): {
             id: string;
+            resent: SessionPromptResent;
             text: string;
         };
         queueNote(key: string, text: string, id?: string): void;

@@ -1,4 +1,5 @@
 import { cacheDiagnostics } from "./cache-diagnostics.js";
+import { hostContext, hostContextWindow } from "./host-context.js";
 /**
  * The runtime stats channel: what the server's OWN database says about
  * sessions, runs, tokens and cost. The corpus channel is `brain stats`
@@ -121,15 +122,15 @@ function windowFromRollups(
       .all(since, now) as RunRollupDbRow[]
   ).map(rowToRunRollup);
   const summary = summarizeRollups(rows);
-  const diagnostics = (
+  const rootAttrs = (
     db
       .query(`SELECT s.attrs FROM activity_spans s
     JOIN activity_run_rollups r ON r.run_id = s.run_id
     WHERE s.parent_span_id IS NULL AND r.started_at >= ? AND r.started_at <= ?`)
       .all(since, now) as { attrs: string | null }[]
-  )
-    .map((row) => cacheDiagnostics(row.attrs ? JSON.parse(row.attrs) : {}))
-    .filter((d) => d !== undefined);
+  ).map((row) => (row.attrs ? JSON.parse(row.attrs) : {}) as Record<string, unknown>);
+  const diagnostics = rootAttrs.map(cacheDiagnostics).filter((d) => d !== undefined);
+  const hostContexts = rootAttrs.map(hostContext).filter((h) => h !== undefined);
   const known = diagnostics.filter(
     (d) =>
       d.firstRequest &&
@@ -185,6 +186,7 @@ function windowFromRollups(
       suspectedBreaks: diagnostics.filter((d) => d.suspectedBreak === true).length,
       unknownBreakRuns: rows.length - diagnostics.filter((d) => d.suspectedBreak !== null).length,
     },
+    hostContext: hostContextWindow(hostContexts),
     // Listed, not spread: the summary is an internal fold and this object is
     // a documented wire shape — a field added to the former must not reach
     // the latter by accident (a spread defeats excess-property checking).

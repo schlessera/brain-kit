@@ -2133,6 +2133,32 @@ No historical rows are backfilled, and these fields do not assert a live cache
 hit. Existing root attributes also expose the hash-only records to Activity's
 span/query consumers.
 
+### Host-context records (additive, 0.46.0, #6505)
+
+Retained `GET /api/activity/runs/:runId` detail adds optional `hostContext`:
+`{ facts: Array<{ key, bytes }>, missed }` for an interactive turn whose
+prompt was released. `facts` lists, in wire order, each host fact the turn's
+host-context block carried, with the UTF-8 byte length of the text the block
+carried for it (only its changed lines when only those were sent); it is
+empty when the turn carried no block. `missed` is `null` once the turn's facts
+were acknowledged, else why they were not, so the chat's next turn resends
+every key: `no_transcript`, `text_differs`, `worker_finish_failed` or
+`transcript_refused` (see
+[the activity event](package-api.md#prompt-cache-diagnostic-events-additive-2050)).
+No fact text, path or value is retained. Runs recorded before 0.46.0,
+autonomous runs and turns whose prompt was never released have no
+`hostContext`.
+
+`GET /api/activity/stats` adds optional `window.hostContext`:
+`{ scope: "retained_detail", observedRuns, missed, facts }`, over the window's
+runs whose detail still holds a record. `missed` counts runs per reason (all
+four keys, zero included); `facts` lists each key with the number of turns
+that resent it and their summed bytes, most bytes first. Detail pruning
+removes a run's record, as it removes its cache diagnostics. The root span's
+`brain.host_context.resend` attribute carries the same record to Activity's
+owner span consumers. None of these is part of the `query_activity` tool's
+answers.
+
 <a id="reference-source-grants-additive-2429"></a>
 
 ### Reference-source grants (additive, #2429)
