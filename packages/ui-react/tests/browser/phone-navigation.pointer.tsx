@@ -126,7 +126,7 @@ function pointer(): "fine" | "coarse" | "mixed" {
 
 /** Lets effects, macrotasks and a paint frame run, then drains finite animations.
  * A scene whose test has ended stops here. */
-const settle = async (s: Scene, n = 1) => {
+const settle = async (s: Scene, n = 3) => {
   for (let i = 0; i < n; i++) {
     s.signal.throwIfAborted();
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -215,13 +215,14 @@ async function mount(
       </BrainUiProvider>,
     ),
   );
-  // Flush mount effects (including ChatPage's socket lease) before overriding
-  // wsStatus so the scene starts in its declared connection state.
-  await settle(s, 1);
+  await document.fonts.ready;
+  await settle(s, 6);
+  // ChatPage's socket lease starts the fixture socket, which never opens;
+  // the scene's connection state is set after it.
   ui.stores.connection.setState({
     wsStatus: opts.connected === false ? "disconnected" : "connected",
   } as never);
-  await settle(s, 1);
+  await settle(s);
   return s;
 }
 
