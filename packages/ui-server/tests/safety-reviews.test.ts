@@ -1,3 +1,7 @@
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { createGoogleAllowances } from "../src/google/allowances.js";
 /** Real FULL writer, immutable occurrences and host-only individual verdicts. */
 import { holdSafetyRecovery } from "./helpers/hold-safety-recovery";
@@ -5,9 +9,9 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createUiDb } from "../src/db/client";
+
 import { createPrincipal } from "../src/db/principals";
-import { openSqliteWriter, type SqliteWriter } from "../src/db/write-worker";
+import { type SqliteWriter } from "../src/db/write-worker.js";
 import { createGovernanceWrites } from "../src/governance/event-writes";
 import * as procedures from "../src/governance/event-writes";
 import * as probe from "./fixtures/write-worker-probe";

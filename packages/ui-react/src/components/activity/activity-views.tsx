@@ -107,10 +107,17 @@ interface IntentCardProps {
   keyHint?: boolean;
 }
 
+const INTENT_LABEL: Record<ActivityIntent["kind"], string> = {
+  failure: "Failed",
+  stuck: "Stuck",
+  completion: "Completed",
+  question: "Question",
+};
+
 /**
- * A thing that needs attention: failure, stuck, or a completion to note. A
- * failing scheduled job's card also shows its latest error tail (#5699),
- * which the push never carries.
+ * A thing that needs attention: failure, stuck, a question waiting for its
+ * answer (#6495), or a completion to note. A failing scheduled job's card
+ * also shows its latest error tail (#5699), which the push never carries.
  */
 export const IntentCard = memo(function IntentCard(p: IntentCardProps) {
   const kind = p.intent.kind;
@@ -118,12 +125,14 @@ export const IntentCard = memo(function IntentCard(p: IntentCardProps) {
   return (
     <ActionCard
       kind={kind === "failure" ? "dead-letter" : "fyi"}
-      icon={kind === "stuck" ? "deadline" : undefined}
-      kindLabel={kind === "failure" ? "Failed" : kind === "stuck" ? "Stuck" : "Completed"}
+      icon={kind === "stuck" ? "deadline" : kind === "question" ? "ask" : undefined}
+      kindLabel={INTENT_LABEL[kind] ?? "Completed"}
       title={p.intent.title}
       body={p.intent.body || undefined}
       footMeta={p.when}
-      footDot={kind === "failure" ? "red" : kind === "stuck" ? "amber" : "teal"}
+      footDot={
+        kind === "failure" ? "red" : kind === "stuck" || kind === "question" ? "amber" : "teal"
+      }
       footPulse={kind === "stuck"}
       chevron={false}
       onClick={p.onOpen}

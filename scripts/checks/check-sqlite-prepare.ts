@@ -49,24 +49,6 @@ interface Allowed {
 /** The `prepare` sites that stay on `prepare`, each matched by its SQL argument's text. */
 export const ALLOWED: readonly Allowed[] = [
   {
-    file: "packages/ui-server/src/drafts/store.ts",
-    match:
-      /^"SELECT draft_id, session_id, revision, text, attachment_ids, file_ids, outgoing_snapshots, updated_at, deleted_at FROM session_drafts WHERE draft_id = \?"$/,
-    reason: "selectDraft: created once per draft store and kept for its lifetime",
-  },
-  {
-    file: "packages/ui-server/src/drafts/store.ts",
-    match:
-      /^"SELECT attachment_id, mime, name, bytes, size_bytes, attached FROM session_draft_attachments WHERE draft_id = \?"$/,
-    reason: "selectAttachments: created once per draft store and kept for its lifetime",
-  },
-  {
-    file: "packages/ui-server/src/drafts/store.ts",
-    match:
-      /^"SELECT attachment_id, size_bytes, attached FROM session_draft_attachments WHERE draft_id = \?"$/,
-    reason: "selectAttachmentSizes: created once per draft store and kept for its lifetime",
-  },
-  {
     file: "packages/ui-server/src/inbox/snapshot.ts",
     match: /^`INSERT INTO "\$\{row\.name\}" VALUES/,
     reason:

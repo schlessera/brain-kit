@@ -1,9 +1,13 @@
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Database } from "bun:sqlite";
-import { createUiDb } from "../src/db/client";
+
 import { createPrincipal, revokePrincipal } from "../src/db/principals";
 import { createReferenceGrant, revokeReferenceGrant } from "../src/db/reference-grants";
 import {
@@ -13,7 +17,7 @@ import {
 } from "../src/brain/reference-source";
 import { ReferenceTransportError, type ReferenceTransport } from "../src/brain/reference-transport";
 import { referencePoolDouble } from "./helpers/reference-pool-double";
-import { markAppPhase, openSqliteWriter } from "../src/db/write-worker";
+import { markAppPhase } from "../src/db/write-worker.js";
 import { registerReferenceWrites } from "../src/brain/reference-writes";
 import { referenceRepository } from "../src/db/reference-grants";
 

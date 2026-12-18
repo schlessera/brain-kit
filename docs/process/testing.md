@@ -82,8 +82,11 @@ the next command retries setup. Descendants inherit the namespaces. This is a
 small test harness, not a filesystem sandbox: the checkout remains available.
 See the [minimal-boundary ruling](https://github.com/schlessera/brain-kit/issues/4313#issuecomment-7164849270).
 
-Docker-driving Bun files run in their own CI step with their original assertions;
-their real containers keep `--network=none`. Browser/layout/endurance commands
+Docker-driving Bun files run outside the offline worker namespace with their
+original assertions — concurrently alongside the isolated unit workers inside
+`Complete unit proof` on unit shards (writing separate `tmp/docker-driver-*`
+receipts that `completeUnitReport` merges and validates) and in their own step
+on `determinism` shards; their real containers keep `--network=none`. Browser/layout/endurance commands
 also use network-disabled containers. Online browser projects use an initializer holding only NET_ADMIN,
 SETUID, SETGID and SETPCAP to create an address-only dummy link without routes,
 then restores the caller UID/GID, clears all capability sets and sets

@@ -13,6 +13,7 @@ import {
   readSnapshot,
   registerWireError,
   trackedCaller,
+  withSqliteWriterPoolForTest,
   type ProcedureCall,
 } from "../src/db/write-worker.js";
 import { StorageSettlementIndeterminate } from "../src/db/settlement.js";
@@ -33,11 +34,10 @@ function entry() {
   };
 }
 
-function fixture() {
+function dbOnlyFixture() {
   const root = mkdtempSync(join(tmpdir(), "write-worker-odysseus-")),
     path = join(root, "ui.db"),
-    db = createUiDb(path),
-    writer = openSqliteWriter(db);
+    db = createUiDb(path);
   const log = (table = "odysseus_log") =>
     (db.query(`SELECT label FROM ${table} ORDER BY n`).all() as { label: string }[]).map(
       (row) => row.label,
@@ -46,12 +46,23 @@ function fixture() {
     root,
     path,
     db,
-    writer,
     log,
-    async close() {
-      await writer.close();
+    close() {
       db.close();
       rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+function fixture() {
+  const base = dbOnlyFixture(),
+    writer = openSqliteWriter(base.db);
+  return {
+    ...base,
+    writer,
+    async close() {
+      await writer.close();
+      base.close();
     },
   };
 }
@@ -684,7 +695,7 @@ for (const late of [false, true])
     let clock: ReturnType<typeof storageDeadlineClock> | undefined,
       closing: Promise<void> | undefined;
     try {
-      await f.writer.channel(probe, { table: "odysseus_log" }).ready;
+      await f.writer.channel(probe, { table: "odysseus_log", outliveClose: true }).ready;
       clock = storageDeadlineClock();
       let outcome: unknown;
       closing = f.writer.close();
@@ -734,5 +745,174 @@ test("queued channel registrations prefetch modules while preserving arrival ord
     ]);
   } finally {
     await f.close();
+  }
+});
+
+/** Records the Worker instance each postMessage targets, restoring the descriptor cleanly. */
+function observePostedWorkers() {
+  const send = Worker.prototype.postMessage,
+    descriptor = Object.getOwnPropertyDescriptor(Worker.prototype, "postMessage")!;
+  const seen = new Set<Worker>();
+  const spy = spyOn(Worker.prototype, "postMessage").mockImplementation(function (
+    this: Worker,
+    ...args: [message: unknown, options?: StructuredSerializeOptions | Transferable[]]
+  ) {
+    seen.add(this);
+    return Reflect.apply(send, this, args);
+  });
+  return {
+    seen,
+    restore() {
+      spy.mockRestore();
+      Object.defineProperty(Worker.prototype, "postMessage", descriptor);
+    },
+  };
+}
+
+test("cleanly closed write workers return to the idle pool with full DB isolation and FULL durability", async () => {
+  await withSqliteWriterPoolForTest(async () => {
+    const first = fixture();
+    const second = dbOnlyFixture();
+    const observed = observePostedWorkers();
+    const terminated = spyOn(Worker.prototype, "terminate");
+    try {
+      const ch1 = first.writer.channel(probe, { table: "odysseus_log" });
+      await ch1.ready;
+      await ch1.call("log", "Ithaca-db1");
+      const firstWorkers = [...observed.seen];
+      expect(firstWorkers.length).toBe(1);
+      const terminateBefore = terminated.mock.calls.length;
+      await first.writer.close();
+      // Clean close releases the lock immediately without terminating the worker thread.
+      expect(terminated.mock.calls.length, "CLEAN_CLOSE_POOLS_WORKER").toBe(terminateBefore);
+      expect(writeLockRefusal(first.path), "CLEAN_POOLED_CLOSE_RELEASES_LOCK").toBeNull();
+
+      observed.seen.clear();
+      // Opening a second writer immediately on the next microtask reuses the warm pooled worker
+      // without stalling replies (regression guard for Bun's onmessage re-entrancy).
+      const third = openSqliteWriter(second.db);
+      try {
+        const ch2 = third.channel(probe, { table: "odysseus_log" });
+        await ch2.ready;
+        await ch2.call("log", "Pylos-db2");
+        expect([...observed.seen], "WARM_POOLED_WORKER_REUSED").toEqual(firstWorkers);
+        expect(await ch2.call("level"), "POOLED_WORKER_ENFORCES_FULL").toBe(2);
+        // Isolated DB state: DB 1 and DB 2 hold only their own rows.
+        expect(first.log(), "FIRST_DB_ISOLATED_FROM_POOLED_REUSE").toEqual(["Ithaca-db1"]);
+        expect(second.log(), "SECOND_DB_ISOLATED_FROM_POOLED_REUSE").toEqual(["Pylos-db2"]);
+      } finally {
+        await third.close();
+      }
+    } finally {
+      terminated.mockRestore();
+      observed.restore();
+      second.close();
+      await first.close();
+    }
+  });
+});
+
+test("default production write workers always terminate on close (#4369)", async () => {
+  const first = fixture();
+  const terminated = spyOn(Worker.prototype, "terminate");
+  try {
+    const ch = first.writer.channel(probe, { table: "odysseus_log" });
+    await ch.ready;
+    await ch.call("log", "Ithaca-prod");
+    expect(
+      await ch.call("prepareAndFinalize"),
+      "PRODUCTION_WORKER_SKIPS_POOL_STATEMENT_TRACKING",
+    ).toBe(false);
+    const terminateBefore = terminated.mock.calls.length;
+    await first.writer.close();
+    expect(terminated.mock.calls.length, "DEFAULT_CLOSE_TERMINATES_WORKER").toBe(
+      terminateBefore + 1,
+    );
+    expect(writeLockRefusal(first.path), "DEFAULT_CLOSE_RELEASES_LOCK").toBeNull();
+  } finally {
+    terminated.mockRestore();
+    await first.close();
+  }
+});
+
+test("a write worker with an unfinalized statement or close error is terminated and never pooled (#4369)", async () => {
+  await withSqliteWriterPoolForTest(async () => {
+    for (const kind of ["leakStatement", "throwOnClose"] as const) {
+      const first = fixture();
+      // Use a writer-free DB so no clean worker enters the pool before the dirty close;
+      // the post-close openSqliteWriter() below must hit an empty pool unless the dirty
+      // worker was erroneously pooled.
+      const second = dbOnlyFixture();
+      const observed = observePostedWorkers();
+      const terminate = Worker.prototype.terminate,
+        termDescriptor = Object.getOwnPropertyDescriptor(Worker.prototype, "terminate")!;
+      const terminatedWorkers: Worker[] = [];
+      const termSpy = spyOn(Worker.prototype, "terminate").mockImplementation(function (
+        this: Worker,
+      ) {
+        terminatedWorkers.push(this);
+        return Reflect.apply(terminate, this, []);
+      });
+      let fresh: ReturnType<typeof openSqliteWriter> | undefined;
+      try {
+        const ch1 = first.writer.channel(probe, {
+          table: "odysseus_log",
+          ...(kind === "throwOnClose" ? { throwOnClose: true } : {}),
+        });
+        await ch1.ready;
+        if (kind === "leakStatement") await ch1.call("leakStatement");
+        const dirtyWorkers = [...observed.seen];
+        expect(dirtyWorkers.length).toBe(1);
+        await first.writer.close();
+        expect(terminatedWorkers, `DIRTY_WORKER_TERMINATED_${kind}`).toContain(dirtyWorkers[0]!);
+        expect(writeLockRefusal(first.path), `DIRTY_WORKER_LOCK_RELEASED_${kind}`).toBeNull();
+
+        observed.seen.clear();
+        // Open a brand-new writer *after* first.writer.close() so it must go
+        // through acquireWorkerSlot(); if the dirty worker had been pooled, it
+        // would be reused here and fail DIRTY_WORKER_NEVER_REUSED.
+        fresh = openSqliteWriter(second.db);
+        const ch2 = fresh.channel(probe, { table: "odysseus_log" });
+        await ch2.ready;
+        await ch2.call("log", `fresh-${kind}`);
+        expect([...observed.seen], `DIRTY_WORKER_NEVER_REUSED_${kind}`).not.toContain(
+          dirtyWorkers[0]!,
+        );
+        expect(second.log()).toEqual([`fresh-${kind}`]);
+      } finally {
+        await fresh?.close();
+        termSpy.mockRestore();
+        Object.defineProperty(Worker.prototype, "terminate", termDescriptor);
+        observed.restore();
+        second.close();
+        await first.close();
+      }
+    }
+  });
+});
+
+test("a pooled idle write worker after close() does not keep its process alive", async () => {
+  const root = mkdtempSync(join(tmpdir(), "write-worker-pool-exit-odysseus-"));
+  try {
+    const script = join(root, "pooled-exit.ts");
+    writeFileSync(
+      script,
+      `import { createUiDb } from ${JSON.stringify(join(import.meta.dir, "../src/db/client.ts"))};
+import { openSqliteWriter, withSqliteWriterPoolForTest } from ${JSON.stringify(join(import.meta.dir, "../src/db/write-worker.ts"))};
+import * as probe from ${JSON.stringify(join(import.meta.dir, "fixtures/write-worker-probe.ts"))};
+const db = createUiDb(${JSON.stringify(join(root, "ui.db"))}), writer = withSqliteWriterPoolForTest(() => openSqliteWriter(db));
+const voyage = writer.channel(probe, { table: "odysseus_log" });
+await voyage.call("log", "Ithaca");
+await writer.close();
+db.close();
+console.log("pooled-and-exiting");\n`,
+    );
+    const child = Bun.spawn([process.execPath, script], { stdout: "pipe", stderr: "pipe" });
+    const exited = await Promise.race([child.exited, Bun.sleep(10_000).then(() => "running")]);
+    if (exited === "running") child.kill();
+    expect(exited, "POOLED_IDLE_WORKER_DOES_NOT_HOLD_PROCESS").toBe(0);
+    expect(await new Response(child.stdout).text()).toBe("pooled-and-exiting\n");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

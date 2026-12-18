@@ -652,6 +652,10 @@ describe("file-reading invariant inputs", () => {
     ],
     ["packages/module-video/skills/watch/SKILL.md", ["packages/module-video/tests/module.test.ts"]],
     [
+      "packages/module-video/package.json",
+      ["tests/module-catalogue.test.ts", "packages/ui-sdk/tests/optional-modules-prompt.test.ts"],
+    ],
+    [
       "packages/module-diagrams/skills/diagram/references/type-tree.md",
       ["packages/module-diagrams/tests/skill.test.ts"],
     ],

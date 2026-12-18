@@ -5,6 +5,13 @@
 > [browser-shards-and-endurance-cadence.md](browser-shards-and-endurance-cadence.md).
 > The original record below stays as written.
 
+> **2026-12-17 — Partly superseded by
+> [unit-worker-concurrency.md](unit-worker-concurrency.md)
+> (#6424, superseding the 2026-12-10 #5808 D3 keep-two ruling).** Hosted unit
+> shards now run three unit workers per 4-vCPU runner with a two-slot cap on
+> concurrent Chrome-driving chunks; the partition counts, layout shards and
+> `runtime_host` split still stand.
+
 **2026-12-10, maintainer decisions D1, D2 and D4 on [#5808](https://github.com/schlessera/brain-kit/issues/5808).**
 D4 amends the 2026-12-01 ruling on
 [#5177](https://github.com/schlessera/brain-kit/issues/5177), which raised

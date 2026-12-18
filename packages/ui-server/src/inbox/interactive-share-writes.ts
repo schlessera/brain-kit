@@ -14,7 +14,7 @@ import {
   type BrainApplicationResult,
 } from "@schlessera/brain-ui-sdk/server";
 import { type CompleteShareInput } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { readBrainApplicationBase } from "../brain/application.js";
+import { readBrainApplicationBase } from "../brain/application-target.js";
 import { isUsablePrincipal, resolvePrincipal } from "../db/principals.js";
 import { createInboxStore } from "./store.js";
 import { acquireInboxRunLifetime, inboxRunIsLive } from "./lifetime.js";

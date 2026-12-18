@@ -1,5 +1,11 @@
 # Decision — the Claude Code binary is the one the Agent SDK ships
 
+> **2026-12-18 — One sentence superseded by
+> [hosted-runtime-surface.md](hosted-runtime-surface.md) (#6501, #6502).**
+> New hosted sessions now leave out plan/worktree modes, `Workflow` and
+> `ReportFindings`; the 2026-11-20 section's "remain available" no longer
+> holds for them. The rest of the record stands.
+
 Why the Claude backend should run the Claude Code binary that arrives inside
 `@anthropic-ai/claude-agent-sdk`, pinned by the lockfile, instead of one the host
 installs and updates on its own; why the server records which version ran; and

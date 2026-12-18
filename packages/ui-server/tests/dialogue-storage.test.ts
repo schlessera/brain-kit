@@ -1,10 +1,13 @@
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { test, expect } from "bun:test";
 import { until } from "../../../tests/helpers/until";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createUiDb } from "../src/db/client.js";
-import { openSqliteWriter } from "../src/db/write-worker.js";
+
 import * as writes from "../src/ws/session-catalog-writes.js";
 import { dialogueOwner, readDialogue } from "../src/ws/dialogue-storage.js";
 import type { DialogueAppend, DialogueOpen } from "../src/ws/dialogue-storage.js";
