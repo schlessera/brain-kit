@@ -99,6 +99,12 @@ afterEach(() => {
  * #5696 adds `CLAUDE_CODE_TOTAL_TOKENS_REMINDER: "off"` to every mode's flag
  * settings env: new sessions and nonpersistent runs pin the runtime's token
  * countdown off. Everything else stays byte-identical.
+ * #5705 adds the fixed optional-modules bullet to the end of the four
+ * interactive modes' append. Everything else stays byte-identical.
+ * #5704 re-records only the "Shareable output" paragraphs of the retained
+ * append in the four interactive modes: a file to keep or hand on is built at
+ * a brain path, scratch holds previews and work in progress, and a binary or read-only-brain
+ * deliverable points to Keep in brain. Everything else stays byte-identical.
  * Regenerate it only for a reviewed, intended change to
  * the roster, allowlist or system prompt, and say so in the PR.
  */

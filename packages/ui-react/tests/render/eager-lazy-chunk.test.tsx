@@ -50,6 +50,9 @@ import { formatRelativeTime } from "../../src/lib/format-time.js";
 import { openApifySettings } from "../../src/lib/apify-focus.js";
 import type { LocalWork } from "../../src/lib/local-work.js";
 import { SettingsPanel } from "../../src/components/settings/settings-panel.js";
+import { StorageTab } from "../../src/components/settings/storage-tab.js";
+import { paneTime, storagePaneFixture } from "../fixtures/storage-pane.js";
+import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { useUIStore } from "../../src/stores/ui-store.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
@@ -2296,6 +2299,97 @@ describe("eagerLazyChunk", () => {
       unmount();
     } finally {
       rootCold.dispose();
+    }
+  });
+
+  test("StorageTab does not fire a redundant guidance refresh or tear chart now when initial inventory status settles late", async () => {
+    const savedNow = Object.getOwnPropertyDescriptor(Date, "now")!;
+    let currentTime = paneTime;
+    let releaseInitialStatus = () => {};
+    let root: ReturnType<typeof createBrainUiRoot> | null = null;
+    try {
+      Object.defineProperty(Date, "now", { ...savedNow, value: () => currentTime });
+
+      const f = storagePaneFixture({ state: "low", chart: "two-windows" });
+      let historyCalls = 0;
+      let statusCalls = 0;
+      const initialStatusGate = new Promise<void>((resolve) => {
+        releaseInitialStatus = resolve;
+      });
+
+      root = createBrainUiRoot({
+        storage: null,
+        request: async (url, init) => {
+          const pathname = new URL(String(url), "http://fixture.invalid").pathname;
+          if (pathname === "/api/storage/history") {
+            historyCalls++;
+          }
+          // Hold the pane's independent /api/storage inventory load until after
+          // the initial guidance/history fetch has rendered the scenario lines.
+          if (pathname === "/api/storage" && (init?.method ?? "GET") === "GET") {
+            statusCalls++;
+            if (statusCalls === 1) await initialStatusGate;
+          }
+          return f.request(String(url), init);
+        },
+      });
+
+      const view = render(
+        <BrainUiProvider root={root}>
+          <StorageTab active />
+        </BrainUiProvider>,
+      );
+
+      // Initial guidance + history render 2 scenario lines.
+      await waitFor(() => {
+        expect(historyCalls).toBe(1);
+        expect(
+          view.container.querySelectorAll('[data-storage-history-section] [data-part="scenario"]'),
+        ).toHaveLength(2);
+      });
+
+      // Advance the clock by 6 hours before the pane's initial /api/storage
+      // inventory load settles (the exact timing window behind #6459).
+      currentTime = paneTime + 6 * 3_600_000 + 60_000;
+      await act(async () => {
+        releaseInitialStatus();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      // Wait for status to render out-of-date AND let the 1ms staleAfter tick fire.
+      await waitFor(() => {
+        expect(view.container.querySelector("[data-storage-breakdown-section]")).not.toBeNull();
+        expect(view.container.querySelector('[data-storage-status="out-of-date"]')).not.toBeNull();
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      });
+
+      // Race A: initial status settling must NOT trigger a redundant second history read.
+      expect(historyCalls).toBe(1);
+      // Race B/C: independent statusReceivedAt and statusTickNow must NOT advance the history chart's now ahead of history.
+      expect(
+        view.container.querySelectorAll('[data-storage-history-section] [data-part="scenario"]'),
+      ).toHaveLength(2);
+
+      // A genuine new measurement arriving afterward (Measure again) DOES trigger refreshGuidance.
+      const measureBtn = view.getByRole("button", { name: "Measure again" });
+      await act(async () => {
+        fireEvent.click(measureBtn);
+        await Promise.resolve();
+      });
+      await waitFor(
+        () => {
+          expect(historyCalls).toBeGreaterThanOrEqual(2);
+        },
+        { timeout: watchdogMs(5_000) },
+      );
+
+      view.unmount();
+    } finally {
+      releaseInitialStatus();
+      Object.defineProperty(Date, "now", savedNow);
+      root?.dispose();
     }
   });
 });

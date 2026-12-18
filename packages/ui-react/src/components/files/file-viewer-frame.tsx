@@ -37,6 +37,11 @@ interface ViewerToolbarProps {
   untrusted?: ReactNode;
   /** The untrusted cue or lookup line under the path. */
   untrustedCue?: ReactNode;
+  /**
+   * A scratch file's temporary status and Keep in brain (#5704), on its own
+   * row under the title; absent for every other file.
+   */
+  scratchNotice?: ReactNode;
   onMode: (mode: ViewMode) => void;
   onCopyPath: () => void;
   onReveal: () => void;
@@ -103,6 +108,11 @@ export function ViewerToolbar(p: ViewerToolbarProps) {
             active={p.mode === "preview" ? 0 : 1}
             mono={false}
           />
+        </div>
+      )}
+      {p.scratchNotice && (
+        <div className="min-w-0 basis-full" data-scratch-notice="">
+          {p.scratchNotice}
         </div>
       )}
     </div>

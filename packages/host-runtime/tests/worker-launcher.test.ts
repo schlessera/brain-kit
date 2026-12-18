@@ -733,7 +733,14 @@ os.execve(${JSON.stringify(boot.command[0])}, ${JSON.stringify(boot.command)}, $
             continue;
           }
           await worker.exited;
-          process.kill(held!.pid, "SIGCONT");
+          // The fix may already have killed the held sandbox and its new
+          // parent reaped it: only a sandbox that no longer exists may refuse
+          // the resume, and `stopped` still judges it (#5624).
+          try {
+            process.kill(held!.pid, "SIGCONT");
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+          }
           await stopped(worker, [held!]);
           return;
         } finally {

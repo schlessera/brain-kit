@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { moduleCommand } from "../src/cli/commands/module.js";
+import { moduleCatalogue } from "../src/lib/module-catalogue.js";
 import { initContext } from "../src/lib/context.js";
 import { cleanup, keylessEnv, makeTempBrain, runCli } from "./cli-harness.js";
 
@@ -117,6 +118,7 @@ test("recovery reads each package and local skill once but counts neighbors inde
           { name: "ogygia", state: "active", contextTokens: 1 },
         ],
         available: [],
+        catalogue: moduleCatalogue([]),
       });
       const files = [...keys.map((key) => join(root, "node_modules", key, "package.json")), local];
       expect(
@@ -178,6 +180,7 @@ test("a fresh module inventory with a TypeScript config loads no Markdown parser
     expect(JSON.parse(lines.join("\n"))).toEqual({
       enabled: [],
       available: [],
+      catalogue: moduleCatalogue([]),
     });
     expect(loaded.some((path) => path.endsWith("/cli/commands/module.ts"))).toBe(true);
     expect(
