@@ -17,6 +17,13 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { browserInventory } from "../proof-inputs";
+import { watchdogMs } from "../test-deadlines";
+
+// Cold discovery runs in the same loaded unit shards that starved
+// proof-inventory's discovery past its 30 s production deadline (#6531); green
+// main runs take 11-31 s for this whole test. The test owns a watchdog for a
+// hang instead; browser-inventory-process asserts the production default.
+const DISCOVERY_WATCHDOG_MS = watchdogMs(120_000);
 
 test("real browser discovery needs no workspace build outputs", async () => {
   const root = resolve(import.meta.dir, "../..");
@@ -96,7 +103,7 @@ test("real browser discovery needs no workspace build outputs", async () => {
     expect(realpathSync(join(cold, "node_modules/@schlessera/brain-ui-sdk"))).toBe(
       join(cold, "packages/ui-sdk"),
     );
-    const inventory = await browserInventory(cold);
+    const inventory = await browserInventory(cold, DISCOVERY_WATCHDOG_MS);
     expect(inventory).toContainEqual({
       project: "ui-react-layout",
       file: "packages/ui-react/tests/browser/hygiene-lifecycle.layout.tsx",
@@ -105,4 +112,5 @@ test("real browser discovery needs no workspace build outputs", async () => {
   } finally {
     rmSync(cold, { recursive: true, force: true });
   }
-}, 60000);
+  // 120 s discovery watchdog, then 60 s for the cold copy and cleanup.
+}, 180_000);

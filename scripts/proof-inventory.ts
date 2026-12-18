@@ -79,10 +79,15 @@ export function sourceAssertions(
   return { scenarios, assertions: [...new Set(assertions)].sort((a, b) => a - b) };
 }
 
-export async function proofInventory(root: string) {
+/**
+ * `discoveryDeadlineMs` exists for tests only: a unit shard runs discovery
+ * beside other test workers, so its test passes a watchdog sized for that load
+ * (#6531). Production callers keep `browserInventory`'s fixed default (#2380).
+ */
+export async function proofInventory(root: string, discoveryDeadlineMs?: number) {
   // Start Vitest's child-process discovery first so Bun test discovery and AST
   // scanning overlap with it in the main process.
-  const specsPromise = browserInventory(root);
+  const specsPromise = browserInventory(root, discoveryDeadlineMs);
   const sources = new Map<string, string>();
   const readSource = (file: string): string => {
     let text = sources.get(file);
