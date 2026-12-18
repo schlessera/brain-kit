@@ -1174,6 +1174,30 @@ location, description and visibility. Existing targets have scope
 `instance`. Updates and deletions accept `compensation` for a separate
 decision. The component offers no standing choice.
 
+## UI-kit Keep in brain
+
+`@schlessera/brain-ui-kit` exports the presentational pieces of the file
+viewer's Keep in brain action (#5704): `ScratchFileNotice` and
+`ScratchFileNoticeProps`, `KeepInBrainForm`, `KeepInBrainFormProps` and
+`KeepInBrainState`, `keepInBrainPath` and `KEEP_IN_BRAIN_SHARE_OPTION`.
+
+- `ScratchFileNotice` takes `onKeep` and an optional `days` (default 7) and
+  renders "Temporary — kept for {days} days" beside a "Keep in brain…" button.
+- `KeepInBrainForm` is controlled: `source` (the scratch path shown), `folder`,
+  `name`, `state`, and the callbacks `onFolderChange`, `onNameChange`,
+  `onKeep`, `onReplace`, `onCancel` and optional `onOpen`. `KeepInBrainState`
+  is `editing`, `saving`, `exists` (offers Replace it, never Keep), `refused`
+  with the host's `message` (an alert; Keep stays available) or `kept` with the
+  `path` and an optional `note` (offers Open when `onOpen` is given, and Done).
+  Enter in either field keeps only where the Keep button would.
+- `keepInBrainPath(folder, name)` joins them, trimming surrounding slashes
+  and spaces; an empty folder is the brain's top level.
+- `KEEP_IN_BRAIN_SHARE_OPTION` is the Share menu entry's `label` and `hint`.
+
+The components fetch nothing and decide nothing: the caller owns the request,
+the refusal text and whether a replace was confirmed. No CLI, MCP or wire
+shape changes; the route is in [the HTTP inventory](../http-api.md#keep-in-brain-internal-0460-5704).
+
 ## UI-kit Google journal calls (additive, 0.46.0, #4216)
 
 `@schlessera/brain-ui-kit` exports `GoogleJournalCalls`, the presentational

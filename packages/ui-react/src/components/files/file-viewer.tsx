@@ -42,6 +42,9 @@ import {
   ViewerToolbar,
 } from "./file-viewer-frame.js";
 import { UntrustedMarksScope, useUntrustedToolbar } from "./untrusted-marks.js";
+import { KEEP_IN_BRAIN_SHARE_OPTION, ScratchFileNotice } from "@schlessera/brain-ui-kit";
+import { KeepInBrainDialog } from "./keep-in-brain.js";
+import { scratchPath } from "../../stores/file-state.js";
 
 /**
  * The container (S7): reads the file store, builds the share options (they
@@ -238,8 +241,26 @@ function Toolbar({
 }) {
   const root = useBrainUiRoot();
   const [copied, setCopied] = useState(false);
+  // The scratch file the keep dialog was opened on: another file closes it.
+  const [keepingFor, setKeepingFor] = useState<string | null>(null);
   const untrusted = useUntrustedToolbar(fullPath, markLoaded, fileName, focusTitle);
-  const shareOptions = content ? buildFileShareOptions(root, content, fileName, tooLarge) : [];
+  // Keep in brain (#5704): only a scratch file this view loaded, from the header and the Share menu.
+  const keepSource = markLoaded ? scratchPath(fullPath) : null;
+  const shareOptions: ShareMenuOption[] = [
+    ...(content ? buildFileShareOptions(root, content, fileName, tooLarge) : []),
+    ...(keepSource
+      ? [
+          {
+            id: "keep-in-brain",
+            ...KEEP_IN_BRAIN_SHARE_OPTION,
+            run: async () => {
+              setKeepingFor(keepSource);
+              return false;
+            },
+          },
+        ]
+      : []),
+  ];
   return (
     <ViewerToolbar
       fileName={fileName}
@@ -265,6 +286,20 @@ function Toolbar({
       }
       untrusted={untrusted.control}
       untrustedCue={untrusted.cue}
+      scratchNotice={
+        keepSource ? (
+          <>
+            <ScratchFileNotice onKeep={() => setKeepingFor(keepSource)} />
+            {keepingFor === keepSource && (
+              <KeepInBrainDialog
+                key={keepSource}
+                source={keepSource}
+                onClose={() => setKeepingFor(null)}
+              />
+            )}
+          </>
+        ) : null
+      }
       onMode={setViewMode}
       onCopyPath={() => {
         navigator.clipboard.writeText(fullPath);

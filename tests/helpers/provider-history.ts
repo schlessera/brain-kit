@@ -260,48 +260,96 @@ export function noInternalNotes(
   }
 }
 
+/** TEST-NET-1 (RFC 5737): reserved for documentation, never routed. */
+export const UNREACHABLE_MODEL = "http://192.0.2.1:9";
+
+/**
+ * Managed Claude Code settings of the shape that once sent a test's turn to a
+ * real model (#6119): a base URL and a key helper, which beat the test's own
+ * loopback `ANTHROPIC_BASE_URL` and key. Here the URL is unreachable, with no
+ * retries, so a CLI that read them fails at once.
+ */
+export const UNREACHABLE_MANAGED_SETTINGS = {
+  apiKeyHelper: "echo odysseus-managed-helper-key",
+  env: { ANTHROPIC_BASE_URL: UNREACHABLE_MODEL, CLAUDE_CODE_MAX_RETRIES: "0" },
+};
+
+/** Basic OS/account resolution files a private /etc keeps; never the host's managed CLI policy. */
+const SYSTEM_FILES = [
+  "passwd",
+  "group",
+  "nsswitch.conf",
+  "os-release",
+  "localtime",
+  "hosts",
+  "resolv.conf",
+];
+
+/**
+ * A private /etc at `dir`, holding only empty bind targets for the kept system
+ * files and, when given, `settings` as its managed Claude Code settings, and
+ * the bwrap options that lay it over /etc with the outer view's system files.
+ * It works even when the runner has no /etc/claude-code.
+ */
+function privateEtc(dir: string, settings?: object): string[] {
+  mkdirSync(join(dir, "claude-code"), { recursive: true });
+  for (const name of SYSTEM_FILES) writeFileSync(join(dir, name), "");
+  if (settings)
+    writeFileSync(join(dir, "claude-code/managed-settings.json"), JSON.stringify(settings));
+  return [
+    "--ro-bind",
+    dir,
+    "/etc",
+    ...SYSTEM_FILES.flatMap((name) => ["--ro-bind-try", `/etc/${name}`, `/etc/${name}`]),
+  ];
+}
+
+/**
+ * Runs `probe` with `bun`, passing it a scratch directory, inside a network
+ * namespace with only loopback, and returns the JSON it wrote to
+ * `<scratch>/requests.json`.
+ *
+ * - `isolateManagedSettings`: the probe also sees a private /etc, without the
+ *   host's managed Claude Code settings. A probe that starts the installed
+ *   Claude CLI needs it: those settings beat a loopback base URL (#6105).
+ * - `managedSettings`: managed settings inside that private /etc, as the probe
+ *   sees them.
+ * - `hostManagedSettings`: the isolation runs on a stand-in host, an outer
+ *   namespace whose own /etc carries these managed settings, so a test proves
+ *   the isolation hides a host's settings even where its host has none (#6119).
+ */
 export async function captureOffline(
   probe: string,
-  options: { isolateManagedSettings?: boolean; managedSettings?: object } = {},
+  options: {
+    isolateManagedSettings?: boolean;
+    managedSettings?: object;
+    hostManagedSettings?: object;
+  } = {},
 ): Promise<Captures> {
   const root = resolve(import.meta.dir, "../..");
   const scratch = mkdtempSync(join(tmpdir(), "odysseus-provider-history-"));
-  // A private /etc works even when the runner has no /etc/claude-code.
-  // Pre-create bind targets before making that view read-only; preserve only
-  // basic OS/account resolution files, never the host's managed CLI policy.
-  const managed = join(scratch, "managed-settings");
-  const systemFiles = [
-    "passwd",
-    "group",
-    "nsswitch.conf",
-    "os-release",
-    "localtime",
-    "hosts",
-    "resolv.conf",
-  ];
-  if (options.isolateManagedSettings) {
-    mkdirSync(join(managed, "claude-code"), { recursive: true });
-    for (const name of systemFiles) writeFileSync(join(managed, name), "");
-    if (options.managedSettings)
-      writeFileSync(
-        join(managed, "claude-code/managed-settings.json"),
-        JSON.stringify(options.managedSettings),
-      );
-  }
+  const host = options.hostManagedSettings
+    ? [
+        "bwrap",
+        "--bind",
+        "/",
+        "/",
+        ...privateEtc(join(scratch, "host-etc"), options.hostManagedSettings),
+        "--dev",
+        "/dev",
+        "--",
+      ]
+    : [];
   const child = Bun.spawn(
     [
+      ...host,
       "bwrap",
       "--unshare-net",
       "--bind",
       "/",
       "/",
       ...(options.isolateManagedSettings
-        ? [
-            "--ro-bind",
-            managed,
-            "/etc",
-            ...systemFiles.flatMap((name) => ["--ro-bind-try", `/etc/${name}`, `/etc/${name}`]),
-          ]
+        ? privateEtc(join(scratch, "managed-settings"), options.managedSettings)
         : []),
       "--proc",
       "/proc",

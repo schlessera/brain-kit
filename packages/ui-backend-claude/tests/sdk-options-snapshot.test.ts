@@ -101,6 +101,10 @@ afterEach(() => {
  * countdown off. Everything else stays byte-identical.
  * #5705 adds the fixed optional-modules bullet to the end of the four
  * interactive modes' append. Everything else stays byte-identical.
+ * #5704 re-records only the "Shareable output" paragraphs of the retained
+ * append in the four interactive modes: a file to keep or hand on is built at
+ * a brain path, scratch holds previews and work in progress, and a binary or read-only-brain
+ * deliverable points to Keep in brain. Everything else stays byte-identical.
  * #5703 adds `request_secret` after the brain application tools in the four
  * interactive modes' stable roster (names and the schema digest) and its
  * credentials bullet after the Gmail bullet in the retained append;

@@ -174,6 +174,15 @@ export {
 } from "./blocks/ContactCard.js";
 export { Disclosure, type DisclosureProps } from "./blocks/Disclosure.js";
 export { Tray, type TrayProps } from "./blocks/Tray.js";
+export {
+  KEEP_IN_BRAIN_SHARE_OPTION,
+  KeepInBrainForm,
+  ScratchFileNotice,
+  keepInBrainPath,
+  type KeepInBrainFormProps,
+  type KeepInBrainState,
+  type ScratchFileNoticeProps,
+} from "./blocks/KeepInBrain.js";
 export { FeedbackRow, type FeedbackRowProps } from "./blocks/FeedbackRow.js";
 export { LinkPreviewCard, type LinkPreviewCardProps } from "./blocks/LinkPreviewCard.js";
 export {

@@ -185,6 +185,16 @@ and disclosure rules in [the HTTP inventory](../http-api.md#untrusted-file-marks
 The `taint` governance event's shape is unchanged: its reserved
 `source: "user_marked"` value is now produced.
 
+<a id="keep-in-brain-additive-0460-5704"></a>
+
+### Keep in brain (additive, 0.46.0, #5704)
+
+One internal owner-only route, `POST /api/files/keep`, copies a scratch file,
+binaries included, to a brain path the owner chose, under the writer gate and
+in the change journal. It is paired UI transport, specified with its
+authority, refusals and write path in
+[the HTTP inventory](../http-api.md#keep-in-brain-internal-0460-5704).
+
 <a id="brain-wide-configuration-coverage-additive-3257"></a>
 
 ### Brain-wide configuration coverage (additive, #3257)

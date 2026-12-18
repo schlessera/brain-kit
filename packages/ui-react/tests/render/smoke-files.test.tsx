@@ -515,6 +515,8 @@ describe("public HTML links", () => {
           "Share as .html file",
           "Share as image",
           "Share as PDF",
+          // A scratch file also offers Keep in brain (#5704); still no public link.
+          "Keep in brain…Copy it out of scratch before it is cleared",
         ]);
       } finally {
         view.unmount();

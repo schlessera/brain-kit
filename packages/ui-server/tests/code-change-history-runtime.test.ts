@@ -9,9 +9,21 @@ import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { seedServingDb } from "./helpers/serving-seed.js";
 
 const SECRET = "odysseus-code-history-cookie-secret-0123456789";
+/** The default per-command maintenance allowance; this test's budget holds two. */
+const MAINTENANCE_ALLOWANCE = 256 * 1024 * 1024;
 test("mounted owner code revert restores files, preserves later work on retry and shows fresh conflicts", async () => {
   const f = await httpContractApp({
-    env: { AUTH_MODE: "password", BRAIN_UI_PASSWORD_HASH: "fixture-unused", COOKIE_SECRET: SECRET },
+    env: {
+      AUTH_MODE: "password",
+      BRAIN_UI_PASSWORD_HASH: "fixture-unused",
+      COOKIE_SECRET: SECRET,
+      // Room for one background maintenance command beside the journal's: the
+      // boot renderer warm-up's `brain module list` can still hold its
+      // allowance when the turn begins on a loaded host, and the budget's busy
+      // refusal is not what this test is about (#6472).
+      BRAIN_UI_MAINTENANCE_TEMP_BYTES: String(MAINTENANCE_ALLOWANCE),
+      BRAIN_UI_MAINTENANCE_TEMP_BUDGET_BYTES: String(2 * MAINTENANCE_ALLOWANCE),
+    },
   });
   try {
     const owner = seedServingDb(f.app.db, (seeding) =>
