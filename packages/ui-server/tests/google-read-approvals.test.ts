@@ -43,6 +43,7 @@ import {
   createGoogleReadApprovals,
   GOOGLE_WRITE_READ_HELD,
   googleReadContinuation,
+  googleReadHeld,
   googleThreadReads,
   googleWriteReads,
   noteThreadListing,
@@ -5268,6 +5269,79 @@ for (const cause of ["denied", "held"] as const)
       })`,
     ]);
   });
+
+test("a read of the label list whose own approval met a hold it could not wait out refuses brain_busy, and sends no answer (#6121)", async () => {
+  const BOUND = 200;
+  const h = harness({ edit: labelCards });
+  const held = heldTurn(h, BOUND);
+  expect(
+    await h.tools.call(h.turn(held.turn), {
+      tool: "brain_google_gmail_read",
+      input: { target: "labels" },
+    }),
+    "LABEL_LIST_READ_HELD_BRAIN_BUSY",
+  ).toMatchObject({ ok: false, error: READ_BRAIN_BUSY });
+  expect(h.audits.at(-1)?.approvals, "LABEL_LIST_READ_HELD_AUDITED").toMatchObject([
+    { tool: "list_labels", answeredBy: "none", choice: null, reason: "brain_busy" },
+  ]);
+  expect(
+    [h.cards.length, h.answers().length],
+    "LABEL_LIST_READ_HELD_NOTHING_ASKED_OR_SENT",
+  ).toEqual([0, 0]);
+  held.release();
+});
+
+test("the host's hold reading counts a held label list only where the read made it as its own (#6121)", () => {
+  const audit = [
+    { tool: "get_thread", answeredBy: "card" as const, choice: null, reason: null },
+    { tool: "list_labels", answeredBy: "none" as const, choice: null, reason: "brain_busy" },
+  ];
+  expect(
+    [googleReadHeld(audit), googleReadHeld(audit, true)],
+    "HELD_LABEL_LIST_ONLY_WHEN_OWN",
+  ).toEqual([false, true]);
+  expect(
+    googleReadHeld([{ ...audit[1]!, tool: "get_thread" }]),
+    "HELD_READ_OWN_APPROVAL_COUNTS",
+  ).toBe(true);
+});
+
+test("a read whose label list could not be read, and whose answer is withheld after its audit line, records no answer without label names (#6121)", async () => {
+  let changed = false;
+  const h = harness({
+    edit: labelCards,
+    // The training recipient changes once the call's audit line is written: the answer is withheld on its way out.
+    training: {
+      admit: async () => ({
+        ok: true,
+        recheck: () =>
+          changed
+            ? {
+                code: "policy_denied",
+                reason: "training_recipient_unknown",
+                message: "Recipient changed.",
+              }
+            : null,
+      }),
+    },
+    onAudit: () => {
+      changed = true;
+    },
+  });
+  h.decide(async (request) =>
+    card(request) === "list_labels"
+      ? { behavior: "deny", message: "Keep the loom closed", userDenied: true }
+      : { behavior: "allow", updatedInput: { choice: "ALLOW_ONCE" } },
+  );
+  expect(await h.read(), "UNNAMED_WITHHELD_REFUSES").toMatchObject({
+    ok: false,
+    error: { reason: "training_recipient_unknown" },
+  });
+  expect(
+    h.reports.filter((line) => line.includes("without label names")),
+    "UNNAMED_WITHHELD_NOT_RECORDED",
+  ).toEqual([]);
+});
 
 // ------------------------------------------------------------------ #6074 item 4: a hold that begins during an approval's own storage step
 

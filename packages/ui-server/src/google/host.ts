@@ -2581,7 +2581,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           (result.tool === CALENDAR_TOOL_NAMES.read ||
             result.tool === GMAIL_TOOL_NAMES.read ||
             result.tool === GMAIL_TOOL_NAMES.search) &&
-          googleReadHeld(approvalAudit)
+          googleReadHeld(approvalAudit, operation() === "gmail.labels.list")
         )
           result = refusal(result.tool, GOOGLE_READ_HELD);
         // After each await on the way to the model, the admission is checked again (#5573): a recipient that
