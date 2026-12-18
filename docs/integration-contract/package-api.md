@@ -6895,8 +6895,10 @@ key and UTF-8 byte size, reported once per turn after its acknowledgement ran
 or was skipped. `HostContextMiss` names why the facts were not acknowledged, so
 the chat's next turn resends every key: `no_transcript` (the native transcript
 is absent or empty), `text_differs` (it holds no owned entry with the prepared
-text) or `worker_finish_failed` (the turn's worker failed to finish, so
-acknowledgement never ran); `missed` is absent once acknowledged. A turn whose
+text), `worker_finish_failed` (the turn's worker failed to finish, so
+acknowledgement never ran) or `transcript_refused` (the host refused to read
+the transcript: an alias, a special or oversized file, or a read error; the
+turn still fails with that error); `missed` is absent once acknowledged. A turn whose
 prompt was never released, and an autonomous turn, reports none. The event is
 owner diagnostics on the existing `BackendBridge.activity` channel; it holds
 no fact text and never enters provider content

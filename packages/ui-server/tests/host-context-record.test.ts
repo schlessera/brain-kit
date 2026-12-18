@@ -50,6 +50,9 @@ test("each turn's record reaches its run detail and the window stats, keyed and 
     recordTurn(store, "third", [
       { kind: "host_context_resend", facts: [], missed: "worker_finish_failed" },
     ]);
+    recordTurn(store, "fourth", [
+      { kind: "host_context_resend", facts: [], missed: "transcript_refused" },
+    ]);
     recordTurn(store, "silent", []);
     const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
     const detail = await (await app.request("/activity/runs/first")).json();
@@ -71,8 +74,8 @@ test("each turn's record reaches its run detail and the window stats, keyed and 
     const stats = await (await app.request("/activity/stats")).json();
     expect(stats.window.hostContext, "HOST_CONTEXT_WINDOW_STATS").toEqual({
       scope: "retained_detail",
-      observedRuns: 3,
-      missed: { no_transcript: 1, text_differs: 0, worker_finish_failed: 1 },
+      observedRuns: 4,
+      missed: { no_transcript: 1, text_differs: 0, worker_finish_failed: 1, transcript_refused: 1 },
       facts: [
         { key: "sandbox", turns: 1, bytes: 9_982 },
         { key: "device", turns: 2, bytes: 581 },

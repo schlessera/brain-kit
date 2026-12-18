@@ -6,7 +6,7 @@
  * transcript (or worker) the test leaves behind.
  */
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { BackendActivityEvent, BackendBridge } from "@schlessera/brain-ui-sdk/server";
@@ -197,6 +197,21 @@ test("an acknowledged turn records no miss, and the next unchanged turn resends 
     changed.records[0]!.facts.map((f) => f.key),
     "CHANGED_INPUT_RESENDS_ITS_KEY",
   ).toEqual(["device"]);
+});
+
+test("a transcript the host refuses records transcript_refused and still fails the turn", async () => {
+  const { records, finish } = await turn(undefined, (sent) => {
+    // The exact entry, but a second link to the file: the host refuses an aliased transcript.
+    const path = transcript(sent.env, sent.sessionId);
+    writeFileSync(path, userEntry(sent.id, sent.sessionId, sent.text));
+    linkSync(path, `${path}.alias`);
+  });
+  expect(String(finish), "REFUSED_TRANSCRIPT_STILL_FAILS_TURN").toContain("alias");
+  expect(
+    records.map((r) => r.missed),
+    "TRANSCRIPT_REFUSED_REASON",
+  ).toEqual(["transcript_refused"]);
+  expect(records[0]!.facts.length, "REFUSED_TURN_KEEPS_ITS_KEYS").toBeGreaterThan(0);
 });
 
 test("a worker that fails to finish records worker_finish_failed and still fails the turn", async () => {

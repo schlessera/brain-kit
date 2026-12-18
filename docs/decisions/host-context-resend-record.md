@@ -31,9 +31,9 @@ describes the owner's machine.
 acknowledge: `no_transcript` (absent or empty) or `text_differs` (no owned
 entry with the prepared text). A worker that fails to finish throws before
 acknowledgement runs, and the turn reports `worker_finish_failed`. A transcript
-the host refuses (an alias, a special or oversized file) still fails the turn,
-as before, and reports nothing: that is a refusal with its own error, not a
-miss to rank.
+the host refuses (an alias, a special or oversized file, a read error) still
+fails the turn, as before, and the turn reports `transcript_refused` before
+the error propagates, so every turn whose prompt was released keeps its record.
 
 **Owner surfaces only.** The host keeps the first valid record per interactive
 turn on the run's root span (`hostContextRecord`,

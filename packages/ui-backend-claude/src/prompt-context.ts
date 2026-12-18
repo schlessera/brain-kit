@@ -154,7 +154,7 @@ export function acknowledgeClaudeContext(
   sessionId: string,
   owned: { id: string; text: string },
   env: Record<string, string | undefined>,
-): Exclude<HostContextMiss, "worker_finish_failed"> | undefined {
+): Exclude<HostContextMiss, "worker_finish_failed" | "transcript_refused"> | undefined {
   if (!existsSync(brainPath)) return "no_transcript";
   const uuid = Buffer.from(owned.id);
   if (uuid.length === 0) return "text_differs";

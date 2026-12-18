@@ -10,6 +10,7 @@ const MISSES: readonly HostContextMiss[] = [
   "no_transcript",
   "text_differs",
   "worker_finish_failed",
+  "transcript_refused",
 ];
 /** Far more facts than one host-context block carries; a longer list is not a record. */
 const MAX_FACTS = 64;

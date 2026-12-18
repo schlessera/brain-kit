@@ -1318,10 +1318,17 @@ function assembleClaudeSdkTurn(
             reportHostContext("worker_finish_failed");
             throw workerResult.reason;
           }
-          if (owned)
-            reportHostContext(
-              acknowledgeClaudeContext(backend.brainPath, contextId, owned, childEnv),
-            );
+          if (owned) {
+            let missed: HostContextMiss | undefined;
+            try {
+              missed = acknowledgeClaudeContext(backend.brainPath, contextId, owned, childEnv);
+            } catch (error) {
+              // A transcript the host refuses still fails the turn; the record says why.
+              reportHostContext("transcript_refused");
+              throw error;
+            }
+            reportHostContext(missed);
+          }
           if (forwarderResult.status === "rejected") throw forwarderResult.reason;
         },
     workerLimits: brainTools

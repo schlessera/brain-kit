@@ -16390,7 +16390,7 @@ signatures (every public export and the types it is made of)
   HistoryGapReason (packages/ui-sdk/src/server/conversation.ts)
     export type HistoryGapReason = "older_omitted" | "pre_upgrade" | "write_gap" | "source_unavailable" | "ambiguous_order";
   HostContextMiss (packages/ui-sdk/src/protocol.ts)
-    export type HostContextMiss = "no_transcript" | "text_differs" | "worker_finish_failed";
+    export type HostContextMiss = "no_transcript" | "text_differs" | "worker_finish_failed" | "transcript_refused";
   HostStopCause (packages/ui-sdk/src/protocol.ts)
     export type HostStopCause = (typeof HOST_STOP_CAUSES)[number];
   HygieneAction (packages/ui-sdk/src/protocol.ts)

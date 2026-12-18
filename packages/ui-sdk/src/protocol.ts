@@ -4849,10 +4849,16 @@ export interface ActivityCacheDiagnostics {
 /**
  * Why a turn's host facts were not acknowledged (#6505), so the next turn of
  * the chat resends every key: the native transcript was absent or empty, it
- * held no owned entry with the prepared text, or the turn's worker failed to
- * finish before acknowledgement ran.
+ * held no owned entry with the prepared text, the turn's worker failed to
+ * finish before acknowledgement ran, or the host refused to read the
+ * transcript (an alias, a special or oversized file, a read error), which
+ * also fails the turn.
  */
-export type HostContextMiss = "no_transcript" | "text_differs" | "worker_finish_failed";
+export type HostContextMiss =
+  | "no_transcript"
+  | "text_differs"
+  | "worker_finish_failed"
+  | "transcript_refused";
 
 /**
  * Which host facts one interactive turn's host-context block carried, and why
