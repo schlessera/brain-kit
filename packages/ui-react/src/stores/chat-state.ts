@@ -322,6 +322,18 @@ export interface AskUserExchange {
    */
   endedBy?: "timeout" | "host_stop";
   /**
+   * The ask returned the deferred result (#5691): nobody answered within its
+   * grace window, so its turn ended without the answer. Rebuilt from history
+   * too, where the card reads as ended until the host re-sends it as awaiting.
+   */
+  deferred?: true;
+  /**
+   * The deferred question still takes an answer (#5691): Submit answers it,
+   * and the answer starts the chat's next turn. Cleared when a later ask in
+   * the chat or the end of a later turn ends it.
+   */
+  awaiting?: true;
+  /**
    * The host turn that raised the request, from the request frame. A card
    * rebuilt from history has none until the host re-delivers the request.
    */
@@ -887,6 +899,24 @@ export interface ChatState {
    * questions an earlier terminal frame of the same turn already ended.
    */
   endTurnQuestions: (key: ChatKey, turnId?: string, endedBy?: "timeout" | "host_stop") => void;
+  /**
+   * The ask's tool result was the deferred result (#5691), or the host re-sent
+   * the request as awaiting (`fromHost`): the card awaits its answer.
+   */
+  deferAskExchange: (key: ChatKey, requestId: string, fromHost?: boolean) => void;
+  /**
+   * End every awaiting question of the chat except those `keepTurnId`
+   * deferred (#5691): a later turn ended, so they offer Send as message.
+   */
+  endAwaitingQuestions: (key: ChatKey, keepTurnId?: string) => void;
+  /** Put each replayed late answer onto the deferred card it answers (#5691). */
+  joinAskAnswers: (key: ChatKey) => void;
+  /**
+   * The host accepted the answer to an awaiting question (#5691): the card is
+   * no longer awaiting, and the answer's message, which starts the next turn,
+   * joins the transcript.
+   */
+  answeredAwaiting: (key: ChatKey, requestId: string) => void;
   /**
    * Record how a turn stopped (#3356) on its assistant message, as
    * `failAssistantMessage` finds it. A turn that already shows a failure

@@ -2823,7 +2823,8 @@ request's, or a frame for another ask kind is refused with
 - `accepted`: this submission settled the request. Repeating the same
   submission (same principal) returns `accepted` again and settles nothing.
 - `pending` (status replies only): the request still waits and does not
-  have this submission. `sessionId` and `turnId` name its binding.
+  have this submission. `sessionId` and `turnId` name its binding. An
+  awaiting question (below) answers `pending` too.
 - `closed`: the request will not take this answer. `ended` means the turn
   ended, failed, timed out or was cancelled. `cancelled` means the question
   was dismissed. `answered_elsewhere` means another submission settled it.
@@ -2842,6 +2843,45 @@ question of a turn of the connection's account (#4594). After a
 `session_resume` it also re-sends that session's pending questions of such a
 turn, after the replacing history frame, because the
 history replaced the client's live card.
+
+<a id="deferred-questions-additive-5691"></a>
+
+**Awaiting questions (additive, 0.46.0, #5691,
+[decision](../decisions/deferred-questions.md)).**
+
+```
+ServerAskUserRequest | ServerAskUserListRequest
+  | ServerAskUserRankRequest | ServerAskUserFormRequest  + { awaiting?: true }
+MessageSource adds "ask_answer"          // host-written; a client's claim reads as "typed"
+```
+
+A question nobody answers within the host's grace window (two minutes)
+defers: its tool call returns the deferred result
+([mcp](mcp.md#tool-component-contracts)), its turn completes as an ordinary
+`success`, and the question awaits its answer after the turn. The live client
+learns it from that tool call's `tool_result` output. An answer to an awaiting
+question uses the same frame, `submissionId`, binding checks and receipts as
+an in-window answer, with the turn that asked as its `turnId`. `accepted`
+means the host took it and sends it as the chat's next user message, through
+the composer's ordinary admission and as the answering account; that message
+starts exactly one turn, and a repeated submission repeats the receipt and
+starts nothing. Its text is `askAnswerMessage(requestId, body)` from
+`@schlessera/brain-ui-sdk/tool-contracts`: a fixed label, the request id, the
+kind and the answers keyed by question position (`q1`…), item id or node id,
+never the question's text. Replayed history carries it as a user message with
+`source: "ask_answer"`; `parseAskAnswerMessage` reads it back.
+
+A question stays awaiting until a later ask in its chat, the end of a later
+turn there (an ordinary or queued message sent instead starts that turn), a
+dismissal (`ask_user_cancel`, recorded `cancelled`) or a handoff of its chat.
+Then it ends: an answer gets `closed`/`ended`, and the card offers Send as
+message. The re-delivery above includes awaiting questions, with
+`awaiting: true` and the turn that asked as `turnId`; a client draws a replayed
+deferred card as ended until such a frame says it still awaits. Voice and
+other host-work turns, a subagent's ask and a backend that does not mark its
+ask deferrable keep today's blocking ask. Awaiting questions live in the
+host's memory, like receipts: after a restart their answer is
+`not_recognized`, and Send as message remains.
 
 **Liveness (Liveness B).** `ping` is answered at once with a `pong` carrying
 the same `probeId`. `BrainUiClient` probes after 15 seconds without a valid

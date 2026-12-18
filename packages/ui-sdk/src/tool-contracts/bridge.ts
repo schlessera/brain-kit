@@ -15,6 +15,7 @@ import { z } from "zod";
 
 import type { AskUserAnnotation, AskUserQuestion } from "../protocol.js";
 import { ASK_USER_FORM_CONTRACT } from "./form.js";
+import { ASK_DEFERRAL_DESCRIPTION } from "./ask-deferral.js";
 import { SHOW_BLOCK_CONTRACT } from "./blocks.js";
 import {
   ASK_USER_LIST_TOOL_NAME,
@@ -44,6 +45,7 @@ export const ASK_USER_DESCRIPTION = /* @__PURE__ */ (() =>
     "Use this BEFORE finalizing a plan or implementing an ambiguous request — it is the headless replacement for the AskUserQuestion built-in tool.",
     "Each question gets a short chip header, the full question text, and 2-4 mutually exclusive options (or non-exclusive when multiSelect=true). The UI auto-adds an Other option that lets the user supply free-text, so never include an Other option yourself.",
     "Prefer one focused question over many; only batch when the answers are genuinely independent. Do not use this for permission prompts — those go through the existing tool-approval flow.",
+    ASK_DEFERRAL_DESCRIPTION,
   ].join("\n"))();
 
 const optionSchema = /* @__PURE__ */ lazySchema(() =>
@@ -160,6 +162,7 @@ export const ASK_USER_LIST_DESCRIPTION = /* @__PURE__ */ (() =>
     'Use this instead of several ask_user calls, or a prose "reply with a rating for each", whenever the same judgment applies to many items. Items that need different options are different questions: use ask_user.',
     "Give every item a stable id; the result is keyed by it. allowSkip (default true) lets the user submit with items unanswered, and the result lists those ids as skipped. notes=true lets the user add a short note per item.",
     "The result is JSON: answers maps item id to the chosen option label, skipped lists the unanswered ids, and notes (when any) maps item id to the user's note. Act on exactly those answers.",
+    ASK_DEFERRAL_DESCRIPTION,
   ].join("\n"))();
 
 const listOptionSchema = /* @__PURE__ */ lazySchema(() =>
@@ -251,6 +254,7 @@ export const ASK_USER_RANK_DESCRIPTION = /* @__PURE__ */ (() =>
     "Ask the user to put 2-15 items in order of preference, in one card. Use ranking for priorities; use ask_user_list for buckets or ratings.",
     "Give unique stable ids, in your suggested starting order. Optional cutoff says only the top N matter; the result still lists every id in order.",
     "The result is JSON: order contains every item id exactly once, and unchanged says whether the user kept your starting order. Act on exactly that order.",
+    ASK_DEFERRAL_DESCRIPTION,
   ].join("\n"))();
 
 export const ASK_USER_RANK_INPUT_SCHEMA = /* @__PURE__ */ lazySchema(() =>

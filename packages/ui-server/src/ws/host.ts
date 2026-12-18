@@ -1,7 +1,10 @@
 import { StorageSettlementIndeterminate, withinStorageBudget } from "../db/settlement.js";
 import { DialogueJournal } from "./dialogue.js";
 import type { DialogueOwner } from "./dialogue-storage.js";
-import { type AskUserFormLimits } from "@schlessera/brain-ui-sdk/tool-contracts";
+import {
+  ASK_GRACE_WINDOW_MS,
+  type AskUserFormLimits,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import { resolveAskUserFormLimits } from "@schlessera/brain-ui-sdk/internal/client";
 import {
   CHAT_DELETION_CAPABILITY,
@@ -226,6 +229,12 @@ export interface WsHostOptions {
   /** Per-turn timeout in ms (default 10 minutes). */
   turnTimeoutMs?: number;
   /**
+   * How long a deferrable ask waits for its answer inside its turn before it
+   * defers and its turn ends (#5691). Default `ASK_GRACE_WINDOW_MS`, about two
+   * minutes; tests shorten it, as they do the turn timeout.
+   */
+  askGraceMs?: number;
+  /**
    * Cap on concurrent RUNNING sessions. Each running turn is roughly one CLI
    * subprocess, so this bounds memory/CPU. A function so an embedder can make
    * it dynamic; createApp passes the resolved config value.
@@ -446,6 +455,8 @@ export class WsHost {
   catalog: SessionCatalog;
   appName: string;
   turnTimeoutMs: number;
+  /** How long a deferrable ask waits inside its turn (#5691). */
+  askGraceMs: number;
   maxConcurrentSessions: () => number;
   readonly observability: Observability;
   /** @internal Host wiring (#1053). */
@@ -559,6 +570,7 @@ export class WsHost {
     this.catalog = options.catalog;
     this.appName = options.appName ?? "Brain UI";
     this.turnTimeoutMs = options.turnTimeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.askGraceMs = options.askGraceMs ?? ASK_GRACE_WINDOW_MS;
     this.maxConcurrentSessions =
       options.maxConcurrentSessions ?? (() => DEFAULT_MAX_CONCURRENT_SESSIONS);
     this.observability = options.observability ?? createSilentObservability();

@@ -473,6 +473,24 @@ export type PendingAsk =
 /** The entry type a pending ask of kind `K` carries. */
 type PendingAskEntry<K extends AskKind> = Extract<PendingAsk, { kind: K }>["entry"];
 
+/**
+ * A question whose grace window passed unanswered (#5691). Its tool call
+ * already returned the deferred result, so nothing settles in its turn; an
+ * answer to it starts the session's next turn instead. It stays answerable
+ * until a later ask in its chat, the end of a later turn there, a dismissal,
+ * a handoff, or the answer itself.
+ */
+export interface AwaitingAsk {
+  ask: PendingAsk;
+  /** The chat the answer's turn runs in. */
+  sessionId: string;
+  /** The turn that asked: the binding an answer must carry. */
+  turnId: string;
+  /** The principal whose turn asked: only its audience may answer (#4594). */
+  turnPrincipalId: string;
+  at: number;
+}
+
 /** A session start reserved before asynchronous backend routing finishes. */
 export interface StartingSession {
   /** The principal whose request starts the session: its queue's audience until a turn runs (#4594). */
@@ -666,6 +684,8 @@ export class TurnCoordinator {
   readonly #handoffPreparations = new Map<string, HandoffPreparation>();
   readonly #handoffLinks = new Map<string, HandoffLink>();
   readonly #askOutcomes = new Map<string, AskOutcome>();
+  /** Questions that deferred their answer to the next turn (#5691), oldest first. */
+  readonly #awaiting = new Map<string, AwaitingAsk>();
   /** The last drain of each turn's interactive requests, by the turn id it ended (#3553). */
   readonly #drained = new WeakMap<RunningTurn, { turnId: string; reason: string }>();
   readonly #authorizationRegistry = new Map<AuthorizationContext, number>();
@@ -1029,6 +1049,107 @@ export class TurnCoordinator {
     const p = this.#asks.get(requestId);
     this.#asks.delete(requestId);
     if (p) this.closeAsk(p.entry, "cancelled");
+  }
+
+  /**
+   * Move a pending ask to the awaiting questions (#5691): its grace window
+   * passed and its tool call returns the deferred result. False when it is no
+   * longer this pending entry, or its turn has no chat to answer into.
+   */
+  deferAsk(ask: PendingAsk, now = Date.now()): boolean {
+    const { entry } = ask;
+    if (this.#asks.get(entry.requestId) !== ask || entry.turn.sessionId === null) return false;
+    this.#asks.delete(entry.requestId);
+    // Bounded like the outcomes: the oldest awaiting question ends first.
+    for (const [id, existing] of this.#awaiting) {
+      if (existing.at > now - ASK_OUTCOME_TTL_MS && this.#awaiting.size < ASK_OUTCOME_MAX) break;
+      this.endAwaiting(id, existing, "ended", now);
+    }
+    this.#awaiting.set(entry.requestId, {
+      ask,
+      sessionId: entry.turn.sessionId,
+      turnId: entry.turnId,
+      turnPrincipalId: entry.turn.principalId,
+      at: now,
+    });
+    return true;
+  }
+
+  /** The awaiting question with this id, unless it has aged out. */
+  awaitingAsk(requestId: string, now = Date.now()): AwaitingAsk | undefined {
+    const awaiting = this.#awaiting.get(requestId);
+    if (awaiting && awaiting.at <= now - ASK_OUTCOME_TTL_MS) {
+      this.endAwaiting(requestId, awaiting, "ended", now);
+      return undefined;
+    }
+    return awaiting;
+  }
+
+  /** Every awaiting question, oldest first. */
+  awaitingAsks(): readonly AwaitingAsk[] {
+    return [...this.#awaiting.values()];
+  }
+
+  /**
+   * End the awaiting questions of one chat, except those its turn `keepTurnId`
+   * deferred, and record them closed as ended: an answer sent to one later
+   * gets `closed`/`ended`, and its card offers Send as message (#3356).
+   * Returns the request ids it ended.
+   */
+  endAwaitingAsks(sessionId: string, keepTurnId?: string, now = Date.now()): string[] {
+    const ended: string[] = [];
+    for (const [id, awaiting] of this.#awaiting) {
+      if (awaiting.sessionId !== sessionId || awaiting.turnId === keepTurnId) continue;
+      this.endAwaiting(id, awaiting, "ended", now);
+      ended.push(id);
+    }
+    return ended;
+  }
+
+  /** Dismiss one awaiting question; false when it is not awaiting. */
+  cancelAwaitingAsk(requestId: string, now = Date.now()): boolean {
+    const awaiting = this.#awaiting.get(requestId);
+    if (!awaiting) return false;
+    this.endAwaiting(requestId, awaiting, "cancelled", now);
+    return true;
+  }
+
+  /** Settle an awaiting question with its late answer, and record who sent it. */
+  acceptAwaitingAsk(
+    awaiting: AwaitingAsk,
+    submission: { submissionId: string; principalId: string },
+    now = Date.now(),
+  ): void {
+    const { requestId } = awaiting.ask.entry;
+    if (this.#awaiting.get(requestId) === awaiting) this.#awaiting.delete(requestId);
+    this.recordAskOutcome({
+      requestId,
+      sessionId: awaiting.sessionId,
+      turnId: awaiting.turnId,
+      turnPrincipalId: awaiting.turnPrincipalId,
+      state: "accepted",
+      submissionId: submission.submissionId,
+      principalId: submission.principalId,
+      at: now,
+    });
+  }
+
+  private endAwaiting(
+    requestId: string,
+    awaiting: AwaitingAsk,
+    reason: "ended" | "cancelled",
+    now: number,
+  ): void {
+    this.#awaiting.delete(requestId);
+    this.recordAskOutcome({
+      requestId,
+      sessionId: awaiting.sessionId,
+      turnId: awaiting.turnId,
+      turnPrincipalId: awaiting.turnPrincipalId,
+      state: "closed",
+      reason,
+      at: now,
+    });
   }
 
   /** Open a permission request unless another turn holds its id; says whether it opened. */

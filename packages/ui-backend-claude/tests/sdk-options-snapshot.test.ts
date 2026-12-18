@@ -92,6 +92,10 @@ afterEach(() => {
  * for new interactive sessions. Both autonomous modes stay byte-identical.
  * #4227 updates the Calendar brief and the event and response descriptions
  * for new interactive sessions. Both autonomous modes stay byte-identical.
+ * #5691 updates the tool digest in the four interactive modes for the ask
+ * tools' fixed deferral sentence, and adds the deferred-question guard (one
+ * PreToolUse group) and backstop (PostToolBatch) to the three non-voice ones.
+ * Everything else stays byte-identical.
  * #6341 updates only the tool digest in those four modes for the new
  * Calendar read description. Resumed sessions retain their original wording.
  * #5707 re-records only the turn-temp rule in the non-restricted autonomous

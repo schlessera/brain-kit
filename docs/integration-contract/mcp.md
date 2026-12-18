@@ -813,6 +813,20 @@ tool's result is meant to be rendered as a component rather than read as text:
 | `turn_temp` (0.42.0) | **none** | JSON usage or purge receipt |
 | `show_block` | `{ block }`, the validated input echoed | the block, inline at the call's position in the answer; `suggestions` alone is drawn under the answer instead |
 
+**A deferred ask (additive, 0.46.0, #5691).** Each of the four ask tools may
+instead return `ASK_DEFERRED_PAYLOAD`, the one fixed result
+`{ deferred: true, message }`, when nobody answered within the host's grace
+window (`ASK_GRACE_WINDOW_MS`, two minutes, from
+`@schlessera/brain-ui-sdk/tool-contracts`). The message tells the model to end
+its turn; a further tool call in that turn is refused with
+`ASK_DEFERRED_GUARD_REASON`, and a batch of such calls ends the turn. The
+answer arrives as the next user message, labelled with the call's id
+([wire](wire.md#deferred-questions-additive-5691)). A client that switches on
+the payload must accept this shape (`isAskDeferredPayload`,
+`isAskDeferredOutput`) and draw the card as awaiting its answer, not as
+answered or dismissed. The four tool descriptions end with the fixed
+`ASK_DEFERRAL_DESCRIPTION`.
+
 #### `turn_temp` (additive in 0.42.0, #1703)
 
 Both hosted backends expose `turn_temp` (Claude spelling:

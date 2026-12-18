@@ -22,6 +22,7 @@ import {
   ASK_USER_INPUT_SCHEMA,
   ASK_USER_TOOL_NAME as SHARED_TOOL_NAME,
   type AskUserResult,
+  type AskDeferredResult,
   type CalendarRoster,
   type BackendBridge,
 } from "@schlessera/brain-ui-sdk/server";
@@ -54,7 +55,7 @@ import { askRequestId } from "./tool-use-id.js";
 export type AskUserHandler = (
   requestId: string,
   questions: AskUserQuestion[],
-) => Promise<AskUserResult>;
+) => Promise<AskUserResult | AskDeferredResult>;
 
 /** MCP server name; its tools surface to Claude as `mcp__brain-ui__*`. */
 const MCP_SERVER_NAME = "brain-ui";

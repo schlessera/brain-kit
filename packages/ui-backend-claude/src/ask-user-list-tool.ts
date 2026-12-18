@@ -5,6 +5,7 @@ import {
   ASK_USER_LIST_INPUT_SCHEMA,
   ASK_USER_LIST_TOOL_NAME as SHARED_TOOL_NAME,
   type AskUserListResult,
+  type AskDeferredResult,
   type BackendBridge,
 } from "@schlessera/brain-ui-sdk/server";
 import { BRIDGE_TOOL_POSTURE, handleAskUserList } from "@schlessera/brain-ui-sdk/server";
@@ -14,7 +15,7 @@ import { askRequestId } from "./tool-use-id.js";
 export type AskUserListHandler = (
   requestId: string,
   request: AskUserListSpec,
-) => Promise<AskUserListResult>;
+) => Promise<AskUserListResult | AskDeferredResult>;
 
 /**
  * `ask_user_list`: one scale applied to a list of items, answered in one card

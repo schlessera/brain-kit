@@ -530,7 +530,7 @@ export function workerSandboxNote(
       ...(resolvedFacts.hardTimeoutMs === undefined
         ? []
         : [
-            `The independent host hard timeout is ${resolvedFacts.hardTimeoutMs / 60_000} minutes, including paused time. Resource and storage limits remain binding.`,
+            `The independent host hard timeout is ${resolvedFacts.hardTimeoutMs / 60_000} minutes, including paused time. Outside voice, a question the user leaves unanswered for about two minutes ends the turn instead; their answer arrives as their next message. Resource and storage limits remain binding.`,
           ]),
     );
   }

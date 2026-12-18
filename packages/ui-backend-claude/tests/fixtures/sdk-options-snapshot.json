@@ -126,7 +126,7 @@
       "brain_read_base",
       "request_secret"
     ],
-    "toolSchemasSha256": "5650d897b6619feb6f85af1543040ef283cc6b1f90224b161aff3eb0ad5fe24d",
+    "toolSchemasSha256": "5367e8885e446a34e35539e7db0993a448f408b26c4b63a1dcdf92ea05c689eb",
     "mcpServers": [
       "brain-ui"
     ],
@@ -179,6 +179,10 @@
         {
           "matcher": null,
           "hooks": 1
+        },
+        {
+          "matcher": null,
+          "hooks": 1
         }
       ],
       "PostToolUse": [
@@ -216,6 +220,12 @@
         }
       ],
       "UserPromptSubmit": [
+        {
+          "matcher": null,
+          "hooks": 1
+        }
+      ],
+      "PostToolBatch": [
         {
           "matcher": null,
           "hooks": 1
@@ -350,7 +360,7 @@
       "brain_read_base",
       "request_secret"
     ],
-    "toolSchemasSha256": "5650d897b6619feb6f85af1543040ef283cc6b1f90224b161aff3eb0ad5fe24d",
+    "toolSchemasSha256": "5367e8885e446a34e35539e7db0993a448f408b26c4b63a1dcdf92ea05c689eb",
     "mcpServers": [
       "brain-ui"
     ],
@@ -553,7 +563,7 @@
       "brain_read_base",
       "request_secret"
     ],
-    "toolSchemasSha256": "5650d897b6619feb6f85af1543040ef283cc6b1f90224b161aff3eb0ad5fe24d",
+    "toolSchemasSha256": "5367e8885e446a34e35539e7db0993a448f408b26c4b63a1dcdf92ea05c689eb",
     "mcpServers": [
       "brain-ui"
     ],
@@ -606,6 +616,10 @@
         {
           "matcher": null,
           "hooks": 1
+        },
+        {
+          "matcher": null,
+          "hooks": 1
         }
       ],
       "PostToolUse": [
@@ -643,6 +657,12 @@
         }
       ],
       "UserPromptSubmit": [
+        {
+          "matcher": null,
+          "hooks": 1
+        }
+      ],
+      "PostToolBatch": [
         {
           "matcher": null,
           "hooks": 1
@@ -786,7 +806,7 @@
       "brain_read_base",
       "request_secret"
     ],
-    "toolSchemasSha256": "5650d897b6619feb6f85af1543040ef283cc6b1f90224b161aff3eb0ad5fe24d",
+    "toolSchemasSha256": "5367e8885e446a34e35539e7db0993a448f408b26c4b63a1dcdf92ea05c689eb",
     "mcpServers": [
       "brain-ui"
     ],
@@ -843,6 +863,10 @@
         {
           "matcher": null,
           "hooks": 1
+        },
+        {
+          "matcher": null,
+          "hooks": 1
         }
       ],
       "PostToolUse": [
@@ -880,6 +904,12 @@
         }
       ],
       "UserPromptSubmit": [
+        {
+          "matcher": null,
+          "hooks": 1
+        }
+      ],
+      "PostToolBatch": [
         {
           "matcher": null,
           "hooks": 1

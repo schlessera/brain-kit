@@ -231,6 +231,14 @@ export const MessageBubbleView = memo(function MessageBubbleView({
             ) : undefined
           }
         />
+      ) : isUser && message.source === "ask_answer" ? (
+        // The host sent the answer to a question whose turn had ended (#5691);
+        // the answer is on the card that asked, so this only marks the turn.
+        <UserTurn spoken={false}>
+          <div className="text-sm leading-relaxed text-muted-foreground" data-ask-answer-turn="">
+            Answered the question above
+          </div>
+        </UserTurn>
       ) : isUser && message.source === "voice-context" ? (
         <ConversationTaskContext
           message={message}

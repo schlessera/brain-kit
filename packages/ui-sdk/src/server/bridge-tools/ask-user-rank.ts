@@ -4,7 +4,11 @@ import {
   type AskUserRankInput,
   type AskUserRankPayload,
 } from "../../tool-contracts/index.js";
-import type { AskUserRankResult, BackendBridge } from "../backend.js";
+import {
+  ASK_DEFERRED_PAYLOAD,
+  type AskDeferredPayload,
+} from "../../tool-contracts/ask-deferral.js";
+import type { AskOptions, AskUserRankResult, BackendBridge } from "../backend.js";
 
 /** Checks that JSON Schema cannot express without expanding the prompt. */
 function askUserRankSpec(input: AskUserRankInput): AskUserRankSpec {
@@ -19,7 +23,10 @@ function askUserRankSpec(input: AskUserRankInput): AskUserRankSpec {
 }
 
 /** Never forward a client-invented id or trust its claim of agreement. */
-function askUserRankPayload(spec: AskUserRankSpec, result: AskUserRankResult): AskUserRankPayload {
+export function askUserRankPayload(
+  spec: AskUserRankSpec,
+  result: AskUserRankResult,
+): AskUserRankPayload {
   const ids = spec.items.map((item) => item.id);
   const allowed = new Set(ids);
   if (
@@ -42,13 +49,28 @@ function askUserRankPayload(spec: AskUserRankSpec, result: AskUserRankResult): A
  *
  * @experimental Backend toolkit (#1399); may change before 1.0.
  */
+/** Without a deferrable ask the host never defers it (#5691): the answer's payload. */
+export async function handleAskUserRank(
+  input: AskUserRankInput,
+  bridge: BackendBridge,
+  requestId?: string,
+): Promise<AskUserRankPayload>;
+export async function handleAskUserRank(
+  input: AskUserRankInput,
+  bridge: BackendBridge,
+  requestId: string | undefined,
+  options: AskOptions | undefined,
+): Promise<AskUserRankPayload | AskDeferredPayload>;
 export async function handleAskUserRank(
   input: AskUserRankInput,
   bridge: BackendBridge,
   requestId: string = crypto.randomUUID(),
-): Promise<AskUserRankPayload> {
+  options?: AskOptions,
+): Promise<AskUserRankPayload | AskDeferredPayload> {
   if (!bridge.askUserRank)
     throw new Error("The host does not support ask_user_rank in this session.");
   const spec = askUserRankSpec(input);
-  return askUserRankPayload(spec, await bridge.askUserRank(requestId, spec));
+  const response = await bridge.askUserRank(requestId, spec, options);
+  if ("deferred" in response) return ASK_DEFERRED_PAYLOAD;
+  return askUserRankPayload(spec, response);
 }

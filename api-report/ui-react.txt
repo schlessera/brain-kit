@@ -163,6 +163,8 @@ signatures (every public export and the types it is made of)
         requestId: string;
         terminal?: true;
         endedBy?: "timeout" | "host_stop";
+        deferred?: true;
+        awaiting?: true;
         turnId?: string;
         questions: AskUserQuestion[];
         list?: AskUserListSpec;

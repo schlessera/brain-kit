@@ -146,8 +146,10 @@ export const ASK_USER_FORM_PAYLOAD_SCHEMA = /* @__PURE__ */ lazySchema(() =>
   }),
 ) satisfies z.ZodType<AskUserFormPayload>;
 import { ASK_USER_FORM_TOOL_NAME } from "./bridge-names.js";
+import { ASK_DEFERRAL_DESCRIPTION } from "./ask-deferral.js";
 export const ASK_USER_FORM_DESCRIPTION =
-  "Ask related conditional questions in one editable card. Supply a flat nodes list of single, multi, scale, rank or short text questions. showIf references only an earlier single/multi node and matches its offered option labels. Hidden answers never appear in the result; visibleNodes distinguishes skipped from hidden. Host defaults: depth 3, 12 nodes, 8 options (configurable). Scale: 1-30 items, 2-8 options; rank: 2-15 items. For independent questions use ask_user; for one list use ask_user_list or ask_user_rank. Never use this for permission prompts.";
+  "Ask related conditional questions in one editable card. Supply a flat nodes list of single, multi, scale, rank or short text questions. showIf references only an earlier single/multi node and matches its offered option labels. Hidden answers never appear in the result; visibleNodes distinguishes skipped from hidden. Host defaults: depth 3, 12 nodes, 8 options (configurable). Scale: 1-30 items, 2-8 options; rank: 2-15 items. For independent questions use ask_user; for one list use ask_user_list or ask_user_rank. Never use this for permission prompts.\n" +
+  ASK_DEFERRAL_DESCRIPTION;
 export const ASK_USER_FORM_CONTRACT = /* @__PURE__ */ defineToolComponentContract({
   name: ASK_USER_FORM_TOOL_NAME,
   description: ASK_USER_FORM_DESCRIPTION,

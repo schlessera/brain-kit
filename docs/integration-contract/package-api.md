@@ -58,6 +58,31 @@ Its [shared scope and versioning policy](../integration-contract.md) apply to ev
   origin grouping and truthful expiry receipts. No existing export is removed
   or narrowed.
 
+## Deferred questions (additive, 0.46.0, #5691)
+
+`@schlessera/brain-ui-sdk/tool-contracts` adds `ASK_GRACE_WINDOW_MS`,
+`ASK_DEFERRED_MESSAGE`, `ASK_DEFERRED_PAYLOAD` with `AskDeferredPayload`,
+`isAskDeferredPayload`, `isAskDeferredOutput`, `ASK_DEFERRED_GUARD_REASON`,
+`ASK_DEFERRED_STOP_REASON`, `ASK_DEFERRAL_DESCRIPTION`, and the late answer's
+message: `askAnswerMessage`, `parseAskAnswerMessage`, `askUserAnswerKey`,
+`AskAnswerBody` and `AskUserAnswerBody`. `@schlessera/brain-ui-sdk/server`
+adds `AskDeferredResult` and `AskOptions`, and, in the `@experimental` backend
+toolkit, `askAnswerBody` with `DeferredAnswer`. The four `BackendBridge` ask
+methods take an optional third `options: AskOptions`; with
+`{ deferrable: true }` the host may resolve them with `AskDeferredResult`, so
+their result type is the answer or that. The four ask handlers take the same
+optional `options` and return `ASK_DEFERRED_PAYLOAD` for a deferred ask;
+called without options they keep their answer-only type. A backend that marks
+its asks deferrable must end the turn as the
+[decision](../decisions/deferred-questions.md) rules: both shipped backends
+do. `ServerAskUserRequest` and its three siblings gain `awaiting?: true`
+(`AskAwaiting`), and `MessageSource` gains `"ask_answer"`
+([wire](wire.md#deferred-questions-additive-5691)). `@schlessera/brain-ui-server`'s
+`createApp` and `WsHostOptions` take an optional `askGraceMs` (default
+`ASK_GRACE_WINDOW_MS`; tests shorten it, as they do `turnTimeoutMs`), and
+`WsHost` exposes it. `@schlessera/brain-ui-react`'s `AskUserExchange` gains
+`deferred?: true` and `awaiting?: true`.
+
 ## Standing recipient rule from a Network card (additive, 0.46.0, #5687)
 
 - `@schlessera/brain-ui-sdk/protocol` adds `NetworkRuleConfirm`,

@@ -177,6 +177,12 @@ export interface PermissionWiringOptions {
    */
   workerTmpMounts?: () => readonly string[] | undefined;
   /**
+   * The deferred-question guard (#5691): denies every main-thread call once a
+   * question of this turn deferred and its batch finished. Run among this
+   * wiring's own hooks, so its deny is fenced and discharged like theirs.
+   */
+  askDeferralGuard?: HookCallback;
+  /**
    * Test seam: where the first deny of each admission of a call is held while
    * that admission's PreToolUse hooks run (#6055). A fresh map by default.
    */
@@ -2082,6 +2088,8 @@ export function createPermissionWiring(
     ...(!enforced && (!req.autonomous || req.bridge.inputSafety)
       ? [{ hooks: [fence(enforcementHook)] }]
       : []),
+    // Over every tool, last: a question of this turn deferred its answer (#5691).
+    ...(options.askDeferralGuard ? [{ hooks: [fence(options.askDeferralGuard)] }] : []),
   ];
   const matchers = preToolUse.map((group) => ({
     takes: group.matcher === undefined ? null : new RegExp(group.matcher),

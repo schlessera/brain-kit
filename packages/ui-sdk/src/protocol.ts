@@ -2582,7 +2582,13 @@ export type MessageSource =
   | "voice-dictate"
   | "voice-conversation"
   | "voice-context"
-  | "handoff";
+  | "handoff"
+  /**
+   * Host-written (#5691): the late answer to a question whose turn ended
+   * while it waited, sent by the host as the next turn's message. A client
+   * never sends it; the host reads it as `typed` when one does.
+   */
+  | "ask_answer";
 
 export type VoiceMode = "idle" | "dictate" | "conversation";
 
@@ -3878,10 +3884,20 @@ export interface AskUserAnnotation {
  * Server → Client. The agent wants to ask the user 1-4 questions.
  * The client must reply with ClientAskUserResponse using the same requestId.
  */
-export interface ServerAskUserRequest extends SessionScoped {
+export interface ServerAskUserRequest extends SessionScoped, AskAwaiting {
   type: "ask_user_request";
   requestId: string;
   questions: AskUserQuestion[];
+}
+
+/**
+ * On a re-sent ask request (additive, #5691): the question deferred its
+ * answer. Its turn ended or is ending, and the card stays answerable as
+ * "awaiting your answer": an answer sent to it starts the session's next
+ * turn. Absent on a question still waiting inside its turn.
+ */
+export interface AskAwaiting {
+  awaiting?: true;
 }
 
 /**
@@ -4024,7 +4040,7 @@ export interface AskUserListSpec {
  * answered in one card. Reply with ClientAskUserListResponse (or
  * ClientAskUserCancel to dismiss) using the same requestId.
  */
-export interface ServerAskUserListRequest extends SessionScoped, AskUserListSpec {
+export interface ServerAskUserListRequest extends SessionScoped, AskUserListSpec, AskAwaiting {
   type: "ask_user_list_request";
   requestId: string;
 }
@@ -4058,7 +4074,7 @@ export interface AskUserRankSpec {
   cutoff?: number;
 }
 /** Reply with ClientAskUserRankResponse, or dismiss with ClientAskUserCancel. */
-export interface ServerAskUserRankRequest extends SessionScoped, AskUserRankSpec {
+export interface ServerAskUserRankRequest extends SessionScoped, AskUserRankSpec, AskAwaiting {
   type: "ask_user_rank_request";
   requestId: string;
 }
@@ -5608,7 +5624,7 @@ export type {
   AskUserFormScaleAnswer,
   AskUserFormRankAnswer,
 } from "./tool-contracts/form.js";
-export interface ServerAskUserFormRequest extends SessionScoped, AskUserFormSpec {
+export interface ServerAskUserFormRequest extends SessionScoped, AskUserFormSpec, AskAwaiting {
   type: "ask_user_form_request";
   requestId: string;
 }

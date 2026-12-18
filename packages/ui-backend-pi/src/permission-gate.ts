@@ -270,6 +270,10 @@ export function createPermissionGate(options: PermissionGateOptions): InlineExte
       async function admit(event: ToolCallEvent): Promise<ToolCallEventResult | undefined> {
         if (turn.signal?.aborted)
           return { block: true, reason: "Turn cancelled before tool admission." };
+        // A question of this turn deferred its answer: nothing more runs, and
+        // a batch of such refusals ends the turn (#5691).
+        const deferred = turn.askDeferral?.refusal(event.toolCallId);
+        if (deferred) return deferred;
         if (isCompletedAutonomousToolCall(turn.autonomous, event.toolName, event.input))
           return {
             block: true,

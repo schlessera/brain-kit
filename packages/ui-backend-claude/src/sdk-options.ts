@@ -1,3 +1,4 @@
+import { addAskDeferralBackstop, createAskDeferral, type AskDeferral } from "./ask-deferral.js";
 import { createBridgedTurnReservation } from "./brain-tool-reservation.js";
 import { createBrainToolForwarder, startBrainToolWorker } from "./brain-tool-forwarder.js";
 import { HOST_UNUSED_BUILTINS, retainSessionRequestShape } from "./session-request-shape.js";
@@ -987,6 +988,9 @@ function assembleClaudeSdkTurn(
       // Only a session that lists the card may auto-allow it (#5703).
       !(!secretTools && name === secretToolName),
   );
+  // An unanswered question ends an interactive turn (#5691): the model stops,
+  // guarded and backstopped by hooks. Voice keeps the blocking ask.
+  const askDeferral = !req.autonomous && req.posture !== "voice" ? createAskDeferral() : undefined;
   const sdkOptions: Options = {
     ...(req.autonomous ? { persistSession: false } : {}),
     // Only the server's own MCP server; no project .mcp.json, user or plugin
@@ -1039,6 +1043,7 @@ function assembleClaudeSdkTurn(
       workerTmpMounts: () => worker.tmpMounts(),
       maintenance: backend.maintenance,
       log,
+      ...(askDeferral ? { askDeferralGuard: askDeferral.hooks.preToolUse } : {}),
     }),
   };
 
@@ -1105,11 +1110,12 @@ function assembleClaudeSdkTurn(
   // handler. The mandatory hook refuses unavailable calls; fallback tool
   // bodies also return model-readable errors instead of acquiring authority.
   let assembledTools: unknown[] | undefined;
+  if (askDeferral) addAskDeferralBackstop(sdkOptions, askDeferral);
   sdkOptions.mcpServers = {
     "brain-ui": turnMcpServer(
       backend,
       req,
-      roster,
+      askDeferral ? deferrableAsks(roster, askDeferral) : roster,
       turnTemp,
       calendarTools,
       secretTools,
@@ -1340,6 +1346,21 @@ function addStateRoomWarning(
         ],
       },
     ],
+  };
+}
+
+/** The roster's ask handlers, each asking with its deferrability (#5691). */
+function deferrableAsks(roster: ClaudeToolRoster, deferral: AskDeferral): ClaudeToolRoster {
+  const { askUser, askUserList, askUserRank, askUserForm } = roster;
+  return {
+    ...roster,
+    askUser: askUser && ((id, questions) => deferral.ask(id, (o) => askUser(id, questions, o))),
+    askUserList:
+      askUserList && ((id, request) => deferral.ask(id, (o) => askUserList(id, request, o))),
+    askUserRank:
+      askUserRank && ((id, request) => deferral.ask(id, (o) => askUserRank(id, request, o))),
+    askUserForm:
+      askUserForm && ((id, request) => deferral.ask(id, (o) => askUserForm(id, request, o))),
   };
 }
 

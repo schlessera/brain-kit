@@ -785,7 +785,7 @@ describe("activity stream over the ws path", () => {
     const s = setup(async ({ bridge }) => {
       bridge.emit({ type: "session_info", sessionId: "sess-ask-user", isNew: true });
       answers = (
-        await bridge.askUser!("ask-1", [
+        (await bridge.askUser!("ask-1", [
           {
             question: "Continue?",
             header: "Continue",
@@ -795,7 +795,7 @@ describe("activity stream over the ws path", () => {
               { label: "No", description: "Stop here." },
             ],
           },
-        ])
+        ])) as { answers: Record<string, string> }
       ).answers;
       bridge.emit({
         type: "result",

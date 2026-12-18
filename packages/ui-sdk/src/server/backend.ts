@@ -249,6 +249,26 @@ export interface AskUserRankResult {
   unchanged: boolean;
 }
 
+/**
+ * What an ask resolves with when its grace window passed unanswered (#5691).
+ * The question stays open as an awaiting card, and its answer arrives as the
+ * session's next user message instead of in this turn.
+ */
+export interface AskDeferredResult {
+  deferred: true;
+}
+
+/** How one ask may be answered (#5691). */
+export interface AskOptions {
+  /**
+   * The backend can end this turn when the ask defers: the host may resolve
+   * the ask with {@link AskDeferredResult} once its grace window passes.
+   * Absent or false keeps the ask waiting for its answer within the turn, as a
+   * subagent's ask and a backend that cannot end its turn must.
+   */
+  deferrable?: boolean;
+}
+
 export interface LocationFix {
   coords: GeoCoords;
   /** Epoch millis when the fix was taken. */
@@ -480,16 +500,36 @@ export interface BackendBridge {
     discard(toolUseId: string, admission?: number): void;
     end(toolUseId: string): string | null;
   };
-  askUser?(requestId: string, questions: AskUserQuestion[]): Promise<AskUserResult>;
+  /**
+   * The four asks resolve with the answer, or, for a `deferrable` ask whose
+   * grace window passed, with {@link AskDeferredResult} (#5691).
+   */
+  askUser?(
+    requestId: string,
+    questions: AskUserQuestion[],
+    options?: AskOptions,
+  ): Promise<AskUserResult | AskDeferredResult>;
   /**
    * Ask the user to place every item of a list on one scale, in one card.
    * Resolves with the answers by item id; rejects on dismiss or cancel.
    */
-  askUserList?(requestId: string, request: AskUserListSpec): Promise<AskUserListResult>;
+  askUserList?(
+    requestId: string,
+    request: AskUserListSpec,
+    options?: AskOptions,
+  ): Promise<AskUserListResult | AskDeferredResult>;
   /** Complete id order; rejects on dismiss or cancel. */
-  askUserRank?(requestId: string, request: AskUserRankSpec): Promise<AskUserRankResult>;
+  askUserRank?(
+    requestId: string,
+    request: AskUserRankSpec,
+    options?: AskOptions,
+  ): Promise<AskUserRankResult | AskDeferredResult>;
   /** Conditional form, with host-owned configurable bounds. */
-  askUserForm?(requestId: string, request: AskUserFormSpec): Promise<AskUserFormResult>;
+  askUserForm?(
+    requestId: string,
+    request: AskUserFormSpec,
+    options?: AskOptions,
+  ): Promise<AskUserFormResult | AskDeferredResult>;
   askUserFormLimits?: AskUserFormLimits;
   getLocation?(options?: GeoRequestOptions): Promise<LocationFix>;
   /**

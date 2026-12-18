@@ -5,6 +5,7 @@ import {
   ASK_USER_RANK_INPUT_SCHEMA,
   ASK_USER_RANK_TOOL_NAME as SHARED_TOOL_NAME,
   type AskUserRankResult,
+  type AskDeferredResult,
   type BackendBridge,
 } from "@schlessera/brain-ui-sdk/server";
 import { BRIDGE_TOOL_POSTURE, handleAskUserRank } from "@schlessera/brain-ui-sdk/server";
@@ -14,7 +15,7 @@ import { askRequestId } from "./tool-use-id.js";
 export type AskUserRankHandler = (
   requestId: string,
   request: AskUserRankSpec,
-) => Promise<AskUserRankResult>;
+) => Promise<AskUserRankResult | AskDeferredResult>;
 
 /**
  * `ask_user_rank`: one order of preference over a list of items, answered in one card

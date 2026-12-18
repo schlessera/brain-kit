@@ -98,9 +98,14 @@ export function DeliveredExchangeShell({
         keep({ kind: "ask_user_form", answers, visibleNodes })
     : onAskUserFormSubmit;
   const cancel = ended ? () => setEndedDismissed(true) : onAskUserCancel;
+  // A deferred question awaits its answer after its turn ended (#5691): its
+  // Submit answers the request, and the answer starts the next turn.
+  const awaiting = exchange.awaiting === true && !ended && !delivery;
   const endedPrompt = ended
     ? `The turn ${endedBy} before you answered · Submit keeps your answer here to send as a new message`
-    : undefined;
+    : awaiting
+      ? `Waiting for your answer · ${root.config.assistantName} continues when you send it`
+      : undefined;
   const lapsedNote = exchange.terminal ? `no longer waiting · the turn ${endedBy}` : undefined;
   const shown = delivery && delivery.state !== "saving" && !isRefusedAdmission(delivery.state);
   const base = ended ? { ...exchange, cancelled: undefined } : exchange;
@@ -181,6 +186,7 @@ export function DeliveredExchangeShell({
     <div
       data-ask-waiting={waiting && cardReady ? "" : undefined}
       data-ask-ended={ended ? "" : undefined}
+      data-ask-awaiting={awaiting ? "" : undefined}
     >
       {card}
       {delivery ? (

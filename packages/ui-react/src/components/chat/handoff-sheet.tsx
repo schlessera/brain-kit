@@ -679,6 +679,8 @@ function HandoffReview({
         ...(retry ? { retryOfTurnId: retry.failedTurnId } : {}),
       },
     });
+    // A question the source still awaits does not move with it (#5691): its card ends there.
+    if (sent !== false) root.stores.chat.getState().endAwaitingQuestions(sourceSessionId);
     if (sent === false) store.setPhase({ kind: "uncertain" });
   }
 

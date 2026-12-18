@@ -572,6 +572,7 @@ signatures (every public export and the types it is made of)
         defaultConversationProviderId?: string;
         labeller?: LabellerOptions;
         turnTimeoutMs?: number;
+        askGraceMs?: number;
         registry?: BackendRegistry;
         observability?: Observability;
     }
@@ -3194,6 +3195,7 @@ signatures (every public export and the types it is made of)
         readonly registry: BackendRegistry;
         appName: string;
         turnTimeoutMs: number;
+        askGraceMs: number;
         maxConcurrentSessions: () => number;
         readonly observability: Observability;
         readonly isPrincipalAuthorized: (principalId: string) => boolean;
@@ -3217,6 +3219,7 @@ signatures (every public export and the types it is made of)
         scratchPrune?: () => Promise<void>;
         appName?: string;
         turnTimeoutMs?: number;
+        askGraceMs?: number;
         maxConcurrentSessions?: () => number;
         observability?: Observability;
         wsRate?: {

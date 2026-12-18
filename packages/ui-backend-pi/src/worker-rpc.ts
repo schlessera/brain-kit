@@ -286,6 +286,10 @@ async function permission(
     live,
   } = context;
   admitTool(msg.toolName);
+  // A question of this turn deferred its answer (#5691): nothing outside its
+  // batch runs, and a batch of such refusals ends the worker's turn.
+  const deferred = turnContext.askDeferral?.refusal(msg.toolCallId);
+  if (deferred) return { behavior: "deny", message: deferred.reason, terminate: true };
   if (isCompletedAutonomousToolCall(turnContext.autonomous, msg.toolName, msg.input)) {
     return {
       behavior: "deny",

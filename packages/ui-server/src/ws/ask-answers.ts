@@ -22,9 +22,18 @@ import {
   type ClientAskUserResponse,
   type ServerAskAnswerReceipt,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { askAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { askAnswerBody, type DeferredAnswer } from "@schlessera/brain-ui-sdk/server";
 import type { WSContext } from "./clients.js";
 import type { WsHost } from "./host.js";
-import type { AskKind, PendingAsk, TurnCoordinator } from "./turns.js";
+import { handleChatMessage } from "./run-session.js";
+import type {
+  AskKind,
+  AuthorizationContext,
+  AwaitingAsk,
+  PendingAsk,
+  TurnCoordinator,
+} from "./turns.js";
 
 type AskAnswer =
   | ClientAskUserResponse
@@ -90,12 +99,13 @@ function sendReceipt(
  * sender. `principalId` is the connection's; `requireEcho` is ignored for a
  * receipt-carrying answer, which must always name its turn.
  */
-export function handleAskAnswer(
+export async function handleAskAnswer(
   host: WsHost,
   ws: WSContext,
   msg: AskAnswer,
-  principalId: string,
-): void {
+  authorization: AuthorizationContext,
+): Promise<void> {
+  const { principalId } = authorization;
   const { coordinator } = host;
   if (!msg.submissionId) {
     host.reportDroppedFrame("ask_answer_without_receipt", msg.type);
@@ -112,6 +122,11 @@ export function handleAskAnswer(
   const submissionId = msg.submissionId;
   const pending = findPendingAsk(coordinator, msg.requestId);
   if (!pending) {
+    const awaiting = coordinator.awaitingAsk(msg.requestId);
+    if (awaiting) {
+      await answerAwaiting(host, ws, msg, submissionId, awaiting, authorization);
+      return;
+    }
     sendReceipt(
       host,
       ws,
@@ -164,6 +179,87 @@ export function handleAskAnswer(
   sendReceipt(host, ws, msg.requestId, submissionId, { state: "accepted", ...scope });
 }
 
+/** The deferred ask and this answer, when the answer's shape is the ask's kind. */
+function deferredAnswer(ask: PendingAsk, msg: AskAnswer): DeferredAnswer | undefined {
+  if (ask.kind === "ask_user" && msg.type === "ask_user_response")
+    return {
+      kind: ask.kind,
+      questions: ask.entry.questions,
+      result: {
+        answers: msg.answers,
+        ...(msg.annotations ? { annotations: msg.annotations } : {}),
+      },
+    };
+  if (ask.kind === "ask_user_list" && msg.type === "ask_user_list_response")
+    return {
+      kind: ask.kind,
+      request: ask.entry.request,
+      result: { answers: msg.answers, ...(msg.notes ? { notes: msg.notes } : {}) },
+    };
+  if (ask.kind === "ask_user_rank" && msg.type === "ask_user_rank_response")
+    return {
+      kind: ask.kind,
+      request: ask.entry.request,
+      result: { order: msg.order, unchanged: msg.unchanged },
+    };
+  if (ask.kind === "ask_user_form" && msg.type === "ask_user_form_response")
+    return { kind: ask.kind, request: ask.entry.request, result: { answers: msg.answers } };
+  return undefined;
+}
+
+/**
+ * The late answer to a question that deferred it (#5691): checked against the
+ * question exactly as an in-window answer is, settled at most once, and sent
+ * as the chat's next message through the composer's ordinary admission, as
+ * the answering account. The message carries the request id and the answers
+ * keyed by question position, item or node id, never the question's text.
+ */
+async function answerAwaiting(
+  host: WsHost,
+  ws: WSContext,
+  msg: AskAnswer,
+  submissionId: string,
+  awaiting: AwaitingAsk,
+  authorization: AuthorizationContext,
+): Promise<void> {
+  const { principalId } = authorization;
+  if (!inAudience(host, awaiting.turnPrincipalId, principalId)) {
+    sendReceipt(host, ws, msg.requestId, submissionId, NOT_RECOGNIZED);
+    return;
+  }
+  const scope = { sessionId: awaiting.sessionId, turnId: awaiting.turnId };
+  const answer =
+    msg.turnId === awaiting.turnId &&
+    (msg.sessionId === undefined || msg.sessionId === awaiting.sessionId)
+      ? deferredAnswer(awaiting.ask, msg)
+      : undefined;
+  let text: string | undefined;
+  try {
+    text = answer && askAnswerMessage(msg.requestId, askAnswerBody(answer));
+  } catch {
+    text = undefined;
+  }
+  // A stale turn, another chat, another kind or an answer the question cannot
+  // hold settles nothing: the question keeps waiting for one that matches.
+  if (!text) {
+    sendReceipt(host, ws, msg.requestId, submissionId, {
+      state: "closed",
+      reason: "refused",
+      ...scope,
+    });
+    return;
+  }
+  host.coordinator.acceptAwaitingAsk(awaiting, { submissionId, principalId });
+  sendReceipt(host, ws, msg.requestId, submissionId, { state: "accepted", ...scope });
+  await handleChatMessage(host, ws, {
+    authorization,
+    text,
+    sessionId: awaiting.sessionId,
+    attachments: [],
+    source: "ask_answer",
+  });
+}
+
 /** Answer `ask_answer_status` without settling anything. */
 export function handleAskAnswerStatus(
   host: WsHost,
@@ -173,6 +269,21 @@ export function handleAskAnswerStatus(
 ): void {
   const pending = findPendingAsk(host.coordinator, msg.requestId);
   if (!pending) {
+    // A question that deferred its answer still takes one (#5691).
+    const awaiting = host.coordinator.awaitingAsk(msg.requestId);
+    if (awaiting && inAudience(host, awaiting.turnPrincipalId, principalId)) {
+      const scope = { sessionId: awaiting.sessionId, turnId: awaiting.turnId };
+      sendReceipt(
+        host,
+        ws,
+        msg.requestId,
+        msg.submissionId,
+        msg.sessionId !== undefined && msg.sessionId !== awaiting.sessionId
+          ? { state: "closed", reason: "refused", ...scope }
+          : { state: "pending", ...scope },
+      );
+      return;
+    }
     sendReceipt(
       host,
       ws,

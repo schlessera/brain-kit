@@ -58,6 +58,7 @@ export "." (./src/index.ts)
   type ApprovalChannel
   type ApprovalDisplay
   type AskAnswerBinding
+  type AskAwaiting
   type AskUserAnnotation
   type AskUserFormAnswer
   type AskUserFormAnswers
@@ -634,6 +635,12 @@ export "./client" (./src/client/index.ts)
   APPROVAL_RESEND_CAPABILITY
   APPROVAL_UPDATES_CAPABILITY
   ASK_ANSWER_UPDATE_REQUIRED
+  ASK_DEFERRAL_DESCRIPTION
+  ASK_DEFERRED_GUARD_REASON
+  ASK_DEFERRED_MESSAGE
+  ASK_DEFERRED_PAYLOAD
+  ASK_DEFERRED_STOP_REASON
+  ASK_GRACE_WINDOW_MS
   ASK_RECEIPTS_CAPABILITY
   ASK_USER_CONTRACT
   ASK_USER_DESCRIPTION
@@ -714,7 +721,11 @@ export "./client" (./src/client/index.ts)
   type ApprovalChannel
   type ApprovalDisplay
   type AskAnswerBinding
+  type AskAnswerBody
+  type AskAwaiting
+  type AskDeferredPayload
   type AskUserAnnotation
+  type AskUserAnswerBody
   type AskUserFormAnswer
   type AskUserFormAnswers
   type AskUserFormInput
@@ -1674,6 +1685,8 @@ export "./client" (./src/client/index.ts)
   type WorkerLimitsStatus
   apifyOperationOf
   approximateTokens
+  askAnswerMessage
+  askUserAnswerKey
   bridgeContractForToolName
   composeHandoffText
   composeRetriedHandoffText
@@ -1690,6 +1703,8 @@ export "./client" (./src/client/index.ts)
   googleTrainingRecipientKey
   hostStopFromOutcomeDetail
   hostStopOutcomeDetail
+  isAskDeferredOutput
+  isAskDeferredPayload
   isBillingMode
   isExactHttpsOrigin
   isFailureOutcome
@@ -1710,6 +1725,7 @@ export "./client" (./src/client/index.ts)
   longChatIdle
   longChatNotice
   longChatStep
+  parseAskAnswerMessage
   parseGithubRepository
   parseGoogleAllowListEntry
   parseHandoffText
@@ -1872,6 +1888,8 @@ export "./internal/backend" (./src/server/backend.ts)
   type ActivityQuery
   type ActivityQueryResult
   type AgentBackend
+  type AskDeferredResult
+  type AskOptions
   type AskUserFormResult
   type AskUserListResult
   type AskUserRankResult
@@ -2083,6 +2101,7 @@ export "./protocol" (./src/protocol.ts)
   type ApprovalChannel
   type ApprovalDisplay
   type AskAnswerBinding
+  type AskAwaiting
   type AskUserAnnotation
   type AskUserFormAnswer
   type AskUserFormAnswers
@@ -2893,6 +2912,12 @@ export "./server" (./src/server/index.ts)
   APPROVAL_RESEND_CAPABILITY
   APPROVAL_UPDATES_CAPABILITY
   ASK_ANSWER_UPDATE_REQUIRED
+  ASK_DEFERRAL_DESCRIPTION
+  ASK_DEFERRED_GUARD_REASON
+  ASK_DEFERRED_MESSAGE
+  ASK_DEFERRED_PAYLOAD
+  ASK_DEFERRED_STOP_REASON
+  ASK_GRACE_WINDOW_MS
   ASK_RECEIPTS_CAPABILITY
   ASK_USER_CONTRACT
   ASK_USER_DESCRIPTION
@@ -2978,7 +3003,13 @@ export "./server" (./src/server/index.ts)
   type ApprovalChannel
   type ApprovalDisplay
   type AskAnswerBinding
+  type AskAnswerBody
+  type AskAwaiting
+  type AskDeferredPayload
+  type AskDeferredResult
+  type AskOptions
   type AskUserAnnotation
+  type AskUserAnswerBody
   type AskUserFormAnswer
   type AskUserFormAnswers
   type AskUserFormInput
@@ -3228,6 +3259,7 @@ export "./server" (./src/server/index.ts)
   DEFAULT_CONFIRM_BASH_PATTERNS
   DOWNSCALE_MAX_EDGE
   DRAFT_PREVIEW_CHARS
+  type DeferredAnswer
   type DialogueEvidence
   type DialoguePage
   type DialogueRecord
@@ -4061,6 +4093,9 @@ export "./server" (./src/server/index.ts)
   admitToolDispatch
   apifyOperationOf
   approximateTokens
+  askAnswerBody
+  askAnswerMessage
+  askUserAnswerKey
   assertLiveConversationProvider
   assertLiveConversationSession
   assertLoadedSdk
@@ -4124,6 +4159,8 @@ export "./server" (./src/server/index.ts)
   hostRefusalMessage
   hostStopFromOutcomeDetail
   hostStopOutcomeDetail
+  isAskDeferredOutput
+  isAskDeferredPayload
   isBillingMode
   isCompletedAutonomousToolCall
   isExactHttpsOrigin
@@ -4147,6 +4184,7 @@ export "./server" (./src/server/index.ts)
   longChatIdle
   longChatNotice
   longChatStep
+  parseAskAnswerMessage
   parseGithubRepository
   parseGoogleAllowListEntry
   parseHandoffText
@@ -4251,6 +4289,12 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   APIFY_OPERATIONS
   APIFY_TOOL_CONTRACTS
   APIFY_TOOL_NAMES
+  ASK_DEFERRAL_DESCRIPTION
+  ASK_DEFERRED_GUARD_REASON
+  ASK_DEFERRED_MESSAGE
+  ASK_DEFERRED_PAYLOAD
+  ASK_DEFERRED_STOP_REASON
+  ASK_GRACE_WINDOW_MS
   ASK_USER_CONTRACT
   ASK_USER_DESCRIPTION
   ASK_USER_FORM_CONTRACT
@@ -4282,6 +4326,9 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   type ApifyToolCall
   type ApifyToolName
   type ApifyToolResult
+  type AskAnswerBody
+  type AskDeferredPayload
+  type AskUserAnswerBody
   type AskUserFormAnswer
   type AskUserFormAnswers
   type AskUserFormInput
@@ -4684,6 +4731,8 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   type WebToolParse
   type WebToolProvider
   apifyOperationOf
+  askAnswerMessage
+  askUserAnswerKey
   bridgeContractForToolName
   defineToolComponentContract
   defineToolContract
@@ -4692,6 +4741,8 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   githubSearchUrl
   googleSessionContracts
   googleTrainingRecipientKey
+  isAskDeferredOutput
+  isAskDeferredPayload
   isExactHttpsOrigin
   isGithubDetailPart
   isGithubRepositoryName
@@ -4702,6 +4753,7 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   isGoogleToolName
   isMixedCalendarFreeBusy
   isWebToolName
+  parseAskAnswerMessage
   parseGithubRepository
   parseGoogleAllowListEntry
   parseToolPayload
@@ -4747,6 +4799,18 @@ signatures (every public export and the types it is made of)
     const APPROVAL_UPDATES_CAPABILITY: "approvalUpdates";
   ASK_ANSWER_UPDATE_REQUIRED (packages/ui-sdk/src/protocol.ts)
     const ASK_ANSWER_UPDATE_REQUIRED: "ASK_ANSWER_UPDATE_REQUIRED";
+  ASK_DEFERRAL_DESCRIPTION (packages/ui-sdk/src/tool-contracts/ask-deferral.ts)
+    const ASK_DEFERRAL_DESCRIPTION: "If the user does not answer within about two minutes, the result is {\"deferred\":true,...} instead: end your turn at once, without calling another tool. Their answer then arrives as their next message, labelled with this call's id. Keep anything you will need after the answer outside turn temp.";
+  ASK_DEFERRED_GUARD_REASON (packages/ui-sdk/src/tool-contracts/ask-deferral.ts)
+    const ASK_DEFERRED_GUARD_REASON: "A question in this turn is waiting for the user's answer, so no further tool runs in this turn. End your turn now; the answer will arrive as the user's next message.";
+  ASK_DEFERRED_MESSAGE (packages/ui-sdk/src/tool-contracts/ask-deferral.ts)
+    const ASK_DEFERRED_MESSAGE: "The question is shown to the user, who has not answered yet. Their answer will arrive as their next message, labelled with this tool call's id. End your turn now: do not call another tool.";
+  ASK_DEFERRED_PAYLOAD (packages/ui-sdk/src/tool-contracts/ask-deferral.ts)
+    const ASK_DEFERRED_PAYLOAD: Readonly<AskDeferredPayload>;
+  ASK_DEFERRED_STOP_REASON (packages/ui-sdk/src/tool-contracts/ask-deferral.ts)
+    const ASK_DEFERRED_STOP_REASON: "The turn ended because a question is waiting for the user's answer.";
+  ASK_GRACE_WINDOW_MS (packages/ui-sdk/src/tool-contracts/ask-deferral.ts)
+    const ASK_GRACE_WINDOW_MS: 120000;
   ASK_RECEIPTS_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const ASK_RECEIPTS_CAPABILITY: "askReceipts";
   ASK_USER_CONTRACT (packages/ui-sdk/src/tool-contracts/bridge.ts)
@@ -4881,7 +4945,7 @@ signatures (every public export and the types it is made of)
         visibleNodes: z.ZodArray<z.ZodString>;
     }, z.core.$loose>>;
   ASK_USER_FORM_DESCRIPTION (packages/ui-sdk/src/tool-contracts/form.ts)
-    const ASK_USER_FORM_DESCRIPTION: "Ask related conditional questions in one editable card. Supply a flat nodes list of single, multi, scale, rank or short text questions. showIf references only an earlier single/multi node and matches its offered option labels. Hidden answers never appear in the result; visibleNodes distinguishes skipped from hidden. Host defaults: depth 3, 12 nodes, 8 options (configurable). Scale: 1-30 items, 2-8 options; rank: 2-15 items. For independent questions use ask_user; for one list use ask_user_list or ask_user_rank. Never use this for permission prompts.";
+    const ASK_USER_FORM_DESCRIPTION: string;
   ASK_USER_FORM_INPUT_SCHEMA (packages/ui-sdk/src/tool-contracts/form.ts)
     const ASK_USER_FORM_INPUT_SCHEMA: z.ZodObject<{
         nodes: z.ZodArray<z.ZodDiscriminatedUnion<[z.ZodObject<{
@@ -5821,10 +5885,49 @@ signatures (every public export and the types it is made of)
         submissionId?: string;
         sessionId?: string;
     }
+  AskAnswerBody (packages/ui-sdk/src/tool-contracts/ask-deferral.ts)
+    export type AskAnswerBody = ({
+        kind: "ask_user";
+    } & AskUserAnswerBody) | {
+        kind: "ask_user_list";
+        answers: Record<string, string>;
+        skipped: string[];
+        notes?: Record<string, string>;
+    } | {
+        kind: "ask_user_rank";
+        order: string[];
+        unchanged: boolean;
+    } | {
+        kind: "ask_user_form";
+        answers: AskUserFormAnswers;
+        visibleNodes: string[];
+    };
+  AskAwaiting (packages/ui-sdk/src/protocol.ts)
+    export interface AskAwaiting {
+        awaiting?: true;
+    }
+  AskDeferredPayload (packages/ui-sdk/src/tool-contracts/ask-deferral.ts)
+    export interface AskDeferredPayload {
+        deferred: true;
+        message: string;
+    }
+  AskDeferredResult (packages/ui-sdk/src/server/backend.ts)
+    export interface AskDeferredResult {
+        deferred: true;
+    }
+  AskOptions (packages/ui-sdk/src/server/backend.ts)
+    export interface AskOptions {
+        deferrable?: boolean;
+    }
   AskUserAnnotation (packages/ui-sdk/src/protocol.ts)
     export interface AskUserAnnotation {
         preview?: string;
         notes?: string;
+    }
+  AskUserAnswerBody (packages/ui-sdk/src/tool-contracts/ask-deferral.ts)
+    export interface AskUserAnswerBody {
+        answers: Record<string, string>;
+        notes?: Record<string, string>;
     }
   AskUserFormAnswer (packages/ui-sdk/src/tool-contracts/form.ts)
     export type AskUserFormAnswer = AskUserFormSingleAnswer | AskUserFormMultiAnswer | AskUserFormScaleAnswer | AskUserFormRankAnswer | string;
@@ -7675,10 +7778,10 @@ signatures (every public export and the types it is made of)
         emit(msg: ServerMessage): void;
         checkpointPermission?(req: PermissionRequest): void;
         requestPermission(req: PermissionRequest): Promise<PermissionDecision>;
-        askUser?(requestId: string, questions: AskUserQuestion[]): Promise<AskUserResult>;
-        askUserList?(requestId: string, request: AskUserListSpec): Promise<AskUserListResult>;
-        askUserRank?(requestId: string, request: AskUserRankSpec): Promise<AskUserRankResult>;
-        askUserForm?(requestId: string, request: AskUserFormSpec): Promise<AskUserFormResult>;
+        askUser?(requestId: string, questions: AskUserQuestion[], options?: AskOptions): Promise<AskUserResult | AskDeferredResult>;
+        askUserList?(requestId: string, request: AskUserListSpec, options?: AskOptions): Promise<AskUserListResult | AskDeferredResult>;
+        askUserRank?(requestId: string, request: AskUserRankSpec, options?: AskOptions): Promise<AskUserRankResult | AskDeferredResult>;
+        askUserForm?(requestId: string, request: AskUserFormSpec, options?: AskOptions): Promise<AskUserFormResult | AskDeferredResult>;
         askUserFormLimits?: AskUserFormLimits;
         getLocation?(options?: GeoRequestOptions): Promise<LocationFix>;
         requestMask?(imagePath: string, instruction?: string): Promise<Uint8Array>;
@@ -9451,6 +9554,24 @@ signatures (every public export and the types it is made of)
     const DOWNSCALE_MAX_EDGE: 1568;
   DRAFT_PREVIEW_CHARS (packages/ui-sdk/src/protocol.ts)
     const DRAFT_PREVIEW_CHARS: 200;
+  DeferredAnswer (packages/ui-sdk/src/server/bridge-tools/ask-answer.ts)
+    export type DeferredAnswer = {
+        kind: "ask_user";
+        questions: AskUserQuestion[];
+        result: AskUserResult;
+    } | {
+        kind: "ask_user_list";
+        request: AskUserListSpec;
+        result: AskUserListResult;
+    } | {
+        kind: "ask_user_rank";
+        request: AskUserRankSpec;
+        result: AskUserRankResult;
+    } | {
+        kind: "ask_user_form";
+        request: AskUserFormSpec;
+        result: AskUserFormResult;
+    };
   DialogueEvidence (packages/ui-sdk/src/protocol.ts)
     export type DialogueEvidence = {
         kind: "voice";
@@ -17159,7 +17280,7 @@ signatures (every public export and the types it is made of)
         toolIndex: number;
     };
   MessageSource (packages/ui-sdk/src/protocol.ts)
-    export type MessageSource = "typed" | "voice-dictate" | "voice-conversation" | "voice-context" | "handoff";
+    export type MessageSource = "typed" | "voice-dictate" | "voice-conversation" | "voice-context" | "handoff" | "ask_answer";
   ModelCatalogEntry (packages/ui-sdk/src/protocol.ts)
     export interface ModelCatalogEntry extends ProviderInfo {
         hidden: boolean;
@@ -19803,22 +19924,22 @@ signatures (every public export and the types it is made of)
         reason?: "ended" | "cancelled" | "answered_elsewhere" | "not_recognized" | "refused";
     }
   ServerAskUserFormRequest (packages/ui-sdk/src/protocol.ts)
-    export interface ServerAskUserFormRequest extends SessionScoped, AskUserFormSpec {
+    export interface ServerAskUserFormRequest extends SessionScoped, AskUserFormSpec, AskAwaiting {
         type: "ask_user_form_request";
         requestId: string;
     }
   ServerAskUserListRequest (packages/ui-sdk/src/protocol.ts)
-    export interface ServerAskUserListRequest extends SessionScoped, AskUserListSpec {
+    export interface ServerAskUserListRequest extends SessionScoped, AskUserListSpec, AskAwaiting {
         type: "ask_user_list_request";
         requestId: string;
     }
   ServerAskUserRankRequest (packages/ui-sdk/src/protocol.ts)
-    export interface ServerAskUserRankRequest extends SessionScoped, AskUserRankSpec {
+    export interface ServerAskUserRankRequest extends SessionScoped, AskUserRankSpec, AskAwaiting {
         type: "ask_user_rank_request";
         requestId: string;
     }
   ServerAskUserRequest (packages/ui-sdk/src/protocol.ts)
-    export interface ServerAskUserRequest extends SessionScoped {
+    export interface ServerAskUserRequest extends SessionScoped, AskAwaiting {
         type: "ask_user_request";
         requestId: string;
         questions: AskUserQuestion[];
@@ -21971,6 +22092,12 @@ signatures (every public export and the types it is made of)
     const approvalDisplaySchema: z.ZodType<ApprovalDisplay>;
   approximateTokens (packages/ui-sdk/src/long-chat.ts)
     export function approximateTokens(tokens: number): string;
+  askAnswerBody (packages/ui-sdk/src/server/bridge-tools/ask-answer.ts)
+    export function askAnswerBody(answer: DeferredAnswer): AskAnswerBody;
+  askAnswerMessage (packages/ui-sdk/src/tool-contracts/ask-deferral.ts)
+    export function askAnswerMessage(requestId: string, body: AskAnswerBody): string;
+  askUserAnswerKey (packages/ui-sdk/src/tool-contracts/ask-deferral.ts)
+    export function askUserAnswerKey(index: number): string;
   assertLiveConversationProvider (packages/ui-sdk/src/server/conversation.ts)
     export function assertLiveConversationProvider(provider: LiveConversationProvider): void;
   assertLiveConversationSession (packages/ui-sdk/src/server/conversation.ts)
@@ -22352,12 +22479,28 @@ signatures (every public export and the types it is made of)
     }>;
   handleAskUser (packages/ui-sdk/src/server/bridge-tools/ask-user.ts)
     export function handleAskUser(input: AskUserInput, bridge: BackendBridge, requestId?: string): Promise<AskUserPayload>;
+  handleAskUser (packages/ui-sdk/src/server/bridge-tools/ask-user.ts)
+    export function handleAskUser(input: AskUserInput, bridge: BackendBridge, requestId: string | undefined, options: AskOptions | undefined): Promise<AskUserPayload | AskDeferredPayload>;
+  handleAskUser (packages/ui-sdk/src/server/bridge-tools/ask-user.ts)
+    export function handleAskUser(input: AskUserInput, bridge: BackendBridge, requestId?: string, options?: AskOptions): Promise<AskUserPayload | AskDeferredPayload>;
   handleAskUserForm (packages/ui-sdk/src/server/bridge-tools/ask-user-form.ts)
     export function handleAskUserForm(input: AskUserFormInput, bridge: BackendBridge, requestId?: string): Promise<AskUserFormPayload>;
+  handleAskUserForm (packages/ui-sdk/src/server/bridge-tools/ask-user-form.ts)
+    export function handleAskUserForm(input: AskUserFormInput, bridge: BackendBridge, requestId: string | undefined, options: AskOptions | undefined): Promise<AskUserFormPayload | AskDeferredPayload>;
+  handleAskUserForm (packages/ui-sdk/src/server/bridge-tools/ask-user-form.ts)
+    export function handleAskUserForm(input: AskUserFormInput, bridge: BackendBridge, requestId?: string, options?: AskOptions): Promise<AskUserFormPayload | AskDeferredPayload>;
   handleAskUserList (packages/ui-sdk/src/server/bridge-tools/ask-user-list.ts)
     export function handleAskUserList(input: AskUserListInput, bridge: BackendBridge, requestId?: string): Promise<AskUserListPayload>;
+  handleAskUserList (packages/ui-sdk/src/server/bridge-tools/ask-user-list.ts)
+    export function handleAskUserList(input: AskUserListInput, bridge: BackendBridge, requestId: string | undefined, options: AskOptions | undefined): Promise<AskUserListPayload | AskDeferredPayload>;
+  handleAskUserList (packages/ui-sdk/src/server/bridge-tools/ask-user-list.ts)
+    export function handleAskUserList(input: AskUserListInput, bridge: BackendBridge, requestId?: string, options?: AskOptions): Promise<AskUserListPayload | AskDeferredPayload>;
   handleAskUserRank (packages/ui-sdk/src/server/bridge-tools/ask-user-rank.ts)
     export function handleAskUserRank(input: AskUserRankInput, bridge: BackendBridge, requestId?: string): Promise<AskUserRankPayload>;
+  handleAskUserRank (packages/ui-sdk/src/server/bridge-tools/ask-user-rank.ts)
+    export function handleAskUserRank(input: AskUserRankInput, bridge: BackendBridge, requestId: string | undefined, options: AskOptions | undefined): Promise<AskUserRankPayload | AskDeferredPayload>;
+  handleAskUserRank (packages/ui-sdk/src/server/bridge-tools/ask-user-rank.ts)
+    export function handleAskUserRank(input: AskUserRankInput, bridge: BackendBridge, requestId?: string, options?: AskOptions): Promise<AskUserRankPayload | AskDeferredPayload>;
   handleComputeTool (packages/ui-sdk/src/server/bridge-tools/compute.ts)
     export function handleComputeTool(name: ComputeToolName, input: unknown, bridge: Pick<BackendBridge, "compute">, toolUseId?: string): Promise<{
         text: string;
@@ -22477,6 +22620,10 @@ signatures (every public export and the types it is made of)
     const inboxViewSchema: z.ZodType<InboxView>;
   inboxWorkPayloadSchema (packages/ui-sdk/src/schemas.ts)
     const inboxWorkPayloadSchema: z.ZodType<InboxWorkPayload>;
+  isAskDeferredOutput (packages/ui-sdk/src/tool-contracts/ask-deferral.ts)
+    export function isAskDeferredOutput(output: string | undefined): boolean;
+  isAskDeferredPayload (packages/ui-sdk/src/tool-contracts/ask-deferral.ts)
+    export function isAskDeferredPayload(value: unknown): value is AskDeferredPayload;
   isBillingMode (packages/ui-sdk/src/protocol.ts)
     export function isBillingMode(v: unknown): v is BillingMode;
   isCompletedAutonomousToolCall (packages/ui-sdk/src/server/backend.ts)
@@ -22557,6 +22704,11 @@ signatures (every public export and the types it is made of)
     const networkRuleConfirmSchema: z.ZodType<NetworkRuleConfirm>;
   networkRuleReviewSchema (packages/ui-sdk/src/schemas.ts)
     const networkRuleReviewSchema: z.ZodType<NetworkRuleReview>;
+  parseAskAnswerMessage (packages/ui-sdk/src/tool-contracts/ask-deferral.ts)
+    export function parseAskAnswerMessage(text: string): {
+        requestId: string;
+        body: AskAnswerBody;
+    } | undefined;
   parseClientMessage (packages/ui-sdk/src/schemas-definitions.ts)
     export function parseClientMessage(raw: string | ArrayBufferView | ArrayBuffer): ParseFrameResult<ClientMessage>;
   parseGithubRepository (packages/ui-sdk/src/tool-contracts/github.ts)

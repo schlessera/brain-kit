@@ -457,7 +457,14 @@ export const clientHelloSchema = /* @__PURE__ */ lazySchema(() =>
 ) satisfies z.ZodType<ClientHello>;
 
 export const messageSourceSchema = /* @__PURE__ */ lazySchema(() =>
-  z.enum(["typed", "voice-dictate", "voice-conversation", "voice-context", "handoff"]),
+  z.enum([
+    "typed",
+    "voice-dictate",
+    "voice-conversation",
+    "voice-context",
+    "handoff",
+    "ask_answer",
+  ]),
 ) satisfies z.ZodType<MessageSource>;
 
 /**
@@ -2632,6 +2639,7 @@ export const serverSessionHistorySchema = /* @__PURE__ */ lazySchema(() =>
 export const serverAskUserRequestSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     type: z.literal("ask_user_request"),
+    awaiting: z.literal(true).optional().catch(undefined),
     requestId: z.string().max(MAX_ID_CHARS),
     questions: z.array(
       z.looseObject({
@@ -2654,6 +2662,7 @@ export const serverAskUserRequestSchema = /* @__PURE__ */ lazySchema(() =>
 export const serverAskUserListRequestSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     type: z.literal("ask_user_list_request"),
+    awaiting: z.literal(true).optional().catch(undefined),
     requestId: z.string().max(MAX_ID_CHARS),
     prompt: z.string(),
     scale: z.array(z.looseObject({ label: z.string(), description: z.string().optional() })),
@@ -2674,6 +2683,7 @@ export const serverAskUserListRequestSchema = /* @__PURE__ */ lazySchema(() =>
 export const serverAskUserFormRequestSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     type: z.literal("ask_user_form_request"),
+    awaiting: z.literal(true).optional().catch(undefined),
     requestId: id,
     prompt: ASK_USER_FORM_INPUT_SCHEMA.shape.prompt,
     // Validate the known shape while preserving every nested additive field.
@@ -2687,6 +2697,7 @@ export const serverAskUserFormRequestSchema = /* @__PURE__ */ lazySchema(() =>
 export const serverAskUserRankRequestSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     type: z.literal("ask_user_rank_request"),
+    awaiting: z.literal(true).optional().catch(undefined),
     requestId: id,
     prompt: z.string().min(1).max(300),
     items: z

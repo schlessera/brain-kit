@@ -56,7 +56,7 @@ function rankBackend() {
         providerId: "default",
       });
       try {
-        settled = { result: await req.bridge.askUserRank!("rank-1", SPEC) };
+        settled = { result: (await req.bridge.askUserRank!("rank-1", SPEC)) as AskUserRankResult };
       } catch (err) {
         settled = { error: err as Error };
       }

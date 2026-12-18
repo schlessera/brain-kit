@@ -146,7 +146,13 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       restoreIfNeeded: deps.restoration.restoreIfNeeded,
       markHistoryReplaced: deps.healing.markHistoryReplaced,
       retryReceipt: deps.retries.receipt,
-      answerReceipt: (msg) => deps.services.answers.receipt(msg),
+      answerReceipt: (msg) => {
+        // An answer to a question whose turn ended starts the next turn in
+        // its chat (#5691): the receipt names that chat, whichever is open.
+        if (msg.state === "accepted" && msg.sessionId)
+          root.stores.chat.getState().answeredAwaiting(msg.sessionId, msg.requestId);
+        deps.services.answers.receipt(msg);
+      },
       queueReport: deps.followUps.queueReport,
       conversation: deps.conversation.receive,
     };

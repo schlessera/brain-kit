@@ -490,6 +490,8 @@ export interface CreateAppOptions {
   labeller?: LabellerOptions;
   /** Per-turn timeout in ms (default 10 minutes). */
   turnTimeoutMs?: number;
+  /** How long a deferrable ask waits inside its turn before it defers (#5691); tests shorten it. */
+  askGraceMs?: number;
   /** Backend registry override (tests/embedders); default is built from config. */
   registry?: BackendRegistry;
   /**
@@ -2243,6 +2245,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       ...((options.turnTimeoutMs ?? config.turnTimeoutMs)
         ? { turnTimeoutMs: (options.turnTimeoutMs ?? config.turnTimeoutMs)! }
         : {}),
+      ...(options.askGraceMs !== undefined ? { askGraceMs: options.askGraceMs } : {}),
       maxConcurrentSessions: () => config.maxConcurrentSessions,
       askUserFormLimits: config.askUserFormLimits,
       wsRate: config.wsRate,

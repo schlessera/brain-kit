@@ -117,6 +117,7 @@ export type {
   AskUserFormSpec,
 } from "./form.js";
 
+export * from "./ask-deferral.js";
 export * from "./inbox.js";
 
 export * from "./reference.js";

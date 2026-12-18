@@ -56,6 +56,11 @@ export interface TurnContext {
    * from. Only a turn whose inference runs on the host relay has one.
    */
   relayRefusal?: import("./turn-failure.js").RelayRefusalClaim;
+  /**
+   * An interactive, non-voice turn's deferred-question state (#5691): its
+   * asks may defer, and a deferral ends the turn. Absent: asks block as before.
+   */
+  askDeferral?: import("./ask-deferral.js").PiAskDeferral;
 }
 
 export function createTurnContext(): TurnContext {
