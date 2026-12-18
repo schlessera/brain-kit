@@ -644,10 +644,16 @@ test("retained legacy policy wording and earlier taint facts stay byte-identical
   expect(exchanges.at(-1)!.raw, "SAFETY_REVIEW_NEVER_REWRITES_EARLIER_FACTS").toContain(
     "This session is tainted",
   );
-  expect(
-    JSON.stringify(newest(exchanges.at(-1)!)),
-    "SAFETY_REVIEW_CHANGES_ONLY_NEW_TAIL_FACTS",
-  ).not.toContain("This session is tainted");
+  // The new tail states the sandbox note's changed lines (#6506): the earlier
+  // taint line appears there once, only as withdrawn, never as current.
+  const tail = JSON.stringify(newest(exchanges.at(-1)!));
+  const withdrawn = tail.indexOf("Withdrawn, no longer applies:");
+  const added = tail.indexOf("Added or changed:");
+  const tainted = tail.indexOf("This session is tainted");
+  expect(withdrawn, "SAFETY_REVIEW_WITHDRAWS_TAINT").toBeGreaterThanOrEqual(0);
+  expect(tainted, "SAFETY_REVIEW_WITHDRAWS_TAINT").toBeGreaterThan(withdrawn);
+  expect(added < 0 || tainted < added, "SAFETY_REVIEW_CHANGES_ONLY_NEW_TAIL_FACTS").toBe(true);
+  expect(tail.split("This session is tainted").length, "SAFETY_REVIEW_TAINT_NAMED_ONCE").toBe(2);
 });
 
 test("workspace mode changes appear only in the new tail and preserve the provider prefix (#4295)", () => {

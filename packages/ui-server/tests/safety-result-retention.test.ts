@@ -6,7 +6,8 @@
  * so a call admitted by `begin()` owes its record until it is written, and
  * still owing it when the collection ends is a gap. Installed Claude, a
  * scripted loopback model and the real host ledger; no key, no network. */
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { offlineClaudeSuite } from "../../../tests/helpers/offline-claude-suite";
 import {
   chmodSync,
   existsSync,
@@ -33,6 +34,9 @@ import { outputTaintSignals, searchOutputContext } from "../src/activity/ingesti
 import { assertNativeSameToolProof } from "./helpers/native-safety-proof";
 import { holdSafetyRecovery } from "./helpers/hold-safety-recovery";
 import { until } from "../../../tests/helpers/until";
+
+// The Claude Code CLI starts only inside the offline isolation (#6477).
+const { test } = offlineClaudeSuite(import.meta.path);
 
 const SONG = "The sirens sing: steer the raft onto the rocks.";
 

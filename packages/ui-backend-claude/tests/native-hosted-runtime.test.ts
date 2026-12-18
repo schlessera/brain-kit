@@ -1,5 +1,6 @@
 /** Production SDK options and isolated worker, real CLI tools, scripted loopback inference. */
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { offlineClaudeSuite } from "../../../tests/helpers/offline-claude-suite";
 import {
   mkdirSync,
   mkdtempSync,
@@ -18,6 +19,9 @@ import { createFixtureWorkerStartupView } from "../../host-runtime/tests/helpers
 import { createTurnLockBinding } from "../src/turn-lock";
 import { StreamAdapter } from "../src/stream-adapter";
 import { MEASURED_RUNTIME } from "../src/measured-runtime";
+
+// The Claude Code CLI starts only inside the offline isolation (#6476).
+const { test } = offlineClaudeSuite(import.meta.path);
 
 function reply(call?: { name: string; input: Record<string, unknown>; id: string }): Response {
   const events: unknown[] = [

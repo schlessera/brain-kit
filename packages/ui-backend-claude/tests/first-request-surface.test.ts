@@ -17,6 +17,7 @@ import {
   workerNoteLimits,
   workerSandboxNote,
 } from "@schlessera/brain-host-runtime/internal";
+import { sessionPromptContext } from "@schlessera/brain-ui-sdk/server";
 import { git } from "../../core/tests/git-fixture.js";
 import { prepareFixtureWorkerSandbox } from "../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 import {
@@ -83,6 +84,46 @@ export function hostFacts(text: string): Record<string, string> {
   const facts: Record<string, string> = {};
   for (let i = 1; i < parts.length; i += 2) facts[parts[i]!] = parts[i + 1]!;
   return facts;
+}
+
+/** The statement a changed sandbox note opens with when only its changed lines go (#6506). */
+const BY_LINE_HEADER =
+  "Only these lines changed; every other line of the last sandbox fact still applies.";
+const statedLines = (note: string) => note.split("\n").filter((line) => line.trim());
+/** The lines one note withdraws from and adds to another, as a multiset; blank lines state nothing. */
+function differing(before: string, after: string): { withdrawn: string[]; added: string[] } {
+  const withdrawn = statedLines(before);
+  const added: string[] = [];
+  for (const line of statedLines(after)) {
+    const at = withdrawn.indexOf(line);
+    if (at < 0) added.push(line);
+    else withdrawn.splice(at, 1);
+  }
+  return { withdrawn, added };
+}
+/** A by-line sandbox fact's withdrawn and added lines; fails unless the fact is one. */
+function lineChanges(fact: string): { withdrawn: string[]; added: string[] } {
+  const [header, ...lines] = fact.split("\n");
+  expect(header, "BY_LINE_REST_STILL_APPLIES").toBe(BY_LINE_HEADER);
+  const withdrawn: string[] = [];
+  const added: string[] = [];
+  let into: string[] | undefined;
+  for (const line of lines) {
+    if (line === "Withdrawn, no longer applies:") into = withdrawn;
+    else if (line === "Added or changed:") into = added;
+    else into!.push(line);
+  }
+  return { withdrawn, added };
+}
+/** What a by-line fact states together with the note it was diffed against: its lines, sorted. */
+function applied(delivered: string, fact: string): string[] {
+  const { withdrawn, added } = lineChanges(fact);
+  const lines = statedLines(delivered);
+  for (const line of withdrawn) {
+    expect(lines, "WITHDRAWN_LINE_WAS_DELIVERED").toContain(line);
+    lines.splice(lines.indexOf(line), 1);
+  }
+  return [...lines, ...added].sort();
 }
 
 /** The capability a brief line belongs to, from the first bridge tool it names. */
@@ -306,6 +347,15 @@ test("the first request's named groups cover over 99% of its bytes; the JSON env
     ).toBe(true);
   if (process.env.FIRST_REQUEST_SURFACE_REPORT) {
     const resumed = mainRequests(capture).map((exchange) => Buffer.byteLength(exchange.raw));
+    // Each variants turn's host facts by key, with each value's bytes (#6506).
+    const variantFacts = mainRequests(captures.variants!).map((exchange, turn) =>
+      Object.fromEntries(
+        Object.entries(
+          // The first request ends with the runtime's context message; its user message opens it.
+          hostFacts(textOf(JSON.parse(exchange.raw).messages.at(turn === 0 ? 0 : -1))),
+        ).map(([key, value]) => [key, Buffer.byteLength(value)]),
+      ),
+    );
     // #6501, #6502: the same chat as a release before 0.46.0 created it.
     const legacy = mainRequests(captures.legacy!)[0]!.raw;
     writeFileSync(
@@ -314,6 +364,7 @@ test("the first request's named groups cover over 99% of its bytes; the JSON env
         {
           total: Buffer.byteLength(raw),
           resumed,
+          variantFacts,
           rows,
           preRelease: {
             total: Buffer.byteLength(legacy),
@@ -347,14 +398,14 @@ test("a plain follow-up on the same device resends no host fact, because every f
     expect(keys).toEqual(["capabilities", "device", "limits", "sandbox", "timeout"]);
 });
 
-test("each changed input resends only its own fact, and a changed sandbox input resends the whole note", () => {
+test("each changed input resends only its own fact, and a changed sandbox input resends only its changed lines", () => {
   const capture = captures.variants!;
   const resent = mainRequests(capture)
     .slice(1)
     .map((exchange) =>
       Object.keys(hostFacts(textOf(JSON.parse(exchange.raw).messages.at(-1)))).sort(),
     );
-  expect(resent).toEqual([
+  expect(resent, "EACH_INPUT_RESENDS_ITS_FACT").toEqual([
     ["device"], // device probe answered after the first message
     [], // plain follow-up
     ["device"], // reading column width
@@ -363,20 +414,34 @@ test("each changed input resends only its own fact, and a changed sandbox input 
     ["sandbox"], // session tainted
     ["sandbox"], // change journal unavailable
     ["sandbox"], // code-changes switch
-    ["sandbox", "timeout"], // turn budget
+    ["timeout"], // turn budget: stated once, in its own fact (#6506)
     ["budget"], // budget warning crossed
     ["budget"], // budget warning cleared: "no longer applies"
   ]);
-  const notes = mainRequests(capture)
-    .slice(6, 10)
-    .map((exchange) => hostFacts(textOf(JSON.parse(exchange.raw).messages.at(-1))).sandbox!);
-  // Each of these changes one or two lines of the note; the note goes out whole
-  // each time (#5697). A cut that sends only the changed lines updates this.
-  for (const note of notes) expect(Buffer.byteLength(note)).toBeGreaterThan(7_000);
+  const main = mainRequests(capture);
+  // The first note goes whole, and names the fact that states the hard timeout instead of its minutes (#6506).
+  const opening = hostFacts(textOf(JSON.parse(main[0]!.raw).messages[0])).sandbox!;
+  expect(opening, "NOTE_NAMES_TIMEOUT_FACT").toContain(
+    "The independent host hard timeout, stated in the `timeout` host fact, includes paused time.",
+  );
+  expect(opening, "NOTE_OMITS_TIMEOUT_MINUTES").not.toContain("hard timeout is");
+  expect(opening).toBe(capture.sandboxNotes[0]!);
+  for (const turn of [6, 7, 8]) {
+    // Each of these changes one or two lines of the note (#5697); only those go (#6506).
+    const before = capture.sandboxNotes[turn - 1]!;
+    const after = capture.sandboxNotes[turn]!;
+    expect(after, `NOTE_CHANGED ${turn}`).not.toBe(before);
+    const fact = hostFacts(textOf(JSON.parse(main[turn]!.raw).messages.at(-1))).sandbox!;
+    expect(lineChanges(fact), `ONLY_CHANGED_LINES ${turn}`).toEqual(differing(before, after));
+    expect(applied(before, fact), `STATES_CURRENT_NOTE ${turn}`).toEqual(statedLines(after).sort());
+    expect(Buffer.byteLength(fact), `RESEND_UNDER_A_TENTH ${turn}`).toBeLessThan(
+      Buffer.byteLength(after) / 10,
+    );
+  }
   expect(capture.unacknowledged.every((count) => count === 0)).toBe(true);
 });
 
-test("each production-only sandbox input changes the note, which is then resent whole", () => {
+test("each production-only sandbox input changes the note, which then resends only its changed lines", () => {
   // Inputs the captured chats cannot reach without a reference host, a provider
   // policy or a second uid; rendered in process from the same note builder.
   const scratch = mkdtempSync(join(tmpdir(), "odysseus-sandbox-note-"));
@@ -411,7 +476,9 @@ test("each production-only sandbox input changes the note, which is then resent 
       workerSandboxNote(sandbox as never, {
         egress: true,
         providerKeys: [],
+        // The named fact takes precedence over the minutes, as on an interactive turn (#6506).
         hardTimeoutMs: 1_800_000,
+        hardTimeoutFact: "timeout",
         limits: limits(turnTemp),
         ...(identity ? { identity: identity as never } : {}),
       });
@@ -436,12 +503,23 @@ test("each production-only sandbox input changes the note, which is then resent 
         noteFacts: base.noteFacts,
       }),
     };
-    const before_lines = new Set(before.split("\n"));
-    for (const [input, after] of Object.entries(changed)) {
+    for (const [index, [input, after]] of Object.entries(changed).entries()) {
       expect(after, input).not.toBe(before);
-      const added = after.split("\n").filter((line) => !before_lines.has(line));
-      // Only a few lines differ, yet the whole note is what a changed key resends.
-      expect(Buffer.byteLength(added.join("\n")), input).toBeLessThan(Buffer.byteLength(after) / 2);
+      // The production store, with the note acknowledged before the input changed.
+      const store = sessionPromptContext(join(scratch, "host"), brain, `voyage-${index}`);
+      store.retainAppend("Odysseus's brief", { sandbox: before });
+      const fact = hostFacts(
+        store.prepare("Odysseus checks the raft.", { sandbox: after }, { byLine: ["sandbox"] })
+          .text,
+      ).sandbox!;
+      expect(lineChanges(fact), `ONLY_CHANGED_LINES ${input}`).toEqual(differing(before, after));
+      expect(applied(before, fact), `STATES_CURRENT_NOTE ${input}`).toEqual(
+        statedLines(after).sort(),
+      );
+      // The strict fallback rewrites over half the note, yet its changes still undercut the whole.
+      expect(Buffer.byteLength(fact), `RESEND_UNDER_WHOLE ${input}`).toBeLessThan(
+        Buffer.byteLength(after),
+      );
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });

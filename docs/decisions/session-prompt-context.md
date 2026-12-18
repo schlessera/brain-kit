@@ -1,5 +1,10 @@
 # Session-stable appends and owned new-turn context
 
+> **2026-12-18 — Partly superseded (#6506).** A changed `sandbox` fact is no longer restated whole: the new tail
+> carries only its withdrawn and added lines against the last acknowledged note, and the note no longer repeats the
+> `timeout` fact's hard timeout ([sandbox-note-changed-lines.md](sandbox-note-changed-lines.md)). Everything else
+> below still binds.
+
 The maintainer selected option B on [#2047](https://github.com/schlessera/brain-kit/issues/2047#issuecomment-6212451069)
 on 2026-10-16, within the provider-history work tracked by
 [#2053](https://github.com/schlessera/brain-kit/issues/2053).

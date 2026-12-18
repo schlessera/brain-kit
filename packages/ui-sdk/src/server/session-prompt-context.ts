@@ -37,6 +37,40 @@ const HOST_CONTEXT_CLOSE = "\n[End host context]";
 
 /** @experimental Backend toolkit (#5256); may change before 1.0. */
 export type SessionPromptFacts = Record<string, string>;
+
+/**
+ * A changed fact restated as the lines that differ from its last delivered
+ * value (#6506): each line no longer in it named as withdrawn, each new one
+ * as added, and the rest of the delivered value still in force. Lines compare
+ * as a multiset; a blank line states nothing. Undefined when the whole value
+ * is no longer than its changes, and null when no stated line changed.
+ */
+function changedLines(key: string, delivered: string, value: string): string | null | undefined {
+  const remaining = new Map<string, number>();
+  for (const line of delivered.split("\n"))
+    if (line.trim()) remaining.set(line, (remaining.get(line) ?? 0) + 1);
+  const added: string[] = [];
+  for (const line of value.split("\n")) {
+    if (!line.trim()) continue;
+    const count = remaining.get(line) ?? 0;
+    if (count) remaining.set(line, count - 1);
+    else added.push(line);
+  }
+  const withdrawn: string[] = [];
+  for (const line of delivered.split("\n")) {
+    const count = remaining.get(line) ?? 0;
+    if (!count) continue;
+    remaining.set(line, count - 1);
+    withdrawn.push(line);
+  }
+  if (!added.length && !withdrawn.length) return null;
+  const text = [
+    `Only these lines changed; every other line of the last ${key} fact still applies.`,
+    ...(withdrawn.length ? ["Withdrawn, no longer applies:", ...withdrawn] : []),
+    ...(added.length ? ["Added or changed:", ...added] : []),
+  ].join("\n");
+  return Buffer.byteLength(text) < Buffer.byteLength(value) ? text : undefined;
+}
 /** `facts` is read only by this turn's first acknowledgement, which removes it (#4859). */
 interface OwnedTurn {
   original: string;
@@ -270,16 +304,27 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
      * `turn.sendTime` is when the host received this message (#5713). Its line
      * rides this turn alone, and only when it is news (`sendTimeNews`); it
      * never enters the delivered facts, so a turn without it says nothing.
+     * A key in `turn.byLine` whose delivered value changed carries only its
+     * changed lines (#6506), unless its whole value is shorter; its delivered
+     * value is still the whole one, so a later change is stated against what
+     * was last acknowledged, whatever an unacknowledged turn carried.
      */
     prepare(
       original: string,
       facts: SessionPromptFacts,
-      turn: { sendTime?: TurnSendTime; timeZone?: string } = {},
+      turn: { sendTime?: TurnSendTime; timeZone?: string; byLine?: readonly string[] } = {},
     ): { id: string; text: string } {
       const state = read();
-      const changed = Object.entries(facts).filter(
-        ([key, value]) => state.delivered[key] !== value,
-      );
+      const changed: [string, string][] = [];
+      for (const [key, value] of Object.entries(facts)) {
+        const delivered = Object.hasOwn(state.delivered, key) ? state.delivered[key] : undefined;
+        if (delivered === value) continue;
+        const lines =
+          delivered !== undefined && turn.byLine?.includes(key)
+            ? changedLines(key, delivered, value)
+            : undefined;
+        if (lines !== null) changed.push([key, lines ?? value]);
+      }
       for (const key of Object.keys(state.delivered)) {
         if (!(key in facts))
           changed.push([key, "No current host notice; the previous notice no longer applies."]);
