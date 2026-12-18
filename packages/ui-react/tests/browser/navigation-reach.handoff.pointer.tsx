@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import {
+  CHUNK_POLL,
   DESKTOP,
   HANDOFF,
   ITHACA,
@@ -29,7 +30,7 @@ for (const width of [320, 390, ...DESKTOP]) {
       const s = await mountHandoff(ctx, Math.max(480, width), theme);
       ui$(s).setPaletteOpen(true);
       await expect
-        .poll(() => paletteRows(s).length, { message: "palette rows loaded" })
+        .poll(() => paletteRows(s).length, { ...CHUNK_POLL, message: "palette rows loaded" })
         .toBeGreaterThan(0);
       await settle(s);
       expect(
@@ -40,7 +41,7 @@ for (const width of [320, 390, ...DESKTOP]) {
       await settle(s);
       await walk(s, palette(HANDOFF), mode, `${HANDOFF} by the visible palette`);
       await expect
-        .poll(() => handoffOpen(s), { message: `${HANDOFF} by the palette row` })
+        .poll(() => handoffOpen(s), { ...CHUNK_POLL, message: `${HANDOFF} by the palette row` })
         .toBe(ITHACA.id);
       await settle(s);
       const reference = { ...effect(s), review: handoffOpen(s) };
@@ -64,7 +65,7 @@ for (const width of [320, 390, ...DESKTOP]) {
       `${HANDOFF} by the row's overflow`,
     );
     await expect
-      .poll(() => handoffOpen(s), { message: `${HANDOFF} by the row's overflow` })
+      .poll(() => handoffOpen(s), { ...CHUNK_POLL, message: `${HANDOFF} by the row's overflow` })
       .toBe(ITHACA.id);
     await settle(s);
     // The Sessions drawer the route went through is the only difference.

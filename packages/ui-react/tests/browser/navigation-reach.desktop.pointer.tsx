@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
 import {
+  CHUNK_POLL,
   DESKTOP,
   SURFACE,
   allowed,
@@ -24,11 +25,13 @@ for (const width of DESKTOP)
         await walk(s, steps, mode, `${name} from ${start}`);
         await expect
           .poll(() => target.reached(s), {
+            ...CHUNK_POLL,
             message: `${name} from ${start} at ${width} (${mode}) after ${steps.length}`,
           })
           .toBe(true);
         await expect
           .poll(() => SURFACE[name]!(s), {
+            ...CHUNK_POLL,
             message: `${name} is drawn, not only flagged, from ${start} at ${width}`,
           })
           .toBe(true);

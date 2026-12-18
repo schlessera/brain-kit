@@ -45,6 +45,7 @@ import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { GraphPage } from "../../src/components/graph/graph-page.js";
 import { useUIStore } from "../../src/stores/ui-store.js";
 import { OWNED, edgeOwners } from "./hit-reach.js";
+import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import {
   DESKTOP,
   PALETTE_ROWS,
@@ -153,6 +154,13 @@ function pointer(): "fine" | "coarse" | "mixed" {
   );
   return mode;
 }
+
+/**
+ * Watchdog for a poll that waits on a deferred chunk: the palette body and the
+ * lazy panels load on first use, and the browser runner serves each chunk on
+ * demand, which can take seconds under shard load (#6522). Not a product timing.
+ */
+const CHUNK_POLL = { timeout: watchdogMs(5_000) } as const;
 
 /** Lets effects and frames run. A scene whose test has ended stops here. */
 const settle = async (s: Scene, n = 3) => {
@@ -582,6 +590,7 @@ async function walk(s: Scene, steps: Step[], mode: string, toward: string) {
     let el: HTMLElement | null = null;
     await expect
       .poll(() => (el = step.find(s)) !== null && !moving(el), {
+        ...CHUNK_POLL,
         interval: 16,
         message: `${step.name} on screen and at rest, toward ${toward}`,
       })
@@ -699,6 +708,7 @@ async function mountHandoff(
 const handoffOpen = (s: Scene) => s.ui.stores.handoff.getState().sheet?.sourceSessionId ?? null;
 
 export {
+  CHUNK_POLL,
   DESKTOP,
   PALETTE_ROWS,
   SURFACE,
