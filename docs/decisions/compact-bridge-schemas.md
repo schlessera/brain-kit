@@ -61,9 +61,14 @@ list the original bytes: `SHOW_BLOCK_DESCRIPTION`, `SHOW_BLOCK_INPUT_SCHEMA`
 and the form and list counterparts are unchanged, and the surface test pins
 their bytes by SHA-256.
 
-**Pi is unchanged.** The Pi backend imports the original constants, which this
-does not edit, so its provider history is untouched. Moving Pi to the compact
-forms needs its own per-session retention first.
+**Pi is unchanged.** The Pi backend lists the original constants. Their source
+is shared with the compact forms: the `files`, `track`, `link` and `tracker`
+variants and map places are now built by functions, and `ask_user_form`'s node
+union by `formNodes`, but each original builds byte for byte as before.
+`packages/ui-backend-pi/tests/bridge-tool-bytes.test.ts` pins the three tools
+as Pi registers them, measured before this change, so its provider history is
+untouched. Moving Pi to the compact forms needs its own per-session retention
+first (#6524).
 
 ## Rejected
 
