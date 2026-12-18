@@ -218,6 +218,11 @@ async function listVitestConfig(
   } catch (error) {
     stopDiscovery();
     await p.exited;
+    // The leader's CPU time against wall time names the starved phase (#4149):
+    // CPU near the deadline is slow discovery; far below it, the host withheld
+    // CPU or I/O. Involuntary switches and load average corroborate contention.
+    // Bun reports these as BigInt despite its `number` types; reading them never
+    // replaces the discovery failure this receipt explains.
     let cpu: { userMs: number; systemMs: number; involuntarySwitches: number } | null = null;
     try {
       const usage = p.resourceUsage();
