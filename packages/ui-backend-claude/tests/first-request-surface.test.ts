@@ -339,6 +339,23 @@ test("a new chat with no per-deployment capability configured sends none of thei
     (row.group === "append: capability brief" &&
       ["external compute", "GitHub", "Gmail and Calendar"].includes(row.item));
   expect(bare.filter(capability), "NO_CAPABILITY_TOOLS_OR_BRIEFS").toEqual([]);
+  // The first message's capabilities fact says the same: what is not listed is not available.
+  const fact = (capture: SurfaceCapture) => {
+    const user = JSON.parse(mainRequests(capture)[0]!.raw).messages[0];
+    const prompt = user.content.map((block: any) => block.text as string)[1];
+    const { compute, apify, github } = JSON.parse(hostFacts(prompt).capabilities!);
+    return { compute, apify, github };
+  };
+  expect(fact(captures.unconfigured!), "CAPABILITIES_FACT_MATCHES_ROSTER").toEqual({
+    compute: false,
+    apify: false,
+    github: false,
+  });
+  expect(fact(captures.plain!), "CAPABILITIES_FACT_MATCHES_ROSTER").toEqual({
+    compute: true,
+    apify: true,
+    github: true,
+  });
   // Twenty-nine bridge tools: Gmail and Calendar 9, Apify 10, compute 6, GitHub 4 (#5697).
   const removed = plain.filter(capability);
   expect(removed.filter((row) => row.group === "tools: bridge")).toHaveLength(29);

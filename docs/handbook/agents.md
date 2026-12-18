@@ -57,9 +57,10 @@ visible alongside the conversation.
 
 Apify runs paid web-extraction Actors. It is off until your governance policy
 (`context/policies/governance.md`) sets `apify.enabled: true` and the server
-has an `APIFY_TOKEN` in its own environment. Without the token a new chat does
-not list the Apify tools at all; a chat keeps the tools it started with, so start
-a new chat after setting it. The token never appears in the
+has an `APIFY_TOKEN` in its own environment. Without the token a new Claude chat
+does not list the Apify tools at all, and a Claude chat keeps the tools it started
+with, so start a new chat after setting it. (A pi chat lists them and they
+refuse.) The token never appears in the
 interface and is never typed into it. Settings › Accounts › External services ›
 Apify shows the charged account and everything below in one place.
 
