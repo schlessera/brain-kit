@@ -633,3 +633,119 @@ test("notes are delivered in the order they were queued, a re-queued key last", 
     `Row${block(["earlierTurn1: NOTE-A", "previousTurn: NOTE-B"])}`,
   );
 });
+
+// #6506: a changed sandbox note is stated by its changed lines against the last acknowledged note.
+const NOTE = [
+  "# Where files go in this turn",
+  "",
+  "1. **Turn temp:** cleared when the turn ends.",
+  "2. **Persistent areas: kept across turns.**",
+  "   - **Scratch** `.brain/scratch/`: Odysseus's raft sketches.",
+  "Host change journaling is active for this turn.",
+  "- **Turn temp: 256 MiB.** Free some with turn_temp.",
+  "Outbound requests from this worker go through the host's turn proxy.",
+].join("\n");
+const BY_LINE = { byLine: ["sandbox"] };
+/** The note a by-line tail states with the note it was diffed against: its non-blank lines, sorted. */
+function stated(delivered: string, text: string): string[] {
+  const tail = text.slice(
+    text.indexOf("sandbox: ") + "sandbox: ".length,
+    text.lastIndexOf("\n[End"),
+  );
+  const [header, ...rest] = tail.split("\n");
+  expect(header, "BY_LINE_REST_STILL_APPLIES").toBe(
+    "Only these lines changed; every other line of the last sandbox fact still applies.",
+  );
+  const lines = delivered.split("\n").filter((line) => line.trim());
+  let section: "withdrawn" | "added" | undefined;
+  for (const line of rest) {
+    if (line === "Withdrawn, no longer applies:") section = "withdrawn";
+    else if (line === "Added or changed:") section = "added";
+    else if (section === "withdrawn") lines.splice(lines.indexOf(line), 1);
+    else lines.push(line);
+  }
+  return lines.sort();
+}
+const linesOf = (note: string) =>
+  note
+    .split("\n")
+    .filter((line) => line.trim())
+    .sort();
+
+test("a changed by-line fact carries only its added and withdrawn lines, and says the rest still applies (#6506)", () => {
+  const { store } = fixture();
+  store().retainAppend("Odysseus's brief", { sandbox: NOTE, device: "desktop" });
+  const next = NOTE.replace(
+    "Host change journaling is active",
+    "Host change journaling is unavailable",
+  ).replace(
+    "   - **Scratch**",
+    "   - **Workspaces** `workspaces/`: the crew's tools.\n   - **Scratch**",
+  );
+  const turn = store().prepare("Row on", { sandbox: next, device: "desktop" }, BY_LINE);
+  expect(turn.text, "BY_LINE_ONLY_CHANGED_LINES").toBe(
+    `Row on${block([
+      [
+        "sandbox: Only these lines changed; every other line of the last sandbox fact still applies.",
+        "Withdrawn, no longer applies:",
+        "Host change journaling is active for this turn.",
+        "Added or changed:",
+        "   - **Workspaces** `workspaces/`: the crew's tools.",
+        "Host change journaling is unavailable for this turn.",
+      ].join("\n"),
+    ])}`,
+  );
+  expect(stated(NOTE, turn.text)).toEqual(linesOf(next));
+  // The acknowledged value is the whole note, so the next change is stated against it.
+  store().acknowledge(turn.id);
+  const again = store().prepare("Beach", { sandbox: NOTE, device: "desktop" }, BY_LINE);
+  expect(stated(next, again.text), "BY_LINE_AGAINST_ACKNOWLEDGED_WHOLE").toEqual(linesOf(NOTE));
+  store().acknowledge(again.id);
+  // A key not named by line is still sent whole.
+  const whole = store().prepare("Sail", { sandbox: next, device: "desktop" });
+  expect(whole.text, "UNNAMED_KEY_WHOLE").toBe(`Sail${block([`sandbox: ${next}`])}`);
+});
+
+test("after a missed acknowledgement the next change is stated against the acknowledged note (#6506)", () => {
+  const { store } = fixture();
+  store().retainAppend("Odysseus's brief", { sandbox: NOTE });
+  const second = NOTE.replace("256 MiB", "128 MiB");
+  // Prepared and sent, but never acknowledged: the model may or may not have it.
+  const missed = store().prepare("Row", { sandbox: second }, BY_LINE);
+  expect(stated(NOTE, missed.text)).toEqual(linesOf(second));
+  const third = second.replace(
+    "Host change journaling is active",
+    "Host change journaling is unavailable",
+  );
+  const turn = store().prepare("Row again", { sandbox: third }, BY_LINE);
+  // Both changes, against the acknowledged note: with it, the tail states the current note exactly.
+  expect(stated(NOTE, turn.text), "MISSED_ACK_CONVERGES").toEqual(linesOf(third));
+  expect(turn.text).toContain("- **Turn temp: 256 MiB.** Free some with turn_temp.");
+  store().acknowledge(turn.id);
+  const fourth = third.replace("128 MiB", "64 MiB");
+  const after = store().prepare("Land", { sandbox: fourth }, BY_LINE);
+  expect(stated(third, after.text)).toEqual(linesOf(fourth));
+  expect(after.text, "ACKNOWLEDGED_CHANGE_NOT_RESENT").not.toContain("journaling");
+});
+
+test("a by-line fact goes whole when first delivered, withdrawn or shorter whole, and not at all when no line changed (#6506)", () => {
+  const { store } = fixture();
+  const first = store().prepare("Sail", { sandbox: NOTE }, BY_LINE);
+  expect(first.text, "FIRST_DELIVERY_WHOLE").toBe(`Sail${block([`sandbox: ${NOTE}`])}`);
+  store().acknowledge(first.id);
+  // A change no shorter as lines than the whole value is sent whole.
+  const short = store().prepare("Row", { sandbox: "Read-only turn." }, BY_LINE);
+  expect(short.text, "SHORTER_WHOLE").toBe(`Row${block(["sandbox: Read-only turn."])}`);
+  // Only blank lines differ: nothing stated changed, so nothing is sent.
+  const blank = store().prepare("Row", { sandbox: `${NOTE}\n\n` }, BY_LINE);
+  expect(blank.text, "BLANK_LINES_ONLY_NO_TAIL").toBe("Row");
+  store().acknowledge(blank.id);
+  // Withdrawn key: the existing notice, then the next value whole.
+  const gone = store().prepare("Beach", {}, BY_LINE);
+  expect(gone.text).toBe(
+    `Beach${block(["sandbox: No current host notice; the previous notice no longer applies."])}`,
+  );
+  store().acknowledge(gone.id);
+  const back = store().prepare("Sail", { sandbox: NOTE }, BY_LINE);
+  expect(back.text, "WHOLE_AFTER_WITHDRAWAL").toBe(`Sail${block([`sandbox: ${NOTE}`])}`);
+});

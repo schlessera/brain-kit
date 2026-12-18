@@ -191,6 +191,8 @@ export interface SurfaceCapture {
   delivered: string[][];
   /** Turn records still holding unacknowledged facts after each turn. */
   unacknowledged: number[];
+  /** The whole sandbox note the session counted as delivered after each turn (#6506). */
+  sandboxNotes: string[];
   /** Absolute brain path, so a reader can tell fixture paths from content. */
   brain: string;
   /** The skills the fixture brain ships, by directory name. */
@@ -329,6 +331,7 @@ async function run(chat: string): Promise<SurfaceCapture> {
     appends: [],
     delivered: [],
     unacknowledged: [],
+    sandboxNotes: [],
     brain,
     skills,
     claudeMd: TEMPLATE_CLAUDE_MD,
@@ -533,6 +536,7 @@ async function run(chat: string): Promise<SurfaceCapture> {
       );
       const state = JSON.parse(readFileSync(join(dir, name), "utf8"));
       capture.delivered.push(Object.keys(state.delivered ?? {}).sort());
+      capture.sandboxNotes.push(state.delivered?.sandbox ?? "");
       capture.unacknowledged.push(
         Object.values(state.turns ?? {}).filter((turn: any) => turn.facts !== undefined).length,
       );

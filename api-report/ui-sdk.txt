@@ -25763,6 +25763,7 @@ signatures (every public export and the types it is made of)
         calendarRoster(): CalendarRoster;
         calendarTools(): boolean;
         prepare(original: string, facts: SessionPromptFacts, turn?: {
+            byLine?: readonly string[];
             sendTime?: TurnSendTime;
             timeZone?: string;
         }): {

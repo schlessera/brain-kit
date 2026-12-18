@@ -86,7 +86,19 @@ request stability, not first-party cache hits or savings.
 The fixed lifecycle brief uses no per-turn duration. The exact current timeout
 travels as a changed-only tail fact, so a later timeout change cannot leave
 the model with the first turn's number. Enforcement still uses the current
-host deadline independently of this advisory text.
+host deadline independently of this advisory text. In a Claude conversation
+the sandbox note names that `timeout` fact instead of repeating its minutes, so
+a changed budget resends `timeout` alone.
+
+A changed Claude sandbox note is not resent whole (#6506). The new tail carries
+a statement that every other line of the last sandbox fact still applies, the
+lines of the last acknowledged note that no longer apply, and the new or
+changed lines; a changed line appears in both, old and new. Lines compare as a
+multiset and blank lines are never listed. The base is always the last
+acknowledged note, so after a missed acknowledgement the next tail still states
+the current note together with it. A first note, one after a withdrawal and a
+change whose listing would be no shorter than the whole note go whole
+([the ruling](../decisions/sandbox-note-changed-lines.md)).
 
 Capability booleans reuse the backend's current handler/posture availability
 predicate. They are advisory availability facts, not permission grants; tool

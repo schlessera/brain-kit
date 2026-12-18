@@ -2229,12 +2229,26 @@ Claude backend queues the host's account of how the previous turn ended there
 ([the ruling](../decisions/host-stop-note.md)). `ServerToolResult` gains
 `hostRefusal?: string` ([wire](wire.md#host-stops-additive-in-0450)).
 
+**Additive (0.46.0, #6506): a fact sent as its changed lines.** The third
+argument of `prepare` on the store `sessionPromptContext` returns gains
+`byLine?: readonly string[]`. A key named there whose value differs from the
+last acknowledged one is sent as its changed lines: a statement that every
+other line of the last value still applies, the withdrawn lines and the added
+or changed ones, compared as a multiset with blank lines ignored. It goes whole
+when nothing was delivered under the key or when the listing would be no
+shorter, and not at all when only blank lines changed; the delivered value is
+always the whole one. `WorkerNoteFacts` gains `hardTimeoutFact?: string`: the
+host fact that states the hard timeout, which the sandbox note then names
+instead of its minutes. The Claude backend sends `sandbox` by line and names
+`timeout` ([the ruling](../decisions/sandbox-note-changed-lines.md)).
+
 **Additive (0.46.0, #6505): which facts a prepared turn carries.** `prepare`
 on the store `sessionPromptContext` returns also returns `resent`
 (`SessionPromptResent`, exported `@experimental` from
 `@schlessera/brain-ui-sdk/server`): each fact its host-context block carries,
 in wire order, as `{ key, bytes }`, where `bytes` is the UTF-8 length of the
-fact's text. It names withdrawn, once-per-chat, note and send-time lines as
+text the block carries for it (only its changed lines when `byLine` sends
+those). It names withdrawn, once-per-chat, note and send-time lines as
 the block does, and is empty when the turn carries no block. It holds no fact
 text. The Claude backend reports it as the `host_context_resend` activity
 event ([below](#prompt-cache-diagnostic-events-additive-2050)).
