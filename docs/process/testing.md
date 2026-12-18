@@ -1125,11 +1125,15 @@ matrix and its divisor follow that output, and the aggregate and the merge
 path refuse a run whose unit jobs are not exactly the planned set
 ([ruling](../decisions/ci-utility.md#eight-unit-partitions-for-ready-confirmation)).
 
-Hosted unit partitions run up to two serial Bun test processes through
-`scripts/unit-workers.ts`. Each owns its source checkout, copied frozen
-install, build output and workspace lease. Full preparation now runs after
-namespace entry inside the test wrapper, under one continuous build/test lease;
-the two workers keep independent invocation identities and serial compilers.
+Hosted unit partitions run up to three serial Bun test processes through
+`scripts/unit-workers.ts` (`HOSTED_UNIT_WORKERS`, capped at
+`HOSTED_UNIT_MAX_CHROME_WORKERS` concurrent Chrome-driving chunks in
+`scripts/proof-shards.ts`; see
+[unit worker concurrency](../decisions/unit-worker-concurrency.md)). Each owns
+its source checkout, copied frozen install, build output and workspace lease.
+Full preparation now runs after namespace entry inside the test wrapper, under
+one continuous build/test lease; the workers keep independent invocation
+identities and serial compilers.
 A prepared worker may start tests while its sibling is still building. Account
 for that scheduling change separately from duplicate hook builds. Runtime hooks
 verify the live invocation and successful closure receipt before reuse; missing
