@@ -44,7 +44,9 @@ lands suppressed for delivery and still lists in the inbox, as a failure does.
 `/#/chat/<sessionId>` and the tag `brain-question:<sessionId>`, so a newer
 question replaces the older one on the device. `useHashRoutes`
 (`packages/ui-react/src/hooks/use-hash-routes.ts`) selects that chat and
-leaves the plain chat route, so the link acts once. Tapping the inbox notice
+leaves the plain chat route, so the link acts once. It waits for sign-in, a
+connection and the account's restored view: that restore selects the chat the
+reader left and would otherwise replace the one the link opened. Tapping the inbox notice
 opens the same chat. Every other kind keeps its run link in Activity.
 
 ## What this does not change

@@ -90,7 +90,10 @@ no-model handoff draft end with while the source chat awaits an answer.
 `useHashRoutes()` accepts `#/chat/<sessionId>` (the id URI-encoded), the link a
 waiting question's push carries ([wire](wire.md#deferred-questions-additive-5691)).
 It selects that chat, shows the chat view and replaces the link with the plain
-chat route, so it acts once. An id that does not decode selects nothing. The
+chat route, so it acts once. It waits, keeping the link, while the client is
+signed out or not connected and until the account's saved view is restored,
+so neither a sign-in nor that restore replaces the chat it opened. An id that
+does not decode selects nothing. The
 `@schlessera/brain-ui-sdk/protocol` type `ActivityIntent` adds the `question`
 kind and its optional `sessionId`; a client that switches exhaustively on
 `kind` must tolerate the new value.
