@@ -1214,8 +1214,19 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   // Replacing a token file by hand outside brain google connect is unsupported:
   // restart the server or wait for both the label and cursor lifetimes to pass.
   const clients = new Map<string, { connection: GoogleConnection; transport: GoogleMcpClient }>();
+  // A read or search that answers without label names, because its label list could not be read, says so in the host's
+  // log (#6121): the answer keeps its shape, and its audit line already records the list's approval when one was asked.
   const { read, labelsOf, targetLabels, finalDecision, searchResult, failedRead } =
-    createGmailReads(now, labelTtl);
+    createGmailReads(now, labelTtl, undefined, (failure) =>
+      report(
+        () =>
+          `Gmail answered without label names: the label list could not be read (${failure.code}/${
+            failure.reason !== null && /^[a-z0-9_]{1,64}$/.test(failure.reason)
+              ? failure.reason
+              : "unlisted"
+          })`,
+      ),
+    );
   /**
    * What the failed request `refusal` stands for showed, in this call (#6073): its own answer's, or nothing. A refusal
    * made from another (`googleRefusalOrigin`, #6112) stands for the request that one does.
@@ -2566,7 +2577,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // A plain read whose Google approval its turn's hold kept from an answer it could not wait for (#6061) answers
         // the hold, never Google's denial: the approval ends the read with it itself (`approve`, `./read-approvals.ts`),
         // also while a label is hidden, since a hold says nothing about the target (#6074, #6110). A read that still
-        // ended as Google's denial after one of its approvals was declined so answers the hold here.
+        // ended as Google's denial after one of its approvals was declined so answers the hold here, unless only its label
+        // list's was: the read went on without label names, and the owner's denial of its own card stands (#6121).
         if (
           !result.ok &&
           result.error.code === "approval_denied" &&

@@ -169,7 +169,8 @@ export interface McpWriteHooks {
    * transient hold, the caller waits it out and answers null once it clears: the same answer, with the same
    * `requestState`, is then checked again and made again, so nothing is sent while held and the write's
    * request is never sent twice. Otherwise, or once the wait ends, it answers the refusal the write answers
-   * with. Without it, a refusal at the answer stands. A refusal that stands is reported `unsent`.
+   * with. Without it, a refusal at the answer stands, as it does once it was asked {@link GOOGLE_HELD_ANSWER_WAITS}
+   * times for one write (#6121). A refusal that stands is reported `unsent`.
    */
   held?(failure: GoogleError): Promise<GoogleError | null>;
 }
@@ -392,6 +393,13 @@ function listsWholeThread(hit: McpSearchPage["threads"][number]): boolean {
 
 /** Plan §8: the catalog stays in memory and is refreshed well within its 30-day bound. */
 const CATALOG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/**
+ * How many times one write's allowed answer is handed to `held` (#6121): each wait the caller ends with null makes the
+ * answer again, and a refusal at its check after the last of them stands. A caller's waits are bounded in time by its
+ * own hold bound; this bounds the loop itself, so a `held` that answers null while `answer` keeps refusing ends in that
+ * refusal rather than making the answer again without end.
+ */
+export const GOOGLE_HELD_ANSWER_WAITS = 8;
 
 /** The server's live tool list, every page of it: at most 32 cursors, a repeated one refused. */
 async function listTools(
@@ -719,6 +727,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
         }
       }
       let reached = false;
+      let waits = 0;
       for (;;) {
         try {
           reply = await request(
@@ -755,11 +764,15 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
           if (!(error instanceof AdmissionRefusal)) throw error;
           // Its last check refused it, so it never left (#6074): the caller waits out a transient hold, and the same
           // answer, with the same request state, is checked again and made again once it clears. Nothing else is resent.
+          // Past `GOOGLE_HELD_ANSWER_WAITS` waits the refusal stands (#6121).
           let failure: GoogleError | null = error.detail;
-          try {
-            if (hooks.held) failure = await hooks.held(error.detail);
-          } catch {
-            failure = error.detail;
+          if (hooks.held && waits < GOOGLE_HELD_ANSWER_WAITS) {
+            waits++;
+            try {
+              failure = await hooks.held(error.detail);
+            } catch {
+              failure = error.detail;
+            }
           }
           if (failure) {
             unsent(failure);

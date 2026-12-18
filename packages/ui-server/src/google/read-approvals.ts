@@ -300,9 +300,14 @@ export const GOOGLE_READ_HELD: GoogleError = {
     "The brain was busy recording changes, so this read did not run. You may call again once.",
 };
 
-/** Whether a plain read's approvals declined or withheld one of its answers for a hold it could not wait out (#6061). */
+/**
+ * Whether a plain read's approvals declined or withheld one of its answers for a hold it could not wait out (#6061),
+ * other than its label list's (`list_labels`). A read survives a label list that fails, a hold included, and answers
+ * without label names (#6121), so that hold says nothing about how the rest of the read ended: an owner who denied the
+ * read's own card is answered as a denial, never as `brain_busy`.
+ */
 export const googleReadHeld = (audit: readonly GoogleReadApprovalAudit[]): boolean =>
-  audit.some((entry) => entry.reason === GOOGLE_READ_HELD.reason);
+  audit.some((entry) => entry.reason === GOOGLE_READ_HELD.reason && entry.tool !== "list_labels");
 
 /** A read the write engine could not check: refused, never sent. */
 const READ_UNCHECKED: GoogleError = {
