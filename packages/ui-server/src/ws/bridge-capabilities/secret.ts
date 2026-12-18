@@ -1,4 +1,7 @@
-import { SECRET_CAPTURE_CAPABILITY } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  SECRET_CAPTURE_CAPABILITY,
+  type ServerSecretRequest,
+} from "@schlessera/brain-ui-sdk/protocol";
 import type { RequestSecretPayload } from "@schlessera/brain-ui-sdk/server";
 import { withTurnScope } from "../frames.js";
 import type { PendingSecret } from "../turns.js";
@@ -58,6 +61,27 @@ export function createSecretCaptureSlice(ctx: BridgeContext): BridgeSlice<"reque
           principalId,
           { requiredCapability: SECRET_CAPTURE_CAPABILITY },
         );
+      const frame = withTurnScope(
+        {
+          type: "secret_request",
+          requestId,
+          name: call.name,
+          purpose: call.purpose,
+          origins: [...call.origins],
+          placement: call.placement,
+          existing: current
+            ? {
+                origins: [...current.origins],
+                placement: current.placement,
+                updatedAt: current.updatedAt,
+              }
+            : null,
+          submitPath: `/secret-requests/${encodeURIComponent(requestId)}`,
+          declinePath: `/secret-requests/${encodeURIComponent(requestId)}/decline`,
+        },
+        turn,
+        turnId,
+      ) as ServerSecretRequest;
       const outcome = await new Promise<Parameters<PendingSecret["resolve"]>[0]>(
         (resolve, reject) => {
           const drained = coordinator.drainedReason(turn, turnId);
@@ -71,6 +95,7 @@ export function createSecretCaptureSlice(ctx: BridgeContext): BridgeSlice<"reque
               origins: [...call.origins],
               placement: call.placement,
               storing: false,
+              frame,
               resolve: (value) => {
                 closed(value.stored ? "stored" : "declined");
                 resolve(value);
@@ -84,31 +109,9 @@ export function createSecretCaptureSlice(ctx: BridgeContext): BridgeSlice<"reque
             reject(new Error("Duplicate secret request id"));
             return;
           }
-          host.clients.broadcast(
-            withTurnScope(
-              {
-                type: "secret_request",
-                requestId,
-                name: call.name,
-                purpose: call.purpose,
-                origins: [...call.origins],
-                placement: call.placement,
-                existing: current
-                  ? {
-                      origins: [...current.origins],
-                      placement: current.placement,
-                      updatedAt: current.updatedAt,
-                    }
-                  : null,
-                submitPath: `/secret-requests/${encodeURIComponent(requestId)}`,
-                declinePath: `/secret-requests/${encodeURIComponent(requestId)}/decline`,
-              },
-              turn,
-              turnId,
-            ),
-            principalId,
-            { requiredCapability: SECRET_CAPTURE_CAPABILITY },
-          );
+          host.clients.broadcast(frame, principalId, {
+            requiredCapability: SECRET_CAPTURE_CAPABILITY,
+          });
           host.sendToTurnAudience(
             principalId,
             withTurnScope(

@@ -610,6 +610,8 @@ export interface PendingSecret {
   placement: import("@schlessera/brain-ui-sdk/server").RequestSecretPlacement;
   /** A submission is storing: a second one waits for it rather than racing it. */
   storing: boolean;
+  /** The card's frame as first sent, turn scope included: re-sent to a capable client that reconnects. */
+  frame: import("@schlessera/brain-ui-sdk/protocol").ServerSecretRequest;
   resolve: (outcome: { stored: true } | { stored: false; reason: "declined" }) => void;
   reject: (err: Error) => void;
 }

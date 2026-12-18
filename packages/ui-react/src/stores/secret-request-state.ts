@@ -35,8 +35,15 @@ export function createSecretRequestStore() {
     return {
       request: null,
       queue: [],
-      open: (request) =>
-        settle([...get().queue.filter((r) => r.requestId !== request.requestId), request]),
+      // A card re-sent after a reconnect keeps its place in the queue.
+      open: (request) => {
+        const queue = get().queue;
+        settle(
+          queue.some((r) => r.requestId === request.requestId)
+            ? queue.map((r) => (r.requestId === request.requestId ? request : r))
+            : [...queue, request],
+        );
+      },
       close: (requestId) => settle(get().queue.filter((r) => r.requestId !== requestId)),
     };
   });

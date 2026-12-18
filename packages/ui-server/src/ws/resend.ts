@@ -3,6 +3,7 @@ import {
   googleWithheldCardMarks,
   type GoogleWithheldCardMarks,
 } from "../activity/google-call-marks.js";
+import { SECRET_CAPTURE_CAPABILITY } from "@schlessera/brain-ui-sdk/protocol";
 import { approvalRequestFrame, withTurnScope } from "./frames.js";
 import type { WSContext } from "./clients.js";
 import type { PendingApproval } from "./turns.js";
@@ -50,6 +51,19 @@ export function redeliverApproval(host: WsHost, ws: WSContext, pending: PendingA
  * turn scope, so answering them resolves the correct turn's promise through
  * the normal dispatch path.
  */
+/**
+ * Re-send every open secret capture card of `principalId` to a connection that
+ * declared it can show one (#5703). Like an ask-user card, a secret card
+ * survives a disconnect: an owner on a phone switches apps to copy the token,
+ * and the socket drops with the screen. Only the request's own principal
+ * answers it, so only its connections get it back.
+ */
+export function resendPendingSecrets(host: WsHost, ws: WSContext, principalId: string): void {
+  if (!host.clients.declares(ws, SECRET_CAPTURE_CAPABILITY)) return;
+  for (const pending of host.coordinator.pendingSecrets.values())
+    if (pending.principalId === principalId) host.sendMessage(ws, pending.frame);
+}
+
 export function resendPendingInteractive(host: WsHost, ws: WSContext, principalId: string): void {
   resendPendingApprovals(host, ws, principalId);
   resendPendingAsks(host, ws, principalId);

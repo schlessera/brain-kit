@@ -3104,7 +3104,9 @@ socket; the value never does.
 - **`secret_request_closed`** `{ type: "secret_request_closed", requestId,
   outcome: "stored" | "declined" | "withdrawn", sessionId?, turnId? }` closes
   the card on every connection that received it. A request is withdrawn when
-  its turn ends or the last capable connection of its principal disconnects.
+  its turn ends or times out. It survives a disconnect, as an ask-user card
+  does: a connection of its principal whose `client_hello` declares
+  `secretCapture` is sent every open `secret_request` again.
 
 ### Markup requests (additive, 0.45.0, #3975)
 

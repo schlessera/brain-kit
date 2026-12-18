@@ -25,6 +25,9 @@ import { WsHost } from "../src/ws/host.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { makeBridge } from "../src/ws/bridge.js";
+import { createWsHandlers } from "../src/ws/connection.js";
+import { until } from "../../../tests/helpers/until";
+import type { WSContext } from "../src/ws/clients.js";
 import { createSecretRequestRoutes } from "../src/routes/secret-requests.js";
 import { secretsWorkerMasks } from "../src/secrets/home.js";
 import {
@@ -232,7 +235,7 @@ async function fixture(
     db.close();
   });
   const frames = () => sent.map((text) => JSON.parse(text) as Record<string, unknown>);
-  return { host, store, bridge, turn, sent, frames, stranger, responses, answered };
+  return { host, store, bridge, turn, sent, frames, stranger, responses, answered, ws };
 }
 
 describe("request_secret", () => {
@@ -426,6 +429,58 @@ describe("request_secret", () => {
     await expect(voice.bridge.requestSecret!(CALL)).rejects.toThrow("outside the voice membership");
     for (const f of [incapable, voice])
       expect(f.frames().filter((frame) => frame.type === "secret_request")).toEqual([]);
+  });
+
+  test("a card survives its client's disconnect and is shown again to a capable client that reconnects", async () => {
+    const f = await fixture({ answer: { kind: "nothing" } });
+    const pending = f.bridge.requestSecret!(CALL);
+    const settled = pending.then(
+      (value) => value,
+      (error: unknown) => error,
+    );
+    await until(() => f.frames().some((frame) => frame.type === "secret_request"));
+    const first = f.frames().find((frame) => frame.type === "secret_request")!;
+    // The phone's socket drops with the screen: the only capable client is gone.
+    f.host.clients.remove(f.ws as never);
+    const principal = { id: "odysseus", kind: "owner", authMethod: "password" } as never;
+    const connect = async () => {
+      const sent: string[] = [];
+      const ws = {
+        send: (text: string) => void sent.push(text),
+        close() {},
+        readyState: 1,
+      } as WSContext;
+      const handlers = createWsHandlers(f.host, principal);
+      await handlers.onOpen(undefined as never, ws);
+      handlers.onMessage(
+        {
+          data: JSON.stringify({
+            type: "client_hello",
+            protocolRev: 5,
+            capabilities: { secretCapture: true },
+          }),
+        } as MessageEvent,
+        ws,
+      );
+      return { handlers, ws, sent };
+    };
+    // A connection that opens and closes again, with no capable client left, withdraws nothing.
+    const brief = await connect();
+    brief.handlers.onClose({ code: 1001 } as never, brief.ws);
+    expect(
+      f.host.coordinator.peekSecret(first.requestId as string),
+      "CARD_SURVIVES_DISCONNECT",
+    ).toBeDefined();
+    const back = await connect();
+    const resent = back.sent
+      .map((text) => JSON.parse(text) as Record<string, unknown>)
+      .filter((frame) => frame.type === "secret_request");
+    expect(resent, "CARD_RESENT_ON_RECONNECT").toEqual([first]);
+    const answer = await post(first.submitPath as string, first.turnId as string, "owner", {
+      value: SENTINEL,
+    });
+    expect(answer.status).toBe(200);
+    expect(await settled).toEqual({ name: NAME, stored: true });
   });
 
   test("a turn that is not the owner's opens no card and learns nothing of a stored binding", async () => {
