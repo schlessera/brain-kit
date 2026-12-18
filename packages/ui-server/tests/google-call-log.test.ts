@@ -2210,3 +2210,32 @@ test("a modify refused after it changed a message logs the refused request's sta
     },
   ]);
 });
+
+// #6118 review: a draft save whose read-back Google refused keeps the draft unverified and answers that its outcome is
+// unknown, unchanged. The call's line names the read-back's status, as the undo's draft read-back does (F5).
+test("a draft save whose read-back Google answered 503 logs that status on its line, and its answer is unchanged (#6118)", async () => {
+  const f = fixture();
+  // The read-back, and its retry after a transient answer, are refused.
+  f.mailbox.script("get_draft", { status: 503 }, { status: 503 });
+  const refused = await f.call({
+    tool: "brain_google_gmail_draft",
+    input: { action: "create", to: ["penelope@example.com"], subject: "Ithaca", body: "The ship." },
+  });
+  expect(refused, "DRAFT_READBACK_REFUSED").toMatchObject({ ok: false, draft_id: expect.any(String) });
+  const { code, reason } = (refused as { error: { code: string; reason: string } }).error;
+  expect(JSON.stringify(refused).includes("503"), "DRAFT_READBACK_NOT_ANSWERED").toBe(false);
+  const lines = f.lines();
+  expect(
+    lines.map((line) => line.attributes),
+    "DRAFT_READBACK_LOGGED",
+  ).toEqual([
+    {
+      "google.tool": "brain_google_gmail_draft",
+      "google.operation": "gmail.draft.save",
+      "google.code": code,
+      "google.reason": reason,
+      "google.http_status": 503,
+    },
+  ]);
+  expectNothingRecognisable(lines, "DRAFT_READBACK_NAMES_NOTHING");
+});
