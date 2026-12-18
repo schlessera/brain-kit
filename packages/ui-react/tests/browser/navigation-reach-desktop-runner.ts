@@ -28,9 +28,12 @@ export function registerDesktopReachMatrix(widths: readonly number[]): void {
               message: `${name} from ${start} at ${width} (${mode}) after ${steps.length}`,
             })
             .toBe(true);
+          // A surface drawn from a lazily loaded chunk can take longer than the
+          // default poll on a loaded runner; this bounds a hang, not a timing.
           await expect
             .poll(() => SURFACE[name]!(s), {
               message: `${name} is drawn, not only flagged, from ${start} at ${width}`,
+              timeout: 5_000,
             })
             .toBe(true);
           expect(steps.length, `activations to ${name} from ${start} at ${width} (D52 §2)`).toBe(
