@@ -5,12 +5,16 @@
  * Keyless: the model is a loopback stub that answers 401 to every bearer, and
  * both credentials are fake.
  */
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { offlineClaudeSuite } from "../../../tests/helpers/offline-claude-suite";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { claudeRunner } from "../src/providers/agents/cli-runners";
+
+// The Claude Code CLI starts only inside the offline isolation (#6478).
+const { afterAll, afterEach, beforeAll, describe, test } = offlineClaudeSuite(import.meta.path);
 
 const OAUTH = `sk-ant-oat01-${"r".repeat(95)}AA`;
 const API_KEY = `sk-ant-api03-${"k".repeat(95)}AA`;

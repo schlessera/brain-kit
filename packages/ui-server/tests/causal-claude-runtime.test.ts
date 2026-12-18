@@ -1,5 +1,6 @@
 /** Installed Claude dispatch through the real permission hooks and host ledger. */
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { offlineClaudeSuite } from "../../../tests/helpers/offline-claude-suite";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -15,6 +16,9 @@ import { createSafetyCollector } from "../src/governance/safety-collector";
 import { createEffectiveSafety } from "../src/governance/effective-safety";
 import { safetyCatalogCreated } from "../src/governance/safety-store";
 import { holdSafetyRecovery } from "./helpers/hold-safety-recovery";
+
+// The Claude Code CLI starts only inside the offline isolation (#6477).
+const { test } = offlineClaudeSuite(import.meta.path);
 
 for (const mode of ["healthy", "evidence", "trust"] as const)
   test(`installed Claude fences held post-card input: ${mode}`, async () => {

@@ -1,5 +1,6 @@
 /** Actual installed native tools through the production runner; only the worker transport is replaced. */
-import { expect, spyOn, test } from "bun:test";
+import { expect, spyOn } from "bun:test";
+import { offlineClaudeSuite } from "../../../tests/helpers/offline-claude-suite";
 import {
   mkdirSync,
   mkdtempSync,
@@ -21,6 +22,9 @@ import { createClaudeBackend } from "../src/backend";
 import * as workerSpawn from "../src/worker-spawn";
 import { MEASURED_RUNTIME } from "../src/measured-runtime";
 import { nativeModelReply } from "./helpers/native-model-reply";
+
+// The Claude Code CLI starts only inside the offline isolation (#6476).
+const { test } = offlineClaudeSuite(import.meta.path);
 
 for (const tool of ["Write", "Edit", "NotebookEdit"] as const)
   test(`restarted Claude runner restores native observations before actual ${tool}`, async () => {

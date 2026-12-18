@@ -1,5 +1,6 @@
 /** Installed Claude file tools against a scripted loopback model and the real host ledger. */
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { offlineClaudeSuite } from "../../../tests/helpers/offline-claude-suite";
 import { request as httpRequest } from "node:http";
 import {
   startInferenceRelay,
@@ -20,6 +21,9 @@ import { safetyCatalogCreated, safetyRecords } from "../src/governance/safety-st
 import { createPermissionWiring } from "../../ui-backend-claude/src/permission-hooks";
 import { MEASURED_RUNTIME } from "../../ui-backend-claude/src/measured-runtime";
 import { nativeModelReply } from "../../ui-backend-claude/tests/helpers/native-model-reply";
+
+// The Claude Code CLI starts only inside the offline isolation (#6477).
+const { test } = offlineClaudeSuite(import.meta.path);
 
 for (const mode of ["complete", "writer-loss", "checkpoint-grep", "mismatched-grep"] as const)
   test(`installed Claude ${mode} preserves the recorder delivery boundary`, async () => {
