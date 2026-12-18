@@ -3830,6 +3830,34 @@ test("a record row that cannot be read names nothing, says Brain can't name the 
   ).toBe(true);
 });
 
+// #6118 F6: the card's line for a record it cannot read names the error's class from the fixed list, never a name or
+// code its thrower set.
+test.each(["name", "code"] as const)(
+  "a card whose record read fails with a marker in the error's %s reports no marker (#6118)",
+  async (kind) => {
+    const h = harness();
+    await h.search();
+    const marker = "PenelopeUnweavesAtNight";
+    const item = spyOn(h.store, "item").mockImplementation(() => {
+      throw Object.assign(new Error("The loom"), {
+        name: kind === "name" ? `SQLiteError ${marker}` : "SQLiteError",
+        ...(kind === "code" ? { code: `SQLITE_${marker}` } : {}),
+      });
+    });
+    try {
+      await h.read();
+    } finally {
+      item.mockRestore();
+    }
+    expect(itemOf(h.cards[1]), `CARD_ITEM_${kind}_UNAVAILABLE`).toEqual(UNAVAILABLE);
+    const lines = h.reports.filter((line) => line.includes("cannot name its mail"));
+    expect(lines, `CARD_ITEM_${kind}_CLASS_ONLY`).toEqual([
+      `Google read card in chat session-ithaca cannot name its mail: the chat's record of its results could not be read (${kind === "name" ? "unlisted" : "SQLiteError"}).`,
+    ]);
+    expect(h.reports.join("\n").includes(marker), `CARD_ITEM_${kind}_NO_MARKER`).toBe(false);
+  },
+);
+
 test("an id the per-chat bound dropped says Brain can't name it, not that it is not from this chat", async () => {
   const h = harness();
   await h.search();

@@ -38,8 +38,11 @@ import {
   googleCallSeverity,
   googleFailureClass,
   googleFailureFields,
+  googleRefusalFrom,
   logGoogleCall,
 } from "../src/google/call-log.js";
+import { initializeGoogleWrites } from "../src/google/startup.js";
+import { createItemGaps } from "../src/google/read-items.js";
 import { GOOGLE_ERROR_CODES } from "@schlessera/brain-common/internal/google-operations";
 import { GOOGLE_SAFETY, googlePolicy } from "./helpers/google-write-fixture.js";
 import { fakeMcp } from "../../common/tests/support/google-mcp.js";
@@ -228,6 +231,8 @@ function fixture(
       policyFails = error;
     },
     call: (call: GoogleToolCall) => host.call(turn, call),
+    /** Ends the turn: its signal, the write's included, is aborted (#6118). */
+    abort: () => controller.abort(),
     /** The lines logged since the last call to `lines`. */
     lines: () => {
       const records = observability.logs.records();
@@ -1796,3 +1801,357 @@ test.each<
       );
   },
 );
+
+/** The owner's undo route over `f`'s host (#6118): each run answers one undo and returns the route's own lines. */
+function undoRoute(f: ReturnType<typeof fixture>) {
+  const sink = createRecordingObservability();
+  const app = new Hono<AppEnv>();
+  app.use("*", async (c, next) => {
+    c.set("principal", { id: "odysseus" } as never);
+    await next();
+  });
+  app.route(
+    "/api",
+    createGoogleUndoRoutes({
+      undo: () => f.host.undo,
+      authorized: () => true,
+      owns: () => true,
+      log: sink.logger("brain"),
+    }),
+  );
+  return async (inverseId: string) => {
+    const response = await app.request("/api/sessions/ithaca/google/inverses/undo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ inverseId }),
+    });
+    const answer = (await response.json()) as Record<string, unknown>;
+    const lines = sink.logs.records();
+    sink.logs.clear();
+    return { status: response.status, answer, lines };
+  };
+}
+
+// #6118 F1: an undo's precondition read that Google refused is answered with the undo's own refusal
+// (`undo_target_unreadable`, `prepareGmailUndo`), a copy of the read's. The route's line names that read's status.
+test("an undo whose precondition read Google answered 503 logs that status on the route's line, which its answer does not name (#6118)", async () => {
+  const f = fixture();
+  expect(await f.call(MODIFY_HALL), "UNDO_PREREAD_WRITE").toMatchObject({ ok: true });
+  const inverseId = f.host.undo!.list("ithaca").inverses[0]?.inverseId;
+  expect(typeof inverseId, "UNDO_PREREAD_INVERSE").toBe("string");
+  f.lines();
+  const run = undoRoute(f);
+  // A read is tried again once after a transient answer: both attempts are refused.
+  f.mailbox.script(`get_message ${HALL}`, { status: 503 }, { status: 503 });
+  const { status, answer, lines } = await run(inverseId!);
+  expect([status, answer.ok, answer.error], "UNDO_PREREAD_REFUSED").toEqual([
+    200,
+    false,
+    expect.objectContaining({ code: "upstream_error", reason: "undo_target_unreadable" }),
+  ]);
+  expect(
+    [JSON.stringify(answer.error).includes("503"), "facts" in answer],
+    "UNDO_PREREAD_NOT_ANSWERED",
+  ).toEqual([false, false]);
+  expect(
+    lines.map((line) => [line.body, line.attributes]),
+    "UNDO_PREREAD_LOGGED",
+  ).toEqual([
+    [
+      "Google call refused: gmail_undo upstream_error/undo_target_unreadable",
+      {
+        "google.tool": "gmail_undo",
+        "google.code": "upstream_error",
+        "google.reason": "undo_target_unreadable",
+        "google.http_status": 503,
+      },
+    ],
+  ]);
+  expectNothingRecognisable(lines, "UNDO_PREREAD_NAMES_NOTHING");
+});
+
+// #6118 F5: a draft update's undo whose read-back Google refused answers the generic `undo_outcome_unknown`, unchanged.
+// The route's line names the read-back's status.
+test("an undo whose draft read-back Google answered 503 logs that status on the route's line, and its answer is unchanged (#6118)", async () => {
+  const f = fixture();
+  const created = await f.call({
+    tool: "brain_google_gmail_draft",
+    input: { action: "create", to: ["penelope@example.com"], subject: "Ithaca", body: "The ship." },
+  });
+  const draftId = (created as { result: { draft_id: string } }).result.draft_id;
+  expect(
+    await f.call({
+      tool: "brain_google_gmail_draft",
+      input: { action: "update", draft_id: draftId, body: "The ship sails at dawn." },
+    }),
+    "UNDO_READBACK_UPDATE",
+  ).toMatchObject({ ok: true, effect: "reversible" });
+  const inverseId = f.host.undo!.list("ithaca").inverses.at(-1)?.inverseId;
+  expect(typeof inverseId, "UNDO_READBACK_INVERSE").toBe("string");
+  f.lines();
+  const run = undoRoute(f);
+  // The precondition read answers as the mailbox would; the read-back after the restore, and its retry, are refused.
+  const precondition = f.mailbox.respond("get_draft", {
+    draftId,
+    messageFormat: "FULL_CONTENT",
+  })!;
+  f.mailbox.script(`get_draft ${draftId}`, precondition, { status: 503 }, { status: 503 });
+  const { status, answer, lines } = await run(inverseId!);
+  expect([status, answer.ok, answer.error], "UNDO_READBACK_REFUSED").toEqual([
+    200,
+    false,
+    expect.objectContaining({ code: "outcome_unknown", reason: "undo_outcome_unknown" }),
+  ]);
+  expect(
+    [JSON.stringify(answer.error).includes("503"), "facts" in answer],
+    "UNDO_READBACK_NOT_ANSWERED",
+  ).toEqual([false, false]);
+  expect(
+    lines.map((line) => [line.body, line.attributes]),
+    "UNDO_READBACK_LOGGED",
+  ).toEqual([
+    [
+      "Google call refused: gmail_undo outcome_unknown/undo_outcome_unknown",
+      {
+        "google.tool": "gmail_undo",
+        "google.code": "outcome_unknown",
+        "google.reason": "undo_outcome_unknown",
+        "google.http_status": 503,
+      },
+    ],
+  ]);
+  expectNothingRecognisable(lines, "UNDO_READBACK_NAMES_NOTHING");
+});
+
+// #6118 F2: a write Google refused outright, whose turn ended as the answer came back, answers `outcome_unknown` with
+// the refusal's reason. Its line names the status of the request that refusal came from.
+test("a write Google refused 401 while its turn's signal was aborted logs that status on its outcome_unknown line (#6118)", async () => {
+  const armed: { abort?: () => void } = {};
+  const f = fixture({
+    // The turn ends once Google's 401 is in and decided, as the transport lets the answer's body go.
+    fetch: (base) =>
+      (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await base(input, init);
+        const abort = armed.abort;
+        if (response.status !== 401 || !abort) return response;
+        armed.abort = undefined;
+        return new Response(
+          new ReadableStream({
+            cancel: () => abort(),
+          }),
+          { status: 401, headers: response.headers },
+        );
+      }) as typeof fetch,
+  });
+  f.mailbox.script("create_draft", { status: 401 });
+  armed.abort = f.abort;
+  const refused = await f.call({
+    tool: "brain_google_gmail_draft",
+    input: { action: "create", to: ["penelope@example.com"], subject: "Ithaca", body: "The ship." },
+  });
+  expect(armed.abort, "ABORTED_401_TURN_ENDED").toBeUndefined();
+  expect(refused, "ABORTED_401_REFUSED").toMatchObject({
+    ok: false,
+    error: { code: "outcome_unknown" },
+  });
+  const { reason } = (refused as { error: { reason: string } }).error;
+  expect(JSON.stringify(refused).includes("401"), "ABORTED_401_NOT_ANSWERED").toBe(false);
+  const lines = f.lines();
+  expect(
+    lines.map((line) => [line.body, line.attributes]),
+    "ABORTED_401_LOGGED",
+  ).toEqual([
+    [
+      `Google call refused: brain_google_gmail_draft outcome_unknown/${reason}`,
+      {
+        "google.tool": "brain_google_gmail_draft",
+        "google.operation": "gmail.draft.save",
+        "google.code": "outcome_unknown",
+        "google.reason": reason,
+        "google.http_status": 401,
+      },
+    ],
+  ]);
+  expectNothingRecognisable(lines, "ABORTED_401_NAMES_NOTHING");
+});
+
+// #6118 F4: a call's line finds its refusal's facts only through that refusal's own request, never by its code and
+// reason. Here one write call runs two requests, which Google refuses with different statuses but the same code and
+// reason (`transport_incompatible/http_status`); whichever refusal the call answers with names only its own status, and
+// a copy linked to neither names none, not the status of the request that failed last.
+test.each([
+  ["the first request's refusal, as a linked copy", "first", 400],
+  ["the second request's own refusal", "second", 409],
+  ["an unlinked copy of the first request's refusal", "unlinked", null],
+] as const)(
+  "a refusal that shares its code and reason with another request's logs %s status only (#6118)",
+  async (_name, pick, status) => {
+    const f = fixture({
+      factories: (base) => ({
+        ...base,
+        "gmail.modify": async (...args) => {
+          const prepared = await base["gmail.modify"]!(...args);
+          return {
+            ...prepared,
+            async execute(admission, hooks) {
+              // Two messages, two dispatches: each run stops at its first message's refused request.
+              const first = await prepared.execute(admission, hooks);
+              const second = await prepared.execute(admission, hooks);
+              if (first.ok || second.ok) throw new Error("both requests must be refused");
+              if (pick === "second") return second;
+              return {
+                ...first,
+                error:
+                  pick === "first"
+                    ? googleRefusalFrom({ ...first.error }, first.error)
+                    : { ...first.error },
+              };
+            },
+          };
+        },
+      }),
+    });
+    f.mailbox.script(`update_message_labels ${HALL}`, { status: 400 }, { status: 409 });
+    expect(
+      await f.call({
+        tool: "brain_google_gmail_modify",
+        input: { message_ids: [HALL, LOOM], remove_label_ids: ["INBOX"] },
+      }),
+      `COLLISION_${pick}_REFUSED`,
+    ).toMatchObject({
+      ok: false,
+      error: { code: "transport_incompatible", reason: "http_status" },
+    });
+    const lines = f.lines();
+    expect(
+      lines.map((line) => line.attributes),
+      `COLLISION_${pick}_OWN_STATUS`,
+    ).toEqual([
+      {
+        "google.tool": "brain_google_gmail_modify",
+        "google.operation": "gmail.modify",
+        "google.code": "transport_incompatible",
+        "google.reason": "http_status",
+        ...(status === null ? {} : { "google.http_status": status }),
+      },
+    ]);
+  },
+);
+
+/** An error whose text, name and code each carry a marker no host line may repeat (#6118 F3, F6). */
+const MARKER = "PenelopeUnweavesAtNight";
+const marked = (kind: "message" | "name" | "code") =>
+  Object.assign(new Error(kind === "message" ? `The loom of ${MARKER}` : "The loom"), {
+    ...(kind === "name" ? { name: `SQLiteError ${MARKER}` } : {}),
+    ...(kind === "code" ? { name: "SQLiteError", code: `SQLITE_${MARKER}` } : {}),
+  });
+
+// #6118 F3: each of host start-up's report lines names a failure's class, never its text.
+test("each host start-up line for a failed step names the error's class, never its message (#6118)", async () => {
+  const lines: string[] = [];
+  const report = (message: string) => lines.push(message);
+  const settledNone = {
+    settled: 0,
+    settledUndos: 0,
+    unreadable: [],
+    unreadableUndos: [],
+  };
+  // A start whose clean-up fails: the read-grant sweep, then the writes' own state.
+  const failing = await initializeGoogleWrites(
+    {
+      clearSendLocksAtHostStart: async () => {
+        throw marked("message");
+      },
+    } as never,
+    report,
+    async () => {},
+    {
+      clearOldReads: async () => {
+        throw new TypeError(marked("message").message);
+      },
+      every: () => () => {},
+    },
+  );
+  await failing.close();
+  // A start that succeeds, then fails its hourly prune, its lease renewal and its lease release.
+  const checks: Array<() => unknown> = [];
+  let prunes = 0;
+  const running = await initializeGoogleWrites(
+    {
+      clearSendLocksAtHostStart: async () => {},
+      settleInterruptedInversesAtHostStart: async () => settledNone,
+      pruneExpiredInverses: async () => {
+        if (prunes++ > 0) throw marked("message");
+      },
+    } as never,
+    report,
+    async () => {},
+    {
+      lease: {
+        acquire: async () => {},
+        renew: async () => {
+          throw marked("message");
+        },
+        release: async () => {
+          throw marked("message");
+        },
+      } as never,
+      every: (check) => {
+        checks.push(check);
+        return () => {};
+      },
+    },
+  );
+  expect(running.ready(), "STARTUP_LINES_READY").toBe(true);
+  for (const check of checks) await check();
+  await running.close();
+  expect(lines, "STARTUP_LINES_CLASS_ONLY").toEqual([
+    "Google reads: the read grants and pending read answers of stopped hosts could not be removed (TypeError); they stay unusable and unshown.",
+    "Google writes unavailable (state_unavailable): Error",
+    "Google writes: the hourly prune of expired undo records failed (Error); the next pass is in an hour.",
+    "Google writes: this host's lease could not be renewed (Error); it is tried again every 30 seconds.",
+    "Google writes: this host's lease could not be released (Error); it lapses on its own.",
+  ]);
+  for (const line of lines)
+    expect(line.includes(MARKER), `STARTUP_LINES_NO_TEXT ${line}`).toBe(false);
+});
+
+// #6118 F6: a chat's read-item gap lines name an error's class from the fixed list, never a name or code its thrower set.
+test.each(["name", "code"] as const)(
+  "a read-item gap line for an error whose %s holds a marker names no marker (#6118)",
+  async (kind) => {
+    const lines: string[] = [];
+    const stored: Array<string | null> = [];
+    const gaps = createItemGaps(
+      {
+        markItemGap: async (_session, _since, _cause, detail) => {
+          stored.push(detail);
+          throw marked(kind);
+        },
+      },
+      (message) => lines.push(message),
+      () => 0,
+    );
+    await gaps.mark("ithaca", "record_failed", marked(kind));
+    expect(lines.length, `ITEM_GAP_${kind}_LINES`).toBe(2);
+    for (const line of lines) expect(line.includes(MARKER), `ITEM_GAP_${kind}_NO_MARKER`).toBe(false);
+    expect(lines.join("\n"), `ITEM_GAP_${kind}_CLASS`).toContain(
+      kind === "code" ? "(record_failed, SQLiteError)" : "(record_failed, unlisted)",
+    );
+    // The stored diagnostic keeps what it always kept.
+    expect(stored, `ITEM_GAP_${kind}_STORED`).toEqual([
+      kind === "code" ? `SQLiteError:SQLITE_${MARKER}`.slice(0, 64) : `SQLiteError ${MARKER}`,
+    ]);
+  },
+);
+
+// #6118 F6: a class is read once, so a name that answers differently on its second read never reaches a line.
+test("a failure class reads an error's name once (#6118)", () => {
+  let reads = 0;
+  const shifting = new Error("The loom");
+  Object.defineProperty(shifting, "name", {
+    get: () => (reads++ === 0 ? "Error" : MARKER),
+  });
+  expect(googleFailureClass(shifting), "FAILURE_CLASS_ONE_READ").toBe("Error");
+  expect(reads, "FAILURE_CLASS_READ_ONCE").toBe(1);
+});
