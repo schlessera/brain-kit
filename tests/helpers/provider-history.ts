@@ -314,7 +314,7 @@ export interface OfflineOptions {
 }
 
 /**
- * The argv that runs `probe` with `bun` in `captureOffline`'s isolation,
+ * The argv that runs a probe file with `bun` in `captureOffline`'s isolation,
  * staging whatever it binds in `scratch`: `offlineIsolation`, then the probe.
  */
 export function offlineArgv(
@@ -385,7 +385,7 @@ export function offlineIsolation(
 }
 
 /**
- * Runs `probe` with `bun`, passing it a scratch directory, inside a network
+ * Runs a probe file with `bun`, passing it a scratch directory, inside a network
  * namespace with only loopback, and returns the JSON it wrote to
  * `<scratch>/requests.json`.
  *
