@@ -2221,7 +2221,10 @@ test("a draft save whose read-back Google answered 503 logs that status on its l
     tool: "brain_google_gmail_draft",
     input: { action: "create", to: ["penelope@example.com"], subject: "Ithaca", body: "The ship." },
   });
-  expect(refused, "DRAFT_READBACK_REFUSED").toMatchObject({ ok: false, draft_id: expect.any(String) });
+  expect(refused, "DRAFT_READBACK_REFUSED").toMatchObject({
+    ok: false,
+    draft_id: expect.any(String),
+  });
   const { code, reason } = (refused as { error: { code: string; reason: string } }).error;
   expect(JSON.stringify(refused).includes("503"), "DRAFT_READBACK_NOT_ANSWERED").toBe(false);
   const lines = f.lines();

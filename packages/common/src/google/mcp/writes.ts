@@ -625,7 +625,11 @@ async function confirmDraft(
     { draftId: id, messageFormat: "FULL_CONTENT" },
     ctx.signal,
   );
-  if (!after.ok || after.value.id !== id) return unconfirmed;
+  // A read-back Google refused answers the same unknown, standing for that read's refusal (#6118): a host's line names
+  // what Google's answer to it showed.
+  if (!after.ok)
+    return { ...unconfirmed, error: refusalStandsFor({ ...UNCONFIRMED }, after.error) };
+  if (after.value.id !== id) return unconfirmed;
   const stored = after.value;
   const body = expected.appended
     ? lines(stored.plaintextBody ?? "").startsWith(expected.body)
