@@ -95,13 +95,15 @@ const token = (value: unknown): string =>
     ? value
     : "unlisted";
 
-/** A thrown value's class for a log line: a name from the fixed list, `unlisted` for any other error, else its type. */
+/**
+ * A thrown value's class for a log line: a name from the fixed list, `unlisted` for any other error, else its type. The
+ * name is read once, so the value checked is the value written, whatever an accessor answers next (#6118).
+ */
 export function googleFailureClass(error: unknown): string {
   try {
     if (!(error instanceof Error)) return typeof error;
-    return typeof error.name === "string" && FAILURE_CLASSES.has(error.name)
-      ? error.name
-      : "unlisted";
+    const name: unknown = error.name;
+    return typeof name === "string" && FAILURE_CLASSES.has(name) ? name : "unlisted";
   } catch {
     return "unlisted";
   }

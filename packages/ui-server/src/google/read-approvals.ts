@@ -20,7 +20,8 @@ import { waitForAuthority } from "../brain/authority-hold.js";
 import type { GoogleAvailabilityStatus, GoogleCredential } from "./credential.js";
 import type { GoogleToolsTurn } from "./host.js";
 import type { GoogleReadGrantContext, GoogleReadGrants } from "./read-grants.js";
-import { errorClass, type GoogleItemGaps } from "./read-items.js";
+import type { GoogleItemGaps } from "./read-items.js";
+import { googleFailureClass } from "./call-log.js";
 
 /**
  * What an approval needs of the read Google asks about: a turn's call, or the owner's message-body display route
@@ -710,7 +711,7 @@ export function createGoogleReadApprovals(options: {
       return !item.known && held ? { known: false, reason: "unavailable" } : item;
     } catch (error) {
       report(
-        `Google read card in chat ${sessionId} cannot name its mail: the chat's record of its results could not be read (${errorClass(error)}).`,
+        `Google read card in chat ${sessionId} cannot name its mail: the chat's record of its results could not be read (${googleFailureClass(error)}).`,
       );
       return { known: false, reason: "unavailable" };
     }

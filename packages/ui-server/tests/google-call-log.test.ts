@@ -2134,7 +2134,8 @@ test.each(["name", "code"] as const)(
     );
     await gaps.mark("ithaca", "record_failed", marked(kind));
     expect(lines.length, `ITEM_GAP_${kind}_LINES`).toBe(2);
-    for (const line of lines) expect(line.includes(MARKER), `ITEM_GAP_${kind}_NO_MARKER`).toBe(false);
+    for (const line of lines)
+      expect(line.includes(MARKER), `ITEM_GAP_${kind}_NO_MARKER`).toBe(false);
     expect(lines.join("\n"), `ITEM_GAP_${kind}_CLASS`).toContain(
       kind === "code" ? "(record_failed, SQLiteError)" : "(record_failed, unlisted)",
     );

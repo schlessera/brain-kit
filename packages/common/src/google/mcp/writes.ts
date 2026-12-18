@@ -42,7 +42,7 @@ import { gmailThreadLabelIds } from "../projection.js";
 import { GooglePreparationError } from "../write-preparation.js";
 import type { GoogleMcpClient, McpResult, McpWriteHooks } from "./client.js";
 import type { McpDraft, McpMessage } from "./codecs.js";
-import { isTargetIndependentFailure } from "./request.js";
+import { isTargetIndependentFailure, refusalStandsFor } from "./request.js";
 import { inputFor } from "./tools.js";
 
 /** Where a preparation reads and writes: the account's client, its address, the policy's hidden labels and the turn's signal. */
@@ -1514,8 +1514,10 @@ export async function prepareGmailUndo(
    * A target's read: a miss, or a hidden target, reads as gone. A read Google
    * asked approval for that was not approved (the caller approves only its
    * own targets' reads, once each) refuses; any other failure of the target's
-   * own says it could not be read. A failure of the credential or the
-   * transport keeps its own error.
+   * own says it could not be read, standing for the read's own refusal
+   * (`refusalStandsFor`, #6118), so a host's line names what Google's answer
+   * to that read showed. A failure of the credential or the transport keeps
+   * its own error.
    */
   const readTarget = async <T>(what: string, work: () => Promise<T>): Promise<T> => {
     try {
@@ -1530,10 +1532,15 @@ export async function prepareGmailUndo(
           "undo_read_not_approved",
           `Google asked to approve reading ${what.toLowerCase()} before the undo, and that read was not approved. Nothing was changed.`,
         );
-      return fail(
-        error.error.code,
-        "undo_target_unreadable",
-        `${what} could not be read in Gmail: it may be gone, or Gmail refused the read. Nothing was changed.`,
+      throw new GooglePreparationError(
+        refusalStandsFor(
+          {
+            code: error.error.code,
+            reason: "undo_target_unreadable",
+            message: `${what} could not be read in Gmail: it may be gone, or Gmail refused the read. Nothing was changed.`,
+          },
+          error.error,
+        ),
       );
     }
   };
@@ -1749,7 +1756,11 @@ export async function prepareGmailUndo(
         { draftId, messageFormat: "FULL_CONTENT" },
         ctx.signal,
       );
-      if (!after.ok || after.value.id !== draftId || !holdsSnapshot(after.value, target.snapshot))
+      // A read-back Google refused answers the same unknown, standing for that read's refusal (#6118): a host's
+      // line names what Google's answer to it showed.
+      if (!after.ok)
+        return { ...unknown, error: refusalStandsFor({ ...UNDO_UNCONFIRMED }, after.error) };
+      if (after.value.id !== draftId || !holdsSnapshot(after.value, target.snapshot))
         return unknown;
       return { ok: true, restored: [draftId] };
     },

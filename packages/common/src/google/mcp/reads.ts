@@ -15,7 +15,7 @@
  */
 import type { GoogleMcpClient } from "./client.js";
 import type { McpLabel, McpMessage, McpSearchPage } from "./codecs.js";
-import { isTargetIndependentFailure } from "./request.js";
+import { isTargetIndependentFailure, refusalOrigin, refusalStandsFor } from "./request.js";
 import {
   contentGmailSearch,
   structuredGmailSearch,
@@ -141,20 +141,9 @@ const GMAIL_THREAD_CURSOR_STALE: GoogleError = {
     "The thread no longer holds the message that cursor continues from. Read the thread again without the cursor.",
 };
 
-/**
- * The transport's refusal each size refusal made here stands for (#6073). A size refusal says what can still help in
- * its own words, so it is a copy, never the transport's refusal itself; what Google's answer showed
- * (`McpFailureFacts`) is known under the transport's, and a host finds it through this (`failedRead`).
- */
-const origins = new WeakMap<GoogleError, GoogleError>();
-/** `refusal`, recorded as standing for the transport's refusal `failure` is, or is itself. */
-const standsFor = (refusal: GoogleError, failure: GoogleError): GoogleError => {
-  origins.set(refusal, origins.get(failure) ?? failure);
-  return refusal;
-};
 /** A transport size refusal with the message its target needs; any other failure as it came. */
 const sized = (failure: GoogleError, limit: GoogleError): GoogleError =>
-  failure.code === "too_large" ? standsFor({ ...limit }, failure) : failure;
+  failure.code === "too_large" ? refusalStandsFor({ ...limit }, failure) : failure;
 
 /**
  * How long a result is, as the surface hands it on, measured against `GMAIL_RESULT_CHARS`: by default as the model
@@ -641,8 +630,9 @@ export function createGmailReads(
   /**
    * The failed read a refusal this module returned stands for (#6073): the transport's refusal a size refusal or a
    * thread page's message refusal copies, else the refusal itself. Its object is what a host keyed that read's
-   * facts by (`McpConnection.answered`), so a refusal names only what its own read's answer showed.
+   * facts by (`McpConnection.answered`), so a refusal names only what its own read's answer showed. An undo's
+   * refusal of its own read (`prepareGmailUndo`, `./writes.ts`, #6118) is found the same way.
    */
-  const failedRead = (refusal: GoogleError): GoogleError => origins.get(refusal) ?? refusal;
+  const failedRead = refusalOrigin;
   return { read, labelsOf, targetLabels, finalDecision, searchResult, failedRead };
 }

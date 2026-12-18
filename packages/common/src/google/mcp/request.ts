@@ -112,6 +112,23 @@ const tooLarge = (bytes: number, server: McpServer) =>
   );
 export const denied = () => new Failure("approval_denied", "approval");
 
+/**
+ * The transport's refusal each refusal made from one stands for (#6073, #6118). A read's size refusal (`./reads.ts`)
+ * and an undo's own refusal of a failed target or read-back read (`./writes.ts`) say what helps in their own words, so
+ * they are copies, never the transport's refusal itself. What Google's answer showed (`McpFailureFacts`) is known under
+ * the transport's, and a host finds it through `refusalOrigin`, by the copy's object, never by its code or reason.
+ */
+const origins = new WeakMap<GoogleError, GoogleError>();
+
+/** `refusal`, recorded as standing for the transport's refusal `failure` is, or stands for. */
+export function refusalStandsFor<T extends GoogleError>(refusal: T, failure: GoogleError): T {
+  if (refusal !== failure) origins.set(refusal, origins.get(failure) ?? failure);
+  return refusal;
+}
+
+/** The transport's refusal `refusal` stands for (`refusalStandsFor`), else `refusal` itself. */
+export const refusalOrigin = (refusal: GoogleError): GoogleError => origins.get(refusal) ?? refusal;
+
 /** Failures of the credential, endpoint or local call, never of an individual target. */
 export function isTargetIndependentFailure(failure: GoogleError): boolean {
   return (
