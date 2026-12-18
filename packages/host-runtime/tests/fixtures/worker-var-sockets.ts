@@ -7,6 +7,7 @@ import { startEgressProxy } from "../../src/server/egress-proxy.js";
 import { workerCommand, type WorkerLaunch } from "../../src/server/worker-launcher.js";
 import { maintenanceLaunch } from "../../src/server/maintenance-worker.js";
 import { createFixtureWorkerStartupView, type WorkerStartupView } from "../helpers/worker-startup-view-fixture.js";
+import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 
 const root = "/opt/odysseus-var-fixture", brain = join(root, "brain"), walkControl = join(root, "inherited/walk-control.sock");
 const cups = "/var/snap/cups/common/run/cups.sock";
@@ -109,12 +110,13 @@ function changedMounts(view: string, base: string) {
  * rather than running silently into the test's deadline. Each phase's start
  * and duration go to stderr as it happens, so a run stopped from outside
  * still shows how far it got. The budgets bound a stall well above any
- * hosted pass; they do not set the expected speed.
+ * hosted pass; they do not set the expected speed. Each is a watchdog, so it
+ * reads `watchdogMs` and scales with the factor the test forwards.
  */
 const began = performance.now();
 const since = (start: number) => Math.round(performance.now() - start);
-async function phase<T>(name: string, limitMs: number, work: () => Promise<T>, detail: () => unknown = () => null): Promise<T> {
-  const started = performance.now();
+async function phase<T>(name: string, budgetMs: number, work: () => Promise<T>, detail: () => unknown = () => null): Promise<T> {
+  const started = performance.now(), limitMs = watchdogMs(budgetMs);
   console.error("VAR_SOCKET_PHASE_START " + JSON.stringify({ phase: name, at: since(began) }));
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -144,7 +146,8 @@ function collect(stream: ReadableStream<Uint8Array>) {
  * with it (`--die-with-parent`), and fails with `VAR_SOCKET_CHILD_DEADLINE`,
  * the worker's last stage and whatever it printed.
  */
-async function run(name: string, command: string[], limitMs: number) {
+async function run(name: string, command: string[], budgetMs: number) {
+  const limitMs = watchdogMs(budgetMs);
   const child = Bun.spawn(command, { env: {}, stdout: "pipe", stderr: "pipe" });
   const stdout = collect(child.stdout), stderr = collect(child.stderr), started = performance.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -221,7 +224,10 @@ try {
     const skipped: string[] = [];
     const inherited = (path: string) => changed.some(points => !points.some(point => within(path, point))) || (skipped.push(path), false);
     const progress = { reading: new Set<string>(), entries: 0, queued: 0 };
-    const baseline = { mountinfo, skipped, ...await phase("baseline walk", 120_000, () => walkSockets(fs, inherited, progress),
+    // The walk reads every inherited directory, so its duration follows the
+    // host's filesystem and disk. A cold hosted runner took 86 s for 770,670
+    // entries, and another passed 120 s with 608,978 read (#5316).
+    const baseline = { mountinfo, skipped, ...await phase("baseline walk", 360_000, () => walkSockets(fs, inherited, progress),
       () => ({ entries: progress.entries, queued: progress.queued, reading: [...progress.reading].slice(0, 32) })) };
     writeFileSync(join(root, "walk-baseline.json"), JSON.stringify(baseline));
     // A worker refuses a baseline that skipped anything its own mounts leave
