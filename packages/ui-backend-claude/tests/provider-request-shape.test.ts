@@ -445,6 +445,14 @@ test("each selected native removal is tried through the hosted SDK hooks and rel
     RemoteTrigger: "No such tool available: RemoteTrigger",
     SendMessage: "No agent named",
     ListAgents: "No reachable agents",
+    // #6501: these run inside the hosted boundary. They are removed because no
+    // hosted surface uses them, not because they fail.
+    EnterPlanMode: "Entered plan mode",
+    ExitPlanMode: "approved exiting plan mode",
+    EnterWorktree: "Created worktree",
+    ExitWorktree: "Exited worktree",
+    ReportFindings: "No findings reported",
+    Workflow: "not found",
     NotebookEdit: "Native writes require a governed typed turn",
   };
   expect(tried.get("NotebookEdit"), "NOTEBOOK_GOVERNED_CONTRACT_RETAINED").toContain(
@@ -452,16 +460,8 @@ test("each selected native removal is tried through the hosted SDK hooks and rel
   );
   for (const name of HOST_UNUSED_BUILTINS)
     expect(tried.get(name), `NATIVE_TOOL_QUALIFICATION_${name}`).toContain(
-      outcomes[name as keyof typeof outcomes],
+      outcomes[name as keyof typeof outcomes] ?? `NO_RECORDED_OUTCOME_${name}`,
     );
-  // Working native controls stay available; an unknown named Workflow is
-  // insufficient evidence for removing the executor itself.
-  expect(tried.get("EnterPlanMode")).toContain("Entered plan mode");
-  expect(tried.get("ExitPlanMode")).toContain("approved exiting plan mode");
-  expect(tried.get("EnterWorktree")).toContain("Created worktree");
-  expect(tried.get("ExitWorktree")).toContain("Exited worktree");
-  expect(tried.get("ReportFindings")).toContain("No findings reported");
-  expect(tried.get("Workflow")).toContain("not found");
 });
 
 test("native managed policy overriding a gateway selection is refused before prompt release", async () => {

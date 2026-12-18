@@ -1,3 +1,4 @@
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { watchdogMs } from "../../../scripts/test-deadlines";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { expect, test } from "bun:test";
@@ -15,7 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { launchAgentWorker, prepareWorkerSandbox } from "@schlessera/brain-host-runtime/internal";
 import { createWorkerFreezer } from "../../host-runtime/src/server/worker-freezer.js";
-import { createUiDb } from "../src/db/client.js";
+
 import { createTurnJournal } from "../src/brain/turn-journal.js";
 import { createTurnScope, SCOPE_DISCONNECTED_MS } from "../src/brain/turn-scope.js";
 import { scopeFixture } from "./helpers/scope-fixture.js";

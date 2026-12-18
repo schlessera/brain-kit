@@ -7,6 +7,7 @@
  * version are left alone. Each step is one commit, so a crash at any point
  * resumes at the next open, and a second open changes nothing.
  */
+import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { expect, spyOn, test } from "bun:test";
 import type { Database } from "bun:sqlite";
@@ -23,7 +24,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createUiDb } from "../src/db/client.js";
+
 import { createTurnJournal } from "../src/brain/turn-journal.js";
 import * as journalStore from "../src/brain/journal-store.js";
 import { SELF } from "../src/brain/writer-gate.js";

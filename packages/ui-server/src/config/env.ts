@@ -1,3 +1,4 @@
+import { parseBuildRevision } from "./build-revision.js";
 import type { InboxBudgetConfig } from "../inbox/budget.js";
 import { type AskUserFormLimits } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { resolveAskUserFormLimits } from "@schlessera/brain-ui-sdk/internal/client";
@@ -102,10 +103,7 @@ export interface EnvVarDescriptor {
   required: false | string;
 }
 
-/** Optional host build token. Invalid input is unknown, never guessed. */
-export function parseBuildRevision(raw: string | undefined): string | undefined {
-  return raw !== undefined && /^[A-Za-z0-9._+-]{1,64}$/.test(raw) ? raw : undefined;
-}
+export { parseBuildRevision } from "./build-revision.js";
 
 /**
  * Every environment variable this package reads. Order groups by concern.

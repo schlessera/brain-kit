@@ -27,6 +27,26 @@ import type { ActionAttempt, ActionAttemptOutcome } from "../inbox/notify.js";
 import type { AwaitableActionNotifier } from "../inbox/notify-writes.js";
 import type { StorageNotifier, StorageNoticeOutcome } from "../storage/notify.js";
 
+/**
+ * Where an intent's push leads, and the tag its notifications coalesce
+ * under. A waiting question opens the chat that asked and replaces that
+ * chat's earlier one (#6495); every other kind opens its run in Activity.
+ */
+export function pushTarget(intent: { kind: string; runId: string; sessionId?: string }): {
+  tag: string;
+  url: string;
+} {
+  if (intent.kind === "question" && intent.sessionId !== undefined)
+    return {
+      tag: `brain-question:${intent.sessionId}`,
+      url: `/#/chat/${encodeURIComponent(intent.sessionId)}`,
+    };
+  return {
+    tag: `brain-activity:${intent.runId}`,
+    url: `/#/activity/${encodeURIComponent(intent.runId)}`,
+  };
+}
+
 interface PushSubscriptionRow {
   endpoint: string;
   p256dh: string;
@@ -286,8 +306,7 @@ export function createPushSender(
         const payload = JSON.stringify({
           title: intent.title,
           body: intent.body,
-          tag: `brain-activity:${intent.runId}`,
-          url: `/#/activity/${encodeURIComponent(intent.runId)}`,
+          ...pushTarget(intent),
         });
         attempts += subs.length;
         const results = await Promise.allSettled(

@@ -4,13 +4,17 @@
  * device, after the first login is pruned too (#3963). A live conversation and
  * its epochs stay with the exact login that opened them.
  */
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { expect, test } from "bun:test";
 import { until } from "../../../tests/helpers/until";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DialogueEvidence } from "@schlessera/brain-ui-sdk/protocol";
-import { createUiDb } from "../src/db/client";
+
 import {
   createPrincipal,
   isUsablePrincipal,
@@ -22,7 +26,7 @@ import {
   revokePrincipal,
   type Principal,
 } from "../src/db/principals";
-import { openSqliteWriter } from "../src/db/write-worker";
+
 import { createGovernanceWrites } from "../src/governance/event-writes";
 import { safetyCatalogCreated } from "../src/governance/safety-store";
 import {

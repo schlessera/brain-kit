@@ -53,7 +53,7 @@ import {
   type SpanRow,
 } from "./store.js";
 
-type IntentKind = "failure" | "completion" | "stuck";
+type IntentKind = "failure" | "completion" | "stuck" | "question";
 
 interface NotificationIntent {
   id: number;
@@ -76,6 +76,8 @@ interface NotificationIntent {
   version?: number;
   /** A scheduled job's failure item: when its latest failing run started. */
   lastFailedAt?: number;
+  /** A question waiting for its answer (#6495): the chat that asked, which its push opens. */
+  sessionId?: string;
   /**
    * The pending queue's delivery version. A push point since this read makes
    * a `markDelivered` that passes it a no-op, so the newer push stays queued.
@@ -116,6 +118,14 @@ export interface ActivityNotifier {
   acknowledgeAll(): number | Promise<number>;
   /** Retention: delete acknowledged intents untouched for longer than this. */
   pruneAcknowledged(olderThanMs: number): number | Promise<number>;
+  /**
+   * A question in chat `sessionId` was not answered within its grace window
+   * (#6495): raise its "Question waiting" intent. Every ask that turn `turnId`
+   * deferred shares one intent, and the chat keeps one live intent, its
+   * latest. Suppressed for delivery while someone watches the chat. Settles
+   * once committed; never throws for a failed write, which is logged.
+   */
+  questionWaiting(input: { sessionId: string; turnId: string }, now?: number): void | Promise<void>;
   /** @internal How many still-stuck runs this notifier remembers flagging (#5263). */
   flaggedStuckRuns?(): number;
 }
@@ -152,6 +162,14 @@ const JOB_ERROR_TAIL_CHARS = 500;
 const SCHEDULE_CHECK_MS = 15 * 60 * 1000;
 /** A missed job's item tag, and the synthetic run id it carries: it has no run to open. */
 const MISSED_TAG = "missed:";
+/** A waiting question's tag, by the chat that asked (#6495): the chat keeps one live intent. */
+const QUESTION_TAG = "question:";
+/**
+ * What a waiting question's push says. Fixed words: lock screens show them
+ * outside the app's auth, so they quote nothing the model or the owner wrote.
+ */
+export const QUESTION_WAITING_TITLE = "Question waiting";
+export const QUESTION_WAITING_BODY = "Open the chat to answer it.";
 
 export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNotifier {
   const { db, store, isWatched, log } = deps;
@@ -924,6 +942,55 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
     });
   }
 
+  /**
+   * A question in a chat waits for its answer (#6495). The asking turn's
+   * other deferred asks share its one intent, keyed by the turn's run; a
+   * later turn's question replaces the chat's live one, so the inbox keeps
+   * the latest and a new question pushes again. Watched means the owner has
+   * the chat open: it lands suppressed for delivery, as a failure does.
+   */
+  function raiseQuestion(
+    input: { sessionId: string; turnId: string },
+    watched: boolean,
+    now: number,
+  ): void {
+    if (
+      db
+        .query("SELECT 1 FROM notification_intents WHERE run_id = ? AND kind = 'question' LIMIT 1")
+        .get(input.turnId)
+    )
+      return;
+    const tag = `${QUESTION_TAG}${input.sessionId}`;
+    db.query(
+      `UPDATE notification_intents SET acknowledged = 1, updated_at = ?
+       WHERE tag = ? AND kind = 'question' AND acknowledged = 0`,
+    ).run(now, tag);
+    const recent = db
+      .query("SELECT COUNT(*) AS n FROM notification_intents WHERE created_at > ?")
+      .get(now - 60 * 60 * 1000) as { n: number };
+    const status = watched || recent.n >= MAX_INTENTS_PER_HOUR ? "suppressed" : "pending";
+    db.query(
+      `INSERT INTO notification_intents
+         (run_id, span_id, kind, tag, title, body, status, acknowledged, created_at, updated_at,
+          session_id)
+       VALUES (?, NULL, 'question', ?, ?, ?, ?, 0, ?, ?, ?)`,
+    ).run(
+      input.turnId,
+      tag,
+      QUESTION_WAITING_TITLE,
+      QUESTION_WAITING_BODY,
+      status,
+      now,
+      now,
+      input.sessionId,
+    );
+    log?.emit({
+      severityText: "INFO",
+      body: "notification intent created",
+      attributes: { kind: "question", tag, status },
+    });
+  }
+
   function intentForSpan(span: SpanRow, now: number): void {
     if (span.parentSpanId || isPillLabel(span)) return;
     // A scheduled job: cron runs and the jobs that record like one (ui-sync,
@@ -1115,6 +1182,20 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
             attributes: { error: err instanceof Error ? err.message : String(err) },
           });
         }
+      }
+    },
+
+    questionWaiting(input, at) {
+      try {
+        db.transaction(() =>
+          raiseQuestion(input, isWatched({ sessionId: input.sessionId }), at ?? clock()),
+        ).immediate();
+      } catch (err) {
+        log?.emit({
+          severityText: "WARN",
+          body: "question notification failed",
+          attributes: { error: err instanceof Error ? err.message : String(err) },
+        });
       }
     },
 
@@ -1407,6 +1488,7 @@ interface IntentDbRow {
   push_title: string | null;
   acknowledged_through: number | null;
   push_body: string | null;
+  session_id: string | null;
 }
 
 function rowToIntent(r: IntentDbRow): NotificationIntent {
@@ -1426,5 +1508,6 @@ function rowToIntent(r: IntentDbRow): NotificationIntent {
     ...(r.last_error !== null ? { lastError: r.last_error } : {}),
     ...(r.first_failed_at !== null ? { version: r.push_count } : {}),
     ...(r.last_failed_at !== null ? { lastFailedAt: r.last_failed_at } : {}),
+    ...(r.session_id !== null ? { sessionId: r.session_id } : {}),
   };
 }

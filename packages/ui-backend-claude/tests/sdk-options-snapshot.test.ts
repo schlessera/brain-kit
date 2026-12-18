@@ -114,6 +114,9 @@ afterEach(() => {
  * credentials bullet after the Gmail bullet in the retained append;
  * allowlists stay byte-identical. The autonomous summary's sandbox note gains
  * only the fixed credentials sentence (`CREDENTIALS_NOTE`).
+ * #6501/#6502 add the six host-unused built-ins to the three hosted modes'
+ * `disallowedTools`, and the bundled-skill and workflow switches to their flag
+ * settings env. Everything else stays byte-identical.
  * Regenerate it only for a reviewed, intended change to
  * the roster, allowlist or system prompt, and say so in the PR.
  */

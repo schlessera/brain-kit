@@ -3,23 +3,17 @@ import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { WORKSPACES_WRITE_REFUSAL } from "@schlessera/brain-common/internal/worker-areas";
 import * as fs from "node:fs";
 import {
-  closeSync,
   constants,
   existsSync,
-  fstatSync,
   linkSync,
   lstatSync,
-  mkdirSync,
   rmdirSync,
-  openSync,
-  readFileSync,
   realpathSync,
   renameSync,
   unlinkSync,
 } from "node:fs";
 import { open } from "node:fs/promises";
 import { join } from "node:path";
-import { createHash } from "node:crypto";
 import {
   brainApplicationInput,
   BRAIN_APPLICATION_MAX_BYTES,
@@ -41,8 +35,26 @@ import {
   type ProviderMaskGuard,
 } from "./provider-mask-refusal.js";
 
-export const contentHash = (text: string): string =>
-  createHash("sha256").update(text, "utf8").digest("hex");
+import {
+  applicationAt as at,
+  applicationErrno as errno,
+  ApplicationRefusal as Refusal,
+  closeApplicationTarget as closeTarget,
+  contentHash,
+  openApplicationTarget as openTarget,
+  readBrainApplicationBase,
+  refuseApplication as refuse,
+  validateApplicationPath,
+  verifyApplicationTarget as verifyTarget,
+  type ApplicationTarget as Target,
+} from "./application-target.js";
+
+export { contentHash, readBrainApplicationBase };
+
+function validatePath(path: string): void {
+  validateApplicationPath(path);
+}
+
 export interface BrainApplicationRequest {
   principalId: string;
   turnId: string;
@@ -54,174 +66,8 @@ interface Change {
   content: string | null;
   /** An archive destination's source: its bytes derive from that base. */ from?: string;
 }
-interface Directory {
-  fd: number;
-  path: string;
-  dev: number;
-  ino: number;
-}
-interface Target {
-  path: string;
-  at: string;
-  chain: Directory[];
-  content: string | null;
-  hash: string | null;
-  mode?: number;
-}
-class Refusal extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-function refuse(code: string, message: string): never {
-  throw new Refusal(code, message);
-}
-const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
-const at = (dir: Directory, name: string) => `/proc/self/fd/${dir.fd}/${name}`;
-const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
 const syncFd = (fd: number): Promise<void> =>
   new Promise((resolve, reject) => fs.fsync(fd, (error) => (error ? reject(error) : resolve())));
-
-function validatePath(path: string): void {
-  const parts = path.split("/");
-  if (
-    parts.some((p) => !p || p === "." || p === "..") ||
-    path.includes("\\") ||
-    /[\u0000-\u001f\u007f]/.test(path)
-  )
-    refuse(
-      "invalid_target",
-      "Use an exact repository-relative path without traversal or control characters.",
-    );
-  const folded = parts.map((p) => p.normalize("NFKC").toLowerCase());
-  if (folded[0] === "context" && (folded.length === 1 || folded[1] === "policies"))
-    refuse(
-      "policy_denied",
-      "Agent applications cannot change context/policies or its ancestors or aliases.",
-    );
-  // The privileged route accepts documents, not executable configuration,
-  // databases, images, directories, device files or repository metadata.
-  const hiddenSegment = parts.find((p) => p.startsWith("."));
-  if (hiddenSegment) {
-    const scratchHint =
-      parts[0] === ".brain" && parts[1] === "scratch"
-        ? " Use the worker shell for scratch files when that area is writable."
-        : "";
-    refuse(
-      "unsupported_kind",
-      `Hidden path segment "${hiddenSegment}" is not supported. Hidden files and directories are not written by this route.${scratchHint}`,
-    );
-  }
-  if (!path.endsWith(".md"))
-    refuse(
-      "unsupported_kind",
-      "Only ordinary UTF-8 Markdown document files are supported by this route.",
-    );
-}
-function openDirectory(path: string): Directory {
-  const fd = openSync(path, directoryFlags);
-  const info = fstatSync(fd);
-  return { fd, path, dev: info.dev, ino: info.ino };
-}
-function closeTarget(target: Target): void {
-  for (const dir of target.chain.reverse()) closeSync(dir.fd);
-}
-function readRegular(path: string, onMode?: (mode: number) => void): string | null {
-  let fd: number;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    if (errno(error) === "ENOENT") return null;
-    if (errno(error) === "ELOOP")
-      refuse("alias_denied", "The target is a symlink; no change was applied.");
-    throw error;
-  }
-  try {
-    const info = fstatSync(fd);
-    if (!info.isFile() || info.nlink !== 1)
-      refuse("alias_denied", "The target must be a regular file with exactly one link.");
-    if (info.size > BRAIN_APPLICATION_MAX_BYTES)
-      refuse("payload_too_large", "The existing document exceeds the application byte bound.");
-    onMode?.(info.mode & 0o7777);
-    const bytes = readFileSync(fd);
-    if (bytes.length > BRAIN_APPLICATION_MAX_BYTES)
-      refuse("payload_too_large", "The existing document exceeds the application byte bound.");
-    try {
-      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    } catch {
-      return refuse("unsupported_kind", "The target is not a UTF-8 document.");
-    }
-  } finally {
-    closeSync(fd);
-  }
-}
-function openTarget(root: string, path: string, create: boolean, created: string[] = []): Target {
-  validatePath(path);
-  const chain: Directory[] = [];
-  try {
-    chain.push(openDirectory(root));
-    const parts = path.split("/");
-    for (const part of parts.slice(0, -1)) {
-      const parent = chain.at(-1)!;
-      const anchored = at(parent, part);
-      try {
-        chain.push(openDirectory(anchored));
-      } catch (error) {
-        if (errno(error) === "ENOENT" && create) {
-          mkdirSync(anchored, { mode: 0o755 });
-          created.push(join(parent.path, part));
-          chain.push(openDirectory(anchored));
-        } else if (errno(error) === "ENOTDIR" || errno(error) === "ELOOP") {
-          refuse("alias_denied", "A target directory is a symlink or is not a directory.");
-        } else throw error;
-      }
-      // Store the visible identity independently from descriptor-relative I/O.
-      chain.at(-1)!.path = join(parent.path, part);
-    }
-    const target = at(chain.at(-1)!, parts.at(-1)!);
-    let mode: number | undefined;
-    const content = readRegular(target, (value) => {
-      mode = value;
-    });
-    return {
-      path,
-      at: target,
-      chain,
-      content,
-      mode,
-      hash: content === null ? null : contentHash(content),
-    };
-  } catch (error) {
-    for (const entry of chain.reverse()) closeSync(entry.fd);
-    throw error;
-  }
-}
-function verifyTarget(target: Target, expected: string | null): void {
-  for (const dir of target.chain) {
-    let info;
-    try {
-      info = lstatSync(dir.path);
-    } catch {
-      return refuse("topology_changed", "A target directory changed during application.");
-    }
-    if (
-      !info.isDirectory() ||
-      info.isSymbolicLink() ||
-      info.dev !== dir.dev ||
-      info.ino !== dir.ino
-    )
-      refuse("topology_changed", "A target directory changed during application.");
-  }
-  const content = readRegular(target.at);
-  if ((content === null ? null : contentHash(content)) !== expected)
-    refuse(
-      "stale_base",
-      "The document changed since its stated base. Read it again; no merge or overwrite was applied.",
-    );
-}
 
 /** Where an archive moves an active project document; anything else stays in place. */
 const archiveDestination = (path: string): string =>
@@ -1017,24 +863,4 @@ export interface BrainApplicationIndexOutcome {
   changes: BrainApplicationResult["changes"];
   indexed: boolean;
   indexError?: string;
-}
-
-/**
- * A contained read supplies the exact base needed by new hosted tool schemas.
- * A turn's provider masks refuse before anything is opened (#2690).
- */
-export function readBrainApplicationBase(
-  root: string,
-  path: string,
-  masks?: { guard: ProviderMaskGuard; tool: string },
-): { content: string; expectedBaseHash: string } {
-  masks?.guard.assert(masks.tool, [path]);
-  const target = openTarget(realpathSync(root), path, false);
-  try {
-    if (target.content === null) refuse("missing_document", "Document not found.");
-    verifyTarget(target, target.hash);
-    return { content: target.content!, expectedBaseHash: target.hash! };
-  } finally {
-    closeTarget(target);
-  }
 }

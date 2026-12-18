@@ -1,9 +1,13 @@
 /** A chat's safety history binds to the account, not the exact login (#3952), and outlives the login that wrote it (#3962). */
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createUiDb } from "../src/db/client";
+
 import {
   createPrincipal,
   isUsablePrincipal,
@@ -15,7 +19,7 @@ import {
   revokePrincipal,
   type Principal,
 } from "../src/db/principals";
-import { openSqliteWriter } from "../src/db/write-worker";
+
 import { createGovernanceWrites } from "../src/governance/event-writes";
 import { createSafetyCollector } from "../src/governance/safety-collector";
 import { SafetyHistory } from "../src/governance/safety-history";

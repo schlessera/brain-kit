@@ -5349,7 +5349,7 @@ signatures (every public export and the types it is made of)
         id: number;
         runId: string;
         spanId: string | null;
-        kind: "failure" | "completion" | "stuck";
+        kind: "failure" | "completion" | "stuck" | "question";
         tag: string;
         title: string;
         body: string;
@@ -5361,6 +5361,7 @@ signatures (every public export and the types it is made of)
         lastError?: string;
         version?: number;
         lastFailedAt?: number;
+        sessionId?: string;
     }
   ActivityPrincipalKind (packages/ui-sdk/src/protocol.ts)
     export type ActivityPrincipalKind = "owner" | "agent" | "ambient" | "system";

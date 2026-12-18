@@ -32,6 +32,13 @@ const UNIT_PARTITIONS = {
   base: 12,
   cadence: { confirmation: 16 },
 } as const;
+/**
+ * Hosted 4-vCPU unit worker concurrency (#6424, superseding #5808 D3;
+ * docs/decisions/unit-worker-concurrency.md): three workers per runner, with
+ * at most two Chrome-driving (`*-runtime.test.ts`) chunks active at once.
+ */
+export const HOSTED_UNIT_WORKERS = 3;
+export const HOSTED_UNIT_MAX_CHROME_WORKERS = 2;
 export const MAX_UNIT_PARTITIONS = Math.max(
   UNIT_PARTITIONS.base,
   ...Object.values(UNIT_PARTITIONS.cadence),

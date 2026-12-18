@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createUiDb } from "../../src/db/client.js";
+import { createTestUiDb as createUiDb } from "./seed-ui-db.js";
 import { createPrincipal, type Principal } from "../../src/db/principals.js";
 import {
   createScheduleService,

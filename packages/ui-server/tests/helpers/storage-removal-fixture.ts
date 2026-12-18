@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { inspectStorageAttachmentFacts } from "@schlessera/brain/storage";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
-import { createUiDb } from "../../src/db/client.js";
+import { createTestUiDb as createUiDb } from "./seed-ui-db.js";
 import { createTurnJournal } from "../../src/brain/turn-journal.js";
 import { createWriterGate } from "../../src/brain/writer-gate.js";
 import { createStorageCoordinator } from "../../src/storage/coordinator.js";

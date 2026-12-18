@@ -1,6 +1,10 @@
 /** Installed Pi, real curated grep, loopback Responses and the concrete host collector.
  * Default fixtures use in-memory SQLite; loss-notice integration below uses
  * the FULL writer. Restart proof lives in safety-loss-recovery.test.ts. */
+import {
+  createTestUiDb as createUiDb,
+  openTestSqliteWriter as openSqliteWriter,
+} from "./helpers/seed-ui-db.js";
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,8 +27,7 @@ import {
   createPiWorkerRpcDispatcher,
   type PiWorkerRpcContext,
 } from "../../ui-backend-pi/src/worker-rpc";
-import { createUiDb } from "../src/db/client";
-import { openSqliteWriter } from "../src/db/write-worker";
+
 import { createGovernanceWrites } from "../src/governance/event-writes";
 import { createSafetyCollector } from "../src/governance/safety-collector";
 import { holdSafetyRecovery } from "./helpers/hold-safety-recovery";

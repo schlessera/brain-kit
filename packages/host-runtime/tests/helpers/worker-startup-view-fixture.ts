@@ -108,7 +108,7 @@ try: empty(fd)
 finally: os.close(fd)
 os.rmdir(sys.argv[1])
 `;
-function createStartupInputStorage(): WorkerStartupStorage {
+export function createStartupInputStorage(options: { unref?: boolean } = {}): WorkerStartupStorage {
   const python = Bun.which("python3");
   if (!python) throw new Error("python3 is required for immutable startup input crash cleanup");
   const root = mkdtempSync("/tmp/brain-startup-input-");
@@ -120,6 +120,7 @@ function createStartupInputStorage(): WorkerStartupStorage {
       stdout: "ignore",
       stderr: "ignore",
     });
+    if (options.unref) keeper.unref();
   } catch (error) {
     removePrivateView(root);
     throw error;
@@ -394,12 +395,19 @@ export function prepareFixtureLaunchOutput(
 /** Explicit copied-input/output fixture for non-storage tests; never a production fallback. */
 export async function prepareFixtureNativeWorkerOutput(
   brain: string,
-  options: { startupView: WorkerStartupView; areas?: readonly string[]; signal?: AbortSignal },
+  options: {
+    startupView: WorkerStartupView;
+    areas?: readonly string[];
+    signal?: AbortSignal;
+    storage?: WorkerStartupStorage;
+  },
 ): Promise<PreparedWorkerOutput> {
   options.signal?.throwIfAborted();
   return prepareFixtureLaunchOutput(
     brain,
-    createFixtureWorkerStartupView(options.startupView.root),
+    createFixtureWorkerStartupView(options.startupView.root, {
+      storage: options.storage,
+    }),
     options.areas,
   );
 }
