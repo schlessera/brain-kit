@@ -17,7 +17,9 @@ again on every later turn.
   a masked capture card (the `request_secret` host tool) or through the owner
   routes (`GET`, `PUT` and `DELETE /api/secrets[/:name]`,
   `createSecretRoutes`, `packages/ui-server/src/routes/secrets.ts`). Only the
-  human owner principal reaches either; a delegated agent is refused.
+  host's owner reaches either, by the host owner rule: a proxy user and a
+  delegated agent are refused, and a turn that is not the owner's opens no
+  card.
 - **Skills use it by name through a per-turn relay.** Each interactive turn
   with a turn proxy gets a Unix socket, named in `BRAIN_SECRET_RELAY_SOCKET`.
   A skill script or `brain` command sends its request there with

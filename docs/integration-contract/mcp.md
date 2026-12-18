@@ -1920,8 +1920,9 @@ autonomous turns do not register it.
 - **What it does.** The owner sees a masked capture card
   ([wire](wire.md#secret-requests)) and enters the value, which goes straight
   to the host store over the
-  [secret request route](http.md#secret-capture-answers). Only the human owner can store a
-  value.
+  [secret request route](http.md#secret-capture-answers). Only the host's owner can store a
+  value: a turn that is not the owner's (a proxy user, a delegated agent)
+  opens no card and is refused.
 - **Result.** The host composes it, never the client: `{"name","stored":true}`
   or `{"name","stored":false,"reason":"declined"}`. It never holds the value.
   An unusable store, a turn without a capable client, or a withdrawn request

@@ -756,9 +756,9 @@ mode.
 ### Host secrets
 
 Since 0.46.0 (#5703, [decision](../decisions/host-secret-relay.md)), the owner
-manages the host secret store. Only the human owner reaches these routes: an
+manages the host secret store. Only the host's owner reaches these routes: an
 owner login, or the operator under `none` and `tailscale`. Every other
-principal, a delegated agent included, gets `403`. Writes need the browser's
+principal, a proxy user and a delegated agent included, gets `403`. Writes need the browser's
 exact `Origin`. Responses are `private, no-store`.
 
 - `GET /api/secrets` returns `{ status, secrets }`.
@@ -792,7 +792,8 @@ is `404` `secret_request_not_found`.
 - `POST /api/secret-requests/:requestId` with `{ "value" }` stores the value
   under the request's name, origins and placement, and returns
   `{ stored: true, name, created }`.
-  - Only the human owner may store. Any other principal gets `403`.
+  - Only the host's owner may store. Any other principal, a proxy user
+    included, gets `403`.
   - A refused value leaves the request open. The refusals are the
     [host secret routes'](#host-secrets) value and store refusals, plus `409`
     `secret_request_busy` while a store of the same request is in progress.

@@ -23,6 +23,17 @@ export function createSecretCaptureSlice(ctx: BridgeContext): BridgeSlice<"reque
       // The card needs eyes and a typed value: a voice turn has neither.
       if (work?.posture === "voice")
         throw new Error("This turn's membership does not permit the secret capture card.");
+      // Only the host's owner stores a secret, or sees one's binding: the rule the routes and the relay use.
+      let owner = false;
+      try {
+        owner = !!principalId && host.secretRelay?.owner(principalId) === true;
+      } catch {
+        /* An owner rule that cannot be read answers no. */
+      }
+      if (!owner)
+        throw new Error(
+          "Only the host's owner can store a host secret, and this turn is not the owner's.",
+        );
       const store = host.secretStore;
       if (!store) throw new Error("Host secrets are not available on this host.");
       let listed: Awaited<ReturnType<typeof store.list>>;

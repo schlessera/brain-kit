@@ -138,6 +138,8 @@ async function fixture(
     capable?: boolean;
     voice?: boolean;
     store?: HostSecretStore;
+    /** Whether the turn's principal is the host's owner. Default true. */
+    owner?: boolean;
   } = {},
 ) {
   const backendId = options.backendId ?? "claude";
@@ -148,6 +150,11 @@ async function fixture(
     catalog: createSessionCatalog(() => db),
     isPrincipalAuthorized: () => true,
     secretStore: store,
+    secretRelay: {
+      store,
+      allowRanges: () => [],
+      owner: (principalId) => (options.owner ?? true) && principalId === "odysseus",
+    },
   });
   current = { host, store };
   /** Every frame any client was sent, as the bytes that went out. */
@@ -419,5 +426,18 @@ describe("request_secret", () => {
     await expect(voice.bridge.requestSecret!(CALL)).rejects.toThrow("outside the voice membership");
     for (const f of [incapable, voice])
       expect(f.frames().filter((frame) => frame.type === "secret_request")).toEqual([]);
+  });
+
+  test("a turn that is not the owner's opens no card and learns nothing of a stored binding", async () => {
+    const store = realStore();
+    await store.put(NAME, { value: SENTINEL, binding: { origins: [ORIGIN], placement: "bearer" } });
+    const stranger = await fixture({ owner: false, store });
+    await expect(stranger.bridge.requestSecret!(CALL), "NON_OWNER_TURN_REFUSED").rejects.toThrow(
+      "Only the host's owner can store a host secret",
+    );
+    expect(
+      stranger.frames().filter((frame) => frame.type === "secret_request"),
+      "NO_CARD_FOR_NON_OWNER",
+    ).toEqual([]);
   });
 });
