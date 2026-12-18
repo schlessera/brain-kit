@@ -291,15 +291,26 @@ test.each(["same-turn", "resume"] as const)(
   (scope) => {
     let examined = 0,
       carriers = 0;
-    for (const capture of Object.values(captures))
-      for (const [a, b] of pairs(capture).filter(([a, b]) =>
-        scope === "same-turn" ? a.turn === b.turn : a.turn !== b.turn,
-      )) {
-        history(a, b);
-        examined++;
+    for (const [name, capture] of Object.entries(captures)) {
+      // #6499: a carrier may have any role (the runtime's system-role environment
+      // block on a session's first request, the user's prompt after it), but each
+      // carrier keeps the role it was sent with on every later request, so roles
+      // are tracked across both scopes; only the counts are per scope.
+      const carrierRoles = new Map<number, unknown>();
+      for (const [a, b] of pairs(capture)) {
+        const inScope = scope === "same-turn" ? a.turn === b.turn : a.turn !== b.turn;
         const sent = sentMessages(a),
           resent = sentMessages(b);
+        // The carrier checks run before the prefix comparison, so a changed
+        // role fails on its own assertion rather than as a byte difference.
+        for (const [index, role] of carrierRoles)
+          expect(
+            resent[index]?.role,
+            `CARRIER_ROLE_KEPT ${name} message ${index} turn ${b.turn}`,
+          ).toBe(role);
         for (const [index, message] of sent.entries()) {
+          // A shortened prefix is history()'s failure below, not a carrier's.
+          if (resent[index] === undefined) break;
           if (
             bytes(withoutMessageCacheControls([message])) ===
             bytes(withoutMessageCacheControls([resent[index]]))
@@ -309,13 +320,21 @@ test.each(["same-turn", "resume"] as const)(
           expect(message.content, "ONLY_THE_CARRIER_CHANGES_ENCODING").toEqual([
             { type: "text", text: expect.any(String), cache_control: expect.anything() },
           ]);
+          carrierRoles.set(index, message.role);
+          expect(
+            resent[index].role,
+            `CARRIER_ROLE_KEPT ${name} message ${index} turn ${b.turn}`,
+          ).toBe(message.role);
           expect(resent[index], "EXACT_CARRIER_TO_STRING_ONLY").toEqual({
             ...message,
             content: message.content[0].text,
           });
-          carriers++;
+          if (inScope) carriers++;
         }
+        history(a, b);
+        if (inScope) examined++;
       }
+    }
     console.log("4324_RELAY_CARRIER_TRANSITIONS", JSON.stringify({ scope, examined, carriers }));
     expect(examined, "EACH_SCOPE_IS_EXERCISED").toBeGreaterThan(0);
     expect(

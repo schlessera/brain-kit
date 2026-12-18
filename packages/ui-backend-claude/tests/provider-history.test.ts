@@ -695,11 +695,20 @@ test("the host's note on a stopped turn appears once, only in the new tail (#569
 // equivalence and nothing else; this holds the raw wire to exactly that.
 test("#4324 the production model's breakpoint carrier is the only encoding difference the guard accepts", () => {
   const seen = { "same-turn": 0, resume: 0 };
-  for (const [name, capture] of Object.entries(captures))
+  for (const [name, capture] of Object.entries(captures)) {
+    // #6499: a carrier may have any role (the runtime's system-role environment
+    // block on a session's first request, the user's prompt after it), but each
+    // carrier keeps the role it was sent with on every later request.
+    const carrierRoles = new Map<number, unknown>();
     for (const [a, b] of pairs(capture)) {
       expect(body(a).model, "PRODUCTION_MODEL_ON_WIRE").toBe(DEFAULT_PROFILES[0]!.model);
       const before = sentMessages(a),
         after = sentMessages(b);
+      for (const [index, role] of carrierRoles)
+        expect(
+          after[index]?.role,
+          `CARRIER_ROLE_KEPT ${name} message ${index} turn ${b.turn}`,
+        ).toBe(role);
       for (const [index, sent] of before.entries()) {
         const resent = after[index];
         if (bytes(sent) === bytes(resent)) continue;
@@ -715,6 +724,10 @@ test("#4324 the production model's breakpoint carrier is the only encoding diffe
         expect(sent.content, `ONLY_THE_BREAKPOINT_CARRIER_CHANGES_ENCODING ${name}`).toEqual([
           { type: "text", text: expect.any(String), cache_control: expect.anything() },
         ]);
+        carrierRoles.set(index, sent.role);
+        expect(resent.role, `CARRIER_ROLE_KEPT ${name} message ${index} turn ${b.turn}`).toBe(
+          sent.role,
+        );
         expect(resent, "EXACT_CARRIER_TO_STRING_ONLY").toEqual({
           ...sent,
           content: sent.content[0].text,
@@ -722,6 +735,7 @@ test("#4324 the production model's breakpoint carrier is the only encoding diffe
         seen[a.turn === b.turn ? "same-turn" : "resume"]++;
       }
     }
+  }
   console.log("4324_WORKER_PATH_CARRIER_TRANSITIONS", JSON.stringify(seen));
   // The equivalence is exercised on the real worker path in both scopes, and
   // every strict prefix test above passes across those transitions.
