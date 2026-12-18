@@ -2485,7 +2485,9 @@ Google's own approval requests are described under **Google approval** below.
 thread, message and draft ids, label ids from the closed system list or
 `Label_<n>`, the owner's label names (escaped, ruling 5; only where the
 policy admits `gmail.labels.list`, since they come from that list, else
-`null`), RFC 3339
+`null`; also `null` when that list cannot be read, its approval declined or
+held included, and the host's log then says the answer named no labels,
+#6121), RFC 3339
 timestamps, counts, size buckets (`under_10kb`, `under_100kb`, `under_1mb`,
 `1mb_or_more`), unread, starred and attachment flags, host cursors, and
 Gmail's web link to a message (additive, #5612): Gmail's own
@@ -2795,7 +2797,10 @@ where it cannot wait, sends Google nothing, and the read refuses
 did not run. You may call again once." (`GOOGLE_READ_HELD`,
 `packages/ui-server/src/google/read-approvals.ts`), never
 `approval_denied/approval`. The call's audit records that approval's reason as
-`brain_busy`. While a label is hidden, a thread, message or draft read whose
+`brain_busy`. A read's label-list approval the hold keeps from an answer
+leaves only the label names out (`null`, as above): the read answers as it
+otherwise ends, and an owner's denial of its own card answers
+`approval_denied/approval`, never `brain_busy` (#6121). While a label is hidden, a thread, message or draft read whose
 approval, its own or its label pre-read's, the hold keeps from an answer
 refuses the same way, never `not_found`: a hold does not depend on the
 target, so answering it says nothing about a hidden label (#6110).
