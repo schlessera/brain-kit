@@ -24,6 +24,7 @@ import { readFile, stat } from "node:fs/promises";
 import { estimateTokens } from "../chunker.js";
 import {
   createDocumentScopeReader,
+  ScopeSectionAmbiguousError,
   ScopeSectionNotFoundError,
   sectionMatchKey,
   type DocumentScope,
@@ -388,13 +389,18 @@ function readItem(b: ItemBase, r: ReadManyRequest, snap: Snapshot, budget: numbe
     if (r.section !== undefined) scope = snapshotScope(snap, r.section);
   } catch (e) {
     if (!(e instanceof ScopeSectionNotFoundError)) throw e;
+    // An ambiguous label's `available` holds only the headings it leads (#5706).
+    const ambiguous = e instanceof ScopeSectionAmbiguousError;
     const all = e.available;
     const shape = (headings: string[]): ReadManyErrorItem => ({
       ...b,
       kind: "error",
       code: "section_not_found",
-      message:
-        all.length === 0
+      message: ambiguous
+        ? headings.length < all.length
+          ? `Several sections match; headings lists ${headings.length} of the ${all.length} that match.`
+          : "Several sections match; headings lists them."
+        : all.length === 0
           ? "No section matches; the document has no headings."
           : headings.length < all.length
             ? `No section matches; headings lists ${headings.length} of the document's ${all.length} headings.`
