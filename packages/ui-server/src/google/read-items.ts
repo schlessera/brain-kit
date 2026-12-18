@@ -206,7 +206,7 @@ export function itemsOf(
  * line names only a class from the fixed list (`googleFailureClass`, `./call-log.ts`, #6118), never a name or code
  * whoever threw the error set.
  */
-export function errorClass(error: unknown): string {
+function errorClass(error: unknown): string {
   const name = error instanceof Error ? error.name : typeof error;
   const code = (error as { code?: unknown } | null)?.code;
   return `${name}${typeof code === "string" ? `:${code}` : ""}`.slice(0, 64);
