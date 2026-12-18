@@ -53,6 +53,8 @@ test("installed Claude: a native write or shell command the note rule refuses ca
   )) as unknown as NoteNativeOutcome;
   const { version, files } = outcome;
   expect(version, "NOTE_NATIVE_INSTALLED_RUNTIME_EXECUTED").toBe(MEASURED_RUNTIME.claudeCode);
+  // The stand-in host's key helper never reached the runtime.
+  expect(outcome.apiKeySource, "NOTE_NATIVE_NO_MANAGED_KEY_HELPER").not.toBe("apiKeyHelper");
   expect(outcome.requests, "NOTE_NATIVE_EVERY_CALL_ANSWERED").toBe(outcome.calls + 1);
   const answer = (id: string) => outcome.answers[id] ?? "";
   const refused = ["toolu_write", "toolu_edit", "toolu_bash", "toolu_dotdot", "toolu_link"];

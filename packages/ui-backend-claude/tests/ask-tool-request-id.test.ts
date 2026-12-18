@@ -15,7 +15,7 @@
  * the CLI at an unreachable model, so a CLI that read a host's managed
  * settings would answer nothing here (#6119).
  */
-import { beforeAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { join } from "node:path";
 
 import {
@@ -29,18 +29,21 @@ import {
   type AskToolOutcome,
 } from "./fixtures/ask-tool-request-id-calls";
 
-let outcome: AskToolOutcome;
+let captured: Promise<AskToolOutcome> | undefined;
 
-beforeAll(async () => {
-  outcome = (await captureOffline(join(import.meta.dir, "fixtures/ask-tool-request-id-probe.ts"), {
+/** Both scenarios run once, in one probe, for whichever test asks first. */
+const outcome = (): Promise<AskToolOutcome> =>
+  (captured ??= captureOffline(join(import.meta.dir, "fixtures/ask-tool-request-id-probe.ts"), {
     isolateManagedSettings: true,
     hostManagedSettings: UNREACHABLE_MANAGED_SETTINGS,
-  })) as unknown as AskToolOutcome;
-}, 180_000);
+  }) as unknown as Promise<AskToolOutcome>);
 
-test("each ask tool hands the bridge the tool_use id the model sent", () => {
-  const { error, resultSubtype, toolUses, seen } = outcome.ask;
+test("each ask tool hands the bridge the tool_use id the model sent", async () => {
+  const { ask, apiKeySources } = await outcome();
+  const { error, resultSubtype, toolUses, seen } = ask;
   expect(error, "ASK_SCENARIO_RAN").toBeUndefined();
+  // The stand-in host's key helper never reached the CLI.
+  expect(apiKeySources, "ASK_NO_MANAGED_KEY_HELPER").not.toContain("apiKeyHelper");
   // The runtime really issued every planned call: the assertion below is
   // about ids it delivered, not about calls that never happened.
   expect(resultSubtype).toBe("success");
@@ -52,10 +55,10 @@ test("each ask tool hands the bridge the tool_use id the model sent", () => {
     "ask_user_form",
   ]);
   expect(seen.map((s) => s.requestId)).toEqual(CALLS.map((c) => c.id));
-});
+}, 60_000);
 
-test("a real Claude subagent gives the Gmail host its child tool_use id", () => {
-  const { error, resultSubtype, pending, steps, seen } = outcome.gmail;
+test("a real Claude subagent gives the Gmail host its child tool_use id", async () => {
+  const { error, resultSubtype, pending, steps, seen } = (await outcome()).gmail;
   expect(error, "GOOGLE_SCENARIO_RAN").toBeUndefined();
   expect(resultSubtype).toBe("success");
   expect(pending).toEqual([]);
@@ -70,4 +73,4 @@ test("a real Claude subagent gives the Gmail host its child tool_use id", () => 
       sourceToolUseId: CHILD_ID,
     },
   ]);
-});
+}, 60_000);
