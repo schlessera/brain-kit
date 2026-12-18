@@ -2156,3 +2156,57 @@ test("a failure class reads an error's name once (#6118)", () => {
   expect(googleFailureClass(shifting), "FAILURE_CLASS_ONE_READ").toBe("Error");
   expect(reads, "FAILURE_CLASS_READ_ONCE").toBe(1);
 });
+
+// #6118 F4: a modify that changed some messages before a refusal answers it in other words (`afterChanges`): never that
+// nothing was changed. That reworded copy still names the status of the request the refusal came from.
+test("a modify refused after it changed a message logs the refused request's status on its reworded refusal (#6118)", async () => {
+  const f = fixture({
+    factories: (base) => ({
+      ...base,
+      "gmail.modify": async (...args) => {
+        const prepared = await base["gmail.modify"]!(...args);
+        return {
+          ...prepared,
+          async execute(admission, hooks) {
+            const outcome = await prepared.execute(admission, hooks);
+            if (outcome.ok) throw new Error("the second message must be refused");
+            // A refusal that says nothing was changed, standing for the refused request, as a factory's own words would.
+            return {
+              ...outcome,
+              error: googleRefusalFrom(
+                { ...outcome.error, message: "Gmail refused the change. Nothing was changed." },
+                outcome.error,
+              ),
+            };
+          },
+        };
+      },
+    }),
+  });
+  f.mailbox.script(`update_message_labels ${LOOM}`, { status: 400 });
+  const refused = await f.call({
+    tool: "brain_google_gmail_modify",
+    input: { message_ids: [HALL, LOOM], remove_label_ids: ["INBOX"] },
+  });
+  expect(refused, "AFTER_CHANGES_REFUSED").toMatchObject({
+    ok: false,
+    error: {
+      code: "transport_incompatible",
+      reason: "http_status",
+      message: "Gmail refused the change. No further changes were made.",
+    },
+    partial: { changed_message_ids: [HALL] },
+  });
+  expect(
+    f.lines().map((line) => line.attributes),
+    "AFTER_CHANGES_OWN_STATUS",
+  ).toEqual([
+    {
+      "google.tool": "brain_google_gmail_modify",
+      "google.operation": "gmail.modify",
+      "google.code": "transport_incompatible",
+      "google.reason": "http_status",
+      "google.http_status": 400,
+    },
+  ]);
+});
