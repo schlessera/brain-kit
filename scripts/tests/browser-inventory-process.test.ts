@@ -303,3 +303,46 @@ test("one runaway entry is refused as unbounded however small the total (#6464)"
   expect(() => normalizeInventory([project])).toThrow("Unbounded browser discovery inventory");
   expect(normalizeInventory([{ ...project, projectName: "p".repeat(64) }])).toHaveLength(1);
 });
+
+test("a failed listing waits for its endurance sibling before it rejects (#6414)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "inventory-process-"));
+  mkdirSync(join(root, "packages/ui-kit"), { recursive: true });
+  mkdirSync(join(root, "scripts"));
+  writeFileSync(join(root, "packages/ui-kit/vitest.endurance.config.ts"), "export default {};\n");
+  writeFileSync(join(root, "scripts/visual.mjs"), 'const projects = ["visual"];\n');
+  const original = Bun.spawn;
+  const children: ReturnType<typeof Bun.spawn>[] = [];
+  // The main listing fails at once; the endurance listing is still running then.
+  const spawn = spyOn(Bun, "spawn").mockImplementation(((
+    argv: string[],
+    options: Parameters<typeof Bun.spawn>[1],
+  ) => {
+    const output = argv.find((arg) => arg.startsWith("--json="))!.slice(7);
+    const script = argv.includes("--config=vitest.endurance.config.ts")
+      ? 'setTimeout(() => { require("node:fs").writeFileSync(process.argv[1], "[]"); }, 800);'
+      : "process.exitCode = 1;";
+    const child = original(["node", "-e", script, output], options);
+    children.push(child);
+    return child;
+  }) as typeof Bun.spawn);
+  try {
+    const result = await browserInventory(root, 10_000).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(result).toBeInstanceOf(Error);
+    expect(children).toHaveLength(2);
+    expect(
+      children.map((child) => child.exitCode),
+      "SIBLING_FINISHED_BEFORE_REJECTION",
+    ).toEqual([1, 0]);
+  } finally {
+    spawn.mockRestore();
+    for (const child of children)
+      if (child.exitCode === null && !child.signalCode) {
+        child.kill("SIGKILL");
+        await child.exited;
+      }
+    rmSync(root, { recursive: true, force: true });
+  }
+});

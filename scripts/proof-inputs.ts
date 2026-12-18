@@ -264,12 +264,17 @@ async function listVitestConfig(
 
 export async function browserInventory(root: string, deadlineMs = 30000): Promise<Spec[]> {
   const hasEnduranceConfig = existsSync(join(root, "packages/ui-kit/vitest.endurance.config.ts"));
-  const parts = await Promise.all([
+  // Each listing is bounded and removes its own files. Wait for both, so a
+  // failure never returns while a detached sibling is still running.
+  const settled = await Promise.allSettled([
     listVitestConfig(root, deadlineMs),
     ...(hasEnduranceConfig
       ? [listVitestConfig(root, deadlineMs, "vitest.endurance.config.ts", "-endurance")]
       : []),
   ]);
+  const failed = settled.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
+  const parts = settled.map((result) => (result as PromiseFulfilledResult<unknown[]>).value);
   const inventory = normalizeInventory(parts.flat(), root);
   const defaults = defaultBrowserProjects(root);
   const expected = [...defaults, ...LAYOUT_PROJECTS, "ui-react-endurance"].sort();

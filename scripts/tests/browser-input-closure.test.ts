@@ -828,6 +828,29 @@ test("configSetupFiles reads string setupFiles and refuses what it cannot resolv
   expect(() => configSetupFiles(root, "pkg/missing.config.ts")).toThrow("missing setup file");
 });
 
+test("a failed listing stops its sibling, which then writes no files (#6414)", () => {
+  const root = fixture({
+    "scripts/visual.mjs": 'const projects = projectArgs.length ? [] : ["visual"];\n',
+    "packages/ui-kit/tests/visual/sails.visual.tsx": "export {};\n",
+    "packages/ui-kit/vitest.endurance.config.ts": "export default {};\n",
+  });
+  // The main listing fails at once; the endurance listing would publish later.
+  const runner =
+    `import { writeFileSync } from "node:fs";\n` +
+    `const output = process.argv.find((argument) => argument.startsWith("--json=")).slice("--json=".length);\n` +
+    `if (!process.argv.includes("--config=vitest.endurance.config.ts")) process.exit(1);\n` +
+    `await new Promise((done) => setTimeout(done, 1500));\n` +
+    `writeFileSync(output, "[]");\n` +
+    `process.exit(0);\n`;
+  mkdirSync(join(root, "node_modules/vitest"), { recursive: true });
+  writeFileSync(join(root, "node_modules/vitest/vitest.mjs"), runner);
+  expect(() => listBrowserSpecs(root), "MAIN_LISTING_FAILS").toThrow(
+    "Installed Vitest discovery failed",
+  );
+  Bun.sleepSync(2500);
+  expect(readdirSync(join(root, "tmp")), "NO_LATE_LISTING_FILES").toEqual([]);
+});
+
 test("write-only openSync is ignored while read/dynamic openSync and computed host calls stay fail-closed", () => {
   const root = fixture({
     "write-only.ts":

@@ -721,6 +721,22 @@ export function startBrowserSpecListing(root: string): () => Spec[] {
       } catch (error) {
         outcome = { error };
       } finally {
+        // A failed listing returns before its sibling reports. Stop every child
+        // that has not, so none publishes its files after they are removed.
+        if (outcome && "error" in outcome) {
+          let stopped = false;
+          for (const run of runs)
+            if (run.child && !existsSync(run.status)) {
+              try {
+                run.child.kill("SIGKILL");
+                stopped = true;
+              } catch {
+                /* Already gone: it can write nothing more. */
+              }
+            }
+          // A write already inside the kernel finishes after the signal is sent.
+          if (stopped) Bun.sleepSync(50);
+        }
         for (const run of runs) {
           rmSync(run.output, { force: true });
           rmSync(run.status, { force: true });
