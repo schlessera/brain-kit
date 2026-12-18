@@ -318,7 +318,10 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
           const { terminal: _t, endedBy: _b, cancelled: _c, ...rest } = lost ? withoutAnswer(e) : e;
           return { ...rest, deferred: true, awaiting: true };
         };
-        const messages = lost
+        // The host says it awaits: no answer to it is on its way, so a
+        // message drawn for one (here, or for another device's answer whose
+        // turn started and then failed) leaves too.
+        const messages = fromHost
           ? chat.messages.filter((m) => !isLateAnswerMessage(m, requestId))
           : chat.messages;
         return {
@@ -376,13 +379,18 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
 
     lateAnswerClosed: (key, requestId, submissionId, reason) => {
       const delivery = get().deliveries[requestId];
-      if (delivery?.state !== "answered" || delivery.submissionId !== submissionId) return;
-      set((state) => ({
-        deliveries: {
-          ...state.deliveries,
-          [requestId]: { ...delivery, state: "closed", reason, settledAt: Date.now() },
-        },
-      }));
+      const mine = delivery?.state === "answered" && delivery.submissionId === submissionId;
+      // An end means no answer to it went through: a message another device
+      // drew for this login's answer leaves too. Any other close may follow an
+      // answer that did go through, so only this device's own is touched.
+      if (!mine && reason !== "ended") return;
+      if (mine)
+        set((state) => ({
+          deliveries: {
+            ...state.deliveries,
+            [requestId]: { ...delivery, state: "closed", reason, settledAt: Date.now() },
+          },
+        }));
       mutateBuffer(key, (chat) => {
         const messages = chat.messages.filter((m) => !isLateAnswerMessage(m, requestId));
         return messages.length === chat.messages.length ? {} : { messages };

@@ -923,7 +923,8 @@ export interface ChatState {
    * The host closed a late answer it had accepted (#6497): the answer was lost
    * before its turn and the question had ended meanwhile. The card offers Send
    * as message with that answer, and the answer's message leaves the
-   * transcript. Nothing happens unless this submission's card reads answered.
+   * transcript. A device without that answered submission only withdraws the
+   * message, and only on `ended`.
    */
   /** Remove the message `answeredAwaiting` drew for this request's late answer, if any. */
   withdrawAskAnswerMessage: (key: ChatKey, requestId: string) => void;

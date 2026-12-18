@@ -299,6 +299,47 @@ describe("a late answer lost before its turn (#6497)", () => {
     expect(exchange("toolu_ask")).toMatchObject({ awaiting: true });
   });
 
+  test("on another device, the started answer message leaves when the sender is told the question ended", () => {
+    deferredLive();
+    const text = askAnswerMessage("toolu_ask", { kind: "ask_user", answers: { q1: "Ithaca" } });
+    frame({
+      type: "session_queue",
+      followUps: [],
+      started: { id: "queued-answer", turnId: "turn-2", text, source: "ask_answer", queuedAt: 0 },
+    });
+    expect(answerMessages()).toHaveLength(1);
+    // This device holds no delivery for that submission: another tab or device of the login sent it.
+    frame({
+      type: "ask_answer_receipt",
+      requestId: "toolu_ask",
+      submissionId: "sub-elsewhere",
+      state: "closed",
+      reason: "ended",
+      turnId: "turn-1",
+    });
+    expect(answerMessages(), "PHANTOM_ANSWER_WITHDRAWN_ON_END").toEqual([]);
+    expect(useChatStore.getState().deliveries.toolu_ask, "NO_DELIVERY_INVENTED").toBeUndefined();
+  });
+
+  test("another device's answer that went through keeps its message on a closed receipt that is not an end", () => {
+    deferredLive();
+    const text = askAnswerMessage("toolu_ask", { kind: "ask_user", answers: { q1: "Ithaca" } });
+    frame({
+      type: "session_queue",
+      followUps: [],
+      started: { id: "queued-answer", turnId: "turn-2", text, source: "ask_answer", queuedAt: 0 },
+    });
+    frame({
+      type: "ask_answer_receipt",
+      requestId: "toolu_ask",
+      submissionId: "sub-here",
+      state: "closed",
+      reason: "answered_elsewhere",
+      turnId: "turn-1",
+    });
+    expect(answerMessages(), "ANSWER_THAT_WENT_THROUGH_KEPT").toHaveLength(1);
+  });
+
   test("a re-sent awaiting request that crosses an answer not yet confirmed leaves that answer", () => {
     deferredLive();
     const state = useChatStore.getState();
