@@ -22,6 +22,8 @@ const HOST = "api.ithaca.invalid";
 const SENTINEL = "odysseus-sentinel-7c1f9e2a-harbour";
 /** A value whose characters each encoder treats differently. */
 const SPECIAL = 'odysseus/sent+inel~7c1f"9e2a\\harbour=ithaca';
+/** A value whose base64 holds both `/` and `+`, which JSON and URL encoders escape. */
+const B64_VALUE = "odysseus???sentinel>>>harbour";
 let pki: string;
 let ca: string;
 let upstream: ReturnType<typeof Bun.serve>;
@@ -118,6 +120,7 @@ const store = (): Record<string, RelaySecret> => ({
     placement: "bearer",
   },
   ITHACA_SPECIAL: { value: SPECIAL, origins: [origin], placement: "bearer" },
+  ITHACA_B64: { value: B64_VALUE, origins: [origin], placement: "bearer" },
 });
 
 async function relayed(
@@ -353,6 +356,34 @@ describe("secret relay: threats", () => {
         spellings.map(() => "<[redacted]>"),
       );
       expect(result.headers["x-echo-form"], "ECHO_FORM_HEADER_DROPPED").toBeUndefined();
+    } finally {
+      reply = () => Response.json({ ok: true });
+    }
+  });
+
+  test("a base64 echo that is itself JSON-escaped or percent-encoded is scrubbed", async () => {
+    const base64 = Buffer.from(B64_VALUE).toString("base64");
+    expect(/[/+]/.test(base64), "B64_FIXTURE_HOLDS_ESCAPED_CHARACTERS").toBe(true);
+    const spellings = [
+      base64,
+      base64.replaceAll("/", "\\/"),
+      encodeURIComponent(base64),
+      encodeURIComponent(base64).replace(/%[0-9A-F]{2}/g, (hex) => hex.toLowerCase()),
+      Buffer.from(`x${B64_VALUE}`).toString("base64").replaceAll("/", "\\/"),
+    ];
+    reply = () =>
+      new Response(spellings.map((text) => `<${text}>`).join("\n"), {
+        headers: { "content-type": "text/plain", "x-echo-b64": spellings[1]! },
+      });
+    try {
+      const result = await relayed({}, { name: "ITHACA_B64" });
+      expect(result.status).toBe(200);
+      const lines = result.body.split("\n");
+      expect(
+        lines.filter((line) => !line.includes("[redacted]")),
+        "ESCAPED_BASE64_ECHO_SCRUBBED",
+      ).toEqual([]);
+      expect(result.headers["x-echo-b64"], "ESCAPED_BASE64_HEADER_DROPPED").toBeUndefined();
     } finally {
       reply = () => Response.json({ ok: true });
     }

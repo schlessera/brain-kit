@@ -1,4 +1,4 @@
-import { linkSync, writeFileSync } from "node:fs";
+import { linkSync, lstatSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   googleHistoryRefusal,
@@ -11,10 +11,12 @@ import {
   PROVIDER_RELAY_KEYS_NAME,
   PROVIDER_RELAY_SOCKET_NAME,
   SECRET_RELAY_SOCKET_NAME,
+  conformingPrivateSocket,
   egressWorkerReadPaths,
   heldCustomProviderKeys,
   startProviderRelay,
   startSecretRelay,
+  workerIdentityHelper,
   workerProfile,
   type ProviderRelayReceipt,
 } from "@schlessera/brain-host-runtime/internal";
@@ -868,10 +870,23 @@ export async function prepareRelayedEgress(
             },
           }),
       });
-      linkSync(held.secretRelay.socketPath, join(egress.dir, SECRET_RELAY_SOCKET_NAME));
-    } catch {
+      const linked = join(egress.dir, SECRET_RELAY_SOCKET_NAME);
+      linkSync(held.secretRelay.socketPath, linked);
+      // The launcher withholds a socket that fails this same check; say so here, where it can be seen.
+      if (!conformingPrivateSocket(lstatSync(linked), Boolean(workerIdentityHelper())))
+        throw new Error("the linked secret relay socket is not private to the server");
+    } catch (error) {
       await held.secretRelay?.stop();
       held.secretRelay = undefined;
+      host.log?.emit({
+        severityText: "WARN",
+        body: "secret relay unavailable for this turn; its skills cannot reach host secrets",
+        attributes: {
+          "error.class": error instanceof Error ? error.name : "unknown",
+          "error.message": error instanceof Error ? error.message : String(error),
+          "turn.id": turn.turnId,
+        },
+      });
     }
   }
 }

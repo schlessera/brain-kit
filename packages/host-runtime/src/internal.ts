@@ -147,6 +147,7 @@ export {
   type SecretRelayOptions,
   type SecretRelayRefusal,
 } from "./server/secret-relay.js";
+export { conformingPrivateSocket } from "./server/private-socket-dir.js";
 export type {
   EgressDestinationPolicy,
   EgressRecord,

@@ -9,6 +9,7 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
+import * as hostRuntime from "@schlessera/brain-host-runtime/internal";
 import { SECRET_RELAY_SOCKET_NAME } from "@schlessera/brain-host-runtime/internal";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import { createUiDb } from "../src/db/client.js";
@@ -207,6 +208,31 @@ describe("a turn's secret relay", () => {
     } finally {
       settle.mockRestore();
       await t.stop();
+    }
+  });
+
+  test("a relay that cannot start leaves the turn running without one, and says why in the host log", async () => {
+    const start = spyOn(hostRuntime, "startSecretRelay").mockImplementation(() => {
+      throw new Error("Odysseus fixture: no socket directory");
+    });
+    let t: Awaited<ReturnType<typeof prepared>> | undefined;
+    try {
+      t = await prepared("interactive", true);
+      expect(start).toHaveBeenCalled();
+      expect(t.run.held.secretRelay).toBeUndefined();
+      expect(t.run.held.turnEgress, "TURN_RUNS_WITHOUT_RELAY").toBeDefined();
+      expect(t.logs, "RELAY_START_FAILURE_LOGGED").toContainEqual(
+        expect.objectContaining({
+          severityText: "WARN",
+          body: "secret relay unavailable for this turn; its skills cannot reach host secrets",
+          attributes: expect.objectContaining({
+            "error.message": "Odysseus fixture: no socket directory",
+          }),
+        }),
+      );
+    } finally {
+      start.mockRestore();
+      await t?.stop();
     }
   });
 

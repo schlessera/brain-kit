@@ -224,3 +224,50 @@ describe("host secret routes", () => {
     expect((await call("DELETE", "/secrets/ARGO_MANIFEST", owner)).status).toBe(204);
   });
 });
+
+test("under proxy auth a proxy user is refused every host secret route", async () => {
+  const proxyRoot = realpathSync(mkdtempSync(join(ROOT, "tmp/odysseus-secret-routes-proxy-")));
+  const backend = makeFakeBackend({ id: "fake" });
+  mkdirSync(join(proxyRoot, "brain"));
+  mkdirSync(join(proxyRoot, "state"));
+  const proxied = await createFixtureApp({
+    config: testServerConfig(
+      { brain: join(proxyRoot, "brain"), db: join(proxyRoot, "state", "ui.sqlite") },
+      { AUTH_MODE: "proxy", TRUST_PROXY: "1", PROXY_AUTH_HEADER: "x-forwarded-user" },
+    ),
+    observability: createRecordingObservability(),
+    registry: createStaticBackendRegistry([backend], backend.id),
+  });
+  try {
+    const as = (method: string, path: string, body?: unknown) =>
+      proxied.fetch(
+        new Request(`${SITE}/api${path}`, {
+          method,
+          headers: {
+            "x-forwarded-user": "penelope@ithaca.invalid",
+            host: "localhost",
+            origin: SITE,
+            ...(body === undefined ? {} : { "content-type": "application/json" }),
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+      );
+    expect((await as("GET", "/secrets")).status, "PROXY_USER_CANNOT_LIST").toBe(403);
+    expect(
+      (
+        await as("PUT", "/secrets/ITHACA_HARBOUR", {
+          value: SENTINEL,
+          origins: [ORIGIN],
+          placement: "bearer",
+        })
+      ).status,
+      "PROXY_USER_CANNOT_STORE",
+    ).toBe(403);
+    expect((await as("DELETE", "/secrets/ITHACA_HARBOUR")).status, "PROXY_USER_CANNOT_DELETE").toBe(
+      403,
+    );
+  } finally {
+    await proxied.close();
+    rmSync(proxyRoot, { recursive: true, force: true });
+  }
+});

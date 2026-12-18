@@ -193,6 +193,19 @@ export function isExactSecretOrigin(value: string): boolean {
  * arises.
  */
 function secretPattern(value: string): RegExp {
+  // The value and each of its base64 forms, every character in any of its spellings: a base64
+  // echo that is itself JSON-escaped or percent-encoded is the same secret.
+  return new RegExp(
+    [...new Set([value, ...secretNeedles(value)])]
+      .sort((a, b) => b.length - a.length)
+      .map(spelledPattern)
+      .join("|"),
+    "g",
+  );
+}
+
+/** One text, each character literal, percent-encoded in either hex case, or JSON-escaped. */
+function spelledPattern(value: string): string {
   const hexCase = (hex: string) =>
     [...hex]
       .map((digit) => (/[a-f]/.test(digit) ? `[${digit}${digit.toUpperCase()}]` : digit))
@@ -204,7 +217,7 @@ function secretPattern(value: string): RegExp {
     if (character === '"' || character === "\\") forms.push(`\\\\\\${character}`);
     return `(?:${forms.join("|")})`;
   });
-  return new RegExp(parts.join(""), "g");
+  return `(?:${parts.join("")})`;
 }
 
 /**
@@ -228,22 +241,20 @@ export function secretNeedles(value: string): string[] {
 }
 
 /** Replaces every echo of the secret, per {@link secretPattern} and {@link secretNeedles}, with `[redacted]`. */
-function scrubText(bytes: Uint8Array, pattern: RegExp, needles: readonly string[]): Uint8Array {
+function scrubText(bytes: Uint8Array, pattern: RegExp): Uint8Array {
   // Latin-1 maps each byte to one character and back, so binary bodies pass unchanged.
   let text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("latin1");
   const before = text;
   text = text.replace(pattern, "[redacted]");
-  for (const needle of [...needles].sort((a, b) => b.length - a.length))
-    if (text.includes(needle)) text = text.split(needle).join("[redacted]");
   if (text === before) return bytes;
   const out = Buffer.from(text, "latin1");
   return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
 }
 
 /** Whether `text` echoes the secret in any form. */
-function echoes(text: string, pattern: RegExp, needles: readonly string[]): boolean {
+function echoes(text: string, pattern: RegExp): boolean {
   pattern.lastIndex = 0;
-  const found = pattern.test(text) || needles.some((needle) => text.includes(needle));
+  const found = pattern.test(text);
   pattern.lastIndex = 0;
   return found;
 }
@@ -630,14 +641,13 @@ export function startSecretRelay(options: SecretRelayOptions): SecretRelay {
     }
     const fenced = incoming.fence();
     if (fenced) return chargeDenied(fenced);
-    const needles = secretNeedles(value);
     const pattern = secretPattern(value);
     const out = new Headers();
     // A header that echoes the secret in any form is dropped whole.
     for (const [header, item] of response.headers)
-      if (!RELAY_RESPONSE_STRIPPED.has(header.toLowerCase()) && !echoes(item, pattern, needles))
+      if (!RELAY_RESPONSE_STRIPPED.has(header.toLowerCase()) && !echoes(item, pattern))
         out.set(header, item);
-    const clean = scrubText(Buffer.concat(answer), pattern, needles);
+    const clean = scrubText(Buffer.concat(answer), pattern);
     operation?.finish("completed");
     done();
     return new Response(request.method === "HEAD" ? null : (clean as Uint8Array<ArrayBuffer>), {

@@ -24,7 +24,8 @@ import { Hono, type Context } from "hono";
 import type { AppEnv } from "../app-env.js";
 import { readJsonBody } from "../middleware/body-limit.js";
 import { requireExactOrigin, requireJson } from "../middleware/origin.js";
-import { requireHumanOwner } from "../middleware/require-owner.js";
+import type { HostOwner } from "../activity/audience.js";
+import { requireHostOwner } from "../middleware/require-owner.js";
 import {
   SECRET_VALUE_MESSAGES,
   secretValueProblem,
@@ -36,7 +37,6 @@ import { secretWriteRefusal } from "./secrets.js";
 const REQUEST_ID = /^secret-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** A value is at most 4096 characters. */
 const BODY_LIMIT = 16 * 1024;
-const FORBIDDEN = "Only the owner can store a host secret.";
 const NOT_FOUND = {
   error: "secret_request_not_found",
   message: "No secret card is waiting for this answer.",
@@ -61,6 +61,8 @@ export function createSecretRequestRoutes(
   coordinator: Pick<TurnCoordinator, "peekSecret" | "claimSecret">,
   store: Pick<HostSecretStore, "put">,
   trustProxy: boolean,
+  /** The host's owner rule, as the secret routes and relay use it: never a proxy user or a delegated agent. */
+  hostOwner: HostOwner | undefined,
 ): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
   const exactOrigin = requireExactOrigin(trustProxy);
@@ -86,66 +88,61 @@ export function createSecretRequestRoutes(
     return c.json({ declined: true });
   });
 
-  app.post(
-    "/secret-requests/:requestId",
-    requireHumanOwner(FORBIDDEN),
-    requireJson(),
-    async (c) => {
-      const owns = ownership(c)!;
-      const requestId = c.req.param("requestId");
-      const pending = REQUEST_ID.test(requestId)
-        ? coordinator.peekSecret(requestId, owns)
+  app.post("/secret-requests/:requestId", requireHostOwner(hostOwner), requireJson(), async (c) => {
+    const owns = ownership(c)!;
+    const requestId = c.req.param("requestId");
+    const pending = REQUEST_ID.test(requestId)
+      ? coordinator.peekSecret(requestId, owns)
+      : undefined;
+    if (!pending) return c.json(NOT_FOUND, 404);
+    let raw: unknown;
+    try {
+      raw = await readJsonBody(c, BODY_LIMIT);
+    } catch {
+      raw = undefined;
+    }
+    if (raw instanceof Response) return raw;
+    const value =
+      raw && typeof raw === "object" && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>).value
         : undefined;
-      if (!pending) return c.json(NOT_FOUND, 404);
-      let raw: unknown;
-      try {
-        raw = await readJsonBody(c, BODY_LIMIT);
-      } catch {
-        raw = undefined;
-      }
-      if (raw instanceof Response) return raw;
-      const value =
-        raw && typeof raw === "object" && !Array.isArray(raw)
-          ? (raw as Record<string, unknown>).value
-          : undefined;
-      if (typeof value !== "string")
-        return c.json(
-          { error: "Send the value as a JSON string field named value.", reason: "value_invalid" },
-          400,
-        );
-      // Checked before the store is reached, so a refused value never waits behind a write.
-      const problem = secretValueProblem(value);
-      if (problem) return c.json({ error: SECRET_VALUE_MESSAGES[problem], reason: problem }, 400);
-      if (pending.storing)
-        return c.json(
-          { error: "This secret is already being stored.", reason: "secret_request_busy" },
-          409,
-        );
-      pending.storing = true;
-      let result: Awaited<ReturnType<typeof store.put>>;
-      try {
-        result = await store.put(pending.name, {
-          value,
-          binding: { origins: [...pending.origins], placement: pending.placement },
-        });
-      } catch {
-        return c.json(
-          { error: "The host secret store is unavailable.", reason: "store_write_failed" },
-          503,
-        );
-      } finally {
-        pending.storing = false;
-      }
-      if (!result.ok) {
-        const refused = secretWriteRefusal(result);
-        return c.json(refused.body, refused.status);
-      }
-      // The request may have been withdrawn while the store wrote: the value is
-      // stored either way, and only an open request is settled.
-      coordinator.claimSecret(requestId, (p) => p === pending)?.resolve({ stored: true });
-      return c.json({ stored: true, name: pending.name, created: result.created });
-    },
-  );
+    if (typeof value !== "string")
+      return c.json(
+        { error: "Send the value as a JSON string field named value.", reason: "value_invalid" },
+        400,
+      );
+    // Checked before the store is reached, so a refused value never waits behind a write.
+    const problem = secretValueProblem(value);
+    if (problem) return c.json({ error: SECRET_VALUE_MESSAGES[problem], reason: problem }, 400);
+    if (pending.storing)
+      return c.json(
+        { error: "This secret is already being stored.", reason: "secret_request_busy" },
+        409,
+      );
+    pending.storing = true;
+    let result: Awaited<ReturnType<typeof store.put>>;
+    try {
+      result = await store.put(pending.name, {
+        value,
+        binding: { origins: [...pending.origins], placement: pending.placement },
+      });
+    } catch {
+      return c.json(
+        { error: "The host secret store is unavailable.", reason: "store_write_failed" },
+        503,
+      );
+    } finally {
+      pending.storing = false;
+    }
+    if (!result.ok) {
+      const refused = secretWriteRefusal(result);
+      return c.json(refused.body, refused.status);
+    }
+    // The request may have been withdrawn while the store wrote: the value is
+    // stored either way, and only an open request is settled.
+    coordinator.claimSecret(requestId, (p) => p === pending)?.resolve({ stored: true });
+    return c.json({ stored: true, name: pending.name, created: result.created });
+  });
 
   return app;
 }

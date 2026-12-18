@@ -75,6 +75,8 @@ beforeAll(() => {
         },
         { put: (...a) => current!.store.put(...a) },
         false,
+        // The host's owner rule: an owner login, never a delegated agent.
+        (principal) => principal.kind === "owner" && principal.authMethod !== "delegated",
       ),
     );
   server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch });
@@ -293,7 +295,7 @@ describe("request_secret", () => {
     pending.catch(() => {});
     while (f.answered.length === 0) await Bun.sleep(5);
     expect(f.answered[0]!.status, "DELEGATED_PRINCIPAL_REFUSED").toBe(403);
-    expect(JSON.parse(f.answered[0]!.text).error).toBe("Only the owner can store a host secret.");
+    expect(JSON.parse(f.answered[0]!.text).error).toBe("Owner access required");
     expect(await f.store.relaySecret(NAME), "NOTHING_STORED_FOR_DELEGATE").toBeUndefined();
     // The request is still open for the owner; the turn's end withdraws it.
     const request = f.frames().find((frame) => frame.type === "secret_request")!;

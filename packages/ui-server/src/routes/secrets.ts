@@ -18,7 +18,8 @@ import { Hono } from "hono";
 import type { AppEnv } from "../app-env.js";
 import { readJsonBody } from "../middleware/body-limit.js";
 import { requireExactOrigin, requireJson } from "../middleware/origin.js";
-import { requireHumanOwner } from "../middleware/require-owner.js";
+import type { HostOwner } from "../activity/audience.js";
+import { requireHostOwner } from "../middleware/require-owner.js";
 import {
   SECRET_VALUE_MESSAGES,
   type HostSecretStore,
@@ -26,7 +27,6 @@ import {
   type SecretWriteRefusal,
 } from "../secrets/store.js";
 
-const FORBIDDEN = "Only the owner manages host secrets.";
 /** A value is at most 4096 characters; the binding is small. */
 const BODY_LIMIT = 16 * 1024;
 
@@ -75,11 +75,25 @@ export function secretWriteRefusal(refusal: SecretWriteRefusal): {
   };
 }
 
-export function createSecretRoutes(store: HostSecretStore, trustProxy: boolean): Hono<AppEnv> {
+/**
+ * `hostOwner` is the host's owner rule (`googleOwner` in `createApp`): an owner
+ * login in every auth mode and the operator under `none` and `tailscale`,
+ * never a proxy user or a delegated agent; the rule the secret relay uses too.
+ */
+export function createSecretRoutes(
+  store: HostSecretStore,
+  trustProxy: boolean,
+  hostOwner: HostOwner | undefined,
+): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
   const exactOrigin = requireExactOrigin(trustProxy);
-  app.use("/secrets", requireHumanOwner(FORBIDDEN));
-  app.use("/secrets/*", requireHumanOwner(FORBIDDEN));
+  const ownerOnly = requireHostOwner(hostOwner);
+  const guard = async (c: Parameters<typeof ownerOnly>[0], next: () => Promise<void>) => {
+    c.header("Cache-Control", "private, no-store");
+    return ownerOnly(c, next);
+  };
+  app.use("/secrets", guard);
+  app.use("/secrets/*", guard);
   const write = async (
     c: Parameters<Parameters<typeof app.use>[1]>[0],
     next: () => Promise<void>,

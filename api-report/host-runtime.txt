@@ -162,6 +162,7 @@ export "./internal" (./src/internal.ts)
   claudeReportedMaskPath
   combineRemovalOutcomes
   commitOutwardPlan
+  conformingPrivateSocket
   consumeWorkerHostQualification
   createCleanupReconciler
   createLimitTracker

@@ -145,7 +145,8 @@ listing, the card's refusal and the relay's `secret_unavailable`:
 The server boots and serves chats as usual. The store recovers by itself once
 the home or the file is right. Only a replaced home needs a restart, as the
 Google home's does. A refusal restricts one request; the turn and the session
-continue.
+continue. Each relay refusal, and a relay that cannot start for a turn, is
+kept in the host log with its cause, naming the secret and never a value.
 
 ## Rejected
 

@@ -3177,9 +3177,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     app.route("/api", createDraftRoutes(drafts));
     // The markup layer's own bounded upload (#3975): too large for a socket frame.
     app.route("/api", createMarkupRoutes(host.coordinator));
-    app.route("/api", createSecretRoutes(secretStore, auth.trustProxy));
+    app.route("/api", createSecretRoutes(secretStore, auth.trustProxy, googleOwner));
     // The capture card's answer (#5703): the value goes to the store, never on the socket.
-    app.route("/api", createSecretRequestRoutes(host.coordinator, secretStore, auth.trustProxy));
+    app.route(
+      "/api",
+      createSecretRequestRoutes(host.coordinator, secretStore, auth.trustProxy, googleOwner),
+    );
     // An original reads back only to its uploader's account or one that may act on a chat naming it (#5948). A read
     // that fails refuses that file, logged by class; the chat's own ownership read logs as `mayActOnSession` does.
     const attachmentReadable = (fileId: string, principalId: string) => {
