@@ -330,7 +330,7 @@ This ships in a minor.
 Both first-party backends register `brain_github_issue_create` and
 `brain_github_issue_comment` in every interactive session's fixed roster,
 after the two reads, whatever the host's configuration or the turn's
-posture; no autonomous roster lists them. (Since 0.46.0, #6503, a new Claude
+posture; no autonomous roster lists them. (Since 0.46.0, #6503 and #6511, a new
 session lists the GitHub tools only when the host held
 `BRAIN_UI_GITHUB_TOOLS_TOKEN` when it was created: [per-deployment capabilities](integration-contract/mcp.md#chat-ui-in-process-tools-mcp__brain-ui__).) A write goes only to a repository
 the new governance policy key `outward.github.repositories` lists, exactly as
@@ -381,7 +381,7 @@ This ships in a minor.
 ## Host GitHub tools (additive, 0.45.0, #3797)
 
 Both first-party backends' interactive sessions gain two host-executed read
-tools in their fixed roster (since 0.46.0, #6503, a new Claude session only
+tools in their fixed roster (since 0.46.0, #6503 and #6511, a new session only
 when the host held `BRAIN_UI_GITHUB_TOOLS_TOKEN` when it was created:
 [per-deployment capabilities](integration-contract/mcp.md#chat-ui-in-process-tools-mcp__brain-ui__)): `brain_github_issue_read` and
 `brain_github_issue_search` (`mcp__brain-ui__*` on Claude, plain on pi). Two
@@ -721,7 +721,7 @@ own one. The SDK exports that type
 A hosted chat turn reaches external compute through six host-executed bridge
 tools, `brain_compute_health` through `brain_compute_collect`
 (`mcp__brain-ui__brain_compute_*` on Claude, plain names on pi), in every
-interactive session's fixed roster (since 0.46.0, #6503, a new Claude session
+interactive session's fixed roster (since 0.46.0, #6503 and #6511, a new session
 only when `BRAIN_UI_COMPUTE_KEYS` bound a credential when it was created:
 [per-deployment capabilities](integration-contract/mcp.md#chat-ui-in-process-tools-mcp__brain-ui__)). Their inputs and envelopes are those of
 #3107's MCP tools; the host binds the caller, the turn's frozen policy, the
@@ -1080,7 +1080,7 @@ outcome. Accounting stays with the host.
 Both backends forward to the host, which builds each call's context from the
 authenticated turn and holds the credential and the ledger. The tools are in
 every interactive session's fixed roster and auto-allowed: the host asks per
-exact use. (Since 0.46.0, #6503, a new Claude session lists them only when the
+exact use. (Since 0.46.0, #6503 and #6511, a new session lists them only when the
 host held `APIFY_TOKEN` when it was created: [per-deployment capabilities](integration-contract/mcp.md#chat-ui-in-process-tools-mcp__brain-ui__).) Voice, no-grant-surface and restricted autonomous turns keep their
 existing memberships: their rosters or availability checks refuse the tools,
 and the host refuses a non-interactive turn with `policy_denied`. Inference spend reaches admission without Apify's own liability, and the

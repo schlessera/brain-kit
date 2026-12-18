@@ -1547,7 +1547,7 @@ the optional new `BackendBridge.apify(call)`; without it the tool refuses as
 approvals; a backend sends the parsed input only. Names, schemas and the
 envelope are documented in [the MCP component](mcp.md#apify-tools-additive-0450-3162).
 Both first-party backends register the tools in every interactive session
-(since 0.46.0, #6503, a new Claude session only when the host held
+(since 0.46.0, #6503 and #6511, a new session only when the host held
 `APIFY_TOKEN` when it was created: [per-deployment capabilities](mcp.md#chat-ui-in-process-tools-mcp__brain-ui__)).
 
 ## Host GitHub tools (additive, 0.45.0, #3797)
@@ -2243,8 +2243,9 @@ so a direct consumer keeps the roster it had. On the store
 `sessionPromptContext` returns, `retainAppend` takes an optional fifth
 argument, the session's set, which only the first append records, and
 `capabilities()` reads it back in roster order. A session retained before the
-set existed reads all four. The Claude backend chooses the set when it creates
-a session and reads it back on every resume; what that does to the roster is in
+set existed reads all four. The Claude backend (#6503) and the pi backend
+(#6511) choose the set when they create a session and read it back on every
+resume; what that does to the roster is in
 the [MCP component](mcp.md#chat-ui-in-process-tools-mcp__brain-ui__)
 ([the ruling](../decisions/configured-capability-roster.md)).
 
@@ -7938,7 +7939,7 @@ signature reaches.
 With it, the brief gains one fixed bullet that sends GitHub through those
 tools; without it, the output is unchanged. Both first-party backends pass it
 for every interactive session, so a new session's retained append contains
-the bullet (since 0.46.0, #6503, a new Claude session only when the host held
+the bullet (since 0.46.0, #6503 and #6511, a new session only when the host held
 `BRAIN_UI_GITHUB_TOOLS_TOKEN` when it was created: [per-deployment capabilities](mcp.md#chat-ui-in-process-tools-mcp__brain-ui__)). A session retained earlier keeps its append byte for byte. The
 same-commit API report records the additive types. See
 [the MCP component](mcp.md#raw-connections-to-githubs-api-0450-3799).

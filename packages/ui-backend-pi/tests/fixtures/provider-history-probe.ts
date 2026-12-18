@@ -64,6 +64,7 @@ const STANDARD_SCENARIOS = [
   "safety",
   "retained",
   "retained_read",
+  "configured",
 ];
 /**
  * `gmail` names the shard unit that runs every Gmail scenario on one brain: GMAIL_SCENARIOS, then the
@@ -388,6 +389,20 @@ async function runShard(shardScenarios: readonly string[], outFile: string) {
             sessionId,
             signal: controller.signal,
             turnId: `odysseus-${turnIndex}`,
+            // #6511: the deployment configures GitHub alone when the session opens, all four
+            // capabilities before turn 1 and none before turn 2; the session keeps GitHub alone.
+            ...(scenario === "configured"
+              ? {
+                  configuredCapabilities: [
+                    ["github"] as const,
+                    ["compute", "apify", "github", "google"] as const,
+                    [] as const,
+                  ][turnIndex],
+                }
+              : // #6511: a session retained before the set keeps all four on a host that configures none.
+                scenario === "retained" || scenario === "retained_read"
+                ? { configuredCapabilities: [] }
+                : {}),
             workerSandbox: {
               ...sandbox,
               ...(scenario === "safety"

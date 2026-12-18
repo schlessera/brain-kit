@@ -717,8 +717,9 @@ shadowing uses the session-stable trusted
 route handler is absent; direct unhosted consumers retain their legacy tools.
 See [the package API](package-api.md#stable-hosted-application-roster-2048).
 
-**Per-deployment capabilities (breaking, 0.46.0, #6503).** On the Claude
-backend, a new interactive session's roster includes external compute, Apify,
+**Per-deployment capabilities (breaking, 0.46.0, #6503 for Claude, #6511 for
+pi).** On both first-party backends, a new interactive session's roster
+includes external compute, Apify,
 the host GitHub tools and Gmail with Calendar only for the capabilities the
 deployment has configured when the session is created
 (`StartTurnRequest.configuredCapabilities`; omitted, all four). The UI server
@@ -729,11 +730,12 @@ that set for its life: on resume its tools, auto-allow list and brief stay
 what they were, whatever the configuration says now, so a capability
 configured mid-chat reaches new chats only. A session opened before 0.46.0
 keeps all four. A tool outside the session's set is neither registered nor
-auto-allowed, and every permission path refuses it. Inside a retained
-capability, policy, account and provider checks still refuse at call time, as
-before. The roster never changes within a session; it is chosen once, at
-creation ([the ruling](../decisions/configured-capability-roster.md)). pi
-still lists all four in every interactive session (#6511).
+auto-allowed, and every permission path refuses it (on pi, its permission
+decision). The per-turn capabilities fact names none of the others as
+available. Inside a retained capability, policy, account and provider checks
+still refuse at call time, as before. The roster never changes within a
+session; it is chosen once, at creation
+([the ruling](../decisions/configured-capability-roster.md)).
 
 The chat-UI backends register an in-process MCP server under the `brain-ui`
 key; its tool names are equally stable. `ask_user`, `ask_user_form` (additive in 0.40.0), `ask_user_rank` (additive in 0.40.0), `ask_user_list` (additive

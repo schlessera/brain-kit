@@ -36,6 +36,7 @@ const PLAIN_SCENARIOS = [
   "budget",
   "retained",
   "retained_read",
+  "configured",
 ];
 /**
  * #5550: a resumed session whose pinned profile left the roster before its next turn. #5573: an Anthropic login
@@ -144,7 +145,8 @@ const GOOGLE_TOOLS = [
 ];
 test("Pi keeps the original six Google tools on older chats and all nine on new chats", () => {
   for (const [name, capture] of Object.entries(captures))
-    for (const exchange of main(capture)) {
+    // `configured` opened without Google (#6511).
+    for (const exchange of name === CONFIGURED ? [] : main(capture)) {
       const names = (toolsOf(exchange) as { name: string }[]).map((tool) => tool.name);
       const legacy = name === "retained" || name === "retained_read";
       expect(
@@ -167,6 +169,52 @@ test("Pi keeps the original six Google tools on older chats and all nine on new 
       expect(text, "CALENDAR_RESPONSE_BRIEF").toContain("respond to an invitation");
       expect(text, "GOOGLE_NEW_BRIEF_DENIAL").toContain("approval_denied");
       expect(text, `GMAIL_TOOLS_NOTE_NAMES ${name}`).toContain("`brain_google_gmail_search`");
+    }
+});
+// #6511: the session opened while the deployment configured GitHub alone. All
+// four capabilities configured before turn 1 and none before turn 2 change
+// nothing it sends: its tools, its system and every earlier message stay
+// byte-identical, and it carries GitHub's tools and brief and no other
+// capability's.
+const CONFIGURED = "configured";
+const BRIDGE_CAPABILITY_PREFIXES = [
+  "brain_compute_",
+  "brain_apify_",
+  "brain_github_",
+  "brain_google_",
+];
+test("a Pi session keeps the capabilities it opened with when the configuration changes", () => {
+  const capture = captures[CONFIGURED]!;
+  expect(capture.sessions, "CAPABILITIES_ONE_SESSION").toHaveLength(3);
+  expect(new Set(capture.sessions).size).toBe(1);
+  for (const [a, b] of pairs(capture)) {
+    identical(toolsOf(a), toolsOf(b), "CAPABILITIES_RETAINED_TOOLS_STABLE");
+    identical(system(a), system(b), "CAPABILITIES_RETAINED_SYSTEM_STABLE");
+    history(a, b);
+  }
+  for (const exchange of main(capture)) {
+    const names = (toolsOf(exchange) as { name: string }[]).map((tool) => tool.name);
+    const bridge = (prefix: string) => names.filter((name) => name.startsWith(prefix));
+    expect(bridge("brain_github_"), "CAPABILITIES_KEPT_GITHUB").toHaveLength(4);
+    for (const prefix of ["brain_compute_", "brain_apify_", "brain_google_"])
+      expect(bridge(prefix), `CAPABILITIES_NOT_CONFIGURED ${prefix}`).toEqual([]);
+    const text = JSON.stringify(system(exchange));
+    expect(text, "CAPABILITIES_GITHUB_BRIEF").toContain("GitHub goes through the host tools.");
+    expect(text, "CAPABILITIES_NO_GMAIL_BRIEF").not.toContain("Gmail goes through the host tools.");
+    expect(text, "CAPABILITIES_NO_COMPUTE_BRIEF").not.toContain("brain_compute_run");
+  }
+});
+// A session retained before the per-deployment capabilities existed keeps all
+// four on resume (#6511), whatever this host has configured.
+test("a Pi session retained before the capability set keeps all four", () => {
+  for (const name of ["retained", "retained_read"])
+    for (const exchange of main(captures[name]!)) {
+      const names = (toolsOf(exchange) as { name: string }[]).map((tool) => tool.name);
+      for (const prefix of BRIDGE_CAPABILITY_PREFIXES)
+        expect(
+          names.some((tool) => tool.startsWith(prefix)),
+          `CAPABILITIES_LEGACY_KEEPS ${name} ${prefix}`,
+        ).toBe(true);
     }
 });
 // A session retained before the Gmail tools existed keeps its append byte for
