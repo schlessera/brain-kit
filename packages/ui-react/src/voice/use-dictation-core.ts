@@ -62,7 +62,12 @@ function applyOverrides(text: string, overrides: PronunciationOverride[]): strin
 }
 
 type AsrClientsModule = { registerAsrClients: (root?: BrainUiRoot) => void };
-const defaultLoadAsrClients = (): Promise<AsrClientsModule> => import("./asr-clients.js");
+/**
+ * Loads the built-in ASR clients on a lazy take's first start. A browser test
+ * that waits on a take's connected state awaits this same loader, so its wait
+ * never meets a cold module (#6554).
+ */
+export const defaultLoadAsrClients = (): Promise<AsrClientsModule> => import("./asr-clients.js");
 
 /**
  * Shared dictation hook core. When `lazyClients` is true, built-in ASR client

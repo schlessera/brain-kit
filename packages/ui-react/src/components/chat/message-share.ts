@@ -8,6 +8,21 @@ interface BuildOpts {
   message: Pick<ChatMessage, "content" | "parts" | "toolCalls" | "blocks">;
 }
 
+/**
+ * The modules the PNG and PDF actions load on first use. A browser test that
+ * waits on an export awaits this same loader first, so its wait never meets a
+ * cold module (#6554).
+ */
+export const loadShareDocument = () =>
+  Promise.all([
+    import("./share-document.js"),
+    import("../../lib/content-renderer-share.js"),
+    import("../../lib/track-display.js"),
+  ]);
+
+/** The module "Copy as rich text" loads on first use; tests await it the same way (#6554). */
+export const loadRichText = () => import("./message-rich-text.js");
+
 export function buildMessageShareOptions(root: BrainUiRoot, { message }: BuildOpts): ShareOption[] {
   const { content } = message;
   const plain = () => stripMarkdown(content);
@@ -16,11 +31,7 @@ export function buildMessageShareOptions(root: BrainUiRoot, { message }: BuildOp
   // fences are pre-rendered to inline SVG and blocks to static HTML here.
   const rendered = async () => {
     const [{ renderBlockHtml, shareMarkdown }, { preRenderBrowserFences }, { loadTrackDisplay }] =
-      await Promise.all([
-        import("./share-document.js"),
-        import("../../lib/content-renderer-share.js"),
-        import("../../lib/track-display.js"),
-      ]);
+      await loadShareDocument();
     return shareMarkdown(message, {
       renderBlock: async (block) =>
         renderBlockHtml(
@@ -80,7 +91,7 @@ export function buildMessageShareOptions(root: BrainUiRoot, { message }: BuildOp
       label: "Copy as rich text",
       hint: "Paste into Gmail / Docs",
       run: async () => {
-        const { renderMessageRichText } = await import("./message-rich-text.js");
+        const { renderMessageRichText } = await loadRichText();
         return copyRichText(await renderMessageRichText(root, message), plain());
       },
     },

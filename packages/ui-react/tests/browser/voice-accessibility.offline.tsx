@@ -27,6 +27,7 @@ import type { ConversationClientState } from "../../src/voice/conversation-clien
 import { BrainUiProvider } from "../../src/root-context.js";
 import { AppShell } from "../../src/components/layout/app-shell.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
+import { defaultLoadAsrClients } from "../../src/voice/use-dictation-core.js";
 import { installFaultNetwork, type FaultNetwork } from "./offline/fault-network.js";
 import { singleProviderDiscovery } from "../fixtures/dictation-discovery.js";
 
@@ -464,6 +465,9 @@ test("dictation: D0, D3, D5, D7 and D8 by keyboard alone, announced, with notice
   await still("D0");
   await accessible(notice(), "D0");
   await userEvent.keyboard("{Enter}");
+  // The composer's first take loads its ASR clients, outside the deferred-chunk
+  // preload: wait on that load itself, then on D3 (#6554).
+  await defaultLoadAsrClients();
   // D3: the label is a polite region; focus is on Finish dictation.
   await expect.poll(() => capture()?.dataset.dictationField).toBe("D3");
   const label = () => capture()!.querySelector("[data-voice-word]")!;

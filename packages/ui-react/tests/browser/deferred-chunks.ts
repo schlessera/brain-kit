@@ -17,6 +17,13 @@ import {
  * file, so no test meets a cold chunk. A test that proves the product's
  * cold-load path keeps its chunk out of that preload with `keepChunkCold`, and
  * waits on the chunk's own promise (`ready()`), never on a longer timer.
+ *
+ * A module the product loads through a plain dynamic import, outside
+ * `eagerLazyChunk`, is not preloaded (#6554): the share actions' renderers and
+ * the composer's ASR clients. A wait on what such a module does first awaits
+ * the product's own loader for it (`loadRichText`, `loadShareDocument` in
+ * `src/components/chat/message-share.ts`, `defaultLoadAsrClients` in
+ * `src/voice/use-dictation-core.ts`), so it too waits on drawing alone.
  */
 
 const coldModules = new Set<string>();

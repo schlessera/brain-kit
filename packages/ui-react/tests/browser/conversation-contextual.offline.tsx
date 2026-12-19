@@ -6,6 +6,7 @@ import { CONVERSATION_LIMITS, type ServerMessage } from "@schlessera/brain-ui-sd
 import { SHOW_BLOCK_CONTRACT, visibleToolName } from "@schlessera/brain-ui-sdk/client";
 import { BLOCKS, SUGGESTIONS } from "../block-fixtures.js";
 import { createBrainUiRoot } from "../../src/root.js";
+import { loadRichText, loadShareDocument } from "../../src/components/chat/message-share.js";
 import { pointDetails } from "./spoken-details.js";
 import {
   SESSION,
@@ -1616,6 +1617,9 @@ test("rich-text copy contains the entire interleaved answer", async (ctx) => {
   });
   await userEvent.click(s.host.querySelector<HTMLElement>('[aria-label="Share message"]')!);
   await userEvent.click(page.getByRole("menuitem", { name: /Copy as rich text/ }));
+  // The action renders with a module it loads on first use, outside the
+  // deferred-chunk preload: wait on that load itself, then on the copy (#6554).
+  await loadRichText();
   await expect.poll(() => copied.length).toBe(1);
   const html = await (await copied[0]!.getType("text/html")).text();
   const plain = await (await copied[0]!.getType("text/plain")).text();
@@ -1676,6 +1680,9 @@ for (const format of ["png", "pdf"] as const)
       await userEvent.click(
         page.getByRole("menuitem", { name: format === "png" ? /Image \(PNG\)/ : /PDF/ }),
       );
+      // The export draws its document with modules it loads on first use,
+      // outside the deferred-chunk preload: wait on that load itself (#6554).
+      await loadShareDocument();
       await expect.poll(() => s.renderRequests.length).toBe(1);
       const request = s.renderRequests[0]!;
       expect(request).toMatchObject({ format, contentType: "markdown" });
@@ -1713,6 +1720,7 @@ for (const format of ["png", "pdf"] as const)
       });
       await userEvent.click(s.host.querySelector<HTMLElement>('[aria-label="Share message"]')!);
       await userEvent.click(page.getByRole("menuitem", { name: /Copy as rich text/ }));
+      await loadRichText();
       await expect.poll(() => copied.length).toBe(1);
       const html = await (await copied[0]!.getType("text/html")).text();
       const doc = new DOMParser().parseFromString(html, "text/html");
@@ -1780,6 +1788,7 @@ test("all closing copy actions retain multi-arrival reference syntax and safe fu
   expect(shares[1]!.text).toContain("The bronze owl.");
   expect(shares[1]!.text).toContain("The watch is ready.");
   await choose(/Copy as rich text/);
+  await loadRichText();
   await expect.poll(() => copied.length).toBe(1);
   const html = await (await copied[0]!.getType("text/html")).text();
   const doc = new DOMParser().parseFromString(html, "text/html");
