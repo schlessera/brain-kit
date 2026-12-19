@@ -9,6 +9,7 @@ import { definePreview } from "@storybook/react-vite";
 import "../src/styles.css";
 import "./preview.css";
 import { VIEWPORT_OPTIONS } from "../stories/_viewports.js";
+import { preloadLazyChunks } from "../../ui-react/src/lib/lazy-chunk.js";
 
 export default definePreview({
   addons: [addonA11y(), addonThemes()],
@@ -30,6 +31,12 @@ export default definePreview({
       attributeName: "data-theme",
     }),
   ],
+  // A story that mounts ui-react surfaces loads their deferred chunks
+  // (`eagerLazyChunk`) before it renders, so no play function waits on a cold
+  // chunk with `storybook/test`'s 1 s default (#6547). Only the surfaces of
+  // modules the story imported are registered; a story without ui-react has
+  // none.
+  loaders: [() => preloadLazyChunks()],
   // The runner supplies an independent expected project theme. Story-level
   // globals (notably InPrint) and addon overrides remain explicit exceptions.
   afterEach: async ({ globals, storyGlobals, parameters }) => {
