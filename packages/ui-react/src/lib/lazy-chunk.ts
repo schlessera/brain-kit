@@ -19,6 +19,52 @@ export class StaleChunkError extends Error {
   }
 }
 
+/** One `eagerLazyChunk` surface as the registry sees it. */
+export interface RegisteredLazyChunk {
+  /** The loader the surface was built with; a test names a chunk by the module it imports. */
+  readonly loader: () => Promise<unknown>;
+  preload(): Promise<void>;
+  isLoaded(): boolean;
+}
+
+/**
+ * Every `eagerLazyChunk` surface built in this realm, in creation order. It is
+ * kept on `globalThis` so a surface built by the published build and one built
+ * from source in the same page land in one list. Nothing in the product reads
+ * it: browser tests and stories preload from it so that no wait meets a cold
+ * chunk (#6552, #6547).
+ */
+const REGISTRY_KEY = Symbol.for("brain-ui.eager-lazy-chunks");
+function registry(): RegisteredLazyChunk[] {
+  const realm = globalThis as { [REGISTRY_KEY]?: RegisteredLazyChunk[] };
+  return (realm[REGISTRY_KEY] ??= []);
+}
+
+/** The surfaces built so far. A module that has not been evaluated yet has not built its surfaces. */
+export function registeredLazyChunks(): readonly RegisteredLazyChunk[] {
+  return [...registry()];
+}
+
+/**
+ * Loads every registered surface, and then every surface the loaded modules
+ * built in turn, until none is left. A chunk that fails to load is tried once
+ * per call and left unloaded (its product path still reports the failure).
+ * `skip` leaves a surface cold on purpose.
+ */
+export async function preloadLazyChunks(
+  skip: (chunk: RegisteredLazyChunk) => boolean = () => false,
+): Promise<void> {
+  const tried = new Set<RegisteredLazyChunk>();
+  for (;;) {
+    const batch = registry().filter(
+      (chunk) => !tried.has(chunk) && !chunk.isLoaded() && !skip(chunk),
+    );
+    if (batch.length === 0) return;
+    for (const chunk of batch) tried.add(chunk);
+    await Promise.all(batch.map((chunk) => chunk.preload()));
+  }
+}
+
 /**
  * Code-split component loader with `StaleChunkError` handling that reveals on
  * the next frame after the chunk resolves rather than waiting through React's
@@ -103,6 +149,7 @@ export function eagerLazyChunk<T extends ComponentType<any>>(
     );
   Wrapper.isLoaded = () => loaded !== null;
   Wrapper.subscribe = subscribe;
+  registry().push({ loader: load, preload: Wrapper.preload, isLoaded: Wrapper.isLoaded });
   return Wrapper;
 }
 

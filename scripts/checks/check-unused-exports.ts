@@ -217,6 +217,20 @@ export const ALLOWLIST: AllowlistEntry[] = [
 
   // Deliberate test seams and requalification inputs: no owner.
   {
+    file: "packages/ui-react/src/lib/lazy-chunk.ts",
+    name: "registeredLazyChunks",
+    kind: "test-only",
+    reason:
+      "browser tests name a held chunk by its loader and prove every eagerLazyChunk surface registered (#6552); the product never reads the registry",
+  },
+  {
+    file: "packages/ui-react/src/lib/lazy-chunk.ts",
+    name: "preloadLazyChunks",
+    kind: "test-only",
+    reason:
+      "the browser test setup and the Storybook loaders preload every deferred surface before a wait can meet a cold chunk (#6552, #6547); the product loads each on first use",
+  },
+  {
     file: "packages/ui-kit/src/google/mail-approval.ts",
     name: "deltaText",
     kind: "test-only",
