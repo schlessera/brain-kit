@@ -101,6 +101,21 @@ const PLANTED: Record<string, { files: Record<string, string>; needles: string[]
     },
     needles: ["packages/core/src/ithaca.ts\n  packages/core/src/troy.ts"],
   },
+  "checks/check-deferred-chunk-polls.ts": {
+    files: {
+      "packages/ui-react/tests/browser/raft.pointer.tsx": [
+        'import { expect, test } from "vitest";',
+        'import { keepChunkCold } from "./deferred-chunks.js";',
+        'const raft = keepChunkCold("raft-plan", { surface: ["[data-raft-plan]"] });',
+        'test("plan", async () => {',
+        '  await expect.poll(() => document.querySelector("[data-raft-plan]")).not.toBeNull();',
+        "});",
+        "export const plan = raft;",
+        "",
+      ].join("\n"),
+    },
+    needles: ["packages/ui-react/tests/browser/raft.pointer.tsx:5:"],
+  },
   // Joined so that this file holds no tmp-path site of its own.
   "checks/check-test-helpers.ts": {
     files: {

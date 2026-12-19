@@ -177,6 +177,20 @@ reads a status once instead of waiting for it, or that leaves something in
 repeats nothing, so a wait added to a shared helper is proved by the specs
 that are changed with it.
 
+A ui-react panel, sheet or card that loads through `eagerLazyChunk` is loaded
+before any test sees it: the shared browser setup preloads every registered
+surface before the first test of each file
+(`preloadDeferredChunks`, `packages/ui-react/tests/browser/deferred-chunks.ts`),
+and the Storybook `loaders` do the same before each story
+(`packages/ui-kit/.storybook/preview.ts`). A wait on such a surface therefore
+waits on drawing alone and keeps the 1 s default; a cold chunk under shard load
+took seconds and failed three main runs. A spec that proves the product's
+cold-load path keeps that chunk out of the preload with `keepChunkCold` and
+waits on its `ready()`, the chunk's own promise, never on a longer timer.
+`bun run lint` refuses a default-timeout wait on a held surface that does not
+follow it (`checkDeferredChunkPolls`,
+`scripts/checks/check-deferred-chunk-polls.ts`).
+
 Every Chromium project draws text with grayscale antialiasing
 (`chromiumProvider`, `packages/ui-kit/vitest.config.ts`). Left to
 choose, Chromium picks LCD or grayscale text per composited layer, so the same
