@@ -106,12 +106,14 @@ export const TRACKS: Record<string, { epics: number[]; also: number[]; repo: str
         // #4201's sub-epics (the 100 sub-issue limit): reads, writes, read approvals,
         // data boundaries, operator setup.
         6016, 6017, 6018, 6019, 6020,
+        // Drive and Gmail attachments (#6439) and its sub-epics: Drive, the copier.
+        6439, 6440, 6441,
       ],
       also: [50],
       repo: "schlessera/brain-kit",
     },
-    // The Google Workspace epics' template counterparts (#4201).
-    { epics: [], also: [6], repo: "schlessera/brain-template" },
+    // The Google Workspace epics' template counterparts (#4201, #6439).
+    { epics: [], also: [6, 7], repo: "schlessera/brain-template" },
     { epics: [], also: [42], repo: "schlessera/brain-hosting-template" },
   ],
   Modules: [
