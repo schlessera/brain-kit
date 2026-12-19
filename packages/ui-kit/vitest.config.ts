@@ -146,7 +146,7 @@ const sharedTestBase = () => ({
     "./tests/visual/worker-boundary-setup.ts",
     "./tests/visual/design-font-setup.ts",
     "./tests/visual/browser-isolation-setup.ts",
-    "./tests/visual/deferred-chunk-setup.ts",
+    "../ui-react/tests/browser/deferred-chunk-setup.ts",
   ],
   browser: {
     commands: {

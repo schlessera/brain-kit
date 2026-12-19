@@ -12,7 +12,7 @@ import {
  * seconds under shard load. A poll with Vitest's 1 s default that waits on
  * such a surface fails when the chunk is cold (#6522, #6534, #6544).
  *
- * The shared setup (`packages/ui-kit/tests/visual/deferred-chunk-setup.ts`)
+ * The shared setup (`packages/ui-react/tests/browser/deferred-chunk-setup.ts`)
  * therefore loads every registered surface before the first test of each
  * file, so no test meets a cold chunk. A test that proves the product's
  * cold-load path keeps its chunk out of that preload with `keepChunkCold`, and

@@ -27,7 +27,7 @@ function callSites(): string[] {
   return sites.sort();
 }
 
-// The shared setup (`packages/ui-kit/tests/visual/deferred-chunk-setup.ts`)
+// The shared setup (`packages/ui-react/tests/browser/deferred-chunk-setup.ts`)
 // has already preloaded this file. Every surface the package defines must be
 // registered from the entry points, through the chunks that load others, and
 // loaded by that preload: a surface reached only through some other dynamic

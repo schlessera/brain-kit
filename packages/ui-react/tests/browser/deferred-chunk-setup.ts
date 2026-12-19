@@ -1,6 +1,6 @@
 import { beforeAll } from "vitest";
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
-import { preloadDeferredChunks } from "../../../ui-react/tests/browser/deferred-chunks.ts";
+import { preloadDeferredChunks } from "./deferred-chunks.js";
 
 // Before the first test of every browser file, load every deferred ui-react
 // surface the file's modules registered, so no wait meets a cold chunk
