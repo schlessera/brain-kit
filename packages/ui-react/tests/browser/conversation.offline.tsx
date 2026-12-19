@@ -17,7 +17,6 @@ import {
   approval,
   recognition,
 } from "./conversation-scene.js";
-import { CHUNK_POLL } from "./chunk-poll.js";
 
 // The live conversation (#4849): capture, commit, hold, playback and permission
 // refusal. Unassigned review and unknown work, recovery, and the voice field
@@ -272,7 +271,7 @@ test("terminal: an unanswered card ends without tool_result and voice stops answ
       },
     ],
   });
-  await expect.poll(() => s.host.querySelector("[data-ask-waiting]"), CHUNK_POLL).not.toBe(null);
+  await expect.poll(() => s.host.querySelector("[data-ask-waiting]")).not.toBe(null);
   await expect.poll(() => s.client.state.getState().interaction).toBe("Answering question");
   s.deliver({
     type: "result",
@@ -505,7 +504,7 @@ test("busy session: one pending voice pill becomes exactly one YOU message, and 
       },
     ],
   });
-  await expect.poll(() => s.host.querySelector('[role="radio"]'), CHUNK_POLL).not.toBe(null);
+  await expect.poll(() => s.host.querySelector('[role="radio"]')).not.toBe(null);
   await userEvent.click(s.host.querySelector<HTMLElement>('[role="radio"]')!);
   await expect.poll(() => s.button("Submit")).not.toBeUndefined();
   await userEvent.click(s.button("Submit"));
@@ -603,7 +602,7 @@ for (const card of cardCases)
       text: "Review the voyage choices",
     });
     s.deliver(card);
-    await expect.poll(() => s.host.querySelector("[data-ask-waiting]"), CHUNK_POLL).not.toBe(null);
+    await expect.poll(() => s.host.querySelector("[data-ask-waiting]")).not.toBe(null);
     s.input("Tomorrow before departure");
     expect(s.client.commit(s.client.state.getState().token)).toBe(true);
     expect(s.socket.frames("conversation_commit")).toHaveLength(1);
@@ -998,7 +997,7 @@ test("voice refusal: isolated original input sends a scoped denial, locks only i
   });
   expect(s.socket.frames("tool_approval")).toHaveLength(0);
   expect(s.socket.frames("conversation_commit")).toHaveLength(0);
-  await expect.poll(() => s.host.textContent, CHUNK_POLL).toContain("Refusal sent · checking");
+  await expect.poll(() => s.host.textContent).toContain("Refusal sent · checking");
   expect(
     s.ui.stores.chat
       .getState()
@@ -1058,9 +1057,7 @@ test("ambiguous refusal snapshots current-turn approvals only; duplicate input a
       outcome: "denied",
       channel: "voice",
     });
-  await expect
-    .poll(() => s.host.textContent, CHUNK_POLL)
-    .toContain("heard unclearly · taken as refusal");
+  await expect.poll(() => s.host.textContent).toContain("heard unclearly · taken as refusal");
 });
 
 test("affirmatives, bare stop and unproven acoustic origin can never decide permissions", async (ctx) => {
@@ -1192,9 +1189,7 @@ test("a withdrawn Network card leaves one actionable destination decision", asyn
     });
   s.deliver({ type: "text_delta", sessionId: SESSION, turnId, text: "Reading harbour charts." });
   card("earlier", "Allow this connection?");
-  await expect
-    .poll(() => s.host.querySelectorAll("[data-approval-card]").length, CHUNK_POLL)
-    .toBe(1);
+  await expect.poll(() => s.host.querySelectorAll("[data-approval-card]").length).toBe(1);
   s.deliver({
     type: "tool_resolution",
     sessionId: SESSION,
@@ -1229,7 +1224,7 @@ test("a visual grant winning a voice-refusal race reports the host grant instead
   expect(receipt.phase).toBe("granted");
   expect(receipt.byVoice).toBe(false);
   await expect
-    .poll(() => s.host.textContent, CHUNK_POLL)
+    .poll(() => s.host.textContent)
     .toContain("The screen decision was already accepted.");
   expect(s.host.textContent).not.toContain("Denied · by voice");
   // The receipt owns the confirmed decision; the ordinary tool result still

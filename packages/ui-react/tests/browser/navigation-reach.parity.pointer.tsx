@@ -1,6 +1,5 @@
 import { expect, test } from "vitest";
 import {
-  CHUNK_POLL,
   DESKTOP,
   button,
   effect,
@@ -48,13 +47,12 @@ for (const width of [320, 390, ...DESKTOP])
         s.writes.length = 0;
         await walk(s, palette(target.palette!), mode, `${name} by the visible palette`);
         await expect
-          .poll(() => target.reached(s), { ...CHUNK_POLL, message: `${name} by the palette row` })
+          .poll(() => target.reached(s), { message: `${name} by the palette row` })
           .toBe(true);
         await settle(s);
         // Sync's job is a request, not a frame: wait for it before reading the effect.
         await expect
           .poll(() => s.writes, {
-            ...CHUNK_POLL,
             message: `${name} by the palette row: requests that write`,
           })
           .toEqual(writes);
@@ -71,13 +69,10 @@ for (const width of [320, 390, ...DESKTOP])
         mode,
         `${name} by its route`,
       );
-      await expect
-        .poll(() => target.reached(s), { ...CHUNK_POLL, message: `${name} by its route` })
-        .toBe(true);
+      await expect.poll(() => target.reached(s), { message: `${name} by its route` }).toBe(true);
       await settle(s);
       await expect
         .poll(() => s.writes, {
-          ...CHUNK_POLL,
           message: `${name} by its route: requests that write`,
         })
         .toEqual(writes);

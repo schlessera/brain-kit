@@ -7,7 +7,6 @@ import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { activeChat } from "../../src/stores/chat-store.js";
 import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
-import { CHUNK_POLL } from "./chunk-poll.js";
 
 class FixtureSocket {
   readyState = 0;
@@ -143,9 +142,7 @@ for (const width of [320, 1280])
       const target = row()!.children[1] as HTMLElement;
       expect(target.scrollWidth).toBeLessThanOrEqual(target.clientWidth + 1);
       expect(getComputedStyle(target).textOverflow).not.toBe("ellipsis");
-      await expect
-        .poll(() => host!.querySelector("[data-approval-card]"), CHUNK_POLL)
-        .not.toBeNull();
+      await expect.poll(() => host!.querySelector("[data-approval-card]")).not.toBeNull();
       const approval = host!.querySelector("[data-approval-card]")!;
       await expect
         .poll(() => row()!.getBoundingClientRect().top - approval.getBoundingClientRect().bottom)

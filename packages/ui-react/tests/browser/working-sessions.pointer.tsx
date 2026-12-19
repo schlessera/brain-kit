@@ -28,7 +28,18 @@ import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { useUIStore } from "../../src/stores/ui-store.js";
 import { trackerViews } from "../../src/stores/tracker-state.js";
-import { CHUNK_POLL } from "./chunk-poll.js";
+import { keepChunkCold } from "./deferred-chunks.js";
+
+// The approval card's chunk stays out of the file's preload: the 320 case of
+// "opening a tracker that needs you" holds it to prove a late card is still
+// drawn and focused (#6534, #6552). The subagent view imports the card
+// statically, so preloading it would load the card too: it stays cold as well.
+const approvalCard = keepChunkCold("tool-permission-card", {
+  surface: ["[data-approval-card]"],
+});
+const subagentView = keepChunkCold("subagent-view", {
+  surface: ["No recorded activity for this subagent"],
+});
 
 declare module "vitest" {
   interface ProvidedContext {
@@ -694,9 +705,8 @@ for (const width of [320, 480, 1279, 1440] as const) {
       expect(control(), "the card is absent while its chunk is held").toBeNull();
       await commands.destinationImportGate(ctx.task.id, "approval", "release");
     }
-    await expect
-      .poll(() => control(), { ...CHUNK_POLL, message: "the card is drawn" })
-      .not.toBeNull();
+    await approvalCard.ready();
+    await expect.poll(() => control(), { message: "the card is drawn" }).not.toBeNull();
     expect(
       control()?.getAttribute("aria-label") ?? control()?.textContent,
       "the first permission decision is Allow",
@@ -881,7 +891,10 @@ for (const width of [320, 900, 1440] as const) {
       await expect.poll(() => where().length, { message: "drawn" }).toBe(1);
       await press(s, where()[0]!, mode);
       if (over === "Settings") s.ui.stores.ui.getState().openPanel("settings");
-      else s.ui.stores.ui.getState().pushSubagentView("span-sirens");
+      else {
+        s.ui.stores.ui.getState().pushSubagentView("span-sirens");
+        await subagentView.ready();
+      }
       const findOverlay = () =>
         over === "Settings"
           ? (s.host.querySelector<HTMLElement>(
@@ -894,10 +907,7 @@ for (const width of [320, 900, 1440] as const) {
               el.textContent?.includes("No recorded activity for this subagent"),
             );
       await expect
-        .poll(findOverlay, {
-          ...CHUNK_POLL,
-          message: `${over} is actually drawn before the late replay`,
-        })
+        .poll(findOverlay, { message: `${over} is actually drawn before the late replay` })
         .toBeDefined();
       await settle(s);
       const overlay = findOverlay();
@@ -1320,9 +1330,7 @@ for (const width of [390, 1440] as const) {
     await expect.poll(action).toBeDefined();
     await press(s, action()!, pointer());
     expect(s.ui.stores.handoff.getState().sheet?.sourceSessionId).toBe(ITHACA.id);
-    await expect
-      .poll(() => document.querySelector('[aria-label="Cancel handoff"]'), CHUNK_POLL)
-      .not.toBeNull();
+    await expect.poll(() => document.querySelector('[aria-label="Cancel handoff"]')).not.toBeNull();
     const select = document.querySelector<HTMLSelectElement>("select")!;
     expect(select.value, "recovery preselects the source profile").toBe("opus");
     expect(select.selectedOptions[0]!.textContent).toBe("Claude Opus · new conversation · claude");

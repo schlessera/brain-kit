@@ -12,7 +12,6 @@ import { eagerLazyChunk, RELOAD_MARKER_KEY } from "../../src/lib/lazy-chunk.js";
 import { registerUpdateHold } from "../../src/lib/update-holds.js";
 import { useUIStore } from "../../src/stores/ui-store.js";
 import { touchFloor } from "./hit-reach.js";
-import { CHUNK_POLL } from "./chunk-poll.js";
 
 // Page and root error boundaries (#1377) in real Chromium: a page that throws
 // keeps the rail and tab bar, a lazy chunk that 404s reaches the stale-chunk
@@ -178,7 +177,7 @@ test("Copy details holds facts by default, adds the message only when asked, and
     const t = document.querySelector<HTMLTextAreaElement>("textarea");
     if (!t) throw new Error("no review");
     return t;
-  }, CHUNK_POLL);
+  });
   expect(body.value).toContain("kind: render");
   expect(body.value).toContain("error: TypeError");
   expect(body.value, "the message is opt-in").not.toContain("Scylla");

@@ -1,6 +1,5 @@
 import { expect, test } from "vitest";
 import {
-  CHUNK_POLL,
   DESKTOP,
   PALETTE_ROWS,
   mount,
@@ -27,7 +26,7 @@ for (const width of [320, 390, ...DESKTOP])
           return;
         }
         await expect
-          .poll(() => paletteRows(s).length, { ...CHUNK_POLL, message: "palette rows loaded" })
+          .poll(() => paletteRows(s).length, { message: "palette rows loaded" })
           .toBeGreaterThan(0);
         const rows = paletteRows(s);
         expect([...rows].sort(), `the palette at ${width} lists the routed commands`).toEqual(

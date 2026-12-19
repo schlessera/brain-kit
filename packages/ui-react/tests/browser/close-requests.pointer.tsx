@@ -26,7 +26,6 @@ import { ShareMenu } from "../../src/components/share/share-menu.js";
 import { PasskeyList } from "../../src/components/settings/passkey-list.js";
 import { DictationCapture, DictationNotices } from "../../src/components/voice/dictation-field.js";
 import { useVoiceStore } from "../../src/voice/voice-store.js";
-import { CHUNK_POLL } from "./chunk-poll.js";
 
 class FixtureSocket {
   readyState = 0;
@@ -192,7 +191,6 @@ const SURFACES = [
 async function drawn(surface: { name: string; selector: string }) {
   await expect
     .poll(() => document.querySelector(surface.selector), {
-      ...CHUNK_POLL,
       message: `${surface.name} is drawn`,
     })
     .not.toBeNull();
@@ -211,7 +209,6 @@ for (const surface of SURFACES) {
     expect(s.ui.stores.ui.getState()[surface.flag], `${surface.name} opens`).toBe(true);
     await expect
       .poll(() => document.querySelector(surface.selector), {
-        ...CHUNK_POLL,
         message: `${surface.name} is drawn`,
       })
       .not.toBeNull();

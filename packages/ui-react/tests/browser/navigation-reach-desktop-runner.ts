@@ -1,6 +1,5 @@
 import { expect, test } from "vitest";
 import {
-  CHUNK_POLL,
   SURFACE,
   allowed,
   mount,
@@ -26,13 +25,11 @@ export function registerDesktopReachMatrix(widths: readonly number[]): void {
           await walk(s, steps, mode, `${name} from ${start}`);
           await expect
             .poll(() => target.reached(s), {
-              ...CHUNK_POLL,
               message: `${name} from ${start} at ${width} (${mode}) after ${steps.length}`,
             })
             .toBe(true);
           await expect
             .poll(() => SURFACE[name]!(s), {
-              ...CHUNK_POLL,
               message: `${name} is drawn, not only flagged, from ${start} at ${width}`,
             })
             .toBe(true);

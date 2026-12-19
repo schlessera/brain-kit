@@ -12,7 +12,6 @@ import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { GraphPage } from "../../src/components/graph/graph-page.js";
 import { discoveryLayout } from "../../src/lib/discovery-layout.js";
 import { touchFloor } from "./hit-reach.js";
-import { CHUNK_POLL } from "./chunk-poll.js";
 
 const full = snapshot as GraphSubgraphResponse;
 const originalMeta = metaSnapshot as GraphMetaResponse;
@@ -88,9 +87,7 @@ async function settled() {
 }
 /** The graph canvas chunk has loaded and drawn a renderer. */
 async function canvasDrawn() {
-  await expect
-    .poll(() => renderer, { ...CHUNK_POLL, message: "the graph canvas is drawn" })
-    .toBeDefined();
+  await expect.poll(() => renderer, { message: "the graph canvas is drawn" }).toBeDefined();
 }
 async function mountView(
   width: number,

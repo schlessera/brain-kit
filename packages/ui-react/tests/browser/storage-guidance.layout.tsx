@@ -12,7 +12,6 @@ import { storageVolumes } from "../../src/components/settings/storage/storage-vo
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { storageGuidanceFixture, guidanceTime } from "../fixtures/storage-guidance.js";
 import { paneTime, storagePaneFixture, type ChartState } from "../fixtures/storage-pane.js";
-import { CHUNK_POLL } from "./chunk-poll.js";
 let ui: BrainUiRoot,
   renderer: Root,
   host: HTMLElement,
@@ -81,7 +80,7 @@ async function scene({
       </BrainUiProvider>,
     ),
   );
-  await expect.poll(() => fixture.reads.length, CHUNK_POLL).toBeGreaterThan(0);
+  await expect.poll(() => fixture.reads.length).toBeGreaterThan(0);
   return fixture;
 }
 const button = (name: string | RegExp) =>
@@ -92,7 +91,7 @@ const refresh = () => window.dispatchEvent(new Event("focus"));
 const reread = { timeout: watchdogMs(5000) };
 const warning = () => host.querySelector("[data-storage-indicator]");
 async function settled() {
-  await expect.poll(() => warning()?.textContent, CHUNK_POLL).toContain("Disk very low");
+  await expect.poll(() => warning()?.textContent).toContain("Disk very low");
 }
 /** The exact endpoints sit behind "Measurements behind this chart" (#4537 D3). */
 async function historyOpen() {
@@ -600,7 +599,6 @@ for (const state of ["low", "very-low"] as const)
     const level = state === "low" ? "low" : "very low";
     await expect
       .poll(() => warning()?.querySelector('[role="button"]')?.getAttribute("aria-label"), {
-        ...CHUNK_POLL,
         message: "STORAGE_INDICATOR_MATCHES_CARD",
       })
       .toBe(`Open Storage: ${name} ${level}`);

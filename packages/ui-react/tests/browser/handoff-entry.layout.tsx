@@ -6,7 +6,6 @@ import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { AppShell } from "../../src/components/layout/app-shell.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
-import { CHUNK_POLL } from "./chunk-poll.js";
 
 // The handoff entry points (#61 §1) in real Chromium when every other backend
 // is set up but cannot run (#1090): the locked model picker, a session row's
@@ -313,9 +312,7 @@ for (const c of cases) {
           [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((row) =>
             row.textContent?.includes("Continue on another backend"),
           );
-        await expect
-          .poll(findEntry, { ...CHUNK_POLL, message: "the palette offers the entry" })
-          .toBeTruthy();
+        await expect.poll(findEntry, { message: "the palette offers the entry" }).toBeTruthy();
         const entry = findEntry()!;
         const why = [...entry.querySelectorAll<HTMLElement>("span")].find(
           (s) => s.textContent === COPY[count],
@@ -382,7 +379,6 @@ for (const width of [1280, 320])
     flushSync(() => root.stores.handoff.getState().open(SESSION.id, handoffId));
     await expect
       .poll(() => host!.querySelector('[role="dialog"][aria-modal="true"]'), {
-        ...CHUNK_POLL,
         message: "real handoff review opens",
       })
       .not.toBeNull();

@@ -29,7 +29,6 @@ import { AppShell } from "../../src/components/layout/app-shell.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { installFaultNetwork, type FaultNetwork } from "./offline/fault-network.js";
 import { singleProviderDiscovery } from "../fixtures/dictation-discovery.js";
-import { CHUNK_POLL } from "./chunk-poll.js";
 
 const SESSION = "odysseus-ithaca";
 const PROFILE: ServerConversationOpened = {
@@ -349,9 +348,7 @@ test("live: Talk live… by keyboard, the Start card's focus and notices, every 
   await still("L6");
   await accessible(field(), "the live field in L6");
   // Answered on screen, by keyboard.
-  await expect
-    .poll(() => page.getByRole("button", { name: /^Deny/ }).query(), CHUNK_POLL)
-    .not.toBeNull();
+  await expect.poll(() => page.getByRole("button", { name: /^Deny/ }).query()).not.toBeNull();
   (page.getByRole("button", { name: /^Deny/ }).element() as HTMLElement).focus();
   await userEvent.keyboard("{Enter}");
   expect(s.net.socket()!.frames("tool_denial")).toHaveLength(1);

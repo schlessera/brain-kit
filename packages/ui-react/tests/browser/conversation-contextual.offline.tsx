@@ -15,7 +15,6 @@ import {
   scene as conversationScene,
   controlledMicrophone as microphone,
 } from "./conversation-scene.js";
-import { CHUNK_POLL } from "./chunk-poll.js";
 
 installConsumerStyles();
 // The export specs answer `/render` themselves; the microphone hands out a fresh stream each time.
@@ -1471,7 +1470,7 @@ for (const precedingPart of [false, true])
       ],
     });
     await expect
-      .poll(() => s.host.querySelectorAll('[data-classified-block="table"]').length, CHUNK_POLL)
+      .poll(() => s.host.querySelectorAll('[data-classified-block="table"]').length)
       .toBe(1);
     expect(s.host.querySelector('[data-classified-block="table"]')!.textContent).toContain("Aeaea");
     expect(s.host.querySelector('[data-classified-block="table"]')!.textContent).toContain(
@@ -1537,9 +1536,8 @@ for (const shape of [
     s.delta(sample.text.slice(sample.at));
     s.settle();
     await expect
-      .poll(
-        () => [...s.host.querySelectorAll(".chat-message-body")].map((n) => n.textContent).join(""),
-        CHUNK_POLL,
+      .poll(() =>
+        [...s.host.querySelectorAll(".chat-message-body")].map((n) => n.textContent).join(""),
       )
       .toContain(sample.words);
     if (shape === "emphasis")
@@ -1671,7 +1669,7 @@ for (const format of ["png", "pdf"] as const)
         blocks: [{ partIndex: 0, start: 0, end: table.length, confidence: 1, block: BLOCKS.table }],
       });
       await expect
-        .poll(() => s.host.querySelectorAll('[data-classified-block="table"]').length, CHUNK_POLL)
+        .poll(() => s.host.querySelectorAll('[data-classified-block="table"]').length)
         .toBe(1);
       expect(s.host.querySelectorAll('[aria-label="Share message"]')).toHaveLength(1);
       await userEvent.click(s.host.querySelector<HTMLElement>('[aria-label="Share message"]')!);

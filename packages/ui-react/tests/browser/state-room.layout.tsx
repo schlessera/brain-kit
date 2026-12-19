@@ -7,7 +7,6 @@ import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { AppShell } from "../../src/components/layout/app-shell.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { touchFloor } from "./hit-reach.js";
-import { CHUNK_POLL } from "./chunk-poll.js";
 
 // Real consumer DOM and Chromium. Only the lowest transport is a fixture;
 // measurements enter through the same WebSocket result/history handlers.
@@ -438,9 +437,7 @@ test("continuation keeps reviewed cost, source preference, cancellation focus an
   const opener = page.getByRole("button", { name: "Continue in a new conversation", exact: true });
   (opener.element() as HTMLElement).focus();
   await userEvent.keyboard("{Enter}");
-  await expect
-    .poll(() => host!.querySelector('[role="dialog"][aria-modal="true"]'), CHUNK_POLL)
-    .not.toBeNull();
+  await expect.poll(() => host!.querySelector('[role="dialog"][aria-modal="true"]')).not.toBeNull();
   const dialog = host!.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]')!;
   expect((dialog.querySelector("select") as HTMLSelectElement).value).toBe("claude");
   await expect.poll(() => dialog.textContent).toContain("spends");

@@ -31,7 +31,6 @@ import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { GraphPage } from "../../src/components/graph/graph-page.js";
 import { useUIStore } from "../../src/stores/ui-store.js";
-import { CHUNK_POLL } from "./chunk-poll.js";
 
 declare module "vitest" {
   interface ProvidedContext {
@@ -487,7 +486,6 @@ for (const width of [320, 390])
         const job = name === "Sync" ? ["POST /api/brain/sync"] : [];
         await expect
           .poll(() => s.writes, {
-            ...CHUNK_POLL,
             message: `${name} from ${start}: requests that write`,
           })
           .toEqual(job);
@@ -580,7 +578,7 @@ for (const [width, height] of [
               ?.closest('[aria-label="Search"], [data-panel="Search"], .fixed')
               ?.textContent?.includes("Search") ?? false,
           // The Search panel loads on first use (#6391).
-          { ...CHUNK_POLL, message: "focus moves into the Search panel" },
+          { message: "focus moves into the Search panel" },
         )
         .toBe(true);
       if (width === 320 && height === 640 && mode === "coarse")

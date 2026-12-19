@@ -22,7 +22,6 @@ import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { GraphPage } from "../../src/components/graph/graph-page.js";
 import { useUIStore } from "../../src/stores/ui-store.js";
 import type { DestinationPanel } from "../../src/stores/ui-state.js";
-import { CHUNK_POLL } from "./chunk-poll.js";
 
 declare module "vitest" {
   interface ProvidedContext {
@@ -327,7 +326,6 @@ for (const theme of ["dark", "light"] as const) {
       await press(all!, mode);
       await expect
         .poll(() => host!.querySelector('[role="dialog"][aria-label="Command palette"]'), {
-          ...CHUNK_POLL,
           message: "opens when short",
         })
         .not.toBeNull();
@@ -400,9 +398,7 @@ for (const theme of ["dark", "light"] as const) {
         host!.querySelector<HTMLElement>('[role="dialog"][aria-label="Command palette"]');
 
       await press(all!, mode);
-      await expect
-        .poll(dialog, { ...CHUNK_POLL, message: "pointer opens the palette" })
-        .not.toBeNull();
+      await expect.poll(dialog, { message: "pointer opens the palette" }).not.toBeNull();
       const input = dialog()!.querySelector("input")!;
       await expect
         .poll(() => document.activeElement, { message: "focus enters the query" })
@@ -504,9 +500,7 @@ for (const theme of ["dark", "light"] as const) {
           const to = lands(title, width);
           document.body.focus();
           await userEvent.keyboard(`{Meta>}${n}{/Meta}`);
-          await expect
-            .poll(() => shown(title), { ...CHUNK_POLL, message: `⌘${n} draws ${title}` })
-            .toBe(true);
+          await expect.poll(() => shown(title), { message: `⌘${n} draws ${title}` }).toBe(true);
           // The same chord again, on the panel already open.
           await userEvent.keyboard(`{Meta>}${n}{/Meta}`);
           expect(state()[flag], `⌘${n} again: ${title} stays open`).toBe(to.flag);
@@ -550,7 +544,6 @@ for (const theme of ["dark", "light"] as const) {
             ui.stores.ui.getState().openPanel(title.toLowerCase() as DestinationPanel);
             await expect
               .poll(() => shown(title), {
-                ...CHUNK_POLL,
                 message: `${title} drawn before ${target}`,
               })
               .toBe(true);
@@ -561,7 +554,6 @@ for (const theme of ["dark", "light"] as const) {
             await press(parts(rail).tabs[i]!, mode);
             await expect
               .poll(() => drawn(target), {
-                ...CHUNK_POLL,
                 message: `${target} drawn after one press with ${title} open`,
               })
               .toBe(true);
@@ -594,7 +586,6 @@ for (const theme of ["dark", "light"] as const) {
             ).toBe(to.flag);
             await expect
               .poll(() => shown(title), {
-                ...CHUNK_POLL,
                 message: `${title} visible from ${start}`,
               })
               .toBe(true);

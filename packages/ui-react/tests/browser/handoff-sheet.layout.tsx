@@ -6,7 +6,6 @@ import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { touchFloor } from "./hit-reach.js";
-import { CHUNK_POLL } from "./chunk-poll.js";
 
 // The session handoff review (#61) in real Chromium: the real ChatPage
 // with a seeded source conversation, at the phone and desktop widths, in both
@@ -144,7 +143,6 @@ async function mount(width: number, height: number, theme: "dark" | "light") {
   flushSync(() => ui!.stores.handoff.getState().open("ithaca", "h-ithaca-layout-0001"));
   await expect
     .poll(() => document.querySelector<HTMLElement>('[role="dialog"][aria-modal="true"]'), {
-      ...CHUNK_POLL,
       message: "the review sheet is open",
     })
     .not.toBeNull();

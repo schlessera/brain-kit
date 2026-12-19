@@ -15,7 +15,14 @@ import {
   savedDraft,
 } from "../../../ui-react/src/components/settings/module-settings-state.js";
 import { useStore } from "zustand";
-import { CHUNK_POLL } from "../../../ui-react/tests/browser/chunk-poll.js";
+import { keepChunkCold } from "../../../ui-react/tests/browser/deferred-chunks.js";
+
+// The Modules tab's chunk stays out of the file's preload: the cold-import
+// cases hold its real import (#6552). `ready()` also loads the settings
+// fields chunk the tab's module builds.
+const modulesTab = keepChunkCold("modules-tab", {
+  surface: ["[data-module-settings-editor]", "Configure Jobs"],
+});
 
 function Shell() {
   const open = useRootStore("ui", (s) => s.settingsPanelOpen);
@@ -332,9 +339,9 @@ for (const theme of ["dark", "light"])
             expect(moduleListRequests).toBe(0);
             await commands.moduleSettingsImportGate(fixture.owner, "release");
           }
-          // The real lazy import has already started. Await its code separately:
-          // Vite cold transforms are not part of the list-response DOM budget.
-          await import("../../../ui-react/src/components/settings/modules-tab.js");
+          // The real lazy import has already started. Await the chunk's own
+          // promise: a cold load is not part of the list-response DOM budget.
+          await modulesTab.ready();
           await expect.poll(() => doc.body.textContent).toContain("Configure Jobs");
           expect(moduleListRequests).toBe(1);
           // Pristine surfaces own their captures; the transaction starts from its own fresh editor.
@@ -349,9 +356,7 @@ for (const theme of ["dark", "light"])
           }
           flushSync(() => button(doc, "Configure Jobs").click());
           // Editable items start collapsed: "first item open" hid errors in later items (#3253).
-          await expect
-            .poll(() => doc.querySelector("[data-item-card-toggle]"), CHUNK_POLL)
-            .not.toBeNull();
+          await expect.poll(() => doc.querySelector("[data-item-card-toggle]")).not.toBeNull();
           expect(itemToggle(doc, "Navigation").getAttribute("aria-expanded")).toBe("false");
           expect(doc.getElementById("module-setting-scoring.groups.0.name")).toBeNull();
           openItem(doc, "Navigation");
@@ -870,7 +875,7 @@ test("modules show loading, retry and empty states, and separate migration, dorm
     );
     expect(ui.stores.ui.getState().settingsTab).toBe("modules");
     expect(button(doc, "Modules").getAttribute("aria-selected")).toBe("true");
-    await import("../../../ui-react/src/components/settings/modules-tab.js");
+    await modulesTab.ready();
     await expect.poll(() => host.querySelector('[aria-label="Loading modules"]')).not.toBeNull();
     await fixture.capture("mobile-dark-loading");
     releaseList();

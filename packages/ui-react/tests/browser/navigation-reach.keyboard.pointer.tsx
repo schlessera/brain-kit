@@ -1,7 +1,6 @@
 import { expect, test } from "vitest";
 import { userEvent } from "vitest/browser";
 import {
-  CHUNK_POLL,
   DESKTOP,
   SURFACE,
   allCommands,
@@ -32,9 +31,7 @@ for (const width of DESKTOP)
       await userEvent.keyboard("{Enter}");
       const dialog = () =>
         s.host.querySelector<HTMLElement>('[role="dialog"][aria-label="Command palette"]');
-      await expect
-        .poll(dialog, { ...CHUNK_POLL, message: "Enter opens the palette" })
-        .not.toBeNull();
+      await expect.poll(dialog, { message: "Enter opens the palette" }).not.toBeNull();
       await settle(s);
       expect(document.activeElement, "focus enters the query").toBe(
         dialog()!.querySelector("input"),
@@ -44,9 +41,7 @@ for (const width of DESKTOP)
       expect(dialog()).toBeNull();
       expect(document.activeElement, "Esc returns focus to All commands").toBe(all);
       await userEvent.keyboard("{Enter}");
-      await expect
-        .poll(dialog, { ...CHUNK_POLL, message: "Enter reopens the palette" })
-        .not.toBeNull();
+      await expect.poll(dialog, { message: "Enter reopens the palette" }).not.toBeNull();
       await settle(s);
       const enabled = [
         ...dialog()!.querySelectorAll<HTMLElement>('[role="option"]:not([aria-disabled="true"])'),
@@ -61,12 +56,9 @@ for (const width of DESKTOP)
       ).toBe(true);
       await userEvent.keyboard("{Enter}");
       await settle(s);
-      await expect
-        .poll(() => target.reached(s), { ...CHUNK_POLL, message: `${name} by keyboard` })
-        .toBe(true);
+      await expect.poll(() => target.reached(s), { message: `${name} by keyboard` }).toBe(true);
       await expect
         .poll(() => SURFACE[name]!(s), {
-          ...CHUNK_POLL,
           message: `${name} is drawn after the keyboard route`,
         })
         .toBe(true);

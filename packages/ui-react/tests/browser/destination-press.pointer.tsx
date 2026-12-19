@@ -35,7 +35,15 @@ import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { GraphPage } from "../../src/components/graph/graph-page.js";
 import { useUIStore } from "../../src/stores/ui-store.js";
 import { activeChat } from "../../src/stores/chat-store.js";
-import { CHUNK_POLL } from "./chunk-poll.js";
+import { keepChunkCold } from "./deferred-chunks.js";
+
+// Each lazy pane's first cell holds its real chunk (#2677, #5869), so those
+// chunks stay out of the file's preload (#6552): Files' viewer and Settings'
+// Models tab.
+const fileViewer = keepChunkCold("file-viewer", {
+  surface: ["Oar 120", 'iframe[title="HTML preview"]'],
+});
+const modelsTab = keepChunkCold("models-tab", { surface: ["Ithaca model 24"] });
 
 declare module "vitest" {
   interface ProvidedContext {
@@ -560,23 +568,14 @@ function scrollers(root: HTMLElement): HTMLElement[] {
 }
 
 /**
- * The start's lazy pane has begun loading its real chunks. Cold Vite
- * transforms must finish before the unchanged content/commit poll gets its
- * 1000ms budget: Files' viewer and tree (#2677), Settings' Models tab (#5869).
+ * The start's held pane has loaded its real chunk: the unchanged content and
+ * commit polls then wait on drawing alone, not on a cold Vite transform. Files'
+ * viewer (#2677) and Settings' Models tab (#5869) are kept cold in this file;
+ * every other chunk is preloaded (#6552).
  */
-async function lazyPanes(s: Scene, start: Start) {
-  if (start === "chat-approval") {
-    await Promise.all([
-      import("../../src/components/chat/tool-call-entry.js"),
-      import("../../src/components/chat/tool-permission-card.js"),
-    ]);
-  }
-  if (start.startsWith("files")) {
-    await import("../../src/components/files/file-viewer.js");
-    if (start === "files-tree" || isWide(s))
-      await import("../../src/components/files/file-tree.js");
-  }
-  if (start === "settings") await import("../../src/components/settings/models-tab.js");
+async function lazyPanes(start: Start) {
+  if (start.startsWith("files")) await fileViewer.ready();
+  if (start === "settings") await modelsTab.ready();
 }
 
 /** What the press must leave as it found it. */
@@ -703,7 +702,7 @@ for (const theme of ["dark", "light"] as const)
             expect(spec.ready(s), `${pane} content is absent while its chunk is held`).toBe(false);
             await commands.destinationImportGate(ctx.task.id, cold, "release");
           }
-          await lazyPanes(s, start);
+          await lazyPanes(start);
           await expect
             .poll(() => spec.ready(s), { message: `${start} has its content` })
             .toBe(true);
@@ -814,13 +813,14 @@ for (const width of [320, 900] as const) {
     );
     const s = await mount(ctx, "files", width, HEIGHT, "dark");
     await s.ui.stores.file.getState().openFile(HTML_FILE);
+    await fileViewer.ready();
     await expect
       .poll(
         () =>
           (frame =
             panel(s, "Files")?.querySelector<HTMLIFrameElement>('iframe[title="HTML preview"]') ??
             null) !== null,
-        { ...CHUNK_POLL, message: "the HTML preview is drawn" },
+        { message: "the HTML preview is drawn" },
       )
       .toBe(true);
     await expect
@@ -889,7 +889,7 @@ if (inject("railPointer") === "fine") {
       test(`D52 N3 at ${width}: ${start} pressed by chord under a modal keeps focus in it`, async (ctx) => {
         pointer();
         const s = await mount(ctx, start, width, HEIGHT, "dark");
-        await lazyPanes(s, start);
+        await lazyPanes(start);
         await expect
           .poll(() => SPECS[start].ready(s), { message: `${start} has its content` })
           .toBe(true);

@@ -35,7 +35,6 @@ import { useServiceWorkerUpdates } from "../../src/hooks/use-service-worker-upda
 import { trackView } from "../track-fixtures.js";
 import { handleShareTargetRequest } from "@schlessera/brain-ui-sdk/internal/client";
 import { touchFloor } from "./hit-reach.js";
-import { CHUNK_POLL } from "./chunk-poll.js";
 
 declare module "vitest" {
   interface ProvidedContext {
@@ -603,10 +602,9 @@ for (const { width, via } of entries) {
       await press(s, await must(s, /All commands/), mode);
       const palette = () =>
         document.querySelector<HTMLElement>('[role="dialog"][aria-label="Command palette"]');
-      await expect.poll(palette, { ...CHUNK_POLL, message: "the palette is open" }).not.toBeNull();
+      await expect.poll(palette, { message: "the palette is open" }).not.toBeNull();
       await expect
         .poll(() => find(/^New chat/, "option", palette()!), {
-          ...CHUNK_POLL,
           message: "the palette's New chat row",
         })
         .not.toBeNull();
@@ -957,7 +955,6 @@ for (const width of [320, 390, 900, 1280, 1440] as const) {
         document.querySelector<HTMLElement>('[role="dialog"][aria-label="Command palette"]');
       await expect
         .poll(() => find(/^New chat/, "option", palette() ?? document), {
-          ...CHUNK_POLL,
           message: "the palette's New chat row",
         })
         .not.toBeNull();
