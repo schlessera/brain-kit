@@ -1,5 +1,49 @@
 # @schlessera/brain-module-diagrams
 
+## 0.46.0
+
+### Patch Changes
+
+- f5aa070: The upstream review report now lists diagram-design's `SKILL.md`, which holds the universal limits and anti-patterns, under primitives and rules, and lists checkers packaged in the skill with underscore names (`verify_geometry.py`) alongside the hyphenated root checkers. `upstream.json` moves to the reviewed upstream commit `6496251` (2026-12-14, plugin 2.6.259), and `UPSTREAM.md` says how deep the clone must be to contain the pin (#6193).
+- 7c04dcf: Clean up internal package exports, React ref/effect patterns, and workspace manifest metadata without changing any public API surface or runtime contract:
+
+  - Remove unused internal exports and dead declarations across all 22 workspace packages and enroll every package in the unused-exports gate.
+  - Resolve all grandfathered `react/refs` and `react/set-state-in-effect` diagnostics in `@schlessera/brain-ui-kit` and `@schlessera/brain-ui-react` (burning the React ratchet baseline to zero and enabling both rules in `.oxlintrc.json`) while keeping public component signatures unchanged.
+  - Normalize package manifests (`keywords`, `engines`) and align drifted `@types/bun`, `@modelcontextprotocol/sdk`, `@anthropic-ai/claude-agent-sdk`, `@types/react`, and `micromark-util-decode-string` dependency ranges.
+
+- Updated dependencies [f883a43]
+- Updated dependencies [67b7f27]
+- Updated dependencies [5b91bd7]
+- Updated dependencies [5f97231]
+- Updated dependencies [fc2ef46]
+- Updated dependencies [7cd4954]
+- Updated dependencies [5a7208d]
+- Updated dependencies [6e2db28]
+- Updated dependencies [7c0a91b]
+- Updated dependencies [ffd69ab]
+- Updated dependencies [b4b6e98]
+- Updated dependencies [ad722f4]
+- Updated dependencies [d2bf23e]
+- Updated dependencies [ad03b10]
+- Updated dependencies [f0eba57]
+- Updated dependencies [38ddcb9]
+- Updated dependencies [f242a00]
+- Updated dependencies [ec47761]
+- Updated dependencies [8474b69]
+- Updated dependencies [97b6841]
+- Updated dependencies [d04e567]
+- Updated dependencies [ae788e0]
+- Updated dependencies [f16f40f]
+- Updated dependencies [2ca1181]
+- Updated dependencies [65fecee]
+- Updated dependencies [9649357]
+- Updated dependencies [ef5decc]
+- Updated dependencies [65fecee]
+- Updated dependencies [1f042b1]
+- Updated dependencies [c462d30]
+- Updated dependencies [7c04dcf]
+  - @schlessera/brain@0.46.0
+
 ## 0.45.1
 
 ### Patch Changes
