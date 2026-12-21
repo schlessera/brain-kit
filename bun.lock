@@ -23,7 +23,7 @@
     },
     "packages/apify": {
       "name": "@schlessera/brain-apify",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "@schlessera/brain-common": "workspace:*",
         "zod": "^4.4.3",
@@ -41,7 +41,7 @@
     },
     "packages/common": {
       "name": "@schlessera/brain-common",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "gray-matter": "^4.0.3",
         "zod": "^4.4.3",
@@ -59,7 +59,7 @@
     },
     "packages/compute-boat": {
       "name": "@schlessera/brain-compute-boat",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "zod": "^4.4.3",
       },
@@ -79,7 +79,7 @@
     },
     "packages/core": {
       "name": "@schlessera/brain",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "bin": {
         "brain": "./dist/cli/brain.js",
       },
@@ -127,7 +127,7 @@
     },
     "packages/geo": {
       "name": "@schlessera/brain-geo",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "@resvg/resvg-js": "2.6.2",
         "fontkit": "2.0.4",
@@ -149,7 +149,7 @@
     },
     "packages/host-runtime": {
       "name": "@schlessera/brain-host-runtime",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "bin": {
         "brain-native-store": "./dist/bin/brain-native-store.js",
       },
@@ -165,7 +165,7 @@
     },
     "packages/module-diagrams": {
       "name": "@schlessera/brain-module-diagrams",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "@schlessera/brain": "workspace:*",
         "yaml": "^2.9.0",
@@ -194,7 +194,7 @@
     },
     "packages/module-finance": {
       "name": "@schlessera/brain-module-finance",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "@schlessera/brain": "workspace:*",
         "zod": "^4.4.3",
@@ -212,7 +212,7 @@
     },
     "packages/module-images": {
       "name": "@schlessera/brain-module-images",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "@schlessera/brain": "workspace:*",
         "@schlessera/brain-common": "workspace:*",
@@ -231,7 +231,7 @@
     },
     "packages/module-jobs": {
       "name": "@schlessera/brain-module-jobs",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "@schlessera/brain": "workspace:*",
         "@schlessera/brain-scrape": "workspace:*",
@@ -252,7 +252,7 @@
     },
     "packages/module-speaking": {
       "name": "@schlessera/brain-module-speaking",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "@schlessera/brain": "workspace:*",
         "zod": "^4.4.3",
@@ -270,7 +270,7 @@
     },
     "packages/module-travel": {
       "name": "@schlessera/brain-module-travel",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "@schlessera/brain": "workspace:*",
         "@schlessera/brain-common": "workspace:*",
@@ -295,7 +295,7 @@
     },
     "packages/module-video": {
       "name": "@schlessera/brain-module-video",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "@schlessera/brain": "workspace:*",
         "zod": "^4.4.3",
@@ -313,7 +313,7 @@
     },
     "packages/render-template": {
       "name": "@schlessera/brain-render-template",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "marked": "^18.0.4",
         "parse5": "^8.0.1",
@@ -325,7 +325,7 @@
     },
     "packages/scrape": {
       "name": "@schlessera/brain-scrape",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "@schlessera/brain-common": "workspace:*",
         "cheerio": "^1.2.0",
@@ -347,7 +347,7 @@
     },
     "packages/ui-backend-claude": {
       "name": "@schlessera/brain-backend-claude",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "@anthropic-ai/claude-agent-sdk": "^0.3.293",
         "@modelcontextprotocol/sdk": "^1.30.1",
@@ -364,7 +364,7 @@
     },
     "packages/ui-backend-pi": {
       "name": "@schlessera/brain-backend-pi",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "@earendil-works/pi-agent-core": "1.8.0",
         "@earendil-works/pi-ai": "1.8.0",
@@ -390,7 +390,7 @@
     },
     "packages/ui-kit": {
       "name": "@schlessera/brain-ui-kit",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "@schlessera/brain-render-template": "workspace:*",
         "lucide-react": "^0.460",
@@ -436,7 +436,7 @@
     },
     "packages/ui-react": {
       "name": "@schlessera/brain-ui-react",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "@schlessera/brain-ui-kit": "workspace:*",
         "@schlessera/brain-ui-sdk": "workspace:*",
@@ -477,7 +477,7 @@
     },
     "packages/ui-render-puppeteer": {
       "name": "@schlessera/brain-render-puppeteer",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "@schlessera/brain-render-template": "workspace:*",
         "pdfjs-dist": "^6.3.289",
@@ -490,7 +490,7 @@
     },
     "packages/ui-sdk": {
       "name": "@schlessera/brain-ui-sdk",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "dependencies": {
         "@schlessera/brain-apify": "workspace:*",
         "@schlessera/brain-common": "workspace:*",
@@ -519,7 +519,7 @@
     },
     "packages/ui-server": {
       "name": "@schlessera/brain-ui-server",
-      "version": "0.45.1",
+      "version": "0.46.0",
       "bin": {
         "brain-ui-cron": "./dist/bin/brain-ui-cron.js",
         "brain-ui-inbox": "./dist/bin/brain-ui-inbox.js",

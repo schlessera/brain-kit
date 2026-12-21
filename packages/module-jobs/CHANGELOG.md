@@ -1,5 +1,55 @@
 # @schlessera/brain-module-jobs
 
+## 0.46.0
+
+### Patch Changes
+
+- 2ca1181: Speed up Settings and Modules loading across the server, CLI, and React UI (#6410):
+
+  - `packages/ui-server`: add a fail-closed, fingerprint-validated, single-flight module metadata cache (`createModuleMetadataCache`) backing `GET /api/modules`, `GET /api/modules/:name/settings`, and status content-renderer reads, with independent per-waiter `AbortSignal` cancellation and automatic invalidation on module writes and brain sync; avoid redundant `registry.getModelSource()` calls in `GET /api/models` and `POST /api/models/refresh`.
+  - `packages/core`, `packages/module-jobs`, `packages/module-finance`: lazy-load the TypeScript compiler only when rewriting an existing module settings JSON file, skip `git log` during module settings reads when no migration target or saved settings file exists, and defer unneeded CLI provider and hygiene imports on `brain module` reads.
+  - `packages/ui-react`: add `.preload()` support to `lazyChunk()` and preload Settings tab chunks on open; persist module list and per-module settings snapshots plus other settings tabs in a root- and auth-epoch-scoped stale-while-revalidate cache (cleared on lock/logout or root change) while preserving dirty edits across background refreshes; coalesce duplicate in-flight client settings/module requests; and prefetch module list/card data on pointer hover without triggering network calls on keyboard focus traversal.
+
+- 7c04dcf: Clean up internal package exports, React ref/effect patterns, and workspace manifest metadata without changing any public API surface or runtime contract:
+
+  - Remove unused internal exports and dead declarations across all 22 workspace packages and enroll every package in the unused-exports gate.
+  - Resolve all grandfathered `react/refs` and `react/set-state-in-effect` diagnostics in `@schlessera/brain-ui-kit` and `@schlessera/brain-ui-react` (burning the React ratchet baseline to zero and enabling both rules in `.oxlintrc.json`) while keeping public component signatures unchanged.
+  - Normalize package manifests (`keywords`, `engines`) and align drifted `@types/bun`, `@modelcontextprotocol/sdk`, `@anthropic-ai/claude-agent-sdk`, `@types/react`, and `micromark-util-decode-string` dependency ranges.
+
+- Updated dependencies [f883a43]
+- Updated dependencies [67b7f27]
+- Updated dependencies [5b91bd7]
+- Updated dependencies [5f97231]
+- Updated dependencies [fc2ef46]
+- Updated dependencies [7cd4954]
+- Updated dependencies [5a7208d]
+- Updated dependencies [6e2db28]
+- Updated dependencies [7c0a91b]
+- Updated dependencies [ffd69ab]
+- Updated dependencies [b4b6e98]
+- Updated dependencies [ad722f4]
+- Updated dependencies [d2bf23e]
+- Updated dependencies [ad03b10]
+- Updated dependencies [f0eba57]
+- Updated dependencies [38ddcb9]
+- Updated dependencies [f242a00]
+- Updated dependencies [ec47761]
+- Updated dependencies [8474b69]
+- Updated dependencies [97b6841]
+- Updated dependencies [d04e567]
+- Updated dependencies [ae788e0]
+- Updated dependencies [f16f40f]
+- Updated dependencies [2ca1181]
+- Updated dependencies [65fecee]
+- Updated dependencies [9649357]
+- Updated dependencies [ef5decc]
+- Updated dependencies [65fecee]
+- Updated dependencies [1f042b1]
+- Updated dependencies [c462d30]
+- Updated dependencies [7c04dcf]
+  - @schlessera/brain@0.46.0
+  - @schlessera/brain-scrape@0.46.0
+
 ## 0.45.1
 
 ### Patch Changes

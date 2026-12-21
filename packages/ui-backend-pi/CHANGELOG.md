@@ -1,5 +1,267 @@
 # @schlessera/brain-backend-pi
 
+## 0.46.0
+
+### Minor Changes
+
+- b6fd237: Hosted chat turns can search and read the owner's Gmail through six new host tools (#4207): `brain_google_gmail_search` and `brain_google_gmail_read`, and the write tools `brain_google_gmail_modify`, `brain_google_gmail_trash`, `brain_google_gmail_draft` and `brain_google_gmail_send`, which run over Google's Gmail MCP write tools (#4213, #4214). All six are in every interactive session's fixed roster on Claude (`mcp__brain-ui__*`, always loaded) and pi, whether or not the brain's policy enables Google, and in no autonomous roster. The host decides each read under the turn's frozen governance policy's `google` block: the brain's owner account only (an owner login, or the ambient principal where the auth mode makes it the owner; never a proxy's other upstream users), Google enabled with a configured account and `gmail` listed, and data routing as the provider-policy recipient `google`; a call those checks refuse sends Google nothing. Reads come in two views. `structured` returns only host-validated ids, label ids and names, timestamps, counts, size buckets and flags and leaves the session untainted; `content` adds senders, recipients, subjects, snippets and text bodies (32,768 characters per message, 131,072 per thread), marked untrusted, and taints the session with the new governance source `google_result`, shown as "Gmail content", before it returns, withholding the result when that record fails. Every call the host decides records the new governance event `google_call` (tool, operation, view, outcome, refusal code and reason), which is never safety evidence; a Gmail write the host refuses at availability (`transport_incompatible/writes_unavailable`) records none. `google.gmail.hidden_labels` keeps a thread out of every search and makes every read of it answer `not_found`, as a missing one does. Search pages carry a host-minted cursor bound to the conversation and query; Google's page token never reaches the model. Both backends' fixed system brief gains one line naming the tools and telling the model that `curl`, WebFetch and shell commands cannot act as the user on Google, that the structured view keeps a session untainted, that a read may wait for the owner's approval, and to report `unavailable`, `policy_denied` or `approval_denied` and stop (except a `policy_denied` for `items_per_call`, which asks for a smaller call, and a `brain_busy` retry, once); a session retained earlier keeps its brief. A new internal route, `GET /api/sessions/:id/google/gmail/messages/:message/body`, serves the chat's owner the full body of a message a read in that session returned, for display only. The SDK adds the contracts, payload and result schemas, `handleGoogleTool`, `BackendBridge.google` and the `googleTools` brief option.
+
+  Reads use the host token-file credential with the Workspace MCP client. Google's read approval requests are answered on the owner's `google` permission card, by a session grant from that card, or automatically (`ALLOW_ONCE`) for a search's own thread reads; a request none of these answers ends as `approval_denied` / `approval` without sending a choice, and no request text reaches the model. While any label is hidden, a thread, message or draft read whose approval is denied answers `not_found`, as a missing target does; a thread whose labels cannot be established (an incomplete thread or a message without label ids) is a miss; and a search page carries no result estimate.
+
+  While a label is hidden, a hosted search applies the turn's hidden-label policy to failed per-hit thread reads and records bounded omission causes in the owner's audit, without changing what the model gets (#4553). Every `google_call` audit line of a Gmail call, its corrections included, is filed under the chat the call started in, the one its read card was shown in, whatever chat the turn is in when the line is written (#5604).
+
+  `AUTH_MODE=proxy` has no Google owner in this release (#5604): each upstream user is its own account, so no route and no WebSocket message grants one Google authority or reaches Google. The Google tools, Settings' Google routes and disconnect refuse there; a route may answer 400 or 404 before its authority check, and none succeeds. The HTTP contract and the hosting guide say so.
+
+- 661bac4: A whole Gmail body enters a note only on the owner's explicit request, and a note may name its mail in one source line (#5126; ruling 7, Nov 30 Q12 and Q15). Each Gmail result keeps, for its chat, a content-free record in a new `ui.db` table (`google_note_prints`): the hashes of the Gmail ids it returned and, for a `content` result, of every run of 40 normalised words of each message body. A result whose record cannot be kept is withheld (`recording_unavailable` / `note_record_unavailable`). A result's record is committed only once nothing can withhold it, and one the disconnect fence takes takes back exactly its own rows. The record is deleted with its chat and purged on disconnect, except a kept chat's (`google_note_prints` is among the disconnect's `purges`). The fixed system brief's Gmail line names the source line (`GOOGLE_NOTE_SOURCE_LINE`).
+
+  - **What is checked.** In a chat that received a content result, every write that would put text into the brain is checked, on both backends: a native write or edit, a brain write tool, a server application, a shell command and a module's tool. Every text a brain write persists is checked, joined as one write: the path, the body, and every frontmatter field (title, type, summary, tags, deadline, next review and any other). On Claude, a permission answer or rewrite hook that replaces a call's input is checked again before the call is allowed, and `MultiEdit` is in the mutating hook's matcher. A chat with no content result writes without the check.
+  - **The card.** A write that repeats 40 or more words of a mail in a row raises Brain's note card, a new `google` card (`GoogleNoteBody`, `request: "note_body"`), on an interactive turn while the owner is on screen. Write it once (`{ choice: "WRITE_ONCE" }`) lets that one call run, and the owner's consent binds to the exact input the card showed. Don't write, voice, a turn no owner can see and a shell command refuse with guidance to save facts, a summary, short quotes and the source line instead. The card has `check`, a bounded plain-text `preview` of the write and `omitted`; `GoogleNoteBodyCard` shows the preview in a scrolling, keyboard-reachable region in the transcript, a step's drill-in and the Actions pane. It takes Enter and Space once per press, ignoring a held key's repeats and a key pressed inside a composition, and it is a group named as the card while it asks and by its outcome once it settles, so focus that comes back to it after a refused press is announced as that card (#5604). A note card whose owner's last client leaves before it is shown is withdrawn at delivery.
+  - **Refused with no card.** Raw message headers, Gmail's metadata fields (as a field, never in prose that names one), user label ids and a Gmail id from the chat's results outside the source line refuse with no card; an application refused this way answers `code: "google_note_rule"`. A note's source line is refused when its subject or display name holds an address, and when its web link holds a character or escape a read result's `view_url` may not (a quote, an angle bracket, a broken escape).
+  - **Matching.** List syntax (numbered, lettered, roman, nested, bracketed and task markers), every HTML character reference (named, decimal and hex, closed or not, doubly encoded, an unclosed numeric reference before a letter such as `&#64i`) and a braced unicode escape (`\u{40}`) normalise away before words are compared. A body is kept under the window version `brain-note-window-v2`, and each copied word is counted once on the card.
+  - **Unknown coverage.** A chat marked as holding Google data whose record is missing or damaged has unknown coverage: every write of 40 or more words there asks the owner on the card with `check: "unverified"`, and the cause is recorded and logged once (#5612). A chat's record holds at most 1,000 Gmail ids and 1,000 message bodies. A full record evicts nothing and marks the chat full, and from then on every write of 40 or more words in that chat asks the owner, whose card (`record: "full"`) says the chat has read more mail than its record can hold, beside any other gap the chat has. Each result whose prints found no room holds its own full mark, which its withholding takes back, so a chat whose every overflowing result was withheld is not marked full; at most 32 results hold one, and a later overflow marks the chat full for good.
+  - **Gmail web links.** Each message of a Gmail thread, message or draft read carries Gmail's web link as `view_url`, in either view, when Google gives one that is Gmail's own and holds no address in any encoding, so a note's source line can end with it. brain-common exports the validator (`isGmailWebLink`, `GMAIL_WEB_LINK_MAX`) and the address check it shares with a note's source line (`holdsAddress`: every encoding the note rule reads, nested, decoded to a bound); ui-sdk's message schema accepts the optional field.
+  - **Module tools.** A tool a module contributes to the brain's MCP server, named `mcp__brain__<module>_<tool>` or listed by the brain's own registry (`brain module list --json`, its `tools`) under whatever prefix a runtime gives it, bare or after an MCP client's `mcp__<server>__`, is checked like a core write: every string in its input, each object key on its own, with the same card and refusals. The registry only adds names, so a module removed after its MCP server started keeps its tool checked. The host reads the registry at most once a turn, only for a call in a chat the rule checks, and a read that has not answered in 5 seconds is ended with its CLI process, releasing its hold on the writer gate: `BrainClient.modules` takes a `runSignal` that ends an admitted run, beside its `signal`, which cancels only before admission.
+  - `@schlessera/brain-ui-sdk` exports the card, answer and limit schemas, `GOOGLE_NOTE_RUN_WORDS` and `GOOGLE_NOTE_SOURCE_LINE`, and `BackendBridge` has the optional `googleNoteRule`; `BackendBridge.applyBrain` takes the originating tool call's id as an optional second argument, so a card raised on the application route names that call. `@schlessera/brain-ui-sdk/internal` adds `decodeCharacterReferences`. `@schlessera/brain-ui-kit` adds `GoogleNoteBodyCard`, which ui-react draws in the transcript, the step drill-in and the Actions pane.
+
+- e77f5d7: A Google result reaches a model provider or a voice provider only once the owner has confirmed, for that recipient and that Google account, that it does not train on their data (#5127; ruling 7, Nov 30 Q7: warn and confirm per combination). The first Gmail read of a turn whose provider is not confirmed stops before anything reaches Google and shows Brain's training warning, a new `google` card (`GoogleTrainingWarning`, `request: "training"`) naming the recipient (the backend, the exact origin it sends to and how its account is billed) and the account. Proceed (`{ choice: "PROCEED" }`) records the confirmation, dated, in a new `ui.db` table and the read runs; later reads of the same recipient and account run without a card, and another backend, origin, billing or account warns again. Don't send sends nothing and the tool answers `training_declined`. Voice, a turn without a screen and a turn that cannot name its provider never warn and never grant: the call answers `training_unconfirmed` or `training_recipient_unknown`. A voice session started in a chat that holds Google results carries none of their text unless that voice provider is confirmed, and a conversation task's result in such a chat reaches an unconfirmed voice provider only as a fixed notice. The owner lists and withdraws confirmations at `GET /api/google/training-confirmations` and `POST /api/google/training-confirmations/withdraw`; a withdrawal applies to the next call.
+
+  - **The recipient is what a turn actually sends to** (#5550, #5573). Its origin and billing both come from one report of the turn's host inference relay: the one origin it forwards to, whatever the provider folders, and the class of the credential each request actually carries after configured header precedence, `subscription` for a login and `api` for a key. A stored login that a configured authorization header replaces with a key is `api`, and a login sent only as a header (pi's `ANTHROPIC_AUTH_TOKEN`, a Claude profile's `authTokenEnv`) is `subscription`. `StartTurnRequest` has the internal `inferenceRelayOrigin(origin, billing)` callback, which the Claude and pi backends call once their relay has started. No profile stands in for the recipient, so the owner's billing override never changes it, and a resumed pi session, which runs its saved model whatever its profile, is named by that model.
+  - **An unknown recipient.** A turn whose relay reports nothing answers its Google calls `training_recipient_unknown`. A second, different report leaves it with no recipient for good: an open warning is withdrawn, a Proceed on it records nothing, and a call already admitted refuses before its Google request or has its result withheld. A credential that would send a login and a key together has no class: the relay reports `billing` as `null`, the turn runs, and its Google calls refuse `training_recipient_unknown` with a message naming that credential as the cause, the `google_call` line carrying `cause: "credential_unclassified"`. Pi's primary and web-model relays refuse a request whose credential changed class during the turn, such as a login replaced by a stored key or removed to expose an environment key, and pi's web-model search is bound to the turn's relay origin and credential class.
+  - **Checked where each request leaves.** The Gmail tools host checks a call's training admission inside the transport before each Google request leaves, after its token loaded, so a recipient change before a request sends that request nothing (the transport has an internal `admitRequest` hook), and again after every await on the way to the model, the audit line included. Each `google_call` audit line carries the call's own opaque `callId`, and a returned result withheld after its line was written records that line's correction: the same `callId` with the outcome `withheld`.
+  - **Confirmations are reconciled.** A confirmation whose write or read-back failed, or that was written while the turn's model recipient changed, is reconciled by its id: that attempt's row is removed, so a refusal says nothing was recorded only once the row is known to be gone, and one that cannot be removed is named in the refusal as possibly recorded for the recipient the warning named. A confirmation recorded cleanly while the turn ended or lost the owner's authority stays recorded, and the call's refusal says so and that the next call uses it. A stale confirmation whose removal fails is read back: the refusal says it stays recorded only when the row is still there, that nothing was recorded when it is gone, and that it may remain otherwise.
+  - **Delivery.** With no owner's client connected when the warning is first delivered, the call answers `training_unconfirmed`, and a later call asks again. A warning already delivered is an approval like any other across a disconnect of the owner's client: it stays pending, is redelivered on reconnect and expires with the turn. `PermissionRequest` has the internal `withdrawal` controller that withdraws a warning. The card takes Enter and Space once per press, ignoring a held key's repeats and a key pressed inside a composition, and in the Actions pane and the transcript it is a group named as the card while it asks and by its outcome once it settles (#5604).
+  - `@schlessera/brain-ui-sdk` exports the payload, recipient, answer and confirmation schemas, `googleTrainingRecipientKey` and the refusal reasons, and `GooglePermissionRequest.input` is `GooglePermissionInput`; `@schlessera/brain-ui-kit` adds `GoogleTrainingWarningCard`, which ui-react draws in the transcript, the step drill-in and the Actions pane.
+
+- 20504eb: **A relay's stop stays conservative while requests overlap, pi binds the relay's own stop, and replay keeps what the live turn bound (#5612).**
+
+  - Neither installed runtime reports an identity of the attempt with a broken connection, so the relay's stop is still bound to a lost connection by order. The relay now marks its `forwarded` and `failed` events `overlapped` when another forwarded answer streamed beside them, and the shared refusal evidence makes such a failure bind nothing: while two forwarded answers stream at once, a lost connection keeps the provider's class, and each overlapping failure keeps the next failure without an identity ambiguous until one spends it, so an unrelated failure no longer clears the ambiguity a pending failure relies on.
+  - A pi turn whose failure is a socket closed mid-answer (the installed pi-ai providers' words, under Bun, for a stream broken after its headers) is `host_refused` with the stop's cause when its relay stopped that stream; a stream that broke upstream keeps the provider's class.
+  - Replay shows a failure the live turn bound as the host's refusal as it showed it, from the host's record of that answer: a stop the runtime reported as a lost connection or closed socket, a refusal a failing `apiKeyHelper` reworded, and a refusal whose cause its text does not keep. Claude replay reads that `apiKeyHelper` wording as an `unknown` failure rather than as answer text.
+  - A failure record that exists but cannot be read, or records that cannot be read at all, no longer let replay claim the host refused from the text alone: such an answer replays as an `unknown` failure until a read succeeds.
+
+- f75a5fe: **A relay refusal names itself, so a Claude or pi turn's failure is bound to the refusal of its own request (#5612).**
+
+  - Each refusal message the host inference relay answers with keeps its fixed text and is now followed by ` (brain-refusal-<32 hex>)`, the refusal's opaque identity, for example `Inference network admission refused (brain-refusal-…)`. A client that matched a whole refusal message must match its fixed text as a prefix. The refusal's event carries the identity; the cause stays host-only. The installed Claude runtime repeats the message in the failure it reports, and keeps it out of the conversation it sends the provider.
+  - A live Claude or pi turn's failure that repeats a refusal's identity is that refusal's `host_refused`, with its cause, even after a request answered beside it, a provider error the runtime recovered from, or later refusals for other causes. An identity the relay never answered, one already spent, or one a request the relay sent carried to the provider (its body, query or headers, as sent or once decoded) keeps the provider's classification and its authentication warning, so a provider error that repeats an identity a tool's output carried upstream is not taken for the host's refusal.
+  - A failure in the relay's words that names no refusal is still bound by order: a provider error the relay forwarded keeps such a failure the provider's until one is reported, as before, whatever the relay forwards or refuses meanwhile. The relay reports a forwarded answer whose stream fails after its headers (`outcome: "failed"`), and such a failure keeps the provider's classification.
+  - Live turns and replay read the relay's words the same way in both backends: any of its refusal messages, with or without the identity, or its refusal body. A replayed refusal shows the reviewed host words, never the identity.
+  - pi binds by the same rule, which the relay now provides to both backends: a refusal is spent by the failure it explains, and a failure in the relay's words after a forwarded provider error keeps the provider's class.
+
+- f825b91: A question nobody answers within two minutes now ends its turn, and the answer starts the next one (#5691). Before this, an unanswered `ask_user`, `ask_user_list`, `ask_user_rank` or `ask_user_form` held its turn's worker, slot and relay open until the hard turn limit fired, and the late answer arrived after an interrupted tool call and the runtime's `No response requested.`.
+
+  An answer within the grace window (`ASK_GRACE_WINDOW_MS`) returns exactly as before. Past it, the ask returns the fixed `ASK_DEFERRED_PAYLOAD`, the model ends its own turn, and the turn completes normally: no timeout, no host stop. Once a question deferred, any further tool call in that turn is refused before it runs, and a batch of such calls ends the turn, on Claude and pi alike; a sibling call in the same batch still completes. The card shows "Waiting for your answer" instead of an ended question. Its Submit settles the question once, through the existing receipts, and the host sends the answer as the chat's next message, keyed by request id and question position, item or node id, never quoting the question. A reload rebuilds the answered card from that message. The card stays answerable until a later ask, the end of a later turn, a dismissal or a handoff, whose drafted summary says a question stayed behind; then it offers Send as message as before. Voice turns, other host work and subagent asks keep the blocking ask.
+
+  Additive contract: the deferred tool result, `awaiting?: true` on the four re-sent ask request frames, `MessageSource` `"ask_answer"` (host-written only), the optional `AskOptions` on the four `BackendBridge` asks and handlers, and the new `tool-contracts` exports. The four ask tool descriptions and the sandbox note's time-limit line gained one fixed sentence each, which changes every session's tool and instruction prefix once, on upgrade.
+
+- b9931da: Skills can now use a third-party API token without its value ever entering the chat, the brain or a command (#5703). The owner stores a named secret, bound to exact `https:` origins and one header placement, on a masked card the new `request_secret` host tool shows, or through the owner-only `GET`, `PUT` and `DELETE /api/secrets[/:name]` routes. The host keeps it sealed (scrypt, then AES-256-GCM) in `BRAIN_UI_SECRETS_HOME` under `BRAIN_UI_SECRETS_KEY`; the home follows the Google home's placement rules and is masked in every worker view. The owner's interactive governed or strict turn's worker reaches it only through the per-turn secret relay named in `BRAIN_SECRET_RELAY_SOCKET`: a request with `x-brain-secret: NAME` and `x-brain-secret-origin: <origin>` goes to that bound origin with the value in the owner's chosen header, after an outward approval card that every secret-bearing request raises. Redirects are not followed, non-public destinations are refused unless `ssrf.allowRanges` allows them, and any echo of the value in the response is scrubbed, raw or encoded. The worker note and the capture tool's brief now say where credentials must not go and what to do when one is pasted. New sessions get the tool; existing sessions keep their roster. Without the home and key, secrets are unavailable with the reason and the server boots as usual.
+- 4c96fe4: A shell call's tool result now names the Network approval cards its connections raised (#5710). When a Claude `Bash` or Pi `bash` call returns, successful or not, the host appends one fixed note naming each card's host and whether it is still pending, withdrawn or answered, so the agent no longer tells the owner that no approvals are pending while cards are on screen. Overlapping shell calls get a count instead of hosts. `BackendBridge` gains the optional internal `shellNetwork` member that carries it.
+
+  A Network card for an outward host (one listed in `outward.hosts`) is now withdrawn as `operation_cancelled` when the connection that asked for it closes, as the tainted-destination card already was (#5688). Before, a worker command that exited left that card on screen until the turn ended.
+
+- 3dff7c9: A safety admission refusal now says why (#5711). Instead of one "Safety or authority changed before admission" text for every cause, a refused tool call gets one fixed text per cause: recording still in progress (retrying is safe), recording unavailable (stop and tell the user), the turn's authority, scope or policy changed, this call's own admission state is invalid (retry as a new call), or evidence or trust changed since the call was checked. Each still says that nothing ran and names no host, path or revision. Which calls are admitted or refused is unchanged.
+
+  `@schlessera/brain-ui-sdk/server` adds `SafetyAdmissionCause`, `SAFETY_ADMISSION_REFUSALS`, `safetyAdmissionRefusalCause`, `readAdmissionSafety`, `reportSafetyRefusal` and `AdmissionSafetySnapshot.callAdmissionValid` (additive). `STALE_SAFETY_ADMISSION` is kept as the authority-changed text; a caller that compared against it to detect any safety refusal uses `safetyAdmissionRefusalCause` instead. A safety state the host cannot read now refuses with the recording-unavailable text rather than the host's own error message. A tool id reused under another tool name refuses as an invalid call. A snapshot without its recorder detail is never told to retry. Pi's native file check that fails after the file was already written says the change stands instead of claiming nothing ran. An owner's denial whose text is exactly a host safety text reaches the agent as "The owner denied this request."
+
+  The Claude and Pi backends report each safety refusal as a `permission_denied` activity event, so the call's Activity span reads as denied, its `approval_decision` event carries `safetyCause`, and its roadblock signature ends `permission_denied safety <cause>`. A card withdrawn for a safety cause carries `safetyCause` on its `approval_expired` Activity event and on its `safety_admission_expired` governance event, so a Network card withdrawal records its cause too. Network card withdrawals report the cause that withdrew them: evidence changed for a new taint class or revision, recording unavailable or authority changed otherwise.
+
+  A keyless two-turn test now drives a follow-up turn's first Edit of a file the previous turn changed with `sed -i` through the real safety writer, collector and Claude permission wiring (#5689). On current main, only the native file-version guard refuses that Edit, which is correct because the file changed after the agent's last Read. No hook answers with a safety admission text, and after a fresh Read the Edit is admitted.
+
+- ad03b10: `brain_search` and `brain search` take two more modes, `grep` and `semantic-grep`, which answer with lines or passages from canonical brain data only: the documents the index covers, never `workspaces/`, the scratch area or another excluded folder. `grep` returns each matching line with its path, line number and two lines of context on each side, for a literal query or, with `regex`, a JavaScript regular expression; `semantic-grep` returns the indexed passages nearest the query with their line ranges, and without embeddings degrades as `vector` does. The results come as `matches` or `passages` beside an empty `results` list. Pi's `brain_search` takes the same `mode` and `regex`. The tool's description and the brain MCP server's instructions now say that grep mode searches canonical data only while native grep over the brain also reaches workspaces, whose content needs review.
+- 64108c9: **Breaking in 0.46.0 (#6511):** a new pi chat lists the external compute, Apify, host GitHub and Gmail with Calendar tools, and their briefs, only for the capabilities the deployment configured when the chat started (`StartTurnRequest.configuredCapabilities`), as a Claude chat does since #6503. Before, every interactive pi chat listed all four and an unconfigured one refused each call. A pi chat keeps the set it started with: a capability configured later reaches new chats only, and a chat started before 0.46.0 keeps all four. pi's permission decision refuses a tool outside the chat's set, and the per-turn capabilities fact no longer names one as available.
+- ef5decc: Hosted Calendar can create and edit no-guest events with a fresh owner approval for each change. Connect with `brain google connect --write` to grant the enabled services their own write scopes. Calendar edits recheck the complete event after approval. Eligible journal entries support a separate approval to remove the new event or restore the edited fields. Check Google before trying again if a reply is lost (#4226).
+- 65fecee: In 0.46.0, hosted chats can list calendars and events, search the primary calendar, read one event and check availability through Google Calendar. Structured results use chat-specific handles and omit third-party text. Content reads mark the chat as having received untrusted input. Google can request approval on any page. Copying 40 or more consecutive words from a Calendar result into a note requires the owner's approval. Settings shows the shared read policy and the grants that cover Calendar access. Calendar writes and responses are reserved for a later change (#4222).
+- ef5decc: Hosted Calendar can invite or remove guests, delete events and answer invitations with a separate owner approval for every change. Set the invitation list through Settings and review the proposed policy change. Notifications default to none. Guests may still see the event. Check Calendar before trying again if a reply is uncertain (#4227).
+
+### Patch Changes
+
+- 7ec3f10: Google results a chat already holds reach a model or voice provider only under the owner's training confirmation for each Google account they came from (#5547). Each Google result marks its chat with its account at the host boundary, a subagent's included, and a handoff copies the source's marks to its destination. Before each model request a turn's relay sends (a new turn, a resume, a retry, a handoff's destination, on either backend), the host checks the turn's recipient against every account the chat's marks name: an interactive turn gets the training warning before anything is sent, and any other turn has the request refused. The refusal is audited as a `google_call` line with `tool: "google_retained_history"` and the new `cause: "retained_google_data"`, and that line names the audit writer's generation, so one written before a disconnect's purge that lands after it is refused (#5604). A turn no relay carries, and a handoff's summary run, are refused for a chat that holds Google results, since no recipient can be named for them. The check runs again at each request's dispatch and rereads every account after any warning it waited on, and the turn's model lent to pi's web search passes it too. Voice reads the marks where its history is projected, at the last step before the provider opens, and before every send, so a typed turn's or a subagent's read, or a handoff's summary, withholds the text from an unconfirmed voice provider. Google disconnect deletes every training confirmation for the disconnected account, so a reconnect warns again.
+
+  - **The refusal waits for its audit line, within a bound** (#5612). A model request refused at its admission or at its dispatch because its chat holds Google results is answered only once the refusal's `google_call` line is recorded or its failure reported. It waits at most 30 seconds, and no longer than the request, its turn or the relay; only that wait is bounded, never the owner's warning card before it. A line still unsettled then leaves the request refused, nothing having been sent, frees its place in the inference relay, and is reported: the host logs it, and the relay's refusal event carries `recording: "unsettled"`. Nothing is awaited between the dispatch check and the send. A turn no relay carries, and the model lent to pi's web search, wait the same way and no longer than their turn or request. A refusal at the dispatch boundary keeps no wait timer once answered, and a record that had already settled is reported settled even when its request ended first. Either backend logs a refusal the relay answered before its audit line settled at WARN, once per refusal reason and turn, the relay of pi's lent web model included, naming only the reason's code and that the audit line may be missing.
+  - **The refusal says why.** A Claude model request the host refused because the chat holds Google results fails `host_refused` with "The host refused this model request." followed by one reviewed sentence per refusal reason (`training_unconfirmed`, `training_declined`, `training_recipient_unknown`, `training_record_unavailable`, and the check's own `inference_admission_unavailable`). The `training_unconfirmed` sentence also says what to do when a typed conversation shows no warning: the results may come from an account no confirmation can cover, so continue in a new chat. The model lent to pi's web search is refused with "The host refused the web search's model request." followed by the same sentence, and its egress record, its relay's refusal event and pi's WARN name the check's reason code, such as `training_unconfirmed`. A turn no relay carries tells the client why in the same reviewed sentence, without the reason code.
+  - **An unreadable mark keeps its cause.** A read behind a chat's Google history check that fails keeps its cause as the `google_mark_unreadable` governance event, once per chat and read while that pair is among the 4,096 most recent the host process recorded, with the `read` values `model_request` (a model request's check could not read the chat's marks and refused it), `live_history` (a live conversation could not read them) and `live_confirmation` (it could not read its voice provider's confirmation). Both live reads withhold the chat's Google text. The next request reads the marks again, and a record that fails is tried again at the chat's next failure.
+  - **The extraction judge** is shown the model's own outgoing request, so a chat whose Google marks (or, on a handoff's first turn, its source's) name an account, or cannot be read, sends it nothing; the call asks instead. The check runs whatever the host's training setup, and again immediately before the request is sent. The judge stays refused in every chat that holds Google results, confirmed or not: the owner's training confirmation names the model provider of the chat's turns, never the judge. When it cannot read those marks, it keeps the cause as `google_mark_unreadable` with the `read` value `extraction_judge`, once per chat while that chat is among the most recent the host recorded.
+
+- 836b9f0: A pi turn whose Anthropic login comes only from a configured header (`ANTHROPIC_AUTH_TOKEN`), with no stored login, now gives the worker a login-shaped placeholder, so the worker's pi builds the login's request (its OAuth headers and betas) for the login the host relay sends, instead of an API key's request. A stored login and an API key keep their placeholders.
+- 97125c3: **A pi turn the host inference relay refused says so, as a Claude turn does (#5612).**
+
+  - A pi turn whose model request the host inference relay refused, as the turn's relay observed it, now fails `host_refused`, with the status the relay refused with (or the one pi's text names) and the message Claude's refusal uses: "The host refused this model request." followed by the reviewed sentence for a refusal because the chat holds Google results, or the host cause it names. It no longer fails `unknown` with the relay's 403 text. A provider's text that carries the relay's refusal body with no observed refusal keeps the provider's handling; a replayed pi failure, which keeps only the text, still reads it as `host_refused` and names no cause.
+  - `@schlessera/brain-ui-sdk/server` adds `hostRefusalMessage(reason)`, `@experimental` backend toolkit until 1.0: the message of a `host_refused` failure both backends share.
+
+- e2b51ac: **The relay's own stop of a stream, a refusal a managed `apiKeyHelper` rewords, and a restricted pi turn's refusals are each classified as the host's (#5612).**
+
+  - Each relay refusal answer now also carries its identity as its `request-id` header. On a host whose managed Claude settings name an `apiKeyHelper` that fails, the installed Claude runtime rewords a relay refusal and keeps neither its words nor its identity in the text, but reports that header as the failure's request identifier; a live Claude turn binds the failure by it, so it is `host_refused` with its cause instead of the provider's.
+  - A forwarded answer whose stream the relay ends itself (its byte budget, its recording or its admission) is reported as a `failed` event that names a refusal identity and its host cause. The installed Claude runtime reads only a broken connection, retries and reports a lost connection; a live Claude turn whose failure is that lost connection, after a stream the relay stopped, is `host_refused` with the stop's cause. A stream that failed upstream keeps the provider's class.
+  - A restricted (autonomous) pi turn's relay keeps the same refusal evidence as a relayed pi turn's, so its refusals bind the turn's failures by identity, and a request it sends retires the identities it carries.
+  - Replay keeps the host's recorded live classification: a failure a live turn kept as the provider's while its text is a relay refusal's no longer replays as the host's refusal. A turn with no record still replays the text alone.
+
+- d942e90: Pi's primary and web-model relays refuse a request whose credential's billing class changes during the turn, such as a login replaced by a stored key or removed to expose an environment key (#5612).
+- 1452829: **A delayed failure never meets a later lone stop, and a failure record attaches only to the answer it was written for (#5612).**
+
+  - Once a failure of a forwarded request whose answer streamed beside another's is observed, every later failure in that turn that names no refusal keeps the provider's class. Before, each unrelated report spent one unit of that ambiguity, so a genuine upstream loss reported late could bind a later lone stop as `host_refused`. A refusal named by its identity still binds.
+  - The host's record of a live turn's failure is keyed, besides the answer's position and the transcript's normalized words, to the transcript entry that ended the answer (the Claude entry's `uuid`, the pi entry's `id`), so an edit or rebranch that writes the same words at the same position as a new entry keeps no record of the old answer. A record made before this change, or for a transcript that names no entry, keeps the position and words key. The entry's identity is host-only: no frame, route or provider request carries it. A history reader records it with `setNativeMessageIdentity`, a new `@experimental` backend-toolkit export of `@schlessera/brain-ui-sdk/server`.
+
+- 82956dc: The model is now told when a message was sent when that is news (#5713): on a chat's first message, on a new local date, after a gap of an hour or more, and on a delayed delivery, which keeps the original send time and says when it arrived (for example `sent: 2026-07-12 09:14 +03:00 (delivered 15:20 after a retry)`). The host stamps the time it received the message, renders it in the client's time zone or in UTC with `+00:00`, and adds it once to the new message's host context; it never enters the system prompt or an earlier message. A retry of a request stored without a send time carries none. `StartTurnRequest` gains `sendTime`, the session prompt context's `prepare` takes it as an optional third argument, and `sendTimeNews`, `formatSendTime`, `SEND_TIME_FACT`, `SEND_TIME_GAP_MS`, `TurnSendTime` and `SendTimeMark` are exported from `@schlessera/brain-ui-sdk/server`, all `@experimental`.
+- 5aeca06: A chat is now told once that turn temp from its previous answer is gone (#5715). The first time a hosted turn ends with entries left in `/tmp` or `$BRAIN_WORKER_SCRATCH`, the next turn's host context carries one short fact naming how many there were and up to three of them; no later turn of that chat repeats it, a server restart included. The places the host and the agent runtime make for themselves do not count, and only names of plain characters are shown. The session prompt context gains `queueOnce` (`@experimental`) for such once-per-chat facts: delivered after the changed facts, latched when the turn carrying it is acknowledged, and never added to the delivered facts.
+- 969102f: Reduce Pi worker cold-start, resumed-turn transcript persistence, bridge tool schema generation, and per-tool-call overhead while keeping provider-facing history, package guards, and live safety/taint fences unchanged (#6081):
+
+  - Lazy-load `@schlessera/brain` on first brain tool call and deduplicate concurrent `ensureContext()` initialization.
+  - Run session resource loading and `ModelRuntime.create` concurrently with offline/targeted model refresh, skip TUI themes and prompt templates, and eliminate redundant package resolution while preserving missing-package refusals.
+  - Memoize static bridge tool JSON schema generation and eliminate redundant bridge tool list construction on worker boot and RPC dispatch.
+  - Seed resumed-turn incremental transcript state in the worker and receipt persister so the first new message appends via `transcript_append` instead of rewriting the full session file, and serialize worker `init` payloads once.
+  - Cache compiled command policies and resolved git remote targets per turn while always re-reading live taint and safety state on every fence, hoist static tool availability tables, and cache unchanged `web-search.json` reads.
+
+- 97b6841: Restore Claude's final configuration check and Pi's offline subscription status for configured models. Fix loading the Pi package from Node and running its bundled graph and listing tools.
+- d04e567: Speed up turn admission and usage accounting, change tracking, Claude prompt acknowledgement and resumed Pi sessions. Document reads share heading work within a single call, and literal grep returns matches and context from the same file read.
+- 853b843: Reduce Pi worker cold-boot imports via headless Pi core module loading and a lean `@schlessera/brain-host-runtime/internal/worker-runtime` subpath; memoize routed application tool schemas, built-in relay origins, and stat-verified clean extension inspections; add strict streaming delta frame fast-path parsing, cached grant inputs, pure-append receipt persistence, targeted brain reindexing, and overlapped startup admission.
+- 8951bee: A message sent just before the model asks a question that then defers now runs with its tools (#6498). The runtime hands such a message to the model after the deferral; the deferred-question guard used to refuse every tool the model called in reply. On Claude a deferral arms the guard only once every message sent into the turn was taken in; on pi a message delivered after the deferral stands the refusal down. A tool the model calls after a deferral on its own is still refused.
+- b1f930a: Calendar explains when to check busy intervals and attendee suggestions in separate calls. In 0.46.0 the SDK adds `isMixedCalendarFreeBusy` and a `CalendarRoster` value for chats opened before this guidance, so resumed chats keep their original tool descriptions.
+- a5f73f8: Show Google read approvals in the causing step's subagent view, with the same
+  choices and answer frames as the transcript. Carry the optional display-only
+  `sourceToolUseId` from both backends through card delivery and redelivery.
+- 7c04dcf: Clean up internal package exports, React ref/effect patterns, and workspace manifest metadata without changing any public API surface or runtime contract:
+
+  - Remove unused internal exports and dead declarations across all 22 workspace packages and enroll every package in the unused-exports gate.
+  - Resolve all grandfathered `react/refs` and `react/set-state-in-effect` diagnostics in `@schlessera/brain-ui-kit` and `@schlessera/brain-ui-react` (burning the React ratchet baseline to zero and enabling both rules in `.oxlintrc.json`) while keeping public component signatures unchanged.
+  - Normalize package manifests (`keywords`, `engines`) and align drifted `@types/bun`, `@modelcontextprotocol/sdk`, `@anthropic-ai/claude-agent-sdk`, `@types/react`, and `micromark-util-decode-string` dependency ranges.
+
+- Updated dependencies [9fd86bc]
+- Updated dependencies [233edda]
+- Updated dependencies [f883a43]
+- Updated dependencies [f87c007]
+- Updated dependencies [f87c007]
+- Updated dependencies [986b110]
+- Updated dependencies [b6fd237]
+- Updated dependencies [67b7f27]
+- Updated dependencies [bb93268]
+- Updated dependencies [5b91bd7]
+- Updated dependencies [5f97231]
+- Updated dependencies [fc2ef46]
+- Updated dependencies [e721cd1]
+- Updated dependencies [7cd4954]
+- Updated dependencies [3a60e66]
+- Updated dependencies [ef4c73e]
+- Updated dependencies [aa49350]
+- Updated dependencies [5a7208d]
+- Updated dependencies [6ae2e62]
+- Updated dependencies [a38e345]
+- Updated dependencies [6e2db28]
+- Updated dependencies [661bac4]
+- Updated dependencies [e77f5d7]
+- Updated dependencies [3d6d418]
+- Updated dependencies [f1eeaf2]
+- Updated dependencies [507f2a2]
+- Updated dependencies [7c0a91b]
+- Updated dependencies [f9cd943]
+- Updated dependencies [7ec3f10]
+- Updated dependencies [0235153]
+- Updated dependencies [97125c3]
+- Updated dependencies [e2b51ac]
+- Updated dependencies [159631c]
+- Updated dependencies [20504eb]
+- Updated dependencies [5bc50ed]
+- Updated dependencies [3a9d37c]
+- Updated dependencies [de3fffb]
+- Updated dependencies [1452829]
+- Updated dependencies [f75a5fe]
+- Updated dependencies [766fa7c]
+- Updated dependencies [766fa7c]
+- Updated dependencies [d942e90]
+- Updated dependencies [22ae0e0]
+- Updated dependencies [bda0194]
+- Updated dependencies [6b9d026]
+- Updated dependencies [f825b91]
+- Updated dependencies [b9774d6]
+- Updated dependencies [b52737b]
+- Updated dependencies [ba3b423]
+- Updated dependencies [90e61d2]
+- Updated dependencies [83d1af8]
+- Updated dependencies [b196541]
+- Updated dependencies [b9931da]
+- Updated dependencies [bb0fff5]
+- Updated dependencies [ffd69ab]
+- Updated dependencies [b4b6e98]
+- Updated dependencies [5aeca06]
+- Updated dependencies [c5ac6ae]
+- Updated dependencies [4c96fe4]
+- Updated dependencies [3dff7c9]
+- Updated dependencies [82956dc]
+- Updated dependencies [9575794]
+- Updated dependencies [5aeca06]
+- Updated dependencies [5843379]
+- Updated dependencies [ad722f4]
+- Updated dependencies [ddd520b]
+- Updated dependencies [742c065]
+- Updated dependencies [803eafe]
+- Updated dependencies [4d8b0c4]
+- Updated dependencies [ea3f4f0]
+- Updated dependencies [93767fc]
+- Updated dependencies [d2bf23e]
+- Updated dependencies [e01a272]
+- Updated dependencies [ad03b10]
+- Updated dependencies [c718a39]
+- Updated dependencies [b47218f]
+- Updated dependencies [f0eba57]
+- Updated dependencies [38ddcb9]
+- Updated dependencies [f242a00]
+- Updated dependencies [ec47761]
+- Updated dependencies [1d85e78]
+- Updated dependencies [8474b69]
+- Updated dependencies [8474b69]
+- Updated dependencies [6da2946]
+- Updated dependencies [871a111]
+- Updated dependencies [64a1c3d]
+- Updated dependencies [600c760]
+- Updated dependencies [50c2383]
+- Updated dependencies [efd8888]
+- Updated dependencies [7aeb196]
+- Updated dependencies [97b6841]
+- Updated dependencies [78fa316]
+- Updated dependencies [656a969]
+- Updated dependencies [e0e8181]
+- Updated dependencies [6001a8e]
+- Updated dependencies [78ba8e4]
+- Updated dependencies [d04e567]
+- Updated dependencies [ae788e0]
+- Updated dependencies [f16f40f]
+- Updated dependencies [5687894]
+- Updated dependencies [aa136a3]
+- Updated dependencies [829d6c0]
+- Updated dependencies [853b843]
+- Updated dependencies [2ca1181]
+- Updated dependencies [7c04abe]
+- Updated dependencies [0cb4ec8]
+- Updated dependencies [89144db]
+- Updated dependencies [4d4a992]
+- Updated dependencies [108947d]
+- Updated dependencies [295da93]
+- Updated dependencies [65fecee]
+- Updated dependencies [bb81b86]
+- Updated dependencies [d9f72c8]
+- Updated dependencies [9649357]
+- Updated dependencies [ef5decc]
+- Updated dependencies [b1f930a]
+- Updated dependencies [65fecee]
+- Updated dependencies [ef5decc]
+- Updated dependencies [65fecee]
+- Updated dependencies [5327c8b]
+- Updated dependencies [92490b5]
+- Updated dependencies [ce63667]
+- Updated dependencies [e3e527a]
+- Updated dependencies [1f042b1]
+- Updated dependencies [a5f73f8]
+- Updated dependencies [c462d30]
+- Updated dependencies [aeeb7af]
+- Updated dependencies [1b82ed3]
+- Updated dependencies [7c04dcf]
+- Updated dependencies [a60387b]
+- Updated dependencies [4721bc7]
+- Updated dependencies [726e660]
+- Updated dependencies [fc6f8a9]
+  - @schlessera/brain-ui-sdk@0.46.0
+  - @schlessera/brain-common@0.46.0
+  - @schlessera/brain@0.46.0
+  - @schlessera/brain-host-runtime@0.46.0
+
 ## 0.45.1
 
 ### Patch Changes

@@ -1,5 +1,15 @@
 # @schlessera/brain-render-template
 
+## 0.46.0
+
+### Patch Changes
+
+- 7c04dcf: Clean up internal package exports, React ref/effect patterns, and workspace manifest metadata without changing any public API surface or runtime contract:
+
+  - Remove unused internal exports and dead declarations across all 22 workspace packages and enroll every package in the unused-exports gate.
+  - Resolve all grandfathered `react/refs` and `react/set-state-in-effect` diagnostics in `@schlessera/brain-ui-kit` and `@schlessera/brain-ui-react` (burning the React ratchet baseline to zero and enabling both rules in `.oxlintrc.json`) while keeping public component signatures unchanged.
+  - Normalize package manifests (`keywords`, `engines`) and align drifted `@types/bun`, `@modelcontextprotocol/sdk`, `@anthropic-ai/claude-agent-sdk`, `@types/react`, and `micromark-util-decode-string` dependency ranges.
+
 ## 0.45.1
 
 ## 0.45.0

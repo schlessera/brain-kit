@@ -1,5 +1,66 @@
 # @schlessera/brain-scrape
 
+## 0.46.0
+
+### Patch Changes
+
+- 7c04dcf: Clean up internal package exports, React ref/effect patterns, and workspace manifest metadata without changing any public API surface or runtime contract:
+
+  - Remove unused internal exports and dead declarations across all 22 workspace packages and enroll every package in the unused-exports gate.
+  - Resolve all grandfathered `react/refs` and `react/set-state-in-effect` diagnostics in `@schlessera/brain-ui-kit` and `@schlessera/brain-ui-react` (burning the React ratchet baseline to zero and enabling both rules in `.oxlintrc.json`) while keeping public component signatures unchanged.
+  - Normalize package manifests (`keywords`, `engines`) and align drifted `@types/bun`, `@modelcontextprotocol/sdk`, `@anthropic-ai/claude-agent-sdk`, `@types/react`, and `micromark-util-decode-string` dependency ranges.
+
+- Updated dependencies [233edda]
+- Updated dependencies [f883a43]
+- Updated dependencies [986b110]
+- Updated dependencies [67b7f27]
+- Updated dependencies [5b91bd7]
+- Updated dependencies [5f97231]
+- Updated dependencies [fc2ef46]
+- Updated dependencies [e721cd1]
+- Updated dependencies [7cd4954]
+- Updated dependencies [ef4c73e]
+- Updated dependencies [5a7208d]
+- Updated dependencies [6e2db28]
+- Updated dependencies [661bac4]
+- Updated dependencies [e77f5d7]
+- Updated dependencies [7c0a91b]
+- Updated dependencies [0235153]
+- Updated dependencies [bb0fff5]
+- Updated dependencies [5aeca06]
+- Updated dependencies [ad722f4]
+- Updated dependencies [742c065]
+- Updated dependencies [803eafe]
+- Updated dependencies [ea3f4f0]
+- Updated dependencies [d2bf23e]
+- Updated dependencies [f0eba57]
+- Updated dependencies [f242a00]
+- Updated dependencies [ec47761]
+- Updated dependencies [8474b69]
+- Updated dependencies [8474b69]
+- Updated dependencies [64a1c3d]
+- Updated dependencies [600c760]
+- Updated dependencies [7aeb196]
+- Updated dependencies [656a969]
+- Updated dependencies [6001a8e]
+- Updated dependencies [78ba8e4]
+- Updated dependencies [f16f40f]
+- Updated dependencies [65fecee]
+- Updated dependencies [bb81b86]
+- Updated dependencies [d9f72c8]
+- Updated dependencies [9649357]
+- Updated dependencies [ef5decc]
+- Updated dependencies [b1f930a]
+- Updated dependencies [65fecee]
+- Updated dependencies [ef5decc]
+- Updated dependencies [65fecee]
+- Updated dependencies [5327c8b]
+- Updated dependencies [ce63667]
+- Updated dependencies [1f042b1]
+- Updated dependencies [1b82ed3]
+- Updated dependencies [7c04dcf]
+  - @schlessera/brain-common@0.46.0
+
 ## 0.45.1
 
 ### Patch Changes

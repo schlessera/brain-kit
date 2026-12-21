@@ -1,5 +1,103 @@
 # @schlessera/brain-module-images
 
+## 0.46.0
+
+### Minor Changes
+
+- 562fb65: `brain image` adds Google's Nano Banana 3 (`gemini-nano-banana-3`) and makes it the default for every request it can serve, including text-heavy images (#5779). This replaces `gpt-image-2.6-sunburst` as the default. Nano Banana 3 writes PNG unless `--format jpeg` is passed, and costs $0.0336, $0.0504 and $0.113 per image at 1K, 2K and 4K. It takes up to 14 reference images. A request it cannot serve still goes to OpenAI, led by Sunburst: a mask, a markup layer, a transparent background, GIF, SVG, WebP, exact pixels, `--complexity` or `--no-watermark`. Without a Gemini key, Sunburst stays the default.
+
+  `--quality` is now treated as the OpenAI setting it is. Stating one sends the request to an OpenAI model, and pinning a Gemini model with it is refused before any call; before this change the setting was silently dropped on Gemini. `--resolution 512px` never reaches Nano Banana 3, which has no 512px size. Each Gemini dry run is now priced at its resolution instead of at the 1K price.
+
+- 562fb65: `brain image --transparent` now stays on Nano Banana 3 (#5780). The module sends `background: "transparent"` and writes a PNG with real alpha, and a PNG reference with alpha keeps it on a transparent edit. A transparent request needs Nano Banana 3 or an OpenAI GPT Image 2.6 or 2.5 model. Pinning one of the other Gemini models with `--transparent` is refused before any call, and the message names the models that can do it. A transparent JPEG is still refused. A direct caller of the Gemini provider that asks a model without alpha for transparency now gets an error instead of an opaque image.
+- 562fb65: `brain image` can ask Nano Banana 3 for 8K output ($0.3402 an image) and for its four extra aspect ratios: 1:4, 4:1, 1:8 and 8:1 (#5781). Each model now declares the ratios it takes. A ratio only Nano Banana 3 has goes to it. Pinning another model with that ratio, or with 8K, is refused before any call, and the message names the model that can serve it. `--resolution` is checked against `512px`, `1K`, `2K`, `4K` and `8K` before routing, so a value such as `3K` or a lower-case `8k` is refused with the list instead of reaching the API.
+- 6816919: `brain image` now writes every image a Gemini answer returns, in order, instead of only the first (#5782). Each extra image is a `-2`, `-3` sibling named for its own format, so an SVG and its PNG preview become a `.svg` and a `.png`, and `outputs` in `--json` lists them all. Draft images from the model's thinking are never written. An answer with several images is priced from the token counts the response reports, at Nano Banana 3's published rates; without those counts its cost is unknown (`null`) rather than a per-image guess. A single-image answer is unchanged.
+- 6816919: `brain image --thinking minimal|medium|high` sets how long a Gemini image model thinks before it renders, sent as `generation_config.thinking_level` (#5783). Nano Banana 3 takes all three levels; the 3.1 Flash and Flash Lite models take `minimal` or `high`. A stated level routes to a model that takes it, and pinning a model that does not (Nano Banana Pro, any OpenAI model, or `medium` on Flash) is refused before any request. Without the flag nothing is sent, so the API's own default applies.
+
+  A Nano Banana 3 answer is now priced from the token counts the API reports, thinking included, whenever they are complete. The per-image price alone under-reported a 1K image by about $0.002 at `minimal` and $0.012 at `high`. Without those counts, one image keeps its per-image price.
+
+- cb66571: `brain image --format svg` now goes to Nano Banana 3 by default and returns a layered SVG, with editable text and named groups, plus a flattened PNG preview written as the `-2` sibling (#5784). It can also layer an existing image given with `--ref`. Its Google Fonts are fetched once, from `fonts.googleapis.com` and `fonts.gstatic.com` only, and embedded as `data:` fonts, so the SVG fetches nothing when it is opened; a font that cannot be fetched is dropped and named in the output. Its cost is unknown, because Google does not split the task's output tokens. `--model gpt-image-2.6-sunburst` or `-flare` still authors a static SVG of a new image, as before.
+
+  The static-SVG check now admits two things it used to refuse, on both providers: an `@font-face` whose every source is a `data:` font, and a PNG, JPEG or WebP `data:` raster as the `href` of an `<image>`. Scripts, handlers, an embedded SVG, remote references and every other `data:` use are still refused.
+
+- cb66571: `brain image upscale --ref <path> [--ref …] [--resolution 2K|4K|8K]` upscales 1-14 images with Nano Banana 3's direct upsampling and writes each beside its image as `<name>-<tier>.png`, or to `--out` (one image) or `--scratch` (#5785). It takes no prompt and keeps each image's ratio; 2K is the default. Every input is checked from its header before any request: 16 to 16,384 px a side, at most 8192x8192, between 1:8 and 8:1, and at least the 2K tier for 8K (upscale to 2K first). A dry run prices it from Google's token table, as the most it can cost; after the call the cost comes from the reported tokens.
+- cb66571: `--mask` no longer forces OpenAI: with a Gemini key, a masked edit goes to Nano Banana 3 as a hard mask, which keeps everything outside the mask (#5786). `--mask` keeps meaning one thing on every model, a PNG whose fully transparent pixels mark what may change; the module converts it into the binary PNG Nano Banana 3 reads (white where it was transparent) and sends it beside the first `--ref`, each tagged as Google's guide describes. Nano Banana 3 takes a base image from 512x512 to 2048x2048, at most 8:1. A base outside that stays on OpenAI, or is refused before any request when only Gemini is available or Nano Banana 3 is pinned. So are a mask that is not a PNG, one of another size, and one with no transparent pixel. With `--model gpt-image-2.6-sunburst` or another OpenAI model, the mask is sent exactly as before.
+- cb66571: `--markup` now works on Nano Banana 3, which takes it by default when a Gemini key is set (#5787). The module sends the first `--ref`, then the transparent markup layer, then a fixed instruction naming the layer as annotations to follow and not to draw, followed by the prompt. In a live comparison this made the same edit as drawing the marks onto a copy, without decoding the reference, so a JPEG `--ref` works too. The checks on the layer are unchanged, and a pinned GPT Image 2.6 or 2.5 model still takes it as `markup`.
+- cb66571: Gemini requests now send `store: false`, so Google keeps nothing by default; until now every `brain image` call on Gemini was stored, images included, for up to 55 days (#5788). `--keep` stores one answer and reports its `interactionId` in `--json` (`null` otherwise) and on the output line, and `--continue <id>` edits from a kept answer without sending the image again. Both route to Gemini only and are refused with `--format svg`, which is single-turn.
+- cb66571: `brain image --search` grounds a Gemini image in Google Search (#5789): Nano Banana 3 and 3.1 Flash search the web and images, Pro the web only, and Flash Lite, the OpenAI models, a layered SVG and an upscale take no grounding, so `--search` routes around or refuses them before any request. `--json` adds `grounding`: the queries the model ran, the searches it reported, their cost as a range from 0 (inside Google's free 5,000 a month) to $14 per 1,000 (`null` when unreported), and the Google Search suggestions Google's terms require be shown, which the human output prints. `costUsd` remains the image alone.
+- cb66571: `brain image --ref` takes a video clip (`.mp4`, `.mov`, `.webm`) as context for a new image on Nano Banana 3 and the 3.1 Flash and Flash Lite models (#5790). A clip up to 12 MB is sent inline; a larger one goes through the Gemini Files API (resumable upload, processing, then its URI) and is deleted once the call is over, including when it fails. Routing keeps a clip off Pro and the OpenAI models, and refuses it with a mask, a markup layer or SVG.
+- 37618d3: `brain image --format svg` writes far smaller SVGs (#5857). Every raster layer of a generated SVG, from either provider, is re-encoded once the static check passes: colour hidden under fully transparent pixels is dropped and the layer is written as lossless WebP, and a texture-like layer such as a photograph may become lossy WebP when no visible pixel moves past a visibility threshold. Text, line art, interface pictures and flat illustration stay lossless, no layer changes its pixel dimensions, and a layer stays as it came when nothing is smaller. A live 4K layered SVG went from 18.3 MB to 1.8 MB. A layer with EXIF or a JPEG or WebP colour profile is left as it is, and a PNG with gamma or a profile is re-encoded only as PNG. When a layer's C2PA content credential is dropped (any re-encode invalidates it), the SVG gains an unsigned `<metadata>` statement that it is AI-generated. WebP layers show in every current browser; SVG 2 asks other viewers for PNG and JPEG only. Bun older than 1.3.14 has no `Bun.Image`, so there the layers are written as they came and the note says so.
+
+### Patch Changes
+
+- 7bf8a5a: An OpenAI image request with no stated quality steps down a tier when OpenAI rejects the quality itself (#3984): an HTTP 400 whose error names the `quality` parameter sends the same generation or edit again at `xhigh`, then `high`, at most three attempts. Every other field and every edit byte stays the same. The result's `note` names the tier used, and the cost comes from the successful call's own usage. A stated quality, `auto` and `max` included, and any other error keep their behaviour. A dry run still prices the `max` default.
+- cb66571: The `image-gen` skill gains Nano Banana 3 recipes for the abilities that have no flag (#5792): splitting an image into registered layers, cutting out one or several objects, colouring every instance, a metric depth map, a surface-normal map, and exact hex colours, a named font or translated text. Each names when to use it, the exact `brain image` command and its limits; every one was run live once.
+- 7c04dcf: Clean up internal package exports, React ref/effect patterns, and workspace manifest metadata without changing any public API surface or runtime contract:
+
+  - Remove unused internal exports and dead declarations across all 22 workspace packages and enroll every package in the unused-exports gate.
+  - Resolve all grandfathered `react/refs` and `react/set-state-in-effect` diagnostics in `@schlessera/brain-ui-kit` and `@schlessera/brain-ui-react` (burning the React ratchet baseline to zero and enabling both rules in `.oxlintrc.json`) while keeping public component signatures unchanged.
+  - Normalize package manifests (`keywords`, `engines`) and align drifted `@types/bun`, `@modelcontextprotocol/sdk`, `@anthropic-ai/claude-agent-sdk`, `@types/react`, and `micromark-util-decode-string` dependency ranges.
+
+- Updated dependencies [233edda]
+- Updated dependencies [f883a43]
+- Updated dependencies [986b110]
+- Updated dependencies [67b7f27]
+- Updated dependencies [5b91bd7]
+- Updated dependencies [5f97231]
+- Updated dependencies [fc2ef46]
+- Updated dependencies [e721cd1]
+- Updated dependencies [7cd4954]
+- Updated dependencies [ef4c73e]
+- Updated dependencies [5a7208d]
+- Updated dependencies [6e2db28]
+- Updated dependencies [661bac4]
+- Updated dependencies [e77f5d7]
+- Updated dependencies [7c0a91b]
+- Updated dependencies [0235153]
+- Updated dependencies [bb0fff5]
+- Updated dependencies [ffd69ab]
+- Updated dependencies [b4b6e98]
+- Updated dependencies [5aeca06]
+- Updated dependencies [ad722f4]
+- Updated dependencies [742c065]
+- Updated dependencies [803eafe]
+- Updated dependencies [ea3f4f0]
+- Updated dependencies [d2bf23e]
+- Updated dependencies [ad03b10]
+- Updated dependencies [f0eba57]
+- Updated dependencies [38ddcb9]
+- Updated dependencies [f242a00]
+- Updated dependencies [ec47761]
+- Updated dependencies [8474b69]
+- Updated dependencies [8474b69]
+- Updated dependencies [64a1c3d]
+- Updated dependencies [600c760]
+- Updated dependencies [7aeb196]
+- Updated dependencies [97b6841]
+- Updated dependencies [656a969]
+- Updated dependencies [6001a8e]
+- Updated dependencies [78ba8e4]
+- Updated dependencies [d04e567]
+- Updated dependencies [ae788e0]
+- Updated dependencies [f16f40f]
+- Updated dependencies [2ca1181]
+- Updated dependencies [65fecee]
+- Updated dependencies [bb81b86]
+- Updated dependencies [d9f72c8]
+- Updated dependencies [9649357]
+- Updated dependencies [ef5decc]
+- Updated dependencies [b1f930a]
+- Updated dependencies [65fecee]
+- Updated dependencies [ef5decc]
+- Updated dependencies [65fecee]
+- Updated dependencies [5327c8b]
+- Updated dependencies [ce63667]
+- Updated dependencies [1f042b1]
+- Updated dependencies [c462d30]
+- Updated dependencies [1b82ed3]
+- Updated dependencies [7c04dcf]
+  - @schlessera/brain-common@0.46.0
+  - @schlessera/brain@0.46.0
+
 ## 0.45.1
 
 ### Patch Changes
