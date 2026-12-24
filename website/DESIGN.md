@@ -278,7 +278,7 @@ its own component hierarchy.
 
 - **Phone stage:** `0 16px 36px #0005` beneath the framed portrait preview.
 - **Desktop stage:** `0 14px 34px #3630212a` beneath the desktop device bezel.
-- **Capture stage:** `0 16px 40px #29211921` beneath dictation review.
+- **Capture stage:** `0 16px 40px #29211921` beneath the dictation capture.
 
 The sidecar carries these shadow values, which are outside the frontmatter
 schema. Source: (`.device-body`, `website/src/styles/site.css:37-38`) and
@@ -379,19 +379,12 @@ label. The same control changes to Close in the expanded device. Expansion takes
 The desktop stage preserves the actual product’s (1100:760) composition at
 every width. The portrait stages use native phone layouts on narrow screens.
 
-### Dictation review and inputs
+### Dictation and inputs
 
 Inputs, answer cards, approvals and dictation controls inside stages belong
 to the production UI, not a website form system. The website adds no separate
-input styling contract.
-
-At an iframe width of (340px) or less, a demo-scoped rule lets the existing
-dictation action row wrap with an (8px) gap. Discard, Edit and Add retain at
-least (44px) height; Send keeps its full label, at least (44px) height and an
-auto left margin. This presents Send on a second row at (320px) without
-changing production package styles or inventing a different workflow.
-Source: (`@media(max-width:340px)`,
-`website/src/components/DemoFrame.astro:20-24`).
+input styling contract. A dictated take is the composer's editable draft; the
+demo styles no separate review controls.
 
 ### Code and reading containers
 
@@ -417,7 +410,7 @@ and paragraphs wrap within the reading column.
 - **Don't** replace published product tokens with the website's extracted values.
 - **Don't** invent application destinations, a central notebook or generic context-file attachment.
 - **Don't** present fictional responses or preview captures as evidence of live agent execution.
-- **Don't** crop dictation actions or shrink native phone controls to preserve desktop composition.
+- **Don't** crop the composer's dictation actions or shrink native phone controls to preserve desktop composition.
 - **Don't** use Unicode directional glyphs in place of the shared SVG controls.
 - **Don't** draw, recolour or re-typeset the logo; use the packaged lockup and icon files.
 - **Don't** force every editorial section into a shadowed card or a uniform spacing scale.
