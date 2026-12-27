@@ -1,12 +1,14 @@
 import { createStore } from "zustand/vanilla";
-import { FOLLOW_UP_WITHDRAWN_REASON } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  FOLLOW_UP_EDIT_HOLD_MS,
+  FOLLOW_UP_WITHDRAWN_REASON,
+} from "@schlessera/brain-ui-sdk/protocol";
 import {
   editDirty,
   editReported,
   editTextArrived,
   leftBehind,
   openEdit,
-  waitEnds,
   type FollowUpEdit,
 } from "./follow-up-edit.js";
 import type {
@@ -119,8 +121,8 @@ export interface FollowUpState {
   edits: Record<string, FollowUpEdit>;
   /**
    * The queue does not go on because this follow-up is being edited, here or
-   * somewhere else. `until` is when it does and `since` when the host last
-   * said so, both on this device's clock.
+   * somewhere else. `until` is when it does at the latest and `since` when the
+   * host last said so, both on this device's clock.
    */
   waiting: Record<string, { id: string; since: number; until: number }>;
   /** Show a message this client just sent while its session was busy. */
@@ -159,7 +161,7 @@ export interface FollowUpState {
   savingEdit(sessionId: string): void;
   /** A save did not happen, and why. The draft stays. */
   editProblem(sessionId: string, problem: string): void;
-  /** The host is being asked again about what a closed connection left open. */
+  /** The host is being asked about an opening or a save it may never have got. */
   editAsked(sessionId: string): void;
   /** The whole text an edit asked for. It ends one whose save had been made, its answer lost. */
   editText(frame: ServerFollowUpText): void;
@@ -443,7 +445,9 @@ export function createFollowUpStore() {
                 [sessionId]: {
                   id: frame.waiting.id,
                   since,
-                  until: waitEnds(frame.waiting.until, since),
+                  until:
+                    since +
+                    Math.min(Math.max(frame.waiting.remainingMs, 0), FOLLOW_UP_EDIT_HOLD_MS),
                 },
               }
             : without(state.waiting, sessionId),
@@ -558,24 +562,16 @@ export function createFollowUpStore() {
       editProblem(sessionId, problem) {
         const edit = get().edits[sessionId];
         if (!edit || edit.left) return;
-        // One that never opened has nothing to keep: the row says why.
-        if (edit.state === "opening")
-          putEdit(
-            sessionId,
-            null,
-            refused(edit.id, { sessionId, label: edit.label }, problem, "changed"),
-          );
-        else
-          putEdit(
-            sessionId,
-            { ...edit, state: "editing", problem },
-            { announcement: announce(sessionId, problem) },
-          );
+        putEdit(
+          sessionId,
+          { ...edit, state: "editing", problem },
+          { announcement: announce(sessionId, problem) },
+        );
       },
 
       editAsked(sessionId) {
         const edit = get().edits[sessionId];
-        if (edit?.lost) putEdit(sessionId, { ...edit, lost: "asked" });
+        if (edit && edit.state !== "editing") putEdit(sessionId, { ...edit, lost: "asked" });
       },
 
       editText(frame) {

@@ -8,9 +8,10 @@ import { editDirty } from "../stores/follow-up-edit.js";
 
 /** While the reader types, the host is told at most this often that the edit goes on. */
 const EDIT_RENEW_MS = 15_000;
+/** The socket's frame budget has refilled by then. */
+const LIMITED_MS = 1_000;
 
 const OFFLINE = "The app is not connected.";
-const RATE_LIMITED = "Too many requests at once. Try again.";
 
 /**
  * Editing a pending follow-up (#6571): what goes out for an open edit, and
@@ -22,11 +23,19 @@ export function createFollowUpEdits(
   root: Pick<BrainUiServices, "stores">,
   send: (message: ClientMessage) => boolean,
 ) {
-  /** When each open edit last told the host it goes on, by edit id, and the word still owed. */
-  const holds = new Map<
-    string,
-    { at: number; timer?: ReturnType<typeof setTimeout>; owed?: boolean }
-  >();
+  /** What each open edit last told the host, by edit id, and what it still has to. */
+  interface Hold {
+    /** When it last said that it goes on. */
+    at: number;
+    /** It could not be said: there was no connection. */
+    owed?: boolean;
+    /** It asked for the whole text, which has not come yet. */
+    asking?: boolean;
+    /** The reader has typed since, which `timer` will say. */
+    typed?: boolean;
+    timer?: ReturnType<typeof setTimeout>;
+  }
+  const holds = new Map<string, Hold>();
   const store = () => root.stores.followUp.getState();
 
   function forget(editId: string): void {
@@ -56,8 +65,24 @@ export function createFollowUpEdits(
       editId: edit.editId,
       ...(how === "renew" ? { textVersion: edit.version } : {}),
     });
-    holds.set(edit.editId, { at: Date.now(), ...(sent ? {} : { owed: true }) });
+    holds.set(edit.editId, {
+      at: Date.now(),
+      ...(sent ? {} : { owed: true }),
+      ...(how === "ask" ? { asking: true } : {}),
+    });
     return sent;
+  }
+
+  /** Say what is still to be said about an edit by then: nothing, if nobody typed or waits. */
+  function later(sessionId: string, last: Hold, ms: number): void {
+    clearTimeout(last.timer);
+    last.timer = setTimeout(() => {
+      last.timer = undefined;
+      if (store().edits[sessionId]?.state === "saving") {
+        if (hold(sessionId, "ask")) store().editAsked(sessionId);
+      } else if (last.typed) hold(sessionId, "renew");
+      else if (last.asking) hold(sessionId, "ask");
+    }, ms);
   }
 
   /** Open an editor on a follow-up. `label` is what the reader sees it called. */
@@ -79,10 +104,11 @@ export function createFollowUpEdits(
     store().editDraft(sessionId, text);
     const edit = store().edits[sessionId];
     const last = edit && holds.get(edit.editId);
-    if (!last || last.timer || edit.left) return;
+    if (!last || last.typed || edit.left || edit.state !== "editing") return;
     const wait = last.at + EDIT_RENEW_MS - Date.now();
+    last.typed = true;
     if (wait <= 0) hold(sessionId, "renew");
-    else last.timer = setTimeout(() => hold(sessionId, "renew"), wait);
+    else if (!last.timer) later(sessionId, last, wait);
   }
 
   function save(sessionId: string): void {
@@ -92,7 +118,10 @@ export function createFollowUpEdits(
       cancel(sessionId);
       return;
     }
-    clearTimeout(holds.get(edit.editId)?.timer);
+    // It goes out instead of what was still to be said. Typing after it counts anew.
+    const last = holds.get(edit.editId);
+    clearTimeout(last?.timer);
+    if (last) holds.set(edit.editId, { at: last.at });
     store().savingEdit(sessionId);
     const sent = send({
       type: "follow_up_replace",
@@ -116,6 +145,8 @@ export function createFollowUpEdits(
   }
 
   function textArrived(frame: ServerFollowUpText): void {
+    const last = holds.get(frame.editId);
+    if (last) last.asking = false;
     store().editText(frame);
     prune();
     // Asking for it took a hold. An edit that is over, given up here or saved
@@ -132,15 +163,16 @@ export function createFollowUpEdits(
     prune();
   }
 
-  /** A refusal that names nothing may have been any edit's request in flight. */
+  /**
+   * A refusal that names nothing may have been any edit's frame in flight. What
+   * waits for an answer asks again: a save is not offered again before, or the
+   * answer to the first would end the second.
+   */
   function limited(): void {
     for (const [sessionId, edit] of Object.entries(store().edits)) {
-      if (edit.state !== "editing") store().editProblem(sessionId, RATE_LIMITED);
       const last = holds.get(edit.editId);
-      if (last && !last.timer && store().edits[sessionId]?.state === "editing")
-        last.timer = setTimeout(() => hold(sessionId, "renew"), EDIT_RENEW_MS);
+      if (last && !edit.left) later(sessionId, last, LIMITED_MS);
     }
-    prune();
   }
 
   /** After a queue report: ask again what a closed connection left open, and let go of edits that ended. */

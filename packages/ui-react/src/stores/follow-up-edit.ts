@@ -1,7 +1,4 @@
-import {
-  FOLLOW_UP_EDIT_HOLD_MS,
-  FOLLOW_UP_WITHDRAWN_REASON,
-} from "@schlessera/brain-ui-sdk/protocol";
+import { FOLLOW_UP_WITHDRAWN_REASON } from "@schlessera/brain-ui-sdk/protocol";
 import type {
   QueuedFollowUpView,
   ServerFollowUpText,
@@ -37,7 +34,7 @@ export interface FollowUpEdit {
   changed?: boolean;
   /** Its follow-up has left the queue; the draft is all that is left. Says what happened. */
   left?: string;
-  /** What it last asked for went out on a connection that closed: the host is to be asked again, or was. */
+  /** What it last asked for may never have reached the host, which is to be asked about it, or was. */
   lost?: "ask" | "asked";
 }
 
@@ -69,7 +66,8 @@ export function openEdit(
 
 /**
  * The host sent the whole text. Null when it shows that a save whose answer
- * was lost did happen: the edit is done.
+ * was lost did happen: the edit is done. A save nobody asked about is only
+ * answered by its own answer: this text was sent before the host had read it.
  */
 export function editTextArrived(
   edit: FollowUpEdit,
@@ -81,12 +79,13 @@ export function editTextArrived(
     return { ...rest, state: "editing", base: text, draft: text, version };
   const newer = version !== edit.version;
   if (edit.state === "saving") {
+    if (edit.lost !== "asked") return edit;
     if (newer && text === edit.sent) return null;
     if (!newer)
       return {
         ...rest,
         state: "editing",
-        problem: "The connection closed before the host answered. Save it again.",
+        problem: "Your change did not reach the host. Save it again.",
       };
   }
   if (!newer) return edit;
@@ -111,16 +110,18 @@ export function editReported(
   const entry = frame.followUps.find((f) => f.id === edit.id);
   if (frame.edited?.editId === edit.editId && edit.sent !== undefined) {
     if (edit.state === "saving" || edit.draft === edit.sent) return null;
-    // The save had been given up on, and the reader typed on.
+    // The save was taken for lost, and the reader typed on.
     const { problem: _old, changed: _known, ...rest } = edit;
     return { ...rest, base: edit.sent, version: entry?.textVersion ?? edit.version + 1 };
   }
   if (entry || edit.left) return edit;
-  if (deletedHere || !editDirty(edit)) return null;
+  // A deletion asked for here may have come too late: the agent has the old text then.
+  const started = frame.started?.id === edit.id;
+  if (!editDirty(edit) || (deletedHere && !started)) return null;
   const dropped = frame.dropped?.find((f) => f.id === edit.id);
   return leftBehind(
     edit,
-    frame.started?.id === edit.id
+    started
       ? "Its turn has already started."
       : dropped?.reason === FOLLOW_UP_WITHDRAWN_REASON
         ? "The follow-up was deleted somewhere else."
@@ -131,19 +132,11 @@ export function editReported(
 /** The follow-up is gone and its unsaved text is not: only the words are kept. */
 export function leftBehind(edit: FollowUpEdit, reason: string): FollowUpEdit {
   const { problem: _old, changed: _known, lost, ...rest } = edit;
-  // A save whose answer went with its connection may have been made.
+  // A save whose answer was lost may have been made.
   const unknown = edit.state === "saving" && lost !== undefined;
   return {
     ...rest,
     state: "editing",
     left: `${unknown ? "Your change may not have been saved." : "Your change was not saved."} ${reason}`,
   };
-}
-
-/**
- * When the wait for an edit ends on this device's clock. `until` is on the
- * host's; a hold is never longer than its whole length, whatever this clock says.
- */
-export function waitEnds(until: number, now: number): number {
-  return now + Math.min(Math.max(until - now, 0), FOLLOW_UP_EDIT_HOLD_MS);
 }

@@ -370,11 +370,14 @@ describe("an open edit holds the queue", () => {
     const edit = s.edit(desk, "req-winds");
     await edit.hold();
     expect(phone.queue().waiting, "a turn still runs").toBeUndefined();
-    const deadline = Date.now() + FOLLOW_UP_EDIT_HOLD_MS;
+    pass(20_000);
     const timers = vi.getTimerCount();
     await s.endTurnInto(edit.name.followUpId);
     for (const client of [phone, desk]) {
-      expect(client.queue().waiting).toEqual({ id: edit.name.followUpId, until: deadline });
+      expect(client.queue().waiting).toEqual({
+        id: edit.name.followUpId,
+        remainingMs: FOLLOW_UP_EDIT_HOLD_MS - 20_000,
+      });
       expect(texts(client.queue()), "it is still pending").toEqual([WINDS[1], BAG[1]]);
       expect(parseServerMessage(JSON.stringify(client.queue())).ok).toBe(true);
     }
@@ -417,7 +420,7 @@ describe("an open edit holds the queue", () => {
     await edit.hold(1);
     expect(client.queue().waiting).toEqual({
       id: edit.name.followUpId,
-      until: Date.now() + FOLLOW_UP_EDIT_HOLD_MS,
+      remainingMs: FOLLOW_UP_EDIT_HOLD_MS,
     });
     pass(FOLLOW_UP_EDIT_HOLD_MS - 1);
     await settle();
@@ -575,7 +578,7 @@ describe("an open edit holds the queue", () => {
     await settle();
     expect(s.prompts).toHaveLength(1);
     expect(phone.queue()).toMatchObject({
-      waiting: { until: Date.now() + FOLLOW_UP_EDIT_HOLD_MS },
+      waiting: { remainingMs: FOLLOW_UP_EDIT_HOLD_MS },
     });
     await second.release();
     await until(() => s.prompts.length === 2);
@@ -659,7 +662,7 @@ describe("who may edit what", () => {
       followUpId: "f-1",
     };
     const held = { exchanges: [], order: 1 } as unknown as QueuedFollowUp["refusedFollowUp"];
-    expect(followUpView(entry).editable).toBe(true);
+    expect(followUpView(entry, true).editable).toBe(true);
     const tied: Partial<QueuedFollowUp>[] = [
       { work: { posture: "voice", started() {}, observe() {}, settle() {} } },
       { lateAnswer: { delivered() {}, lost() {} } },
@@ -668,7 +671,9 @@ describe("who may edit what", () => {
       { text: "\u2026".repeat(MAX_PROMPT_CHARS) },
     ];
     for (const part of tied)
-      expect("editable" in followUpView({ ...entry, ...part }), Object.keys(part)[0]).toBe(false);
+      expect("editable" in followUpView({ ...entry, ...part }, true), Object.keys(part)[0]).toBe(
+        false,
+      );
 
     const s = setup();
     const client = await s.connect(CAPABLE);
@@ -682,6 +687,25 @@ describe("who may edit what", () => {
       ["replace", "not_editable"],
     ]);
     expect(edit.entry.edits).toBeUndefined();
+  });
+
+  test("one that is being handed to the agent is still listed, but not offered", async () => {
+    const s = setup();
+    const client = await s.connect(CAPABLE);
+    await s.pending(client, WINDS, BAG);
+    const edit = s.edit(client, "req-winds");
+    const slot = s.slot();
+    slot.handingOver = slot.queue.shift();
+    expect(
+      s.host.followUpQueueFrame(SESSION).followUps.map((view) => [view.requestId, view.editable]),
+    ).toEqual([
+      ["req-winds", undefined],
+      ["req-bag", true],
+    ]);
+    await edit.hold();
+    expect(edit.refusals()).toEqual([["hold", "started"]]);
+    slot.queue.unshift(slot.handingOver!);
+    slot.handingOver = undefined;
   });
 
   test("one follow-up keeps a bounded number of open edits", async () => {

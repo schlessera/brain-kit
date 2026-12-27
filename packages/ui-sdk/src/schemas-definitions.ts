@@ -3927,7 +3927,7 @@ export const serverSessionQueueSchema = /* @__PURE__ */ lazySchema(() =>
       .max(MAX_QUEUE_VIEW_ENTRIES)
       .optional(),
     edited: z.looseObject({ id, editId: id }).optional(),
-    waiting: z.looseObject({ id, until: z.number() }).optional(),
+    waiting: z.looseObject({ id, remainingMs: z.number() }).optional(),
   }),
 ) satisfies z.ZodType<ServerSessionQueue>;
 

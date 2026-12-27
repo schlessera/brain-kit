@@ -102,6 +102,19 @@ describe("saving", () => {
     expect(store(root).announcement?.text).toBe("Follow-up changed");
   });
 
+  test("a save sent before the whole text has arrived is still answered only by its own answer", () => {
+    const { root, socket, draft } = typed();
+    edits(root).save(S);
+    // What beginning the edit asked for. The save is behind it on the same connection.
+    text(socket, root, winds.text, 0);
+    expect(edit(root)).toMatchObject({ state: "saving", draft });
+    expect(edit(root)!.problem).toBeUndefined();
+    queue(socket, [{ ...westWind, text: draft, textVersion: 1 }, shutBag], {
+      edited: { id: winds.id, editId: edit(root)!.editId },
+    });
+    expect(edit(root)).toBeUndefined();
+  });
+
   test("the changed text is what enters the chat, also for a message sent from here", () => {
     const { root, socket } = busy();
     hello(socket);
@@ -193,6 +206,75 @@ describe("the hold", () => {
     expect(renewals(), "typing again after a pause").toBe(2);
   });
 
+  test("typing goes on renewing it after a save the host refused", () => {
+    vi.useFakeTimers();
+    const { root, socket } = typed();
+    edits(root).save(S);
+    refuse(socket, root, "replace", "queue_full", "The queue has no room for a text this long.");
+    vi.advanceTimersByTime(15_000);
+    edits(root).type(S, "Ask Aeolus");
+    expect(asked(socket).at(-1)).toEqual({
+      type: "follow_up_hold",
+      followUpId: winds.id,
+      textVersion: 0,
+    });
+  });
+
+  test("typing goes on renewing it after a save there was no connection for", () => {
+    vi.useFakeTimers();
+    const { root, socket, draft } = typed();
+    socket.close();
+    edits(root).save(S);
+    root.connection.reconnectNow();
+    const next = Socket.instances.at(-1)!;
+    next.open();
+    hello(next);
+    queue(next, [westWind, shutBag]);
+    vi.advanceTimersByTime(15_000);
+    edits(root).type(S, `${draft}.`);
+    expect(asked(next)).toEqual([{ type: "follow_up_hold", followUpId: winds.id, textVersion: 0 }]);
+  });
+
+  test("a refused frame that names nothing never keeps up an edit nobody types in", () => {
+    vi.useFakeTimers();
+    const { root, socket } = waiting();
+    edits(root).begin(S, winds.id, winds.text);
+    text(socket, root, winds.text, 0);
+    const limited = () =>
+      socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many frames" });
+    for (let i = 0; i < 4; i++) {
+      limited();
+      vi.advanceTimersByTime(30_000);
+    }
+    expect(asked(socket)).toEqual([{ type: "follow_up_hold", followUpId: winds.id }]);
+    // It may have been the last sign of typing: the next one goes out soon.
+    edits(root).type(S, "Ask A");
+    limited();
+    edits(root).type(S, "Ask Ae");
+    vi.advanceTimersByTime(1_000);
+    expect(asked(socket).slice(1)).toEqual([
+      { type: "follow_up_hold", followUpId: winds.id, textVersion: 0 },
+      { type: "follow_up_hold", followUpId: winds.id, textVersion: 0 },
+    ]);
+  });
+
+  test("a refused frame that may have begun the edit is asked again", () => {
+    vi.useFakeTimers();
+    const { root, socket } = waiting([{ ...westWind, textTruncated: true }]);
+    edits(root).begin(S, winds.id, winds.text);
+    socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many frames" });
+    expect(edit(root)?.state).toBe("opening");
+    vi.advanceTimersByTime(1_000);
+    expect(asked(socket)).toEqual([
+      { type: "follow_up_hold", followUpId: winds.id },
+      { type: "follow_up_hold", followUpId: winds.id },
+    ]);
+    text(socket, root, "Ask Aeolus, whole", 0);
+    expect(edit(root)).toMatchObject({ state: "editing", draft: "Ask Aeolus, whole" });
+    vi.advanceTimersByTime(60_000);
+    expect(asked(socket)).toHaveLength(2);
+  });
+
   test("giving it up lets go at once, and so does saving what was not changed", () => {
     const { root, socket } = typed();
     edits(root).cancel(S);
@@ -224,20 +306,23 @@ describe("the hold", () => {
     expect(asked(socket)).toHaveLength(3);
   });
 
-  test("a wait ends on this device's clock no later than a whole hold from now", () => {
+  test("a wait ends on this device's own clock, no later than a whole hold from now", () => {
+    // Whatever the host's clock says: only what is left of the wait is sent.
     vi.useFakeTimers({ now: 1_000_000 });
     const { root, socket } = waiting();
-    queue(socket, [westWind], { waiting: { id: winds.id, until: 1_030_000 } });
+    queue(socket, [westWind], { waiting: { id: winds.id, remainingMs: 30_000 } });
     expect(store(root).waiting[S]).toEqual({
       id: winds.id,
       since: 1_000_000,
       until: 1_030_000,
     });
-    // The host's clock runs an hour ahead of this one, then an hour behind it.
-    queue(socket, [westWind], { waiting: { id: winds.id, until: 4_600_000 } });
-    expect(store(root).waiting[S]!.until).toBe(1_000_000 + FOLLOW_UP_EDIT_HOLD_MS);
-    queue(socket, [westWind], { waiting: { id: winds.id, until: 0 } });
-    expect(store(root).waiting[S]!.until).toBe(1_000_000);
+    for (const [remainingMs, left] of [
+      [3_600_000, FOLLOW_UP_EDIT_HOLD_MS],
+      [-1, 0],
+    ] as const) {
+      queue(socket, [westWind], { waiting: { id: winds.id, remainingMs } });
+      expect(store(root).waiting[S]!.until).toBe(1_000_000 + left);
+    }
     queue(socket, [], { started: { ...westWind, turnId: "turn-2" } });
     expect(store(root).waiting).toEqual({});
   });
@@ -300,6 +385,16 @@ describe("a follow-up that leaves while it is edited", () => {
     }
   });
 
+  test("a deletion asked for here does not take the draft when the follow-up starts first", () => {
+    const { root, socket, draft } = typed();
+    root.connection.withdrawFollowUp(S, winds.id, winds.text);
+    queue(socket, [shutBag], { started: { ...westWind, turnId: "turn-2" } });
+    expect(edit(root)).toMatchObject({
+      draft,
+      left: "Your change was not saved. Its turn has already started.",
+    });
+  });
+
   test("an edit with nothing typed goes with it, and so does one whose follow-up is deleted here", () => {
     const { root, socket } = waiting();
     edits(root).begin(S, winds.id, winds.text);
@@ -340,7 +435,7 @@ describe("a connection that closes or refuses", () => {
     expect(asked(next).at(-1)).toEqual({ type: "follow_up_release", followUpId: winds.id });
   });
 
-  test("a save the host never got is offered again", () => {
+  test("a save the host never got is offered again, and a late answer to it still counts", () => {
     const { root, socket, draft } = typed();
     edits(root).save(S);
     const next = reconnected(root, socket);
@@ -349,8 +444,16 @@ describe("a connection that closes or refuses", () => {
     expect(edit(root)).toMatchObject({
       state: "editing",
       draft,
-      problem: "The connection closed before the host answered. Save it again.",
+      problem: "Your change did not reach the host. Save it again.",
     });
+    edits(root).type(S, `${draft}, politely`);
+    queue(next, [{ ...westWind, text: draft, textVersion: 1 }], {
+      edited: { id: winds.id, editId: edit(root)!.editId },
+    });
+    // What was typed since is a change to the saved text.
+    expect(edit(root)).toMatchObject({ base: draft, version: 1, draft: `${draft}, politely` });
+    edits(root).save(S);
+    expect(asked(next).at(-1)).toMatchObject({ textVersion: 1, text: `${draft}, politely` });
   });
 
   test("a save whose answer was lost with its follow-up is not called unsaved", () => {
@@ -376,23 +479,25 @@ describe("a connection that closes or refuses", () => {
     );
   });
 
-  test("a refused frame that names nothing frees the save, and a later answer still counts", () => {
-    const { root, socket, draft } = typed();
-    edits(root).save(S);
-    socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many messages" });
-    expect(edit(root)).toMatchObject({
-      state: "editing",
-      draft,
-      problem: "Too many requests at once. Try again.",
-    });
-    edits(root).type(S, `${draft}, politely`);
-    queue(socket, [{ ...westWind, text: draft, textVersion: 1 }], {
-      edited: { id: winds.id, editId: edit(root)!.editId },
-    });
-    // The other frame was refused. What was typed since is a change to the saved text.
-    expect(edit(root)).toMatchObject({ base: draft, version: 1, draft: `${draft}, politely` });
-    edits(root).save(S);
-    expect(asked(socket).at(-1)).toMatchObject({ textVersion: 1, text: `${draft}, politely` });
+  test("a save whose frame may have been refused is asked about, and not offered again before", () => {
+    vi.useFakeTimers();
+    for (const reached of [true, false]) {
+      const { root, socket, draft } = typed();
+      edits(root).save(S);
+      socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many frames" });
+      // Saved again now, the answer to the first save would end the second.
+      expect(edit(root)).toMatchObject({ state: "saving", draft });
+      vi.advanceTimersByTime(1_000);
+      expect(asked(socket).at(-1)).toEqual({ type: "follow_up_hold", followUpId: winds.id });
+      text(socket, root, reached ? draft : winds.text, reached ? 1 : 0);
+      if (reached) expect(edit(root)).toBeUndefined();
+      else
+        expect(edit(root)).toMatchObject({
+          state: "editing",
+          draft,
+          problem: "Your change did not reach the host. Save it again.",
+        });
+    }
   });
 });
 
@@ -416,7 +521,7 @@ describe("what is never edited", () => {
   test("another account keeps none of it", () => {
     const { root, socket } = busy();
     hello(socket, { principalKey: "odysseus" });
-    queue(socket, [westWind], { waiting: { id: winds.id, until: Date.now() + 1_000 } });
+    queue(socket, [westWind], { waiting: { id: winds.id, remainingMs: 1_000 } });
     edits(root).begin(S, winds.id, winds.text);
     edits(root).type(S, "Ask Aeolus twice");
     hello(socket, { principalKey: "penelope" });

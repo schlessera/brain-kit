@@ -693,7 +693,7 @@ for (const [width, height] of [
       durationMs: 1,
       numTurns: 1,
     });
-    await report([editable(winds)], { waiting: { id: winds.id, until: Date.now() + 65_000 } });
+    await report([editable(winds)], { waiting: { id: winds.id, remainingMs: 65_000 } });
     expect(pills()[0]!.textContent).toMatch(/editing · (1:0[0-5]|0:[3-5]\d)$/);
     expect(host!.querySelector("[data-composer-hint]")!.textContent).toContain(
       "Will queue · a follow-up is being edited",

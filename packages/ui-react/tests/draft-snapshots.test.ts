@@ -343,7 +343,7 @@ describe("the draft client", () => {
       type: "session_queue",
       sessionId: SESSION,
       followUps: [bag],
-      waiting: { id: bag.id, until: Date.now() + 60_000 },
+      waiting: { id: bag.id, remainingMs: 60_000 },
     });
     const chat = () => {
       const { messages, isStreaming } = ui.stores.chat.getState().buffers[SESSION]!;

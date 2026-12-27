@@ -138,7 +138,8 @@ export const connectionFrameHandlers = {
     if (msg.code === "RATE_LIMITED" && context.stores.inbox.getState().decisionRefused()) {
       setTimeout(() => context.subscribeInbox("actions"), 1000);
     }
-    // The same for a follow-up's deletion (#6568) or edit (#6571), which can be asked for again.
+    // The same for a follow-up's deletion (#6568), which can be asked for again,
+    // and for its edit (#6571), which asks the host what it got.
     if (msg.code === "RATE_LIMITED") {
       context.stores.followUp.getState().refuseRemovals("Too many requests at once. Try again.");
       context.followUpEdits.limited();

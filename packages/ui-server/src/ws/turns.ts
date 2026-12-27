@@ -208,8 +208,11 @@ export function heldUntil(entry: QueuedFollowUp | undefined, now: number): numbe
   return until > now ? until : undefined;
 }
 
-/** What a client is shown of one pending follow-up (#1002): no attachment bytes. */
-export function followUpView(entry: QueuedFollowUp): QueuedFollowUpView {
+/**
+ * What a client is shown of one follow-up (#1002): no attachment bytes, and no
+ * edit offered on one that has left its queue for the agent.
+ */
+export function followUpView(entry: QueuedFollowUp, queued: boolean): QueuedFollowUpView {
   const text = boundFollowUpText(entry.text);
   return {
     id: entry.followUpId ?? "",
@@ -224,7 +227,7 @@ export function followUpView(entry: QueuedFollowUp): QueuedFollowUpView {
     queuedAt: entry.queuedAt ?? 0,
     ...(entry.label ? { label: entry.label } : {}),
     ...(entry.textVersion ? { textVersion: entry.textVersion } : {}),
-    ...(followUpEditable(entry) ? { editable: true as const } : {}),
+    ...(queued && followUpEditable(entry) ? { editable: true as const } : {}),
   };
 }
 

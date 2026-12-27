@@ -20976,7 +20976,7 @@ signatures (every public export and the types it is made of)
         };
         waiting?: {
             id: string;
-            until: number;
+            remainingMs: number;
         };
     }
   ServerStatus (packages/ui-sdk/src/protocol.ts)

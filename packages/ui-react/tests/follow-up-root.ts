@@ -31,11 +31,15 @@ export class Socket {
     this.onmessage?.({ data: JSON.stringify(frame) } as MessageEvent);
   }
 }
-const realSocket = globalThis.WebSocket;
 const roots: BrainUiRoot[] = [];
+/** What the test found in place of the stub, whole: a global can be an accessor, or absent. */
+let found: { descriptor: PropertyDescriptor | undefined } | undefined;
 export function closeRoots() {
   for (const root of roots.splice(0)) root.dispose();
-  globalThis.WebSocket = realSocket;
+  if (!found) return;
+  if (found.descriptor) Object.defineProperty(globalThis, "WebSocket", found.descriptor);
+  else Reflect.deleteProperty(globalThis, "WebSocket");
+  found = undefined;
 }
 
 export const S = "sess-ithaca";
@@ -54,7 +58,12 @@ export const bag = {
 
 /** A session with one answer streaming, as a busy session looks. */
 export function busy() {
-  globalThis.WebSocket = Socket as unknown as typeof WebSocket;
+  found ??= { descriptor: Object.getOwnPropertyDescriptor(globalThis, "WebSocket") };
+  Object.defineProperty(globalThis, "WebSocket", {
+    configurable: true,
+    writable: true,
+    value: Socket,
+  });
   const root = createBrainUiRoot({
     storage: null,
     storagePrefix: "follow-up-test",

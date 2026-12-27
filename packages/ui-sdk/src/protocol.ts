@@ -3603,8 +3603,9 @@ export interface QueuedFollowUpView {
  * edit that did it (additive, #6571). None of them repeats in a later frame.
  *
  * `waiting` (additive, #6571) is present while no turn runs because the first
- * follow-up is being edited: the queue goes on once the edit ends, or at
- * `until` on the host's clock at the latest unless the edit is kept up.
+ * follow-up is being edited: the queue goes on once the edit ends, or
+ * `remainingMs` after this frame was sent at the latest, unless the edit is
+ * kept up.
  */
 export interface ServerSessionQueue {
   type: "session_queue";
@@ -3613,7 +3614,7 @@ export interface ServerSessionQueue {
   started?: QueuedFollowUpView & { turnId: string };
   dropped?: Array<{ id: string; requestId?: string; reason: string }>;
   edited?: { id: string; editId: string };
-  waiting?: { id: string; until: number };
+  waiting?: { id: string; remainingMs: number };
 }
 
 /**

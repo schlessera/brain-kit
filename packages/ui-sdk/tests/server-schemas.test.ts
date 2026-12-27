@@ -419,7 +419,7 @@ const SAMPLES: ServerMessage[] = [
       },
     ],
     edited: { id: "fu-2", editId: "e1" },
-    waiting: { id: "fu-2", until: 1783854120000 },
+    waiting: { id: "fu-2", remainingMs: 65_000 },
     started: {
       id: "fu-1",
       requestId: "r1",

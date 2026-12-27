@@ -3471,7 +3471,7 @@ client → { type: "follow_up_hold", sessionId, followUpId, editId, textVersion?
 client → { type: "follow_up_release", sessionId, followUpId, editId }
 client → { type: "follow_up_replace", sessionId, followUpId, editId, textVersion, text }
 server → { type: "follow_up_text", sessionId, followUpId, editId, text, textVersion }
-server → { type: "session_queue", …, edited?: { id, editId }, waiting?: { id, until } }
+server → { type: "session_queue", …, edited?: { id, editId }, waiting?: { id, remainingMs } }
 server → { type: "follow_up_refused", sessionId, followUpId, action: "hold" | "replace",
            editId, code: "started" | "not_pending" | "not_editable" | "changed"
                        | "empty" | "too_long" | "queue_full", message }
@@ -3492,9 +3492,10 @@ QueuedFollowUpView += { textVersion?, editable?: true }
   queue, a held follow-up included, as it always does.
 - **The wait is reported.** When no turn runs because the first follow-up is
   held, every `session_queue` of that session carries `waiting`: which one, and
-  until when at most on the host's clock. A renewed hold is reported again with
-  its new time, and the end of the wait by a report without `waiting`. A message
-  sent meanwhile queues behind the held one.
+  for how many milliseconds more at most, counted from when the frame was sent,
+  so that no client compares its clock with the host's. A renewed hold is
+  reported again with its new time, and the end of the wait by a report without
+  `waiting`. A message sent meanwhile queues behind the held one.
 - **Saving.** `follow_up_replace` names the version the edit was made from. The
   follow-up keeps its `id`, its place, its files and its `queuedAt`; its
   `textVersion` goes up by one (absent means 0), its label is made again, and
@@ -3511,7 +3512,8 @@ QueuedFollowUpView += { textVersion?, editable?: true }
 - **`editable`** is absent on a follow-up whose text the host wrote or tied to
   something else: its own work, a late answer, a retried request, or a live
   follow-up the backend gave back. It is also absent on a text over 500,000
-  bytes on the wire, which no single frame could carry whole.
+  bytes on the wire, which no single frame could carry whole, and on a follow-up
+  that is still listed while the host prepares it for the agent.
 
 A `follow_up_release` is never answered. The hold is kept in memory with the
 queue. Nothing here enters provider history: the agent gets the follow-up's text
