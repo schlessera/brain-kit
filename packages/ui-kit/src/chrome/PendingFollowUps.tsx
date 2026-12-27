@@ -124,6 +124,8 @@ const isServer = () => false;
  * rove (wrapping, never across the gutter), Home and End go to the ends. The
  * sheet follows the kit's modal rule and returns focus to its summary, or,
  * from the keyboard-open summary, to the composer with its caret restored.
+ * When the last follow-up left while it was open, focus goes to the nearest
+ * element around the group that takes it.
  *
  * **Announcements** go through the group's own polite live region, portalled
  * to `<body>` so it outlives the row: the last pill leaving still announces.

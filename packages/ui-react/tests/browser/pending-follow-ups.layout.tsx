@@ -407,6 +407,10 @@ for (const [width, height] of [
         );
         expect(pills()).toHaveLength(0);
         expect(order, "said once the page can be heard again").toEqual(["list closed", "said"]);
+        const around = host!.querySelector<HTMLElement>("[data-composer-row]")!.parentElement;
+        await expect
+          .poll(() => document.activeElement, { message: "the row the pill was in" })
+          .toBe(around);
       }
       watch.disconnect();
       expect(transcript().textContent).not.toContain(target.text);
