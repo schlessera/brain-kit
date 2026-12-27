@@ -333,6 +333,32 @@ describe("the draft client", () => {
     ).toEqual(["r1"]);
   });
 
+  test("one sent while a follow-up is being edited waits behind it, with no turn running (#6571)", async () => {
+    vi.useFakeTimers();
+    const host = snapshotHost();
+    const queueing = { ...HELLO.capabilities, followUpQueue: true, followUpActions: true };
+    const { ui, drafts, socket, id } = boot(host, { ...HELLO, capabilities: queueing });
+    const bag = { id: "fu-bag", text: "Keep the bag shut.", queuedAt: 1, editable: true };
+    socket.deliver({
+      type: "session_queue",
+      sessionId: SESSION,
+      followUps: [bag],
+      waiting: { id: bag.id, until: Date.now() + 60_000 },
+    });
+    const chat = () => {
+      const { messages, isStreaming } = ui.stores.chat.getState().buffers[SESSION]!;
+      return { messages, isStreaming };
+    };
+    const before = chat();
+    expect(before.isStreaming, "no turn runs").toBe(false);
+    const text = "Hold fast to the mast.";
+    drafts().edit(id(), SESSION, { text });
+    drafts().createSnapshot(id(), SESSION, snap({ snapshotId: "s1", requestId: "r1", text }), text);
+    await until(() => socket.messages().length === 1, "the message is sent", undefined, { clock });
+    expect(ui.stores.followUp.getState().local[SESSION]?.map((f) => f.text)).toEqual([text]);
+    expect(chat(), "nothing of it is in the chat").toEqual(before);
+  });
+
   test("a held snapshot grows as its uploads store, then dispatches once with all of them", async () => {
     const host = snapshotHost();
     const { drafts, socket, id } = boot(host);

@@ -1219,12 +1219,16 @@ signatures (every public export and the types it is made of)
     export function anyStreaming(state: ChatShellState): boolean;
   apiBase (packages/ui-react/src/lib/backend.ts)
     export function apiBase(): string;
+  begin (packages/ui-react/src/ws-client/follow-up-edits.ts)
+    function begin(sessionId: string, followUpId: string, label: string): void;
   buildDiagramShareOptions (packages/ui-react/src/components/chat/mermaid-share.ts)
     export function buildDiagramShareOptions(root: BrainUiRoot, source: string, opts?: {
         filename?: string;
     }): ShareOption[];
   cancel (packages/ui-react/src/lib/answer-delivery/manager.ts)
     function cancel(requestId: string): Promise<void>;
+  cancel (packages/ui-react/src/ws-client/follow-up-edits.ts)
+    function cancel(sessionId: string): void;
   checkDelivery (packages/ui-react/src/ws-client/turn-retry.ts)
     function checkDelivery(sessionId: string): boolean;
   commit (packages/ui-react/src/voice/conversation-client.ts)
@@ -3303,6 +3307,12 @@ signatures (every public export and the types it is made of)
             sendPaused: (draftId: string, snapshotId: string) => void;
         };
         flushChatDeltas: () => void;
+        followUpEdits: {
+            begin: (sessionId: string, followUpId: string, label: string) => void;
+            cancel: (sessionId: string) => void;
+            save: (sessionId: string) => void;
+            type: (sessionId: string, text: string) => void;
+        };
         handleServerMessage: (msg: import("@schlessera/brain-ui-sdk").ServerMessage) => void;
         reconnectNow: () => void;
         retryTurn: (failedTurnId: string) => "pending" | "refused" | "sent";
@@ -3369,6 +3379,8 @@ signatures (every public export and the types it is made of)
     function retryTurn(failedTurnId: string): "sent" | "pending" | "refused";
   runStats (packages/ui-react/src/components/chat/use-chat-commands.ts)
     export function runStats(root: BrainUiRoot, sessionId: string | null): Promise<void>;
+  save (packages/ui-react/src/ws-client/follow-up-edits.ts)
+    function save(sessionId: string): void;
   send (packages/ui-react/src/connection.ts)
     function send(message: ClientMessage): boolean;
   shareMarkdown (packages/ui-react/src/components/chat/share-document.tsx)
@@ -3397,6 +3409,8 @@ signatures (every public export and the types it is made of)
     function stopReply(): void;
   submit (packages/ui-react/src/lib/answer-delivery/manager.ts)
     function submit(input: SubmitAnswer): Promise<"admitted" | "refused" | "ignored">;
+  type (packages/ui-react/src/ws-client/follow-up-edits.ts)
+    function type(sessionId: string, text: string): void;
   useBrainApi (packages/ui-react/src/root-context.tsx)
     export function useBrainApi(): {
         activityDigest: (clientId?: string) => Promise<{

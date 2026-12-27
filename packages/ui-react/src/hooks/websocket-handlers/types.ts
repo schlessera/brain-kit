@@ -6,6 +6,7 @@ import type {
 import type { ChatKey, SessionChat } from "../../stores/chat-store.js";
 import type { ChatState } from "../../stores/chat-state.js";
 import type { BrainStores } from "../../stores/create-stores.js";
+import type { FollowUpEdits } from "../../ws-client/follow-up-edits.js";
 
 /**
  * The frames the map routes: what the SDK client hands its consumer. `pong`
@@ -54,6 +55,8 @@ export interface DispatchContext {
   answerReceipt: (msg: Extract<ServerMessage, { type: "ask_answer_receipt" }>) => void;
   /** A session's pending follow-ups, as the host holds them (#1002). */
   queueReport: (msg: Extract<ServerMessage, { type: "session_queue" }>) => void;
+  /** The host's answers to an open edit of one (#6571). */
+  followUpEdits: Pick<FollowUpEdits, "textArrived" | "refused" | "limited">;
   /** The voice conversation client, for the frames it owns (#3389). */
   conversation: (msg: ConversationFrame) => void;
 }

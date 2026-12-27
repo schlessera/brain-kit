@@ -168,6 +168,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
         deps.services.answers.receipt(msg);
       },
       queueReport: deps.followUps.queueReport,
+      followUpEdits: deps.followUps.edits,
       conversation: deps.conversation.receive,
     };
   }

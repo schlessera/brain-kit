@@ -21,6 +21,7 @@ type ConnectionFrame =
   | "tool_resolution"
   | "session_queue"
   | "follow_up_refused"
+  | "follow_up_text"
   | "conversation_opened"
   | "live_persona"
   | "conversation_closed"
@@ -82,8 +83,12 @@ export const connectionFrameHandlers = {
   // Pending follow-ups (#1002): a connection-wide frame, never demultiplexed.
   session_queue: (msg, context) => context.queueReport(msg),
   // Names its follow-up, wherever the reader is by now (#6568).
-  follow_up_refused: (msg, context) =>
-    context.stores.followUp.getState().refuseRemoval(msg.followUpId, msg.message),
+  follow_up_refused: (msg, context) => {
+    if (msg.action === "withdraw")
+      context.stores.followUp.getState().refuseRemoval(msg.followUpId, msg.message);
+    else context.followUpEdits.refused(msg);
+  },
+  follow_up_text: (msg, context) => context.followUpEdits.textArrived(msg),
   // Browser invalidation is #3231's: this client does not declare
   // `chatDeletion`, so the host never sends it this frame.
   chat_retired: () => {},
@@ -133,9 +138,11 @@ export const connectionFrameHandlers = {
     if (msg.code === "RATE_LIMITED" && context.stores.inbox.getState().decisionRefused()) {
       setTimeout(() => context.subscribeInbox("actions"), 1000);
     }
-    // The same for a follow-up's deletion (#6568), which can be asked for again.
-    if (msg.code === "RATE_LIMITED")
+    // The same for a follow-up's deletion (#6568) or edit (#6571), which can be asked for again.
+    if (msg.code === "RATE_LIMITED") {
       context.stores.followUp.getState().refuseRemovals("Too many requests at once. Try again.");
+      context.followUpEdits.limited();
+    }
     // These socket-boundary refusals reject a frame, not the running turn.
     // Keep the connection/recovery signal without inventing a failed reply.
     if (

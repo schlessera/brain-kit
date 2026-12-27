@@ -901,9 +901,12 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     const c = chat.getState();
     const key = d.sessionId;
     const buffer = key === null ? c.draft : c.buffers[key];
-    const streaming = buffer?.isStreaming ?? false;
+    // An open edit of a follow-up keeps the queue waiting with no turn running (#6571).
+    const queues =
+      (buffer?.isStreaming ?? false) ||
+      (key !== null && root.stores.followUp.getState().waiting[key] !== undefined);
     const source = message.source ?? "typed";
-    if (streaming && key !== null && root.stores.connection.getState().followUpQueue) {
+    if (queues && key !== null && root.stores.connection.getState().followUpQueue) {
       root.stores.followUp.getState().addLocal(key, {
         requestId: s.requestId,
         text: s.text,
@@ -926,7 +929,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         attachmentFiles.length ? attachmentFiles.map((f) => f.file) : undefined,
       );
     }
-    if (!streaming) c.startAssistantMessage(key, undefined, s.requestId);
+    if (!queues) c.startAssistantMessage(key, undefined, s.requestId);
     const correlation = key ? undefined : c.startDraftTurn();
     const sent = options.send({ ...message, ...(correlation ? { draftId: correlation } : {}) });
     if (!sent) {
