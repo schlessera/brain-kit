@@ -184,6 +184,18 @@ export const LIVENESS_CAPABILITY = "liveness";
 export const FOLLOW_UP_QUEUE_CAPABILITY = "followUpQueue";
 
 /**
+ * `server_hello`/`client_hello` capability (additive, #6568): the host lets
+ * this client change a follow-up it has not given to the agent yet, and
+ * answers a request it refuses with `follow_up_refused`. A connection that did
+ * not declare the flag can change nothing. A client that declares it also
+ * declares {@link FOLLOW_UP_QUEUE_CAPABILITY}, which carries the result.
+ */
+export const FOLLOW_UP_ACTIONS_CAPABILITY = "followUpActions";
+
+/** The `reason` on a `session_queue.dropped` entry its owner deleted (additive, #6568). */
+export const FOLLOW_UP_WITHDRAWN_REASON = "withdrawn";
+
+/**
  * `client_hello` capability (additive, #3108): the client parses Activity
  * spans whose origin is `compute`. A host sends a compute job's run (run id
  * `compute:<job id>`) only to connections that declared it; older clients,
@@ -345,6 +357,7 @@ export type ClientMessage =
   | ClientToolApproval
   | ClientToolDenial
   | ClientCancelRequest
+  | ClientFollowUpWithdraw
   | ClientSessionResume
   | ClientApprovalResend
   | ClientNetworkRulePrepare
@@ -1214,6 +1227,20 @@ export interface ClientCancelRequest {
   sessionId?: string;
 }
 
+/**
+ * Client → Server (additive, #6568). Delete one pending follow-up before the
+ * agent receives it. `followUpId` is the host's {@link QueuedFollowUpView.id}.
+ * The answer is a `session_queue` whose `dropped` names the entry with
+ * {@link FOLLOW_UP_WITHDRAWN_REASON}, to every connection that is told about
+ * the queue, or a `follow_up_refused` to this one. Only the host knows whether
+ * the entry is still pending, so a client keeps showing it until one arrives.
+ */
+export interface ClientFollowUpWithdraw {
+  type: "follow_up_withdraw";
+  sessionId: string;
+  followUpId: string;
+}
+
 export interface ClientSessionResume {
   type: "session_resume";
   sessionId: string;
@@ -1329,6 +1356,7 @@ export type ServerMessage =
   | InboxDelta
   | ServerToolResolution
   | ServerSessionQueue
+  | ServerFollowUpRefused
   | ServerDialogueHistory
   | ServerConversationOpened
   | ServerLivePersona
@@ -3444,6 +3472,32 @@ export interface ServerSessionQueue {
   followUps: QueuedFollowUpView[];
   started?: QueuedFollowUpView & { turnId: string };
   dropped?: Array<{ id: string; requestId?: string; reason: string }>;
+}
+
+/**
+ * Why the host did not change a pending follow-up (additive, #6568):
+ *
+ * - `started`: the agent has it, or its turn is being prepared. It runs once.
+ * - `not_pending`: the caller has no such follow-up waiting. It was dropped or
+ *   deleted before, joined a running turn as a live follow-up, never existed,
+ *   or waits in a session outside the caller's account, which is answered as
+ *   an unknown one is.
+ */
+export type FollowUpRefusalCode = "started" | "not_pending";
+
+/**
+ * Server → Client (additive, #6568). The host did not make the change this
+ * connection asked for, and the follow-up is as the last `session_queue` said.
+ * Sent only to the asking connection. `message` is the host's words for people.
+ */
+export interface ServerFollowUpRefused {
+  type: "follow_up_refused";
+  sessionId: string;
+  followUpId: string;
+  /** What was asked. */
+  action: "withdraw";
+  code: FollowUpRefusalCode;
+  message: string;
 }
 
 // ============================================================

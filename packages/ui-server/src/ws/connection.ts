@@ -12,6 +12,7 @@ import {
   ATTACHMENT_READS_CAPABILITY,
   CHAT_DELETION_CAPABILITY,
   COMPOSER_FILES_CAPABILITY,
+  FOLLOW_UP_ACTIONS_CAPABILITY,
   HANDOFF_ATTACHMENTS_CAPABILITY,
   HANDOFF_RETRY_CAPABILITY,
   LIVENESS_CAPABILITY,
@@ -184,6 +185,8 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
           ...(host.catalog.dialogueRead ? { sessionDialogue: true } : {}),
           // `session_queue` to connections that declare it (#1002).
           followUpQueue: true,
+          // `follow_up_withdraw` from connections that declare it (#6568).
+          [FOLLOW_UP_ACTIONS_CAPABILITY]: true,
           ...(host.conversations ? { liveConversation: true, conversationPause: true } : {}),
           ...(host.drafts ? { sessionDrafts: true } : {}),
           // POST /api/drafts/:draftId/files stores originals and

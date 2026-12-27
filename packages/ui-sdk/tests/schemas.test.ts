@@ -56,6 +56,7 @@ describe("clientMessageSchema", () => {
       },
       { type: "cancel" },
       { type: "cancel", sessionId: "s1" },
+      { type: "follow_up_withdraw", sessionId: "s1", followUpId: "fu-1" },
       { type: "session_resume", sessionId: "s1" },
       { type: "approval_resend", sessionId: "s1", toolUseId: "t1" },
       // "Always allow this host" (#5687): the review request, and the confirm echoing it.

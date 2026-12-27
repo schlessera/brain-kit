@@ -12,6 +12,7 @@ import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import {
+  FOLLOW_UP_ACTIONS_CAPABILITY,
   SESSION_RECOVERY_CAPABILITY,
   type AskUserFormSpec,
   type AskUserListSpec,
@@ -174,7 +175,11 @@ function world(
   const frames: ServerMessage[] = [];
   const ws: WSContext = { send: (data) => frames.push(JSON.parse(data)) };
   host.clients.add(ws, principal.id);
-  const connection = { principal, authorization: testAuthorization() };
+  const connection = {
+    principal,
+    authorization: testAuthorization(),
+    capabilities: { [FOLLOW_UP_ACTIONS_CAPABILITY]: true },
+  };
   cleanups.push(() => {
     for (const turn of turns) turn.finish({ answer: null });
     host.close();
@@ -497,6 +502,147 @@ describe("latest accepted work", () => {
     expect(w.frames.length).toBe(sentBefore);
     expect(w.turns).toHaveLength(1);
     expect(w.host.coordinator.pendingApprovals.size).toBe(1);
+  });
+});
+
+describe("a pending follow-up deleted before it ran (#6568)", () => {
+  /** A finished turn and a second one running, on one chat. */
+  async function voyage() {
+    const w = world();
+    await w.chat("Count the crew");
+    (await w.turn(0)).finish();
+    await w.idle();
+    const sid = w.turns[0]!.sessionId;
+    await w.chat("Ready the oars", { sessionId: sid, requestId: "req-oars" });
+    const oars = await w.turn(1);
+    const queue = (requestId: string) =>
+      w.chat(`Queued ${requestId}`, { sessionId: sid, requestId });
+    const slot = () =>
+      w.host.coordinator.startingBySession.get(sid) ?? w.host.coordinator.bySession.get(sid)!;
+    const withdraw = async (requestId: string) => {
+      const entry = slot().queue.find((queued) => queued.requestId === requestId);
+      await w.send({
+        type: "follow_up_withdraw",
+        sessionId: sid,
+        followUpId: entry!.followUpId!,
+      });
+      expect(slot().queue).not.toContain(entry);
+    };
+    return { w, sid, oars, queue, slot, withdraw };
+  }
+
+  test("the running turn is the latest request again, and then its own outcome is", async () => {
+    const { w, sid, oars, queue, withdraw } = await voyage();
+    const running = (await w.recover(sid)).latest;
+    await queue("req-sirens");
+    expect((await w.recover(sid)).latest.requestId).toBe("req-sirens");
+
+    await withdraw("req-sirens");
+    const after = await w.recover(sid);
+    // The deleted request took revision 3; a client that saw it needs a newer one.
+    expect(after.revision).toBe(4);
+    expect(after.latest).toEqual(running);
+    expect(running).toMatchObject({ requestId: "req-oars", state: "running" });
+
+    oars.finish();
+    await w.idle();
+    expect((await w.recover(sid)).latest).toMatchObject({
+      requestId: "req-oars",
+      turnId: running.turnId,
+      state: "terminal",
+      outcome: "success",
+    });
+    expect(w.turns).toHaveLength(2);
+  });
+
+  test("the pending one before it is the latest request, and then its turn is", async () => {
+    const { w, sid, oars, queue, withdraw } = await voyage();
+    await queue("req-sirens");
+    await queue("req-scylla");
+    await withdraw("req-scylla");
+    const waiting = await w.recover(sid);
+    expect(waiting.revision).toBe(5);
+    expect(waiting.latest).toMatchObject({ requestId: "req-sirens", state: "queued" });
+
+    oars.finish();
+    const sirens = await w.turn(2);
+    const running = await w.recover(sid);
+    expect(running.revision).toBe(5);
+    expect(running.latest).toMatchObject({ requestId: "req-sirens", state: "running" });
+    sirens.finish();
+    await w.idle();
+    expect((await w.recover(sid)).latest).toMatchObject({
+      requestId: "req-sirens",
+      turnId: running.latest.turnId,
+      state: "terminal",
+      outcome: "success",
+    });
+  });
+
+  test("deleting an older one changes nothing about the latest", async () => {
+    const { w, sid, queue, withdraw } = await voyage();
+    await queue("req-sirens");
+    await queue("req-scylla");
+    const before = await w.recover(sid);
+    await withdraw("req-sirens");
+    expect(await w.recover(sid)).toEqual(before);
+  });
+
+  test("between two turns, the turn that just ended is the latest request", async () => {
+    const { w, sid, oars, queue, slot, withdraw } = await voyage();
+    const { turnId } = (await w.recover(sid)).latest;
+    await queue("req-sirens");
+    // A live delivery still settling holds the slot after its turn ended.
+    let settle!: () => void;
+    const turn = w.host.coordinator.bySession.get(sid)!;
+    turn.deliveries = new Set([new Promise<void>((resolve) => (settle = resolve))]);
+    oars.finish();
+    await until(() => turn.startedAt === undefined);
+    expect(slot().queue).toHaveLength(1);
+    await withdraw("req-sirens");
+    settle();
+    await w.idle();
+    expect((await w.recover(sid)).latest).toMatchObject({
+      requestId: "req-oars",
+      turnId,
+      state: "terminal",
+      outcome: "success",
+    });
+    expect(w.turns).toHaveLength(2);
+  });
+
+  test("while the chat is still starting, the request that starts it is the latest", async () => {
+    const { w, sid, oars, queue, withdraw } = await voyage();
+    oars.finish();
+    await w.idle();
+    let open!: () => void;
+    const routing = new Promise<void>((resolve) => (open = resolve));
+    w.backend.listProfiles = async () => {
+      await routing;
+      return [{ id: "default", label: "Default" }];
+    };
+    await queue("req-sirens");
+    await until(() => w.host.coordinator.startingBySession.has(sid));
+    await queue("req-scylla");
+    await withdraw("req-scylla");
+    expect((await w.recover(sid)).latest).toMatchObject({
+      requestId: "req-sirens",
+      state: "queued",
+    });
+    open();
+    const sirens = await w.turn(2);
+    expect((await w.recover(sid)).latest).toMatchObject({
+      requestId: "req-sirens",
+      state: "running",
+    });
+    sirens.finish();
+    await w.idle();
+    expect((await w.recover(sid)).latest).toMatchObject({
+      requestId: "req-sirens",
+      state: "terminal",
+      outcome: "success",
+    });
+    expect(w.turns).toHaveLength(3);
   });
 });
 

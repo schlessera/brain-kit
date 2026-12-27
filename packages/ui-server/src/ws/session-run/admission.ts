@@ -186,6 +186,7 @@ export function announceTurnStart(
   const { host, turn, backend, resumeId } = slot;
   // Host admission has started: recovery reads this request as running.
   turn.startedAt = startedAt;
+  turn.lastStarted = { turnId: turn.turnId, requestId: turn.requestId, startedAt };
   if (turn.revision !== undefined && resumeId) {
     host.catalog.dispatchWork?.(resumeId, turn.revision, turn.turnId, backend.id, startedAt);
   }

@@ -7,13 +7,19 @@
  * a message sent there must be queued, never handed to `followUp()` and lost.
  */
 import { describe, test, expect, beforeEach, afterEach, spyOn } from "bun:test";
-import type { LocalExchange, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  FOLLOW_UP_ACTIONS_CAPABILITY,
+  type ClientMessage,
+  type LocalExchange,
+  type ServerMessage,
+} from "@schlessera/brain-ui-sdk/protocol";
 import { BackendRequestError } from "@schlessera/brain-ui-sdk/server";
 import { workerHostBoundary } from "@schlessera/brain-host-runtime/internal";
 import type { AgentBackend, FollowUpRequest } from "@schlessera/brain-ui-sdk/server";
 import type { WSContext } from "../src/ws/clients";
 import { queuedFollowUpBytes } from "../src/ws/turns";
 import { createGovernancePolicyReader } from "../src/brain/governance-policy.js";
+import { handleClientMessage as dispatch } from "../src/ws/dispatch";
 import { handleChatMessage } from "../src/ws/run-session.js";
 import {
   addClient,
@@ -25,6 +31,7 @@ import {
   setBackendForTests,
   testHost,
 } from "./helpers/test-host";
+import { testAuthorization, testPrincipal } from "./helpers/principal";
 import { until as waitFor } from "../../../tests/helpers/until";
 
 /**
@@ -526,6 +533,49 @@ describe("follow-ups sent before the backend has the turn (#1063)", () => {
     expect(sources.n).toBe(2);
     fake.live.get("s-ithaca")!.finish();
     await waitFor(() => !isTurnActive());
+  });
+
+  test("a follow-up handed to a running turn cannot be deleted, and one it refused can", async () => {
+    const fake = runnerLikeBackend({ settleLater: true });
+    setBackendForTests(fake.backend);
+    const host = testHost();
+    const { ws, sent } = client();
+    const send = (msg: ClientMessage) =>
+      dispatch(host, ws, msg, {
+        principal: testPrincipal(),
+        authorization: testAuthorization(),
+        capabilities: { [FOLLOW_UP_ACTIONS_CAPABILITY]: true },
+      });
+    await send({ type: "chat_message", text: "Sail for Thrinacia", sessionId: "s-ithaca" });
+    await waitFor(() => fake.live.has("s-ithaca"));
+    const slot = host.coordinator.bySession.get("s-ithaca")!;
+    await send({ type: "chat_message", text: "Leave the cattle be", sessionId: "s-ithaca" });
+    await waitFor(() => fake.pendingRefusals.length === 1);
+
+    // The backend has it: whatever id a client names, nothing is pending.
+    expect(slot.queue).toEqual([]);
+    const followUpId = "follow-up-in-the-air";
+    await send({ type: "follow_up_withdraw", sessionId: "s-ithaca", followUpId });
+    expect(sent.at(-1)).toMatchObject({
+      type: "follow_up_refused",
+      followUpId,
+      code: "not_pending",
+    });
+
+    // The turn is gone when the backend answers, so it rejoins the queue.
+    const live = fake.live.get("s-ithaca")!;
+    fake.live.delete("s-ithaca");
+    fake.pendingRefusals.shift()!();
+    await waitFor(() => slot.queue.length === 1);
+    await send({
+      type: "follow_up_withdraw",
+      sessionId: "s-ithaca",
+      followUpId: slot.queue[0]!.followUpId!,
+    });
+    expect(slot.queue).toEqual([]);
+    live.finish();
+    await waitFor(() => !isTurnActive());
+    expect(fake.prompts.map((entry) => entry.prompt)).toEqual(["Sail for Thrinacia"]);
   });
 
   test("a refused follow-up still runs ahead of messages queued after it", async () => {

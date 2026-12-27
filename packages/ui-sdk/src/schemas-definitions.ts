@@ -141,6 +141,7 @@ import type {
   ServerConversationWork,
   ServerToolResolution,
   ServerSessionQueue,
+  ServerFollowUpRefused,
   QueuedFollowUpView,
   ClientHello,
   QueueAddRequest,
@@ -224,6 +225,7 @@ import type {
   ClientAskUserFormResponse,
   ClientAskUserResponse,
   ClientCancelRequest,
+  ClientFollowUpWithdraw,
   ClientChatMessage,
   ClientEnvironment,
   ClientLocationError,
@@ -752,6 +754,14 @@ export const clientCancelSchema = /* @__PURE__ */ lazySchema(() =>
     sessionId: id.optional(),
   }),
 ) satisfies z.ZodType<ClientCancelRequest>;
+
+export const clientFollowUpWithdrawSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    type: z.literal("follow_up_withdraw"),
+    sessionId: id,
+    followUpId: id,
+  }),
+) satisfies z.ZodType<ClientFollowUpWithdraw>;
 
 export const clientSessionResumeSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
@@ -1759,6 +1769,7 @@ export const clientMessageSchema = /* @__PURE__ */ lazySchema(() =>
     clientToolApprovalSchema,
     clientToolDenialSchema,
     clientCancelSchema,
+    clientFollowUpWithdrawSchema,
     clientSessionResumeSchema,
     clientApprovalResendSchema,
     clientNetworkRulePrepareSchema,
@@ -1818,6 +1829,7 @@ const clientFrameSchemas: Record<ClientMessage["type"], z.ZodType<ClientMessage>
   tool_approval: clientToolApprovalSchema,
   tool_denial: clientToolDenialSchema,
   cancel: clientCancelSchema,
+  follow_up_withdraw: clientFollowUpWithdrawSchema,
   session_resume: clientSessionResumeSchema,
   approval_resend: clientApprovalResendSchema,
   network_rule_prepare: clientNetworkRulePrepareSchema,
@@ -3826,6 +3838,17 @@ export const serverSessionQueueSchema = /* @__PURE__ */ lazySchema(() =>
   }),
 ) satisfies z.ZodType<ServerSessionQueue>;
 
+export const serverFollowUpRefusedSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    type: z.literal("follow_up_refused"),
+    sessionId: id,
+    followUpId: id,
+    action: z.literal("withdraw"),
+    code: z.enum(["started", "not_pending"]),
+    message: z.string().max(500),
+  }),
+) satisfies z.ZodType<ServerFollowUpRefused>;
+
 export const serverChatRetiredSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     type: z.literal("chat_retired"),
@@ -3964,6 +3987,7 @@ export const serverMessageSchema = /* @__PURE__ */ lazySchema(() =>
     inboxDeltaSchema,
     serverToolResolutionSchema,
     serverSessionQueueSchema,
+    serverFollowUpRefusedSchema,
     serverSafetyHistorySchema,
     serverSafetyUpdateSchema,
     serverSafetyUnavailableSchema,
@@ -4025,6 +4049,7 @@ const serverFrameSchemas: Record<ServerMessage["type"], z.ZodType<ServerMessage>
   inbox_delta: inboxDeltaSchema,
   tool_resolution: serverToolResolutionSchema,
   session_queue: serverSessionQueueSchema,
+  follow_up_refused: serverFollowUpRefusedSchema,
   safety_history: serverSafetyHistorySchema,
   safety_update: serverSafetyUpdateSchema,
   safety_unavailable: serverSafetyUnavailableSchema,

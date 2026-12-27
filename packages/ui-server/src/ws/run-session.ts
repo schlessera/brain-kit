@@ -224,7 +224,7 @@ async function runRetainedSession(
   }
   const { turn } = slot;
   SLOT_LIFECYCLES.set(turn, lifecycles);
-  let next: QueuedFollowUp | null = firstRequest(initial);
+  let next: QueuedFollowUp | null = firstRequest(initial, starting);
   let activeLifecycle = initialLifecycle;
   try {
     while (next && !turn.cancelled) {

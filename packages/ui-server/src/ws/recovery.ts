@@ -63,6 +63,44 @@ export function acceptRequest(
   return revision;
 }
 
+/**
+ * The newest request a session had accepted left its queue before it ran, by
+ * its owner's choice (#6568). The newest one the session still holds, or the
+ * last one it ran, is recorded again at a fresh revision, so recovery answers
+ * for work that exists rather than `unknown` for a message nobody waits for.
+ * Nothing else about that request changes, and the order of the rest stands.
+ */
+export function acceptAfterWithdrawal(host: WsHost, sessionId: string): void {
+  const { coordinator, catalog } = host;
+  const accept = (requestId: string | undefined) =>
+    acceptRequest(host, sessionId, requestId, catalog.getStoredBackendId(sessionId));
+  const starting = coordinator.startingBySession.get(sessionId);
+  if (starting) {
+    const holder = starting.queue.at(-1) ?? starting;
+    holder.revision = accept(holder.requestId);
+    return;
+  }
+  const turn = coordinator.bySession.get(sessionId);
+  if (!turn) return;
+  const queued = turn.queue.at(-1);
+  if (queued) {
+    queued.revision = accept(queued.requestId);
+    return;
+  }
+  const running = turn.startedAt !== undefined;
+  // The slot holds a request: running, or taken and not yet the backend's.
+  const holds = running || turn.revision !== undefined || turn.handingOver !== undefined;
+  const last = turn.lastStarted;
+  if (!holds && !last) return;
+  const revision = accept(holds ? turn.requestId : last!.requestId);
+  if (holds) turn.revision = revision;
+  if (revision === undefined || (holds && !running)) return;
+  const { turnId, startedAt } = running
+    ? { turnId: turn.turnId, startedAt: turn.startedAt! }
+    : last!;
+  catalog.dispatchWork?.(sessionId, revision, turnId, turn.backend.id, startedAt);
+}
+
 /** The outcome of one recovery read, before it becomes an HTTP response. */
 type RecoveryRead =
   | { kind: "ok"; recovery: SessionRecovery }

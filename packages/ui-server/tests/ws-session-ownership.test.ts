@@ -216,7 +216,7 @@ async function fixture(options: { activity?: boolean; authMode?: AuthMode } = {}
     send({
       type: "client_hello",
       protocolRev: 5,
-      capabilities: { toolResolution: true, followUpQueue: true },
+      capabilities: { toolResolution: true, followUpQueue: true, followUpActions: true },
     });
     await flush();
     /** What this socket received in answer to `frame`, once `settled` holds of it (and every pong dropped). */
@@ -584,6 +584,65 @@ test("another account's chat_message naming a chat delivers, queues, records and
   ]);
   await f.host.catalog.settled?.();
   expect(f.starts.length, "FOREIGN_MESSAGE_STARTS_NO_TURN").toBe(starts);
+});
+
+test("another account's deletion of a pending follow-up is answered as for an unknown chat, and leaves it pending", async () => {
+  const f = await fixture();
+  const ship = await f.device(f.ship),
+    home = await f.device(f.home),
+    penelope = await f.device(f.penelope),
+    mentor = await f.device(f.mentor);
+  await startVoyage(f, ship);
+  await ship.answer(
+    { type: "chat_message", text: "Trim the sail", sessionId: SESSION, requestId: "sail" },
+    (frames) => frames.some((x) => x.type === "session_queue"),
+    "the queued message",
+  );
+  const running = f.host.coordinator.bySession.get(SESSION)!;
+  const { followUpId } = running.queue[0]!;
+  const refused = (sessionId: string) => [
+    {
+      type: "follow_up_refused" as const,
+      sessionId,
+      followUpId: followUpId!,
+      action: "withdraw" as const,
+      code: "not_pending" as const,
+      message: "This follow-up is no longer pending.",
+    },
+  ];
+  await home.flush();
+  const owners = [ship.frames.length, home.frames.length];
+  for (const [label, outsider] of [
+    ["PENELOPE", penelope],
+    ["MENTOR", mentor],
+  ] as const)
+    for (const sessionId of [SESSION, "no-such-voyage"])
+      expect(
+        await outsider.answer(
+          { type: "follow_up_withdraw", sessionId, followUpId },
+          (frames) => frames.length > 0,
+          `${label}'s deletion in ${sessionId}`,
+        ),
+        `${label}_DELETION_IN_${sessionId}_ANSWERED_AS_UNKNOWN`,
+      ).toEqual(refused(sessionId));
+  expect(
+    running.queue.map((entry) => entry.followUpId),
+    "FOREIGN_DELETION_LEAVES_THE_FOLLOW_UP",
+  ).toEqual([followUpId]);
+  await ship.flush();
+  await home.flush();
+  expect([ship.frames.length, home.frames.length], "OWNERS_SEE_NOTHING_OF_IT").toEqual(
+    owners.map((n) => n + 1),
+  );
+
+  // The owner's other device may delete it.
+  const answer = await home.answer(
+    { type: "follow_up_withdraw", sessionId: SESSION, followUpId },
+    (frames) => frames.some((x) => x.type === "session_queue"),
+    "the owner's deletion",
+  );
+  expect(answer).toMatchObject([{ type: "session_queue", followUps: [] }]);
+  expect(running.queue).toEqual([]);
 });
 
 test("another account's cancel, with or without a session, leaves a chat's turn running; a sole-turn cancel considers only the caller's own turns", async () => {

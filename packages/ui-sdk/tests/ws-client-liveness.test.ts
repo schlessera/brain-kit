@@ -150,6 +150,7 @@ describe("the client hello", () => {
     expect(sockets[0]!.frames("client_hello")[0].capabilities).toEqual({
       askReceipts: true,
       followUpQueue: true,
+      followUpActions: true,
       toolResolution: true,
       sessionDialogue: true,
       dialogueTools: true,

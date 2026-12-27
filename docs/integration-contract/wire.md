@@ -378,6 +378,8 @@ Frames that carry no turn or session (`server_hello`, `live_settings`, the
 host's connected `status`) still reach every connection. No frame's shape
 changes; a client of the turn's account receives exactly what it did before.
 
+<a id="who-may-act-5931"></a>
+
 **Who may act on a session (#5931).** A client message that acts on a
 session admits its sender only when the sender's account owns that chat, by
 the rule chat deletion and the HTTP chat routes use (`chatOwnedBy`,
@@ -388,15 +390,17 @@ it replays (`session_info`, history, `session_queue`, `status`, pending cards
 and questions, withheld marks from the host's memory and from the chat's
 audit), `chat_message` naming a `sessionId` (a live follow-up, a queued
 message, a message joining a start, a start on a known chat, and the local
-exchanges it carries), `cancel` naming a `sessionId`, and the source of
+exchanges it carries), `cancel` naming a `sessionId`,
+[`follow_up_withdraw`](#changing-a-pending-follow-up-additive-0470-6568) (#6568),
+and the source of
 `handoff_prepare` and of `chat_message.handoff`. A chat outside the sender's
 account is answered exactly as an unknown one, and nothing of it is read,
 recorded, queued, delivered or started: `session_resume` and `chat_message`
 get `error` `SESSION_NOT_FOUND` with that `sessionId` (and the request's
 `requestId`), `handoff_prepare` gets `handoff_draft` `failed` with the
 unknown-chat message, `chat_message.handoff` gets `error` `HANDOFF_REJECTED`
-with the unknown-source message, and `cancel` gets nothing while the turn
-keeps running. A `cancel` without a `sessionId` considers only the turns its
+with the unknown-source message, `follow_up_withdraw` gets `follow_up_refused`
+`not_pending`, and `cancel` gets nothing while the turn keeps running. A `cancel` without a `sessionId` considers only the turns its
 sender may act on; a turn whose session is not yet named belongs to the
 account of the principal that started it. With none it does nothing, and
 `CANCEL_AMBIGUOUS` counts only those turns. Two owner logins are one account;
@@ -3395,7 +3399,8 @@ not declare it receives exactly the frames it received before.
   place the message in the transcript where it entered the conversation.
 - **`dropped`** names entries that left without running, with the host's
   reason: the turn was cancelled (`Cancelled by user`), the sender was signed
-  out, or the session stopped first. A refused message (`SESSION_QUEUE_FULL`)
+  out, the session stopped first, or its owner deleted it (`withdrawn`,
+  [#6568](#changing-a-pending-follow-up-additive-0470-6568)). A refused message (`SESSION_QUEUE_FULL`)
   was never queued and is not listed; its `error` frame answers it, as before.
 - `id` is host-minted and stable while the entry waits; `requestId` is the
   sender's `chat_message` correlation id. Attachment bytes are never repeated,
@@ -3407,6 +3412,50 @@ not declare it receives exactly the frames it received before.
 
 The queue stays in memory: a host restart drops it, as it always has. The SDK
 client (`BrainUiClient`) declares the flag.
+
+<a id="changing-a-pending-follow-up-additive-0470-6568"></a>
+
+### Changing a pending follow-up (additive, 0.47.0, #6568)
+
+```
+server_hello.capabilities.followUpActions: true
+client_hello.capabilities.followUpActions?: boolean
+client → { type: "follow_up_withdraw", sessionId, followUpId }
+server → { type: "session_queue", …, dropped: [{ id, requestId?, reason: "withdrawn" }] }
+server → { type: "follow_up_refused", sessionId, followUpId, action: "withdraw",
+           code: "started" | "not_pending", message }
+```
+
+`follow_up_withdraw` deletes one follow-up before the agent receives it.
+`followUpId` is its `QueuedFollowUpView.id`. A client that declares
+`followUpActions` also declares `followUpQueue`, which carries the result.
+
+- **Deleted.** Every connection told about the queue gets a `session_queue`
+  whose `dropped` names the entry with the reason `withdrawn`
+  (`FOLLOW_UP_WITHDRAWN_REASON`). The entry never runs and never enters the
+  transcript, the rest keep their order, and what it held is released as for a
+  follow-up a cancel drops: its authorization, its share of the queue's bytes,
+  and a deferred question's answer it carried. A file already saved with the
+  chat stays with the chat, as after a cancel.
+- **Refused.** Only the asking connection gets `follow_up_refused`, and the
+  queue is unchanged. `started`: the agent has it, or its turn is being
+  prepared, and it runs once. `not_pending`: no such follow-up waits in that
+  session. It was dropped or deleted before, joined the running turn as a live
+  follow-up (#1003), or never existed. `message` is the host's words for people.
+- **Who decides.** Only the host knows whether an entry has left its queue, so
+  a client keeps showing the follow-up until one of the two answers arrives. A
+  deletion and the start of the same entry never both happen.
+- **Who may ask.** The rule for [acting on a session](#who-may-act-5931)
+  applies: a follow-up in another account's chat is answered `not_pending`, as
+  one in an unknown chat is. A frame from a connection that did not declare
+  the capability changes nothing and gets no answer.
+- **Recovery (#964).** When the newest accepted request is deleted, the newest
+  one still queued, running or last run becomes the session's latest work
+  again, at a new revision.
+
+A client of a host without the capability offers no change to the queue. An
+older client keeps its read-only list and shows a deletion as it shows any
+other drop. Nothing here enters provider history.
 
 <a id="pill-labels-additive-1004"></a>
 
