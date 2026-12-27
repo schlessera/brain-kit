@@ -21,6 +21,7 @@ import { ComposerRow } from "../../src/chrome/ComposerRow.js";
 import {
   PendingFollowUps,
   type PendingFollowUp,
+  type PendingFollowUpEdit,
   type PendingFollowUpPlace,
 } from "../../src/chrome/PendingFollowUps.js";
 import { SessionStrip } from "../../src/chrome/SessionStrip.js";
@@ -435,56 +436,85 @@ test("a move ends with the row's or the list's leaving, and is asked for once", 
 });
 
 // #6569: a tap that means a place never means anything else.
-test("a tap that names no place moves nothing, and one on an open editor's bin deletes nothing", async () => {
+test("while a tap names a place, no control takes it, and a row that has none moves nothing", async () => {
   await page.viewport(390, 700);
   outerViewport = await commands.formViewport(390, 700);
   await commands.parkPointer();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  const moved: [string, PendingFollowUpPlace][] = [];
-  const deleted: string[] = [];
-  const [winds, timber, water, note] = pendingFollowUps;
-  flushSync(() =>
-    root!.render(
-      <ComposerRow
-        right={
-          <PendingFollowUps
-            followUps={[
-              { ...winds!, editable: true },
-              timber!,
-              water!,
-              { ...note!, busy: "sending" },
-            ]}
-            edit={{ id: winds!.id, draft: winds!.text }}
-            onMove={(id, to) => moved.push([id, to])}
-            onDelete={(id) => deleted.push(id)}
-          />
-        }
-      />,
-    ),
-  );
+  const done: unknown[] = [];
+  const note = (what: string) => () => void done.push(what);
+  const [winds, timber, water, sail] = pendingFollowUps;
+  const draw = (edit: PendingFollowUpEdit, ...followUps: PendingFollowUp[]) =>
+    flushSync(() =>
+      root!.render(
+        <ComposerRow
+          right={
+            <PendingFollowUps
+              followUps={followUps}
+              edit={edit}
+              onMove={(id, to) => done.push([id, to])}
+              onDelete={note("deleted")}
+              onEdit={note("edited")}
+              onEditSave={note("saved")}
+              onEditCancel={note("cancelled")}
+              onEditMove={note("moved to the composer")}
+            />
+          }
+        />,
+      ),
+    );
   const rows = () => [...document.body.querySelectorAll<HTMLElement>("[data-pending-row]")];
-  const count = (n: number) => rows()[n - 1]!.querySelector(".bk-pending-count")!;
+  const count = (n: number) => rows()[n - 1]!.querySelector(".bk-pending-count")!.textContent;
   const tap = (el: Element) => {
+    el.scrollIntoView({ block: "center" });
     const at = el.getBoundingClientRect();
     return commands.rankTap({ x: at.left + at.width / 2, y: at.top + at.height / 2 });
   };
+  const pickUp = async (n: number) => {
+    await tap(rows()[n - 1]!.querySelector("[data-pending-handle]")!);
+    await expect.poll(() => count(n)).toBe(`${n} of 4 · Tap its new place`);
+  };
+  const waiting = [timber!, water!, { ...sail!, busy: "sending" as const }];
+
+  draw({ id: winds!.id, draft: "Ask Aeolus twice", dirty: true }, winds!, ...waiting);
   pendingItems().at(-1)!.focus();
   await userEvent.keyboard("{Enter}");
   await expect.poll(rows).toHaveLength(4);
-
-  await tap(rows()[2]!.querySelector("[data-pending-handle]")!);
-  await expect.poll(() => count(3).textContent).toBe("3 of 4 · Tap its new place");
+  await pickUp(3);
   // The host does not have the last one yet.
   await tap(rows()[3]!.querySelector(".bk-pending-full")!);
-  expect(count(3).textContent, "it still waits for its place").toBe("3 of 4 · Tap its new place");
-  expect(moved).toEqual([]);
-  const bin = rows()[0]!.querySelector(".bk-pending-actions > .bk-icon-btn")!;
-  expect(getComputedStyle(bin).visibility).toBe("hidden");
-  await tap(bin);
-  expect(deleted).toEqual([]);
-  await tap(count(1));
-  await expect.poll(() => moved).toEqual([[water!.id, "first"]]);
-  expect(getComputedStyle(bin).visibility).toBe("visible");
+  expect(count(3), "it still waits for its place").toBe("3 of 4 · Tap its new place");
+  expect(done).toEqual([]);
+  // An open editor is part of its row: its bin, its field, Cancel and Save.
+  const controls = () => [
+    ...rows()[0]!.querySelectorAll(".bk-pending-edit :is(textarea, button, [role=button])"),
+  ];
+  expect(controls()).toHaveLength(4);
+  const seen = () => controls().map((control) => getComputedStyle(control).visibility);
+  expect(seen(), "only its text").toEqual(["visible", "hidden", "hidden", "hidden"]);
+  for (const at of controls().keys()) {
+    if (at) await pickUp(3);
+    done.length = 0;
+    await tap(controls()[at]!);
+    await expect.poll(() => done, { message: `control ${at + 1}` }).toEqual([[water!.id, "first"]]);
+  }
+  expect(seen()).toEqual(["visible", "visible", "visible", "visible"]);
+
+  // The text of an edit whose follow-up has left is no place, and stays.
+  done.length = 0;
+  const left = { id: "fu-gone", draft: "Ask Aeolus twice", dirty: true, left: "It was sent." };
+  draw(left, winds!, ...waiting);
+  await expect.poll(rows).toHaveLength(5);
+  const at = rows().findIndex((row) => row.querySelector(".bk-pending-edit"));
+  const handles = () => [...document.body.querySelectorAll("[data-pending-handle]")];
+  await tap(handles()[1]!);
+  const picked = () => document.body.querySelector("[data-picked]");
+  await expect.poll(picked).not.toBeNull();
+  const buttons = [...rows()[at]!.querySelectorAll(".bk-pending-actions [role=button]")];
+  expect(buttons).toHaveLength(2);
+  for (const button of buttons) await tap(button);
+  expect(done).toEqual([]);
+  expect(picked()).not.toBeNull();
 });

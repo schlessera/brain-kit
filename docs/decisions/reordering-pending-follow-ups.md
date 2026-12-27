@@ -49,8 +49,9 @@ use is also where the order is changed. Nothing there is superseded.
 - **Tapping a row's text does not pick it up.** On the rank card it does. Here
   the text is what the reader came to read and select, and the row has two more
   controls.
-- **The pencil and the bin step aside while a row waits for its place.** The next
-  tap means a place. A tap that landed on the bin would delete a message.
+- **The pencil, the bin and an open editor's controls step aside while a row
+  waits for its place.** The next tap means a place. A tap that landed on the bin
+  would delete a message, and one on Cancel would throw typed text away.
 - **A preview, then one request.** Asking the host at every row the finger passes
   would change the order for every open screen, and the agent could take the
   message at a place nobody chose.
