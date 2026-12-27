@@ -1397,6 +1397,7 @@ export class WsHost {
         reason,
       }))
       .filter((entry) => entry.id);
+    const waiting = this.coordinator.waitingOn(sessionId);
     return {
       type: "session_queue",
       sessionId,
@@ -1408,6 +1409,10 @@ export class WsHost {
         ? { started: { ...followUpView(change.started.entry), turnId: change.started.turnId } }
         : {}),
       ...(dropped?.length ? { dropped } : {}),
+      ...(change.edited
+        ? { edited: { id: change.edited.entry.followUpId ?? "", editId: change.edited.editId } }
+        : {}),
+      ...(waiting ? { waiting } : {}),
     };
   }
 

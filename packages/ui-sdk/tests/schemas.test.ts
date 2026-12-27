@@ -57,6 +57,18 @@ describe("clientMessageSchema", () => {
       { type: "cancel" },
       { type: "cancel", sessionId: "s1" },
       { type: "follow_up_withdraw", sessionId: "s1", followUpId: "fu-1" },
+      // Editing one (#6571): the hold, its renewal, and how it ends.
+      { type: "follow_up_hold", sessionId: "s1", followUpId: "fu-1", editId: "e1" },
+      { type: "follow_up_hold", sessionId: "s1", followUpId: "fu-1", editId: "e1", textVersion: 2 },
+      { type: "follow_up_release", sessionId: "s1", followUpId: "fu-1", editId: "e1" },
+      {
+        type: "follow_up_replace",
+        sessionId: "s1",
+        followUpId: "fu-1",
+        editId: "e1",
+        textVersion: 0,
+        text: "",
+      },
       { type: "session_resume", sessionId: "s1" },
       { type: "approval_resend", sessionId: "s1", toolUseId: "t1" },
       // "Always allow this host" (#5687): the review request, and the confirm echoing it.

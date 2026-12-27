@@ -129,6 +129,9 @@ export "." (./src/index.ts)
   type ClientConversationStop
   type ClientDialogueRead
   type ClientEnvironment
+  type ClientFollowUpHold
+  type ClientFollowUpRelease
+  type ClientFollowUpReplace
   type ClientFollowUpWithdraw
   type ClientHandoffPrepare
   type ClientHandoffPrepareCancel
@@ -210,6 +213,7 @@ export "." (./src/index.ts)
   FILE_SIZE_CAP_BYTES
   FIRST_PARTY_FAILURE_CLASSES
   FOLLOW_UP_ACTIONS_CAPABILITY
+  FOLLOW_UP_EDIT_HOLD_MS
   FOLLOW_UP_QUEUE_CAPABILITY
   FOLLOW_UP_WITHDRAWN_REASON
   type FileContentKind
@@ -460,6 +464,7 @@ export "." (./src/index.ts)
   type ServerDialogueHistory
   type ServerError
   type ServerFollowUpRefused
+  type ServerFollowUpText
   type ServerGoogleCalendarAnswered
   type ServerGoogleReadAnswered
   type ServerHandoffDraft
@@ -870,6 +875,9 @@ export "./client" (./src/client/index.ts)
   type ClientConversationStop
   type ClientDialogueRead
   type ClientEnvironment
+  type ClientFollowUpHold
+  type ClientFollowUpRelease
+  type ClientFollowUpReplace
   type ClientFollowUpWithdraw
   type ClientHandoffPrepare
   type ClientHandoffPrepareCancel
@@ -964,6 +972,7 @@ export "./client" (./src/client/index.ts)
   FILE_SIZE_CAP_BYTES
   FIRST_PARTY_FAILURE_CLASSES
   FOLLOW_UP_ACTIONS_CAPABILITY
+  FOLLOW_UP_EDIT_HOLD_MS
   FOLLOW_UP_QUEUE_CAPABILITY
   FOLLOW_UP_WITHDRAWN_REASON
   type FetchContentInput
@@ -1522,6 +1531,7 @@ export "./client" (./src/client/index.ts)
   type ServerDialogueHistory
   type ServerError
   type ServerFollowUpRefused
+  type ServerFollowUpText
   type ServerFrameHandlers
   type ServerGoogleCalendarAnswered
   type ServerGoogleReadAnswered
@@ -2215,6 +2225,9 @@ export "./protocol" (./src/protocol.ts)
   type ClientConversationStop
   type ClientDialogueRead
   type ClientEnvironment
+  type ClientFollowUpHold
+  type ClientFollowUpRelease
+  type ClientFollowUpReplace
   type ClientFollowUpWithdraw
   type ClientHandoffPrepare
   type ClientHandoffPrepareCancel
@@ -2293,6 +2306,7 @@ export "./protocol" (./src/protocol.ts)
   FILE_SIZE_CAP_BYTES
   FIRST_PARTY_FAILURE_CLASSES
   FOLLOW_UP_ACTIONS_CAPABILITY
+  FOLLOW_UP_EDIT_HOLD_MS
   FOLLOW_UP_QUEUE_CAPABILITY
   FOLLOW_UP_WITHDRAWN_REASON
   type FileContentKind
@@ -2538,6 +2552,7 @@ export "./protocol" (./src/protocol.ts)
   type ServerDialogueHistory
   type ServerError
   type ServerFollowUpRefused
+  type ServerFollowUpText
   type ServerGoogleCalendarAnswered
   type ServerGoogleReadAnswered
   type ServerHandoffDraft
@@ -2762,6 +2777,9 @@ export "./schemas" (./src/schemas.ts)
   clientConversationStopSchema
   clientDialogueReadSchema
   clientEnvironmentSchema
+  clientFollowUpHoldSchema
+  clientFollowUpReleaseSchema
+  clientFollowUpReplaceSchema
   clientFollowUpWithdrawSchema
   clientHandoffPrepareCancelSchema
   clientHandoffPrepareSchema
@@ -2910,6 +2928,7 @@ export "./schemas" (./src/schemas.ts)
   serverDialogueHistorySchema
   serverErrorSchema
   serverFollowUpRefusedSchema
+  serverFollowUpTextSchema
   serverGoogleCalendarAnsweredSchema
   serverGoogleReadAnsweredSchema
   serverHandoffDraftSchema
@@ -3247,6 +3266,9 @@ export "./server" (./src/server/index.ts)
   type ClientConversationStop
   type ClientDialogueRead
   type ClientEnvironment
+  type ClientFollowUpHold
+  type ClientFollowUpRelease
+  type ClientFollowUpReplace
   type ClientFollowUpWithdraw
   type ClientHandoffPrepare
   type ClientHandoffPrepareCancel
@@ -3362,6 +3384,7 @@ export "./server" (./src/server/index.ts)
   FILE_SIZE_CAP_BYTES
   FIRST_PARTY_FAILURE_CLASSES
   FOLLOW_UP_ACTIONS_CAPABILITY
+  FOLLOW_UP_EDIT_HOLD_MS
   FOLLOW_UP_QUEUE_CAPABILITY
   FOLLOW_UP_WITHDRAWN_REASON
   FastOutputUnavailableError
@@ -3951,6 +3974,7 @@ export "./server" (./src/server/index.ts)
   type ServerDialogueHistory
   type ServerError
   type ServerFollowUpRefused
+  type ServerFollowUpText
   type ServerGoogleCalendarAnswered
   type ServerGoogleReadAnswered
   type ServerHandoffDraft
@@ -9501,6 +9525,30 @@ signatures (every public export and the types it is made of)
         locale?: string;
         timeZone?: string;
     }
+  ClientFollowUpHold (packages/ui-sdk/src/protocol.ts)
+    export interface ClientFollowUpHold {
+        type: "follow_up_hold";
+        sessionId: string;
+        followUpId: string;
+        editId: string;
+        textVersion?: number;
+    }
+  ClientFollowUpRelease (packages/ui-sdk/src/protocol.ts)
+    export interface ClientFollowUpRelease {
+        type: "follow_up_release";
+        sessionId: string;
+        followUpId: string;
+        editId: string;
+    }
+  ClientFollowUpReplace (packages/ui-sdk/src/protocol.ts)
+    export interface ClientFollowUpReplace {
+        type: "follow_up_replace";
+        sessionId: string;
+        followUpId: string;
+        editId: string;
+        textVersion: number;
+        text: string;
+    }
   ClientFollowUpWithdraw (packages/ui-sdk/src/protocol.ts)
     export interface ClientFollowUpWithdraw {
         type: "follow_up_withdraw";
@@ -9601,7 +9649,7 @@ signatures (every public export and the types it is made of)
         turnId?: string;
     }
   ClientMessage (packages/ui-sdk/src/protocol.ts)
-    export type ClientMessage = ClientSafetyRead | ClientSafetySubscribe | ClientSafetyUnsubscribe | ClientScopeDecision | ClientHello | ClientTurnReceipt | ClientRetryTurn | ClientRetryStatus | ClientChatMessage | ClientToolApproval | ClientToolDenial | ClientCancelRequest | ClientFollowUpWithdraw | ClientSessionResume | ClientApprovalResend | ClientNetworkRulePrepare | ClientAskUserResponse | ClientAskUserCancel | ClientAskUserListResponse | ClientAskUserRankResponse | ClientAskUserFormResponse | ClientAskAnswerStatus | ClientPing | ClientLocationResponse | ClientLocationError | ClientMaskResponse | ClientMaskError | ClientMarkupError | ClientActivitySubscribe | ClientActivityUnsubscribe | ClientLocalExchange | ClientHandoffPrepare | ClientHandoffPrepareCancel | ClientHandoffStatus | ClientInboxResolve | ClientInboxSnooze | ClientInboxSubscribe | ClientInboxUnsubscribe | ClientDialogueRead | ClientConversationStart | ClientConversationAudio | ClientConversationEndpoint | ClientConversationCommit | ClientConversationPlayback | ClientConversationStop;
+    export type ClientMessage = ClientSafetyRead | ClientSafetySubscribe | ClientSafetyUnsubscribe | ClientScopeDecision | ClientHello | ClientTurnReceipt | ClientRetryTurn | ClientRetryStatus | ClientChatMessage | ClientToolApproval | ClientToolDenial | ClientCancelRequest | ClientFollowUpWithdraw | ClientFollowUpHold | ClientFollowUpRelease | ClientFollowUpReplace | ClientSessionResume | ClientApprovalResend | ClientNetworkRulePrepare | ClientAskUserResponse | ClientAskUserCancel | ClientAskUserListResponse | ClientAskUserRankResponse | ClientAskUserFormResponse | ClientAskAnswerStatus | ClientPing | ClientLocationResponse | ClientLocationError | ClientMaskResponse | ClientMaskError | ClientMarkupError | ClientActivitySubscribe | ClientActivityUnsubscribe | ClientLocalExchange | ClientHandoffPrepare | ClientHandoffPrepareCancel | ClientHandoffStatus | ClientInboxResolve | ClientInboxSnooze | ClientInboxSubscribe | ClientInboxUnsubscribe | ClientDialogueRead | ClientConversationStart | ClientConversationAudio | ClientConversationEndpoint | ClientConversationCommit | ClientConversationPlayback | ClientConversationStop;
   ClientNetworkRulePrepare (packages/ui-sdk/src/protocol.ts)
     export interface ClientNetworkRulePrepare {
         type: "network_rule_prepare";
@@ -10448,6 +10496,8 @@ signatures (every public export and the types it is made of)
     }>;
   FOLLOW_UP_ACTIONS_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const FOLLOW_UP_ACTIONS_CAPABILITY: "followUpActions";
+  FOLLOW_UP_EDIT_HOLD_MS (packages/ui-sdk/src/protocol.ts)
+    const FOLLOW_UP_EDIT_HOLD_MS: 120000;
   FOLLOW_UP_QUEUE_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const FOLLOW_UP_QUEUE_CAPABILITY: "followUpQueue";
   FOLLOW_UP_WITHDRAWN_REASON (packages/ui-sdk/src/protocol.ts)
@@ -10503,7 +10553,7 @@ signatures (every public export and the types it is made of)
         coverage: "provider_reported" | "runtime_normalized";
     }
   FollowUpRefusalCode (packages/ui-sdk/src/protocol.ts)
-    export type FollowUpRefusalCode = "started" | "not_pending";
+    export type FollowUpRefusalCode = "started" | "not_pending" | "not_editable" | "changed" | "empty" | "too_long" | "queue_full";
   FollowUpRequest (packages/ui-sdk/src/server/backend.ts)
     export interface FollowUpRequest {
         sessionId: string;
@@ -18447,6 +18497,8 @@ signatures (every public export and the types it is made of)
         source?: MessageSource;
         queuedAt: number;
         label?: string;
+        textVersion?: number;
+        editable?: true;
     }
   READ_ATTACHMENT_CONTRACT (packages/ui-sdk/src/tool-contracts/attachment.ts)
     const READ_ATTACHMENT_CONTRACT: import("./contract.js").ToolContract<"read_attachment", z.ZodObject<{
@@ -20661,9 +20713,19 @@ signatures (every public export and the types it is made of)
         type: "follow_up_refused";
         sessionId: string;
         followUpId: string;
-        action: "withdraw";
+        action: "withdraw" | "hold" | "replace";
+        editId?: string;
         code: FollowUpRefusalCode;
         message: string;
+    }
+  ServerFollowUpText (packages/ui-sdk/src/protocol.ts)
+    export interface ServerFollowUpText {
+        type: "follow_up_text";
+        sessionId: string;
+        followUpId: string;
+        editId: string;
+        text: string;
+        textVersion: number;
     }
   ServerFrameHandlers (packages/ui-sdk/src/client/ws-client.ts)
     export type ServerFrameHandlers = {
@@ -20762,7 +20824,7 @@ signatures (every public export and the types it is made of)
         instruction?: string;
     }
   ServerMessage (packages/ui-sdk/src/protocol.ts)
-    export type ServerMessage = ServerSafetyHistory | ServerSafetyUpdate | ServerSafetyUnavailable | ServerScopeDecisionReceipt | ServerHello | ServerRetryReceipt | ServerTextDelta | ServerThinkingDelta | ServerToolUseStart | ServerToolInputDelta | ServerToolUseComplete | ServerToolResult | ServerToolApprovalRequest | ServerGoogleCalendarAnswered | ServerGoogleReadAnswered | ServerResultMessage | ServerError | ServerStatus | ServerSessionInfo | ServerSessionHistory | ServerAskUserRequest | ServerAskUserListRequest | ServerAskUserRankRequest | ServerAskUserFormRequest | ServerAskAnswerReceipt | ServerPong | ServerLocationRequest | ServerMaskRequest | ServerMarkupRequest | ServerSecretRequest | ServerSecretRequestClosed | ServerActivitySnapshot | ServerActivityDelta | ServerMessageBlocks | ServerMessageLinks | ServerLocalExchangeResult | ServerHandoffDraft | ServerHandoffReceipt | InboxSnapshot | InboxDelta | ServerToolResolution | ServerSessionQueue | ServerFollowUpRefused | ServerDialogueHistory | ServerConversationOpened | ServerLivePersona | ServerConversationClosed | ServerConversationEvent | ServerConversationWork | ServerConversationOutput | ServerConversationPermission | ServerTurnJournal | ServerUsage | ServerChatRetired | ServerAttachmentRead | ServerLiveSettings | ServerNetworkGrants | ServerNetworkTurns | ServerNetworkRuleReview;
+    export type ServerMessage = ServerSafetyHistory | ServerSafetyUpdate | ServerSafetyUnavailable | ServerScopeDecisionReceipt | ServerHello | ServerRetryReceipt | ServerTextDelta | ServerThinkingDelta | ServerToolUseStart | ServerToolInputDelta | ServerToolUseComplete | ServerToolResult | ServerToolApprovalRequest | ServerGoogleCalendarAnswered | ServerGoogleReadAnswered | ServerResultMessage | ServerError | ServerStatus | ServerSessionInfo | ServerSessionHistory | ServerAskUserRequest | ServerAskUserListRequest | ServerAskUserRankRequest | ServerAskUserFormRequest | ServerAskAnswerReceipt | ServerPong | ServerLocationRequest | ServerMaskRequest | ServerMarkupRequest | ServerSecretRequest | ServerSecretRequestClosed | ServerActivitySnapshot | ServerActivityDelta | ServerMessageBlocks | ServerMessageLinks | ServerLocalExchangeResult | ServerHandoffDraft | ServerHandoffReceipt | InboxSnapshot | InboxDelta | ServerToolResolution | ServerSessionQueue | ServerFollowUpRefused | ServerFollowUpText | ServerDialogueHistory | ServerConversationOpened | ServerLivePersona | ServerConversationClosed | ServerConversationEvent | ServerConversationWork | ServerConversationOutput | ServerConversationPermission | ServerTurnJournal | ServerUsage | ServerChatRetired | ServerAttachmentRead | ServerLiveSettings | ServerNetworkGrants | ServerNetworkTurns | ServerNetworkRuleReview;
   ServerMessageBlocks (packages/ui-sdk/src/protocol.ts)
     export interface ServerMessageBlocks extends SessionScoped {
         type: "message_blocks";
@@ -20908,6 +20970,14 @@ signatures (every public export and the types it is made of)
             requestId?: string;
             reason: string;
         }>;
+        edited?: {
+            id: string;
+            editId: string;
+        };
+        waiting?: {
+            id: string;
+            until: number;
+        };
     }
   ServerStatus (packages/ui-sdk/src/protocol.ts)
     export interface ServerStatus extends SessionScoped {
@@ -22900,6 +22970,12 @@ signatures (every public export and the types it is made of)
     const clientDialogueReadSchema: z.ZodType<ClientDialogueRead>;
   clientEnvironmentSchema (packages/ui-sdk/src/schemas.ts)
     const clientEnvironmentSchema: z.ZodType<ClientEnvironment>;
+  clientFollowUpHoldSchema (packages/ui-sdk/src/schemas.ts)
+    const clientFollowUpHoldSchema: z.ZodType<ClientFollowUpHold>;
+  clientFollowUpReleaseSchema (packages/ui-sdk/src/schemas.ts)
+    const clientFollowUpReleaseSchema: z.ZodType<ClientFollowUpRelease>;
+  clientFollowUpReplaceSchema (packages/ui-sdk/src/schemas.ts)
+    const clientFollowUpReplaceSchema: z.ZodType<ClientFollowUpReplace>;
   clientFollowUpWithdrawSchema (packages/ui-sdk/src/schemas.ts)
     const clientFollowUpWithdrawSchema: z.ZodType<ClientFollowUpWithdraw>;
   clientHandoffPrepareCancelSchema (packages/ui-sdk/src/schemas.ts)
@@ -25883,6 +25959,8 @@ signatures (every public export and the types it is made of)
     const serverErrorSchema: z.ZodType<ServerError>;
   serverFollowUpRefusedSchema (packages/ui-sdk/src/schemas.ts)
     const serverFollowUpRefusedSchema: z.ZodType<ServerFollowUpRefused>;
+  serverFollowUpTextSchema (packages/ui-sdk/src/schemas.ts)
+    const serverFollowUpTextSchema: z.ZodType<ServerFollowUpText>;
   serverGoogleCalendarAnsweredSchema (packages/ui-sdk/src/schemas.ts)
     const serverGoogleCalendarAnsweredSchema: z.ZodType<ServerGoogleCalendarAnswered>;
   serverGoogleReadAnsweredSchema (packages/ui-sdk/src/schemas.ts)

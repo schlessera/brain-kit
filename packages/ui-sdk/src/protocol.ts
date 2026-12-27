@@ -196,6 +196,13 @@ export const FOLLOW_UP_ACTIONS_CAPABILITY = "followUpActions";
 export const FOLLOW_UP_WITHDRAWN_REASON = "withdrawn";
 
 /**
+ * How long an open edit holds a pending follow-up after the last sign of
+ * editing the host received (#6571). Past it the edit counts as forgotten, and
+ * the queue goes on with the last saved text.
+ */
+export const FOLLOW_UP_EDIT_HOLD_MS = 120_000;
+
+/**
  * `client_hello` capability (additive, #3108): the client parses Activity
  * spans whose origin is `compute`. A host sends a compute job's run (run id
  * `compute:<job id>`) only to connections that declared it; older clients,
@@ -425,6 +432,9 @@ export type ClientMessage =
   | ClientToolDenial
   | ClientCancelRequest
   | ClientFollowUpWithdraw
+  | ClientFollowUpHold
+  | ClientFollowUpRelease
+  | ClientFollowUpReplace
   | ClientSessionResume
   | ClientApprovalResend
   | ClientNetworkRulePrepare
@@ -1308,6 +1318,52 @@ export interface ClientFollowUpWithdraw {
   followUpId: string;
 }
 
+/**
+ * Client → Server (additive, #6571). This client is editing a pending
+ * follow-up: until {@link FOLLOW_UP_EDIT_HOLD_MS} after the last of these, the
+ * host starts neither it nor what is queued behind it. `editId` is minted by
+ * the client for one edit and names it in every later frame.
+ *
+ * Without `textVersion` it begins the edit, and the host answers this
+ * connection with the whole text (`follow_up_text`). With it, it says that the
+ * reader is still typing, and only a refusal is answered: `changed` when the
+ * text has moved on from that version.
+ */
+export interface ClientFollowUpHold {
+  type: "follow_up_hold";
+  sessionId: string;
+  followUpId: string;
+  editId: string;
+  textVersion?: number;
+}
+
+/**
+ * Client → Server (additive, #6571). The edit was given up: its hold ends now.
+ * Nothing is answered, and an edit the host does not know is no error.
+ */
+export interface ClientFollowUpRelease {
+  type: "follow_up_release";
+  sessionId: string;
+  followUpId: string;
+  editId: string;
+}
+
+/**
+ * Client → Server (additive, #6571). Replace a pending follow-up's text and end
+ * the edit's hold. `textVersion` is the version the edit was made from; a text
+ * that has changed since is refused with `changed`, never overwritten. The
+ * answer is a `session_queue` whose `edited` names this edit, to every
+ * connection that is told about the queue, or a `follow_up_refused` to this one.
+ */
+export interface ClientFollowUpReplace {
+  type: "follow_up_replace";
+  sessionId: string;
+  followUpId: string;
+  editId: string;
+  textVersion: number;
+  text: string;
+}
+
 export interface ClientSessionResume {
   type: "session_resume";
   sessionId: string;
@@ -1424,6 +1480,7 @@ export type ServerMessage =
   | ServerToolResolution
   | ServerSessionQueue
   | ServerFollowUpRefused
+  | ServerFollowUpText
   | ServerDialogueHistory
   | ServerConversationOpened
   | ServerLivePersona
@@ -3522,6 +3579,14 @@ export interface QueuedFollowUpView {
    * {@link PILL_LABEL_MAX_CHARS} characters.
    */
   label?: string;
+  /** How often its text was replaced (additive, #6571); absent means never, version 0. */
+  textVersion?: number;
+  /**
+   * The host takes a new text for it (additive, #6571). Absent on one whose
+   * text the host wrote or tied to something else: its own work, a late answer
+   * to a question, a retried request, or a live follow-up the backend gave back.
+   */
+  editable?: true;
 }
 
 /**
@@ -3534,7 +3599,12 @@ export interface QueuedFollowUpView {
  * `started` names the entry that just became the session's turn, with that
  * turn's id, before any of the turn's own frames. `dropped` names entries that
  * left without running (cancelled, revoked, the session ended), each with the
- * host's reason. Neither repeats in a later frame.
+ * host's reason. `edited` names the entry whose text was just replaced and the
+ * edit that did it (additive, #6571). None of them repeats in a later frame.
+ *
+ * `waiting` (additive, #6571) is present while no turn runs because the first
+ * follow-up is being edited: the queue goes on once the edit ends, or at
+ * `until` on the host's clock at the latest unless the edit is kept up.
  */
 export interface ServerSessionQueue {
   type: "session_queue";
@@ -3542,6 +3612,8 @@ export interface ServerSessionQueue {
   followUps: QueuedFollowUpView[];
   started?: QueuedFollowUpView & { turnId: string };
   dropped?: Array<{ id: string; requestId?: string; reason: string }>;
+  edited?: { id: string; editId: string };
+  waiting?: { id: string; until: number };
 }
 
 /**
@@ -3552,8 +3624,21 @@ export interface ServerSessionQueue {
  *   deleted before, joined a running turn as a live follow-up, never existed,
  *   or waits in a session outside the caller's account, which is answered as
  *   an unknown one is.
+ * - `not_editable`: its text is not the reader's to change; see
+ *   {@link QueuedFollowUpView.editable} (#6571).
+ * - `changed`: its text is newer than the version the request names (#6571).
+ * - `empty`: the new text has no words and the message carries nothing else (#6571).
+ * - `too_long`: the new text is longer than a message may be (#6571).
+ * - `queue_full`: the new text would not fit in the session's queue (#6571).
  */
-export type FollowUpRefusalCode = "started" | "not_pending";
+export type FollowUpRefusalCode =
+  | "started"
+  | "not_pending"
+  | "not_editable"
+  | "changed"
+  | "empty"
+  | "too_long"
+  | "queue_full";
 
 /**
  * Server → Client (additive, #6568). The host did not make the change this
@@ -3565,9 +3650,25 @@ export interface ServerFollowUpRefused {
   sessionId: string;
   followUpId: string;
   /** What was asked. */
-  action: "withdraw";
+  action: "withdraw" | "hold" | "replace";
+  /** The edit that asked, for `hold` and `replace` (#6571). */
+  editId?: string;
   code: FollowUpRefusalCode;
   message: string;
+}
+
+/**
+ * Server → Client (additive, #6571). A pending follow-up's whole text, for the
+ * edit that asked for it. A `session_queue` may carry only its head
+ * ({@link QueuedFollowUpView.textTruncated}); an edit always starts from this.
+ */
+export interface ServerFollowUpText {
+  type: "follow_up_text";
+  sessionId: string;
+  followUpId: string;
+  editId: string;
+  text: string;
+  textVersion: number;
 }
 
 // ============================================================

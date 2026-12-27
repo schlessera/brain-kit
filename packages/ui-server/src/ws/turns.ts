@@ -27,6 +27,7 @@ import type {
   QueuedFollowUpView,
   ThinkingLevel,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { FOLLOW_UP_EDIT_HOLD_MS } from "@schlessera/brain-ui-sdk/protocol";
 import type { TurnRecorder } from "../activity/recorder.js";
 
 const authorizationContextBrand: unique symbol = Symbol("AuthorizationContext");
@@ -131,6 +132,10 @@ export interface QueuedFollowUp {
   lifecycle?: ReturnType<typeof import("../activity/turn-lifecycle.js").createTurnLifecycle>;
   /** Its pill label (#1004), once the host's label model has written one. */
   label?: string;
+  /** How often its text was replaced (#6571); absent means never. */
+  textVersion?: number;
+  /** Open edits of its text, by edit id, with the host time each one's hold ends (#6571). */
+  edits?: Map<string, number>;
   /**
    * Set when this message was first handed to the backend as a live
    * follow-up and refused, because the backend had no running turn for it
@@ -178,6 +183,31 @@ function boundFollowUpText(text: string, bytes: number = FOLLOW_UP_VIEW_TEXT_BYT
   return `${head}\n…[${text.length - head.length} chars elided]`;
 }
 
+/** The most of a text one `follow_up_text` carries whole: under the 512 KB frame bound, which would cut it. */
+const FOLLOW_UP_EDIT_TEXT_BYTES = 500_000;
+
+/**
+ * Whether its reader may replace a follow-up's text (#6571). Not one the host
+ * wrote or tied to something else: host work, a late answer's receipt, a retry
+ * whose original starts at an offset into the text, or a refused live
+ * follow-up, whose text the chat has already recorded.
+ */
+export function followUpEditable(entry: QueuedFollowUp): boolean {
+  return (
+    !entry.work &&
+    !entry.lateAnswer &&
+    !entry.retried &&
+    !entry.refusedFollowUp &&
+    wireBytes(entry.text) <= FOLLOW_UP_EDIT_TEXT_BYTES
+  );
+}
+
+/** Until when an open edit holds a follow-up (#6571); undefined when none does. */
+export function heldUntil(entry: QueuedFollowUp | undefined, now: number): number | undefined {
+  const until = Math.max(...(entry?.edits?.values() ?? []));
+  return until > now ? until : undefined;
+}
+
 /** What a client is shown of one pending follow-up (#1002): no attachment bytes. */
 export function followUpView(entry: QueuedFollowUp): QueuedFollowUpView {
   const text = boundFollowUpText(entry.text);
@@ -193,6 +223,8 @@ export function followUpView(entry: QueuedFollowUp): QueuedFollowUpView {
     ...(entry.source ? { source: entry.source } : {}),
     queuedAt: entry.queuedAt ?? 0,
     ...(entry.label ? { label: entry.label } : {}),
+    ...(entry.textVersion ? { textVersion: entry.textVersion } : {}),
+    ...(followUpEditable(entry) ? { editable: true as const } : {}),
   };
 }
 
@@ -205,6 +237,8 @@ export interface FollowUpQueueChange {
   started?: { entry: QueuedFollowUp; turnId: string };
   /** Entries that left without running, and why. */
   dropped?: { entries: readonly QueuedFollowUp[]; reason: string };
+  /** The entry whose text was just replaced, and the edit that did it (#6571). */
+  edited?: { entry: QueuedFollowUp; editId: string };
 }
 
 /**
@@ -353,6 +387,11 @@ export interface RunningTurn extends TurnFields {
    * from the queue (#6568).
    */
   lastStarted?: { turnId: string; requestId?: string; startedAt: number };
+  /**
+   * Set while the slot runs nothing because an edit holds its next follow-up
+   * (#6571): looks at the queue again.
+   */
+  recheckHold?: () => void;
   /**
    * Live follow-ups handed to the backend whose delivery has not settled. A
    * refused one rejoins the queue (#1063), so the slot lets them settle
@@ -698,6 +737,9 @@ const ASK_KINDS: readonly AskKind[] = [
 /** Follow-ups remembered as started, so a late change to one is told so (#6568): far more than a client can race. */
 const STARTED_FOLLOW_UPS_KEPT = 1024;
 
+/** Edits of one follow-up open at once (#6571): far more than one reader has windows. */
+const FOLLOW_UP_EDITS_KEPT = 16;
+
 /** Chats whose host note about a stopped turn waits for their next turn (#5690): far more than run at once. */
 const STOP_NOTES_KEPT = 1024;
 
@@ -911,6 +953,28 @@ export class TurnCoordinator {
         this.#startedFollowUps.delete(this.#startedFollowUps.keys().next().value!);
     }
     this.#onQueueChanged?.(sessionId, change, principalId);
+    this.#bySession.get(sessionId)?.recheckHold?.();
+  }
+
+  /**
+   * Find one follow-up in its session's queue, or say why it is not there. One
+   * being handed over has left the queue: it runs.
+   */
+  findFollowUp(
+    sessionId: string,
+    followUpId: string,
+  ):
+    | { slot: Pick<RunningTurn, "queue">; at: number; entry: QueuedFollowUp }
+    | { refused: "started" | "not_pending" } {
+    const turn = this.#bySession.get(sessionId);
+    for (const slot of [this.#startingBySession.get(sessionId), turn]) {
+      const at = slot?.queue.findIndex((entry) => entry.followUpId === followUpId) ?? -1;
+      if (slot && at !== -1) return { slot, at, entry: slot.queue[at]! };
+    }
+    const started =
+      turn?.handingOver?.followUpId === followUpId ||
+      this.#startedFollowUps.get(followUpId) === sessionId;
+    return { refused: started ? "started" : "not_pending" };
   }
 
   /**
@@ -926,16 +990,37 @@ export class TurnCoordinator {
     sessionId: string,
     followUpId: string,
   ): { entry: QueuedFollowUp } | { refused: "started" | "not_pending" } {
+    const found = this.findFollowUp(sessionId, followUpId);
+    if ("refused" in found) return found;
+    found.slot.queue.splice(found.at, 1);
+    return { entry: found.entry };
+  }
+
+  /**
+   * An open edit holds `entry` for {@link FOLLOW_UP_EDIT_HOLD_MS} from now
+   * (#6571). The slot looks at the hold when it would take the entry, so a hold
+   * on one that waits behind a running turn costs nothing until then.
+   */
+  holdFollowUp(sessionId: string, entry: QueuedFollowUp, editId: string, now = Date.now()): void {
+    const edits = (entry.edits ??= new Map());
+    for (const [id, until] of edits) if (until <= now || id === editId) edits.delete(id);
+    if (edits.size >= FOLLOW_UP_EDITS_KEPT) edits.delete(edits.keys().next().value!);
+    edits.set(editId, now + FOLLOW_UP_EDIT_HOLD_MS);
+    if (this.waitingOn(sessionId)?.id === entry.followUpId) this.queueChanged(sessionId);
+  }
+
+  /** An edit ended, saved or given up: its hold ends now (#6571). */
+  releaseFollowUp(sessionId: string, entry: QueuedFollowUp, editId: string): void {
+    const waiting = this.waitingOn(sessionId)?.id === entry.followUpId;
+    if (entry.edits?.delete(editId) && waiting) this.queueChanged(sessionId);
+  }
+
+  /** The held follow-up a session's slot waits on, and until when at most (#6571). */
+  waitingOn(sessionId: string, now = Date.now()): { id: string; until: number } | undefined {
     const turn = this.#bySession.get(sessionId);
-    for (const slot of [this.#startingBySession.get(sessionId), turn]) {
-      const at = slot?.queue.findIndex((entry) => entry.followUpId === followUpId) ?? -1;
-      if (!slot || at === -1) continue;
-      return { entry: slot.queue.splice(at, 1)[0]! };
-    }
-    const started =
-      turn?.handingOver?.followUpId === followUpId ||
-      this.#startedFollowUps.get(followUpId) === sessionId;
-    return { refused: started ? "started" : "not_pending" };
+    const next = turn?.recheckHold ? turn.queue[0] : undefined;
+    const until = heldUntil(next, now);
+    return next?.followUpId && until !== undefined ? { id: next.followUpId, until } : undefined;
   }
 
   /**

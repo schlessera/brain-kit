@@ -392,15 +392,17 @@ audit), `chat_message` naming a `sessionId` (a live follow-up, a queued
 message, a message joining a start, a start on a known chat, and the local
 exchanges it carries), `cancel` naming a `sessionId`,
 [`follow_up_withdraw`](#changing-a-pending-follow-up-additive-0470-6568) (#6568),
-and the source of
+[`follow_up_hold`, `follow_up_replace` and `follow_up_release`](#editing-a-pending-follow-up-additive-0470-6571)
+(#6571), and the source of
 `handoff_prepare` and of `chat_message.handoff`. A chat outside the sender's
 account is answered exactly as an unknown one, and nothing of it is read,
 recorded, queued, delivered or started: `session_resume` and `chat_message`
 get `error` `SESSION_NOT_FOUND` with that `sessionId` (and the request's
 `requestId`), `handoff_prepare` gets `handoff_draft` `failed` with the
 unknown-chat message, `chat_message.handoff` gets `error` `HANDOFF_REJECTED`
-with the unknown-source message, `follow_up_withdraw` gets `follow_up_refused`
-`not_pending`, and `cancel` gets nothing while the turn keeps running. A `cancel` without a `sessionId` considers only the turns its
+with the unknown-source message, `follow_up_withdraw`, `follow_up_hold` and
+`follow_up_replace` get `follow_up_refused` `not_pending`, and
+`follow_up_release` and `cancel` get nothing while the turn keeps running. A `cancel` without a `sessionId` considers only the turns its
 sender may act on; a turn whose session is not yet named belongs to the
 account of the principal that started it. With none it does nothing, and
 `CANCEL_AMBIGUOUS` counts only those turns. Two owner logins are one account;
@@ -3376,7 +3378,7 @@ server → { type: "session_queue", sessionId,
            started?: QueuedFollowUpView & { turnId },
            dropped?: Array<{ id, requestId?, reason }> }
 QueuedFollowUpView = { id, requestId?, text, textTruncated?, attachmentCount?,
-                       fileCount?, source?, queuedAt }
+                       fileCount?, source?, queuedAt }   // extended by #6571 below
 ```
 
 A message sent to a busy session waits in the host's in-memory queue and
@@ -3457,6 +3459,63 @@ server → { type: "follow_up_refused", sessionId, followUpId, action: "withdraw
 A client of a host without the capability offers no change to the queue. An
 older client keeps its read-only list and shows a deletion as it shows any
 other drop. Nothing here enters provider history.
+
+<a id="editing-a-pending-follow-up-additive-0470-6571"></a>
+
+### Editing a pending follow-up (additive, 0.47.0, #6571)
+
+Behind the same `followUpActions` capability:
+
+```
+client → { type: "follow_up_hold", sessionId, followUpId, editId, textVersion? }
+client → { type: "follow_up_release", sessionId, followUpId, editId }
+client → { type: "follow_up_replace", sessionId, followUpId, editId, textVersion, text }
+server → { type: "follow_up_text", sessionId, followUpId, editId, text, textVersion }
+server → { type: "session_queue", …, edited?: { id, editId }, waiting?: { id, until } }
+server → { type: "follow_up_refused", sessionId, followUpId, action: "hold" | "replace",
+           editId, code: "started" | "not_pending" | "not_editable" | "changed"
+                       | "empty" | "too_long" | "queue_full", message }
+QueuedFollowUpView += { textVersion?, editable?: true }
+```
+
+- **Beginning an edit.** The client mints an `editId` and sends
+  `follow_up_hold` without `textVersion`. The host answers that connection with
+  the whole text and its version. A `session_queue` may carry only the head of a
+  long text (`textTruncated`), which is never what an edit starts from.
+- **The hold.** For `FOLLOW_UP_EDIT_HOLD_MS` (two minutes) after the last
+  `follow_up_hold` of an edit, the host starts neither that follow-up nor
+  anything behind it. What is ahead of it still runs. The client renews the hold
+  while its reader types, naming the `textVersion` it edits; a renewal is
+  answered only when it is refused. A save, `follow_up_release` and deleting the
+  follow-up end the hold at once. A closed connection does not. When the time is
+  up the follow-up runs with its last saved text. Stopping the session drops the
+  queue, a held follow-up included, as it always does.
+- **The wait is reported.** When no turn runs because the first follow-up is
+  held, every `session_queue` of that session carries `waiting`: which one, and
+  until when at most on the host's clock. A renewed hold is reported again with
+  its new time, and the end of the wait by a report without `waiting`. A message
+  sent meanwhile queues behind the held one.
+- **Saving.** `follow_up_replace` names the version the edit was made from. The
+  follow-up keeps its `id`, its place, its files and its `queuedAt`; its
+  `textVersion` goes up by one (absent means 0), its label is made again, and
+  every connection told about the queue gets a `session_queue` whose `edited`
+  names the entry and the edit. A save and the start of the same follow-up never
+  both happen: either the turn runs with the new text, or the save is refused
+  with `started` and it runs with the old one.
+- **Refused.** Only the asking connection is answered, and the text stays as it
+  was. `changed`: the text is newer than the version named, so a second edit
+  never overwrites a first one unseen; the client asks for the text again.
+  `not_editable`: the entry carries no `editable`. `empty`, `too_long` and
+  `queue_full`: the rules for a new message, which the new text breaks.
+  `started` and `not_pending` as for a deletion.
+- **`editable`** is absent on a follow-up whose text the host wrote or tied to
+  something else: its own work, a late answer, a retried request, or a live
+  follow-up the backend gave back. It is also absent on a text over 500,000
+  bytes on the wire, which no single frame could carry whole.
+
+A `follow_up_release` is never answered. The hold is kept in memory with the
+queue. Nothing here enters provider history: the agent gets the follow-up's text
+once, when its turn starts.
 
 <a id="pill-labels-additive-1004"></a>
 

@@ -386,6 +386,23 @@ const SAMPLES: ServerMessage[] = [
     message: "Its turn has already started.",
   },
   {
+    type: "follow_up_refused",
+    sessionId: "s1",
+    followUpId: "fu-1",
+    action: "replace",
+    editId: "e1",
+    code: "changed",
+    message: "Its text was changed somewhere else in the meantime.",
+  },
+  {
+    type: "follow_up_text",
+    sessionId: "s1",
+    followUpId: "fu-1",
+    editId: "e1",
+    text: "Ask Aeolus about the winds",
+    textVersion: 1,
+  },
+  {
     type: "session_queue",
     sessionId: "s1",
     followUps: [
@@ -397,8 +414,12 @@ const SAMPLES: ServerMessage[] = [
         attachmentCount: 1,
         queuedAt: 1783854000000,
         label: "Bag of winds",
+        textVersion: 1,
+        editable: true,
       },
     ],
+    edited: { id: "fu-2", editId: "e1" },
+    waiting: { id: "fu-2", until: 1783854120000 },
     started: {
       id: "fu-1",
       requestId: "r1",

@@ -85,6 +85,34 @@ Why it looks as it does:
 [deleting-pending-follow-ups.md](../decisions/deleting-pending-follow-ups.md).
 This ships in a minor.
 
+<a id="editing-a-pending-follow-up-additive-0470-6571"></a>
+
+## Editing a pending follow-up (additive, 0.47.0, #6571)
+
+- `@schlessera/brain-ui-sdk/protocol` adds `FOLLOW_UP_EDIT_HOLD_MS`,
+  `ClientFollowUpHold`, `ClientFollowUpRelease` and `ClientFollowUpReplace`
+  (members of `ClientMessage`) and `ServerFollowUpText` (member of
+  `ServerMessage`). `QueuedFollowUpView` adds optional `textVersion` and
+  `editable`, `ServerSessionQueue` adds optional `edited` and `waiting`,
+  `ServerFollowUpRefused` adds optional `editId` and the actions `hold` and
+  `replace`, and `FollowUpRefusalCode` adds `not_editable`, `changed`, `empty`,
+  `too_long` and `queue_full`.
+- `@schlessera/brain-ui-sdk/schemas` exports `clientFollowUpHoldSchema`,
+  `clientFollowUpReleaseSchema`, `clientFollowUpReplaceSchema` and
+  `serverFollowUpTextSchema`.
+- `@schlessera/brain-ui-kit`: `PendingFollowUpsProps` adds optional `onEdit`,
+  `edit`, `onEditChange`, `onEditSave`, `onEditCancel`, `onEditMove` and
+  `waiting`; `PendingFollowUp` adds optional `editable`; the type
+  `PendingFollowUpEdit` is exported. Without `onEdit` no row offers an edit.
+- `@schlessera/brain-ui-react`: the connection adds `followUpEdits`, with
+  `begin`, `type`, `save` and `cancel`. The follow-up store adds `edits`,
+  `waiting` and the actions that change them.
+
+Wire shape: [wire.md](wire.md#editing-a-pending-follow-up-additive-0470-6571).
+Why it looks as it does:
+[editing-pending-follow-ups.md](../decisions/editing-pending-follow-ups.md).
+This ships in a minor.
+
 <a id="network-tallies-per-turn-additive-0470-6570"></a>
 
 ## Network tallies per turn (additive, 0.47.0, #6570)

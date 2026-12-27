@@ -74,6 +74,15 @@ See [the wire component](integration-contract/wire.md#changing-a-pending-follow-
 and [the package API](integration-contract/package-api.md#deleting-a-pending-follow-up-additive-0470-6568).
 This ships in a minor.
 
+The same capability lets it replace a follow-up's text (#6571):
+`follow_up_hold`, `follow_up_replace` and `follow_up_release` from the client,
+`follow_up_text` from the host, and optional `edited` and `waiting` on
+`session_queue`, `textVersion` and `editable` on its entries. An open edit holds
+the queue for two minutes from its last renewal.
+See [the wire component](integration-contract/wire.md#editing-a-pending-follow-up-additive-0470-6571)
+and [the package API](integration-contract/package-api.md#editing-a-pending-follow-up-additive-0470-6571).
+This ships in a minor.
+
 ## Network tallies per turn (additive, 0.47.0, #6570)
 
 The host counts what each turn's Network requests came to, stores it with the
