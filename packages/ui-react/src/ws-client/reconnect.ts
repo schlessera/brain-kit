@@ -73,6 +73,8 @@ export function createReconnectHealing(
     const chat = root.stores.chat.getState();
     const active = activeChat(chat);
     if (!chat.activeSessionId) return;
+    // Speech alone has no session to replay, and asking for one reads its newest page again.
+    if (active.messages.length === 0 && chat.historyOwners[chat.activeSessionId]) return;
     resyncSessionId = chat.activeSessionId;
     if (!active.isStreaming) {
       // Not mid-stream: replay right away.
