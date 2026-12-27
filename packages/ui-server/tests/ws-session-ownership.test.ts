@@ -629,6 +629,14 @@ test("another account's deletion of a pending follow-up is answered as for an un
     running.queue.map((entry) => entry.followUpId),
     "FOREIGN_DELETION_LEAVES_THE_FOLLOW_UP",
   ).toEqual([followUpId]);
+  expect(
+    await penelope.answer(
+      { type: "follow_up_move", sessionId: SESSION, followUpId: followUpId!, to: "first" },
+      (frames) => frames.length > 0,
+      "PENELOPE's move",
+    ),
+    "PENELOPE_MOVE_ANSWERED_AS_UNKNOWN",
+  ).toEqual([{ ...refused(SESSION)[0]!, action: "move" }]);
   await ship.flush();
   await home.flush();
   expect([ship.frames.length, home.frames.length], "OWNERS_SEE_NOTHING_OF_IT").toEqual(

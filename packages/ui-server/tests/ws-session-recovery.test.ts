@@ -506,32 +506,36 @@ describe("latest accepted work", () => {
   });
 });
 
-describe("a pending follow-up deleted before it ran (#6568)", () => {
-  /** A finished turn and a second one running, on one chat. */
-  async function voyage() {
-    const w = world();
-    await w.chat("Count the crew");
-    (await w.turn(0)).finish();
-    await w.idle();
-    const sid = w.turns[0]!.sessionId;
-    await w.chat("Ready the oars", { sessionId: sid, requestId: "req-oars" });
-    const oars = await w.turn(1);
-    const queue = (requestId: string) =>
-      w.chat(`Queued ${requestId}`, { sessionId: sid, requestId });
-    const slot = () =>
-      w.host.coordinator.startingBySession.get(sid) ?? w.host.coordinator.bySession.get(sid)!;
-    const withdraw = async (requestId: string) => {
-      const entry = slot().queue.find((queued) => queued.requestId === requestId);
-      await w.send({
-        type: "follow_up_withdraw",
-        sessionId: sid,
-        followUpId: entry!.followUpId!,
-      });
-      expect(slot().queue).not.toContain(entry);
-    };
-    return { w, sid, oars, queue, slot, withdraw };
-  }
+/** A finished turn and a second one running, on one chat. */
+async function voyage() {
+  const w = world();
+  await w.chat("Count the crew");
+  (await w.turn(0)).finish();
+  await w.idle();
+  const sid = w.turns[0]!.sessionId;
+  await w.chat("Ready the oars", { sessionId: sid, requestId: "req-oars" });
+  const oars = await w.turn(1);
+  const queue = (requestId: string) => w.chat(`Queued ${requestId}`, { sessionId: sid, requestId });
+  const slot = () =>
+    w.host.coordinator.startingBySession.get(sid) ?? w.host.coordinator.bySession.get(sid)!;
+  const withdraw = async (requestId: string) => {
+    const entry = slot().queue.find((queued) => queued.requestId === requestId);
+    await w.send({
+      type: "follow_up_withdraw",
+      sessionId: sid,
+      followUpId: entry!.followUpId!,
+    });
+    expect(slot().queue).not.toContain(entry);
+  };
+  const move = async (requestId: string, to: "first" | "last") => {
+    const entry = slot().queue.find((queued) => queued.requestId === requestId)!;
+    await w.send({ type: "follow_up_move", sessionId: sid, followUpId: entry.followUpId!, to });
+    expect(slot().queue.at(to === "first" ? 0 : -1)).toBe(entry);
+  };
+  return { w, sid, oars, queue, slot, withdraw, move };
+}
 
+describe("a pending follow-up deleted before it ran (#6568)", () => {
   test("the running turn is the latest request again, and then its own outcome is", async () => {
     const { w, sid, oars, queue, withdraw } = await voyage();
     const running = (await w.recover(sid)).latest;
@@ -729,6 +733,64 @@ describe("a pending follow-up deleted before it ran (#6568)", () => {
       outcome: "success",
     });
     expect(w.turns).toHaveLength(3);
+  });
+});
+
+describe("a pending follow-up moved to another place in the queue (#6569)", () => {
+  test("the one that now runs last is the latest request, so the chat is not done while it waits", async () => {
+    const { w, sid, oars, queue, move } = await voyage();
+    await queue("req-sirens");
+    await queue("req-scylla");
+    const before = await w.recover(sid);
+    expect(before.latest).toMatchObject({ requestId: "req-scylla", state: "queued" });
+
+    await move("req-scylla", "first");
+    const after = await w.recover(sid);
+    expect(after.revision).toBeGreaterThan(before.revision!);
+    expect(after.latest).toMatchObject({ requestId: "req-sirens", state: "queued" });
+
+    oars.finish();
+    const scylla = await w.turn(2);
+    expect((await w.recover(sid)).latest).toMatchObject({
+      requestId: "req-sirens",
+      state: "queued",
+    });
+    scylla.finish();
+    const sirens = await w.turn(3);
+    const running = (await w.recover(sid)).latest;
+    expect(running).toMatchObject({ requestId: "req-sirens", state: "running" });
+    sirens.finish();
+    await w.idle();
+    expect((await w.recover(sid)).latest).toMatchObject({
+      requestId: "req-sirens",
+      turnId: running.turnId,
+      state: "terminal",
+      outcome: "success",
+    });
+  });
+
+  test("a move that leaves the last one last changes nothing about the latest", async () => {
+    const { w, sid, queue, move } = await voyage();
+    await queue("req-sirens");
+    await queue("req-scylla");
+    await queue("req-charybdis");
+    const before = await w.recover(sid);
+    await move("req-scylla", "first");
+    expect(await w.recover(sid)).toEqual(before);
+  });
+
+  test("a catalog that cannot be read costs the latest request, not the move", async () => {
+    const { w, sid, queue, slot, move } = await voyage();
+    await queue("req-sirens");
+    await queue("req-scylla");
+    const read = w.host.catalog.getStoredBackendId;
+    w.host.catalog.getStoredBackendId = () => {
+      throw new Error("the catalog is locked");
+    };
+    await move("req-sirens", "last");
+    w.host.catalog.getStoredBackendId = read;
+    expect(slot().queue.map((entry) => entry.requestId)).toEqual(["req-scylla", "req-sirens"]);
+    expect((await w.recover(sid)).latest).toMatchObject({ requestId: null, state: "unknown" });
   });
 });
 

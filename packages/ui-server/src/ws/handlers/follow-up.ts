@@ -6,7 +6,7 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { MAX_PROMPT_CHARS } from "@schlessera/brain-ui-sdk/schemas";
 import { QUEUE_MAX_BYTES } from "../limits.js";
-import { acceptAfterWithdrawal } from "../recovery.js";
+import { acceptQueueEnd } from "../recovery.js";
 import { mayActOnSession } from "../session-recovery.js";
 import { followUpEditable, queuedBytes, queuedFollowUpBytes } from "../turns.js";
 import type { ClientMessageHandler, HandlerContext } from "./context.js";
@@ -19,6 +19,7 @@ const REFUSALS: Record<FollowUpRefusalCode, string> = {
   empty: "A message needs some text. Delete the follow-up if you no longer want it.",
   too_long: `A message can have at most ${MAX_PROMPT_CHARS.toLocaleString("en-US")} characters.`,
   queue_full: "This session's queue has no room for a text this long.",
+  anchor_gone: "The follow-up it was to go before is no longer pending.",
 };
 
 /** What every change to a pending follow-up names. */
@@ -74,7 +75,29 @@ export const handleFollowUpWithdraw: ClientMessageHandler<"follow_up_withdraw"> 
   host.coordinator.queueChanged(sessionId, {
     dropped: { entries: [entry], reason: FOLLOW_UP_WITHDRAWN_REASON },
   });
-  acceptAfterWithdrawal(host, sessionId, entry.revision);
+  acceptQueueEnd(host, sessionId, entry.revision);
+};
+
+/**
+ * Run one pending follow-up at another place in the queue (#6569). The queue is
+ * the run order, so nothing else about it changes: not an edit that holds it,
+ * and not what runs now. An unmoved one is reported as well, since a client
+ * that showed the move early waits for the answer.
+ */
+export const handleFollowUpMove: ClientMessageHandler<"follow_up_move"> = (ctx, msg) => {
+  if (!offered(ctx)) return;
+  const { host } = ctx;
+  const { sessionId } = msg;
+  const moved = mayAct(ctx, sessionId)
+    ? host.coordinator.moveFollowUp(sessionId, msg.followUpId, msg.to)
+    : { refused: "not_pending" as const };
+  if ("refused" in moved) {
+    refuse(ctx, msg, "move", moved.refused);
+    return;
+  }
+  const { entry, last, queue } = moved;
+  host.coordinator.queueChanged(sessionId, { moved: entry });
+  if (queue.at(-1) !== last) acceptQueueEnd(host, sessionId, last.revision);
 };
 
 /** The follow-up an edit names, or a refusal sent and nothing. */

@@ -153,7 +153,7 @@ export function registerSessionSlot(
 /**
  * The slot's first request, as a queue entry whose lease settles its work.
  * Its revision is the start's, which can be newer than the one it was sent
- * with (`acceptAfterWithdrawal`).
+ * with (`acceptQueueEnd`).
  */
 export function firstRequest(
   initial: RunSessionInput,

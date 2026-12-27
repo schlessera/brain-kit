@@ -64,22 +64,23 @@ export function acceptRequest(
 }
 
 /**
- * A request left its session's queue before it ran, by its owner's choice
- * (#6568). If it was the session's latest accepted one, the newest one the
- * session still holds, or the last one it ran, is recorded again at a fresh
- * revision, so recovery answers for work that exists rather than `unknown` for
- * a message nobody waits for. Nothing else about that request changes, and the
+ * A request is not the last one its session will run any more, by its owner's
+ * choice: it was deleted from the queue (#6568), or another one was moved behind
+ * it (#6569). If it was the session's latest accepted one, the one that now runs
+ * last, or the last one that ran, is recorded again at a fresh revision. So
+ * recovery answers for work that exists, and never calls the session's work done
+ * while some of it still waits. Nothing else about that request changes, and the
  * order of the rest stands.
  *
- * `revision` is the withdrawn request's own. A place in the queue does not say
+ * `revision` is the first request's own. A place in the queue does not say
  * which was accepted last: a newer one may have been dropped for its sender's
  * revocation, and its lost outcome stays what recovery answers for. The same
  * holds for one the catalog could not record: the session stays unordered.
  *
- * The request is gone and reported by now, so a failed read costs only this
+ * The change is made and reported by now, so a failed read costs only this
  * session's ordering evidence, until its next acceptance is recorded.
  */
-export function acceptAfterWithdrawal(
+export function acceptQueueEnd(
   host: WsHost,
   sessionId: string,
   revision: number | undefined,
@@ -91,12 +92,12 @@ export function acceptAfterWithdrawal(
       host.catalog.latestWork?.(sessionId)?.revision !== revision
     )
       return;
-    acceptNewestHeld(host, sessionId);
+    acceptLastHeld(host, sessionId);
   } catch (error) {
     host.coordinator.setSessionOrdered(sessionId, false);
     host.log.emit({
       severityText: "WARN",
-      body: "the chat's latest request is unknown after a follow-up was deleted; its catalog could not be read",
+      body: "the chat's latest request is unknown after its queue was changed; its catalog could not be read",
       attributes: {
         "session.id": sessionId,
         "error.class": error instanceof Error ? error.name : "unknown",
@@ -105,8 +106,8 @@ export function acceptAfterWithdrawal(
   }
 }
 
-/** Accept again the newest request the session holds, or the last one it ran. */
-function acceptNewestHeld(host: WsHost, sessionId: string): void {
+/** Accept again the request the session will run last, or the last one it ran. */
+function acceptLastHeld(host: WsHost, sessionId: string): void {
   const { coordinator, catalog } = host;
   const accept = (requestId: string | undefined) =>
     acceptRequest(host, sessionId, requestId, catalog.getStoredBackendId(sessionId));
@@ -195,9 +196,9 @@ function latestOf(
   live: LiveRequest[],
 ): SessionRecoveryLatest {
   // Ordering evidence is missing: the newest acceptance was not recorded, or
-  // the newest live request carries no revision. Nothing older may stand in
-  // for it. (Live requests are listed oldest first, in the order the slot
-  // runs them, so an older one without a revision is older than the latest.)
+  // the last live request carries no revision. Nothing older may stand in for
+  // it. (Live requests are listed in the order the slot runs them, and the last
+  // of them is the latest acceptance, also after a move (`acceptQueueEnd`).)
   if (
     host.coordinator.unorderedSessions.has(sessionId) ||
     (live.length > 0 && live.at(-1)!.revision === undefined)

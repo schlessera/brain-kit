@@ -1419,6 +1419,7 @@ export class WsHost {
       ...(change.edited
         ? { edited: { id: change.edited.entry.followUpId ?? "", editId: change.edited.editId } }
         : {}),
+      ...(change.moved?.followUpId ? { moved: { id: change.moved.followUpId } } : {}),
       // How long, not until when: the client's clock is not this one.
       ...(waiting ? { waiting: { id: waiting.id, remainingMs: waiting.until - now } } : {}),
     };
