@@ -12,38 +12,76 @@
  * the `BrowserCommands` augmentation in `link-card.visual.tsx`.
  */
 /// <reference types="@vitest/browser-playwright" />
-import type { BrowserCommand } from "vitest/node";
+import type { BrowserCommand, BrowserCommandContext } from "vitest/node";
+import { until } from "../../../../tests/helpers/until";
 
-const logs = new WeakMap<object, string[]>();
+type Page = BrowserCommandContext["page"];
+type Request = Awaited<ReturnType<Page["waitForRequest"]>>;
+
+interface RequestLog {
+  urls: string[];
+  /** Asked for and not yet answered in full. */
+  open: Set<Request>;
+  /** When a request last started or ended. */
+  changed: number;
+}
+
+const logs = new WeakMap<object, RequestLog>();
+
+const QUIET_MS = 500;
+
+/**
+ * Waits until no request has started, ended or been open for {@link QUIET_MS}.
+ * Playwright's own page-wide `networkidle` cannot say this: a frame that was
+ * idle once and then asked for something more is never idle again there, and
+ * the wait for it does not end (#6576).
+ */
+const quiet = (log: RequestLog) =>
+  until(
+    () => log.open.size === 0 && performance.now() - log.changed >= QUIET_MS,
+    () => `a quiet page; still open: ${[...log.open].map((request) => request.url()).join(" ")}`,
+    10_000,
+  );
 
 /** Starts (or restarts) recording this page's requests. */
 export const startRequestLog: BrowserCommand<[]> = async (ctx) => {
   const page = ctx.page;
   const existing = logs.get(page);
   if (existing) {
-    existing.length = 0;
+    existing.urls.length = 0;
+    existing.open.clear();
     return;
   }
-  const log: string[] = [];
+  const log: RequestLog = { urls: [], open: new Set(), changed: performance.now() };
   logs.set(page, log);
   // The whole browser context, not the one page: opening a link in a new tab
   // is a new page, and its request is the navigation this exists to catch.
-  page.context().on("request", (request) => log.push(request.url()));
+  const context = page.context();
+  context.on("request", (request) => {
+    log.urls.push(request.url());
+    log.open.add(request);
+    log.changed = performance.now();
+  });
+  const ended = (request: Request) => {
+    log.open.delete(request);
+    log.changed = performance.now();
+  };
+  context.on("requestfinished", ended);
+  context.on("requestfailed", ended);
 };
 
 /**
  * Every request URL recorded since `startRequestLog`.
- * `settle` opens a fresh, empty child document and waits for its native network
- * idle, then checks the page's already-reached idle state. A fresh navigation is
- * essential: a previously reached load state can return immediately. The child
- * fetches a fresh same-origin URL; every request still reaches real Vite.
- * The bound is request ordering and at least 500 ms of probe-frame quiet;
- * the page check does not re-wait child frames that are already idle.
+ * `settle` first opens a fresh, empty child document, which fetches a fresh
+ * same-origin URL, and then waits for {@link quiet}. A request the page had
+ * asked for by then was asked for before the child's, so it is in the log;
+ * every request still reaches real Vite.
  */
 export const requestLog: BrowserCommand<[options?: { settle: boolean }], string[]> = async (
   ctx,
   options,
 ) => {
+  const log = logs.get(ctx.page);
   if (options?.settle) {
     const url = new URL(ctx.page.url());
     url.searchParams.set("request-log-boundary", crypto.randomUUID());
@@ -66,12 +104,11 @@ export const requestLog: BrowserCommand<[options?: { settle: boolean }], string[
         { id, probeUrl },
       );
       const frame = await attached;
-      await frame.waitForURL("about:srcdoc", { waitUntil: "networkidle" });
       await frame.waitForFunction(() => document.documentElement.dataset.complete === "true");
-      await ctx.page.waitForLoadState("networkidle");
+      if (log) await quiet(log);
     } finally {
       await ctx.page.evaluate((id) => document.getElementById(id)?.remove(), id);
     }
   }
-  return [...(logs.get(ctx.page) ?? [])];
+  return [...(log?.urls ?? [])];
 };

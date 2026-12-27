@@ -134,6 +134,13 @@ test("pack chunk is requested only when its matching fence first appears", async
     .poll(() => host.querySelector("figure")?.getAttribute("data-renderer-theme"))
     .toBe("dark");
 });
+test("the request log settles again on a page that was quiet and then asked for something", async () => {
+  await commands.startRequestLog();
+  await commands.requestLog({ settle: true });
+  const later = `${location.origin}/?asked-after-quiet`;
+  await (await fetch(later)).arrayBuffer();
+  expect(await commands.requestLog({ settle: true })).toContain(later);
+});
 for (const theme of ["light", "dark"] as const)
   test(`${theme}: throwing block falls back locally, sibling renders and axe passes`, async () => {
     register();
