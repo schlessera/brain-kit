@@ -119,31 +119,36 @@ function emptyResume() {
   return { root, socket };
 }
 
-test("a chat that shows network use but no messages asks again on a reconnect (#6570)", () => {
-  globalThis.WebSocket = Socket as unknown as typeof WebSocket;
-  const root = createBrainUiRoot({
-    storage: null,
-    config: { backendUrl: "https://ithaca-harbour.example" },
+for (const shows of ["network use", "nothing"] as const) {
+  test(`a chat without messages that shows ${shows} asks again on a reconnect (#6570)`, () => {
+    globalThis.WebSocket = Socket as unknown as typeof WebSocket;
+    const root = createBrainUiRoot({
+      storage: null,
+      config: { backendUrl: "https://ithaca-harbour.example" },
+    });
+    roots.push(root);
+    root.connection.connect();
+    const socket = Socket.instances.at(-1)!;
+    socket.open();
+    root.stores.chat.getState().setActiveSession("s1");
+    socket.deliver({ type: "session_history", sessionId: "s1", messages: [] });
+    if (shows === "network use")
+      socket.deliver({
+        type: "network_turns",
+        sessionId: "s1",
+        turns: [
+          { turnId: "turn-1", sites: [{ host: "ithaca.example", session: 2 }], exceptions: [] },
+        ],
+      });
+    socket.deliver({ type: "status", sessionId: "s1", status: "idle" });
+    expect(buffer(root).messages).toEqual([]);
+    // Another device's turn may have used the network meanwhile.
+    const asked = reconnect(root, socket, true).frames();
+    expect(asked.filter((frame) => frame.type === "session_resume")).toEqual([
+      { type: "session_resume", sessionId: "s1" },
+    ]);
   });
-  roots.push(root);
-  root.connection.connect();
-  const socket = Socket.instances.at(-1)!;
-  socket.open();
-  root.stores.chat.getState().setActiveSession("s1");
-  socket.deliver({ type: "session_history", sessionId: "s1", messages: [] });
-  socket.deliver({
-    type: "network_turns",
-    sessionId: "s1",
-    turns: [{ turnId: "turn-1", sites: [{ host: "ithaca.example", session: 2 }], exceptions: [] }],
-  });
-  socket.deliver({ type: "status", sessionId: "s1", status: "idle" });
-  expect(buffer(root).messages).toEqual([]);
-  // Another device's turn may have added to the count meanwhile.
-  const asked = reconnect(root, socket, true).frames();
-  expect(asked.filter((frame) => frame.type === "session_resume")).toEqual([
-    { type: "session_resume", sessionId: "s1" },
-  ]);
-});
+}
 
 describe("a reconnect while the turn in view runs", () => {
   for (const closure of ["answered", "ended", "revoked"] as const) {
