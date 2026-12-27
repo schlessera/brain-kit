@@ -3250,6 +3250,7 @@ signatures (every public export and the types it is made of)
         tone?: "mute" | "danger" | "overlay";
         size?: "md" | "sm";
         disabled?: boolean;
+        busy?: boolean;
         expanded?: boolean;
         haspopup?: "menu" | "dialog";
         controls?: string;
@@ -3998,6 +3999,7 @@ signatures (every public export and the types it is made of)
         id: string;
         text: string;
         label?: string;
+        busy?: "sending" | "deleting";
     }
   PendingFollowUps (packages/ui-kit/src/chrome/PendingFollowUps.tsx)
     export function PendingFollowUps(p: PendingFollowUpsProps): import("react").JSX.Element | null;
@@ -4007,6 +4009,9 @@ signatures (every public export and the types it is made of)
         keyboardOpen?: boolean;
         announcement?: string;
         announcementKey?: number | string;
+        onDelete?: (id: string) => void;
+        notice?: string;
+        onNoticeDismiss?: () => void;
     }
   Person (packages/ui-kit/src/google/CalendarEvent.tsx)
     type Person = {

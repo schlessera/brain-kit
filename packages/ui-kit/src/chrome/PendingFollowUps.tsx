@@ -1,4 +1,12 @@
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { createPortal } from "react-dom";
 import type {
   CSSProperties,
@@ -12,7 +20,9 @@ import type {
 import { edgeFor, focusEdge, focusSibling, useRoving } from "../internal/roving.js";
 import { useStripFocus, useStripSheet } from "../internal/strip-sheet.js";
 import { SheetDialog } from "../internal/sheet-dialog.js";
+import { InlineToast } from "../conversation/InlineToast.js";
 import { Icon } from "../primitives/Icon.js";
+import { IconButton } from "../primitives/IconButton.js";
 import { ListRow } from "../rows/ListRow.js";
 import { accent, color } from "../var-tokens.js";
 
@@ -26,6 +36,11 @@ export interface PendingFollowUp {
   id: string;
   text: string;
   label?: string;
+  /**
+   * What is still under way for it, so it cannot be deleted right now:
+   * `sending` until the host has it, `deleting` until the host answers.
+   */
+  busy?: "sending" | "deleting";
 }
 
 export interface PendingFollowUpsProps {
@@ -40,6 +55,15 @@ export interface PendingFollowUpsProps {
    */
   announcement?: string;
   announcementKey?: number | string;
+  /**
+   * Ask to delete one follow-up (#6568). It stays listed until the caller
+   * takes it out of `followUps`. Without it the list is read-only.
+   */
+  onDelete?: (id: string) => void;
+  /** Why the last deletion was refused, shown above the open list. */
+  notice?: string;
+  /** The reader is done with `notice`: they dismissed it, or the list that showed it. */
+  onNoticeDismiss?: () => void;
 }
 
 /** A label that is the start of the prompt: its first few words. */
@@ -49,6 +73,8 @@ export function followUpLabel(text: string, words: number = 5): string {
   const head = all.slice(0, words).join(" ");
   return all.length > words ? `${head}…` : head;
 }
+
+const BUSY_WORDS = { sending: "Sending…", deleting: "Deleting…" } as const;
 
 const labelOf = (f: PendingFollowUp) => f.label?.trim() || followUpLabel(f.text);
 
@@ -77,11 +103,21 @@ const isServer = () => false;
  * - **`keyboardOpen`** collapses the half to one 44px summary, `◷ 2 pending`
  *   (a single one reads `1 pending`), which opens the same sheet.
  *
+ * **Deleting** (`onDelete`, #6568). Each row of the sheet then carries a 44px
+ * delete control named for its follow-up, and activating any pill opens the
+ * sheet at that follow-up, so one or two can be deleted as well as many. The
+ * row stays until the caller removes it and says `Deleting…` meanwhile. Focus
+ * then goes to the row that takes its place, never to that row's own delete
+ * control, so a repeated key deletes nothing more. A refusal is the caller's
+ * `notice`, above the list.
+ *
  * **A pill's full text** is a popover above it, at most 280px wide and never
  * wider than its half, selectable, `ink` on `raised`. With a pointer it opens
  * on hover or keyboard focus and closes on leave or blur; on touch a tap opens
  * it, and another tap, a tap outside or Esc closes it; Enter or Space toggles
- * it. The text is always the pill's `aria-describedby`. It reveals content,
+ * it. With `onDelete`, a tap, a click, Enter and Space open the sheet instead,
+ * which shows the same text; the focus it gives back on closing opens no
+ * popover. The text is always the pill's `aria-describedby`. It reveals content,
  * never state, effect or cost, and nothing in it sends, cancels or navigates.
  *
  * **Keyboard.** One tab stop, `role="group"` named `Pending follow-ups`: arrows
@@ -91,6 +127,8 @@ const isServer = () => false;
  *
  * **Announcements** go through the group's own polite live region, portalled
  * to `<body>` so it outlives the row: the last pill leaving still announces.
+ * The open sheet is modal and silences everything outside it, so it carries a
+ * region of its own for what is announced while it is open.
  *
  * Nothing animates and nothing has a transition (D22's one ambient animation
  * is the filament).
@@ -102,9 +140,28 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
     group,
     item: ITEM,
   });
+  // The focus a closing sheet hands back reveals nothing: the sheet has just
+  // shown that text, and the popover would cover a notice above the row. The
+  // hook's effect above moves the focus before this one ends the return.
+  const returning = useRef(false);
+  const close = useCallback(() => {
+    returning.current = true;
+    dismiss();
+  }, [dismiss]);
+  useEffect(() => {
+    if (!sheet) returning.current = false;
+  }, [sheet]);
   const [reveal, setReveal] = useState<Reveal>(null);
   const pointer = useRef<string | null>(null);
   const base = useId();
+  const announced = String(p.announcementKey ?? p.announcement ?? "");
+  // The follow-up the sheet opens at, and what had been announced by then: a
+  // live region that is drawn with old words in it can read them again.
+  const [opened, setOpened] = useState<{ id: string | null; announced: string }>({
+    id: null,
+    announced: "",
+  });
+  const said = sheet !== null && announced !== opened.announced;
 
   const mode =
     total === 0 ? "none" : p.keyboardOpen ? "keyboard" : total <= 2 ? "pills" : "overflow";
@@ -117,9 +174,28 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
   // The last follow-up left while the sheet was open: close as a dismissal.
   const empty = total === 0;
   useEffect(() => {
-    if (!empty || !sheet) return;
-    dismiss();
-  }, [empty, sheet, dismiss]);
+    if (empty && sheet) close();
+  }, [empty, sheet, close]);
+
+  // A row that leaves takes its focus with it. This runs before the sheet
+  // re-seats lost focus on its first row.
+  const list = useRef<HTMLOListElement>(null);
+  const focused = useRef<{ id: string; index: number } | null>(null);
+  const ids = p.followUps.map((f) => f.id).join("\n");
+  useLayoutEffect(() => {
+    const was = focused.current;
+    const here = list.current;
+    if (!was || !here) return;
+    const index = ids.split("\n").indexOf(was.id);
+    if (index !== -1) {
+      was.index = index;
+      return;
+    }
+    focused.current = null;
+    if (here.closest("dialog")?.contains(document.activeElement)) return;
+    const rows = here.querySelectorAll<HTMLElement>("[data-pending-row]");
+    rows[Math.min(was.index, rows.length - 1)]?.focus();
+  }, [ids]);
 
   // A revealed follow-up that leaves takes its popover with it.
   const shownIds = (mode === "pills" ? p.followUps : p.followUps.slice(0, 1)).map((f) => f.id);
@@ -152,8 +228,10 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
   const live = mounted
     ? createPortal(
         <div className="bk-sr-only" aria-live="polite" data-pending-live="">
-          {p.announcement ? (
-            <span key={String(p.announcementKey ?? p.announcement)}>{p.announcement}</span>
+          {/* An emptied sheet takes its own region with it. This one was inert
+           * under it, so it gets the words once the sheet has gone. */}
+          {p.announcement && !(empty && sheet) ? (
+            <span key={announced}>{p.announcement}</span>
           ) : null}
         </div>,
         document.body,
@@ -185,9 +263,18 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
   }
 
   const holdFocus = (e: MouseEvent<HTMLButtonElement>) => e.preventDefault();
-  function openFromSummary(el: HTMLElement) {
+  /** The sheet opens at `id`, or at its first row. */
+  function opening(id: string | null) {
     setReveal(null);
+    setOpened({ id, announced });
+  }
+  function openFrom(el: HTMLElement | null, id: string | null = null) {
+    opening(id);
     setSheet({ returnTo: el, selection: null });
+  }
+  function dismissSheet() {
+    close();
+    if (p.notice) p.onNoticeDismiss?.();
   }
   let items: ReactElement[];
   if (mode === "keyboard") {
@@ -203,7 +290,10 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
         tabIndex={roving.tabIndexFor(0)}
         onFocus={() => roving.onItemFocus(0)}
         onMouseDown={holdFocus}
-        onClick={(e) => openFromKeyboardSummary(e.currentTarget)}
+        onClick={(e) => {
+          opening(null);
+          openFromKeyboardSummary(e.currentTarget);
+        }}
         style={{ "--hv-bg": color.raised } as CSSProperties}
       >
         <Icon icon="later" size={15} color={accent.neutral.ink} />
@@ -219,9 +309,14 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
       const label = labelOf(f);
       const textId = `${base}-text-${i}`;
       const open = reveal?.id === f.id;
-      const toggle = () => {
+      const activate = () => {
         const via = pointer.current;
         pointer.current = null;
+        if (p.onDelete) {
+          const wrap = group.current?.querySelector(`[data-follow-up="${CSS.escape(f.id)}"]`);
+          openFrom(wrap?.querySelector<HTMLElement>("[data-pill]") ?? null, f.id);
+          return;
+        }
         // A mouse already revealed it on hover; its click changes nothing.
         if (via === "mouse") return;
         setReveal(open ? null : { id: f.id, via: via ? "tap" : "focus" });
@@ -242,6 +337,7 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
               setReveal((r) => (r?.id === f.id && r.via === "hover" ? null : r));
           }}
           onFocus={(e: FocusEvent<HTMLDivElement>) => {
+            if (returning.current) return;
             // Keyboard focus reveals; the focus a tap brings does not, or the
             // tap's own toggle would close what the focus opened.
             if ((e.target as HTMLElement).matches?.(":focus-visible"))
@@ -259,11 +355,11 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
             title={label}
             value="pending"
             valueTone="neutral"
-            name={`Pending follow-up ${i + 1} of ${total}: ${label}. Not yet received by the agent.`}
+            name={`Pending follow-up ${i + 1} of ${total}: ${label}. Not yet received by the agent.${p.onDelete ? " Open list." : ""}`}
             describedBy={textId}
             tabStop={roving.stop === i}
             onFocus={() => roving.onItemFocus(i)}
-            onClick={toggle}
+            onClick={activate}
           />
           <div id={textId} className="bk-follow-up-text" data-follow-up-text="" hidden={!open}>
             <div className="bk-follow-up-box">{f.text}</div>
@@ -284,7 +380,7 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
           aria-label={`${rest} pending follow-ups. Open list.`}
           tabIndex={roving.tabIndexFor(1)}
           onFocus={() => roving.onItemFocus(1)}
-          onClick={(e) => openFromSummary(e.currentTarget)}
+          onClick={(e) => openFrom(e.currentTarget)}
           style={{ "--hv-bg": color.raised } as CSSProperties}
         >
           <span className="bk-pill-text">
@@ -314,19 +410,60 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
           title="Pending follow-ups"
           subtitle="Not yet received by the agent."
           stops="[data-pending-row]"
-          itemsKey={p.followUps.map((f) => f.id).join("\n")}
-          onDismiss={dismiss}
+          // A dismissed notice takes focus with it, as a row does.
+          itemsKey={`${ids}\n${p.notice ?? ""}`}
+          onDismiss={dismissSheet}
           scrimAttr="data-pending-scrim"
           sheetAttr="data-pending-sheet"
           className="bk-pending-sheet"
         >
-          <ol className="bk-pending-list" aria-label="Pending follow-ups, in send order">
+          <div className="bk-sr-only" aria-live="polite" data-pending-sheet-live="">
+            {said && p.announcement ? <span key={announced}>{p.announcement}</span> : null}
+          </div>
+          {p.notice ? (
+            <div className="bk-pending-notice" data-pending-notice="">
+              <InlineToast
+                text={p.notice}
+                target=""
+                effect=""
+                tone="amber"
+                icon="attention"
+                undoLabel={p.onNoticeDismiss ? "Dismiss" : ""}
+                onUndo={p.onNoticeDismiss}
+                announce={false}
+              />
+            </div>
+          ) : null}
+          <ol ref={list} className="bk-pending-list" aria-label="Pending follow-ups, in send order">
             {p.followUps.map((f, i) => (
-              <li key={f.id} className="bk-pending-row" data-pending-row="" tabIndex={0}>
-                <span className="bk-pending-count">
-                  {i + 1} of {total}
+              <li
+                key={f.id}
+                className="bk-pending-row"
+                data-pending-row=""
+                data-busy={p.onDelete ? f.busy : undefined}
+                data-autofocus={
+                  f.id === opened.id || (opened.id === null && i === 0) ? "" : undefined
+                }
+                tabIndex={0}
+                onFocus={() => {
+                  focused.current = { id: f.id, index: i };
+                }}
+              >
+                <span className="bk-pending-words">
+                  <span className="bk-pending-count">
+                    {i + 1} of {total}
+                    {p.onDelete && f.busy ? ` · ${BUSY_WORDS[f.busy]}` : ""}
+                  </span>
+                  <span className="bk-pending-full">{f.text}</span>
                 </span>
-                <span className="bk-pending-full">{f.text}</span>
+                {p.onDelete ? (
+                  <IconButton
+                    icon="trash"
+                    name={`Delete pending follow-up ${i + 1} of ${total}: ${labelOf(f)}`}
+                    busy={f.busy !== undefined}
+                    onClick={() => p.onDelete?.(f.id)}
+                  />
+                ) : null}
               </li>
             ))}
           </ol>

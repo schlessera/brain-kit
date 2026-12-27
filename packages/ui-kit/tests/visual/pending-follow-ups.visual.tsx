@@ -63,6 +63,7 @@ async function mount(opts: {
   working: number;
   followUps: PendingFollowUp[];
   keyboardOpen?: boolean;
+  onDelete?: (id: string) => void;
 }) {
   const height = 700;
   await page.viewport(opts.width, height);
@@ -107,7 +108,11 @@ async function mount(opts: {
                 />
               }
               right={
-                <PendingFollowUps followUps={opts.followUps} keyboardOpen={opts.keyboardOpen} />
+                <PendingFollowUps
+                  followUps={opts.followUps}
+                  keyboardOpen={opts.keyboardOpen}
+                  onDelete={opts.onDelete}
+                />
               }
             />
           </div>
@@ -245,6 +250,61 @@ for (const width of [320, 900]) {
       await commands.rankTouch("touchEnd", []);
       await expect.poll(() => text!.hidden, { message: "a tap outside closes" }).toBe(true);
     }
+  });
+}
+
+// #6568: with deletion offered the pill opens its list, where the text is too.
+for (const width of [320, 900]) {
+  test(`with deletion offered, a pill opens the list at its follow-up: ${width}`, async () => {
+    const mode = pointerScene();
+    const deleted: string[] = [];
+    const press = async (el: HTMLElement) => {
+      if (mode === "fine") return userEvent.click(el);
+      const r = rect(el);
+      await commands.rankTouch("touchStart", [{ x: r.left + 20, y: r.top + 20 }]);
+      await commands.rankTouch("touchEnd", []);
+    };
+    const m = await mount({
+      width,
+      theme: "dark",
+      working: 2,
+      followUps: [longFollowUp, pendingFollowUps[1]!],
+      onDelete: (id) => deleted.push(id),
+    });
+    const sheet = () => document.body.querySelector<HTMLElement>("[data-pending-sheet]");
+    // The lower pill: the upper one's text, open on hover, never covers it.
+    await press(pendingItems()[1]!);
+    await expect.poll(sheet).not.toBeNull();
+    const rows = [...sheet()!.querySelectorAll<HTMLElement>("[data-pending-row]")];
+    await expect
+      .poll(() => document.activeElement, { message: "at the pill's own follow-up" })
+      .toBe(rows[1]!);
+    for (const row of rows) {
+      const control = row.querySelector<HTMLElement>("button")!;
+      const r = rect(control);
+      expect([r.width, r.height], "a 44px target").toEqual([44, 44]);
+      expect(r.right, "inside the row").toBeLessThanOrEqual(rect(row).right);
+      expect(
+        rect(row.querySelector(".bk-pending-full")!).right,
+        "the words stop before it",
+      ).toBeLessThanOrEqual(r.left);
+    }
+    expect(sheet()!.scrollWidth, "nothing runs off sideways").toBeLessThanOrEqual(
+      sheet()!.clientWidth,
+    );
+    await press(rows[1]!.querySelector<HTMLElement>("button")!);
+    expect(deleted).toEqual([pendingFollowUps[1]!.id]);
+
+    await commands.parkPointer();
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(sheet).toBeNull();
+    await expect
+      .poll(() => m.right.contains(document.activeElement), { message: "focus is back" })
+      .toBe(true);
+    expect(
+      popovers().map((text) => text.hidden),
+      "and covers nothing with text the list has just shown",
+    ).toEqual([true, true]);
   });
 }
 
