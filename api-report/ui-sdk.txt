@@ -1848,6 +1848,7 @@ export "./internal" (./src/internal.ts)
   type WorkerStateLimits
   acquireHostCredentialExclusion
   activityBackendMcpInitSchema
+  addNetworkTurnTally
   applyClassification
   archivesDocument
   at

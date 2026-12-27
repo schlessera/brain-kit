@@ -15,7 +15,7 @@ const MAX_HOST_CHARS = 255;
 function countAllowed<T extends NetworkAllowedCounts>(
   counts: T,
   by: keyof NetworkAllowedCounts,
-  delta: 1 | -1,
+  delta: number,
 ): T {
   const next = { ...counts };
   const value = (next[by] ?? 0) + delta;
@@ -34,14 +34,14 @@ function replaced<T>(list: readonly T[], index: number, next: T | null): T[] {
 }
 
 /**
- * `tally` with one more (or, with `delta` -1, one fewer) settled request.
+ * `tally` with `delta` more (or, below zero, fewer) of one settled request.
  * Sites and exceptions keep the order they were first seen in. Hosts beyond
  * the limit are still counted, just not named.
  */
 export function countNetworkTurnEntry(
   tally: NetworkTurnTally,
   entry: NetworkTurnEntry,
-  delta: 1 | -1 = 1,
+  delta = 1,
 ): NetworkTurnTally {
   const host = entry.host && entry.host.length <= MAX_HOST_CHARS ? entry.host : undefined;
   if ("outcome" in entry) {
@@ -75,4 +75,26 @@ export function countNetworkTurnEntry(
   const { unreported, ...rest } = tally;
   const next = countAllowed(unreported ?? {}, entry.allowedBy, delta);
   return isEmpty(next) ? rest : { ...rest, unreported: next };
+}
+
+/** `tally` with every request `more` counts, as if they had settled one by one. */
+export function addNetworkTurnTally(
+  tally: NetworkTurnTally,
+  more: Pick<NetworkTurnTally, "sites" | "unreported" | "exceptions">,
+): NetworkTurnTally {
+  let sum = tally;
+  const allowed: Array<NetworkAllowedCounts & { host?: string }> = [
+    ...more.sites,
+    ...(more.unreported ? [more.unreported] : []),
+  ];
+  for (const { host, ...counts } of allowed)
+    for (const [by, count] of Object.entries(counts))
+      sum = countNetworkTurnEntry(
+        sum,
+        { allowedBy: by as keyof NetworkAllowedCounts, host },
+        count,
+      );
+  for (const { outcome, host, count } of more.exceptions)
+    sum = countNetworkTurnEntry(sum, { outcome, host }, count);
+  return sum;
 }

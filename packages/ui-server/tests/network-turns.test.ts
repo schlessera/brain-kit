@@ -207,6 +207,29 @@ describe("NetworkTurns", () => {
     });
   });
 
+  test("any number of late outcomes is held as one tally until the stored one can be read", async () => {
+    const h = harness();
+    h.turns.record(turn("t1"), { allowedBy: "session", host: "ithaca.example" });
+    h.turns.end("t1", "ithaca");
+    await settled();
+    h.state.unreadable = true;
+    for (let i = 0; i < 1_000; i++) {
+      h.turns.record(turn("t1"), { outcome: "expired", host: "troy.example" });
+      h.turns.record(turn("t1"), { allowedBy: "session", host: "ithaca.example" });
+      h.turns.record(turn("t1"), { allowedBy: "once" });
+    }
+    await settled();
+    h.state.unreadable = false;
+    expect(h.read()).toEqual([
+      {
+        turnId: "t1",
+        sites: [{ host: "ithaca.example", session: 1_001 }],
+        unreported: { once: 1_000 },
+        exceptions: [{ outcome: "expired", host: "troy.example", count: 1_000 }],
+      },
+    ]);
+  });
+
   test("counts that cannot be read are not reported as none", async () => {
     const h = harness();
     h.turns.record(turn("t1"), { allowedBy: "once" });
@@ -426,6 +449,28 @@ describe("network tallies through the host", () => {
       { ...sound, turnId: "mislabelled" },
       sound,
     ]);
+  });
+
+  test("a closed host stores what still ends, and tries nothing again", async () => {
+    const f = await ownershipFixture(cleanups);
+    const turns = f.host.networkTurns!;
+    const catalog = f.host.catalog as { recordNetworkTurn: unknown };
+    let writes = 0;
+    catalog.recordNetworkTurn = async () => (writes++, false);
+    jest.useFakeTimers();
+    const flushed = async () => {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    };
+    turns.record(turn("before"), { allowedBy: "session" });
+    await flushed();
+    expect(writes, "the write fails, and is due again in 30 s").toBe(1);
+    void f.host.close();
+    turns.record(turn("after"), { allowedBy: "session" });
+    await flushed();
+    expect(writes, "a turn that ends during shutdown gets its write").toBe(2);
+    jest.advanceTimersByTime(300_000);
+    await flushed();
+    expect(writes, "nothing is due any more").toBe(2);
   });
 
   test("a turn without network use stores and sends nothing", async () => {

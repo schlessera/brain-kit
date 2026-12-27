@@ -1,4 +1,8 @@
-import { countNetworkTurnEntry, type NetworkTurnEntry } from "@schlessera/brain-ui-sdk/internal";
+import {
+  addNetworkTurnTally,
+  countNetworkTurnEntry,
+  type NetworkTurnEntry,
+} from "@schlessera/brain-ui-sdk/internal";
 import type {
   NetworkApprovalScope,
   NetworkTurnTally,
@@ -51,11 +55,8 @@ export const keepsNetworkTurns = (
 
 interface TurnState {
   tally: NetworkTurnTally;
-  /**
-   * Requests that settled after their turn, until they join its stored tally.
-   * Null once `tally` holds the whole turn.
-   */
-  late: NetworkTurnEntry[] | null;
+  /** `tally` is only what settled after the turn, and has yet to join the stored one. */
+  late: boolean;
   sessionId: string | null;
   principalId: string | null;
   settled: boolean;
@@ -79,6 +80,7 @@ export class NetworkTurns {
   /** The turns that run now. A request of any other turn is late: its count starts from the stored one. */
   readonly #running = new Set<string>();
   #retry: ReturnType<typeof setTimeout> | null = null;
+  #closed = false;
 
   constructor(
     private readonly store: NetworkTurnStore,
@@ -94,8 +96,7 @@ export class NetworkTurns {
   record(turn: NetworkTurnRef, entry: NetworkTurnEntry): void {
     const state = this.#state(turn);
     state.sessionId = turn.sessionId ?? state.sessionId;
-    if (state.late) state.late.push(entry);
-    else state.tally = countNetworkTurnEntry(state.tally, entry);
+    state.tally = countNetworkTurnEntry(state.tally, entry);
     state.unsent = state.unstored = true;
     if (state.settled) this.#settle(state);
     else if (!state.timer) this.#tick(state);
@@ -134,7 +135,10 @@ export class NetworkTurns {
       const { turnId } = state.tally;
       if (this.#join(state)) turns.set(turnId, state.tally);
       // What the stored tally lacks is known here, though not what it says.
-      else turns.set(turnId, { ...(turns.get(turnId) ?? state.tally), incomplete: true });
+      else {
+        const known = turns.get(turnId) ?? { turnId, sites: [], exceptions: [] };
+        turns.set(turnId, { ...known, incomplete: true });
+      }
     }
     const frames: ServerNetworkTurns[] = [];
     let bytes = Infinity;
@@ -159,13 +163,20 @@ export class NetworkTurns {
       }
   }
 
+  /** The host stops: turns that still end store their last count once, and nothing is tried again. */
+  close(): void {
+    this.#closed = true;
+    if (this.#retry) clearTimeout(this.#retry);
+    this.#retry = null;
+  }
+
   #state(turn: NetworkTurnRef): TurnState {
     const existing = this.#turns.get(turn.turnId);
     if (existing) return existing;
     const settled = !this.#running.has(turn.turnId);
     const state: TurnState = {
       tally: { turnId: turn.turnId, sites: [], exceptions: [] },
-      late: settled ? [] : null,
+      late: settled,
       sessionId: turn.sessionId,
       principalId: turn.principalId,
       settled,
@@ -188,12 +199,12 @@ export class NetworkTurns {
     const rows = state.sessionId === null ? [] : this.store.readNetworkTurns(state.sessionId);
     if (!rows) return false;
     const row = rows.find(({ tally }) => tally.turnId === turnId);
-    const stored = row ? row.tally : state.tally;
-    state.tally = state.late.reduce(
-      (tally, entry) => countNetworkTurnEntry(tally, entry),
-      row && !row.settled ? { ...stored, incomplete: true as const } : stored,
-    );
-    state.late = null;
+    if (row)
+      state.tally = addNetworkTurnTally(
+        row.settled ? row.tally : { ...row.tally, incomplete: true },
+        state.tally,
+      );
+    state.late = false;
     return true;
   }
 
@@ -260,7 +271,7 @@ export class NetworkTurns {
     this.#turns.set(turnId, state);
     const held = this.#held();
     for (const old of held.slice(0, -MAX_HELD)) this.#turns.delete(old.tally.turnId);
-    if (this.#retry || !held.length) return;
+    if (this.#closed || this.#retry || !held.length) return;
     this.#retry = setTimeout(() => {
       this.#retry = null;
       const [next] = this.#held();

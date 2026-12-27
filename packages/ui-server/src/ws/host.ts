@@ -1495,6 +1495,7 @@ export class WsHost {
     this.safetyHistory?.close();
     this.scope?.close();
     this.inbox?.close();
+    this.networkTurns?.close();
     this.conversations?.closeAll();
     return this.dialogue.settledWithinBudget(true);
   }

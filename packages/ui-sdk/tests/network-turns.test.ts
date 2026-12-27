@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
+  addNetworkTurnTally,
   countNetworkTurnEntry,
   type NetworkTurnEntry,
-} from "@schlessera/brain-ui-sdk/internal/client";
+} from "@schlessera/brain-ui-sdk/internal";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import { NETWORK_TURN_MAX_HOSTS, type NetworkTurnTally } from "@schlessera/brain-ui-sdk/protocol";
 
@@ -90,6 +91,31 @@ describe("countNetworkTurnEntry", () => {
     expect(
       countNetworkTurnEntry(tally, { allowedBy: "session", host: hosts.at(-1)! }, -1).unreported,
     ).toEqual({ session: 2 });
+  });
+
+  test("two counts of one turn add up to one, in the order the first saw", () => {
+    const first: NetworkTurnEntry[] = [
+      { allowedBy: "session", host: "pylos.example" },
+      { allowedBy: "once" },
+      { outcome: "denied", host: "troy.example" },
+    ];
+    const later: NetworkTurnEntry[] = [
+      { outcome: "expired" },
+      { outcome: "denied", host: "troy.example" },
+      { outcome: "denied", host: "troy.example" },
+      { allowedBy: "rule", host: "ithaca.example" },
+      { allowedBy: "origin", host: "pylos.example" },
+      { allowedBy: "origin", host: "pylos.example" },
+      { allowedBy: "once" },
+    ];
+    expect(addNetworkTurnTally(count(first), count(later))).toEqual(
+      count([
+        ...first,
+        ...later.filter((entry) => entry.host === "pylos.example"),
+        ...later.filter((entry) => entry.host !== "pylos.example" && "allowedBy" in entry),
+        ...later.filter((entry) => "outcome" in entry),
+      ]),
+    );
   });
 
   test("the entry for counts the host cannot read names no turn, and is a valid frame", () => {
