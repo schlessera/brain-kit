@@ -5275,7 +5275,9 @@ server → { type: "network_turns", sessionId, turns: [
 
 What each turn's Network requests came to, for one line at the turn instead of
 one row per connection. The host counts every settled Network card and every
-connection a standing grant allowed.
+connection a standing grant allowed. An outward approval (`approveOutward`) is
+not counted: the chat shows it as a tool row with its own outcome, and its
+connection may already count by a Network card or a standing grant.
 
 - **`turns`** — each entry is that turn's whole tally and replaces any earlier
   one, so reading it again counts nothing twice. A turn without network use has

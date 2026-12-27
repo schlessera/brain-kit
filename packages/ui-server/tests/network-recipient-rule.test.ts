@@ -942,7 +942,7 @@ describe("a Network card saves its host as a standing recipient rule (#5687)", (
     }
   });
 
-  test("a turn's network counts include a card the saved rule settled in another chat, and outward cards (#6570)", async () => {
+  test("a turn's network counts include a card the saved rule settled in another chat, and count a connection that also needed an outward approval once (#6570)", async () => {
     const h = await openRuleHarness();
     const island = Bun.serve({ hostname: "127.0.0.2", port: 0, fetch: () => new Response("ok") });
     const outward = Bun.serve({ hostname: "127.0.0.4", port: 0, fetch: () => new Response("ok") });
@@ -962,6 +962,7 @@ describe("a Network card saves its host as a standing recipient rule (#5687)", (
       });
       await h.taint("turn-a", "chat-a");
       await h.taint("turn-b", "chat-b");
+      await h.taint("turn-c", "chat-c");
       await h.writer.idle();
 
       const url = new URL(`http://127.0.0.4:${outward.port}/`);
@@ -971,23 +972,22 @@ describe("a Network card saves its host as a standing recipient rule (#5687)", (
         await waitFor(() => h.cards().length > before, "a card");
         return { answer, card: h.cards().at(-1)! };
       };
-      const allowed = await ask(() => fetchViaProxy(c.egress.socketPath, url));
-      expect(allowed.card.network, "an outward card offers no scopes").toBeUndefined();
-      await handleToolApproval(h.ctx, {
-        type: "tool_approval",
-        toolUseId: allowed.card.toolUseId,
-        turnId: allowed.card.turnId,
-        channel: "card",
-      });
-      expect(await allowed.answer).toBe(200);
-      const refused = await ask(() => fetchViaProxy(c.egress.socketPath, url));
-      await handleNetworkRuleDeny(h, refused.card);
-      expect(await refused.answer).toBe(403);
-      expect(counts("chat-c"), "an outward card counts like any Network card").toEqual([
-        {
-          sites: [{ host: "127.0.0.4", unscoped: 1 }],
-          exceptions: [{ outcome: "denied", host: "127.0.0.4", count: 1 }],
-        },
+      const approve = (card: ReturnType<typeof h.cards>[number], networkScope?: "once") =>
+        handleToolApproval(h.ctx, {
+          type: "tool_approval",
+          toolUseId: card.toolUseId,
+          turnId: card.turnId,
+          ...(networkScope ? { networkScope } : {}),
+          channel: "card",
+        });
+      const tainted = await ask(() => fetchViaProxy(c.egress.socketPath, url));
+      expect(tainted.card.network, "the first card is for the untrusted input").toBeDefined();
+      const outwardCard = await ask(async () => approve(tainted.card, "once"));
+      expect(outwardCard.card.network, "the second is the outward approval").toBeUndefined();
+      await approve(outwardCard.card);
+      expect(await tainted.answer).toBe(200);
+      expect(counts("chat-c"), "two cards, one connection").toEqual([
+        { sites: [{ host: "127.0.0.4", once: 1 }], exceptions: [] },
       ]);
 
       const other = await ask(() => connectViaProxy(b.egress.socketPath, authority));

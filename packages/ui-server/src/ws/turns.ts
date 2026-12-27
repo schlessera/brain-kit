@@ -436,12 +436,16 @@ interface ToolResolutionRecord {
   withheld?: { reason: string };
 }
 
-/** What an outcome record says about a Network card's request (#6570); nothing for any other request. */
+/**
+ * What an outcome record says about a Network card's request (#6570); nothing for any other request.
+ * An outward approval (`approveOutward`) is another one, though it carries the same tool name: it has
+ * a row of its own in the chat, and its connection may already count by a card or a standing grant.
+ */
 export function networkOutcome(
   request: PermissionRequest,
   rule = false,
 ): Pick<ToolResolutionRecord, "network"> {
-  if (request.toolName !== "Network") return {};
+  if (request.toolName !== "Network" || !request.networkCard) return {};
   const host = request.network?.host ?? request.input.host;
   return {
     network: { ...(typeof host === "string" ? { host } : {}), ...(rule ? { rule: true } : {}) },
