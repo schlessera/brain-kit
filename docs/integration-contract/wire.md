@@ -5283,10 +5283,10 @@ connection a standing grant allowed.
 - **`sites`** — allowed connections by host, exactly as the host reported it,
   in order of first contact. Ports are not included and subdomains are not
   merged. The counts say what allowed them: the `session` (all-sites) grant, an
-  `origin` (one site) grant, one `once` answer, a standing `rule` the answer
-  saved ([#5687](#standing-recipient-rule-from-a-network-card-additive-0460-5687)),
-  or `unscoped` when none of these was recorded. "Allowed" is the host's
-  decision, not a request that succeeded.
+  `origin` (one site) grant, one `once` answer, a standing `rule`
+  ([#5687](#standing-recipient-rule-from-a-network-card-additive-0460-5687)) the
+  answer saved or that settled a waiting card, or `unscoped` when none of these
+  was recorded. "Allowed" is the host's decision, not a request that succeeded.
 - **`unreported`** — allowed connections that no entry of `sites` counts:
   no host was known, or the list already named 200 hosts
   (`NETWORK_TURN_MAX_HOSTS`). With 200 sites, a client says that it counts

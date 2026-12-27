@@ -880,7 +880,7 @@ export async function prepareTurnEgress(options: {
             currentClasses = nextClasses;
             currentRev = computeCardRevision(destination, nextProj, nextClasses);
             settledByRuleOrClear = true;
-            return { action: "settle_allowed", reason: "Allowed by rule" };
+            return { action: "settle_allowed", reason: "Allowed by rule", rule: true };
           }
         }
         const nextProj = currentProjection();

@@ -18013,6 +18013,7 @@ signatures (every public export and the types it is made of)
         } | {
             action: "settle_allowed";
             reason: string;
+            rule?: true;
         };
         revalidate(expectedRevision?: string): string | null;
         commitScope?(scope: import("../protocol.js").NetworkApprovalScope | undefined, principalId: string, stillClaimed?: () => boolean, rule?: import("../protocol.js").NetworkRuleConfirm): Promise<{

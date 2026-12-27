@@ -315,9 +315,9 @@ export const NETWORK_TURN_MAX_HOSTS = 200;
 
 /**
  * Allowed connections by what allowed them (#6570): the all-sites (`session`)
- * grant, a site (`origin`) grant, one `once` answer, a standing `rule` the
- * answer saved ("Always allow this host"), or `unscoped` when the host reported
- * none of these. Absent means none.
+ * grant, a site (`origin`) grant, one `once` answer, a standing `rule` ("Always
+ * allow this host") the answer saved or that settled a waiting card, or
+ * `unscoped` when the host reported none of these. Absent means none.
  */
 export interface NetworkAllowedCounts {
   session?: number;

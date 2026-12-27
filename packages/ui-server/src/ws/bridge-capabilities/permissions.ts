@@ -470,7 +470,13 @@ export function createPermissions(
             return;
           }
           if (action.action === "settle_allowed") {
-            coordinator.settleApprovalByGrant(req.toolUseId, undefined, action.reason);
+            coordinator.settleApprovalByGrant(
+              req.toolUseId,
+              undefined,
+              action.reason,
+              undefined,
+              action.rule,
+            );
             return;
           }
           coordinator.expireApproval(

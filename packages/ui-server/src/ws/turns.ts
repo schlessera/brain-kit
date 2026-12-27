@@ -427,8 +427,9 @@ interface ToolResolutionRecord {
   networkScope?: NetworkApprovalScope;
   grantedByGrant?: boolean;
   /**
-   * Present on a Network card's outcome: the host it asked for, and whether the
-   * answer saved a standing rule. Counted for its turn (#6570), never sent.
+   * Present on a Network card's outcome: the host it asked for, and whether a
+   * standing rule allowed it, saved by the answer or in force without one.
+   * Counted for its turn (#6570), never sent.
    */
   network?: { host?: string; rule?: true };
   /** A Google read card's allowing answer never left (#5604 item 9): only on `granted`, only ever added. */
@@ -440,7 +441,7 @@ export function networkOutcome(
   request: PermissionRequest,
   rule = false,
 ): Pick<ToolResolutionRecord, "network"> {
-  if (request.toolName !== "Network" || !request.networkCard) return {};
+  if (request.toolName !== "Network") return {};
   const host = request.network?.host ?? request.input.host;
   return {
     network: { ...(typeof host === "string" ? { host } : {}), ...(rule ? { rule: true } : {}) },
@@ -1351,6 +1352,7 @@ export class TurnCoordinator {
     scope: NetworkApprovalScope | undefined,
     reason: string,
     grantedClasses?: readonly string[],
+    rule = false,
   ): boolean {
     const p = this.#pendingApprovals.get(toolUseId);
     if (!p) return false;
@@ -1377,7 +1379,7 @@ export class TurnCoordinator {
       sessionId: p.turn.sessionId,
       ...(scope ? { networkScope: scope } : {}),
       grantedByGrant: true,
-      ...networkOutcome(p.request),
+      ...networkOutcome(p.request, rule),
       reason,
     });
     p.resolve({
