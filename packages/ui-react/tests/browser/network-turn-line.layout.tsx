@@ -33,7 +33,19 @@ const PARAGRAPH = "The harbour master answered before the evening tide, and the 
 const frame = () =>
   new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
 
-async function openChat(ctx: TestContext, width: number) {
+/** An earlier turn that used the network, and a prompt after it. */
+const HISTORY: object[] = [
+  { role: "user", content: "Which harbours can take the fleet?", toolCalls: [] },
+  {
+    role: "assistant",
+    turnId: EARLIER,
+    content: `Three can.\n\n${`${PARAGRAPH.repeat(4)}\n\n`.repeat(4)}`,
+    toolCalls: [],
+  },
+  { role: "user", content: "Before autumn?", toolCalls: [] },
+];
+
+async function openChat(ctx: TestContext, width: number, history = HISTORY) {
   const before = { width: innerWidth, height: innerHeight };
   const outer = await commands.formViewport(width, 800);
   await page.viewport(width, 800);
@@ -59,6 +71,7 @@ async function openChat(ctx: TestContext, width: number) {
   ctx.onTestFinished(async () => {
     flushSync(() => renderer.unmount());
     ui.dispose();
+    localStorage.removeItem("brain-ui:notice-client");
     net.restore();
     host.remove();
     style.remove();
@@ -72,16 +85,7 @@ async function openChat(ctx: TestContext, width: number) {
   socket.deliver({
     type: "session_history",
     sessionId: SESSION,
-    messages: [
-      { role: "user", content: "Which harbours can take the fleet?", toolCalls: [] },
-      {
-        role: "assistant",
-        turnId: EARLIER,
-        content: `Three can.\n\n${`${PARAGRAPH.repeat(4)}\n\n`.repeat(4)}`,
-        toolCalls: [],
-      },
-      { role: "user", content: "Before autumn?", toolCalls: [] },
-    ],
+    messages: history,
   });
   socket.deliver({ type: "status", sessionId: SESSION, status: "idle" });
   flushSync(() =>
@@ -431,4 +435,34 @@ test("320: connections no turn claims share one line under the transcript", asyn
   expect(line!.getBoundingClientRect().top).toBeGreaterThan(
     chat.row("Before autumn?").getBoundingClientRect().bottom - 1,
   );
+});
+
+test("320: a chat whose history came back empty still shows its network use", async (ctx) => {
+  const chat = await openChat(ctx, 320, []);
+  expect(chat.host.querySelector("[data-welcome]"), "nothing to read back").not.toBeNull();
+  chat.deliver({
+    type: "network_turns",
+    sessionId: SESSION,
+    turns: [
+      {
+        turnId: EARLIER,
+        sites: [{ host: "pylos.example", session: 2 }],
+        exceptions: [{ outcome: "denied", host: "troy.example", count: 1 }],
+      },
+    ],
+  });
+  await expect.poll(() => chat.lines().map(drawn)).toEqual(["No turn · 2 allowed 1 denied"]);
+  const box = button(chat.lines()[0]!).getBoundingClientRect();
+  const at = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+  expect(button(chat.lines()[0]!).contains(at), "nothing covers it").toBe(true);
+});
+
+test("320: counts the host could not read are said to be incomplete", async (ctx) => {
+  const chat = await openChat(ctx, 320);
+  chat.deliver({
+    type: "network_turns",
+    sessionId: SESSION,
+    turns: [{ turnId: "", sites: [], exceptions: [], incomplete: true }],
+  });
+  await expect.poll(() => chat.lines().map(drawn)).toEqual(["Network, no turn · count incomplete"]);
 });

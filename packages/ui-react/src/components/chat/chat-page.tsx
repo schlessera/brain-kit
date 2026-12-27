@@ -1871,6 +1871,12 @@ export function ChatPage() {
                       {unlinked && <MarkAsSeen onMark={markSeen} />}
                       <div className="px-4 md:px-6">
                         <div {...{ [READING_COLUMN_ATTR]: "" }} className="mx-auto max-w-3xl">
+                          {/* A session whose history came back empty still says what it did on the network. */}
+                          <UnplacedNetworkTurnsGate
+                            rows={networkRows}
+                            loading={rowsPending}
+                            scroll={networkTurnScroll}
+                          />
                           <OutgoingSnapshots />
                           <UnconfirmedSendsGate />
                         </div>
