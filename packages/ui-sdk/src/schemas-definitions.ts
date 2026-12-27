@@ -719,7 +719,8 @@ const NETWORK_TURN_MAX_EXCEPTIONS = NETWORK_TURN_MAX_HOSTS + 4;
 
 export const networkTurnTallySchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
-    turnId: id,
+    // Empty in the entry for counts the host could not read, which names no turn.
+    turnId: z.string().max(MAX_ID_CHARS),
     sites: z
       .array(z.looseObject({ host: z.string().min(1).max(255), ...networkAllowedCountsShape }))
       .max(NETWORK_TURN_MAX_HOSTS),

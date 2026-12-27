@@ -91,4 +91,10 @@ describe("countNetworkTurnEntry", () => {
       countNetworkTurnEntry(tally, { allowedBy: "session", host: hosts.at(-1)! }, -1).unreported,
     ).toEqual({ session: 2 });
   });
+
+  test("the entry for counts the host cannot read names no turn, and is a valid frame", () => {
+    const unread = { turnId: "", sites: [], exceptions: [], incomplete: true };
+    const frame = { type: "network_turns", sessionId: "ithaca", turns: [unread] };
+    expect(parseServerMessage(JSON.stringify(frame))).toMatchObject({ ok: true });
+  });
 });

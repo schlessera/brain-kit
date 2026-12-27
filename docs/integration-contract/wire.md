@@ -5298,7 +5298,8 @@ connection a standing grant allowed.
   counted in the entry without a `host`.
 - **`incomplete`** — the counts are a lower bound: the host stopped before it
   stored the last of them, or cannot read what it stored. In a turn it cannot
-  read at all, `sites` and `exceptions` are empty.
+  read at all, `sites` and `exceptions` are empty. While it can read none of the
+  session's tallies, a resume sends one such entry with an empty `turnId`.
 
 The host sends these frames only to connections that declared `networkTurns`
 and belong to the turn's account: the changed turn while it runs, at most every

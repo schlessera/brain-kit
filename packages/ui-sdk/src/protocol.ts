@@ -346,6 +346,7 @@ export interface NetworkTurnException {
  * tool opened a connection: the host does not know.
  */
 export interface NetworkTurnTally {
+  /** Empty in the one `incomplete` entry that stands for a session's stored tallies while the host cannot read them. */
   turnId: string;
   /** In order of first contact, at most {@link NETWORK_TURN_MAX_HOSTS}. */
   sites: NetworkTurnSite[];

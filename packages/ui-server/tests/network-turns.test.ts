@@ -153,7 +153,8 @@ describe("NetworkTurns", () => {
       { host: "ithaca.example", session: 1 },
     ]);
     expect(h.sent, "nor does a client lose what it shows").toHaveLength(sent);
-    expect(h.read(), "nothing known of the turn passes as complete").toEqual([
+    expect(h.read(), "nothing known of the turn, or of any other, passes as complete").toEqual([
+      { turnId: "", sites: [], exceptions: [], incomplete: true },
       { turnId: "t1", sites: [], exceptions: [], incomplete: true },
     ]);
     h.state.unreadable = false;
@@ -164,6 +165,21 @@ describe("NetworkTurns", () => {
       sites: [{ host: "ithaca.example", session: 1 }],
       exceptions: [{ outcome: "expired", host: "troy.example", count: 1 }],
     });
+  });
+
+  test("counts that cannot be read are not reported as none", async () => {
+    const h = harness();
+    h.turns.record(turn("t1"), { allowedBy: "once" });
+    h.turns.end("t1", "ithaca");
+    await settled();
+    h.state.unreadable = true;
+    expect(h.read(h.open()), "after a restart, with the store unreadable").toEqual([
+      { turnId: "", sites: [], exceptions: [], incomplete: true },
+    ]);
+    h.state.unreadable = false;
+    expect(h.read(h.open()), "readable again").toEqual([
+      { turnId: "t1", sites: [], exceptions: [], unreported: { once: 1 } },
+    ]);
   });
 
   test("a late outcome joins its turn however many turns ended since", async () => {
@@ -215,7 +231,7 @@ describe("NetworkTurns", () => {
 
   test("a deleted chat leaves nothing in memory", () => {
     const h = harness();
-    h.state.unreadable = true;
+    h.state.failing = true;
     h.turns.record(turn("t1"), { allowedBy: "session", host: "ithaca.example" });
     h.turns.forget("ithaca");
     expect(h.read()).toEqual([]);

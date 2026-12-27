@@ -121,7 +121,10 @@ export class NetworkTurns {
   /** Every turn of the session that used the network, oldest first, in frames of bounded size. */
   frames(sessionId: string): ServerNetworkTurns[] {
     const turns = new Map<string, NetworkTurnTally>();
-    for (const { tally, settled } of this.store.readNetworkTurns(sessionId) ?? [])
+    const stored = this.store.readNetworkTurns(sessionId);
+    // Counts that cannot be read are not the same as none, though no turn can be named for them.
+    if (!stored) turns.set("", { turnId: "", sites: [], exceptions: [], incomplete: true });
+    for (const { tally, settled } of stored ?? [])
       turns.set(tally.turnId, settled ? tally : { ...tally, incomplete: true });
     for (const state of this.#turns.values()) {
       if (state.sessionId !== sessionId) continue;
