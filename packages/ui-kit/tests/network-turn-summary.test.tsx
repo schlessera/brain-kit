@@ -80,6 +80,14 @@ describe("a turn's network line", () => {
     const doc = draw({ sites: harbours, unreported: { session: 3 }, sitesFull: true, open: true });
     expect(doc.body.textContent).toContain("Other sites, or not reported");
     expect(doc.body.textContent).not.toContain("Site not reported");
+    const outcomes = (outcomesFull: boolean) =>
+      draw({
+        exceptions: [{ outcome: "denied", count: 2 }],
+        outcomesFull,
+        open: true,
+      }).querySelector("[data-network-turn-outcome]")!.textContent;
+    expect(outcomes(true)).toBe("Denied · other sites, or not reported2");
+    expect(outcomes(false)).toBe("Denied · site not reported2");
   });
 
   test("a standing rule is named; an unreported grant is said, not guessed", () => {

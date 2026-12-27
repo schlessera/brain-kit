@@ -5,7 +5,7 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { NetworkTurnSummary } from "@schlessera/brain-ui-kit";
 import type { NetworkTurnTally } from "@schlessera/brain-ui-sdk/protocol";
-import { mergeTallies, shownTally, sitesFull } from "../../lib/network-turns.js";
+import { mergeTallies, outcomesFull, shownTally, sitesFull } from "../../lib/network-turns.js";
 import { activeChat, useChatStore } from "../../stores/chat-store.js";
 
 /** How a line keeps the transcript still around it. Absent where nothing scrolls. */
@@ -20,12 +20,13 @@ export interface NetworkTurnScroll {
 function NetworkTurnLine({
   turnId,
   tally,
-  full,
+  counted,
   scroll,
 }: {
   turnId: string;
   tally: NetworkTurnTally;
-  full: boolean;
+  /** The host's tallies `tally` stands for. */
+  counted: readonly NetworkTurnTally[];
   scroll?: NetworkTurnScroll;
 }) {
   const open = useChatStore((s) => activeChat(s).networkTurns?.open[turnId] === true);
@@ -48,8 +49,9 @@ function NetworkTurnLine({
       <NetworkTurnSummary
         sites={tally.sites}
         unreported={tally.unreported}
-        sitesFull={full}
+        sitesFull={counted.some(sitesFull)}
         exceptions={tally.exceptions}
+        outcomesFull={counted.some(outcomesFull)}
         incomplete={tally.incomplete}
         turnReported={turnId !== ""}
         open={open}
@@ -67,7 +69,7 @@ export function NetworkTurn({ turnId, scroll }: { turnId: string; scroll?: Netwo
   const live = useChatStore((s) => activeChat(s).networkTurns?.live[turnId]);
   const tally = useMemo(() => shownTally(host, live), [host, live]);
   if (!tally) return null;
-  return <NetworkTurnLine turnId={turnId} tally={tally} full={sitesFull(tally)} scroll={scroll} />;
+  return <NetworkTurnLine turnId={turnId} tally={tally} counted={[tally]} scroll={scroll} />;
 }
 
 /** One line for all of `turnIds`, never one each. */
@@ -84,11 +86,13 @@ export function UnplacedNetworkTurns({
       return turnIds.flatMap((id) => [turns?.host[id], turns?.live[id]]);
     }),
   );
-  const { tally, full } = useMemo(() => {
-    const shown = turnIds
-      .map((_, i) => shownTally(tallies[i * 2], tallies[i * 2 + 1]))
-      .filter((t): t is NetworkTurnTally => !!t);
-    return { tally: mergeTallies(shown), full: shown.some(sitesFull) };
-  }, [turnIds, tallies]);
-  return <NetworkTurnLine turnId="" tally={tally} full={full} scroll={scroll} />;
+  const counted = useMemo(
+    () =>
+      turnIds
+        .map((_, i) => shownTally(tallies[i * 2], tallies[i * 2 + 1]))
+        .filter((t): t is NetworkTurnTally => !!t),
+    [turnIds, tallies],
+  );
+  const tally = useMemo(() => mergeTallies(counted), [counted]);
+  return <NetworkTurnLine turnId="" tally={tally} counted={counted} scroll={scroll} />;
 }

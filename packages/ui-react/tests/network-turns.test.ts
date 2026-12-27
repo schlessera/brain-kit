@@ -4,7 +4,9 @@ import {
   mergeTallies,
   networkNews,
   networkTurnRows,
+  outcomesFull,
   shownTally,
+  sitesFull,
   unplacedNetworkTurns,
 } from "../src/lib/network-turns.js";
 import type { TranscriptEntry } from "../src/lib/transcript-timeline.js";
@@ -170,6 +172,22 @@ describe("counting a chat's network use as it happens (#6570)", () => {
       expect(turnsOf(root)?.host).toEqual({ "turn-1": now, "turn-2": other });
     });
   });
+
+  test("a replay takes back that the host could read no counts, and keeps the ones it sent", () => {
+    withChat((root) => {
+      const { setMessages, setNetworkTurns } = root.stores.chat.getState();
+      const unread = tally({ turnId: "", incomplete: true });
+      const known = tally({ unreported: { origin: 2 } });
+      setNetworkTurns(SESSION, [unread, known]);
+      setMessages(SESSION, []);
+      expect(turnsOf(root)?.host).toEqual({ "turn-1": known });
+      setNetworkTurns(SESSION, [unread]);
+      expect(turnsOf(root)?.host, "unless it says so again").toEqual({
+        "turn-1": known,
+        "": unread,
+      });
+    });
+  });
 });
 
 describe("what a line shows", () => {
@@ -193,6 +211,19 @@ describe("what a line shows", () => {
     expect(shownTally(host, undefined)).toBe(host);
     expect(shownTally(undefined, live)).toBe(live);
     expect(shownTally(tally(), tally())).toBeUndefined();
+  });
+
+  test("a list at its limit is not taken for all the sites there were", () => {
+    const hosts = Array.from({ length: 200 }, (_, i) => `isle-${i}.example`);
+    const sites = hosts.map((host) => ({ host, session: 1 }));
+    const exceptions = hosts.map((host) => ({ outcome: "denied" as const, host, count: 1 }));
+    expect([sitesFull(tally({ sites })), sitesFull(tally({ exceptions }))]).toEqual([true, false]);
+    expect([outcomesFull(tally({ exceptions })), outcomesFull(tally({ sites }))]).toEqual([
+      true,
+      false,
+    ]);
+    const unnamed = [...exceptions.slice(1), { outcome: "denied" as const, count: 9 }];
+    expect(outcomesFull(tally({ exceptions: unnamed })), "only named sites fill it").toBe(false);
   });
 
   test("an empty tally the host marks incomplete still shows", () => {

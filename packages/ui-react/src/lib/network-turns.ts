@@ -20,6 +20,20 @@ export const usedNetwork = (turns: NetworkTurns | undefined, turnId: string): bo
 export const sitesFull = (tally: NetworkTurnTally): boolean =>
   tally.sites.length >= NETWORK_TURN_MAX_HOSTS;
 
+/** The same for `exceptions`: one without a host may be a site past the limit. */
+export const outcomesFull = (tally: NetworkTurnTally): boolean =>
+  tally.exceptions.filter((entry) => entry.host).length >= NETWORK_TURN_MAX_HOSTS;
+
+/**
+ * What a chat keeps of its counts when the host replays its history. The host then
+ * sends the counts it can read now, so its last word that it could read none (`""`)
+ * goes. It comes back with those counts when that is still so.
+ */
+export function countsBeforeReplay(turns: NetworkTurns): NetworkTurns {
+  const { "": _unread, ...host } = turns.host;
+  return { ...turns, host };
+}
+
 /**
  * What a turn's line counts. The host's own tally replaces the one counted here,
  * so no connection is counted twice. The exception is `unknown`: the host has no

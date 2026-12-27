@@ -40,6 +40,8 @@ export interface NetworkTurnSummaryProps {
   sitesFull?: boolean;
   /** Everything that was not allowed. Spelled out on the closed line. */
   exceptions: readonly NetworkTurnOutcome[];
+  /** `exceptions` stopped naming sites at its limit, so one without a host may be for a site it does not name. */
+  outcomesFull?: boolean;
   /** The counts are a lower bound, and the line says so. */
   incomplete?: boolean;
   /** False for connections the host tied to no turn. */
@@ -65,7 +67,9 @@ const OUTCOME_WORDS: Record<NetworkTurnOutcome["outcome"], string> = {
   withdrawn: "Withdrawn",
   unknown: "Unknown",
 };
-const NO_SITE = "Site not reported";
+/** What stands in for a site: at a list's limit, the host may have reported one that the list does not name. */
+const noSite = (full: boolean | undefined) =>
+  full ? "Other sites, or not reported" : "Site not reported";
 
 const total = (counts: NetworkTurnAllowed = {}) =>
   SCOPES.reduce((sum, scope) => sum + (counts[scope] ?? 0), 0);
@@ -106,7 +110,7 @@ function lineOf(p: NetworkTurnSummaryProps): Line {
         ? "Allowed once"
         : undefined;
     if (word) {
-      const host = (refusal ? refusal.host : p.sites[0]?.host) ?? NO_SITE.toLowerCase();
+      const host = (refusal ? refusal.host : p.sites[0]?.host) ?? noSite(false).toLowerCase();
       const text = `${word} · ${host}`;
       return {
         label: refusal ? <span style={{ color: accent.red.ink }}>{text}</span> : text,
@@ -259,7 +263,6 @@ const siteRow = (key: string, host: string, counts: NetworkTurnAllowed) => (
 export function NetworkTurnSummary(p: NetworkTurnSummaryProps) {
   const line = lineOf(p);
   const unreported = total(p.unreported);
-  const noSite = p.sitesFull ? "Other sites, or not reported" : NO_SITE;
   return (
     <div className="bk-network-turn" data-kit-network-turn="">
       <Disclosure
@@ -285,7 +288,7 @@ export function NetworkTurnSummary(p: NetworkTurnSummaryProps) {
                 >
                   <span className="bk-network-turn-host" style={{ color: accent.red.ink }}>
                     <Icon icon={outcomeIcon([entry])} size={12} color={accent.red.ink} />
-                    <span>{`${OUTCOME_WORDS[entry.outcome]} · ${entry.host ?? NO_SITE.toLowerCase()}`}</span>
+                    <span>{`${OUTCOME_WORDS[entry.outcome]} · ${entry.host ?? noSite(p.outcomesFull).toLowerCase()}`}</span>
                   </span>
                   {entry.count > 1 ? (
                     <span className="bk-network-turn-count" style={{ color: color.ink }}>
@@ -306,7 +309,9 @@ export function NetworkTurnSummary(p: NetworkTurnSummaryProps) {
             />
           ) : null}
           {unreported > 0 ? (
-            <ul aria-label={noSite}>{siteRow("", noSite, p.unreported!)}</ul>
+            <ul aria-label={noSite(p.sitesFull)}>
+              {siteRow("", noSite(p.sitesFull), p.unreported!)}
+            </ul>
           ) : null}
           {p.incomplete ? (
             <p data-network-turn-incomplete="">

@@ -12,6 +12,7 @@ import type {
   SessionChat,
   ToolCall,
 } from "../chat-state.js";
+import { countsBeforeReplay } from "../../lib/network-turns.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { appendPart, emptyChat, evictStale, revokeAttachmentUrls } from "./buffers.js";
 
@@ -642,7 +643,9 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
               ...(existing.networkReceipts?.length
                 ? { networkReceipts: existing.networkReceipts }
                 : {}),
-              ...(existing.networkTurns ? { networkTurns: existing.networkTurns } : {}),
+              ...(existing.networkTurns
+                ? { networkTurns: countsBeforeReplay(existing.networkTurns) }
+                : {}),
               // Session-only display records, not history: a replayed history keeps them (#5215).
               ...(existing.calendarReceipts?.length
                 ? { calendarReceipts: existing.calendarReceipts }

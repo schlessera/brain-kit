@@ -3921,6 +3921,7 @@ signatures (every public export and the types it is made of)
         unreported?: NetworkTurnAllowed;
         sitesFull?: boolean;
         exceptions: readonly NetworkTurnOutcome[];
+        outcomesFull?: boolean;
         incomplete?: boolean;
         turnReported?: boolean;
         open: boolean;

@@ -72,7 +72,8 @@ export function createReconnectHealing(
     wasDisconnected = false;
     const chat = root.stores.chat.getState();
     const active = activeChat(chat);
-    if (!chat.activeSessionId || active.messages.length === 0) return;
+    // A chat with nothing in it has nothing to refresh.
+    if (!chat.activeSessionId || (active.messages.length === 0 && !active.networkTurns)) return;
     resyncSessionId = chat.activeSessionId;
     if (!active.isStreaming) {
       // Not mid-stream: replay right away.
