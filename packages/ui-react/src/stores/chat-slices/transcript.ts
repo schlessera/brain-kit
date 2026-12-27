@@ -617,6 +617,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
                 ...(state.draft.networkReceipts?.length
                   ? { networkReceipts: state.draft.networkReceipts }
                   : {}),
+                ...(state.draft.networkTurns ? { networkTurns: state.draft.networkTurns } : {}),
                 ...(state.draft.googleReadAnswers?.length
                   ? { googleReadAnswers: state.draft.googleReadAnswers }
                   : {}),
@@ -641,6 +642,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
               ...(existing.networkReceipts?.length
                 ? { networkReceipts: existing.networkReceipts }
                 : {}),
+              ...(existing.networkTurns ? { networkTurns: existing.networkTurns } : {}),
               // Session-only display records, not history: a replayed history keeps them (#5215).
               ...(existing.calendarReceipts?.length
                 ? { calendarReceipts: existing.calendarReceipts }

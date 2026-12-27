@@ -235,9 +235,11 @@ export function ActivityPage() {
               : `Allowed ${item.originLabel} for this chat`
           : item.state === "unknown"
             ? "This request had already closed — nothing ran"
-            : item.state === "withdrawn"
-              ? `Withdrawn · ${item.originLabel}`
-              : `Expired · ${item.originLabel}`);
+            : item.state === "denied"
+              ? `Denied · ${item.originLabel}`
+              : item.state === "withdrawn"
+                ? `Withdrawn · ${item.originLabel}`
+                : `Expired · ${item.originLabel}`);
       setReceipt({
         text,
         target: pending.target,

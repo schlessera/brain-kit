@@ -8,6 +8,10 @@ import {
  * chat's network approval stack (with in-place revision updates and host-owned
  * terminal receipts), active session network grants, and restored-card closure.
  */
+import {
+  countNetworkTurnEntry,
+  type NetworkTurnEntry,
+} from "@schlessera/brain-ui-sdk/internal/client";
 import type { NetworkApprovalOffer, ServerToolResolution } from "@schlessera/brain-ui-sdk/protocol";
 import { POLICY_CHANGE_REVIEW_SCHEMA } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type {
@@ -15,6 +19,7 @@ import type {
   ChatMessage,
   ChatState,
   NetworkApprovalReceipt,
+  NetworkTurns,
   PendingNetworkApproval,
   SessionChat,
   ToolCall,
@@ -25,6 +30,8 @@ type ApprovalsSliceSlice = Pick<
   ChatState,
   | "networkGrants"
   | "setNetworkGrants"
+  | "setNetworkTurns"
+  | "setNetworkTurnOpen"
   | "addCalendarAnswer"
   | "addGoogleReadAnswer"
   | "googleReadGrants"
@@ -85,7 +92,7 @@ export function formatNetworkOriginLabel(
 
 function receiptFromResolution(
   msg: ServerToolResolution,
-  existing: Pick<PendingNetworkApproval, "origin" | "originLabel" | "turnId"> | undefined,
+  existing: Pick<NetworkApprovalReceipt, "origin" | "originLabel" | "turnId" | "host"> | undefined,
   nextId: () => string,
 ): NetworkApprovalReceipt {
   const origin = existing?.origin ?? msg.toolUseId;
@@ -98,7 +105,7 @@ function receiptFromResolution(
     state = "unknown";
     reason = "This request had already closed — nothing ran";
   } else if (msg.outcome === "denied") {
-    state = "withdrawn";
+    state = "denied";
     reason = msg.reason || `Denied · ${originLabel}`;
   } else if (msg.expiryCause === "operation_cancelled") {
     state = "withdrawn";
@@ -107,9 +114,12 @@ function receiptFromResolution(
     state = "expired";
     reason = msg.reason || `Expired · ${originLabel} · chat turn ended`;
   }
+  // The host as reported, never one read out of a label or a reason (#6570).
+  const host = msg.host ?? existing?.host;
   return {
     id: nextId(),
     toolUseId: msg.toolUseId,
+    ...(host ? { host } : {}),
     ...((msg.turnId ?? existing?.turnId) ? { turnId: msg.turnId ?? existing?.turnId } : {}),
     origin,
     originLabel,
@@ -139,6 +149,51 @@ function appendReceipt(
   return [...list.slice(-99), receipt];
 }
 
+const cardHost = (item: PendingNetworkApproval): string | undefined =>
+  item.network?.host ?? (typeof item.input.host === "string" ? item.input.host : undefined);
+
+const NO_NETWORK_TURNS: NetworkTurns = { host: {}, live: {}, open: {} };
+
+const receiptEntry = (receipt: NetworkApprovalReceipt): NetworkTurnEntry =>
+  receipt.state === "granted"
+    ? {
+        allowedBy: receipt.scope && receipt.scope !== "legacy" ? receipt.scope : "unscoped",
+        host: receipt.host,
+      }
+    : { outcome: receipt.state, host: receipt.host };
+
+/** `chat`'s live counts with `receipt` in them, in place of `replaced` when it corrects one. */
+function countReceipt(
+  chat: SessionChat,
+  receipt: NetworkApprovalReceipt,
+  replaced?: NetworkApprovalReceipt,
+): NetworkTurns {
+  const turns = chat.networkTurns ?? NO_NETWORK_TURNS;
+  const live = { ...turns.live };
+  const count = (item: NetworkApprovalReceipt, delta: 1 | -1) => {
+    const turnId = item.turnId ?? "";
+    const tally = live[turnId] ?? { turnId, sites: [], exceptions: [] };
+    live[turnId] = countNetworkTurnEntry(tally, receiptEntry(item), delta);
+  };
+  if (replaced) count(replaced, -1);
+  count(receipt, 1);
+  return { ...turns, live };
+}
+
+/** A card's outcome joins the chat's receipts and its turn's count; a later word on it corrects both. */
+function settleReceipt(
+  chat: SessionChat,
+  receipt: NetworkApprovalReceipt,
+): Pick<SessionChat, "networkReceipts" | "networkTurns"> {
+  const sameCard = (r: NetworkApprovalReceipt) => r.toolUseId === receipt.toolUseId;
+  const replaced = chat.networkReceipts?.find(sameCard);
+  const networkReceipts = appendReceipt(chat.networkReceipts, receipt);
+  return {
+    networkReceipts,
+    networkTurns: countReceipt(chat, networkReceipts.find(sameCard)!, replaced),
+  };
+}
+
 /** The answered Google read records a chat keeps: the host's own replay bound (`GOOGLE_READ_ANSWER_REPLAY_LIMIT`). */
 const GOOGLE_READ_ANSWERS_KEPT = 500;
 const NO_GOOGLE_READ_GRANTS = {
@@ -156,6 +211,21 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
       set((state) => ({
         networkGrants: { ...state.networkGrants, [sessionId]: grants },
       })),
+    setNetworkTurns: (sessionId, tallies) =>
+      mutateBuffer(sessionId, (chat) => {
+        const turns = chat.networkTurns ?? NO_NETWORK_TURNS;
+        const host = { ...turns.host };
+        for (const tally of tallies) host[tally.turnId] = tally;
+        return { networkTurns: { ...turns, host } };
+      }),
+    setNetworkTurnOpen: (key, turnId, open) =>
+      mutateBuffer(key, (chat) => {
+        const turns = chat.networkTurns ?? NO_NETWORK_TURNS;
+        const { [turnId]: _was, ...others } = turns.open;
+        return {
+          networkTurns: { ...turns, open: open ? { ...others, [turnId]: true } : others },
+        };
+      }),
 
     addCalendarAnswer: (key, answer) =>
       mutateBuffer(key, (chat) => {
@@ -357,12 +427,16 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
         }
       }
       if (matchedKey !== undefined && matchedItem) {
-        const receipt = receiptFromResolution(msg, matchedItem, nextId);
+        const receipt = receiptFromResolution(
+          msg,
+          { ...matchedItem, host: cardHost(matchedItem) },
+          nextId,
+        );
         mutateBuffer(matchedKey, (chat) => ({
           networkApprovals: (chat.networkApprovals ?? []).filter(
             (item) => item.toolUseId !== msg.toolUseId,
           ),
-          networkReceipts: appendReceipt(chat.networkReceipts, receipt),
+          ...settleReceipt(chat, receipt),
         }));
         return;
       }
@@ -380,12 +454,11 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
       }
       if (existingReceiptKey !== undefined && existingReceipt) {
         const receipt = receiptFromResolution(msg, existingReceipt, nextId);
-        mutateBuffer(existingReceiptKey, (chat) => ({
-          networkReceipts: appendReceipt(chat.networkReceipts, receipt),
-        }));
+        mutateBuffer(existingReceiptKey, (chat) => settleReceipt(chat, receipt));
         return;
       }
-      // Standalone standing-grant receipt (no prior card or receipt).
+      // A connection a standing grant allowed, without a card: counted for its turn and not
+      // listed, since a turn can make any number of them (#6570).
       if (msg.grantedByGrant) {
         const targetKey: ChatKey | undefined =
           msg.sessionId !== undefined
@@ -393,9 +466,7 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
             : (state.activeSessionId ?? (state.draft ? null : undefined));
         if (targetKey !== undefined) {
           const receipt = receiptFromResolution(msg, undefined, nextId);
-          mutateBuffer(targetKey, (chat) => ({
-            networkReceipts: appendReceipt(chat.networkReceipts, receipt),
-          }));
+          mutateBuffer(targetKey, (chat) => ({ networkTurns: countReceipt(chat, receipt) }));
           return;
         }
       }

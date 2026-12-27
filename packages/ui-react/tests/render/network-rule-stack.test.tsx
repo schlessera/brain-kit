@@ -15,7 +15,7 @@ import type { ClientMessage, NetworkApprovalOffer } from "@schlessera/brain-ui-s
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import { ChatApprovalStack } from "../../src/components/chat/approval-stack.js";
-import { NetworkApprovalReceipts } from "../../src/components/chat/network-receipts.js";
+import { NetworkTurn } from "../../src/components/chat/network-turns.js";
 
 beforeAll(registerNetworkApprovalStackDom);
 afterEach(() => {
@@ -69,14 +69,14 @@ function openStack(network: Partial<NetworkApprovalOffer> = {}) {
   const view = render(
     <BrainUiProvider root={root}>
       <ChatApprovalStack send={send} armingMs={0} />
-      <NetworkApprovalReceipts />
+      <NetworkTurn turnId="turn-1" />
     </BrainUiProvider>,
   );
   return { root, sent, view };
 }
 
 describe("Always allow this host in the network stack (#5687)", () => {
-  test("choose → host review → confirm sends one tool_approval echoing the review and no scope; the receipt names the rule", () => {
+  test("choose → host review → confirm sends one tool_approval echoing the review and no scope; the turn's line names the rule", () => {
     const { root, sent, view } = openStack();
     try {
       fireEvent.click(view.getByText("Always allow this host"));
@@ -125,8 +125,17 @@ describe("Always allow this host in the network stack (#5687)", () => {
           turnId: "turn-1",
           reason: "Always allowed · xn--bcher-kva.example:443",
         });
+        root.stores.chat.getState().setNetworkTurns("ithaca", [
+          {
+            turnId: "turn-1",
+            sites: [{ host: "xn--bcher-kva.example", rule: 1 }],
+            exceptions: [],
+          },
+        ]);
       });
-      expect(view.getByText("Always allowed · xn--bcher-kva.example:443")).toBeTruthy();
+      fireEvent.click(view.getByRole("button", { name: /^Network, 1 connection allowed/ }));
+      const site = view.container.querySelector('[data-network-turn-site="xn--bcher-kva.example"]');
+      expect(site?.textContent).toBe("xn--bcher-kva.examplestanding rule1");
     } finally {
       root.dispose();
     }

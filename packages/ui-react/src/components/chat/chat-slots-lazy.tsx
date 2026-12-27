@@ -7,6 +7,7 @@ import {
   type ToolCall,
 } from "../../stores/chat-store.js";
 import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
+import { usedNetwork } from "../../lib/network-turns.js";
 import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import type { ChatSlots } from "./chat-slots.js";
 import { needsHeavyRenderer } from "./renderers/heavy-names.js";
@@ -92,6 +93,9 @@ const LazyBlockCard: ChatSlots["BlockCard"] = Object.assign(
 const LazyGoogleReadAnsweredTurnInner = eagerLazyChunk(() =>
   import("./google-read-answered.js").then((m) => ({ default: m.GoogleReadAnsweredTurn })),
 );
+const LazyNetworkTurnInner = eagerLazyChunk(() =>
+  import("./network-turns.js").then((m) => ({ default: m.NetworkTurn })),
+);
 const LazyToolPermissionCardInner = eagerLazyChunk(() =>
   import("./tool-permission-card.js").then((m) => ({ default: m.ToolPermissionCard })),
 );
@@ -156,6 +160,19 @@ const LazyGoogleReadAnsweredTurn: ChatSlots["GoogleReadAnsweredTurn"] = (props) 
   );
 };
 
+const LazyNetworkTurn: ChatSlots["NetworkTurn"] = (props) => {
+  const used = useChatStore((s) => usedNetwork(activeChat(s).networkTurns, props.turnId));
+  if (!used) return null;
+  return (
+    <LazyChunkBoundary
+      label="network-turn"
+      message="Couldn’t load what this turn did on the network. Retry when back online."
+    >
+      <LazyNetworkTurnInner {...props} />
+    </LazyChunkBoundary>
+  );
+};
+
 const LazyToolPermissionCard: ChatSlots["ToolPermissionCard"] = (props) => (
   <LazyChunkBoundary
     label="tool-permission-card"
@@ -189,6 +206,7 @@ export const LAZY_CHAT_SLOTS: ChatSlots = {
   DeliveredExchange: LazyDeliveredExchangeInner,
   StatsAnswer,
   GoogleReadAnsweredTurn: LazyGoogleReadAnsweredTurn,
+  NetworkTurn: LazyNetworkTurn,
   ToolPermissionCard: LazyToolPermissionCard,
   GoogleReadApproval: LazyGoogleReadApproval,
   PolicyChangeCard: LazyPolicyChangeCard,

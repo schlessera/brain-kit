@@ -5,6 +5,7 @@ import { BlockCard } from "./tool-cards/block-card.js";
 import { DeliveredExchange } from "./delivered-exchange.js";
 import { StatsAnswer } from "./stats/stats-answer.js";
 import { GoogleReadAnsweredTurn } from "./google-read-answered.js";
+import { NetworkTurn } from "./network-turns.js";
 import { ToolPermissionCard } from "./tool-permission-card.js";
 import { GoogleReadApproval } from "./google-read-approval.js";
 import { PolicyChangeCard } from "./policy-change-card.js";
@@ -28,6 +29,7 @@ export const SYNC_CHAT_SLOTS: ChatSlots = {
   DeliveredExchange,
   StatsAnswer,
   GoogleReadAnsweredTurn,
+  NetworkTurn,
   ToolPermissionCard,
   GoogleReadApproval,
   PolicyChangeCard,
