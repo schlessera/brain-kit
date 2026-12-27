@@ -4,6 +4,7 @@
  */
 import { afterEach, describe, expect, test, vi } from "bun:test";
 import { FOLLOW_UP_EDIT_HOLD_MS } from "@schlessera/brain-ui-sdk/protocol";
+import { MAX_PROMPT_CHARS } from "@schlessera/brain-ui-sdk/schemas";
 import type { BrainUiRoot } from "../src/root.js";
 import { pendingView } from "../src/components/chat/composer-row.js";
 import { S, Socket, bag, busy, closeRoots, pending, users, winds } from "./follow-up-root.js";
@@ -145,6 +146,22 @@ describe("saving", () => {
     expect(users(root)).toEqual(["Chart the way home", "Ask Aeolus twice", "Open the bag"]);
   });
 
+  test("a text changed somewhere else is the one in the chat, though its turn failed before it was reported to start", () => {
+    const { root, socket } = busy();
+    hello(socket);
+    store(root).addLocal(S, { ...winds, source: "typed" });
+    queue(socket, [{ ...westWind, text: "Ask Aeolus twice", textVersion: 1 }]);
+    socket.deliver({
+      type: "error",
+      code: "TURN_FAILED",
+      message: "The agent could not start.",
+      sessionId: S,
+      turnId: "turn-2",
+      requestId: winds.requestId,
+    });
+    expect(users(root)).toEqual(["Chart the way home", "Ask Aeolus twice"]);
+  });
+
   test("a text the report shortened is edited only once the host has sent all of it", () => {
     const { root, socket } = waiting([{ ...westWind, textTruncated: true }]);
     edits(root).begin(S, winds.id, winds.text);
@@ -169,6 +186,20 @@ describe("saving", () => {
     expect(store(root).announcement?.text).toBe(why);
     edits(root).type(S, "Ask him");
     expect(edit(root)!.problem).toBeUndefined();
+  });
+
+  test("a text longer than a message may be is never sent, and stays in the editor with the reason", () => {
+    const { root, socket } = typed("w".repeat(MAX_PROMPT_CHARS + 1));
+    edits(root).save(S);
+    expect(edit(root)).toMatchObject({
+      state: "editing",
+      problem: "A message can have at most 200,000 characters.",
+    });
+    edits(root).type(S, "w".repeat(MAX_PROMPT_CHARS));
+    edits(root).save(S);
+    expect(edit(root)).toMatchObject({ state: "saving" });
+    const saves = asked(socket).filter((f) => f.type === "follow_up_replace");
+    expect(saves.map((f) => f.text.length)).toEqual([MAX_PROMPT_CHARS]);
   });
 
   test("a text that was changed somewhere else is shown beside the draft, which can still be saved", () => {

@@ -477,6 +477,9 @@ export function createFollowUpStore() {
         for (const [sessionId, entries] of Object.entries(state.local)) {
           const mine = entries.find((entry) => entry.requestId === requestId);
           if (!mine) continue;
+          // The host may hold it with a text written somewhere else since (#6571).
+          const theirs = state.reported[sessionId]?.find((entry) => entry.requestId === requestId);
+          const changed = theirs && !sameText(mine, theirs) ? theirs : undefined;
           write(
             sessionId,
             state.reported[sessionId] ?? [],
@@ -486,7 +489,8 @@ export function createFollowUpStore() {
           return {
             sessionId,
             requestId,
-            text: mine.text,
+            text: changed ? changed.text : mine.text,
+            ...(changed?.textTruncated ? { textTruncated: true } : {}),
             source: mine.source,
             ...(mine.attachments?.length ? { attachments: mine.attachments } : {}),
             ...(mine.files?.length ? { files: mine.files } : {}),

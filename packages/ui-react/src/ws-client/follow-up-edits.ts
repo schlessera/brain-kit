@@ -3,6 +3,7 @@ import type {
   ServerFollowUpRefused,
   ServerFollowUpText,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { MAX_PROMPT_CHARS } from "@schlessera/brain-ui-sdk/schemas";
 import type { BrainUiServices } from "../root.js";
 import { editDirty } from "../stores/follow-up-edit.js";
 
@@ -12,6 +13,7 @@ const EDIT_RENEW_MS = 15_000;
 const LIMITED_MS = 1_000;
 
 const OFFLINE = "The app is not connected.";
+const TOO_LONG = `A message can have at most ${MAX_PROMPT_CHARS.toLocaleString("en-US")} characters.`;
 
 /**
  * Editing a pending follow-up (#6571): what goes out for an open edit, and
@@ -116,6 +118,11 @@ export function createFollowUpEdits(
     if (!edit || edit.left || edit.state !== "editing") return;
     if (!editDirty(edit)) {
       cancel(sessionId);
+      return;
+    }
+    // The host refuses it too, but one too long for a frame is never read as a save.
+    if (edit.draft.length > MAX_PROMPT_CHARS) {
+      store().editProblem(sessionId, TOO_LONG);
       return;
     }
     // It goes out instead of what was still to be said. Typing after it counts anew.
