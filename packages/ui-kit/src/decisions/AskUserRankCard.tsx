@@ -1,6 +1,5 @@
 import {
   Fragment,
-  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -13,6 +12,7 @@ import { DecisionRowText } from "./DecisionRow.js";
 import { Button } from "../primitives/Button.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { InlineToast } from "../conversation/InlineToast.js";
+import { moveRankItem, useRankDrag } from "../internal/rank-drag.js";
 import { accent, color, font, token } from "../var-tokens.js";
 
 export interface AskUserRankSubmission {
@@ -43,47 +43,7 @@ export interface AskUserRankCardProps {
   onAskAgain?: () => void;
 }
 
-function moveRankItem(order: readonly string[], id: string, position: number): string[] {
-  const next = order.filter((item) => item !== id);
-  next.splice(Math.max(0, Math.min(position, next.length)), 0, id);
-  return next;
-}
-function transcriptScroller(root: HTMLElement): HTMLElement | null {
-  for (let node = root.parentElement; node; node = node.parentElement) {
-    if (
-      /(auto|scroll)/.test(getComputedStyle(node).overflowY) &&
-      node.scrollHeight > node.clientHeight
-    )
-      return node;
-  }
-  return null;
-}
 type Move = { id: string; before: string[] };
-type Drag = Move & {
-  pointerId: number;
-  capture: HTMLDivElement;
-  y: number;
-  offset: number;
-  scroller: HTMLElement | null;
-  overscroll: string;
-  frame: number;
-};
-
-/** Holds the lifted row at the pointer, inside the list. */
-function placeLifted(current: Drag, list: HTMLElement): void {
-  const node = [...list.querySelectorAll<HTMLElement>("[data-rank-row]")].find(
-    (candidate) => candidate.dataset.rankRow === current.id,
-  );
-  if (!node) return;
-  const y = Math.max(
-    0,
-    Math.min(
-      current.y - list.getBoundingClientRect().top - current.offset,
-      list.offsetHeight - node.offsetHeight,
-    ),
-  );
-  node.style.transform = `translateY(${y - node.offsetTop}px)`;
-}
 
 /** One exchange, one action row. Tap-to-move is equal to handle dragging. */
 export function AskUserRankCard(p: AskUserRankCardProps) {
@@ -109,9 +69,20 @@ export function RankList(p: RankListProps) {
     orderRef.current = order;
     pickedRef.current = picked;
   }, [order, picked]);
-  const drag = useRef<Drag | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const rows = useRef<HTMLDivElement>(null);
+  const drag = useRankDrag({
+    root,
+    list: rows,
+    row: "data-rank-row",
+    order,
+    onPlace: (item, position) => {
+      if (orderRef.current.indexOf(item) !== position)
+        apply(moveRankItem(orderRef.current, item, position));
+    },
+    onDrop: () => drop(),
+    onCancel: () => cancel(),
+  });
   const [focused, setFocused] = useState(initial[0]);
   const [live, setLive] = useState("");
   const [undo, setUndo] = useState<string[] | null>(null);
@@ -151,29 +122,16 @@ export function RankList(p: RankListProps) {
       `${name(item)} moved to ${position} of ${p.items.length}.${dropped ? ` ${name(dropped)} dropped below the top ${p.cutoff}.` : ""}`,
     );
   }
-  function cleanupDrag() {
-    const current = drag.current;
-    drag.current = null;
-    if (!current) return;
-    cancelAnimationFrame(current.frame);
-    if (current.scroller) current.scroller.style.overscrollBehavior = current.overscroll;
-    const node = row(current.id);
-    if (node) node.style.transform = "";
-    if (current.capture.hasPointerCapture(current.pointerId))
-      current.capture.releasePointerCapture(current.pointerId);
-  }
   function cancel() {
-    const move = drag.current ?? pickedRef.current;
+    const move = pickedRef.current;
     if (!move) return;
-    cleanupDrag();
+    drag.stop();
     setDragging(false);
     apply(move.before);
     changePicked(null);
     setLive(`Move cancelled. ${name(move.id)} stays at ${move.before.indexOf(move.id) + 1}.`);
     focus(move.id);
   }
-  useEffect(() => () => cleanupDrag(), []);
-
   function pickup(item: string) {
     setUndo(null);
     const move = pickedRef.current;
@@ -198,35 +156,13 @@ export function RankList(p: RankListProps) {
     }
   }
   function drop() {
-    const move = drag.current ?? pickedRef.current;
+    const move = pickedRef.current;
     if (!move) return;
-    cleanupDrag();
+    drag.stop();
     setDragging(false);
     changePicked(null);
     announce(move.id, move.before, orderRef.current);
     focus(move.id);
-  }
-  function updateDrag() {
-    const current = drag.current;
-    const list = rows.current;
-    if (!current || !list) return;
-    const top = list.getBoundingClientRect().top;
-    const nodes = [...list.querySelectorAll<HTMLElement>("[data-rank-row]")];
-    const lifted = row(current.id);
-    const center = current.y - current.offset + (lifted?.offsetHeight ?? 0) / 2;
-    let destination = orderRef.current.indexOf(current.id);
-    const middle = (index: number) =>
-      top + nodes[index]!.offsetTop + nodes[index]!.offsetHeight / 2;
-    // Cross a neighbour's centre; after a swap its new centre is behind the
-    // pointer. This keeps unequal-height rows from oscillating under a still finger.
-    if (destination > 0 && center < middle(destination - 1)) {
-      while (destination > 0 && center < middle(destination - 1)) destination--;
-    } else {
-      while (destination < nodes.length - 1 && center > middle(destination + 1)) destination++;
-    }
-    if (orderRef.current.indexOf(current.id) !== destination)
-      apply(moveRankItem(orderRef.current, current.id, destination));
-    placeLifted(current, list);
   }
   useLayoutEffect(() => {
     for (const node of rows.current?.querySelectorAll<HTMLElement>("[data-rank-row]") ?? []) {
@@ -235,7 +171,7 @@ export function RankList(p: RankListProps) {
       if (
         previous !== undefined &&
         previous !== node.offsetTop &&
-        key !== drag.current?.id &&
+        !(dragging && key === pickedRef.current?.id) &&
         node.animate &&
         !window.matchMedia("(prefers-reduced-motion: reduce)").matches
       ) {
@@ -249,56 +185,15 @@ export function RankList(p: RankListProps) {
       }
       positions.current.set(key, node.offsetTop);
     }
-    // A reorder moved the rows under the lifted one: hold it at the pointer.
-    if (drag.current && rows.current) placeLifted(drag.current, rows.current);
-  }, [order]);
+  }, [order, dragging]);
   function startDrag(event: PointerEvent<HTMLButtonElement>, item: string) {
     if (event.button !== 0 || event.isPrimary === false) return;
     event.stopPropagation();
     if (pickedRef.current) cancel();
-    const node = row(item);
-    if (!node || !root.current) return;
-    const scroller = transcriptScroller(root.current);
-    const current: Drag = {
-      id: item,
-      before: [...orderRef.current],
-      pointerId: event.pointerId,
-      capture: root.current,
-      y: event.clientY,
-      offset: event.clientY - node.getBoundingClientRect().top,
-      scroller,
-      overscroll: scroller?.style.overscrollBehavior ?? "",
-      frame: 0,
-    };
-    drag.current = current;
-    pickedRef.current = current;
+    if (!drag.start(event, item)) return;
     setDragging(true);
-    changePicked(current);
+    changePicked({ id: item, before: [...orderRef.current] });
     setUndo(null);
-    if (scroller) scroller.style.overscrollBehavior = "contain";
-    current.capture.setPointerCapture(event.pointerId);
-    const tick = () => {
-      if (drag.current !== current) return;
-      if (scroller && root.current) {
-        const bounds = scroller.getBoundingClientRect();
-        const card = root.current.getBoundingClientRect();
-        const up = current.y < bounds.top + 48 && card.top < bounds.top;
-        const down = current.y > bounds.bottom - 48 && card.bottom > bounds.bottom;
-        const delta = up
-          ? -Math.min(12, Math.max(0, bounds.top + 48 - current.y) / 4)
-          : down
-            ? Math.min(12, Math.max(0, current.y - bounds.bottom + 48) / 4)
-            : 0;
-        const clamped =
-          delta < 0
-            ? Math.max(delta, card.top - bounds.top)
-            : Math.min(delta, card.bottom - bounds.bottom);
-        if (delta) scroller.scrollTop += clamped;
-      }
-      updateDrag();
-      current.frame = requestAnimationFrame(tick);
-    };
-    current.frame = requestAnimationFrame(tick);
   }
   function key(event: KeyboardEvent<HTMLButtonElement>, item: string) {
     if (event.metaKey || event.ctrlKey || event.target !== event.currentTarget) return;
@@ -391,23 +286,8 @@ export function RankList(p: RankListProps) {
       aria-label={embedded ? p.question : undefined}
       data-state={state}
       data-embedded={embedded ? "" : undefined}
-      onPointerDownCapture={(event) => {
-        if (drag.current && event.pointerId !== drag.current.pointerId) cancel();
-      }}
-      onPointerMove={(event) => {
-        if (drag.current?.pointerId === event.pointerId) drag.current.y = event.clientY;
-      }}
-      onPointerUp={(event) => {
-        if (drag.current?.pointerId === event.pointerId) {
-          drag.current.y = event.clientY;
-          updateDrag();
-          drop();
-        }
-      }}
+      {...drag.handlers}
       onPointerCancel={cancel}
-      onLostPointerCapture={() => {
-        if (drag.current) cancel();
-      }}
     >
       {!embedded ? (
         <div style={head} data-rank-head="">
