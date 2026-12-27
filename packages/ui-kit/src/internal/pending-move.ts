@@ -74,6 +74,11 @@ export function usePendingMove(p: PendingMoveOptions) {
       : null;
   const orderOf = (m: Move | null) => (m?.to ? placed(ids, m.id, m.to) : ids);
   const active = live(move);
+  // Over for good: a row that comes later must not take up a move that ended.
+  if (move && !active) setMove(null);
+  useLayoutEffect(() => {
+    if (!move) latest.current = null;
+  });
   const order = orderOf(active);
   const shown = order.join("\n");
   /** A key put the row with the focus somewhere else, maybe out of sight. */

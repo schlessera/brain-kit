@@ -435,6 +435,61 @@ test("a move ends with the row's or the list's leaving, and is asked for once", 
   expect(document.body.querySelector("[data-pending-handle]")).toBeNull();
 });
 
+// #6569: a list with one row left has no move, and the next message brings none back.
+test("a move that has ended does not come back with the next follow-up", async () => {
+  await page.viewport(390, 700);
+  outerViewport = await commands.formViewport(390, 700);
+  await commands.parkPointer();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  const moved: [string, PendingFollowUpPlace][] = [];
+  const [winds, timber, water] = pendingFollowUps;
+  const draw = (...followUps: PendingFollowUp[]) =>
+    flushSync(() =>
+      root!.render(
+        <ComposerRow
+          right={
+            <PendingFollowUps followUps={followUps} onMove={(id, to) => moved.push([id, to])} />
+          }
+        />,
+      ),
+    );
+  const rows = () => [...document.body.querySelectorAll<HTMLElement>("[data-pending-row]")];
+  const handle = (n: number) => rows()[n - 1]!.querySelector<HTMLElement>("[data-pending-handle]")!;
+  const picked = () => rows().findIndex((row) => row.dataset.picked !== undefined) + 1;
+  const said = () => document.body.querySelector("[data-pending-move-live]")!.textContent;
+
+  draw(winds!, timber!);
+  pendingItems().at(-1)!.focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(rows).toHaveLength(2);
+
+  // It is held by its handle while the agent takes the other one, and let go.
+  const { left, top, width, height } = rect(handle(2));
+  await commands.rankTouch("touchStart", [{ x: left + width / 2, y: top + height / 2 }]);
+  expect(picked(), "it is held").toBe(2);
+  draw(timber!);
+  await commands.rankTouch("touchEnd", []);
+  draw(timber!, water!);
+  expect(picked(), "nothing holds it now").toBe(0);
+
+  // The same for one that a key picked up. Its handle picks it up anew after that.
+  handle(1).focus();
+  await userEvent.keyboard("{Enter}");
+  expect(picked()).toBe(1);
+  draw(timber!);
+  draw(timber!, water!);
+  expect(picked(), "it is not picked up now").toBe(0);
+  await userEvent.click(rows()[1]!.querySelector(".bk-pending-full")!);
+  expect(moved, "a tap on a row places nothing").toEqual([]);
+  handle(1).focus();
+  await userEvent.keyboard("{Enter}");
+  expect([picked(), said()]).toEqual([1, expect.stringMatching(/picked up, position 1 of 2\./)]);
+  await userEvent.keyboard("{Escape}");
+  expect(moved).toEqual([]);
+});
+
 // #6569: a tap that means a place never means anything else.
 test("while a tap names a place, no control takes it, and a row that has none moves nothing", async () => {
   await page.viewport(390, 700);
