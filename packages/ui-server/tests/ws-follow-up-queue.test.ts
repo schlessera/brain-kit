@@ -434,6 +434,14 @@ describe("follow_up_withdraw", () => {
       expect(client.frames("follow_up_refused")).toEqual([]);
     }
 
+    // Both reload: new connections that ask for the chat again.
+    for (let reload = 0; reload < 2; reload += 1) {
+      const client = await s.connect(ACTIONS);
+      client.send({ type: "session_resume", sessionId: SESSION });
+      await until(() => client.frames("session_queue").length === 1);
+      expect(ids(client.frames("session_queue")[0])).toEqual(["req-winds", "req-cyclopes"]);
+    }
+
     s.finishCurrent();
     await until(() => s.prompts.length === 2);
     s.finishCurrent();

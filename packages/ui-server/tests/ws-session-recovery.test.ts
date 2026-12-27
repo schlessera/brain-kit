@@ -604,6 +604,37 @@ describe("a pending follow-up deleted before it ran (#6568)", () => {
     expect(await w.recover(sid)).toEqual(lost);
   });
 
+  test("a newer one the catalog could not record stays unknown when the last pending one is deleted", async () => {
+    const { w, sid, queue, slot, withdraw } = await voyage();
+    await queue("req-sirens");
+    const tablet = createWsHandlers(w.host, testPrincipal("principal-borrowed-tablet"));
+    const ws: WSContext = { send: () => {} };
+    await tablet.onOpen(undefined as never, ws);
+    w.db.exec("ALTER TABLE session_work RENAME TO session_work_offline");
+    tablet.onMessage(
+      {
+        data: JSON.stringify({
+          type: "chat_message",
+          text: "Steer for Scylla",
+          attachments: [],
+          sessionId: sid,
+          requestId: "req-scylla",
+        }),
+      } as MessageEvent,
+      ws,
+    );
+    await until(() => slot().queue.length === 2);
+    await until(() => w.host.coordinator.unorderedSessions.has(sid));
+    w.db.exec("ALTER TABLE session_work_offline RENAME TO session_work");
+    w.host.revokePrincipals(["principal-borrowed-tablet"], 4001, "revoked");
+    expect(slot().queue.map((entry) => entry.requestId)).toEqual(["req-sirens"]);
+    const lost = await w.recover(sid);
+    expect(lost.latest).toMatchObject({ requestId: null, state: "unknown" });
+
+    await withdraw("req-sirens");
+    expect(await w.recover(sid)).toEqual(lost);
+  });
+
   test("a catalog that cannot be read costs the latest request, not the deletion", async () => {
     const { w, sid, queue, slot, withdraw } = await voyage();
     await queue("req-sirens");

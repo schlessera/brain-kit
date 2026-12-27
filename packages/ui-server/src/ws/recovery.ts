@@ -73,7 +73,8 @@ export function acceptRequest(
  *
  * `revision` is the withdrawn request's own. A place in the queue does not say
  * which was accepted last: a newer one may have been dropped for its sender's
- * revocation, and its lost outcome stays what recovery answers for.
+ * revocation, and its lost outcome stays what recovery answers for. The same
+ * holds for one the catalog could not record: the session stays unordered.
  *
  * The request is gone and reported by now, so a failed read costs only this
  * session's ordering evidence, until its next acceptance is recorded.
@@ -84,7 +85,11 @@ export function acceptAfterWithdrawal(
   revision: number | undefined,
 ): void {
   try {
-    if (revision === undefined || host.catalog.latestWork?.(sessionId)?.revision !== revision)
+    if (
+      revision === undefined ||
+      host.coordinator.unorderedSessions.has(sessionId) ||
+      host.catalog.latestWork?.(sessionId)?.revision !== revision
+    )
       return;
     acceptNewestHeld(host, sessionId);
   } catch (error) {
