@@ -191,6 +191,11 @@ export function createFollowUpStore() {
     let principal: string | undefined;
     let principalSeen = false;
     let refreshing = new Set<string>();
+    /**
+     * Deletions given up on for a refusal that named none of them. The refused
+     * frame may have been another one, so the host can still answer these.
+     */
+    let doubted: Record<string, Removal> = {};
     const announce = (sessionId: string, text: string): FollowUpAnnouncement => ({
       sessionId,
       text,
@@ -240,6 +245,7 @@ export function createFollowUpStore() {
         set({
           removing: Object.fromEntries(Object.entries(removing).filter(([id]) => !gone.has(id))),
         });
+      for (const id of gone) delete doubted[id];
       // A refusal that named nothing was guessed to be about this one.
       if (notice && gone.has(notice.id)) set({ notice: null });
       for (const [id] of lost)
@@ -392,17 +398,22 @@ export function createFollowUpStore() {
         const { deletable, removing, pending } = get();
         const held = pending[sessionId]?.some((entry) => entry.id === id && entry.confirmed);
         if (!deletable || !held || removing[id]) return false;
+        delete doubted[id];
         set({ removing: { ...removing, [id]: { sessionId, label } }, notice: null });
         return true;
       },
 
       refuseRemoval(id, reason) {
-        const { [id]: removal, ...removing } = get().removing;
+        const { [id]: asked, ...removing } = get().removing;
+        const removal = asked ?? doubted[id];
+        delete doubted[id];
         if (removal) set({ removing, ...refused(id, removal, reason) });
       },
 
       refuseRemovals(reason) {
-        for (const id of Object.keys(get().removing)) get().refuseRemoval(id, reason);
+        const { removing } = get();
+        for (const id of Object.keys(removing)) get().refuseRemoval(id, reason);
+        doubted = { ...doubted, ...removing };
       },
 
       dismissNotice() {
@@ -414,6 +425,8 @@ export function createFollowUpStore() {
         principal = principalKey;
         principalSeen = true;
         refreshing = new Set(Object.keys(get().pending));
+        // Their answers went with the connection they were asked on.
+        doubted = {};
         set((state) => ({
           deletable,
           removing: Object.fromEntries(
@@ -424,6 +437,7 @@ export function createFollowUpStore() {
 
       reset() {
         refreshing.clear();
+        doubted = {};
         // An entry the host had reported was accepted, so its previews are the
         // entry's alone. One it never reported is still the composer's draft.
         const state = get();

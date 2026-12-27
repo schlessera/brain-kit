@@ -794,8 +794,8 @@ describe("deleting a pending follow-up (#6568)", () => {
       started: { ...winds, turnId: "turn-2" },
     });
     expect(store(root).notice, "the host has not answered the deletion yet").toBeNull();
-    refuse(socket, winds.id, "started", "The agent already has this follow-up.");
-    const words = `“${winds.text}” was not deleted. The agent already has this follow-up.`;
+    refuse(socket, winds.id, "started", "Its turn has already started.");
+    const words = `“${winds.text}” was not deleted. Its turn has already started.`;
     expect(store(root).notice).toEqual({ sessionId: S, id: winds.id, text: words });
     expect(store(root).announcement?.text).toBe(words);
     expect(store(root).removing).toEqual({});
@@ -874,11 +874,25 @@ describe("deleting a pending follow-up (#6568)", () => {
     expect(store(root).notice, "the refused frame was another one").toBeNull();
   });
 
+  test("after a refused frame that named nothing, the host's own refusal replaces the guess", () => {
+    const { root, socket } = waiting();
+    del(root, winds);
+    del(root, bag);
+    socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many messages" });
+    queue(socket, [bag], { started: { ...winds, turnId: "turn-2" } });
+    refuse(socket, winds.id, "started", "Its turn has already started.");
+    const words = `“${winds.text}” was not deleted. Its turn has already started.`;
+    expect(store(root).notice?.text).toBe(words);
+    expect(store(root).announcement?.text).toBe(words);
+    refuse(socket, winds.id, "not_pending", "This follow-up is no longer pending.");
+    expect(store(root).notice?.text, "each is answered once").toBe(words);
+  });
+
   test("a notice goes when it is dismissed, when another is deleted, and when a message is queued", () => {
     const { root, socket } = waiting();
     const refused = () => {
       del(root, winds);
-      refuse(socket, winds.id, "started", "The agent already has this follow-up.");
+      refuse(socket, winds.id, "started", "Its turn has already started.");
       expect(store(root).notice).not.toBeNull();
     };
     refused();
@@ -902,7 +916,7 @@ describe("deleting a pending follow-up (#6568)", () => {
     hello(socket, { principalKey: "odysseus" });
     queue(socket, [winds, bag]);
     del(root, winds);
-    refuse(socket, winds.id, "started", "The agent already has this follow-up.");
+    refuse(socket, winds.id, "started", "Its turn has already started.");
     del(root, bag);
     hello(socket, { principalKey: "penelope" });
     expect(store(root).removing).toEqual({});
