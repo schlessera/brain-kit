@@ -64,13 +64,44 @@ export function acceptRequest(
 }
 
 /**
- * The newest request a session had accepted left its queue before it ran, by
- * its owner's choice (#6568). The newest one the session still holds, or the
- * last one it ran, is recorded again at a fresh revision, so recovery answers
- * for work that exists rather than `unknown` for a message nobody waits for.
- * Nothing else about that request changes, and the order of the rest stands.
+ * A request left its session's queue before it ran, by its owner's choice
+ * (#6568). If it was the session's latest accepted one, the newest one the
+ * session still holds, or the last one it ran, is recorded again at a fresh
+ * revision, so recovery answers for work that exists rather than `unknown` for
+ * a message nobody waits for. Nothing else about that request changes, and the
+ * order of the rest stands.
+ *
+ * `revision` is the withdrawn request's own. A place in the queue does not say
+ * which was accepted last: a newer one may have been dropped for its sender's
+ * revocation, and its lost outcome stays what recovery answers for.
+ *
+ * The request is gone and reported by now, so a failed read costs only this
+ * session's ordering evidence, until its next acceptance is recorded.
  */
-export function acceptAfterWithdrawal(host: WsHost, sessionId: string): void {
+export function acceptAfterWithdrawal(
+  host: WsHost,
+  sessionId: string,
+  revision: number | undefined,
+): void {
+  try {
+    if (revision === undefined || host.catalog.latestWork?.(sessionId)?.revision !== revision)
+      return;
+    acceptNewestHeld(host, sessionId);
+  } catch (error) {
+    host.coordinator.setSessionOrdered(sessionId, false);
+    host.log.emit({
+      severityText: "WARN",
+      body: "the chat's latest request is unknown after a follow-up was deleted; its catalog could not be read",
+      attributes: {
+        "session.id": sessionId,
+        "error.class": error instanceof Error ? error.name : "unknown",
+      },
+    });
+  }
+}
+
+/** Accept again the newest request the session holds, or the last one it ran. */
+function acceptNewestHeld(host: WsHost, sessionId: string): void {
   const { coordinator, catalog } = host;
   const accept = (requestId: string | undefined) =>
     acceptRequest(host, sessionId, requestId, catalog.getStoredBackendId(sessionId));

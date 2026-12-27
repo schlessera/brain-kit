@@ -8,7 +8,7 @@ import { mayActOnSession } from "../session-recovery.js";
 import type { ClientMessageHandler } from "./context.js";
 
 const REFUSALS: Record<FollowUpRefusalCode, string> = {
-  started: "The agent already has this follow-up.",
+  started: "Its turn has already started.",
   not_pending: "This follow-up is no longer pending.",
 };
 
@@ -38,9 +38,10 @@ export const handleFollowUpWithdraw: ClientMessageHandler<"follow_up_withdraw"> 
     });
     return;
   }
-  if (taken.newest) acceptAfterWithdrawal(host, sessionId);
-  taken.entry.releaseAuthorization();
+  const { entry } = taken;
+  entry.releaseAuthorization();
   host.coordinator.queueChanged(sessionId, {
-    dropped: { entries: [taken.entry], reason: FOLLOW_UP_WITHDRAWN_REASON },
+    dropped: { entries: [entry], reason: FOLLOW_UP_WITHDRAWN_REASON },
   });
+  acceptAfterWithdrawal(host, sessionId, entry.revision);
 };

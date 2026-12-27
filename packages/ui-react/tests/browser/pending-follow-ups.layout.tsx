@@ -328,7 +328,7 @@ const refusal = (entry: { id: string }) => ({
   followUpId: entry.id,
   action: "withdraw",
   code: "started",
-  message: "The agent already has this follow-up.",
+  message: "Its turn has already started.",
 });
 
 for (const [width, height] of [
@@ -426,7 +426,7 @@ for (const [width, height] of [
     await userEvent.click(remove(1, 2));
     await report(socket, [bag], { started: { ...winds, turnId: "turn-2" } });
     socket.deliver(refusal(winds));
-    const words = `“${"Ask Aeolus about the west…"}” was not deleted. The agent already has this follow-up.`;
+    const words = `“${"Ask Aeolus about the west…"}” was not deleted. Its turn has already started.`;
     const notice = () => document.querySelector<HTMLElement>("[data-pending-notice]");
     await expect.poll(() => notice()?.textContent).toContain(words);
     expect(document.querySelector("[data-pending-sheet-live]")!.textContent).toBe(words);

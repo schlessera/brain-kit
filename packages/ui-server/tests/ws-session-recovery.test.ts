@@ -13,6 +13,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import {
   FOLLOW_UP_ACTIONS_CAPABILITY,
+  FOLLOW_UP_QUEUE_CAPABILITY,
   SESSION_RECOVERY_CAPABILITY,
   type AskUserFormSpec,
   type AskUserListSpec,
@@ -576,6 +577,60 @@ describe("a pending follow-up deleted before it ran (#6568)", () => {
       turnId: running.latest.turnId,
       state: "terminal",
       outcome: "success",
+    });
+  });
+
+  test("a newer one lost to its sender's revocation stays the latest when the last pending one is deleted", async () => {
+    const { w, sid, queue, slot, withdraw } = await voyage();
+    await queue("req-sirens");
+    const tablet = createWsHandlers(w.host, testPrincipal("principal-borrowed-tablet"));
+    const ws: WSContext = { send: () => {} };
+    await tablet.onOpen(undefined as never, ws);
+    const frame = { type: "chat_message", text: "Steer for Scylla", attachments: [] };
+    tablet.onMessage(
+      {
+        data: JSON.stringify({ ...frame, sessionId: sid, requestId: "req-scylla" }),
+      } as MessageEvent,
+      ws,
+    );
+    await until(() => slot().queue.length === 2);
+    expect(slot().queue.map((entry) => entry.requestId)).toEqual(["req-sirens", "req-scylla"]);
+    w.host.revokePrincipals(["principal-borrowed-tablet"], 4001, "revoked");
+    expect(slot().queue.map((entry) => entry.requestId)).toEqual(["req-sirens"]);
+    const lost = await w.recover(sid);
+    expect(lost.latest).toMatchObject({ requestId: "req-scylla", state: "unknown" });
+
+    await withdraw("req-sirens");
+    expect(await w.recover(sid)).toEqual(lost);
+  });
+
+  test("a catalog that cannot be read costs the latest request, not the deletion", async () => {
+    const { w, sid, queue, slot, withdraw } = await voyage();
+    await queue("req-sirens");
+    w.host.clients.setCapabilities(w.ws, { [FOLLOW_UP_QUEUE_CAPABILITY]: true });
+    const entry = slot().queue[0]!;
+    let released = 0;
+    const release = entry.releaseAuthorization;
+    entry.releaseAuthorization = () => {
+      released += 1;
+      release();
+    };
+    const read = w.host.catalog.getStoredBackendId;
+    w.host.catalog.getStoredBackendId = () => {
+      throw new Error("the catalog is locked");
+    };
+    await withdraw("req-sirens");
+    w.host.catalog.getStoredBackendId = read;
+    expect(released).toBe(1);
+    const report = w.frames.filter((frame) => frame.type === "session_queue").at(-1);
+    expect(report).toMatchObject({ followUps: [], dropped: [{ requestId: "req-sirens" }] });
+    expect((await w.recover(sid)).latest).toMatchObject({ requestId: null, state: "unknown" });
+
+    // The next message the chat accepts is known again.
+    await queue("req-charybdis");
+    expect((await w.recover(sid)).latest).toMatchObject({
+      requestId: "req-charybdis",
+      state: "queued",
     });
   });
 

@@ -3477,7 +3477,7 @@ export interface ServerSessionQueue {
 /**
  * Why the host did not change a pending follow-up (additive, #6568):
  *
- * - `started`: the agent has it, or its turn is being prepared. It runs once.
+ * - `started`: its turn has started, or is being prepared for the agent.
  * - `not_pending`: the caller has no such follow-up waiting. It was dropped or
  *   deleted before, joined a running turn as a live follow-up, never existed,
  *   or waits in a session outside the caller's account, which is answered as

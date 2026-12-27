@@ -354,7 +354,7 @@ const SAMPLES: ServerMessage[] = [
     followUpId: "fu-1",
     action: "withdraw",
     code: "started",
-    message: "The agent already has this follow-up.",
+    message: "Its turn has already started.",
   },
   {
     type: "session_queue",

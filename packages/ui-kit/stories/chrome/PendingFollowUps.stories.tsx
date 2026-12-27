@@ -262,7 +262,7 @@ export const DeleteRefused = meta.story({
   args: {
     followUps: pendingFollowUps.slice(1, 4),
     onDelete: fn(),
-    notice: "“Winds from Aeolus” was not deleted. The agent already has this follow-up.",
+    notice: "“Winds from Aeolus” was not deleted. Its turn has already started.",
     onNoticeDismiss: fn(),
   },
   play: async ({ canvas, args }) => {
@@ -271,7 +271,7 @@ export const DeleteRefused = meta.story({
     // The list is what was opened, so focus starts there, not on the notice.
     await waitFor(() => expect(document.activeElement).toBe(sheetRows()[0]));
     const notice = document.querySelector<HTMLElement>("[data-pending-notice]")!;
-    await expect(notice).toHaveTextContent("The agent already has this follow-up.");
+    await expect(notice).toHaveTextContent("Its turn has already started.");
     await expect(notice.getBoundingClientRect().bottom).toBeLessThanOrEqual(
       sheetRows()[0]!.getBoundingClientRect().top,
     );

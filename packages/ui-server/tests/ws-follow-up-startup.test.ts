@@ -552,8 +552,9 @@ describe("follow-ups sent before the backend has the turn (#1063)", () => {
     await send({ type: "chat_message", text: "Leave the cattle be", sessionId: "s-ithaca" });
     await waitFor(() => fake.pendingRefusals.length === 1);
 
-    // The backend has it: whatever id a client names, nothing is pending.
+    // The backend has it: no list a client reads names it, and whatever id one names, nothing is pending.
     expect(slot.queue).toEqual([]);
+    expect(host.followUpQueueFrame("s-ithaca").followUps).toEqual([]);
     const followUpId = "follow-up-in-the-air";
     await send({ type: "follow_up_withdraw", sessionId: "s-ithaca", followUpId });
     expect(sent.at(-1)).toMatchObject({

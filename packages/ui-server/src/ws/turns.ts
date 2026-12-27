@@ -898,18 +898,17 @@ export class TurnCoordinator {
    * being handed over has left the queue: it runs.
    *
    * The caller owns the entry from here: it releases the lease and reports the
-   * change. `newest` is whether it was the last request the session accepted.
+   * change.
    */
   takeFollowUp(
     sessionId: string,
     followUpId: string,
-  ): { entry: QueuedFollowUp; newest: boolean } | { refused: "started" | "not_pending" } {
+  ): { entry: QueuedFollowUp } | { refused: "started" | "not_pending" } {
     const turn = this.#bySession.get(sessionId);
     for (const slot of [this.#startingBySession.get(sessionId), turn]) {
       const at = slot?.queue.findIndex((entry) => entry.followUpId === followUpId) ?? -1;
       if (!slot || at === -1) continue;
-      const newest = at === slot.queue.length - 1;
-      return { entry: slot.queue.splice(at, 1)[0]!, newest };
+      return { entry: slot.queue.splice(at, 1)[0]! };
     }
     const started =
       turn?.handingOver?.followUpId === followUpId ||

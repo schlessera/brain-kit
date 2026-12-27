@@ -502,7 +502,7 @@ describe("follow_up_withdraw", () => {
       followUpId: id,
       action: "withdraw",
       code: "started",
-      message: "The agent already has this follow-up.",
+      message: "Its turn has already started.",
     };
     await withdraw(client, id);
     expect(client.frames("follow_up_refused")).toEqual([refusal]);
@@ -528,7 +528,10 @@ describe("follow_up_withdraw", () => {
     const client = await s.connect(ACTIONS);
     await s.busy(client);
     const turn = s.host.coordinator.bySession.get(SESSION)!;
-    const leases = s.host.coordinator.authorizationRegistry.size;
+    // One login holds one context, however many leases are taken on it.
+    const leases = () =>
+      [...s.host.coordinator.authorizationRegistry.values()].reduce((sum, held) => sum + held, 0);
+    const before = leases();
     const settled: unknown[] = [];
     client.send({
       type: "chat_message",
@@ -539,6 +542,7 @@ describe("follow_up_withdraw", () => {
     });
     await until(() => turn.queue.length === 1);
     expect(queuedBytes(turn)).toBeGreaterThan(0);
+    expect(leases()).toBe(before + 1);
     const release = turn.queue[0]!.releaseAuthorization;
     turn.queue[0]!.releaseAuthorization = () => {
       settled.push("released");
@@ -547,7 +551,7 @@ describe("follow_up_withdraw", () => {
     await withdraw(client, turn.queue[0]!.followUpId!);
     expect(settled).toEqual(["released"]);
     expect(queuedBytes(turn), "its bytes no longer count against the session").toBe(0);
-    expect(s.host.coordinator.authorizationRegistry.size).toBe(leases);
+    expect(leases()).toBe(before);
   });
 
   test("a full queue takes another message once one is deleted", async () => {

@@ -3438,8 +3438,8 @@ server → { type: "follow_up_refused", sessionId, followUpId, action: "withdraw
   and a deferred question's answer it carried. A file already saved with the
   chat stays with the chat, as after a cancel.
 - **Refused.** Only the asking connection gets `follow_up_refused`, and the
-  queue is unchanged. `started`: the agent has it, or its turn is being
-  prepared, and it runs once. `not_pending`: no such follow-up waits in that
+  queue is unchanged. `started`: its turn has started, or is being prepared for
+  the agent. `not_pending`: no such follow-up waits in that
   session. It was dropped or deleted before, joined the running turn as a live
   follow-up (#1003), or never existed. `message` is the host's words for people.
 - **Who decides.** Only the host knows whether an entry has left its queue, so
@@ -3451,7 +3451,8 @@ server → { type: "follow_up_refused", sessionId, followUpId, action: "withdraw
   the capability changes nothing and gets no answer.
 - **Recovery (#964).** When the newest accepted request is deleted, the newest
   one still queued, running or last run becomes the session's latest work
-  again, at a new revision.
+  again, at a new revision. Deleting an older one changes nothing here, also
+  when the newest has since been dropped: its outcome stays unknown.
 
 A client of a host without the capability offers no change to the queue. An
 older client keeps its read-only list and shows a deletion as it shows any
