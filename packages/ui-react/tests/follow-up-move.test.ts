@@ -86,6 +86,16 @@ test("the list shows the new order at once, and the host's report settles it", (
   expect(said(root), "another client's").toBe("Follow-up moved");
 });
 
+test("a move the host put at another place than the list showed says which", () => {
+  const { root, socket } = waiting();
+  move(root, oars, "first");
+  expect(order(root)).toEqual([oars.id, winds.id, bag.id]);
+  // The first one had just been taken for the agent, so nothing goes before it.
+  queue(socket, [winds, oars, bag], { moved: mine(socket, oars) });
+  expect(order(root)).toEqual([winds.id, oars.id, bag.id]);
+  expect(said(root)).toBe("Follow-up moved to position 2");
+});
+
 test("moves made before the first is answered add up, and each answer settles one", () => {
   const { root, socket } = waiting();
   move(root, oars, "first");
@@ -99,6 +109,7 @@ test("moves made before the first is answered add up, and each answer settles on
   queue(socket, [bag, oars, winds], { moved: mine(socket, bag) });
   expect(order(root)).toEqual([bag.id, oars.id, winds.id]);
   expect(store(root).moving).toEqual({});
+  expect(said(root), "each one is where it was said to be").toBeUndefined();
 });
 
 test("a message the host does not have yet stays last", () => {
@@ -226,20 +237,34 @@ test("of several lost moves only the last is judged: it may hide the ones before
   expect(order(root)).toEqual([winds.id, oars.id, bag.id]);
 });
 
-test("a refused frame that names nothing takes every move back, and a later answer takes the words back", () => {
+test("a refused frame that names nothing takes the move back, and a later answer takes the words back", () => {
+  const { root, socket } = waiting();
+  move(root, oars, "first");
+  socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many messages" });
+  expect(order(root)).toEqual([winds.id, bag.id, oars.id]);
+  expect(store(root).moving).toEqual({});
+  expect(store(root).notice?.text).toBe(
+    `“${oars.text}” was not moved. Too many requests at once. Try again.`,
+  );
+  queue(socket, [oars, winds, bag], { moved: mine(socket, oars) });
+  expect(store(root).notice, "the refused frame was another one").toBeNull();
+});
+
+test("of several moves it blames none, and the ones that are made after all do not hide it", () => {
   const { root, socket } = waiting();
   move(root, oars, "first");
   move(root, bag, "first");
   socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many messages" });
   expect(order(root)).toEqual([winds.id, bag.id, oars.id]);
   expect(store(root).moving).toEqual({});
-  expect(store(root).notice?.text).toBe(
-    `“${bag.text}” was not moved. Too many requests at once. Try again.`,
-  );
-  queue(socket, [oars, winds, bag], { moved: mine(socket, oars) });
-  expect(store(root).notice, "still true of the other one").not.toBeNull();
-  queue(socket, [bag, oars, winds], { moved: mine(socket, bag) });
-  expect(store(root).notice, "the refused frame was another one").toBeNull();
+  const words = "Some follow-ups may not have been moved. Too many requests at once. Try again.";
+  expect(store(root).notice?.text).toBe(words);
+  expect(said(root)).toBe(words);
+  // The host got only the second one.
+  queue(socket, [bag, winds, oars], { moved: mine(socket, bag) });
+  expect(order(root)).toEqual([bag.id, winds.id, oars.id]);
+  expect(said(root)).toBe("Follow-up moved");
+  expect(store(root).notice?.text, "the other one was not made").toBe(words);
 });
 
 test("a move does not take back why a deletion was refused", () => {

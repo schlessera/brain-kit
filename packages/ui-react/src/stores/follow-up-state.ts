@@ -122,7 +122,8 @@ export interface FollowUpState {
   /** Why the last change was refused, until the reader dismisses it or moves on. */
   notice: {
     sessionId: string;
-    id: string;
+    /** The follow-up, when it is about one. */
+    id?: string;
     text: string;
     /** The move it is about, when it is about one. */
     moveId?: string;
@@ -371,7 +372,7 @@ export function createFollowUpStore() {
         });
       for (const id of gone) delete doubted[id];
       // A refusal that named nothing was guessed to be about this one.
-      if (notice && gone.has(notice.id)) set({ notice: null });
+      if (notice?.id && gone.has(notice.id)) set({ notice: null });
       for (const [id] of lost) if (listed.has(id)) get().refuseRemoval(id, NO_ANSWER);
     };
 
@@ -460,6 +461,9 @@ export function createFollowUpStore() {
           : undefined;
         const asked = state.moving[sessionId] ?? [];
         const { open, unsure } = movesReported(asked, frame);
+        const placeIn = (list: readonly { id: string }[]) =>
+          list.findIndex((entry) => entry.id === frame.moved?.id);
+        const place = placeIn(inOrder(frame.followUps, open));
         const wasShown = (requestId?: string, id?: string) =>
           (state.pending[sessionId] ?? []).some(
             (entry) => (requestId && entry.requestId === requestId) || entry.id === id,
@@ -477,10 +481,12 @@ export function createFollowUpStore() {
                 )
               : frame.edited
                 ? announce(sessionId, "Follow-up changed")
-                : // This client's own move was announced where it was made.
-                  frame.moved && open.length === asked.length
+                : frame.moved && open.length === asked.length
                   ? announce(sessionId, "Follow-up moved")
-                  : undefined;
+                  : // This client's own move was announced where it was made, with its place.
+                    place !== -1 && place !== placeIn(state.pending[sessionId] ?? [])
+                    ? announce(sessionId, `Follow-up moved to position ${place + 1}`)
+                    : undefined;
         set({ moving: withSession(state.moving, sessionId, open) });
         write(sessionId, frame.followUps, local, announcement);
         const since = Date.now();
@@ -614,8 +620,15 @@ export function createFollowUpStore() {
       },
 
       refuseMoves(reason) {
-        for (const [sessionId, asked] of Object.entries(get().moving))
-          for (const { moveId } of asked) get().refuseMove(sessionId, moveId, reason);
+        for (const [sessionId, asked] of Object.entries(get().moving)) {
+          if (asked.length === 1) get().refuseMove(sessionId, asked[0]!.moveId, reason);
+          else {
+            // Which of them it was is not known, and the host may still make the others.
+            const text = `Some follow-ups may not have been moved. ${reason}`;
+            const announcement = announce(sessionId, text);
+            putMoves(sessionId, [], { notice: { sessionId, text }, announcement });
+          }
+        }
       },
 
       dismissNotice() {
