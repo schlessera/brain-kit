@@ -119,6 +119,31 @@ describe("counting a chat's network use as it happens (#6570)", () => {
     });
   });
 
+  test("the same word on a card again, or a new one, leaves its site where it was", () => {
+    withChat((root) => {
+      const { applyToolResolution } = root.stores.chat.getState();
+      ask(root, "card-1", "pylos.example");
+      ask(root, "card-2", "troy.example");
+      ask(root, "card-3", "sparta.example");
+      const first = settled({ toolUseId: "card-1", networkScope: "once" });
+      applyToolResolution(first);
+      applyToolResolution(granted());
+      const denied = settled({ toolUseId: "card-2", outcome: "denied" });
+      applyToolResolution(denied);
+      applyToolResolution(settled({ toolUseId: "card-3", outcome: "denied" }));
+      const before = turnsOf(root)?.live["turn-1"];
+      expect(before?.sites.map((site) => site.host)).toEqual(["pylos.example", "ithaca.example"]);
+      applyToolResolution({ ...first });
+      applyToolResolution({ ...denied });
+      expect(turnsOf(root)?.live["turn-1"]).toEqual(before!);
+      applyToolResolution({ ...first, networkScope: "origin" });
+      expect(turnsOf(root)?.live["turn-1"]?.sites).toEqual([
+        { host: "pylos.example", origin: 1 },
+        { host: "ithaca.example", session: 1 },
+      ]);
+    });
+  });
+
   test("a new chat keeps its counts and its open line when the host names its session", () => {
     withChat((root) => {
       const chat = root.stores.chat.getState();
@@ -234,6 +259,26 @@ describe("where a line goes", () => {
     expect([...rows]).toEqual([
       ["turn-1", "working"],
       ["turn-2", "live"],
+    ]);
+  });
+
+  test("a turn replayed as one message per tool step has its line on the first of them", () => {
+    const replayed = networkTurnRows([
+      entry("ask", { role: "user" }),
+      entry("step-1", { role: "assistant" }),
+      entry("step-2", { role: "assistant" }),
+      entry("answer-1", { role: "assistant", turnId: "turn-1" }),
+      entry("ask again", { role: "user" }),
+      entry("cut off", { role: "assistant" }),
+      entry("ask once more", { role: "user" }),
+      entry("answer-3", { role: "assistant", turnId: "turn-3" }),
+      entry("step-4", { role: "assistant" }),
+      entry("answer-4", { role: "assistant", turnId: "turn-4" }),
+    ]);
+    expect([...replayed]).toEqual([
+      ["turn-1", "step-1"],
+      ["turn-3", "answer-3"],
+      ["turn-4", "step-4"],
     ]);
   });
 

@@ -175,8 +175,9 @@ function countReceipt(
     const tally = live[turnId] ?? { turnId, sites: [], exceptions: [] };
     live[turnId] = countNetworkTurnEntry(tally, receiptEntry(item), delta);
   };
-  if (replaced) count(replaced, -1);
+  // Added before the other is taken away, so a site the list already names keeps its place.
   count(receipt, 1);
+  if (replaced) count(replaced, -1);
   return { ...turns, live };
 }
 

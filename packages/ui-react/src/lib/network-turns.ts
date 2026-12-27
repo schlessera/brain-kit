@@ -66,17 +66,23 @@ export function mergeTallies(tallies: readonly NetworkTurnTally[]): NetworkTurnT
 
 /**
  * The transcript row that carries each turn's line: the turn's first answer row,
- * by turn id. The first, so that the line has the same place while the turn runs
- * and after it settles.
+ * so that the line has the same place while the turn runs and after it settles.
+ * A backend that replays each tool step as a message of its own has the turn id
+ * on the last one only. The steps before it, back to the prompt, are the turn's too.
  */
 export function networkTurnRows(entries: readonly TranscriptEntry[]): ReadonlyMap<string, string> {
   const rows = new Map<string, string>();
+  let first: string | undefined;
   for (const entry of entries) {
     if (entry.kind !== "message" || entry.section === "tool-start") continue;
     const { message } = entry;
+    if (message.role === "user") first = undefined;
     if (message.role !== "assistant" || message.localExchange) continue;
+    first ??= entry.key;
     const turnId = message.turnId ?? message.streamTurnId;
-    if (turnId && !rows.has(turnId)) rows.set(turnId, entry.key);
+    if (!turnId) continue;
+    if (!rows.has(turnId)) rows.set(turnId, first);
+    first = undefined;
   }
   return rows;
 }

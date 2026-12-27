@@ -1228,6 +1228,10 @@ export function ChatPage() {
   // The row each turn's network line goes on, and whether a turn without one may
   // still get it: from history not read yet, or as the running turn's first answer.
   const networkRows = useMemo(() => networkTurnRows(entries), [entries]);
+  const networkTurnAt = useMemo(
+    () => new Map([...networkRows].map(([turn, row]) => [row, turn])),
+    [networkRows],
+  );
   const lastMessage = messages.at(-1);
   const rowsPending =
     restoring ||
@@ -1778,6 +1782,7 @@ export function ChatPage() {
               />
             </MountOnOpen>
             <TrackerAnnouncer />
+            <NetworkTurnAnnouncer />
             <ChatAuxPanels />
 
             {/* From 1280 the Sessions pane sits beside the transcript, first in
@@ -2033,11 +2038,7 @@ export function ChatPage() {
                                   sessionId={sessionId}
                                   hasGoogleReadAnswers={hasGoogleReadAnswers}
                                   networkTurnScroll={networkTurnScroll}
-                                  networkTurnId={
-                                    turnId && networkRows.get(turnId) === entry.key
-                                      ? turnId
-                                      : undefined
-                                  }
+                                  networkTurnId={networkTurnAt.get(entry.key)}
                                 />
                                 {/* Tool and progress projections lack the original answer identity. */}
                                 {entry === closingEntry &&
@@ -2079,7 +2080,6 @@ export function ChatPage() {
                           loading={rowsPending}
                           scroll={networkTurnScroll}
                         />
-                        <NetworkTurnAnnouncer />
                         <GoogleReadAnsweredOrphansGate />
                         {unlinked && <MarkAsSeen onMark={markSeen} />}
                         {/* Live frames drawn before the history arrived (#1328). */}

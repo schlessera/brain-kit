@@ -310,7 +310,7 @@ export function NetworkTurnSummary(p: NetworkTurnSummaryProps) {
           ) : null}
           {p.incomplete ? (
             <p data-network-turn-incomplete="">
-              Brain stopped before it stored the last of these counts. There may be more than shown.
+              Brain did not keep all of these counts. There may be more than shown.
             </p>
           ) : null}
           <p data-network-turn-note="">

@@ -388,6 +388,33 @@ for (const width of [320, 1280]) {
       `Network · 2 ${noun}allowed · 2 sites`,
     ]);
   });
+
+  test(`${width}: a turn that comes back as one message per tool step has its line above all of them`, async (ctx) => {
+    const chat = await openChat(ctx, width);
+    chat.deliver({
+      type: "session_history",
+      sessionId: SESSION,
+      messages: [
+        { role: "user", content: "Which harbours can take the fleet?", toolCalls: [] },
+        { role: "assistant", content: "I will ask at Pylos first.", toolCalls: [] },
+        { role: "assistant", content: "Sparta has answered too.", toolCalls: [] },
+        { role: "assistant", turnId: EARLIER, content: "Three can.", toolCalls: [] },
+      ],
+    });
+    chat.deliver({
+      type: "network_turns",
+      sessionId: SESSION,
+      turns: [{ turnId: EARLIER, sites: [{ host: "pylos.example", session: 2 }], exceptions: [] }],
+    });
+    await expect.poll(() => chat.lines().length).toBe(1);
+    const line = chat.lines()[0]!.getBoundingClientRect();
+    expect(line.top, "under the prompt").toBeGreaterThan(
+      chat.words("Which harbours can take the fleet?").bottom,
+    );
+    expect(line.bottom, "above the turn's first words").toBeLessThanOrEqual(
+      chat.words("I will ask at Pylos first.").top,
+    );
+  });
 }
 
 test("320: connections no turn claims share one line under the transcript", async (ctx) => {
