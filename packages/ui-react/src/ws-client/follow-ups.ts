@@ -12,6 +12,8 @@ export function createFollowUpPlacement(
   root: Pick<BrainUiServices, "stores">,
   deps: {
     send: (message: ClientMessage) => boolean;
+    /** The host on the other end of the open connection takes changes to a follow-up (#6568). */
+    changeable: () => boolean;
     drafts: () => Pick<DraftClient, "queued">;
     healing: Pick<ReconnectHealing, "refreshAfterTurn" | "refreshFollowUpHistory">;
   },
@@ -121,7 +123,8 @@ export function createFollowUpPlacement(
   function withdraw(sessionId: string, followUpId: string, label: string): void {
     const followUp = root.stores.followUp.getState();
     if (!followUp.beginRemoval(sessionId, followUpId, label)) return;
-    if (!deps.send({ type: "follow_up_withdraw", sessionId, followUpId }))
+    // A new connection has offered nothing until its host has said hello.
+    if (!deps.changeable() || !deps.send({ type: "follow_up_withdraw", sessionId, followUpId }))
       followUp.refuseRemoval(followUpId, "The app is not connected.");
   }
 

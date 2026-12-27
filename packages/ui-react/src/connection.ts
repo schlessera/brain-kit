@@ -3,7 +3,11 @@ import { attachTranscriptTimeline } from "./lib/transcript-timeline.js";
 import { createConversationClient } from "./voice/conversation-client.js";
 import { takeComposerTextAsAnswer } from "./lib/ask-user-typed.js";
 import type { ConnectionStatus } from "@schlessera/brain-ui-sdk/client";
-import { APPROVAL_RESEND_CAPABILITY, type ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  APPROVAL_RESEND_CAPABILITY,
+  FOLLOW_UP_ACTIONS_CAPABILITY,
+  type ClientMessage,
+} from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiServices } from "./root.js";
 import {
   createAccountServices,
@@ -131,6 +135,7 @@ export function createWebSocketClient(root: BrainUiServices) {
   const retries = createTurnRetries(root.stores.chat, send);
   const followUps = createFollowUpPlacement(root, {
     send,
+    changeable: () => lease.client()?.capabilities[FOLLOW_UP_ACTIONS_CAPABILITY] === true,
     drafts: () => services.drafts,
     healing,
   });

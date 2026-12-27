@@ -846,6 +846,23 @@ describe("deleting a pending follow-up (#6568)", () => {
     expect(store(root).removing).toEqual({});
   });
 
+  test("a new connection's host is not asked before it has said that it can", () => {
+    const { root, socket } = waiting();
+    socket.close();
+    root.connection.reconnectNow();
+    const next = Socket.instances.at(-1)!;
+    next.open();
+    expect(next, "a second socket").not.toBe(socket);
+    del(root, bag);
+    expect(asked(next)).toEqual([]);
+    expect(store(root).notice?.text).toBe(
+      `“${bag.text}” was not deleted. The app is not connected.`,
+    );
+    hello(next);
+    del(root, bag);
+    expect(asked(next)).toHaveLength(1);
+  });
+
   test("after a lost connection the next report says what became of it", () => {
     const { root, socket } = waiting();
     del(root, winds);
