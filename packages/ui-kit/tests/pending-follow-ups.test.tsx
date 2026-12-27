@@ -67,6 +67,25 @@ describe("PendingFollowUps", () => {
     expect(one).toContain(">1 pending<");
   });
 
+  test("a wait no pill of its own shows is in the summary, with the time left (#6571)", () => {
+    const waiting = { id: pendingFollowUps[0]!.id, seconds: 65 };
+    const typing = render(
+      <PendingFollowUps followUps={pendingFollowUps.slice(0, 2)} keyboardOpen waiting={waiting} />,
+    );
+    expect(typing).toContain(">2 pending · 1:05<");
+    expect(names(typing)[1]).toBe("2 pending follow-ups. The queue waits for an edit. Open list.");
+    // Here the first pill is an edit whose follow-up has gone.
+    const left = render(
+      <PendingFollowUps
+        followUps={pendingFollowUps.slice(0, 2)}
+        edit={{ id: "fu-gone", draft: "Ask Circe", dirty: true, left: "It was not saved." }}
+        waiting={waiting}
+      />,
+    );
+    expect(left).toContain(">+2 pending · 1:05<");
+    expect(names(left)[2]).toBe("2 pending follow-ups. The queue waits for an edit. Open list.");
+  });
+
   test("with deletion offered, every pill says that it opens the list (#6568)", () => {
     const html = render(
       <PendingFollowUps followUps={pendingFollowUps.slice(0, 2)} onDelete={() => {}} />,

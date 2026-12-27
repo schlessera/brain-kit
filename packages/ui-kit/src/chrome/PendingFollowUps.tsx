@@ -397,6 +397,10 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
       };
     return { word: "pending", tone: "neutral", said: "Not yet received by the agent." };
   }
+  /** The wait, in the summary that stands for the follow-up it is about. */
+  const summed = p.waiting && (mode === "keyboard" || shown[0]!.id !== p.waiting.id);
+  const wait = summed ? ` · ${clock(p.waiting!.seconds)}` : "";
+  const WAITS = "The queue waits for an edit.";
   let items: ReactElement[];
   if (mode === "keyboard") {
     items = [
@@ -409,7 +413,7 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
         aria-expanded={sheet !== null}
         aria-label={[
           total > 0 ? `${total} pending ${total === 1 ? "follow-up" : "follow-ups"}.` : "",
-          unsaved ? "One edit is not saved." : p.waiting ? "The queue waits for an edit." : "",
+          unsaved ? "One edit is not saved." : wait ? WAITS : "",
           "Open list.",
         ]
           .filter(Boolean)
@@ -425,9 +429,12 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
       >
         <Icon icon="later" size={15} color={accent.neutral.ink} />
         <span className="bk-pill-text">
-          <span className="bk-pill-title">{total === 0 ? "Unsaved edit" : `${total} pending`}</span>
+          <span className="bk-pill-title">
+            {total === 0 ? "Unsaved edit" : `${total} pending${wait}`}
+          </span>
         </span>
-        <Icon icon="next" size={14} color={color.inkMute} />
+        {/* The time left takes its room: both do not fit beside a count at 320px. */}
+        {wait ? null : <Icon icon="next" size={14} color={color.inkMute} />}
       </button>,
     ];
   } else {
@@ -507,7 +514,7 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
           data-pending-summary="overflow"
           aria-haspopup="dialog"
           aria-expanded={sheet !== null}
-          aria-label={`${rest} pending follow-ups.${inRest ? " One has an edit that is not saved." : ""} Open list.`}
+          aria-label={`${rest} pending follow-ups.${inRest ? " One has an edit that is not saved." : wait ? ` ${WAITS}` : ""} Open list.`}
           tabIndex={roving.tabIndexFor(1)}
           onFocus={() => roving.onItemFocus(1)}
           onClick={(e) => openFrom(e.currentTarget)}
@@ -515,7 +522,7 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
         >
           <span className="bk-pill-text">
             <span className="bk-pill-title">
-              +{rest} {inRest ? "· unsaved edit" : "pending"}
+              {`+${rest} ${inRest ? "· unsaved edit" : "pending"}${wait}`}
             </span>
           </span>
         </button>,

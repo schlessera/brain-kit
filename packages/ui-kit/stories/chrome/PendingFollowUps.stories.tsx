@@ -170,6 +170,32 @@ export const KeyboardUpOne = KeyboardUp.extend({
   },
 });
 
+/**
+ * Keyboard up while the queue waits for an edit, made here or on another
+ * device: the summary has the time left, whole, at the narrowest width.
+ */
+export const KeyboardUpWaiting = KeyboardUp.extend({
+  parameters: { stageWidth: 320 },
+  args: {
+    followUps: Array.from({ length: 12 }, (_, i) => ({
+      ...pendingFollowUps[i % pendingFollowUps.length]!,
+      id: `fu-${i}`,
+    })),
+    keyboardOpen: true,
+    onEdit: fn(),
+    waiting: { id: "fu-0", seconds: 102 },
+  },
+  play: async ({ canvas }) => {
+    const summary = canvas.getByRole("button", {
+      name: "12 pending follow-ups. The queue waits for an edit. Open list.",
+    });
+    await expect(summary).toHaveTextContent("12 pending · 1:42");
+    const title = summary.querySelector<HTMLElement>(".bk-pill-title")!;
+    await expect(title.scrollWidth, "nothing is cut off").toBeLessThanOrEqual(title.clientWidth);
+    await expect(summary.getBoundingClientRect().height).toBe(44);
+  },
+});
+
 /** An owner that takes a follow-up out as soon as it is asked to. */
 function Deleting(args: PendingFollowUpsProps) {
   const [left, setLeft] = useState(args.followUps);
