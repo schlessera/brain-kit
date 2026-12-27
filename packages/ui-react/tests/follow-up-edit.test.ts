@@ -289,6 +289,43 @@ describe("the hold", () => {
     ]);
   });
 
+  test("a refused sign of typing is given again, though nobody types after it", () => {
+    vi.useFakeTimers();
+    const { root, socket } = waiting();
+    edits(root).begin(S, winds.id, winds.text);
+    text(socket, root, winds.text, 0);
+    const limited = () =>
+      socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many frames" });
+    const renewals = () => asked(socket).filter((f) => f.textVersion !== undefined).length;
+    // Near the end of the hold: without a renewal the follow-up runs with its old text.
+    vi.advanceTimersByTime(FOLLOW_UP_EDIT_HOLD_MS - 2_000);
+    edits(root).type(S, "Ask Aeolus");
+    expect(renewals()).toBe(1);
+    limited();
+    vi.advanceTimersByTime(1_000);
+    expect(renewals(), "within the hold").toBe(2);
+    // Refusals that go on do not keep it up: it is said again for 30 seconds at most.
+    for (let i = 0; i < 60; i++) {
+      limited();
+      vi.advanceTimersByTime(1_000);
+    }
+    const said = renewals();
+    limited();
+    vi.advanceTimersByTime(FOLLOW_UP_EDIT_HOLD_MS);
+    expect(renewals(), "nobody types").toBe(said);
+  });
+
+  test("a renewal refused long after the typing it stands for is given again", () => {
+    vi.useFakeTimers();
+    const { socket } = typed("Ask A");
+    const renewals = () => asked(socket).filter((f) => f.textVersion !== undefined).length;
+    vi.advanceTimersByTime(15_100);
+    expect(renewals()).toBe(1);
+    socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many frames" });
+    vi.advanceTimersByTime(1_000);
+    expect(renewals()).toBe(2);
+  });
+
   test("a refused frame that may have begun the edit is asked again", () => {
     vi.useFakeTimers();
     const { root, socket } = waiting([{ ...westWind, textTruncated: true }]);

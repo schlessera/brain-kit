@@ -35,6 +35,8 @@ export function createFollowUpEdits(
     asking?: boolean;
     /** The reader has typed since, which `timer` will say. */
     typed?: boolean;
+    /** When the reader last typed. */
+    typedAt?: number;
     timer?: ReturnType<typeof setTimeout>;
   }
   const holds = new Map<string, Hold>();
@@ -59,7 +61,8 @@ export function createFollowUpEdits(
   function hold(sessionId: string, how: "ask" | "renew"): boolean {
     const edit = store().edits[sessionId];
     if (!edit || edit.left) return false;
-    clearTimeout(holds.get(edit.editId)?.timer);
+    const last = holds.get(edit.editId);
+    clearTimeout(last?.timer);
     const sent = send({
       type: "follow_up_hold",
       sessionId,
@@ -69,6 +72,7 @@ export function createFollowUpEdits(
     });
     holds.set(edit.editId, {
       at: Date.now(),
+      typedAt: last?.typedAt,
       ...(sent ? {} : { owed: true }),
       ...(how === "ask" ? { asking: true } : {}),
     });
@@ -106,6 +110,7 @@ export function createFollowUpEdits(
     store().editDraft(sessionId, text);
     const edit = store().edits[sessionId];
     const last = edit && holds.get(edit.editId);
+    if (last) last.typedAt = Date.now();
     if (!last || last.typed || edit.left || edit.state !== "editing") return;
     const wait = last.at + EDIT_RENEW_MS - Date.now();
     last.typed = true;
@@ -173,12 +178,15 @@ export function createFollowUpEdits(
   /**
    * A refusal that names nothing may have been any edit's frame in flight. What
    * waits for an answer asks again: a save is not offered again before, or the
-   * answer to the first would end the second.
+   * answer to the first would end the second. What was typed lately is said
+   * again. Its renewal goes out up to one interval after it.
    */
   function limited(): void {
     for (const [sessionId, edit] of Object.entries(store().edits)) {
       const last = holds.get(edit.editId);
-      if (last && !edit.left) later(sessionId, last, LIMITED_MS);
+      if (!last || edit.left) continue;
+      if (last.typedAt && Date.now() - last.typedAt < 2 * EDIT_RENEW_MS) last.typed = true;
+      later(sessionId, last, LIMITED_MS);
     }
   }
 
