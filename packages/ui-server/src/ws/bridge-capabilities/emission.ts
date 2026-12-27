@@ -659,6 +659,7 @@ export function createEmission(
           /* The turn's record stays unbound; its observations still commit. */
         });
         host.scope?.bindSession(turnId, msg.sessionId);
+        host.networkTurns?.bindSession(turnId, msg.sessionId);
       }
       if (msg.type !== "session_info") work?.observe(scoped);
       if (msg.type === "result") afterResult(msg);

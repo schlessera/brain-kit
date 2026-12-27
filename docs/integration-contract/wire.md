@@ -2158,7 +2158,7 @@ server_hello.capabilities.toolResolution: true
 client_hello.capabilities.toolResolution?: boolean
 server → { type: "tool_resolution", toolUseId, sessionId?, turnId?,
            outcome: "granted" | "denied" | "expired" | "unknown",
-           channel?, reason?, withheld?: { reason } }
+           channel?, reason?, host?, withheld?: { reason } }
 ```
 
 Sending `tool_denial` is not confirmation of a denial. A host that advertises
@@ -5193,6 +5193,9 @@ ignore unknown fields):
 - `networkGrants` (#3595): the client accepts `network_grants` frames reporting
   active standing grants for a session.
 
+Since 0.47.0 `networkTurns` (#6570) adds
+[network tallies per turn](#network-tallies-per-turn-additive-0470-6570).
+
 ### In-place network card updates and arming (#4966)
 
 A `tool_approval_request` for `toolName: "Network"` may carry optional
@@ -5257,6 +5260,62 @@ complete, never bypass `network.deny` or voice restrictions, and can be revoked
 through the HTTP grant routes (affecting later connections only). Nothing here
 enters provider history.
 
+<a id="network-tallies-per-turn-additive-0470-6570"></a>
+
+### Network tallies per turn (additive, 0.47.0, #6570)
+
+```
+server_hello.capabilities.networkTurns: true
+client_hello.capabilities.networkTurns?: boolean
+server → { type: "network_turns", sessionId, turns: [
+           { turnId, sites: [{ host, session?, origin?, once?, rule?, unscoped? }],
+             unreported?: { session?, origin?, once?, rule?, unscoped? },
+             exceptions: [{ outcome, host?, count }], incomplete?: true }] }
+```
+
+What each turn's Network requests came to, for one line at the turn instead of
+one row per connection. The host counts every settled Network card and every
+connection a standing grant allowed. An outward approval (`approveOutward`) is
+not counted: the chat shows it as a tool row with its own outcome, and its
+connection may already count by a Network card or a standing grant.
+
+- **`turns`** — each entry is that turn's whole tally and replaces any earlier
+  one, so reading it again counts nothing twice. A turn without network use has
+  no entry. A turn whose entry is not in a frame is unchanged by that frame.
+- **`sites`** — allowed connections by host, exactly as the host reported it,
+  in order of first contact. Ports are not included and subdomains are not
+  merged. The counts say what allowed them: the `session` (all-sites) grant, an
+  `origin` (one site) grant, one `once` answer, a standing `rule`
+  ([#5687](#standing-recipient-rule-from-a-network-card-additive-0460-5687)) the
+  answer saved or that settled a waiting card, or `unscoped` when none of these
+  was recorded. "Allowed" is the host's decision, not a request that succeeded.
+- **`unreported`** — allowed connections that no entry of `sites` counts:
+  no host was known, or the list already named 200 hosts
+  (`NETWORK_TURN_MAX_HOSTS`). With 200 sites, a client says that it counts
+  other sites too.
+- **`exceptions`** — requests that were not allowed, by `outcome` and host:
+  `denied`, `expired`, or `withdrawn` (`expiryCause: "operation_cancelled"`).
+  The type also admits `unknown` for a client's own count of a
+  `tool_resolution` `unknown`; the host never sends it. Hosts beyond 200 are
+  counted in the entry without a `host`.
+- **`incomplete`** — the counts are a lower bound: the host stopped before it
+  stored the last of them, or cannot read what it stored. In a turn it cannot
+  read at all, `sites` and `exceptions` are empty. While it can read none of the
+  session's tallies, a resume sends one such entry with an empty `turnId`.
+
+The host sends these frames only to connections that declared `networkTurns`
+and belong to the turn's account: the changed turn while it runs, at most every
+250 ms, and every stored turn of the session after `session_resume`, split into
+frames of the history chunk size. Tallies are stored with the session and are
+deleted with it. Nothing reports which agent, subagent or command opened a
+connection, because the host does not know. A tally that cannot be stored never
+holds up, allows or refuses a connection.
+
+A client that does not declare the capability receives the frames it received
+before. A client of an older host counts the `tool_resolution` frames it sees.
+For that, a resolution with `grantedByGrant` for a connection without a card
+carries `host`, the host the grant let it reach. `host` is absent on a card's
+resolution, whose request named it. Nothing here enters provider history.
 
 <a id="standing-recipient-rule-from-a-network-card-additive-0460-5687"></a>
 

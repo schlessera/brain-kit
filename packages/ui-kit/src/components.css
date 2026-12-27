@@ -3169,3 +3169,110 @@ button.bk-cal-row { cursor: pointer; }
   .bk-gca-field { grid-template-columns: 86px minmax(0, 1fr); }
   .bk-gca-change { grid-template-columns: 86px repeat(2, minmax(0, 1fr)); }
 }
+
+/* `NetworkTurnSummary` (#6570): one turn's connections on one 44px line. The
+ * container is the line's own column, so the short wording follows the chat's
+ * width and not the window's. Below 480px "connections" gives way, and the
+ * sites do too beside an outcome or "at least"; the row's accessible name keeps
+ * both. */
+.bk-network-turn {
+  container-type: inline-size;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.bk-network-turn [role="button"][aria-expanded] {
+  min-height: 44px;
+}
+.bk-network-turn:has(> * > [aria-expanded="true"]) {
+  padding-bottom: 14px;
+}
+/* The count never gives way. The sites do first, then the words before it. */
+.bk-network-turn-words {
+  display: flex;
+  white-space: pre;
+}
+.bk-network-turn-words > * {
+  flex: none;
+}
+.bk-network-turn-words > .bk-network-turn-lead,
+.bk-network-turn-words > .bk-network-turn-where {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bk-network-turn-words > .bk-network-turn-where {
+  flex-shrink: 10000;
+}
+.bk-network-turn-wide {
+  display: none;
+}
+.bk-network-turn-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.bk-network-turn-body ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.bk-network-turn-body p {
+  margin: 0;
+}
+.bk-network-turn-list[data-ruled] {
+  border-top: 1px solid var(--bk-color-line);
+  padding-top: 10px;
+}
+.bk-network-turn-scroll {
+  max-height: min(50vh, 360px);
+  overflow-y: auto;
+}
+.bk-network-turn-scroll:focus-visible {
+  outline: 2px solid var(--bk-focus-ring);
+  outline-offset: 2px;
+}
+.bk-network-turn-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(4ch, auto);
+  grid-template-areas: "host count" "by by";
+  column-gap: 12px;
+}
+.bk-network-turn-host {
+  grid-area: host;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bk-network-turn-host > span {
+  min-width: 0;
+}
+/* The outcome's icon, centred on the first line of the words beside it. */
+.bk-network-turn-host > span:first-child:not(:last-child) {
+  align-self: start;
+  margin-top: 2px;
+}
+.bk-network-turn-by {
+  grid-area: by;
+  overflow-wrap: anywhere;
+}
+.bk-network-turn-count {
+  grid-area: count;
+  text-align: right;
+}
+@container (min-width: 480px) {
+  .bk-network-turn-wide {
+    display: inline;
+  }
+  .bk-network-turn-narrow {
+    display: none;
+  }
+  .bk-network-turn-row {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) minmax(4ch, auto);
+    grid-template-areas: "host by count";
+  }
+}

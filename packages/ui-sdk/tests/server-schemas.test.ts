@@ -295,6 +295,35 @@ const SAMPLES: ServerMessage[] = [
     ],
   },
   {
+    type: "tool_resolution",
+    toolUseId: "grant:c1",
+    outcome: "granted",
+    sessionId: "s1",
+    turnId: "turn-1",
+    networkScope: "session",
+    grantedByGrant: true,
+    host: "ithaca.example",
+  },
+  {
+    type: "network_turns",
+    sessionId: "s1",
+    turns: [
+      {
+        turnId: "turn-1",
+        sites: [
+          { host: "ithaca.example", session: 12 },
+          { host: "sparta.example", origin: 5, once: 1 },
+        ],
+        unreported: { unscoped: 1 },
+        exceptions: [
+          { outcome: "denied", host: "troy.example", count: 1 },
+          { outcome: "expired", count: 2 },
+        ],
+        incomplete: true,
+      },
+    ],
+  },
+  {
     type: "network_rule_review",
     toolUseId: "t1",
     turnId: "turn-1",

@@ -26,7 +26,7 @@ import { createShellNetworkWindows, type ShellNetworkCardState } from "./shell-n
 import { waitWhile } from "../../brain/authority-hold.js";
 import { STORAGE_SETTLEMENT_MS } from "../../db/settlement.js";
 import { stopTurnForHost } from "../host-stop.js";
-import { expirySpanOutcome, type ApprovalExpiryCause } from "../turns.js";
+import { expirySpanOutcome, networkOutcome, type ApprovalExpiryCause } from "../turns.js";
 
 /** Why a host-raised card was withdrawn when its controller gave no reason (#5550). */
 const WITHDRAWN = "The request this card asked about stopped waiting.";
@@ -61,6 +61,7 @@ export function createPermissions(
         principalId,
         sessionId: approvalSession(req, turn),
         expiryCause: "turn_ended",
+        ...networkOutcome(req),
         reason: drained,
       });
       recorder?.onApprovalDecision(
@@ -311,6 +312,7 @@ export function createPermissions(
           principalId,
           sessionId: approvalSession(req, turn),
           expiryCause: "turn_ended",
+          ...networkOutcome(req),
           reason: drained,
         });
         recorded({ behavior: "deny", message: drained }, undefined, {
@@ -379,6 +381,7 @@ export function createPermissions(
               principalId,
               sessionId,
               expiryCause: cause,
+              ...networkOutcome(req),
               reason,
             });
             recorded({ behavior: "deny", message: reason }, undefined, {
@@ -397,6 +400,7 @@ export function createPermissions(
               principalId,
               sessionId,
               expiryCause: "grant_storage_failed",
+              ...networkOutcome(req),
               reason: failed,
             });
             recorded({ behavior: "deny", message: failed }, undefined, {
@@ -466,7 +470,13 @@ export function createPermissions(
             return;
           }
           if (action.action === "settle_allowed") {
-            coordinator.settleApprovalByGrant(req.toolUseId, undefined, action.reason);
+            coordinator.settleApprovalByGrant(
+              req.toolUseId,
+              undefined,
+              action.reason,
+              undefined,
+              action.rule,
+            );
             return;
           }
           coordinator.expireApproval(

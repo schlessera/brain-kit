@@ -217,6 +217,8 @@ export async function teardownTurn(run: TurnRun, outcome: TurnOutcome): Promise<
       lifecycle?.mark("recorderSettledAt");
     }
   } finally {
+    // Egress has settled, so the turn opens no further connection (#6570).
+    host.networkTurns?.end(turn.turnId, turn.sessionId);
     run.workerHostQualification?.invalidate();
     host.journal?.evidence?.(turn.turnId);
   }

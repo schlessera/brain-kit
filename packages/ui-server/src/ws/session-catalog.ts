@@ -40,9 +40,11 @@ import type {
   ThinkingLevel,
   StateRoomObservation,
   ContextSizeObservation,
+  NetworkTurnTally,
 } from "@schlessera/brain-ui-sdk/protocol";
 import {
   contextSizeObservationSchema,
+  networkTurnTallySchema,
   stateRoomObservationSchema,
 } from "@schlessera/brain-ui-sdk/schemas";
 
@@ -198,6 +200,17 @@ export interface SessionCatalog {
 
   recordStateRoom?(sessionId: string, observation: StateRoomObservation): void;
   readStateRoom?(sessionId: string): StateRoomObservation | undefined;
+  /**
+   * One turn's network tally (#6570), whole; `settled` says the turn has ended
+   * and nothing is missing. Resolves to whether it was stored, never rejects.
+   */
+  recordNetworkTurn?(
+    sessionId: string,
+    tally: NetworkTurnTally,
+    settled: boolean,
+  ): Promise<boolean>;
+  /** The session's stored network tallies, oldest turn first; undefined when they cannot be read. */
+  readNetworkTurns?(sessionId: string): { tally: NetworkTurnTally; settled: boolean }[] | undefined;
   /**
    * The session's context size as a settled turn left it (#5695). The stored
    * baseline is kept: only a turn that started the session supplies one.
@@ -498,6 +511,15 @@ export interface SessionCatalog {
    * the turn it describes.
    */
   recordGovernanceEvent?(event: GovernanceEventInput): void;
+}
+
+/** A stored tally that no longer parses is a turn whose count is not known, never one that used no network. */
+function storedNetworkTally(turnId: string, stored: string): NetworkTurnTally {
+  try {
+    return { ...networkTurnTallySchema.parse(JSON.parse(stored)), turnId };
+  } catch {
+    return { turnId, sites: [], exceptions: [], incomplete: true };
+  }
 }
 
 /** SQLite-backed catalog over the app's own database (injected by createApp). */
@@ -955,6 +977,31 @@ export function createSessionCatalog(
           .query("SELECT observation FROM session_state_room WHERE session_id = ?")
           .get(sessionId) as { observation: string } | null;
         return row ? stateRoomObservationSchema.parse(JSON.parse(row.observation)) : undefined;
+      } catch (error) {
+        reportWriteFailure(sessionId, error);
+        return undefined;
+      }
+    },
+    recordNetworkTurn(sessionId, tally, settled) {
+      return submit("networkTurn", sessionId, tally, settled).then(
+        () => true,
+        (error) => {
+          reportWriteFailure(sessionId, error);
+          return false;
+        },
+      );
+    },
+    readNetworkTurns(sessionId) {
+      try {
+        const rows = db()
+          .query(
+            "SELECT turn_id, tally, settled FROM session_network_turns WHERE session_id = ? ORDER BY rowid",
+          )
+          .all(sessionId) as { turn_id: string; tally: string; settled: number }[];
+        return rows.map((row) => ({
+          tally: storedNetworkTally(row.turn_id, row.tally),
+          settled: row.settled === 1,
+        }));
       } catch (error) {
         reportWriteFailure(sessionId, error);
         return undefined;

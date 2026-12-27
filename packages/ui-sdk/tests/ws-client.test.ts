@@ -1148,6 +1148,7 @@ describe("the client hello", () => {
         approvalUpdates: true,
         networkApprovalScopes: true,
         networkGrants: true,
+        networkTurns: true,
       },
     });
   });
@@ -1244,6 +1245,7 @@ for (const capabilities of legacyHostCapabilities)
           approvalUpdates: true,
           networkApprovalScopes: true,
           networkGrants: true,
+          networkTurns: true,
         },
       });
     },

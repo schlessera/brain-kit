@@ -4,7 +4,9 @@ import {
   transcriptRange,
   type TranscriptEntry,
 } from "../../lib/transcript-timeline.js";
+import { networkTurnRows, unplacedNetworkTurns } from "../../lib/network-turns.js";
 import { useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import {
   dialogueReadsFor,
   dialogueTailMissing,
@@ -122,6 +124,8 @@ import type { TrackerState } from "../../lib/trackers.js";
 import { useDestinationPress } from "../../hooks/use-destination-press.js";
 import { FIRST_CONTROL, focusFirst, openModal } from "../../lib/destination-start.js";
 import { primeClientEnvironment, READING_COLUMN_ATTR } from "../../lib/client-environment.js";
+import { NetworkTurnAnnouncer } from "./network-turn-announcer.js";
+import type { NetworkTurnScroll } from "./network-turns.js";
 import { OutgoingSnapshots } from "./outgoing-snapshots.js";
 const LazySecretCaptureHost = eagerLazyChunk(() =>
   import("../secrets/secret-capture.js").then((m) => ({ default: m.SecretCaptureHost })),
@@ -164,21 +168,32 @@ const LazyChatApprovalStack = eagerLazyChunk(() =>
 const LazyGoogleReadAnsweredOrphans = eagerLazyChunk(() =>
   import("./google-read-answered.js").then((m) => ({ default: m.GoogleReadAnsweredOrphans })),
 );
-const LazyNetworkApprovalReceipts = eagerLazyChunk(() =>
-  import("./network-receipts.js").then((m) => ({ default: m.NetworkApprovalReceipts })),
+const LazyUnplacedNetworkTurns = eagerLazyChunk(() =>
+  import("./network-turns.js").then((m) => ({ default: m.UnplacedNetworkTurns })),
 );
 
-function NetworkApprovalReceiptsGate() {
-  const hasReceipts = useChatStore((s) => (activeChat(s).networkReceipts?.length ?? 0) > 0);
+/** Network use of turns the transcript has no row for. `loading`: a missing row may still arrive. */
+function UnplacedNetworkTurnsGate({
+  rows,
+  loading,
+  scroll,
+}: {
+  rows: ReadonlyMap<string, string>;
+  loading: boolean;
+  scroll: NetworkTurnScroll;
+}) {
+  const turnIds = useChatStore(
+    useShallow((s) => unplacedNetworkTurns(activeChat(s).networkTurns, rows, loading)),
+  );
   const wsOnline = useConnectionStore((s) => s.wsStatus === "connected");
-  if (!hasReceipts) return null;
+  if (turnIds.length === 0) return null;
   return (
     <LazyChunkBoundary
-      label="network-receipts"
-      message="Couldn’t load network approval receipts. Retry when back online."
+      label="network-turns"
+      message="Couldn’t load what this chat did on the network. Retry when back online."
       resetKeys={[wsOnline]}
     >
-      <LazyNetworkApprovalReceipts />
+      <LazyUnplacedNetworkTurns turnIds={turnIds} scroll={scroll} />
     </LazyChunkBoundary>
   );
 }
@@ -1210,6 +1225,49 @@ export function ChatPage() {
 
   // A selected session whose history has not arrived is not a new chat (#1328).
   const restoring = useChatStore((s) => restorationOf(s) !== null);
+  // The row each turn's network line goes on, and whether a turn without one may
+  // still get it: from history not read yet, or as the running turn's first answer.
+  const networkRows = useMemo(() => networkTurnRows(entries), [entries]);
+  const networkTurnAt = useMemo(
+    () => new Map([...networkRows].map(([turn, row]) => [row, turn])),
+    [networkRows],
+  );
+  const lastMessage = messages.at(-1);
+  const rowsPending =
+    restoring ||
+    !!earlierCursor ||
+    (isStreaming &&
+      !(
+        lastMessage?.role === "assistant" &&
+        (lastMessage.turnId ?? lastMessage.streamTurnId) !== undefined
+      ));
+  // The rows drawn before this commit. A line inside a new row moves nothing the reader had.
+  const drawnRows = useRef<ReadonlySet<string>>(new Set());
+  useLayoutEffect(() => {
+    drawnRows.current = new Set(visibleEntries.map((entry) => entry.key));
+  }, [visibleEntries]);
+  const networkTurnScroll = useMemo<NetworkTurnScroll>(
+    () => ({
+      appeared(line) {
+        const el = scrollRef.current;
+        const row = line.closest<HTMLElement>("[data-arrival-key]")?.dataset.arrivalKey;
+        if (!el || autoScrollRef.current || !row || !drawnRows.current.has(row)) return;
+        // Not every browser has scroll anchoring. Where it exists it would add the height again.
+        el.style.overflowAnchor = "none";
+        const { top, height } = line.getBoundingClientRect();
+        if (top < el.getBoundingClientRect().top) el.scrollTop += height;
+        requestAnimationFrame(() => {
+          el.style.overflowAnchor = "";
+        });
+      },
+      // A line opened at the bottom is no longer at the bottom, so nothing follows new text.
+      toggled() {
+        if (scrollRef.current) trackScroll(scrollRef.current);
+      },
+    }),
+    [trackScroll],
+  );
+
   const localWork = root.localWork;
   useEffect(() => {
     const el = scrollRef.current;
@@ -1724,6 +1782,7 @@ export function ChatPage() {
               />
             </MountOnOpen>
             <TrackerAnnouncer />
+            <NetworkTurnAnnouncer />
             <ChatAuxPanels />
 
             {/* From 1280 the Sessions pane sits beside the transcript, first in
@@ -1812,6 +1871,12 @@ export function ChatPage() {
                       {unlinked && <MarkAsSeen onMark={markSeen} />}
                       <div className="px-4 md:px-6">
                         <div {...{ [READING_COLUMN_ATTR]: "" }} className="mx-auto max-w-3xl">
+                          {/* A session whose history came back empty still says what it did on the network. */}
+                          <UnplacedNetworkTurnsGate
+                            rows={networkRows}
+                            loading={rowsPending}
+                            scroll={networkTurnScroll}
+                          />
                           <OutgoingSnapshots />
                           <UnconfirmedSendsGate />
                         </div>
@@ -1945,6 +2010,7 @@ export function ChatPage() {
                               entry.section === "whole" || entry.section === "progress";
                             const msg = transcriptMessage(entry);
                             const index = entry.index;
+                            const turnId = msg.turnId ?? msg.streamTurnId;
                             return (
                               <div key={entry.key} data-arrival-key={entry.key} tabIndex={-1}>
                                 <MessageBubbleView
@@ -1957,9 +2023,7 @@ export function ChatPage() {
                                   arrival={transcriptRange(entry)}
                                   journalVisible={
                                     primary &&
-                                    (!(msg.turnId ?? msg.streamTurnId) ||
-                                      lastAssistantByTurn.get((msg.turnId ?? msg.streamTurnId)!) ===
-                                        index)
+                                    (!turnId || lastAssistantByTurn.get(turnId) === index)
                                   }
                                   onToolApproval={handleToolApproval}
                                   onAskUserSubmit={handleAskUserSubmit}
@@ -1979,6 +2043,8 @@ export function ChatPage() {
                                   anchor={primary ? String(index) : undefined}
                                   sessionId={sessionId}
                                   hasGoogleReadAnswers={hasGoogleReadAnswers}
+                                  networkTurnScroll={networkTurnScroll}
+                                  networkTurnId={networkTurnAt.get(entry.key)}
                                 />
                                 {/* Tool and progress projections lack the original answer identity. */}
                                 {entry === closingEntry &&
@@ -2015,7 +2081,11 @@ export function ChatPage() {
                         {hasVoicePermission && (
                           <ConversationPermissionOutcomes sessionId={sessionId} />
                         )}
-                        <NetworkApprovalReceiptsGate />
+                        <UnplacedNetworkTurnsGate
+                          rows={networkRows}
+                          loading={rowsPending}
+                          scroll={networkTurnScroll}
+                        />
                         <GoogleReadAnsweredOrphansGate />
                         {unlinked && <MarkAsSeen onMark={markSeen} />}
                         {/* Live frames drawn before the history arrived (#1328). */}

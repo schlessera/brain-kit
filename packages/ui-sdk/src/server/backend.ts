@@ -140,7 +140,8 @@ export interface NetworkCardController {
         network?: import("../protocol.js").NetworkApprovalOffer;
       }
     | { action: "withdraw"; reason: string }
-    | { action: "settle_allowed"; reason: string };
+    /** `rule`: a standing recipient rule allows it, rather than the taint being gone. */
+    | { action: "settle_allowed"; reason: string; rule?: true };
   /** Final synchronous revalidation before settling a reply. */
   revalidate(expectedRevision?: string): string | null;
   /**

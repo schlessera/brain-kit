@@ -38,6 +38,7 @@ import {
   SECRET_CAPTURE_CAPABILITY,
   NETWORK_APPROVAL_SCOPES_CAPABILITY,
   NETWORK_GRANTS_CAPABILITY,
+  NETWORK_TURNS_CAPABILITY,
   SESSION_SAFETY_CAPABILITY,
   LIVENESS_CAPABILITY,
   PROTOCOL_REV,
@@ -383,6 +384,7 @@ export class BrainUiClient {
                 [APPROVAL_UPDATES_CAPABILITY]: true,
                 [NETWORK_APPROVAL_SCOPES_CAPABILITY]: true,
                 [NETWORK_GRANTS_CAPABILITY]: true,
+                [NETWORK_TURNS_CAPABILITY]: true,
               },
             }),
           );

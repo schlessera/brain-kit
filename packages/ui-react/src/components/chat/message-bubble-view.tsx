@@ -33,6 +33,7 @@ import { TurnNotice } from "./turn-notice.js";
 import { TurnJournal } from "./turn-journal.js";
 import { clockTime } from "../../lib/format-time.js";
 import type { ChatSlots } from "./chat-slots.js";
+import type { NetworkTurnScroll } from "./network-turns.js";
 
 import { SentFiles, SentTrackFiles } from "./message-attachments.js";
 
@@ -156,6 +157,9 @@ export interface MessageBubbleProps {
   sessionId?: string | null;
   /** Optional hoisted flag from `ChatPage`; when false skips mounting `GoogleReadAnsweredTurn`. */
   hasGoogleReadAnswers?: boolean;
+  /** Set on the first row of a turn's answer: the turn whose network line goes under its header (#6570). */
+  networkTurnId?: string;
+  networkTurnScroll?: NetworkTurnScroll;
 }
 
 export const MessageBubbleView = memo(function MessageBubbleView({
@@ -177,6 +181,8 @@ export const MessageBubbleView = memo(function MessageBubbleView({
   onRevealTask,
   sessionId,
   hasGoogleReadAnswers,
+  networkTurnId,
+  networkTurnScroll,
   slots,
 }: MessageBubbleProps & { slots: ChatSlots }) {
   const root = useBrainUiRoot();
@@ -198,7 +204,7 @@ export const MessageBubbleView = memo(function MessageBubbleView({
           : `effort ${message.thinkingLevel} → ${message.effectiveThinkingLevel} (backend)`
       : undefined;
   const tone = isUser ? (message.source === "voice-context" ? "neutral" : "user") : "brain";
-  const { GoogleReadAnsweredTurn } = slots;
+  const { GoogleReadAnsweredTurn, NetworkTurn } = slots;
 
   return (
     <div
@@ -218,6 +224,9 @@ export const MessageBubbleView = memo(function MessageBubbleView({
           tone={tone}
         />
       )}
+
+      {/* Above the answer, so that text still streaming in stays last (#6570). */}
+      {networkTurnId ? <NetworkTurn turnId={networkTurnId} scroll={networkTurnScroll} /> : null}
 
       {/* Content */}
       {isUser && message.retried ? (

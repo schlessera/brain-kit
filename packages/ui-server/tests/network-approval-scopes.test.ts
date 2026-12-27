@@ -123,6 +123,7 @@ async function openScopeHarness() {
     approvalUpdates: true,
     networkApprovalScopes: true,
     networkGrants: true,
+    networkTurns: true,
   });
 
   const routes = new Hono<AppEnv>();
@@ -157,6 +158,7 @@ async function openScopeHarness() {
       abortController: controller,
       queue: [],
     } as unknown as RunningTurn;
+    host.networkTurns!.begin(options.turnId);
     await writes.safetyBegin({
       turnId: options.turnId,
       bindingId: `binding-${options.turnId}`,
@@ -199,19 +201,7 @@ async function openScopeHarness() {
           grantedClasses,
         ),
       onGrantsChanged: (sid) => host.broadcastNetworkGrants(sid),
-      emitStandingReceipt: ({ connectionId, scope, reason }) => {
-        if (!turn.sessionId) return;
-        host.sendToTurnAudience(turn.principalId, {
-          type: "tool_resolution",
-          toolUseId: `network-grant:${connectionId}`,
-          outcome: "granted",
-          sessionId: turn.sessionId,
-          turnId: options.turnId,
-          networkScope: scope,
-          grantedByGrant: true,
-          reason,
-        });
-      },
+      emitStandingReceipt: (receipt) => host.standingGrantReceipt(turn, receipt),
     });
     return {
       turn,
@@ -383,6 +373,139 @@ describe("network approval scopes (#3595)", () => {
     }
   });
 
+  test("each turn's network outcomes are tallied by host and grant, and a tally that cannot be stored holds no connection up (#6570)", async () => {
+    const h = await openScopeHarness();
+    const island = Bun.serve({ hostname: "127.0.0.2", port: 0, fetch: () => new Response("ok") });
+    const shore = Bun.serve({ hostname: "127.0.0.3", port: 0, fetch: () => new Response("ok") });
+    const t1 = await h.openTurn({ turnId: "t1", sessionId: "ithaca", createSession: true });
+    try {
+      await h.addTaint("t1", "ithaca", "web_fetch");
+      await h.writer.idle();
+      const deny = (card: ReturnType<typeof h.cards>[number]) =>
+        handleToolDenial(h.ctx, {
+          type: "tool_denial",
+          toolUseId: card.toolUseId,
+          turnId: card.turnId,
+          channel: "card",
+          revision: card.revision,
+          message: "Not there",
+        });
+      const answered = async (
+        url: URL,
+        answer: (card: ReturnType<typeof h.cards>[number]) => unknown,
+        from = t1,
+      ) => {
+        const before = h.cards().length;
+        const pending = fetchViaProxy(from.egress.socketPath, url);
+        await waitFor(() => h.cards().length > before, "a card");
+        await answer(h.cards().at(-1)!);
+        return (await pending).status;
+      };
+      expect(await answered(shore.url, deny)).toBe(403);
+      expect(await answered(shore.url, (card) => h.approve(card, "once"))).toBe(200);
+      expect(await answered(island.url, (card) => h.approve(card, "session"))).toBe(200);
+      for (let i = 0; i < 3; i++)
+        expect((await fetchViaProxy(t1.egress.socketPath, island.url)).status).toBe(200);
+      expect(
+        h
+          .resolutions()
+          .filter((r) => r.toolUseId.startsWith("grant:"))
+          .map((r) => r.host),
+        "a standing receipt names its host",
+      ).toEqual(["127.0.0.2", "127.0.0.2", "127.0.0.2"]);
+
+      const t2 = await h.openTurn({ turnId: "t2", sessionId: "pylos", createSession: true });
+      expect((await fetchViaProxy(t2.egress.socketPath, shore.url)).status).toBe(200);
+
+      h.host.networkTurns!.end("t1", "ithaca");
+      await h.host.catalog.settled!();
+      const tally = {
+        turnId: "t1",
+        sites: [
+          { host: "127.0.0.3", once: 1 },
+          { host: "127.0.0.2", session: 4 },
+        ],
+        exceptions: [{ outcome: "denied" as const, host: "127.0.0.3", count: 1 }],
+      };
+      expect(h.host.networkTurns!.frames("ithaca").flatMap((frame) => frame.turns)).toEqual([
+        tally,
+      ]);
+      expect(h.frames.findLast((f) => f.type === "network_turns")).toEqual({
+        type: "network_turns",
+        sessionId: "ithaca",
+        turns: [tally],
+      });
+      expect(h.host.networkTurns!.frames("pylos"), "no card or grant decided it").toEqual([]);
+
+      // A command that outlives its turn's drain asks once more, and is told no (#3553).
+      h.host.coordinator.drainPendingForTurn(t1.turn, "The turn ended.", { terminal: true });
+      const refused = await t1.bridge.requestPermission!({
+        toolUseId: "after-the-drain",
+        toolName: "Network",
+        input: { host: "127.0.0.3", port: 443 },
+        networkCard: {
+          evaluateChange: () => "noop",
+          revalidate: () => null,
+          signal: new AbortController().signal,
+        },
+      });
+      expect(refused.behavior).toBe("deny");
+      expect(h.resolutions().at(-1)).toMatchObject({
+        toolUseId: "after-the-drain",
+        outcome: "expired",
+      });
+      await h.host.catalog.settled!();
+      expect(
+        h.host.networkTurns!.frames("ithaca").flatMap((frame) => frame.turns),
+        "a client that reloads is told what a connected one was",
+      ).toEqual([
+        {
+          ...tally,
+          exceptions: [...tally.exceptions, { outcome: "expired", host: "127.0.0.3", count: 1 }],
+        },
+      ]);
+
+      h.db.run("DROP TABLE session_network_turns");
+      expect((await fetchViaProxy(t1.egress.socketPath, island.url)).status).toBe(200);
+      await h.addTaint("t2", "pylos", "web_fetch");
+      await h.writer.idle();
+      expect(await answered(island.url, deny, t2)).toBe(403);
+      await t2.stop();
+    } finally {
+      await t1.stop();
+      island.stop(true);
+      shore.stop(true);
+      await h.close();
+    }
+  });
+
+  test("a card answered before the chat has a session is counted for it the moment it has one (#6570)", async () => {
+    const h = await openScopeHarness();
+    const t1 = await h.openTurn({ turnId: "t1", sessionId: null });
+    try {
+      h.host.networkTurns!.record(t1.turn, { allowedBy: "once", host: "pylos.example" });
+      const tallies = () => h.frames.filter((f) => f.type === "network_turns");
+      expect(tallies()).toEqual([]);
+      t1.bridge.emit({ type: "session_info", sessionId: "pylos", isNew: true });
+      const frame = {
+        type: "network_turns" as const,
+        sessionId: "pylos",
+        turns: [{ turnId: "t1", sites: [{ host: "pylos.example", once: 1 }], exceptions: [] }],
+      };
+      expect(tallies()).toEqual([frame]);
+      expect(
+        h.frames.findIndex((f) => f.type === "session_info"),
+        "a client knows the chat before it hears what the chat did",
+      ).toBeLessThan(h.frames.findIndex((f) => f.type === "network_turns"));
+      expect(h.host.networkTurns!.frames("pylos"), "and so does one that resumes now").toEqual([
+        frame,
+      ]);
+    } finally {
+      await t1.stop();
+      await h.close();
+    }
+  });
+
   test("origin grant settles 3 pending same-origin requests, survives later turns, distinguishes ports/CONNECT/other sessions, and emits standing receipts", async () => {
     const h = await openScopeHarness();
     let hitsA = 0,
@@ -452,7 +575,7 @@ describe("network approval scopes (#3595)", () => {
             .resolutions()
             .some(
               (r) =>
-                r.toolUseId.startsWith("network-grant:") &&
+                r.toolUseId.startsWith("grant:") &&
                 r.grantedByGrant === true &&
                 r.networkScope === "origin",
             ),

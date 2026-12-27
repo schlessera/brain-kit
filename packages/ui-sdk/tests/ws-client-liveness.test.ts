@@ -161,6 +161,7 @@ describe("the client hello", () => {
       approvalUpdates: true,
       networkApprovalScopes: true,
       networkGrants: true,
+      networkTurns: true,
     });
     client.close();
   });

@@ -195,6 +195,7 @@ export function announceTurnStart(
       started: { entry: current, turnId: turn.turnId },
     });
   }
+  host.networkTurns?.begin(turn.turnId);
   host.reportTurnStarted(turn);
   current.work?.started(turn.turnId);
 }

@@ -692,18 +692,7 @@ export async function prepareRelayedEgress(
         grantedClasses,
       ),
     onGrantsChanged: (sessionId) => host.broadcastNetworkGrants(sessionId),
-    emitStandingReceipt: ({ connectionId, scope, reason }) => {
-      host.sendToCapable("toolResolution", turn.principalId, {
-        type: "tool_resolution",
-        toolUseId: `grant:${connectionId}`,
-        outcome: "granted",
-        ...(turn.sessionId ? { sessionId: turn.sessionId } : {}),
-        turnId: turn.turnId,
-        networkScope: scope,
-        grantedByGrant: true,
-        reason,
-      });
-    },
+    emitStandingReceipt: (receipt) => host.standingGrantReceipt(turn, receipt),
     trust: host.originTrust,
     // "Always allow this host" (#5687): interactive turns only, offered while the
     // turn's principal may publish a recipient rule; voice never.
