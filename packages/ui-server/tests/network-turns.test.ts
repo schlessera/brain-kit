@@ -45,6 +45,7 @@ function harness() {
   const sent: ServerNetworkTurns[] = [];
   const open = () => new NetworkTurns(store, (_principalId, frame) => void sent.push(frame));
   const turns = open();
+  for (const running of ["t1", "t2"]) turns.begin(running);
   /** What a resume of the session says of each turn. */
   const read = (from = turns) => from.frames("ithaca").flatMap((frame) => frame.turns);
   return { rows, state, sent, turns, open, read };
@@ -137,11 +138,68 @@ describe("NetworkTurns", () => {
         exceptions: [{ outcome: "expired", host: "troy.example", count: 1 }],
       },
     ]);
+  });
+
+  test("a late outcome waits for a stored tally it cannot read, and replaces nothing", async () => {
+    const h = harness();
+    h.turns.record(turn("t1"), { allowedBy: "session", host: "ithaca.example" });
+    h.turns.end("t1", "ithaca");
+    await settled();
+    const sent = h.sent.length;
     h.state.unreadable = true;
     h.turns.record(turn("t1"), { outcome: "expired", host: "troy.example" });
-    h.state.unreadable = false;
     await settled();
-    expect(h.read(h.open())[0]!.incomplete, "an unread count is not guessed at").toBe(true);
+    expect(h.rows.get("t1")!.tally.sites, "the stored count is still there").toEqual([
+      { host: "ithaca.example", session: 1 },
+    ]);
+    expect(h.sent, "nor does a client lose what it shows").toHaveLength(sent);
+    expect(h.read(), "nothing known of the turn passes as complete").toEqual([
+      { turnId: "t1", sites: [], exceptions: [], incomplete: true },
+    ]);
+    h.state.unreadable = false;
+    h.turns.record(turn("t2"), { allowedBy: "once", host: "pylos.example" });
+    await settled();
+    expect(h.read(h.open())[0], "the next working write brings it along").toEqual({
+      turnId: "t1",
+      sites: [{ host: "ithaca.example", session: 1 }],
+      exceptions: [{ outcome: "expired", host: "troy.example", count: 1 }],
+    });
+  });
+
+  test("a late outcome joins its turn however many turns ended since", async () => {
+    const h = harness();
+    h.turns.record(turn("t1"), { allowedBy: "session", host: "ithaca.example" });
+    h.turns.end("t1", "ithaca");
+    await settled();
+    for (let i = 0; i < 600; i++) {
+      h.turns.begin(`later-${i}`);
+      h.turns.end(`later-${i}`, "ithaca");
+    }
+    h.turns.record(turn("t1"), { outcome: "expired", host: "troy.example" });
+    await settled();
+    expect(h.rows.get("t1")).toEqual({
+      tally: {
+        turnId: "t1",
+        sites: [{ host: "ithaca.example", session: 1 }],
+        exceptions: [{ outcome: "expired", host: "troy.example", count: 1 }],
+      },
+      settled: true,
+    });
+  });
+
+  test("what a turn counted before its chat had a session reaches the session at once", async () => {
+    const h = harness();
+    h.turns.record(turn("t1", null), { allowedBy: "once", host: "pylos.example" });
+    expect(h.read()).toEqual([]);
+    h.turns.bindSession("t1", "ithaca");
+    const counted = [{ turnId: "t1", sites: [{ host: "pylos.example", once: 1 }], exceptions: [] }];
+    expect(
+      h.sent.flatMap((frame) => frame.turns),
+      "to connected clients",
+    ).toEqual(counted);
+    expect(h.read(), "and to one that resumes now").toEqual(counted);
+    await settled();
+    expect(h.rows.get("t1")?.settled, "stored while the turn runs").toBe(false);
   });
 
   test("a chat without a session yet is counted once it has one", async () => {
@@ -216,6 +274,14 @@ describe("network tallies through the host", () => {
     expect(ship.of("server_hello")[0]!.capabilities).toMatchObject({ networkTurns: true });
     ship.send(capable);
     await ship.flush();
+    // Everyone listens while the turn runs, so a frame sent too widely reaches someone here.
+    const old = await f.device(f.home);
+    const penelope = await f.device(f.penelope);
+    const mentor = await f.device(f.mentor);
+    for (const device of [penelope, mentor]) {
+      device.send(capable);
+      await device.flush();
+    }
     await startChat(f, ship, "Set sail");
     const running = f.host.coordinator.bySession.get(SESSION)!;
     const connect = (host: string) =>
@@ -236,6 +302,11 @@ describe("network tallies through the host", () => {
       sites: [{ host: "ithaca.example", session: 3 }],
       exceptions: [],
     });
+    await f.host.catalog.settled?.();
+    expect(
+      f.db.query("SELECT turn_id, settled FROM session_network_turns").all(),
+      "a restart now would not read a running turn's count as complete",
+    ).toEqual([{ turn_id: turnId, settled: 0 }]);
     connect("pylos.example");
     f.finishers[0]!();
     await until(() => !f.host.coordinator.bySession.has(SESSION), "the turn to end");
@@ -253,13 +324,12 @@ describe("network tallies through the host", () => {
       exceptions: [],
     };
 
+    expect(tallies(ship.frames).length, "the turn's own account heard of it live").toBeGreaterThan(
+      0,
+    );
+    for (const other of [old, penelope, mentor]) expect(tallies(other.frames)).toEqual([]);
     const home = await f.device(f.home);
     home.send(capable);
-    const old = await f.device(f.home);
-    const penelope = await f.device(f.penelope);
-    penelope.send(capable);
-    const mentor = await f.device(f.mentor);
-    mentor.send(capable);
     const resume = (device: typeof ship) =>
       device.answer({ type: "session_resume", sessionId: SESSION }, resumed, "the resume");
     expect(tallies(await resume(ship)), "the device that counted live").toEqual([complete]);
@@ -269,6 +339,35 @@ describe("network tallies through the host", () => {
       await resume(other);
       expect(tallies(other.frames), "another account, live or resumed").toEqual([]);
     }
+  });
+
+  test("a stored tally that no longer parses costs its own turn, not the chat's others", async () => {
+    const f = await ownershipFixture(cleanups);
+    const ship = await f.device(f.ship);
+    ship.send(capable);
+    await finishedChat(f, ship, "Set sail");
+    await f.host.catalog.settled?.();
+    const store = f.db.query(
+      "INSERT INTO session_network_turns (session_id, turn_id, tally, settled) VALUES (?, ?, ?, 1)",
+    );
+    const sound = {
+      turnId: "sound",
+      sites: [{ host: "ithaca.example", session: 2 }],
+      exceptions: [],
+    };
+    store.run(SESSION, "torn", '{"turnId":"torn","sites":[{"ho');
+    store.run(SESSION, "alien", '{"turnId":"alien","sites":7}');
+    store.run(SESSION, "sound", JSON.stringify(sound));
+    const frames = await ship.answer(
+      { type: "session_resume", sessionId: SESSION },
+      resumed,
+      "the resume",
+    );
+    expect(tallies(frames), "a count that cannot be read is not passed off as none").toEqual([
+      { turnId: "torn", sites: [], exceptions: [], incomplete: true },
+      { turnId: "alien", sites: [], exceptions: [], incomplete: true },
+      sound,
+    ]);
   });
 
   test("a turn without network use stores and sends nothing", async () => {

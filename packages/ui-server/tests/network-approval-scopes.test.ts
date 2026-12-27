@@ -158,6 +158,7 @@ async function openScopeHarness() {
       abortController: controller,
       queue: [],
     } as unknown as RunningTurn;
+    host.networkTurns!.begin(options.turnId);
     await writes.safetyBegin({
       turnId: options.turnId,
       bindingId: `binding-${options.turnId}`,
@@ -436,6 +437,34 @@ describe("network approval scopes (#3595)", () => {
       });
       expect(h.host.networkTurns!.frames("pylos"), "no card or grant decided it").toEqual([]);
 
+      // A command that outlives its turn's drain asks once more, and is told no (#3553).
+      h.host.coordinator.drainPendingForTurn(t1.turn, "The turn ended.", { terminal: true });
+      const refused = await t1.bridge.requestPermission!({
+        toolUseId: "after-the-drain",
+        toolName: "Network",
+        input: { host: "127.0.0.3", port: 443 },
+        networkCard: {
+          evaluateChange: () => "noop",
+          revalidate: () => null,
+          signal: new AbortController().signal,
+        },
+      });
+      expect(refused.behavior).toBe("deny");
+      expect(h.resolutions().at(-1)).toMatchObject({
+        toolUseId: "after-the-drain",
+        outcome: "expired",
+      });
+      await h.host.catalog.settled!();
+      expect(
+        h.host.networkTurns!.frames("ithaca").flatMap((frame) => frame.turns),
+        "a client that reloads is told what a connected one was",
+      ).toEqual([
+        {
+          ...tally,
+          exceptions: [...tally.exceptions, { outcome: "expired", host: "127.0.0.3", count: 1 }],
+        },
+      ]);
+
       h.db.run("DROP TABLE session_network_turns");
       expect((await fetchViaProxy(t1.egress.socketPath, island.url)).status).toBe(200);
       await h.addTaint("t2", "pylos", "web_fetch");
@@ -446,6 +475,33 @@ describe("network approval scopes (#3595)", () => {
       await t1.stop();
       island.stop(true);
       shore.stop(true);
+      await h.close();
+    }
+  });
+
+  test("a card answered before the chat has a session is counted for it the moment it has one (#6570)", async () => {
+    const h = await openScopeHarness();
+    const t1 = await h.openTurn({ turnId: "t1", sessionId: null });
+    try {
+      h.host.networkTurns!.record(t1.turn, { allowedBy: "once", host: "pylos.example" });
+      const tallies = () => h.frames.filter((f) => f.type === "network_turns");
+      expect(tallies()).toEqual([]);
+      t1.bridge.emit({ type: "session_info", sessionId: "pylos", isNew: true });
+      const frame = {
+        type: "network_turns" as const,
+        sessionId: "pylos",
+        turns: [{ turnId: "t1", sites: [{ host: "pylos.example", once: 1 }], exceptions: [] }],
+      };
+      expect(tallies()).toEqual([frame]);
+      expect(
+        h.frames.findIndex((f) => f.type === "session_info"),
+        "a client knows the chat before it hears what the chat did",
+      ).toBeLessThan(h.frames.findIndex((f) => f.type === "network_turns"));
+      expect(h.host.networkTurns!.frames("pylos"), "and so does one that resumes now").toEqual([
+        frame,
+      ]);
+    } finally {
+      await t1.stop();
       await h.close();
     }
   });

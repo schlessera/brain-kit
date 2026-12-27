@@ -513,6 +513,15 @@ export interface SessionCatalog {
   recordGovernanceEvent?(event: GovernanceEventInput): void;
 }
 
+/** A stored tally that no longer parses is a turn whose count is not known, never one that used no network. */
+function storedNetworkTally(turnId: string, stored: string): NetworkTurnTally {
+  try {
+    return networkTurnTallySchema.parse(JSON.parse(stored));
+  } catch {
+    return { turnId, sites: [], exceptions: [], incomplete: true };
+  }
+}
+
 /** SQLite-backed catalog over the app's own database (injected by createApp). */
 export function createSessionCatalog(
   db: () => Database,
@@ -986,14 +995,13 @@ export function createSessionCatalog(
       try {
         const rows = db()
           .query(
-            "SELECT tally, settled FROM session_network_turns WHERE session_id = ? ORDER BY rowid",
+            "SELECT turn_id, tally, settled FROM session_network_turns WHERE session_id = ? ORDER BY rowid",
           )
-          .all(sessionId) as { tally: string; settled: number }[];
-        return rows.flatMap((row) => {
-          // A row that no longer parses is left out, never guessed at.
-          const tally = networkTurnTallySchema.safeParse(JSON.parse(row.tally));
-          return tally.success ? [{ tally: tally.data, settled: row.settled === 1 }] : [];
-        });
+          .all(sessionId) as { turn_id: string; tally: string; settled: number }[];
+        return rows.map((row) => ({
+          tally: storedNetworkTally(row.turn_id, row.tally),
+          settled: row.settled === 1,
+        }));
       } catch (error) {
         reportWriteFailure(sessionId, error);
         return undefined;

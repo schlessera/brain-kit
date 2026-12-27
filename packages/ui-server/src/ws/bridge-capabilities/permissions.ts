@@ -61,6 +61,7 @@ export function createPermissions(
         principalId,
         sessionId: approvalSession(req, turn),
         expiryCause: "turn_ended",
+        ...networkOutcome(req),
         reason: drained,
       });
       recorder?.onApprovalDecision(

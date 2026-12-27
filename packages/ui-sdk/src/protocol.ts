@@ -352,7 +352,7 @@ export interface NetworkTurnTally {
   /** Allowed connections no entry of `sites` counts: no host was reported, or the list was full. */
   unreported?: NetworkAllowedCounts;
   exceptions: NetworkTurnException[];
-  /** The counts are a lower bound: the host stopped before it stored the last of them. */
+  /** The counts are a lower bound: the host did not store the last of them, or cannot read them back. */
   incomplete?: true;
 }
 

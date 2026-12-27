@@ -5297,7 +5297,8 @@ connection a standing grant allowed.
   `tool_resolution` `unknown`; the host never sends it. Hosts beyond 200 are
   counted in the entry without a `host`.
 - **`incomplete`** — the counts are a lower bound: the host stopped before it
-  stored the last of them.
+  stored the last of them, or cannot read what it stored. In a turn it cannot
+  read at all, `sites` and `exceptions` are empty.
 
 The host sends these frames only to connections that declared `networkTurns`
 and belong to the turn's account: the changed turn while it runs, at most every

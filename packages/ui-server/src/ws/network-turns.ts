@@ -10,10 +10,8 @@ import { HISTORY_CHUNK_BYTES, jsonBytes } from "./shrink.js";
 
 /** How often one running turn's tally is sent and stored while connections keep arriving. */
 const FLUSH_MS = 250;
-/** Settled tallies whose last write failed, kept in memory until a later write works. */
+/** Settled tallies whose last read or write failed, kept in memory until a later write works. */
 const MAX_HELD = 200;
-/** Settled turns remembered so that a request settling after its turn joins the stored tally. */
-const MAX_SETTLED_IDS = 500;
 
 /** How a settled Network card counts: what allowed the request, or the outcome that kept it from running. */
 export function networkCardEntry(record: {
@@ -51,6 +49,11 @@ export const keepsNetworkTurns = (
 
 interface TurnState {
   tally: NetworkTurnTally;
+  /**
+   * Requests that settled after their turn, until they join its stored tally.
+   * Null once `tally` holds the whole turn.
+   */
+  late: NetworkTurnEntry[] | null;
   sessionId: string | null;
   principalId: string | null;
   settled: boolean;
@@ -71,38 +74,48 @@ interface TurnState {
  */
 export class NetworkTurns {
   readonly #turns = new Map<string, TurnState>();
-  readonly #settledIds = new Set<string>();
+  /** The turns that run now. A request of any other turn is late: its count starts from the stored one. */
+  readonly #running = new Set<string>();
 
   constructor(
     private readonly store: NetworkTurnStore,
     private readonly send: (principalId: string | null, frame: ServerNetworkTurns) => void,
   ) {}
 
+  /** The turn starts, so nothing of it is stored yet. */
+  begin(turnId: string): void {
+    this.#running.add(turnId);
+  }
+
   /** Count one settled request. */
   record(turn: NetworkTurnRef, entry: NetworkTurnEntry): void {
     const state = this.#state(turn);
     state.sessionId = turn.sessionId ?? state.sessionId;
-    state.tally = countNetworkTurnEntry(state.tally, entry);
+    if (state.late) state.late.push(entry);
+    else state.tally = countNetworkTurnEntry(state.tally, entry);
     state.unsent = state.unstored = true;
-    if (state.settled) this.#flush(state);
+    if (state.settled) this.#settle(state);
     else if (!state.timer) this.#tick(state);
+  }
+
+  /** The turn's chat got its session: what was counted before that can be sent and stored. */
+  bindSession(turnId: string, sessionId: string): void {
+    const state = this.#turns.get(turnId);
+    if (!state || state.sessionId === sessionId) return;
+    state.sessionId = sessionId;
+    this.#flush(state);
   }
 
   /** The turn ended: store its last count as complete. */
   end(turnId: string, sessionId: string | null): void {
-    this.#settledIds.delete(turnId);
-    this.#settledIds.add(turnId);
-    if (this.#settledIds.size > MAX_SETTLED_IDS)
-      this.#settledIds.delete(this.#settledIds.values().next().value!);
+    this.#running.delete(turnId);
     const state = this.#turns.get(turnId);
     if (!state) return;
     if (state.timer) clearTimeout(state.timer);
     state.timer = null;
     state.sessionId = sessionId ?? state.sessionId;
     state.settled = state.unstored = true;
-    // A chat that never got a session has nowhere to keep it, and no reader.
-    if (state.sessionId === null) this.#turns.delete(turnId);
-    else this.#flush(state);
+    this.#settle(state);
   }
 
   /** Every turn of the session that used the network, oldest first, in frames of bounded size. */
@@ -110,8 +123,13 @@ export class NetworkTurns {
     const turns = new Map<string, NetworkTurnTally>();
     for (const { tally, settled } of this.store.readNetworkTurns(sessionId) ?? [])
       turns.set(tally.turnId, settled ? tally : { ...tally, incomplete: true });
-    for (const state of this.#turns.values())
-      if (state.sessionId === sessionId) turns.set(state.tally.turnId, state.tally);
+    for (const state of this.#turns.values()) {
+      if (state.sessionId !== sessionId) continue;
+      const { turnId } = state.tally;
+      if (this.#join(state)) turns.set(turnId, state.tally);
+      // What the stored tally lacks is known here, though not what it says.
+      else turns.set(turnId, { ...(turns.get(turnId) ?? state.tally), incomplete: true });
+    }
     const frames: ServerNetworkTurns[] = [];
     let bytes = Infinity;
     for (const tally of turns.values()) {
@@ -138,13 +156,10 @@ export class NetworkTurns {
   #state(turn: NetworkTurnRef): TurnState {
     const existing = this.#turns.get(turn.turnId);
     if (existing) return existing;
-    const settled = this.#settledIds.has(turn.turnId);
+    const settled = !this.#running.has(turn.turnId);
     const state: TurnState = {
-      tally: (settled && this.#storedTally(turn)) || {
-        turnId: turn.turnId,
-        sites: [],
-        exceptions: [],
-      },
+      tally: { turnId: turn.turnId, sites: [], exceptions: [] },
+      late: settled ? [] : null,
       sessionId: turn.sessionId,
       principalId: turn.principalId,
       settled,
@@ -157,12 +172,29 @@ export class NetworkTurns {
     return state;
   }
 
-  /** A settled turn's stored count, or an empty one marked incomplete when it cannot be read. */
-  #storedTally({ turnId, sessionId }: NetworkTurnRef): NetworkTurnTally | undefined {
-    const rows = sessionId === null ? undefined : this.store.readNetworkTurns(sessionId);
-    if (!rows) return { turnId, sites: [], exceptions: [], incomplete: true };
+  /**
+   * Late requests join their turn's stored tally. False while that one cannot
+   * be read: a count started from nothing would replace it.
+   */
+  #join(state: TurnState): boolean {
+    if (!state.late) return true;
+    const { turnId } = state.tally;
+    const rows = state.sessionId === null ? [] : this.store.readNetworkTurns(state.sessionId);
+    if (!rows) return false;
     const row = rows.find(({ tally }) => tally.turnId === turnId);
-    return row && !row.settled ? { ...row.tally, incomplete: true } : row?.tally;
+    const stored = row ? row.tally : state.tally;
+    state.tally = state.late.reduce(
+      (tally, entry) => countNetworkTurnEntry(tally, entry),
+      row && !row.settled ? { ...stored, incomplete: true as const } : stored,
+    );
+    state.late = null;
+    return true;
+  }
+
+  /** Flush a turn that has ended. A chat that never got a session has nowhere to keep it, and no reader. */
+  #settle(state: TurnState): void {
+    if (state.sessionId === null) this.#turns.delete(state.tally.turnId);
+    else this.#flush(state);
   }
 
   /** Flush now, then at most once per interval while counts keep changing. */
@@ -178,6 +210,7 @@ export class NetworkTurns {
   #flush(state: TurnState): void {
     const { sessionId } = state;
     if (sessionId === null) return;
+    if (!this.#join(state)) return this.#evictHeld();
     if (state.unsent) {
       state.unsent = false;
       this.send(state.principalId, { type: "network_turns", sessionId, turns: [state.tally] });
@@ -206,7 +239,7 @@ export class NetworkTurns {
       if (state.unstored) return this.#persist(state, sessionId);
       if (state.settled) this.#turns.delete(turnId);
       const held = this.#held()[0];
-      if (held?.sessionId) this.#persist(held, held.sessionId);
+      if (held) this.#flush(held);
     });
   }
 
