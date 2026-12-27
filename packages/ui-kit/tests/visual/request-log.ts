@@ -49,7 +49,6 @@ export const startRequestLog: BrowserCommand<[]> = async (ctx) => {
   const existing = logs.get(page);
   if (existing) {
     existing.urls.length = 0;
-    existing.open.clear();
     return;
   }
   const log: RequestLog = { urls: [], open: new Set(), changed: performance.now() };
@@ -68,6 +67,16 @@ export const startRequestLog: BrowserCommand<[]> = async (ctx) => {
   };
   context.on("requestfinished", ended);
   context.on("requestfailed", ended);
+  // What the page is already waiting for can still lead to more. `body` waits
+  // for the end of one nobody listened to; `finished` does not hear of it.
+  for (const request of await page.requests()) {
+    log.open.add(request);
+    const end = () => ended(request);
+    void request
+      .response()
+      .then((response) => response?.body())
+      .then(end, end);
+  }
 };
 
 /**
