@@ -73,6 +73,7 @@ use is also where the order is changed. Nothing there is superseded.
 - The host's record of a session's latest work follows the follow-up that will
   run last (`acceptQueueEnd`, `packages/ui-server/src/ws/recovery.ts`), so a
   recovering client is not told that all is done while a moved one still waits.
+  An open tab that tracks the chat reads that record again after a move.
 - Two people can move at the same time. Each move is applied in the order the
   host gets it, and every screen shows the result.
 - `PendingFollowUps` (`packages/ui-kit/src/chrome/PendingFollowUps.tsx`) offers no

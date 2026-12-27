@@ -3546,7 +3546,9 @@ server → { type: "follow_up_refused", sessionId, followUpId, action: "move",
   client's move of the same follow-up. A move to the place it already has is
   answered the same way. `followUps` is the run order from then on, on
   every later report as well. The entry keeps its `id`, its text, its files, its
-  `queuedAt` and any edit that holds it.
+  `queuedAt` and any edit that holds it. The one that now runs last is the
+  chat's latest accepted work, so a client that keeps an answer of
+  `GET /api/sessions/:id/recovery` reads it again.
 - **Refused.** Only the asking connection is answered, and the order stays as
   it was. `started` and `not_pending` are as for a deletion. `anchor_gone`: the
   follow-up named by `before` has left the queue, or never was in it.

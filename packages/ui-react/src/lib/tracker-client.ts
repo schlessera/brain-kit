@@ -452,8 +452,9 @@ export function createTrackerClient(root: BrainUiServices) {
         (msg.type === "status" && msg.status === "idle") ||
         msg.type === "error" ||
         // A queue report that dropped a request (an expired or revoked
-        // sender's) ends it without a turn frame.
-        (msg.type === "session_queue" && (msg.dropped?.length ?? 0) > 0);
+        // sender's) ends it without a turn frame. One that moved a request
+        // (#6569) can leave another one to run last.
+        (msg.type === "session_queue" && ((msg.dropped?.length ?? 0) > 0 || !!msg.moved));
       if (!tracked && !watched) refresh(sessionId);
       else if (ended) refresh(sessionId);
     },
