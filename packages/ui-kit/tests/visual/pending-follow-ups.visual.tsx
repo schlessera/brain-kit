@@ -18,7 +18,11 @@ import "../../src/styles.css";
 import { longFollowUp, pendingFollowUps } from "../../fixtures/follow-ups.js";
 import { WORKING_NOW, ogygiaClock, workingSessions } from "../../fixtures/sessions.js";
 import { ComposerRow } from "../../src/chrome/ComposerRow.js";
-import { PendingFollowUps, type PendingFollowUp } from "../../src/chrome/PendingFollowUps.js";
+import {
+  PendingFollowUps,
+  type PendingFollowUp,
+  type PendingFollowUpPlace,
+} from "../../src/chrome/PendingFollowUps.js";
 import { SessionStrip } from "../../src/chrome/SessionStrip.js";
 
 declare module "vitest" {
@@ -346,4 +350,86 @@ test("keyboard-open summary blurs the composer and restores its caret", async ()
   expect([composer.selectionStart, composer.selectionEnd], "with the caret restored").toEqual([
     5, 9,
   ]);
+});
+
+// #6569: the queue goes on while a row is picked up, and the reader may leave.
+test("a move ends with the row's or the list's leaving, and is asked for once", async () => {
+  await page.viewport(390, 700);
+  outerViewport = await commands.formViewport(390, 700);
+  await commands.parkPointer();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  const moved: [string, PendingFollowUpPlace][] = [];
+  const [winds, timber, water, note] = pendingFollowUps;
+  const draw = (...followUps: PendingFollowUp[]) =>
+    flushSync(() =>
+      root!.render(
+        <ComposerRow
+          right={
+            <PendingFollowUps followUps={followUps} onMove={(id, to) => moved.push([id, to])} />
+          }
+        />,
+      ),
+    );
+  const sheet = () => document.body.querySelector<HTMLElement>("[data-pending-sheet]");
+  const rows = () => [...document.body.querySelectorAll<HTMLElement>("[data-pending-row]")];
+  const handle = (n: number) => rows()[n - 1]!.querySelector<HTMLElement>("[data-pending-handle]")!;
+  const said = () => document.body.querySelector("[data-pending-move-live]")!.textContent;
+  const texts = () => rows().map((row) => row.querySelector(".bk-pending-full")!.textContent);
+  const picked = () => rows().findIndex((row) => row.dataset.picked !== undefined) + 1;
+  const open = async () => {
+    const summary = pendingItems().at(-1)!;
+    summary.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(sheet).not.toBeNull();
+  };
+
+  draw(winds!, timber!, water!, note!);
+  await open();
+  // The agent takes the one that is picked up: nothing is left to place.
+  handle(1).focus();
+  await userEvent.keyboard("{Enter}{ArrowDown}");
+  expect(texts()).toEqual([timber!.text, winds!.text, water!.text, note!.text]);
+  draw(timber!, water!, note!);
+  expect(picked()).toBe(0);
+  expect(document.activeElement, "the focus is still in the list").toBe(rows()[1]);
+  await userEvent.keyboard("{ArrowDown}");
+  expect(moved).toEqual([]);
+
+  // It takes the one a row was shown before: the row is back in its own place.
+  handle(3).focus();
+  await userEvent.keyboard("{Enter}{ArrowUp}{ArrowUp}{ArrowDown}");
+  expect(texts()).toEqual([timber!.text, note!.text, water!.text]);
+  draw(timber!, note!);
+  expect([picked(), texts()]).toEqual([2, [timber!.text, note!.text]]);
+  await userEvent.keyboard("{Enter}");
+  expect(said()).toBe("Draft a short note to… stays at 2 of 2.");
+  expect(moved).toEqual([]);
+
+  // A key held down picks it up and does not drop it again.
+  const press = (repeat: boolean) => {
+    const key = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+      repeat,
+    });
+    return handle(2).dispatchEvent(key);
+  };
+  expect([press(false), press(true)], "the button's own click is stopped").toEqual([true, false]);
+
+  // A list that is closed meanwhile opens with nothing picked up.
+  await userEvent.keyboard("{Enter}{ArrowUp}");
+  expect([picked(), texts()[0]]).toEqual([1, note!.text]);
+  await userEvent.click(sheet()!, { position: { x: 20, y: 20 } });
+  await expect.poll(sheet).toBeNull();
+  await open();
+  expect([picked(), texts(), said()]).toEqual([0, [timber!.text, note!.text], ""]);
+  expect(moved).toEqual([]);
+
+  // The last one left has no other place.
+  draw(note!);
+  await expect.poll(rows).toHaveLength(1);
+  expect(document.body.querySelector("[data-pending-handle]")).toBeNull();
 });

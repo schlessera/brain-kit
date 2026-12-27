@@ -445,6 +445,7 @@ export "." (./src/index.ts)
   type PenMark
   type PendingFollowUp
   type PendingFollowUpEdit
+  type PendingFollowUpPlace
   PendingFollowUps
   type PendingFollowUpsProps
   PlaceList
@@ -4053,6 +4054,10 @@ signatures (every public export and the types it is made of)
         changedTo?: string;
         left?: string;
     }
+  PendingFollowUpPlace (packages/ui-kit/src/internal/pending-move.ts)
+    export type PendingFollowUpPlace = "first" | "last" | {
+        before: string;
+    };
   PendingFollowUps (packages/ui-kit/src/chrome/PendingFollowUps.tsx)
     export function PendingFollowUps(p: PendingFollowUpsProps): import("react").JSX.Element | null;
   PendingFollowUpsProps (packages/ui-kit/src/chrome/PendingFollowUps.tsx)
@@ -4068,6 +4073,7 @@ signatures (every public export and the types it is made of)
         onEditSave?: () => void;
         onEditCancel?: () => void;
         onEditMove?: () => void;
+        onMove?: (id: string, to: PendingFollowUpPlace) => void;
         waiting?: {
             id: string;
             seconds: number;

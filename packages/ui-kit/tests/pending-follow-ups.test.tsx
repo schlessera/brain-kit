@@ -123,6 +123,35 @@ describe("PendingFollowUps", () => {
     );
   });
 
+  test("a list that can be reordered is opened by every pill, once there are two (#6569)", () => {
+    const pills = (n: number) =>
+      names(
+        render(<PendingFollowUps followUps={pendingFollowUps.slice(0, n)} onMove={() => {}} />),
+      ).slice(1);
+    for (const n of [2, 3]) for (const name of pills(n)) expect(name).toEndWith(" Open list.");
+    // One has no other place, and the text it opens to is all there is.
+    expect(pills(1)).toEqual([
+      "Pending follow-up 1 of 1: Winds from Aeolus. Not yet received by the agent.",
+    ]);
+  });
+
+  test("a follow-up whose text was left unsaved is listed once, also while the host lists it (#6569)", () => {
+    const [winds] = pendingFollowUps as [PendingFollowUp, PendingFollowUp];
+    const edit = {
+      id: winds.id,
+      draft: "Ask twice",
+      dirty: true,
+      left: "Your change was not saved.",
+    };
+    const html = render(
+      <PendingFollowUps followUps={pendingFollowUps.slice(0, 2)} onEdit={() => {}} edit={edit} />,
+    );
+    expect(names(html).slice(1)).toEqual([
+      "Unsaved edit. Your change was not saved. Open list.",
+      "Pending follow-up 1 of 1: Count the timber again once…. Not yet received by the agent. Open list.",
+    ]);
+  });
+
   test("the time left never reads less than nothing, and never a second early", () => {
     const html = (seconds: number) =>
       render(

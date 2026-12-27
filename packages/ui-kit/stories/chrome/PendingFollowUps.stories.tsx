@@ -7,6 +7,7 @@ import { ComposerRow } from "../../src/chrome/ComposerRow.js";
 import {
   PendingFollowUps,
   type PendingFollowUpEdit,
+  type PendingFollowUpPlace,
   type PendingFollowUpsProps,
 } from "../../src/chrome/PendingFollowUps.js";
 import { stage } from "../_stage.js";
@@ -60,7 +61,7 @@ export const Two = meta.story({
 });
 
 /** Three: the oldest pill and `+2 pending`, which opens the sheet listing every
- * message in full, in send order, numbered. Still 94px. */
+ * message in full, in the order they run, numbered. Still 94px. */
 export const Three = meta.story({
   args: { followUps: pendingFollowUps.slice(0, 3) },
   play: async ({ canvas, canvasElement }) => {
@@ -603,6 +604,164 @@ export const EditLongPrompt = meta.story({
     await expect(field().getBoundingClientRect().height).toBeLessThanOrEqual(240);
     const list = document.querySelector<HTMLElement>("[data-pending-sheet] .bk-pending-list")!;
     await expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth);
+  },
+});
+
+/** An owner that answers a move as the app does (#6569): the new order at once,
+ * and the old one again with `refusal` when the host says no. */
+function Reordering({ refusal, ...args }: PendingFollowUpsProps & { refusal?: string }) {
+  const [order, setOrder] = useState(args.followUps);
+  const [notice, setNotice] = useState<string>();
+  const move = (id: string, to: PendingFollowUpPlace) => {
+    args.onMove?.(id, to);
+    if (refusal) return setNotice(refusal);
+    const rest = order.filter((f) => f.id !== id);
+    const at =
+      to === "first" ? 0 : to === "last" ? rest.length : rest.findIndex((f) => f.id === to.before);
+    setOrder(
+      rest.toSpliced(
+        at,
+        0,
+        order.find((f) => f.id === id)!,
+      ),
+    );
+  };
+  return (
+    <ComposerRow
+      right={
+        <PendingFollowUps
+          {...args}
+          followUps={order}
+          onMove={move}
+          notice={notice}
+          onNoticeDismiss={() => setNotice(undefined)}
+          announcement={notice}
+        />
+      }
+    />
+  );
+}
+
+const handle = (n: number) => sheetRows()[n - 1]!.querySelector<HTMLElement>(".bk-pending-handle")!;
+const counts = () => sheetRows().map((row) => row.querySelector(".bk-pending-count")!.textContent);
+const said = () => document.querySelector("[data-pending-move-live]")!.textContent;
+
+/** Reordering (#6569) two: the pill opens the list, a tap on a handle picks
+ * its row up, and a tap on the other one gives it that place. */
+export const Reorder = meta.story({
+  args: { followUps: editable.slice(0, 2), onDelete: fn(), onEdit: fn(), onMove: fn() },
+  render: (args) => <Reordering {...args} />,
+  play: async ({ canvas, args }) => {
+    await openList(canvas);
+    const box = handle(2).getBoundingClientRect();
+    await expect([box.width, box.height]).toEqual([44, 44]);
+    await userEvent.click(
+      screen.getByRole("button", {
+        name: "Move pending follow-up 2 of 2: Count the timber again once…",
+      }),
+    );
+    await expect(counts()).toEqual(["1 of 2", "2 of 2 · Tap its new place"]);
+    await expect(handle(2)).toHaveAttribute("aria-pressed", "true");
+    // Nothing else can be hit by a tap meant for a place.
+    await expect(screen.queryByRole("button", { name: /^(Delete|Edit) / })).toBeNull();
+    await userEvent.click(sheetRows()[0]!);
+    await expect(args.onMove).toHaveBeenCalledOnce();
+    await expect(args.onMove).toHaveBeenCalledWith(pendingFollowUps[1]!.id, "first");
+    await expect(said()).toBe("Count the timber again once… moved to 1 of 2.");
+    await expect(sheetRows()[0]).toHaveTextContent("Count the timber again");
+    await expect(document.activeElement).toBe(handle(1));
+  },
+});
+
+/** Many, by keyboard: a row picked up is shown where it would go, and nothing
+ * is asked before it is dropped. */
+export const ReorderMany = meta.story({
+  args: {
+    followUps: [...editable, { ...longFollowUp, editable: true }],
+    onDelete: fn(),
+    onEdit: fn(),
+    onMove: fn(),
+  },
+  render: (args) => <Reordering {...args} />,
+  play: async ({ canvas, args }) => {
+    await openList(canvas);
+    handle(4).focus();
+    await userEvent.keyboard("{Enter}{ArrowUp}{ArrowUp}");
+    await expect(said()).toBe("Position 2 of 6.");
+    await expect(counts()[1]).toBe("2 of 6 · Tap its new place");
+    await expect(args.onMove).not.toHaveBeenCalled();
+    await userEvent.keyboard("{Escape}");
+    await expect(said()).toBe("Move cancelled. Draft a short note to… stays at 4 of 6.");
+    await expect(screen.queryByRole("dialog")).not.toBeNull();
+    await userEvent.keyboard("{Enter}{ArrowUp}{ArrowUp}{Enter}");
+    await expect(args.onMove).toHaveBeenCalledOnce();
+    await expect(args.onMove).toHaveBeenCalledWith(pendingFollowUps[3]!.id, {
+      before: pendingFollowUps[1]!.id,
+    });
+    await expect(sheetRows()[1]).toHaveTextContent("Draft a short note to Penelope");
+    await expect(document.activeElement).toBe(handle(2));
+    // Left picked up, to be looked at.
+    await userEvent.keyboard("{Enter}");
+  },
+});
+
+/** Refused: the row is where it was, and the host's reason stands above the list. */
+export const ReorderRefused = meta.story({
+  args: { followUps: editable.slice(0, 3), onDelete: fn(), onEdit: fn(), onMove: fn() },
+  render: (args) => (
+    <Reordering
+      {...args}
+      refusal="“Add two more jars of water…” was not moved. Its turn has already started."
+    />
+  ),
+  play: async ({ canvas, args }) => {
+    await openList(canvas);
+    handle(3).focus();
+    await userEvent.keyboard("{Alt>}{ArrowUp}{/Alt}");
+    await expect(args.onMove).toHaveBeenCalledWith(pendingFollowUps[2]!.id, {
+      before: pendingFollowUps[1]!.id,
+    });
+    await expect(document.querySelector("[data-pending-notice]")).toHaveTextContent(
+      "Its turn has already started.",
+    );
+    await expect(counts()).toEqual(["1 of 3", "2 of 3", "3 of 3"]);
+    await expect(sheetRows()[2]).toHaveTextContent("Add two more jars");
+    await expect(document.activeElement).toBe(handle(3));
+  },
+});
+
+/** What cannot move: a message being deleted, one the host does not have yet,
+ * and one open for editing. The others move around them. */
+export const ReorderAroundOthers = meta.story({
+  args: {
+    followUps: [
+      editable[0]!,
+      { ...editable[1]!, busy: "deleting" },
+      editable[2]!,
+      { ...pendingFollowUps[3]!, busy: "sending" },
+    ],
+    edit: { id: pendingFollowUps[2]!.id, draft: pendingFollowUps[2]!.text },
+    onDelete: fn(),
+    onEdit: fn(),
+    onEditCancel: fn(),
+    onMove: fn(),
+  },
+  play: async ({ canvas, args }) => {
+    await openList(canvas);
+    await expect(
+      sheetRows().map((row) => {
+        const own = row.querySelector(".bk-pending-handle");
+        return own ? own.getAttribute("aria-disabled") !== "true" : null;
+      }),
+    ).toEqual([true, false, null, false]);
+    handle(2).focus();
+    await userEvent.keyboard("{Enter}");
+    await expect(counts()[1]).toBe("2 of 4 · Deleting…");
+    handle(1).focus();
+    await userEvent.keyboard("{Enter}{End}{Enter}");
+    // Behind all that the host has: what is still being sent comes after it.
+    await expect(args.onMove).toHaveBeenCalledWith(pendingFollowUps[0]!.id, "last");
+    await expect(said()).toBe("Winds from Aeolus moved to 3 of 4.");
   },
 });
 
