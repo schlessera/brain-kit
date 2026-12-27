@@ -1,4 +1,8 @@
-import type { ClientMessage, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  ClientMessage,
+  FollowUpPosition,
+  ServerMessage,
+} from "@schlessera/brain-ui-sdk/protocol";
 import { parseAskAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { StartedFollowUp } from "../stores/follow-up-state.js";
 import type { BrainUiServices } from "../root.js";
@@ -133,7 +137,15 @@ export function createFollowUpPlacement(
       followUp.refuseRemoval(followUpId, "The app is not connected.");
   }
 
-  return { place, adoptQueued, queueReport, withdraw, edits };
+  /** Ask the host to run a follow-up at another place in the queue (#6569). */
+  function move(sessionId: string, followUpId: string, to: FollowUpPosition, label: string): void {
+    const followUp = root.stores.followUp.getState();
+    if (!followUp.beginMove(sessionId, followUpId, to, label)) return;
+    if (!change({ type: "follow_up_move", sessionId, followUpId, to }))
+      followUp.refuseMove(sessionId, followUpId, "The app is not connected.");
+  }
+
+  return { place, adoptQueued, queueReport, withdraw, move, edits };
 }
 
 export type FollowUpPlacement = ReturnType<typeof createFollowUpPlacement>;

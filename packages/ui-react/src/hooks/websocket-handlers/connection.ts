@@ -86,6 +86,8 @@ export const connectionFrameHandlers = {
   follow_up_refused: (msg, context) => {
     if (msg.action === "withdraw")
       context.stores.followUp.getState().refuseRemoval(msg.followUpId, msg.message);
+    else if (msg.action === "move")
+      context.stores.followUp.getState().refuseMove(msg.sessionId, msg.followUpId, msg.message);
     else context.followUpEdits.refused(msg);
   },
   follow_up_text: (msg, context) => context.followUpEdits.textArrived(msg),
@@ -138,10 +140,12 @@ export const connectionFrameHandlers = {
     if (msg.code === "RATE_LIMITED" && context.stores.inbox.getState().decisionRefused()) {
       setTimeout(() => context.subscribeInbox("actions"), 1000);
     }
-    // The same for a follow-up's deletion (#6568), which can be asked for again,
-    // and for its edit (#6571), which asks the host what it got.
+    // The same for a follow-up's deletion (#6568) and its move (#6569), which can
+    // be asked for again, and for its edit (#6571), which asks the host what it got.
     if (msg.code === "RATE_LIMITED") {
-      context.stores.followUp.getState().refuseRemovals("Too many requests at once. Try again.");
+      const followUp = context.stores.followUp.getState();
+      followUp.refuseRemovals("Too many requests at once. Try again.");
+      followUp.refuseMoves("Too many requests at once. Try again.");
       context.followUpEdits.limited();
     }
     // These socket-boundary refusals reject a frame, not the running turn.

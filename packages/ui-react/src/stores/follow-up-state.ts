@@ -11,7 +11,9 @@ import {
   openEdit,
   type FollowUpEdit,
 } from "./follow-up-edit.js";
+import { inOrder, moves, movesReported, type FollowUpMove } from "./follow-up-move.js";
 import type {
+  FollowUpPosition,
   MessageSource,
   QueuedFollowUpView,
   ServerFollowUpRefused,
@@ -104,19 +106,21 @@ interface Removal {
 }
 
 export interface FollowUpState {
-  /** The host's last report per session, in send order. */
+  /** The host's last report per session, in the order it will run them. */
   reported: Record<string, QueuedFollowUpView[]>;
   /** Sent by this client and not yet reported, per session, in send order. */
   local: Record<string, LocalFollowUp[]>;
-  /** Merged and ordered for display: reported first, then local. */
+  /** Merged and ordered for display: reported first, as this client's moves leave them, then local. */
   pending: Record<string, PendingFollowUp[]>;
   announcement: FollowUpAnnouncement | null;
-  /** This host lets the client delete a follow-up it still holds, and change its text (#6568, #6571). */
+  /** This host lets the client change a follow-up it still holds: delete, edit or move it (#6568, #6571, #6569). */
   deletable: boolean;
   /** Deletions in flight, by follow-up id. */
   removing: Record<string, Removal>;
-  /** Why the last deletion was refused, until the reader dismisses it or moves on. */
-  notice: { sessionId: string; id: string; text: string } | null;
+  /** Moves in flight per session, in the order they were asked for (#6569). */
+  moving: Record<string, FollowUpMove[]>;
+  /** Why the last change was refused, until the reader dismisses it or moves on. */
+  notice: { sessionId: string; id: string; text: string; move?: true } | null;
   /** The open edit of each session's follow-ups, one at a time (#6571). */
   edits: Record<string, FollowUpEdit>;
   /**
@@ -150,6 +154,16 @@ export interface FollowUpState {
   refuseRemoval(id: string, reason: string): void;
   /** A refusal that names no follow-up may be any deletion in flight: none of them happened. */
   refuseRemovals(reason: string): void;
+  /**
+   * The reader moved a follow-up. False when there is nothing to ask for: the
+   * host does not hold it, or it is there already. The list shows the new
+   * order from now on, until the host has answered.
+   */
+  beginMove(sessionId: string, id: string, to: FollowUpPosition, label: string): boolean;
+  /** A move was refused, or never reached the host. The list goes back to the host's order. */
+  refuseMove(sessionId: string, id: string, reason: string): void;
+  /** A refusal that names no follow-up may be any move in flight. */
+  refuseMoves(reason: string): void;
   dismissNotice(): void;
   /**
    * The reader opened an editor. Null when there is nothing to edit: the host
@@ -179,6 +193,8 @@ const sameText = (
   mine: Pick<LocalFollowUp, "textVersion">,
   theirs: Pick<QueuedFollowUpView, "textVersion">,
 ) => (mine.textVersion ?? 0) === (theirs.textVersion ?? 0);
+
+const NO_ANSWER = "The connection closed before the host answered.";
 
 function without<T>(map: Record<string, T>, key: string): Record<string, T> {
   const { [key]: _gone, ...rest } = map;
@@ -268,7 +284,11 @@ export function createFollowUpStore() {
       set({
         reported: withSession(state.reported, sessionId, reported),
         local: withSession(state.local, sessionId, local),
-        pending: withSession(state.pending, sessionId, merge(reported, local)),
+        pending: withSession(
+          state.pending,
+          sessionId,
+          merge(inOrder(reported, state.moving[sessionId]), local),
+        ),
         ...(announcement ? { announcement } : {}),
       });
     };
@@ -278,10 +298,24 @@ export function createFollowUpStore() {
       id: string,
       { sessionId, label }: Pick<Removal, "sessionId" | "label">,
       reason: string,
-      verb: "deleted" | "changed" = "deleted",
+      verb: "deleted" | "changed" | "moved" = "deleted",
     ) => {
       const text = `“${label}” was not ${verb}. ${reason}`;
-      return { notice: { sessionId, id, text }, announcement: announce(sessionId, text) };
+      return {
+        notice: { sessionId, id, text, ...(verb === "moved" ? { move: true as const } : {}) },
+        announcement: announce(sessionId, text),
+      };
+    };
+
+    /** Write one session's moves in flight, and the order they leave. */
+    const putMoves = (
+      sessionId: string,
+      moving: FollowUpMove[],
+      more: Partial<FollowUpState> = {},
+    ) => {
+      set((state) => ({ moving: withSession(state.moving, sessionId, moving), ...more }));
+      const { reported, local } = get();
+      write(sessionId, reported[sessionId] ?? [], local[sessionId] ?? []);
     };
 
     /** Write one session's edit, or end it. */
@@ -331,9 +365,7 @@ export function createFollowUpStore() {
       for (const id of gone) delete doubted[id];
       // A refusal that named nothing was guessed to be about this one.
       if (notice && gone.has(notice.id)) set({ notice: null });
-      for (const [id] of lost)
-        if (listed.has(id))
-          get().refuseRemoval(id, "The connection closed before the host answered.");
+      for (const [id] of lost) if (listed.has(id)) get().refuseRemoval(id, NO_ANSWER);
     };
 
     return {
@@ -343,6 +375,7 @@ export function createFollowUpStore() {
       announcement: null,
       deletable: false,
       removing: {},
+      moving: {},
       notice: null,
       edits: {},
       waiting: {},
@@ -399,16 +432,16 @@ export function createFollowUpStore() {
         );
         releasePreviews(disappeared.filter((e) => !leftIds.has(e.requestId)));
         // A save made here is this client's own text from now on, whole.
-        const open = state.edits[sessionId];
+        const edit = state.edits[sessionId];
         const saved =
-          frame.edited && open?.sent !== undefined && open.editId === frame.edited.editId
-            ? frame.followUps.find((entry) => entry.id === open.id)
+          frame.edited && edit?.sent !== undefined && edit.editId === frame.edited.editId
+            ? frame.followUps.find((entry) => entry.id === edit.id)
             : undefined;
         const local = before
           .filter((entry) => !leftIds.has(entry.requestId) && !disappeared.includes(entry))
           .map((entry) =>
             saved?.requestId === entry.requestId
-              ? { ...entry, text: open!.sent!, textVersion: saved.textVersion }
+              ? { ...entry, text: edit!.sent!, textVersion: saved.textVersion }
               : entry,
           );
         const droppedIds = new Set(
@@ -418,6 +451,8 @@ export function createFollowUpStore() {
         const mine = frame.started?.requestId
           ? before.find((entry) => entry.requestId === frame.started!.requestId)
           : undefined;
+        const asked = state.moving[sessionId] ?? [];
+        const { open, undone } = movesReported(asked, frame);
         const wasShown = (requestId?: string, id?: string) =>
           (state.pending[sessionId] ?? []).some(
             (entry) => (requestId && entry.requestId === requestId) || entry.id === id,
@@ -435,7 +470,11 @@ export function createFollowUpStore() {
                 )
               : frame.edited
                 ? announce(sessionId, "Follow-up changed")
-                : undefined;
+                : // This client's own move was announced where it was made.
+                  frame.moved && open.length === asked.length
+                  ? announce(sessionId, "Follow-up moved")
+                  : undefined;
+        set({ moving: withSession(state.moving, sessionId, open) });
         write(sessionId, frame.followUps, local, announcement);
         const since = Date.now();
         set({
@@ -454,6 +493,10 @@ export function createFollowUpStore() {
         });
         settleEdit(frame);
         settleRemovals(frame);
+        if (undone) set(refused(undone.id, { ...undone, sessionId }, NO_ANSWER, "moved"));
+        // A refusal that named nothing was guessed to be about this one.
+        else if (frame.moved && get().notice?.move && get().notice?.id === frame.moved.id)
+          set({ notice: null });
         if (!frame.started) return null;
         const started = frame.started;
         const own = mine && sameText(mine, started);
@@ -532,6 +575,31 @@ export function createFollowUpStore() {
         const { removing } = get();
         for (const id of Object.keys(removing)) get().refuseRemoval(id, reason);
         doubted = { ...doubted, ...removing };
+      },
+
+      beginMove(sessionId, id, to, label) {
+        const { deletable, removing, reported, moving } = get();
+        const asked = moving[sessionId] ?? [];
+        const queue = inOrder(reported[sessionId] ?? [], asked);
+        if (!deletable || removing[id] || !moves(queue, { id, to })) return false;
+        putMoves(sessionId, [...asked, { id, to, label }], { notice: null });
+        return true;
+      },
+
+      refuseMove(sessionId, id, reason) {
+        const asked = get().moving[sessionId] ?? [];
+        const move = asked.find((entry) => entry.id === id);
+        if (!move) return;
+        putMoves(
+          sessionId,
+          asked.filter((entry) => entry !== move),
+          refused(id, { ...move, sessionId }, reason, "moved"),
+        );
+      },
+
+      refuseMoves(reason) {
+        for (const [sessionId, asked] of Object.entries(get().moving))
+          for (const { id } of asked) get().refuseMove(sessionId, id, reason);
       },
 
       dismissNotice() {
@@ -634,6 +702,12 @@ export function createFollowUpStore() {
           removing: Object.fromEntries(
             Object.entries(state.removing).map(([id, entry]) => [id, { ...entry, lost: true }]),
           ),
+          moving: Object.fromEntries(
+            Object.entries(state.moving).map(([id, asked]) => [
+              id,
+              asked.map((move) => ({ ...move, lost: true })),
+            ]),
+          ),
           edits: Object.fromEntries(
             Object.entries(state.edits).map(([id, edit]) => [
               id,
@@ -663,6 +737,7 @@ export function createFollowUpStore() {
           pending: {},
           announcement: null,
           removing: {},
+          moving: {},
           notice: null,
           edits: {},
           waiting: {},

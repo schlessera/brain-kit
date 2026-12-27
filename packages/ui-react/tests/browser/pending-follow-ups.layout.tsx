@@ -706,3 +706,171 @@ for (const [width, height] of [
     expect(messages(), "and no answer to it has begun").toEqual(before);
   });
 }
+
+// ── Reordering pending follow-ups (#6569) ───────────────────────────────────
+
+const handle = (n: number, of: number) =>
+  document.querySelector<HTMLElement>(
+    `[data-pending-sheet] button[aria-label^="Move pending follow-up ${n} of ${of}: "]`,
+  )!;
+const moveSaid = () => document.querySelector("[data-pending-move-live]")!.textContent;
+const countOf = (row: HTMLElement) => row.querySelector(".bk-pending-count")!.textContent;
+const middle = (el: Element) => {
+  const at = box(el);
+  return { x: at.left + at.width / 2, y: at.top + at.height / 2 };
+};
+/** A finger from `from` to a height in the list, still down there. */
+async function drag(from: { x: number; y: number }, y: number) {
+  await commands.rankTouch("touchStart", [from]);
+  for (const at of [0.25, 0.5, 0.75, 1])
+    await commands.rankTouch("touchMove", [{ x: from.x, y: from.y + (y - from.y) * at }]);
+}
+
+for (const [width, height] of [
+  [320, 640],
+  [900, 800],
+] as const) {
+  /** The app with three follow-ups waiting and their list open. */
+  const reordering = async (followUps: object[] = [winds, bag, oars]) => {
+    await commands.parkPointer();
+    const socket = await open(width, height, "dark", { followUpActions: true });
+    const entries = followUps.map((entry) => ({ ...entry, editable: true }));
+    const report = async (order: object[], more: object = {}) => {
+      socket.deliver({ type: "session_queue", sessionId: S, followUps: order, ...more });
+      await nextFrame();
+    };
+    await report(entries);
+    await userEvent.click(
+      host!.querySelector<HTMLElement>("[data-pending-summary]") ?? pills().at(-1)!,
+    );
+    await expect.poll(rows).toHaveLength(entries.length);
+    expect(sheet()!.querySelectorAll("[data-pending-handle]"), "one on each row").toHaveLength(
+      entries.length,
+    );
+    return { socket, report, entries };
+  };
+  const moves = (socket: FixtureSocket) =>
+    socket.frames("follow_up_move").map(({ followUpId, to }) => ({ followUpId, to }));
+
+  test(`${width}: a follow-up is dragged to the front by its handle, and the host's order stands`, async () => {
+    const { socket, report, entries } = await reordering();
+    for (const row of rows()) {
+      const own = row.querySelector(".bk-pending-handle")!;
+      expect([box(own).width, box(own).height], "a 44px target").toEqual([44, 44]);
+      expect(row.scrollWidth, "nothing runs out of the row").toBeLessThanOrEqual(row.clientWidth);
+    }
+    const lifted = rows()[2]!;
+    await drag(middle(handle(3, 3)), box(rows()[0]!).top + 4);
+    await expect.poll(texts).toEqual([oars.text, winds.text, bag.text]);
+    expect(countOf(lifted)).toBe("1 of 3 · Moving");
+    expect(rows()[0], "the row itself moved").toBe(lifted);
+    expect(box(lifted).top, "held at the finger").toBeLessThan(box(rows()[1]!).top);
+    expect(moves(socket), "only shown until it is let go").toEqual([]);
+    await commands.rankTouch("touchEnd", []);
+    await expect.poll(moveSaid).toBe("Count the oars once more moved to 1 of 3.");
+    expect(moves(socket)).toEqual([{ followUpId: oars.id, to: "first" }]);
+    expect(texts()).toEqual([oars.text, winds.text, bag.text]);
+    expect(lifted.style.transform, "back in its place").toBe("");
+    expect(countOf(lifted)).toBe("1 of 3");
+
+    // A report from before the move does not take it back; the host's answer settles it.
+    await report(entries);
+    expect(texts()).toEqual([oars.text, winds.text, bag.text]);
+    await report([entries[2]!, entries[0]!, entries[1]!], { moved: { id: oars.id } });
+    expect(texts()).toEqual([oars.text, winds.text, bag.text]);
+    // Another client moves it back, and is followed.
+    await report(entries, { moved: { id: oars.id } });
+    expect(texts()).toEqual([winds.text, bag.text, oars.text]);
+    expect(document.querySelector("[data-pending-sheet-live]")!.textContent).toBe(
+      "Follow-up moved",
+    );
+  });
+
+  test(`${width}: the mouse drags one of two that wait as pills`, async () => {
+    const { socket } = await reordering([winds, bag]);
+    const last = rows()[1]!;
+    await userEvent.dragAndDrop(handle(1, 2), last, {
+      targetPosition: { x: 20, y: box(last).height - 4 },
+    });
+    await expect.poll(moveSaid).toBe("Ask Aeolus about the west… moved to 2 of 2.");
+    expect(moves(socket)).toEqual([{ followUpId: winds.id, to: "last" }]);
+    expect(texts()).toEqual([bag.text, winds.text]);
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(sheet).toBeNull();
+    expect(pills()[0]!.textContent, "the next to run is the first pill").toContain("Keep the bag");
+  });
+
+  test(`${width}: a tap on a handle picks the row up, and a tap gives it its place`, async () => {
+    const { socket } = await reordering();
+    await commands.rankTap(middle(handle(3, 3)));
+    await expect.poll(() => countOf(rows()[2]!)).toBe("3 of 3 · Tap its new place");
+    // The controls a tap could hit by mistake are away; the one row's text is not.
+    expect(getComputedStyle(remove(1, 3)).visibility).toBe("hidden");
+    expect(getComputedStyle(change(2, 3)).visibility).toBe("hidden");
+    // On itself: it stays where it was.
+    await commands.rankTap(middle(rows()[2]!.querySelector(".bk-pending-full")!));
+    await expect.poll(moveSaid).toBe("Move cancelled. Count the oars once more stays at 3 of 3.");
+    expect(moves(socket)).toEqual([]);
+    await commands.rankTap(middle(handle(3, 3)));
+    await expect.poll(() => countOf(rows()[2]!)).toBe("3 of 3 · Tap its new place");
+    await commands.rankTap(middle(rows()[1]!));
+    await expect.poll(moveSaid).toBe("Count the oars once more moved to 2 of 3.");
+    expect(moves(socket)).toEqual([{ followUpId: oars.id, to: { before: bag.id } }]);
+    expect(texts()).toEqual([winds.text, oars.text, bag.text]);
+    expect(getComputedStyle(remove(1, 3)).visibility).toBe("visible");
+  });
+
+  test(`${width}: by keyboard alone a row is moved, put back, and moved at once`, async () => {
+    const { socket, report, entries } = await reordering();
+    await userEvent.keyboard("{Home}");
+    handle(1, 3).focus();
+    await userEvent.keyboard("{Enter}{ArrowDown}");
+    expect(moveSaid()).toBe("Position 2 of 3.");
+    expect(texts()).toEqual([bag.text, winds.text, oars.text]);
+    expect(document.activeElement, "the focus moves with its row").toBe(handle(2, 3));
+    await userEvent.keyboard("{Escape}");
+    expect(moveSaid()).toBe("Move cancelled. Ask Aeolus about the west… stays at 1 of 3.");
+    expect(sheet(), "Escape ended the move, not the list").not.toBeNull();
+    expect(texts()).toEqual([winds.text, bag.text, oars.text]);
+    expect(moves(socket)).toEqual([]);
+    await userEvent.keyboard("{Enter}{End}{Enter}");
+    expect(moveSaid()).toBe("Ask Aeolus about the west… moved to 3 of 3.");
+    expect(moves(socket)).toEqual([{ followUpId: winds.id, to: "last" }]);
+    await report([entries[1]!, entries[2]!, entries[0]!], { moved: { id: winds.id } });
+    expect(document.activeElement).toBe(handle(3, 3));
+
+    // On the row itself, in one step.
+    rows()[2]!.focus();
+    await userEvent.keyboard("{Alt>}{ArrowUp}{/Alt}");
+    expect(moveSaid()).toBe("Ask Aeolus about the west… moved to 2 of 3.");
+    expect(moves(socket).at(-1)).toEqual({ followUpId: winds.id, to: { before: oars.id } });
+    expect(texts()).toEqual([bag.text, winds.text, oars.text]);
+    expect(document.activeElement).toBe(rows()[1]);
+  });
+
+  test(`${width}: a refused move puts the row back and says why`, async () => {
+    const { socket, report, entries } = await reordering();
+    rows()[2]!.focus();
+    await userEvent.keyboard("{Alt>}{ArrowUp}{/Alt}");
+    expect(texts()).toEqual([winds.text, oars.text, bag.text]);
+    // The agent took the one it was to run before.
+    await report([entries[0]!, entries[2]!], { started: { ...bag, turnId: "turn-2" } });
+    socket.deliver({
+      type: "follow_up_refused",
+      sessionId: S,
+      followUpId: oars.id,
+      action: "move",
+      code: "anchor_gone",
+      message: "The follow-up it was to run before has already started.",
+    });
+    await nextFrame();
+    const words =
+      "“Count the oars once more” was not moved. The follow-up it was to run before has already started.";
+    await expect
+      .poll(() => document.querySelector("[data-pending-notice]")?.textContent)
+      .toContain(words);
+    expect(document.querySelector("[data-pending-sheet-live]")!.textContent).toBe(words);
+    expect(texts()).toEqual([winds.text, oars.text]);
+    expect(document.activeElement).toBe(rows()[1]);
+  });
+}

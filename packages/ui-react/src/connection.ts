@@ -238,6 +238,8 @@ export function createWebSocketClient(root: BrainUiServices) {
     },
     /** Delete a pending follow-up before the agent receives it (#6568). */
     withdrawFollowUp: followUps.withdraw,
+    /** Run a pending follow-up earlier or later in its queue (#6569). */
+    moveFollowUp: followUps.move,
     /** Change a pending follow-up's text before the agent receives it (#6571). */
     followUpEdits: {
       /** Open an editor; the host holds the follow-up while it is open. */

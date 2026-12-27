@@ -1,0 +1,224 @@
+/**
+ * Moving a pending follow-up on the client (#6569): the list shows the new
+ * order at once, the host's answers settle it, and no answer, and no missing
+ * one, leaves it in an order the host does not have.
+ */
+import { afterEach, expect, test } from "bun:test";
+import type { FollowUpPosition } from "@schlessera/brain-ui-sdk/protocol";
+import type { BrainUiRoot } from "../src/root.js";
+import { S, Socket, bag, busy, closeRoots, pending, winds } from "./follow-up-root.js";
+
+afterEach(closeRoots);
+
+const oars = {
+  id: "fu-oars",
+  requestId: "req-oars",
+  text: "Count the oars once more",
+  queuedAt: 3,
+};
+const actions = { chatRequestAck: true, followUpQueue: true, followUpActions: true };
+const LOST = "The connection closed before the host answered.";
+
+const hello = (socket: Socket, extra: Record<string, unknown> = {}) =>
+  socket.deliver({ type: "server_hello", protocolRev: 5, capabilities: actions, ...extra });
+const queue = (socket: Socket, followUps: object[], change: object = {}) =>
+  socket.deliver({ type: "session_queue", sessionId: S, followUps, ...change });
+const refuse = (socket: Socket, entry: { id: string }, code: string, message: string) =>
+  socket.deliver({
+    type: "follow_up_refused",
+    sessionId: S,
+    followUpId: entry.id,
+    action: "move",
+    code,
+    message,
+  });
+const store = (root: BrainUiRoot) => root.stores.followUp.getState();
+const asked = (socket: Socket) =>
+  socket.sent.map((raw) => JSON.parse(raw)).filter((f) => f.type === "follow_up_move");
+const move = (root: BrainUiRoot, entry: { id: string; text: string }, to: FollowUpPosition) =>
+  root.connection.moveFollowUp(S, entry.id, to, entry.text);
+const order = (root: BrainUiRoot) => pending(root).map((f) => f.id);
+const said = (root: BrainUiRoot) => store(root).announcement?.text;
+
+/** The busy session with three follow-ups pending on a host that lets them be moved. */
+function waiting() {
+  const { root, socket } = busy();
+  hello(socket);
+  queue(socket, [winds, bag, oars]);
+  return { root, socket };
+}
+
+test("the list shows the new order at once, and the host's report settles it", () => {
+  const { root, socket } = waiting();
+  move(root, oars, "first");
+  expect(asked(socket)).toEqual([
+    { type: "follow_up_move", sessionId: S, followUpId: oars.id, to: "first" },
+  ]);
+  expect(order(root)).toEqual([oars.id, winds.id, bag.id]);
+  queue(socket, [{ ...winds, label: "West wind" }, bag, oars]);
+  expect(order(root), "a report from before the move").toEqual([oars.id, winds.id, bag.id]);
+  queue(socket, [oars, winds, bag], { moved: { id: oars.id } });
+  expect(order(root)).toEqual([oars.id, winds.id, bag.id]);
+  expect(store(root).moving).toEqual({});
+  expect(said(root), "it was said where it was moved").toBeUndefined();
+  // Settled: from here on the host's order is the list's.
+  queue(socket, [winds, bag, oars], { moved: { id: oars.id } });
+  expect(order(root)).toEqual([winds.id, bag.id, oars.id]);
+  expect(said(root), "another client's").toBe("Follow-up moved");
+});
+
+test("moves made before the first is answered add up, and each answer settles one", () => {
+  const { root, socket } = waiting();
+  move(root, oars, "first");
+  move(root, winds, "last");
+  move(root, bag, { before: oars.id });
+  expect(order(root)).toEqual([bag.id, oars.id, winds.id]);
+  queue(socket, [oars, winds, bag], { moved: { id: oars.id } });
+  expect(order(root)).toEqual([bag.id, oars.id, winds.id]);
+  queue(socket, [oars, bag, winds], { moved: { id: winds.id } });
+  expect(order(root)).toEqual([bag.id, oars.id, winds.id]);
+  queue(socket, [bag, oars, winds], { moved: { id: bag.id } });
+  expect(order(root)).toEqual([bag.id, oars.id, winds.id]);
+  expect(store(root).moving).toEqual({});
+});
+
+test("a message the host does not have yet stays last", () => {
+  const { root } = waiting();
+  store(root).addLocal(S, {
+    requestId: "req-sail",
+    text: "Mend the sail",
+    source: "typed",
+    queuedAt: 4,
+  });
+  move(root, winds, "last");
+  expect(order(root)).toEqual([bag.id, oars.id, winds.id, "local:req-sail"]);
+});
+
+test("a refused move puts the list back in the host's order, and says why", () => {
+  const { root, socket } = waiting();
+  move(root, oars, { before: bag.id });
+  expect(order(root)).toEqual([winds.id, oars.id, bag.id]);
+  refuse(socket, oars, "anchor_gone", "The follow-up it was to run before has already started.");
+  expect(order(root)).toEqual([winds.id, bag.id, oars.id]);
+  const words = `“${oars.text}” was not moved. The follow-up it was to run before has already started.`;
+  expect(store(root).notice?.text).toBe(words);
+  expect(said(root)).toBe(words);
+  // The next one is a new try.
+  move(root, oars, "first");
+  expect(store(root).notice).toBeNull();
+  // A refusal nobody here waits for says nothing.
+  refuse(socket, winds, "not_pending", "This follow-up is no longer pending.");
+  expect(store(root).notice).toBeNull();
+  expect(order(root)).toEqual([oars.id, winds.id, bag.id]);
+});
+
+test("nothing is asked that the host could not do or would not change", () => {
+  const { root, socket } = busy();
+  queue(socket, [winds, bag, oars]);
+  move(root, oars, "first");
+  expect(order(root), "a host that has not said it can").toEqual([winds.id, bag.id, oars.id]);
+  hello(socket);
+  move(root, winds, "first");
+  move(root, winds, { before: bag.id });
+  move(root, oars, "last");
+  move(root, winds, { before: "fu-gone" });
+  move(root, { id: "local:req-sail", text: "Mend the sail" }, "first");
+  root.connection.withdrawFollowUp(S, bag.id, bag.text);
+  move(root, bag, "first");
+  expect(asked(socket)).toEqual([]);
+  expect(store(root).moving).toEqual({});
+  move(root, winds, "last");
+  expect(asked(socket)).toHaveLength(1);
+});
+
+test("without a connection the row goes back, and the reader is told at once", () => {
+  const { root, socket } = waiting();
+  socket.close();
+  move(root, oars, "first");
+  expect(asked(socket)).toEqual([]);
+  expect(order(root)).toEqual([winds.id, bag.id, oars.id]);
+  expect(store(root).notice?.text).toBe(`“${oars.text}” was not moved. The app is not connected.`);
+});
+
+test("after a lost connection the next report says what became of a move", () => {
+  const lost = (to: FollowUpPosition) => {
+    const { root, socket } = waiting();
+    move(root, oars, to);
+    hello(socket);
+    expect(order(root)[2], "not known yet").not.toBe(oars.id);
+    return { root, socket };
+  };
+  const made = lost("first");
+  queue(made.socket, [oars, winds, bag]);
+  expect(order(made.root)).toEqual([oars.id, winds.id, bag.id]);
+  expect(store(made.root).notice).toBeNull();
+
+  const undone = lost("first");
+  queue(undone.socket, [winds, bag, oars]);
+  expect(order(undone.root)).toEqual([winds.id, bag.id, oars.id]);
+  expect(store(undone.root).notice?.text).toBe(`“${oars.text}” was not moved. ${LOST}`);
+  expect(store(undone.root).moving).toEqual({});
+
+  // What it was to run before has left since: whether it was moved cannot be read off the list.
+  const adrift = lost({ before: bag.id });
+  queue(adrift.socket, [winds, oars]);
+  expect(store(adrift.root).notice?.text).toBe(`“${oars.text}” was not moved. ${LOST}`);
+
+  const started = lost("first");
+  queue(started.socket, [winds, bag]);
+  expect(store(started.root).notice, "it ran, wherever it was").toBeNull();
+});
+
+test("of several lost moves only the last is judged: it may hide the ones before it", () => {
+  const { root, socket } = waiting();
+  move(root, oars, "first");
+  move(root, winds, "first");
+  hello(socket);
+  queue(socket, [winds, oars, bag]);
+  expect(store(root).notice).toBeNull();
+  expect(store(root).moving).toEqual({});
+  expect(order(root)).toEqual([winds.id, oars.id, bag.id]);
+});
+
+test("a refused frame that names nothing takes every move back, and a later answer takes the words back", () => {
+  const { root, socket } = waiting();
+  move(root, oars, "first");
+  move(root, bag, "first");
+  socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many messages" });
+  expect(order(root)).toEqual([winds.id, bag.id, oars.id]);
+  expect(store(root).moving).toEqual({});
+  expect(store(root).notice?.text).toBe(
+    `“${bag.text}” was not moved. Too many requests at once. Try again.`,
+  );
+  queue(socket, [oars, winds, bag], { moved: { id: oars.id } });
+  expect(store(root).notice, "still true of the other one").not.toBeNull();
+  queue(socket, [bag, oars, winds], { moved: { id: bag.id } });
+  expect(store(root).notice, "the refused frame was another one").toBeNull();
+});
+
+test("a move does not take back why a deletion was refused", () => {
+  const { root, socket } = waiting();
+  root.connection.withdrawFollowUp(S, oars.id, oars.text);
+  socket.deliver({
+    type: "follow_up_refused",
+    sessionId: S,
+    followUpId: oars.id,
+    action: "withdraw",
+    code: "not_pending",
+    message: "This follow-up is no longer pending.",
+  });
+  queue(socket, [oars, winds, bag], { moved: { id: oars.id } });
+  expect(store(root).notice?.text).toContain("was not deleted");
+});
+
+test("another account keeps none of it", () => {
+  const { root, socket } = busy();
+  hello(socket, { principalKey: "odysseus" });
+  queue(socket, [winds, bag, oars]);
+  move(root, oars, "first");
+  hello(socket, { principalKey: "penelope" });
+  expect(store(root).moving).toEqual({});
+  queue(socket, [winds, bag, oars]);
+  expect(order(root)).toEqual([winds.id, bag.id, oars.id]);
+  expect(store(root).notice).toBeNull();
+});
