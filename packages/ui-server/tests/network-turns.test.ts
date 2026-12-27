@@ -124,6 +124,46 @@ describe("NetworkTurns", () => {
     expect(h.read(h.open())[0], "the next working write brings it along").toEqual(complete);
   });
 
+  test("late outcomes that could not be stored are stored once the database works again, though nothing else writes", async () => {
+    jest.useFakeTimers();
+    // `settled` would wait on a timer this test holds.
+    const flushed = async () => {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    };
+    const h = harness();
+    for (const id of ["t1", "t2"]) {
+      h.turns.record(turn(id), { allowedBy: "session", host: "ithaca.example" });
+      h.turns.end(id, "ithaca");
+    }
+    await flushed();
+    h.state.failing = true;
+    h.turns.record(turn("t1"), { outcome: "expired", host: "troy.example" });
+    await flushed();
+    h.state.unreadable = true;
+    h.turns.record(turn("t2"), { outcome: "expired", host: "pylos.example" });
+    await flushed();
+    const { writes } = h.state;
+    jest.advanceTimersByTime(60_000);
+    await flushed();
+    expect(h.state.writes - writes, "while it still fails, at most one try each time").toBeLessThan(
+      3,
+    );
+    h.state.failing = h.state.unreadable = false;
+    jest.advanceTimersByTime(30_000);
+    await flushed();
+    expect(
+      h.read(h.open()).map((tally) => tally.exceptions),
+      "a restart now loses neither",
+    ).toEqual([
+      [{ outcome: "expired", host: "troy.example", count: 1 }],
+      [{ outcome: "expired", host: "pylos.example", count: 1 }],
+    ]);
+    const done = h.state.writes;
+    jest.advanceTimersByTime(300_000);
+    await flushed();
+    expect(h.state.writes, "and nothing is left to try").toBe(done);
+  });
+
   test("a request that settles after its turn joins the stored tally", async () => {
     const h = harness();
     h.turns.record(turn("t1"), { allowedBy: "session", host: "ithaca.example" });
@@ -373,6 +413,7 @@ describe("network tallies through the host", () => {
     };
     store.run(SESSION, "torn", '{"turnId":"torn","sites":[{"ho');
     store.run(SESSION, "alien", '{"turnId":"alien","sites":7}');
+    store.run(SESSION, "mislabelled", JSON.stringify({ ...sound, turnId: "sound" }));
     store.run(SESSION, "sound", JSON.stringify(sound));
     const frames = await ship.answer(
       { type: "session_resume", sessionId: SESSION },
@@ -382,6 +423,7 @@ describe("network tallies through the host", () => {
     expect(tallies(frames), "a count that cannot be read is not passed off as none").toEqual([
       { turnId: "torn", sites: [], exceptions: [], incomplete: true },
       { turnId: "alien", sites: [], exceptions: [], incomplete: true },
+      { ...sound, turnId: "mislabelled" },
       sound,
     ]);
   });

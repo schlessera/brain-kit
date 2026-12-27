@@ -10,8 +10,10 @@ import { HISTORY_CHUNK_BYTES, jsonBytes } from "./shrink.js";
 
 /** How often one running turn's tally is sent and stored while connections keep arriving. */
 const FLUSH_MS = 250;
-/** Settled tallies whose last read or write failed, kept in memory until a later write works. */
+/** Settled tallies whose last read or write failed, kept in memory until one works. */
 const MAX_HELD = 200;
+/** How soon a kept tally is tried again when no other turn's write brings it along. */
+const RETRY_MS = 30_000;
 
 /** How a settled Network card counts: what allowed the request, or the outcome that kept it from running. */
 export function networkCardEntry(record: {
@@ -76,6 +78,7 @@ export class NetworkTurns {
   readonly #turns = new Map<string, TurnState>();
   /** The turns that run now. A request of any other turn is late: its count starts from the stored one. */
   readonly #running = new Set<string>();
+  #retry: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly store: NetworkTurnStore,
@@ -213,7 +216,7 @@ export class NetworkTurns {
   #flush(state: TurnState): void {
     const { sessionId } = state;
     if (sessionId === null) return;
-    if (!this.#join(state)) return this.#evictHeld();
+    if (!this.#join(state)) return this.#hold(state);
     if (state.unsent) {
       state.unsent = false;
       this.send(state.principalId, { type: "network_turns", sessionId, turns: [state.tally] });
@@ -233,11 +236,7 @@ export class NetworkTurns {
         const newer = state.unstored;
         state.unstored = true;
         if (newer) return this.#persist(state, sessionId);
-        // Newest last, so the next working write retries the one waiting longest.
-        this.#turns.delete(turnId);
-        this.#turns.set(turnId, state);
-        this.#evictHeld();
-        return;
+        return this.#hold(state);
       }
       if (state.unstored) return this.#persist(state, sessionId);
       if (state.settled) this.#turns.delete(turnId);
@@ -250,7 +249,23 @@ export class NetworkTurns {
     return [...this.#turns.values()].filter((s) => s.settled && s.unstored && !s.storing);
   }
 
-  #evictHeld(): void {
-    for (const state of this.#held().slice(0, -MAX_HELD)) this.#turns.delete(state.tally.turnId);
+  /**
+   * Keep what could not be joined or stored, newest last, so the one waiting
+   * longest is tried first: by the next working write, or by the clock when
+   * none follows.
+   */
+  #hold(state: TurnState): void {
+    const { turnId } = state.tally;
+    this.#turns.delete(turnId);
+    this.#turns.set(turnId, state);
+    const held = this.#held();
+    for (const old of held.slice(0, -MAX_HELD)) this.#turns.delete(old.tally.turnId);
+    if (this.#retry || !held.length) return;
+    this.#retry = setTimeout(() => {
+      this.#retry = null;
+      const [next] = this.#held();
+      if (next) this.#flush(next);
+    }, RETRY_MS);
+    this.#retry.unref?.();
   }
 }

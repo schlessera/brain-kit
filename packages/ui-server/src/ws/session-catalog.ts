@@ -516,7 +516,7 @@ export interface SessionCatalog {
 /** A stored tally that no longer parses is a turn whose count is not known, never one that used no network. */
 function storedNetworkTally(turnId: string, stored: string): NetworkTurnTally {
   try {
-    return networkTurnTallySchema.parse(JSON.parse(stored));
+    return { ...networkTurnTallySchema.parse(JSON.parse(stored)), turnId };
   } catch {
     return { turnId, sites: [], exceptions: [], incomplete: true };
   }
