@@ -1650,8 +1650,9 @@ button.bk-policy-row-main:focus-visible { outline: 2px solid var(--bk-focus-ring
 /* Reordering (#6569): the handle is the row's first 44px target. The row picked
  * up is lifted like a ranked one; while a tap may place it, what a stray tap
  * could hit is out of the way but keeps its room, and an open editor is part of
- * its row. Nothing animates (D22). */
-.bk-pending-handle { display: flex; flex: none; align-items: center; justify-content: center; width: 44px; height: 44px; margin: -4px -4px -4px 0; padding: 0; border: 0; background: none; color: var(--bk-color-ink-mute); cursor: grab; touch-action: none; }
+ * its row. A handle that a key moves is scrolled to with its neighbours, clear
+ * of a notice. Nothing animates (D22). */
+.bk-pending-handle { display: flex; flex: none; align-items: center; justify-content: center; width: 44px; height: 44px; margin: -4px -4px -4px 0; padding: 0; border: 0; background: none; color: var(--bk-color-ink-mute); cursor: grab; touch-action: none; scroll-margin-block: 72px; }
 .bk-pending-handle:focus-visible { outline: 2px solid var(--bk-focus-ring); outline-offset: -4px; border-radius: 12px; }
 .bk-pending-handle[aria-disabled="true"] { opacity: 0.45; cursor: default; }
 .bk-pending-row:has(> .bk-pending-handle) { padding-left: 4px; }

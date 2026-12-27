@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent, PointerEvent, RefObject } from "react";
 
 import { moveRankItem, useRankDrag } from "./rank-drag.js";
@@ -75,12 +75,23 @@ export function usePendingMove(p: PendingMoveOptions) {
   const orderOf = (m: Move | null) => (m?.to ? placed(ids, m.id, m.to) : ids);
   const active = live(move);
   const order = orderOf(active);
+  const shown = order.join("\n");
+  /** A key put the row with the focus somewhere else, maybe out of sight. */
+  const keyed = useRef(false);
+  const { list } = p;
+  useLayoutEffect(() => {
+    if (!keyed.current) return;
+    keyed.current = false;
+    list.current
+      ?.querySelector(`[${PLACE}]:focus-within ${HANDLE}`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [shown, list]);
 
   const drag = useRankDrag({
     root: p.list,
     list: p.list,
     row: PLACE,
-    order: order.join("\n"),
+    order: shown,
     onPlace: show,
     onDrop: (travelled) => {
       const m = live(latest.current);
@@ -166,6 +177,7 @@ export function usePendingMove(p: PendingMoveOptions) {
       if (!m) return;
       event.preventDefault();
       event.stopPropagation();
+      keyed.current = orderOf(m).indexOf(m.id) !== ids.indexOf(m.id);
       cancel();
       return;
     }
@@ -181,6 +193,7 @@ export function usePendingMove(p: PendingMoveOptions) {
       if (m.drag || (!step && event.key !== "Home" && event.key !== "End")) return;
       event.preventDefault();
       if (to === index) return;
+      keyed.current = true;
       show(m.id, to);
       say(`Position ${to + 1} of ${p.total}.`);
       return;
@@ -190,6 +203,7 @@ export function usePendingMove(p: PendingMoveOptions) {
     event.preventDefault();
     const index = ids.indexOf(id) + step;
     if (index < 0 || index >= ids.length) return;
+    keyed.current = true;
     change({ id, drag: false, opening: p.opening });
     show(id, index);
     const { to } = latest.current!;

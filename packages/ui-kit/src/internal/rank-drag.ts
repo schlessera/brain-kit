@@ -119,6 +119,11 @@ export function useRankDrag(p: RankDragOptions) {
     const current = drag.current;
     const list = latest.current.list.current;
     if (!current || !list) return;
+    // A press names no place, also when the rows change under it.
+    if (!current.travelled) {
+      hold(current, latest.current);
+      return;
+    }
     const top = list.getBoundingClientRect().top;
     const nodes = rowsOf(latest.current);
     const from = nodes.findIndex(isRow(latest.current, current.id));
@@ -161,7 +166,7 @@ export function useRankDrag(p: RankDragOptions) {
     root.setPointerCapture(event.pointerId);
     const tick = () => {
       if (drag.current !== current) return;
-      if (scroller) {
+      if (scroller && current.travelled) {
         const bounds = scroller.getBoundingClientRect();
         const own = root.getBoundingClientRect();
         const up = current.y < bounds.top + 48 && own.top < bounds.top;
