@@ -91,6 +91,27 @@ function register() {
     ],
   });
 }
+test("the request log settles after what the page was already waiting for", async () => {
+  try {
+    // The log starts once in a page and starts over after that.
+    for (const round of ["first", "again"]) {
+      await commands.overlayImageFixture(true, true);
+      const next = `${location.origin}/?asked-after-the-held-one=${round}`;
+      const asked = fetch(`/api/files/content?path=raft.png&${round}`).then(() => fetch(next));
+      // Asked for later and answered: the held one has left the page by now.
+      await fetch(`${location.origin}/?asked-after-leaving=${round}`);
+      await commands.startRequestLog();
+      const log = commands.requestLog({ settle: true });
+      // Longer than the quiet that ends the wait.
+      await Promise.race([log, new Promise((resolve) => setTimeout(resolve, 1_000))]);
+      await commands.overlayImageRelease();
+      expect(await log, `${round}: the request the held one leads to`).toContain(next);
+      await asked;
+    }
+  } finally {
+    await commands.overlayImageFixture(false);
+  }
+});
 test("pack chunk is requested only when its matching fence first appears", async () => {
   await commands.startRequestLog();
   register();
@@ -133,6 +154,13 @@ test("pack chunk is requested only when its matching fence first appears", async
   await expect
     .poll(() => host.querySelector("figure")?.getAttribute("data-renderer-theme"))
     .toBe("dark");
+});
+test("the request log settles again on a page that was quiet and then asked for something", async () => {
+  await commands.startRequestLog();
+  await commands.requestLog({ settle: true });
+  const later = `${location.origin}/?asked-after-quiet`;
+  await (await fetch(later)).arrayBuffer();
+  expect(await commands.requestLog({ settle: true })).toContain(later);
 });
 for (const theme of ["light", "dark"] as const)
   test(`${theme}: throwing block falls back locally, sibling renders and axe passes`, async () => {
