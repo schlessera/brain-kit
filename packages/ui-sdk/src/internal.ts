@@ -55,6 +55,11 @@ export {
   webSearchProvider,
 } from "./server/web-search.js";
 export { canonicalModelId, isMcpTimingServerName } from "./protocol-helpers.js";
+export {
+  addNetworkTurnTally,
+  countNetworkTurnEntry,
+  type NetworkTurnEntry,
+} from "./network-turns.js";
 export { execWrapperSpawnOptions } from "./server/exec-wrapper.js";
 
 export { hostProviderCredential, hostComputeCredential } from "./config/env.js";

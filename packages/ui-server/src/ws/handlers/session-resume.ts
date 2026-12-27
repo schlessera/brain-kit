@@ -1,6 +1,7 @@
 import {
   FOLLOW_UP_QUEUE_CAPABILITY,
   NETWORK_GRANTS_CAPABILITY,
+  NETWORK_TURNS_CAPABILITY,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { sendSessionHistory } from "../history.js";
 import { resendPendingApprovals, resendPendingAsks, resendWithheldResolutions } from "../resend.js";
@@ -104,6 +105,10 @@ export const handleSessionResume: ClientMessageHandler<"session_resume"> = async
         }
         if (connection.capabilities?.[NETWORK_GRANTS_CAPABILITY] === true) {
           host.sendNetworkGrants(ws, msg.sessionId, connection.authorization.principalId);
+        }
+        if (connection.capabilities?.[NETWORK_TURNS_CAPABILITY] === true) {
+          for (const frame of host.networkTurns?.frames(msg.sessionId) ?? [])
+            host.sendMessage(ws, frame);
         }
         // Read the current turn after history, including any queued turn
         // that replaced the one running when the asynchronous read began.

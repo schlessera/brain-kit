@@ -342,11 +342,17 @@ export "." (./src/index.ts)
   type ModuleSettingsSnapshot
   NETWORK_APPROVAL_SCOPES_CAPABILITY
   NETWORK_GRANTS_CAPABILITY
+  NETWORK_TURNS_CAPABILITY
+  NETWORK_TURN_MAX_HOSTS
+  type NetworkAllowedCounts
   type NetworkApprovalOffer
   type NetworkApprovalScope
   type NetworkGrantView
   type NetworkRuleConfirm
   type NetworkRuleReview
+  type NetworkTurnException
+  type NetworkTurnSite
+  type NetworkTurnTally
   OUTPUT_SPEEDS
   type OutputSpeed
   PILL_LABEL_MAX_CHARS
@@ -470,6 +476,7 @@ export "." (./src/index.ts)
   type ServerMessageLinks
   type ServerNetworkGrants
   type ServerNetworkRuleReview
+  type ServerNetworkTurns
   type ServerPong
   type ServerResultMessage
   type ServerRetryReceipt
@@ -1316,11 +1323,17 @@ export "./client" (./src/client/index.ts)
   type ModelUsage
   NETWORK_APPROVAL_SCOPES_CAPABILITY
   NETWORK_GRANTS_CAPABILITY
+  NETWORK_TURNS_CAPABILITY
+  NETWORK_TURN_MAX_HOSTS
+  type NetworkAllowedCounts
   type NetworkApprovalOffer
   type NetworkApprovalScope
   type NetworkGrantView
   type NetworkRuleConfirm
   type NetworkRuleReview
+  type NetworkTurnException
+  type NetworkTurnSite
+  type NetworkTurnTally
   OUTPUT_SPEEDS
   type OutputSpeed
   PILL_LABEL_MAX_CHARS
@@ -1526,6 +1539,7 @@ export "./client" (./src/client/index.ts)
   type ServerMessageLinks
   type ServerNetworkGrants
   type ServerNetworkRuleReview
+  type ServerNetworkTurns
   type ServerPong
   type ServerResultMessage
   type ServerRetryReceipt
@@ -1790,6 +1804,7 @@ export "./internal" (./src/internal.ts)
   type MaintenanceHost
   type MaintenanceResult
   type MaintenanceTempDomain
+  type NetworkTurnEntry
   ORIENTATION_MAX_BYTES
   type OutwardClassification
   PROTECTED_ENV_PREFIX
@@ -1843,6 +1858,7 @@ export "./internal" (./src/internal.ts)
   type WorkerStateLimits
   acquireHostCredentialExclusion
   activityBackendMcpInitSchema
+  addNetworkTurnTally
   applyClassification
   archivesDocument
   at
@@ -1850,6 +1866,7 @@ export "./internal" (./src/internal.ts)
   canonicalModelId
   classifyOutwardCall
   conversationOrientation
+  countNetworkTurnEntry
   decodeCharacterReferences
   diagnosticInterval
   directoryPath
@@ -1951,12 +1968,14 @@ export "./internal/backend" (./src/server/backend.ts)
 export "./internal/client" (./src/internal-client.ts)
   type FrontmatterBlock
   type LinkEdit
+  type NetworkTurnEntry
   askUserFormPayload
   askUserFormSpec
   bindStoredShare
   boundStoredShares
   canonicalModelId
   clearBoundStoredShares
+  countNetworkTurnEntry
   createToolRendererRegistry
   defaultAsrClientRegistry
   defaultToolRendererRegistry
@@ -2401,11 +2420,17 @@ export "./protocol" (./src/protocol.ts)
   type ModelUsage
   NETWORK_APPROVAL_SCOPES_CAPABILITY
   NETWORK_GRANTS_CAPABILITY
+  NETWORK_TURNS_CAPABILITY
+  NETWORK_TURN_MAX_HOSTS
+  type NetworkAllowedCounts
   type NetworkApprovalOffer
   type NetworkApprovalScope
   type NetworkGrantView
   type NetworkRuleConfirm
   type NetworkRuleReview
+  type NetworkTurnException
+  type NetworkTurnSite
+  type NetworkTurnTally
   OUTPUT_SPEEDS
   type OutputSpeed
   PILL_LABEL_MAX_CHARS
@@ -2529,6 +2554,7 @@ export "./protocol" (./src/protocol.ts)
   type ServerMessageLinks
   type ServerNetworkGrants
   type ServerNetworkRuleReview
+  type ServerNetworkTurns
   type ServerPong
   type ServerResultMessage
   type ServerRetryReceipt
@@ -2830,6 +2856,7 @@ export "./schemas" (./src/schemas.ts)
   networkGrantViewSchema
   networkRuleConfirmSchema
   networkRuleReviewSchema
+  networkTurnTallySchema
   parseClientMessage
   parseServerMessage
   parseTrustGithub
@@ -2899,6 +2926,7 @@ export "./schemas" (./src/schemas.ts)
   serverMessageSchema
   serverNetworkGrantsSchema
   serverNetworkRuleReviewSchema
+  serverNetworkTurnsSchema
   serverPongSchema
   serverResultSchema
   serverRetryReceiptSchema
@@ -3716,12 +3744,18 @@ export "./server" (./src/server/index.ts)
   type ModelUsage
   NETWORK_APPROVAL_SCOPES_CAPABILITY
   NETWORK_GRANTS_CAPABILITY
+  NETWORK_TURNS_CAPABILITY
+  NETWORK_TURN_MAX_HOSTS
+  type NetworkAllowedCounts
   type NetworkApprovalOffer
   type NetworkApprovalScope
   type NetworkCardController
   type NetworkGrantView
   type NetworkRuleConfirm
   type NetworkRuleReview
+  type NetworkTurnException
+  type NetworkTurnSite
+  type NetworkTurnTally
   OSM_ATTRIBUTION
   OUTPUT_SPEEDS
   type OutputSpeed
@@ -3933,6 +3967,7 @@ export "./server" (./src/server/index.ts)
   type ServerMessageLinks
   type ServerNetworkGrants
   type ServerNetworkRuleReview
+  type ServerNetworkTurns
   type ServerPong
   type ServerResultMessage
   type ServerRetryReceipt
@@ -17973,6 +18008,18 @@ signatures (every public export and the types it is made of)
     const NETWORK_APPROVAL_SCOPES_CAPABILITY: "networkApprovalScopes";
   NETWORK_GRANTS_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const NETWORK_GRANTS_CAPABILITY: "networkGrants";
+  NETWORK_TURNS_CAPABILITY (packages/ui-sdk/src/protocol.ts)
+    const NETWORK_TURNS_CAPABILITY: "networkTurns";
+  NETWORK_TURN_MAX_HOSTS (packages/ui-sdk/src/protocol.ts)
+    const NETWORK_TURN_MAX_HOSTS: 200;
+  NetworkAllowedCounts (packages/ui-sdk/src/protocol.ts)
+    export interface NetworkAllowedCounts {
+        session?: number;
+        origin?: number;
+        once?: number;
+        rule?: number;
+        unscoped?: number;
+    }
   NetworkApprovalOffer (packages/ui-sdk/src/protocol.ts)
     export interface NetworkApprovalOffer {
         transport: "http" | "connect";
@@ -18001,6 +18048,7 @@ signatures (every public export and the types it is made of)
         } | {
             action: "settle_allowed";
             reason: string;
+            rule?: true;
         };
         revalidate(expectedRevision?: string): string | null;
         commitScope?(scope: import("../protocol.js").NetworkApprovalScope | undefined, principalId: string, stillClaimed?: () => boolean, rule?: import("../protocol.js").NetworkRuleConfirm): Promise<{
@@ -18041,6 +18089,24 @@ signatures (every public export and the types it is made of)
         selector: "tunnel_authority" | "web_origin";
         scheme?: "http" | "https";
         expiresAt: number;
+    }
+  NetworkTurnException (packages/ui-sdk/src/protocol.ts)
+    export interface NetworkTurnException {
+        outcome: "denied" | "expired" | "withdrawn" | "unknown";
+        host?: string;
+        count: number;
+    }
+  NetworkTurnSite (packages/ui-sdk/src/protocol.ts)
+    export interface NetworkTurnSite extends NetworkAllowedCounts {
+        host: string;
+    }
+  NetworkTurnTally (packages/ui-sdk/src/protocol.ts)
+    export interface NetworkTurnTally {
+        turnId: string;
+        sites: NetworkTurnSite[];
+        unreported?: NetworkAllowedCounts;
+        exceptions: NetworkTurnException[];
+        incomplete?: true;
     }
   OSM_ATTRIBUTION (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   OUTPUT_SPEEDS (packages/ui-sdk/src/protocol.ts)
@@ -20696,7 +20762,7 @@ signatures (every public export and the types it is made of)
         instruction?: string;
     }
   ServerMessage (packages/ui-sdk/src/protocol.ts)
-    export type ServerMessage = ServerSafetyHistory | ServerSafetyUpdate | ServerSafetyUnavailable | ServerScopeDecisionReceipt | ServerHello | ServerRetryReceipt | ServerTextDelta | ServerThinkingDelta | ServerToolUseStart | ServerToolInputDelta | ServerToolUseComplete | ServerToolResult | ServerToolApprovalRequest | ServerGoogleCalendarAnswered | ServerGoogleReadAnswered | ServerResultMessage | ServerError | ServerStatus | ServerSessionInfo | ServerSessionHistory | ServerAskUserRequest | ServerAskUserListRequest | ServerAskUserRankRequest | ServerAskUserFormRequest | ServerAskAnswerReceipt | ServerPong | ServerLocationRequest | ServerMaskRequest | ServerMarkupRequest | ServerSecretRequest | ServerSecretRequestClosed | ServerActivitySnapshot | ServerActivityDelta | ServerMessageBlocks | ServerMessageLinks | ServerLocalExchangeResult | ServerHandoffDraft | ServerHandoffReceipt | InboxSnapshot | InboxDelta | ServerToolResolution | ServerSessionQueue | ServerFollowUpRefused | ServerDialogueHistory | ServerConversationOpened | ServerLivePersona | ServerConversationClosed | ServerConversationEvent | ServerConversationWork | ServerConversationOutput | ServerConversationPermission | ServerTurnJournal | ServerUsage | ServerChatRetired | ServerAttachmentRead | ServerLiveSettings | ServerNetworkGrants | ServerNetworkRuleReview;
+    export type ServerMessage = ServerSafetyHistory | ServerSafetyUpdate | ServerSafetyUnavailable | ServerScopeDecisionReceipt | ServerHello | ServerRetryReceipt | ServerTextDelta | ServerThinkingDelta | ServerToolUseStart | ServerToolInputDelta | ServerToolUseComplete | ServerToolResult | ServerToolApprovalRequest | ServerGoogleCalendarAnswered | ServerGoogleReadAnswered | ServerResultMessage | ServerError | ServerStatus | ServerSessionInfo | ServerSessionHistory | ServerAskUserRequest | ServerAskUserListRequest | ServerAskUserRankRequest | ServerAskUserFormRequest | ServerAskAnswerReceipt | ServerPong | ServerLocationRequest | ServerMaskRequest | ServerMarkupRequest | ServerSecretRequest | ServerSecretRequestClosed | ServerActivitySnapshot | ServerActivityDelta | ServerMessageBlocks | ServerMessageLinks | ServerLocalExchangeResult | ServerHandoffDraft | ServerHandoffReceipt | InboxSnapshot | InboxDelta | ServerToolResolution | ServerSessionQueue | ServerFollowUpRefused | ServerDialogueHistory | ServerConversationOpened | ServerLivePersona | ServerConversationClosed | ServerConversationEvent | ServerConversationWork | ServerConversationOutput | ServerConversationPermission | ServerTurnJournal | ServerUsage | ServerChatRetired | ServerAttachmentRead | ServerLiveSettings | ServerNetworkGrants | ServerNetworkTurns | ServerNetworkRuleReview;
   ServerMessageBlocks (packages/ui-sdk/src/protocol.ts)
     export interface ServerMessageBlocks extends SessionScoped {
         type: "message_blocks";
@@ -20724,6 +20790,12 @@ signatures (every public export and the types it is made of)
         refused?: {
             code: string;
         };
+    }
+  ServerNetworkTurns (packages/ui-sdk/src/protocol.ts)
+    export interface ServerNetworkTurns {
+        type: "network_turns";
+        sessionId: string;
+        turns: NetworkTurnTally[];
     }
   ServerPong (packages/ui-sdk/src/protocol.ts)
     export interface ServerPong {
@@ -20890,6 +20962,7 @@ signatures (every public export and the types it is made of)
         expiryCause?: ToolResolutionExpiryCause;
         networkScope?: NetworkApprovalScope;
         grantedByGrant?: boolean;
+        host?: string;
         withheld?: {
             reason: string;
         };
@@ -23278,6 +23351,8 @@ signatures (every public export and the types it is made of)
     const networkRuleConfirmSchema: z.ZodType<NetworkRuleConfirm>;
   networkRuleReviewSchema (packages/ui-sdk/src/schemas.ts)
     const networkRuleReviewSchema: z.ZodType<NetworkRuleReview>;
+  networkTurnTallySchema (packages/ui-sdk/src/schemas.ts)
+    const networkTurnTallySchema: z.ZodType<NetworkTurnTally>;
   parseAskAnswerMessage (packages/ui-sdk/src/tool-contracts/ask-deferral.ts)
     export function parseAskAnswerMessage(text: string): {
         requestId: string;
@@ -25840,6 +25915,8 @@ signatures (every public export and the types it is made of)
     const serverNetworkGrantsSchema: z.ZodType<ServerNetworkGrants>;
   serverNetworkRuleReviewSchema (packages/ui-sdk/src/schemas.ts)
     const serverNetworkRuleReviewSchema: z.ZodType<ServerNetworkRuleReview>;
+  serverNetworkTurnsSchema (packages/ui-sdk/src/schemas.ts)
+    const serverNetworkTurnsSchema: z.ZodType<ServerNetworkTurns>;
   serverPongSchema (packages/ui-sdk/src/schemas.ts)
     const serverPongSchema: z.ZodType<ServerPong>;
   serverResultSchema (packages/ui-sdk/src/schemas.ts)

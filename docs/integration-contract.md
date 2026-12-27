@@ -74,6 +74,16 @@ See [the wire component](integration-contract/wire.md#changing-a-pending-follow-
 and [the package API](integration-contract/package-api.md#deleting-a-pending-follow-up-additive-0470-6568).
 This ships in a minor.
 
+## Network tallies per turn (additive, 0.47.0, #6570)
+
+The host counts what each turn's Network requests came to, stores it with the
+session, and sends it as `network_turns` to connections that declare
+`networkTurns`, so a chat can show one line per turn instead of one row per
+connection. A standing grant's `tool_resolution` names its `host`.
+See [the wire component](integration-contract/wire.md#network-tallies-per-turn-additive-0470-6570)
+and [the package API](integration-contract/package-api.md#network-tallies-per-turn-additive-0470-6570).
+This ships in a minor.
+
 ## Standing recipient rule from a Network card (additive, 0.46.0, #5687)
 
 A tainted interactive `Network` card may offer "Always allow this host"

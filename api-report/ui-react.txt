@@ -650,7 +650,8 @@ signatures (every public export and the types it is made of)
         turnId?: string;
         origin: string;
         originLabel: string;
-        state: "granted" | "withdrawn" | "expired" | "unknown";
+        host?: string;
+        state: "granted" | "denied" | "withdrawn" | "expired" | "unknown";
         scope?: NetworkApprovalScope | "legacy";
         grantedByGrant?: boolean;
         reason?: string;
@@ -666,6 +667,12 @@ signatures (every public export and the types it is made of)
         state: "refused";
         code: string;
     };
+  NetworkTurns (packages/ui-react/src/stores/chat-state.ts)
+    export interface NetworkTurns {
+        host: Record<string, NetworkTurnTally>;
+        live: Record<string, NetworkTurnTally>;
+        open: Record<string, true>;
+    }
   PartitionId (packages/ui-react/src/lib/local-partitions-types.ts)
     export type PartitionId = `account:${string}` | "unassigned";
   PendingNetworkApproval (packages/ui-react/src/stores/chat-state.ts)
@@ -821,6 +828,7 @@ signatures (every public export and the types it is made of)
         messages: ChatMessage[];
         networkApprovals?: PendingNetworkApproval[];
         networkReceipts?: NetworkApprovalReceipt[];
+        networkTurns?: NetworkTurns;
         calendarReceipts?: GoogleCalendarAnswered[];
         googleReadAnswers?: GoogleReadAnswered[];
         googleGrantCallsSettled?: string[];

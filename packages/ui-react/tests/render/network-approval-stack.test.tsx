@@ -3,7 +3,7 @@
  * - Pinned stack above composer for the open chat only, grouped by origin;
  * - Zero synthetic `Network` rows added to transcript messages;
  * - DOM node persistence across 5 same-id revision updates + 500ms arming;
- * - Host-owned outcomes (`Sending…` -> `tool_resolution` -> one-line receipt);
+ * - Host-owned outcomes (`Sending…` -> `tool_resolution` -> the turn's network line, #6570);
  * - Other chat's pending approval excluded from open stack, counted in Actions;
  * - Mobile soft-keyboard collapse;
  * - Keyboard shortcut `a` picks narrowest choice (`once`);
@@ -25,7 +25,7 @@ import { snapshotSource } from "../../src/lib/handoff.js";
 import { replyToNetworkApproval } from "../../src/lib/tool-approval.js";
 import { pendingApprovals } from "../../src/stores/chat-store.js";
 import { ChatApprovalStack } from "../../src/components/chat/approval-stack.js";
-import { NetworkApprovalReceipts } from "../../src/components/chat/network-receipts.js";
+import { NetworkTurn } from "../../src/components/chat/network-turns.js";
 import { NetworkGrantsBar } from "../../src/components/chat/network-grants-bar.js";
 import { ApprovalCard, approvalOutcome } from "../../src/components/activity/approval-card.js";
 
@@ -210,7 +210,7 @@ describe("network approval stack (#4967, #3595)", () => {
     }
   });
 
-  test("after a click the card shows Sending… until tool_resolution settles it; expired and unknown show truthful receipts, never approved", () => {
+  test("after a click the card shows Sending… until tool_resolution settles it; expired and unknown are counted as such at the turn, never approved", () => {
     const root = createBrainUiRoot({ storage: null });
     const sent: ClientMessage[] = [];
     const send = (msg: ClientMessage) => {
@@ -248,7 +248,7 @@ describe("network approval stack (#4967, #3595)", () => {
     const view = render(
       <BrainUiProvider root={root}>
         <ChatApprovalStack send={send} armingMs={0} />
-        <NetworkApprovalReceipts />
+        <NetworkTurn turnId="turn-1" />
       </BrainUiProvider>,
     );
 
@@ -263,7 +263,7 @@ describe("network approval stack (#4967, #3595)", () => {
       ).toBe("sending");
       expect(view.getAllByText("Sending…").length).toBeGreaterThanOrEqual(1);
 
-      // Host answers `unknown`: card leaves stack and renders truthful closed receipt, NEVER approved!
+      // Host answers `unknown`: the card leaves the stack and the turn's line says so, NEVER approved!
       act(() => {
         root.stores.chat.getState().applyToolResolution({
           type: "tool_resolution",
@@ -276,9 +276,10 @@ describe("network approval stack (#4967, #3595)", () => {
       expect(
         view.container.querySelector('[data-network-approval-group="https://ithaca.example:443"]'),
       ).toBeNull();
-      expect(view.getByText("This request had already closed — nothing ran")).toBeTruthy();
+      const line = view.container.querySelector("[data-kit-network-turn] [aria-expanded]")!;
+      expect(line.textContent, "UNKNOWN_IS_NOT_ALLOWED").toBe("Unknown · ithaca.example");
 
-      // Host answers `expired` with `operation_cancelled`: leaves stack, renders one withdrawn receipt line.
+      // Host answers `expired` with `operation_cancelled`: leaves stack, one more outcome on the same line.
       act(() => {
         root.stores.chat.getState().applyToolResolution({
           type: "tool_resolution",
@@ -291,11 +292,14 @@ describe("network approval stack (#4967, #3595)", () => {
         });
       });
       expect(view.container.querySelectorAll("[data-network-approval-group]")).toHaveLength(0);
+      expect(line.getAttribute("aria-label")).toBe("Network, 0 connections allowed, 2 exceptions");
+      fireEvent.click(line);
       expect(
-        view.container.querySelectorAll("[data-network-receipt-id]"),
-        "EXACTLY_ONE_RECEIPT_PER_TERMINAL_CARD",
-      ).toHaveLength(2);
-      expect(view.getByText(/Withdrawn · pylos\.example stopped waiting/)).toBeTruthy();
+        [...view.container.querySelectorAll("[data-network-turn-outcome]")].map(
+          (row) => row.textContent,
+        ),
+        "EXACTLY_ONE_OUTCOME_PER_TERMINAL_CARD",
+      ).toEqual(["Unknown · ithaca.example", "Withdrawn · pylos.example"]);
     } finally {
       root.dispose();
     }
@@ -804,10 +808,30 @@ describe("network approval stack (#4967, #3595)", () => {
       grantedByGrant: true,
       sessionId: "ithaca",
       turnId: "turn-1",
+      host: "ithaca.example",
       reason: "Allowed for ithaca.example",
     });
+    chat.requestToolApproval(
+      "ithaca",
+      "net-denied-1",
+      "Network",
+      { host: "troy.example", port: 443 },
+      "Allow troy.example?",
+      "command",
+      false,
+      "turn-1",
+      undefined,
+      { origin: "https://troy.example:443", revision: "rev-1", network: offer("troy.example") },
+    );
+    chat.applyToolResolution({
+      type: "tool_resolution",
+      toolUseId: "net-denied-1",
+      outcome: "denied",
+      sessionId: "ithaca",
+      turnId: "turn-1",
+    });
 
-    // 1. setMessages during reconnect preserves networkApprovals (marked restored:true, sending/turnId cleared) and networkReceipts.
+    // 1. setMessages during reconnect preserves networkApprovals (marked restored:true, sending/turnId cleared), networkReceipts and the turns' counts.
     chat.setMessages("ithaca", [
       {
         id: "m1",
@@ -833,7 +857,17 @@ describe("network approval stack (#4967, #3595)", () => {
     expect(openRestoredCards(replayed), "REPLAYED_LIVE_CARD_TRACKED_AS_OPEN_RESTORED").toEqual([
       { toolUseId: "net-reconnect-1", turnId: null },
     ]);
-    expect(replayed.networkReceipts, "REPLAY_PRESERVES_NETWORK_RECEIPTS").toHaveLength(1);
+    expect(
+      replayed.networkReceipts?.map((r) => [r.toolUseId, r.state]),
+      "REPLAY_PRESERVES_NETWORK_RECEIPTS",
+    ).toEqual([["net-denied-1", "denied"]]);
+    expect(replayed.networkTurns?.live, "REPLAY_PRESERVES_NETWORK_COUNTS").toEqual({
+      "turn-1": {
+        turnId: "turn-1",
+        sites: [{ host: "ithaca.example", origin: 1 }],
+        exceptions: [{ outcome: "denied", host: "troy.example", count: 1 }],
+      },
+    });
 
     // 2. Closing unlisted marks it readOnly:unlisted; live re-delivery clears readOnly:unlisted so the card is interactive again.
     chat.closeRestoredApprovals("ithaca", [{ toolUseId: "net-reconnect-1", closure: "unlisted" }]);

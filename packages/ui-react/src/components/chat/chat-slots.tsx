@@ -8,6 +8,7 @@ import type { ChatMessage, ToolCall } from "../../stores/chat-store.js";
 import type { DeliveredExchangeProps } from "./delivered-exchange.js";
 import type { ApprovalHandler } from "./google-read-approval.js";
 import type { renderMarkdownFallback } from "./markdown-fallback.js";
+import type { NetworkTurnScroll } from "./network-turns.js";
 import type { ToolCallEntryProps } from "./tool-call-entry.js";
 
 export type BlockCardSlot = ComponentType<ShowBlockPayload> & {
@@ -20,6 +21,7 @@ export interface ChatSlots {
   DeliveredExchange: ComponentType<DeliveredExchangeProps>;
   StatsAnswer: ComponentType<{ sections: NonNullable<ChatMessage["statsAnswer"]> }>;
   GoogleReadAnsweredTurn: ComponentType<{ turnId: string | undefined }>;
+  NetworkTurn: ComponentType<{ turnId: string; scroll?: NetworkTurnScroll }>;
   ToolPermissionCard: ComponentType<{
     toolCall: ToolCall;
     onApproval?: ApprovalHandler;

@@ -941,6 +941,71 @@ describe("a Network card saves its host as a standing recipient rule (#5687)", (
       await h.close();
     }
   });
+
+  test("a turn's network counts include a card the saved rule settled in another chat, and count a connection that also needed an outward approval once (#6570)", async () => {
+    const h = await openRuleHarness();
+    const island = Bun.serve({ hostname: "127.0.0.2", port: 0, fetch: () => new Response("ok") });
+    const outward = Bun.serve({ hostname: "127.0.0.4", port: 0, fetch: () => new Response("ok") });
+    const authority = `127.0.0.2:${island.port}`;
+    const counts = (sessionId: string) =>
+      h.host
+        .networkTurns!.frames(sessionId)
+        .flatMap((frame) => frame.turns)
+        .map(({ sites, exceptions }) => ({ sites, exceptions }));
+    try {
+      for (const id of ["turn-a", "turn-b", "turn-c"]) h.host.networkTurns!.begin(id);
+      const a = await h.openTurn("turn-a", "chat-a");
+      const b = await h.openTurn("turn-b", "chat-b");
+      const c = await h.openTurn("turn-c", "chat-c", {
+        schema_version: 1,
+        outward: { hosts: ["127.0.0.4"] },
+      });
+      await h.taint("turn-a", "chat-a");
+      await h.taint("turn-b", "chat-b");
+      await h.taint("turn-c", "chat-c");
+      await h.writer.idle();
+
+      const url = new URL(`http://127.0.0.4:${outward.port}/`);
+      const ask = async <T>(request: () => Promise<T>) => {
+        const before = h.cards().length;
+        const answer = request();
+        await waitFor(() => h.cards().length > before, "a card");
+        return { answer, card: h.cards().at(-1)! };
+      };
+      const approve = (card: ReturnType<typeof h.cards>[number], networkScope?: "once") =>
+        handleToolApproval(h.ctx, {
+          type: "tool_approval",
+          toolUseId: card.toolUseId,
+          turnId: card.turnId,
+          ...(networkScope ? { networkScope } : {}),
+          channel: "card",
+        });
+      const tainted = await ask(() => fetchViaProxy(c.egress.socketPath, url));
+      expect(tainted.card.network, "the first card is for the untrusted input").toBeDefined();
+      const outwardCard = await ask(async () => approve(tainted.card, "once"));
+      expect(outwardCard.card.network, "the second is the outward approval").toBeUndefined();
+      await approve(outwardCard.card);
+      expect(await tainted.answer).toBe(200);
+      expect(counts("chat-c"), "two cards, one connection").toEqual([
+        { sites: [{ host: "127.0.0.4", once: 1 }], exceptions: [] },
+      ]);
+
+      const other = await ask(() => connectViaProxy(b.egress.socketPath, authority));
+      const saving = await ask(() => connectViaProxy(a.egress.socketPath, authority));
+      await h.confirm(saving.card, (await h.prepare(saving.card)).review!);
+      expect(await saving.answer).toStartWith("HTTP/1.1 200");
+      expect(await other.answer, "the rule lets the other chat's card through").toStartWith(
+        "HTTP/1.1 200",
+      );
+      const byRule = [{ sites: [{ host: "127.0.0.2", rule: 1 }], exceptions: [] }];
+      expect(counts("chat-a"), "the answer saved the rule").toEqual(byRule);
+      expect(counts("chat-b"), "nobody answered; the rule allowed it").toEqual(byRule);
+    } finally {
+      island.stop(true);
+      outward.stop(true);
+      await h.close();
+    }
+  });
 });
 
 /** Deny a card through the real handler; its connection is refused. */

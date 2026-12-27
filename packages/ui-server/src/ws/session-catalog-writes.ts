@@ -25,6 +25,7 @@ import type {
   SharedFileMeta,
   StateRoomObservation,
   ContextSizeObservation,
+  NetworkTurnTally,
   ThinkingLevel,
 } from "@schlessera/brain-ui-sdk/protocol";
 
@@ -577,6 +578,13 @@ export function setup(db: Database, options: SessionCatalogWriteOptions = {}) {
       db.query(
         "INSERT INTO session_state_room (session_id, observation) VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET observation = excluded.observation",
       ).run(sessionId, JSON.stringify(observation));
+    },
+    networkTurn(sessionId: string, tally: NetworkTurnTally, settled: boolean) {
+      live(sessionId);
+      db.query(
+        `INSERT INTO session_network_turns (session_id, turn_id, tally, settled) VALUES (?, ?, ?, ?)
+         ON CONFLICT(session_id, turn_id) DO UPDATE SET tally = excluded.tally, settled = excluded.settled`,
+      ).run(sessionId, tally.turnId, JSON.stringify(tally), settled ? 1 : 0);
     },
     /** The baseline is the first one written; a later turn never moves it (#5695). */
     contextSize(sessionId: string, observation: ContextSizeObservation) {

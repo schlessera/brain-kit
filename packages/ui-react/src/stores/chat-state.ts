@@ -31,6 +31,7 @@ import type {
   NetworkApprovalScope,
   NetworkGrantView,
   NetworkRuleReview,
+  NetworkTurnTally,
   ServerNetworkRuleReview,
   ServerToolResolution,
 } from "@schlessera/brain-ui-sdk/protocol";
@@ -416,18 +417,37 @@ export type NetworkRuleFlow =
   | { state: "confirm"; review: NetworkRuleReview }
   | { state: "refused"; code: string };
 
-/** One-line terminal receipt left in the transcript after a Network approval settles (#4967, #3595). */
+/**
+ * How a Network card ended (#4967, #3595), found again by its `toolUseId` in
+ * Activity and the trackers. The transcript draws counts, not these (#6570).
+ */
 export interface NetworkApprovalReceipt {
   id: string;
   toolUseId: string;
   turnId?: string;
   origin: string;
   originLabel: string;
-  state: "granted" | "withdrawn" | "expired" | "unknown";
+  /** The host the request named; absent when none was reported. */
+  host?: string;
+  state: "granted" | "denied" | "withdrawn" | "expired" | "unknown";
   scope?: NetworkApprovalScope | "legacy";
   grantedByGrant?: boolean;
   reason?: string;
   at: number;
+}
+
+/**
+ * What each turn of one chat did on the network (#6570), by turn id; `""` holds
+ * requests the host tied to no turn. Counts, not a list: a turn can make any
+ * number of connections.
+ */
+export interface NetworkTurns {
+  /** The host's stored tallies. Each is a turn's whole count and wins over `live`. */
+  host: Record<string, NetworkTurnTally>;
+  /** Counted here from outcomes as they arrive: all there is from an older host. */
+  live: Record<string, NetworkTurnTally>;
+  /** The lines the reader opened. Kept here so that new counts and re-renders leave them open. */
+  open: Record<string, true>;
 }
 
 export interface ToolApprovalMeta {
@@ -480,8 +500,10 @@ export interface SessionChat {
   messages: ChatMessage[];
   /** Pending Network approvals for this chat's composer stack (#4967). */
   networkApprovals?: PendingNetworkApproval[];
-  /** One-line terminal Network approval receipts kept in this chat's transcript (#4967). */
+  /** How this chat's Network cards ended (#4967), newest 100. */
   networkReceipts?: NetworkApprovalReceipt[];
+  /** What this chat's turns did on the network (#6570). Display data: never sent to the host. */
+  networkTurns?: NetworkTurns;
   /**
    * Google read requests the host answered without a card (#5215, #4207),
    * oldest first, once each by id. Session-only display data: never sent to
@@ -757,6 +779,10 @@ export interface ChatState {
   /** Ephemeral active session network grants pushed by the host or read via REST (#3595). */
   networkGrants: Record<string, NetworkGrantView[]>;
   setNetworkGrants: (sessionId: string, grants: NetworkGrantView[]) => void;
+  /** The host's tallies of a chat's turns (#6570); each replaces what was known of that turn. */
+  setNetworkTurns: (sessionId: string, turns: readonly NetworkTurnTally[]) => void;
+  /** Open or close one turn's network line; `""` is the line for requests tied to no turn. */
+  setNetworkTurnOpen: (key: ChatKey, turnId: string, open: boolean) => void;
   /** A Google read request the host answered without a card (#5215): kept once by id, in the host's order. */
   addCalendarAnswer: (key: ChatKey, answer: GoogleCalendarAnswered) => void;
   addGoogleReadAnswer: (key: ChatKey, answer: GoogleReadAnswered) => void;

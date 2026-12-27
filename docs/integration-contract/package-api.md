@@ -85,6 +85,38 @@ Why it looks as it does:
 [deleting-pending-follow-ups.md](../decisions/deleting-pending-follow-ups.md).
 This ships in a minor.
 
+<a id="network-tallies-per-turn-additive-0470-6570"></a>
+
+## Network tallies per turn (additive, 0.47.0, #6570)
+
+- `@schlessera/brain-ui-sdk/protocol` adds `NETWORK_TURNS_CAPABILITY`,
+  `NETWORK_TURN_MAX_HOSTS`, `NetworkAllowedCounts`, `NetworkTurnSite`,
+  `NetworkTurnException`, `NetworkTurnTally`, `ServerNetworkTurns` (member of
+  `ServerMessage` and `ConsumerServerMessage`) and optional `host` on
+  `ServerToolResolution`.
+- `@schlessera/brain-ui-sdk/schemas` exports `networkTurnTallySchema` and
+  `serverNetworkTurnsSchema`, and validates `host` on `tool_resolution`; a
+  `host` that is not valid is dropped and the resolution kept.
+- `@schlessera/brain-ui-sdk/client` advertises `networkTurns` in
+  `client_hello`.
+- `@schlessera/brain-ui-server`: `SessionCatalog` adds optional
+  `recordNetworkTurn(sessionId, tally, settled)` and
+  `readNetworkTurns(sessionId)`. A catalog without both keeps no tallies, and
+  the host then does not advertise the capability.
+- `@schlessera/brain-ui-kit` exports `NetworkTurnSummary`
+  (`NetworkTurnSummaryProps`, `NetworkTurnAllowed`, `NetworkTurnSiteRow`,
+  `NetworkTurnOutcome`), one turn's network use as one line that opens to its
+  sites and outcomes. `DisclosureProps.label` accepts a `ReactNode`, and
+  `DisclosureProps` adds optional `ariaLabel` and `metaTone?: "neutral" |
+  "red"`.
+- `@schlessera/brain-ui-react`: the chat shows that line at the turn in place
+  of one row per connection. The chat store's network receipts add the state
+  `denied` for a denied card, which they used to report as `withdrawn`, and
+  optional `host`. No existing export is removed or narrowed.
+
+Wire shape: [wire.md](wire.md#network-tallies-per-turn-additive-0470-6570).
+This ships in a minor.
+
 ## Deferred questions (additive, 0.46.0, #5691)
 
 `@schlessera/brain-ui-sdk/tool-contracts` adds `ASK_GRACE_WINDOW_MS`,

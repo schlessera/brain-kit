@@ -290,7 +290,9 @@ export const handleToolApproval: ClientMessageHandler<"tool_approval"> = async (
         principalId: connection.authorization.principalId,
         ...(msg.channel ? { channel: msg.channel } : {}),
         ...(committed.scope ? { networkScope: committed.scope } : {}),
-        ...(ruleAuthority ? { reason: `Always allowed · ${ruleAuthority}` } : {}),
+        ...(ruleAuthority
+          ? { networkRule: true as const, reason: `Always allowed · ${ruleAuthority}` }
+          : {}),
       },
     );
     if (settled) {

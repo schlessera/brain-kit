@@ -161,7 +161,9 @@ import type {
   ServerMessage,
   ServerMessageBlocks,
   ServerMessageLinks,
+  NetworkTurnTally,
   ServerNetworkGrants,
+  ServerNetworkTurns,
   ServerPong,
   ServerResultMessage,
   ServerRetryReceipt,
@@ -349,6 +351,8 @@ import {
   networkGrantViewSchema as raw_networkGrantViewSchema,
   sessionNetworkGrantsResponseSchema as raw_sessionNetworkGrantsResponseSchema,
   serverNetworkGrantsSchema as raw_serverNetworkGrantsSchema,
+  networkTurnTallySchema as raw_networkTurnTallySchema,
+  serverNetworkTurnsSchema as raw_serverNetworkTurnsSchema,
   networkRuleConfirmSchema as raw_networkRuleConfirmSchema,
   networkRuleReviewSchema as raw_networkRuleReviewSchema,
   serverNetworkRuleReviewSchema as raw_serverNetworkRuleReviewSchema,
@@ -644,6 +648,8 @@ export const sessionNetworkGrantsResponseSchema: z.ZodType<SessionNetworkGrantsR
   raw_sessionNetworkGrantsResponseSchema;
 export const serverNetworkGrantsSchema: z.ZodType<ServerNetworkGrants> =
   raw_serverNetworkGrantsSchema;
+export const networkTurnTallySchema: z.ZodType<NetworkTurnTally> = raw_networkTurnTallySchema;
+export const serverNetworkTurnsSchema: z.ZodType<ServerNetworkTurns> = raw_serverNetworkTurnsSchema;
 export const networkRuleConfirmSchema: z.ZodType<NetworkRuleConfirm> = raw_networkRuleConfirmSchema;
 export const networkRuleReviewSchema: z.ZodType<NetworkRuleReview> = raw_networkRuleReviewSchema;
 export const serverNetworkRuleReviewSchema: z.ZodType<ServerNetworkRuleReview> =

@@ -69,6 +69,7 @@ const CONNECTION_WIDE = new Set<ServerMessage["type"]>([
   "handoff_draft",
   "handoff_receipt",
   "network_grants",
+  "network_turns",
   "network_rule_review",
 ]);
 

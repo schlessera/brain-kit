@@ -134,6 +134,8 @@ interface SchemaProtocol {
   networkGrantViewSchema: P.NetworkGrantView;
   sessionNetworkGrantsResponseSchema: P.SessionNetworkGrantsResponse;
   serverNetworkGrantsSchema: P.ServerNetworkGrants;
+  networkTurnTallySchema: P.NetworkTurnTally;
+  serverNetworkTurnsSchema: P.ServerNetworkTurns;
   networkRuleConfirmSchema: P.NetworkRuleConfirm;
   networkRuleReviewSchema: P.NetworkRuleReview;
   serverNetworkRuleReviewSchema: P.ServerNetworkRuleReview;
