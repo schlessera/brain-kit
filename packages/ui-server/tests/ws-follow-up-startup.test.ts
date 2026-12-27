@@ -549,20 +549,28 @@ describe("follow-ups sent before the backend has the turn (#1063)", () => {
     await send({ type: "chat_message", text: "Sail for Thrinacia", sessionId: "s-ithaca" });
     await waitFor(() => fake.live.has("s-ithaca"));
     const slot = host.coordinator.bySession.get("s-ithaca")!;
+    // The backend has it, on its way or received: no list a client reads names
+    // it, and whatever id one names, nothing is pending.
+    const cannotBeDeleted = async (followUpId: string) => {
+      expect(slot.queue).toEqual([]);
+      expect(host.followUpQueueFrame("s-ithaca").followUps).toEqual([]);
+      await send({ type: "follow_up_withdraw", sessionId: "s-ithaca", followUpId });
+      expect(sent.at(-1)).toMatchObject({
+        type: "follow_up_refused",
+        followUpId,
+        code: "not_pending",
+      });
+    };
     await send({ type: "chat_message", text: "Leave the cattle be", sessionId: "s-ithaca" });
     await waitFor(() => fake.pendingRefusals.length === 1);
+    await cannotBeDeleted("follow-up-on-its-way");
+    fake.pendingRefusals.shift()!();
+    await waitFor(() => fake.followUps.length === 1);
+    await cannotBeDeleted("follow-up-received");
+    expect(fake.followUps.map((entry) => entry.prompt)).toEqual(["Leave the cattle be"]);
 
-    // The backend has it: no list a client reads names it, and whatever id one names, nothing is pending.
-    expect(slot.queue).toEqual([]);
-    expect(host.followUpQueueFrame("s-ithaca").followUps).toEqual([]);
-    const followUpId = "follow-up-in-the-air";
-    await send({ type: "follow_up_withdraw", sessionId: "s-ithaca", followUpId });
-    expect(sent.at(-1)).toMatchObject({
-      type: "follow_up_refused",
-      followUpId,
-      code: "not_pending",
-    });
-
+    await send({ type: "chat_message", text: "Row past the island", sessionId: "s-ithaca" });
+    await waitFor(() => fake.pendingRefusals.length === 1);
     // The turn is gone when the backend answers, so it rejoins the queue.
     const live = fake.live.get("s-ithaca")!;
     fake.live.delete("s-ithaca");

@@ -402,9 +402,10 @@ for (const [width, height] of [
         );
       } else {
         await expect.poll(sheet, { message: "an empty list closes" }).toBeNull();
-        expect(document.querySelector("[data-pending-live]")!.textContent).toBe(
-          "Follow-up deleted",
-        );
+        // Drawn after the list has gone, so it is not there yet in the same frame.
+        await expect
+          .poll(() => document.querySelector("[data-pending-live]")!.textContent)
+          .toBe("Follow-up deleted");
         expect(pills()).toHaveLength(0);
         expect(order, "said once the page can be heard again").toEqual(["list closed", "said"]);
         const around = host!.querySelector<HTMLElement>("[data-composer-row]")!.parentElement;
