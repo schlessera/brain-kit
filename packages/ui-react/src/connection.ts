@@ -129,7 +129,11 @@ export function createWebSocketClient(root: BrainUiServices) {
   const deltas = createDeltaBuffer(root.stores.chat);
   const healing = createReconnectHealing(root, send);
   const retries = createTurnRetries(root.stores.chat, send);
-  const followUps = createFollowUpPlacement(root, { drafts: () => services.drafts, healing });
+  const followUps = createFollowUpPlacement(root, {
+    send,
+    drafts: () => services.drafts,
+    healing,
+  });
   const inbound = createInbound(root, {
     disposed: () => disposed,
     conversation,
@@ -227,6 +231,8 @@ export function createWebSocketClient(root: BrainUiServices) {
        */
       checkSave: (draftId: string) => services.drafts.checkSave(draftId),
     },
+    /** Delete a pending follow-up before the agent receives it (#6568). */
+    withdrawFollowUp: followUps.withdraw,
     handleServerMessage: inbound.handleServerMessage,
     answers: services.answers,
     /**

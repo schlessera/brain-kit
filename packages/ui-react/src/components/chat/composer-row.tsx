@@ -1,11 +1,13 @@
-import { memo, useMemo } from "react";
+import { memo, useMemo, useRef } from "react";
 import { useMediaQuery } from "../../hooks/use-media-query.js";
 import { useStore } from "zustand";
 import { useBrainUiRoot } from "../../root-context.js";
 import {
   ComposerRow,
+  InlineToast,
   PendingFollowUps,
   SessionStrip,
+  followUpLabel,
   type PendingFollowUp,
   type WorkingSession,
 } from "@schlessera/brain-ui-kit";
@@ -42,6 +44,8 @@ export function pendingView(f: StoredFollowUp): PendingFollowUp {
     id: f.id,
     text: f.text.trim() ? f.text : carried(f) || f.text,
     ...(f.label?.trim() ? { label: f.label } : {}),
+    // The host cannot be asked about one it has not reported.
+    ...(f.confirmed ? {} : { busy: "sending" as const }),
   };
 }
 
@@ -55,7 +59,9 @@ export function pendingView(f: StoredFollowUp): PendingFollowUp {
  * the left half is empty and keeps its column.
  *
  * The right half is the open session's follow-ups that the agent has not
- * received yet (#1002).
+ * received yet (#1002). Where the host allows it, each can be deleted from
+ * the list a pill opens (#6568). A refusal that arrives after that list closed
+ * is said above the row instead.
  *
  * With the soft keyboard up each half collapses to one summary, and once the
  * composer passes three lines the row hides first (R4), so the transcript
@@ -79,7 +85,22 @@ export const ChatComposerRow = memo(function ChatComposerRow({
   const tracked = useWorkingSessions();
   const hidden = keyboard.open && keyboard.composerLines > 3;
   const collapseVoiceRow = voiceActive && voiceReview && shortScreen;
-  const followUps = useMemo(() => (hidden ? [] : pending.map(pendingView)), [hidden, pending]);
+  const deletable = useFollowUpStore((s) => s.deletable);
+  const removing = useFollowUpStore((s) => s.removing);
+  const refusal = useFollowUpStore((s) => s.notice);
+  const followUps = useMemo(
+    () =>
+      hidden
+        ? []
+        : pending.map((f) => ({
+            ...pendingView(f),
+            ...(removing[f.id] ? { busy: "deleting" as const } : {}),
+          })),
+    [hidden, pending, removing],
+  );
+  const notice = refusal && refusal.sessionId === sessionId ? refusal.text : undefined;
+  const row = useRef<HTMLDivElement>(null);
+  const dismissNotice = () => root.stores.followUp.getState().dismissNotice();
   const mine = announcement && announcement.sessionId === sessionId ? announcement : null;
   const working: WorkingSession[] = useMemo(
     () =>
@@ -91,12 +112,33 @@ export const ChatComposerRow = memo(function ChatComposerRow({
   const now = useNow(working.length > 0 ? AGE_TICK_MS : 0);
   return (
     <div
+      ref={row}
+      tabIndex={-1}
       className={
         collapseVoiceRow
-          ? "px-4 md:px-6 [&_[data-session-strip]]:hidden! [&_[data-pending-follow-ups]]:hidden!"
-          : "px-4 md:px-6"
+          ? "px-4 outline-none md:px-6 [&_[data-session-strip]]:hidden! [&_[data-pending-follow-ups]]:hidden!"
+          : "px-4 outline-none md:px-6"
       }
     >
+      {notice && !hidden ? (
+        <div className="mx-auto mb-3 max-w-[720px]" data-follow-up-notice="">
+          <InlineToast
+            text={notice}
+            target=""
+            effect=""
+            tone="amber"
+            icon="attention"
+            undoLabel="Dismiss"
+            onUndo={() => {
+              dismissNotice();
+              // Its control goes with the focus on it. The row takes it, so the
+              // next Tab goes on from here and no soft keyboard opens.
+              row.current?.focus();
+            }}
+            announce={false}
+          />
+        </div>
+      ) : null}
       <ComposerRow
         left={
           <SessionStrip sessions={working} now={now} keyboardOpen={keyboard.open || voiceActive} />
@@ -107,6 +149,21 @@ export const ChatComposerRow = memo(function ChatComposerRow({
             keyboardOpen={keyboard.open || voiceActive}
             announcement={mine?.text}
             announcementKey={mine?.seq}
+            onDelete={
+              deletable && sessionId
+                ? (id) => {
+                    const entry = followUps.find((f) => f.id === id);
+                    if (entry)
+                      root.connection.withdrawFollowUp(
+                        sessionId,
+                        id,
+                        entry.label ?? followUpLabel(entry.text),
+                      );
+                  }
+                : undefined
+            }
+            notice={notice}
+            onNoticeDismiss={dismissNotice}
           />
         }
       />

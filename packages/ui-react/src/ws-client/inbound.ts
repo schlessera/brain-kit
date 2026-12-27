@@ -50,13 +50,15 @@ interface InboundDeps {
  * before the per-session demux. Activity stream frames, local exchange
  * results (#582: one names its message by exchange id, wherever that message
  * is) and handoff answers (#61: they name the review that asked) — and the
- * connection's own frames: retry and answer receipts and a session's queue
- * report (#1002), which say nothing about run state either.
+ * connection's own frames: retry and answer receipts, a session's queue
+ * report (#1002) and a refused change to it (#6568), which say nothing about
+ * run state either.
  */
 const CONNECTION_WIDE = new Set<ServerMessage["type"]>([
   "retry_receipt",
   "ask_answer_receipt",
   "session_queue",
+  "follow_up_refused",
   "scope_decision_receipt",
   "server_hello",
   "activity_snapshot",

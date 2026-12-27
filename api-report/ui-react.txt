@@ -3299,6 +3299,7 @@ signatures (every public export and the types it is made of)
         reconnectNow: () => void;
         retryTurn: (failedTurnId: string) => "pending" | "refused" | "sent";
         send: (message: ClientMessage) => boolean;
+        withdrawFollowUp: (sessionId: string, followUpId: string, label: string) => void;
     };
   detectLocalCaptureSupport (packages/ui-react/src/voice/local-capture.ts)
     export function detectLocalCaptureSupport(env?: LocalCaptureEnvironment & {
@@ -5398,3 +5399,5 @@ signatures (every public export and the types it is made of)
         resolve(target: string): string | null;
         open(target: string, opener: HTMLElement | SVGElement, keyboard: boolean): boolean;
     };
+  withdraw (packages/ui-react/src/ws-client/follow-ups.ts)
+    function withdraw(sessionId: string, followUpId: string, label: string): void;

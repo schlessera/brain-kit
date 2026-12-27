@@ -1,4 +1,5 @@
 import { createStore } from "zustand/vanilla";
+import { FOLLOW_UP_WITHDRAWN_REASON } from "@schlessera/brain-ui-sdk/protocol";
 import type {
   MessageSource,
   QueuedFollowUpView,
@@ -74,6 +75,15 @@ export interface StartedFollowUp {
   thinkingLevel?: ThinkingLevel;
 }
 
+/** A deletion this client asked for and the host has not answered (#6568). */
+interface Removal {
+  sessionId: string;
+  /** What the reader called it, for the words of a refusal. */
+  label: string;
+  /** Its connection closed first: the host's next report says what became of it. */
+  lost?: boolean;
+}
+
 export interface FollowUpState {
   /** The host's last report per session, in send order. */
   reported: Record<string, QueuedFollowUpView[]>;
@@ -82,6 +92,12 @@ export interface FollowUpState {
   /** Merged and ordered for display: reported first, then local. */
   pending: Record<string, PendingFollowUp[]>;
   announcement: FollowUpAnnouncement | null;
+  /** This host lets the client delete a follow-up it still holds (#6568). */
+  deletable: boolean;
+  /** Deletions in flight, by follow-up id. */
+  removing: Record<string, Removal>;
+  /** Why the last deletion was refused, until the reader dismisses it or moves on. */
+  notice: { sessionId: string; id: string; text: string } | null;
   /** Show a message this client just sent while its session was busy. */
   addLocal(sessionId: string, entry: LocalFollowUp): void;
   markAccepted(requestId: string): void;
@@ -97,8 +113,19 @@ export interface FollowUpState {
   takeLocal(requestId: string): StartedFollowUp | null;
   /** The host refused, or never confirmed, a local entry: it is not pending. */
   dropLocal(requestId: string): void;
+  /**
+   * The reader asked to delete a follow-up. False when it cannot be asked for:
+   * the host does not hold it, or an earlier request is still in flight. It
+   * stays pending until the host's report leaves it out.
+   */
+  beginRemoval(sessionId: string, id: string, label: string): boolean;
+  /** A deletion was refused, or never reached the host. One nobody here asked for is not news. */
+  refuseRemoval(id: string, reason: string): void;
+  /** A refusal that names no follow-up may be any deletion in flight: none of them happened. */
+  refuseRemovals(reason: string): void;
+  dismissNotice(): void;
   /** Retain pills until the new connection reports each authoritative queue. */
-  reconnect(supported: boolean, principalKey?: string): void;
+  reconnect(supported: boolean, principalKey?: string, deletable?: boolean): void;
   /** Discard a principal's queues and release accepted previews. */
   reset(): void;
 }
@@ -186,11 +213,48 @@ export function createFollowUpStore() {
       });
     };
 
+    /** The words of a refused deletion, shown until dismissed and announced once. */
+    const refused = (id: string, removal: Removal, reason: string) => {
+      const text = `“${removal.label}” was not deleted. ${reason}`;
+      return {
+        notice: { sessionId: removal.sessionId, id, text },
+        announcement: announce(removal.sessionId, text),
+      };
+    };
+
+    /**
+     * What a report says about the deletions in flight. One that left without
+     * running is gone, whoever took it. One the agent received stays in flight
+     * until the host's refusal says so. One whose connection closed is judged
+     * by the first report after it: still listed means it was not deleted.
+     */
+    const settleRemovals = (frame: ServerSessionQueue) => {
+      const { removing, notice } = get();
+      const gone = new Set((frame.dropped ?? []).map((entry) => entry.id));
+      const listed = new Set(frame.followUps.map((entry) => entry.id));
+      const lost = Object.entries(removing).filter(
+        ([id, entry]) => entry.lost && entry.sessionId === frame.sessionId && !gone.has(id),
+      );
+      for (const [id] of lost) if (!listed.has(id)) gone.add(id);
+      if (Object.keys(removing).some((id) => gone.has(id)))
+        set({
+          removing: Object.fromEntries(Object.entries(removing).filter(([id]) => !gone.has(id))),
+        });
+      // A refusal that named nothing was guessed to be about this one.
+      if (notice && gone.has(notice.id)) set({ notice: null });
+      for (const [id] of lost)
+        if (listed.has(id))
+          get().refuseRemoval(id, "The connection closed before the host answered.");
+    };
+
     return {
       reported: {},
       local: {},
       pending: {},
       announcement: null,
+      deletable: false,
+      removing: {},
+      notice: null,
 
       addLocal(sessionId, entry) {
         const state = get();
@@ -204,6 +268,7 @@ export function createFollowUpStore() {
           local,
           announce(sessionId, "Follow-up queued"),
         );
+        set({ notice: null });
       },
 
       markAccepted(requestId) {
@@ -261,9 +326,15 @@ export function createFollowUpStore() {
           frame.started && wasShown(frame.started.requestId, frame.started.id)
             ? announce(sessionId, "Follow-up sent to the agent")
             : firstDrop
-              ? announce(sessionId, `Follow-up dropped: ${firstDrop.reason}`)
+              ? announce(
+                  sessionId,
+                  firstDrop.reason === FOLLOW_UP_WITHDRAWN_REASON
+                    ? "Follow-up deleted"
+                    : `Follow-up dropped: ${firstDrop.reason}`,
+                )
               : undefined;
         write(sessionId, frame.followUps, local, announcement);
+        settleRemovals(frame);
         if (!frame.started) return null;
         const started = frame.started;
         return {
@@ -317,11 +388,38 @@ export function createFollowUpStore() {
         }
       },
 
-      reconnect(supported, principalKey) {
+      beginRemoval(sessionId, id, label) {
+        const { deletable, removing, pending } = get();
+        const held = pending[sessionId]?.some((entry) => entry.id === id && entry.confirmed);
+        if (!deletable || !held || removing[id]) return false;
+        set({ removing: { ...removing, [id]: { sessionId, label } }, notice: null });
+        return true;
+      },
+
+      refuseRemoval(id, reason) {
+        const { [id]: removal, ...removing } = get().removing;
+        if (removal) set({ removing, ...refused(id, removal, reason) });
+      },
+
+      refuseRemovals(reason) {
+        for (const id of Object.keys(get().removing)) get().refuseRemoval(id, reason);
+      },
+
+      dismissNotice() {
+        set({ notice: null });
+      },
+
+      reconnect(supported, principalKey, deletable = false) {
         if (!supported || (principalSeen && principalKey !== principal)) get().reset();
         principal = principalKey;
         principalSeen = true;
         refreshing = new Set(Object.keys(get().pending));
+        set((state) => ({
+          deletable,
+          removing: Object.fromEntries(
+            Object.entries(state.removing).map(([id, entry]) => [id, { ...entry, lost: true }]),
+          ),
+        }));
       },
 
       reset() {
@@ -337,7 +435,14 @@ export function createFollowUpStore() {
             entries.filter((entry) => entry.accepted || accepted.has(entry.requestId)),
           );
         }
-        set({ reported: {}, local: {}, pending: {}, announcement: null });
+        set({
+          reported: {},
+          local: {},
+          pending: {},
+          announcement: null,
+          removing: {},
+          notice: null,
+        });
       },
     };
   });

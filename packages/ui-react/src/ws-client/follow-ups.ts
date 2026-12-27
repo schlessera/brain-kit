@@ -1,4 +1,4 @@
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
+import type { ClientMessage, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { parseAskAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { StartedFollowUp } from "../stores/follow-up-state.js";
 import type { BrainUiServices } from "../root.js";
@@ -11,6 +11,7 @@ type SessionQueue = Extract<ServerMessage, { type: "session_queue" }>;
 export function createFollowUpPlacement(
   root: Pick<BrainUiServices, "stores">,
   deps: {
+    send: (message: ClientMessage) => boolean;
     drafts: () => Pick<DraftClient, "queued">;
     healing: Pick<ReconnectHealing, "refreshAfterTurn" | "refreshFollowUpHistory">;
   },
@@ -113,7 +114,18 @@ export function createFollowUpPlacement(
       deps.healing.refreshFollowUpHistory(msg.sessionId);
   }
 
-  return { place, adoptQueued, queueReport };
+  /**
+   * Ask the host to delete a follow-up the agent has not received (#6568).
+   * `label` is what the reader sees it called, for the words of a refusal.
+   */
+  function withdraw(sessionId: string, followUpId: string, label: string): void {
+    const followUp = root.stores.followUp.getState();
+    if (!followUp.beginRemoval(sessionId, followUpId, label)) return;
+    if (!deps.send({ type: "follow_up_withdraw", sessionId, followUpId }))
+      followUp.refuseRemoval(followUpId, "The app is not connected.");
+  }
+
+  return { place, adoptQueued, queueReport, withdraw };
 }
 
 export type FollowUpPlacement = ReturnType<typeof createFollowUpPlacement>;

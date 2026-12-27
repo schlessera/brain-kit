@@ -3,7 +3,7 @@
  * reports become pills, a started follow-up enters the transcript once, at
  * the point its turn starts, and nothing is drawn twice when history replays.
  */
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import { sendReask } from "../src/components/chat/reask-send.js";
 import { pendingView } from "../src/components/chat/composer-row.js";
@@ -730,4 +730,182 @@ test("accepted follow-ups whose first report was lost settle on an empty recover
   } finally {
     URL.revokeObjectURL = original;
   }
+});
+
+describe("deleting a pending follow-up (#6568)", () => {
+  const actions = { chatRequestAck: true, followUpQueue: true, followUpActions: true };
+  const hello = (socket: Socket, extra: Record<string, unknown> = {}) =>
+    socket.deliver({ type: "server_hello", protocolRev: 5, capabilities: actions, ...extra });
+  const queue = (socket: Socket, followUps: object[], change: object = {}) =>
+    socket.deliver({ type: "session_queue", sessionId: S, followUps, ...change });
+  const refuse = (socket: Socket, id: string, code: string, message: string) =>
+    socket.deliver({
+      type: "follow_up_refused",
+      sessionId: S,
+      followUpId: id,
+      action: "withdraw",
+      code,
+      message,
+    });
+  const store = (root: BrainUiRoot) => root.stores.followUp.getState();
+  const asked = (socket: Socket) =>
+    socket.sent.map((raw) => JSON.parse(raw)).filter((f) => f.type === "follow_up_withdraw");
+  const del = (root: BrainUiRoot, entry: { id: string; text: string }) =>
+    root.connection.withdrawFollowUp(S, entry.id, entry.text);
+  /** The busy session with both follow-ups pending on a host that can delete them. */
+  function waiting() {
+    const { root, socket } = busy();
+    hello(socket);
+    queue(socket, [winds, bag]);
+    return { root, socket };
+  }
+
+  test("the host is asked once, and the follow-up stays listed until the host says it is gone", () => {
+    const { root, socket } = waiting();
+    del(root, winds);
+    del(root, winds);
+    expect(asked(socket)).toEqual([
+      { type: "follow_up_withdraw", sessionId: S, followUpId: winds.id },
+    ]);
+    expect(pending(root).map((f) => f.id)).toEqual([winds.id, bag.id]);
+    expect(Object.keys(store(root).removing)).toEqual([winds.id]);
+    queue(socket, [bag], {
+      dropped: [{ id: winds.id, requestId: winds.requestId, reason: "withdrawn" }],
+    });
+    expect(pending(root).map((f) => f.id)).toEqual([bag.id]);
+    expect(store(root).removing).toEqual({});
+    expect(store(root).announcement?.text).toBe("Follow-up deleted");
+    expect(users(root), "it never entered the chat").toEqual(["Chart the way home"]);
+  });
+
+  test("another client's deletion leaves the list here too, and says so", () => {
+    const { root, socket } = waiting();
+    queue(socket, [winds], {
+      dropped: [{ id: bag.id, requestId: bag.requestId, reason: "withdrawn" }],
+    });
+    expect(pending(root).map((f) => f.id)).toEqual([winds.id]);
+    expect(store(root).announcement?.text).toBe("Follow-up deleted");
+  });
+
+  test("a deletion the agent was faster than is refused in the host's words, and the message is in the chat once", () => {
+    const { root, socket } = waiting();
+    del(root, winds);
+    queue(socket, [bag], {
+      started: { ...winds, turnId: "turn-2" },
+    });
+    expect(store(root).notice, "the host has not answered the deletion yet").toBeNull();
+    refuse(socket, winds.id, "started", "The agent already has this follow-up.");
+    const words = `“${winds.text}” was not deleted. The agent already has this follow-up.`;
+    expect(store(root).notice).toEqual({ sessionId: S, id: winds.id, text: words });
+    expect(store(root).announcement?.text).toBe(words);
+    expect(store(root).removing).toEqual({});
+    expect(users(root)).toEqual(["Chart the way home", winds.text]);
+  });
+
+  test("a refusal nobody here is waiting for says nothing", () => {
+    const { root, socket } = waiting();
+    del(root, winds);
+    queue(socket, [bag], {
+      dropped: [{ id: winds.id, requestId: winds.requestId, reason: "withdrawn" }],
+    });
+    refuse(socket, winds.id, "not_pending", "This follow-up is no longer pending.");
+    expect(store(root).notice).toBeNull();
+    expect(store(root).announcement?.text).toBe("Follow-up deleted");
+  });
+
+  test("a host without the capability, and a follow-up it has not reported, are never asked", () => {
+    const { root, socket } = busy();
+    queue(socket, [winds]);
+    del(root, winds);
+    expect(asked(socket)).toEqual([]);
+    hello(socket);
+    store(root).addLocal(S, {
+      requestId: bag.requestId,
+      text: bag.text,
+      source: "typed",
+      queuedAt: 2,
+    });
+    expect(pending(root).map(pendingView)).toEqual([
+      { id: winds.id, text: winds.text },
+      { id: `local:${bag.requestId}`, text: bag.text, busy: "sending" },
+    ]);
+    del(root, { id: `local:${bag.requestId}`, text: bag.text });
+    expect(asked(socket)).toEqual([]);
+    del(root, winds);
+    expect(asked(socket)).toHaveLength(1);
+  });
+
+  test("without a connection the reader is told at once", () => {
+    const { root, socket } = waiting();
+    socket.close();
+    del(root, bag);
+    expect(asked(socket)).toEqual([]);
+    expect(store(root).notice?.text).toBe(
+      `“${bag.text}” was not deleted. The app is not connected.`,
+    );
+    expect(store(root).removing).toEqual({});
+  });
+
+  test("after a lost connection the next report says what became of it", () => {
+    const { root, socket } = waiting();
+    del(root, winds);
+    del(root, bag);
+    hello(socket);
+    expect(Object.keys(store(root).removing), "not known yet").toEqual([winds.id, bag.id]);
+    queue(socket, [bag]);
+    expect(pending(root).map((f) => f.id)).toEqual([bag.id]);
+    expect(store(root).removing).toEqual({});
+    expect(store(root).notice?.text).toBe(
+      `“${bag.text}” was not deleted. The connection closed before the host answered.`,
+    );
+  });
+
+  test("a refused frame that names nothing frees every deletion, and a later answer takes the words back", () => {
+    const { root, socket } = waiting();
+    del(root, winds);
+    socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many messages" });
+    expect(store(root).removing).toEqual({});
+    expect(store(root).notice?.text).toBe(
+      `“${winds.text}” was not deleted. Too many requests at once. Try again.`,
+    );
+    queue(socket, [bag], {
+      dropped: [{ id: winds.id, requestId: winds.requestId, reason: "withdrawn" }],
+    });
+    expect(store(root).notice, "the refused frame was another one").toBeNull();
+  });
+
+  test("a notice goes when it is dismissed, when another is deleted, and when a message is queued", () => {
+    const { root, socket } = waiting();
+    const refused = () => {
+      del(root, winds);
+      refuse(socket, winds.id, "started", "The agent already has this follow-up.");
+      expect(store(root).notice).not.toBeNull();
+    };
+    refused();
+    store(root).dismissNotice();
+    expect(store(root).notice).toBeNull();
+    refused();
+    del(root, bag);
+    expect(store(root).notice).toBeNull();
+    refused();
+    store(root).addLocal(S, {
+      requestId: "req-oars",
+      text: "Ship the oars",
+      source: "typed",
+      queuedAt: 3,
+    });
+    expect(store(root).notice).toBeNull();
+  });
+
+  test("another account keeps none of it", () => {
+    const { root, socket } = busy();
+    hello(socket, { principalKey: "odysseus" });
+    queue(socket, [winds, bag]);
+    del(root, winds);
+    refuse(socket, winds.id, "started", "The agent already has this follow-up.");
+    del(root, bag);
+    hello(socket, { principalKey: "penelope" });
+    expect(store(root).removing).toEqual({});
+    expect(store(root).notice).toBeNull();
+  });
 });
