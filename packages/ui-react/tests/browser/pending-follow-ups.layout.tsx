@@ -751,6 +751,11 @@ for (const [width, height] of [
   };
   const moves = (socket: FixtureSocket) =>
     socket.frames("follow_up_move").map(({ followUpId, to }) => ({ followUpId, to }));
+  /** The host's name for this client's last move. */
+  const mine = (socket: FixtureSocket) => {
+    const { followUpId, moveId } = socket.frames("follow_up_move").at(-1)!;
+    return { id: followUpId, moveId };
+  };
 
   test(`${width}: a follow-up is dragged to the front by its handle, and the host's order stands`, async () => {
     const { socket, report, entries } = await reordering();
@@ -776,10 +781,10 @@ for (const [width, height] of [
     // A report from before the move does not take it back; the host's answer settles it.
     await report(entries);
     expect(texts()).toEqual([oars.text, winds.text, bag.text]);
-    await report([entries[2]!, entries[0]!, entries[1]!], { moved: { id: oars.id } });
+    await report([entries[2]!, entries[0]!, entries[1]!], { moved: mine(socket) });
     expect(texts()).toEqual([oars.text, winds.text, bag.text]);
     // Another client moves it back, and is followed.
-    await report(entries, { moved: { id: oars.id } });
+    await report(entries, { moved: { id: oars.id, moveId: "mv-another-client" } });
     expect(texts()).toEqual([winds.text, bag.text, oars.text]);
     expect(document.querySelector("[data-pending-sheet-live]")!.textContent).toBe(
       "Follow-up moved",
@@ -836,7 +841,7 @@ for (const [width, height] of [
     await userEvent.keyboard("{Enter}{End}{Enter}");
     expect(moveSaid()).toBe("Ask Aeolus about the west… moved to 3 of 3.");
     expect(moves(socket)).toEqual([{ followUpId: winds.id, to: "last" }]);
-    await report([entries[1]!, entries[2]!, entries[0]!], { moved: { id: winds.id } });
+    await report([entries[1]!, entries[2]!, entries[0]!], { moved: mine(socket) });
     expect(document.activeElement).toBe(handle(3, 3));
 
     // On the row itself, in one step.
@@ -860,6 +865,7 @@ for (const [width, height] of [
       sessionId: S,
       followUpId: oars.id,
       action: "move",
+      moveId: mine(socket).moveId,
       code: "anchor_gone",
       message: "The follow-up it was to run before has already started.",
     });

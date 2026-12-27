@@ -9547,6 +9547,7 @@ signatures (every public export and the types it is made of)
         type: "follow_up_move";
         sessionId: string;
         followUpId: string;
+        moveId: string;
         to: FollowUpPosition;
     }
   ClientFollowUpRelease (packages/ui-sdk/src/protocol.ts)
@@ -20735,6 +20736,7 @@ signatures (every public export and the types it is made of)
         followUpId: string;
         action: "withdraw" | "hold" | "replace" | "move";
         editId?: string;
+        moveId?: string;
         code: FollowUpRefusalCode;
         message: string;
     }
@@ -20996,6 +20998,7 @@ signatures (every public export and the types it is made of)
         };
         moved?: {
             id: string;
+            moveId: string;
         };
         waiting?: {
             id: string;

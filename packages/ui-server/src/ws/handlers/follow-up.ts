@@ -27,6 +27,7 @@ interface Asked {
   sessionId: string;
   followUpId: string;
   editId?: string;
+  moveId?: string;
 }
 
 /** Whether this connection is offered the changes: one that cannot read a refusal is not, and gets no answer. */
@@ -39,7 +40,7 @@ const mayAct = ({ host, connection }: HandlerContext, sessionId: string): boolea
 
 function refuse(
   { host, ws }: HandlerContext,
-  { sessionId, followUpId, editId }: Asked,
+  { sessionId, followUpId, editId, moveId }: Asked,
   action: ServerFollowUpRefused["action"],
   code: FollowUpRefusalCode,
 ): void {
@@ -49,6 +50,7 @@ function refuse(
     followUpId,
     action,
     ...(editId ? { editId } : {}),
+    ...(moveId ? { moveId } : {}),
     code,
     message: REFUSALS[code],
   });
@@ -96,7 +98,7 @@ export const handleFollowUpMove: ClientMessageHandler<"follow_up_move"> = (ctx, 
     return;
   }
   const { entry, last, queue } = moved;
-  host.coordinator.queueChanged(sessionId, { moved: entry });
+  host.coordinator.queueChanged(sessionId, { moved: { entry, moveId: msg.moveId } });
   if (queue.at(-1) !== last) acceptQueueEnd(host, sessionId, last.revision);
 };
 

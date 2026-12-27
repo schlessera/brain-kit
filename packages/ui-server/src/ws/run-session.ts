@@ -438,8 +438,9 @@ function queueFollowUp(
   }
   // At the end, as the host received them. Only a refused live follow-up goes
   // back to the head, wherever a later message has been moved since (#6569): it
-  // was handed over when nothing was queued. Ahead of it stay the ones sent
-  // before it and refused as well, unless their reader has moved them (#1063).
+  // was handed over when nothing was queued. One sent before it and refused as
+  // well stays ahead of it, with all that is in front of that one, unless its
+  // reader has moved it (#1063).
   const place = entry.refusedFollowUp
     ? slot.queue.findLastIndex(
         (queued) => !queued.moved && (queued.sendOrder ?? 0) < (entry.sendOrder ?? 0),

@@ -83,9 +83,10 @@ See [the wire component](integration-contract/wire.md#editing-a-pending-follow-u
 and [the package API](integration-contract/package-api.md#editing-a-pending-follow-up-additive-0470-6571).
 This ships in a minor.
 
-It also lets it change the order (#6569): `follow_up_move` from the client, and
-optional `moved` on `session_queue`. `session_queue.followUps` is the order the
-follow-ups will run, which is the order they were sent in until one is moved.
+It also lets it change the order (#6569): `follow_up_move` from the client,
+optional `moved` on `session_queue`, and optional `moveId` on
+`follow_up_refused`. `session_queue.followUps` is the order the follow-ups will
+run, which is the order they were sent in until one is moved.
 See [the wire component](integration-contract/wire.md#reordering-pending-follow-ups-additive-0470-6569)
 and [the package API](integration-contract/package-api.md#reordering-pending-follow-ups-additive-0470-6569).
 This ships in a minor.

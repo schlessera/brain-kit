@@ -1374,14 +1374,16 @@ export type FollowUpPosition = "first" | "last" | { before: string };
 
 /**
  * Client → Server (additive, #6569). Run a pending follow-up at another place
- * in the queue. The answer is a `session_queue` whose `moved` names it, to
- * every connection that is told about the queue, or a `follow_up_refused` to
- * this one.
+ * in the queue. `moveId` is minted by the client: another one may move the same
+ * follow-up at the same time. The answer is a `session_queue` whose `moved`
+ * names both, to every connection that is told about the queue, or a
+ * `follow_up_refused` to this one.
  */
 export interface ClientFollowUpMove {
   type: "follow_up_move";
   sessionId: string;
   followUpId: string;
+  moveId: string;
   to: FollowUpPosition;
 }
 
@@ -3623,7 +3625,8 @@ export interface QueuedFollowUpView {
  * left without running (cancelled, revoked, the session ended), each with the
  * host's reason. `edited` names the entry whose text was just replaced and the
  * edit that did it (additive, #6571), and `moved` the one that was just moved
- * (additive, #6569). None of them repeats in a later frame.
+ * and the move that did it (additive, #6569). None of them repeats in a later
+ * frame.
  *
  * `waiting` (additive, #6571) is present while no turn runs because the first
  * follow-up is being edited: the queue goes on once the edit ends, or
@@ -3637,7 +3640,7 @@ export interface ServerSessionQueue {
   started?: QueuedFollowUpView & { turnId: string };
   dropped?: Array<{ id: string; requestId?: string; reason: string }>;
   edited?: { id: string; editId: string };
-  moved?: { id: string };
+  moved?: { id: string; moveId: string };
   waiting?: { id: string; remainingMs: number };
 }
 
@@ -3680,6 +3683,8 @@ export interface ServerFollowUpRefused {
   action: "withdraw" | "hold" | "replace" | "move";
   /** The edit that asked, for `hold` and `replace` (#6571). */
   editId?: string;
+  /** The move that asked, for `move` (#6569). */
+  moveId?: string;
   code: FollowUpRefusalCode;
   message: string;
 }

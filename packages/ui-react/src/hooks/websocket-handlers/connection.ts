@@ -87,7 +87,7 @@ export const connectionFrameHandlers = {
     if (msg.action === "withdraw")
       context.stores.followUp.getState().refuseRemoval(msg.followUpId, msg.message);
     else if (msg.action === "move")
-      context.stores.followUp.getState().refuseMove(msg.sessionId, msg.followUpId, msg.message);
+      context.stores.followUp.getState().refuseMove(msg.sessionId, msg.moveId, msg.message);
     else context.followUpEdits.refused(msg);
   },
   follow_up_text: (msg, context) => context.followUpEdits.textArrived(msg),

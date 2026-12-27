@@ -14,7 +14,12 @@ use is also where the order is changed. Nothing there is superseded.
   number would then mean another place. A name either still means the same one
   or is refused.
 - **The order changes on the reader's screen at once.** The host's next report
-  settles it. A refused move puts the row back and says why above the list.
+  settles it. A refused move puts the row back and says why above the list. When
+  the connection closes before the answer and the row then waits somewhere else,
+  the list says that it may not have been moved: another screen may have changed
+  the order since.
+- **Each move has an id**, as an edit has. Two screens can move the same message
+  at the same time, and each must hear what became of its own move.
 - **A row is moved by its handle, in three ways.** Drag it. Tap it, then tap the
   row whose place it should take. Or use the keys: Enter or Space picks it up,
   the arrows, Home and End show it at another place, Enter drops it and Escape
@@ -26,9 +31,10 @@ use is also where the order is changed. Nothing there is superseded.
   shows the new place. If the row leaves or the list closes first, nothing
   moves.
 - **A refused live follow-up goes back to the front.** The backend was given it
-  when nothing was queued, so that is the place it had. It runs before
-  every message sent after it, wherever those have been moved. Others that were
-  refused before it stay ahead of it, unless somebody moved them (`queueFollowUp`,
+  when nothing was queued, so that is the place it had. If one sent before it was
+  refused as well, it goes right behind that one, so the two keep their order. A
+  message that somebody moved ahead of the first then runs before both. One that
+  was itself moved does not count (`queueFollowUp`,
   `packages/ui-server/src/ws/run-session.ts`).
 - **What cannot move has a handle that says so.** A message being deleted, and
   one the host does not have yet. The first keeps its place and others move

@@ -244,8 +244,8 @@ export interface FollowUpQueueChange {
   dropped?: { entries: readonly QueuedFollowUp[]; reason: string };
   /** The entry whose text was just replaced, and the edit that did it (#6571). */
   edited?: { entry: QueuedFollowUp; editId: string };
-  /** The entry that was just given another place (#6569). */
-  moved?: QueuedFollowUp;
+  /** The entry that was just given another place, and the move that did it (#6569). */
+  moved?: { entry: QueuedFollowUp; moveId: string };
 }
 
 /**

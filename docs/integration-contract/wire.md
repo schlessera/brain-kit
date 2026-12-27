@@ -3529,11 +3529,11 @@ once, when its turn starts.
 Behind the same `followUpActions` capability:
 
 ```
-client → { type: "follow_up_move", sessionId, followUpId,
+client → { type: "follow_up_move", sessionId, followUpId, moveId,
            to: "first" | "last" | { before: string } }
-server → { type: "session_queue", …, moved?: { id } }
+server → { type: "session_queue", …, moved?: { id, moveId } }
 server → { type: "follow_up_refused", sessionId, followUpId, action: "move",
-           code: "started" | "not_pending" | "anchor_gone", message }
+           moveId, code: "started" | "not_pending" | "anchor_gone", message }
 ```
 
 - **The place.** `first` is the next to run, `last` the last to run, and
@@ -3541,8 +3541,10 @@ server → { type: "follow_up_refused", sessionId, followUpId, action: "move",
   `QueuedFollowUpView.id`. There is no index: a move made from an older list
   lands where it says or is refused, and never somewhere else.
 - **Moved.** Every connection told about the queue gets a `session_queue` in
-  the new order, whose `moved` names the entry. A move to the place it already
-  has is answered the same way. `followUps` is the run order from then on, on
+  the new order, whose `moved` names the entry and the `moveId` the client minted
+  for this move. By it a client tells the answer to its own move from another
+  client's move of the same follow-up. A move to the place it already has is
+  answered the same way. `followUps` is the run order from then on, on
   every later report as well. The entry keeps its `id`, its text, its files, its
   `queuedAt` and any edit that holds it.
 - **Refused.** Only the asking connection is answered, and the order stays as
@@ -3553,9 +3555,9 @@ server → { type: "follow_up_refused", sessionId, followUpId, action: "move",
   be named by `before`; `first` is right behind it. A move and the start of the
   same follow-up never both happen, and no follow-up runs twice or is lost.
 - **A new message** goes to the end. **A live follow-up the backend gave back**
-  (#1063) goes to the head, where it was when it was handed over. Those sent
-  before it and given back as well stay ahead of it, except one that was moved
-  since.
+  (#1063) goes to the head, where it was when it was handed over. If one sent
+  before it was given back as well and has not been moved since, it goes right
+  behind that one, and so behind whatever was moved ahead of that one.
 - **A held queue (#6571)** waits for its first follow-up only. Moving an edited
   follow-up back lets the one that is now first run, and moving another one
   ahead of it does too.

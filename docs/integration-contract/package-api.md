@@ -119,8 +119,8 @@ This ships in a minor.
 
 - `@schlessera/brain-ui-sdk/protocol` adds `FollowUpPosition` and
   `ClientFollowUpMove` (member of `ClientMessage`). `ServerSessionQueue` adds
-  optional `moved`, `ServerFollowUpRefused` the action `move`, and
-  `FollowUpRefusalCode` adds `anchor_gone`.
+  optional `moved`, `ServerFollowUpRefused` the action `move` and optional
+  `moveId`, and `FollowUpRefusalCode` adds `anchor_gone`.
 - `@schlessera/brain-ui-sdk/schemas` exports `clientFollowUpMoveSchema`.
 - `@schlessera/brain-ui-kit`: `PendingFollowUpsProps` adds optional `onMove`, and
   the type `PendingFollowUpPlace` is exported. Without `onMove` no row can be

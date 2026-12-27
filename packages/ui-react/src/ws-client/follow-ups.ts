@@ -140,9 +140,10 @@ export function createFollowUpPlacement(
   /** Ask the host to run a follow-up at another place in the queue (#6569). */
   function move(sessionId: string, followUpId: string, to: FollowUpPosition, label: string): void {
     const followUp = root.stores.followUp.getState();
-    if (!followUp.beginMove(sessionId, followUpId, to, label)) return;
-    if (!change({ type: "follow_up_move", sessionId, followUpId, to }))
-      followUp.refuseMove(sessionId, followUpId, "The app is not connected.");
+    const moveId = followUp.beginMove(sessionId, followUpId, to, label);
+    if (!moveId) return;
+    if (!change({ type: "follow_up_move", sessionId, followUpId, moveId, to }))
+      followUp.refuseMove(sessionId, moveId, "The app is not connected.");
   }
 
   return { place, adoptQueued, queueReport, withdraw, move, edits };

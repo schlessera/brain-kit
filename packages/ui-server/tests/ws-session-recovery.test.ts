@@ -529,7 +529,13 @@ async function voyage() {
   };
   const move = async (requestId: string, to: "first" | "last") => {
     const entry = slot().queue.find((queued) => queued.requestId === requestId)!;
-    await w.send({ type: "follow_up_move", sessionId: sid, followUpId: entry.followUpId!, to });
+    await w.send({
+      type: "follow_up_move",
+      sessionId: sid,
+      followUpId: entry.followUpId!,
+      moveId: "mv-1",
+      to,
+    });
     expect(slot().queue.at(to === "first" ? 0 : -1)).toBe(entry);
   };
   return { w, sid, oars, queue, slot, withdraw, move };

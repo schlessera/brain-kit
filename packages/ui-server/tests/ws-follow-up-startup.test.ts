@@ -707,6 +707,7 @@ describe("follow-ups sent before the backend has the turn (#1063)", () => {
         type: "follow_up_move",
         sessionId: "s-ithaca",
         followUpId: slot.queue.find((entry) => entry.text === text)!.followUpId!,
+        moveId: "mv-1",
         to,
       });
     /** End every turn, and name what each one after the first ran. */

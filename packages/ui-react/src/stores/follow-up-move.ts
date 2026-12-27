@@ -6,8 +6,10 @@ import type {
 
 /** A move this client asked for and the host has not answered (#6569). */
 export interface FollowUpMove {
-  /** The follow-up. */
+  /** The follow-up. Another client may be moving the same one. */
   id: string;
+  /** Names this move in the host's answer. */
+  moveId: string;
   to: FollowUpPosition;
   /** What the reader called it, for the words of a refusal. */
   label: string;
@@ -45,21 +47,20 @@ export function moves(
 /**
  * What a report leaves of the moves in flight. The one it names was made. One
  * whose connection closed is judged by this first report after it. Only the
- * newest is: an earlier one may be hidden by it. `undone` is that move when its
- * follow-up still waits somewhere else.
+ * newest is: an earlier one may be hidden by it. `unsure` is that move when its
+ * follow-up waits somewhere else: it was not made, or the queue was changed after
+ * it, and the list does not say which.
  */
 export function movesReported(
   asked: readonly FollowUpMove[],
   frame: ServerSessionQueue,
-): { open: FollowUpMove[]; undone?: FollowUpMove } {
+): { open: FollowUpMove[]; unsure?: FollowUpMove } {
   const lost = asked.findLast((move) => move.lost);
   const open = asked.filter((move) => !move.lost);
-  const made = open.findIndex((move) => move.id === frame.moved?.id);
+  const made = open.findIndex((move) => move.moveId === frame.moved?.moveId);
   if (made !== -1) open.splice(made, 1);
   const listed = frame.followUps.some((entry) => entry.id === lost?.id);
   if (!lost || !listed) return { open };
-  const next = moved(frame.followUps, lost);
-  // Without the follow-up it was to go before, it can only be where it was.
-  const undone = next === null || moves(frame.followUps, lost);
-  return undone ? { open, undone: lost } : { open };
+  const elsewhere = moved(frame.followUps, lost) === null || moves(frame.followUps, lost);
+  return elsewhere ? { open, unsure: lost } : { open };
 }

@@ -851,6 +851,7 @@ export const clientFollowUpMoveSchema = /* @__PURE__ */ lazySchema(() =>
     type: z.literal("follow_up_move"),
     sessionId: id,
     followUpId: id,
+    moveId: id,
     to: z.union([z.enum(["first", "last"]), z.looseObject({ before: id })]),
   }),
 ) satisfies z.ZodType<ClientFollowUpMove>;
@@ -3939,7 +3940,7 @@ export const serverSessionQueueSchema = /* @__PURE__ */ lazySchema(() =>
       .max(MAX_QUEUE_VIEW_ENTRIES)
       .optional(),
     edited: z.looseObject({ id, editId: id }).optional(),
-    moved: z.looseObject({ id }).optional(),
+    moved: z.looseObject({ id, moveId: id }).optional(),
     waiting: z.looseObject({ id, remainingMs: z.number() }).optional(),
   }),
 ) satisfies z.ZodType<ServerSessionQueue>;
@@ -3951,6 +3952,7 @@ export const serverFollowUpRefusedSchema = /* @__PURE__ */ lazySchema(() =>
     followUpId: id,
     action: z.enum(["withdraw", "hold", "replace", "move"]),
     editId: id.optional(),
+    moveId: id.optional(),
     code: z.enum([
       "started",
       "not_pending",

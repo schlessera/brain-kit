@@ -120,7 +120,13 @@ export interface FollowUpState {
   /** Moves in flight per session, in the order they were asked for (#6569). */
   moving: Record<string, FollowUpMove[]>;
   /** Why the last change was refused, until the reader dismisses it or moves on. */
-  notice: { sessionId: string; id: string; text: string; move?: true } | null;
+  notice: {
+    sessionId: string;
+    id: string;
+    text: string;
+    /** The move it is about, when it is about one. */
+    moveId?: string;
+  } | null;
   /** The open edit of each session's follow-ups, one at a time (#6571). */
   edits: Record<string, FollowUpEdit>;
   /**
@@ -155,13 +161,13 @@ export interface FollowUpState {
   /** A refusal that names no follow-up may be any deletion in flight: none of them happened. */
   refuseRemovals(reason: string): void;
   /**
-   * The reader moved a follow-up. False when there is nothing to ask for: the
-   * host does not hold it, or it is there already. The list shows the new
-   * order from now on, until the host has answered.
+   * The reader moved a follow-up. The list shows the new order from now on,
+   * until the host has answered. Returns the id to ask under, or null when there
+   * is nothing to ask for: the host does not hold it, or it is there already.
    */
-  beginMove(sessionId: string, id: string, to: FollowUpPosition, label: string): boolean;
+  beginMove(sessionId: string, id: string, to: FollowUpPosition, label: string): string | null;
   /** A move was refused, or never reached the host. The list goes back to the host's order. */
-  refuseMove(sessionId: string, id: string, reason: string): void;
+  refuseMove(sessionId: string, moveId: string | undefined, reason: string): void;
   /** A refusal that names no follow-up may be any move in flight. */
   refuseMoves(reason: string): void;
   dismissNotice(): void;
@@ -298,11 +304,12 @@ export function createFollowUpStore() {
       id: string,
       { sessionId, label }: Pick<Removal, "sessionId" | "label">,
       reason: string,
-      verb: "deleted" | "changed" | "moved" = "deleted",
+      what: string = "was not deleted",
+      moveId?: string,
     ) => {
-      const text = `“${label}” was not ${verb}. ${reason}`;
+      const text = `“${label}” ${what}. ${reason}`;
       return {
-        notice: { sessionId, id, text, ...(verb === "moved" ? { move: true as const } : {}) },
+        notice: { sessionId, id, text, ...(moveId ? { moveId } : {}) },
         announcement: announce(sessionId, text),
       };
     };
@@ -452,7 +459,7 @@ export function createFollowUpStore() {
           ? before.find((entry) => entry.requestId === frame.started!.requestId)
           : undefined;
         const asked = state.moving[sessionId] ?? [];
-        const { open, undone } = movesReported(asked, frame);
+        const { open, unsure } = movesReported(asked, frame);
         const wasShown = (requestId?: string, id?: string) =>
           (state.pending[sessionId] ?? []).some(
             (entry) => (requestId && entry.requestId === requestId) || entry.id === id,
@@ -493,10 +500,18 @@ export function createFollowUpStore() {
         });
         settleEdit(frame);
         settleRemovals(frame);
-        if (undone) set(refused(undone.id, { ...undone, sessionId }, NO_ANSWER, "moved"));
+        if (unsure)
+          set(
+            refused(
+              unsure.id,
+              { ...unsure, sessionId },
+              NO_ANSWER,
+              "may not have been moved",
+              unsure.moveId,
+            ),
+          );
         // A refusal that named nothing was guessed to be about this one.
-        else if (frame.moved && get().notice?.move && get().notice?.id === frame.moved.id)
-          set({ notice: null });
+        else if (frame.moved && get().notice?.moveId === frame.moved.moveId) set({ notice: null });
         if (!frame.started) return null;
         const started = frame.started;
         const own = mine && sameText(mine, started);
@@ -581,25 +596,26 @@ export function createFollowUpStore() {
         const { deletable, removing, reported, moving } = get();
         const asked = moving[sessionId] ?? [];
         const queue = inOrder(reported[sessionId] ?? [], asked);
-        if (!deletable || removing[id] || !moves(queue, { id, to })) return false;
-        putMoves(sessionId, [...asked, { id, to, label }], { notice: null });
-        return true;
+        if (!deletable || removing[id] || !moves(queue, { id, to })) return null;
+        const moveId = crypto.randomUUID();
+        putMoves(sessionId, [...asked, { id, moveId, to, label }], { notice: null });
+        return moveId;
       },
 
-      refuseMove(sessionId, id, reason) {
+      refuseMove(sessionId, moveId, reason) {
         const asked = get().moving[sessionId] ?? [];
-        const move = asked.find((entry) => entry.id === id);
+        const move = asked.find((entry) => entry.moveId === moveId);
         if (!move) return;
         putMoves(
           sessionId,
           asked.filter((entry) => entry !== move),
-          refused(id, { ...move, sessionId }, reason, "moved"),
+          refused(move.id, { ...move, sessionId }, reason, "was not moved", moveId),
         );
       },
 
       refuseMoves(reason) {
         for (const [sessionId, asked] of Object.entries(get().moving))
-          for (const { id } of asked) get().refuseMove(sessionId, id, reason);
+          for (const { moveId } of asked) get().refuseMove(sessionId, moveId, reason);
       },
 
       dismissNotice() {
@@ -682,7 +698,7 @@ export function createFollowUpStore() {
           putEdit(
             sessionId,
             null,
-            refused(edit.id, { sessionId, label: edit.label }, message, "changed"),
+            refused(edit.id, { sessionId, label: edit.label }, message, "was not changed"),
           );
       },
 

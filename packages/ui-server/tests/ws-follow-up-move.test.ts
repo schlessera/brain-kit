@@ -28,8 +28,12 @@ type Client = Awaited<ReturnType<Setup["connect"]>>;
 /** The follow-ups' ids by the request each one was sent with. */
 const idsOf = (s: Setup) =>
   Object.fromEntries(s.slot().queue.map((entry) => [entry.requestId, entry.followUpId!]));
-const move = (client: Client, followUpId: string, to: FollowUpPosition, sessionId = SESSION) =>
-  client.send({ type: "follow_up_move", sessionId, followUpId, to });
+const move = (
+  client: Client,
+  followUpId: string,
+  to: FollowUpPosition,
+  { sessionId = SESSION, moveId = "mv-1" } = {},
+) => client.send({ type: "follow_up_move", sessionId, followUpId, moveId, to });
 const refusals = (client: Client) =>
   client.frames("follow_up_refused").map((f) => [f.action, f.followUpId, f.code]);
 
@@ -71,7 +75,7 @@ describe("moving a follow-up", () => {
     for (const client of [phone, desk]) {
       const report = client.queue();
       expect(texts(report)).toEqual(order);
-      expect(report.moved).toEqual({ id: eye });
+      expect(report.moved).toEqual({ id: eye, moveId: "mv-1" });
       expect(parseServerMessage(JSON.stringify(report)).ok).toBe(true);
       expect(client.frames("follow_up_refused")).toEqual([]);
     }
@@ -99,9 +103,23 @@ describe("moving a follow-up", () => {
     const reports = desk.frames("session_queue").length;
     await move(desk, bag, { before: winds });
     expect(texts(desk.queue()), "it stays").toEqual([CYCLOPES[1], BAG[1], WINDS[1]]);
-    expect(desk.queue().moved, "and its asker is told").toEqual({ id: bag });
+    expect(desk.queue().moved, "and its asker is told").toEqual({ id: bag, moveId: "mv-1" });
     expect(desk.frames("session_queue")).toHaveLength(reports + 1);
     expect(await runOut(s, 4)).toEqual([CYCLOPES[1], BAG[1], WINDS[1]]);
+  });
+
+  test("two clients that move the same one can each tell their own answer", async () => {
+    const { phone, desk, bag, eye } = await three();
+    await move(phone, eye, "first", { moveId: "mv-phone" });
+    await move(desk, eye, { before: bag }, { moveId: "mv-desk" });
+    await move(desk, eye, { before: "no-such-follow-up" }, { moveId: "mv-late" });
+    for (const client of [phone, desk])
+      expect(client.frames("session_queue").flatMap((f) => f.moved ?? [])).toEqual([
+        { id: eye, moveId: "mv-phone" },
+        { id: eye, moveId: "mv-desk" },
+      ]);
+    expect(texts(desk.queue())).toEqual([WINDS[1], CYCLOPES[1], BAG[1]]);
+    expect(desk.frames("follow_up_refused").map((f) => f.moveId)).toEqual(["mv-late"]);
   });
 
   test("a message sent afterwards still goes to the end", async () => {
@@ -177,6 +195,7 @@ describe("a move and the start of a turn", () => {
       sessionId: SESSION,
       followUpId: winds,
       action: "move",
+      moveId: "mv-1",
       code: "anchor_gone",
       message: "The follow-up it was to go before is no longer pending.",
     });
@@ -239,7 +258,7 @@ describe("who may move what", () => {
     s.host.catalog.sessionOwnedBy = (_sessionId, principalId) => principalId !== "principal-suitor";
     const reports = phone.frames("session_queue").length;
     await move(stranger, eye, "first");
-    await move(stranger, eye, "first", "no-such-voyage");
+    await move(stranger, eye, "first", { sessionId: "no-such-voyage" });
     expect(refusals(stranger)).toEqual([
       ["move", eye, "not_pending"],
       ["move", eye, "not_pending"],
