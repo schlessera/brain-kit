@@ -39,6 +39,7 @@ const room = (lift: number) =>
 export function SheetDialog(p: SheetDialogProps) {
   const panel = useRef<HTMLDivElement>(null);
   const lift = p.lift ?? 0;
+  const height = room(lift);
   useEffect(() => {
     const here = panel.current;
     if (!here || here.contains(document.activeElement)) return;
@@ -63,13 +64,14 @@ export function SheetDialog(p: SheetDialogProps) {
         className={p.className}
         style={
           {
-            "--bk-sheet-room": room(lift),
+            // For what in the list is sized by it (components.css).
+            "--bk-sheet-room": height,
             ...(lift > 0 ? { paddingBottom: lift, background: color.surface } : {}),
           } as CSSProperties
         }
       >
         <BottomSheet title={p.title} subtitle={p.subtitle}>
-          <div style={{ maxHeight: "var(--bk-sheet-room)", overflowY: "auto" }}>{p.children}</div>
+          <div style={{ maxHeight: height, overflowY: "auto" }}>{p.children}</div>
         </BottomSheet>
       </div>
     </Overlay>
