@@ -1657,7 +1657,7 @@ button.bk-policy-row-main:focus-visible { outline: 2px solid var(--bk-focus-ring
 .bk-pending-row[data-picked] { z-index: 2; position: relative; border-bottom-color: transparent; border-radius: 10px; background: var(--bk-color-raised); box-shadow: inset 0 0 0 1px var(--bk-teal-ink), 0 8px 24px var(--bk-palette-shadow); }
 .bk-pending-row[data-picked] > .bk-pending-handle { color: var(--bk-teal-ink); cursor: grabbing; }
 .bk-pending-list[data-placing] > [data-pending-place] { cursor: pointer; }
-.bk-pending-list[data-placing] .bk-pending-row > .bk-icon-btn,
+.bk-pending-list[data-placing] .bk-pending-row .bk-icon-btn,
 .bk-pending-list[data-placing] .bk-pending-row:not([data-picked]) > .bk-pending-handle { visibility: hidden; }
 /* On a phone the handle and the controls take a line of their own with the
  * count, and the text gets the row's whole width under them. */

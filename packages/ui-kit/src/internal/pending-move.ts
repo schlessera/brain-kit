@@ -252,7 +252,10 @@ export function usePendingMove(p: PendingMoveOptions) {
         cancel();
         return;
       }
-      show(m.id, orderOf(m).indexOf(id));
+      // One the host does not have yet, or no longer has, is no place to go.
+      const to = orderOf(m).indexOf(id);
+      if (to === -1) return;
+      show(m.id, to);
       drop();
     },
   };

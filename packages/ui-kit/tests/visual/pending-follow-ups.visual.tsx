@@ -433,3 +433,58 @@ test("a move ends with the row's or the list's leaving, and is asked for once", 
   await expect.poll(rows).toHaveLength(1);
   expect(document.body.querySelector("[data-pending-handle]")).toBeNull();
 });
+
+// #6569: a tap that means a place never means anything else.
+test("a tap that names no place moves nothing, and one on an open editor's bin deletes nothing", async () => {
+  await page.viewport(390, 700);
+  outerViewport = await commands.formViewport(390, 700);
+  await commands.parkPointer();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  const moved: [string, PendingFollowUpPlace][] = [];
+  const deleted: string[] = [];
+  const [winds, timber, water, note] = pendingFollowUps;
+  flushSync(() =>
+    root!.render(
+      <ComposerRow
+        right={
+          <PendingFollowUps
+            followUps={[
+              { ...winds!, editable: true },
+              timber!,
+              water!,
+              { ...note!, busy: "sending" },
+            ]}
+            edit={{ id: winds!.id, draft: winds!.text }}
+            onMove={(id, to) => moved.push([id, to])}
+            onDelete={(id) => deleted.push(id)}
+          />
+        }
+      />,
+    ),
+  );
+  const rows = () => [...document.body.querySelectorAll<HTMLElement>("[data-pending-row]")];
+  const count = (n: number) => rows()[n - 1]!.querySelector(".bk-pending-count")!;
+  const tap = (el: Element) => {
+    const at = el.getBoundingClientRect();
+    return commands.rankTap({ x: at.left + at.width / 2, y: at.top + at.height / 2 });
+  };
+  pendingItems().at(-1)!.focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(rows).toHaveLength(4);
+
+  await tap(rows()[2]!.querySelector("[data-pending-handle]")!);
+  await expect.poll(() => count(3).textContent).toBe("3 of 4 · Tap its new place");
+  // The host does not have the last one yet.
+  await tap(rows()[3]!.querySelector(".bk-pending-full")!);
+  expect(count(3).textContent, "it still waits for its place").toBe("3 of 4 · Tap its new place");
+  expect(moved).toEqual([]);
+  const bin = rows()[0]!.querySelector(".bk-pending-actions > .bk-icon-btn")!;
+  expect(getComputedStyle(bin).visibility).toBe("hidden");
+  await tap(bin);
+  expect(deleted).toEqual([]);
+  await tap(count(1));
+  await expect.poll(() => moved).toEqual([[water!.id, "first"]]);
+  expect(getComputedStyle(bin).visibility).toBe("visible");
+});
