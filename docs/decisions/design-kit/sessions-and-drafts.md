@@ -202,6 +202,11 @@ gain `disabled` and `why` (§7).
 > host allows it, the `Pending follow-ups` sheet deletes entries, and a tap,
 > Enter or Space on a pending pill opens that sheet.
 
+> **Extended 2026-12-27 by
+> [editing-pending-follow-ups.md](../editing-pending-follow-ups.md)
+> ([#6571](https://github.com/schlessera/brain-kit/issues/6571)).** That sheet
+> also edits the text of an entry.
+
 Below 1280 the row between the transcript and the composer carries two pill
 systems: **working sessions in the left half** (this record's trackers, §4)
 and **pending follow-ups for the open session in the right half** (#1002:

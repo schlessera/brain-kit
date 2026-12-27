@@ -238,6 +238,17 @@ export function createWebSocketClient(root: BrainUiServices) {
     },
     /** Delete a pending follow-up before the agent receives it (#6568). */
     withdrawFollowUp: followUps.withdraw,
+    /** Change a pending follow-up's text before the agent receives it (#6571). */
+    followUpEdits: {
+      /** Open an editor; the host holds the follow-up while it is open. */
+      begin: followUps.edits.begin,
+      /** What the editor now holds. */
+      type: followUps.edits.type,
+      /** Save it; unchanged text is given up instead. */
+      save: followUps.edits.save,
+      /** Give the edit up, unsaved text included. */
+      cancel: followUps.edits.cancel,
+    },
     handleServerMessage: inbound.handleServerMessage,
     answers: services.answers,
     /**
@@ -253,6 +264,7 @@ export function createWebSocketClient(root: BrainUiServices) {
       timeline.dispose();
       conversation.dispose();
       retries.clearTimers();
+      followUps.edits.dispose();
       disconnect();
       services.dispose();
       healing.dispose();

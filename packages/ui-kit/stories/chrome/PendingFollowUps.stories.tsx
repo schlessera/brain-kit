@@ -4,7 +4,11 @@ import { expect, fn, screen, userEvent, waitFor } from "storybook/test";
 
 import { longFollowUp, pendingFollowUps } from "../../fixtures/follow-ups.js";
 import { ComposerRow } from "../../src/chrome/ComposerRow.js";
-import { PendingFollowUps, type PendingFollowUpsProps } from "../../src/chrome/PendingFollowUps.js";
+import {
+  PendingFollowUps,
+  type PendingFollowUpEdit,
+  type PendingFollowUpsProps,
+} from "../../src/chrome/PendingFollowUps.js";
 import { stage } from "../_stage.js";
 
 const meta = preview.meta({
@@ -166,6 +170,32 @@ export const KeyboardUpOne = KeyboardUp.extend({
   },
 });
 
+/**
+ * Keyboard up while the queue waits for an edit, made here or on another
+ * device: the summary has the time left, whole, at the narrowest width.
+ */
+export const KeyboardUpWaiting = KeyboardUp.extend({
+  parameters: { stageWidth: 320 },
+  args: {
+    followUps: Array.from({ length: 12 }, (_, i) => ({
+      ...pendingFollowUps[i % pendingFollowUps.length]!,
+      id: `fu-${i}`,
+    })),
+    keyboardOpen: true,
+    onEdit: fn(),
+    waiting: { id: "fu-0", seconds: 102 },
+  },
+  play: async ({ canvas }) => {
+    const summary = canvas.getByRole("button", {
+      name: "12 pending follow-ups. The queue waits for an edit. Open list.",
+    });
+    await expect(summary).toHaveTextContent("12 pending · 1:42");
+    const title = summary.querySelector<HTMLElement>(".bk-pill-title")!;
+    await expect(title.scrollWidth, "nothing is cut off").toBeLessThanOrEqual(title.clientWidth);
+    await expect(summary.getBoundingClientRect().height).toBe(44);
+  },
+});
+
 /** An owner that takes a follow-up out as soon as it is asked to. */
 function Deleting(args: PendingFollowUpsProps) {
   const [left, setLeft] = useState(args.followUps);
@@ -277,6 +307,302 @@ export const DeleteRefused = meta.story({
     );
     await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
     await expect(args.onNoticeDismiss).toHaveBeenCalledOnce();
+  },
+});
+
+/** An owner that holds one open edit, as the app does (#6571). `answer` is what
+ * the host says to a save; without one the save stays under way. */
+function Editing(
+  args: PendingFollowUpsProps & {
+    start?: PendingFollowUpEdit;
+    answer?: (draft: string) => Partial<PendingFollowUpEdit> | "saved";
+  },
+) {
+  const { start, answer, ...rest } = args;
+  const [all, setAll] = useState(args.followUps);
+  const [edit, setEdit] = useState(start);
+  const text = (id: string) => all.find((f) => f.id === id)?.text;
+  return (
+    <ComposerRow
+      right={
+        <PendingFollowUps
+          {...rest}
+          followUps={all}
+          edit={edit}
+          onEdit={(id) => {
+            args.onEdit?.(id);
+            setEdit({ id, draft: text(id)! });
+          }}
+          onEditChange={(draft) => {
+            args.onEditChange?.(draft);
+            setEdit((e) => ({
+              id: e!.id,
+              draft,
+              dirty: draft !== text(e!.id),
+              empty: !draft.trim(),
+              ...(e!.left ? { left: e!.left } : {}),
+            }));
+          }}
+          onEditSave={() => {
+            args.onEditSave?.();
+            const said = answer?.(edit!.draft);
+            if (said !== "saved") return setEdit((e) => ({ ...e!, busy: "saving", ...said }));
+            setAll((now) => now.map((f) => (f.id === edit!.id ? { ...f, text: edit!.draft } : f)));
+            setEdit(undefined);
+          }}
+          onEditCancel={() => {
+            args.onEditCancel?.();
+            setEdit(undefined);
+          }}
+          onEditMove={() => {
+            args.onEditMove?.();
+            setEdit(undefined);
+          }}
+        />
+      }
+    />
+  );
+}
+
+const editable = pendingFollowUps.map((f) => ({ ...f, editable: true }));
+const field = () => document.querySelector<HTMLTextAreaElement>("[data-pending-sheet] textarea")!;
+const openList = async (canvas: { getAllByRole: typeof screen.getAllByRole }) => {
+  await userEvent.click(canvas.getAllByRole("button").at(-1)!);
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeNull());
+};
+
+/** Editing (#6571): the text opens in its row with the caret at its end, and
+ * Save gives the row its focus back. Meanwhile no other edit can begin. */
+export const Edit = meta.story({
+  args: {
+    followUps: editable.slice(0, 3),
+    onDelete: fn(),
+    onEdit: fn(),
+    onEditSave: fn(),
+    onEditCancel: fn(),
+    waiting: { id: pendingFollowUps[0]!.id, seconds: 102 },
+  },
+  render: (args) => <Editing {...args} answer={() => "saved"} />,
+  play: async ({ canvas, args }) => {
+    await openList(canvas);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Edit pending follow-up 1 of 3: Winds from Aeolus" }),
+    );
+    await expect(args.onEdit).toHaveBeenCalledWith(pendingFollowUps[0]!.id);
+    await expect(document.activeElement).toBe(field());
+    await expect(field()).toHaveAccessibleName("Text of pending follow-up 1 of 3");
+    await expect(field().selectionStart).toBe(pendingFollowUps[0]!.text.length);
+    await expect(sheetRows()[0]!.querySelector(".bk-pending-count")!).toHaveTextContent(
+      "1 of 3 · Editing · sends in 1:42",
+    );
+    // Its 44px controls, delete among them, in one line under the field.
+    const controls = [
+      ...sheetRows()[0]!.querySelectorAll<HTMLElement>(
+        ".bk-pending-actions [role=button], .bk-pending-actions button",
+      ),
+    ];
+    await expect(controls.map((c) => Math.round(c.getBoundingClientRect().height))).toEqual([
+      44, 44, 44,
+    ]);
+    const other = screen.getByRole("button", { name: /^Edit pending follow-up 2 of 3/ });
+    await expect(other).not.toHaveAttribute("aria-disabled");
+    await userEvent.keyboard(" Ask twice.");
+    await expect(other).toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    await expect(args.onEditSave).toHaveBeenCalledOnce();
+    await waitFor(() => expect(field()).toBeNull());
+    await expect(document.activeElement).toBe(sheetRows()[0]);
+    await expect(sheetRows()[0]).toHaveTextContent(`${pendingFollowUps[0]!.text} Ask twice.`);
+    // Cancel gives the row its focus back too, and the text it had.
+    await userEvent.click(screen.getByRole("button", { name: /^Edit pending follow-up 2 of 3/ }));
+    await userEvent.keyboard(" Never mind.");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await expect(document.activeElement).toBe(sheetRows()[1]);
+    await expect(sheetRows()[1]).not.toHaveTextContent("Never mind.");
+    // Closing the list gives up an edit with nothing typed.
+    await userEvent.click(screen.getByRole("button", { name: /^Edit pending follow-up 2 of 3/ }));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await expect(args.onEditCancel).toHaveBeenCalledTimes(2);
+  },
+});
+
+/** An edit left with text in it stays: its pill says so, and opens the list at it. */
+export const EditLeftOpen = meta.story({
+  args: { followUps: editable.slice(0, 2), onDelete: fn(), onEdit: fn(), onEditCancel: fn() },
+  render: (args) => <Editing {...args} />,
+  play: async ({ canvas, args }) => {
+    await openList(canvas);
+    await userEvent.click(screen.getByRole("button", { name: /^Edit pending follow-up 2 of 2/ }));
+    await userEvent.keyboard(" And the nails.");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await expect(args.onEditCancel).not.toHaveBeenCalled();
+    const pill = canvas.getByRole("button", {
+      name: "Pending follow-up 2 of 2: Count the timber again once…. Your edit of it is not saved. Open list.",
+    });
+    await expect(pill).toHaveTextContent("unsaved");
+    await userEvent.click(pill);
+    await waitFor(() => expect(document.activeElement).toBe(field()));
+    await expect(field()).toHaveValue(`${pendingFollowUps[1]!.text} And the nails.`);
+  },
+});
+
+/** Saving: the field and its buttons keep their places and ask nothing twice. */
+export const EditSaving = meta.story({
+  args: { followUps: editable.slice(0, 1), onDelete: fn(), onEdit: fn(), onEditSave: fn() },
+  render: (args) => <Editing {...args} />,
+  play: async ({ canvas, args }) => {
+    await openList(canvas);
+    await userEvent.click(screen.getByRole("button", { name: /^Edit pending/ }));
+    await userEvent.keyboard(" At dawn.");
+    const save = screen.getByRole("button", { name: "Save" });
+    await userEvent.click(save);
+    await expect(save).toHaveTextContent("Saving…");
+    await expect(save).toHaveAttribute("aria-disabled", "true");
+    await expect(field()).toHaveAttribute("readonly");
+    await userEvent.click(save);
+    await expect(args.onEditSave).toHaveBeenCalledOnce();
+  },
+});
+
+/** A refused save: the reason stands under the text, which stays. */
+export const EditRefused = meta.story({
+  args: { followUps: editable.slice(0, 1), onDelete: fn(), onEdit: fn() },
+  render: (args) => (
+    <Editing
+      {...args}
+      answer={() => ({
+        busy: undefined,
+        problem: "This session's queue has no room for a text this long.",
+      })}
+    />
+  ),
+  play: async ({ canvas }) => {
+    await openList(canvas);
+    await userEvent.click(screen.getByRole("button", { name: /^Edit pending/ }));
+    await userEvent.keyboard(" At dawn.");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await expect(field()).toHaveAccessibleDescription(
+      "This session's queue has no room for a text this long.",
+    );
+    await expect(field()).toHaveValue(`${pendingFollowUps[0]!.text} At dawn.`);
+    // Emptied, it cannot be saved: the row says what can be done instead.
+    await userEvent.clear(field());
+    await expect(screen.getByRole("button", { name: "Save" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    await expect(document.querySelector("[data-pending-note]")).toHaveTextContent(
+      "A message needs some text. Delete it if you no longer want it.",
+    );
+  },
+});
+
+/** Its text was changed somewhere else under this edit: both are shown, and Save still works. */
+export const EditChangedElsewhere = meta.story({
+  args: { followUps: editable.slice(0, 1), onDelete: fn(), onEdit: fn(), onEditSave: fn() },
+  render: (args) => (
+    <Editing
+      {...args}
+      answer={() => ({ busy: undefined, changedTo: "Ask Aeolus about the west wind only." })}
+    />
+  ),
+  play: async ({ canvas, args }) => {
+    await openList(canvas);
+    await userEvent.click(screen.getByRole("button", { name: /^Edit pending/ }));
+    await userEvent.keyboard(" At dawn.");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await expect(field()).toHaveAccessibleDescription(
+      "Changed somewhere else. Saving replaces this text: Ask Aeolus about the west wind only.",
+    );
+    await expect(field()).toHaveValue(`${pendingFollowUps[0]!.text} At dawn.`);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await expect(args.onEditSave).toHaveBeenCalledTimes(2);
+  },
+});
+
+/** Somebody else's edit: the pill and the row say what the queue waits for, and until when. */
+export const WaitingForAnEdit = meta.story({
+  args: {
+    followUps: editable.slice(0, 2),
+    onDelete: fn(),
+    onEdit: fn(),
+    waiting: { id: pendingFollowUps[0]!.id, seconds: 64.2 },
+  },
+  play: async ({ canvas }) => {
+    const pill = canvas.getByRole("button", {
+      name: "Pending follow-up 1 of 2: Winds from Aeolus. The queue waits for an edit of it. Open list.",
+    });
+    await expect(pill).toHaveTextContent("editing · 1:05");
+    await userEvent.click(pill);
+    await waitFor(() => expect(sheetRows()).toHaveLength(2));
+    await expect(
+      sheetRows().map((row) => row.querySelector(".bk-pending-count")!.textContent),
+    ).toEqual(["1 of 2 · Waiting for an edit · sends in 1:05", "2 of 2"]);
+  },
+});
+
+/** The follow-up started before its edit was saved: the text is kept, as a row
+ * and a pill of its own, to be moved or discarded. */
+export const EditOutlivedItsFollowUp = meta.story({
+  args: {
+    followUps: editable.slice(1, 2),
+    onDelete: fn(),
+    onEdit: fn(),
+    onEditMove: fn(),
+    onEditCancel: fn(),
+  },
+  render: (args) => (
+    <Editing
+      {...args}
+      start={{
+        id: pendingFollowUps[0]!.id,
+        draft: `${pendingFollowUps[0]!.text} Ask twice.`,
+        dirty: true,
+        left: "Your change was not saved. Its turn has already started.",
+      }}
+    />
+  ),
+  play: async ({ canvas, args }) => {
+    const pill = canvas.getByRole("button", {
+      name: "Unsaved edit. Your change was not saved. Its turn has already started. Open list.",
+    });
+    await expect(pill).toHaveTextContent("not sent");
+    await expect(
+      canvas.getByRole("button", { name: /^Pending follow-up 1 of 1: Count the timber/ }),
+    ).toBeInTheDocument();
+    await userEvent.click(pill);
+    await waitFor(() => expect(document.activeElement).toBe(field()));
+    await expect(field()).toHaveAccessibleDescription(
+      "Your change was not saved. Its turn has already started.",
+    );
+    await expect(
+      sheetRows().map((row) => row.querySelector(".bk-pending-count")!.textContent),
+    ).toEqual(["Unsaved edit", "1 of 1"]);
+    await userEvent.click(screen.getByRole("button", { name: "Move to composer" }));
+    await expect(args.onEditMove).toHaveBeenCalledOnce();
+    await expect(args.onEditCancel).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  },
+});
+
+/** A long prompt at 320px: the field grows to its limit and scrolls inside. */
+export const EditLongPrompt = meta.story({
+  args: {
+    followUps: [{ ...longFollowUp, editable: true }],
+    onDelete: fn(),
+    onEdit: fn(),
+  },
+  parameters: { stageWidth: 320 },
+  render: (args) => <Editing {...args} />,
+  play: async ({ canvas }) => {
+    await openList(canvas);
+    await userEvent.click(screen.getByRole("button", { name: /^Edit pending/ }));
+    await expect(field()).toHaveValue(longFollowUp.text);
+    await expect(field().getBoundingClientRect().height).toBeLessThanOrEqual(240);
+    const list = document.querySelector<HTMLElement>("[data-pending-sheet] .bk-pending-list")!;
+    await expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth);
   },
 });
 

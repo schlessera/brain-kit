@@ -50,6 +50,9 @@ interface SchemaProtocol {
   clientToolDenialSchema: P.ClientToolDenial;
   clientCancelSchema: P.ClientCancelRequest;
   clientFollowUpWithdrawSchema: P.ClientFollowUpWithdraw;
+  clientFollowUpHoldSchema: P.ClientFollowUpHold;
+  clientFollowUpReleaseSchema: P.ClientFollowUpRelease;
+  clientFollowUpReplaceSchema: P.ClientFollowUpReplace;
   clientSessionResumeSchema: P.ClientSessionResume;
   clientApprovalResendSchema: P.ClientApprovalResend;
   clientNetworkRulePrepareSchema: P.ClientNetworkRulePrepare;
@@ -225,6 +228,7 @@ interface SchemaProtocol {
   queuedFollowUpViewSchema: P.QueuedFollowUpView;
   serverSessionQueueSchema: P.ServerSessionQueue;
   serverFollowUpRefusedSchema: P.ServerFollowUpRefused;
+  serverFollowUpTextSchema: P.ServerFollowUpText;
   serverChatRetiredSchema: P.ServerChatRetired;
   sessionAttachmentReadsResponseSchema: P.SessionAttachmentReadsResponse;
   serverAttachmentReadSchema: P.ServerAttachmentRead;

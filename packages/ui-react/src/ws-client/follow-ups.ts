@@ -3,6 +3,7 @@ import { parseAskAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { StartedFollowUp } from "../stores/follow-up-state.js";
 import type { BrainUiServices } from "../root.js";
 import type { DraftClient } from "../lib/draft-client.js";
+import { createFollowUpEdits } from "./follow-up-edits.js";
 import type { ReconnectHealing } from "./reconnect.js";
 
 type SessionQueue = Extract<ServerMessage, { type: "session_queue" }>;
@@ -18,6 +19,10 @@ export function createFollowUpPlacement(
     healing: Pick<ReconnectHealing, "refreshAfterTurn" | "refreshFollowUpHistory">;
   },
 ) {
+  // A new connection has offered nothing until its host has said hello.
+  const change = (message: ClientMessage) => deps.changeable() && deps.send(message);
+  const edits = createFollowUpEdits(root, change);
+
   /**
    * A follow-up the agent has just received enters the transcript once, as
    * the user message of its turn, where it entered the conversation (#1002).
@@ -106,6 +111,7 @@ export function createFollowUpPlacement(
     deps.drafts().queued(msg);
     adoptQueued(msg);
     const started = root.stores.followUp.getState().applyReport(msg);
+    edits.reported(msg.sessionId);
     if (started) place(started);
     // The queue emptied with no turn running, as when its last entry is
     // dropped: a history refresh deferred until now has no turn end to wait for.
@@ -123,12 +129,11 @@ export function createFollowUpPlacement(
   function withdraw(sessionId: string, followUpId: string, label: string): void {
     const followUp = root.stores.followUp.getState();
     if (!followUp.beginRemoval(sessionId, followUpId, label)) return;
-    // A new connection has offered nothing until its host has said hello.
-    if (!deps.changeable() || !deps.send({ type: "follow_up_withdraw", sessionId, followUpId }))
+    if (!change({ type: "follow_up_withdraw", sessionId, followUpId }))
       followUp.refuseRemoval(followUpId, "The app is not connected.");
   }
 
-  return { place, adoptQueued, queueReport, withdraw };
+  return { place, adoptQueued, queueReport, withdraw, edits };
 }
 
 export type FollowUpPlacement = ReturnType<typeof createFollowUpPlacement>;

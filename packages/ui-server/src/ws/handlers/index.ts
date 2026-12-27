@@ -15,7 +15,12 @@ import {
   handleConversationStop,
 } from "./conversation.js";
 import { handleDialogueRead } from "./dialogue-read.js";
-import { handleFollowUpWithdraw } from "./follow-up.js";
+import {
+  handleFollowUpHold,
+  handleFollowUpRelease,
+  handleFollowUpReplace,
+  handleFollowUpWithdraw,
+} from "./follow-up.js";
 import {
   handleHandoffPrepare,
   handleHandoffPrepareCancel,
@@ -73,6 +78,9 @@ export const CLIENT_MESSAGE_HANDLERS: ClientMessageHandlers = {
   network_rule_prepare: handleNetworkRulePrepare,
   cancel: handleCancel,
   follow_up_withdraw: handleFollowUpWithdraw,
+  follow_up_hold: handleFollowUpHold,
+  follow_up_release: handleFollowUpRelease,
+  follow_up_replace: handleFollowUpReplace,
   inbox_resolve: handleInboxDecision,
   inbox_snooze: handleInboxDecision,
   inbox_subscribe: handleInboxSubscribe,

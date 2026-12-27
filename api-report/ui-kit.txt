@@ -444,6 +444,7 @@ export "." (./src/index.ts)
   type PathRefProps
   type PenMark
   type PendingFollowUp
+  type PendingFollowUpEdit
   PendingFollowUps
   type PendingFollowUpsProps
   PlaceList
@@ -4039,6 +4040,18 @@ signatures (every public export and the types it is made of)
         text: string;
         label?: string;
         busy?: "sending" | "deleting";
+        editable?: boolean;
+    }
+  PendingFollowUpEdit (packages/ui-kit/src/chrome/PendingFollowUps.tsx)
+    export interface PendingFollowUpEdit {
+        id: string;
+        draft: string;
+        busy?: "opening" | "saving";
+        dirty?: boolean;
+        empty?: boolean;
+        problem?: string;
+        changedTo?: string;
+        left?: string;
     }
   PendingFollowUps (packages/ui-kit/src/chrome/PendingFollowUps.tsx)
     export function PendingFollowUps(p: PendingFollowUpsProps): import("react").JSX.Element | null;
@@ -4049,6 +4062,16 @@ signatures (every public export and the types it is made of)
         announcement?: string;
         announcementKey?: number | string;
         onDelete?: (id: string) => void;
+        onEdit?: (id: string) => void;
+        edit?: PendingFollowUpEdit;
+        onEditChange?: (text: string) => void;
+        onEditSave?: () => void;
+        onEditCancel?: () => void;
+        onEditMove?: () => void;
+        waiting?: {
+            id: string;
+            seconds: number;
+        };
         notice?: string;
         onNoticeDismiss?: () => void;
     }

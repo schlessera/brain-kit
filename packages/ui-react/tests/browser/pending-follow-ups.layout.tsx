@@ -489,3 +489,220 @@ for (const [width, height] of [
     expect(sheet()!.querySelectorAll("button")).toHaveLength(0);
   });
 }
+
+// ── Editing a pending follow-up (#6571) ─────────────────────────────────────
+
+const field = () => document.querySelector<HTMLTextAreaElement>(".bk-pending-input");
+const action = (name: string) =>
+  [
+    ...document.querySelectorAll<HTMLElement>('[data-pending-edit] :is(button, [role="button"])'),
+  ].find((el) => el.textContent === name || el.getAttribute("aria-label")?.startsWith(name))!;
+const change = (n: number, of: number) =>
+  document.querySelector<HTMLElement>(
+    `[data-pending-sheet] button[aria-label^="Edit pending follow-up ${n} of ${of}: "]`,
+  )!;
+const box = (el: Element) => el.getBoundingClientRect();
+const onTop = (el: HTMLElement) => {
+  const at = box(el);
+  return el.contains(document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2));
+};
+
+/** A visual viewport a soft keyboard takes `keyboard` px of. No platform reports one to a test. */
+function softKeyboard() {
+  const original = Object.getOwnPropertyDescriptor(window, "visualViewport");
+  let keyboard = 0;
+  const listeners = new Set<() => void>();
+  Object.defineProperty(window, "visualViewport", {
+    configurable: true,
+    get: () => ({
+      height: window.innerHeight - keyboard,
+      width: window.innerWidth,
+      scale: 1,
+      offsetTop: 0,
+      addEventListener: (_: string, heard: () => void) => listeners.add(heard),
+      removeEventListener: (_: string, heard: () => void) => listeners.delete(heard),
+    }),
+  });
+  return {
+    set(px: number) {
+      keyboard = px;
+      flushSync(() => listeners.forEach((heard) => heard()));
+    },
+    restore() {
+      if (original) Object.defineProperty(window, "visualViewport", original);
+      else delete (window as { visualViewport?: unknown }).visualViewport;
+    },
+  };
+}
+
+for (const [width, height] of [
+  [320, 640],
+  [900, 800],
+] as const) {
+  const editable = (entry: object) => ({ ...entry, editable: true });
+  /** The app with `followUps` waiting, each of which may be edited. */
+  const editing = async (followUps: object[]) => {
+    await commands.parkPointer();
+    const socket = await open(width, height, "dark", { followUpActions: true });
+    const report = async (entries: object[], more: object = {}) => {
+      socket.deliver({ type: "session_queue", sessionId: S, followUps: entries, ...more });
+      await nextFrame();
+    };
+    await report(followUps.map(editable));
+    return { socket, report };
+  };
+
+  test(`${width}: a follow-up's text is edited in its row and saved, and the row has the focus again`, async () => {
+    const { socket, report } = await editing([winds, bag]);
+    await userEvent.click(pills()[1]!);
+    await expect.poll(rows).toHaveLength(2);
+    const [pencil, bin] = [change(2, 2), remove(2, 2)];
+    for (const control of [pencil, bin]) {
+      expect([box(control).width, box(control).height], "44px target").toEqual([44, 44]);
+      expect(onTop(control), "nothing covers it").toBe(true);
+    }
+    expect(box(pencil).right, "two targets, side by side").toBeLessThanOrEqual(box(bin).left);
+
+    await userEvent.click(pencil);
+    await expect.poll(() => document.activeElement).toBe(field());
+    expect(field()!.value).toBe(bag.text);
+    expect(field()!.selectionStart, "the caret at the end").toBe(bag.text.length);
+    expect(socket.frames("follow_up_hold"), "the host is told at once").toEqual([
+      expect.objectContaining({ sessionId: S, followUpId: bag.id }),
+    ]);
+    for (const name of ["Delete", "Cancel", "Save"]) {
+      const at = box(action(name));
+      expect(Math.min(at.width, at.height), `${name}: 44px target`).toBeGreaterThanOrEqual(44);
+      expect(onTop(action(name)), `${name}: nothing covers it`).toBe(true);
+      expect(at.right).toBeLessThanOrEqual(width);
+    }
+    expect(sheet()!.scrollWidth, "nothing runs off sideways").toBeLessThanOrEqual(
+      sheet()!.clientWidth,
+    );
+
+    await userEvent.keyboard(". Tie it twice.");
+    const text = `${bag.text}. Tie it twice.`;
+    await userEvent.click(action("Save"));
+    const [asked] = socket.frames("follow_up_replace");
+    expect(asked).toMatchObject({ sessionId: S, followUpId: bag.id, textVersion: 0, text });
+    expect(rows()[1]!.textContent, "the host has the last word").toContain("Saving…");
+    await report([editable(winds), editable({ ...bag, text, textVersion: 1 })], {
+      edited: { id: bag.id, editId: asked.editId },
+    });
+    await expect.poll(texts).toEqual([winds.text, text]);
+    expect(document.activeElement).toBe(rows()[1]);
+    expect(document.querySelector("[data-pending-sheet-live]")!.textContent).toBe(
+      "Follow-up changed",
+    );
+    expect(transcript().textContent, "it is still pending").not.toContain("Tie it twice.");
+  });
+
+  test(`${width}: by keyboard alone a follow-up is opened, edited, given up, edited again and saved`, async () => {
+    const { socket, report } = await editing([winds]);
+    pills()[0]!.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(rows).toHaveLength(1);
+    await expect.poll(() => document.activeElement).toBe(rows()[0]);
+    const edit = async () => {
+      await userEvent.keyboard("{Tab}");
+      expect(document.activeElement).toBe(change(1, 1));
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(() => document.activeElement).toBe(field());
+      await userEvent.keyboard("s");
+    };
+    await edit();
+    for (const name of ["Delete", "Cancel"]) {
+      await userEvent.keyboard("{Tab}");
+      expect(document.activeElement, name).toBe(action(name));
+    }
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(field).toBeNull();
+    expect(texts()).toEqual([winds.text]);
+    expect(document.activeElement).toBe(rows()[0]);
+    expect(socket.frames("follow_up_release")).toHaveLength(1);
+
+    await edit();
+    await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    const [asked] = socket.frames("follow_up_replace");
+    expect(asked.text).toBe(`${winds.text}s`);
+    await report([editable({ ...winds, text: asked.text, textVersion: 1 })], {
+      edited: { id: winds.id, editId: asked.editId },
+    });
+    await expect.poll(() => document.activeElement).toBe(rows()[0]);
+    expect(texts()).toEqual([asked.text]);
+  });
+
+  test(`${width}: the text and its controls stay above a soft keyboard`, async (ctx) => {
+    const keyboard = softKeyboard();
+    ctx.onTestFinished(() => keyboard.restore());
+    const long = { ...oars, text: "Count the oars once more. ".repeat(60).trim() };
+    await editing([winds, bag, long]);
+    await userEvent.click(host!.querySelector<HTMLElement>("[data-pending-summary]")!);
+    await expect.poll(rows).toHaveLength(3);
+    await userEvent.click(change(3, 3));
+    await expect.poll(() => document.activeElement).toBe(field());
+    keyboard.set(300);
+    const top = height - 300;
+    await expect
+      .poll(() => box(action("Save")).bottom, { message: "Save is above it" })
+      .toBeLessThanOrEqual(top);
+    for (const el of [field()!, action("Cancel"), action("Save")]) {
+      expect(box(el).top, "and inside the screen").toBeGreaterThanOrEqual(0);
+      expect(onTop(el), "and nothing covers it").toBe(true);
+    }
+    expect(box(field()!).height, "room for two lines").toBeGreaterThanOrEqual(40);
+    keyboard.set(0);
+    await expect
+      .poll(() => box(sheet()!).bottom, { message: "it comes down again" })
+      .toBeGreaterThan(top);
+  });
+
+  test(`${width}: closing the list keeps what was typed, and a follow-up that started leaves its text`, async () => {
+    const { report } = await editing([winds]);
+    await userEvent.click(pills()[0]!);
+    await expect.poll(rows).toHaveLength(1);
+    await userEvent.click(change(1, 1));
+    await expect.poll(() => document.activeElement).toBe(field());
+    await userEvent.keyboard(", and the south wind");
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(sheet).toBeNull();
+    expect(pills()[0]!.textContent).toContain("unsaved");
+    expect(box(pills()[0]!).height).toBe(44);
+
+    await report([], { started: { ...winds, turnId: "turn-2" } });
+    expect(pills().map((pill) => pill.getAttribute("aria-label"))).toEqual([
+      "Unsaved edit. Your change was not saved. Its turn has already started. Open list.",
+    ]);
+    await userEvent.click(pills()[0]!);
+    await expect.poll(() => field()?.value).toBe(`${winds.text}, and the south wind`);
+    await userEvent.click(action("Move to composer"));
+    await expect.poll(sheet).toBeNull();
+    await expect.poll(() => composer().value).toBe(`${winds.text}, and the south wind`);
+    await expect.poll(() => document.activeElement, { message: "ready to send" }).toBe(composer());
+    expect(pills()).toHaveLength(0);
+  });
+
+  test(`${width}: while the queue waits for an edit made elsewhere, a new message joins it`, async () => {
+    const { socket, report } = await editing([winds]);
+    socket.deliver({
+      type: "result",
+      sessionId: S,
+      turnId: "turn-1",
+      outcome: "success",
+      isError: false,
+      durationMs: 1,
+      numTurns: 1,
+    });
+    await report([editable(winds)], { waiting: { id: winds.id, remainingMs: 65_000 } });
+    expect(pills()[0]!.textContent).toMatch(/editing · (1:0[0-5]|0:[3-5]\d)$/);
+    expect(host!.querySelector("[data-composer-hint]")!.textContent).toContain(
+      "Will queue · a follow-up is being edited",
+    );
+    const messages = () => ui!.stores.chat.getState().buffers[S]!.messages;
+    const before = messages();
+    await send(socket, bag.text);
+    expect(pills()).toHaveLength(2);
+    expect(transcript().textContent, "it waits behind the edit").not.toContain(bag.text);
+    expect(messages(), "and no answer to it has begun").toEqual(before);
+  });
+}

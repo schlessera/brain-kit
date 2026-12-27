@@ -9,6 +9,7 @@ import {
   SessionStrip,
   followUpLabel,
   type PendingFollowUp,
+  type PendingFollowUpEdit,
   type WorkingSession,
 } from "@schlessera/brain-ui-kit";
 import { useChatStore } from "../../stores/chat-store.js";
@@ -16,6 +17,7 @@ import {
   useFollowUpStore,
   type PendingFollowUp as StoredFollowUp,
 } from "../../stores/follow-up-store.js";
+import { editDirty, editSendable, type FollowUpEdit } from "../../stores/follow-up-edit.js";
 import { useSoftKeyboard } from "../../hooks/use-soft-keyboard.js";
 import { useNow } from "../../hooks/use-now.js";
 import { useWorkingSessions } from "../../hooks/use-working-sessions.js";
@@ -46,6 +48,21 @@ export function pendingView(f: StoredFollowUp): PendingFollowUp {
     ...(f.label?.trim() ? { label: f.label } : {}),
     // The host cannot be asked about one it has not reported.
     ...(f.confirmed ? {} : { busy: "sending" as const }),
+    ...(f.editable ? { editable: true } : {}),
+  };
+}
+
+/** The kit's view of an open edit (#6571). */
+function editView(edit: FollowUpEdit): PendingFollowUpEdit {
+  return {
+    id: edit.id,
+    draft: edit.draft,
+    ...(edit.state === "editing" ? {} : { busy: edit.state }),
+    dirty: editDirty(edit),
+    empty: !editSendable(edit),
+    ...(edit.problem ? { problem: edit.problem } : {}),
+    ...(edit.changed ? { changedTo: edit.base } : {}),
+    ...(edit.left ? { left: edit.left } : {}),
   };
 }
 
@@ -60,8 +77,8 @@ export function pendingView(f: StoredFollowUp): PendingFollowUp {
  *
  * The right half is the open session's follow-ups that the agent has not
  * received yet (#1002). Where the host allows it, each can be deleted from
- * the list a pill opens (#6568). A refusal that arrives after that list closed
- * is said above the row instead.
+ * the list a pill opens (#6568), and its text edited there (#6571). A refusal
+ * that arrives after that list closed is said above the row instead.
  *
  * With the soft keyboard up each half collapses to one summary, and once the
  * composer passes three lines the row hides first (R4), so the transcript
@@ -88,6 +105,8 @@ export const ChatComposerRow = memo(function ChatComposerRow({
   const deletable = useFollowUpStore((s) => s.deletable);
   const removing = useFollowUpStore((s) => s.removing);
   const refusal = useFollowUpStore((s) => s.notice);
+  const edit = useFollowUpStore((s) => (sessionId ? s.edits[sessionId] : undefined));
+  const waiting = useFollowUpStore((s) => (sessionId ? s.waiting[sessionId] : undefined));
   const followUps = useMemo(
     () =>
       hidden
@@ -110,6 +129,13 @@ export const ChatComposerRow = memo(function ChatComposerRow({
     [hidden, wide, tracked, onOpenTracker],
   );
   const now = useNow(working.length > 0 ? AGE_TICK_MS : 0);
+  const clock = useNow(waiting ? 1_000 : 0);
+  const edits = root.connection.followUpEdits;
+  /** What a row is called, for the words of a refusal. */
+  const labelOf = (id: string) => {
+    const entry = followUps.find((f) => f.id === id);
+    return entry && (entry.label ?? followUpLabel(entry.text));
+  };
   return (
     <div
       ref={row}
@@ -152,13 +178,34 @@ export const ChatComposerRow = memo(function ChatComposerRow({
             onDelete={
               deletable && sessionId
                 ? (id) => {
-                    const entry = followUps.find((f) => f.id === id);
-                    if (entry)
-                      root.connection.withdrawFollowUp(
-                        sessionId,
-                        id,
-                        entry.label ?? followUpLabel(entry.text),
-                      );
+                    const label = labelOf(id);
+                    if (label) root.connection.withdrawFollowUp(sessionId, id, label);
+                  }
+                : undefined
+            }
+            {...(deletable && sessionId
+              ? {
+                  onEdit: (id: string) => {
+                    const label = labelOf(id);
+                    if (label) edits.begin(sessionId, id, label);
+                  },
+                  edit: edit && !hidden ? editView(edit) : undefined,
+                  onEditChange: (text: string) => edits.type(sessionId, text),
+                  onEditSave: () => edits.save(sessionId),
+                  onEditCancel: () => edits.cancel(sessionId),
+                  onEditMove: () => {
+                    if (!edit) return;
+                    root.stores.chat.getState().requestComposerInsert(edit.draft);
+                    edits.cancel(sessionId);
+                  },
+                }
+              : {})}
+            waiting={
+              // A clock that has just started to tick still shows the time it stopped at.
+              waiting
+                ? {
+                    id: waiting.id,
+                    seconds: (waiting.until - Math.max(clock, waiting.since)) / 1_000,
                   }
                 : undefined
             }

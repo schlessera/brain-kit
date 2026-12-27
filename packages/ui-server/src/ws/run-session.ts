@@ -24,7 +24,7 @@ import type {
   QueuedFollowUp,
   RunningTurn,
 } from "./turns.js";
-import { queuedBytes, queuedFollowUpBytes } from "./turns.js";
+import { heldUntil, queuedBytes, queuedFollowUpBytes } from "./turns.js";
 import type { WsHost } from "./host.js";
 import { MAX_SESSION_QUEUE, QUEUE_MAX_BYTES, QUEUE_WARN_BYTES } from "./limits.js";
 import { emitTurnError } from "./bridge.js";
@@ -238,6 +238,8 @@ async function runRetainedSession(
       if (bindRequest(slot, current, lifecycle) === "revoked") {
         slot.resolvedProvider = undefined;
         dropHandedOver(slot, current, REVOKED_REASON);
+        next = null;
+        if (turn.queue[0]?.edits?.size) await settleEdits(host, turn);
         next = dequeueRequest(turn);
         host.coordinator.requestEnded(turn);
         continue;
@@ -257,6 +259,7 @@ async function runRetainedSession(
         lifecycle?.finish("cancelled", REVOKED_REASON);
         releaseActive(slot);
         dropHandedOver(slot, current, REVOKED_REASON);
+        if (turn.queue[0]?.edits?.size) await settleEdits(host, turn);
         next = dequeueRequest(turn);
         host.coordinator.requestEnded(turn);
         continue;
@@ -281,6 +284,7 @@ async function runRetainedSession(
       // the next of those starts (#1063). With nothing queued the slot ends
       // as before; a delivery may outlive its turn.
       if (!turn.cancelled && turn.queue.length > 0) await settleDeliveries(turn);
+      if (!turn.cancelled && turn.queue[0]?.edits?.size) await settleEdits(host, turn);
       if (!turn.cancelled) next = dequeueRequest(turn);
       // Its result is out: a late answer dropped meanwhile may give its question back (#6497).
       host.coordinator.requestEnded(turn);
@@ -335,6 +339,45 @@ async function settleDeliveries(turn: RunningTurn): Promise<void> {
   } finally {
     clearTimeout(timer);
     if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
+/**
+ * Wait while an open edit holds the slot's next follow-up (#6571), so the
+ * agent never takes a text its reader is still changing. The wait ends with
+ * the edit, with the hold's own deadline, or when something else comes first
+ * in the queue; the clients are told what it waits for and until when.
+ *
+ * The slot stays open meanwhile, so a message sent now queues behind the held
+ * one, and a cancel ends the wait as it ends a turn. Nothing here is the last
+ * turn's: that one is over, whether or not its abort was signalled.
+ */
+async function settleEdits(host: WsHost, turn: RunningTurn): Promise<void> {
+  const { coordinator } = host;
+  let told = false;
+  try {
+    while (!turn.cancelled) {
+      // The request before is over: whoever waits only for that goes on (#6497).
+      coordinator.requestEnded(turn);
+      const until = heldUntil(turn.queue[0], Date.now());
+      if (until === undefined) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const looked = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, until - Date.now());
+        turn.recheckHold = resolve;
+      });
+      if (!told) {
+        told = true;
+        coordinator.queueChanged(turn.sessionId);
+      }
+      await looked;
+      clearTimeout(timer);
+    }
+  } finally {
+    turn.recheckHold = undefined;
+    // A forgotten edit's hold ran out: nothing else has said that the wait is over.
+    if (told && !turn.cancelled && turn.queue[0]?.edits?.size)
+      coordinator.queueChanged(turn.sessionId);
   }
 }
 

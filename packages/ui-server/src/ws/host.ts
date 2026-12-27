@@ -1397,17 +1397,30 @@ export class WsHost {
         reason,
       }))
       .filter((entry) => entry.id);
+    const now = Date.now();
+    const waiting = this.coordinator.waitingOn(sessionId, now);
+    const handingOver = this.coordinator.bySession.get(sessionId)?.handingOver;
     return {
       type: "session_queue",
       sessionId,
       followUps: this.coordinator
         .pendingFollowUps(sessionId)
-        .map(followUpView)
+        .map((entry) => followUpView(entry, entry !== handingOver))
         .filter((view) => view.id),
       ...(change.started?.entry.followUpId
-        ? { started: { ...followUpView(change.started.entry), turnId: change.started.turnId } }
+        ? {
+            started: {
+              ...followUpView(change.started.entry, false),
+              turnId: change.started.turnId,
+            },
+          }
         : {}),
       ...(dropped?.length ? { dropped } : {}),
+      ...(change.edited
+        ? { edited: { id: change.edited.entry.followUpId ?? "", editId: change.edited.editId } }
+        : {}),
+      // How long, not until when: the client's clock is not this one.
+      ...(waiting ? { waiting: { id: waiting.id, remainingMs: waiting.until - now } } : {}),
     };
   }
 

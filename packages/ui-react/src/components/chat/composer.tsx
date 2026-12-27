@@ -25,6 +25,7 @@ import {
 import { useChatStore, activeChat, restorationOf } from "../../stores/chat-store.js";
 import { useConnectionStore } from "../../stores/connection-store.js";
 import { deriveConnectionIssue } from "../../lib/connection-issue.js";
+import { useFollowUpStore } from "../../stores/follow-up-store.js";
 import { useProviderStore } from "../../stores/provider-store.js";
 import {
   fileToAttachment,
@@ -530,6 +531,12 @@ export const Composer = memo(function Composer({
   const providerMenuRef = useRef<HTMLDivElement>(null);
 
   const isStreaming = useChatStore((s) => activeChat(s).isStreaming);
+  // No turn runs, and still the host queues: an open edit of a follow-up holds
+  // the ones behind it (#6571).
+  const queueHeld = useFollowUpStore(
+    (s) => sessionId !== null && s.waiting[sessionId] !== undefined,
+  );
+  const queues = isStreaming || queueHeld;
   // A conversation with a settled reply can be continued on another backend (#61).
   const hasSettledTurn = useChatStore((s) => {
     const msgs = activeChat(s).messages;
@@ -1156,7 +1163,7 @@ export const Composer = memo(function Composer({
     // host that reports its queue it waits as a pending pill, not in the
     // chat, and enters the transcript when its own turn starts (#1002).
     const pendingFollowUp =
-      isStreaming && sessionId !== null && requestId !== undefined && followUpQueue;
+      queues && sessionId !== null && requestId !== undefined && followUpQueue;
     if (pendingFollowUp) {
       root.stores.followUp.getState().addLocal(sessionId, {
         requestId,
@@ -1181,7 +1188,7 @@ export const Composer = memo(function Composer({
     // A send while the session is already streaming is a follow-up — the server
     // queues it or delivers it live; don't pre-start a second assistant bubble
     // (the backend's next frames start it).
-    if (!isStreaming) chat.startAssistantMessage(sessionId, undefined, requestId);
+    if (!queues) chat.startAssistantMessage(sessionId, undefined, requestId);
     // Correlate this turn when it is starting a NEW conversation, so its
     // session_info can be told apart from a background turn's.
     const correlation = sessionId ? undefined : chat.startDraftTurn();
@@ -1697,7 +1704,7 @@ export const Composer = memo(function Composer({
     !chatRequestAck &&
     (displayBackendId ? (backends[displayBackendId]?.capabilities.followUp ?? false) : false);
   const followUpHint =
-    isStreaming && sessionId ? (followUpLive ? "Follows up live" : "Will queue") : null;
+    queues && sessionId ? (followUpLive ? "Follows up live" : "Will queue") : null;
 
   return (
     <>
@@ -1894,9 +1901,11 @@ export const Composer = memo(function Composer({
                     ? LOCAL_SAVE_FAILED
                     : unattachedVersion
                       ? UNATTACHED_HINT
-                      : followUpHint
-                        ? `${followUpHint} · ${finePointer ? "esc or " : ""}the stop button ends the run`
-                        : undefined
+                      : !followUpHint
+                        ? undefined
+                        : isStreaming
+                          ? `${followUpHint} · ${finePointer ? "esc or " : ""}the stop button ends the run`
+                          : `${followUpHint} · a follow-up is being edited`
             }
             blockedWhy={
               wsStatus === "connected" &&

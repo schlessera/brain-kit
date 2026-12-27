@@ -4,7 +4,8 @@
  * - A queued follow-up is labelled from its own text when it joins a queue.
  *   The label rides its `QueuedFollowUpView`, so the session's queue report
  *   is sent again once it arrives, and every later report (a reload, a
- *   reconnect) carries it without asking again.
+ *   reconnect) carries it without asking again. One whose text was edited is
+ *   labelled again, from the new text (#6571).
  * - A session is labelled from its latest request when a turn starts, and
  *   the label is stored on its catalog row with a hash of that request, so
  *   the session list carries it across reloads and restarts. The same
@@ -19,7 +20,7 @@ import type { SessionCatalog } from "../ws/session-catalog.js";
 import type { QueuedFollowUp, TurnCoordinator } from "../ws/turns.js";
 
 export interface PillLabels {
-  /** A follow-up just joined `sessionId`'s queue. */
+  /** A follow-up just joined `sessionId`'s queue, or its text was replaced. */
   followUpQueued(sessionId: string, entry: QueuedFollowUp): void;
   /**
    * A turn carrying `text` was just handed to the agent for `sessionId`.
@@ -42,13 +43,14 @@ export function createPillLabels(deps: {
   return {
     followUpQueued(sessionId, entry) {
       if (!labeller.enabled || entry.label || !entry.followUpId || !entry.text.trim()) return;
-      const id = entry.followUpId;
-      void labeller.label(`follow-up:${id}`, entry.text, sessionId).then((label) => {
+      const { followUpId: id, text } = entry;
+      void labeller.label(`follow-up:${id}`, text, sessionId).then((label) => {
         // Only a follow-up still waiting gets one: a started or dropped entry
         // has left every report. Asked for by its id, so that the answer it
-        // waits for keeps nothing of a dropped one, its files among them.
+        // waits for keeps nothing of a dropped one, its files among them. A
+        // label of the text it had before an edit is no label for it.
         const waiting = coordinator.pendingFollowUps(sessionId).find((f) => f.followUpId === id);
-        if (!label || !waiting) return;
+        if (!label || waiting?.text !== text) return;
         waiting.label = label;
         coordinator.queueChanged(sessionId);
       });

@@ -363,6 +363,7 @@ export {
   PendingFollowUps,
   followUpLabel,
   type PendingFollowUp,
+  type PendingFollowUpEdit,
   type PendingFollowUpsProps,
 } from "./chrome/PendingFollowUps.js";
 export { SessionStrip, type SessionStripProps } from "./chrome/SessionStrip.js";

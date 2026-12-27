@@ -1,8 +1,21 @@
 import { createStore } from "zustand/vanilla";
-import { FOLLOW_UP_WITHDRAWN_REASON } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  FOLLOW_UP_EDIT_HOLD_MS,
+  FOLLOW_UP_WITHDRAWN_REASON,
+} from "@schlessera/brain-ui-sdk/protocol";
+import {
+  editDirty,
+  editReported,
+  editTextArrived,
+  leftBehind,
+  openEdit,
+  type FollowUpEdit,
+} from "./follow-up-edit.js";
 import type {
   MessageSource,
   QueuedFollowUpView,
+  ServerFollowUpRefused,
+  ServerFollowUpText,
   ServerSessionQueue,
   SharedFileMeta,
   ThinkingLevel,
@@ -35,12 +48,18 @@ export interface PendingFollowUp {
   label?: string;
   /** The host has reported it: it is persisted for as long as the host runs. */
   confirmed: boolean;
+  /** How often its text was replaced, `text` being only its head, and whether the host takes a new one (#6571). */
+  textVersion?: number;
+  textTruncated?: boolean;
+  editable?: true;
 }
 
 /** What this client sent, kept to draw its message exactly when it starts. */
 interface LocalFollowUp {
   requestId: string;
   text: string;
+  /** The version of `text` on the host: what was sent is 0, a save made here is newer (#6571). */
+  textVersion?: number;
   source: MessageSource;
   attachments?: MessageAttachment[];
   files?: SharedFileMeta[];
@@ -92,12 +111,20 @@ export interface FollowUpState {
   /** Merged and ordered for display: reported first, then local. */
   pending: Record<string, PendingFollowUp[]>;
   announcement: FollowUpAnnouncement | null;
-  /** This host lets the client delete a follow-up it still holds (#6568). */
+  /** This host lets the client delete a follow-up it still holds, and change its text (#6568, #6571). */
   deletable: boolean;
   /** Deletions in flight, by follow-up id. */
   removing: Record<string, Removal>;
   /** Why the last deletion was refused, until the reader dismisses it or moves on. */
   notice: { sessionId: string; id: string; text: string } | null;
+  /** The open edit of each session's follow-ups, one at a time (#6571). */
+  edits: Record<string, FollowUpEdit>;
+  /**
+   * The queue does not go on because this follow-up is being edited, here or
+   * somewhere else. `until` is when it does at the latest and `since` when the
+   * host last said so, both on this device's clock.
+   */
+  waiting: Record<string, { id: string; since: number; until: number }>;
   /** Show a message this client just sent while its session was busy. */
   addLocal(sessionId: string, entry: LocalFollowUp): void;
   markAccepted(requestId: string): void;
@@ -124,10 +151,38 @@ export interface FollowUpState {
   /** A refusal that names no follow-up may be any deletion in flight: none of them happened. */
   refuseRemovals(reason: string): void;
   dismissNotice(): void;
+  /**
+   * The reader opened an editor. Null when there is nothing to edit: the host
+   * does not hold it or takes no new text, or another edit's text is unsaved.
+   */
+  beginEdit(sessionId: string, id: string, label: string): FollowUpEdit | null;
+  editDraft(sessionId: string, text: string): void;
+  /** The draft goes to the host, which has the last word on it. */
+  savingEdit(sessionId: string): void;
+  /** A save did not happen, and why. The draft stays. */
+  editProblem(sessionId: string, problem: string): void;
+  /** The host is being asked about an opening or a save it may never have got. */
+  editAsked(sessionId: string): void;
+  /** The whole text an edit asked for. It ends one whose save had been made, its answer lost. */
+  editText(frame: ServerFollowUpText): void;
+  /** The host refused an edit's hold or save. */
+  refuseEdit(frame: Pick<ServerFollowUpRefused, "sessionId" | "editId" | "code" | "message">): void;
+  endEdit(sessionId: string): void;
   /** Retain pills until the new connection reports each authoritative queue. */
   reconnect(supported: boolean, principalKey?: string, deletable?: boolean): void;
   /** Discard a principal's queues and release accepted previews. */
   reset(): void;
+}
+
+/** This client's own text is what the host has: nobody replaced it since. */
+const sameText = (
+  mine: Pick<LocalFollowUp, "textVersion">,
+  theirs: Pick<QueuedFollowUpView, "textVersion">,
+) => (mine.textVersion ?? 0) === (theirs.textVersion ?? 0);
+
+function without<T>(map: Record<string, T>, key: string): Record<string, T> {
+  const { [key]: _gone, ...rest } = map;
+  return rest;
 }
 
 function merge(
@@ -136,14 +191,14 @@ function merge(
 ): PendingFollowUp[] {
   const known = new Set(reported.map((entry) => entry.requestId).filter(Boolean));
   // The host may report only the head of a long text; this client still has
-  // the whole of what it sent.
-  const sent = new Map(local.map((entry) => [entry.requestId, entry.text]));
+  // the whole of what it sent, unless its text was replaced since (#6571).
+  const sent = new Map(local.map((entry) => [entry.requestId, entry]));
   return [
     ...reported.map((entry) => {
-      const whole = entry.requestId ? sent.get(entry.requestId) : undefined;
-      if (whole === undefined) return { ...entry, confirmed: true };
+      const mine = entry.requestId ? sent.get(entry.requestId) : undefined;
+      if (!mine || !sameText(mine, entry)) return { ...entry, confirmed: true };
       const { textTruncated: _shortened, ...rest } = entry;
-      return { ...rest, text: whole, confirmed: true };
+      return { ...rest, text: mine.text, confirmed: true };
     }),
     ...local
       .filter((entry) => !known.has(entry.requestId))
@@ -218,13 +273,41 @@ export function createFollowUpStore() {
       });
     };
 
-    /** The words of a refused deletion, shown until dismissed and announced once. */
-    const refused = (id: string, removal: Removal, reason: string) => {
-      const text = `“${removal.label}” was not deleted. ${reason}`;
-      return {
-        notice: { sessionId: removal.sessionId, id, text },
-        announcement: announce(removal.sessionId, text),
-      };
+    /** The words of a change that was refused, shown until dismissed and announced once. */
+    const refused = (
+      id: string,
+      { sessionId, label }: Pick<Removal, "sessionId" | "label">,
+      reason: string,
+      verb: "deleted" | "changed" = "deleted",
+    ) => {
+      const text = `“${label}” was not ${verb}. ${reason}`;
+      return { notice: { sessionId, id, text }, announcement: announce(sessionId, text) };
+    };
+
+    /** Write one session's edit, or end it. */
+    const putEdit = (
+      sessionId: string,
+      edit: FollowUpEdit | null,
+      more: Partial<FollowUpState> = {},
+    ) =>
+      set((state) => ({
+        edits: edit ? { ...state.edits, [sessionId]: edit } : without(state.edits, sessionId),
+        ...more,
+      }));
+
+    /** What a report says about the session's open edit. */
+    const settleEdit = (frame: ServerSessionQueue) => {
+      const { edits, removing } = get();
+      const edit = edits[frame.sessionId];
+      if (!edit) return;
+      const next = editReported(edit, frame, removing[edit.id] !== undefined);
+      if (next === edit) return;
+      const lost = next?.left && !edit.left ? next.left : undefined;
+      putEdit(
+        frame.sessionId,
+        next,
+        lost ? { announcement: announce(frame.sessionId, `“${edit.label}”: ${lost}`) } : {},
+      );
     };
 
     /**
@@ -261,6 +344,8 @@ export function createFollowUpStore() {
       deletable: false,
       removing: {},
       notice: null,
+      edits: {},
+      waiting: {},
 
       addLocal(sessionId, entry) {
         const state = get();
@@ -313,9 +398,19 @@ export function createFollowUpStore() {
             e.requestId !== frame.started?.requestId,
         );
         releasePreviews(disappeared.filter((e) => !leftIds.has(e.requestId)));
-        const local = before.filter(
-          (entry) => !leftIds.has(entry.requestId) && !disappeared.includes(entry),
-        );
+        // A save made here is this client's own text from now on, whole.
+        const open = state.edits[sessionId];
+        const saved =
+          frame.edited && open?.sent !== undefined && open.editId === frame.edited.editId
+            ? frame.followUps.find((entry) => entry.id === open.id)
+            : undefined;
+        const local = before
+          .filter((entry) => !leftIds.has(entry.requestId) && !disappeared.includes(entry))
+          .map((entry) =>
+            saved?.requestId === entry.requestId
+              ? { ...entry, text: open!.sent!, textVersion: saved.textVersion }
+              : entry,
+          );
         const droppedIds = new Set(
           (frame.dropped ?? []).map((entry) => entry.requestId).filter(Boolean),
         );
@@ -338,21 +433,40 @@ export function createFollowUpStore() {
                     ? "Follow-up deleted"
                     : `Follow-up dropped: ${firstDrop.reason}`,
                 )
-              : undefined;
+              : frame.edited
+                ? announce(sessionId, "Follow-up changed")
+                : undefined;
         write(sessionId, frame.followUps, local, announcement);
+        const since = Date.now();
+        set({
+          waiting: frame.waiting
+            ? {
+                ...state.waiting,
+                [sessionId]: {
+                  id: frame.waiting.id,
+                  since,
+                  until:
+                    since +
+                    Math.min(Math.max(frame.waiting.remainingMs, 0), FOLLOW_UP_EDIT_HOLD_MS),
+                },
+              }
+            : without(state.waiting, sessionId),
+        });
+        settleEdit(frame);
         settleRemovals(frame);
         if (!frame.started) return null;
         const started = frame.started;
+        const own = mine && sameText(mine, started);
         return {
           sessionId,
           turnId: started.turnId,
           ...(started.requestId ? { requestId: started.requestId } : {}),
-          text: mine?.text ?? started.text,
+          text: own ? mine.text : started.text,
           ...(started.source ? { source: started.source } : mine ? { source: mine.source } : {}),
           ...(mine?.attachments?.length ? { attachments: mine.attachments } : {}),
           ...(started.attachmentCount ? { attachmentCount: started.attachmentCount } : {}),
           ...(started.fileCount ? { fileCount: started.fileCount } : {}),
-          ...(!mine && started.textTruncated ? { textTruncated: true } : {}),
+          ...(!own && started.textTruncated ? { textTruncated: true } : {}),
           ...(mine?.files?.length ? { files: mine.files } : {}),
           ...(mine?.thinkingLevel !== undefined ? { thinkingLevel: mine.thinkingLevel } : {}),
         };
@@ -363,6 +477,9 @@ export function createFollowUpStore() {
         for (const [sessionId, entries] of Object.entries(state.local)) {
           const mine = entries.find((entry) => entry.requestId === requestId);
           if (!mine) continue;
+          // The host may hold it with a text written somewhere else since (#6571).
+          const theirs = state.reported[sessionId]?.find((entry) => entry.requestId === requestId);
+          const changed = theirs && !sameText(mine, theirs) ? theirs : undefined;
           write(
             sessionId,
             state.reported[sessionId] ?? [],
@@ -372,7 +489,8 @@ export function createFollowUpStore() {
           return {
             sessionId,
             requestId,
-            text: mine.text,
+            text: changed ? changed.text : mine.text,
+            ...(changed?.textTruncated ? { textTruncated: true } : {}),
             source: mine.source,
             ...(mine.attachments?.length ? { attachments: mine.attachments } : {}),
             ...(mine.files?.length ? { files: mine.files } : {}),
@@ -420,6 +538,90 @@ export function createFollowUpStore() {
         set({ notice: null });
       },
 
+      beginEdit(sessionId, id, label) {
+        const { deletable, removing, pending, edits } = get();
+        const entry = pending[sessionId]?.find((e) => e.id === id && e.confirmed);
+        const open = edits[sessionId];
+        if (!deletable || !entry?.editable || removing[id] || (open && editDirty(open)))
+          return null;
+        const edit = openEdit(entry, label);
+        putEdit(sessionId, edit, { notice: null });
+        return edit;
+      },
+
+      editDraft(sessionId, text) {
+        const edit = get().edits[sessionId];
+        if (edit?.state !== "editing") return;
+        const { problem: _answered, ...rest } = edit;
+        putEdit(sessionId, { ...rest, draft: text });
+      },
+
+      savingEdit(sessionId) {
+        const edit = get().edits[sessionId];
+        if (!edit || edit.state !== "editing" || edit.left) return;
+        const { problem: _answered, ...rest } = edit;
+        putEdit(sessionId, { ...rest, state: "saving", sent: edit.draft });
+      },
+
+      editProblem(sessionId, problem) {
+        const edit = get().edits[sessionId];
+        if (!edit || edit.left) return;
+        putEdit(
+          sessionId,
+          { ...edit, state: "editing", problem },
+          { announcement: announce(sessionId, problem) },
+        );
+      },
+
+      editAsked(sessionId) {
+        const edit = get().edits[sessionId];
+        if (edit && edit.state !== "editing") putEdit(sessionId, { ...edit, lost: "asked" });
+      },
+
+      editText(frame) {
+        const edit = get().edits[frame.sessionId];
+        if (!edit || edit.editId !== frame.editId || edit.left) return;
+        const next = editTextArrived(edit, frame);
+        if (next === edit) return;
+        const said = next?.changed
+          ? "Its text was changed somewhere else in the meantime."
+          : next?.problem;
+        putEdit(
+          frame.sessionId,
+          next,
+          said ? { announcement: announce(frame.sessionId, said) } : {},
+        );
+      },
+
+      refuseEdit({ sessionId, editId, code, message }) {
+        const edit = get().edits[sessionId];
+        if (!edit || edit.editId !== editId || edit.left) return;
+        if (code === "empty" || code === "too_long" || code === "queue_full") {
+          get().editProblem(sessionId, message);
+          return;
+        }
+        // The new text is on its way; what is typed stays (`editText`).
+        if (code === "changed") {
+          putEdit(sessionId, { ...edit, state: edit.state === "opening" ? "opening" : "editing" });
+          return;
+        }
+        if (editDirty(edit)) {
+          const next = leftBehind(edit, message);
+          putEdit(sessionId, next, {
+            announcement: announce(sessionId, `“${edit.label}”: ${next.left}`),
+          });
+        } else
+          putEdit(
+            sessionId,
+            null,
+            refused(edit.id, { sessionId, label: edit.label }, message, "changed"),
+          );
+      },
+
+      endEdit(sessionId) {
+        if (get().edits[sessionId]) putEdit(sessionId, null);
+      },
+
       reconnect(supported, principalKey, deletable = false) {
         if (!supported || (principalSeen && principalKey !== principal)) get().reset();
         principal = principalKey;
@@ -431,6 +633,12 @@ export function createFollowUpStore() {
           deletable,
           removing: Object.fromEntries(
             Object.entries(state.removing).map(([id, entry]) => [id, { ...entry, lost: true }]),
+          ),
+          edits: Object.fromEntries(
+            Object.entries(state.edits).map(([id, edit]) => [
+              id,
+              edit.state === "editing" ? edit : { ...edit, lost: "ask" as const },
+            ]),
           ),
         }));
       },
@@ -456,6 +664,8 @@ export function createFollowUpStore() {
           announcement: null,
           removing: {},
           notice: null,
+          edits: {},
+          waiting: {},
         });
       },
     };

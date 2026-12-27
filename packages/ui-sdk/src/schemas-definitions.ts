@@ -143,6 +143,7 @@ import type {
   ServerToolResolution,
   ServerSessionQueue,
   ServerFollowUpRefused,
+  ServerFollowUpText,
   QueuedFollowUpView,
   ClientHello,
   QueueAddRequest,
@@ -227,6 +228,9 @@ import type {
   ClientAskUserResponse,
   ClientCancelRequest,
   ClientFollowUpWithdraw,
+  ClientFollowUpHold,
+  ClientFollowUpRelease,
+  ClientFollowUpReplace,
   ClientChatMessage,
   ClientEnvironment,
   ClientLocationError,
@@ -807,6 +811,39 @@ export const clientFollowUpWithdrawSchema = /* @__PURE__ */ lazySchema(() =>
     followUpId: id,
   }),
 ) satisfies z.ZodType<ClientFollowUpWithdraw>;
+
+const textVersion = /* @__PURE__ */ lazySchema(() => z.number().int().min(0));
+
+export const clientFollowUpHoldSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    type: z.literal("follow_up_hold"),
+    sessionId: id,
+    followUpId: id,
+    editId: id,
+    textVersion: textVersion.optional(),
+  }),
+) satisfies z.ZodType<ClientFollowUpHold>;
+
+export const clientFollowUpReleaseSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    type: z.literal("follow_up_release"),
+    sessionId: id,
+    followUpId: id,
+    editId: id,
+  }),
+) satisfies z.ZodType<ClientFollowUpRelease>;
+
+export const clientFollowUpReplaceSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    type: z.literal("follow_up_replace"),
+    sessionId: id,
+    followUpId: id,
+    editId: id,
+    textVersion,
+    // Its length is the host's to refuse, with a reason the editor can show.
+    text: z.string(),
+  }),
+) satisfies z.ZodType<ClientFollowUpReplace>;
 
 export const clientSessionResumeSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
@@ -1815,6 +1852,9 @@ export const clientMessageSchema = /* @__PURE__ */ lazySchema(() =>
     clientToolDenialSchema,
     clientCancelSchema,
     clientFollowUpWithdrawSchema,
+    clientFollowUpHoldSchema,
+    clientFollowUpReleaseSchema,
+    clientFollowUpReplaceSchema,
     clientSessionResumeSchema,
     clientApprovalResendSchema,
     clientNetworkRulePrepareSchema,
@@ -1875,6 +1915,9 @@ const clientFrameSchemas: Record<ClientMessage["type"], z.ZodType<ClientMessage>
   tool_denial: clientToolDenialSchema,
   cancel: clientCancelSchema,
   follow_up_withdraw: clientFollowUpWithdrawSchema,
+  follow_up_hold: clientFollowUpHoldSchema,
+  follow_up_release: clientFollowUpReleaseSchema,
+  follow_up_replace: clientFollowUpReplaceSchema,
   session_resume: clientSessionResumeSchema,
   approval_resend: clientApprovalResendSchema,
   network_rule_prepare: clientNetworkRulePrepareSchema,
@@ -3865,6 +3908,8 @@ export const queuedFollowUpViewSchema = /* @__PURE__ */ lazySchema(() =>
     queuedAt: z.number(),
     // A label is decoration: a bad one is dropped, never the report.
     label: z.string().min(1).max(PILL_LABEL_MAX_CHARS).optional().catch(undefined),
+    textVersion: textVersion.optional(),
+    editable: z.literal(true).optional().catch(undefined),
   }),
 ) satisfies z.ZodType<QueuedFollowUpView>;
 
@@ -3881,6 +3926,8 @@ export const serverSessionQueueSchema = /* @__PURE__ */ lazySchema(() =>
       .array(z.looseObject({ id, requestId: id.optional(), reason: z.string().max(500) }))
       .max(MAX_QUEUE_VIEW_ENTRIES)
       .optional(),
+    edited: z.looseObject({ id, editId: id }).optional(),
+    waiting: z.looseObject({ id, remainingMs: z.number() }).optional(),
   }),
 ) satisfies z.ZodType<ServerSessionQueue>;
 
@@ -3889,11 +3936,31 @@ export const serverFollowUpRefusedSchema = /* @__PURE__ */ lazySchema(() =>
     type: z.literal("follow_up_refused"),
     sessionId: id,
     followUpId: id,
-    action: z.literal("withdraw"),
-    code: z.enum(["started", "not_pending"]),
+    action: z.enum(["withdraw", "hold", "replace"]),
+    editId: id.optional(),
+    code: z.enum([
+      "started",
+      "not_pending",
+      "not_editable",
+      "changed",
+      "empty",
+      "too_long",
+      "queue_full",
+    ]),
     message: z.string().max(500),
   }),
 ) satisfies z.ZodType<ServerFollowUpRefused>;
+
+export const serverFollowUpTextSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    type: z.literal("follow_up_text"),
+    sessionId: id,
+    followUpId: id,
+    editId: id,
+    text: z.string().max(MAX_PROMPT_CHARS),
+    textVersion,
+  }),
+) satisfies z.ZodType<ServerFollowUpText>;
 
 export const serverChatRetiredSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
@@ -4034,6 +4101,7 @@ export const serverMessageSchema = /* @__PURE__ */ lazySchema(() =>
     serverToolResolutionSchema,
     serverSessionQueueSchema,
     serverFollowUpRefusedSchema,
+    serverFollowUpTextSchema,
     serverSafetyHistorySchema,
     serverSafetyUpdateSchema,
     serverSafetyUnavailableSchema,
@@ -4097,6 +4165,7 @@ const serverFrameSchemas: Record<ServerMessage["type"], z.ZodType<ServerMessage>
   tool_resolution: serverToolResolutionSchema,
   session_queue: serverSessionQueueSchema,
   follow_up_refused: serverFollowUpRefusedSchema,
+  follow_up_text: serverFollowUpTextSchema,
   safety_history: serverSafetyHistorySchema,
   safety_update: serverSafetyUpdateSchema,
   safety_unavailable: serverSafetyUnavailableSchema,
