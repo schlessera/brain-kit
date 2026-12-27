@@ -393,7 +393,7 @@ message, a message joining a start, a start on a known chat, and the local
 exchanges it carries), `cancel` naming a `sessionId`,
 [`follow_up_withdraw`](#changing-a-pending-follow-up-additive-0470-6568) (#6568),
 [`follow_up_hold`, `follow_up_replace` and `follow_up_release`](#editing-a-pending-follow-up-additive-0470-6571)
-(#6571), [`follow_up_move`](#reordering-pending-follow-ups-additive-0470-6569)
+(#6571), [`follow_up_move`](#reordering-pending-follow-ups)
 (#6569), and the source of
 `handoff_prepare` and of `chat_message.handoff`. A chat outside the sender's
 account is answered exactly as an unknown one, and nothing of it is read,
@@ -3398,7 +3398,7 @@ not declare it receives exactly the frames it received before.
   stays in it while its turn is still being routed and billed, and leaves the
   moment the turn reaches the backend. The order is the order they will run:
   the order they were sent in, until one is moved
-  ([#6569](#reordering-pending-follow-ups-additive-0470-6569)).
+  ([#6569](#reordering-pending-follow-ups)).
 - **`started`** is the entry that just became the session's turn, with that
   turn's `turnId`. It is sent before any frame of that turn, so a client can
   place the message in the transcript where it entered the conversation.
@@ -3522,9 +3522,7 @@ A `follow_up_release` is never answered. The hold is kept in memory with the
 queue. Nothing here enters provider history: the agent gets the follow-up's text
 once, when its turn starts.
 
-<a id="reordering-pending-follow-ups-additive-0470-6569"></a>
-
-### Reordering pending follow-ups (additive, 0.47.0, #6569)
+### Reordering pending follow-ups
 
 Behind the same `followUpActions` capability:
 

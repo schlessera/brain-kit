@@ -113,26 +113,23 @@ Why it looks as it does:
 [editing-pending-follow-ups.md](../decisions/editing-pending-follow-ups.md).
 This ships in a minor.
 
-<a id="reordering-pending-follow-ups-additive-0470-6569"></a>
+## Reordering pending follow-ups
 
-## Reordering pending follow-ups (additive, 0.47.0, #6569)
-
-- `@schlessera/brain-ui-sdk/protocol` adds `FollowUpPosition` and
-  `ClientFollowUpMove` (member of `ClientMessage`). `ServerSessionQueue` adds
-  optional `moved`, `ServerFollowUpRefused` the action `move` and optional
-  `moveId`, and `FollowUpRefusalCode` adds `anchor_gone`.
+- `@schlessera/brain-ui-sdk/protocol`: `ClientFollowUpMove` (member of
+  `ClientMessage`) names the new place with a `FollowUpPosition`. A client
+  recognises its own move by the optional `ServerSessionQueue.moved` and, on a
+  refusal with the action `move`, by `ServerFollowUpRefused.moveId`. The
+  `FollowUpRefusalCode` `anchor_gone` answers only a move.
 - `@schlessera/brain-ui-sdk/schemas` exports `clientFollowUpMoveSchema`.
-- `@schlessera/brain-ui-kit`: `PendingFollowUpsProps` adds optional `onMove`, and
-  the type `PendingFollowUpPlace` is exported. Without `onMove` no row can be
-  moved.
-- `@schlessera/brain-ui-react`: the connection adds `moveFollowUp(sessionId,
-  followUpId, to, label)`. The follow-up store adds `moving` and the actions
-  that change it.
+- `@schlessera/brain-ui-kit`: rows can be moved when `PendingFollowUpsProps` has
+  its optional `onMove`, which is told a `PendingFollowUpPlace`.
+- `@schlessera/brain-ui-react`: the connection has `moveFollowUp(sessionId,
+  followUpId, to, label)`. The follow-up store has `moving`, the moves without an
+  answer yet, and the actions that change it.
 
-Wire shape: [wire.md](wire.md#reordering-pending-follow-ups-additive-0470-6569).
+Wire shape: [wire.md](wire.md#reordering-pending-follow-ups).
 Why it looks as it does:
 [reordering-pending-follow-ups.md](../decisions/reordering-pending-follow-ups.md).
-This ships in a minor.
 
 <a id="network-tallies-per-turn-additive-0470-6570"></a>
 

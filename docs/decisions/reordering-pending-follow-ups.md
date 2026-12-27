@@ -79,4 +79,4 @@ use is also where the order is changed. Nothing there is superseded.
 - `PendingFollowUps` (`packages/ui-kit/src/chrome/PendingFollowUps.tsx`) offers no
   handle without `onMove`, so another consumer of the kit changes nothing.
 - The frame, the places and the refusals are in the
-  [wire contract](../integration-contract/wire.md#reordering-pending-follow-ups-additive-0470-6569).
+  [wire contract](../integration-contract/wire.md#reordering-pending-follow-ups).
