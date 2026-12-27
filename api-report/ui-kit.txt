@@ -425,6 +425,11 @@ export "." (./src/index.ts)
   type NetworkApprovalScopeChoice
   type NetworkApprovalState
   type NetworkRecipientRuleView
+  type NetworkTurnAllowed
+  type NetworkTurnOutcome
+  type NetworkTurnSiteRow
+  NetworkTurnSummary
+  type NetworkTurnSummaryProps
   type NotificationAction
   NotificationCard
   type NotificationCardProps
@@ -1650,8 +1655,10 @@ signatures (every public export and the types it is made of)
     export function Disclosure(p: DisclosureProps): import("react").JSX.Element;
   DisclosureProps (packages/ui-kit/src/blocks/Disclosure.tsx)
     export interface DisclosureProps {
-        label?: string;
+        label?: ReactNode;
+        ariaLabel?: string;
         meta?: string;
+        metaTone?: "neutral" | "red";
         icon?: IconName;
         badge?: {
             icon: IconName;
@@ -3888,6 +3895,37 @@ signatures (every public export and the types it is made of)
         state: "refused";
         message: string;
     };
+  NetworkTurnAllowed (packages/ui-kit/src/decisions/NetworkTurnSummary.tsx)
+    export interface NetworkTurnAllowed {
+        session?: number;
+        origin?: number;
+        once?: number;
+        rule?: number;
+        unscoped?: number;
+    }
+  NetworkTurnOutcome (packages/ui-kit/src/decisions/NetworkTurnSummary.tsx)
+    export interface NetworkTurnOutcome {
+        outcome: "denied" | "expired" | "withdrawn" | "unknown";
+        host?: string;
+        count: number;
+    }
+  NetworkTurnSiteRow (packages/ui-kit/src/decisions/NetworkTurnSummary.tsx)
+    export interface NetworkTurnSiteRow extends NetworkTurnAllowed {
+        host: string;
+    }
+  NetworkTurnSummary (packages/ui-kit/src/decisions/NetworkTurnSummary.tsx)
+    export function NetworkTurnSummary(p: NetworkTurnSummaryProps): import("react").JSX.Element;
+  NetworkTurnSummaryProps (packages/ui-kit/src/decisions/NetworkTurnSummary.tsx)
+    export interface NetworkTurnSummaryProps {
+        sites: readonly NetworkTurnSiteRow[];
+        unreported?: NetworkTurnAllowed;
+        sitesFull?: boolean;
+        exceptions: readonly NetworkTurnOutcome[];
+        incomplete?: boolean;
+        turnReported?: boolean;
+        open: boolean;
+        onOpenChange: (open: boolean) => void;
+    }
   NotificationAction (packages/ui-kit/src/decisions/NotificationCard.tsx)
     export interface NotificationAction {
         label: string;

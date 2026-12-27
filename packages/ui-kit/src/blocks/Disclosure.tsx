@@ -39,9 +39,13 @@ import { accent, color, font } from "../var-tokens.js";
  * the `Accordion` story demonstrates.
  */
 export interface DisclosureProps {
-  /** Says what is hidden and how much of it. */
-  label?: string;
+  /** Says what is hidden and how much of it. Cut with an ellipsis when it does not fit; `meta` never is. */
+  label?: ReactNode;
+  /** The row's accessible name, when the drawn label shortens it by width. */
+  ariaLabel?: string;
   meta?: string;
+  /** `red`: the meta states an outcome a reader has to notice. The words still carry it. */
+  metaTone?: "neutral" | "red";
   icon?: IconName;
   /** A compact accessible cue kept outside the truncating label. */
   badge?: { icon: IconName; label: string };
@@ -101,6 +105,7 @@ export function Disclosure(p: DisclosureProps) {
       <div
         style={summary}
         className="bk-control"
+        aria-label={p.ariaLabel}
         // The body unmounts when closed, so `aria-controls` names it only
         // while it exists.
         {...expansion.roleButtonProps({ bodyMounted: open })}
@@ -129,7 +134,9 @@ export function Disclosure(p: DisclosureProps) {
             <span className="bk-sr-only">{`, ${p.badge.label}`}</span>
           </span>
         )}
-        {p.meta ? <span style={{ flex: "none", color: accent.neutral.ink }}>{p.meta}</span> : null}
+        {p.meta ? (
+          <span style={{ flex: "none", color: accent[p.metaTone ?? "neutral"].ink }}>{p.meta}</span>
+        ) : null}
         <Icon icon={open ? "collapse" : "next"} size={13} color={accent.neutral.ink} />
       </div>
       {open ? (

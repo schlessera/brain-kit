@@ -26,6 +26,7 @@ import * as trendChart from "../../stories/blocks/TrendChart.stories.js";
 import * as approvalCard from "../../stories/decisions/ApprovalCard.stories.js";
 import * as conditionalForm from "../../stories/decisions/AskUserFormCard.stories.js";
 import * as rankedQuestion from "../../stories/decisions/AskUserRankCard.stories.js";
+import * as networkTurn from "../../stories/decisions/NetworkTurnSummary.stories.js";
 import * as questionAndMask from "../../stories/decisions/QuestionAndMask.stories.js";
 import * as barList from "../../stories/evidence/BarList.stories.js";
 import * as traceSteps from "../../stories/evidence/TraceSteps.stories.js";
@@ -487,4 +488,12 @@ const TOOL_RESULT_CUT: SubjectMatrixRow[] = [
   [toolResultCut.EveryState, "tool-result-cut-states-phone", 320, 760],
 ];
 
-registerTallSubjects([...GITHUB, ...TOOL_RESULT_CUT]);
+/* One turn's network use (#6570): every closed wording, and the open list with everything in it. */
+const NETWORK_TURN: SubjectMatrixRow[] = [
+  [networkTurn.Wordings, "network-turn-wordings", 760, 780],
+  [networkTurn.WordingsNarrow, "network-turn-wordings-phone", 320, 780],
+  [networkTurn.OneDeniedOpen, "network-turn-open", 760, 300],
+  [networkTurn.SeveralOutcomesOpenNarrow, "network-turn-open-phone", 320, 580],
+];
+
+registerTallSubjects([...GITHUB, ...TOOL_RESULT_CUT, ...NETWORK_TURN]);
