@@ -29,8 +29,8 @@ export function supportsSessionRecovery(host: Pick<WsHost, "catalog">): boolean 
   );
 }
 
-/** Each coordinator's newest acceptance per session: only its outcome orders the session. */
-const latestAcceptance = new WeakMap<object, Map<string, number>>();
+/** Each coordinator's newest acceptance per session, while it is written: only its outcome orders the session. */
+const latestAcceptance = new WeakMap<object, Map<string, { revision?: number }>>();
 
 /**
  * Record that the host accepted a request for a known session, and return
@@ -47,9 +47,9 @@ export function acceptRequest(
   backendId: string | null,
 ): number | undefined {
   if (!host.catalog.acceptWork) return undefined;
-  const latest = latestAcceptance.get(host.coordinator) ?? new Map<string, number>();
+  const latest = latestAcceptance.get(host.coordinator) ?? new Map<string, { revision?: number }>();
   latestAcceptance.set(host.coordinator, latest);
-  const mine = (latest.get(sessionId) ?? 0) + 1;
+  const mine: { revision?: number } = {};
   latest.set(sessionId, mine);
   const revision = host.catalog.acceptWork(sessionId, requestId ?? null, backendId, (stored) => {
     if (latest.get(sessionId) !== mine) return;
@@ -60,6 +60,7 @@ export function acceptRequest(
     host.coordinator.setSessionOrdered(sessionId, false);
     return undefined;
   }
+  mine.revision = revision;
   return revision;
 }
 
@@ -76,8 +77,8 @@ export function acceptRequest(
  * which was accepted last: a newer one may have been dropped for its sender's
  * revocation, and its lost outcome stays what recovery answers for. The same
  * holds for one the catalog could not record: the session stays unordered, also
- * when an acceptance still being written succeeds. That one is not the last any
- * more, so only a later one orders the session.
+ * when the first request's own acceptance is still being written and succeeds.
+ * That one is not the last any more, so only a later one orders the session.
  *
  * The change is made and reported by now, so a failed read costs only this
  * session's ordering evidence, until its next acceptance is recorded.
@@ -87,18 +88,19 @@ export function acceptQueueEnd(
   sessionId: string,
   revision: number | undefined,
 ): void {
+  const leaveUnordered = () => {
+    const latest = latestAcceptance.get(host.coordinator);
+    if (revision !== undefined && latest?.get(sessionId)?.revision === revision)
+      latest.delete(sessionId);
+    host.coordinator.setSessionOrdered(sessionId, false);
+  };
   try {
-    if (host.coordinator.unorderedSessions.has(sessionId)) {
-      const latest = latestAcceptance.get(host.coordinator);
-      const writing = latest?.get(sessionId);
-      if (writing !== undefined) latest!.set(sessionId, writing + 1);
-      return;
-    }
+    if (host.coordinator.unorderedSessions.has(sessionId)) return leaveUnordered();
     if (revision === undefined || host.catalog.latestWork?.(sessionId)?.revision !== revision)
       return;
     acceptLastHeld(host, sessionId);
   } catch (error) {
-    host.coordinator.setSessionOrdered(sessionId, false);
+    leaveUnordered();
     host.log.emit({
       severityText: "WARN",
       body: "the chat's latest request is unknown after its queue was changed; its catalog could not be read",

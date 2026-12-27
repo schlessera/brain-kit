@@ -541,6 +541,32 @@ async function voyage() {
   return { w, sid, oars, queue, slot, withdraw, move };
 }
 
+/** Hold the outcome of the next acceptance's write. The result lets it in. */
+function holdWrite({ host }: ReturnType<typeof world>) {
+  const { catalog } = host;
+  const write = catalog.acceptWork!;
+  let written: (() => void) | undefined;
+  catalog.acceptWork = (session, request, backend, settled) => {
+    catalog.acceptWork = write;
+    return write(session, request, backend, (stored) => (written = () => settled?.(stored)));
+  };
+  return async () => {
+    await until(() => written !== undefined);
+    written!();
+  };
+}
+
+/** Queue a request whose acceptance the catalog cannot record. */
+async function queueUnrecorded(
+  { w, sid, queue }: Awaited<ReturnType<typeof voyage>>,
+  requestId: string,
+) {
+  w.db.exec("ALTER TABLE session_work RENAME TO session_work_offline");
+  await queue(requestId);
+  await until(() => w.host.coordinator.unorderedSessions.has(sid));
+  w.db.exec("ALTER TABLE session_work_offline RENAME TO session_work");
+}
+
 describe("a pending follow-up deleted before it ran (#6568)", () => {
   test("the running turn is the latest request again, and then its own outcome is", async () => {
     const { w, sid, oars, queue, withdraw } = await voyage();
@@ -643,6 +669,20 @@ describe("a pending follow-up deleted before it ran (#6568)", () => {
 
     await withdraw("req-sirens");
     expect(await w.recover(sid)).toEqual(lost);
+  });
+
+  test("deleting an older one that was never recorded leaves the latest to the write under way", async () => {
+    const v = await voyage();
+    const { w, sid, queue, withdraw } = v;
+    await queueUnrecorded(v, "req-sirens");
+    const write = holdWrite(w);
+    await queue("req-scylla");
+    await withdraw("req-sirens");
+    await write();
+    expect((await w.recover(sid)).latest).toMatchObject({
+      requestId: "req-scylla",
+      state: "queued",
+    });
   });
 
   test("a catalog that cannot be read costs the latest request, not the deletion", async () => {
@@ -786,21 +826,13 @@ describe("a pending follow-up moved to another place in the queue (#6569)", () =
   });
 
   test("one that now runs last and was never recorded keeps the latest unknown, whatever is written after the move", async () => {
-    const { w, sid, oars, queue, slot, move } = await voyage();
-    w.db.exec("ALTER TABLE session_work RENAME TO session_work_offline");
-    await queue("req-sirens");
-    await until(() => w.host.coordinator.unorderedSessions.has(sid));
-    w.db.exec("ALTER TABLE session_work_offline RENAME TO session_work");
-    const { catalog } = w.host;
-    const write = catalog.acceptWork!;
-    let written: (() => void) | undefined;
-    catalog.acceptWork = (session, request, backend, settled) =>
-      write(session, request, backend, (stored) => (written = () => settled?.(stored)));
+    const v = await voyage();
+    const { w, sid, oars, queue, slot, move } = v;
+    await queueUnrecorded(v, "req-sirens");
+    const write = holdWrite(w);
     await queue("req-scylla");
     await move("req-scylla", "first");
-    await until(() => written !== undefined);
-    written!();
-    catalog.acceptWork = write;
+    await write();
     expect(slot().queue.map((entry) => entry.requestId)).toEqual(["req-scylla", "req-sirens"]);
     const unknown = { requestId: null, turnId: null, state: "unknown", outcome: null };
     expect((await w.recover(sid)).latest).toMatchObject(unknown);
@@ -823,6 +855,7 @@ describe("a pending follow-up moved to another place in the queue (#6569)", () =
   test("a catalog that cannot be read costs the latest request, not the move", async () => {
     const { w, sid, queue, slot, move } = await voyage();
     await queue("req-sirens");
+    const write = holdWrite(w);
     await queue("req-scylla");
     const read = w.host.catalog.getStoredBackendId;
     w.host.catalog.getStoredBackendId = () => {
@@ -831,6 +864,8 @@ describe("a pending follow-up moved to another place in the queue (#6569)", () =
     await move("req-sirens", "last");
     w.host.catalog.getStoredBackendId = read;
     expect(slot().queue.map((entry) => entry.requestId)).toEqual(["req-scylla", "req-sirens"]);
+    expect((await w.recover(sid)).latest).toMatchObject({ requestId: null, state: "unknown" });
+    await write();
     expect((await w.recover(sid)).latest).toMatchObject({ requestId: null, state: "unknown" });
   });
 });
