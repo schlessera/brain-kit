@@ -8,6 +8,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import { createStaticBackendRegistry } from "../src/agent/backend";
+import { createActivityStore } from "../src/activity/store";
+import { createActivityStream } from "../src/activity/stream";
 import { createUiDb } from "../src/db/client";
 import type { WSContext } from "../src/ws/clients";
 import { createWsHandlers } from "../src/ws/connection";
@@ -29,7 +31,7 @@ afterEach(() => {
 });
 
 /** Every turn names the session and then waits until the test finishes it. */
-function setup() {
+function setup({ activity = false } = {}) {
   const db = createUiDb(":memory:");
   const finishers: Array<() => void> = [];
   const prompts: string[] = [];
@@ -52,9 +54,11 @@ function setup() {
       });
     },
   });
+  const store = createActivityStore(db);
   const host = new WsHost({
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
+    ...(activity ? { activity: { store, stream: createActivityStream(store) } } : {}),
   });
   cleanup = () => {
     for (const finish of finishers) finish();
@@ -560,6 +564,34 @@ describe("follow_up_withdraw", () => {
     expect(settled).toEqual(["released"]);
     expect(queuedBytes(turn), "its bytes no longer count against the session").toBe(0);
     expect(leases()).toBe(before);
+  });
+
+  test("nothing keeps deleted messages in memory while the turn they waited for runs", async () => {
+    const s = setup({ activity: true });
+    const client = await s.connect(ACTIONS);
+    await s.busy(client);
+    const turn = s.host.coordinator.bySession.get(SESSION)!;
+    const sent = 10;
+    const kept: WeakRef<object>[] = [];
+    for (let i = 0; i < sent; i += 1) {
+      client.send({
+        type: "chat_message",
+        text: `Oar ${i}`,
+        attachments: [{ mediaType: "image/png", data: "aXRoYWNh" }],
+        sessionId: SESSION,
+        requestId: `req-oar-${i}`,
+      });
+      await until(() => turn.queue.length === 1);
+      kept.push(new WeakRef(turn.queue[0]!));
+      await withdraw(client, turn.queue[0]!.followUpId!);
+    }
+    // The collector may take a word on the stack for a reference, so a stray
+    // one may stay; a reference the host keeps holds every one of them.
+    await until(() => {
+      Bun.gc(true);
+      return kept.filter((entry) => entry.deref()).length <= 2;
+    });
+    expect(s.host.coordinator.bySession.get(SESSION), "its turn still runs").toBe(turn);
   });
 
   test("a full queue takes another message once one is deleted", async () => {
