@@ -8,11 +8,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import { createStaticBackendRegistry } from "../src/agent/backend";
+import { createActivityStore } from "../src/activity/store";
+import { createActivityStream } from "../src/activity/stream";
 import { createUiDb } from "../src/db/client";
 import type { WSContext } from "../src/ws/clients";
 import { createWsHandlers } from "../src/ws/connection";
 import { WsHost } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
+import { queuedBytes } from "../src/ws/turns";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
@@ -28,7 +31,7 @@ afterEach(() => {
 });
 
 /** Every turn names the session and then waits until the test finishes it. */
-function setup() {
+function setup({ activity = false } = {}) {
   const db = createUiDb(":memory:");
   const finishers: Array<() => void> = [];
   const prompts: string[] = [];
@@ -51,9 +54,11 @@ function setup() {
       });
     },
   });
+  const store = createActivityStore(db);
   const host = new WsHost({
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
+    ...(activity ? { activity: { store, stream: createActivityStream(store) } } : {}),
   });
   cleanup = () => {
     for (const finish of finishers) finish();
@@ -386,5 +391,265 @@ describe("session_queue", () => {
     ]);
     expect(s.host.coordinator.sessionsWithFollowUps()).toEqual([SESSION]);
     s.host.coordinator.unregisterTurn(slot);
+  });
+});
+
+describe("follow_up_withdraw", () => {
+  const ACTIONS = { followUpQueue: true, followUpActions: true };
+  const WINDS = ["req-winds", "Ask Aeolus about the winds"] as const;
+  const BAG = ["req-bag", "Keep the bag of winds shut"] as const;
+  const CYCLOPES = ["req-cyclopes", "Steer clear of the Cyclopes"] as const;
+
+  type Client = Awaited<ReturnType<ReturnType<typeof setup>["connect"]>>;
+
+  /** A running turn with `messages` pending behind it, sent and seen by `client`. */
+  async function pending(client: Client, messages: readonly (readonly [string, string])[]) {
+    for (const [requestId, text] of messages)
+      client.send({ type: "chat_message", text, sessionId: SESSION, requestId });
+    await until(() => client.frames("session_queue").at(-1)?.followUps.length === messages.length);
+  }
+  const idOf = (client: Client, requestId: string): string =>
+    client
+      .frames("session_queue")
+      .flatMap((frame) => [...frame.followUps, ...(frame.dropped ?? [])])
+      .find((entry) => entry.requestId === requestId).id;
+  const answers = (client: Client) =>
+    client.frames("session_queue").length + client.frames("follow_up_refused").length;
+  /** Ask, and wait for the host's answer. */
+  async function withdraw(client: Client, followUpId: string, sessionId = SESSION) {
+    const before = answers(client);
+    client.send({ type: "follow_up_withdraw", sessionId, followUpId });
+    await until(() => answers(client) > before);
+  }
+
+  test("the middle of three leaves every client's list, and the other two run in order", async () => {
+    const s = setup();
+    const phone = await s.connect(ACTIONS);
+    const desk = await s.connect(ACTIONS);
+    await s.busy(phone);
+    await pending(phone, [WINDS, BAG, CYCLOPES]);
+    const id = idOf(desk, "req-bag");
+
+    await withdraw(desk, id);
+    for (const client of [phone, desk]) {
+      const report = client.frames("session_queue").at(-1);
+      expect(ids(report)).toEqual(["req-winds", "req-cyclopes"]);
+      expect(report.dropped).toEqual([{ id, requestId: "req-bag", reason: "withdrawn" }]);
+      expect(client.frames("follow_up_refused")).toEqual([]);
+    }
+
+    // Both reload: new connections that ask for the chat again.
+    for (let reload = 0; reload < 2; reload += 1) {
+      const client = await s.connect(ACTIONS);
+      client.send({ type: "session_resume", sessionId: SESSION });
+      await until(() => client.frames("session_queue").length === 1);
+      expect(ids(client.frames("session_queue")[0])).toEqual(["req-winds", "req-cyclopes"]);
+    }
+
+    s.finishCurrent();
+    await until(() => s.prompts.length === 2);
+    s.finishCurrent();
+    await until(() => s.prompts.length === 3);
+    s.finishCurrent();
+    await until(() => !s.host.coordinator.bySession.has(SESSION));
+    expect(s.prompts).toEqual(["Chart the way home", WINDS[1], CYCLOPES[1]]);
+    expect(
+      phone.all().filter((f) => f.type === "session_info" && f.requestId === "req-bag"),
+      "nothing of it reaches the chat",
+    ).toEqual([]);
+  });
+
+  test("the only pending one can be deleted, and a reload or a resume does not bring it back", async () => {
+    const s = setup();
+    const client = await s.connect(ACTIONS);
+    await s.busy(client);
+    await pending(client, [WINDS]);
+    await withdraw(client, idOf(client, "req-winds"));
+    expect(client.frames("session_queue").at(-1).followUps).toEqual([]);
+
+    const reloaded = await s.connect(ACTIONS);
+    expect(reloaded.frames("session_queue")).toEqual([]);
+    reloaded.send({ type: "session_resume", sessionId: SESSION });
+    await until(() => reloaded.frames("session_queue").length === 1);
+    expect(reloaded.frames("session_queue")[0].followUps).toEqual([]);
+
+    s.finishCurrent();
+    await until(() => !s.host.coordinator.bySession.has(SESSION));
+    expect(s.prompts).toEqual(["Chart the way home"]);
+  });
+
+  test("a delete that arrives before the entry is taken wins, though its turn just ended", async () => {
+    const s = setup();
+    const client = await s.connect(ACTIONS);
+    await s.busy(client);
+    await pending(client, [WINDS, BAG]);
+    s.finishCurrent();
+    await withdraw(client, idOf(client, "req-winds"));
+    expect(client.frames("follow_up_refused")).toEqual([]);
+    await until(() => s.prompts.length === 2);
+    expect(s.prompts[1], "the next one runs instead").toBe(BAG[1]);
+  });
+
+  test("a delete that arrives once the entry is taken is refused, and it runs exactly once", async () => {
+    const s = setup();
+    const client = await s.connect(ACTIONS);
+    await s.busy(client);
+    await pending(client, [WINDS]);
+    const id = idOf(client, "req-winds");
+    const turn = s.host.coordinator.bySession.get(SESSION)!;
+    const replay = s.host.failureReplay;
+    const begin = replay.begin.bind(replay);
+    let start!: () => void;
+    const held = new Promise<void>((resolve) => (start = resolve));
+    replay.begin = async (...args) => {
+      await held;
+      return begin(...args);
+    };
+    s.finishCurrent();
+    await until(() => turn.handingOver?.followUpId === id);
+
+    const refusal = {
+      type: "follow_up_refused",
+      sessionId: SESSION,
+      followUpId: id,
+      action: "withdraw",
+      code: "started",
+      message: "Its turn has already started.",
+    };
+    await withdraw(client, id);
+    expect(client.frames("follow_up_refused")).toEqual([refusal]);
+    expect(turn.handingOver?.followUpId, "asked while its turn was being prepared").toBe(id);
+    start();
+    await until(() => s.prompts.length === 2);
+    await withdraw(client, id);
+    expect(client.frames("follow_up_refused"), "nor once it runs").toEqual([refusal, refusal]);
+    expect(parseServerMessage(JSON.stringify(refusal)).ok).toBe(true);
+    s.finishCurrent();
+    await until(() => !s.host.coordinator.bySession.has(SESSION));
+    await withdraw(client, id);
+    expect(client.frames("follow_up_refused").at(-1), "nor after its turn").toEqual(refusal);
+    expect(s.prompts).toEqual(["Chart the way home", WINDS[1]]);
+    expect(
+      client.frames("session_queue").flatMap((f) => f.dropped ?? []),
+      "it was never reported as dropped",
+    ).toEqual([]);
+  });
+
+  test("everything the entry held is released", async () => {
+    const s = setup();
+    const client = await s.connect(ACTIONS);
+    await s.busy(client);
+    const turn = s.host.coordinator.bySession.get(SESSION)!;
+    // One login holds one context, however many leases are taken on it.
+    const leases = () =>
+      [...s.host.coordinator.authorizationRegistry.values()].reduce((sum, held) => sum + held, 0);
+    const before = leases();
+    const settled: unknown[] = [];
+    client.send({
+      type: "chat_message",
+      text: WINDS[1],
+      attachments: [{ mediaType: "image/png", data: "aXRoYWNh" }],
+      sessionId: SESSION,
+      requestId: "req-winds",
+    });
+    await until(() => turn.queue.length === 1);
+    expect(queuedBytes(turn)).toBeGreaterThan(0);
+    expect(leases()).toBe(before + 1);
+    const release = turn.queue[0]!.releaseAuthorization;
+    turn.queue[0]!.releaseAuthorization = () => {
+      settled.push("released");
+      release();
+    };
+    await withdraw(client, turn.queue[0]!.followUpId!);
+    expect(settled).toEqual(["released"]);
+    expect(queuedBytes(turn), "its bytes no longer count against the session").toBe(0);
+    expect(leases()).toBe(before);
+  });
+
+  test("nothing keeps deleted messages in memory while the turn they waited for runs", async () => {
+    const s = setup({ activity: true });
+    const client = await s.connect(ACTIONS);
+    await s.busy(client);
+    const turn = s.host.coordinator.bySession.get(SESSION)!;
+    const sent = 10;
+    const kept: WeakRef<object>[] = [];
+    for (let i = 0; i < sent; i += 1) {
+      client.send({
+        type: "chat_message",
+        text: `Oar ${i}`,
+        attachments: [{ mediaType: "image/png", data: "aXRoYWNh" }],
+        sessionId: SESSION,
+        requestId: `req-oar-${i}`,
+      });
+      await until(() => turn.queue.length === 1);
+      kept.push(new WeakRef(turn.queue[0]!));
+      await withdraw(client, turn.queue[0]!.followUpId!);
+    }
+    // The collector may take a word on the stack for a reference, so a stray
+    // one may stay; a reference the host keeps holds every one of them.
+    await until(() => {
+      Bun.gc(true);
+      return kept.filter((entry) => entry.deref()).length <= 2;
+    });
+    expect(s.host.coordinator.bySession.get(SESSION), "its turn still runs").toBe(turn);
+  });
+
+  test("a full queue takes another message once one is deleted", async () => {
+    const s = setup();
+    const client = await s.connect(ACTIONS);
+    await s.busy(client);
+    await pending(
+      client,
+      Array.from({ length: 50 }, (_, i) => [`req-${i}`, `Oar ${i}`] as const),
+    );
+    const extra = { type: "chat_message", text: "One more oar", sessionId: SESSION };
+    client.send({ ...extra, requestId: "req-refused" });
+    await until(() => client.frames("error").length === 1);
+    expect(client.frames("error")[0].code).toBe("SESSION_QUEUE_FULL");
+    await withdraw(client, idOf(client, "req-7"));
+    client.send({ ...extra, requestId: "req-taken" });
+    await until(
+      () => client.frames("session_queue").at(-1).followUps.at(-1).requestId === "req-taken",
+    );
+    expect(client.frames("session_queue").at(-1).followUps).toHaveLength(50);
+    expect(client.frames("error")).toHaveLength(1);
+  });
+
+  test("a connection that did not declare the capability changes nothing", async () => {
+    const s = setup();
+    const client = await s.connect(ACTIONS);
+    const old = await s.connect({ followUpQueue: true });
+    await s.busy(client);
+    await pending(client, [WINDS]);
+    const before = old.all().length;
+    old.send({
+      type: "follow_up_withdraw",
+      sessionId: SESSION,
+      followUpId: idOf(client, "req-winds"),
+    });
+    await settle();
+    expect(old.all().length, "no answer it could not read").toBe(before);
+    expect(s.host.coordinator.bySession.get(SESSION)!.queue).toHaveLength(1);
+  });
+
+  test("a follow-up that is not waiting in that session is refused", async () => {
+    const s = setup();
+    const client = await s.connect(ACTIONS);
+    const watching = await s.connect(ACTIONS);
+    await s.busy(client);
+    await pending(client, [WINDS]);
+    const id = idOf(client, "req-winds");
+    await withdraw(client, "no-such-follow-up");
+    await withdraw(client, id, "another-voyage");
+    await withdraw(client, id);
+    await withdraw(client, id);
+    expect(
+      client.frames("follow_up_refused").map((f) => [f.sessionId, f.followUpId, f.code]),
+    ).toEqual([
+      [SESSION, "no-such-follow-up", "not_pending"],
+      ["another-voyage", id, "not_pending"],
+      [SESSION, id, "not_pending"],
+    ]);
+    expect(watching.frames("follow_up_refused"), "only the asker is told").toEqual([]);
   });
 });

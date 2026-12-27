@@ -11,6 +11,11 @@ export interface IconButtonProps {
   tone?: "mute" | "danger" | "overlay";
   size?: "md" | "sm";
   disabled?: boolean;
+  /**
+   * Its press is under way: it keeps its name and its focus, says
+   * `aria-disabled`, and ignores further presses. `disabled` would drop focus.
+   */
+  busy?: boolean;
   expanded?: boolean;
   haspopup?: "menu" | "dialog";
   controls?: string;
@@ -39,6 +44,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
     tone = "mute",
     size = "md",
     disabled,
+    busy,
     expanded,
     haspopup,
     controls,
@@ -65,11 +71,12 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
       aria-label={name}
       title={name}
       disabled={disabled}
+      aria-disabled={busy || undefined}
       aria-expanded={expanded}
       aria-haspopup={haspopup}
       aria-controls={controls}
       tabIndex={tabIndex}
-      onClick={onClick}
+      onClick={busy ? undefined : onClick}
       style={style}
     >
       <span className="bk-icon-btn-glyph" aria-hidden="true">

@@ -767,14 +767,18 @@ describe("slot setup", () => {
 
   test("the first request's lease settles its work as cancelled", () => {
     const work = recordingWork();
-    const request = firstRequest({
-      authorization: AUTHORIZATION,
-      text: "hi",
-      attachments: [],
-      requestId: "req-1",
-      revision: 3,
-      work,
-    });
+    const request = firstRequest(
+      {
+        authorization: AUTHORIZATION,
+        text: "hi",
+        attachments: [],
+        requestId: "req-1",
+        revision: 2,
+        work,
+      },
+      // The start's own: it moves when a newer message leaves the queue (#6568).
+      { revision: 3 },
+    );
     expect(request).toMatchObject({ text: "hi", requestId: "req-1", revision: 3, work });
     request.releaseAuthorization();
     expect(work.settled).toEqual([

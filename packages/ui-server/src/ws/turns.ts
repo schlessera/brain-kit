@@ -348,6 +348,12 @@ export interface RunningTurn extends TurnFields {
   queue: QueuedFollowUp[];
   cancelled: boolean;
   /**
+   * The last request of this slot whose turn started, kept between turns:
+   * recovery answers for it again when the only newer request is withdrawn
+   * from the queue (#6568).
+   */
+  lastStarted?: { turnId: string; requestId?: string; startedAt: number };
+  /**
    * Live follow-ups handed to the backend whose delivery has not settled. A
    * refused one rejoins the queue (#1063), so the slot lets them settle
    * before it starts the next queued turn.
@@ -542,6 +548,8 @@ export interface StartingSession {
   principalId: string;
   queue: QueuedFollowUp[];
   cancelled: boolean;
+  /** The request that starts the session, and its accepted-work revision (#964). */
+  requestId?: string;
   revision?: number;
 }
 
@@ -687,6 +695,9 @@ const ASK_KINDS: readonly AskKind[] = [
   "ask_user_form",
 ];
 
+/** Follow-ups remembered as started, so a late change to one is told so (#6568): far more than a client can race. */
+const STARTED_FOLLOW_UPS_KEPT = 1024;
+
 /** Chats whose host note about a stopped turn waits for their next turn (#5690): far more than run at once. */
 const STOP_NOTES_KEPT = 1024;
 
@@ -742,6 +753,8 @@ export class TurnCoordinator {
   /** The last drain of each turn's interactive requests, by the turn id it ended (#3553). */
   readonly #drained = new WeakMap<RunningTurn, { turnId: string; reason: string }>();
   readonly #authorizationRegistry = new Map<AuthorizationContext, number>();
+  /** Follow-ups whose turn started, by id, with their session (#6568), oldest first. */
+  readonly #startedFollowUps = new Map<string, string>();
   /** Each chat's host note about how its last turn ended, until its next turn request takes it (#5690). */
   readonly #stopNotes = new Map<string, import("./stop-note.js").StopNote>();
 
@@ -891,7 +904,38 @@ export class TurnCoordinator {
     if (!sessionId) return;
     // Dropping nothing changed nothing.
     if (change.dropped?.entries.length === 0 && !change.started) return;
+    const startedId = change.started?.entry.followUpId;
+    if (startedId) {
+      this.#startedFollowUps.set(startedId, sessionId);
+      if (this.#startedFollowUps.size > STARTED_FOLLOW_UPS_KEPT)
+        this.#startedFollowUps.delete(this.#startedFollowUps.keys().next().value!);
+    }
     this.#onQueueChanged?.(sessionId, change, principalId);
+  }
+
+  /**
+   * Take one follow-up off its session's queue before it runs (#6568), or say
+   * why it is not there to take. The slot takes its next entry with the same
+   * synchronous `shift`, so an entry leaves by exactly one of the two. One
+   * being handed over has left the queue: it runs.
+   *
+   * The caller owns the entry from here: it releases the lease and reports the
+   * change.
+   */
+  takeFollowUp(
+    sessionId: string,
+    followUpId: string,
+  ): { entry: QueuedFollowUp } | { refused: "started" | "not_pending" } {
+    const turn = this.#bySession.get(sessionId);
+    for (const slot of [this.#startingBySession.get(sessionId), turn]) {
+      const at = slot?.queue.findIndex((entry) => entry.followUpId === followUpId) ?? -1;
+      if (!slot || at === -1) continue;
+      return { entry: slot.queue.splice(at, 1)[0]! };
+    }
+    const started =
+      turn?.handingOver?.followUpId === followUpId ||
+      this.#startedFollowUps.get(followUpId) === sessionId;
+    return { refused: started ? "started" : "not_pending" };
   }
 
   /**

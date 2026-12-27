@@ -224,7 +224,7 @@ async function runRetainedSession(
   }
   const { turn } = slot;
   SLOT_LIFECYCLES.set(turn, lifecycles);
-  let next: QueuedFollowUp | null = firstRequest(initial);
+  let next: QueuedFollowUp | null = firstRequest(initial, starting);
   let activeLifecycle = initialLifecycle;
   try {
     while (next && !turn.cancelled) {
@@ -338,6 +338,12 @@ async function settleDeliveries(turn: RunningTurn): Promise<void> {
   }
 }
 
+/**
+ * Made apart from `queueFollowUp`: a function made there would hold the queued
+ * message, and the slot keeps its lifecycle after the message was deleted.
+ */
+const activityPump = (host: WsHost) => () => host.activity!.stream.pump();
+
 /** Apply the same queue budgets during routing and during a running turn. */
 function queueFollowUp(
   host: WsHost,
@@ -416,7 +422,7 @@ function queueFollowUp(
       entry.lifecycleTurnId,
       sessionId,
       entry.queuedAt,
-      () => host.activity!.stream.pump(),
+      activityPump(host),
       undefined,
       entry.principalId,
       { buildRevision: host.activity.buildRevision, queuedAt: entry.queuedAt },

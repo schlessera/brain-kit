@@ -378,6 +378,14 @@ const SAMPLES: ServerMessage[] = [
   },
   { type: "safety_unavailable", requestId: "history-ithaca", version: 1, reason: "gap" },
   {
+    type: "follow_up_refused",
+    sessionId: "s1",
+    followUpId: "fu-1",
+    action: "withdraw",
+    code: "started",
+    message: "Its turn has already started.",
+  },
+  {
     type: "session_queue",
     sessionId: "s1",
     followUps: [

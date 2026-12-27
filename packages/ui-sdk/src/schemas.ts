@@ -27,6 +27,7 @@ import type {
   ClientAskUserRankResponse,
   ClientAskUserResponse,
   ClientCancelRequest,
+  ClientFollowUpWithdraw,
   ClientChatMessage,
   ClientConversationAudio,
   ClientConversationCommit,
@@ -169,6 +170,7 @@ import type {
   ServerSessionHistory,
   ServerSessionInfo,
   ServerSessionQueue,
+  ServerFollowUpRefused,
   ServerStatus,
   ServerTextDelta,
   ServerThinkingDelta,
@@ -266,6 +268,7 @@ import {
   clientToolApprovalSchema as raw_clientToolApprovalSchema,
   clientToolDenialSchema as raw_clientToolDenialSchema,
   clientCancelSchema as raw_clientCancelSchema,
+  clientFollowUpWithdrawSchema as raw_clientFollowUpWithdrawSchema,
   clientSessionResumeSchema as raw_clientSessionResumeSchema,
   clientApprovalResendSchema as raw_clientApprovalResendSchema,
   clientNetworkRulePrepareSchema as raw_clientNetworkRulePrepareSchema,
@@ -426,6 +429,7 @@ import {
   serverToolResolutionSchema as raw_serverToolResolutionSchema,
   queuedFollowUpViewSchema as raw_queuedFollowUpViewSchema,
   serverSessionQueueSchema as raw_serverSessionQueueSchema,
+  serverFollowUpRefusedSchema as raw_serverFollowUpRefusedSchema,
   serverChatRetiredSchema as raw_serverChatRetiredSchema,
   sessionAttachmentReadsResponseSchema as raw_sessionAttachmentReadsResponseSchema,
   serverAttachmentReadSchema as raw_serverAttachmentReadSchema,
@@ -523,6 +527,8 @@ export const clientChatMessageSchema: z.ZodType<ClientChatMessage> = raw_clientC
 export const clientToolApprovalSchema: z.ZodType<ClientToolApproval> = raw_clientToolApprovalSchema;
 export const clientToolDenialSchema: z.ZodType<ClientToolDenial> = raw_clientToolDenialSchema;
 export const clientCancelSchema: z.ZodType<ClientCancelRequest> = raw_clientCancelSchema;
+export const clientFollowUpWithdrawSchema: z.ZodType<ClientFollowUpWithdraw> =
+  raw_clientFollowUpWithdrawSchema;
 export const clientSessionResumeSchema: z.ZodType<ClientSessionResume> =
   raw_clientSessionResumeSchema;
 export const clientApprovalResendSchema: z.ZodType<ClientApprovalResend> =
@@ -763,6 +769,8 @@ export const serverToolResolutionSchema: z.ZodType<ServerToolResolution> =
   raw_serverToolResolutionSchema;
 export const queuedFollowUpViewSchema: z.ZodType<QueuedFollowUpView> = raw_queuedFollowUpViewSchema;
 export const serverSessionQueueSchema: z.ZodType<ServerSessionQueue> = raw_serverSessionQueueSchema;
+export const serverFollowUpRefusedSchema: z.ZodType<ServerFollowUpRefused> =
+  raw_serverFollowUpRefusedSchema;
 export const serverChatRetiredSchema: z.ZodType<ServerChatRetired> = raw_serverChatRetiredSchema;
 export const sessionAttachmentReadsResponseSchema: z.ZodType<SessionAttachmentReadsResponse> =
   raw_sessionAttachmentReadsResponseSchema;

@@ -194,7 +194,7 @@ export const ICONS = {
   star: Star,
   /** A mail approval card's head (#4215). */
   mail: Mail,
-  /** Moving mail to Trash (#4215). */
+  /** Moving mail to Trash (#4215); deleting a pending follow-up (#6568). */
   trash: Trash2,
   /** A blind-copy row: the recipients the others cannot see (#4215, M2). */
   "hidden-copy": EyeOff,

@@ -58,6 +58,33 @@ Its [shared scope and versioning policy](../integration-contract.md) apply to ev
   origin grouping and truthful expiry receipts. No existing export is removed
   or narrowed.
 
+<a id="deleting-a-pending-follow-up-additive-0470-6568"></a>
+
+## Deleting a pending follow-up (additive, 0.47.0, #6568)
+
+- `@schlessera/brain-ui-sdk/protocol` adds `FOLLOW_UP_ACTIONS_CAPABILITY`,
+  `FOLLOW_UP_WITHDRAWN_REASON`, `FollowUpRefusalCode`, `ClientFollowUpWithdraw`
+  (member of `ClientMessage`) and `ServerFollowUpRefused` (member of
+  `ServerMessage`).
+- `@schlessera/brain-ui-sdk/schemas` exports `clientFollowUpWithdrawSchema` and
+  `serverFollowUpRefusedSchema`.
+- `@schlessera/brain-ui-sdk/client` advertises `followUpActions` in
+  `client_hello`.
+- `@schlessera/brain-ui-kit`: `PendingFollowUpsProps` adds optional `onDelete`,
+  `notice` and `onNoticeDismiss`, and `PendingFollowUp` adds optional `busy?:
+  "sending" | "deleting"`. Without `onDelete` the component is the read-only
+  list it was. `IconButtonProps` adds optional `busy`: the button keeps its name
+  and its focus, reads as `aria-disabled`, and ignores presses.
+- `@schlessera/brain-ui-react`: the connection adds
+  `withdrawFollowUp(sessionId, followUpId, label)`. The follow-up store adds
+  `deletable`, `removing`, `notice` and the actions that change them, and its
+  `reconnect` takes an optional third argument.
+
+Wire shape: [wire.md](wire.md#changing-a-pending-follow-up-additive-0470-6568).
+Why it looks as it does:
+[deleting-pending-follow-ups.md](../decisions/deleting-pending-follow-ups.md).
+This ships in a minor.
+
 <a id="network-tallies-per-turn-additive-0470-6570"></a>
 
 ## Network tallies per turn (additive, 0.47.0, #6570)

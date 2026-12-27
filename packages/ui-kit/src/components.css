@@ -697,6 +697,7 @@
 .bk-icon-btn[data-tone="danger"]:disabled { color: var(--bk-red-ink); }
 .bk-icon-btn[data-tone="overlay"]:disabled { background: var(--bk-icon-button-overlay-bg); color: var(--bk-color-ink-dim); }
 .bk-icon-btn[data-tone="mute"][aria-expanded="true"]:disabled { background: var(--bk-color-raised); color: var(--bk-color-ink); }
+.bk-icon-btn[aria-disabled="true"], .bk-icon-btn[aria-disabled="true"]:hover { opacity: .45; cursor: default; background: transparent; color: var(--bk-color-ink-mute); transform: none; }
 .bk-text-btn {
   position: relative;
   min-height: 44px;
@@ -1632,12 +1633,19 @@ button.bk-policy-row-main:focus-visible { outline: 2px solid var(--bk-focus-ring
  * pointer travelling from the pill up to the text never leaves the wrapper. */
 .bk-follow-up-box { box-sizing: border-box; max-height: min(50vh, 320px); overflow-y: auto; padding: 8px 10px; border: 1px solid var(--bk-color-edge); border-radius: 10px; background: var(--bk-color-raised); color: var(--bk-color-ink); font: 400 12.5px/18px "Plus Jakarta Sans", sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; cursor: text; }
 .bk-follow-up-text[hidden] { display: none; }
-/* The sheet's read-only list: every message in full, numbered in send order.
- * Each row is a focus stop and at least a 44px target, like a Working row. */
+/* The sheet's list: every message in full, numbered in send order. Each row is
+ * a focus stop and at least a 44px target, like a Working row; with deletion
+ * offered (#6568) its delete control is a second one, at the row's top edge. */
 .bk-pending-list { margin: 0; padding: 0; list-style: none; }
-.bk-pending-row { display: flex; flex-direction: column; gap: 4px; box-sizing: border-box; min-height: 44px; padding: 10px 16px; border-bottom: 1px solid var(--bk-color-line); }
+.bk-pending-row { display: flex; align-items: flex-start; gap: 8px; box-sizing: border-box; min-height: 44px; padding: 10px 16px; border-bottom: 1px solid var(--bk-color-line); }
+.bk-pending-row:has(> .bk-icon-btn) { padding-right: 6px; }
+.bk-pending-row > .bk-icon-btn { flex: none; margin: -4px 0; }
+.bk-pending-row[data-busy] .bk-pending-full { color: var(--bk-color-ink-mute); }
 .bk-pending-row:last-child { border-bottom: 0; }
 .bk-pending-row:focus-visible { outline: 2px solid var(--bk-focus-ring); outline-offset: -2px; }
+/* A refused deletion, kept in view while the list scrolls under it. */
+.bk-pending-notice { position: sticky; top: 0; z-index: 1; padding: 10px 16px; background: var(--bk-color-surface); }
+.bk-pending-words { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; }
 .bk-pending-count { font: 600 10px/13px "JetBrains Mono", ui-monospace, monospace; color: var(--bk-color-ink-mute); }
 .bk-pending-full { font: 400 13px/19px "Plus Jakarta Sans", sans-serif; color: var(--bk-color-ink); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 @container bk-row-half (min-width: 240px) {

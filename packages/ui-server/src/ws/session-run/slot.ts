@@ -21,6 +21,7 @@ export function beginSlotStart(host: WsHost, initial: RunSessionInput): Starting
     principalId: initial.authorization.principalId,
     queue: [],
     cancelled: false,
+    ...(initial.requestId ? { requestId: initial.requestId } : {}),
     ...(initial.revision !== undefined ? { revision: initial.revision } : {}),
   };
   host.coordinator.beginStarting(initial.sessionId, starting);
@@ -149,8 +150,15 @@ export function registerSessionSlot(
   };
 }
 
-/** The slot's first request, as a queue entry whose lease settles its work. */
-export function firstRequest(initial: RunSessionInput): QueuedFollowUp {
+/**
+ * The slot's first request, as a queue entry whose lease settles its work.
+ * Its revision is the start's, which can be newer than the one it was sent
+ * with (`acceptAfterWithdrawal`).
+ */
+export function firstRequest(
+  initial: RunSessionInput,
+  { revision }: Pick<StartingSession, "revision">,
+): QueuedFollowUp {
   return {
     principalId: initial.authorization.principalId,
     authorization: initial.authorization,
@@ -165,7 +173,7 @@ export function firstRequest(initial: RunSessionInput): QueuedFollowUp {
     ...(initial.thinkingLevel !== undefined ? { thinkingLevel: initial.thinkingLevel } : {}),
     ...(initial.requestId ? { requestId: initial.requestId } : {}),
     ...(initial.draftRef ? { draftRef: initial.draftRef } : {}),
-    ...(initial.revision !== undefined ? { revision: initial.revision } : {}),
+    ...(revision !== undefined ? { revision } : {}),
     ...(initial.work ? { work: initial.work } : {}),
     ...(initial.lateAnswer ? { lateAnswer: initial.lateAnswer } : {}),
     releaseAuthorization: () => {

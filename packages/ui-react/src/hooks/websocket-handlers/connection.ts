@@ -1,4 +1,7 @@
-import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  FIRST_PARTY_FAILURE_CLASSES,
+  FOLLOW_UP_ACTIONS_CAPABILITY,
+} from "@schlessera/brain-ui-sdk/protocol";
 import type { ServerMessageHandlerMap } from "./types.js";
 
 type ConnectionFrame =
@@ -17,6 +20,7 @@ type ConnectionFrame =
   | "inbox_delta"
   | "tool_resolution"
   | "session_queue"
+  | "follow_up_refused"
   | "conversation_opened"
   | "live_persona"
   | "conversation_closed"
@@ -49,7 +53,11 @@ export const connectionFrameHandlers = {
     context.stores.connection.getState().setFollowUpQueue(msg.capabilities?.followUpQueue === true);
     context.stores.followUp
       .getState()
-      .reconnect(msg.capabilities?.followUpQueue === true, msg.principalKey);
+      .reconnect(
+        msg.capabilities?.followUpQueue === true,
+        msg.principalKey,
+        msg.capabilities?.[FOLLOW_UP_ACTIONS_CAPABILITY] === true,
+      );
     context.stores.activity.getState().setSupported(msg.capabilities?.activity === true);
     // A new hello means a new connection: server-side subscriptions are gone.
     context.stores.activity.getState().resetSubscriptions();
@@ -73,6 +81,9 @@ export const connectionFrameHandlers = {
   },
   // Pending follow-ups (#1002): a connection-wide frame, never demultiplexed.
   session_queue: (msg, context) => context.queueReport(msg),
+  // Names its follow-up, wherever the reader is by now (#6568).
+  follow_up_refused: (msg, context) =>
+    context.stores.followUp.getState().refuseRemoval(msg.followUpId, msg.message),
   // Browser invalidation is #3231's: this client does not declare
   // `chatDeletion`, so the host never sends it this frame.
   chat_retired: () => {},
@@ -122,6 +133,9 @@ export const connectionFrameHandlers = {
     if (msg.code === "RATE_LIMITED" && context.stores.inbox.getState().decisionRefused()) {
       setTimeout(() => context.subscribeInbox("actions"), 1000);
     }
+    // The same for a follow-up's deletion (#6568), which can be asked for again.
+    if (msg.code === "RATE_LIMITED")
+      context.stores.followUp.getState().refuseRemovals("Too many requests at once. Try again.");
     // These socket-boundary refusals reject a frame, not the running turn.
     // Keep the connection/recovery signal without inventing a failed reply.
     if (

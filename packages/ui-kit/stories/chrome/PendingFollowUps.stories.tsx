@@ -1,9 +1,10 @@
 import preview from "#.storybook/preview";
-import { expect, screen, userEvent, waitFor } from "storybook/test";
+import { useState } from "react";
+import { expect, fn, screen, userEvent, waitFor } from "storybook/test";
 
 import { longFollowUp, pendingFollowUps } from "../../fixtures/follow-ups.js";
 import { ComposerRow } from "../../src/chrome/ComposerRow.js";
-import { PendingFollowUps } from "../../src/chrome/PendingFollowUps.js";
+import { PendingFollowUps, type PendingFollowUpsProps } from "../../src/chrome/PendingFollowUps.js";
 import { stage } from "../_stage.js";
 
 const meta = preview.meta({
@@ -162,6 +163,120 @@ export const KeyboardUpOne = KeyboardUp.extend({
     await expect(
       canvas.getByRole("button", { name: "1 pending follow-up. Open list." }),
     ).toHaveTextContent("1 pending");
+  },
+});
+
+/** An owner that takes a follow-up out as soon as it is asked to. */
+function Deleting(args: PendingFollowUpsProps) {
+  const [left, setLeft] = useState(args.followUps);
+  const [said, setSaid] = useState(0);
+  return (
+    <ComposerRow
+      right={
+        <PendingFollowUps
+          {...args}
+          followUps={left}
+          onDelete={(id) => {
+            args.onDelete?.(id);
+            setLeft((all) => all.filter((f) => f.id !== id));
+            setSaid((n) => n + 1);
+          }}
+          announcement={said ? "Follow-up deleted" : undefined}
+          announcementKey={said}
+        />
+      }
+    />
+  );
+}
+
+const sheetRows = () => [
+  ...document.querySelectorAll<HTMLElement>("[data-pending-sheet] [data-pending-row]"),
+];
+
+/** Deleting (#6568): with one or two pills there is no summary, so a pill opens
+ * the list at its own follow-up. Focus goes to the row that takes a deleted
+ * one's place, and back to the pill when the list closes. */
+export const Delete = meta.story({
+  args: { followUps: pendingFollowUps.slice(0, 2), onDelete: fn() },
+  render: (args) => <Deleting {...args} />,
+  play: async ({ canvas, args }) => {
+    await userEvent.click(
+      canvas.getByRole("button", { name: /^Pending follow-up 2 of 2: .* Open list\.$/ }),
+    );
+    await waitFor(() => expect(sheetRows()).toHaveLength(2));
+    await waitFor(() => expect(document.activeElement).toBe(sheetRows()[1]));
+    const button = screen.getByRole("button", {
+      name: "Delete pending follow-up 2 of 2: Count the timber again once…",
+    });
+    const box = button.getBoundingClientRect();
+    await expect([box.width, box.height]).toEqual([44, 44]);
+    await userEvent.keyboard("{Tab}");
+    await expect(document.activeElement).toBe(button);
+    await userEvent.keyboard("{Enter}");
+    await expect(args.onDelete).toHaveBeenCalledTimes(1);
+    await expect(args.onDelete).toHaveBeenCalledWith(pendingFollowUps[1]!.id);
+    await waitFor(() => expect(sheetRows()).toHaveLength(1));
+    await expect(document.activeElement).toBe(sheetRows()[0]);
+    // The page is inert under the sheet, so the sheet says it.
+    await expect(document.querySelector("[data-pending-sheet-live]")).toHaveTextContent(
+      "Follow-up deleted",
+    );
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await expect(document.activeElement).toBe(
+      canvas.getByRole("button", { name: /^Pending follow-up 1 of 1: Winds from Aeolus/ }),
+    );
+  },
+});
+
+/** Waiting for the host: the row says so, and its control keeps its focus and
+ * its name but asks nothing twice. A message the host does not have yet cannot
+ * be deleted either. */
+export const DeleteInFlight = meta.story({
+  args: {
+    followUps: pendingFollowUps
+      .slice(0, 3)
+      .map((f, i) =>
+        i === 1 ? { ...f, busy: "deleting" } : i === 2 ? { ...f, busy: "sending" } : f,
+      ),
+    onDelete: fn(),
+  },
+  play: async ({ canvas, args }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "2 pending follow-ups. Open list." }));
+    await waitFor(() => expect(sheetRows()).toHaveLength(3));
+    await expect(
+      sheetRows().map((row) => row.querySelector(".bk-pending-count")!.textContent),
+    ).toEqual(["1 of 3", "2 of 3 · Deleting…", "3 of 3 · Sending…"]);
+    const button = screen.getByRole("button", { name: /^Delete pending follow-up 2 of 3/ });
+    await expect(button).toHaveAttribute("aria-disabled", "true");
+    button.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect(document.activeElement).toBe(button);
+    await expect(args.onDelete).not.toHaveBeenCalled();
+  },
+});
+
+/** Refused: the host's reason stands above the list until the reader dismisses
+ * it, or closes the list. */
+export const DeleteRefused = meta.story({
+  args: {
+    followUps: pendingFollowUps.slice(1, 4),
+    onDelete: fn(),
+    notice: "“Winds from Aeolus” was not deleted. Its turn has already started.",
+    onNoticeDismiss: fn(),
+  },
+  play: async ({ canvas, args }) => {
+    await userEvent.click(canvas.getByRole("button", { name: "2 pending follow-ups. Open list." }));
+    await waitFor(() => expect(sheetRows()).toHaveLength(3));
+    // The list is what was opened, so focus starts there, not on the notice.
+    await waitFor(() => expect(document.activeElement).toBe(sheetRows()[0]));
+    const notice = document.querySelector<HTMLElement>("[data-pending-notice]")!;
+    await expect(notice).toHaveTextContent("Its turn has already started.");
+    await expect(notice.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      sheetRows()[0]!.getBoundingClientRect().top,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await expect(args.onNoticeDismiss).toHaveBeenCalledOnce();
   },
 });
 

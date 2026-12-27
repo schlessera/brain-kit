@@ -38,14 +38,23 @@ export function useStripSheet({
   // Set by a dismissal, consumed once the sheet has unmounted, so the trap
   // cannot take focus back and the target is the element that is now drawn.
   const restore = useRef<OpenSheet | null>(null);
+  // A strip that empties under its sheet takes both the opener and its own
+  // stops with it. Focus then goes to the nearest thing around it that takes
+  // focus, so the next Tab goes on from there.
+  const around = useRef<HTMLElement | null>(null);
   useEffect(() => {
+    if (sheet) {
+      around.current = group.current?.parentElement?.closest<HTMLElement>("[tabindex]") ?? null;
+      return;
+    }
     const to = restore.current;
-    if (sheet || !to) return;
+    if (!to) return;
     restore.current = null;
     const target =
       to.returnTo && to.returnTo.isConnected
         ? to.returnTo
-        : (group.current?.querySelector<HTMLElement>(`:is(${item})[tabindex="0"]`) ?? null);
+        : (group.current?.querySelector<HTMLElement>(`:is(${item})[tabindex="0"]`) ??
+          around.current);
     target?.focus();
     if (
       target &&

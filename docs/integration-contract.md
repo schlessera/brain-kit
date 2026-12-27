@@ -65,6 +65,15 @@ See [the wire component](integration-contract/wire.md#stable-scoped-network-appr
 and [the package API](integration-contract/package-api.md#stable-scoped-network-approvals-additive-0450-4966-3595-4967).
 This ships in a minor.
 
+## Changing a pending follow-up (additive, 0.47.0, #6568)
+
+A client that declares `followUpActions` can delete a follow-up the agent has
+not received (`follow_up_withdraw`). The host answers with the changed queue or
+with `follow_up_refused` and a reason.
+See [the wire component](integration-contract/wire.md#changing-a-pending-follow-up-additive-0470-6568)
+and [the package API](integration-contract/package-api.md#deleting-a-pending-follow-up-additive-0470-6568).
+This ships in a minor.
+
 ## Network tallies per turn (additive, 0.47.0, #6570)
 
 The host counts what each turn's Network requests came to, stores it with the

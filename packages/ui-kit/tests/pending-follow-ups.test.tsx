@@ -62,6 +62,16 @@ describe("PendingFollowUps", () => {
     expect(one).toContain(">1 pending<");
   });
 
+  test("with deletion offered, every pill says that it opens the list (#6568)", () => {
+    const html = render(
+      <PendingFollowUps followUps={pendingFollowUps.slice(0, 2)} onDelete={() => {}} />,
+    );
+    expect(names(html).slice(1)).toEqual([
+      "Pending follow-up 1 of 2: Winds from Aeolus. Not yet received by the agent. Open list.",
+      "Pending follow-up 2 of 2: Count the timber again once…. Not yet received by the agent. Open list.",
+    ]);
+  });
+
   test("a label is the start of the prompt until a model supplies one", () => {
     expect(followUpLabel("Add two more jars of water to the raft list.")).toBe(
       "Add two more jars of…",

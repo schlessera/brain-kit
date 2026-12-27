@@ -196,6 +196,12 @@ gain `disabled` and `why` (§7).
 
 ### 3. The shared row above the composer (amends D22)
 
+> **2026-12-27 — partly superseded by
+> [deleting-pending-follow-ups.md](../deleting-pending-follow-ups.md)
+> ([#6568](https://github.com/schlessera/brain-kit/issues/6568)).** Where the
+> host allows it, the `Pending follow-ups` sheet deletes entries, and a tap,
+> Enter or Space on a pending pill opens that sheet.
+
 Below 1280 the row between the transcript and the composer carries two pill
 systems: **working sessions in the left half** (this record's trackers, §4)
 and **pending follow-ups for the open session in the right half** (#1002:

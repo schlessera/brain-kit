@@ -44,10 +44,12 @@ export function createPillLabels(deps: {
       if (!labeller.enabled || entry.label || !entry.followUpId || !entry.text.trim()) return;
       const id = entry.followUpId;
       void labeller.label(`follow-up:${id}`, entry.text, sessionId).then((label) => {
-        // Only a follow-up still waiting gets one: a started or dropped
-        // entry has left every report.
-        if (!label || !coordinator.pendingFollowUps(sessionId).includes(entry)) return;
-        entry.label = label;
+        // Only a follow-up still waiting gets one: a started or dropped entry
+        // has left every report. Asked for by its id, so that the answer it
+        // waits for keeps nothing of a dropped one, its files among them.
+        const waiting = coordinator.pendingFollowUps(sessionId).find((f) => f.followUpId === id);
+        if (!label || !waiting) return;
+        waiting.label = label;
         coordinator.queueChanged(sessionId);
       });
     },
