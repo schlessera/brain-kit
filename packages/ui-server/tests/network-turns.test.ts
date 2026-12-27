@@ -1,0 +1,283 @@
+/**
+ * The host's per-turn network tally (#6570): what the chat's one line per turn
+ * shows. The first tests drive `NetworkTurns` over an in-memory store whose
+ * failures the test controls; the rest go through a real `WsHost`, its catalog
+ * and real connections (`helpers/session-ownership-fixture.ts`).
+ */
+import { afterEach, describe, expect, jest, test } from "bun:test";
+import type { NetworkTurnTally, ServerNetworkTurns } from "@schlessera/brain-ui-sdk/protocol";
+import { until } from "../../../tests/helpers/until";
+import { NetworkTurns, networkCardEntry } from "../src/ws/network-turns";
+import {
+  finishedChat,
+  ownershipFixture,
+  SESSION,
+  startChat,
+  type Frame,
+} from "./helpers/session-ownership-fixture";
+
+const cleanups: (() => unknown)[] = [];
+afterEach(async () => {
+  jest.useRealTimers();
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+const turn = (turnId: string, sessionId: string | null = "ithaca") => ({
+  turnId,
+  sessionId,
+  principalId: "odysseus",
+});
+/** Every write and its follow-up have run. */
+const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+function harness() {
+  const rows = new Map<string, { tally: NetworkTurnTally; settled: boolean }>();
+  const state = { failing: false, unreadable: false, writes: 0 };
+  const store = {
+    async recordNetworkTurn(_sessionId: string, tally: NetworkTurnTally, done: boolean) {
+      state.writes++;
+      if (state.failing) return false;
+      rows.set(tally.turnId, { tally, settled: done });
+      return true;
+    },
+    readNetworkTurns: () => (state.unreadable ? undefined : [...rows.values()]),
+  };
+  const sent: ServerNetworkTurns[] = [];
+  const open = () => new NetworkTurns(store, (_principalId, frame) => void sent.push(frame));
+  const turns = open();
+  /** What a resume of the session says of each turn. */
+  const read = (from = turns) => from.frames("ithaca").flatMap((frame) => frame.turns);
+  return { rows, state, sent, turns, open, read };
+}
+
+describe("NetworkTurns", () => {
+  test("150 connections read 150, and an earlier turn's count does not move", async () => {
+    const h = harness();
+    h.turns.record(turn("t1"), { allowedBy: "once", host: "pylos.example" });
+    h.turns.end("t1", "ithaca");
+    for (let i = 0; i < 150; i++)
+      h.turns.record(turn("t2"), { allowedBy: "session", host: "ithaca.example" });
+    expect(h.read(), "while the turn runs").toEqual([
+      { turnId: "t1", sites: [{ host: "pylos.example", once: 1 }], exceptions: [] },
+      { turnId: "t2", sites: [{ host: "ithaca.example", session: 150 }], exceptions: [] },
+    ]);
+    const before = h.read();
+    h.turns.end("t2", "ithaca");
+    await settled();
+    expect(h.read(h.open()), "stored, as another process reads it").toEqual(before);
+    expect(h.sent.at(-1)!.turns, "the last frame carries the whole tally").toEqual([before[1]!]);
+  });
+
+  test("a burst is sent at once and then at most once per interval", () => {
+    jest.useFakeTimers();
+    const h = harness();
+    for (let i = 0; i < 50; i++) h.turns.record(turn("t1"), { allowedBy: "session" });
+    expect(h.sent.map((frame) => frame.turns[0]!.unreported)).toEqual([{ session: 1 }]);
+    jest.advanceTimersByTime(250);
+    expect(h.sent.map((frame) => frame.turns[0]!.unreported)).toEqual([
+      { session: 1 },
+      { session: 50 },
+    ]);
+    jest.advanceTimersByTime(5_000);
+    expect(h.sent, "a quiet turn sends nothing").toHaveLength(2);
+  });
+
+  test("a turn the host lost before its last write reads as a lower bound", async () => {
+    const h = harness();
+    h.turns.record(turn("t1"), { allowedBy: "session", host: "ithaca.example" });
+    await settled();
+    expect(h.read(), "the running turn's memory is complete").toEqual([
+      { turnId: "t1", sites: [{ host: "ithaca.example", session: 1 }], exceptions: [] },
+    ]);
+    expect(h.read(h.open()), "after a restart nobody knows what followed").toEqual([
+      {
+        turnId: "t1",
+        sites: [{ host: "ithaca.example", session: 1 }],
+        exceptions: [],
+        incomplete: true,
+      },
+    ]);
+  });
+
+  test("a failed last write is kept in memory, never shown as complete elsewhere, and retried", async () => {
+    const h = harness();
+    h.turns.record(turn("t1"), { allowedBy: "session", host: "ithaca.example" });
+    await settled();
+    h.state.failing = true;
+    h.turns.record(turn("t1"), { allowedBy: "session", host: "ithaca.example" });
+    h.turns.end("t1", "ithaca");
+    await settled();
+    const complete = {
+      turnId: "t1",
+      sites: [{ host: "ithaca.example", session: 2 }],
+      exceptions: [],
+    };
+    expect(h.read(), "this process still knows").toEqual([complete]);
+    expect(h.read(h.open())[0], "the stored row does not claim more than it has").toMatchObject({
+      sites: [{ host: "ithaca.example", session: 1 }],
+      incomplete: true,
+    });
+    h.state.failing = false;
+    h.turns.record(turn("t2"), { allowedBy: "once", host: "pylos.example" });
+    await settled();
+    expect(h.read(h.open())[0], "the next working write brings it along").toEqual(complete);
+  });
+
+  test("a request that settles after its turn joins the stored tally", async () => {
+    const h = harness();
+    h.turns.record(turn("t1"), { allowedBy: "session", host: "ithaca.example" });
+    h.turns.end("t1", "ithaca");
+    await settled();
+    h.turns.record(turn("t1"), { outcome: "expired", host: "troy.example" });
+    await settled();
+    expect(h.read(h.open())).toEqual([
+      {
+        turnId: "t1",
+        sites: [{ host: "ithaca.example", session: 1 }],
+        exceptions: [{ outcome: "expired", host: "troy.example", count: 1 }],
+      },
+    ]);
+    h.state.unreadable = true;
+    h.turns.record(turn("t1"), { outcome: "expired", host: "troy.example" });
+    h.state.unreadable = false;
+    await settled();
+    expect(h.read(h.open())[0]!.incomplete, "an unread count is not guessed at").toBe(true);
+  });
+
+  test("a chat without a session yet is counted once it has one", async () => {
+    const h = harness();
+    h.turns.record(turn("t1", null), { allowedBy: "once", host: "pylos.example" });
+    expect(h.sent).toEqual([]);
+    h.turns.end("t1", "ithaca");
+    await settled();
+    expect(h.read(h.open())).toEqual([
+      { turnId: "t1", sites: [{ host: "pylos.example", once: 1 }], exceptions: [] },
+    ]);
+  });
+
+  test("a deleted chat leaves nothing in memory", () => {
+    const h = harness();
+    h.state.unreadable = true;
+    h.turns.record(turn("t1"), { allowedBy: "session", host: "ithaca.example" });
+    h.turns.forget("ithaca");
+    expect(h.read()).toEqual([]);
+  });
+
+  test("a long chat's tallies go out in bounded frames, none dropped", () => {
+    const h = harness();
+    const sites = Array.from({ length: 200 }, (_, i) => ({
+      host: `${"isle-".repeat(40)}${i}.example`,
+      session: 1,
+    }));
+    for (let i = 0; i < 30; i++)
+      h.rows.set(`t${i}`, { tally: { turnId: `t${i}`, sites, exceptions: [] }, settled: true });
+    const frames = h.turns.frames("ithaca");
+    expect(frames.length).toBeGreaterThan(1);
+    for (const frame of frames)
+      expect(Buffer.byteLength(JSON.stringify(frame))).toBeLessThan(512_000);
+    expect(frames.flatMap((frame) => frame.turns.map((t) => t.turnId))).toEqual([...h.rows.keys()]);
+  });
+
+  test("a card's outcome counts by what it was", () => {
+    const network = { host: "troy.example" };
+    expect(networkCardEntry({ outcome: "granted", networkScope: "origin", network })).toEqual({
+      allowedBy: "origin",
+      host: "troy.example",
+    });
+    expect(networkCardEntry({ outcome: "granted", network })).toMatchObject({
+      allowedBy: "unscoped",
+    });
+    expect(
+      networkCardEntry({ outcome: "granted", network: { ...network, rule: true } }),
+    ).toMatchObject({ allowedBy: "rule" });
+    expect(networkCardEntry({ outcome: "denied", network })).toMatchObject({ outcome: "denied" });
+    expect(
+      networkCardEntry({ outcome: "expired", expiryCause: "operation_cancelled", network }),
+    ).toMatchObject({ outcome: "withdrawn" });
+    expect(
+      networkCardEntry({ outcome: "expired", expiryCause: "turn_ended", network }),
+    ).toMatchObject({ outcome: "expired" });
+  });
+});
+
+describe("network tallies through the host", () => {
+  const hello = { type: "client_hello", protocolRev: 5 };
+  const capable = { ...hello, capabilities: { toolResolution: true, networkTurns: true } };
+  const resumed = (frames: Frame[]) =>
+    frames.some((x) => (x.type === "error" || x.type === "status") && x.sessionId === SESSION);
+  const tallies = (frames: Frame[]) =>
+    (frames as unknown as ServerNetworkTurns[])
+      .filter((frame) => frame.type === "network_turns")
+      .flatMap((frame) => frame.turns);
+
+  test("a resume brings every connection back, counted once, to the chat's account alone", async () => {
+    const f = await ownershipFixture(cleanups);
+    const ship = await f.device(f.ship);
+    expect(ship.of("server_hello")[0]!.capabilities).toMatchObject({ networkTurns: true });
+    ship.send(capable);
+    await ship.flush();
+    await startChat(f, ship, "Set sail");
+    const running = f.host.coordinator.bySession.get(SESSION)!;
+    const connect = (host: string) =>
+      f.host.standingGrantReceipt(running, {
+        connectionId: crypto.randomUUID(),
+        host,
+        scope: "session",
+        reason: "Allowed by your session grant",
+      });
+    for (let i = 0; i < 3; i++) connect("ithaca.example");
+    expect(ship.of("tool_resolution").map((frame) => frame.host)).toEqual(
+      Array(3).fill("ithaca.example"),
+    );
+    const turnId = running.turnId;
+    const midTurn = await ship.answer({ type: "session_resume", sessionId: SESSION }, resumed, "a");
+    expect(tallies(midTurn).at(-1), "counted live, then read again").toEqual({
+      turnId,
+      sites: [{ host: "ithaca.example", session: 3 }],
+      exceptions: [],
+    });
+    connect("pylos.example");
+    f.finishers[0]!();
+    await until(() => !f.host.coordinator.bySession.has(SESSION), "the turn to end");
+    await f.host.catalog.settled?.();
+    expect(
+      f.db.query("SELECT turn_id, settled FROM session_network_turns").all(),
+      "the turn's end stores its last count as complete",
+    ).toEqual([{ turn_id: turnId, settled: 1 }]);
+    const complete = {
+      turnId,
+      sites: [
+        { host: "ithaca.example", session: 3 },
+        { host: "pylos.example", session: 1 },
+      ],
+      exceptions: [],
+    };
+
+    const home = await f.device(f.home);
+    home.send(capable);
+    const old = await f.device(f.home);
+    const penelope = await f.device(f.penelope);
+    penelope.send(capable);
+    const mentor = await f.device(f.mentor);
+    mentor.send(capable);
+    const resume = (device: typeof ship) =>
+      device.answer({ type: "session_resume", sessionId: SESSION }, resumed, "the resume");
+    expect(tallies(await resume(ship)), "the device that counted live").toEqual([complete]);
+    expect(tallies(await resume(home)), "a device that was away").toEqual([complete]);
+    expect(tallies(await resume(old)), "a client that never asked").toEqual([]);
+    for (const other of [penelope, mentor]) {
+      await resume(other);
+      expect(tallies(other.frames), "another account, live or resumed").toEqual([]);
+    }
+  });
+
+  test("a turn without network use stores and sends nothing", async () => {
+    const f = await ownershipFixture(cleanups);
+    const ship = await f.device(f.ship);
+    ship.send(capable);
+    await finishedChat(f, ship, "Set sail");
+    await ship.answer({ type: "session_resume", sessionId: SESSION }, resumed, "the resume");
+    expect(ship.of("network_turns")).toEqual([]);
+    expect(f.db.query("SELECT * FROM session_network_turns").all()).toEqual([]);
+  });
+});

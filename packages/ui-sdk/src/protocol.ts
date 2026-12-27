@@ -221,6 +221,13 @@ export const NETWORK_APPROVAL_SCOPES_CAPABILITY = "networkApprovalScopes";
  */
 export const NETWORK_GRANTS_CAPABILITY = "networkGrants";
 
+/**
+ * `server_hello` / `client_hello` capability (additive, #6570): the host keeps
+ * what each turn's Network requests came to and pushes `network_turns` frames
+ * to connections declaring the flag.
+ */
+export const NETWORK_TURNS_CAPABILITY = "networkTurns";
+
 /** Host-advertised scope choices for a tainted Network approval (#3595). */
 export type NetworkApprovalScope = "once" | "origin" | "session";
 
@@ -301,6 +308,65 @@ export interface ServerNetworkGrants {
   type: "network_grants";
   sessionId: string;
   grants: NetworkGrantView[];
+}
+
+/** Most sites, and most exceptions with a host, one turn's tally names (#6570). */
+export const NETWORK_TURN_MAX_HOSTS = 200;
+
+/**
+ * Allowed connections by what allowed them (#6570): the all-sites (`session`)
+ * grant, a site (`origin`) grant, one `once` answer, a standing `rule` the
+ * answer saved ("Always allow this host"), or `unscoped` when the host reported
+ * none of these. Absent means none.
+ */
+export interface NetworkAllowedCounts {
+  session?: number;
+  origin?: number;
+  once?: number;
+  rule?: number;
+  unscoped?: number;
+}
+
+/** One contacted host, exactly as the host reported it. Ports and subdomains are not merged or shown. */
+export interface NetworkTurnSite extends NetworkAllowedCounts {
+  host: string;
+}
+
+/** Network requests of one turn that were not allowed, grouped by outcome and host. */
+export interface NetworkTurnException {
+  /** `withdrawn`: the request stopped waiting before anyone answered. The host never sends `unknown`. */
+  outcome: "denied" | "expired" | "withdrawn" | "unknown";
+  host?: string;
+  count: number;
+}
+
+/**
+ * What one turn's Network requests came to (#6570). "Allowed" is the host's
+ * decision, not a request that succeeded, and nothing here says which agent or
+ * tool opened a connection: the host does not know.
+ */
+export interface NetworkTurnTally {
+  turnId: string;
+  /** In order of first contact, at most {@link NETWORK_TURN_MAX_HOSTS}. */
+  sites: NetworkTurnSite[];
+  /** Allowed connections no entry of `sites` counts: no host was reported, or the list was full. */
+  unreported?: NetworkAllowedCounts;
+  exceptions: NetworkTurnException[];
+  /** The counts are a lower bound: the host stopped before it stored the last of them. */
+  incomplete?: true;
+}
+
+/**
+ * Server → Client (additive, #6570): the network tallies of one session's
+ * turns. Each entry is that turn's whole tally and replaces any earlier one,
+ * so a tally read again on resume never counts a connection twice. Sent to
+ * connections declaring {@link NETWORK_TURNS_CAPABILITY}: every stored turn
+ * after `session_resume`, and the turn that changed while it runs.
+ */
+export interface ServerNetworkTurns {
+  type: "network_turns";
+  sessionId: string;
+  turns: NetworkTurnTally[];
 }
 
 /**
@@ -1343,6 +1409,7 @@ export type ServerMessage =
   | ServerAttachmentRead
   | ServerLiveSettings
   | ServerNetworkGrants
+  | ServerNetworkTurns
   | ServerNetworkRuleReview;
 
 /**
@@ -3387,6 +3454,8 @@ export interface ServerToolResolution extends SessionScoped {
   networkScope?: NetworkApprovalScope;
   /** True when settled by a sibling or standing network grant (additive, #3595). */
   grantedByGrant?: boolean;
+  /** The host a standing network grant let this connection reach (additive, #6570). */
+  host?: string;
   /**
    * A Google read card's allowing answer never left (additive, #5604 item 9):
    * on `granted`, the request that carried it was stopped before it reached

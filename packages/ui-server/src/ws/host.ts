@@ -10,6 +10,7 @@ import {
   CHAT_DELETION_CAPABILITY,
   FOLLOW_UP_QUEUE_CAPABILITY,
   NETWORK_GRANTS_CAPABILITY,
+  NETWORK_TURNS_CAPABILITY,
   type ServerMessage,
   type ServerSessionQueue,
 } from "@schlessera/brain-ui-sdk/protocol";
@@ -24,6 +25,12 @@ import { assertLive, ChatRetiredError, type RetiredChatIdentities } from "./chat
 import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { TurnClassifier } from "../classification/classify-turn.js";
 import { ClientSet, sendTo, type WSContext } from "./clients.js";
+import {
+  keepsNetworkTurns,
+  networkCardEntry,
+  NetworkTurns,
+  type NetworkTurnRef,
+} from "./network-turns.js";
 import { followUpView, TurnCoordinator, type FollowUpQueueChange } from "./turns.js";
 import type { SessionCatalog } from "./session-catalog.js";
 import type { BackendRegistry } from "../agent/backend.js";
@@ -451,6 +458,8 @@ export class WsHost {
   readonly askUserFormLimits: AskUserFormLimits;
   /** @internal Turn bookkeeping shared with the package's own connection and dispatch modules. */
   readonly coordinator: TurnCoordinator;
+  /** Per-turn network tallies (#6570); null when the catalog cannot keep them. @internal Host wiring. */
+  readonly networkTurns: NetworkTurns | null;
   /** @internal Keep native leases/state open until cancelled runners settle. */
   readonly turnTasks = new Set<Promise<void>>();
   #closing = false;
@@ -583,6 +592,11 @@ export class WsHost {
     });
     this.registry = options.registry;
     this.catalog = options.catalog;
+    this.networkTurns = keepsNetworkTurns(this.catalog)
+      ? new NetworkTurns(this.catalog, (principalId, frame) =>
+          this.sendToCapable(NETWORK_TURNS_CAPABILITY, principalId, frame),
+        )
+      : null;
     this.appName = options.appName ?? "Brain UI";
     this.turnTimeoutMs = options.turnTimeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.askGraceMs = options.askGraceMs ?? ASK_GRACE_WINDOW_MS;
@@ -595,6 +609,7 @@ export class WsHost {
       // Every settled permission request, by any path, reaches the connections
       // that asked for host outcomes (#957).
       onApprovalSettled: (toolUseId, record) => {
+        if (record.network) this.networkTurns?.record(record, networkCardEntry(record));
         this.sendToCapable("toolResolution", record.principalId, {
           type: "tool_resolution",
           toolUseId,
@@ -815,6 +830,29 @@ export class WsHost {
       type: "network_grants",
       sessionId,
       grants: read.grants,
+    });
+  }
+
+  /**
+   * A connection went ahead under a standing grant (#3595): count it for its
+   * turn (#6570) and tell the turn's audience.
+   * @internal Host wiring.
+   */
+  standingGrantReceipt(
+    turn: NetworkTurnRef,
+    receipt: { connectionId: string; host: string; scope: "origin" | "session"; reason: string },
+  ): void {
+    this.networkTurns?.record(turn, { allowedBy: receipt.scope, host: receipt.host });
+    this.sendToCapable("toolResolution", turn.principalId, {
+      type: "tool_resolution",
+      toolUseId: `grant:${receipt.connectionId}`,
+      outcome: "granted",
+      ...(turn.sessionId ? { sessionId: turn.sessionId } : {}),
+      turnId: turn.turnId,
+      networkScope: receipt.scope,
+      grantedByGrant: true,
+      host: receipt.host,
+      reason: receipt.reason,
     });
   }
 
@@ -1171,6 +1209,7 @@ export class WsHost {
     for (const retiredSessionId of retirement.identities.sessions) {
       this.trackedGrantSessions.delete(retiredSessionId);
       this.lastGrantSnapshots.delete(retiredSessionId);
+      this.networkTurns?.forget(retiredSessionId);
       // A deleted chat's questions are never re-sent or answered (#5691).
       this.coordinator.endAwaitingAsks(retiredSessionId);
     }

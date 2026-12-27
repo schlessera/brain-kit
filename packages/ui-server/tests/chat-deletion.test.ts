@@ -217,6 +217,12 @@ async function seedChat(
     sessionId,
     JSON.stringify({ note: text }),
   );
+  db.prepare("INSERT INTO session_network_turns VALUES(?,?,?,?)").run(
+    sessionId,
+    "t1",
+    JSON.stringify({ turnId: "t1", sites: [{ host: text, session: 1 }], exceptions: [] }),
+    1,
+  );
   const drafts = createDraftStore(db);
   drafts.save(principalId, `${sessionId}-draft`, {
     ifMatch: 0,

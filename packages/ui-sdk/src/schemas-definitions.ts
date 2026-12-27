@@ -82,6 +82,7 @@ import {
   LIVE_PERSONA_LIMITS,
   isOutputSpeed,
   isThinkingLevel,
+  NETWORK_TURN_MAX_HOSTS,
   PILL_LABEL_MAX_CHARS,
   SESSION_NOT_FOUND,
   SHARE_MAX_FILES,
@@ -244,7 +245,9 @@ import type {
   NetworkApprovalOffer,
   NetworkApprovalScope,
   NetworkGrantView,
+  NetworkTurnTally,
   ServerNetworkGrants,
+  ServerNetworkTurns,
   SessionNetworkGrantsResponse,
   ToolResolutionExpiryCause,
   ClientActivitySubscribe,
@@ -700,6 +703,47 @@ export const serverNetworkGrantsSchema = /* @__PURE__ */ lazySchema(() =>
     grants: z.array(networkGrantViewSchema).max(256),
   }),
 ) satisfies z.ZodType<ServerNetworkGrants>;
+
+const networkCount = /* @__PURE__ */ lazySchema(() => z.number().int().nonnegative().optional());
+
+const networkAllowedCountsShape = {
+  session: networkCount,
+  origin: networkCount,
+  once: networkCount,
+  rule: networkCount,
+  unscoped: networkCount,
+};
+
+/** Every outcome can also carry one entry without a host. */
+const NETWORK_TURN_MAX_EXCEPTIONS = NETWORK_TURN_MAX_HOSTS + 4;
+
+export const networkTurnTallySchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    turnId: id,
+    sites: z
+      .array(z.looseObject({ host: z.string().min(1).max(255), ...networkAllowedCountsShape }))
+      .max(NETWORK_TURN_MAX_HOSTS),
+    unreported: z.looseObject(networkAllowedCountsShape).optional(),
+    exceptions: z
+      .array(
+        z.looseObject({
+          outcome: z.enum(["denied", "expired", "withdrawn", "unknown"]),
+          host: z.string().min(1).max(255).optional(),
+          count: z.number().int().positive(),
+        }),
+      )
+      .max(NETWORK_TURN_MAX_EXCEPTIONS),
+    incomplete: z.literal(true).optional(),
+  }),
+) satisfies z.ZodType<NetworkTurnTally>;
+
+export const serverNetworkTurnsSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    type: z.literal("network_turns"),
+    sessionId: id,
+    turns: z.array(networkTurnTallySchema),
+  }),
+) satisfies z.ZodType<ServerNetworkTurns>;
 
 export const clientToolApprovalSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
@@ -3785,6 +3829,7 @@ export const serverToolResolutionSchema = /* @__PURE__ */ lazySchema(() =>
     expiryCause: toolResolutionExpiryCauseSchema.optional().catch(undefined),
     networkScope: networkApprovalScopeSchema.optional().catch(undefined),
     grantedByGrant: z.boolean().optional().catch(undefined),
+    host: z.string().min(1).max(255).optional().catch(undefined),
     // A mark that does not parse is dropped, never the resolution (#5604 item 9).
     withheld: z
       .strictObject({ reason: z.string().regex(/^[a-z0-9_]{1,64}$/) })
@@ -3977,6 +4022,7 @@ export const serverMessageSchema = /* @__PURE__ */ lazySchema(() =>
     serverConversationPermissionSchema,
     serverLiveSettingsSchema,
     serverNetworkGrantsSchema,
+    serverNetworkTurnsSchema,
     serverNetworkRuleReviewSchema,
   ]),
 ) satisfies z.ZodType<ServerMessage>;
@@ -4038,6 +4084,7 @@ const serverFrameSchemas: Record<ServerMessage["type"], z.ZodType<ServerMessage>
   conversation_permission: serverConversationPermissionSchema,
   live_settings: serverLiveSettingsSchema,
   network_grants: serverNetworkGrantsSchema,
+  network_turns: serverNetworkTurnsSchema,
   network_rule_review: serverNetworkRuleReviewSchema,
 };
 

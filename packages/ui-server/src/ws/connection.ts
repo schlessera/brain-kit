@@ -17,6 +17,7 @@ import {
   LIVENESS_CAPABILITY,
   NETWORK_APPROVAL_SCOPES_CAPABILITY,
   NETWORK_GRANTS_CAPABILITY,
+  NETWORK_TURNS_CAPABILITY,
   PROTOCOL_REV,
   SESSION_RECOVERY_CAPABILITY,
 } from "@schlessera/brain-ui-sdk/protocol";
@@ -181,6 +182,8 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
           // `approval_resend` announces one pending approval again, with its turn (#5599).
           [APPROVAL_RESEND_CAPABILITY]: true,
           ...(host.activity?.governanceDb ? { [NETWORK_GRANTS_CAPABILITY]: true } : {}),
+          // `network_turns` to connections that declare it (#6570).
+          ...(host.networkTurns ? { [NETWORK_TURNS_CAPABILITY]: true } : {}),
           ...(host.catalog.dialogueRead ? { sessionDialogue: true } : {}),
           // `session_queue` to connections that declare it (#1002).
           followUpQueue: true,

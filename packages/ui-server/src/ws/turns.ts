@@ -426,8 +426,25 @@ interface ToolResolutionRecord {
   reason?: string;
   networkScope?: NetworkApprovalScope;
   grantedByGrant?: boolean;
+  /**
+   * Present on a Network card's outcome: the host it asked for, and whether the
+   * answer saved a standing rule. Counted for its turn (#6570), never sent.
+   */
+  network?: { host?: string; rule?: true };
   /** A Google read card's allowing answer never left (#5604 item 9): only on `granted`, only ever added. */
   withheld?: { reason: string };
+}
+
+/** What an outcome record says about a Network card's request (#6570); nothing for any other request. */
+export function networkOutcome(
+  request: PermissionRequest,
+  rule = false,
+): Pick<ToolResolutionRecord, "network"> {
+  if (request.toolName !== "Network" || !request.networkCard) return {};
+  const host = request.network?.host ?? request.input.host;
+  return {
+    network: { ...(typeof host === "string" ? { host } : {}), ...(rule ? { rule: true } : {}) },
+  };
 }
 
 /** Provisional expiry state held while durable withdrawal writes commit (#4966). */
@@ -1360,6 +1377,7 @@ export class TurnCoordinator {
       sessionId: p.turn.sessionId,
       ...(scope ? { networkScope: scope } : {}),
       grantedByGrant: true,
+      ...networkOutcome(p.request),
       reason,
     });
     p.resolve({
@@ -1418,6 +1436,7 @@ export class TurnCoordinator {
         principalId: p.turn.principalId,
         sessionId: approvalSession(p.request, p.turn),
         expiryCause: cause,
+        ...networkOutcome(p.request),
         reason,
       });
       p.resolve({ behavior: "deny", message: reason }, undefined, {
@@ -1444,6 +1463,8 @@ export class TurnCoordinator {
       always?: boolean;
       channel?: ApprovalChannel;
       networkScope?: NetworkApprovalScope;
+      /** The answer saved a standing rule for the host (#5687). */
+      networkRule?: true;
       /** What the answer did, when the default receipt would misname it (#5687). */
       reason?: string;
     },
@@ -1460,6 +1481,7 @@ export class TurnCoordinator {
       turnId: claimed.turnId,
       principalId: claimed.turn.principalId,
       sessionId: approvalSession(claimed.request, claimed.turn),
+      ...networkOutcome(claimed.request, response.networkRule),
       ...(response.channel ? { channel: response.channel } : {}),
       ...(response.networkScope ? { networkScope: response.networkScope } : {}),
       ...(response.reason ? { reason: response.reason } : {}),
