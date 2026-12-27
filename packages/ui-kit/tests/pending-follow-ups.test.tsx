@@ -8,7 +8,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { longFollowUp, pendingFollowUps } from "../fixtures/follow-ups.js";
 import { ComposerRow } from "../src/chrome/ComposerRow.js";
-import { PendingFollowUps, followUpLabel } from "../src/chrome/PendingFollowUps.js";
+import {
+  PendingFollowUps,
+  followUpLabel,
+  type PendingFollowUp,
+  type PendingFollowUpsProps,
+} from "../src/chrome/PendingFollowUps.js";
 
 const render = (node: React.ReactElement) => renderToStaticMarkup(<ComposerRow right={node} />);
 const names = (html: string) =>
@@ -70,6 +75,51 @@ describe("PendingFollowUps", () => {
       "Pending follow-up 1 of 2: Winds from Aeolus. Not yet received by the agent. Open list.",
       "Pending follow-up 2 of 2: Count the timber again once…. Not yet received by the agent. Open list.",
     ]);
+  });
+
+  test("a pill says that its edit is not saved, or that the queue waits for one (#6571)", () => {
+    const [winds, timber] = pendingFollowUps as [PendingFollowUp, PendingFollowUp];
+    const said = (props: Partial<PendingFollowUpsProps>) =>
+      names(
+        render(
+          <PendingFollowUps
+            followUps={pendingFollowUps.slice(0, 2)}
+            onEdit={() => {}}
+            {...props}
+          />,
+        ),
+      )[1];
+    const edit = { id: winds.id, draft: "Ask Aeolus twice", dirty: true };
+    const name = "Pending follow-up 1 of 2: Winds from Aeolus.";
+    expect(said({ edit })).toBe(`${name} Your edit of it is not saved. Open list.`);
+    expect(said({ waiting: { id: winds.id, seconds: 65 } })).toBe(
+      `${name} The queue waits for an edit of it. Open list.`,
+    );
+    // An open edit with nothing typed, and somebody else's hold on the other one, change nothing here.
+    expect(said({ edit: { ...edit, dirty: false }, waiting: { id: timber.id, seconds: 65 } })).toBe(
+      `${name} Not yet received by the agent. Open list.`,
+    );
+    expect(said({ edit: { ...edit, left: "Your change was not saved." } })).toBe(
+      "Unsaved edit. Your change was not saved. Open list.",
+    );
+  });
+
+  test("the time left never reads less than nothing, and never a second early", () => {
+    const html = (seconds: number) =>
+      render(
+        <PendingFollowUps
+          followUps={pendingFollowUps.slice(0, 1)}
+          onEdit={() => {}}
+          waiting={{ id: pendingFollowUps[0]!.id, seconds }}
+        />,
+      );
+    for (const [seconds, clock] of [
+      [120, "2:00"],
+      [64.2, "1:05"],
+      [0.4, "0:01"],
+      [-3, "0:00"],
+    ] as const)
+      expect(html(seconds)).toContain(`editing · ${clock}`);
   });
 
   test("a label is the start of the prompt until a model supplies one", () => {

@@ -18,6 +18,8 @@ import type {
 } from "react";
 
 import { edgeFor, focusEdge, focusSibling, useRoving } from "../internal/roving.js";
+import { FollowUpEditor } from "../internal/follow-up-editor.js";
+import { useKeyboardInset } from "../internal/keyboard-inset.js";
 import { useStripFocus, useStripSheet } from "../internal/strip-sheet.js";
 import { SheetDialog } from "../internal/sheet-dialog.js";
 import { InlineToast } from "../conversation/InlineToast.js";
@@ -25,6 +27,7 @@ import { Icon } from "../primitives/Icon.js";
 import { IconButton } from "../primitives/IconButton.js";
 import { ListRow } from "../rows/ListRow.js";
 import { accent, color } from "../var-tokens.js";
+import type { Tone } from "../types.js";
 
 /**
  * One message the open session has queued and the agent has not received yet
@@ -37,10 +40,31 @@ export interface PendingFollowUp {
   text: string;
   label?: string;
   /**
-   * What is still under way for it, so it cannot be deleted right now:
+   * What is still under way for it, so it cannot be changed right now:
    * `sending` until the host has it, `deleting` until the host answers.
    */
   busy?: "sending" | "deleting";
+  /** Its text can be edited (#6571). Without it the row offers no edit. */
+  editable?: boolean;
+}
+
+/** The open edit of one follow-up's text (#6571), as the caller holds it. */
+export interface PendingFollowUpEdit {
+  /** The follow-up. With `left` it is not in `followUps` any more. */
+  id: string;
+  draft: string;
+  /** Read-only: `opening` until its whole text is here, `saving` until the host answers. */
+  busy?: "opening" | "saving";
+  /** There is something in `draft` that is saved nowhere. */
+  dirty?: boolean;
+  /** `draft` cannot be sent: it has no text, and the follow-up carries nothing else. */
+  empty?: boolean;
+  /** Why the last save did not happen. */
+  problem?: string;
+  /** What its text is now, after it was changed somewhere else under this edit. */
+  changedTo?: string;
+  /** What became of the follow-up when it left before the draft was saved. The draft can be moved or discarded. */
+  left?: string;
 }
 
 export interface PendingFollowUpsProps {
@@ -60,7 +84,24 @@ export interface PendingFollowUpsProps {
    * takes it out of `followUps`. Without it the list is read-only.
    */
   onDelete?: (id: string) => void;
-  /** Why the last deletion was refused, shown above the open list. */
+  /**
+   * Open an edit of one `editable` follow-up (#6571). The caller answers with
+   * `edit`; one edit is open at a time.
+   */
+  onEdit?: (id: string) => void;
+  edit?: PendingFollowUpEdit;
+  onEditChange?: (text: string) => void;
+  onEditSave?: () => void;
+  /** Give the edit up: Cancel, Discard, or the list closed with nothing typed. */
+  onEditCancel?: () => void;
+  /** Take the text of an edit whose follow-up left to the composer. Focus is then the caller's. */
+  onEditMove?: () => void;
+  /**
+   * The queue waits for an edit of this follow-up, made here or somewhere
+   * else, and goes on by itself in this many seconds.
+   */
+  waiting?: { id: string; seconds: number };
+  /** Why the last deletion or edit was refused, shown above the open list. */
   notice?: string;
   /** The reader is done with `notice`: they dismissed it, or the list that showed it. */
   onNoticeDismiss?: () => void;
@@ -75,8 +116,15 @@ export function followUpLabel(text: string, words: number = 5): string {
 }
 
 const BUSY_WORDS = { sending: "Sending…", deleting: "Deleting…" } as const;
+const EDIT_WORDS = { opening: "Loading…", saving: "Saving…" } as const;
 
 const labelOf = (f: PendingFollowUp) => f.label?.trim() || followUpLabel(f.text);
+
+/** `1:42`: how long the queue still waits. */
+const clock = (seconds: number) => {
+  const left = Math.max(0, Math.ceil(seconds));
+  return `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+};
 
 /** The group's roving items: each pill's ListRow and each summary button. */
 const ITEM = '[data-pill][role="button"], [data-pending-summary]';
@@ -111,6 +159,17 @@ const isServer = () => false;
  * control, so a repeated key deletes nothing more. A refusal is the caller's
  * `notice`, above the list.
  *
+ * **Editing** (`onEdit`, #6571). An `editable` row also carries a 44px edit
+ * control, which opens its text in place: a field with the caret at its end,
+ * and Save and Cancel under it. Ctrl or ⌘ with Enter saves. Focus returns to
+ * the row on either. Closing the list gives up an edit with nothing typed and
+ * keeps one that has: its pill then reads `unsaved`, and the list opens at it.
+ * While the queue waits for an edit, its row and its pill say so on every
+ * client, with the time left; nothing announces the countdown. An edit whose
+ * follow-up left before it was saved stays as a first row, and a first pill,
+ * of its own: the text can be moved to the composer or discarded. The sheet
+ * keeps its content above a soft keyboard while the field is open.
+ *
  * **A pill's full text** is a popover above it, at most 280px wide and never
  * wider than its half, selectable, `ink` on `raised`. With a pointer it opens
  * on hover or keyboard focus and closes on leave or blur; on touch a tap opens
@@ -137,6 +196,13 @@ const isServer = () => false;
  */
 export function PendingFollowUps(p: PendingFollowUpsProps) {
   const total = p.followUps.length;
+  const edit = p.edit;
+  // An edit whose follow-up is gone is listed first, on its own.
+  const lost = edit?.left === undefined ? undefined : edit;
+  const entries: readonly PendingFollowUp[] = lost
+    ? [{ id: lost.id, text: lost.draft }, ...p.followUps]
+    : p.followUps;
+  const changeable = p.onDelete !== undefined || p.onEdit !== undefined;
   const group = useRef<HTMLDivElement>(null);
   const { sheet, setSheet, openFromKeyboardSummary, dismiss } = useStripSheet({
     group,
@@ -165,16 +231,24 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
   });
   const said = sheet !== null && announced !== opened.announced;
 
+  const drawnCount = entries.length;
   const mode =
-    total === 0 ? "none" : p.keyboardOpen ? "keyboard" : total <= 2 ? "pills" : "overflow";
-  const itemCount = mode === "none" ? 0 : mode === "keyboard" ? 1 : mode === "pills" ? total : 2;
+    drawnCount === 0
+      ? "none"
+      : p.keyboardOpen
+        ? "keyboard"
+        : drawnCount <= 2
+          ? "pills"
+          : "overflow";
+  const itemCount =
+    mode === "none" ? 0 : mode === "keyboard" ? 1 : mode === "pills" ? drawnCount : 2;
   const roving = useRoving(
     Array.from({ length: itemCount }, () => true),
     0,
   );
 
   // The last follow-up left while the sheet was open: close as a dismissal.
-  const empty = total === 0;
+  const empty = drawnCount === 0;
   useEffect(() => {
     if (empty && sheet) close();
   }, [empty, sheet, close]);
@@ -183,7 +257,7 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
   // re-seats lost focus on its first row.
   const list = useRef<HTMLOListElement>(null);
   const focused = useRef<{ id: string; index: number } | null>(null);
-  const ids = p.followUps.map((f) => f.id).join("\n");
+  const ids = entries.map((f) => f.id).join("\n");
   useLayoutEffect(() => {
     const was = focused.current;
     const here = list.current;
@@ -199,8 +273,30 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
     rows[Math.min(was.index, rows.length - 1)]?.focus();
   }, [ids]);
 
+  // An edit that ends takes its field and its controls with it. Its row, or
+  // the one in its place, gets the focus they had.
+  const editing = edit?.id;
+  const edited = useRef(editing);
+  useLayoutEffect(() => {
+    const was = edited.current;
+    edited.current = editing;
+    const here = list.current;
+    if (was === undefined || editing !== undefined || !here) return;
+    if (here.closest("dialog")?.contains(document.activeElement)) return;
+    const rows = here.querySelectorAll<HTMLElement>("[data-pending-row]");
+    const index = ids.split("\n").indexOf(was);
+    rows[index === -1 ? 0 : index]?.focus();
+  }, [editing, ids]);
+  const lift = useKeyboardInset(sheet !== null && edit !== undefined);
+  // The keyboard took the room its row had.
+  useLayoutEffect(() => {
+    if (lift > 0)
+      list.current?.querySelector("[data-pending-edit]")?.scrollIntoView({ block: "nearest" });
+  }, [lift]);
+
   // A revealed follow-up that leaves takes its popover with it.
-  const shownIds = (mode === "pills" ? p.followUps : p.followUps.slice(0, 1)).map((f) => f.id);
+  const shown = mode === "pills" ? entries : entries.slice(0, 1);
+  const shownIds = shown.map((f) => f.id);
   const revealedGone = reveal !== null && (mode === "keyboard" || !shownIds.includes(reveal.id));
   if (revealedGone) setReveal(null);
 
@@ -277,6 +373,29 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
   function dismissSheet() {
     close();
     if (p.notice) p.onNoticeDismiss?.();
+    // Nothing typed, nothing to keep; a save under way has its answer to come.
+    if (edit && !lost && !edit.dirty && edit.busy !== "saving") p.onEditCancel?.();
+  }
+  function moveEdit() {
+    // The composer takes the focus with the text, so none is given back.
+    setSheet(null);
+    p.onEditMove?.();
+  }
+  const unsaved = edit?.dirty === true;
+  /** What a pill prints of its follow-up's state, and what it is called for it. */
+  function stateOf(f: PendingFollowUp): { word: string; tone: Tone; said: string } {
+    if (f.id === lost?.id)
+      return { word: "not sent", tone: "amber", said: `Unsaved edit. ${lost.left}` };
+    const held = p.waiting?.id === f.id ? ` · ${clock(p.waiting.seconds)}` : "";
+    if (edit?.id === f.id && unsaved)
+      return { word: `unsaved${held}`, tone: "amber", said: "Your edit of it is not saved." };
+    if (held)
+      return {
+        word: `editing${held}`,
+        tone: "neutral",
+        said: "The queue waits for an edit of it.",
+      };
+    return { word: "pending", tone: "neutral", said: "Not yet received by the agent." };
   }
   let items: ReactElement[];
   if (mode === "keyboard") {
@@ -288,7 +407,13 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
         data-pending-summary="keyboard"
         aria-haspopup="dialog"
         aria-expanded={sheet !== null}
-        aria-label={`${total} pending ${total === 1 ? "follow-up" : "follow-ups"}. Open list.`}
+        aria-label={[
+          total > 0 ? `${total} pending ${total === 1 ? "follow-up" : "follow-ups"}.` : "",
+          unsaved ? "One edit is not saved." : p.waiting ? "The queue waits for an edit." : "",
+          "Open list.",
+        ]
+          .filter(Boolean)
+          .join(" ")}
         tabIndex={roving.tabIndexFor(0)}
         onFocus={() => roving.onItemFocus(0)}
         onMouseDown={holdFocus}
@@ -300,21 +425,23 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
       >
         <Icon icon="later" size={15} color={accent.neutral.ink} />
         <span className="bk-pill-text">
-          <span className="bk-pill-title">{total} pending</span>
+          <span className="bk-pill-title">{total === 0 ? "Unsaved edit" : `${total} pending`}</span>
         </span>
         <Icon icon="next" size={14} color={color.inkMute} />
       </button>,
     ];
   } else {
-    const shown = mode === "pills" ? p.followUps : p.followUps.slice(0, 1);
     items = shown.map((f, i) => {
-      const label = labelOf(f);
+      const isLost = f.id === lost?.id;
+      const label = isLost ? "Unsaved edit" : labelOf(f);
+      const at = lost ? i : i + 1;
+      const state = stateOf(f);
       const textId = `${base}-text-${i}`;
       const open = reveal?.id === f.id;
       const activate = () => {
         const via = pointer.current;
         pointer.current = null;
-        if (p.onDelete) {
+        if (changeable) {
           const wrap = group.current?.querySelector(`[data-follow-up="${CSS.escape(f.id)}"]`);
           openFrom(wrap?.querySelector<HTMLElement>("[data-pill]") ?? null, f.id);
           return;
@@ -352,12 +479,12 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
         >
           <ListRow
             density="pill"
-            icon="later"
-            iconTone="neutral"
+            icon={state.tone === "amber" ? "edit" : "later"}
+            iconTone={state.tone}
             title={label}
-            value="pending"
-            valueTone="neutral"
-            name={`Pending follow-up ${i + 1} of ${total}: ${label}. Not yet received by the agent.${p.onDelete ? " Open list." : ""}`}
+            value={state.word}
+            valueTone={state.tone}
+            name={`${isLost ? "" : `Pending follow-up ${at} of ${total}: ${label}. `}${state.said}${changeable ? " Open list." : ""}`}
             describedBy={textId}
             tabStop={roving.stop === i}
             onFocus={() => roving.onItemFocus(i)}
@@ -370,7 +497,8 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
       );
     });
     if (mode === "overflow") {
-      const rest = total - 1;
+      const rest = drawnCount - 1;
+      const inRest = unsaved && edit?.id !== shown[0]!.id;
       items.push(
         <button
           key="summary"
@@ -379,14 +507,16 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
           data-pending-summary="overflow"
           aria-haspopup="dialog"
           aria-expanded={sheet !== null}
-          aria-label={`${rest} pending follow-ups. Open list.`}
+          aria-label={`${rest} pending follow-ups.${inRest ? " One has an edit that is not saved." : ""} Open list.`}
           tabIndex={roving.tabIndexFor(1)}
           onFocus={() => roving.onItemFocus(1)}
           onClick={(e) => openFrom(e.currentTarget)}
           style={{ "--hv-bg": color.raised } as CSSProperties}
         >
           <span className="bk-pill-text">
-            <span className="bk-pill-title">+{rest} pending</span>
+            <span className="bk-pill-title">
+              +{rest} {inRest ? "· unsaved edit" : "pending"}
+            </span>
           </span>
         </button>,
       );
@@ -410,7 +540,8 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
       {sheet ? (
         <SheetDialog
           title="Pending follow-ups"
-          subtitle="Not yet received by the agent."
+          subtitle={total > 0 ? "Not yet received by the agent." : undefined}
+          lift={lift}
           stops="[data-pending-row]"
           // A dismissed notice takes focus with it, as a row does.
           itemsKey={`${ids}\n${p.notice ?? ""}`}
@@ -437,37 +568,82 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
             </div>
           ) : null}
           <ol ref={list} className="bk-pending-list" aria-label="Pending follow-ups, in send order">
-            {p.followUps.map((f, i) => (
-              <li
-                key={f.id}
-                className="bk-pending-row"
-                data-pending-row=""
-                data-busy={p.onDelete ? f.busy : undefined}
-                data-autofocus={
-                  f.id === opened.id || (opened.id === null && i === 0) ? "" : undefined
-                }
-                tabIndex={0}
-                onFocus={() => {
-                  focused.current = { id: f.id, index: i };
-                }}
-              >
-                <span className="bk-pending-words">
-                  <span className="bk-pending-count">
-                    {i + 1} of {total}
-                    {p.onDelete && f.busy ? ` · ${BUSY_WORDS[f.busy]}` : ""}
-                  </span>
-                  <span className="bk-pending-full">{f.text}</span>
-                </span>
-                {p.onDelete ? (
+            {entries.map((f, i) => {
+              const at = lost ? i : i + 1;
+              const isLost = f.id === lost?.id;
+              const of = `pending follow-up ${at} of ${total}`;
+              const mine = edit?.id === f.id ? edit : undefined;
+              const held = p.waiting?.id === f.id ? p.waiting : undefined;
+              const start = opened.id ?? edit?.id ?? entries[0]!.id;
+              const busy = changeable && f.busy ? BUSY_WORDS[f.busy] : undefined;
+              const state =
+                busy ?? (mine ? (mine.busy ? EDIT_WORDS[mine.busy] : "Editing") : undefined);
+              const remove =
+                p.onDelete && !isLost ? (
                   <IconButton
                     icon="trash"
-                    name={`Delete pending follow-up ${i + 1} of ${total}: ${labelOf(f)}`}
+                    name={`Delete ${of}: ${labelOf(f)}`}
                     busy={f.busy !== undefined}
                     onClick={() => p.onDelete?.(f.id)}
                   />
-                ) : null}
-              </li>
-            ))}
+                ) : null;
+              return (
+                <li
+                  key={f.id}
+                  className="bk-pending-row"
+                  data-pending-row=""
+                  data-busy={busy ? f.busy : undefined}
+                  data-editing={mine ? "" : undefined}
+                  data-autofocus={f.id === start && !mine ? "" : undefined}
+                  // The field and its controls are the row's stops meanwhile.
+                  tabIndex={mine ? -1 : 0}
+                  onFocus={() => {
+                    focused.current = { id: f.id, index: i };
+                  }}
+                >
+                  <span className="bk-pending-words">
+                    <span className="bk-pending-count">
+                      {isLost
+                        ? "Unsaved edit"
+                        : [
+                            `${at} of ${total}`,
+                            state ?? (held ? "Waiting for an edit" : ""),
+                            held ? `sends in ${clock(held.seconds)}` : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                    </span>
+                    {mine ? null : <span className="bk-pending-full">{f.text}</span>}
+                  </span>
+                  {mine ? (
+                    <FollowUpEditor
+                      edit={mine}
+                      of={of}
+                      autoFocus={f.id === start}
+                      onChange={p.onEditChange}
+                      onSave={p.onEditSave}
+                      onCancel={p.onEditCancel}
+                      onMove={moveEdit}
+                    >
+                      {remove}
+                    </FollowUpEditor>
+                  ) : (
+                    <>
+                      {p.onEdit && f.editable ? (
+                        <IconButton
+                          icon="edit"
+                          name={`Edit ${of}: ${labelOf(f)}`}
+                          // Another edit has text that is saved nowhere: that comes first.
+                          busy={f.busy !== undefined || unsaved || edit?.busy === "saving"}
+                          onClick={() => p.onEdit?.(f.id)}
+                        />
+                      ) : null}
+                      {remove}
+                    </>
+                  )}
+                </li>
+              );
+            })}
           </ol>
         </SheetDialog>
       ) : null}

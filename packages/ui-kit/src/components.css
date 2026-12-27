@@ -1228,13 +1228,14 @@ button.bk-policy-row-main:focus-visible { outline: 2px solid var(--bk-focus-ring
 }
 
 /* The real inputs inside a `.bk-field`: the composer's textarea, the
- * palette's query and AskUserCard's "Other" answer. Each suppresses its own
+ * palette's query, AskUserCard's "Other" answer and a pending follow-up's text. Each suppresses its own
  * ring, because the field shows it, and paints its placeholder in mute ink at
  * full opacity, because a browser's default placeholder is a colour the kit
  * never chose. */
 .bk-composer,
 .bk-palette-query,
 .bk-ask-other,
+.bk-pending-input,
 .bk-keep-input {
   outline: none;
 }
@@ -1242,6 +1243,7 @@ button.bk-policy-row-main:focus-visible { outline: 2px solid var(--bk-focus-ring
 .bk-composer::placeholder,
 .bk-palette-query::placeholder,
 .bk-ask-other::placeholder,
+.bk-pending-input::placeholder,
 .bk-keep-input::placeholder {
   color: var(--bk-color-ink-mute);
   opacity: 1;
@@ -1645,6 +1647,20 @@ button.bk-policy-row-main:focus-visible { outline: 2px solid var(--bk-focus-ring
 .bk-pending-row:focus-visible { outline: 2px solid var(--bk-focus-ring); outline-offset: -2px; }
 /* A refused deletion, kept in view while the list scrolls under it. */
 .bk-pending-notice { position: sticky; top: 0; z-index: 1; padding: 10px 16px; background: var(--bk-color-surface); }
+/* A row open for editing (#6571): the field takes the row's whole width, its
+ * controls a line of their own under it, each a 44px target. The field grows
+ * with its text as the composer does, up to what the sheet has left. */
+.bk-pending-row[data-editing] { flex-direction: column; align-items: stretch; padding-bottom: 6px; }
+.bk-pending-row[data-editing] > .bk-pending-words { flex: none; }
+.bk-pending-edit { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.bk-pending-field { display: flex; border: 1px solid var(--bk-color-edge); border-radius: 11px; background: var(--bk-inset-well-bg); padding: 8px 10px; }
+.bk-pending-input { flex: 1; min-width: 0; max-height: max(40px, min(240px, calc(var(--bk-sheet-room) - 104px))); margin: 0; padding: 0; border: 0; resize: none; field-sizing: content; background: none; font: 400 13.5px/1.45 "Plus Jakarta Sans", sans-serif; color: var(--bk-color-ink); overflow-wrap: anywhere; }
+.bk-pending-input:read-only { color: var(--bk-color-ink-mute); }
+.bk-pending-note, .bk-pending-now { font: 400 12px/17px "Plus Jakarta Sans", sans-serif; color: var(--bk-color-ink-mute); overflow-wrap: anywhere; }
+.bk-pending-note[data-tone="amber"] { color: var(--bk-amber-ink); }
+.bk-pending-now blockquote { box-sizing: border-box; max-height: 76px; margin: 4px 0 0; padding: 0 0 0 10px; border-left: 2px solid var(--bk-color-edge); overflow-y: auto; white-space: pre-wrap; color: var(--bk-color-ink); user-select: text; -webkit-user-select: text; }
+.bk-pending-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.bk-pending-actions > .bk-icon-btn { flex: none; margin: 0 auto 0 -10px; }
 .bk-pending-words { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; }
 .bk-pending-count { font: 600 10px/13px "JetBrains Mono", ui-monospace, monospace; color: var(--bk-color-ink-mute); }
 .bk-pending-full { font: 400 13px/19px "Plus Jakarta Sans", sans-serif; color: var(--bk-color-ink); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
