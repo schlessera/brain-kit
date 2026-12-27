@@ -75,7 +75,9 @@ export function acceptRequest(
  * `revision` is the first request's own. A place in the queue does not say
  * which was accepted last: a newer one may have been dropped for its sender's
  * revocation, and its lost outcome stays what recovery answers for. The same
- * holds for one the catalog could not record: the session stays unordered.
+ * holds for one the catalog could not record: the session stays unordered, also
+ * when an acceptance still being written succeeds. That one is not the last any
+ * more, so only a later one orders the session.
  *
  * The change is made and reported by now, so a failed read costs only this
  * session's ordering evidence, until its next acceptance is recorded.
@@ -86,11 +88,13 @@ export function acceptQueueEnd(
   revision: number | undefined,
 ): void {
   try {
-    if (
-      revision === undefined ||
-      host.coordinator.unorderedSessions.has(sessionId) ||
-      host.catalog.latestWork?.(sessionId)?.revision !== revision
-    )
+    if (host.coordinator.unorderedSessions.has(sessionId)) {
+      const latest = latestAcceptance.get(host.coordinator);
+      const writing = latest?.get(sessionId);
+      if (writing !== undefined) latest!.set(sessionId, writing + 1);
+      return;
+    }
+    if (revision === undefined || host.catalog.latestWork?.(sessionId)?.revision !== revision)
       return;
     acceptLastHeld(host, sessionId);
   } catch (error) {

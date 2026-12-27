@@ -785,6 +785,41 @@ describe("a pending follow-up moved to another place in the queue (#6569)", () =
     expect(await w.recover(sid)).toEqual(before);
   });
 
+  test("one that now runs last and was never recorded keeps the latest unknown, whatever is written after the move", async () => {
+    const { w, sid, oars, queue, slot, move } = await voyage();
+    w.db.exec("ALTER TABLE session_work RENAME TO session_work_offline");
+    await queue("req-sirens");
+    await until(() => w.host.coordinator.unorderedSessions.has(sid));
+    w.db.exec("ALTER TABLE session_work_offline RENAME TO session_work");
+    const { catalog } = w.host;
+    const write = catalog.acceptWork!;
+    let written: (() => void) | undefined;
+    catalog.acceptWork = (session, request, backend, settled) =>
+      write(session, request, backend, (stored) => (written = () => settled?.(stored)));
+    await queue("req-scylla");
+    await move("req-scylla", "first");
+    await until(() => written !== undefined);
+    written!();
+    catalog.acceptWork = write;
+    expect(slot().queue.map((entry) => entry.requestId)).toEqual(["req-scylla", "req-sirens"]);
+    const unknown = { requestId: null, turnId: null, state: "unknown", outcome: null };
+    expect((await w.recover(sid)).latest).toMatchObject(unknown);
+
+    oars.finish();
+    (await w.turn(2)).finish();
+    const sirens = await w.turn(3);
+    expect((await w.recover(sid)).latest, "not done while it runs").toMatchObject(unknown);
+    sirens.finish();
+    await w.idle();
+    expect((await w.recover(sid)).latest).toMatchObject(unknown);
+    await queue("req-ithaca");
+    await w.turn(4);
+    expect((await w.recover(sid)).latest, "until one is recorded").toMatchObject({
+      requestId: "req-ithaca",
+      state: "running",
+    });
+  });
+
   test("a catalog that cannot be read costs the latest request, not the move", async () => {
     const { w, sid, queue, slot, move } = await voyage();
     await queue("req-sirens");
