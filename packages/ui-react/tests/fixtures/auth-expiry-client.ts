@@ -63,6 +63,7 @@ Object.assign(window, {
     lock: () => root.authLock.state.setState({phase:"locked"}),
     signingOut: () => root.localWorkFlow.state.setState({signingOut:true}),
     switchAccount: () => root.stores.connection.getState().setAccountKey("other-ithaca"),
+    signOut: async () => root.localWorkFlow.signOut(await root.localWorkFlow.loss(), false),
     dispose: () => root.dispose(),
     phase:()=>root.authLock.state.getState().phase,
     snapshotFailed:()=>root.authLock.state.getState().snapshotFailed,

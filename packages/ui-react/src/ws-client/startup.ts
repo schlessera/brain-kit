@@ -16,11 +16,14 @@ export function verifiedLogin(root: BrainUiServices) {
   return login?.root === root && login.epoch === root.authLock.epoch() ? login : undefined;
 }
 
-// A refused probe clears the page's account without naming another one. That
-// is about the network path: only a different account ends the login.
+// A refused probe clears the page's account without naming another one, and a
+// later probe that gets no answer leaves it cleared. Both are about the network
+// path. Only a different account, a success naming none, or a 401 ends the login.
 export function keepsAccount(root: BrainUiServices, account: string) {
   const { accountKey, vpnStatus } = root.stores.connection.getState();
-  return accountKey === account || (accountKey === null && vpnStatus === "forbidden");
+  return accountKey === null
+    ? vpnStatus !== "connected" && vpnStatus !== "unauthorized"
+    : accountKey === account;
 }
 
 // Even an offline gate or one using a custom transport owns queue admission.

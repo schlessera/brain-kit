@@ -2213,15 +2213,24 @@ describe.skipIf(!executablePath)(
       await until(page, "f.connected() && f.listed()===1 && !f.listLoading()");
       return {
         page,
-        failProbe: async (sessions?: typeof rewrite) => {
+        failProbe: async (sessions?: typeof rewrite, answer: keyof typeof vpn = status) => {
           rewrite = (path, res) =>
             path === "/api/vpn-check"
-              ? new Response(null, { status })
+              ? new Response(null, { status: answer })
               : sessions
                 ? sessions(path, res)
                 : res;
           await page.evaluate<unknown>("window.dispatchEvent(new Event('online'))");
-          await until(page, `f.vpn()===${JSON.stringify(vpn[status])}`);
+          await until(page, `f.vpn()===${JSON.stringify(vpn[answer])}`);
+        },
+        /** Drop the socket and keep every replacement from opening. */
+        cutSocket: async () => {
+          await page.evaluate<unknown>(`(() => {
+            const Native = window.WebSocket;
+            window.WebSocket = class extends Native { constructor() { super("ws://127.0.0.1:1/ws"); } };
+            __wire.drop();
+          })()`);
+          await until(page, "!f.connected()");
         },
       };
     };
@@ -2341,6 +2350,113 @@ describe.skipIf(!executablePath)(
             expect(await page.evaluate<unknown>("__local.titles()")).toEqual([]);
           } finally {
             sessionTitle = "Winds of Aeolus";
+            await page.close();
+          }
+        });
+    }
+
+    // The refusal clears the page's account. What follows must not turn that
+    // into the end of the login, nor hide the evidence that does end it.
+    for (const sequence of [
+      [403, 503],
+      [503, 403],
+      [403, 503, 403],
+    ] as const) {
+      const failed = async () => {
+        const it = await opened(sequence[0]);
+        for (const status of sequence) await it.failProbe(undefined, status);
+        return it;
+      };
+      const named = sequence.join(" then ");
+      test(`${named} keeps the list, the socket and the login`, async () => {
+        const { page } = await failed();
+        try {
+          sessionTitle = "Sails of Ithaca";
+          await page.evaluate<unknown>("__local.refresh()");
+          await page.evaluate<unknown>(
+            "__wire.inject({ type: 'error', code: 'ITHACA_LATE', message: 'Ithaca' })",
+          );
+          expect(await page.evaluate<unknown>(`[...${list},__local.observed().at(-1)]`)).toEqual([
+            ["Sails of Ithaca"],
+            null,
+            "active",
+            true,
+            "ITHACA_LATE",
+          ]);
+          rewrite = undefined;
+          await page.evaluate<unknown>("window.dispatchEvent(new Event('online'))");
+          await until(page, "f.vpn()==='connected'");
+          expect(await fixture(page, (f) => f.accountKey())).not.toBeNull();
+          expect(await page.evaluate<unknown>("[__local.phase(),__local.opens()]")).toEqual([
+            "active",
+            1,
+          ]);
+        } finally {
+          sessionTitle = "Winds of Aeolus";
+          await page.close();
+        }
+      });
+      test(`${named} still locks when a refresh names another login`, async () => {
+        const { page } = await failed();
+        try {
+          sessionTitle = "Sails of Ithaca";
+          await signIn(page);
+          await page.evaluate<unknown>("__local.refresh()");
+          await until(page, "f.phase()==='locked'");
+          expect(await page.evaluate<unknown>("__local.titles()")).toEqual([]);
+        } finally {
+          sessionTitle = "Winds of Aeolus";
+          await page.close();
+        }
+      });
+      test(`${named} still signs out on request`, async () => {
+        const { page } = await failed();
+        try {
+          rewrite = undefined;
+          await Promise.all([
+            page.waitForNavigation(),
+            page.evaluate<unknown>("void __local.signOut()"),
+          ]);
+          await until(page, "f.vpn()==='unauthorized'");
+          expect(
+            await page.evaluate<unknown>("[__local.accountKey(),__local.listed(),__local.opens()]"),
+          ).toEqual([null, 0, 0]);
+        } finally {
+          await page.close();
+        }
+      });
+      // With the socket down too, no store names the login any more. The page
+      // still shows its work, so it is not a page that never signed in.
+      for (const evidence of ["a probe for another login", "a list for another login", "a 401"])
+        test(`${named}, then a lost socket, locks on ${evidence} and saves the draft`, async () => {
+          const { page, cutSocket } = await failed();
+          try {
+            await cutSocket();
+            await field(page).fill("Bound for Pylos");
+            if (evidence === "a 401")
+              await page.evaluate<unknown>(
+                "fetch('/api/auth/logout',{method:'POST'}).then(r=>r.status)",
+              );
+            else await signIn(page);
+            if (evidence === "a list for another login")
+              await page.evaluate<unknown>("__local.refresh()");
+            else {
+              rewrite = undefined;
+              await page.evaluate<unknown>("window.dispatchEvent(new Event('online'))");
+            }
+            await until(page, "f.phase()==='locked'");
+            expect(
+              await page.evaluate<unknown>(
+                "[__local.titles(),__local.snapshotFailed(),__local.hasSnapshot()]",
+              ),
+            ).toEqual([[], false, true]);
+            // The same account signs in again and gets its draft back.
+            rewrite = undefined;
+            await loginForm(page);
+            await until(page, "f.phase()==='active'");
+            await field(page).waitFor();
+            expect(await field(page).inputValue()).toBe("Bound for Pylos");
+          } finally {
             await page.close();
           }
         });
