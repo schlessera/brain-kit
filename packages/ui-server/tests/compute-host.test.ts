@@ -1201,7 +1201,9 @@ describe("ledger settlement", () => {
       await f.budgets.compute.reserve(id, "t-1", "sess-ogygia", 0.5);
     await f.budgets.compute.settle("loom-2", null);
     await f.budgets.compute.settle("loom-3", 0.25);
-    f.db.exec("DROP TABLE compute_budget_charges");
+    f.db.exec(
+      "DROP VIEW compute_pending_settlements; DROP INDEX compute_budget_reservations_active; DROP TABLE compute_budget_charges",
+    );
     f.db.exec(
       await Bun.file(
         new URL("../migrations/138_compute_budget_charges.sql", import.meta.url),
@@ -1296,9 +1298,125 @@ describe("ledger settlement", () => {
       actual_usd: null,
     });
     f.db.exec("DROP TRIGGER damage_orphan");
-    await f.host.recover();
-    expect(reservation(f, "loom-1")).toEqual({ status: "settled", actual_usd: null });
+    await f.host.drive();
+    expect(reservation(f, "loom-1"), "AUTOMATIC_ORPHAN_RETRY").toEqual({
+      status: "settled",
+      actual_usd: null,
+    });
     expect(f.budgets.receipt("t-1").scopes[0]!.costUsd).toBeCloseTo(0.6);
+  });
+
+  for (const missing of [false, true])
+    test(`an orphan keeps its charge and one owner cause until automatic repair (missing=${missing})`, async () => {
+      let now = Date.UTC(2026, 6, 12, 9);
+      const host = {
+        driver: { initialDelayMs: 60_000, maxDelayMs: 120_000, maxFailures: 2 },
+        clock: () => now,
+      };
+      const f = fixture({ host });
+      await f.begin("t-1", "sess-ogygia", 1);
+      const id = "loom-1";
+      await f.budgets.compute.reserve(id, "t-1", "sess-ogygia", 0.6);
+      if (missing)
+        f.db.exec(
+          "CREATE TEMP TABLE saved AS SELECT * FROM compute_budget_reservations; DELETE FROM compute_budget_reservations",
+        );
+      else
+        f.db
+          .exec(`CREATE TRIGGER reject_orphan BEFORE UPDATE OF status ON compute_budget_reservations
+          WHEN NEW.job_id='loom-1' BEGIN SELECT RAISE(IGNORE); END`);
+      await f.host.recover();
+      expect(f.host.recoveryStatus().unresolvedJobs).toBe(0);
+      await f.host.drive();
+      const cause = f.host.recoveryStatus();
+      expect(cause, "ORPHAN_RECOVERY_VISIBLE").toMatchObject({
+        unresolvedJobs: 1,
+        firstCause: { site: "budget", jobId: id, at: now },
+      });
+      expect(f.host.status().openJobs).toBe(0);
+      expect(f.budgets.receipt("t-1").scopes.map((o) => o.costUsd)).toEqual([0.6, 0.6, 0.6]);
+      expect((await f.budgets.compute.reserve("loom-2", "t-1", "sess-ogygia", 0.6)).verdict).toBe(
+        "exceeded",
+      );
+      expect(f.fake.requests).toHaveLength(0);
+      await f.host.close();
+      now += 120_000;
+      const second = restart(f, host);
+      await second.host.recover();
+      await second.host.drive();
+      expect(second.host.recoveryStatus(), "ORPHAN_CAUSE_SURVIVES_RESTART").toEqual(cause);
+      if (missing) f.db.exec("INSERT INTO compute_budget_reservations SELECT * FROM saved");
+      else f.db.exec("DROP TRIGGER reject_orphan");
+      await second.host.drive();
+      expect(reservation(f, id)).toEqual({ status: "active", actual_usd: null });
+      await second.begin("t-2", "sess-aeaea");
+      const other = ok(
+        await second.host.forTurn(second.turn("t-2", { sessionId: () => "sess-aeaea" }))(run()),
+      );
+      await second.host.drive();
+      expect(hostRow(f, other.job.id)).toEqual(expect.any(Number));
+      expect(second.host.recoveryStatus()).toEqual(cause);
+      const requests = f.fake.requests.length;
+      now += 120_000;
+      await second.host.drive();
+      expect(reservation(f, id), "ORPHAN_REPAIR_CLEARS_CAUSE").toEqual({
+        status: "settled",
+        actual_usd: null,
+      });
+      expect(second.host.recoveryStatus()).toEqual({ unresolvedJobs: 0, firstCause: null });
+      expect(f.budgets.receipt("t-1").scopes.map((o) => o.costUsd)).toEqual([0.6, 0.6, 0.6]);
+      expect(f.fake.requests.length).toBe(requests);
+    });
+
+  test("an orphan write rolls back if the host admission arrives during the ledger transaction", async () => {
+    const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
+    await f.begin("t-1");
+    const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run({ argv: ["sleep", "600"] }))).job;
+    await f.host.close();
+    f.db.exec(`CREATE TEMP TABLE saved_job AS SELECT * FROM compute_hosted_jobs;
+      DELETE FROM compute_hosted_jobs;
+      CREATE TEMP TRIGGER restore_admission AFTER UPDATE OF status ON compute_budget_reservations
+        BEGIN INSERT INTO compute_hosted_jobs SELECT * FROM saved_job; END`);
+    const second = restart(f);
+    await second.host.recover();
+    expect(reservation(f, id), "ORPHAN_ADMISSION_RACE").toEqual({
+      status: "active",
+      actual_usd: null,
+    });
+    expect(f.db.query("SELECT * FROM compute_hosted_jobs").all()).toEqual([]);
+    f.db.exec(
+      "DROP TRIGGER restore_admission; INSERT INTO compute_hosted_jobs SELECT * FROM saved_job",
+    );
+    second.tick(700_000);
+    await second.host.drive();
+    expect(hostRow(f, id)).toEqual(expect.any(Number));
+    expect(f.fake.liveSandboxes()).toBe(0);
+  });
+
+  test("orphan recovery rechecks a restored host record before retrying the budget", async () => {
+    const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
+    await f.begin("t-1");
+    const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run({ argv: ["sleep", "600"] }))).job;
+    await f.host.close();
+    f.db.exec(`CREATE TEMP TABLE saved_job AS SELECT * FROM compute_hosted_jobs;
+      DELETE FROM compute_hosted_jobs;
+      CREATE TRIGGER reject_orphan BEFORE UPDATE OF status ON compute_budget_reservations
+        BEGIN SELECT RAISE(IGNORE); END`);
+    const second = restart(f);
+    await second.host.recover();
+    f.db.exec(
+      "DROP TRIGGER reject_orphan; INSERT INTO compute_hosted_jobs SELECT * FROM saved_job",
+    );
+    await second.host.drive();
+    expect(reservation(f, id), "NEVER_ORPHAN_A_LIVE_JOB").toEqual({
+      status: "active",
+      actual_usd: null,
+    });
+    expect(f.fake.liveSandboxes()).toBe(1);
+    second.tick(700_000);
+    await second.host.drive();
+    expect(hostRow(f, id), "RESTORED_HOST_RESUMES_DRIVER").toEqual(expect.any(Number));
+    expect(f.fake.liveSandboxes()).toBe(0);
   });
 
   for (const [site, write] of [

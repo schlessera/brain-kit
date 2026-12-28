@@ -601,7 +601,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
    * the turn's frozen admission, accounting is unavailable and nothing
    * starts. A warning the reservation crosses is recorded for the turn.
    */
-  const ledgerFor = (ctx?: ComputeTurnContext): ComputeBudget => ({
+  const ledgerFor = (ctx?: ComputeTurnContext, orphan = false): ComputeBudget => ({
     async reserve(jobId, usd, caller) {
       if (!options.budgets) throw new Error("this host has no budget ledger");
       if (caller.kind !== "hosted")
@@ -634,12 +634,13 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     async settle(jobId, actualUsd, reservedUsd) {
       if (!options.budgets) throw new Error("this host has no budget ledger");
       // Zero changes can mean a replay, a missing reservation or a suppressed write.
-      if (!(await options.budgets.compute.settle(jobId, actualUsd, reservedUsd))) {
+      if (!(await options.budgets.compute.settle(jobId, actualUsd, reservedUsd, orphan))) {
         computeHostWrites.requireSettledReservation(db, jobId, actualUsd, reservedUsd);
       }
     },
   });
   const ledger = ledgerFor();
+  const orphanLedger = ledgerFor(undefined, true);
   // Job records commit on the writer; every read of them waits for the
   // records submitted before it.
   const writes = trackedCaller(procedureCaller(db, computeHostWrites, undefined, options.writer));
@@ -928,7 +929,10 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
 
   // ------------------------------------------------------------------ driver
 
-  const tracked = new Map<string, { failures: number; retryAt?: number; reported?: boolean }>();
+  const tracked = new Map<
+    string,
+    { failures: number; retryAt?: number; reported?: boolean; orphan?: boolean }
+  >();
   const initialDelay = options.driver?.initialDelayMs ?? 2_000;
   const maxDelay = options.driver?.maxDelayMs ?? 15_000;
   const perPass = options.driver?.visitsPerPass ?? 16;
@@ -946,8 +950,23 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     (timer as { unref?: () => void }).unref?.();
   };
 
-  async function visit(jobId: string): Promise<"keep" | "drop"> {
+  async function visit(jobId: string, orphan = false): Promise<"keep" | "drop"> {
     const row = await jobRow(jobId);
+    if (!row && orphan) {
+      // Only a boot-discovered orphan can enter this path. Re-read before
+      // each retry so an admission repaired since boot is driven normally.
+      try {
+        const charge = db
+          .query<{ reserved_usd: number | null }, [string]>(
+            "SELECT reserved_usd FROM compute_pending_settlements WHERE job_id = ? AND orphan = 1",
+          )
+          .get(jobId);
+        if (charge) await orphanLedger.settle(jobId, null, charge.reserved_usd);
+      } catch {
+        throw new ComputeSettlementError("budget");
+      }
+      return "drop";
+    }
     if (!row || row.settled_at !== null) return "drop";
     // No evidence about the admission or cleanup is available while core
     // cannot load. Keep the reservation and retry the same job.
@@ -1047,11 +1066,12 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         if (!entry) continue;
         tracked.delete(id);
         try {
-          if ((await visit(id)) === "keep") tracked.set(id, { failures: 0 });
+          if ((await visit(id, entry.orphan)) === "keep") tracked.set(id, { failures: 0 });
         } catch (error) {
           const failures = Math.min(entry.failures + 1, maxFailures);
           const retry = {
             failures,
+            orphan: entry.orphan,
             reported: entry.reported ?? false,
             ...(failures >= maxFailures ? { retryAt: now() + maxDelay } : {}),
           };
@@ -1078,9 +1098,9 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     }
   }
 
-  function track(jobId: string): void {
+  function track(jobId: string, orphan = false): void {
     if (closed || tracked.has(jobId)) return;
-    tracked.set(jobId, { failures: 0 });
+    tracked.set(jobId, { failures: 0, orphan });
     delay = initialDelay;
     if (timer) {
       clearTimeout(timer);
@@ -1588,23 +1608,6 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       // unconfigured host stays silent (its readiness still says why).
       if (disabled && Object.keys(options.keys).length > 0)
         log("WARN", `hosted external compute is off: ${disabled}`);
-      // A reservation whose job never got a host record (the process died
-      // between reserving and recording it) settles as unknown: it keeps
-      // counting at its reserved amount, never zero. No run is admitting yet.
-      const orphans = db
-        .query(`SELECT job_id, reserved_usd FROM compute_budget_reservations WHERE status = 'active'
-        AND job_id NOT IN (SELECT job_id FROM compute_hosted_jobs)`)
-        .all() as Array<{ job_id: string; reserved_usd: number | null }>;
-      for (const { job_id, reserved_usd } of orphans) {
-        try {
-          await ledger.settle(job_id, null, reserved_usd);
-        } catch (error) {
-          log(
-            "WARN",
-            `compute reservation ${job_id} without a job was not settled: ${String(error)}`,
-          );
-        }
-      }
       for (const row of await openRows()) {
         // Reattach: keep the run alive in Activity and visit it once now, so a
         // job that finished while the host was down settles its ledger once.
@@ -1612,6 +1615,14 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
           activityWrite("heartbeat", () => options.activity!.store.heartbeat(row.run_id, now()));
         track(row.job_id);
       }
+      // No new admission is running yet. Use the job driver's bounded
+      // passes, backoff and durable diagnostics even without a host row.
+      const orphans = db
+        .query<{ job_id: string }, []>(
+          "SELECT job_id FROM compute_pending_settlements WHERE orphan = 1",
+        )
+        .all();
+      for (const { job_id } of orphans) track(job_id, true);
       if (tracked.size) {
         if (timer) {
           clearTimeout(timer);
@@ -1686,8 +1697,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       const first = db
         .query<{ job_id: string; site: SettlementSite; failed_at: number; total: number }, []>(
           `SELECT j.job_id, f.site, f.failed_at, COUNT(*) OVER () AS total
-          FROM compute_hosted_jobs j JOIN compute_settlement_failures f ON j.job_id = f.job_id
-          WHERE j.settled_at IS NULL ORDER BY f.failed_at, j.job_id LIMIT 1`,
+          FROM compute_pending_settlements j JOIN compute_settlement_failures f ON j.job_id = f.job_id
+          ORDER BY f.failed_at, j.job_id LIMIT 1`,
         )
         .get();
       return {

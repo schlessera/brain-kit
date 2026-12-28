@@ -1501,18 +1501,23 @@ builtin, credential, bound, present, refusal }`, or `null` before any read.
 No vendor is called to produce it.
 
 The host owner also receives `computeRecovery` on `GET /api/status` (#3347).
-It contains `{ unresolvedJobs, firstCause }` for open jobs that entered
-slow reconciliation after repeated failures. With no such jobs the
-count is zero and `firstCause` is null. Otherwise the earliest recorded cause
+It contains `{ unresolvedJobs, firstCause }` for open jobs and orphaned
+reservations that entered slow reconciliation after repeated failures.
+A reservation left without a host record at boot uses its job ID and the
+`budget` site. It keeps counting against its original limits and retries
+automatically. It does not add a hosted job to `runtime.compute.openJobs`.
+With nothing in slow reconciliation the count is zero and `firstCause` is
+null. Otherwise the earliest recorded cause
 is `{ jobId, at, site, errorClass, message }`. The timestamp is epoch
 milliseconds. The site identifies the failed step. It is `budget`, `activity`, `host`,
 `publication` (saving the job after ledger commit), `observation` (saving the
 state seen by the host) or `visit` for other failed visits. The class is
 `ComputeSettlementError` and the message names the failed operation.
 Raw exception text is excluded. The field is absent if the
-owner check or diagnostic read fails. The count excludes a job as soon as
-its host settlement commits, including after a restart. This read does not
-depend on Activity detail retention.
+owner check or diagnostic read fails. A job leaves the count when its
+host settlement commits. An orphan leaves when its ledger settlement
+commits. This also applies after a restart. The read does not depend on
+Activity detail retention.
 
 The kinds and each kind's payload are versioned separately. A payload change
 that is not purely additive bumps that kind's `schemaVersion`, and stored

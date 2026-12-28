@@ -2721,7 +2721,7 @@ export interface JournalRecoveryStatus {
 }
 
 export interface SystemStatus {
-  /** Host owner only. Open jobs that entered slow reconciliation after repeated failures. */
+  /** Host owner only. Jobs and orphan reservations in slow reconciliation after repeated failures. */
   computeRecovery?: {
     unresolvedJobs: number;
     firstCause: {

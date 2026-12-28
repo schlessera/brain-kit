@@ -98,9 +98,12 @@ its reservation has settled too; if the budget ledger cannot record that, the
 host keeps the job open and retries. On shutdown the
 host cancels the jobs whose provider has no remote expiry; Boat stops its own
 sandboxes at the lease plus the release allowance. On start, before any turn,
-the host reattaches every unsettled job, and settles any reservation left
-without a job (the server stopped between reserving and recording it) as
-unknown, so it keeps counting at its reserved amount.
+the host reattaches every unsettled job and schedules recovery for any
+reservation left without a job after a crash. It settles those reservations
+at unknown cost, so each keeps counting at its reserved amount. If that local
+settlement fails, the driver retries the reservation without contacting a
+provider. The owner can see persistent failures in `computeRecovery` even
+if the process stopped before creating an Activity run.
 
 Each job is its own Activity run, `compute:<job id>` with origin `compute`,
 linked to its turn and tool call. It ends `success`, `error`, `cancelled` or
@@ -128,9 +131,9 @@ Recovery preserves the original Activity history.
 
 Repeated failures to save the job or its observed state, or to commit or
 verify a reservation, Activity outcome or host settlement, slow retries
-for that job. Other jobs continue. The host
-owner can check `computeRecovery` on `GET /api/status` for the number of
-affected jobs and the first recorded cause, even after restart or Activity
-pruning. When detail is available, the run also records the failure in a
+for that job. Other jobs continue. The host owner can check
+`computeRecovery` on `GET /api/status` for the number of affected jobs
+and orphan reservations and the first recorded cause, even after restart
+or Activity pruning. When detail is available, the run also records the failure in a
 `compute_settlement_failed` event. A closed span keeps its outcome. A
 successful retry removes the job from the count without another decision.

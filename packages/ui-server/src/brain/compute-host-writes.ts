@@ -225,15 +225,15 @@ export function setup(db: Database) {
           const inserted =
             db
               .query(`INSERT INTO compute_settlement_failures(job_id, site, failed_at)
-          SELECT job_id, ?, ? FROM compute_hosted_jobs WHERE job_id = ? AND settled_at IS NULL
+          SELECT job_id, ?, ? FROM compute_pending_settlements WHERE job_id = ?
           ON CONFLICT(job_id) DO NOTHING RETURNING job_id`)
               .all(site, at, jobId).length > 0;
           // A suppressed diagnostic must not turn off retries of the diagnostic itself.
           if (
             db
-              .query(`SELECT 1 FROM compute_hosted_jobs j
+              .query(`SELECT 1 FROM compute_pending_settlements j
           LEFT JOIN compute_settlement_failures f ON f.job_id = j.job_id
-          WHERE j.job_id = ? AND j.settled_at IS NULL AND f.job_id IS NULL`)
+          WHERE j.job_id = ? AND f.job_id IS NULL`)
               .get(jobId)
           )
             throw new Error("Missing compute settlement diagnostic");

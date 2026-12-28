@@ -33,3 +33,19 @@ WHEN NEW.job_id IS NOT OLD.job_id OR NEW.turn_id IS NOT OLD.turn_id
 BEGIN
   SELECT RAISE(ABORT, 'Inconsistent compute budget charge');
 END;
+
+-- Boot, diagnostics and the owner read agree on what still needs recovery.
+-- A recorded job owns its settlement. Otherwise a charge without a completed
+-- settlement (even if its reservation went missing) needs a local retry.
+CREATE INDEX compute_budget_charges_pending ON compute_budget_charges(job_id) WHERE settled_at IS NULL;
+CREATE INDEX compute_budget_reservations_active ON compute_budget_reservations(job_id) WHERE status = 'active';
+CREATE VIEW compute_pending_settlements AS
+  SELECT job_id, 0 AS orphan, NULL AS reserved_usd
+  FROM compute_hosted_jobs WHERE settled_at IS NULL
+  UNION ALL
+  SELECT job_id, 1, reserved_usd FROM compute_budget_charges c
+  WHERE settled_at IS NULL AND NOT EXISTS (SELECT 1 FROM compute_hosted_jobs WHERE job_id = c.job_id)
+  UNION ALL
+  SELECT job_id, 1, reserved_usd FROM compute_budget_reservations r
+  WHERE status = 'active' AND NOT EXISTS (SELECT 1 FROM compute_budget_charges WHERE job_id = r.job_id)
+    AND NOT EXISTS (SELECT 1 FROM compute_hosted_jobs WHERE job_id = r.job_id);

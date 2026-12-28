@@ -634,6 +634,7 @@ export function budgetLedger(db: Database) {
       actualUsd: number | null,
       now: number,
       reservedUsd?: number | null,
+      orphan = false,
     ): boolean {
       return db
         .transaction(() => {
@@ -667,6 +668,10 @@ export function budgetLedger(db: Database) {
             actualUsd,
             reservedUsd === undefined ? original!.reserved_usd : reservedUsd,
           );
+          // A host record can reappear between a recovery read and this
+          // commit. Only the job itself may settle a recorded reservation.
+          if (orphan && db.query("SELECT 1 FROM compute_hosted_jobs WHERE job_id = ?").get(jobId))
+            throw new Error("Hosted job appeared during orphan recovery");
           return !!updated;
         })
         .immediate();
@@ -1002,8 +1007,9 @@ export function createTurnBudgets(
         jobId: string,
         actualUsd: number | null,
         reservedUsd?: number | null,
+        orphan = false,
       ): Promise<boolean> {
-        return call("settleCompute", jobId, actualUsd, clock(), reservedUsd);
+        return call("settleCompute", jobId, actualUsd, clock(), reservedUsd, orphan);
       },
     },
     /**
