@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test, vi } from "bun:test";
 import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import { createRecordingObservability } from "../src/observability/index";
@@ -47,7 +47,7 @@ async function settlesSoon(promise: Promise<unknown>): Promise<boolean> {
   void promise.then(() => {
     done = true;
   });
-  // attempt-loop: fixed 20-tick negative-hold probe bounded strictly below the 50 ms boundaryReadMs deadline
+  // attempt-loop: fixed 20-tick probe for session isolation and explicit finish
   for (let i = 0; i < 20 && !done; i++) await Bun.sleep(1);
   return done;
 }
@@ -79,11 +79,23 @@ test("a teardown that never finishes releases the hold at the boundary deadline"
     "turn-ithaca",
     new AbortController().signal,
   );
-  turn.resulted("ithaca");
-  const held = h.replay.wait("ithaca");
-  expect(await settlesSoon(held), "held before the deadline").toBe(false);
-  await Bun.sleep(80);
-  expect(await settlesSoon(held), "released by the deadline without a finish").toBe(true);
-  expect(h.pending().size, "no pending entry is left").toBe(0);
-  expect(h.recorded, "no boundary is made up").toEqual([]);
+  vi.useFakeTimers();
+  try {
+    turn.resulted("ithaca");
+    let released = false;
+    void h.replay.wait("ithaca").then(() => {
+      released = true;
+    });
+    // Drain the hold and wait promises after each step without advancing the clock.
+    vi.advanceTimersByTime(49);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(released, "held before the deadline").toBe(false);
+    vi.advanceTimersByTime(1);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(released, "released by the deadline without a finish").toBe(true);
+    expect(h.pending().size, "no pending entry is left").toBe(0);
+    expect(h.recorded, "no boundary is made up").toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
 });

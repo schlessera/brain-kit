@@ -511,7 +511,7 @@ test("calendar verified create keeps a journal proposal when saving its chat han
     "pi",
     async (call) => {
       const answer = await call(calendarEvent, createAssembly);
-      expect(answer, "CALENDAR_HANDLE_DELIVERY").toMatchObject({
+      expect(structuredClone(answer), "CALENDAR_HANDLE_DELIVERY").toMatchObject({
         ok: false,
         error: {
           code: "unavailable",
