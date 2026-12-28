@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, inject, test, vi } from "vitest";
 import { commands, page, userEvent } from "vitest/browser";
 import "../../src/styles.css";
+import { scrollForReach } from "../../../ui-react/tests/browser/hit-reach.js";
 import { SideRail, type RailAct, type RailItem } from "../../src/desktop/SideRail.js";
 
 declare module "vitest" {
@@ -108,7 +109,7 @@ function geometry(tabs: HTMLElement[], expanded: boolean, coarse: boolean, short
       expect(targets[i]!.height, "fine pointer density").toBe(36);
       expect(targets[i]!.width, "fine pointer width").toBe(expanded ? 183 : 43);
     }
-    if (short) tab.scrollIntoView({ block: "nearest" });
+    if (short) scrollForReach(tab, "nearest");
     const r = tab.getBoundingClientRect();
     if (coarse)
       for (const x of [r.left + 0.5, r.right - 0.5])

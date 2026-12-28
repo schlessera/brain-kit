@@ -22564,6 +22564,14 @@ signatures (every public export and the types it is made of)
     }
   TurnJournalSummary (packages/ui-sdk/src/turn-journal.ts)
     export interface TurnJournalSummary {
+        checkpointFailure?: {
+            cause: "changing";
+            phase: "final";
+            turnId: string;
+            worktreeId: string;
+            observedAt: number;
+            multipleFailures: boolean;
+        };
         configurationCoverage?: "incomplete" | "complete" | "unknown";
         configurationCoverageSet?: string;
         scope?: TurnScopeSummary;

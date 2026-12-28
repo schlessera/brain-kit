@@ -2215,6 +2215,17 @@ export const turnScopeSummarySchema = /* @__PURE__ */ lazySchema(() =>
 ) satisfies z.ZodType<import("./protocol.js").TurnScopeSummary>;
 export const turnJournalSummarySchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
+    checkpointFailure: z
+      .strictObject({
+        cause: z.literal("changing"),
+        phase: z.literal("final"),
+        turnId: id,
+        worktreeId: z.uuidv4(),
+        observedAt: z.number().int().nonnegative(),
+        multipleFailures: z.boolean(),
+      })
+      .optional()
+      .catch(undefined),
     configurationCoverage: z.enum(["incomplete", "complete", "unknown"]).optional(),
     configurationCoverageSet: z
       .string()

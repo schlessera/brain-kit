@@ -2187,7 +2187,7 @@ export function serveNativeBrainRequests(
       } catch (error) {
         const known = plainError(error);
         return Response.json(
-          { code: known.code, message: known.message },
+          { code: known.code, message: known.message, checkpointRefusal: known.checkpointRefusal },
           { status: known.code === "invalid" ? 400 : 503 },
         );
       }

@@ -455,7 +455,7 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
         (item) => item.toolCallId === "toolu_policy",
       ),
     );
-    expect(refusal?.payload, "G1647_READ_ONLY_ROADBLOCK_RETAINED").toMatchObject({
+    expect(structuredClone(refusal?.payload), "G1647_READ_ONLY_ROADBLOCK_RETAINED").toMatchObject({
       category: "fs_denied",
       remedy: expect.stringMatching(/^(guidance|capability)$/),
     });

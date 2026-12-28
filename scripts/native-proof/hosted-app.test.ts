@@ -47,11 +47,7 @@ import { linkSync, openSync, closeSync, readlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { observeIndexDescendants } from "./native-worker-lifetime.js";
 import { expectGoogleWitness, GOOGLE_WITNESS_FILES } from "./google-witness-expectation.js";
-import {
-  deadlineClientError,
-  deadlineKillEnded,
-  nativeReleaseObservations,
-} from "./native-release-observation.js";
+import { deadlineOutcome, nativeReleaseObservations } from "./native-release-observation.js";
 import { Database } from "bun:sqlite";
 import { NativeEventLog } from "./event-log.js";
 import { proveRecoveryInventory } from "./recovery-inventory.js";
@@ -2647,10 +2643,6 @@ if (BACKEND === "pi" && APP_UID === 0)
           () => "released",
           (error: unknown) => String(error),
         );
-        expect(
-          deadlineClientError(released),
-          `PINNED_NATIVE_RELEASE_REMAINS_UNKNOWN: ${released}`,
-        ).toBe(true);
         await releaseObservations.drain();
         const path = join(ARTIFACTS, "native-release", `${id}.json`);
         expect(existsSync(path), "NATIVE_RELEASE_FAILURE_DIAGNOSTIC_RETAINED").toBe(true);
@@ -2658,8 +2650,8 @@ if (BACKEND === "pi" && APP_UID === 0)
         expect(evidence.root.rootId, "NATIVE_RELEASE_DIAGNOSTIC_SAME_ROOT").toBe(checkpoint.rootId);
         expect(evidence.code, "NATIVE_RELEASE_DIAGNOSTIC_REAL_KILLED_COMMAND").toBe(137);
         expect(
-          deadlineKillEnded(evidence.signals),
-          "NATIVE_RELEASE_DIAGNOSTIC_CONNECTION_ABORT",
+          deadlineOutcome(released, evidence.signals),
+          `NATIVE_RELEASE_DIAGNOSTIC_CONNECTION_ABORT: ${released}`,
         ).toBe(true);
         expect(
           evidence.samples.some((sample: any) =>
