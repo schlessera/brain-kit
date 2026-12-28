@@ -3659,7 +3659,7 @@ and the types `ComputeToolCall`, `ComputeToolResult`, `ComputeToolRefusalCode`,
 input and returns `{ text, isError }`, and `BackendBridge.compute?(call)`,
 through which a backend hands the host only the tool, its parsed input and the
 model's call id. `/protocol` gains `ACTIVITY_COMPUTE_CAPABILITY`, and
-`ActivitySpanOrigin` gains `compute`; the shipped `BrainWsClient` declares the
+`ActivitySpanOrigin` gains `compute`; the shipped `BrainUiClient` declares the
 capability. `JournalOutwardAction.action` gains `compute_run`. `/internal`
 gains `hostComputeCredential(name)`, the env chokepoint for a bound compute
 credential. Pi's internal `TOOL_RISK` classifies `brain_compute_run` and
@@ -3692,7 +3692,7 @@ This helper is internal to the lockstep packages.
 
 **Hosted compute budget coverage (additive, #3349).** The UI SDK exports
 `BUDGET_COMPUTE_CAPABILITY` from `/protocol` and its re-exports. The shipped
-`BrainWsClient` declares it. `TurnBudgetCoverage` and receipt validation accept
+`BrainUiClient` declares it. `TurnBudgetCoverage` and receipt validation accept
 the three additional [coverage statements](wire.md#completed-inference-usage-and-budgets-additive-1669).
 
 ### Boat compute provider (additive, #3106)
