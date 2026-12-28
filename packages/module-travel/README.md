@@ -415,10 +415,17 @@ See the [JSON contract](../../docs/integration-contract/cli.md).
 Discovery stops before any catalogue or geocoder request when robots.txt is
 missing, unavailable, an error page or without a user-agent group.
 
+The checks rely on the source structure recorded in
+[#1103](https://github.com/schlessera/brain-kit/issues/1103) and are tested
+offline. Translated links are assumed to keep the region's numeric ID. If the
+source stops doing so, or changes its page markup, discovery loses coverage
+and reports it or refuses. It does not guess.
+
 Only geography sitemap URLs, region page URLs and names are cached for seven
 days under `~/.cache/brain-kit/travel`, outside the brain. Each sitemap expires
-independently. A timeout on one leaves partial coverage and the next run
-can retry that page while reusing the others. Keep candidates in
+independently. A timeout on one, an unparseable page or an entry whose
+translated link names a different page leaves partial coverage. The next run
+retries that sitemap while reusing the others. Keep candidates in
 the conversation. Save only the chosen facts, link and Outdooractive credit.
 For geometry, export the chosen GPX yourself and use the local file below.
 

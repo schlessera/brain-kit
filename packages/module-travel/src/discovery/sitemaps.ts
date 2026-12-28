@@ -11,7 +11,7 @@ import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { SaxesParser } from "saxes";
-import { catalogueUrl, origin, regionName, regionUrl } from "./outdooractive.js";
+import { catalogueUrl, origin, pageId, regionName, regionUrl } from "./outdooractive.js";
 
 export const indexUrl = origin + "/en/sitemap-index.xml";
 export class UnavailablePage extends Error {}
@@ -115,10 +115,9 @@ function parseXml(
     if (
       stack.length === 3 &&
       tag.local === "link" &&
-      tag.attributes.rel?.value === "alternate" &&
-      tag.attributes.href
+      tag.attributes.rel?.value === "alternate"
     )
-      variants.push(tag.attributes.href.value);
+      variants.push(tag.attributes.href?.value ?? "");
   });
   const text = (s: string) => {
     if (stack.length === 3 && stack[2] === "loc") location += s;
@@ -131,6 +130,14 @@ function parseXml(
     stack.pop();
   });
   parser.write(xml).close();
+}
+
+// A translation names the same page only if it keeps the page ID. Its
+// activity slug can be checked only when it is English too.
+function alternate(href: string, source: URL, activity: RegExp) {
+  const url = catalogueUrl(href, "region");
+  if (!url || pageId(url.href) !== pageId(source.href)) return null;
+  return url.pathname.startsWith("/en/") ? regionUrl(href, activity) : url;
 }
 
 export async function regionsFor(
@@ -148,9 +155,15 @@ export async function regionsFor(
   if (cached?.every((url): url is string => geography(url, category))) {
     for (const url of cached) sources.add(url);
   } else {
-    parseXml(await get(indexUrl), true, (url) => {
-      if (geography(url, category)) sources.add(url);
-    });
+    const xml = await get(indexUrl);
+    try {
+      parseXml(xml, true, (url) => {
+        if (geography(url, category)) sources.add(url);
+      });
+    } catch {
+      // The parser's message can quote the page.
+      throw new Error("Outdooractive sitemap index could not be read.");
+    }
     if (!sources.size) throw new Error("No public geography sitemaps for this activity.");
     save(index, [...sources]);
   }
@@ -173,25 +186,29 @@ export async function regionsFor(
       partial = true;
       continue;
     }
-    if (!xml.trim()) {
+    const entries: Region[] = [];
+    let invalid = false;
+    try {
+      parseXml(xml, false, (location, variants) => {
+        const source = regionUrl(location, slug);
+        if (!source) {
+          invalid = true;
+          return;
+        }
+        const names = new Set([regionName(source)]);
+        for (const variant of variants) {
+          const alt = alternate(variant, source, slug);
+          if (alt) names.add(regionName(alt));
+          else invalid = true;
+        }
+        entries.push({ url: source.href, names: [...names] });
+      });
+    } catch {
+      // Entries before a parse error are no better than the rest of the
+      // page. Discard them all and request this map again on the next run.
       partial = true;
       continue;
     }
-    const entries: Region[] = [];
-    let invalid = false;
-    parseXml(xml, false, (location, variants) => {
-      const source = regionUrl(location, slug);
-      if (!source) {
-        invalid = true;
-        return;
-      }
-      const names = new Set([regionName(source)]);
-      for (const variant of variants) {
-        const alt = catalogueUrl(variant, "region");
-        if (alt) names.add(regionName(alt));
-      }
-      entries.push({ url: source.href, names: [...names] });
-    });
     // Keep usable entries this run, but never promote a partial map to
     // complete coverage for the next seven days.
     if (invalid || !entries.length) partial = true;

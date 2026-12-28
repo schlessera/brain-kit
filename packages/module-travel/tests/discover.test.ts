@@ -870,3 +870,81 @@ test("explicit units are converted before filtering and unsupported units stay u
   const unknownFiltered = await run("Ithaca", "--max-km", "8");
   expect(unknownFiltered.discovery.candidates).toEqual([]);
 });
+
+test("alternate names must belong to the same page before they can match a place", async () => {
+  const { run, replies } = setup();
+  const entry = (...hrefs: string[]) => ({
+    body: `<urlset><url><loc>${region}</loc>${hrefs
+      .map((href) => `<link rel="alternate" hreflang="el" href="${href}"/>`)
+      .join("")}</url></urlset>`,
+  });
+  const greek = origin + "/el/pezoporia/ithaki/ithaki/42/";
+  for (const wrong of [
+    origin + "/en/cycling-routes/troy/rides/99/",
+    origin + "/en/cycling-routes/troy/rides/42/",
+    origin + "/el/pezoporia/troy/rides/99/",
+    origin + "/el/pezoporia/troy/42/",
+  ]) {
+    replies[sitemap] = entry(wrong, greek);
+    const troy = await run("Troy");
+    expect(troy.code, troy.stderr).toBe(0);
+    expect(troy.discovery.regions).toEqual([]);
+    expect(troy.discovery.status).toBe("partial");
+    // Valid names from the entry stay usable, but the map is not cached.
+    const ithaki = await run("Ithaki");
+    expect(ithaki.urls).toContain(sitemap);
+    expect(ithaki.discovery.status).toBe("partial");
+    expect(ithaki.discovery.counts.results).toBe(2);
+  }
+  replies[sitemap] = { body: `<urlset><url><loc>${region}</loc><link rel="alternate"/></url></urlset>` };
+  expect((await run("Ithaki")).discovery.status).toBe("partial");
+  replies[sitemap] = entry(greek);
+  const repaired = await run("Ithaki");
+  expect(repaired.urls).toContain(sitemap);
+  expect(repaired.discovery.status).toBe("ok");
+  expect((await run("Ithaki")).urls).not.toContain(sitemap);
+});
+
+test("an unparseable geography map is discarded, leaves partial results and is retried", async () => {
+  const { run, replies } = setup();
+  const extra = sitemap.replace("tourismarea", "district");
+  replies[index] = {
+    body: `<sitemapindex><sitemap><loc>${sitemap}</loc></sitemap><sitemap><loc>${extra}</loc></sitemap></sitemapindex>`,
+  };
+  for (const body of [
+    `<urlset>${area(second)}<url><loc>`,
+    "<!doctype html><html><p>Never copy the logbook</p></html>",
+    "<html><p>Never copy the logbook</p></html>",
+    "Never copy the logbook",
+  ]) {
+    replies[extra] = { body };
+    const result = await run("Ithaca");
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.discovery.status).toBe("partial");
+    expect(result.discovery.regions).toEqual([{ name: "ithaca", url: region }]);
+    expect(result.discovery.counts.results).toBe(2);
+    expect(result.urls).toContain(extra);
+  }
+  replies[extra] = { body: list([second]) };
+  const retry = await run("Ithaca");
+  expect(retry.code, retry.stderr).toBe(0);
+  expect(retry.urls).toEqual([robots, extra]);
+  expect(retry.discovery.status).toBe("ambiguous");
+  expect(retry.discovery.partial).toBe(false);
+});
+
+test("an unreadable sitemap index fails without printing or caching the page", async () => {
+  const { run, replies } = setup();
+  const good = replies[index]!;
+  replies[index] = { body: "<logbook>Never copy</logbook>" };
+  const failed = await run("Ithaca");
+  expect(failed.code).toBe(1);
+  expect(failed.stderr.trim()).toBe(
+    "Route discovery failed: Outdooractive sitemap index could not be read.",
+  );
+  expect(failed.urls).toEqual([robots, index]);
+  replies[index] = good;
+  const retry = await run("Ithaca");
+  expect(retry.code, retry.stderr).toBe(0);
+  expect(retry.urls).toContain(index);
+});
