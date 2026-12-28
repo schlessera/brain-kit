@@ -207,9 +207,11 @@ export async function testCommandBatches(
   const files = paths.flatMap((path) => {
     const absolute = resolve(cwd, path);
     const stat = statSync(absolute, { throwIfNoEntry: false });
-    if (stat?.isDirectory())
-      return discoverTests(absolute, ["."]).map((file) => resolve(absolute, file));
-    if (stat) return [absolute];
+    if (stat?.isDirectory()) {
+      // Bun treats a bare directory as a substring even when it exists.
+      if (isAbsolute(path) || path.startsWith("."))
+        return discoverTests(absolute, ["."]).map((file) => resolve(absolute, file));
+    } else if (stat) return [absolute];
     // Bun path substrings are OR selections, not filenames. Discover their
     // matches before splitting, without forwarding a filter to another batch.
     return discoverTests(cwd, ["."])

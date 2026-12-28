@@ -256,35 +256,53 @@ test("mixed substring selections run each match once and keep ordinary files out
     const { testCommandBatches } = (await import(
       join(root, "scripts/test.ts")
     )) as typeof import("../test");
-    const files = [
-      "tests/ordinary.test.ts",
-      "scripts/tests/workspace-lease.test.ts",
-      "tests/chat-focus-extra.test.ts",
-      "packages/ui-react/tests/chat-focus-runtime.test.ts",
-    ];
-    for (const file of files)
+    const ordinary = "tests/ordinary.test.ts";
+    const driver = "scripts/tests/workspace-lease.test.ts";
+    const extra = "tests/chat-focus-extra.test.ts";
+    const browser = "packages/ui-react/tests/chat-focus-runtime.test.ts";
+    const sibling = "tests-other/sibling.test.ts";
+    for (const file of [ordinary, driver, extra, browser, sibling, "other/unrelated.test.ts"])
       write(
         file,
         `import {test} from "bun:test";test("${file}",()=>console.log("MATCHED_FILE ${file}"));`,
       );
-    const batches = await testCommandBatches(["chat-focus", files[0]!, files[1]!], root);
-    expect(batches).toHaveLength(3);
-    expect(
-      batches.find((batch) => batch.docker)!.argv,
-      "DOCKER_BATCH_HAS_ONLY_ITS_EXACT_DRIVER",
-    ).toEqual([join(root, files[1]!)]);
-    const executed: string[] = [];
-    for (const batch of batches) {
+    const run = (argv: string[]) => {
       const child = Bun.spawnSync(
-        [process.execPath, "test", "--no-env-file", "--timeout", "30000", ...batch.argv],
+        [process.execPath, "test", "--no-env-file", "--timeout", "30000", ...argv],
         { cwd: root, stdout: "pipe", stderr: "pipe" },
       );
       expect(child.exitCode, child.stderr.toString()).toBe(0);
-      executed.push(
-        ...[...child.stdout.toString().matchAll(/^MATCHED_FILE (.+)$/gm)].map((match) => match[1]!),
+      return [...child.stdout.toString().matchAll(/^MATCHED_FILE (.+)$/gm)].map(
+        (match) => match[1]!,
       );
+    };
+    for (const args of [
+      ["chat-focus", ordinary, driver],
+      ["tests", driver],
+    ]) {
+      const expected = run(args).sort();
+      expect(expected).toEqual(
+        [ordinary, driver, extra, browser, ...(args[0] === "tests" ? [sibling] : [])].sort(),
+      );
+      const batches = await testCommandBatches(args, root);
+      expect(
+        batches.flatMap((batch) => run(batch.argv)).sort(),
+        "SUBSTRING_MATCHES_RUN_EXACTLY_ONCE",
+      ).toEqual(expected);
+      expect(batches).toHaveLength(3);
+      expect(
+        batches.find((batch) => batch.docker)!.argv,
+        "DOCKER_BATCH_HAS_ONLY_ITS_EXACT_DRIVER",
+      ).toEqual([join(root, driver)]);
+      expect(batches.find((batch) => batch.browser)!.argv).toEqual([join(root, browser)]);
     }
-    expect(executed.sort(), "SUBSTRING_MATCHES_RUN_EXACTLY_ONCE").toEqual([...files].sort());
+    for (const directory of ["./tests", join(root, "tests")]) {
+      const batches = await testCommandBatches([directory, driver], root);
+      expect(
+        batches.flatMap((batch) => run(batch.argv)).sort(),
+        "EXPLICIT_DIRECTORY_STAYS_EXACT",
+      ).toEqual([ordinary, extra, driver].sort());
+    }
     expect((await testCommandBatches(["chat-focus-runtime"], root))[0]!.argv).toEqual([
       "chat-focus-runtime",
     ]);
