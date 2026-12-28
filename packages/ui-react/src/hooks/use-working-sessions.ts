@@ -100,6 +100,7 @@ const NONE: WorkingSessions = { shown: [], overflow: new Set(), views: new Map()
  * drawer) passes `active: false` and gets no rows, built from nothing (#4892).
  */
 export function useWorkingSessions(active = true): WorkingSessions {
+  const validating = useRootStore("deletions", (s) => s.validating);
   const records = useRootStore("trackers", (s) => s.records);
   const evidence = useRootStore("trackers", (s) => s.evidence);
   const unconfirmed = useRootStore("trackers", (s) => s.unconfirmed);
@@ -114,7 +115,7 @@ export function useWorkingSessions(active = true): WorkingSessions {
   return useMemo(() => {
     if (!active) return NONE;
     const all = trackerViews({ records, evidence, unconfirmed, recoverySupported }, queueNotes);
-    const { shown, overflow } = trackerRow(all);
+    const { shown, overflow } = trackerRow(all.filter((view) => !validating.has(view.sessionId)));
     const listed = new Map(sessions.map((s) => [s.id, s]));
     const fallback = new Map(JSON.parse(prompts) as Array<[string, string]>);
     const label = (id: string) =>
@@ -127,5 +128,15 @@ export function useWorkingSessions(active = true): WorkingSessions {
       overflow: new Set(overflow.map((v) => v.sessionId)),
       views: new Map(all.map((v) => [v.sessionId, v])),
     };
-  }, [active, records, evidence, unconfirmed, recoverySupported, queueNotes, prompts, sessions]);
+  }, [
+    active,
+    records,
+    evidence,
+    unconfirmed,
+    recoverySupported,
+    queueNotes,
+    prompts,
+    sessions,
+    validating,
+  ]);
 }

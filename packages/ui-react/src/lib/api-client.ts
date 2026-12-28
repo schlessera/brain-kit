@@ -1521,7 +1521,8 @@ export function createBrainApi(
 
     logout: () => fetchJson<{ ok: true }>("/auth/logout", { method: "POST" }),
 
-    principals: () => fetchJson<{ principals: PrincipalSummary[] }>("/auth/principals"),
+    principals: (signal?: AbortSignal) =>
+      fetchJson<{ principals: PrincipalSummary[] }>("/auth/principals", { signal }),
 
     principalMint: (label: string, ttlDays: number) =>
       fetchJson<MintedAgent>("/auth/principals", {

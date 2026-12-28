@@ -23,6 +23,7 @@ const row = {
 };
 const removed = () => localStorage.getItem("odysseus-removed") === "1";
 const uncertain = () => sessionStorage.getItem("oar-missing") === "1";
+let held: ReturnType<typeof Promise.withResolvers<Response>> | undefined;
 const net = installFaultNetwork({
   onOpen(socket) {
     socket.deliver({
@@ -49,7 +50,15 @@ const net = installFaultNetwork({
       return removed()
         ? Response.json({ error: "SESSION_NOT_FOUND" }, { status: 404 })
         : Response.json({ id, messages: [] });
+    if (url.pathname.includes("/chat-deletions/"))
+      return localStorage.getItem("oar-busy")
+        ? Response.json(
+            { error: "CHAT_DELETION_NOT_ADMITTED", reason: "not_admitted" },
+            { status: 404 },
+          )
+        : new Response(null, { status: 503 });
     if (url.pathname.endsWith("/chat-deletions")) {
+      if (held) return held.promise;
       localStorage.setItem("odysseus-removed", "1");
       return Response.json({
         operationId: JSON.parse(String(init.body)).operationId,
@@ -112,7 +121,20 @@ defineScene({
   allow() {
     sessionStorage.removeItem("oar-missing");
   },
-  async stage() {
+  holdPost() {
+    held = Promise.withResolvers<Response>();
+  },
+  refusePost() {
+    localStorage.setItem("oar-busy", "1");
+    held!.resolve(
+      Response.json({ error: "CHAT_DELETION_REFUSED", reason: "busy" }, { status: 409 }),
+    );
+  },
+  check() {
+    return deletions.check(deletions.getState().operations[0]!);
+  },
+  async stage(unclear = false) {
+    if (unclear) sessionStorage.setItem("oar-missing", "1");
     await root.localWork!.restoring();
     drafts.getState().edit(drafts.getState().idFor(id), id, { text: marker });
     await root.localWork!.snapshotNow();
@@ -143,6 +165,16 @@ defineScene({
       marker: text().includes(marker) || JSON.stringify(drafts.getState().drafts).includes(marker),
       draft: drafts.getState().drafts[drafts.getState().idFor(id)]?.text ?? "",
       validating: deletions.getState().validating.has(id),
+      blocked: deletions.blocked(id),
+      listed: root.stores.sessions.getState().sessions.some((row) => row.id === id),
+      visible: document.body.innerHTML.includes(marker),
+      checking: deletions.getState().operations[0]?.asking,
+      submitted: net.requests.filter(
+        (r) => r.method === "POST" && r.url.endsWith("/chat-deletions"),
+      ).length,
+      answer: !!chat.getState().deliveries.sail,
+      statuses: socket?.frames("ask_answer_status").length,
+      answers: socket?.frames("ask_user_response").length,
       editor: document.querySelector<HTMLTextAreaElement>("[data-composer] textarea")?.value,
       republished: seen,
       closed: text().includes("This chat was deleted"),

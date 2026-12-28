@@ -410,8 +410,7 @@ async function lockWork(name: string, work: () => Promise<void>): Promise<void> 
 
 export function createLocalWork(options: LocalWorkOptions): LocalWork {
   const { stores, partitions, scope } = options;
-  const closed = (key: string | null | undefined) =>
-    !!key && (stores.deletions.blocked(key) || stores.deletions.known(key));
+  const closed = (key: string | null | undefined) => !!key && stores.deletions.known(key);
   const retiredDraft = (d: LocalDraft) =>
     closed(d.sessionId) ||
     closed(d.host?.sessionId) ||
@@ -1050,18 +1049,29 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     }
     const ownContext = ctx !== null;
     if (!ctx) ctx = parseContext(records.find((r) => r.key === sharedContextKey)?.value);
-    await stores.deletions.validate([
-      ...kept.flatMap(boundKeys),
-      ...(ctx?.sessionId ? [ctx.sessionId] : []),
-    ]);
+    await stores.deletions.validate(
+      [
+        ...kept.flatMap(boundKeys),
+        ...(ctx?.sessionId ? [ctx.sessionId] : []),
+        ...(ctx?.uploading ?? []).flatMap((u) => (u.sessionId ? [u.sessionId] : [])),
+        ...(ctx?.stagedTracks ?? []).flatMap((t) =>
+          t.key.startsWith("session:") ? [t.key.slice(8)] : [],
+        ),
+      ],
+      "restore",
+    );
     if (disposed || held() !== key || binding !== generation) return false;
     const pending = stores.deletions.getState().validating;
     for (const d of kept) for (const id of boundKeys(d)) if (closed(id)) retire(id);
     if (ctx && (closed(ctx.sessionId) || (ctx.sessionId && pending.has(ctx.sessionId)))) ctx = null;
     if (ctx) {
-      ctx.uploading = ctx.uploading?.filter((u) => !closed(u.sessionId));
+      ctx.uploading = ctx.uploading?.filter(
+        (u) => !u.sessionId || (!closed(u.sessionId) && !pending.has(u.sessionId)),
+      );
       ctx.stagedTracks = ctx.stagedTracks?.filter(
-        (t) => !t.key.startsWith("session:") || !closed(t.key.slice(8)),
+        (t) =>
+          !t.key.startsWith("session:") ||
+          (!closed(t.key.slice(8)) && !pending.has(t.key.slice(8))),
       );
     }
     const canRestoreView = warm || !Object.values(stores.drafts.getState().drafts).some(hasContent);

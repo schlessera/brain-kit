@@ -93,6 +93,7 @@ async function scene(ctx: TestContext, width = 1280) {
   const model = {
     login: owner,
     signedOut: false,
+    principals: null as null | ((init: RequestInit) => Promise<Response>),
     list: null as null | (() => Response | Promise<Response>),
     endGrant: null as null | (() => Promise<Response>),
     grants: null as null | (() => Response | Promise<Response>),
@@ -101,7 +102,7 @@ async function scene(ctx: TestContext, width = 1280) {
     post: (_request: ChatDeletionRequest): Response | Promise<Response> => {
       throw new TypeError("reply lost");
     },
-    read: (_id: string): Response => new Response(null, { status: 404 }),
+    read: (_id: string): Response | Promise<Response> => new Response(null, { status: 404 }),
     history: (_id: string): Response | Promise<Response> =>
       Response.json({ id: _id, messages: [] }),
   };
@@ -120,6 +121,7 @@ async function scene(ctx: TestContext, width = 1280) {
     onOpen: (socket) => socket.deliver(model.voice ? voiceHello() : hello(model.login)),
     routes: (url, init) => {
       const path = url.pathname;
+      if (path.endsWith("/auth/principals") && model.principals) return model.principals(init);
       if (path.endsWith("/auth/principals"))
         return model.signedOut
           ? new Response(null, { status: 401 })
@@ -188,7 +190,7 @@ async function scene(ctx: TestContext, width = 1280) {
   }
   const first = await tab();
   const storage = () => Object.entries(localStorage).filter(([key]) => key.startsWith(prefix));
-  return { ...first, tab, model, posts, reads, net, storage };
+  return { ...first, tab, model, posts, reads, net, storage, prefix };
 }
 async function review(id = target) {
   await expect.poll(() => !!find(`[data-session="${id}"] button`)).toBe(true);
@@ -201,7 +203,31 @@ async function review(id = target) {
 async function drop() {
   await review();
   await press("Delete chat");
-  await expect.poll(() => document.body.textContent).toContain("Checking whether it was deleted");
+  await waitForChecking();
+}
+async function waitForChecking() {
+  // A frame need not complete review, the POST and the React commit.
+  // Nonzero poll intervals would advance the checking sheet's fake clock.
+  await expect
+    .poll(() => find("[data-delete-review]")?.textContent, { interval: 0 })
+    .toContain("Checking whether it was deleted");
+}
+async function delayedDrop(s: Awaited<ReturnType<typeof scene>>) {
+  await review();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const reply = Promise.withResolvers<Response>();
+  s.model.post = () => reply.promise;
+  await press("Delete chat");
+  let tick = false;
+  const timer = setTimeout(() => {
+    tick = true;
+  }, 1);
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => reply.reject(new TypeError("reply lost"))),
+  );
+  await waitForChecking();
+  expect(tick, "the fake clock must stay still").toBe(false);
+  clearTimeout(timer);
 }
 async function details() {
   await expect.poll(() => !!indicator()).toBe(true);
@@ -211,10 +237,7 @@ async function details() {
 
 test("29,31 – a lost reply fences immediately, history 200 cannot lift it and Check now is one read", async (ctx) => {
   const s = await scene(ctx, 320);
-  await review();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  await press("Delete chat");
-  await frame();
+  await delayedDrop(s);
   await vi.advanceTimersByTimeAsync(2000);
   vi.useRealTimers();
   expect(s.ui.stores.deletions.blocked(target), "history 200 keeps the chat fenced").toBe(true);
@@ -295,20 +318,18 @@ test("desktop exact review, keyboard cancel, stale review, then removal restores
 
 test("30,32 – retirement three seconds into checking, ten second bound, then same-operation retries", async (ctx) => {
   const s = await scene(ctx);
-  await review();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  await press("Delete chat");
-  await frame();
+  await delayedDrop(s);
   await vi.advanceTimersByTimeAsync(3000);
   s.socket.deliver(gone);
   await frame();
   expect(find("[data-delete-review]")?.textContent).toContain("Closed · removal not confirmed");
   await vi.advanceTimersByTimeAsync(6999);
-  expect(find("[data-delete-review]")).not.toBeNull();
+  await frame();
+  expect(find("[data-delete-review]"), "still open at 9999 ms").not.toBeNull();
   await vi.advanceTimersByTimeAsync(1);
   await frame();
   vi.useRealTimers();
-  expect(find("[data-delete-review]")).toBeNull();
+  expect(find("[data-delete-review]"), "closed at 10000 ms").toBeNull();
   expect(document.activeElement).toBe(indicator());
   await details();
   s.model.post = (op) => receipt(op.operationId, s.posts.length === 2 ? "pending" : "removed");
@@ -415,11 +436,7 @@ test("35 – signed out after the POST, only the previous login recovers the ope
 
 test("36 – leaving Sessions cancels stale timer focus and announcements", async (ctx) => {
   const s = await scene(ctx, 320);
-  await review();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  await press("Delete chat");
-  await frame();
-  expect(find("[data-delete-review]")?.textContent).toContain("Checking whether");
+  await delayedDrop(s);
   s.draw(false);
   await frame();
   s.draw();
@@ -521,6 +538,87 @@ test("Check again brings a saved IndexedDB draft back into the composer without 
       validating: false,
       sent: 0,
     });
+});
+
+test("Check again rereads the held IndexedDB answer and asks status before any resend", async (ctx) => {
+  const page = await openScene(
+    new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
+  );
+  ctx.onTestFinished(() => page.close());
+  await expect.poll(() => page.call("ready")).toBe(true);
+  expect(await page.call("stage", true)).toBe("admitted");
+  await page.reload();
+  await expect.poll(() => page.call("ready")).toBe(true);
+  await expect
+    .poll(() => page.call("evidence"))
+    .toMatchObject({ queued: true, answer: false, validating: true, statuses: 0, answers: 0 });
+  await page.call("allow");
+  await expect.poll(() => page.call("click", "Check again")).toBe(true);
+  await expect
+    .poll(() => page.call("evidence"))
+    .toMatchObject({
+      queued: true,
+      answer: true,
+      validating: false,
+      statuses: 1,
+      answers: 0,
+      resumed: false,
+    });
+});
+
+test("a second tab keeps unsaved device work through reconnect, reload and a refused POST", async (ctx) => {
+  const first = await openScene(
+    new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
+  );
+  ctx.onTestFinished(() => first.close());
+  await expect.poll(() => first.call("ready")).toBe(true);
+  const peer = await first.sibling();
+  ctx.onTestFinished(() => peer.close());
+  await expect.poll(() => peer.call("ready")).toBe(true);
+  expect(await peer.call("stage")).toBe("admitted");
+  await first.call("holdPost");
+  for (const name of ["More for " + marker, "Delete chat…", "Delete chat"])
+    await expect.poll(() => first.call("click", name)).toBe(true);
+  await expect.poll(() => first.call("evidence")).toMatchObject({ submitted: 1 });
+  await peer.call("reconnect");
+  await expect
+    .poll(() => peer.call("evidence"))
+    .toMatchObject({
+      blocked: true,
+      visible: false,
+      draft: marker,
+      queued: true,
+      listed: false,
+      statuses: 0,
+    });
+  await peer.reload();
+  await expect.poll(() => peer.call("ready")).toBe(true);
+  await expect
+    .poll(() => peer.call("evidence"))
+    .toMatchObject({
+      blocked: true,
+      checking: false,
+      visible: false,
+      draft: "",
+      queued: true,
+      answer: false,
+      listed: false,
+      statuses: 0,
+    });
+  await first.call("refusePost");
+  expect(await peer.call("check")).toBe("settled");
+  await expect
+    .poll(() => peer.call("evidence"))
+    .toMatchObject({
+      blocked: false,
+      validating: false,
+      draft: marker,
+      queued: true,
+      answer: true,
+      listed: true,
+      submitted: 0,
+    });
+  expect(await first.call("evidence")).toMatchObject({ submitted: 1 });
 });
 
 test("two top-level tabs – offline queued answers and drafts stay gone through reconnect and reload", async (ctx) => {
@@ -1236,4 +1334,136 @@ test("retirement revokes accepted follow-up previews only for the target", async
   } finally {
     for (const url of urls) URL.revokeObjectURL(url);
   }
+});
+
+test("the mounted desktop list revalidates a list-only row after a disconnected deletion", async (ctx) => {
+  const s = await scene(ctx);
+  expect(find('[data-session="ithaca"]')).not.toBeNull();
+  expect(s.ui.stores.chat.getState().buffers[target]).toBeUndefined();
+  s.net.drop();
+  s.model.rows = [row(control, "Telemachus returns")];
+  s.model.history = () => Response.json({ error: "SESSION_NOT_FOUND" }, { status: 404 });
+  s.net.recover();
+  s.ui.connection.reconnectNow();
+  await expect
+    .poll(
+      () =>
+        s.net.socket() !== s.socket && s.ui.stores.connection.getState().wsStatus === "connected",
+    )
+    .toBe(true);
+  await expect
+    .poll(() => s.ui.stores.deletions.known(target), {
+      message: "list-only chat rechecked on reconnect",
+    })
+    .toBe(true);
+  expect(s.ui.stores.sessions.getState().sessions.map((s) => s.id)).toEqual([control]);
+  await expect.poll(() => find('[data-session="ithaca"]')).toBeNull();
+  expect(document.body.innerHTML).not.toContain(marker);
+});
+
+test("final confirmation has a deadline for the principal read and ignores its late success", async (ctx) => {
+  const s = await scene(ctx);
+  await review();
+  const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, "timeout")!;
+  const deadline = new AbortController();
+  const held = Promise.withResolvers<Response>();
+  const limits: number[] = [];
+  let signal: AbortSignal | undefined;
+  let asked = false;
+  s.model.principals = async (init) => {
+    asked = true;
+    signal = init.signal ?? undefined;
+    return held.promise;
+  };
+  try {
+    AbortSignal.timeout = (ms) => {
+      limits.push(ms);
+      return deadline.signal;
+    };
+    await press("Delete chat");
+    await expect.poll(() => asked).toBe(true);
+    expect(signal, "principal verification must have a deadline").toBeInstanceOf(AbortSignal);
+    expect(limits).toContain(10_000);
+    deadline.abort();
+    await expect.poll(current).toBe("Try again");
+    expect(signal?.aborted).toBe(true);
+    expect(s.posts).toHaveLength(0);
+    expect(indicator()).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => find("[data-delete-review]")).toBeNull();
+  } finally {
+    Object.defineProperty(AbortSignal, "timeout", descriptor);
+    held.resolve(
+      Response.json({
+        principals: [{ id: owner, label: "Odysseus", is_own: true, kind: "owner" }],
+      }),
+    );
+  }
+  await frame();
+  expect(s.posts, "late owner reply cannot submit").toHaveLength(0);
+  expect(s.storage().some(([key]) => key.includes("chat-deletions:"))).toBe(false);
+});
+
+for (const pending of [true, false])
+  test(
+    "a selected unbound draft replaces the closed view: " + (pending ? "unconfirmed" : "retired"),
+    async (ctx) => {
+      const s = await scene(ctx);
+      const { chat, drafts, deletions } = s.ui.stores;
+      const draft = drafts.getState().fresh;
+      drafts.getState().edit(draft, null, { text: "Penelope waits" });
+      chat.getState().setActiveSession(target);
+      if (pending) {
+        await drop();
+        await press("Close");
+      } else s.socket.deliver(gone);
+      await expect.poll(() => !find("[data-composer]")).toBe(true);
+      const button = find('[data-draft-row] [role="button"]')!;
+      expect(button).not.toBeNull();
+      await userEvent.click(button);
+      expect(drafts.getState().fresh).toBe(draft);
+      expect(
+        deletions.getState().closedView,
+        "draft selection must release the closed view",
+      ).toBeNull();
+      await expect
+        .poll(() => document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.value)
+        .toBe("Penelope waits");
+      expect(deletions.blocked(target)).toBe(true);
+      expect(s.socket.frames("chat_message")).toHaveLength(0);
+    },
+  );
+
+test("another tab's retirement advances O2 even if a not-admitted read arrives afterward", async (ctx) => {
+  const s = await scene(ctx);
+  await drop();
+  await press("Close");
+  const { deletions } = s.ui.stores;
+  const gate = Promise.withResolvers<Response>();
+  const op = deletions.getState().operations[0]!;
+  s.model.read = () => gate.promise;
+  const checking = deletions.check(op);
+  const key = s.prefix + ":retired-chat:v1:" + target;
+  localStorage.setItem(key, "1");
+  window.dispatchEvent(
+    new StorageEvent("storage", { key, newValue: "1", storageArea: localStorage }),
+  );
+  gate.resolve(missing());
+  await checking;
+  expect(deletions.known(target)).toBe(true);
+  expect(
+    deletions.getState().operations[0]?.closed,
+    "a peer fence records closure without a receipt",
+  ).toBeDefined();
+  await details();
+  await expect.poll(() => document.body.textContent).toContain("Closed · removal not confirmed");
+  expect(byText("Retry removal")).toBeDefined();
+  expect(byText("Check now")).toBeUndefined();
+  const verified = Promise.withResolvers<Response>();
+  s.model.history = () => verified.promise;
+  await press("Retry removal");
+  await expect.poll(() => deletions.getState().operations[0]?.asking).toBe(true);
+  verified.resolve(Response.json({ id: target, messages: [] }));
+  await expect.poll(() => deletions.getState().operations[0]?.asking).toBe(false);
+  expect(s.posts, "a peer fence alone cannot authorize a POST").toHaveLength(1);
 });

@@ -181,21 +181,24 @@ export function createChatDeletions(env: StoreEnvironment) {
   const fencedFrame = (frame: Scope) => !!frameKey(frame, blocked);
   const validatingFrame = (frame: Scope) =>
     frameKey(frame, (key) => state.getState().validating.has(key));
+  const hidden = (key: string) => awaiting.has(key) || blocked(key) || known(key);
   function visible(rows: ListedSession[]) {
     return rows
-      .filter((s) => !awaiting.has(s.id) && !blocked(s.id) && !known(s.id))
+      .filter((s) => !hidden(s.id))
       .map((s) => {
         const source = s.handoffFrom?.sessionId;
-        return source && (blocked(source) || known(source)) ? { ...s, handoffFrom: undefined } : s;
+        return source && hidden(source) ? { ...s, handoffFrom: undefined } : s;
       });
   }
-  function write(principal: string, op: DeletionOperation) {
+  function write(principal: string, op: DeletionOperation, create = false) {
     try {
       const key = keyOf(principal, op.operationId);
       const store = storage();
       if (!store) return false;
       if (op.receipt?.status === "removed") store.removeItem(key);
-      else store.setItem(key, JSON.stringify(record.parse(op)));
+      // A late read in another tab must not recreate a dismissed handle.
+      else if (create || store.getItem(key) !== null)
+        store.setItem(key, JSON.stringify(record.parse(op)));
       return true;
     } catch {
       return false;
@@ -233,8 +236,19 @@ export function createChatDeletions(env: StoreEnvironment) {
       state.getState().closedView === "unconfirmed"
     )
       state.setState({ closedView: local ? "closed" : "other" });
+    if (!confirmed) {
+      // A peer may still be waiting for its first POST. Keep the work
+      // recoverable but invalidate any older list or history check.
+      checks.delete(key);
+      state.setState((s) => ({ validating: new Set([...s.validating, key]) }));
+    }
     hooks?.purge(key, local, confirmed);
-    finishCheck(key);
+    if (confirmed) {
+      finishCheck(key);
+      // A device fence is a closure fact, never authority to retry a POST.
+      for (const op of state.getState().operations)
+        if (targetKey(op.target) === key && !op.closed) change({ ...op, closed: Date.now() });
+    }
   }
   function retire(msg: Pick<ServerChatRetired, "sessionId" | "historyOwnerIds">) {
     const keys = msg.historyOwnerIds.map((owner) => `dialogue:${owner}`);
@@ -245,7 +259,6 @@ export function createChatDeletions(env: StoreEnvironment) {
       const op = state.getState().operations.find((d) => targetKey(d.target) === key);
       close(key, true, !!op);
       if (op) verified.add(op.operationId);
-      if (op && !op.closed) change({ ...op, closed: Date.now() });
     }
   }
   function forget(op: DeletionOperation, notAdmitted = false) {
@@ -258,18 +271,25 @@ export function createChatDeletions(env: StoreEnvironment) {
     }
     const key = targetKey(op.target);
     verified.delete(op.operationId);
-    if (pending.get(key) === op.operationId) pending.delete(key);
+    const remaining = operations.filter((o) => o.operationId !== op.operationId);
+    const other = remaining.find((o) => targetKey(o.target) === key);
+    const release = pending.get(key) === op.operationId && !known(key) && !other;
+    if (release) pending.delete(key);
+    else if (other) pending.set(key, other.operationId);
     state.setState({
-      operations: operations.filter((o) => o.operationId !== op.operationId),
+      operations: remaining,
+      ...(release && state.getState().closedKey === key
+        ? { closedView: null, closedKey: null }
+        : {}),
       ...(notAdmitted
         ? {
             notice:
               "Not deleted. The brain didn't receive this request. A delayed request can still arrive.",
-            ...(state.getState().closedKey === key ? { closedView: null, closedKey: null } : {}),
           }
         : {}),
     });
-    if (notAdmitted) hooks?.refresh();
+    if (release) void validate([key]);
+    if (notAdmitted || release) hooks?.refresh();
   }
   async function history(key: string) {
     try {
@@ -384,7 +404,8 @@ export function createChatDeletions(env: StoreEnvironment) {
         body?.error === "CHAT_DELETION_NOT_ADMITTED" &&
         body.reason === "not_admitted"
       ) {
-        if (!latest.closed && !known(key)) forget(latest, true);
+        if (known(key)) close(key, true, false);
+        else if (!latest.closed) forget(latest, true);
         return "settled";
       }
       if (!reading) {
@@ -435,7 +456,7 @@ export function createChatDeletions(env: StoreEnvironment) {
       state.getState().principal !== principal ||
       blocked(session.id) ||
       state.getState().operations.some((o) => targetKey(o.target) === session.id) ||
-      !write(principal, op)
+      !write(principal, op, true)
     )
       return Promise.resolve("offline" as const);
     state.setState((s) => ({ operations: [...s.operations, op], notice: null, reviewing: false }));
@@ -458,6 +479,27 @@ export function createChatDeletions(env: StoreEnvironment) {
         ? "You were signed out. Nothing was deleted."
         : null;
   }
+  // Boot cannot wait for the socket. Hold restored work by key until the
+  // first frame establishes whether this host supports deletion.
+  let handshake = false;
+  function supportedHost() {
+    if (state.getState().principal) return true;
+    try {
+      return storage()?.getItem(supported) === "1";
+    } catch {
+      return false;
+    }
+  }
+  function legacy() {
+    if (handshake) return;
+    handshake = true;
+    if (supportedHost()) return;
+    for (const key of state.getState().validating) {
+      if (hidden(key) || checks.has(key)) continue;
+      finishCheck(key);
+      hooks?.resume(key);
+    }
+  }
   function hello(msg: ServerHello) {
     const principal =
       msg.principalKey && msg.capabilities?.[CHAT_DELETION_CAPABILITY] ? msg.principalKey : null;
@@ -470,7 +512,7 @@ export function createChatDeletions(env: StoreEnvironment) {
     const recheck = changed
       ? [...new Set([...old.validating, ...(hooks?.retainedKeys() ?? [])])]
       : [...awaiting].filter((key) => old.validating.has(key));
-    const hidden = awaiting.size > 0;
+    const hadHandles = awaiting.size > 0;
     awaiting.clear();
     if (changed) {
       const notice = switched ? beforeLock() : null;
@@ -486,8 +528,12 @@ export function createChatDeletions(env: StoreEnvironment) {
         notice,
       });
     }
-    if (switched || hidden) hooks?.refresh(switched);
-    if (!principal) return;
+    if (switched || hadHandles) hooks?.refresh(switched);
+    if (!principal) {
+      if (!switched) legacy();
+      return;
+    }
+    handshake = true;
     const operations: DeletionOperation[] = [];
     const store = storage();
     if (store) {
@@ -518,20 +564,20 @@ export function createChatDeletions(env: StoreEnvironment) {
         /* storage unavailable: sending a new request will refuse */
       }
     }
-    for (const op of operations) {
-      // A reconnect in this tab is not a lost POST. A still outstanding
-      // first submission can return an authoritative refusal.
-      if (op.asking && inFlight.has(op.operationId)) continue;
-      const key = targetKey(op.target);
-      pending.set(key, op.operationId);
-      close(key, known(key), true);
-    }
     if (!changed)
       for (const held of state.getState().operations)
         if (!operations.some((op) => op.operationId === held.operationId)) operations.push(held);
     state.setState({ operations });
+    for (const op of operations) {
+      // A reconnect in this tab is not a lost POST. A still outstanding
+      // first submission can return an authoritative refusal.
+      if (op.receipt?.status === "removed" || (op.asking && inFlight.has(op.operationId))) continue;
+      const key = targetKey(op.target);
+      pending.set(key, op.operationId);
+      close(key, known(key), true);
+    }
     if (recheck.length) void validate(recheck);
-    for (const op of operations)
+    for (const op of state.getState().operations)
       if (!op.asking && op.receipt?.status !== "removed") void ask(op, "check");
   }
   // A fresh owned listing is positive lifecycle evidence for retained work.
@@ -580,17 +626,13 @@ export function createChatDeletions(env: StoreEnvironment) {
     checks.set(key, call);
     return call;
   }
-  async function validate(keys: Iterable<string>) {
+  async function validate(keys: Iterable<string>, source?: "restore") {
     const candidates = [...new Set(keys)].filter((k) => !blocked(k));
     if (!candidates.length) return;
-    let enabled = !!state.getState().principal;
-    try {
-      enabled ||= storage()?.getItem(supported) === "1";
-    } catch {
-      /* No remembered handshake. */
-    }
-    if (!enabled) return;
+    const enabled = supportedHost();
+    if (!enabled && (handshake || source !== "restore")) return;
     state.setState((s) => ({ validating: new Set([...s.validating, ...candidates]) }));
+    if (!enabled) return;
     // Draft recovery can join a reconnect check. Share both its verdict and
     // its outstanding read, with a single list for newly encountered keys.
     let listing: Promise<Set<string>> | undefined;
@@ -602,6 +644,9 @@ export function createChatDeletions(env: StoreEnvironment) {
     blocked,
     known,
     visible,
+    hidden,
+    awaitingHello: () => !handshake,
+    legacy,
     fencedFrame,
     validatingFrame,
     retire,
@@ -619,6 +664,7 @@ export function createChatDeletions(env: StoreEnvironment) {
     },
     beforeLock,
     drop() {
+      handshake = false;
       epoch++;
       resetChecks();
       pending.clear();

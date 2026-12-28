@@ -155,9 +155,19 @@ export function useSessionDeletion(
       root.authLock.state.getState().phase === "active";
     const refuse = (reason: Refusal) => setSurface({ id, principal, step: "refused", reason });
     if (connection.getState().wsStatus !== "connected") return refuse("offline");
-    setSurface({ id, principal, step: consent ? "sending" : "loading" });
+    setSurface({ id, principal, step: "loading" });
     try {
-      const [login] = await Promise.all([root.api.principals(), sessions.getState().refresh()]);
+      // Bound the entire review even when a request adapter ignores abort
+      // or a refresh joins a page walk that started before confirmation.
+      const signal = AbortSignal.timeout(10_000);
+      const timeout = new Promise<never>((_, reject) =>
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+      );
+      const [login] = await Promise.race([
+        Promise.all([root.api.principals(signal), sessions.getState().refresh()]),
+        timeout,
+      ]);
+      signal.throwIfAborted();
       if (!valid()) return;
       if (connection.getState().wsStatus !== "connected" || sessions.getState().refreshFailed)
         return refuse("offline");
@@ -200,6 +210,7 @@ export function useSessionDeletion(
         );
       return;
     }
+    setSurface({ id, principal, step: "sending" });
     const result = await deletions.submit(consent);
     if (!valid()) return;
     if (result === "checking") {

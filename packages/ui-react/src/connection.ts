@@ -54,6 +54,9 @@ export function createWebSocketClient(root: BrainUiServices) {
     active: isActive,
     noteSocketCreated: () => root.stores.connection.getState().noteSocketCreated(),
     onMessage: (message) => {
+      // The first legacy frame may itself target a held chat. Release
+      // its handshake gate before routing that frame.
+      if (lease.client()?.hello === "absent") root.stores.deletions.legacy();
       if (awaitingHello) {
         awaitingHello = false;
         const principal = root.stores.deletions.getState().principal;
@@ -168,11 +171,20 @@ export function createWebSocketClient(root: BrainUiServices) {
     )
       root.stores.deletions.setState({ closedView: null, closedKey: null });
   });
+  const stopClosedDraft = root.stores.drafts.subscribe((drafts, old) => {
+    if (drafts.fresh !== old.fresh && root.stores.deletions.getState().closedView)
+      root.stores.deletions.setState({ closedView: null, closedKey: null });
+  });
   const retainedKeys = () => {
     const { chat, drafts, trackers, deletions } = root.stores;
     const voice = conversation.state.getState().sessionId;
     return [
       ...(chat.getState().activeSessionId ? [chat.getState().activeSessionId!] : []),
+      ...root.stores.sessions
+        .getState()
+        .sessions.flatMap((row) =>
+          row.handoffFrom ? [row.id, row.handoffFrom.sessionId] : [row.id],
+        ),
       ...Object.keys(chat.getState().buffers),
       ...Object.keys(chat.getState().turnRetries),
       ...Object.keys(trackers.getState().records),
@@ -187,11 +199,12 @@ export function createWebSocketClient(root: BrainUiServices) {
     readOwner,
     purge(key, local, confirmed) {
       deltas.discard(key);
+      conversation.retire(key);
+      if (!confirmed) return purgeChat(root, key, local, false);
       retries.retire(key);
       services.answers.retire(key);
       services.drafts.retire(key);
-      conversation.retire(key);
-      purgeChat(root, key, local, confirmed);
+      purgeChat(root, key, local, true);
       root.localWork?.retire?.(key);
     },
     refresh(switched) {
@@ -250,6 +263,17 @@ export function createWebSocketClient(root: BrainUiServices) {
           ? active
           : null;
       void deletions.validate(retainedKeys().filter((key) => key !== live));
+      // The desktop list can stay mounted throughout a disconnect. Supersede
+      // the previous connection's page walk after capturing its retained keys.
+      const { sessions, handoff } = root.stores;
+      if (
+        deletions.getState().principal &&
+        (sessions.getState().loaded || sessions.getState().loading)
+      ) {
+        sessions.reset();
+        handoff.getState().setLinks([]);
+        void sessions.getState().refresh();
+      }
     }
     root.stores.connection.getState().setWsStatus(status);
     if (status !== "connected") {
@@ -349,6 +373,7 @@ export function createWebSocketClient(root: BrainUiServices) {
       if (disposed) return;
       disposed = true;
       stopClosedView();
+      stopClosedDraft();
       detachDeletions();
       unbindTurnClock();
       timeline.dispose();

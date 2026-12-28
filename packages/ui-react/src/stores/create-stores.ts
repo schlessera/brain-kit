@@ -26,9 +26,9 @@ import type { StoreEnvironment } from "./store-environment.js";
 
 export function createBrainStores(env: StoreEnvironment) {
   const provider = createProviderStore(env);
-  const handoff = createHandoffStore(env);
   // Every composer's draft (D52 §5): New chat gives the new-chat view a fresh one.
   const deletions = createChatDeletions(env) satisfies StoreApi<DeletionState>;
+  const handoff = createHandoffStore(env, deletions.hidden);
   const drafts = createDraftStore({ blocked: deletions.blocked });
   const contentRenderers = createContentRendererStore(env);
   return {

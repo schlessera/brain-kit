@@ -1490,7 +1490,7 @@ signatures (every public export and the types it is made of)
         principalRevoke: (id: string) => Promise<{
             ok: true;
         }>;
-        principals: () => Promise<{
+        principals: (signal?: AbortSignal) => Promise<{
             principals: PrincipalSummary[];
         }>;
         providers: () => Promise<{
@@ -3671,7 +3671,7 @@ signatures (every public export and the types it is made of)
         principalRevoke: (id: string) => Promise<{
             ok: true;
         }>;
-        principals: () => Promise<{
+        principals: (signal?: AbortSignal) => Promise<{
             principals: import("./lib/api-client.js").PrincipalSummary[];
         }>;
         providers: () => Promise<{

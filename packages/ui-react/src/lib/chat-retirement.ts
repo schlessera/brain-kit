@@ -16,6 +16,22 @@ export function purgeChat(root: BrainUiServices, key: string, local: boolean, co
   const unbound = <T extends { sessionId?: string | null }>(map: Record<string, T>) =>
     Object.fromEntries(Object.entries(map).filter(([, v]) => v.sessionId !== key));
   const active = chat.getState().activeSessionId === key;
+  if (handoff.getState().sheet?.sourceSessionId === key) handoff.getState().close();
+  handoff.getState().setRetryOutcome(key, null);
+  const rows = deletions.visible(sessions.getState().sessions);
+  sessions.setState({ sessions: rows });
+  handoff.getState().setLinks(rows);
+  if (!confirmed) {
+    // Leave the bound work in place until the host settles the request.
+    // Detach its view and remove every navigation path to the content.
+    if (active) {
+      chat.getState().clearMessages();
+      chat.setState({ composerInsert: null });
+      voice.getState().setReviewText("");
+      deletions.setState({ closedKey: key, closedView: "unconfirmed" });
+    }
+    return;
+  }
   if (key.startsWith("dialogue:")) root.stores.safety.getState().retire(undefined, [key.slice(9)]);
   else root.stores.safety.getState().retire(key);
   const messages = chat.getState().buffers[key]?.messages;
@@ -47,17 +63,12 @@ export function purgeChat(root: BrainUiServices, key: string, local: boolean, co
     voice.getState().setReviewText("");
     deletions.setState({
       closedKey: key,
-      closedView: !confirmed ? "unconfirmed" : local ? "closed" : "other",
+      closedView: local ? "closed" : "other",
     });
   }
   trackers.getState().retire(key);
   followUp.getState().retire(key);
   attachmentReads.setState((s) => ({ reads: without(s.reads), loaded: without(s.loaded) }));
-  if (handoff.getState().sheet?.sourceSessionId === key) handoff.getState().close();
-  handoff.getState().setRetryOutcome(key, null);
-  const rows = deletions.visible(sessions.getState().sessions);
-  sessions.setState({ sessions: rows });
-  handoff.getState().setLinks(rows);
   retireFiles(root, key);
   retireTracks(root, key);
 }

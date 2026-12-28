@@ -106,7 +106,17 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   const tabs = options.tabs;
 
   const blocked = (id: string | null) =>
-    !!id && (options.deletions?.blocked(id) || options.deletions?.known(id));
+    !!id && (options.deletions?.hidden(id) || options.deletions?.getState().validating.has(id));
+  // An inconclusive read retains only identities. Never replay a payload
+  // from a snapshot taken before another tab could settle or cancel it.
+  const deferred = new Map<string, { sessionId: string; principalKey: string }>();
+  function defer(item: QueuedAnswer) {
+    if (item.sessionId && !entries.has(item.submissionId))
+      deferred.set(item.submissionId, {
+        sessionId: item.sessionId,
+        principalKey: item.principalKey,
+      });
+  }
   const entries = new Map<string, Entry>();
   const byRequest = new Map<string, string>();
   /** Cancelled submissions still owed a status reply (Cancel sending). */
@@ -128,7 +138,19 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   // ---------------------------------------------------------------- views
 
   function show(delivery: AnswerDelivery, broadcast: boolean): void {
-    if (disposed || blocked(delivery.sessionId)) return;
+    // A login change can still mark an already displayed answer unsent.
+    // Never introduce a payload into a validating chat.
+    if (disposed) return;
+    if (blocked(delivery.sessionId)) {
+      const current = chat.getState().deliveries[delivery.requestId];
+      if (delivery.state === "signedOut" && current?.submissionId === delivery.submissionId)
+        chat.getState().setDelivery(delivery.requestId, {
+          ...current,
+          state: "signedOut",
+          settledAt: delivery.settledAt,
+        });
+      return;
+    }
     chat.getState().setDelivery(delivery.requestId, delivery);
     if (broadcast)
       tabs?.post({ type: "delivery", delivery: { ...delivery, focus: false, mirror: false } });
@@ -217,7 +239,11 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       // A removed broadcast can forget this entry while storage is reading.
       // A newer entry with the same id does not authorize this continuation.
       if (entries.get(submissionId) !== entry) return;
-      if (!fresh) {
+      if (
+        !fresh ||
+        fresh.principalKey !== entry.item.principalKey ||
+        fresh.sessionId !== entry.item.sessionId
+      ) {
         entry.removed = true;
         forget(entry);
         return;
@@ -300,11 +326,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
 
   /** Can this tab talk to the host about receipts at all? Shows why not. */
   function usable(entry: Entry): boolean {
-    if (
-      blocked(entry.item.sessionId) ||
-      (entry.item.sessionId && options.deletions?.getState().validating.has(entry.item.sessionId))
-    )
-      return false;
+    if (blocked(entry.item.sessionId)) return false;
     if (disposed || entry.cancelling) return false;
     if (overdue(entry)) return false;
     if (!transport.ready()) {
@@ -394,7 +416,6 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
               !disposed &&
               epoch === sentIn &&
               !blocked(item.sessionId) &&
-              !(item.sessionId && options.deletions?.getState().validating.has(item.sessionId)) &&
               entries.get(submissionId) === entry &&
               entry.owned &&
               !entry.cancelling &&
@@ -585,7 +606,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     if (outcome === "notSaved") return view("notSaved");
     if (outcome === "count" || outcome === "bytes") return view("full", outcome);
     const saved = item!;
-    if (blocked(input.sessionId)) {
+    if (saved.sessionId && options.deletions?.known(saved.sessionId)) {
       await exclusive(() => store.remove(saved.submissionId)).catch(() => {});
       return "ignored";
     }
@@ -604,6 +625,10 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         });
       }
       return "refused";
+    }
+    if (blocked(saved.sessionId)) {
+      defer(saved);
+      return "admitted";
     }
     chat.getState().setDelivery(requestId, {
       requestId,
@@ -758,6 +783,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   /** Logout: no principal may replay what another submitted. */
   async function logout(): Promise<void> {
     epoch++;
+    deferred.clear();
     for (const entry of [...entries.values()]) signOut(entry);
     cancelled.clear();
     principal = null;
@@ -788,6 +814,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         if (entry.item.principalKey !== key) signOut(entry);
       }
       if (principal !== key) {
+        for (const [id, item] of deferred) if (item.principalKey !== key) deferred.delete(id);
         principal = key;
         void storage?.setPrincipalKey(key).catch(() => {});
       }
@@ -813,11 +840,24 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
 
   function onTabMessage(message: TabMessage): void {
     if (disposed) return;
-    if ("delivery" in message && message.delivery && blocked(message.delivery.sessionId)) return;
+    if (message.type === "removed") deferred.delete(message.submissionId);
+    if ("delivery" in message && message.delivery?.sessionId && options.deletions?.awaitingHello())
+      return;
+    if (message.type === "delivery" && blocked(message.delivery.sessionId)) return;
     switch (message.type) {
       case "item": {
         const item = parseQueuedAnswer(message.item);
-        if (!item || blocked(item.sessionId)) return;
+        if (!item || (principal && item.principalKey !== principal)) return;
+        if (item.sessionId && options.deletions?.known(item.sessionId)) return;
+        if (item.sessionId && options.deletions?.awaitingHello()) {
+          defer(item);
+          void options.deletions.validate([item.sessionId], "restore");
+          return;
+        }
+        if (blocked(item.sessionId)) {
+          defer(item);
+          return;
+        }
         const known = entries.get(item.submissionId);
         if (known) {
           if (!known.owned) known.item = item;
@@ -832,7 +872,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       case "delivery": {
         const id = message.delivery.submissionId;
         const entry = entries.get(id);
-        if (entry?.owned) return;
+        if (entry?.owned || (options.deletions && !entry)) return;
         chat.getState().setDelivery(message.delivery.requestId, {
           ...message.delivery,
           mirror: true,
@@ -846,7 +886,12 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
           entry.removed = true;
           forget(entry);
         }
-        if (message.delivery && !entry?.owned) {
+        if (
+          message.delivery &&
+          (entry || !options.deletions) &&
+          !entry?.owned &&
+          !blocked(message.delivery.sessionId)
+        ) {
           chat
             .getState()
             .setDelivery(message.requestId, { ...message.delivery, mirror: true, focus: false });
@@ -855,6 +900,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       }
       case "cleared": {
         epoch++;
+        deferred.clear();
         for (const entry of [...entries.values()]) {
           if (entry.owned) signOut(entry);
           else {
@@ -906,14 +952,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     }
     restoreFailed = false;
     if (epoch !== readIn) return;
-    if (options.deletions)
-      await options.deletions.validate(
-        raws.flatMap((raw) => {
-          const item = parseQueuedAnswer(raw);
-          return item?.sessionId && item.principalKey === principal ? [item.sessionId] : [];
-        }),
-      );
-    if (epoch !== readIn) return;
+    const keys = new Set<string>();
     for (const raw of raws) {
       if (disposed) return;
       const item = parseQueuedAnswer(raw);
@@ -923,29 +962,67 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         if (typeof id === "string") void storage.remove(id).catch(() => {});
         continue;
       }
-      if (blocked(item.sessionId)) {
-        if (item.principalKey === principal) void store.remove(item.submissionId).catch(() => {});
-        continue;
-      }
-      if (item.sessionId && options.deletions?.getState().validating.has(item.sessionId)) {
-        restoreFailed = true;
-        continue;
-      }
-      if (entries.has(item.submissionId)) continue;
-      const entry = track(item, false);
-      if (now() - item.submittedAt >= MAX_REPLAY_AGE_MS) {
-        entry.owned = true;
-        settle(entry, { state: "expired" });
-        continue;
-      }
-      applyToExchange(item);
-      show(viewOf(entry), false);
-      if (!tabs) {
-        entry.owned = true;
-        if (transport.ready()) replay(entry);
-        continue;
-      }
-      claim(entry);
+      if (options.deletions && item.sessionId) {
+        if (item.principalKey !== principal) continue;
+        if (options.deletions.known(item.sessionId)) {
+          void store.remove(item.submissionId).catch(() => {});
+          continue;
+        }
+        defer(item);
+        keys.add(item.sessionId);
+      } else adopt(item);
+    }
+    if (!keys.size || !options.deletions) return;
+    await options.deletions.validate(keys, "restore");
+    if (disposed || epoch !== readIn) return;
+    // A legacy host may already be known when storage finishes loading.
+    for (const key of keys) if (!blocked(key)) await resumeDeferred(key);
+  }
+
+  function adopt(item: QueuedAnswer) {
+    if (entries.has(item.submissionId)) return;
+    const entry = track(item, false);
+    if (now() - item.submittedAt >= MAX_REPLAY_AGE_MS) {
+      entry.owned = true;
+      settle(entry, { state: "expired" });
+      return;
+    }
+    applyToExchange(item);
+    show(viewOf(entry), false);
+    if (!tabs) {
+      entry.owned = true;
+      if (transport.ready()) replay(entry);
+      return;
+    }
+    claim(entry);
+  }
+
+  async function resumeDeferred(key: string) {
+    const store = storage;
+    const pending = [...deferred].filter(([, item]) => item.sessionId === key);
+    if (!store || !pending.length) return;
+    const readIn = epoch;
+    try {
+      await exclusive(async () => {
+        const rows = (await store.load()).map(parseQueuedAnswer);
+        if (disposed || epoch !== readIn || blocked(key)) return;
+        const login = options.deletions?.getState().principal ?? principal;
+        for (const [id, expected] of pending) {
+          if (deferred.get(id) !== expected) continue;
+          deferred.delete(id);
+          const item = rows.find((row) => row?.submissionId === id);
+          if (
+            item &&
+            item.sessionId === key &&
+            item.principalKey === expected.principalKey &&
+            item.principalKey === login &&
+            item.principalKey === principal
+          )
+            adopt(item);
+        }
+      });
+    } catch {
+      restoreFailed = true;
     }
   }
 
@@ -961,11 +1038,17 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     connected,
     disconnected,
     validated(key: string) {
+      void resumeDeferred(key);
       if (transport.ready())
         for (const entry of entries.values()) if (entry.item.sessionId === key) replay(entry);
     },
     /** @internal Drop only answers and cancellations bound to this chat. */
     retire(sessionId: string) {
+      for (const [id, item] of deferred)
+        if (item.sessionId === sessionId) {
+          deferred.delete(id);
+          if (item.principalKey === principal) void storage?.remove(id).catch(() => {});
+        }
       for (const entry of entries.values())
         if (entry.item.sessionId === sessionId) {
           entry.removed = true;
@@ -980,6 +1063,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     dispose() {
       disposed = true;
       epoch++;
+      deferred.clear();
       saving.clear();
       principal = null;
       unsubscribe?.();

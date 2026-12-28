@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createBrainUiRoot } from "../src/root.js";
+import { createMemoryAnswerStorage } from "../src/lib/answer-delivery/storage.js";
 
 const target = "ithaca";
 const control = "pylos";
@@ -161,5 +162,207 @@ test("the list deadline applies across cursor pages even when the transport igno
     Object.defineProperty(AbortSignal, "timeout", descriptor);
     stalled.resolve(Response.json({ sessions: [] }));
     root.dispose();
+  }
+});
+
+const capable = {
+  type: "server_hello" as const,
+  protocolRev: 5,
+  principalKey: "odysseus",
+  capabilities: { chatDeletion: true, askReceipts: true },
+};
+const settle = () => new Promise((resolve) => setImmediate(resolve));
+async function storedAnswer() {
+  const storage = createMemoryAnswerStorage();
+  await storage.setPrincipalKey("odysseus");
+  await storage.put({
+    v: 1,
+    submissionId: crypto.randomUUID(),
+    sessionId: target,
+    turnId: "voyage",
+    principalKey: "odysseus",
+    requestId: "sail",
+    payload: { kind: "ask_user", answers: { course: marker } },
+    sent: false,
+    submittedAt: Date.now(),
+  });
+  return storage;
+}
+
+for (const outcome of ["upgrade", "live", "retired", "gone elsewhere"] as const) {
+  test("a queued answer waits for proof and follows its later verdict: " + outcome, async () => {
+    const answers = await storedAnswer();
+    let listed = false;
+    const root = createBrainUiRoot({
+      storage: null,
+      answerStorage: answers,
+      request: async (url) => {
+        if (url.includes("/sessions?"))
+          return Response.json({ sessions: listed ? [{ id: target }] : [] });
+        if (outcome === "upgrade")
+          return Response.json({ error: "SESSION_NOT_FOUND" }, { status: 404 });
+        return Response.json({ id: target, messages: [] });
+      },
+    });
+    try {
+      const { chat, deletions } = root.stores;
+      const seen: string[] = [];
+      const off = chat.subscribe((s) => {
+        if (s.deliveries.sail) seen.push(s.deliveries.sail.state);
+      });
+      if (outcome !== "upgrade") root.connection.handleServerMessage(capable);
+      await root.connection.answers.start();
+      expect(answers.records.size).toBe(1);
+      expect(seen, "no saved answer before the first capable hello or a conclusive read").toEqual(
+        [],
+      );
+      if (outcome === "upgrade") root.connection.handleServerMessage(capable);
+      else if (outcome === "retired")
+        root.connection.handleServerMessage({ ...retired, historyOwnerIds: [] });
+      else {
+        if (outcome === "gone elsewhere") await answers.clear();
+        listed = true;
+        await deletions.validate([target]);
+      }
+      await settle();
+      off();
+      if (outcome === "live") {
+        expect(
+          chat.getState().deliveries.sail?.payload,
+          "verified deferred answer is restored",
+        ).toEqual({ kind: "ask_user", answers: { course: marker } });
+        expect(root.connection.answers.held()).toHaveLength(1);
+      } else {
+        expect(seen).toEqual([]);
+        expect(answers.records.size, "a retired pending answer leaves storage").toBe(0);
+      }
+    } finally {
+      root.dispose();
+    }
+  });
+}
+function deviceStorage(): Storage {
+  const data = new Map<string, string>();
+  return {
+    get length() {
+      return data.size;
+    },
+    key: (i) => [...data.keys()][i] ?? null,
+    clear: () => data.clear(),
+    setItem: (k, v) => {
+      data.set(k, v);
+    },
+    removeItem: (k) => {
+      data.delete(k);
+    },
+    getItem: (k) => data.get(k) ?? null,
+  };
+}
+const reviewed = {
+  owner: "Odysseus",
+  login: "owner",
+  principal: capable.principalKey,
+  expected: { backendId: "fixture", generation: 1 },
+  session: {
+    id: target,
+    title: marker,
+    backendId: "fixture",
+    createdAt: 1,
+    lastActiveAt: 2,
+    numTurns: 1,
+    totalCostUsd: 0,
+  },
+};
+test("before hello an unanswered source stays out of destination links in both stores", async () => {
+  const storage = deviceStorage();
+  const options = {
+    storage,
+    storagePrefix: "ithaca",
+    request: async (url: string) =>
+      url.includes("/sessions?")
+        ? Response.json({
+            sessions: [
+              reviewed.session,
+              {
+                ...reviewed.session,
+                id: control,
+                title: "Pylos",
+                handoffFrom: { sessionId: target, title: marker },
+              },
+            ],
+          })
+        : new Response(null, { status: 503 }),
+  };
+  const first = createBrainUiRoot(options);
+  first.connection.handleServerMessage(capable);
+  await first.stores.deletions.submit(reviewed);
+  first.dispose();
+  const peer = createBrainUiRoot(options);
+  try {
+    await peer.stores.sessions.getState().refresh();
+    const { sessions, handoff } = peer.stores;
+    expect(sessions.getState().sessions.map((s) => s.id)).toEqual([control]);
+    expect(
+      sessions.getState().sessions[0]?.handoffFrom,
+      "a pending source cannot publish through a surviving row",
+    ).toBeUndefined();
+    expect(handoff.getState().from[control]).toBeUndefined();
+    expect(handoff.getState().forward[target]).toBeUndefined();
+  } finally {
+    peer.dispose();
+  }
+});
+
+test("reconnecting during another tab's POST preserves the device draft until a refusal lifts the fence", async () => {
+  const storage = deviceStorage();
+  const reply = Promise.withResolvers<Response>();
+  let refused = false;
+  const options = {
+    storage,
+    storagePrefix: "ithaca",
+    request: async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") return reply.promise;
+      if (url.includes("/chat-deletions/") && refused)
+        return Response.json(
+          { error: "CHAT_DELETION_NOT_ADMITTED", reason: "not_admitted" },
+          { status: 404 },
+        );
+      if (url.includes("/sessions?")) return Response.json({ sessions: [reviewed.session] });
+      return new Response(null, { status: 503 });
+    },
+  };
+  const first = createBrainUiRoot(options);
+  const peer = createBrainUiRoot(options);
+  try {
+    const { chat, drafts, deletions, sessions } = peer.stores;
+    first.connection.handleServerMessage(capable);
+    peer.connection.handleServerMessage(capable);
+    chat.getState().setActiveSession(target);
+    const draft = drafts.getState().idFor(target);
+    drafts.getState().edit(draft, target, { text: marker });
+    await sessions.getState().refresh();
+    const post = first.stores.deletions.submit(reviewed);
+    peer.connection.handleServerMessage(capable);
+    await settle();
+    expect(deletions.blocked(target)).toBe(true);
+    expect(sessions.getState().sessions).toHaveLength(0);
+    expect(chat.getState().activeSessionId).not.toBe(target);
+    refused = true;
+    reply.resolve(
+      Response.json({ error: "CHAT_DELETION_REFUSED", reason: "busy" }, { status: 409 }),
+    );
+    expect(await post).toBe("busy");
+    const op = deletions.getState().operations[0]!;
+    await deletions.check(op);
+    await settle();
+    expect(deletions.blocked(target)).toBe(false);
+    expect(sessions.getState().sessions[0]?.id).toBe(target);
+    expect(
+      drafts.getState().drafts[draft]?.text,
+      "busy in another tab cannot erase unsaved work",
+    ).toBe(marker);
+  } finally {
+    first.dispose();
+    peer.dispose();
   }
 });

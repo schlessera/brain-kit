@@ -244,6 +244,12 @@ describe("a device snapshot", () => {
       deviceRevision: 3,
     };
     const { r, work, data } = await harness({ [draftKey(id)]: stored });
+    expect(
+      r.stores.drafts.getState().drafts[id],
+      "no publication before the first handshake",
+    ).toBeUndefined();
+    r.connection.handleServerMessage({ type: "server_hello", protocolRev: 5, capabilities: {} });
+    await new Promise((resolve) => setImmediate(resolve));
     expect(r.stores.drafts.getState().drafts[id]?.text).toBe("Home at last");
     const count = serializations();
     try {

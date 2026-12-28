@@ -866,7 +866,10 @@ The browser client accepts an optional abort signal as the second argument
 to `sessions(retainedAfter?, signal?)`. Revalidation bounds a complete list
 read, including its cursor pages, to ten seconds. Check again starts a fresh
 read for pending chats and ignores superseded replies. A missing row or a
-timeout alone proves neither retirement nor ownership.
+timeout alone proves neither retirement nor ownership. The browser client
+also accepts `principals(signal?)`. Each deletion review, including the final
+check before submission, allows ten seconds for both reads together. An
+expired or dismissed review cannot submit a deletion.
 
 <a id="session-reads-answer-only-the-chats-account-additive-5939"></a>
 
