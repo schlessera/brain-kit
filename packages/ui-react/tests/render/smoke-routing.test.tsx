@@ -778,6 +778,11 @@ describe("useHashRoutes", () => {
 });
 
 class FakeServiceWorker extends EventTarget {
+  readonly messages: unknown[] = [];
+  postMessage(message: unknown) {
+    this.messages.push(message);
+  }
+
   state: ServiceWorkerState = "installing";
 
   install(): void {
@@ -869,6 +874,7 @@ describe("useServiceWorkerUpdates", () => {
       serviceWorker.worker.install();
       serviceWorker.takeControl();
     });
+    expect(serviceWorker.worker.messages).toEqual([{ type: "CHECK_UPDATE", changed: false }]);
     expect(reloads).toBe(0);
 
     rerender({ isBusy: false });
