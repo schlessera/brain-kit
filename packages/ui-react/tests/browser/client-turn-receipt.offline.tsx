@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from "vitest";
+import { startFixture } from "./fixture-lifetime.js";
+import { afterEach, expect, test, type TestContext } from "vitest";
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { commands, page, userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
@@ -9,7 +10,7 @@ import { snapshotHost } from "../snapshot-host.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import type { ActivityTurnLifecycle } from "@schlessera/brain-ui-sdk/protocol";
 
-let fixture: { id: string; url: string } | undefined;
+let fixture: { id: string; url: string; close(): Promise<void> } | undefined;
 let ui: BrainUiRoot | undefined;
 let peer: BrainUiRoot | undefined;
 let socketDescriptor: PropertyDescriptor | undefined;
@@ -36,7 +37,7 @@ afterEach(async () => {
   peer = undefined;
   if (socketDescriptor) Object.defineProperty(globalThis, "WebSocket", socketDescriptor);
   socketDescriptor = undefined;
-  if (fixture) await commands.clientTurnServer({ op: "stop", id: fixture.id });
+  await fixture?.close();
   fixture = undefined;
 });
 const read = () =>
@@ -47,8 +48,15 @@ const read = () =>
     reportsReceived: number;
     drained: string[];
   }>;
-async function scene(request?: (url: string, init?: RequestInit) => Promise<Response>) {
-  fixture = (await commands.clientTurnServer({ op: "start" })) as typeof fixture;
+async function scene(
+  ctx: TestContext,
+  request?: (url: string, init?: RequestInit) => Promise<Response>,
+) {
+  fixture = await startFixture(
+    ctx,
+    () => commands.clientTurnServer({ op: "start" }) as Promise<{ id: string; url: string }>,
+    (id) => commands.clientTurnServer({ op: "stop", id }),
+  );
   ui = createBrainUiRoot({
     storage: null,
     config: { backendUrl: fixture!.url },
@@ -65,8 +73,8 @@ async function scene(request?: (url: string, init?: RequestInit) => Promise<Resp
     .toBe(true);
 }
 
-test("a real browser turn stores frame-arrival pairs including the backend's known content delay", async () => {
-  await scene();
+test("a real browser turn stores frame-arrival pairs including the backend's known content delay", async (ctx) => {
+  await scene(ctx);
   expect(
     ui!.connection.send({ type: "chat_message", text: "Plan Ithaca", requestId: "voyage" }),
   ).toBe(true);
@@ -94,8 +102,8 @@ test("a real browser turn stores frame-arrival pairs including the backend's kno
   );
 });
 
-test("a turn finishing after its initiating browser disconnects keeps its host outcome without client pairs", async () => {
-  await scene();
+test("a turn finishing after its initiating browser disconnects keeps its host outcome without client pairs", async (ctx) => {
+  await scene(ctx);
   expect(
     ui!.connection.send({
       type: "chat_message",
@@ -115,8 +123,8 @@ test("a turn finishing after its initiating browser disconnects keeps its host o
   expect(lifecycle.backendRunId).toBe(lifecycle.turnId);
 });
 
-test("backend idle and result before delayed teardown cannot send the once-only receipt early", async () => {
-  await scene();
+test("backend idle and result before delayed teardown cannot send the once-only receipt early", async (ctx) => {
+  await scene(ctx);
   expect(
     ui!.connection.send({
       type: "chat_message",
@@ -149,8 +157,8 @@ test("backend idle and result before delayed teardown cannot send the once-only 
   expect(after.lifecycles[0]?.clientTiming?.lastContentFrameToIdleMs).toBeGreaterThanOrEqual(0);
 });
 
-test("composer Send includes the snapshot-save wait in both send-based arrival pairs", async () => {
-  const drafts = await snapshotComposer();
+test("composer Send includes the snapshot-save wait in both send-based arrival pairs", async (ctx) => {
+  const drafts = await snapshotComposer(ctx);
   await userEvent.fill(page.getByRole("textbox"), "Plan Ithaca");
   releaseSave = drafts.holdSaves();
   const sentAt = performance.now();
@@ -181,9 +189,9 @@ test("composer Send includes the snapshot-save wait in both send-based arrival p
   expect(timing.sendToFirstContentFrameMs).toBeGreaterThanOrEqual(700);
 });
 
-async function snapshotComposer() {
+async function snapshotComposer(ctx: TestContext) {
   const drafts = snapshotHost();
-  await scene(drafts.request);
+  await scene(ctx, drafts.request);
   onLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
   onlineChanged = true;
   Object.defineProperty(navigator, "onLine", { configurable: true, get: () => true });
@@ -214,7 +222,7 @@ async function snapshotComposer() {
   return drafts;
 }
 
-test("only the browser that dispatches a shared snapshot reports its receipt", async () => {
+test("only the browser that dispatches a shared snapshot reports its receipt", async (ctx) => {
   const NativeSocket = globalThis.WebSocket;
   const sockets: WebSocket[] = [];
   socketDescriptor = Object.getOwnPropertyDescriptor(globalThis, "WebSocket")!;
@@ -227,7 +235,7 @@ test("only the browser that dispatches a shared snapshot reports its receipt", a
       }
     },
   });
-  const drafts = await snapshotComposer();
+  const drafts = await snapshotComposer(ctx);
   await userEvent.fill(page.getByRole("textbox"), "Plan Ithaca");
   releaseSave = drafts.holdSaves();
   await userEvent.click(page.getByRole("button", { name: /^Send/ }));
@@ -282,8 +290,8 @@ test("only the browser that dispatches a shared snapshot reports its receipt", a
   expect(result.lifecycles[0]?.clientTiming).toBeDefined();
 });
 
-test("six turns on one socket retain every receipt with the real file-backed writer", async () => {
-  await scene();
+test("six turns on one socket retain every receipt with the real file-backed writer", async (ctx) => {
+  await scene(ctx);
   for (let index = 0; index < 6; index++) {
     expect(
       ui!.connection.send({

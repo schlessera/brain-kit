@@ -93,6 +93,7 @@ async function contextualScene(
   ctx.signal.addEventListener("abort", () => {
     atFailure ??= attribute();
   });
+  ctx.signal.throwIfAborted();
   const started = during("start", () =>
     commands.conversationServer({
       op: "start",
@@ -127,6 +128,7 @@ async function contextualScene(
     );
   });
   await started;
+  ctx.signal.throwIfAborted();
   let cursor = 0;
   const upstream: any[] = [];
   const downstream: ServerMessage[] = [];

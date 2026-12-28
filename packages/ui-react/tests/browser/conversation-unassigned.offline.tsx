@@ -1,4 +1,5 @@
 /// <reference types="@vitest/browser-playwright" />
+import { startConversationFixture } from "./fixture-lifetime.js";
 import { expect, test, type TestContext } from "vitest";
 import { commands, userEvent, page } from "vitest/browser";
 import { flushSync } from "react-dom";
@@ -40,10 +41,7 @@ const TONE_AFTER_SILENCE = { timeout: watchdogMs(5_000) } as const;
 async function adapterScene(ctx: TestContext, width = 390) {
   const mic = controlledMicrophone(ctx);
   const s = await scene(ctx, width, true);
-  const fixture = (await commands.conversationServer({ op: "start" })) as { id: string };
-  ctx.onTestFinished(async () => {
-    await commands.conversationServer({ op: "stop", id: fixture.id });
-  });
+  const fixture = await startConversationFixture(ctx);
   let cursor = 0;
   const upstream: Record<string, unknown>[] = [];
   const downstream: ServerMessage[] = [];

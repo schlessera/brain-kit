@@ -7,7 +7,7 @@
  * A spec calls `installHygieneScene()` at its top level, so the scene's
  * `afterEach` teardown belongs to that file, and sets its own poll timeout.
  */
-import { afterEach, expect } from "vitest";
+import { afterEach, expect, type TestContext } from "vitest";
 import { commands, page } from "vitest/browser";
 import { flushSync } from "react-dom";
 import type { Root } from "react-dom/client";
@@ -17,7 +17,7 @@ import type { BrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { DesktopPalette } from "../../src/components/layout/desktop-palette.js";
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
-import { stopHygieneFixture } from "./hygiene-fixture-stop.ts";
+import { startHygieneFixture } from "./hygiene-fixture-stop.ts";
 import { createTestRoot, mount, setDocumentTheme, sizeViewport } from "./harness.js";
 
 /** Disposes each test's scene after it, before the harness restores the theme and viewport. */
@@ -25,7 +25,7 @@ export function installHygieneScene() {
   afterEach(disposeScene);
 }
 
-export let fixture: { id: string; url: string; scratch: string } | undefined;
+export let fixture: Awaited<ReturnType<typeof startHygieneFixture>> | undefined;
 export let renderer: Root | undefined,
   ui: BrainUiRoot | undefined,
   host: HTMLDivElement | undefined,
@@ -59,7 +59,7 @@ export async function disposeScene() {
   sceneUi?.dispose();
   sceneSocket?.close();
   sceneHost?.remove();
-  if (sceneFixture) await stopHygieneFixture(sceneFixture.id);
+  await sceneFixture?.close();
   frames.length = 0;
 }
 export const settle = async () => {
@@ -68,6 +68,7 @@ export const settle = async () => {
 export const set = (patch: Record<string, unknown>) =>
   commands.hygieneServer({ op: "set", id: fixture!.id, patch });
 export async function scene(
+  ctx: TestContext,
   patch: Record<string, unknown> = {},
   width = 320,
   theme = "dark",
@@ -75,9 +76,7 @@ export async function scene(
 ) {
   await sizeViewport(width, height, { outer: false });
   setDocumentTheme(theme);
-  const sceneFixture = (fixture = (await commands.hygieneServer({ op: "start" })) as NonNullable<
-    typeof fixture
-  >);
+  const sceneFixture = (fixture = await startHygieneFixture(ctx));
   await commands.hygieneServer({
     op: "set",
     id: sceneFixture.id,

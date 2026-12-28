@@ -1,7 +1,8 @@
+import { startFixture } from "./fixture-lifetime.js";
 import { AgentPolicyGroup } from "../../src/components/settings/agent-policy-group.js";
 import { useShallow } from "zustand/react/shallow";
 /// <reference types="@vitest/browser-playwright" />
-import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test, type TestContext } from "vitest";
 import { commands, page, userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -12,7 +13,7 @@ import { ToolMessage } from "../tool-message.js";
 import { replyToToolApproval } from "../../src/lib/tool-approval.js";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
-let fixture: { id: string; url: string } | undefined,
+let fixture: { id: string; url: string; close(): Promise<void> } | undefined,
   ui: BrainUiRoot | undefined,
   socket: WebSocket | undefined,
   renderer: Root | undefined,
@@ -79,7 +80,7 @@ async function disposeScene() {
   sceneUi?.dispose();
   sceneSocket?.close();
   sceneHost?.remove();
-  if (sceneFixture) await commands.policyServer({ op: "stop", id: sceneFixture.id });
+  await sceneFixture?.close();
 }
 afterEach(async () => {
   await disposeScene();
@@ -139,7 +140,14 @@ async function waitForPolicyUpdate(element: HTMLDivElement) {
     throw await policyFailure(error, undefined, "publication", owner);
   }
 }
-async function scene(width = 320, theme = "dark", zoom = 1, mode = "", rejectReceipt = false) {
+async function scene(
+  ctx: TestContext,
+  width = 320,
+  theme = "dark",
+  zoom = 1,
+  mode = "",
+  rejectReceipt = false,
+) {
   const sceneEvidence = (evidence = createEvidence());
   const sceneRecord = (stage: string, detail: Record<string, unknown> = {}) =>
     record(stage, detail, sceneEvidence);
@@ -149,7 +157,11 @@ async function scene(width = 320, theme = "dark", zoom = 1, mode = "", rejectRec
   const sceneFixture =
     (sceneEvidence.fixture =
     fixture =
-      (await commands.policyServer({ op: "start" })) as NonNullable<typeof fixture>);
+      await startFixture(
+        ctx,
+        () => commands.policyServer({ op: "start" }) as Promise<{ id: string; url: string }>,
+        (id) => commands.policyServer({ op: "stop", id }),
+      ));
   await commands.policyServer({ op: "set", id: sceneFixture.id, patch: { mode } });
   const sceneUi =
     (sceneEvidence.ui =
@@ -319,8 +331,8 @@ async function scene(width = 320, theme = "dark", zoom = 1, mode = "", rejectRec
   }
   return sceneHost;
 }
-test("a disposed policy scene's held real completion cannot change its replacement chat", async () => {
-  await scene();
+test("a disposed policy scene's held real completion cannot change its replacement chat", async (ctx) => {
+  await scene(ctx);
   const previousSocket = socket!,
     previousEvidence = evidence;
   const receive = previousSocket.onmessage!;
@@ -345,7 +357,7 @@ test("a disposed policy scene's held real completion cannot change its replaceme
   expect(heldCompletion!.target).toBe(previousSocket);
   expect((await patch()).writes).toBe(1);
   await disposeScene();
-  await scene();
+  await scene(ctx);
   const nextUi = ui!;
   const before = activeChat(nextUi.stores.chat.getState()).messages;
   const beforeTimeline = [...evidence.timeline],
@@ -374,11 +386,11 @@ test("a disposed policy scene's held real completion cannot change its replaceme
   });
 });
 
-test("a disposed policy scene's sender cannot use its replacement socket", async () => {
-  await scene();
+test("a disposed policy scene's sender cannot use its replacement socket", async (ctx) => {
+  await scene(ctx);
   const send = ui!.connection.send;
   await disposeScene();
-  await scene();
+  await scene(ctx);
   expect(socket!.readyState).toBe(WebSocket.OPEN);
   const count = evidence.sent.length;
   expect(
@@ -388,14 +400,14 @@ test("a disposed policy scene's sender cannot use its replacement socket", async
   expect(evidence.sent.length, "the old sender adds no replacement policy frame").toBe(count);
 });
 
-test("a disposed policy request's abort and rejection diagnostics retain their original scene", async () => {
-  await expect(scene(320, "dark", 1, "", true)).rejects.toThrow(
+test("a disposed policy request's abort and rejection diagnostics retain their original scene", async (ctx) => {
+  await expect(scene(ctx, 320, "dark", 1, "", true)).rejects.toThrow(
     "Timeline (browser milliseconds from scene start)",
   );
   const request = ui!.request,
     previousEvidence = evidence;
   await disposeScene();
-  await scene();
+  await scene(ctx);
   const before = [...evidence.timeline];
   const controller = new AbortController();
   const result = request(`${previousEvidence.fixture!.url}/api/policy-proposals/controlled`, {
@@ -418,12 +430,12 @@ test("a disposed policy request's abort and rejection diagnostics retain their o
   }
 });
 
-test("a disposed policy scene's native DOM listeners retain their original diagnostic owner", async () => {
-  const previousHost = await scene(),
+test("a disposed policy scene's native DOM listeners retain their original diagnostic owner", async (ctx) => {
+  const previousHost = await scene(ctx),
     previousEvidence = evidence;
   const previousButton = previousHost.querySelector<HTMLElement>(approvalSelector)!;
   await disposeScene();
-  await scene();
+  await scene(ctx);
   const before = [...evidence.timeline];
   // Detached React controls no longer approve; the host's diagnostic listener remains registered.
   const actions = document.createElement("div");
@@ -448,7 +460,7 @@ test("a disposed policy scene's native DOM listeners retain their original diagn
   });
 });
 
-test("a disposed policy scene's held native observer reads only its original DOM", async () => {
+test("a disposed policy scene's held native observer reads only its original DOM", async (ctx) => {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, "MutationObserver")!;
   const NativeObserver = MutationObserver;
   let hold = false,
@@ -465,7 +477,7 @@ test("a disposed policy scene's held native observer reads only its original DOM
     },
   });
   try {
-    const previousHost = await scene(),
+    const previousHost = await scene(ctx),
       previousEvidence = evidence;
     hold = true;
     previousHost
@@ -476,7 +488,7 @@ test("a disposed policy scene's held native observer reads only its original DOM
       .toBeDefined();
     await disposeScene();
     Object.defineProperty(globalThis, "MutationObserver", descriptor);
-    await scene();
+    await scene(ctx);
     const before = [...evidence.timeline];
     await Promise.resolve().then(() => held!());
     expect(
@@ -496,8 +508,8 @@ test("a disposed policy scene's held native observer reads only its original DOM
   }
 });
 
-test("a mounted policy approval retains its original root and sender when the active root changes", async () => {
-  const previousHost = await scene(),
+test("a mounted policy approval retains its original root and sender when the active root changes", async (ctx) => {
+  const previousHost = await scene(ctx),
     previousUi = ui!;
   const turnId = activeChat(previousUi.stores.chat.getState())
     .messages.flatMap((message) => message.toolCalls)
@@ -533,8 +545,8 @@ test("a mounted policy approval retains its original root and sender when the ac
 for (const width of [320, 1280])
   for (const theme of ["dark", "light"])
     for (const zoom of [1, 2])
-      test(`${theme} ${width} ${zoom * 100}%: policy diff, focus and approved bytes`, async () => {
-        const host = await scene(width, theme, zoom);
+      test(`${theme} ${width} ${zoom * 100}%: policy diff, focus and approved bytes`, async (ctx) => {
+        const host = await scene(ctx, width, theme, zoom);
         expect(document.activeElement).toBe(host.querySelector("textarea"));
         expect(host.textContent).toContain("profiles.interactive");
         expect(host.textContent).toContain("Body text changed.");
@@ -619,8 +631,8 @@ for (const width of [320, 1280])
         expect(next.journalPolicies.at(-1)?.policy_hash).toBe(receipt.policy.hash);
         expect(evidence.sent.filter((message) => message.type === "tool_approval")).toHaveLength(1);
       });
-test("decline leaves exact bytes and its receipt in the same turn", async () => {
-  const host = await scene();
+test("decline leaves exact bytes and its receipt in the same turn", async (ctx) => {
+  const host = await scene(ctx);
   await page.getByRole("button", { name: "Decline", exact: true }).click();
   await expect.poll(() => host.querySelector('[data-policy-state="declined"]')).not.toBeNull();
   const r = await patch();
@@ -630,8 +642,8 @@ test("decline leaves exact bytes and its receipt in the same turn", async () => 
   expect(document.activeElement).toBe(host.querySelector("[data-policy-receipt]"));
 });
 for (const state of ["stale", "invalid"] as const)
-  test(`${state} consumes approval without changing bytes`, async () => {
-    const host = await scene();
+  test(`${state} consumes approval without changing bytes`, async (ctx) => {
+    const host = await scene(ctx);
     const before = await patch(state === "stale" ? { stale: true } : { mode: "invalid" });
     await page.getByRole("button", { name: "Approve and write", exact: true }).click();
     await expect.poll(() => host.querySelector(`[data-policy-state="${state}"]`)).not.toBeNull();
@@ -640,8 +652,8 @@ for (const state of ["stale", "invalid"] as const)
     expect(host.textContent).toContain("Nothing was written");
     expect(host.querySelector("[data-kit-approval-actions]")).toBeNull();
   });
-test("unknown completion reconciles the existing request; duplicates do not write twice", async () => {
-  const host = await scene(320, "dark", 1, "drop-result");
+test("unknown completion reconciles the existing request; duplicates do not write twice", async (ctx) => {
+  const host = await scene(ctx, 320, "dark", 1, "drop-result");
   await page.getByRole("button", { name: "Approve and write", exact: true }).click();
   await expect
     .poll(() => host.querySelector('[data-policy-state="unknown"]'), { timeout: 15_000 })
@@ -653,8 +665,8 @@ test("unknown completion reconciles the existing request; duplicates do not writ
   expect((await patch()).writes).toBe(1);
   expect(evidence.sent.filter((message) => message.type === "tool_approval")).toHaveLength(1);
 }, 25_000);
-test("speech grants and different-turn replies cannot approve; account reads cannot borrow the receipt", async () => {
-  const host = await scene();
+test("speech grants and different-turn replies cannot approve; account reads cannot borrow the receipt", async (ctx) => {
+  const host = await scene(ctx);
   const review = activeChat(ui!.stores.chat.getState())
     .messages.flatMap((m) => m.toolCalls)
     .find((t) => t.policyChange)!.policyChange!;
@@ -686,8 +698,8 @@ test("speech grants and different-turn replies cannot approve; account reads can
   await expect(ui!.api.policyProposal(review.turnId, review.requestId, selected)).rejects.toThrow();
   expect((await patch()).writes).toBe(0);
 });
-test("invalid proposal never shows a card even with a remembered generic grant", async () => {
-  const host = await scene(320, "dark", 1, "bad-proposal");
+test("invalid proposal never shows a card even with a remembered generic grant", async (ctx) => {
+  const host = await scene(ctx, 320, "dark", 1, "bad-proposal");
   await new Promise((resolve) => setTimeout(resolve, 100));
   expect(host.querySelector("[data-policy-change]")).toBeNull();
   const r = await patch();
@@ -695,8 +707,8 @@ test("invalid proposal never shows a card even with a remembered generic grant",
   expect(r.writes).toBe(0);
 });
 
-test("read-only settings use the admission cache's last valid/default facts and Open uses the existing viewer", async () => {
-  const host = await scene();
+test("read-only settings use the admission cache's last valid/default facts and Open uses the existing viewer", async (ctx) => {
+  const host = await scene(ctx);
   await page.getByRole("button", { name: "Decline", exact: true }).click();
   await expect.poll(() => host.querySelector('[data-policy-state="declined"]')).not.toBeNull();
   const sceneRenderer = renderer!,
@@ -734,8 +746,8 @@ test("read-only settings use the admission cache's last valid/default facts and 
 });
 
 // This deliberately refused transport verifies diagnostics, not the cause of #1872.
-test("receipt diagnostics distinguish dispatch failure from an unread server receipt", async () => {
-  await expect(scene(320, "dark", 1, "", true)).rejects.toThrow(
+test("receipt diagnostics distinguish dispatch failure from an unread server receipt", async (ctx) => {
+  await expect(scene(ctx, 320, "dark", 1, "", true)).rejects.toThrow(
     "Timeline (browser milliseconds from scene start)",
   );
   expect(evidence.timeline).toContainEqual(expect.objectContaining({ stage: "chat-send" }));
@@ -764,8 +776,8 @@ test("receipt diagnostics distinguish dispatch failure from an unread server rec
 
 // A fixture RPC can settle after more native frames/render work. It must not
 // splice that later chat/DOM into the browser evidence from the failed poll.
-test("readiness evidence stays at the failure boundary while fixture diagnostics yield", async () => {
-  const host = await scene();
+test("readiness evidence stays at the failure boundary while fixture diagnostics yield", async (ctx) => {
+  const host = await scene(ctx);
   const sceneUi = ui!,
     sceneEvidence = evidence,
     sceneFixture = fixture!;
@@ -803,8 +815,8 @@ test("readiness evidence stays at the failure boundary while fixture diagnostics
 
 // The existing dropped-result mode withholds native completion frames after a
 // real write. It validates the evidence path, not the historical cause of #2004.
-test("publication diagnostics retain a missed completion after a successful host write", async () => {
-  const element = await scene(320, "dark", 1, "drop-result");
+test("publication diagnostics retain a missed completion after a successful host write", async (ctx) => {
+  const element = await scene(ctx, 320, "dark", 1, "drop-result");
   record("approval-click-start");
   await page.getByRole("button", { name: "Approve and write", exact: true }).click();
   record("approval-click-settled");

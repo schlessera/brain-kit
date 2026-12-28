@@ -5,7 +5,7 @@
  * deterministic CLI and journal stand-in, and a logged raw files route.
  * Design: #1777 rev 4 §8, rev 5 §8.1/§11, rev 6 §5.
  */
-import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test, type TestContext } from "vitest";
 import { commands, page, userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -14,14 +14,14 @@ import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { DesktopPalette } from "../../src/components/layout/desktop-palette.js";
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
-import { stopHygieneFixture } from "./hygiene-fixture-stop.ts";
+import { startHygieneFixture } from "./hygiene-fixture-stop.ts";
 
 type Fixture = {
   calls: string[][];
   files: string[];
   read: { review: { status: string; media?: unknown } };
 };
-let fixture: { id: string; url: string } | undefined;
+let fixture: Awaited<ReturnType<typeof startHygieneFixture>> | undefined;
 let renderer: Root | undefined,
   ui: BrainUiRoot | undefined,
   host: HTMLDivElement | undefined,
@@ -51,7 +51,7 @@ afterEach(async () => {
   u?.dispose();
   s?.close();
   h?.remove();
-  if (f) await stopHygieneFixture(f.id);
+  await f?.close();
   if (originalTheme === undefined) delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = originalTheme;
 });
@@ -78,12 +78,15 @@ const ITHACA_ONLY = [
   },
 ];
 
-async function scene(patch: Record<string, unknown> = {}, width = 320, theme = "dark") {
+async function scene(
+  ctx: TestContext,
+  patch: Record<string, unknown> = {},
+  width = 320,
+  theme = "dark",
+) {
   await page.viewport(width, 1000);
   document.documentElement.dataset.theme = theme;
-  const f = (fixture = (await commands.hygieneServer({ op: "start" })) as NonNullable<
-    typeof fixture
-  >);
+  const f = (fixture = await startHygieneFixture(ctx));
   await set({ category: "media", mediaFiles: "default", ...patch, start: true });
   const root = (ui = createBrainUiRoot({
     storage: null,
@@ -161,8 +164,8 @@ const MATRIX = [
 ] as const;
 
 for (const [theme, width] of MATRIX) {
-  test(`${theme} ${width}: K1 linked scratch — five rows, two unavailable with reasons, nothing chosen, one image request`, async () => {
-    await scene({}, width, theme);
+  test(`${theme} ${width}: K1 linked scratch — five rows, two unavailable with reasons, nothing chosen, one image request`, async (ctx) => {
+    await scene(ctx, {}, width, theme);
     expect(title().textContent).toBe("harbour-dawn.jpg");
     expect(card().textContent).toContain(HARBOUR);
     // Persist and Move stay in order, named with their reasons; nothing is preselected.
@@ -206,8 +209,8 @@ for (const [theme, width] of MATRIX) {
     });
   });
 
-  test(`${theme} ${width}: K2 → K3 Keep a permanent copy previews, applies, hands focus on and Undo restores`, async () => {
-    await scene({}, width, theme);
+  test(`${theme} ${width}: K2 → K3 Keep a permanent copy previews, applies, hands focus on and Undo restores`, async (ctx) => {
+    await scene(ctx, {}, width, theme);
     await radio("Keep a permanent copy").click();
     expect(status()).toBe("Enter a destination to see what changes.");
     await destination("places/ithaca/harbour-dawn.jpg");
@@ -253,8 +256,8 @@ for (const [theme, width] of MATRIX) {
     expect((await set({})).calls.filter((c) => c[0] === "media-undo")).toHaveLength(1);
   });
 
-  test(`${theme} ${width}: Move rewrites links; a refused destination names its reason; Delete names the file`, async () => {
-    await scene({ mediaFiles: ITHACA_ONLY }, width, theme);
+  test(`${theme} ${width}: Move rewrites links; a refused destination names its reason; Delete names the file`, async (ctx) => {
+    await scene(ctx, { mediaFiles: ITHACA_ONLY }, width, theme);
     expect(
       [...card().querySelectorAll('input[type="radio"]')].map((r) => r.getAttribute("aria-label")),
     ).toEqual([
@@ -299,8 +302,8 @@ for (const [theme, width] of MATRIX) {
     ]);
   });
 
-  test(`${theme} ${width}: stale at apply re-previews with a focused banner; the commit waits for the current preview`, async () => {
-    await scene({}, width, theme);
+  test(`${theme} ${width}: stale at apply re-previews with a focused banner; the commit waits for the current preview`, async (ctx) => {
+    await scene(ctx, {}, width, theme);
     await radio("Keep a permanent copy").click();
     await destination("places/ithaca/harbour-dawn.jpg");
     await ready("Preview ready");
@@ -319,8 +322,8 @@ for (const [theme, width] of MATRIX) {
     expect(disabled(commit())).toBe(false);
   });
 
-  test(`${theme} ${width}: partial focuses Show files; an interrupted copy (K4) focuses Check again and says nothing was kept`, async () => {
-    await scene({}, width, theme);
+  test(`${theme} ${width}: partial focuses Show files; an interrupted copy (K4) focuses Check again and says nothing was kept`, async (ctx) => {
+    await scene(ctx, {}, width, theme);
     await radio("Keep a permanent copy").click();
     await destination("places/ithaca/harbour-dawn.jpg");
     await ready("Preview ready");
@@ -356,8 +359,8 @@ for (const [theme, width] of MATRIX) {
 }
 
 for (const [theme, width] of MATRIX)
-  test(`${theme} ${width}: Persist here — a refused apply alerts with its reason and Check again; the next apply leaves a receipt`, async () => {
-    await scene({ mediaFiles: ITHACA_ONLY }, width, theme);
+  test(`${theme} ${width}: Persist here — a refused apply alerts with its reason and Check again; the next apply leaves a receipt`, async (ctx) => {
+    await scene(ctx, { mediaFiles: ITHACA_ONLY }, width, theme);
     await radio("Persist here").click();
     await ready("Preview ready");
     expect(commit().textContent).toBe("Persist ithaca-map.png");
@@ -385,8 +388,8 @@ for (const [theme, width] of MATRIX)
   });
 
 for (const [theme, width] of MATRIX)
-  test(`${theme} ${width}: a broader rule lists its matches and future scope and needs approval`, async () => {
-    await scene({ mediaFiles: ITHACA_ONLY }, width, theme);
+  test(`${theme} ${width}: a broader rule lists its matches and future scope and needs approval`, async (ctx) => {
+    await scene(ctx, { mediaFiles: ITHACA_ONLY }, width, theme);
     await radio("Persist with a broader rule").click();
     await destination("map.png");
     await ready("Approval is tied to the config version you saw.");
@@ -404,8 +407,8 @@ for (const [theme, width] of MATRIX)
     });
   });
 
-test("dark 320: only the latest preview renders; `a` does nothing while checking; the server aborts the superseded scan", async () => {
-  await scene();
+test("dark 320: only the latest preview renders; `a` does nothing while checking; the server aborts the superseded scan", async (ctx) => {
+  await scene(ctx);
   await set({ holdPlans: true });
   await radio("Keep a permanent copy").click();
   await destination("places/ithaca/first.jpg");
@@ -430,8 +433,8 @@ test("dark 320: only the latest preview renders; `a` does nothing while checking
   ).toHaveLength(1);
 });
 
-test("dark 320: another device's running preview answers preview-busy as an alert with Try again", async () => {
-  await scene({ mediaFiles: ITHACA_ONLY });
+test("dark 320: another device's running preview answers preview-busy as an alert with Try again", async (ctx) => {
+  await scene(ctx, { mediaFiles: ITHACA_ONLY });
   await set({ foreignPreview: true });
   await radio("Persist here").click();
   await expect
@@ -443,8 +446,8 @@ test("dark 320: another device's running preview answers preview-busy as an aler
   await ready("Preview ready");
 });
 
-test("dark 320: a preview that throws is a 409 the card states, and nothing was changed", async () => {
-  await scene({ mediaFiles: ITHACA_ONLY, planRefusals: {} });
+test("dark 320: a preview that throws is a 409 the card states, and nothing was changed", async (ctx) => {
+  await scene(ctx, { mediaFiles: ITHACA_ONLY, planRefusals: {} });
   await radio("Move to a final location").click();
   await destination("places/throw.png");
   // A 409 with no newer Action states its failure only after the card's one-second wait for a
@@ -456,8 +459,8 @@ test("dark 320: a preview that throws is a 409 the card states, and nothing was 
   expect(page.getByRole("button", { name: "Try again", exact: true }).query()).not.toBeNull();
 });
 
-test("dark 320: Leave pending by `l` hands focus to the next finding; an all-deferred pass ends with truthful counts", async () => {
-  await scene();
+test("dark 320: Leave pending by `l` hands focus to the next finding; an all-deferred pass ends with truthful counts", async (ctx) => {
+  await scene(ctx);
   title().focus();
   await userEvent.keyboard("l");
   await expect.poll(() => title()?.textContent).toBe("ithaca-map.png");
@@ -480,10 +483,10 @@ test("dark 320: Leave pending by `l` hands focus to the next finding; an all-def
   expect((await set({})).calls.filter((c) => c[0] === "media-apply")).toHaveLength(0);
 });
 
-test("dark 320: a scratch MP4 makes no request until Load; over the raw cap there is no Load at all", async () => {
+test("dark 320: a scratch MP4 makes no request until Load; over the raw cap there is no Load at all", async (ctx) => {
   const sirens = ".brain/scratch/2026-07-09/sirens-passage.mp4",
     storm = "inbox/storm-off-scheria.mp4";
-  await scene({
+  await scene(ctx, {
     mediaFiles: [
       {
         id: "media-sirens",
@@ -542,8 +545,8 @@ test("dark 320: a scratch MP4 makes no request until Load; over the raw cap ther
   expect(await requests(storm)).toBe(0);
 });
 
-test("dark 320: an image error shows the fallback tile after exactly one request", async () => {
-  await scene({ mediaFiles: [{ ...ITHACA_ONLY[0], serve: "404" }] });
+test("dark 320: an image error shows the fallback tile after exactly one request", async (ctx) => {
+  await scene(ctx, { mediaFiles: [{ ...ITHACA_ONLY[0], serve: "404" }] });
   await expect
     .poll(() => card().querySelector("[data-media-tile]")?.textContent)
     .toBe("Couldn't load preview");
@@ -551,8 +554,8 @@ test("dark 320: an image error shows the fallback tile after exactly one request
   expect(await requests(MAP)).toBe(1);
 });
 
-test("dark 320: the viewer opens on the image, and Escape returns focus to the frame button", async () => {
-  await scene({ mediaFiles: ITHACA_ONLY });
+test("dark 320: the viewer opens on the image, and Escape returns focus to the frame button", async (ctx) => {
+  await scene(ctx, { mediaFiles: ITHACA_ONLY });
   const frame = () => card().querySelector<HTMLButtonElement>("[data-media-preview]")!;
   expect(frame().getAttribute("aria-label")).toBe("Preview ithaca-map.png, PNG image, 2048 × 1536");
   frame().click();
@@ -564,8 +567,8 @@ test("dark 320: the viewer opens on the image, and Escape returns focus to the f
   await expect.poll(() => document.activeElement === frame()).toBe(true);
 });
 
-test("dark 320: a kept copy that is gone brings the original back with its reason (R1)", async () => {
-  await scene({
+test("dark 320: a kept copy that is gone brings the original back with its reason (R1)", async (ctx) => {
+  await scene(ctx, {
     mediaFiles: [
       {
         id: "media-harbour-dawn",
@@ -588,8 +591,8 @@ test("dark 320: a kept copy that is gone brings the original back with its reaso
   );
 });
 
-test("dark 320: an Undo refused for eviction says so and writes nothing", async () => {
-  await scene();
+test("dark 320: an Undo refused for eviction says so and writes nothing", async (ctx) => {
+  await scene(ctx);
   await radio("Keep a permanent copy").click();
   await destination("places/ithaca/harbour-dawn.jpg");
   await ready("Preview ready");

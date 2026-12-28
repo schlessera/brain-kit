@@ -8,7 +8,7 @@
  * server's count and selection to the CLI's and an ordinary `brain sync`'s.
  * Raw previews come from the flow's real files route. Offline and keyless.
  */
-import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test, type TestContext } from "vitest";
 import { commands, page, userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -17,7 +17,7 @@ import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { DesktopPalette } from "../../src/components/layout/desktop-palette.js";
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
-import { stopHygieneFixture } from "./hygiene-fixture-stop.ts";
+import { startHygieneFixture } from "./hygiene-fixture-stop.ts";
 
 type Bytes = Record<string, string | null>;
 type Counts = { awaitingReview: number; setAside: number; kept: number };
@@ -37,7 +37,7 @@ type Flow = {
     eligible: boolean | null;
   };
 };
-let fixture: { id: string; url: string } | undefined;
+let fixture: Awaited<ReturnType<typeof startHygieneFixture>> | undefined;
 let renderer: Root | undefined,
   ui: BrainUiRoot | undefined,
   host: HTMLDivElement | undefined,
@@ -65,7 +65,7 @@ afterEach(async () => {
   u?.dispose();
   s?.close();
   h?.remove();
-  if (f) await stopHygieneFixture(f.id);
+  await f?.close();
   if (originalTheme === undefined) delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = originalTheme;
 });
@@ -106,13 +106,14 @@ async function connect(root: BrainUiRoot, url: string) {
 }
 
 async function scene(
+  ctx: TestContext,
   mediaFlow: { media: string[]; config?: string },
   width: number,
   theme: string,
 ) {
   await page.viewport(width, 1000);
   document.documentElement.dataset.theme = theme;
-  fixture = (await commands.hygieneServer({ op: "start" })) as NonNullable<typeof fixture>;
+  fixture = await startHygieneFixture(ctx);
   const flow = await set({ mediaFlow });
   const root = (ui = createBrainUiRoot({
     storage: null,
@@ -226,8 +227,8 @@ async function undo(prefix: RegExp, path: string) {
     .toContain(`Undone · ${name(path)} is awaiting review again`);
 }
 
-test("dark 320: Persist here from the card tracks exactly the file; Undo from the receipt restores the config's bytes", async () => {
-  const flow = await scene({ media: [SHIELD, ARGUS] }, 320, "dark");
+test("dark 320: Persist here from the card tracks exactly the file; Undo from the receipt restores the config's bytes", async (ctx) => {
+  const flow = await scene(ctx, { media: [SHIELD, ARGUS] }, 320, "dark");
   const before = (await set({ flowBytes: true })).bytes!;
   await reach(SHIELD);
   await page.getByRole("radio", { name: "Persist here" }).click();
@@ -247,8 +248,8 @@ test("dark 320: Persist here from the card tracks exactly the file; Undo from th
   expect(flow.url).toMatch(/^http:\/\/127\.0\.0\.1:/);
 });
 
-test("light 1280: Move… with its destination moves the file and rewrites its reference; the next sync commits both", async () => {
-  await scene({ media: [LOOM, ARGUS], config: TRACK_PLACES }, 1280, "light");
+test("light 1280: Move… with its destination moves the file and rewrites its reference; the next sync commits both", async (ctx) => {
+  await scene(ctx, { media: [LOOM, ARGUS], config: TRACK_PLACES }, 1280, "light");
   await reach(LOOM);
   // The preview loads the file's real bytes from the files route.
   await expect
@@ -278,8 +279,8 @@ test("light 1280: Move… with its destination moves the file and rewrites its r
   );
 });
 
-test("dark 1280: Delete… removes exactly the file, and Undo from the receipt restores its bytes", async () => {
-  await scene({ media: [SKETCH, ARGUS] }, 1280, "dark");
+test("dark 1280: Delete… removes exactly the file, and Undo from the receipt restores its bytes", async (ctx) => {
+  await scene(ctx, { media: [SKETCH, ARGUS] }, 1280, "dark");
   const before = (await set({ flowBytes: true })).bytes!;
   await reach(SKETCH);
   await page.getByRole("radio", { name: "Delete" }).click();
@@ -297,8 +298,8 @@ test("dark 1280: Delete… removes exactly the file, and Undo from the receipt r
   await agree(2, { selected: false });
 });
 
-test("light 320: Keep a permanent copy… of linked scratch copies it and leaves the original and its pins; the next sync commits only the copy", async () => {
-  await scene({ media: [HARBOUR, ARGUS] }, 320, "light");
+test("light 320: Keep a permanent copy… of linked scratch copies it and leaves the original and its pins; the next sync commits only the copy", async (ctx) => {
+  await scene(ctx, { media: [HARBOUR, ARGUS] }, 320, "light");
   const before = (await set({ flowBytes: true })).bytes!;
   await reach(HARBOUR);
   await page.getByRole("radio", { name: "Keep a permanent copy" }).click();
@@ -329,8 +330,8 @@ test("light 320: Keep a permanent copy… of linked scratch copies it and leaves
   expect(remote.filter((p) => p.startsWith(".brain/"))).toEqual([]);
 });
 
-test("dark 320: Leave pending, then the host restarts mid-pass and the device reconnects to the same card, deferral and count", async () => {
-  const flow = await scene({ media: [SHIELD, ARGUS] }, 320, "dark");
+test("dark 320: Leave pending, then the host restarts mid-pass and the device reconnects to the same card, deferral and count", async (ctx) => {
+  const flow = await scene(ctx, { media: [SHIELD, ARGUS] }, 320, "dark");
   const first = title();
   await page.getByRole("button", { name: "Leave pending", exact: true }).click();
   await expect.poll(() => title() !== null && title() !== first, { timeout: SERVER_MS }).toBe(true);

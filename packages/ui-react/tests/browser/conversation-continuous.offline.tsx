@@ -1,4 +1,5 @@
 /// <reference types="@vitest/browser-playwright" />
+import { startConversationFixture } from "./fixture-lifetime.js";
 import { expect, test, type TestContext } from "vitest";
 import { commands, userEvent } from "vitest/browser";
 import { CONVERSATION_LIMITS, type ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
@@ -43,15 +44,11 @@ async function contextualScene(
   s.ui.stores.drafts
     .getState()
     .edit(manualDraftId, newChat ? null : SESSION, { text: "Keep the separate typed raft draft." });
-  const fixture = (await commands.conversationServer({
-    op: "start",
+  const fixture = await startConversationFixture(ctx, {
     contextual: true,
     provider,
     action,
     delayedIdentity,
-  })) as { id: string };
-  ctx.onTestFinished(async () => {
-    await commands.conversationServer({ op: "stop", id: fixture.id });
   });
   let cursor = 0;
   const upstream: any[] = [];

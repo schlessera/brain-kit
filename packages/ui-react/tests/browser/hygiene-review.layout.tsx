@@ -44,8 +44,8 @@ installHygieneScene();
 vi.setConfig({ expect: { poll: { timeout: 5000 } } });
 afterAll(() => vi.resetConfig());
 
-test("a disposed scene's held real close cannot take the next scene offline", async () => {
-  await scene();
+test("a disposed scene's held real close cannot take the next scene offline", async (ctx) => {
+  await scene(ctx);
   const previousSocket = socket!;
   const close = previousSocket.onclose!;
   let heldClose: CloseEvent | undefined;
@@ -61,7 +61,7 @@ test("a disposed scene's held real close cannot take the next scene offline", as
   );
   expect(previousSocket.readyState).toBe(WebSocket.CLOSED);
 
-  await scene();
+  await scene(ctx);
   const nextUi = ui!;
   const nextSocket = socket!;
   await new Promise<void>((resolve) =>
@@ -78,8 +78,8 @@ test("a disposed scene's held real close cannot take the next scene offline", as
     .toBe(true);
 });
 
-test("a disposed scene's held real snapshot cannot populate the next scene's inbox", async () => {
-  await scene();
+test("a disposed scene's held real snapshot cannot populate the next scene's inbox", async (ctx) => {
+  await scene(ctx);
   const previousSocket = socket!;
   const receive = previousSocket.onmessage!;
   const previousId = current().dataset.hygieneId!;
@@ -101,7 +101,7 @@ test("a disposed scene's held real snapshot cannot populate the next scene's inb
   expect(heldSnapshot!.target).toBe(previousSocket);
   await disposeScene();
 
-  await scene({ start: false });
+  await scene(ctx, { start: false });
   const nextUi = ui!;
   expect(
     nextUi.stores.inbox.getState().items[previousId],
@@ -114,11 +114,11 @@ test("a disposed scene's held real snapshot cannot populate the next scene's inb
   ).toBeUndefined();
 });
 
-test("a disposed scene's sender cannot use the next scene's real socket", async () => {
-  await scene();
+test("a disposed scene's sender cannot use the next scene's real socket", async (ctx) => {
+  await scene(ctx);
   const send = ui!.connection.send;
   await disposeScene();
-  await scene();
+  await scene(ctx);
   expect(socket!.readyState).toBe(WebSocket.OPEN);
   const sent = frames.length;
   expect(
@@ -146,8 +146,8 @@ const ALL_THEME_WIDTH = [
 
 for (const theme of ["dark", "light"])
   for (const width of [320, 1280]) {
-    test(`${theme} ${width}: failed outcomes retain the same finding and focus; never show the next card`, async () => {
-      await scene({}, width, theme);
+    test(`${theme} ${width}: failed outcomes retain the same finding and focus; never show the next card`, async (ctx) => {
+      await scene(ctx, {}, width, theme);
       const ax = (await commands.hygieneServer({ op: "ax", selector: '[role="radiogroup"]' })) as {
         nodes: Array<{ role?: { value: string }; name?: { value: string } }>;
       };
@@ -188,8 +188,8 @@ for (const theme of ["dark", "light"])
         name: `c5-${theme}-${width}-failure.png`,
       });
     });
-    test(`${theme} ${width}: confirmed disposition focuses the next title, then Review complete`, async () => {
-      await scene({}, width, theme);
+    test(`${theme} ${width}: confirmed disposition focuses the next title, then Review complete`, async (ctx) => {
+      await scene(ctx, {}, width, theme);
       await chooseText();
       await apply();
       await expect.poll(() => current()?.textContent).toContain("Another link points");
@@ -214,8 +214,8 @@ for (const theme of ["dark", "light"])
   }
 
 for (const [theme, width] of PAIRED_THEME_WIDTH) {
-  test(`${theme} ${width}: field input accessibility tree and typing focus`, async () => {
-    await scene({ category: "required-field" }, width, theme);
+  test(`${theme} ${width}: field input accessibility tree and typing focus`, async (ctx) => {
+    await scene(ctx, { category: "required-field" }, width, theme);
     const input = page.getByRole("textbox", { name: "created (YYYY-MM-DD)" });
     await input.fill("2026-07-1");
     await page.getByRole("button", { name: "Check preview", exact: true }).click();
@@ -256,8 +256,8 @@ for (const [theme, width] of PAIRED_THEME_WIDTH) {
   });
 }
 
-test("refresh uses the server operation, supersedes the fingerprint card, and preserves position", async () => {
-  await scene();
+test("refresh uses the server operation, supersedes the fingerprint card, and preserves position", async (ctx) => {
+  await scene(ctx);
   await chooseText();
   await set({ mode: "stale" });
   await apply();
@@ -273,8 +273,8 @@ test("refresh uses the server operation, supersedes the fingerprint card, and pr
   ).toBe(true);
   expect(appliedCalls(result)).toHaveLength(1);
 });
-test("reload, reconnect, Pause and Resume retain the pending card and strip", async () => {
-  await scene();
+test("reload, reconnect, Pause and Resume retain the pending card and strip", async (ctx) => {
+  await scene(ctx);
   const sceneUi = ui!,
     sceneRenderer = renderer!;
   const id = current().dataset.hygieneId;
@@ -309,8 +309,8 @@ test("reload, reconnect, Pause and Resume retain the pending card and strip", as
     .toContain("1 of 2 open");
   expect(current().dataset.hygieneId).toBe(id);
 });
-test("Undo shows a separate inverse preview and requires its own confirmation", async () => {
-  await scene();
+test("Undo shows a separate inverse preview and requires its own confirmation", async (ctx) => {
+  await scene(ctx);
   await chooseText();
   await set({ mode: "check_failed" });
   await apply();
@@ -324,8 +324,8 @@ test("Undo shows a separate inverse preview and requires its own confirmation", 
   result = (await set({})) as typeof result;
   expect(result.calls.filter((c) => c[0] === "undo" && !c.includes("--dry-run"))).toHaveLength(1);
 });
-test("shortcuts are scoped to the card, and Later and Dismiss are confirmed separately", async () => {
-  await scene();
+test("shortcuts are scoped to the card, and Later and Dismiss are confirmed separately", async (ctx) => {
+  await scene(ctx);
   await chooseText();
   const needs = host!.querySelector<HTMLElement>("[data-needs-you-heading]")!;
   needs.focus();
@@ -343,14 +343,14 @@ test("shortcuts are scoped to the card, and Later and Dismiss are confirmed sepa
   await expect.poll(() => current().textContent).toContain("Another link points");
 });
 for (const [theme, width] of PAIRED_THEME_WIDTH) {
-  test(`${theme} ${width}: manual recheck remains honest`, async () => {
-    await scene({ category: "manual" }, width, theme);
+  test(`${theme} ${width}: manual recheck remains honest`, async (ctx) => {
+    await scene(ctx, { category: "manual" }, width, theme);
     await page.getByRole("button", { name: "Done, check again", exact: true }).click();
     await expect.poll(() => current().textContent).toContain("Still detected — nothing changed");
     expect(host!.textContent).not.toContain("Another link points");
   });
-  test(`${theme} ${width}: a Markdown manual finding opens its file`, async () => {
-    await scene({ category: "manual" }, width, theme);
+  test(`${theme} ${width}: a Markdown manual finding opens its file`, async (ctx) => {
+    await scene(ctx, { category: "manual" }, width, theme);
     await page.getByRole("button", { name: "Open file ›", exact: true }).click();
     expect(ui!.stores.file.getState().currentPath).toBe("journeys/return-to-ithaca.md");
   });
@@ -359,8 +359,9 @@ for (const [theme, width] of ALL_THEME_WIDTH) {
   // #2723: a managed-worktree finding's path is the logical
   // `reference-worktree://<id>` (#2431), never a brain file.
   for (const kind of ["unknown", "check-failed"])
-    test(`${theme} ${width}: a managed-worktree card (${kind}) offers no file to open`, async () => {
+    test(`${theme} ${width}: a managed-worktree card (${kind}) offers no file to open`, async (ctx) => {
       await scene(
+        ctx,
         { category: kind === "unknown" ? "managed-worktree" : "managed-worktree-retained" },
         width,
         theme,
@@ -394,8 +395,8 @@ for (const [theme, width] of ALL_THEME_WIDTH) {
     });
 }
 for (const [theme, width] of PAIRED_THEME_WIDTH)
-  test(`${theme} ${width}: configuration blocker replaces the review; Start again retries; no open findings renders deferred counts`, async () => {
-    await scene({ mode: "blocked" }, width, theme);
+  test(`${theme} ${width}: configuration blocker replaces the review; Start again retries; no open findings renders deferred counts`, async (ctx) => {
+    await scene(ctx, { mode: "blocked" }, width, theme);
     await page.getByRole("tab", { name: /^needs you / }).click();
     await expect.poll(() => host!.textContent).toContain("Review can't start");
     expect(host!.querySelector("[data-hygiene-card]")).toBeNull();
@@ -406,8 +407,8 @@ for (const [theme, width] of PAIRED_THEME_WIDTH)
     expect(host!.textContent).toContain("Show snoozed (2)");
   });
 for (const [theme, width] of PAIRED_THEME_WIDTH)
-  test(`${theme} ${width}: Applying locks controls, and unknown receipt checks without replaying a repair`, async () => {
-    await scene({}, width, theme);
+  test(`${theme} ${width}: Applying locks controls, and unknown receipt checks without replaying a repair`, async (ctx) => {
+    await scene(ctx, {}, width, theme);
     await chooseText();
     await set({ mode: "hold" });
     await apply();
@@ -421,8 +422,8 @@ for (const [theme, width] of PAIRED_THEME_WIDTH)
   });
 
 for (const [theme, width] of ALL_THEME_WIDTH) {
-  test(`${theme} ${width}: actual page reload, reconnect and two devices retain local and foreign receipts`, async () => {
-    await scene();
+  test(`${theme} ${width}: actual page reload, reconnect and two devices retain local and foreign receipts`, async (ctx) => {
+    await scene(ctx);
     const result = await commands.hygieneServer({ op: "native", id: fixture!.id, width, theme });
     expect(result).toMatchObject({
       sameAction: true,
@@ -436,8 +437,8 @@ for (const [theme, width] of ALL_THEME_WIDTH) {
   });
 }
 
-test("the palette Run group starts or resumes the same hygiene review", async () => {
-  await scene({}, 1280);
+test("the palette Run group starts or resumes the same hygiene review", async (ctx) => {
+  await scene(ctx, {}, 1280);
   const id = current().dataset.hygieneId;
   await page.getByRole("button", { name: "Pause", exact: true }).click();
   await expect.poll(() => host!.textContent).toContain("Hygiene review paused");
@@ -460,8 +461,8 @@ test("the palette Run group starts or resumes the same hygiene review", async ()
   expect(current().dataset.hygieneId).toBe(id);
 });
 
-test("a multiline change must be fully revealed before Apply can submit", async () => {
-  await scene({ longPreview: true });
+test("a multiline change must be fully revealed before Apply can submit", async (ctx) => {
+  await scene(ctx, { longPreview: true });
   await chooseText();
   const applyButton = page.getByRole("button", { name: "Apply fix", exact: true });
   await expect.element(page.getByRole("button", { name: /^Show all 21 lines/ })).toBeVisible();
@@ -474,8 +475,8 @@ test("a multiline change must be fully revealed before Apply can submit", async 
   expect(applyButton.element().getAttribute("aria-disabled")).not.toBe("true");
 });
 
-test("Later confirms the stored hygiene option and prints the server's waitUntil receipt", async () => {
-  await scene();
+test("Later confirms the stored hygiene option and prints the server's waitUntil receipt", async (ctx) => {
+  await scene(ctx);
   const id = current().dataset.hygieneId!;
   await page.getByRole("button", { name: "Later ▾", exact: true }).click();
   expect(frames.filter((f) => f.type === "inbox_resolve")).toHaveLength(0);
@@ -494,8 +495,8 @@ test("Later confirms the stored hygiene option and prints the server's waitUntil
   expect(host!.querySelector("[data-hygiene-snooze-receipt]")?.textContent).toContain("Jul");
 });
 
-test("a REST read of the previous failure cannot erase the focus handoff for a confirmed recovery", async () => {
-  await scene();
+test("a REST read of the previous failure cannot erase the focus handoff for a confirmed recovery", async (ctx) => {
+  await scene(ctx);
   await chooseText();
   await set({ mode: "unknown" });
   await apply();
@@ -528,8 +529,9 @@ test("a REST read of the previous failure cannot erase the focus handoff for a c
 
 for (const width of [320, 1280])
   for (const completion of ["fix", "check", "dismiss", "later"] as const)
-    test(`${width}: delayed final ${completion} delivers completion to both devices without reload`, async () => {
+    test(`${width}: delayed final ${completion} delivers completion to both devices without reload`, async (ctx) => {
       await scene(
+        ctx,
         { remaining: 1, category: completion === "check" ? "manual" : "broken-link" },
         width,
       );
@@ -545,8 +547,8 @@ for (const width of [320, 1280])
     });
 
 for (const stop of ["pause", "offline", "unsupported", "unmount"] as const)
-  test(`transient selection refresh stops on ${stop}, including an outstanding read`, async () => {
-    await scene({ remaining: 1 });
+  test(`transient selection refresh stops on ${stop}, including an outstanding read`, async (ctx) => {
+    await scene(ctx, { remaining: 1 });
     const sceneRenderer = renderer!;
     await settle();
     const idleReads = reads.reviewReads;
@@ -578,8 +580,8 @@ for (const stop of ["pause", "offline", "unsupported", "unmount"] as const)
     );
   });
 
-test("transient selection refresh retries an unavailable REST read and stops at server completion", async () => {
-  await scene({ remaining: 1 });
+test("transient selection refresh retries an unavailable REST read and stops at server completion", async (ctx) => {
+  await scene(ctx, { remaining: 1 });
   await set({ holdNext: true });
   await page.getByRole("button", { name: "Later ▾", exact: true }).click();
   await page
@@ -599,8 +601,8 @@ test("transient selection refresh retries an unavailable REST read and stops at 
   expect(reads.reviewReads, "completed review stops selection refresh").toBe(finalReads);
 });
 
-test("disconnect cancels a scheduled selection read before it starts", async () => {
-  await scene({ remaining: 1 });
+test("disconnect cancels a scheduled selection read before it starts", async (ctx) => {
+  await scene(ctx, { remaining: 1 });
   await set({ holdNext: true });
   await page.getByRole("button", { name: "Later ▾", exact: true }).click();
   await page
@@ -619,8 +621,8 @@ test("disconnect cancels a scheduled selection read before it starts", async () 
 });
 
 for (const width of [320, 1280])
-  test(`${width}: REST-only refreshed finding waits for replicated authority and never replays a click`, async () => {
-    await scene({}, width);
+  test(`${width}: REST-only refreshed finding waits for replicated authority and never replays a click`, async (ctx) => {
+    await scene(ctx, {}, width);
     await chooseText();
     await set({ mode: "stale" });
     await apply();
@@ -731,8 +733,8 @@ for (const width of [320, 1280])
 
 for (const width of [320, 1280])
   for (const operation of ["start", "resume"] as const)
-    test(`${width}: REST-only ${operation} keeps manual and disposition controls unavailable until replication`, async () => {
-      await scene({ start: false, category: "manual" }, width);
+    test(`${width}: REST-only ${operation} keeps manual and disposition controls unavailable until replication`, async (ctx) => {
+      await scene(ctx, { start: false, category: "manual" }, width);
       await page.getByRole("tab", { name: /^needs you / }).click();
       const sceneSocket = socket!;
       const receive = sceneSocket.onmessage!;
@@ -801,8 +803,8 @@ for (const width of [320, 1280])
     });
 
 for (const recovery of ["unknown", "undo"] as const)
-  test(`REST-only ${recovery} recovery waits for replicated authority`, async () => {
-    await scene({ start: false });
+  test(`REST-only ${recovery} recovery waits for replicated authority`, async (ctx) => {
+    await scene(ctx, { start: false });
     await page.getByRole("tab", { name: /^needs you / }).click();
     const sceneSocket = socket!;
     const receive = sceneSocket.onmessage!;

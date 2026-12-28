@@ -1,4 +1,5 @@
 /// <reference types="@vitest/browser-playwright" />
+import { startFixture } from "./fixture-lifetime.js";
 import { beforeAll, afterAll, expect, test, vi, type TestContext } from "vitest";
 import { commands, page, userEvent } from "vitest/browser";
 import { createRoot } from "react-dom/client";
@@ -419,13 +420,12 @@ test("real two tabs upload once and a whole-page reload only queries status", as
 
 for (const drop of [false, true])
   test(`real XHR upload ${drop ? "drops at forty percent" : "completes with progress"}`, async (ctx) => {
-    const server = (await commands.transcriptionHttp({ op: "start", drop })) as {
-      id: string;
-      url: string;
-    };
-    ctx.onTestFinished(async () => {
-      await commands.transcriptionHttp({ op: "close", id: server.id });
-    });
+    const server = await startFixture(
+      ctx,
+      () =>
+        commands.transcriptionHttp({ op: "start", drop }) as Promise<{ id: string; url: string }>,
+      (id) => commands.transcriptionHttp({ op: "close", id }),
+    );
     const c = fixture(ctx, server.url);
     const payload = new Uint8Array(1_000_000);
     payload.fill(23);

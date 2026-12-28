@@ -1,5 +1,5 @@
 /// <reference types="@vitest/browser-playwright" />
-import { afterEach, beforeAll, afterAll, expect, test } from "vitest";
+import { afterEach, beforeAll, afterAll, expect, test, type TestContext } from "vitest";
 import { commands, page, userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -9,9 +9,9 @@ import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { waitForRetirement } from "./hygiene-retirement.js";
-import { stopHygieneFixture } from "./hygiene-fixture-stop.ts";
+import { startHygieneFixture } from "./hygiene-fixture-stop.ts";
 
-let fixture: { id: string; url: string } | undefined;
+let fixture: Awaited<ReturnType<typeof startHygieneFixture>> | undefined;
 let renderer: Root | undefined,
   ui: BrainUiRoot | undefined,
   host: HTMLDivElement | undefined,
@@ -64,7 +64,7 @@ async function disposeScene() {
   sceneSocket?.close();
   sceneHost?.remove();
   await Promise.allSettled([...sceneResume.requests]);
-  if (sceneFixture) await stopHygieneFixture(sceneFixture.id);
+  await sceneFixture?.close();
 }
 afterEach(async () => {
   await disposeScene();
@@ -74,14 +74,12 @@ afterEach(async () => {
   if (outer) await commands.formViewport(outer.width - 100, outer.height - 120);
   outer = undefined;
 });
-async function scene(width = 320, theme = "dark") {
+async function scene(ctx: TestContext, width = 320, theme = "dark") {
   const previous = await commands.formViewport(width, 1000);
   outer ??= previous;
   await page.viewport(width, 1000);
   document.documentElement.dataset.theme = theme;
-  const sceneFixture = (fixture = (await commands.hygieneServer({ op: "start" })) as NonNullable<
-    typeof fixture
-  >);
+  const sceneFixture = (fixture = await startHygieneFixture(ctx));
   await commands.hygieneServer({ op: "set", id: sceneFixture.id, patch: { start: true } });
   const sceneResume = (resume = createResumeState());
   const sceneUi = (ui = createBrainUiRoot({
@@ -171,8 +169,8 @@ function noIds(reason: NonNullable<HygieneReviewRead["review"]["pauseReason"]>) 
   expect(panel()!.textContent, "the panel is number-free").not.toContain("60");
 }
 
-test("a disposed Actions-limit scene's held real close cannot take its replacement offline", async () => {
-  await scene();
+test("a disposed Actions-limit scene's held real close cannot take its replacement offline", async (ctx) => {
+  await scene(ctx);
   const previousSocket = socket!;
   const close = previousSocket.onclose!;
   let heldClose: CloseEvent | undefined;
@@ -185,7 +183,7 @@ test("a disposed Actions-limit scene's held real close cannot take its replaceme
     .toBeDefined();
   expect(heldClose!.target).toBe(previousSocket);
   expect(previousSocket.readyState).toBe(WebSocket.CLOSED);
-  await scene();
+  await scene(ctx);
   const nextUi = ui!,
     nextSocket = socket!;
   await Promise.resolve().then(() => close.call(previousSocket, heldClose!));
@@ -199,8 +197,8 @@ test("a disposed Actions-limit scene's held real close cannot take its replaceme
     .toBe(true);
 });
 
-test("a disposed Actions-limit scene's held real snapshot cannot change its replacement inbox", async () => {
-  await scene();
+test("a disposed Actions-limit scene's held real snapshot cannot change its replacement inbox", async (ctx) => {
+  await scene(ctx);
   const previousSocket = socket!,
     previousUi = ui!;
   const receive = previousSocket.onmessage!;
@@ -219,7 +217,7 @@ test("a disposed Actions-limit scene's held real snapshot cannot change its repl
     .toBeDefined();
   expect(heldSnapshot!.target).toBe(previousSocket);
   await disposeScene();
-  await scene();
+  await scene(ctx);
   const nextUi = ui!;
   const before = nextUi.stores.inbox.getState().items;
   await Promise.resolve().then(() => receive.call(previousSocket, heldSnapshot!));
@@ -229,11 +227,11 @@ test("a disposed Actions-limit scene's held real snapshot cannot change its repl
   ).toBe(before);
 });
 
-test("a disposed Actions-limit scene's sender cannot use its replacement socket", async () => {
-  await scene();
+test("a disposed Actions-limit scene's sender cannot use its replacement socket", async (ctx) => {
+  await scene(ctx);
   const send = ui!.connection.send;
   await disposeScene();
-  await scene();
+  await scene(ctx);
   expect(socket!.readyState).toBe(WebSocket.OPEN);
   expect(
     send({ type: "inbox_subscribe", view: "actions" }),
@@ -241,12 +239,12 @@ test("a disposed Actions-limit scene's sender cannot use its replacement socket"
   ).toBe(false);
 });
 
-test("a disposed Actions-limit request retains its original controls and tracking", async () => {
-  await scene();
+test("a disposed Actions-limit request retains its original controls and tracking", async (ctx) => {
+  await scene(ctx);
   const request = ui!.request,
     previousResume = resume;
   await disposeScene();
-  await scene();
+  await scene(ctx);
   previousResume.holdResume = true;
   previousResume.failResume = true;
   const result = request("/api/hygiene/review", {
@@ -283,8 +281,8 @@ test("a disposed Actions-limit request retains its original controls and trackin
 
 for (const theme of ["dark", "light"])
   for (const width of [320, 1280]) {
-    test(`${theme} ${width}: Actions-limit P0 L1 L3`, async () => {
-      await scene(width, theme);
+    test(`${theme} ${width}: Actions-limit P0 L1 L3`, async (ctx) => {
+      await scene(ctx, width, theme);
       await page.getByRole("button", { name: "Pause", exact: true }).click();
       await expect
         .poll(
@@ -359,8 +357,8 @@ for (const theme of ["dark", "light"])
         `actions-limit-L3-${theme}-${width}`,
       );
     });
-    test(`${theme} ${width}: Resume waits for server confirmation then focuses L2`, async () => {
-      await scene(width, theme);
+    test(`${theme} ${width}: Resume waits for server confirmation then focuses L2`, async (ctx) => {
+      await scene(ctx, width, theme);
       await fill();
       await set({ makeRoom: true });
       const button = page.getByRole("button", { name: resumeName, exact: true });
@@ -391,8 +389,8 @@ for (const theme of ["dark", "light"])
     });
   }
 
-test("Resume request failure retains L1 and Try again above it; long metadata wraps at 320", async () => {
-  await scene();
+test("Resume request failure retains L1 and Try again above it; long metadata wraps at 320", async (ctx) => {
+  await scene(ctx);
   await fill(true);
   const p = panel()!;
   expect(p.textContent).toContain("Broken link to [[Aeolus]]");
@@ -418,8 +416,8 @@ test("Resume request failure retains L1 and Try again above it; long metadata wr
 });
 
 for (const width of [320, 1280])
-  test(`${width}: confirmed Resume never steals editable focus and missing retired metadata is omitted`, async () => {
-    await scene(width);
+  test(`${width}: confirmed Resume never steals editable focus and missing retired metadata is omitted`, async (ctx) => {
+    await scene(ctx, width);
     const reason = await fill();
     const stored = ui!.stores.inbox.getState().items;
     ui!.stores.inbox.setState({
@@ -457,8 +455,8 @@ for (const width of [320, 1280])
     expect(document.activeElement, "confirmed Resume preserves editable focus").toBe(input);
   });
 
-test("desktop Resume focus waits for the current Action stream", async () => {
-  await scene(1280);
+test("desktop Resume focus waits for the current Action stream", async (ctx) => {
+  await scene(ctx, 1280);
   await fill();
   await set({ makeRoom: true });
   const sceneSocket = socket!;
@@ -490,8 +488,8 @@ test("desktop Resume focus waits for the current Action stream", async () => {
   }
 });
 
-test("the limit presentation preserves the stored receipt and its Done note", async () => {
-  await scene();
+test("the limit presentation preserves the stored receipt and its Done note", async (ctx) => {
+  await scene(ctx);
   const reason = await fill();
   const receipt = ui!.stores.inbox.getState().items[reason.retirementReceiptId];
   expect(receipt?.queue).toBe("actions");
@@ -509,8 +507,8 @@ test("the limit presentation preserves the stored receipt and its Done note", as
 
 for (const theme of ["dark", "light"])
   for (const width of [320, 1280])
-    test(`${theme} ${width}: native page reload resets L3 to L1 and retains L2`, async () => {
-      fixture = (await commands.hygieneServer({ op: "start" })) as typeof fixture;
+    test(`${theme} ${width}: native page reload resets L3 to L1 and retains L2`, async (ctx) => {
+      fixture = await startHygieneFixture(ctx);
       await set({ start: true });
       await set({ fillActions: true });
       expect(

@@ -1,4 +1,5 @@
 /// <reference types="@vitest/browser-playwright" />
+import { startConversationFixture } from "./fixture-lifetime.js";
 import { test, expect, beforeAll, afterAll, vi, type TestContext } from "vitest";
 import { commands, page } from "vitest/browser";
 import { createRoot } from "react-dom/client";
@@ -95,14 +96,7 @@ for (const first of ["gemini", "gpt"] as const)
   for (const second of ["gemini", "gpt"] as const)
     test(`${first} to ${second}: durable back-and-forth survives Leave, cold root, host restart and new native ID`, async (ctx) => {
       microphone(ctx);
-      const fixture = (await commands.conversationServer({
-        op: "start",
-        durable: true,
-        provider: first,
-      })) as { id: string };
-      ctx.onTestFinished(async () => {
-        await commands.conversationServer({ op: "stop", id: fixture.id });
-      });
+      const fixture = await startConversationFixture(ctx, { durable: true, provider: first });
       const seeded = (await commands.conversationServer({
         op: "step",
         id: fixture.id,
@@ -364,14 +358,7 @@ for (const first of ["gemini", "gpt"] as const)
 for (const provider of ["gemini", "gpt"] as const)
   test(`${provider}: host-only spoken history reopens without inventing a backend session or task`, async (ctx) => {
     microphone(ctx);
-    const fixture = (await commands.conversationServer({
-      op: "start",
-      durable: true,
-      provider,
-    })) as { id: string };
-    ctx.onTestFinished(async () => {
-      await commands.conversationServer({ op: "stop", id: fixture.id });
-    });
+    const fixture = await startConversationFixture(ctx, { durable: true, provider });
     let s = await view(ctx, null),
       cursor = 0,
       result: any;
@@ -526,14 +513,10 @@ for (const provider of ["gpt", "gemini"] as const)
       for (const bound of ["fragments", "characters"] as const)
         test(`${provider} nativeHistory=${nativeHistory} correlated=${correlated}: correlated capture separates the ${bound} review bound from durable discussion`, async (ctx) => {
           microphone(ctx);
-          const fixture = (await commands.conversationServer({
-            op: "start",
+          const fixture = await startConversationFixture(ctx, {
             durable: true,
             nativeHistory,
             provider,
-          })) as { id: string };
-          ctx.onTestFinished(async () => {
-            await commands.conversationServer({ op: "stop", id: fixture.id });
           });
           const s = await view(ctx, null);
           let cursor = 0,
@@ -629,14 +612,7 @@ for (const provider of ["gpt", "gemini"] as const)
 for (const provider of ["gpt", "gemini"] as const)
   test(`${provider}: quota preserves every observed input/reply tail in order and restores only committed evidence`, async (ctx) => {
     microphone(ctx);
-    const fixture = (await commands.conversationServer({
-      op: "start",
-      durable: true,
-      provider,
-    })) as { id: string };
-    ctx.onTestFinished(async () => {
-      await commands.conversationServer({ op: "stop", id: fixture.id });
-    });
+    const fixture = await startConversationFixture(ctx, { durable: true, provider });
     let s = await view(ctx, null),
       cursor = 0,
       result: any;
@@ -811,14 +787,7 @@ for (const provider of ["gemini", "gpt"] as const)
   for (const failure of ["quota", "pressure"] as const)
     test(`${provider}: contiguous recognition splits the saved prefix from ${failure} tail`, async (ctx) => {
       microphone(ctx);
-      const fixture = (await commands.conversationServer({
-        op: "start",
-        durable: true,
-        provider,
-      })) as { id: string };
-      ctx.onTestFinished(async () => {
-        await commands.conversationServer({ op: "stop", id: fixture.id });
-      });
+      const fixture = await startConversationFixture(ctx, { durable: true, provider });
       const s = await view(ctx, null);
       let cursor = 0,
         result: any;
@@ -944,14 +913,7 @@ for (const provider of ["gemini", "gpt"] as const)
 for (const provider of ["gemini", "gpt"] as const)
   test(`${provider}: task outcome storage failure cannot close ahead of observed dialogue callbacks`, async (ctx) => {
     microphone(ctx);
-    const fixture = (await commands.conversationServer({
-      op: "start",
-      durable: true,
-      provider,
-    })) as { id: string };
-    ctx.onTestFinished(async () => {
-      await commands.conversationServer({ op: "stop", id: fixture.id });
-    });
+    const fixture = await startConversationFixture(ctx, { durable: true, provider });
     const s = await view(ctx, null);
     let cursor = 0,
       result: any;
@@ -1060,14 +1022,7 @@ for (const provider of ["gemini", "gpt"] as const)
 for (const quota of [false, true])
   test(`typed result after Leave retains its full native answer with position-only qualification quota=${quota}`, async (ctx) => {
     microphone(ctx);
-    const fixture = (await commands.conversationServer({
-      op: "start",
-      durable: true,
-      provider: "gpt",
-    })) as { id: string };
-    ctx.onTestFinished(async () => {
-      await commands.conversationServer({ op: "stop", id: fixture.id });
-    });
+    const fixture = await startConversationFixture(ctx, { durable: true, provider: "gpt" });
     let s = await view(ctx, null),
       cursor = 0,
       result: any,
@@ -1206,14 +1161,7 @@ for (const provider of ["gemini", "gpt"] as const)
   for (const legacy of [false, true])
     test(`R6 ${provider}: typed-only chat has no invented voice history legacy=${legacy}`, async (ctx) => {
       r6Date(ctx);
-      const fixture = (await commands.conversationServer({
-        op: "start",
-        durable: true,
-        provider,
-      })) as { id: string };
-      ctx.onTestFinished(async () => {
-        await commands.conversationServer({ op: "stop", id: fixture.id });
-      });
+      const fixture = await startConversationFixture(ctx, { durable: true, provider });
       const s = await view(ctx, null);
       let cursor = 0,
         result: any,
@@ -1277,14 +1225,7 @@ for (const provider of ["gemini", "gpt"] as const)
 for (const provider of ["gemini", "gpt"] as const)
   test(`R6 ${provider}: first voice mid typed answer keeps true offsets and healthy active coverage`, async (ctx) => {
     r6Date(ctx);
-    const fixture = (await commands.conversationServer({
-      op: "start",
-      durable: true,
-      provider,
-    })) as { id: string };
-    ctx.onTestFinished(async () => {
-      await commands.conversationServer({ op: "stop", id: fixture.id });
-    });
+    const fixture = await startConversationFixture(ctx, { durable: true, provider });
     let s = await view(ctx, null),
       cursor = 0,
       result: any,
@@ -1381,14 +1322,7 @@ for (const provider of ["gemini", "gpt"] as const)
   test(`R7 ${provider}: device takeover retains ordered evidence without false incomplete history`, async (ctx) => {
     r6Date(ctx);
     microphone(ctx);
-    const fixture = (await commands.conversationServer({
-      op: "start",
-      durable: true,
-      provider,
-    })) as { id: string };
-    ctx.onTestFinished(async () => {
-      await commands.conversationServer({ op: "stop", id: fixture.id });
-    });
+    const fixture = await startConversationFixture(ctx, { durable: true, provider });
     let s = await view(ctx, null),
       cursor = 0,
       result: any,
@@ -1519,14 +1453,7 @@ for (const provider of ["gemini", "gpt"] as const)
   test(`R8 ${provider}: simultaneous live conversations for one chat have no false incomplete notice`, async (ctx) => {
     r6Date(ctx);
     microphone(ctx);
-    const fixture = (await commands.conversationServer({
-      op: "start",
-      durable: true,
-      provider,
-    })) as { id: string };
-    ctx.onTestFinished(async () => {
-      await commands.conversationServer({ op: "stop", id: fixture.id });
-    });
+    const fixture = await startConversationFixture(ctx, { durable: true, provider });
     let s = await view(ctx, null),
       cursor = 0,
       result: any,
@@ -1635,14 +1562,7 @@ for (const first of ["gemini", "gpt"] as const)
   for (const second of ["gemini", "gpt"] as const)
     test(`${first} to ${second}: real typed exchanges before first Start precede later spoken history in fresh startup`, async (ctx) => {
       microphone(ctx);
-      const fixture = (await commands.conversationServer({
-        op: "start",
-        durable: true,
-        provider: first,
-      })) as { id: string };
-      ctx.onTestFinished(async () => {
-        await commands.conversationServer({ op: "stop", id: fixture.id });
-      });
+      const fixture = await startConversationFixture(ctx, { durable: true, provider: first });
       let s = await view(ctx, null),
         cursor = 0,
         result: any,
@@ -1817,14 +1737,7 @@ for (const first of ["gemini", "gpt"] as const)
   for (const second of ["gemini", "gpt"] as const)
     test(`R4 ${first} to ${second}: failed carrier stays private after page and receipt eviction and database restart`, async (ctx) => {
       microphone(ctx);
-      const fixture = (await commands.conversationServer({
-        op: "start",
-        durable: true,
-        provider: first,
-      })) as { id: string };
-      ctx.onTestFinished(async () => {
-        await commands.conversationServer({ op: "stop", id: fixture.id });
-      });
+      const fixture = await startConversationFixture(ctx, { durable: true, provider: first });
       let s = await view(ctx, null),
         cursor = 0,
         result: any,

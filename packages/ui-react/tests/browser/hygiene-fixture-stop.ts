@@ -1,4 +1,6 @@
 /// <reference types="@vitest/browser-playwright" />
+import type { TestContext } from "vitest";
+import { startFixture } from "./fixture-lifetime.js";
 import { commands } from "vitest/browser";
 
 /**
@@ -14,4 +16,17 @@ export async function stopHygieneFixture(id: string): Promise<void> {
   } finally {
     await commands.hygieneServer({ op: "stop", id });
   }
+}
+
+export function startHygieneFixture(ctx: TestContext) {
+  return startFixture(
+    ctx,
+    () =>
+      commands.hygieneServer({ op: "start" }) as Promise<{
+        id: string;
+        url: string;
+        scratch: string;
+      }>,
+    stopHygieneFixture,
+  );
 }

@@ -1,11 +1,12 @@
-import { afterEach, expect, test } from "vitest";
+import { startFixture } from "./fixture-lifetime.js";
+import { afterEach, expect, test, type TestContext } from "vitest";
 import { commands, page } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { StorageTab } from "../../src/components/settings/storage-tab.js";
-let fixture: { id: string; url: string } | undefined,
+let fixture: { id: string; url: string; close(): Promise<void> } | undefined,
   ui: BrainUiRoot | undefined,
   renderer: Root | undefined,
   host: HTMLElement | undefined,
@@ -16,7 +17,7 @@ afterEach(async () => {
   ui?.dispose();
   host?.remove();
   style?.remove();
-  if (fixture) await commands.storageServer({ op: "stop", id: fixture.id });
+  await fixture?.close();
   fixture = undefined;
   await page.viewport(before.width, before.height);
 });
@@ -34,9 +35,13 @@ const patch = (value: Record<string, unknown> = {}) =>
     patch: value,
   }) as Promise<Witness>;
 const button = (name: string) => page.getByRole("button", { name, exact: true });
-async function scene(width: number) {
+async function scene(ctx: TestContext, width: number) {
   await page.viewport(width, 900);
-  fixture = (await commands.storageServer({ op: "start" })) as typeof fixture;
+  fixture = await startFixture(
+    ctx,
+    () => commands.storageServer({ op: "start" }) as Promise<{ id: string; url: string }>,
+    (id) => commands.storageServer({ op: "stop", id }),
+  );
   style = document.createElement("style");
   style.textContent = await commands.formConsumerStyles();
   document.head.append(style);
@@ -79,8 +84,8 @@ async function scene(width: number) {
   await expect.poll(() => button("Remove 1 file").elements().length).toBe(1);
 }
 for (const width of [320, 1280])
-  test(`Storage HTTP removal and Undo retain exact bytes at ${width}`, async () => {
-    await scene(width);
+  test(`Storage HTTP removal and Undo retain exact bytes at ${width}`, async (ctx) => {
+    await scene(ctx, width);
     const initial = await patch({ drop: true });
     expect(initial.exists).toBe(true);
     await button("Remove 1 file").click();
@@ -107,8 +112,8 @@ for (const width of [320, 1280])
     expect(restored.hash, "STORAGE_BROWSER_EXACT_RESTORED_BYTES").toBe(initial.originalHash);
     expect(restored.confirms).toBe(2);
   }, 30000);
-test("Storage HTTP rechecks a file changed after the visible review", async () => {
-  await scene(320);
+test("Storage HTTP rechecks a file changed after the visible review", async (ctx) => {
+  await scene(ctx, 320);
   const changed = await patch({ change: true });
   await button("Remove 1 file").click();
   await expect

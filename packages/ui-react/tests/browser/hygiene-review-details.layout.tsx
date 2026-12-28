@@ -91,8 +91,8 @@ for (const theme of ["dark", "light"])
     [1440, 900],
     [720, 450],
   ] as const)
-    test(`${theme} ${width}×${height}: the owner opens, reads and collapses private details${width === 720 ? " (1440 at 200% zoom)" : ""}`, async () => {
-      await scene({ category: "managed-worktree-retained" }, width, theme, height);
+    test(`${theme} ${width}×${height}: the owner opens, reads and collapses private details${width === 720 ? " (1440 at 200% zoom)" : ""}`, async (ctx) => {
+      await scene(ctx, { category: "managed-worktree-retained" }, width, theme, height);
       const button = toggle().element() as HTMLButtonElement;
       expect(
         {
@@ -170,8 +170,9 @@ for (const theme of ["dark", "light"])
     });
 for (const theme of ["dark", "light"])
   for (const width of [320, 1440])
-    test(`${theme} ${width}: a delegated agent sees today's card, with no toggle and no private bytes`, async () => {
+    test(`${theme} ${width}: a delegated agent sees today's card, with no toggle and no private bytes`, async (ctx) => {
       await scene(
+        ctx,
         { category: "managed-worktree-retained", as: "agent" },
         width,
         theme,
@@ -200,8 +201,8 @@ for (const theme of ["dark", "light"])
       expect(await detailReads(), "the host never reads facts for an agent").toEqual([]);
       await captureCard(`c2734-${theme}-${width}-agent-card.png`);
     });
-test("unknown reads differently from zero, and hostile-looking path text stays inert", async () => {
-  await scene({ category: "managed-worktree-retained", details: "zero" });
+test("unknown reads differently from zero, and hostile-looking path text stays inert", async (ctx) => {
+  await scene(ctx, { category: "managed-worktree-retained", details: "zero" });
   await expandDetails();
   expect(region()!.textContent).toContain("CHANGED PATHS");
   expect(region()!.querySelector("dt:nth-of-type(5) + dd")?.textContent, "a known zero").toBe(
@@ -226,8 +227,8 @@ test("unknown reads differently from zero, and hostile-looking path text stays i
   expect(region()!.querySelectorAll("a, b").length, "never linkified or interpreted").toBe(0);
   noHorizontalScroll();
 });
-test("a late reply for a collapsed or replaced card is discarded", async () => {
-  await scene({ category: "managed-worktree-retained", details: "hold" });
+test("a late reply for a collapsed or replaced card is discarded", async (ctx) => {
+  await scene(ctx, { category: "managed-worktree-retained", details: "hold" });
   await toggle().click();
   await expect.poll(() => region()?.getAttribute("aria-busy")).toBe("true");
   expect(
@@ -260,8 +261,8 @@ test("a late reply for a collapsed or replaced card is discarded", async () => {
   expect(rows(), "no previous card's bytes").toBeNull();
   noPrivateBytes("after a version change");
 });
-test("a disconnect clears the details", async () => {
-  await scene({ category: "managed-worktree-retained" });
+test("a disconnect clears the details", async (ctx) => {
+  await scene(ctx, { category: "managed-worktree-retained" });
   await expandDetails();
   socket!.close();
   await expect.poll(() => ui!.stores.inbox.getState().online).toBe(false);
@@ -269,8 +270,8 @@ test("a disconnect clears the details", async () => {
   expect(toggle().element().getAttribute("aria-expanded")).toBe("false");
   noPrivateBytes("after disconnect");
 });
-test("an Actions-limit set-aside clears the details with the card", async () => {
-  await scene({ category: "managed-worktree-retained" });
+test("an Actions-limit set-aside clears the details with the card", async (ctx) => {
+  await scene(ctx, { category: "managed-worktree-retained" });
   await expandDetails();
   const { read } = (await set({ fillActions: true })) as { read: HygieneReviewRead };
   await waitForRetirement(ui!, read.review.pauseReason!.retiredActionId, {
@@ -281,8 +282,14 @@ test("an Actions-limit set-aside clears the details with the card", async () => 
   noPrivateBytes("after set-aside");
 });
 for (const theme of ["dark", "light"])
-  test(`${theme}: changed, gone, offline, failed and refused replies show no detail rows`, async () => {
-    await scene({ category: "managed-worktree-retained", details: "changed" }, 320, theme, 640);
+  test(`${theme}: changed, gone, offline, failed and refused replies show no detail rows`, async (ctx) => {
+    await scene(
+      ctx,
+      { category: "managed-worktree-retained", details: "changed" },
+      320,
+      theme,
+      640,
+    );
     await toggle().click();
     await expect
       .poll(() => region()?.textContent)
@@ -307,8 +314,8 @@ for (const [state, text, retry] of [
   ["fail", "Couldn't load the details. Nothing was changed.", true],
   ["offline", "Can't reach your brain right now.", true],
 ] as const)
-  test(`a ${state} reply shows its message and no rows`, async () => {
-    await scene({
+  test(`a ${state} reply shows its message and no rows`, async (ctx) => {
+    await scene(ctx, {
       category: "managed-worktree-retained",
       details: state === "offline" ? "details" : state,
     });
@@ -330,8 +337,8 @@ for (const [state, text, retry] of [
       await expect.poll(() => rows(), { message: "Try again reads again" }).not.toBeNull();
     }
   });
-test("a refusal collapses, removes the toggle on the next review read and returns focus to the title", async () => {
-  await scene({ category: "managed-worktree-retained" });
+test("a refusal collapses, removes the toggle on the next review read and returns focus to the title", async (ctx) => {
+  await scene(ctx, { category: "managed-worktree-retained" });
   await set({ as: "agent" });
   await toggle().click();
   await expect.poll(() => document.activeElement).toBe(title());
@@ -365,11 +372,11 @@ const CHECK_EXPLANATION =
   "Checks its current state. A worktree verified clean and unused may be reclaimed automatically.";
 for (const theme of ["dark", "light"])
   for (const width of [320, 1280]) {
-    test(`${theme} ${width}: a worktree removal's states name the removal and keep their reasons inert`, async () => {
+    test(`${theme} ${width}: a worktree removal's states name the removal and keep their reasons inert`, async (ctx) => {
       const long =
         "The worktree could not be removed; it is kept for review. [x](http://e.test)<b>y</b> " +
         "ithaca-harbour-".repeat(8);
-      await scene({ category: "managed-worktree-retained", hostReason: long }, width, theme);
+      await scene(ctx, { category: "managed-worktree-retained", hostReason: long }, width, theme);
       expect(current().textContent, "removal post-check").toContain(REMOVAL_CHECK);
       noFileWording("fresh removal card");
       const id = current().dataset.hygieneId!;
@@ -425,8 +432,8 @@ for (const theme of ["dark", "light"])
         .toContain("The outcome wasn't confirmed. Check again.");
       noFileWording("unknown reply");
     });
-    test(`${theme} ${width}: a worktree with no repair offers Check again, which may reclaim it, and a confirmed removal reads as removed`, async () => {
-      await scene({ category: "managed-worktree" }, width, theme);
+    test(`${theme} ${width}: a worktree with no repair offers Check again, which may reclaim it, and a confirmed removal reads as removed`, async (ctx) => {
+      await scene(ctx, { category: "managed-worktree" }, width, theme);
       const check = page.getByRole("button", { name: "Check again", exact: true });
       await expect.element(check).toBeVisible();
       expect(current().textContent, "approved check explanation").toContain(CHECK_EXPLANATION);
@@ -460,8 +467,8 @@ for (const theme of ["dark", "light"])
         .toBe("No longer needs review");
     });
   }
-test("a confirmed removal from this device reads Worktree removed; the Done list claims only that the finding cleared", async () => {
-  await scene({ category: "managed-worktree-retained" });
+test("a confirmed removal from this device reads Worktree removed; the Done list claims only that the finding cleared", async (ctx) => {
+  await scene(ctx, { category: "managed-worktree-retained" });
   const id = current().dataset.hygieneId!;
   const seen: string[] = [];
   const sceneHost = host!;

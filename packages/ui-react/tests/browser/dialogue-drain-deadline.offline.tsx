@@ -1,4 +1,5 @@
 /// <reference types="@vitest/browser-playwright" />
+import { startConversationFixture } from "./fixture-lifetime.js";
 import { test, expect, beforeAll, afterAll, type TestContext } from "vitest";
 import { commands } from "vitest/browser";
 import { createRoot } from "react-dom/client";
@@ -93,14 +94,7 @@ async function view(ctx: TestContext, sessionId: string | null, ownerId?: string
 for (const provider of ["gemini", "gpt"] as const)
   test(`${provider}: native indeterminate drain stops the browser without inventing saved or unsaved text`, async (ctx) => {
     microphone(ctx);
-    const fixture = (await commands.conversationServer({
-      op: "start",
-      durable: true,
-      provider,
-    })) as { id: string };
-    ctx.onTestFinished(async () => {
-      await commands.conversationServer({ op: "stop", id: fixture.id });
-    });
+    const fixture = await startConversationFixture(ctx, { durable: true, provider });
     const s = await view(ctx, null);
     let cursor = 0,
       result: any;
