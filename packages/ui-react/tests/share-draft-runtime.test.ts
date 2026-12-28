@@ -113,8 +113,13 @@ for (const scenario of ["same draft", "new chat B", "existing conversation"] as 
       );
       await page.goto(`${origin}/?scenario=${encodeURIComponent(scenario)}`);
       await until(page, "window.shareDraft.connected()");
-      await action(page, "stash");
-      await until(page, "window.shareDraft.state().queue === 1");
+      // Share intake discovers the stash on the redirect's landing page.
+      // Writing a claim into an already mounted page used to rely on polling.
+      const landing = await action<string>(page, "stash");
+      expect(new URL(landing).searchParams.get("share")).toBeTruthy();
+      await page.goto(landing);
+      await until(page, "window.shareDraft.connected() && window.shareDraft.state().queue === 1");
+      expect(new URL(page.url()).searchParams.has("share")).toBe(false);
       await action(page, "confirm");
       await until(page, "window.shareDraft.state().draft?.messages.length === 2");
       const aBefore = await action<State>(page, "state");
