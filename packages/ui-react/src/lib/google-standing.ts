@@ -16,6 +16,7 @@ import type {
 } from "@schlessera/brain-ui-kit";
 import type { BrainUiServices } from "../root.js";
 import { ApiRequestError } from "./api-client.js";
+import { clockTime } from "./format-time.js";
 export {
   GOOGLE_ALLOWANCE_WRITE_TOOLS,
   completedAllowanceWrites,
@@ -132,10 +133,8 @@ const MONTHS = [
   "November",
   "December",
 ];
-const clock = (at: Date) =>
-  `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
-const full = (at: Date) =>
-  `${WEEKDAYS[at.getDay()]} ${at.getDate()} ${MONTHS[at.getMonth()]} ${at.getFullYear()} at ${clock(at)}`;
+const full = (at: Date, time: string) =>
+  `${WEEKDAYS[at.getDay()]} ${at.getDate()} ${MONTHS[at.getMonth()]} ${at.getFullYear()} at ${time}`;
 
 /** "since Sat 11 Jul" (with the year when it is not this year), in this device's time. */
 export function sinceTime(ms: number, now: number): GoogleHostTime {
@@ -143,7 +142,7 @@ export function sinceTime(ms: number, now: number): GoogleHostTime {
     year = at.getFullYear() === new Date(now).getFullYear() ? "" : ` ${at.getFullYear()}`;
   return {
     short: `${WEEKDAYS[at.getDay()]!.slice(0, 3)} ${at.getDate()} ${MONTHS[at.getMonth()]!.slice(0, 3)}${year}`,
-    full: full(at),
+    full: full(at, clockTime(ms)),
   };
 }
 
@@ -155,10 +154,11 @@ export function sinceTime(ms: number, now: number): GoogleHostTime {
  */
 export function untilTime(ms: number, now: number): GoogleHostTime {
   const at = new Date(ms);
+  const time = clockTime(ms);
   if (new Date(now).toDateString() === at.toDateString())
-    return { short: clock(at), full: full(at) };
-  if (ms < now) return { short: `${sinceTime(ms, now).short} ${clock(at)}`, full: full(at) };
-  return { short: `${WEEKDAYS[at.getDay()]!.slice(0, 3)} ${clock(at)}`, full: full(at) };
+    return { short: time, full: full(at, time) };
+  const day = ms < now ? sinceTime(ms, now).short : WEEKDAYS[at.getDay()]!.slice(0, 3);
+  return { short: `${day} ${time}`, full: full(at, time) };
 }
 
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0;
