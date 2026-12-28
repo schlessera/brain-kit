@@ -4847,3 +4847,180 @@ for (const interruption of ["refresh", "reopen", "replacement"] as const) {
     }
   });
 }
+
+for (const mode of [
+  "after",
+  "before",
+  "during",
+  "filtered",
+  "removed",
+  "rule only",
+  "different",
+  "other detail",
+] as const) {
+  test(`focus reads a completed rule after a lost Save reply: ${mode}`, async () => {
+    const blocked = mode === "rule only";
+    const records = {
+      har_new: fromHost("har_new", HARBOR, blocked ? { exposure: "interrupted_unknown" } : {}),
+    };
+    harborRules({ records, projection: { unresolvedCount: 1 } });
+    hostRuleCommit = "lost";
+    let release!: () => void;
+    holdCommit = new Promise((resolve) => {
+      release = resolve;
+    });
+    const p = mount();
+    if (mode === "filtered") {
+      p.open();
+      p.press(p.q('[data-filter="review"]'));
+      p.openRow(HARBOR);
+      p.press(p.action("Always allow…"));
+      await flush();
+      await flush();
+    } else await openRule(p);
+    p.press(save(p));
+    await flush();
+    expect(requests.at(-1)?.path).toEndWith("/future/host/commit");
+    if (!blocked)
+      act(() =>
+        root.stores.safety.setState({
+          records: { ...records, decision: verdict("har_new", "req_rule") },
+          projection: projection({ unresolvedCount: 0, earliestUnresolvedId: null }),
+          revision: "9",
+        }),
+      );
+    hostRuleStatus = savedStatus(
+      blocked ? [] : [mode === "different" ? "another" : "har_new"],
+      blocked ? "rule_saved" : "verdict_committed",
+      mode === "removed" ? "removed" : "present",
+    );
+    const focus = () =>
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+    const finish = mode === "during" ? delayRuleReads() : null;
+    if (mode === "before" || finish) {
+      focus();
+      await flush();
+    }
+    release();
+    await flush();
+    await flush();
+    if (finish) await finish();
+    else if (mode !== "before") {
+      expect(!!p.q("[data-policy-rule-unconfirmed]")).toBe(true);
+      if (mode === "other detail") {
+        p.back();
+        p.back();
+        act(() =>
+          root.stores.safety.setState({
+            records: {
+              ...records,
+              decision: verdict("har_new", "req_rule"),
+              other: fromHost("other", SIGNALS),
+            },
+            projection: projection({ unresolvedCount: 1 }),
+            revision: "10",
+          }),
+        );
+        p.openRow(SIGNALS);
+      }
+      focus();
+      await flush();
+    }
+    expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
+    expect(rulePrepares()).toHaveLength(1);
+    if (mode === "different") {
+      expect(!!p.q("[data-policy-rule-unconfirmed]"), "DO_NOT_CLOSE_A_DIFFERENT_DECISION").toBe(
+        true,
+      );
+      return;
+    }
+    expect(!ruleScreen(p), "CONFIRMED_SAVE_RETURNS_TO_THE_RECEIPT").toBe(true);
+    if (mode === "other detail") {
+      expect(p.detail()?.textContent).toContain(SIGNALS);
+      return;
+    }
+    expect(!p.detail()).toBe(true);
+    expect(p.row(HARBOR)?.textContent).toContain(mode === "removed" ? "Rule removed" : "Undo");
+    expect(document.activeElement === p.row(HARBOR)?.querySelector("button")).toBe(true);
+  });
+}
+
+for (const mode of ["lost", "filtered", "regrouped", "partial"] as const) {
+  test(`row 20 keeps its recovery after the verdict moves it off the page: ${mode}`, async () => {
+    const records = longPolicy(false, false, 25);
+    records.island_5 = fromHost("island_5", HARBOR, { observedAt: at + 5 });
+    harborRules({
+      records: { ...records },
+      projection: { unresolvedCount: 25 },
+      hostReview: mode === "partial",
+    });
+    let release!: () => void;
+    holdCommit = new Promise((resolve) => {
+      release = resolve;
+    });
+    const p = mount();
+    p.open();
+    await flush();
+    if (mode === "filtered") p.press(p.q('[data-filter="review"]'));
+    expect(p.labels().at(-1)).toBe(HARBOR);
+    p.openRow(HARBOR);
+    if (mode === "partial") {
+      hostRuleCommit = "partial";
+      p.press(p.action("Always allow…"));
+      await flush();
+      await flush();
+      p.press(save(p));
+      await flush();
+      p.back();
+      p.back();
+      // The next detail can be opened before the save settles.
+      p.openRow("island-24.example");
+      p.back();
+    } else {
+      commitLost = true;
+      p.press(p.action("Accept"));
+      await flush();
+      await flush();
+    }
+    expect(requests.at(-1)?.path).toEndWith("/commit");
+    if (mode === "regrouped")
+      records.island_5 = occurrence("island_5", {
+        source: "egress_connection",
+        detailPruned: true,
+      });
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records, decision: verdict("island_5", "req_other") },
+        projection: projection({ unresolvedCount: 24 }),
+        revision: "9",
+      }),
+    );
+    release();
+    await flush();
+    await flush();
+    const name = mode === "regrouped" ? "Network input" : HARBOR;
+    expect(p.rows()).toHaveLength(20);
+    const warning = mode === "partial" ? "result incomplete" : "result unknown";
+    expect(p.row(name)?.textContent ?? "", "RECOVERY_ON_THE_DRAWN_PAGE").toContain(warning);
+    if (mode !== "partial") {
+      expect(
+        document.activeElement === p.rowButton("island-4.example"),
+        "KEEP_THE_NEXT_FOCUS",
+      ).toBe(true);
+      expect(!!p.rowButton("island-4.example")).toBe(true);
+    }
+    expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
+    await focusPanel();
+    expect(statusHosts().length).toBeLessThanOrEqual(20);
+    expect(p.row(name)?.textContent ?? "").toContain(warning);
+    p.openRow(name);
+    expect(p.enabled(p.action("Refresh"))).toBe(true);
+    p.press(p.action("Refresh"));
+    p.back();
+    expect(p.row(name)?.textContent ?? "").not.toContain(warning);
+    expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(0);
+    await flush();
+  });
+}

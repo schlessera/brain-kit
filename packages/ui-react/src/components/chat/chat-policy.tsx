@@ -470,8 +470,28 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   const visibleGroups = groups.filter((g) =>
     filter === "rules" ? hasRule(g) : inFilter(g, filter),
   );
+  // A live verdict can move the host out of the selected filter before a
+  // lost save is checked. Keep its receipt on the page behind the rule.
+  if (rule && viewGroup && filter === "review" && !visibleGroups.includes(viewGroup))
+    setFilter(null);
   const priority = visibleGroups.filter((g) => g.key === pinned || g === viewGroup);
-  const page = policyPage(visibleGroups, shown, [...priority, ...(filter ? [] : targeted)]);
+  // Moving focus to the next unresolved row must not evict the decision
+  // that just moved to Cleared. Follow its IDs across groups. Only local
+  // decisions reserve space: a background status read cannot repage itself.
+  const recovering = new Set<string>();
+  for (const [key, outcome] of outcomeMap) {
+    if (key.startsWith("partial:")) continue;
+    if (outcome.stage === "pending" || outcome.stage === "unknown" || outcome.stage === "partial")
+      for (const id of outcome.ids) recovering.add(id);
+  }
+  const recovery = recovering.size
+    ? visibleGroups.filter((g) => g.inputs.some((i) => recovering.has(i.entry.occurrence.id)))
+    : [];
+  const page = policyPage(visibleGroups, shown, [
+    ...priority,
+    ...(filter ? [] : targeted),
+    ...recovery,
+  ]);
   // A Rules response can change the page it came from. Snapshot the drawn
   // hosts at the start of a refresh, never chase replacements automatically.
   const drawnHosts = useRef<string[]>([]);
@@ -611,7 +631,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         seenPartial.current.add(token);
       }
       if (stage === "committed" || stage === "partial") hostRules.check(ruleHost);
-      else if (stage === "unknown") hostRules.mark(ruleHost, { state: "unconfirmed" });
+      else if (stage === "unknown") hostRules.unconfirmed(ruleHost, ruleRequest, outcome.ids);
     }
   }, [outcomeMap, hostRules, scope]);
 
@@ -629,11 +649,20 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       const { requestId, stage, ids } = receipt.decision;
       const request = `${host}\0${requestId}`;
       const prior = byRequest.get(request);
-      if (prior && prior.outcome.ids.join(" ") !== ids.join(" ")) continue;
+      if (
+        prior &&
+        (prior.outcome.stage === "pending" || prior.outcome.ids.join(" ") !== ids.join(" "))
+      )
+        continue;
       // A verdict for the same input under another request does not
       // settle this operation. Only its own completed receipt does.
-      if (stage === "verdict_committed") {
-        if (prior) reportForScope(scope, prior.key, null);
+      if (stage === "verdict_committed" || stage === "rule_saved") {
+        if (prior) {
+          // A recovered save returns to the same receipt as a direct reply.
+          // Leave a newer rule screen or another detail alone.
+          setView((v) => (v?.kind === "rule" && v.outcome === prior.key ? null : v));
+          reportForScope(scope, prior.key, null);
+        }
         continue;
       }
       const token = `${scope}\0${request}`;
@@ -698,9 +727,11 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         pending.order.slice(pending.order.indexOf(pending.key) + 1).find((k) => toReview.has(k)) ??
         groups.find((g) => toReview.has(g.key))?.key;
       const row = next ? rows.current.get(next) : undefined;
+      // Keep this destination even if a late result also needs a place
+      // on the page or takes the owner out of the review-only filter.
+      if (next) setPinned(next);
       if (next && !row) {
         setFilter(null);
-        setPinned(next);
         return;
       }
       (row ?? heading.current)?.focus({ preventScroll: false });
@@ -708,6 +739,8 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     }
     // No read follows an accept whose result is unknown or refused.
     const settled = outcomeMap.get(pending.outcome);
+    if (filter === "review" && (settled?.stage === "unknown" || settled?.stage === "partial"))
+      setFilter(null);
     if (
       pending.reading ||
       (settled && settled.stage !== "pending" && settled.stage !== "committed")

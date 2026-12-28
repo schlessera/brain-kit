@@ -32,7 +32,11 @@ type HostRule = (
   | { state: "saved" | "removed" | "removing"; ruleId: string; accepted: readonly string[] }
   | { state: "unconfirmed" }
 ) & {
-  decision?: { requestId: string; stage: "partial" | "verdict_committed"; ids: readonly string[] };
+  decision?: {
+    requestId: string;
+    stage: "partial" | "rule_saved" | "verdict_committed";
+    ids: readonly string[];
+  };
 };
 
 /**
@@ -52,10 +56,11 @@ function hostRuleOf(result: SafetyHostFutureResult | null): HostRule | null {
       result.stage === "rule_saved" ||
       result.stage === "partial")
   ) {
-    const decision: HostRule["decision"] =
-      result.stage === "rule_saved"
-        ? undefined
-        : { requestId: result.requestId, stage: result.stage, ids: result.occurrenceIds };
+    const decision: HostRule["decision"] = {
+      requestId: result.requestId,
+      stage: result.stage,
+      ids: result.occurrenceIds,
+    };
     if (rule.currentRule === "present")
       return { state: "saved", ruleId: rule.ruleId, accepted, decision };
     if (rule.currentRule === "removed")
@@ -112,27 +117,31 @@ export function useHostRules(open: boolean, scope: string, announce: (text: stri
     [],
   );
   const live = useRef(new AbortController());
-  // Each read and each Undo takes a new number per host; only the latest one
-  // may write what the host's row says (#5987 review).
-  const turns = useRef(new Map<string, number>());
+  // Only the latest read or Undo for a host can update its receipt.
+  // A read overlapping a lost save must also prove that exact operation.
+  type Turn = { confirm?: (rule?: HostRule | null) => boolean };
+  const turns = useRef(new Map<string, Turn>());
   // A host's Undo in flight: no read of that host starts until it settles,
   // so a read of the rule it is removing never discards the removal.
   const undoing = useRef(new Set<string>());
   const turn = (host: string) => {
-    const next = (turns.current.get(host) ?? 0) + 1;
+    const next: Turn = {};
     turns.current.set(host, next);
-    return () => turns.current.get(host) === next;
+    return (rule?: HostRule | null) =>
+      turns.current.get(host) === next && (!next.confirm || next.confirm(rule));
   };
   useEffect(() => {
     const controller = new AbortController();
     live.current = controller;
     const pending = undoing.current;
+    const active = turns.current;
     return () => {
       controller.abort();
       // A replacement session or read must not wait for aborted requests.
       // Keep Check available even if a host moved off the next page.
       for (const host of pending) set(scope, host, { state: "unconfirmed" });
       pending.clear();
+      active.clear();
     };
   }, [scope, enabled, set]);
   const read = useCallback(
@@ -148,10 +157,11 @@ export function useHostRules(open: boolean, scope: string, announce: (text: stri
       void root.api
         .safetyHostFutureStatus(true, { version: 1, session: identity, host }, signal)
         .then((result) => {
-          if (signal.aborted || !latest()) return;
+          if (signal.aborted) return;
           if (result && (result.host !== host || JSON.stringify(result.session) !== key))
             throw new Error("Different rule status");
-          set(scope, host, hostRuleOf(result));
+          const rule = hostRuleOf(result);
+          if (latest(rule)) set(scope, host, rule);
         })
         .catch(() => {
           if (!signal.aborted && latest()) set(scope, host, { state: "unconfirmed" });
@@ -199,22 +209,24 @@ export function useHostRules(open: boolean, scope: string, announce: (text: stri
     },
     [announce, byHost, enabled, root, scope, set],
   );
-  const mark = useCallback(
-    (host: string, rule: HostRule | null) => {
-      // A save's own outcome is newer than any read already in flight.
-      turn(host);
-      set(scope, host, rule);
-    },
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- `turn` only reads and bumps a ref.
-    [scope, set],
-  );
+  const unconfirmed = (host: string, requestId: string | undefined, ids: readonly string[]) => {
+    const matches = (rule?: HostRule | null) =>
+      !!rule?.decision &&
+      rule.decision.requestId === requestId &&
+      rule.decision.ids.join(" ") === ids.join(" ");
+    const current = turns.current.get(host);
+    if (current) current.confirm = matches;
+    // Focus may already have read the receipt while the save was in flight.
+    const known = Object.hasOwn(byHost, host) ? byHost[host] : null;
+    set(scope, host, known && matches(known) ? known : { state: "unconfirmed" });
+  };
   return {
     enabled,
     rules: enabled ? byHost : NO_RULES,
     reading: rules.reading,
     check: read,
     undo,
-    mark,
+    unconfirmed,
   };
 }
 
