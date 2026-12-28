@@ -223,6 +223,76 @@ restore or catch-up. A confirmed non-send needs fresh approval to try
 again. Copying, opening or recording a local edit proves no external
 effect. Manual handoff cannot prevent a person from posting twice.
 
+## Which measures would help?
+
+[Metrics study](https://github.com/schlessera/brain-kit/issues/6649).
+Keep one row per account and measure. Ask three questions.
+
+| Question | Smallest useful answer | What it cannot establish |
+| --- | --- | --- |
+| Who saw it? | Provider-reported reach where available. Otherwise label the proxy exactly, such as repository views or post impressions. | Impressions, views, opens and unique people are different units. Never total them across services. |
+| Is the audience growing? | Two comparable observations of the same stock, such as repository stars, and the net change where permitted. | A net increase hides losses. A star measures interest, without subscribing someone to updates. |
+| What worked? | Show the outcome per confirmed publication, such as recorded clicks. Show conversions only for an explicitly defined event with an authorized attribution source and window. | A click is no evidence of signup or causation. Unknown attribution stays unknown. |
+
+**Worked view, 2026-07-12.** Synthetic values for Odysseus. The owner
+has linked the launch note to an existing public release and recorded its
+announcement. Consider the following observations, assuming permission
+to display each separately.
+
+| Item | Evidence | Display |
+| --- | --- | --- |
+| Ithaca / Raft | [Stars][gstar] at two UTC midnights one day apart, 12 then 15 | 15 stars, up 3 since the previous observation |
+| Same repository | [Traffic][gmet] for two complete UTC days before launch day, 8 and 11 views. A second fetch repeats the 11. | 19 views over two days. Replace the matching daily bucket. Do not add two overlapping 14-day totals or sum daily unique visitors. |
+| Same repository, first day missing | Only 11 views known | 11 views on the second day. Two-day total unavailable, coverage 1 of 2. |
+| Launch newsletter | [Email analytics][bdanalytics] reports 4 unique link clicks. No attributed event data. | 4 recorded unique clicks. Signups unknown. |
+| Video log | [Analytics][ymet] authorization withdrawn | Unavailable. Remove the affected data. No zero, fallback comparison or combined channel score. |
+
+Key each observation by source, account, item or channel, metric
+definition and version, unit, period, timezone and granularity. Preserve
+retrieval time, rights and coverage. Replace a duplicate period only with
+a verified revision. Changing a definition breaks the series. Mark partial,
+stale or conflicting data and withhold the affected comparison. These
+[corpus trend principles](../decisions/stats-trends.md) transfer without
+assuming its particular windows or thresholds are suitable.
+
+### What can survive a rebuild?
+
+- **Authored history.** Keep original drafts, owner observations, links
+  and permitted results in Markdown. Store only facts whose retention,
+  indexing, export and Git history are allowed. A private repository does
+  not solve an erasure requirement.
+- **Provider data.** A transient view is safest by default. Where licensed,
+  a module cache could expire and delete by account and source, without
+  committing raw responses or personal audience lists. Do not persist
+  data if deletion cannot cover replicas, exports and restore. A missing
+  cache means refetch with authorization or report missing history.
+- **Operational records.** Keep grants, spend reservations and the minimal
+  allowed effect receipts under host control. Reindexing Markdown must
+  never mint an approval or replay a post. A module database as the only
+  copy of the owner's history would violate the
+  [file-first rule](../concepts.md).
+
+For example, [LinkedIn][lterms2] disallows storage by default, including
+transformed content, absent an applicable exception. [X][xpol] requires
+offline copies to track edits and deletions. Under [YouTube's policies][yterms],
+authorized analytics and statistics may outlast 30 days with continuing
+consent and 30-day authorization checks, including video availability.
+Deletion after in-client revocation is due as soon as possible within seven
+calendar days. Revocation via Google settings has a separate 30-day limit.
+Avoid derived measures absent applicable [additional rights][yderived].
+Keep YouTube figures separate and identify other data as non-YouTube.
+A stricter local choice is to forget them on disconnect.
+
+**Recommend a generated Markdown summary for retainable facts only.**
+The [finance example](../../packages/module-finance/README.md#generated-block)
+preserves surrounding prose. A deterministic CLI operation could compute
+the same rows and show short-lived results without writing them. CLI alone
+costs less but loses the narrative beside a decision. A dedicated screen
+could help filter many accounts or protect short-lived data, at the cost
+of new host UI. The [module renderer](../decisions/module-renderers.md)
+covers content only. Start with a table. Consider a chart only after there
+are comparable periods and a reason to see more than the last change.
+
 [xread]: https://docs.x.com/x-api/posts/lookup/introduction
 [xwrite]: https://docs.x.com/x-api/posts/create-post
 [xpost]: https://docs.x.com/x-api/posts/manage-tweets/introduction
