@@ -87,7 +87,15 @@ exceptions. Unmeasured means no saving is claimed.
 | Native worker fixtures with 60000/120000 ms sleep, shell hold loops | Hold until cancellation, not a mandatory full wait | Count actual child lifetime; assert termination/exit and retain independent native witnesses. |
 | `experiments/measurement-results.test.ts` | 1 ms byte-wise stdout chunk spacing and 10 ms post-write observation; 5000/500 ms child watchdogs | Experiment-only; watchdogs are maxima. No product-proof migration or measured saving. |
 | `experiments/turn-surface-stdout.test.ts` | 25 ms delayed SDK-facing reader; child emits a second frame after 150 ms | Real stdout completion/order; retain child transport and exit. 150 ms is fixture scheduling, a candidate for an explicit release barrier, not a timeout claim. |
-| `experiments/pi-schema-measurement.test.ts` | 60000 ms child-kill watchdog | Failure cap only; not a minute of mandatory waiting. Keyless harness only, no provider call. |
+| `experiments/pi-schema-measurement.test.ts` | 60000 ms child-kill watchdog | The offline fixture runs the real server and Pi worker with fictional responses. The watchdog stops a hung child. Successful cases wait for its exit. |
+
+The Pi schema watchdog in row 5 of the [operational basis](evidence/test-wait-operational-basis.json)
+was observed with the [historical controller](https://github.com/schlessera/brain-kit/blob/04a659593379a0c8da9c049fa649124d6fd54f70/scripts/measure-pi-schema.ts).
+That frozen observation predates the offline fixture
+(`createFixtureApp`, `experiments/fixtures/pi-schema-run.ts`). The
+[original protocol](https://github.com/schlessera/brain-kit/blob/6a01a87293978e14b230f47ca47872339abe528a/scripts/measure/pi-schema-protocol.md)
+and [archived results](https://github.com/schlessera/brain-kit/blob/48227b09076b350d70d9d20b8492ffcfb5b95771/scripts/measurements/pi-schema-2026-10-08/results.json)
+describe the historical provider runs. Offline cases measure no live provider.
 
 Other costs found in this census are not permission for a broad rewrite. Review
 the enclosing assertions and file a bounded task before changing another family.

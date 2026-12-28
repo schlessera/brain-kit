@@ -178,7 +178,7 @@ Non-test files that moved with them: `experiments/mechanical-hygiene-offline-sou
 `experiments/ui-server/helpers/triage-stub-providers.ts`, and the
 #137 transcript `experiments/fixtures/show-block-137-tool-calls.json` with its
 README. Eval freeze and review-packet manifests, `scripts/evals/candidate-extraction/prepare.ts`
-and `scripts/measure/pi-schema-runner.py` hash these files at their new paths; committed
+and [`scripts/measure/pi-schema-runner.py`](https://github.com/schlessera/brain-kit/blob/6a01a87293978e14b230f47ca47872339abe528a/scripts/measure/pi-schema-runner.py) hash these files at their new paths; committed
 measurement receipts keep the paths they recorded.
 
 ### Product tests with a measurement origin

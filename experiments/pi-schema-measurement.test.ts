@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { createPiSchemaReplay } from "../scripts/measure/pi-schema-replay.ts";
+import { watchdogMs } from "../scripts/test-deadlines";
 import {
   mkdtempSync,
   cpSync,
@@ -98,6 +98,36 @@ describe("Pi schema measurement admission", () => {
         ],
       };
       expect(() => validatePiSchemaRequest(body, "offline-model", parameters)).not.toThrow();
+      const roster = { role: "developer", type: "additional_tools", tools: body.tools };
+      const codex = { model: body.model, input: [roster, ...body.input] };
+      expect(() => validatePiSchemaRequest(codex, body.model, parameters)).not.toThrow();
+      expect(() =>
+        validatePiSchemaRequest(
+          { ...codex, input: [{ ...roster, role: "assistant" }, ...body.input] },
+          body.model,
+          parameters,
+        ),
+      ).toThrow("model/tools mismatch");
+      expect(() =>
+        validatePiSchemaRequest({ ...codex, tools: body.tools }, body.model, parameters),
+      ).toThrow("model/tools mismatch");
+      expect(() =>
+        validatePiSchemaRequest(
+          { ...codex, input: [...codex.input, roster] },
+          body.model,
+          parameters,
+        ),
+      ).toThrow("model/tools mismatch");
+      expect(() =>
+        validatePiSchemaRequest(
+          {
+            ...codex,
+            input: [{ ...roster, tools: [{ ...body.tools[0], parameters: {} }] }, ...body.input],
+          },
+          body.model,
+          parameters,
+        ),
+      ).toThrow("serialized show_block");
       expect(() =>
         validatePiSchemaRequest({ ...body, model: "other" }, "offline-model", parameters),
       ).toThrow();
@@ -334,18 +364,7 @@ for (const [form, mode] of [
     cpSync("packages/core/fixtures/corpus", brain, { recursive: true });
     for (const name of ["home", "pi", "receipts"]) mkdirSync(join(scratch, name));
     const child = Bun.spawn(
-      [
-        process.execPath,
-        "--preload",
-        resolve("scripts/measure/pi-schema-offline-preload.ts"),
-        "--preload",
-        resolve("scripts/measure/pi-schema-preload.ts"),
-        resolve("scripts/measure/measure-pi-schema.ts"),
-        "--brain",
-        brain,
-        "--out",
-        join(scratch, "result.json"),
-      ],
+      [process.execPath, resolve("experiments/fixtures/pi-schema-run.ts"), scratch],
       {
         cwd: process.cwd(),
         env: {
@@ -362,7 +381,7 @@ for (const [form, mode] of [
     );
     const stdout = new Response(child.stdout).text();
     const stderr = new Response(child.stderr).text();
-    const processDeadline = setTimeout(() => child.kill("SIGKILL"), 60_000);
+    const processDeadline = setTimeout(() => child.kill("SIGKILL"), watchdogMs(60_000));
     try {
       const status = await child.exited;
       const rawDiagnostic = existsSync(join(scratch, "receipts/physical-requests.json"))
@@ -594,138 +613,3 @@ for (const [form, mode] of [
     }
   }, 90_000);
 }
-
-test("replay prefix hashes, exact original context and real handler-result history are mandatory", () => {
-  const scratch = mkdtempSync(join(tmpdir(), "pi-schema-replay-"));
-  try {
-    const dir = join(scratch, "flat/receipts");
-    mkdirSync(dir, { recursive: true });
-    const block = {
-      block: {
-        kind: "comparison",
-        columns: [{ label: "Journal" }, { label: "Topic" }],
-        rows: [{ label: "Use", cells: ["Voyage events", "Distilled themes"] }],
-      },
-    };
-    const call = {
-      type: "function_call",
-      name: "show_block",
-      call_id: "call_odysseus",
-      arguments: JSON.stringify(block),
-    };
-    const request = {
-      model: "gpt-6.1-sol",
-      instructions: "Help Odysseus compare knowledge organization.",
-      input: [{ role: "user", content: [{ type: "input_text", text: PI_SCHEMA_PROMPT }] }],
-      tools: [
-        {
-          type: "function",
-          name: "show_block",
-          strict: null,
-          description: SHOW_BLOCK_DESCRIPTION,
-          parameters: toolInputJsonSchema(measurementSchema("flat")),
-        },
-      ],
-      prompt_cache_key: "fictional-original-session",
-    };
-    const original = {
-      sequence: 1,
-      form: "flat",
-      status: 200,
-      requestedModel: "gpt-6.1-sol",
-      route: "native-codex-subscription",
-      auth: {
-        bearerMatchesNativeAccess: true,
-        accountHeaderMatchesNativeClaim: true,
-        originator: "pi",
-      },
-      request,
-      wireSha256: "fictional-wire-hash",
-      encoding: "zstd",
-      headers: {},
-      error: "fictional old observer media-type rejection",
-    };
-    const raw = `data: ${JSON.stringify({ type: "response.completed", response: { model: "gpt-6.1-sol", status: "completed", output: [call], usage: { input_tokens: 120, output_tokens: 24, total_tokens: 144, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 0 } } } })}`;
-    const receiptBytes = JSON.stringify([original]);
-    writeFileSync(join(dir, "physical-requests.json"), receiptBytes);
-    writeFileSync(join(dir, "physical-1.error-body"), raw);
-    const hash = (bytes: string) => createHash("sha256").update(bytes).digest("hex");
-    const expected = { receiptSha256: hash(receiptBytes), rawSha256: hash(raw) };
-    expect(() =>
-      createPiSchemaReplay(
-        scratch,
-        { ...expected, rawSha256: "wrong" },
-        join(scratch, "wrong.log"),
-      ),
-    ).toThrow("prefix hash mismatch");
-    const fresh = () => createPiSchemaReplay(scratch, expected, join(scratch, "replay.jsonl"));
-    expect(() =>
-      fresh().beforeRequest({ ...request, instructions: "Changed semantic context" }, "newwire"),
-    ).toThrow("semantic context");
-    const replay = fresh();
-    const first = replay.beforeRequest(
-      { ...request, prompt_cache_key: "fictional-new-session" },
-      "newwire",
-    )!;
-    expect(first.provenance.kind).toBe("recovered-original-physical");
-    expect(first.provenance.unchangedRequestWire).toBe(false);
-    expect(first.provenance.sameServerSession).toBe(false);
-    expect(first.provenance.originalObserverError).toBe(original.error);
-    const continuation = {
-      ...request,
-      prompt_cache_key: "fictional-new-session",
-      input: [
-        ...request.input,
-        call,
-        { type: "function_call_output", call_id: call.call_id, output: JSON.stringify(block) },
-      ],
-    };
-    expect(() =>
-      replay.beforeRequest({ ...continuation, input: request.input }, "missinghistory"),
-    ).toThrow("original call");
-    expect(() =>
-      replay.beforeRequest(
-        {
-          ...continuation,
-          input: [
-            ...request.input,
-            { ...call, arguments: "{}" },
-            { type: "function_call_output", call_id: call.call_id, output: JSON.stringify(block) },
-          ],
-        },
-        "changedcall",
-      ),
-    ).toThrow("original call");
-    expect(() =>
-      replay.beforeRequest(
-        {
-          ...continuation,
-          input: [
-            ...request.input,
-            call,
-            { type: "function_call_output", call_id: call.call_id, output: "{}" },
-          ],
-        },
-        "changedresult",
-      ),
-    ).toThrow("original call");
-    expect(replay.beforeRequest(continuation, "continuedwire")).toBeNull();
-    expect(() => replay.beforeRequest(continuation, "fifthcontinuation")).toThrow(
-      "Continuation bound",
-    );
-    const rows = readFileSync(join(scratch, "replay.jsonl"), "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    expect(rows.filter((row) => row.event === "prefix-replayed-once")).toHaveLength(1);
-    expect(rows.filter((row) => row.event === "continuation-admitted")).toHaveLength(1);
-    expect(
-      rows.find((row) => row.event === "continuation-admitted").externalProviderDispatchAdmitted,
-    ).toBe(true);
-    expect(
-      rows.find((row) => row.event === "continuation-admitted").externalProviderDispatch,
-    ).toBeUndefined();
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
-});

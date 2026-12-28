@@ -3,7 +3,6 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { zstdDecompressSync } from "node:zlib";
-import { createPiSchemaReplay } from "./pi-schema-replay.ts";
 import { toolInputJsonSchema, SHOW_BLOCK_DESCRIPTION } from "@schlessera/brain-ui-sdk/server";
 import {
   measurementSchema,
@@ -105,9 +104,8 @@ export function validateTerminalUsage(usage: any) {
     throw new Error("Codex terminal usage is unknown.");
 }
 
-export const digest = (value: unknown) =>
-  createHash("sha256").update(JSON.stringify(value)).digest("hex");
-export interface PiSchemaReceipt {
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+interface PiSchemaReceipt {
   sequence: number;
   requestedModel: string;
   form: string;
@@ -130,17 +128,6 @@ export interface PiSchemaReceipt {
   functionCalls: unknown[];
   error: string | null;
   streamLifecycle?: Array<{ event: string; afterTerminal: boolean }>;
-  provenance?: {
-    kind: "recovered-original-physical";
-    originalReceiptSha256: string;
-    rawSha256: string;
-    originalObserverError: string | null;
-    localReplayWireSha256: string;
-    differingFields: string[];
-    unchangedRequestWire: boolean;
-    sameServerSession: boolean;
-    originalHeadersComplete: boolean;
-  };
 }
 
 export function validatePiSchemaRequest(
@@ -149,18 +136,33 @@ export function validatePiSchemaRequest(
   expectedParameters: Record<string, unknown>,
   expectedPrompt = PI_SCHEMA_PROMPT,
 ) {
+  type Tool = {
+    type?: unknown;
+    name?: unknown;
+    strict?: unknown;
+    description?: unknown;
+    parameters?: unknown;
+  };
   const request = body as {
     model?: unknown;
-    input?: Array<{ role?: unknown; content?: Array<{ type?: unknown; text?: unknown }> }>;
-    tools?: Array<{
+    input?: Array<{
       type?: unknown;
-      name?: unknown;
-      strict?: unknown;
-      description?: unknown;
-      parameters?: unknown;
+      role?: unknown;
+      content?: Array<{ type?: unknown; text?: unknown }>;
+      tools?: Tool[];
     }>;
+    tools?: Tool[];
   };
-  if (request?.model !== model || !Array.isArray(request.tools))
+  // Pi 1.8 serializes the Codex roster in an additional_tools input item.
+  // A second roster could override the schema we just checked.
+  const additions = request?.input?.filter((item) => item.type === "additional_tools") ?? [];
+  const roster = request?.tools ?? additions[0]?.tools;
+  if (
+    request?.model !== model ||
+    !Array.isArray(roster) ||
+    additions.some((item) => item.role !== "developer") ||
+    additions.length !== (request.tools === undefined ? 1 : 0)
+  )
     throw new Error("Exact request model/tools mismatch.");
   const users = request.input?.filter((row) => row.role === "user");
   if (
@@ -171,7 +173,7 @@ export function validatePiSchemaRequest(
     users[0]!.content![0]!.text !== expectedPrompt
   )
     throw new Error("Actual Codex input differs from the exact expected user-plus-host prompt.");
-  const tools = request.tools.filter((tool) => tool.name === "show_block");
+  const tools = roster.filter((tool) => tool.name === "show_block");
   if (
     tools.length !== 1 ||
     tools[0]!.type !== "function" ||
@@ -225,7 +227,7 @@ export function assertPiSchemaAcceptance(
   for (const receipt of receipts) validateTerminalUsage(receipt.usage);
 }
 
-export function installPiSchemaCapture(delegate: typeof fetch = globalThis.fetch.bind(globalThis)) {
+export function installPiSchemaCapture(delegate: typeof fetch): void {
   const credential = nativeCredential();
   const model = process.env.BRAIN_MEASURE_CODEX_MODEL;
   const form = process.env.BRAIN_MEASURE_PI_SCHEMA_FORM;
@@ -234,26 +236,12 @@ export function installPiSchemaCapture(delegate: typeof fetch = globalThis.fetch
     throw new Error("Missing bounded Codex capture configuration or ruled model.");
   mkdirSync(out, { recursive: true, mode: 0o700 });
   const receipts: PiSchemaReceipt[] = [];
-  const billingState =
-    process.env.BRAIN_MEASURE_PI_BILLING_STATE ?? join(out, "billing-state.json");
+  const billingState = join(out, "billing-state.json");
   const save = () =>
     writeFileSync(join(out, "physical-requests.json"), JSON.stringify(receipts, null, 2), {
       mode: 0o600,
     });
   const parameters = toolInputJsonSchema(measurementSchema(form));
-  const replayRoot = process.env.BRAIN_MEASURE_PI_REPLAY_ROOT;
-  if (replayRoot && form !== "flat")
-    throw new Error("Only original flat prefix can be rehydrated.");
-  const replay = replayRoot
-    ? createPiSchemaReplay(
-        replayRoot,
-        {
-          receiptSha256: process.env.BRAIN_MEASURE_PI_REPLAY_RECEIPT_SHA!,
-          rawSha256: process.env.BRAIN_MEASURE_PI_REPLAY_RAW_SHA!,
-        },
-        join(out, "replay-events.jsonl"),
-      )
-    : null;
   const capture = (async (
     input: Parameters<typeof fetch>[0],
     init?: Parameters<typeof fetch>[1],
@@ -292,7 +280,6 @@ export function installPiSchemaCapture(delegate: typeof fetch = globalThis.fetch
       throw new Error("Actual Codex subscription headers mismatch.");
     const { body, wireSha256, encoding } = decodePiRequest(init.body, headers);
     validatePiSchemaRequest(body, model, parameters, measurementPromptReceipt().effectivePrompt);
-    const prefix = replay?.beforeRequest(body, wireSha256);
     const receipt: PiSchemaReceipt = {
       sequence: receipts.length + 1,
       requestedModel: model,
@@ -312,13 +299,6 @@ export function installPiSchemaCapture(delegate: typeof fetch = globalThis.fetch
       functionCalls: [],
       error: null,
     };
-    if (prefix) {
-      receipt.request = prefix.original.request;
-      receipt.wireSha256 = prefix.original.wireSha256;
-      receipt.encoding = prefix.original.encoding;
-      receipt.auth = prefix.original.auth;
-      receipt.provenance = prefix.provenance;
-    }
     receipts.push(receipt);
     save();
     try {
@@ -326,8 +306,7 @@ export function installPiSchemaCapture(delegate: typeof fetch = globalThis.fetch
         AbortSignal.timeout(180_000),
         ...(init.signal ? [init.signal] : []),
       ]);
-      const response =
-        prefix?.response ?? (await delegate(input, { ...init, signal, redirect: "error" }));
+      const response = await delegate(input, { ...init, signal, redirect: "error" });
       receipt.status = response.status;
       for (const [name, value] of response.headers)
         if (
@@ -475,10 +454,4 @@ export function installPiSchemaCapture(delegate: typeof fetch = globalThis.fetch
     }
   }) as typeof fetch;
   globalThis.fetch = capture;
-  return {
-    receipts,
-    restore() {
-      globalThis.fetch = delegate;
-    },
-  };
 }
