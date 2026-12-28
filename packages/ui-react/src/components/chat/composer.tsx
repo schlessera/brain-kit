@@ -1,7 +1,8 @@
 import { noteTurnSend } from "../../ws-client/turn-clock.js";
 import { useStore } from "zustand";
 import { ConversationField } from "../voice/conversation-field.js";
-import { Button, Callout, InlineToast, VoiceNotice } from "@schlessera/brain-ui-kit";
+import { Button, Callout, InlineToast, photoCount, VoiceNotice } from "@schlessera/brain-ui-kit";
+import { lostNote } from "@schlessera/brain-ui-kit/internal";
 import { useBrainUiRoot, useRootStore } from "../../root-context.js";
 import {
   memo,
@@ -12,6 +13,8 @@ import {
   useLayoutEffect,
   useImperativeHandle,
   useReducer,
+  useCallback,
+  useSyncExternalStore,
   type Ref,
   type RefObject,
 } from "react";
@@ -151,13 +154,35 @@ import { LocalRecordingSheet } from "../voice/local-recording-sheet.js";
 import { CommandPalette } from "./command-palette.js";
 import { useLocalCapture, useLocalCaptureSupport } from "../../voice/use-local-capture.js";
 import { useVoiceStore } from "../../voice/voice-store.js";
-import { detectClientEnvironment } from "../../lib/client-environment.js";
+import {
+  cameraOffered,
+  detectClientEnvironment,
+  primeCameraAccess,
+} from "../../lib/client-environment.js";
 import { useFinePointer } from "../../hooks/use-fine-pointer.js";
 import { useChatCommands } from "./use-chat-commands.js";
 import { takeComposerTextAsAnswer } from "./ask-user-typed.js";
 import { trackPending, trackReady } from "../../lib/track-uploads.js";
 import { trackKey, tracksFor } from "../../lib/draft-tracks.js";
 import { filesFor } from "../../lib/draft-files.js";
+import {
+  cancelOpening,
+  holdSend,
+  photoSetOf,
+  photosFor,
+  photosHold,
+  showPhotos,
+  subscribePhotos,
+  takePhotos,
+  type PhotoSummary,
+} from "../../lib/draft-photos.js";
+import {
+  createOutgoing,
+  draftHold,
+  queuedHold,
+  type SendChoices,
+} from "../../lib/composer-send.js";
+import { lostPhotos, takeLostPhotos } from "../../lib/local-work.js";
 import {
   ensureFrame,
   frameOf,
@@ -166,14 +191,12 @@ import {
   placeFrames,
   subscribeFrames,
 } from "../../lib/image-frames.js";
-import { queuedBlocking, queuedPending } from "../../lib/attachment-queue.js";
-import { sendHold, type SendHoldDraft } from "../../lib/send-hold.js";
+import { queuedPending } from "../../lib/attachment-queue.js";
+import { sendHold } from "../../lib/send-hold.js";
 import {
   bindableFiles,
   draftFiles as draftFilesOf,
   draftSnapshots,
-  type ComposerDraft,
-  type ComposerSnapshot,
   type DraftFile,
 } from "../../stores/draft-state.js";
 import { insertSuggestion } from "../../lib/answer-suggestions.js";
@@ -222,6 +245,39 @@ const UNATTACHED_HINT = "Other version · not in a chat yet";
 const LazyRecordingsTray = eagerLazyChunk(() =>
   import("../voice/recordings-tray.js").then((m) => ({ default: m.RecordingsTray })),
 );
+
+// Capture mode: the camera, the processing and the uploads of photos (#6585).
+const LazyDraftPhotos = eagerLazyChunk(() =>
+  import("./draft-photos.js").then((m) => ({ default: m.DraftPhotos })),
+);
+
+/** The photos of the message in `draftId`. Taking one re-renders the composer only when its answer changes. */
+function usePhotos(draftId: string): PhotoSummary | undefined {
+  const root = useBrainUiRoot();
+  const read = () => photosFor(root, draftId)?.summary;
+  const photos = useSyncExternalStore(
+    useCallback((changed) => subscribePhotos(root, changed), [root]),
+    read,
+    read,
+  );
+  const key = photos?.key;
+  // Once its code is loaded, `DraftPhotos` stops the camera. Until then a tap on Camera waits here.
+  useEffect(() => {
+    if (key === undefined) return;
+    const left = () => void cancelOpening(root, key);
+    const hidden = () => {
+      if (document.visibilityState === "hidden") left();
+    };
+    document.addEventListener("visibilitychange", hidden);
+    window.addEventListener("pagehide", left);
+    return () => {
+      document.removeEventListener("visibilitychange", hidden);
+      window.removeEventListener("pagehide", left);
+      left();
+    };
+  }, [root, key]);
+  return photos;
+}
 
 function ConversationUnassignedGate({ onReview }: { onReview: () => void }) {
   const root = useBrainUiRoot();
@@ -306,6 +362,9 @@ export interface ComposerHandle {
 /** The mic control: the kit's own mic, or the caller-supplied mic inside the kit's mic slot. */
 const MIC = '[data-composer-mic]:is([role="button"], button), [data-composer-mic] [data-voice-mic]';
 
+/** The button that opens the attach menu. */
+const ATTACH = '[role="button"][aria-label^="Attach"]';
+
 /**
  * Memoized: its parent re-renders with the transcript, and its own props are
  * stable (#4750), so a frame reaches it only through what it selects.
@@ -376,6 +435,7 @@ export const Composer = memo(function Composer({
   const closedUploadsFor = (u: { draftId: string; sessionId: string | null }) =>
     u.draftId === draftId || (sessionId !== null && u.sessionId === sessionId);
   const closedUploads = useWorkRestore((s) => s.uploads?.find(closedUploadsFor)?.names ?? null);
+  const closedPhotos = useWorkRestore((s) => lostPhotos(s.photos, draftId, sessionId));
   useEffect(
     () =>
       root.localWork?.register(() => {
@@ -463,6 +523,22 @@ export const Composer = memo(function Composer({
   // Composer originals (#3155): offered only when the host keeps them.
   const fileLimits = useRootStore("drafts", (s) => s.fileLimits);
   const filesOn = fileLimits !== null;
+  // Many photos in a row (#6585): one photo set, which the host has to know.
+  const photosOn = fileLimits?.maxPhotoSetBytes !== undefined;
+  const photos = usePhotos(draftId);
+  const photoSet = useMemo(() => photoSetOf({ draftId, files: draftFiles }), [draftId, draftFiles]);
+  const photosTaken = photos?.count || photoSet?.photoSet?.count || 0;
+  useEffect(() => {
+    if (photosOn && photoSet) showPhotos(root, draftId, sessionId);
+  }, [root, photosOn, photoSet, draftId, sessionId]);
+  const [captureOffered, setCaptureOffered] = useState(cameraOffered);
+  /** Each tap on Camera loads its code again if that failed. */
+  const [cameraTaps, setCameraTaps] = useState(0);
+  /** The photos whose camera waited when its code failed: Retry opens it, the connection's return does not. */
+  const cameraFailed = useRef<number>(undefined);
+  // A photo set is sent from the host's snapshot of its message, which can't hold an
+  // older draft's inline images or staged tracks. One picture goes with them.
+  const photosFit = photosOn && attachments.length === 0 && tracks.length === 0;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [, updateFileView] = useReducer((n: number) => n + 1, 0);
   const fileEntry = filesFor(root, trackKey(sessionId, trackOwner), sessionId);
@@ -513,7 +589,10 @@ export const Composer = memo(function Composer({
     const before = lastStoredIds.current;
     lastStoredIds.current = ids;
     if (!before) return;
-    const added = draftFiles.filter((f) => !before.has(f.file.fileId) && f.lineage === draftId);
+    // A photo set's item tells of its photos itself.
+    const added = draftFiles.filter(
+      (f) => !before.has(f.file.fileId) && f.lineage === draftId && !f.file.photoSet,
+    );
     if (added.length)
       setFileAnnouncement(
         `${added.map((f) => f.file.incomingName || f.file.name).join(", ")} uploaded.`,
@@ -963,15 +1042,18 @@ export const Composer = memo(function Composer({
     // gets its inline frame once the host has stored it as one. Legacy inline
     // images of a saved draft still count toward the envelope.
     if (filesOn) {
+      // A photo set is one of the files, and its size has a limit of its own.
+      const others = heldFiles.filter((f) => !f.file.photoSet);
+      const sets = heldFiles.length - others.length || (photos?.count ? 1 : 0);
       setAttachErrors(
         fileQueue.add(
           incoming,
           target,
           {
-            count: attachmentsOf(target).length + heldFiles.length,
+            count: attachmentsOf(target).length + others.length + sets,
             bytes:
               attachmentsOf(target).reduce((sum, image) => sum + image.bytes, 0) +
-              heldFiles.reduce((sum, f) => sum + f.file.bytes, 0),
+              others.reduce((sum, f) => sum + f.file.bytes, 0),
           },
           fileLimits,
         ),
@@ -1060,6 +1142,23 @@ export const Composer = memo(function Composer({
     e.target.value = "";
   }
 
+  /** Camera: many photos in a row, or the phone's camera app where that can't work. */
+  function onCamera() {
+    setAttachMenuOpen(false);
+    if (!photosFit || !cameraOffered()) {
+      cameraInputRef.current?.click();
+      return;
+    }
+    const files = attachments.length + queuedFiles.length + draftFiles.length;
+    const maxFiles = fileLimits?.maxFiles ?? SHARE_MAX_FILES;
+    if (!photosTaken && files >= maxFiles) {
+      setAttachErrors([`Up to ${maxFiles} files per message. Remove one to take photos.`]);
+      return;
+    }
+    setCameraTaps((n) => n + 1);
+    takePhotos(root, draftId, sessionId);
+  }
+
   const draftIdRef = useRef(draftId);
   draftIdRef.current = draftId;
 
@@ -1079,7 +1178,8 @@ export const Composer = memo(function Composer({
       attachments.length > 0 ||
       currentTracks.length > 0 ||
       currentQueued.length > 0 ||
-      draftFilesOf(currentDraft).length > 0;
+      draftFilesOf(currentDraft).length > 0 ||
+      photosTaken > 0;
     if (
       (!text && !hasAttachments) ||
       wsStatus !== "connected" ||
@@ -1104,12 +1204,14 @@ export const Composer = memo(function Composer({
         failed: currentTracks.some((track) => track.state === "failed"),
         pending: currentTracks.some(trackPending),
       },
-      queued: queuedHold(),
-      draft: draftHold(currentDraft),
+      queued: queuedHold(root, draftId, sessionId),
+      photos: photosHold(root, draftId),
+      draft: draftHold(root, currentDraft),
       answer: answersQuestion(text, hasAttachments),
     });
     if (hold.kind === "pending") {
       heldSendOrigin.current = { draftId, at: sentAt };
+      photosFor(root, draftId)?.capture?.prepare();
       setHeldSend(true);
       return;
     }
@@ -1293,32 +1395,15 @@ export const Composer = memo(function Composer({
   }
 
   /**
-   * Send on a host that keeps snapshots (rev 5 §1–§2). The snapshot binds
-   * the stored originals at once and owns the uploads still running; it is
-   * `held` while any runs, else `dispatched`. Nothing is sent before the
-   * host acknowledges the save that creates it: that save is the slot's
-   * reservation, and a full chat refuses it with nothing sent.
+   * Send on a host that keeps snapshots (rev 5 §1–§2): one outgoing snapshot (`createOutgoing`), at
+   * once, or as soon as the message's photos allow it.
    */
-  /**
-   * A Send's snapshot the host has not acknowledged yet, a Send again replacement among them, or a
-   * delete of the draft still out: the next message waits, whichever path would send it (#4567).
-   */
-  function waitsForLastMessage(d: ComposerDraft): boolean {
-    return (
-      root.stores.drafts.getState().deletingDrafts[d.draftId] === true ||
-      draftSnapshots(d).some((x) => !d.host?.snapshots?.some((h) => h.snapshotId === x.snapshotId))
-    );
-  }
-
   function submitSnapshot(text: string, hasAttachments: boolean, sentAt: number) {
-    const store = root.stores.drafts.getState();
     if (outgoingFull) {
       setEffortNotice("");
       setFullNotice((n) => n + 1);
       return;
     }
-    const own = fileQueue.files.filter((item) => !item.snapshotId);
-    const current = store.drafts[draftId];
     // One snapshot is created at a time (#4567): text typed while the last
     // one's save is out stays here until the host has it, then sends.
     // Whatever the last save's answer, a second snapshot never goes out beside it (#4567).
@@ -1326,8 +1411,9 @@ export const Composer = memo(function Composer({
     const hold = sendHold({
       path: "snapshot",
       tracks: { failed: false, pending: false },
-      queued: queuedHold(),
-      draft: draftHold(current),
+      queued: queuedHold(root, draftId, sessionId),
+      photos: photosHold(root, draftId),
+      draft: draftHold(root, root.stores.drafts.getState().drafts[draftId]),
       answer: answersQuestion(text, hasAttachments),
     });
     if (hold.kind === "blocked") {
@@ -1349,78 +1435,37 @@ export const Composer = memo(function Composer({
       endReview();
       return;
     }
-    if (text) setLastPrompt(text);
-    const requestId = crypto.randomUUID();
-    noteTurnSend(root.stores, requestId, sentAt);
-    const pending = own.filter(queuedPending);
-    const files = current ? bindableFiles(current) : [];
-    const message: Extract<ClientMessage, { type: "chat_message" }> = {
-      type: "chat_message",
-      text,
-      ...(sessionId ? { sessionId } : {}),
-      ...(sessionProfile.profileDraftId ? { profileDraftId: sessionProfile.profileDraftId } : {}),
-      requestId,
-      ...(selectedEffort !== undefined ? { thinkingLevel: selectedEffort } : {}),
-      providerId:
-        sessionId || !providers.some((p) => p.id === selectedProviderId)
-          ? undefined
-          : selectedProviderId,
-      client: detectClientEnvironment(),
+    const choices: SendChoices = {
+      at: sentAt,
       source: dictated ? "voice-dictate" : "typed",
+      ...(sessionProfile.profileDraftId ? { profileDraftId: sessionProfile.profileDraftId } : {}),
+      ...(selectedEffort !== undefined ? { thinkingLevel: selectedEffort } : {}),
+      ...(!sessionId && providers.some((p) => p.id === selectedProviderId)
+        ? { providerId: selectedProviderId! }
+        : {}),
     };
-    const snapshot: ComposerSnapshot = {
-      snapshotId: crypto.randomUUID(),
-      requestId,
-      text,
-      files: files.map((f) => ({ fileId: f.file.fileId, file: f.file })),
-      state: pending.length > 0 ? "held" : "dispatched",
-      createdAt: null,
-      message,
-      ...(pending.length > 0
-        ? { uploads: pending.map((item) => item.id) }
-        : { dispatch: "due" as const }),
+    const sent = ({ requestId, text: said }: { requestId: string; text: string }) => {
+      setPendingSend({ requestId, key: sessionId, effort });
+      if (said) setLastPrompt(said);
+      // A send that waited may go out while another draft is on screen: that one's review is not over.
+      if (!onScreen()) return;
+      endReview();
+      setAttachErrors([]);
+      setEffortNotice("");
     };
-    if (pending.length > 0)
-      fileQueue.assign(
-        pending.map((item) => item.id),
-        snapshot.snapshotId,
-      );
-    store.createSnapshot(draftId, sessionId, snapshot, readInput());
-    setPendingSend({ requestId, key: sessionId, effort });
-    endReview();
-    setAttachErrors([]);
-    setEffortNotice("");
-  }
-
-  /** The composer's own queued files, for `sendHold`: those not yet bound to a snapshot. */
-  function queuedHold() {
-    const queued = fileQueue.files.filter((item) => !item.snapshotId);
-    return { blocking: queued.some(queuedBlocking), pending: queued.some(queuedPending) };
-  }
-
-  /**
-   * A draft's facts for `sendHold` (#3155, #4829). Required uploads and the
-   * save that binds their originals hold it; a file the host refused, a
-   * failed upload or one carried from another draft id blocks it until
-   * retried or removed. Unread PDF or text contents never hold it.
-   */
-  function draftHold(d: ComposerDraft | undefined): SendHoldDraft | null {
-    if (!d) return null;
-    return {
-      foreignFiles: draftFilesOf(d).some((f) => f.lineage !== d.draftId),
-      hasFiles: draftFilesOf(d).length > 0,
-      refusedThisEdit: d.failure?.kind === "refused" && d.failure.edit === d.edit,
-      saveFailed: !!d.failure && d.failure.kind !== "unsaved" && d.failure.kind !== "refused",
-      conflict: !!d.conflict,
-      acknowledged: d.host !== null && d.host.edit === d.edit,
-      framesReady: () =>
-        framesFor(
-          root,
-          bindableFiles(d).map((f) => f.file),
-          d.attachments,
-        ) !== null,
-      waitsForLastMessage: waitsForLastMessage(d),
-    };
+    const onScreen = () => root.stores.drafts.getState().resolveId(draftId) === draftIdRef.current;
+    if (hold.kind === "pending") {
+      setEffortNotice("");
+      holdSend(root, draftId, sessionId, {
+        choices,
+        sent,
+        refused: (sentence) => {
+          if (onScreen()) setEffortNotice(sentence);
+        },
+      });
+      return;
+    }
+    sent(createOutgoing(root, draftId, sessionId, choices));
   }
 
   /** Whether the text alone answers a waiting question; a dry run of `takeComposerTextAsAnswer`, which submits nothing here. */
@@ -1447,10 +1492,12 @@ export const Composer = memo(function Composer({
         failed: tracks.some((track) => track.state === "failed"),
         pending: tracks.some(trackPending),
       },
-      queued: queuedHold(),
-      draft: draftHold(root.stores.drafts.getState().drafts[draftIdRef.current]),
+      queued: queuedHold(root, draftIdRef.current, sessionId),
+      photos: photosHold(root, draftIdRef.current, true),
+      draft: draftHold(root, root.stores.drafts.getState().drafts[draftIdRef.current]),
       answer: false,
     });
+    if (hold.kind === "pending") photosFor(root, draftIdRef.current)?.capture?.prepare();
     if (hold.kind === "blocked") {
       setHeldSend(false);
       setEffortNotice(hold.sentence);
@@ -1459,12 +1506,25 @@ export const Composer = memo(function Composer({
       submitHeldDraft.current();
     }
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- re-evaluate held send only when readiness signals change; `queuedHold` and `root` reflect those same signals.
-  }, [heldSend, tracks, queuedFiles, draftClean, draftFailure, draftFiles, wsStatus, frameVersion]);
+  }, [
+    heldSend,
+    tracks,
+    queuedFiles,
+    photos,
+    draftClean,
+    draftFailure,
+    draftFiles,
+    wsStatus,
+    frameVersion,
+  ]);
 
   /** What a held send waits for, in the hint row. */
   function heldHint(): string {
     const files = tracks.filter(trackPending).length + queuedFiles.filter(queuedPending).length;
     if (files > 0) return `sends when ${files} file${files === 1 ? " finishes" : "s finish"}`;
+    if (photos?.waiting)
+      return `sends when ${photoCount(photos.waiting)} ${photos.waiting === 1 ? "is" : "are"} stored`;
+    if (photos && photos.send !== "ready") return "sends when the overview of its photos is ready";
     if ([...framePlacement.values()].includes("pending"))
       return "sends when its image previews are ready";
     return "sends when the draft with its files is saved";
@@ -1664,7 +1724,8 @@ export const Composer = memo(function Composer({
     attachments.length > 0 ||
     tracks.length > 0 ||
     queuedFiles.length > 0 ||
-    draftFiles.length > 0,
+    draftFiles.length > 0 ||
+    photosTaken > 0,
   );
   // A send while a session is running is a follow-up (not blocked by streaming).
   const canSend =
@@ -1895,7 +1956,7 @@ export const Composer = memo(function Composer({
             hint={
               localPhase === "recording"
                 ? "Recording on this device"
-                : heldSend
+                : heldSend || photos?.held
                   ? heldHint()
                   : localSaveFailed
                     ? LOCAL_SAVE_FAILED
@@ -1958,7 +2019,8 @@ export const Composer = memo(function Composer({
               filesOn
                 ? {
                     queued: queuedFiles,
-                    stored: draftFiles.map((f) => {
+                    stored: draftFiles.flatMap((f) => {
+                      if (f.file === photoSet) return [];
                       const frame = frameOf(root, f.file);
                       const placement =
                         f.lineage === draftId && isFramedImage(f.file)
@@ -1996,15 +2058,26 @@ export const Composer = memo(function Composer({
               <DraftIndicator
                 draftId={draftId}
                 queued={queuedFiles}
+                photosWaiting={photos?.waiting ?? 0}
+                photosFailed={photos?.send === "failed"}
                 online={browserOnline && wsStatus === "connected"}
               />
             }
-            uploadNotice={closedUploads?.length ? uploadNoticeCopy(closedUploads) : undefined}
-            onDismissUploadNotice={() =>
-              root.localWork?.restore.setState((s) => ({
-                uploads: (s.uploads ?? []).filter((u) => !closedUploadsFor(u)),
-              }))
+            uploadNotice={
+              closedUploads?.length
+                ? uploadNoticeCopy(closedUploads)
+                : // With a photo set, its item says so.
+                  closedPhotos && !photoSet && !photos
+                  ? lostNote(closedPhotos)
+                  : undefined
             }
+            onDismissUploadNotice={() => {
+              if (closedUploads?.length)
+                root.localWork?.restore.setState((s) => ({
+                  uploads: (s.uploads ?? []).filter((u) => !closedUploadsFor(u)),
+                }));
+              else takeLostPhotos(root.localWork, draftId, sessionId);
+            }}
             attachErrors={attachErrors}
             provider={
               showProviderPicker
@@ -2056,7 +2129,10 @@ export const Composer = memo(function Composer({
             }}
             onStop={handleCancel}
             onMic={micMode === "pending" ? undefined : handleMicTap}
-            onAttachToggle={() => setAttachMenuOpen((v) => !v)}
+            onAttachToggle={() => {
+              setAttachMenuOpen((v) => !v);
+              if (photosOn) void primeCameraAccess().then(() => setCaptureOffered(cameraOffered()));
+            }}
             onPickLibrary={() => {
               setAttachMenuOpen(false);
               libraryInputRef.current?.click();
@@ -2073,10 +2149,38 @@ export const Composer = memo(function Composer({
                   }
                 : undefined
             }
-            onPickCamera={() => {
-              setAttachMenuOpen(false);
-              cameraInputRef.current?.click();
-            }}
+            onPickCamera={onCamera}
+            cameraSubtitle={
+              !photosFit || !captureOffered
+                ? undefined
+                : photosTaken
+                  ? `Add to your ${photoCount(photosTaken)}`
+                  : "Take one or more photos"
+            }
+            photos={
+              photosOn && photos ? (
+                <LazyChunkBoundary
+                  label="photo-capture"
+                  message="Couldn’t load the camera. Retry when back online."
+                  resetKeys={[wsStatus === "connected", cameraTaps]}
+                  onError={() => {
+                    if (cancelOpening(root, photos.key)) cameraFailed.current = photos.key;
+                  }}
+                  onRetry={() => {
+                    if (cameraFailed.current === photos.key) takePhotos(root, draftId, sessionId);
+                  }}
+                >
+                  <LazyDraftPhotos
+                    key={photos.key}
+                    draftId={draftId}
+                    sessionId={sessionId}
+                    field={() => frameRef.current?.querySelector("textarea") ?? null}
+                    attach={() => frameRef.current?.querySelector<HTMLElement>(ATTACH) ?? null}
+                    onFailed={(sentence) => setAttachErrors([sentence])}
+                  />
+                </LazyChunkBoundary>
+              ) : undefined
+            }
             onPasteFiles={(files) => void addFiles(files)}
             onRecall={handleRecall}
             onEscape={() => setPaletteDismissed(true)}

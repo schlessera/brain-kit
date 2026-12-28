@@ -154,6 +154,10 @@ export interface ComposerViewProps {
   onAttachToggle: () => void;
   onPickLibrary: () => void;
   onPickCamera: () => void;
+  /** What Camera does here; a single photo with the phone's camera app when left out. */
+  cameraSubtitle?: string;
+  /** The message's photos (#6585): their item, with the capture screen and the review. */
+  photos?: ReactNode;
   onPickTracks?: () => void;
   /**
    * The unrestricted Files source (additive; #3155). Present when the host
@@ -262,10 +266,10 @@ export const ComposerView = memo(function ComposerView({
       {!desktopFiles && (
         <ListRow
           variant="group"
-          icon="attach"
+          icon="camera"
           iconTone="amber"
           title="Camera"
-          subtitle="Take a photo now"
+          subtitle={p.cameraSubtitle ?? "Take a photo now"}
           onClick={p.onPickCamera}
         />
       )}
@@ -412,6 +416,7 @@ export const ComposerView = memo(function ComposerView({
           {p.fileAnnouncement ?? ""}
         </div>
       )}
+      {p.photos}
       {fileCount > 0 && files && (
         <div className="mb-2 grid gap-2" data-file-chips="">
           {files.queued.map((item, i) => (

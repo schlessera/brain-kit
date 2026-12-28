@@ -44,6 +44,44 @@ Cached offline recording is limited. Server history, transcription and agent
 execution require a connection; an installable shell does not make the whole
 system work offline.
 
+### Take many photos in one go
+
+On a phone, open the attach menu next to the message field and choose
+**Camera**. The camera opens inside the interface, so you can photograph a
+storeroom shelf by shelf without leaving the message:
+
+1. Press the shutter for each photo. You don't have to wait for the last one.
+   Photos get smaller on the phone and are uploaded while you go on.
+2. Tap the newest photo to look through what you have. **Delete** removes the
+   one on screen. Every photo keeps its number, so deleting photo 7 leaves a
+   gap and photo 8 stays photo 8.
+3. Press **Finish**, or close the camera. The photos are one item in your
+   message, for example `29 photos`. Write what you want to know, such as
+   "Which amphorae have no label?", and send it.
+
+The agent gets an overview of all photos and opens single ones by number, so
+you can both say "photo 12" and mean the same picture.
+
+- **Not sent yet.** Tap the item to look through the photos, or choose
+  **Take more** or **Camera** to continue at the next number. On a wide screen
+  you can look through the photos and delete some, but not take more. A message
+  holds one set of photos, which counts as one of its ten attachments and has
+  room for 150 MB, usually more than 150 photos. When a set is full, the
+  shutter stops and every photo you took is kept.
+- **No connection.** Photos wait on the phone and are uploaded when the
+  connection is back. Until then the count says `waiting for connection`.
+  "Stored" always means that the host has the photo.
+- **Closing the page.** Stored photos are part of the draft and are there after
+  a reload. A photo that was still waiting is lost, and the message names it so
+  you can take it again.
+- **When the camera is on.** Only while the camera screen is open. It stops when
+  you finish, close it, lock or sign out, or switch to another app or tab. The
+  microphone is never used.
+- **No camera access.** If the browser blocks the camera, finds none, or the
+  host can't keep photo sets, your phone's own camera app takes the photos
+  instead. To allow it later, change the camera permission for the site in the
+  browser's settings. Browsers give access only to pages served over HTTPS.
+
 ## Where to try it, and what is available today
 
 The [website demo](https://schlessera.github.io/brain-kit/#demo) uses the real
