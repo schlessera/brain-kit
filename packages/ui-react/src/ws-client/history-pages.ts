@@ -21,16 +21,27 @@ interface Read {
 
 // One selected chat on one socket. Keep unfinished pages out of the store,
 // including out of restoration, pending cards and turn reconciliation.
-export function createHistoryPages(root: BrainUiServices, socket: () => BrainUiClient | null) {
+export function createHistoryPages(
+  root: BrainUiServices,
+  socket: () => BrainUiClient | null,
+  progress: (sessionId: string) => void,
+) {
   const { chat } = root.stores;
   let active: Read | undefined;
   let legacy: ServerSessionHistory | undefined;
 
-  function mark(sessionId: string, base: Range, status: Range["status"]) {
+  function mark(
+    sessionId: string,
+    base: Range,
+    status: Range["status"],
+    partial?: Range["progress"],
+  ) {
     const { buffers } = chat.getState();
     const buffer = buffers[sessionId];
     if (buffer?.historyPage !== base) return;
-    const historyPage = { ...base, status };
+    const historyPage = { ...base, status, progress: partial };
+    // Update the identity guard before synchronous store subscribers run.
+    if (active?.base === base) active.base = historyPage;
     chat.setState({ buffers: { ...buffers, [sessionId]: { ...buffer, historyPage } } });
     return historyPage;
   }
@@ -162,7 +173,19 @@ export function createHistoryPages(root: BrainUiServices, socket: () => BrainUiC
     }
     if (first) first.messages.push(...msg.messages);
     else read.first = { ...msg, messages: [...msg.messages] };
-    if (msg.chunkIndex + msg.messages.length !== end) return;
+    if (msg.chunkIndex + msg.messages.length !== end) {
+      // The deadline bounds silence. Only a verified, nonempty contiguous
+      // chunk buys more time. Keep the staged transcript private until done.
+      clearTimeout(read.timer);
+      read.timer = setTimeout(() => cancel(true), RESTORE_DEADLINE_MS);
+      if (base)
+        mark(read.sessionId, base, "loading", {
+          received: read.first!.messages.length,
+          total: end - startIndex,
+        });
+      else progress(read.sessionId);
+      return;
+    }
     active = undefined;
     clearTimeout(read.timer);
     deliver(read.first!);

@@ -11,7 +11,7 @@
  *   repeats (their ids, so React keeps their nodes, and their times), and a
  *   live answer it continues stays live until the host's status ends it.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test, vi } from "bun:test";
 import { resolveObjectURL } from "node:buffer";
 import { PROTOCOL_REV, PROTOCOL_REV_CLIENT_ECHO } from "@schlessera/brain-ui-sdk/protocol";
 import { shrinkForReplication, HISTORY_CHUNK_BYTES } from "../../ui-server/src/ws/shrink.js";
@@ -57,6 +57,7 @@ afterEach(() => {
   try {
     for (const root of roots.splice(0)) root.dispose();
   } finally {
+    vi.useRealTimers();
     if (realSocket) Object.defineProperty(globalThis, "WebSocket", realSocket);
     else delete (globalThis as { WebSocket?: unknown }).WebSocket;
   }
@@ -2976,4 +2977,74 @@ test("a failed older read can be retried without accepting the first response", 
   expect(buffer(root).messages).toHaveLength(100);
   socket.deliver({ ...part, pageId: resumeFrame(socket).pageId });
   expect(buffer(root).messages).toHaveLength(200);
+});
+
+test("a slow replacement stays live on contiguous chunks and publishes atomically", () => {
+  vi.useFakeTimers();
+  const { root, socket, earlier, page } = openTail();
+  earlier();
+  const pageId = resumeFrame(socket).pageId;
+  for (let at = 0; at < 300; at += 50) {
+    vi.advanceTimersByTime(4_000);
+    expect(buffer(root).messages).toHaveLength(100);
+    socket.deliver({
+      ...page,
+      pageId,
+      startIndex: 0,
+      hasMore: false,
+      chunkIndex: at,
+      append: at > 0,
+      messages: voyage.slice(at, at + 50),
+    });
+  }
+  expect(buffer(root).messages).toHaveLength(300);
+  expect(buffer(root).historyPage).toBeUndefined();
+});
+
+test("only accepted chunks renew the page deadline and advance its visible count", () => {
+  vi.useFakeTimers();
+  const { root, socket, earlier, page } = openTail();
+  earlier();
+  const part = {
+    ...page,
+    pageId: resumeFrame(socket).pageId,
+    mode: "prepend",
+    startIndex: 100,
+    chunkIndex: 100,
+    messages: voyage.slice(100, 140),
+  };
+  vi.advanceTimersByTime(15_000);
+  socket.deliver(part);
+  expect(buffer(root).historyPage?.progress).toEqual({ received: 40, total: 100 });
+  vi.advanceTimersByTime(19_999);
+  socket.deliver({ ...part, pageId: page.pageId });
+  expect(buffer(root).historyPage?.status).toBe("loading");
+  vi.advanceTimersByTime(1);
+  expect(buffer(root).historyPage?.status).toBe("failed");
+  expect(buffer(root).historyPage?.progress).toBeUndefined();
+  expect(buffer(root).messages).toHaveLength(100);
+});
+
+test("the cold restoration deadline also follows verified page progress", () => {
+  vi.useFakeTimers();
+  const { root, socket } = pagedSession();
+  const pageId = resumeFrame(socket).pageId;
+  for (let at = 200; at < 300; at += 20) {
+    vi.advanceTimersByTime(5_000);
+    socket.deliver({
+      type: "session_history",
+      sessionId: "s1",
+      pageId,
+      mode: "replace",
+      totalMessages: 300,
+      startIndex: 200,
+      chunkIndex: at,
+      append: at > 200,
+      hasMore: true,
+      rangeDigest: "a".repeat(64),
+      messages: voyage.slice(at, at + 20),
+    });
+  }
+  expect(root.stores.chat.getState().restoreFailures.s1).toBeUndefined();
+  expect(buffer(root).messages).toHaveLength(100);
 });

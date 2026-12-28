@@ -2019,6 +2019,12 @@ export function ChatPage() {
                                 }}
                               />
                             )}
+                            {historyPage?.progress && (
+                              <p role="status" className="w-full text-center text-sm">
+                                Received {historyPage.progress.received} of{" "}
+                                {historyPage.progress.total} messages
+                              </p>
+                            )}
                           </div>
                         )}
                         <TranscriptReadingScope onRead={beginReading} returnFocus={readingFallback}>

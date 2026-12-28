@@ -105,8 +105,8 @@ export function createWebSocketClient(root: BrainUiServices) {
     return sent;
   }
 
-  const pages = createHistoryPages(root, lease.client);
   const restoration = createRestorationDriver(root, { send, disposed: () => disposed });
+  const pages = createHistoryPages(root, lease.client, restoration.progress);
   const outbound = createOutbound(root, {
     socket: lease.client,
     resumeHistory: pages.resume,

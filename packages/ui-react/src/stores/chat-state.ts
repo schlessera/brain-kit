@@ -500,6 +500,7 @@ export interface SessionChat {
     startIndex: number;
     totalMessages: number;
     rangeDigest: string;
+    progress?: { received: number; total: number };
     status?: "loading" | "failed";
   };
   /** Turn-scoped receipts may precede the first assistant frame. Never persisted in browser storage. */
