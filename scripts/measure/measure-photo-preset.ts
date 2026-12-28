@@ -19,16 +19,15 @@
 //   bun scripts/measure/measure-photo-preset.ts
 //
 // It uses Playwright's Chromium, or the one PUPPETEER_EXECUTABLE_PATH names.
-import { resolve } from "node:path";
-import { chromium, type Page } from "playwright";
 import type { PhotoPreset } from "../../packages/ui-react/src/lib/photo-reduce.ts";
-import type { Measure, Reading } from "./photo-preset/page.ts";
+import { asker, head, openMeasurement, row, smallestRead } from "./photo-preset/browser.ts";
+import type { Measure } from "./photo-preset/page.ts";
+import type { Reading } from "./photo-preset/read.ts";
 import { SCENE_COUNT } from "./photo-preset/scenes.ts";
 
 const EDGES = [1568, 2048, 2576];
 const QUALITIES = [0.75, 0.85];
 const SHARPENING = { off: 0, light: 0.5, medium: 1 };
-const READABLE = 0.95;
 const TIMED_RUNS = 5;
 
 const presets = EDGES.flatMap((maxEdge) =>
@@ -39,73 +38,19 @@ const presets = EDGES.flatMap((maxEdge) =>
 const named = ({ maxEdge, quality, sharpen }: PhotoPreset) =>
   `${maxEdge} | ${quality} | ${Object.entries(SHARPENING).find(([, amount]) => amount === sharpen)![0]}`;
 
-/** The smallest size that is read, with every larger one. */
-function smallestRead(readings: readonly Reading[]): number {
-  let smallest = Infinity;
-  for (const { size, read, of } of readings) {
-    if (read / of < READABLE) break;
-    smallest = size;
-  }
-  return smallest;
-}
 const share = (readings: readonly Reading[]) =>
   (100 * readings.reduce((sum, { read }) => sum + read, 0)) /
   readings.reduce((sum, { of }) => sum + of, 0);
 const cell = (readings: readonly Reading[]) =>
   `${smallestRead(readings)} px (${share(readings).toFixed(1)} %)`;
 const kilobytes = (bytes: number) => `${Math.round(bytes / 1000)} kB`;
-const row = (cells: readonly string[]) => console.log(`| ${cells.join(" | ")} |`);
-const head = (cells: readonly string[]) => {
-  row(cells);
-  row(cells.map(() => "---"));
-};
-
-const root = resolve(import.meta.dir, "../..");
-const built = await Bun.build({
-  entrypoints: [resolve(import.meta.dir, "photo-preset/page.ts")],
-  target: "browser",
-  conditions: ["bun"],
-});
-if (!built.success) throw new AggregateError(built.logs, "the measurement page did not build");
-const script = await built.outputs[0]!.text();
-const font = (name: string) => Bun.file(`${root}/packages/geo/assets/IBMPlexSans-${name}.ttf`);
-const server = Bun.serve({
-  hostname: "127.0.0.1",
-  port: 0,
-  routes: {
-    "/": new Response('<!doctype html><script type="module" src="/page.js"></script>', {
-      headers: { "content-type": "text/html" },
-    }),
-    "/page.js": new Response(script, { headers: { "content-type": "text/javascript" } }),
-    "/400.ttf": () => new Response(font("Regular")),
-    "/500.ttf": () => new Response(font("Medium")),
-  },
-});
-const browser = await chromium.launch({
-  headless: true,
-  executablePath: process.env.PUPPETEER_EXECUTABLE_PATH,
-  args: ["--no-sandbox", "--disable-dev-shm-usage"],
-});
-
-type Call = { [K in keyof Measure]: [K, Parameters<Measure[K]>[0]] }[keyof Measure];
-const ask = <K extends keyof Measure>(page: Page, name: K, argument: Parameters<Measure[K]>[0]) =>
-  page.evaluate(
-    ([method, value]) =>
-      (globalThis as unknown as { measure: Record<string, (value: unknown) => unknown> }).measure[
-        method
-      ]!(value),
-    [name, argument] as Call,
-  ) as ReturnType<Measure[K]>;
+const { newPage, close } = await openMeasurement("photo-preset/page.ts");
+const ask = asker<Measure>();
 
 try {
   const scenes = await Promise.all(
     Array.from({ length: SCENE_COUNT }, async (_, index) => {
-      const page = await browser.newPage();
-      await page.goto(server.url.href);
-      await page.evaluate(async () => {
-        for (const weight of ["400", "500"])
-          document.fonts.add(await new FontFace("Plex", `url(/${weight}.ttf)`, { weight }).load());
-      });
+      const page = await newPage();
       const original = await ask(page, "load", index);
       const results = [];
       for (const preset of presets) results.push(await ask(page, "reduce", preset));
@@ -174,6 +119,5 @@ try {
   console.log(`\nDetails per photo: ${scenes.map((s) => s.original.details).join(", ")}.`);
   console.log(`Chosen: ${JSON.stringify(chosen.preset)}`);
 } finally {
-  await browser.close();
-  await server.stop(true);
+  await close();
 }

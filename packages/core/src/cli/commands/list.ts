@@ -1,7 +1,6 @@
-import type { SearchOptions } from "../../lib/types.js";
-import { filterSearch } from "../../lib/search-engine.js";
 import {
   DEFAULT_LIST_LIMIT,
+  listDocuments,
   listLimitSchema,
   MAX_LIST_LIMIT,
   pageDocuments,
@@ -58,12 +57,13 @@ export const listCommand: CoreCommand = {
     // without a value runs no query.
     const limit = parseListLimit(flags.limit);
     const status = stringFlag(flags, "status");
-    const opts: SearchOptions = {
+    const opts = {
       type: stringFlag(flags, "type"),
       tag: stringFlag(flags, "tag"),
       status,
       relevance: stringFlag(flags, "relevance"),
-      includeArchived: status === "archived" || flags["include-archived"] === true,
+      // Keep the flag distinct from status so cursors read the same on every surface.
+      includeArchived: flags["include-archived"] === true,
       limit,
     };
     const pathPrefix = stringFlag(flags, "path-prefix");
@@ -88,13 +88,7 @@ export const listCommand: CoreCommand = {
           page = pageDocuments(
             { db, root: cli.brain.root },
             {
-              type: opts.type,
-              tag: opts.tag,
-              status: opts.status,
-              relevance: opts.relevance,
-              // As a filter of its own, so a cursor reads the same on every surface.
-              includeArchived: flags["include-archived"] === true,
-              limit,
+              ...opts,
               pathPrefix,
               cursor,
               overview: flags.overview === true,
@@ -134,7 +128,7 @@ export const listCommand: CoreCommand = {
         return;
       }
 
-      const results = filterSearch(db, opts);
+      const { documents: results } = listDocuments(db, { ...opts, full: true });
 
       emit(cli.json, results, () => {
         if (results.length === 0) {

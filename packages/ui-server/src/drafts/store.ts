@@ -359,6 +359,8 @@ export const DRAFT_WRITE_METHODS = [
   "reservePhoto",
   "commitPhoto",
   "deletePhoto",
+  "replaceSheet",
+  "commitSheet",
   "finishPhotoSet",
   "reopenPhotoSet",
 ] as const;

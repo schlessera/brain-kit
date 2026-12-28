@@ -49,7 +49,7 @@ export interface AttachmentRow {
   photo_set?: PhotoSetRow;
 }
 
-/** What `photo_sets` and `photo_set_photos` say about one set. */
+/** What the `photo_set*` tables say about one set. */
 interface PhotoSetRow {
   state: PhotoSetState;
   session_id: string | null;
@@ -57,6 +57,9 @@ interface PhotoSetRow {
   count: number;
   /** The highest number ever used, a deleted photo's included. */
   last_number: number;
+  /** Contact sheets stored now, and the most photos on one of them (#6584). */
+  sheets: number;
+  photos_per_sheet: number;
 }
 
 /** What the upload route hands over once the bytes are published. */
@@ -104,6 +107,14 @@ export function toAttachmentFile(row: AttachmentRow): AttachmentFile {
         count: row.photo_set.count,
         bytes: row.bytes,
         lastNumber: row.photo_set.last_number,
+        ...(row.photo_set.sheets
+          ? {
+              sheets: {
+                count: row.photo_set.sheets,
+                photosPerSheet: row.photo_set.photos_per_sheet,
+              },
+            }
+          : {}),
       },
     };
   }
@@ -139,7 +150,9 @@ export function readAttachment(db: Database, fileId: string): AttachmentRow | nu
       .query(
         `SELECT state, session_id,
           (SELECT COUNT(*) FROM photo_set_photos p WHERE p.file_id = s.file_id AND p.deleted = 0) AS count,
-          (SELECT COALESCE(MAX(number), 0) FROM photo_set_photos p WHERE p.file_id = s.file_id) AS last_number
+          (SELECT COALESCE(MAX(number), 0) FROM photo_set_photos p WHERE p.file_id = s.file_id) AS last_number,
+          (SELECT COUNT(*) FROM photo_set_sheets c WHERE c.file_id = s.file_id) AS sheets,
+          (SELECT COALESCE(MAX(json_array_length(photos)), 0) FROM photo_set_sheets c WHERE c.file_id = s.file_id) AS photos_per_sheet
          FROM photo_sets s WHERE file_id = ?`,
       )
       .get(fileId) as PhotoSetRow;
@@ -384,7 +397,12 @@ export function forgetDeleted(db: Database, fileIds: readonly string[]): void {
         .run(id).changes > 0;
     db.query("DELETE FROM attachment_receipts WHERE file_id = ?").run(id);
     if (gone)
-      for (const table of ["attachment_reads", "photo_sets", "photo_set_photos"])
+      for (const table of [
+        "attachment_reads",
+        "photo_sets",
+        "photo_set_photos",
+        "photo_set_sheets",
+      ])
         db.query(`DELETE FROM ${table} WHERE file_id = ?`).run(id);
   }
 }

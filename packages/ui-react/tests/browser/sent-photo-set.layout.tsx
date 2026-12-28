@@ -118,11 +118,11 @@ function client(answer: () => Answer) {
     asked,
     draw,
     /** The host's record of the message arrives: a reload, or another device. */
-    replay(files: AttachmentFile[], pictures: number) {
+    replay(files: AttachmentFile[], sheets: number, images?: number) {
       root.connection.handleServerMessage({
         type: "session_history",
         sessionId: SESSION,
-        messages: [recorded(files, pictures)],
+        messages: [recorded(files, sheets, images)],
       });
       draw();
     },
@@ -236,9 +236,14 @@ describe("the row", () => {
     send(sender, files, 4);
     expect(document.querySelectorAll('img[alt="Attached image"]')).toHaveLength(1);
     sender.close();
-    client(() => photoList(files[1]!, range(1, 37))).replay(files, 5);
+    const reader = client(() => photoList(files[1]!, range(1, 37)));
+    reader.replay(files, 3, 1);
     expect(document.body.textContent).toContain("1 image");
-    expect(document.body.textContent).not.toContain("5 images");
+    expect(document.body.textContent).not.toContain("4 images");
+    // The set took all four pictures of the message, so the image went without one (#6584).
+    reader.replay(files, 4);
+    expect(document.body.textContent).toContain("37 photos");
+    expect(document.body.textContent).not.toContain("1 image");
   });
 
   test("one photo is the same row without edges", async () => {

@@ -279,6 +279,8 @@ import type {
   PhotoSetPhoto,
   PhotoSetPhotoResponse,
   PhotoSetPhotosResponse,
+  PhotoSetSheet,
+  PhotoSetSheetResponse,
   PhotoSetResponse,
   SessionRecovery,
   SessionRecoveryResult,
@@ -374,6 +376,11 @@ function exceedsDepth(value: unknown, max: number): boolean {
 
 // --- Client → Server frames ---
 
+/** The number of a photo set's photo or contact sheet (#6581, #6584). */
+const photoNumber = /* @__PURE__ */ lazySchema(() =>
+  z.number().int().min(1).max(PHOTO_SET_MAX_NUMBER),
+);
+
 const chatImageAttachmentSchema = /* @__PURE__ */ lazySchema(() =>
   z
     .looseObject({
@@ -393,6 +400,8 @@ const chatImageAttachmentSchema = /* @__PURE__ */ lazySchema(() =>
         .string()
         .regex(/^[a-f0-9-]{36}$/)
         .optional(),
+      photo: photoNumber.optional(),
+      sheet: photoNumber.optional(),
     })
     .refine((a) => decodedBase64Bytes(a.data) <= MAX_IMAGE_BYTES, {
       message: `image exceeds ${MAX_IMAGE_BYTES} decoded bytes`,
@@ -2420,10 +2429,6 @@ export const draftSaveResponseSchema = /* @__PURE__ */ lazySchema(() =>
 
 // --- Photo-set HTTP responses (#6581) ---
 
-const photoNumber = /* @__PURE__ */ lazySchema(() =>
-  z.number().int().min(1).max(PHOTO_SET_MAX_NUMBER),
-);
-
 export const photoSetPhotoSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     number: photoNumber,
@@ -2450,10 +2455,27 @@ export const photoSetPhotoResponseSchema = /* @__PURE__ */ lazySchema(() =>
   photoSetResponseSchema.extend({ photo: photoSetPhotoSchema }),
 ) satisfies z.ZodType<PhotoSetPhotoResponse>;
 
+export const photoSetSheetSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    number: photoNumber,
+    name: z.string().min(1).max(120),
+    bytes: byteCount,
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+    photos: z.array(photoNumber).min(1).max(PHOTO_SET_MAX_NUMBER),
+  }),
+) satisfies z.ZodType<PhotoSetSheet>;
+
+export const photoSetSheetResponseSchema = /* @__PURE__ */ lazySchema(() =>
+  photoSetResponseSchema.extend({ sheet: photoSetSheetSchema }),
+) satisfies z.ZodType<PhotoSetSheetResponse>;
+
 export const photoSetPhotosResponseSchema = /* @__PURE__ */ lazySchema(() =>
   photoSetResponseSchema.extend({
     photos: z.array(photoSetPhotoSchema).max(PHOTO_SET_MAX_NUMBER),
     deleted: z.array(photoNumber).max(PHOTO_SET_MAX_NUMBER),
+    sheets: z.array(photoSetSheetSchema).max(PHOTO_SET_MAX_NUMBER),
   }),
 ) satisfies z.ZodType<PhotoSetPhotosResponse>;
 

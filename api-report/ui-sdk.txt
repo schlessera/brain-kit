@@ -362,8 +362,11 @@ export "." (./src/index.ts)
   OUTPUT_SPEEDS
   type OutputSpeed
   PHOTO_SETS_CAPABILITY
+  PHOTO_SET_INLINE_PHOTOS
   PHOTO_SET_MAX_BYTES
   PHOTO_SET_MAX_NUMBER
+  PHOTO_SHEET_MAX_BYTES
+  PHOTO_SHEET_MAX_EDGE
   PILL_LABEL_MAX_CHARS
   PROFILE_UNAVAILABLE_REASONS
   PROTOCOL_REV
@@ -378,6 +381,8 @@ export "." (./src/index.ts)
   type PhotoSetPhotoResponse
   type PhotoSetPhotosResponse
   type PhotoSetResponse
+  type PhotoSetSheet
+  type PhotoSetSheetResponse
   type PhotoSetSpace
   type PhotoSetState
   type PhotoSetSummary
@@ -1364,8 +1369,11 @@ export "./client" (./src/client/index.ts)
   OUTPUT_SPEEDS
   type OutputSpeed
   PHOTO_SETS_CAPABILITY
+  PHOTO_SET_INLINE_PHOTOS
   PHOTO_SET_MAX_BYTES
   PHOTO_SET_MAX_NUMBER
+  PHOTO_SHEET_MAX_BYTES
+  PHOTO_SHEET_MAX_EDGE
   PILL_LABEL_MAX_CHARS
   POLICY_CHANGE_REVIEW_SCHEMA
   PROFILE_UNAVAILABLE_REASONS
@@ -1384,6 +1392,8 @@ export "./client" (./src/client/index.ts)
   type PhotoSetPhotoResponse
   type PhotoSetPhotosResponse
   type PhotoSetResponse
+  type PhotoSetSheet
+  type PhotoSetSheetResponse
   type PhotoSetSpace
   type PhotoSetState
   type PhotoSetSummary
@@ -2482,8 +2492,11 @@ export "./protocol" (./src/protocol.ts)
   OUTPUT_SPEEDS
   type OutputSpeed
   PHOTO_SETS_CAPABILITY
+  PHOTO_SET_INLINE_PHOTOS
   PHOTO_SET_MAX_BYTES
   PHOTO_SET_MAX_NUMBER
+  PHOTO_SHEET_MAX_BYTES
+  PHOTO_SHEET_MAX_EDGE
   PILL_LABEL_MAX_CHARS
   PROFILE_UNAVAILABLE_REASONS
   PROTOCOL_REV
@@ -2498,6 +2511,8 @@ export "./protocol" (./src/protocol.ts)
   type PhotoSetPhotoResponse
   type PhotoSetPhotosResponse
   type PhotoSetResponse
+  type PhotoSetSheet
+  type PhotoSetSheetResponse
   type PhotoSetSpace
   type PhotoSetState
   type PhotoSetSummary
@@ -2933,6 +2948,8 @@ export "./schemas" (./src/schemas.ts)
   photoSetPhotoSchema
   photoSetPhotosResponseSchema
   photoSetResponseSchema
+  photoSetSheetResponseSchema
+  photoSetSheetSchema
   photoSetSummarySchema
   queueAddRequestSchema
   queueAddResultSchema
@@ -3839,8 +3856,11 @@ export "./server" (./src/server/index.ts)
   OUTPUT_SPEEDS
   type OutputSpeed
   PHOTO_SETS_CAPABILITY
+  PHOTO_SET_INLINE_PHOTOS
   PHOTO_SET_MAX_BYTES
   PHOTO_SET_MAX_NUMBER
+  PHOTO_SHEET_MAX_BYTES
+  PHOTO_SHEET_MAX_EDGE
   PILL_LABEL_MAX_CHARS
   POLICY_CHANGE_REVIEW_SCHEMA
   PROFILE_UNAVAILABLE_REASONS
@@ -3861,6 +3881,8 @@ export "./server" (./src/server/index.ts)
   type PhotoSetPhotoResponse
   type PhotoSetPhotosResponse
   type PhotoSetResponse
+  type PhotoSetSheet
+  type PhotoSetSheetResponse
   type PhotoSetSpace
   type PhotoSetState
   type PhotoSetSummary
@@ -9405,6 +9427,8 @@ signatures (every public export and the types it is made of)
         data: string;
         mediaType: (typeof ALLOWED_IMAGE_MEDIA_TYPES)[number];
         fileId?: string;
+        photo?: number;
+        sheet?: number;
     }
   ChatSession (packages/ui-sdk/src/protocol.ts)
     export interface ChatSession {
@@ -18258,10 +18282,16 @@ signatures (every public export and the types it is made of)
     }
   PHOTO_SETS_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const PHOTO_SETS_CAPABILITY: "photoSets";
+  PHOTO_SET_INLINE_PHOTOS (packages/ui-sdk/src/protocol.ts)
+    const PHOTO_SET_INLINE_PHOTOS: 4;
   PHOTO_SET_MAX_BYTES (packages/ui-sdk/src/protocol.ts)
     const PHOTO_SET_MAX_BYTES: 150000000;
   PHOTO_SET_MAX_NUMBER (packages/ui-sdk/src/protocol.ts)
     const PHOTO_SET_MAX_NUMBER: 9999;
+  PHOTO_SHEET_MAX_BYTES (packages/ui-sdk/src/protocol.ts)
+    const PHOTO_SHEET_MAX_BYTES: number;
+  PHOTO_SHEET_MAX_EDGE (packages/ui-sdk/src/protocol.ts)
+    const PHOTO_SHEET_MAX_EDGE: 1568;
   PILL_LABEL_MAX_CHARS (packages/ui-sdk/src/protocol.ts)
     const PILL_LABEL_MAX_CHARS: 32;
   POLICY_CHANGE_REVIEW_SCHEMA (packages/ui-sdk/src/tool-contracts/policy.ts)
@@ -18377,7 +18407,7 @@ signatures (every public export and the types it is made of)
         sessionId: string | null;
     }
   PhotoSetErrorCode (packages/ui-sdk/src/protocol.ts)
-    export type PhotoSetErrorCode = "PHOTO_SET_FULL" | "PHOTO_SET_CLOSED" | "PHOTO_SET_EMPTY" | "PHOTO_SET_OPEN" | "PHOTO_NUMBER_TAKEN" | "PHOTO_DELETED" | "PHOTO_NOT_FOUND";
+    export type PhotoSetErrorCode = "PHOTO_SET_FULL" | "PHOTO_SET_CLOSED" | "PHOTO_SET_EMPTY" | "PHOTO_SET_OPEN" | "PHOTO_NUMBER_TAKEN" | "PHOTO_DELETED" | "PHOTO_NOT_FOUND" | "PHOTO_SHEET_STALE" | "PHOTO_SHEET_NOT_FOUND";
   PhotoSetErrorResponse (packages/ui-sdk/src/protocol.ts)
     export type PhotoSetErrorResponse = {
         error: "PHOTO_SET_FULL";
@@ -18406,6 +18436,14 @@ signatures (every public export and the types it is made of)
         error: "PHOTO_NOT_FOUND";
         message: string;
         number: number;
+    } | {
+        error: "PHOTO_SHEET_STALE";
+        message: string;
+        number: number;
+    } | {
+        error: "PHOTO_SHEET_NOT_FOUND";
+        message: string;
+        number: number;
     };
   PhotoSetPhoto (packages/ui-sdk/src/protocol.ts)
     export interface PhotoSetPhoto {
@@ -18425,12 +18463,27 @@ signatures (every public export and the types it is made of)
     export interface PhotoSetPhotosResponse extends PhotoSetResponse {
         photos: PhotoSetPhoto[];
         deleted: number[];
+        sheets: PhotoSetSheet[];
     }
   PhotoSetResponse (packages/ui-sdk/src/protocol.ts)
     export interface PhotoSetResponse {
         file: AttachmentFile;
         draft: DraftRef | null;
         space: PhotoSetSpace | null;
+    }
+  PhotoSetSheet (packages/ui-sdk/src/protocol.ts)
+    export interface PhotoSetSheet {
+        number: number;
+        name: string;
+        bytes: number;
+        sha256: string;
+        width: number;
+        height: number;
+        photos: number[];
+    }
+  PhotoSetSheetResponse (packages/ui-sdk/src/protocol.ts)
+    export interface PhotoSetSheetResponse extends PhotoSetResponse {
+        sheet: PhotoSetSheet;
     }
   PhotoSetSpace (packages/ui-sdk/src/protocol.ts)
     export interface PhotoSetSpace {
@@ -18445,6 +18498,15 @@ signatures (every public export and the types it is made of)
         count: number;
         bytes: number;
         lastNumber: number;
+        sheets?: {
+            count: number;
+            photosPerSheet: number;
+        };
+        missing?: string;
+        inline?: {
+            photos: number[];
+            sheets: number[];
+        };
     }
   PlaceFrame (packages/ui-sdk/src/places.ts)
     export interface PlaceFrame {
@@ -23657,6 +23719,10 @@ signatures (every public export and the types it is made of)
     const photoSetPhotosResponseSchema: z.ZodType<PhotoSetPhotosResponse>;
   photoSetResponseSchema (packages/ui-sdk/src/schemas.ts)
     const photoSetResponseSchema: z.ZodType<PhotoSetResponse>;
+  photoSetSheetResponseSchema (packages/ui-sdk/src/schemas.ts)
+    const photoSetSheetResponseSchema: z.ZodType<PhotoSetSheetResponse>;
+  photoSetSheetSchema (packages/ui-sdk/src/schemas.ts)
+    const photoSetSheetSchema: z.ZodType<PhotoSetSheet>;
   photoSetSummarySchema (packages/ui-sdk/src/track-schemas.ts)
     const photoSetSummarySchema: z.ZodType<import("./protocol.js").PhotoSetSummary>;
   planPlaces (packages/ui-sdk/src/places.ts)

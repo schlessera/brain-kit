@@ -65,6 +65,8 @@ row's real mounting check. They do not establish mounting by themselves.
 | `GET /api/attachments/:setId/photos/:number` | `mounted supported handler: GET /api/attachments/:setId/photos/:number` | X |
 | `PUT /api/attachments/:setId/photos/:number` | `mounted supported handler: PUT /api/attachments/:setId/photos/:number` | X |
 | `DELETE /api/attachments/:setId/photos/:number` | `mounted supported handler: DELETE /api/attachments/:setId/photos/:number` | X |
+| `GET /api/attachments/:setId/sheets/:number` | `mounted supported handler: GET /api/attachments/:setId/sheets/:number` | X |
+| `PUT /api/attachments/:setId/sheets/:number` | `mounted supported handler: PUT /api/attachments/:setId/sheets/:number` | X |
 | `POST /api/attachments/:setId/finish` | `mounted supported handler: POST /api/attachments/:setId/finish` | X |
 | `POST /api/attachments/:setId/reopen` | `mounted supported handler: POST /api/attachments/:setId/reopen` | X |
 | `POST /api/auth/login` | `mounted supported handler: POST /api/auth/login` | A, P, Z |

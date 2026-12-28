@@ -29,6 +29,7 @@ import type {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { FOLLOW_UP_EDIT_HOLD_MS, type FollowUpPosition } from "@schlessera/brain-ui-sdk/protocol";
 import type { TurnRecorder } from "../activity/recorder.js";
+import { pictureCount } from "../attachments/context.js";
 
 const authorizationContextBrand: unique symbol = Symbol("AuthorizationContext");
 
@@ -215,12 +216,13 @@ export function heldUntil(entry: QueuedFollowUp | undefined, now: number): numbe
  */
 export function followUpView(entry: QueuedFollowUp, queued: boolean): QueuedFollowUpView {
   const text = boundFollowUpText(entry.text);
+  const pictures = pictureCount(entry.attachments);
   return {
     id: entry.followUpId ?? "",
     ...(entry.requestId ? { requestId: entry.requestId } : {}),
     text,
     ...(text !== entry.text ? { textTruncated: true } : {}),
-    ...(entry.attachments.length ? { attachmentCount: entry.attachments.length } : {}),
+    ...(pictures ? { attachmentCount: pictures } : {}),
     ...((entry.files?.length ?? 0) + (entry.attachmentFiles?.length ?? 0)
       ? { fileCount: (entry.files?.length ?? 0) + (entry.attachmentFiles?.length ?? 0) }
       : {}),
