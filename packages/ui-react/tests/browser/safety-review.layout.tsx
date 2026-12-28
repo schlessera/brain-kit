@@ -2387,6 +2387,57 @@ for (const width of [390, 1280])
   });
 
 for (const width of [390, 1280])
+  test(`${width}: a mark on a cleared input keeps the whole 100-input review acceptable`, async () => {
+    const mark = await markedHosts(width, 101, true);
+    const safety = ui!.stores.safety;
+    const { records, projection } = safety.getState();
+    const input = records.isle_0;
+    if (input?.kind !== "occurrence" || !projection?.session)
+      throw new Error("Missing marked input");
+    const cleared: SafetyRecord = {
+      kind: "safe_decision",
+      id: "verdict_isle_0",
+      sequence: "102",
+      observedAt: input.observedAt,
+      turnId: input.turnId,
+      bindingId: input.bindingId,
+      occurrenceId: input.id,
+      detailPruned: false,
+      session: projection.session,
+      requestId: "req_isle",
+      principalId: "odysseus",
+      verdict: "safe",
+      channel: "owner_history",
+    };
+    flushSync(() =>
+      safety.setState({
+        records: Object.fromEntries(
+          [...Object.values(records), cleared].map((r) => [
+            r.id,
+            r.kind === "occurrence" ? { ...r, exposure: "finalized" as const } : r,
+          ]),
+        ),
+        projection: { ...projection, unresolvedCount: 100 },
+      }),
+    );
+    await userEvent.click(mark);
+    const selected = () =>
+      detail()?.querySelector<HTMLElement>("[data-occurrence][data-highlighted]");
+    await expect.poll(() => selected() === document.activeElement).toBe(true);
+    expect(selected()!.dataset.occurrence).toBe("accepted");
+    expect(
+      detail()!.querySelectorAll('[data-occurrence="review"]').length,
+      "ALL_NAMED_REVIEWS_DRAWN",
+    ).toBe(100);
+    expect(detail()!.querySelectorAll("[data-occurrence]")).toHaveLength(101);
+    expect(enabled(action("Accept 100"))).toBe(true);
+    const rect = selected()!.getBoundingClientRect();
+    const bounds = panel()!.getBoundingClientRect();
+    expect(rect.top).toBeGreaterThanOrEqual(Math.max(0, bounds.top) - 1);
+    expect(rect.bottom).toBeLessThanOrEqual(Math.min(innerHeight, bounds.bottom) + 1);
+  });
+
+for (const width of [390, 1280])
   test(
     `${width}: focus recovers the receipt after a lost Save rule reply`,
     { timeout: watchdogMs(20000) },

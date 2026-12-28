@@ -4519,6 +4519,204 @@ for (const action of ["host", "group", "rule"] as const) {
   });
 }
 
+/** One host's or turn's newest inputs, already cleared, ahead of `waiting` to review. */
+function clearedAndWaiting(
+  action: "host" | "group" | "rule",
+  cleared: number,
+  waiting: number,
+  rest: Record<string, SafetyRecord> = {},
+) {
+  const one = (id: string, observedAt: number) =>
+    action === "group" ? occurrence(id, { observedAt }) : fromHost(id, HARBOR, { observedAt });
+  const done = Array.from({ length: cleared }, (_, i) => `sail_${i}`);
+  const ids = Array.from({ length: waiting }, (_, i) => `island_${i}`);
+  const records: Record<string, SafetyRecord> = { ...rest };
+  done.forEach((id, i) => {
+    records[id] = one(id, at + 10_000 - i);
+    records[`v_${id}`] = verdict(id);
+  });
+  ids.forEach((id, i) => {
+    records[id] = one(id, at + 5000 - i);
+  });
+  evidence({
+    records,
+    projection: { unresolvedCount: waiting },
+    hostReview: true,
+    hostFutureRules: true,
+    groupKinds: ["source_turn"],
+  });
+  return { records, done, ids };
+}
+const drawnAs = (p: ReturnType<typeof mount>, state: string) =>
+  p.occurrences().filter((s) => s === state).length;
+
+for (const action of ["host", "group", "rule"] as const) {
+  for (const marked of [1, 3]) {
+    test(`${marked} cleared marked inputs leave the whole 100-input ${action} review drawn`, async () => {
+      // Two more cleared inputs, unmarked, stay behind "Show more".
+      const { done, ids } = clearedAndWaiting(action, marked + 2, 100);
+      const p = mount();
+      act(() => control.openAt(done.slice(2)));
+      expect(drawnAs(p, "review"), "ALL_NAMED_REVIEWS_DRAWN").toBe(100);
+      expect(p.occurrences(), "ONLY_THE_MARKS_ON_TOP").toHaveLength(100 + marked);
+      expect(p.qa("[data-occurrence][data-highlighted]").length).toBe(marked);
+      expect(document.activeElement === p.q("[data-occurrence][data-highlighted]")).toBe(true);
+      expect(p.q("[data-more-inputs]")?.textContent).toContain("2 left");
+      p.press(p.action(action === "rule" ? "Always allow…" : "Accept 100"));
+      await flush();
+      await flush();
+      const path = action === "rule" ? "/future/host/prepare" : `/${action}/prepare`;
+      const prepared = requests.filter((request) => request.path.endsWith(path));
+      expect(prepared).toHaveLength(1);
+      expect(prepared[0]!.body).toMatchObject({ occurrenceIds: ids });
+    });
+  }
+
+  test(`a cleared mark never widens a ${action} review past the 100-input ceiling`, async () => {
+    const { done } = clearedAndWaiting(action, 1, 101);
+    const p = mount();
+    act(() => control.openAt(done));
+    await flush();
+    expect(p.occurrences(), "STILL_ONE_PAGE").toHaveLength(100);
+    expect(p.qa("[data-occurrence][data-highlighted]").length).toBe(1);
+    expect(p.action("Accept 99") === null).toBe(true);
+    expect(p.action("Accept 100") === null).toBe(true);
+    p.press(p.q("[data-more-inputs]"));
+    expect(drawnAs(p, "review")).toBe(101);
+    expect(p.action("Accept 101") === null, "THE_HOST_CEILING_HOLDS").toBe(true);
+    if (action !== "rule") return;
+    p.press(p.action("Always allow…"));
+    await flush();
+    await flush();
+    const prepared = requests.filter(({ path }) => path.endsWith("/future/host/prepare"));
+    expect(prepared[0]!.body).toMatchObject({ occurrenceIds: [] });
+  });
+}
+
+test("a page of cleared marks does not hide the one input left to review", async () => {
+  const { done, ids } = clearedAndWaiting("host", 150, 1);
+  const p = mount();
+  act(() => control.openAt(done));
+  expect(drawnAs(p, "review"), "THE_REVIEW_IS_DRAWN").toBe(1);
+  expect(p.occurrences()).toHaveLength(101);
+  p.press(p.action("Accept"));
+  await flush();
+  await flush();
+  const prepared = requests.filter(({ path }) => path.endsWith("/host/prepare"));
+  expect(prepared[0]!.body).toMatchObject({ occurrenceIds: ids });
+});
+
+test("marks still arriving or never delivered leave the whole review drawn", async () => {
+  const rest = {
+    late: fromHost("late", HARBOR, { observedAt: at + 1, exposure: "open" }),
+    lost: fromHost("lost", HARBOR, { observedAt: at, exposure: "interrupted_unknown" }),
+  };
+  const { done, ids } = clearedAndWaiting("host", 1, 100, rest);
+  const p = mount();
+  act(() => control.openAt(["late", "lost", ...done]));
+  expect(p.occurrences()).toHaveLength(103);
+  expect(p.qa("[data-occurrence][data-highlighted]").length).toBe(3);
+  expect(drawnAs(p, "arriving")).toBe(1);
+  p.press(p.action("Accept 100"));
+  await flush();
+  await flush();
+  const prepared = requests.filter(({ path }) => path.endsWith("/host/prepare"));
+  expect(prepared[0]!.body, "ONLY_THE_REVIEWS_NAMED").toMatchObject({ occurrenceIds: ids });
+});
+
+test("the drawn page holds still while a marked review of 100 is accepted", async () => {
+  const { records, done, ids } = clearedAndWaiting("host", 2, 100);
+  let release!: () => void;
+  holdCommit = new Promise((resolve) => {
+    release = resolve;
+  });
+  commitLost = true;
+  const p = mount();
+  act(() => control.openAt(done.slice(1)));
+  expect(p.occurrences()).toHaveLength(101);
+  p.press(p.action("Accept 100"));
+  await flush();
+  await flush();
+  expect(p.occurrences(), "PENDING").toHaveLength(101);
+  release();
+  await flush();
+  await flush();
+  expect(drawnAs(p, "unknown"), "REPLY_LOST").toBe(100);
+  expect(p.occurrences()).toHaveLength(101);
+  // The live verdicts settle every input, and the result is still unknown here.
+  const decided = Object.fromEntries(ids.map((id) => [`v_${id}`, verdict(id, "req_harbor")]));
+  act(() =>
+    root.stores.safety.setState({
+      records: { ...records, ...decided },
+      projection: projection({ unresolvedCount: 0, earliestUnresolvedId: null }),
+    }),
+  );
+  act(() => control.openAt(done.slice(1)));
+  await flush();
+  expect(drawnAs(p, "unknown"), "EVERY_UNKNOWN_RESULT_DRAWN").toBe(100);
+  expect(p.occurrences()).toHaveLength(101);
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+});
+
+test("marks add no rows to an overview page full of unsettled results", async () => {
+  const { records } = clearedAndWaiting("host", 0, 20);
+  commitLost = true;
+  const p = mount();
+  p.open();
+  p.openRow(HARBOR);
+  p.press(p.action("Accept 20"));
+  await flush();
+  await flush();
+  // Each unsettled input moves to its own row, beside two marked ones.
+  Object.keys(records).forEach((id, i) => {
+    records[id] = fromHost(id, `${id.replace("_", "-")}.example`, { observedAt: at + i });
+  });
+  for (const id of ["sail_a", "sail_b"]) {
+    records[id] = fromHost(id, `${id.replace("_", "-")}.example`, { observedAt: at - 1 });
+    records[`v_${id}`] = verdict(id);
+  }
+  act(() =>
+    root.stores.safety.setState({
+      records: { ...records },
+      projection: projection({ unresolvedCount: 20 }),
+    }),
+  );
+  act(() => control.openAt(["sail_a", "sail_b"]));
+  await flush();
+  expect(p.detail() === null).toBe(true);
+  expect(p.rows().length, "THE_OVERVIEW_KEEPS_ITS_PAGE").toBe(20);
+  expect(p.rows().filter((r) => r.textContent?.includes("result unknown")).length).toBe(19);
+  expect(document.activeElement === p.q("[data-policy-row][data-highlighted] button")).toBe(true);
+});
+
+test("a cleared input the focus was moved to leaves the whole group review drawn", async () => {
+  const { records, ids } = clearedAndWaiting("group", 0, 102);
+  const p = mount();
+  act(() => control.openAt([ids[100]!]));
+  const settle = (left: number, ...accepted: string[]) => {
+    for (const id of accepted) records[`v_${id}`] = verdict(id);
+    act(() =>
+      root.stores.safety.setState({
+        status: "ready",
+        records: { ...records },
+        projection: projection({ unresolvedCount: left }),
+      }),
+    );
+  };
+  p.press(p.q("[data-highlighted] [data-occurrence-accept]"));
+  await flush();
+  await flush();
+  settle(101, ids[100]!);
+  // The next input was outside the page, and is drawn for the focus.
+  const next = document.activeElement?.closest("[data-occurrence]");
+  expect(next?.getAttribute("data-occurrence"), "THE_NEXT_REVIEW_HAS_FOCUS").toBe("review");
+  expect(p.action("Accept 101") === null).toBe(true);
+  settle(100, ids[101]!);
+  expect(drawnAs(p, "review"), "THE_PIN_TAKES_NO_REVIEW_SLOT").toBe(100);
+  expect(p.occurrences()).toHaveLength(102);
+  expect(p.enabled(p.action("Accept 100"))).toBe(true);
+});
+
 test("Back reserves a pinned and marked overview row only once at the 20-row boundary", async () => {
   longPolicy(false, false, 21);
   const p = mount();

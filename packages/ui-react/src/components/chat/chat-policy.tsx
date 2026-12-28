@@ -228,13 +228,13 @@ function policyPage<T>(
   pinned: readonly T[],
   marked: readonly T[],
   recovery: readonly T[],
-  review: readonly T[] = [],
+  review?: readonly T[],
 ) {
   if (items.length <= size) return items;
   // A new mark needs its first destination. After navigation the pinned
   // row takes that role. Keep local warnings ahead of the other highlights.
   const destination = pinned.length ? pinned : marked.slice(0, 1);
-  const priority = [...destination, ...recovery, ...marked, ...review];
+  const priority = [...destination, ...recovery, ...marked, ...(review ?? [])];
   // A highlighted item may also be pinned or up for review. Only distinct
   // items consume a slot, so an earlier duplicate never drops a later one.
   const included = new Set<T>();
@@ -246,6 +246,10 @@ function policyPage<T>(
     if (included.size >= size) break;
     included.add(item);
   }
+  // A decision names the inputs it draws. Where all it needs fits in one page,
+  // rows drawn only for navigation come on top of it, never in place of it.
+  const decision = review && new Set([...recovery, ...review]);
+  if (decision && decision.size <= size) for (const item of decision) included.add(item);
   return items.filter((item) => included.has(item));
 }
 
@@ -1552,7 +1556,8 @@ function HostDetail(p: {
   const kept = group.inputs.filter((i) => drawn.has(i.entry.occurrence.id));
   const inputs = kept.length ? kept : group.inputs;
   // Bound even a single very large group. Keep the whole named decision
-  // visible up to the host ceiling, and never commit an input off the page.
+  // visible up to the host ceiling, whichever rows a mark or a pin adds, and
+  // never commit an input off the page.
   const [limit, setLimit] = useState(100);
   const [pin, setPin] = useState<{ id: string; requestKey: string } | null>(null);
   const visible = policyPage(
