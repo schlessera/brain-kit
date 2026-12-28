@@ -135,6 +135,15 @@ request declares `?activityCompute=1`, and `GET /api/activity/runs/:runId`
 for a `compute:` run without it answers `404` as an unknown run. The shipped
 client declares it on both.
 
+If the Activity sweep closed a stale writer's run before compute recovery,
+the span and rollup keep their `interrupted` outcome. On settlement the host
+appends a `compute_settlement` event to retained detail (#3347). It carries
+`{ outcome, state, cleanup, actualUsd }` for the job. The outcome is the
+result the run would have recorded, `state` and `cleanup` are null for a
+missing job, and `actualUsd` is null without a complete price. An
+[owner abandonment](http.md#hosted-compute-abandonment) always records
+`error` and unknown cost. The same Activity capability gates the event.
+
 The outward `action` vocabulary gains `compute_run` (a run's approval
 decision, its target the instance id), in governance events and in the
 journal's `outwardActions` rows (`JournalOutwardAction.action`). The `taint`
