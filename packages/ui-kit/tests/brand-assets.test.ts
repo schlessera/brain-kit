@@ -87,7 +87,7 @@ describe("brand files are declared for publishing", () => {
 
   test("every file resolves through the declared export to the committed bytes", () => {
     expect(manifest.exports["./brand/*"]).toBe("./assets/brand/*");
-    expect(SHIPPED.length).toBeGreaterThan(0);
+    expect(SHIPPED).toContain("badge-96.png");
     for (const file of SHIPPED) {
       // A self-reference: resolution goes through the package's exports map.
       const resolved = Bun.resolveSync(`${BRAND_ASSET_SPECIFIER}${file}`, PACKAGE);

@@ -36,8 +36,9 @@ function Scene({ width: _width, ...p }: SceneProps) {
           setTorch(on);
         }}
         onShutter={() => {
-          p.onShutter();
-          setTaken((n) => n + 1);
+          const took = p.onShutter();
+          if (took) setTaken((n) => n + 1);
+          return took;
         }}
         onFinish={() => {
           p.onFinish();
@@ -70,7 +71,7 @@ const meta = preview.meta({
     count: 0,
     torch: false,
     onTorch: fn(),
-    onShutter: fn(),
+    onShutter: fn(() => true),
     onFinish: fn(),
     onClose: fn(),
     onReview: fn(),

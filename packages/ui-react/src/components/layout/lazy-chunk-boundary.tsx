@@ -24,6 +24,7 @@ export function LazyChunkBoundary({
   silent = false,
   onError,
   onReset,
+  onRetry,
   onDismiss,
   children,
 }: {
@@ -43,6 +44,8 @@ export function LazyChunkBoundary({
   onError?: (error: unknown) => void;
   /** Optional notification when the boundary resets (Retry, online event, resetKeys, or dismiss). */
   onReset?: () => void;
+  /** Optional notification when Retry was pressed, before the chunk is loaded again. */
+  onRetry?: () => void;
   /**
    * Optional dismiss handler for modal/panel error states. Return `false` to
    * refuse dismissal (for example, when notifying the host failed offline) and
@@ -85,6 +88,7 @@ export function LazyChunkBoundary({
         const notice = message ?? "Couldn’t load this section. Retry when back online.";
         const retry = () => {
           setDismissNotice(null);
+          onRetry?.();
           reset();
         };
         const dismiss = () => {

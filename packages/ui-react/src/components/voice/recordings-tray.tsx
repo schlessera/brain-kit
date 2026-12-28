@@ -1,3 +1,4 @@
+import { visibleInterval } from "../../lib/visible-interval.js";
 import { followDraftTarget } from "../../lib/draft-target.js";
 import { AssociateRecordings } from "./associate-recordings.js";
 import type { BrainUiRoot } from "../../root.js";
@@ -240,10 +241,7 @@ export function RecordingsTray({
 }
 
 /** Rows waiting on each recordings store's transcriptions, and the one poll they share (#5264). */
-const transcriptionPolls = new WeakMap<
-  RecordingStore,
-  { rows: number; timer: ReturnType<typeof setInterval> }
->();
+const transcriptionPolls = new WeakMap<RecordingStore, { rows: number; stop: () => void }>();
 
 /**
  * One transcription poll per recordings store, every two seconds, however
@@ -256,7 +254,10 @@ function pollTranscriptions(recordings: RecordingStore): () => void {
     // A sync that fails is tried again on the next beat.
     poll = {
       rows: 0,
-      timer: setInterval(() => void recordings.syncTranscriptions().catch(() => undefined), 2000),
+      stop: visibleInterval(
+        () => void recordings.syncTranscriptions().catch(() => undefined),
+        2000,
+      ),
     };
     transcriptionPolls.set(recordings, poll);
   }
@@ -264,7 +265,7 @@ function pollTranscriptions(recordings: RecordingStore): () => void {
   own.rows++;
   return () => {
     if (--own.rows > 0) return;
-    clearInterval(own.timer);
+    own.stop();
     if (transcriptionPolls.get(recordings) === own) transcriptionPolls.delete(recordings);
   };
 }

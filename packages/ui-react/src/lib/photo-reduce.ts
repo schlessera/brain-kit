@@ -28,7 +28,7 @@ export interface PhotoPreset {
  */
 export const PHOTO_PRESET: Readonly<PhotoPreset> = { maxEdge: 2576, quality: 0.75, sharpen: 1 };
 
-interface ReducedPhoto {
+export interface ReducedPhoto {
   /** The JPEG. It carries no EXIF data: no position, no camera, no time. */
   blob: Blob;
   width: number;
@@ -197,7 +197,11 @@ export async function reducePhoto(
       if (!(image instanceof Blob)) image.close();
     }
   });
-  lastPhoto = photo.catch(() => {});
+  // Only the turn is kept for the next photo. The result is the caller's alone to hold.
+  lastPhoto = photo.then(
+    () => {},
+    () => {},
+  );
   const result = await photo;
   if (typeof result === "string") throw new PhotoReduceError(result);
   return { ...result, bytes: result.blob.size, capturedAt };

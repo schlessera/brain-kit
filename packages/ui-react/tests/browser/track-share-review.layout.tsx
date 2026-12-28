@@ -96,7 +96,7 @@ async function mountedShare(ctx: TestContext) {
       }),
     );
   };
-  return { root, host, uploads, sent, ready };
+  return { root, host, uploads, sent, ready, account };
 }
 
 test("an unseen share stays under review across connection changes, and dismiss cancels a confirmed upload without dispatch", async (ctx) => {
@@ -147,10 +147,18 @@ test("only an explicitly confirmed share resumes after an interrupted upload, re
   await expect.poll(() => h.root.stores.share.getState().queue.length).toBe(0);
   const form = new FormData();
   form.set("text", "Inspect the next unconfirmed route.");
-  await handleShareTargetRequest(
+  const received = await handleShareTargetRequest(
     new Request(`${location.origin}/share-target`, { method: "POST", body: form }),
   );
+  // Keep the same review mounted. Another tab announces the new stash,
+  // and the receiving tab must still wait for consent after reconnecting.
+  const id = new URL(received.headers.get("Location")!).searchParams.get("share");
+  expect(id).toBeTruthy();
+  const peer = new BroadcastChannel(`brain-ui:share-review:${h.account}`);
+  peer.postMessage({ type: "share-stashed", id });
+  peer.close();
   await expect.poll(() => h.root.stores.share.getState().queue.length).toBe(1);
+  expect(h.root.stores.share.getState().queue[0]!.id).toBe(id);
   h.root.stores.connection.getState().setWsStatus("disconnected");
   h.root.stores.connection.getState().setWsStatus("connected");
   expect(h.uploads).toHaveLength(2);

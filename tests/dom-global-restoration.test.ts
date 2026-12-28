@@ -59,7 +59,7 @@ afterAll(() => {
         child.exited,
       ]);
       expect(exitCode, stdout + stderr).toBe(0);
-      expect(stderr).toMatch(/\b73 pass\b/);
+      expect(stderr).toMatch(/\b79 pass\b/);
       const receipts = stdout
         .split("\n")
         .filter((line) => line.startsWith("DOM_DESCRIPTOR_RECEIPT "));
