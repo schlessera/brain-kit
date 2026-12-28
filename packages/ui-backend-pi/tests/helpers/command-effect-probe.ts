@@ -28,6 +28,25 @@ import { createBrainAccess } from "../../src/brain-access";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { toolLockFromKeyed } from "../../src/tools";
 
+/** Only the fixture executables are reachable even if a denial regresses. */
+export async function executeFixtureBash(
+  bin: string,
+  signal: AbortSignal,
+  tool: ReturnType<typeof bashTool>,
+  id: string,
+  input: { command: string },
+) {
+  const prior = Object.getOwnPropertyDescriptor(process.env, "PATH");
+  try {
+    process.env.PATH = bin;
+    const result = await tool.execute(id, input, signal, undefined, {} as never);
+    expect(result.details).toMatchObject({ exitCode: 0 });
+  } finally {
+    if (prior) Object.defineProperty(process.env, "PATH", prior);
+    else delete process.env.PATH;
+  }
+}
+
 const force = { pattern: "^git push (-f|--force)", reason: "No force pushes.", index: 1 };
 type Rule = typeof force;
 export async function probe(
@@ -82,22 +101,6 @@ export async function probe(
       },
     };
     symlinkSync(Bun.which("bash")!, join(bin, "bash"));
-    async function execute(
-      tool: ReturnType<typeof bashTool>,
-      id: string,
-      input: { command: string },
-    ) {
-      const prior = Object.getOwnPropertyDescriptor(process.env, "PATH");
-      try {
-        // Only fixture commands are reachable from Bash, even if a denial regresses.
-        process.env.PATH = bin;
-        const result = await tool.execute(id, input, signal, undefined, {} as never);
-        expect(result.details).toMatchObject({ exitCode: 0 });
-      } finally {
-        if (prior) Object.defineProperty(process.env, "PATH", prior);
-        else delete process.env.PATH;
-      }
-    }
     const signal = controller.signal;
     const allowedTools = options.allowedTools ?? ["bash"];
     if (binding === "gate") {
@@ -128,7 +131,7 @@ export async function probe(
       for (let index = 0; index < (options.repeats ?? 1); index++) {
         const input = { command: options.command };
         const result = await handler({ toolName: "bash", input, toolCallId: `odysseus-${index}` });
-        if (!result?.block) await execute(tool, `odysseus-${index}`, input);
+        if (!result?.block) await executeFixtureBash(bin, signal, tool, `odysseus-${index}`, input);
       }
     } else {
       const prior = process.env.PI_CODING_AGENT_DIR;
@@ -150,7 +153,7 @@ export async function probe(
                 const input = { command: options.command },
                   id = `odysseus-${index}`;
                 const result = await admit({ toolName: "bash", input, toolCallId: id });
-                if (!result?.block) await execute(tool, id, input);
+                if (!result?.block) await executeFixtureBash(bin, signal, tool, id, input);
               }
             } catch (error) {
               failure = error;
