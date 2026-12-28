@@ -369,3 +369,26 @@ test("a composition ends with the opening it was typed in", async (ctx) => {
   load();
   await expect.poll(() => query(s)?.value, { message: "the palette's query" }).toBe("Graph");
 });
+
+test("a click where the unpainted field is closes the palette like any other click", async (ctx) => {
+  const { Palette } = await heldPalette();
+  const s = await mount(
+    ctx,
+    "Ask Calypso for sailcloth",
+    <>
+      <ChatPage />
+      <Palette />
+    </>,
+  );
+  const surface = () => s.host.querySelector("[data-palette-held] .bk-overlay-surface");
+  for (const part of ["padding", "field"] as const) {
+    await userEvent.keyboard(`${PALETTE_KEY}Gr`);
+    const box = (part === "padding" ? surface() : document.activeElement)!.getBoundingClientRect();
+    await commands.overlayMouse({ x: box.left + 6, y: (box.top + box.bottom) / 2 });
+    await expect
+      .poll(() => document.activeElement === s.box, { message: `${part}: the message box again` })
+      .toBe(true);
+    expect(surface(), `${part}: the palette is closed`).toBeNull();
+  }
+  expect(s.box.value).toBe("Ask Calypso for sailcloth");
+});
