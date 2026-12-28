@@ -14,7 +14,7 @@
  */
 
 import { DEFAULT_PREFERENCE, DRAFT_MODEL, POLICY_PREFERENCE } from "./evidence.js";
-import { hardMaskProblem } from "./hard-mask.js";
+import { hardMaskBaseProblem, maskProblem } from "./hard-mask.js";
 import { isRetiredModel, retiredModelMessage } from "./retired.js";
 import {
   GEMINI_ASPECTS,
@@ -156,11 +156,13 @@ export function route(input: RoutingInput): RoutingDecision {
     };
   }
 
-  // Nano Banana 3 takes a hard mask on a base image it can edit (#5786); the
-  // OpenAI models take any mask their own checks accept. A base Nano Banana 3
-  // cannot take keeps the request on OpenAI rather than failing at the API.
+  // Every provider takes the same input mask. Only the base-image limits
+  // can send a valid masked edit to OpenAI instead of Nano Banana 3.
   if (req.mask) {
-    const hardMaskIssue = hardMaskProblem(req.mask, req.references?.[0]);
+    const base = req.references?.[0];
+    const problem = maskProblem(req.mask, base);
+    if (problem) return { kind: "impossible", reason: problem };
+    const hardMaskIssue = hardMaskBaseProblem(base);
     const masked = byCapability(
       pool,
       (m) => m.maskInpainting && (m.provider !== "gemini" || hardMaskIssue === null),
@@ -171,11 +173,9 @@ export function route(input: RoutingInput): RoutingDecision {
         kind: "impossible",
         reason: onlyHardMask
           ? `${hardMaskIssue}${
-              (req.references?.length ?? 0) === 0
-                ? ""
-                : input.pinnedModel
-                  ? " Pin an OpenAI GPT Image model instead; they take other sizes."
-                  : " The OpenAI GPT Image models take other sizes (set OPENAI_API_KEY)."
+              input.pinnedModel
+                ? " Pin an OpenAI GPT Image model instead; they take other sizes."
+                : " The OpenAI GPT Image models take other sizes (set OPENAI_API_KEY)."
             }`
           : "Masked inpainting needs gemini-nano-banana-3 or an OpenAI image model — the other " +
             "Gemini models have no mask concept, only prompt-described edits. Set GEMINI_API_KEY " +
