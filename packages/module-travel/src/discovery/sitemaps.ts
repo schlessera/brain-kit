@@ -1,14 +1,7 @@
-import {
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
+import { writeFileSafely } from "@schlessera/brain/module";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { SaxesParser } from "saxes";
 import { catalogueUrl, origin, pageId, regionName, regionUrl } from "./outdooractive.js";
@@ -76,17 +69,10 @@ function readCache(path: string | null): unknown[] | null {
 
 function save(path: string | null, cache: Region[] | string[]) {
   if (!path) return;
-  const temp = path + "." + crypto.randomUUID();
   try {
-    writeFileSync(temp, JSON.stringify(cache), { mode: 0o600, flag: "wx" });
-    renameSync(temp, path);
+    writeFileSafely(path, JSON.stringify(cache), { mode: 0o600 });
   } catch {
     // A best-effort disposable cache cannot make the results unusable.
-    try {
-      rmSync(temp, { force: true });
-    } catch {
-      /* read-only cache */
-    }
   }
 }
 

@@ -1,8 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import {
+  chmodSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
@@ -289,6 +293,42 @@ test("a user cache symlink into the brain disables disk caching without disablin
   expect(result.code, result.stderr).toBe(0);
   expect(result.discovery.counts.results).toBe(2);
   expect(readdirSync(root).sort()).toEqual(["brain.config.json", "node_modules"]);
+});
+
+test("a cache file is private, replaced whole, and never written through a link", async () => {
+  const { home, run } = setup();
+  const dir = join(home, ".cache/brain-kit/travel/outdooractive-5130");
+  const file = join(dir, "tourismarea-sitemap.xml.json");
+  const mode = () => lstatSync(file).mode & 0o777;
+  expect((await run("Ithaca")).code).toBe(0);
+  expect(mode()).toBe(0o600);
+  // A stale map is replaced by a new private file. A reader of the old one
+  // keeps its complete text.
+  const old = new Date(Date.now() - 7 * 86400000),
+    reader = join(home, "reader");
+  writeFileSync(file, "old map");
+  chmodSync(file, 0o644);
+  utimesSync(file, old, old);
+  linkSync(file, reader);
+  const stale = await run("Ithaca");
+  expect(stale.code, stale.stderr).toBe(0);
+  expect(readFileSync(reader, "utf8")).toBe("old map");
+  expect(JSON.parse(readFileSync(file, "utf8"))[0].url).toBe(region);
+  expect(mode()).toBe(0o600);
+  // A link at the cache file is neither read nor written, and stays.
+  const outside = join(home, "logbook.md");
+  writeFileSync(outside, "Day one");
+  rmSync(file);
+  symlinkSync(outside, file);
+  for (let i = 0; i < 2; i++) {
+    const linked = await run("Ithaca");
+    expect(linked.code, linked.stderr).toBe(0);
+    expect(linked.urls).toEqual([robots, sitemap, region, route(1), route(2)]);
+    expect(readFileSync(outside, "utf8")).toBe("Day one");
+    expect(lstatSync(file).isSymbolicLink()).toBe(true);
+  }
+  // No temporary file is left behind, also after a refused write.
+  expect(readdirSync(dir).sort()).toEqual(["index.json", "tourismarea-sitemap.xml.json"]);
 });
 
 test("disallowed paths, AI refusals and unavailable rules stop before content, even with geocoding", async () => {
