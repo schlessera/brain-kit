@@ -703,6 +703,26 @@ The credential file and transport rules are the same as `brain queue`'s.
 See the [schedule contract](integration-contract/package-api.md#scheduled-tasks-additive-914).
 
 
+### Mechanical hygiene repairs
+
+```bash
+brain hygiene mechanical --dry-run --json
+brain hygiene mechanical --apply --expect-preview <previewToken> --json
+```
+
+Both commands accept `--now YYYY-MM-DD` for the index update day (default today in UTC).
+A valid date-only `updated` before `created` moves both to the latest of those days
+and the file's UTC modification day. In a hand-authored index with literal relative
+Markdown links, a newer detail can supply Status and Updated when only Status differs
+besides freshness. Other columns must match. The command leaves unsupported tables,
+wiki links, mixed rows and combined index date/table repairs for manual review.
+It skips inbox, archive, generated and hygiene-log content. It calls no provider.
+
+Check `proposals` before applying. If a source changes, preview again. Publication
+is per file, with a final comparison before rename and no lock. Check `applied` for
+completed paths after an interruption. Reconciliation owns the log. Pass matching
+applied proposals as `--fixed` and manual findings as `--extra` to `brain hygiene reconcile`.
+
 ### Preview and confirm a hygiene repair
 
 For opted-in propagation automation, `brain hygiene propagation --dry-run --json`
