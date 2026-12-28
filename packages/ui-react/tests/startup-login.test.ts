@@ -1,4 +1,5 @@
-// What ends a verified login (#6276). The real root, stores and lock run against a stub socket and fetch.
+// What ends a verified login, and which refresh may use the list read at boot
+// (#6276). The real root, stores and lock run against a stub socket and fetch.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import type { LocalWork } from "../src/lib/local-work.js";
@@ -156,5 +157,34 @@ describe("a verified login through failed probes", () => {
     probe("unreachable");
     await root.authLock.expire();
     expect(root.authLock.state.getState().phase).toBe("active");
+  });
+});
+
+describe("the list read at boot", () => {
+  test("answers a refresh made as the page opens, however long that read takes", async () => {
+    const held = Promise.withResolvers<void>();
+    bootRead = held.promise;
+    open();
+    await Promise.resolve();
+    const first = refresh();
+    await task();
+    await task();
+    held.resolve();
+    await first;
+    expect(titles()).toEqual(["Winds of Aeolus"]);
+    expect(reads.map((r) => [r.startup, r.signal?.aborted])).toEqual([[true, false]]);
+  });
+
+  test("does not answer a later refresh, which reads the host again", async () => {
+    open();
+    await task();
+    title = "Sails of Ithaca";
+    await refresh();
+    expect(titles()).toEqual(["Sails of Ithaca"]);
+    expect(reads.map((r) => [r.startup, r.signal?.aborted ?? false])).toEqual([
+      [true, true],
+      [false, false],
+    ]);
+    expect(root.stores.sessions.getState().warning).toBeNull();
   });
 });

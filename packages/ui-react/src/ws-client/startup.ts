@@ -86,7 +86,7 @@ export function initialSocket(root: BrainUiServices) {
   return initial.get(root.api)?.socket();
 }
 
-// Claim only the provisional body once. Every refresh queued under this
+// Claim only the provisional body once, as the page opens. Every refresh queued under this
 // login, including a coalesced follow-up and all retained pages, must still
 // prove it. Capture the guard when queued so cancellation cannot downgrade
 // a waiting refresh to an ordinary, unverified GET.
@@ -196,6 +196,7 @@ function prepare(root: BrainUiServices) {
   let bytes = 0;
   let expected: string | undefined;
   let account: string | undefined;
+  let opening: ReturnType<typeof setTimeout> | undefined;
   let login: string | undefined;
   let adopted = false,
     cancelled = false;
@@ -243,6 +244,7 @@ function prepare(root: BrainUiServices) {
     if (discarded) return;
     discarded = true;
     clearTimeout(timeout);
+    clearTimeout(opening);
     window.removeEventListener("offline", discard);
     request.abort();
     metadata = undefined;
@@ -295,7 +297,15 @@ function prepare(root: BrainUiServices) {
       account = key;
       expected = principal;
       verified.set(root.api, { root, epoch, account: key, principal, catalogue });
-      if (login && login !== principal) discard();
+      if (login && login !== principal) return discard();
+      // What mounts with the page asks for the list in this same task. A later
+      // request follows something newer, such as a chat the user just started,
+      // so it reads the host again instead of a list from before that.
+      opening ??= setTimeout(() => {
+        if (!metadata) return;
+        metadata = undefined;
+        request.abort();
+      }, 0);
     },
     claimCatalogue() {
       const pending = metadata;

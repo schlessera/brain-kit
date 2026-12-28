@@ -2463,3 +2463,45 @@ describe.skipIf(!executablePath)(
     }
   },
 );
+
+// Only a refresh made as the page opens may take the list read at boot.
+describe.skipIf(!executablePath)("a first list refresh after the page has opened", () => {
+  for (const boot of ["finished", "pending"] as const)
+    test(`reads the host again when the boot read is ${boot}`, async () => {
+      const page = await startupPage("late-list");
+      const held = Promise.withResolvers<void>();
+      let boots = 0;
+      try {
+        if (boot === "pending")
+          rewrite = async (path, res) => {
+            if (path === "/api/sessions" && ++boots === 1) await held.promise;
+            return res;
+          };
+        await page.goto(origin + "/?quiet");
+        await until(page, "f.connected()");
+        expect(await page.evaluate<unknown>("[__local.listed(),__local.listLoading()]")).toEqual([
+          0,
+          false,
+        ]);
+        listReads.length = 0;
+        sessionTitle = "Sails of Ithaca";
+        // A new chat in a narrow layout is what asks for the list first.
+        await field(page).fill("Sail on");
+        await field(page).press("Enter");
+        await until(page, "f.listLoading() || f.listed()>0");
+        // The boot read's answer predates the change, whenever it arrives.
+        held.resolve();
+        await until(page, "f.listed()>0 && !f.listLoading()");
+        expect(await page.evaluate<unknown>("[__local.titles(),__local.warning()]")).toEqual([
+          ["Sails of Ithaca"],
+          null,
+        ]);
+        expect(listReads.length).toBeGreaterThan(0);
+        expect(listReads.every((r) => r.login && !r.startup)).toBe(true);
+      } finally {
+        held.resolve();
+        sessionTitle = "Winds of Aeolus";
+        await page.close();
+      }
+    });
+});

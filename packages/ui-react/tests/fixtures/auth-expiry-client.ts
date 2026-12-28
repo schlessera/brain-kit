@@ -15,7 +15,8 @@ const root = createBrainUiRoot({ storagePrefix: "odysseus-auth-expiry", localCap
 const microphone=watchMicrophone();
 function SessionTitle() {
   const sessions = useRootStore("sessions", (s) => s.sessions);
-  useEffect(() => { void root.stores.sessions.getState().refresh(); }, []);
+  // `?quiet` mounts nothing that reads the list, as a narrow layout with no open chat does.
+  useEffect(() => { if (!new URL(location.href).searchParams.has("quiet")) void root.stores.sessions.getState().refresh(); }, []);
   return createElement("p", null, sessions[0]?.title);
 }
 const mount = document.getElementById("app");
