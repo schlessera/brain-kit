@@ -1,7 +1,6 @@
-import { existsSync, readFileSync } from "fs";
-
-import { readDocumentPart, SectionNotFoundError } from "../../lib/document-parts.js";
-import { brainRelativeArgument, safeResolve } from "../../lib/safe-path.js";
+import { SectionNotFoundError } from "../../lib/document-parts.js";
+import { readDocument } from "../../lib/ops/read.js";
+import { brainRelativeArgument } from "../../lib/safe-path.js";
 import type { CoreCommand } from "../types.js";
 import { stringFlag } from "../flags.js";
 import { parseArgs, UsageError } from "../io.js";
@@ -43,17 +42,14 @@ export const readCommand: CoreCommand = {
       }
     }
 
-    const fullPath = safeResolve(cli.brain.root, relPath);
-    if (!fullPath || !existsSync(fullPath)) {
-      throw new UsageError(`File not found: ${relPath}`);
-    }
-
     try {
       console.log(
-        readDocumentPart(readFileSync(fullPath, "utf-8"), {
+        readDocument(cli.brain.root, {
+          path: relPath,
           section: stringFlag(flags, "section"),
           maxTokens,
           sectionHint: '--section "<heading>"',
+          notFound: () => new UsageError(`File not found: ${relPath}`),
         }),
       );
     } catch (e) {
