@@ -36,7 +36,7 @@ async function runTurn(
   let opened = 0;
   const backend = createPiBackend(
     worker(brain.root, {
-      ready() {
+      async launch() {
         opened++;
       },
     }),
@@ -64,11 +64,17 @@ function expectSucceeded(frames: ServerMessage[]): void {
 }
 
 describe("pi: noGrantSurface without enforceAllowedTools", () => {
+  async function expectUnpairedRefusal(outcome: Promise<void>) {
+    await expect(outcome).rejects.toBeInstanceOf(BackendRequestError);
+    await expect(outcome).rejects.toThrow(
+      "A turn that declares noGrantSurface must also declare enforceAllowedTools.",
+    );
+  }
+
   test("declared alone, startTurn rejects with BackendRequestError before a session exists", async () => {
     const turn = await runTurn({ noGrantSurface: true });
 
-    await expect(turn.outcome).rejects.toBeInstanceOf(BackendRequestError);
-    await expect(turn.outcome).rejects.toThrow(/noGrantSurface.*enforceAllowedTools/);
+    await expectUnpairedRefusal(turn.outcome);
     expect(turn.frames).toHaveLength(0);
     expect(turn.sessions()).toBe(0);
   });
@@ -76,8 +82,9 @@ describe("pi: noGrantSurface without enforceAllowedTools", () => {
   test("an explicit enforceAllowedTools: false is refused the same way", async () => {
     const turn = await runTurn({ noGrantSurface: true, enforceAllowedTools: false });
 
-    await expect(turn.outcome).rejects.toBeInstanceOf(BackendRequestError);
+    await expectUnpairedRefusal(turn.outcome);
     expect(turn.frames).toHaveLength(0);
+    expect(turn.sessions()).toBe(0);
   });
 
   test("declaring both runs the turn", async () => {
@@ -101,76 +108,78 @@ describe("pi: noGrantSurface without enforceAllowedTools", () => {
     expectSucceeded(turn.frames);
   });
 
-  function resumable() {
-    const brain = makeEmptyBrain();
-    let opened = 0;
-    const backend = createPiBackend(
-      worker(brain.root, {
-        ready() {
-          opened++;
-        },
-        prompt({ snapshot }) {
-          snapshot();
-        },
-      }),
-    );
-    const frames: ServerMessage[] = [];
-    const bridge: BackendBridge = {
-      emit: (m) => frames.push(m),
-      requestPermission: async () => ({ behavior: "deny", message: "No." }),
-    };
-    const turn = (
-      sessionId: string | undefined,
-      posture: Pick<StartTurnRequest, "enforceAllowedTools" | "noGrantSurface">,
-    ) =>
-      backend.startTurn({
-        prompt: "hi",
-        sessionId,
-        signal: new AbortController().signal,
-        bridge,
-        ...posture,
-      });
-    return { brain, frames, turn, opened: () => opened };
+  for (const [title, cold] of [
+    ["a cold resume is refused before anything is opened for it", true],
+    ["a saved session refuses invalid posture before launch and remains resumable", false],
+  ] as const) {
+    test(title, async () => {
+      const brain = makeEmptyBrain();
+      try {
+        let launches = 0;
+        let savedPrompt: string | undefined;
+        let resumedEntries: unknown[] | undefined;
+        const options = worker(brain.root, {
+          async launch() {
+            launches++;
+          },
+          ready(init) {
+            if (init.resume) resumedEntries = init.entries;
+          },
+          prompt({ init, text, snapshot }) {
+            if (!init.resume) savedPrompt = text;
+            snapshot();
+          },
+        });
+        const frames: ServerMessage[] = [];
+        const bridge: BackendBridge = {
+          emit: (m) => frames.push(m),
+          requestPermission: async () => ({ behavior: "deny", message: "No." }),
+        };
+        // Save through the worker pipe so a fresh backend must load the transcript from disk.
+        const writer = createPiBackend(options);
+        await writer.startTurn({
+          prompt: "Return to Ithaca",
+          signal: new AbortController().signal,
+          bridge,
+        });
+        expectSucceeded(frames);
+        expect(savedPrompt).toMatch(/^Return to Ithaca\n/);
+        expect(launches).toBe(1);
+        const sessionId = frames.find((f) => f.type === "session_info")!.sessionId;
+        frames.length = 0;
+
+        const backend = cold ? createPiBackend(options) : writer;
+        const resume = (
+          posture: Pick<StartTurnRequest, "enforceAllowedTools" | "noGrantSurface">,
+        ) =>
+          backend.startTurn({
+            prompt: "Continue the voyage",
+            sessionId,
+            signal: new AbortController().signal,
+            bridge,
+            ...posture,
+          });
+        await expectUnpairedRefusal(resume({ noGrantSurface: true }));
+        expect(launches).toBe(1);
+        expect(frames).toHaveLength(0);
+
+        await resume({ noGrantSurface: true, enforceAllowedTools: true });
+        expectSucceeded(frames);
+        expect(launches).toBe(2);
+        expect(frames.find((f) => f.type === "session_info")).toMatchObject({
+          sessionId,
+          isNew: false,
+        });
+        // The saved message includes the host context originally sent to the worker.
+        expect(resumedEntries).toMatchObject([
+          { type: "session", id: sessionId },
+          { type: "message", message: { role: "user", content: savedPrompt } },
+        ]);
+      } finally {
+        brain.cleanup();
+      }
+    });
   }
-
-  test("a cold resume is refused before anything is opened for it", async () => {
-    const r = resumable();
-    try {
-      await expect(r.turn("cold", { noGrantSurface: true })).rejects.toBeInstanceOf(
-        BackendRequestError,
-      );
-      expect(r.opened()).toBe(0);
-      expect(r.frames).toHaveLength(0);
-    } finally {
-      r.brain.cleanup();
-    }
-  });
-
-  test("a saved session refuses invalid posture before launch and remains resumable", async () => {
-    const r = resumable();
-    try {
-      await r.turn(undefined, {});
-      const id = r.frames.find((f) => f.type === "session_info")!.sessionId;
-      expectSucceeded(r.frames);
-      expect(r.opened()).toBe(1);
-
-      r.frames.length = 0;
-      await expect(r.turn(id, { noGrantSurface: true })).rejects.toBeInstanceOf(
-        BackendRequestError,
-      );
-      expect(r.frames).toHaveLength(0);
-      expect(r.opened()).toBe(1);
-
-      await expect(
-        r.turn(id, { noGrantSurface: true, enforceAllowedTools: true }),
-      ).resolves.toBeUndefined();
-      expectSucceeded(r.frames);
-      // Each valid turn launches its own worker.
-      expect(r.opened()).toBe(2);
-    } finally {
-      r.brain.cleanup();
-    }
-  });
 });
 
 describe("pi: the voice posture (#957)", () => {
