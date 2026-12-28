@@ -7,6 +7,14 @@ import type {
   VoiceSessionResponse,
 } from "@schlessera/brain-ui-sdk/client";
 
+const toolCall = {
+  id: "t1",
+  name: "Write",
+  input: { file_path: "notes/example.md", content: "hello" },
+  inputJson: '{"file_path":"notes/example.md","content":"hello"}',
+  status: "complete" as const,
+};
+
 const CHILD_MARKER = "BRAIN_UI_REACT_REGISTRATION_TEST_CHILD";
 const childMode = process.env[CHILD_MARKER];
 
@@ -66,14 +74,6 @@ if (!childMode) {
     });
 
     test("the first render synchronously registers renderers and ASR clients", () => {
-      const toolCall = {
-        id: "t1",
-        name: "Write",
-        input: { file_path: "notes/example.md", content: "hello" },
-        inputJson: '{"file_path":"notes/example.md","content":"hello"}',
-        status: "complete" as const,
-      };
-
       // renderToStaticMarkup runs the render pass and NOTHING else: no effects,
       // no layout effects, no commit. So this markup is produced by whatever the
       // registry held DURING the first render — the exact timing U16 requires.
@@ -165,12 +165,20 @@ if (!childMode) {
     // in the real registry, and this is the only place that would catch it.
     const strictTimeline = render(
       <React.StrictMode>
-        <harness.ToolMessage toolCalls={[]} onApproval={() => {}} />
+        <harness.ToolMessage toolCalls={[toolCall]} onApproval={() => {}} live />
       </React.StrictMode>,
     );
     const strictDictation = renderHook(() => harness.useDictation(), {
       wrapper: React.StrictMode,
     });
+
+    // Take the StrictMode observations before any explicit registration can mask a missing mount.
+    const mountedPacks = registerToolRenderers.mock.calls.map(([pack]: [RendererPack]) => pack);
+    const mountedProviders = registerAsrClient.mock.calls.map(
+      ([providerId]: [string, AsrClientFactory]) => providerId,
+    );
+    expect(new Set(mountedPacks).size, "STRICT_MODE_MOUNTS_RENDERER_PACKS").toBe(8);
+    expect([...new Set(mountedProviders)]).toEqual(["deepgram", "gemini", "webspeech"]);
 
     harness.registerBuiltinRenderers();
     harness.registerBuiltinRenderers();
@@ -206,11 +214,13 @@ if (!childMode) {
     // A pack rebuilt per call would show up as an extra distinct object above.
     // The repeats must still reach the registry (no module latch), so every
     // pack was handed over more than once.
-    expect(packs.length).toBeGreaterThan(distinct.length);
+    expect(mountedPacks.length).toBeGreaterThan(distinct.length);
+    expect(packs.length).toBe(mountedPacks.length + 2 * distinct.length);
 
     const providers = registerAsrClient.mock.calls.map(
       ([providerId]: [string, AsrClientFactory]) => providerId,
     );
+    expect(providers.length).toBe(mountedProviders.length + 6);
     expect([...new Set(providers)]).toEqual(["deepgram", "gemini", "webspeech"]);
 
     strictDictation.unmount();
