@@ -662,7 +662,9 @@ export const SCENE_COUNT = 5;
 export const HEADING_SCENE_COUNT = 4;
 
 export const makeScene = (index: number) => paint(drawings()[index]!, 20_260_712 + index);
-export const makeHeadingScene = (index: number) => paint(headings()[index]!, 20_260_812 + index);
+/** Another `take` is a photo of the same kind of writing with other words, places and sensor noise. */
+export const makeHeadingScene = (index: number, take = 0) =>
+  paint(headings()[index]!, 20_260_812 + index + take * HEADING_SCENE_COUNT);
 
 async function paint(scene: SceneDrawing, seed: number): Promise<Scene> {
   const random = seeded(seed);

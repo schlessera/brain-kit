@@ -9,10 +9,10 @@ import {
   type PhotoCaptureOptions,
   type PhotoLink,
 } from "./photo-capture.js";
-import { reducePhoto } from "./photo-reduce.js";
+import { PHOTO_PRESET, reducePhoto } from "./photo-reduce.js";
 import { createPhotoSetApi } from "./photo-set-api.js";
 import { photosUrl } from "./photo-set.js";
-import { finishPhotoSet } from "./photo-sheets.js";
+import { finishPhotoSet, SHEET_PHOTO_MAX_EDGE } from "./photo-sheets.js";
 
 /**
  * The capture of one draft's photos with the real camera, host and draft
@@ -72,7 +72,12 @@ function hostLink(root: BrainUiServices, entry: Entry): PhotoLink {
   };
 }
 
-const DEVICES = { camera: createPhotoCamera, reduce: reducePhoto, thumb: photoThumb };
+const DEVICES = {
+  camera: createPhotoCamera,
+  reduce: (source: Blob | HTMLVideoElement) =>
+    reducePhoto(source, PHOTO_PRESET, SHEET_PHOTO_MAX_EDGE),
+  thumb: photoThumb,
+};
 
 /** The capture of the message's photos; the same one until they are sent or removed. */
 export function captureFor(
@@ -95,7 +100,7 @@ export function captureFor(
     return createPhotoCapture({
       api: createPhotoSetApi(host.apiBase, host.request),
       ...devices,
-      finish: (setId, signal) => finishPhotoSet(host, setId, { signal }),
+      finish: (setId, copies, signal) => finishPhotoSet(host, setId, { copies, signal }),
       draft: {
         ...link,
         alone: (run) => draftGate(root)(entry.draftId, entry.sessionId, run),
