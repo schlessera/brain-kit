@@ -1911,6 +1911,18 @@ export function ChatPage() {
                     controller={policy}
                     phone={phone}
                     onNewChat={clearMessages}
+                    earlier={
+                      historyPage
+                        ? {
+                            load: loadHistory,
+                            status: !connected
+                              ? "offline"
+                              : historySettling
+                                ? "loading"
+                                : (historyPage.status ?? "ready"),
+                          }
+                        : undefined
+                    }
                     canShow={canShowTurn}
                     onShow={revealInput}
                     style={POLICY_DISC_STYLE}
