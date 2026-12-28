@@ -888,15 +888,18 @@ export function createDraftStore(
       });
     }
 
-    /** Forget a draft the host holds a tombstone of. A new chat gets another id then, as a session does. */
-    function dropGone(draftId: string) {
-      drop(draftId);
+    /** The host holds a tombstone of this id: a new chat that has it gets another one, as a session does. */
+    function renew(draftId: string) {
       if (get().fresh !== draftId) return;
       const fresh = mintDraftId();
       set(({ links: l }) => ({
         fresh,
         links: { ...l, successors: plus(l.successors, draftId, fresh) },
       }));
+    }
+    function dropGone(draftId: string) {
+      drop(draftId);
+      renew(draftId);
     }
 
     /** Forget a draft that holds nothing, unless the host or a send still needs it. */
@@ -2027,7 +2030,8 @@ export function createDraftStore(
 
       hostGone(draftId) {
         const d = get().drafts[draftId];
-        if (!d) return;
+        // Its text was cleared here before, and its id stayed with the new chat.
+        if (!d) return renew(draftId);
         if (!hasContent(d)) {
           if (held(draftId)) put({ ...d, host: null, uploads: new Map() });
           else if (d.deviceConflict)

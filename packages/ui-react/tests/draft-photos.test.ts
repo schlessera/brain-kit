@@ -150,7 +150,11 @@ function createHost() {
       return { ok: true, value };
     },
     upload: async () => ({ ok: true, value: { attachmentId: "att-1" } }),
-    remove: async () => ({ ok: true, value: null }),
+    async remove(draftId) {
+      const d = drafts.get(draftId);
+      if (d) d.out = "removed";
+      return { ok: true, value: null };
+    },
     bind: async () => ({ ok: true, value: { revision: 1 } }),
   };
   const photoApi = {
@@ -765,6 +769,30 @@ describe("when another page sends or removes the message", () => {
       expect(outcome, "Send was for the message that is out").toEqual({ sent: [], refused: [] });
       expect(s.host.conflicts).toBe(0);
       expect(livePictures()).toBe(0);
+    },
+  );
+
+  test.each([
+    ["A chat", ITHACA],
+    ["A new chat", null],
+  ])(
+    "%s: photos taken after its text was saved and cleared again are stored in a new draft",
+    async (_chat, sessionId) => {
+      const s = scene();
+      s.type(sessionId, "List every label");
+      await s.typingPause();
+      const cleared = s.id(sessionId);
+      s.type(sessionId, "");
+      await s.typingPause();
+      expect(s.host.drafts.get(cleared), "the host keeps the id as a tombstone").toMatchObject({
+        out: "removed",
+      });
+      const set = await s.photograph(sessionId, 2);
+      vi.advanceTimersByTime(1_000);
+      await turn();
+      expect(set.state()).toMatchObject({ count: 2, failures: [], status: { state: "stored" } });
+      expect(s.id(sessionId)).not.toBe(cleared);
+      expect(photoSetOf(s.draft(sessionId))?.photoSet!.count).toBe(2);
     },
   );
 

@@ -494,6 +494,22 @@ describe.skipIf(!executablePath)("after a reload", () => {
     });
   }, 60_000);
 
+  test("photos can be taken in a new chat whose text was saved and cleared again", async () => {
+    await withPhone(async ({ page }) => {
+      await field(page).fill("Which jars are cracked?");
+      await page.locator('[data-draft-save="saved"]').waitFor();
+      await field(page).fill("");
+      // The host deletes the draft, and never takes anything for its id again.
+      await page.waitForFunction(() => photosPage.drafts() === 0);
+      await openCamera(page);
+      await take(page, 1, 2);
+      await line(page).getByText("2 photos · all stored").waitFor();
+      await finish(page).click();
+      await page.waitForFunction(() => photosPage.set()?.state === "finished");
+      expect(await set(page)).toMatchObject({ count: 2 });
+    });
+  }, 60_000);
+
   test("the draft does not count as saved while a photo of it is still uploading", async () => {
     await withPhone(async ({ page, hold, release }) => {
       const indicator = (saved: string) => page.locator(`[data-draft-save="${saved}"]`).waitFor();

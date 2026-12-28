@@ -118,6 +118,8 @@ const photosPage = {
   /** The work kept on this device is up to date. */
   saved: () => !root.localWork!.status.getState().pending,
   session: () => root.stores.chat.getState().activeSessionId,
+  /** How many drafts this page keeps, with what it still owes the host for them. */
+  drafts: () => Object.keys(root.stores.drafts.getState().drafts).length,
   /** What the session list's row does (`handleSessionResume`), and New chat. */
   show(sessionId: string | null) {
     const chat = root.stores.chat.getState();
