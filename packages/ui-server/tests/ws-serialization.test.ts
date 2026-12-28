@@ -134,3 +134,39 @@ test("the final measured replication string is byte exact through shrink passes"
     expect(bytes).toBe(Buffer.byteLength(json));
   }
 });
+
+for (const sizes of [[399_998], [399_999], [400_000], [199_998, 199_999], [199_999, 199_999]]) {
+  test(`history counts delimiters at the exact 400000-byte batch limit for ${sizes.join("+")}`, () => {
+    const ws = peer();
+    const messages = sizes.map((size) => {
+      const row = { role: "user" as const, content: 'π"', toolCalls: [] };
+      row.content += "x".repeat(size - Buffer.byteLength(JSON.stringify(row)));
+      return row;
+    });
+    const before = structuredClone(messages);
+    sendSessionHistory(ws, "ithaca", messages, { usedBytes: 2, allowanceBytes: 7, observedAt: 1 });
+    const batches = ws.frames.map((frame) => JSON.parse(frame).messages);
+    for (const batch of batches)
+      expect(Buffer.byteLength(JSON.stringify(batch))).toBeLessThanOrEqual(400_000);
+    expect(batches).toHaveLength(sizes.length === 2 && sizes[0] === 199_999 ? 2 : 1);
+    if (sizes[0]! <= 399_998) expect(batches.flat()).toEqual(before);
+    else expect(batches[0][0].content).toContain("elided");
+    expect(messages).toEqual(before);
+  });
+}
+
+test("resumed network tallies include both brackets in the same history budget", async () => {
+  const { NetworkTurns } = await import("../src/ws/network-turns");
+  const rows = Array.from({ length: 1_000 }, (_, i) => {
+    const tally = { turnId: String(i), sites: [], exceptions: [] };
+    tally.turnId += "x".repeat(399 - JSON.stringify(tally).length);
+    return { tally, settled: true };
+  });
+  const network = new NetworkTurns(
+    { readNetworkTurns: () => rows, recordNetworkTurn: async () => true },
+    () => {},
+  );
+  const frames = network.frames("ithaca");
+  expect(frames.map((frame) => frame.turns.length)).toEqual([999, 1]);
+  expect(frames.flatMap((frame) => frame.turns)).toEqual(rows.map((row) => row.tally));
+});

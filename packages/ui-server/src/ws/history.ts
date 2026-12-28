@@ -33,7 +33,7 @@ export function sendSessionHistory(
   if (contextSize)
     contextSize = { ...contextSize, ageMs: Math.max(0, Date.now() - contextSize.observedAt) };
   let batch: ReturnType<typeof shrinkAndSerialize<SessionHistoryMessage>>[] = [];
-  let batchBytes = 0;
+  let batchBytes = 2; // The empty messages array, including its brackets.
   let isFirst = true;
   const flush = () => {
     const frame = {
@@ -48,7 +48,7 @@ export function sendSessionHistory(
     // cannot occur unescaped inside a JSON string. Use a function replacement
     // so dollar sequences in message text stay literal.
     const envelope = JSON.stringify(frame);
-    const bytes = Buffer.byteLength(envelope) + Math.max(0, batchBytes - 1);
+    const bytes = Buffer.byteLength(envelope) - 2 + batchBytes;
     if (bytes <= MAX_WS_MESSAGE_BYTES) {
       const json = envelope.replace(
         ',"messages":[]',
@@ -62,15 +62,14 @@ export function sendSessionHistory(
     }
     isFirst = false;
     batch = [];
-    batchBytes = 0;
+    batchBytes = 2;
   };
 
   for (const original of messages) {
-    const message = shrinkAndSerialize(original, HISTORY_CHUNK_BYTES);
-    const size = message.bytes + 1; // conservative comma allowance, as before
-    if (batch.length > 0 && batchBytes + size > HISTORY_CHUNK_BYTES) flush();
+    const message = shrinkAndSerialize(original, HISTORY_CHUNK_BYTES - 2);
+    if (batch.length && batchBytes + 1 + message.bytes > HISTORY_CHUNK_BYTES) flush();
+    batchBytes += message.bytes + (batch.length ? 1 : 0);
     batch.push(message);
-    batchBytes += size;
   }
   flush();
 }

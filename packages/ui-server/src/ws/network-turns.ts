@@ -146,7 +146,7 @@ export class NetworkTurns {
       const size = jsonBytes(tally) + 1;
       if (bytes + size > HISTORY_CHUNK_BYTES) {
         frames.push({ type: "network_turns", sessionId, turns: [] });
-        bytes = 0;
+        bytes = 1; // Each size includes a comma, so one bracket remains to count.
       }
       frames.at(-1)!.turns.push(tally);
       bytes += size;
