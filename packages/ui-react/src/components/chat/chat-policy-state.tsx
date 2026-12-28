@@ -193,7 +193,9 @@ interface ChatPolicyPanelController {
   target: readonly string[] | null;
   /** Counts `openAt`: the same mark pressed again is a new request. */
   request?: number;
-  openAt(target?: readonly string[]): void;
+  /** The history that supplied the clicked mark, even during a refresh. */
+  targetScope?: string;
+  openAt(target?: readonly string[], targetScope?: string): void;
   close(): void;
 }
 
@@ -209,8 +211,15 @@ export function ChatPolicyProvider({
   children: ReactNode;
 }) {
   const { read } = usePolicyRead();
+  // Bind the press to the rendered evidence. A replacement snapshot can
+  // arrive in the same update, before even the eager disc renders again.
+  const scope = policyScope(read);
+  const controller = useMemo(
+    () => ({ ...value, openAt: (target?: readonly string[]) => value.openAt(target, scope) }),
+    [value, scope],
+  );
   return (
-    <ChatPolicyContext.Provider value={value}>
+    <ChatPolicyContext.Provider value={controller}>
       <RetainedRead.Provider value={read}>{children}</RetainedRead.Provider>
     </ChatPolicyContext.Provider>
   );
@@ -224,6 +233,7 @@ export function useChatPolicyController(): ChatPolicyPanelController {
   const [state, setState] = useState<{
     open: boolean;
     target: readonly string[] | null;
+    targetScope?: string;
     request: number;
   }>({
     open: false,
@@ -231,9 +241,10 @@ export function useChatPolicyController(): ChatPolicyPanelController {
     request: 0,
   });
   const openAt = useCallback(
-    (target?: readonly string[]) =>
+    (target?: readonly string[], targetScope?: string) =>
       setState((s) => ({
         open: true,
+        targetScope,
         target: target?.length ? [...target] : null,
         request: s.request + 1,
       })),
@@ -241,7 +252,8 @@ export function useChatPolicyController(): ChatPolicyPanelController {
   );
   // A no-op when already closed: the same state keeps the controller stable.
   const close = useCallback(
-    () => setState((s) => (s.open || s.target ? { ...s, open: false, target: null } : s)),
+    () =>
+      setState((s) => (s.open || s.target ? { open: false, target: null, request: s.request } : s)),
     [],
   );
   return useMemo(() => ({ ...state, openAt, close }), [state, openAt, close]);
@@ -270,6 +282,8 @@ interface PolicyRead {
   complete: boolean;
 }
 
+const policyScope = (read: PolicyRead) =>
+  `${read.scope}\0${JSON.stringify(read.projection?.session)}`;
 const NO_RECORDS: SafetyState["records"] = {};
 
 /** A partial read can add evidence until the first complete read. After
@@ -330,7 +344,7 @@ export function usePolicyRead() {
 
 /** The store-derived facts, retained through a refresh within one history scope. */
 export function useChatPolicyFacts() {
-  const { state, sessionId, auth, scope, allowed, read } = usePolicyRead();
+  const { state, sessionId, auth, allowed, read } = usePolicyRead();
   const { records, projection } = read;
   const entries = useMemo(() => [...safetyEvidence(records).values()], [records]);
   // Any delivery still open is recording, including one trusted at admission,
@@ -387,7 +401,7 @@ export function useChatPolicyFacts() {
     state,
     allowed,
     auth,
-    scope: `${scope}\0${JSON.stringify(projection?.session)}`,
+    scope: policyScope(read),
     openEpochs,
     complete: read.complete,
   };

@@ -310,7 +310,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   const heading = useRef<HTMLHeadingElement>(null),
     initial = useRef<HTMLElement | null>(null);
   const showing = useRef(false);
-  const { open, target } = p.controller;
+  const { open } = p.controller;
 
   const messages = useChatStore((s) => activeChat(s).messages);
   const index = turnToolIndex(messages);
@@ -402,18 +402,10 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   const filter = selection?.value ?? null;
   const [shown, setShown] = useState(20);
   const [pinned, setPinned] = useState<string | null>(null);
-  const [handled, setHandled] = useState<{
-    request: string;
-    scope: string;
-    targetKey: string;
-  } | null>(null);
-  const requested = target?.join(" ") ?? "";
-  // A new history invalidates every selection, even if a host or occurrence
-  // ID is reused. Only a fresh press can select an input in that history.
-  const request = `${p.controller.request ?? 0}\0${requested}`;
+  const [handled, setHandled] = useState<ChatPolicySheetProps["navigation"]>(null);
+  const request = p.navigation?.request ?? "";
+  const targetKey = p.navigation?.targetKey ?? "";
   const requestKey = `${scope}\0${request}`;
-  const targetKey =
-    handled?.request !== request ? requested : handled.scope === scope ? handled.targetKey : "";
   if (!open && (view || filter || shown !== 20 || handled !== null)) {
     setView(null);
     setFilter(null);
@@ -429,8 +421,8 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     : null;
   // A step mark's inputs: one row opens straight into its detail, several
   // open the overview with those rows highlighted and drawn.
-  if (open && (handled?.request !== request || handled.scope !== scope)) {
-    setHandled({ request, scope, targetKey });
+  if (open && handled !== p.navigation) {
+    setHandled(p.navigation);
     setFilter(null);
     // Limits and the restriction explanation contain no input selection.
     // They stay open and read the active chat's own facts on a switch.

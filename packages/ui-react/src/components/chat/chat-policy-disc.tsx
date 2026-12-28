@@ -21,6 +21,7 @@ import {
 
 export interface ChatPolicySheetProps extends ChatPolicyControlProps {
   factsResult: ChatPolicyFactsResult;
+  navigation: { request: string; scope: string; targetKey: string } | null;
   panelId: string;
   profile: ChatProfileSlot | null;
   disc: RefObject<HTMLButtonElement | null>;
@@ -47,7 +48,21 @@ export function ChatPolicyDisc({
   const profile = useChatProfileSlot()?.value ?? null;
   const strict = profile?.chat.profile === "strict";
   const disc = useRef<HTMLButtonElement>(null);
-  const { open } = p.controller;
+  const { open, target, targetScope } = p.controller;
+  // The sheet may still be loading. Once a request crosses histories its
+  // selection is gone, even if the original history returns before mount.
+  const [navigation, setNavigation] = useState<ChatPolicySheetProps["navigation"]>(null);
+  const requested = target?.join(" ") ?? "";
+  const request = `${p.controller.request ?? 0}\0${requested}`;
+  const { scope } = factsResult;
+  if (!open && navigation) setNavigation(null);
+  else if (open && (navigation?.request !== request || navigation.scope !== scope))
+    setNavigation({
+      request,
+      scope,
+      targetKey:
+        navigation?.request !== request && (targetScope ?? scope) === scope ? requested : "",
+    });
   const [everOpened, setEverOpened] = useState(open);
   const [loadFailed, setLoadFailed] = useState(false);
   if (open && !everOpened) {
@@ -126,6 +141,7 @@ export function ChatPolicyDisc({
             <Sheet
               {...p}
               factsResult={factsResult}
+              navigation={navigation}
               panelId={panelId}
               profile={profile}
               disc={disc}

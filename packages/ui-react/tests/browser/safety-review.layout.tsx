@@ -16,8 +16,10 @@ import { SettingsPanel } from "../../src/components/settings/settings-panel.js";
 import { BrainUiProvider, useRootStore } from "../../src/root-context.js";
 import { MessageBubble } from "../../src/components/chat/message-bubble.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
+import { ChatPolicyDisc } from "../../src/components/chat/chat-policy-disc.js";
+import { eagerLazyChunk } from "../../src/lib/lazy-chunk.js";
 import {
-  ChatPolicyControl,
+  ChatPolicySheet,
   ChatPolicyProvider,
   useChatPolicyController,
 } from "../../src/components/chat/chat-policy.js";
@@ -62,6 +64,7 @@ async function disposeView() {
   host = undefined;
 }
 afterEach(async () => {
+  policySheet = ChatPolicySheet;
   withSettings = false;
   passkeyCount = 30;
   passkeyRead = undefined;
@@ -117,6 +120,7 @@ const defaultMessage: ChatMessage = {
     { kind: "text", text: "Voyage notes retained." },
   ],
 };
+let policySheet = ChatPolicySheet;
 let withSettings = false;
 let passkeyCount = 30;
 let passkeyRead: Promise<void> | undefined;
@@ -151,7 +155,8 @@ function Harness({ message, phone }: { message: ChatMessage; phone: boolean }) {
   return (
     <ChatPolicyProvider value={controller}>
       <div style={{ position: "relative", paddingTop: 56 }}>
-        <ChatPolicyControl
+        <ChatPolicyDisc
+          Sheet={policySheet}
           controller={controller}
           phone={phone}
           onNewChat={noop}
@@ -2728,4 +2733,57 @@ for (const width of [390, 1280]) {
       expect((await patch()).decisions).toHaveLength(1);
     },
   );
+}
+
+for (const width of [390, 1280]) {
+  test(`${width}: a mark cannot cross generations while the policy chunk loads`, async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    policySheet = eagerLazyChunk(async () => {
+      await held;
+      return { default: ChatPolicySheet };
+    });
+    const mark = await markedHosts(width, 25, true);
+    await userEvent.click(mark);
+    expect(discIn().getAttribute("aria-expanded")).toBe("true");
+    expect(panel()).toBeNull();
+    const safety = ui!.stores.safety;
+    const state = safety.getState();
+    const input = state.records.isle_0;
+    if (input?.kind !== "occurrence") throw new Error("Missing marked input");
+    const identity = { ...state.projection!.session, historyGeneration: "2" };
+    expect(identity.historyGeneration).not.toBe(state.projection!.session.historyGeneration);
+    flushSync(() =>
+      safety.setState({
+        identity,
+        projection: { ...state.projection!, session: identity, unresolvedCount: 1 },
+        records: {
+          isle_0: {
+            ...input,
+            provenance: {
+              kind: "web_origin",
+              origin: { scheme: "https", host: "harbor.example", port: 443 },
+              verifiedBy: "host_transport",
+            },
+          },
+        },
+      }),
+    );
+    release();
+    await expect.poll(() => !!panel()).toBe(true);
+    expect(!detail(), "NO_STALE_LAZY_MARK").toBe(true);
+    expect(rows().map(labelOf)).toEqual(["harbor.example"]);
+    expect(panel()!.querySelector("[data-highlighted]")).toBeNull();
+    await closePanel();
+    await userEvent.click(marks().find((button) => reviewCount(button) === 1)!);
+    await expect.poll(detailLabel).toBe("harbor.example");
+    await expect
+      .poll(
+        () =>
+          document.activeElement === detail()?.querySelector("[data-occurrence][data-highlighted]"),
+      )
+      .toBe(true);
+  });
 }

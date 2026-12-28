@@ -26,7 +26,10 @@ import {
   type SafetyRecord,
   type TurnBudgetReceipt,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { ChatPolicyDisc } from "../../src/components/chat/chat-policy-disc.js";
+import { eagerLazyChunk } from "../../src/lib/lazy-chunk.js";
 import {
+  ChatPolicySheet,
   ChatPolicyControl,
   ChatPolicyProvider,
   ChatProfileSlotProvider,
@@ -4004,12 +4007,19 @@ const fetchCall = {
   output: "notice",
   status: "complete" as const,
 };
-function MarkScene({ step }: { step: boolean }) {
+function MarkScene({
+  step,
+  Sheet = ChatPolicySheet,
+}: {
+  step: boolean;
+  Sheet?: typeof ChatPolicySheet;
+}) {
   const controller = useChatPolicyController();
   return (
     <BrainUiProvider root={root}>
       <ChatPolicyProvider value={controller}>
-        <ChatPolicyControl
+        <ChatPolicyDisc
+          Sheet={Sheet}
           controller={controller}
           phone={false}
           onNewChat={() => {}}
@@ -5326,5 +5336,65 @@ for (const mode of ["together", "before", "last", "another mark", "back"] as con
       mode === "last" ? p.q("[data-policy-band] h2") : p.rowButton("island-0.example");
     expect(!!destination && document.activeElement === destination).toBe(true);
     expect(p.rows().length).toBeLessThanOrEqual(20);
+  });
+}
+
+for (const mode of ["generation", "owner", "return", "same", "pressed again", "batched"] as const) {
+  test(`a cold policy sheet binds a mark before its chunk loads: ${mode}`, async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const Sheet = eagerLazyChunk(async () => {
+      await held;
+      return { default: ChatPolicySheet };
+    });
+    const marked = (host: string) =>
+      fromHost("har_new", host, { entry: { kind: "tool", toolUseId: "tool_a" } });
+    harborRules({ records: { har_new: marked(HARBOR) }, projection: { unresolvedCount: 1 } });
+    const scene = render(<MarkScene step Sheet={Sheet} />);
+    const mark = () =>
+      scene.container.querySelector<HTMLButtonElement>("[data-safety-indicator] button")!;
+    const detail = () => scene.container.querySelector("[data-policy-detail]");
+    const highlighted = () => scene.container.querySelector("[data-occurrence][data-highlighted]");
+    const replace = (identity: typeof session, host: string) =>
+      root.stores.safety.setState({
+        identity,
+        status: "ready",
+        projection: projection({ session: identity, unresolvedCount: 1 }),
+        records: { har_new: marked(host) },
+      });
+    const identity =
+      mode === "owner"
+        ? { ...session, historyOwnerId: "penelope" }
+        : { ...session, historyGeneration: "2" };
+    if (mode === "batched")
+      act(() => {
+        mark().click();
+        replace(identity, SIGNALS);
+      });
+    else {
+      act(() => root.stores.safety.getState().begin("return"));
+      fireEvent.click(mark());
+      act(() => replace(mode === "same" ? session : identity, SIGNALS));
+    }
+    if (mode === "return") act(() => replace(session, HARBOR));
+    if (mode === "pressed again") fireEvent.click(mark());
+    expect(Sheet.isLoaded()).toBe(false);
+    expect(scene.container.querySelector("[data-policy-panel]")).toBeNull();
+    await act(async () => {
+      release();
+      await Sheet.preload();
+    });
+    await flush();
+    expect(!!scene.container.querySelector("[data-policy-panel]")).toBe(true);
+    if (mode !== "same" && mode !== "pressed again") {
+      expect(!detail(), "NO_MARK_INHERITED_DURING_LAZY_LOAD").toBe(true);
+      expect(scene.container.querySelector("[data-highlighted]")).toBeNull();
+      fireEvent.click(mark());
+      await flush();
+    }
+    expect(detail()?.textContent).toContain(mode === "return" ? HARBOR : SIGNALS);
+    expect(!!highlighted() && highlighted() === document.activeElement).toBe(true);
   });
 }
