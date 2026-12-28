@@ -76,10 +76,10 @@ afterEach(() => {
   originals.clear();
 });
 
-/** What a sheet of these photos looks like on the replaced canvas. */
-const picture = (numbers: number[]) => numbers.map((n) => `photo-${n} ${n}`).join(" ");
+/** What a sheet looks like on the replaced canvas when it is drawn from this page's copies. */
+const picture = (numbers: number[]) => numbers.map((n) => `copy-${n} ${n}`).join(" ");
 const jar = (number: number) => new Blob([`photo-${number}`]);
-const HELD = new Map(upTo(200).map((n) => [n, jar(n)]));
+const COPIES = new Map(upTo(200).map((n) => [n, new Blob([`copy-${n}`])]));
 
 /**
  * A host with an open set of photos 1 to `count`. It keeps the sheets it is sent, and answers a request
@@ -150,9 +150,9 @@ function host(count: number, refuse: Record<string, number> = {}) {
   };
 }
 
-test("photos this page holds are drawn without a read, and the sheets go inline without one", async () => {
+test("photos this page has copies of are drawn without a read, and the sheets go inline without one", async () => {
   const { root, requests, sheets } = host(6);
-  const answer = await finishPhotoSet(root, SET_ID, { photos: HELD });
+  const answer = await finishPhotoSet(root, SET_ID, { copies: COPIES });
   expect(requests).toEqual(["GET /photos", "PUT /sheets/1", "PUT /sheets/2", "POST /finish"]);
   expect([...sheets.values()].map((sheet) => [sheet.photos, sheet.picture])).toEqual([
     [[1, 2, 3, 4], picture([1, 2, 3, 4])],
@@ -169,25 +169,27 @@ test("photos this page holds are drawn without a read, and the sheets go inline 
   expect(requests, "nothing was read back").toHaveLength(4);
 });
 
-test("a set of four photos has no sheets", async () => {
+test("a set of four photos has no sheets, and is read from the host although the page has copies", async () => {
   const { root, requests } = host(4);
-  expect((await finishPhotoSet(root, SET_ID)).ok).toBe(true);
-  expect(requests.filter((request) => !request.startsWith("GET /photos/"))).toEqual([
+  expect((await finishPhotoSet(root, SET_ID, { copies: COPIES })).ok).toBe(true);
+  await until(() => requests.length === 6, "the photos are read to be sent");
+  expect(requests).toEqual([
     "GET /photos",
     "POST /finish",
+    ...upTo(4).map((number) => `GET /photos/${number}`),
   ]);
 });
 
 test("finishing again after a failure draws only what is missing", async () => {
   const set = host(9, { "PUT /sheets/2": 503 });
-  const refused = await finishPhotoSet(set.root, SET_ID, { photos: HELD });
+  const refused = await finishPhotoSet(set.root, SET_ID, { copies: COPIES });
   expect(refused).toMatchObject({ ok: false, status: 503 });
   expect(set.isOpen()).toBe(true);
   set.requests.length = 0;
   delete set.refuse["PUT /sheets/2"];
-  // Photo 6 is no longer on this page.
-  const held = new Map([...HELD].filter(([number]) => number !== 6));
-  expect((await finishPhotoSet(set.root, SET_ID, { photos: held })).ok).toBe(true);
+  // This page did not take photo 6.
+  const copies = new Map([...COPIES].filter(([number]) => number !== 6));
+  expect((await finishPhotoSet(set.root, SET_ID, { copies })).ok).toBe(true);
   expect(set.requests).toEqual([
     "GET /photos",
     "GET /photos/6",
@@ -197,12 +199,12 @@ test("finishing again after a failure draws only what is missing", async () => {
     // Drawn by the first call, so this one reads it to send it.
     "GET /sheets/1",
   ]);
-  expect(set.sheets.get(2)!.picture).toBe(picture([5, 6, 7, 8]));
+  expect(set.sheets.get(2)!.picture).toBe("copy-5 5 photo-6 6 copy-7 7 copy-8 8");
 });
 
 test("without room for its sheets, a set is still finished", async () => {
   const { root, requests, isOpen } = host(9, { "PUT /sheets/2": 507 });
-  expect((await finishPhotoSet(root, SET_ID, { photos: HELD })).ok).toBe(true);
+  expect((await finishPhotoSet(root, SET_ID, { copies: COPIES })).ok).toBe(true);
   expect(requests.filter((request) => request.startsWith("PUT"))).toEqual([
     "PUT /sheets/1",
     "PUT /sheets/2",
@@ -213,7 +215,7 @@ test("without room for its sheets, a set is still finished", async () => {
 test("when this browser can't draw, a set is finished without sheets", async () => {
   canvasWorks = false;
   const { root, requests } = host(9);
-  expect((await finishPhotoSet(root, SET_ID, { photos: HELD })).ok).toBe(true);
+  expect((await finishPhotoSet(root, SET_ID, { copies: COPIES })).ok).toBe(true);
   expect(requests).toEqual(["GET /photos", "POST /finish"]);
 });
 
