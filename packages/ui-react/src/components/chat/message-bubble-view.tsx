@@ -385,7 +385,7 @@ function UserAttachments({ message }: { message: ChatMessage }) {
 type PartGroup =
   | { kind: "thinking"; text: string; isLast: boolean }
   | { kind: "text"; text: string; isLast: boolean; isLastText: boolean; textIndex: number }
-  | { kind: "tools"; toolCalls: ToolCall[]; isLast: boolean }
+  | { kind: "tools"; toolCalls: ToolCall[]; keys: string[]; isLast: boolean }
   | { kind: "askUser"; exchange: AskUserExchange; isLast: boolean }
   | { kind: "block"; payload: ShowBlockPayload; isLast: boolean };
 
@@ -394,6 +394,15 @@ function groupParts(
   toolCalls: ToolCall[],
   askUserExchanges: AskUserExchange[] | undefined,
 ): { groups: PartGroup[]; unmatchedExchanges: AskUserExchange[]; textOffsets: number[] } {
+  // The runtime can reuse one tool-use ID for several calls (#4513); a later
+  // call under it gets its own key, so neither card replaces the other.
+  const toolKeys = new Map<string, number>();
+  const toolKey = (id: string) => {
+    const n = toolKeys.get(id) ?? 0;
+    toolKeys.set(id, n + 1);
+    return n ? `tool-repeat:${n}:${id}` : `tool:${id}`;
+  };
+
   const groups: PartGroup[] = [];
   const { byPart, unmatched } = matchAskExchanges(parts, toolCalls, askUserExchanges);
   let partIndex = -1;
@@ -423,8 +432,9 @@ function groupParts(
       const last = groups[groups.length - 1];
       if (last?.kind === "tools") {
         last.toolCalls.push(tool);
+        last.keys.push(toolKey(tool.id));
       } else {
-        groups.push({ kind: "tools", toolCalls: [tool], isLast: false });
+        groups.push({ kind: "tools", toolCalls: [tool], keys: [toolKey(tool.id)], isLast: false });
       }
     } else if (part.text.trim()) {
       if (part.kind === "text") {
@@ -509,10 +519,6 @@ function AssistantContent({
   const { BlockCard, DeliveredExchange, StatsAnswer } = slots;
   const semanticMessage = arrival?.source ?? message;
   const [expandedTools, setExpandedTools] = useState<Set<string>>(() => new Set());
-  // Show in chat targets the original call object, so a later message
-  // reusing its ID stays collapsed. Preserve expansion after focus moves.
-  if (revealStep && !expandedTools.has(revealStep.id))
-    setExpandedTools(new Set([...expandedTools, revealStep.id]));
   const previousLive = useRef(message.isStreaming);
   useEffect(() => {
     if (previousLive.current && !message.isStreaming) setExpandedTools(new Set());
@@ -528,6 +534,18 @@ function AssistantContent({
     () => groupParts(message.parts, message.toolCalls, message.askUserExchanges),
     [message.parts, message.toolCalls, message.askUserExchanges],
   );
+
+  // Use the step's own card key for both Show in chat and manual expansion.
+  // Recovery may split a run, and separate runs can reuse a tool ID.
+  if (revealStep) {
+    for (const group of groups) {
+      if (group.kind !== "tools") continue;
+      const key = group.keys[group.toolCalls.indexOf(revealStep)];
+      if (!key) continue;
+      if (!expandedTools.has(key)) setExpandedTools(new Set([...expandedTools, key]));
+      break;
+    }
+  }
 
   const lastGroup = groups.at(-1);
   const approval =
@@ -545,15 +563,6 @@ function AssistantContent({
       onAskUserFormSubmit={onAskUserFormSubmit}
     />
   );
-
-  // The runtime can reuse one tool-use ID for several calls (#4513); a later
-  // call under it gets its own key, so neither card replaces the other.
-  const toolKeys = new Map<string, number>();
-  const toolKey = (id: string) => {
-    const n = toolKeys.get(id) ?? 0;
-    toolKeys.set(id, n + 1);
-    return n ? `tool-repeat:${n}:${id}` : `tool:${id}`;
-  };
 
   return (
     <div className="space-y-3">
@@ -573,21 +582,22 @@ function AssistantContent({
             const setExpanded = (expanded: boolean) =>
               setExpandedTools((previous) => {
                 const next = new Set(previous);
-                for (const tool of group.toolCalls) {
-                  if (expanded) next.add(tool.id);
-                  else next.delete(tool.id);
+                for (const key of group.keys) {
+                  if (expanded) next.add(key);
+                  else next.delete(key);
                 }
                 return next;
               });
-            return group.toolCalls.map((tool, toolIndex) => (
+            const collapsed = !group.keys.some((key) => expandedTools.has(key));
+            return group.keys.map((key, toolIndex) => (
               <ToolCallTimelineCellView
-                key={toolKey(tool.id)}
+                key={key}
                 toolCalls={group.toolCalls}
                 turnId={message.turnId ?? message.streamTurnId}
                 toolIndex={toolIndex}
                 onApproval={onToolApproval}
                 live={!!message.isStreaming}
-                collapsed={!group.toolCalls.some((t) => expandedTools.has(t.id))}
+                collapsed={collapsed}
                 onExpand={() => setExpanded(true)}
                 onCollapse={() => setExpanded(false)}
                 slots={slots}

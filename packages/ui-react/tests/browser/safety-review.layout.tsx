@@ -1687,6 +1687,9 @@ for (const width of [390, 1280])
     const early: ChatMessage = {
       ...defaultMessage,
       id: "early",
+      // Two runs in this message reuse tool_c. Text separates the runs.
+      toolCalls: [...defaultMessage.toolCalls, { ...defaultMessage.toolCalls[1]!, name: "Bash" }],
+      parts: [...defaultMessage.parts, { kind: "tool", toolIndex: 2 }],
       turnId: "early-turn",
       timestamp: at,
     };
@@ -1838,7 +1841,18 @@ for (const width of [390, 1280])
       .toBe("occ_early");
     const original = document.activeElement!.closest("[data-arrival-key]")!;
     expect(original.textContent).toContain("Voyage notes retained.");
-    expect(original.querySelectorAll("[data-tool-call]")).toHaveLength(2);
+    const expanded = () =>
+      [...original.querySelectorAll<HTMLElement>('[role="button"],button')].filter(
+        (b) => b.textContent === "Hide steps",
+      );
+    const summary = (label: string) =>
+      [...original.querySelectorAll("button")].find((b) => b.textContent?.startsWith(label));
+    expect(expanded().length, "ONLY_THE_ORIGINAL_RUN_EXPANDS").toBe(1);
+    expect(
+      [...original.querySelectorAll("[data-tool-call]")].filter((row) => row.checkVisibility()),
+    ).toHaveLength(2);
+    expect(summary("1 step")).toBeDefined();
+    expect(summary("2 steps")).toBeUndefined();
     expect(disc.getAttribute("aria-label")).toBe("Chat policy: 1 input to review");
     const mark = document.activeElement!.getBoundingClientRect(),
       scroller = document.activeElement!.closest(".overflow-y-auto")!.getBoundingClientRect();
@@ -1846,6 +1860,14 @@ for (const width of [390, 1280])
       mark.top >= scroller.top && mark.bottom <= scroller.bottom,
       "SHOW_IN_CHAT_SCROLLS_THE_STEP_INTO_VIEW",
     ).toBe(true);
+
+    // Manual toggles address the same run as Show in chat.
+    await userEvent.click(summary("1 step")!);
+    await expect.poll(() => expanded().length).toBe(2);
+    await userEvent.click(expanded()[0]!);
+    await expect.poll(() => expanded().length, { message: "COLLAPSE_ONLY_THE_FIRST_RUN" }).toBe(1);
+    expect(summary("2 steps")).toBeDefined();
+    expect(summary("1 step")).toBeUndefined();
 
     // Events with no step still reveal the turn itself.
     const { entry: _step, ...event } = occurrence;
