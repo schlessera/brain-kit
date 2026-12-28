@@ -22,6 +22,7 @@ import type { TagApplyReport } from "../src/lib/tags-apply";
 import { applyTagChanges, contentHash, indexAndAccept } from "../src/lib/tags-apply";
 import { initContext } from "../src/lib/context";
 import { openDatabase } from "../src/lib/db";
+import { silentEdits } from "../src/lib/hygiene";
 import type { TagsConfig } from "../src/lib/config";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
 import { runCliInProcess } from "./cli-in-process-runner";
@@ -499,11 +500,12 @@ describe("brain tags --apply, round 1 of review", () => {
   });
 
   test("the mtime is accepted only for the bytes the rewrite wrote", async () => {
+    const dated = (tags: string) => doc(tags).replace("title: D", "title: D\nupdated: 2026-06-01");
     const root = makeBrain(
       { aliases: { routes: "route" } },
       {
-        "notes/a.md": doc("[routes]"),
-        "notes/b.md": doc("[routes, sailing]"),
+        "notes/a.md": dated("[routes]"),
+        "notes/b.md": dated("[routes, sailing]"),
       },
     );
     const ctx = await initContext({ root });
@@ -529,8 +531,10 @@ describe("brain tags --apply, round 1 of review", () => {
       expect(db.query("SELECT path, hash, kind FROM mtime_operations").all()).toEqual([
         { path: "notes/a.md", hash: written.get("notes/a.md"), kind: "accept" },
       ]);
-      // Accepted means the baseline is the mtime the index just read for the rewritten bytes.
-      expect(row("notes/a.md")).toEqual({ file_mtime: "2026-07-12", accepted_mtime: "2026-07-12" });
+      // Only the operation may suppress the rewrite. A date-only fallback
+      // would hide a later edit to other bytes on that same day.
+      expect(silentEdits(db).map((edit) => edit.path)).toEqual(["notes/b.md"]);
+      expect(row("notes/a.md")).toEqual({ file_mtime: "2026-07-12", accepted_mtime: null });
       expect(row("notes/b.md")).toEqual({ file_mtime: "2026-07-12", accepted_mtime: null });
     } finally {
       db.close();

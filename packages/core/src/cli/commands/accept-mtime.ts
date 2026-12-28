@@ -15,14 +15,18 @@ export const acceptMtimeCommand: CoreCommand = {
   helpBlock: HELP,
   async run(args, cli) {
     const { args: pos, flags } = parseArgs(args);
+    for (const key of Object.keys(flags))
+      if (!["json", "human", "revoke"].includes(key))
+        throw new UsageError(`Unsupported accept-mtime flag: --${key}`);
+    if (pos.length > 1 || pos[0] === "")
+      throw new UsageError("Usage: brain accept-mtime [--revoke] [path]");
     const db = openDatabase(cli.brain.dbPath);
     try {
       const relPath = pos[0];
 
-      // An empty path, like none, baselines every document.
       const changed = flags.revoke
-        ? recordMtimes(db, "revoke", relPath || undefined)
-        : acceptMtimes(db, relPath || undefined);
+        ? recordMtimes(db, "revoke", relPath)
+        : acceptMtimes(db, relPath);
       if (relPath && changed === 0) {
         throw new UsageError(`No indexed document found at: ${relPath}`);
       }

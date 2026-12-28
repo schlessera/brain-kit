@@ -93,6 +93,7 @@ describe("silent edits (#1353)", () => {
     insert.run("archived.md", "Archived", "archived", "2026-01-01", "2026-05-01");
     insert.run("current.md", "Current", "active", "2026-06-01", "2026-05-01");
     insert.run("accepted.md", "Accepted", "active", "2026-01-01", "2026-04-01");
+    database.run("UPDATE documents SET content_hash = ?", ["a".repeat(64)]);
     acceptMtimes(database, "accepted.md");
     return database;
   }

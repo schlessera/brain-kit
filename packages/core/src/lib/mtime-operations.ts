@@ -61,20 +61,17 @@ export function recordMtimes(
       const revocations = db.query(
         "SELECT id FROM mtime_operations WHERE path=? AND hash=? AND kind='revoke' ORDER BY id",
       );
-      const baseline = db.query(
-        "UPDATE documents SET accepted_mtime = CASE WHEN ? = 'accept' THEN file_mtime END WHERE path = ?",
+      // Never leave a second date-only acknowledgement behind for an
+      // explicit operation. A different hash must not inherit its effect.
+      const clearLegacy = db.query(
+        "UPDATE documents SET accepted_mtime = NULL WHERE path = ? AND accepted_mtime IS NOT NULL",
       );
       const operations: MtimeOperation[] = [];
-      let count = 0;
       for (const row of rows) {
         if (expectedHash !== undefined && expectedHash !== row.hash) continue;
-        // Indexes awaiting reindex after an old migration can lack hashes.
-        // Keep that local baseline local; never infer a portable identity.
-        if (row.hash === null && kind === "revoke")
-          throw new Error("Run brain index before revoking edits without an indexed hash.");
-        baseline.run(kind, row.path);
-        count++;
-        if (row.hash === null) continue;
+        if (!row.hash || !/^[0-9a-f]{64}$/.test(row.hash))
+          throw new Error("Run brain index before acknowledging edits without an indexed hash.");
+        clearLegacy.run(row.path);
         const observed =
           kind === "accept"
             ? (revocations.all(row.path, row.hash) as { id: string }[]).map((r) => r.id)
@@ -82,7 +79,7 @@ export function recordMtimes(
         operations.push({ id: randomUUID(), path: row.path, hash: row.hash, kind, observed });
       }
       mergeOperations(db, operations);
-      return count;
+      return operations.length;
     })
     .immediate();
 }
@@ -93,7 +90,7 @@ export function unacknowledged(db: Database): string {
   const legacy = "(accepted_mtime IS NULL OR file_mtime > accepted_mtime)";
   if (!hasOperations(db)) return legacy;
   return `CASE WHEN EXISTS (
-    SELECT 1 FROM mtime_operations op WHERE op.path=documents.path
+    SELECT 1 FROM mtime_operations op WHERE op.path=documents.path AND op.hash=documents.content_hash
   ) THEN NOT EXISTS (
     SELECT 1 FROM mtime_operations a
     WHERE a.path=documents.path AND a.hash=documents.content_hash AND a.kind='accept'

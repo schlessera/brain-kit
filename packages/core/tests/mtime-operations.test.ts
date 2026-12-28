@@ -125,6 +125,10 @@ test("upgrading a local date baseline never exports a guessed identity or hides 
         expect(silentEditCandidates(db)).toEqual([]);
         expect(readOperations(db)).toEqual([]);
         if (!readonly) {
+          mergeOperations(db, [
+            { id: crypto.randomUUID(), kind: "revoke", path, hash: "c".repeat(64), observed: [] },
+          ]);
+          expect(silentEditCandidates(db)).toEqual([]);
           recordMtimes(db, "accept", path);
           db.run("UPDATE documents SET content_hash=?", ["b".repeat(64)]);
           expect(silentEditCandidates(db).map((row) => row.path)).toEqual([path]);
@@ -132,6 +136,75 @@ test("upgrading a local date baseline never exports a guessed identity or hides 
       } finally {
         db.close();
       }
+    }
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("unsupported flags and ambiguous scope cannot acknowledge or revoke every document", async () => {
+  const root = makeTempBrain({ empty: true });
+  try {
+    mkdirSync(join(root, "notes"));
+    writeFileSync(join(root, "brain.config.json"), "{}");
+    for (const name of [path, "notes/rope.md"]) writeFileSync(join(root, name), note);
+    expect((await runCliInProcess(root, ["index", "--json"])).code).toBe(0);
+    for (const args of [["--path", path], ["--dry-run"], [path, "notes/rope.md"], [""]]) {
+      for (const verb of [["--revoke"], []]) {
+        const result = await runCliInProcess(root, ["accept-mtime", ...verb, ...args, "--json"]);
+        expect(result.code, JSON.stringify(args)).toBe(1);
+      }
+    }
+    const db = openDatabase(join(root, ".brain-index/brain.db"));
+    try {
+      expect(readOperations(db)).toEqual([]);
+    } finally {
+      db.close();
+    }
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("accept and revoke refuse an unusable identity without partially changing the selection", async () => {
+  const root = makeTempBrain({ empty: true });
+  try {
+    mkdirSync(join(root, "notes"));
+    writeFileSync(join(root, "brain.config.json"), "{}");
+    for (const name of [path, "notes/rope.md"]) writeFileSync(join(root, name), note);
+    expect((await runCliInProcess(root, ["index", "--json"])).code).toBe(0);
+    const file = join(root, ".brain-index/brain.db");
+    const old = openDatabase(file);
+    old.run("DROP TABLE mtime_operations");
+    old.run("ALTER TABLE documents DROP COLUMN verification");
+    old.run("UPDATE index_metadata SET value='14' WHERE key='schema_version'");
+    old.close();
+    const result = await runCliInProcess(root, ["accept-mtime", path, "--json"]);
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain("brain index");
+    const db = openDatabase(file);
+    try {
+      db.run("UPDATE documents SET content_hash=? WHERE path=?", ["a".repeat(64), path]);
+      for (const hash of [null, "", "bad"]) {
+        db.run("UPDATE documents SET content_hash=? WHERE path=?", [hash, "notes/rope.md"]);
+        for (const kind of ["accept", "revoke"] as const) {
+          expect(() => recordMtimes(db, kind)).toThrow("brain index");
+          expect(readOperations(db)).toEqual([]);
+          expect(
+            db.query("SELECT path FROM documents WHERE accepted_mtime IS NOT NULL").all(),
+          ).toEqual([]);
+        }
+      }
+    } finally {
+      db.close();
+    }
+    expect((await runCliInProcess(root, ["index", "--json"])).code).toBe(0);
+    expect((await runCliInProcess(root, ["accept-mtime", path, "--json"])).code).toBe(0);
+    const rebuilt = openDatabase(file);
+    try {
+      expect(readOperations(rebuilt)).toHaveLength(1);
+    } finally {
+      rebuilt.close();
     }
   } finally {
     cleanup(root);
