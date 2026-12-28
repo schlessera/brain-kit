@@ -15,6 +15,9 @@ import { GitHubProofAPI, type API } from "../proof-api";
 const CONFIRMATION_REQUIRED =
   "Candidate confirmation required: convert this PR to draft, then mark ready for review after the final push.";
 
+/** The stale refusal when the live PR has another head. The type only names the reason; it is refused like any other. */
+export class CandidateHeadMoved extends Error {}
+
 export async function validateCandidate(
   root: string,
   event: any,
@@ -54,7 +57,8 @@ export async function validateCandidate(
     live.base?.repo?.full_name !== env.GITHUB_REPOSITORY ||
     base.object?.sha !== pr.base.sha
   ) {
-    throw new Error(
+    const moved = /^[a-f0-9]{40}$/.test(live.head?.sha ?? "") && live.head.sha !== pr.head.sha;
+    throw new (moved ? CandidateHeadMoved : Error)(
       "Candidate became stale: the live PR head, readiness or base changed; request confirmation again",
     );
   }

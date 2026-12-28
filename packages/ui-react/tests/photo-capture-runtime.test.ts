@@ -462,26 +462,63 @@ describe.skipIf(!executablePath)("taking photos", () => {
   }, 60_000);
 
   test("the shutter stops at the set's size limit, and every photo it took is stored", async () => {
-    await withPhone(async (scene) => {
-      const { page } = scene;
-      // The first photo's size is a guess of 1.5 MB, so no set is smaller than that.
-      await page.evaluate(() => photosPage.limit(1_500_000));
-      await openCamera(page);
-      let taken = 1;
-      await take(page, 1);
-      await line(page).getByText("1 photo · all stored").waitFor();
-      while (taken < 150 && (await shutter(page).getAttribute("aria-disabled")) !== "true")
-        await take(page, ++taken);
-      await screen(page)
-        .getByText("These photos have reached 150 MB, the most one set can hold.")
-        .first()
-        .waitFor();
-      await shutter(page).click({ force: true });
-      await line(page).getByText(`${taken} photos · all stored`).waitFor();
-      const { fileId, bytes } = (await set(page))!;
-      expect((await onHost(page, fileId)).photos.map((p) => p.number)).toEqual(upTo(taken));
-      expect(bytes).toBeLessThanOrEqual(1_500_000);
-    });
+    // Two stored photos and two reservations of 1.25 need 4.5 photos'
+    // worth of space. After measuring the third, one more needs only 4.25.
+    for (const [capacity, taken] of [
+      [4.375, 4],
+      [4.125, 3],
+    ] as const) {
+      await withPhone(async (scene) => {
+        const { page } = scene;
+        const size = await page.evaluate(() => photosPage.fixedPhotos());
+        const limit = Math.floor(size * capacity);
+        expect(limit).toBeGreaterThanOrEqual(1_500_000);
+        await page.evaluate((bytes) => photosPage.limit(bytes), limit);
+        await openCamera(page);
+        await take(page, 1);
+        await line(page).getByText("1 photo · all stored").waitFor();
+        await take(page, 2);
+        await line(page).getByText("2 photos · all stored").waitFor();
+        await take(page, 3);
+        const full = screen(page)
+          .getByText("These photos have reached 150 MB, the most one set can hold.")
+          .first();
+        await full.waitFor();
+        expect(await shutter(page).isDisabled(), "third photo still processing").toBe(true);
+        await page.evaluate(() => photosPage.releaseRead());
+        await line(page).getByText("3 photos · all stored").waitFor();
+        if (taken === 4) {
+          expect(await shutter(page).isEnabled(), "measurement freed space").toBe(true);
+          await take(page, 4);
+          await line(page).getByText("4 photos · all stored").waitFor();
+        }
+
+        await full.waitFor();
+        expect(await shutter(page).isDisabled(), "settled size limit").toBe(true);
+        await shutter(page).evaluate((button) =>
+          button.addEventListener("click", () => button.setAttribute("data-pressed", ""), {
+            once: true,
+          }),
+        );
+        await shutter(page).click({ force: true });
+        expect(
+          await shutter(page).getAttribute("data-pressed"),
+          "forced press reached the shutter",
+        ).toBe("");
+        // A press starts the camera synchronously. A stale "all stored" label
+        // or a host read could miss an extra photo still in the camera.
+        expect(
+          await page.evaluate(() => photosPage.exposures()),
+          "no extra exposure at the settled limit",
+        ).toBe(taken);
+        expect(stored(scene), "one upload per press, in order").toEqual(upTo(taken));
+        const { fileId, bytes } = (await set(page))!;
+        const { photos } = await onHost(page, fileId);
+        expect(photos.map((p) => p.number)).toEqual(upTo(taken));
+        expect(photos.reduce((sum, p) => sum + p.bytes, 0)).toBe(bytes);
+        expect(bytes).toBeLessThanOrEqual(limit);
+      });
+    }
   }, 120_000);
 
   test("across sixty photos the page holds full-size pictures only of those that are not stored", async () => {

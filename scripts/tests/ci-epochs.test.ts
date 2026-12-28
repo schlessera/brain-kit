@@ -1,6 +1,6 @@
 import { git } from "../../packages/core/tests/git-fixture";
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -301,6 +301,61 @@ test("the git history source classifies first-parent squashes with the proof-sys
       ref: "no-such-ref",
       error: expect.stringContaining("no-such-ref"),
     });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("no-install reports keep wrapped deadlines, nested timers and genuine unknowns distinct", () => {
+  const dir = mkdtempSync(join(tmpdir(), "odysseus-clean-epochs-"));
+  try {
+    // The clean checkout has no node_modules. Only the runner's tsc is on PATH.
+    mkdirSync(join(dir, "scripts/lib"), { recursive: true });
+    for (const file of [
+      "ci-epochs.ts",
+      "ci-epoch-deadlines.ts",
+      "ci-timing-stats.ts",
+      "proof-system.ts",
+      "proof-system-paths.json",
+      "lib/git.ts",
+    ])
+      copyFileSync(join(import.meta.dir, "..", file), join(dir, "scripts", file));
+    git(dir, "init", "-q", "-b", "main");
+    const save = (body: string) => {
+      writeFileSync(join(dir, "raft.test.ts"), body);
+      git(dir, "add", "raft.test.ts");
+      git(dir, "commit", "-qm", "Raft");
+    };
+    save('test("raft", () => {}, watchdogMs(5_000));');
+    save('test(\n  "raft",\n  () => { setTimeout(resolve, 0); },\n  watchdogMs(5000),\n);');
+    save('test("raft", () => {}, watchdogMs(4000));');
+    save('test("raft", () => {});');
+    save('test("raft", () => {}, watchdogMs(6000));');
+
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    symlinkSync(require.resolve("typescript/bin/tsc"), join(bin, "tsc"));
+    symlinkSync(Bun.which("git")!, join(bin, "git"));
+    const inspect = () => {
+      const result = Bun.spawnSync(
+        [
+          process.execPath,
+          "--no-install",
+          "-e",
+          `
+        import {gitEpochSource} from "./scripts/ci-epochs.ts";
+        const source = gitEpochSource(process.cwd(), "main");
+        console.log(JSON.stringify(source.history.slice(0,4).reverse().map(c => source.classify(c))));
+      `,
+        ],
+        { cwd: dir, env: { ...process.env, PATH: bin, NODE_PATH: "" } },
+      );
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      return JSON.parse(result.stdout.toString());
+    };
+    expect(inspect()).toEqual([false, true, true, true].map((proofSystem) => ({ proofSystem })));
+    rmSync(join(bin, "tsc"));
+    expect(inspect()[0]).toMatchObject({ error: expect.any(String) });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
