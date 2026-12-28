@@ -8,6 +8,7 @@ import type { HygieneReviewRead } from "@schlessera/brain-ui-sdk/protocol";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
+import { waitForRetirement } from "./hygiene-retirement.js";
 import { stopHygieneFixture } from "./hygiene-fixture-stop.ts";
 
 let fixture: { id: string; url: string } | undefined;
@@ -149,13 +150,7 @@ async function fill(longFinding = false) {
   ).toBeUndefined();
   expect(result.read.action).toBeNull();
   const reason = result.read.review.pauseReason!;
-  // Filling commits on the server before the browser drains the Action burst.
-  // Start the presentation deadline only after the real retirement reaches it.
-  await expect
-    .poll(() => ui!.stores.inbox.getState().items[reason.retiredActionId]?.status, {
-      message: "cap retirement reaches the browser",
-    })
-    .toBe("dropped");
+  await waitForRetirement(ui!, reason.retiredActionId);
   await expect.poll(() => panel()?.dataset.hygieneLimit).toBe("L1");
   await expect
     .poll(() => host!.querySelector("[data-hygiene-id]"), {

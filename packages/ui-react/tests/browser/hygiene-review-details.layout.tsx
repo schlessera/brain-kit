@@ -1,6 +1,9 @@
 /// <reference types="@vitest/browser-playwright" />
 import { afterAll, expect, test, vi } from "vitest";
 import { commands, page, userEvent } from "vitest/browser";
+import type { HygieneReviewRead } from "@schlessera/brain-ui-sdk/protocol";
+import { watchdogMs } from "../../../../scripts/test-deadlines.ts";
+import { waitForRetirement } from "./hygiene-retirement.js";
 import { installConsumerStyles } from "./harness.js";
 import {
   installHygieneScene,
@@ -269,7 +272,10 @@ test("a disconnect clears the details", async () => {
 test("an Actions-limit set-aside clears the details with the card", async () => {
   await scene({ category: "managed-worktree-retained" });
   await expandDetails();
-  await set({ fillActions: true });
+  const { read } = (await set({ fillActions: true })) as { read: HygieneReviewRead };
+  await waitForRetirement(ui!, read.review.pauseReason!.retiredActionId, {
+    timeout: watchdogMs(10_000),
+  });
   await expect.poll(() => host!.querySelector("[data-hygiene-limit]")).not.toBeNull();
   await expect.poll(() => host!.querySelector("[data-hygiene-private-details]")).toBeNull();
   noPrivateBytes("after set-aside");
