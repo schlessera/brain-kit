@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import type { BrainUiRoot } from "../src/root.js";
 import { sendReask } from "../src/components/chat/reask-send.js";
 import { pendingView } from "../src/components/chat/composer-row.js";
+import { noticeText } from "../src/stores/follow-up-notice.js";
 import {
   S,
   Socket,
@@ -674,7 +675,7 @@ describe("deleting a pending follow-up (#6568)", () => {
       message,
     });
   const store = (root: BrainUiRoot) => root.stores.followUp.getState();
-  const notice = (root: BrainUiRoot, session = S) => store(root).notices[session]?.text;
+  const notice = (root: BrainUiRoot, session = S) => noticeText(store(root).notices[session]);
   const asked = (socket: Socket) =>
     socket.sent.map((raw) => JSON.parse(raw)).filter((f) => f.type === "follow_up_withdraw");
   const del = (root: BrainUiRoot, entry: { id: string; text: string }) =>
@@ -723,7 +724,8 @@ describe("deleting a pending follow-up (#6568)", () => {
     expect(notice(root), "the host has not answered the deletion yet").toBeUndefined();
     refuse(socket, winds.id, "started", "Its turn has already started.");
     const words = `“${winds.text}” was not deleted. Its turn has already started.`;
-    expect(store(root).notices).toEqual({ [S]: { text: words, about: [{ id: winds.id }] } });
+    expect(notice(root)).toBe(words);
+    expect(Object.keys(store(root).notices)).toEqual([S]);
     expect(store(root).announcement?.text).toBe(words);
     expect(store(root).removing).toEqual({});
     expect(users(root)).toEqual(["Chart the way home", winds.text]);
@@ -852,10 +854,11 @@ describe("deleting a pending follow-up (#6568)", () => {
     queue(socket, [bag], { started: { ...winds, turnId: "turn-2" } });
     refuse(socket, winds.id, "started", "Its turn has already started.");
     const words = `“${winds.text}” was not deleted. Its turn has already started.`;
-    expect(notice(root)).toBe(words);
+    const open = `“${bag.text}” may not have been deleted. Too many requests at once. Try again.`;
+    expect(notice(root), "the other one has no answer yet").toBe(`${open} ${words}`);
     expect(store(root).announcement?.text).toBe(words);
     refuse(socket, winds.id, "not_pending", "This follow-up is no longer pending.");
-    expect(notice(root), "each is answered once").toBe(words);
+    expect(notice(root), "each is answered once").toBe(`${open} ${words}`);
   });
 
   test("a notice goes when it is dismissed, when another is deleted, and when a message is queued", () => {

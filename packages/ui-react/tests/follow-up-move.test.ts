@@ -6,6 +6,7 @@
 import { afterEach, expect, test } from "bun:test";
 import type { FollowUpPosition } from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiRoot } from "../src/root.js";
+import { noticeText } from "../src/stores/follow-up-notice.js";
 import { S, Socket, bag, busy, closeRoots, pending, winds } from "./follow-up-root.js";
 
 afterEach(closeRoots);
@@ -24,7 +25,7 @@ const hello = (socket: Socket, extra: Record<string, unknown> = {}) =>
 const queue = (socket: Socket, followUps: object[], change: object = {}) =>
   socket.deliver({ type: "session_queue", sessionId: S, followUps, ...change });
 const store = (root: BrainUiRoot) => root.stores.followUp.getState();
-const notice = (root: BrainUiRoot, session = S) => store(root).notices[session]?.text;
+const notice = (root: BrainUiRoot, session = S) => noticeText(store(root).notices[session]);
 const asked = (socket: Socket) =>
   socket.sent.map((raw) => JSON.parse(raw)).filter((f) => f.type === "follow_up_move");
 /** What the host calls this client's last move of `entry`. */
@@ -266,9 +267,20 @@ test("the host's own reason replaces the guess, unless the reader asked again me
   limited();
   const early = mine(socket, bag);
   refuse(socket, early, "started", "The agent has started this follow-up.");
-  expect(notice(root)).toBe(`“${bag.text}” was not moved. The agent has started this follow-up.`);
+  const known = `“${bag.text}” was not moved. The agent has started this follow-up.`;
+  const open = `“${oars.text}” may not have been moved. Too many requests at once. Try again.`;
+  expect(notice(root), "the other one has no answer yet").toBe(`${open} ${known}`);
+  expect(said(root), "only what is new is said").toBe(known);
   refuse(socket, early, "started", "It says so once.");
-  expect(notice(root)).not.toContain("once");
+  expect(notice(root)).toBe(`${open} ${known}`);
+  // The follow-up that was refused is gone. What is said about the other one stays.
+  queue(socket, [winds, oars], {
+    dropped: [{ id: bag.id, requestId: bag.requestId, reason: "withdrawn" }],
+  });
+  expect(notice(root)).toBe(open);
+  queue(socket, [oars, winds], { moved: mine(socket, oars) });
+  expect(notice(root)).toBeUndefined();
+  queue(socket, [winds, bag, oars]);
 
   move(root, oars, "first");
   limited();
@@ -293,7 +305,9 @@ test("of several moves it blames none, and the ones that are made after all do n
   queue(socket, [bag, winds, oars], { moved: mine(socket, bag) });
   expect(order(root)).toEqual([bag.id, winds.id, oars.id]);
   expect(said(root)).toBe("Follow-up moved");
-  expect(notice(root), "the other one was not made").toBe(words);
+  expect(notice(root), "the other one was not made").toBe(
+    `“${oars.text}” may not have been moved. Too many requests at once. Try again.`,
+  );
 });
 
 test("with one move in each of two chats it blames neither, and each chat keeps its own words", () => {
@@ -346,11 +360,72 @@ test("of a move and a deletion it blames neither, and the words go when both are
   expect(notice(root)).toBe(words);
   expect(said(root)).toBe(words);
   queue(socket, [oars, winds, bag], { moved: mine(socket, oars) });
-  expect(notice(root), "the deletion has no answer yet").toBe(words);
+  expect(notice(root), "the deletion has no answer yet").toBe(
+    `“${bag.text}” may not have been deleted. Too many requests at once. Try again.`,
+  );
   queue(socket, [oars, winds], {
     dropped: [{ id: bag.id, requestId: bag.requestId, reason: "withdrawn" }],
   });
   expect(notice(root)).toBeUndefined();
+});
+
+test("a move is not blamed while an editor waits for the host's text, only once that has come", () => {
+  const { root, socket } = busy();
+  hello(socket);
+  const editable = { ...winds, editable: true };
+  queue(socket, [editable, bag, oars]);
+  const limited = () =>
+    socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many messages" });
+  const words = (sure: boolean) =>
+    `“${oars.text}” ${sure ? "was not" : "may not have been"} moved. Too many requests at once. Try again.`;
+  const text = () =>
+    socket.deliver({
+      type: "follow_up_text",
+      sessionId: S,
+      followUpId: winds.id,
+      editId: store(root).edits[S]!.editId,
+      text: winds.text,
+      textVersion: 0,
+    });
+  root.connection.followUpEdits.begin(S, winds.id, winds.text);
+  expect(store(root).edits[S]?.state, "its whole text is known, so it can be typed in").toBe(
+    "editing",
+  );
+  move(root, oars, "first");
+  limited();
+  expect(notice(root), "the editor's frame may have been the refused one").toBe(words(false));
+  text();
+  move(root, oars, "first");
+  limited();
+  expect(notice(root), "the move was the only thing asked for").toBe(words(true));
+});
+
+test("a refusal on a new connection is not about what an earlier one left open", () => {
+  const { root, socket } = waiting();
+  const other = "sess-aeaea";
+  const [herbs, pigs] = [
+    { id: "fu-herbs", text: "Ask Circe about the herbs", queuedAt: 4 },
+    { id: "fu-pigs", text: "Count the crew again", queuedAt: 5 },
+  ];
+  const theirQueue = (followUps: object[]) =>
+    socket.deliver({ type: "session_queue", sessionId: other, followUps });
+  theirQueue([herbs, pigs]);
+  move(root, oars, "first");
+  root.connection.withdrawFollowUp(S, bag.id, bag.text);
+  hello(socket);
+  // This chat has had no report since.
+  theirQueue([herbs, pigs]);
+  root.connection.moveFollowUp(other, pigs.id, "first", pigs.text);
+  socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many messages" });
+  expect(notice(root, other)).toBe(
+    `“${pigs.text}” was not moved. Too many requests at once. Try again.`,
+  );
+  expect(notice(root)).toBeUndefined();
+  expect(Object.keys(store(root).removing), "its next report still says").toEqual([bag.id]);
+  queue(socket, [winds, bag, oars]);
+  expect(notice(root)).toBe(
+    `“${bag.text}” was not deleted. ${LOST} “${oars.text}” may not have been moved. ${LOST}`,
+  );
 });
 
 test("a move is numbered as in the list, which leaves out a follow-up the agent took from its editor", () => {

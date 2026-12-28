@@ -76,6 +76,7 @@ export function createFollowUpEdits(
       ...(sent ? {} : { owed: true }),
       ...(how === "ask" ? { asking: true } : {}),
     });
+    if (sent && how === "ask") store().editAsked(sessionId);
     return sent;
   }
 
@@ -84,9 +85,8 @@ export function createFollowUpEdits(
     clearTimeout(last.timer);
     last.timer = setTimeout(() => {
       last.timer = undefined;
-      if (store().edits[sessionId]?.state === "saving") {
-        if (hold(sessionId, "ask")) store().editAsked(sessionId);
-      } else if (last.typed) hold(sessionId, "renew");
+      if (store().edits[sessionId]?.state === "saving") hold(sessionId, "ask");
+      else if (last.typed) hold(sessionId, "renew");
       else if (last.asking) hold(sessionId, "ask");
     }, ms);
   }
@@ -194,9 +194,8 @@ export function createFollowUpEdits(
   function reported(sessionId: string): void {
     const edit = store().edits[sessionId];
     if (edit && !edit.left) {
-      if (edit.lost === "ask") {
-        if (hold(sessionId, "ask")) store().editAsked(sessionId);
-      } else if (holds.get(edit.editId)?.owed) hold(sessionId, "renew");
+      if (edit.lost === "ask") hold(sessionId, "ask");
+      else if (holds.get(edit.editId)?.owed) hold(sessionId, "renew");
     }
     prune();
   }

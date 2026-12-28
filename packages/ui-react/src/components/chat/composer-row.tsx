@@ -19,6 +19,7 @@ import {
   type PendingFollowUp as StoredFollowUp,
 } from "../../stores/follow-up-store.js";
 import { editDirty, editSendable, type FollowUpEdit } from "../../stores/follow-up-edit.js";
+import { noticeText } from "../../stores/follow-up-notice.js";
 import { useSoftKeyboard } from "../../hooks/use-soft-keyboard.js";
 import { useNow } from "../../hooks/use-now.js";
 import { useWorkingSessions } from "../../hooks/use-working-sessions.js";
@@ -106,7 +107,9 @@ export const ChatComposerRow = memo(function ChatComposerRow({
   const collapseVoiceRow = voiceActive && voiceReview && shortScreen;
   const deletable = useFollowUpStore((s) => s.deletable);
   const removing = useFollowUpStore((s) => s.removing);
-  const notice = useFollowUpStore((s) => (sessionId ? s.notices[sessionId]?.text : undefined));
+  const notice = useFollowUpStore((s) =>
+    sessionId ? noticeText(s.notices[sessionId]) : undefined,
+  );
   const edit = useFollowUpStore((s) => (sessionId ? s.edits[sessionId] : undefined));
   const waiting = useFollowUpStore((s) => (sessionId ? s.waiting[sessionId] : undefined));
   const followUps = useMemo(
