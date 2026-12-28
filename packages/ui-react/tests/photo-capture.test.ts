@@ -42,7 +42,7 @@ const liveUrls = () => created.mock.calls.length - revoked.mock.calls.length;
 
 /** The host's photo-set routes as #6581 has them, for one draft. */
 function createHost(start: { stored?: number; finished?: boolean } = {}) {
-  const stored = new Map<number, { key: string; takenAt: number | null }>();
+  const stored = new Map<number, { key: string; takenAt: number | null; bytes?: number }>();
   for (let n = 1; n <= (start.stored ?? 0); n++)
     stored.set(n, { key: `before-${n}`, takenAt: null });
   /** The keys of deleted photos: the host knows a photo by its key, not by its number. */
@@ -153,12 +153,12 @@ function createHost(start: { stored?: number; finished?: boolean } = {}) {
     list: () =>
       call("list", () => ({
         ...answer(),
-        photos: [...stored.keys()]
-          .sort((a, b) => a - b)
-          .map((number) => ({
+        photos: [...stored]
+          .sort(([a], [b]) => a - b)
+          .map(([number, { bytes = PHOTO }]) => ({
             number,
             name: "",
-            bytes: PHOTO,
+            bytes,
             sha256: "",
             width: 1,
             height: 1,
@@ -371,6 +371,19 @@ describe("taking photos", () => {
       asked: 3,
       count: 3,
     });
+  });
+
+  test("a press is a photo that is only here from the start, while the camera still gives it", async () => {
+    const s = scene({ manual: { camera: true } });
+    s.capture.open();
+    expect(s.capture.unstored()).toEqual([]);
+    await s.press(2);
+    expect(s.capture.unstored()).toEqual([1, 2]);
+    for (const left of [[2], []]) {
+      s.camera.takes.at(-1)!(new Blob(["photo"]));
+      await turn();
+      expect(s.capture.unstored()).toEqual(left);
+    }
   });
 
   test("a press the camera still owes is served by its last picture when the screen closes", async () => {
@@ -622,6 +635,75 @@ describe("the way to the host", () => {
       s.state().photos.map((p) => p.number),
       "the other phone's photo is shown as well",
     ).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  test.each(["arrives last", "never arrives"])(
+    "photos whose numbers are taken keep their order when the answer to the first of them %s",
+    async (answer) => {
+      const s = scene();
+      s.capture.open();
+      await s.press();
+      const [second, third] = [gate(), gate()];
+      s.host.hold.set("PUT 2", second);
+      s.host.hold.set("PUT 3", third);
+      if (answer === "never arrives") s.host.lose.set("PUT 2", 0);
+      await s.press(2);
+      for (const number of [2, 3])
+        s.host.stored.set(number, { key: "another phone", takenAt: null });
+      s.host.lastNumber = 3;
+      third.open();
+      await turn();
+      second.open();
+      await turn();
+      vi.advanceTimersByTime(1_000);
+      await turn();
+      expect([...s.host.stored.keys()].sort()).toEqual([1, 2, 3, 4, 5]);
+      const [fourth, fifth] = [4, 5].map((number) => s.host.stored.get(number)!.takenAt!);
+      expect(fourth).toBeLessThan(fifth!);
+      expect(s.state()).toMatchObject({ count: 5, status: { state: "stored" } });
+    },
+  );
+
+  test("a photo on its way keeps its size when the list has another device's with its number", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    const second = gate();
+    s.host.hold.set("PUT 2", second);
+    await s.press();
+    s.host.stored.set(2, { key: "another phone", takenAt: null, bytes: 3 * PHOTO });
+    s.host.lastNumber = 2;
+    s.capture.seen(s.host.file());
+    await turn();
+    expect(s.host.calls.at(-1)).toBe("list");
+    expect(s.state()).toMatchObject({ count: 2, bytes: 2 * PHOTO });
+    second.open();
+    await turn();
+    expect(s.state()).toMatchObject({ count: 3, bytes: 5 * PHOTO, status: { state: "stored" } });
+  });
+
+  test("a photo that counts as not uploaded although the host has it is listed once, not over and over", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    s.host.lose.set("PUT 2", 502);
+    await s.press();
+    s.host.refuse.set("PUT 2", { status: 502 });
+    for (const pause of [1_000, 2_000, 4_000]) {
+      vi.advanceTimersByTime(pause);
+      await turn();
+    }
+    expect(s.state().status).toEqual({ state: "not-uploaded", photos: 1 });
+    vi.advanceTimersByTime(8_000);
+    const list = gate();
+    s.host.late.set("list", list);
+    await s.press();
+    // One more would stay out.
+    s.host.hold.set("list", gate());
+    list.open();
+    await turn();
+    expect(s.host.calls.filter((call) => call === "list")).toHaveLength(1);
+    expect(s.state()).toMatchObject({ count: 3, status: { state: "not-uploaded", photos: 1 } });
   });
 
   test("a photo the host may have keeps its number when another one's is taken", async () => {
@@ -1054,6 +1136,31 @@ describe("a set found in the draft", () => {
     s.capture.open();
     await s.press();
     expect([...s.host.stored.keys()]).toEqual([1, 3, 4, 5]);
+  });
+
+  // The page hears of it only from the answer to its own call. The draft that follows says the same.
+  test.each<[string, string, (s: ReturnType<typeof scene>) => void, number[]]>([
+    ["most photos, before one is stored", "PUT 6", (s) => range(1, 4).forEach(s.host.drop), [5, 6]],
+    ["one photo, before one is stored", "PUT 6", (s) => s.host.drop(1), range(2, 6)],
+    ["another photo, before one is deleted", "DELETE 2", (s) => s.host.drop(3), [1, 4, 5]],
+    ["one photo, before the set is finished", "finish", (s) => s.host.drop(5), range(1, 4)],
+  ])("photos another device deleted go from the page as well: %s", async (_, call, drop, left) => {
+    const s = scene({ host: createHost({ stored: 5 }), found: true });
+    await turn();
+    const held = gate();
+    s.host.hold.set(call, held);
+    if (call === "finish") s.capture.prepare();
+    else s.capture.open();
+    if (call === "PUT 6") await s.press();
+    if (call === "DELETE 2") s.capture.remove(2);
+    await turn();
+    expect(s.host.calls.at(-1)).toBe(call);
+    drop(s);
+    held.open();
+    await turn();
+    expect(s.state().photos.map((p) => p.number)).toEqual(left);
+    expect(s.state()).toMatchObject({ count: left.length, status: { state: "stored" } });
+    expect(s.draft.answers.at(-1)?.count, "in the draft").toBe(left.length);
   });
 
   describe("a list the host answered before a change, and that arrives after it", () => {

@@ -251,6 +251,10 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   let listing = false;
   /** Goes up with each change of the set this page hears of: a list asked for before is asked for again. */
   let heard = 0;
+  /** The host told of a change: once no call is out, the page compares how many photos there are. */
+  let recount = false;
+  /** Another device used the numbers up to this one, and photos that are only here have some of them. */
+  let taken = 0;
   /** The set's deleted numbers as the host last listed them. */
   let deletedThere: readonly number[] = [];
   let strays = 0;
@@ -487,14 +491,21 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       else paused.add(() => void reached().then(resolve));
     });
 
-  function answered(answer: PhotoSetResponse, of: "photo" | "set", moved = false) {
+  /** The host told of a change. */
+  function news() {
     heard++;
+    recount = true;
+  }
+
+  function answered(answer: PhotoSetResponse, of: "photo" | "set", moved = false) {
+    news();
     pauseMs = FIRST_PAUSE_MS;
     if (answer.space) space = answer.space.bytes;
     if (answer.draft) bound = true;
     const { state, count: held, lastNumber } = answer.file.photoSet!;
     next = Math.max(next, lastNumber + 1);
-    // Two photos go out at once, and the older answer may come last.
+    // Two photos go out at once, and the older answer may come last. It is not older if another
+    // device deleted photos: `recount` finds out.
     const older = lastNumber < newest.lastNumber || held < newest.held;
     if (of === "photo" && older && !moved) return;
     newest = { lastNumber, held };
@@ -512,7 +523,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     photos = photos.filter((p) => p !== photo);
   };
 
-  /** Another device used these numbers: photos the host never had move on, in their order. */
+  /** Photos the host never had move on to numbers no other device used, in their order. */
   function renumber(lastNumber: number) {
     const unsent = photos.filter((p) => !p.busy && p.step !== "stored" && !p.unsure);
     next = Math.max(lastNumber, ...photos.filter((p) => !unsent.includes(p)).map((p) => p.number));
@@ -566,13 +577,11 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       return "settled";
     }
     if (body.error === "PHOTO_NUMBER_TAKEN" && body.lastNumber !== undefined) {
-      renumber(body.lastNumber);
-      // The photo that has the number is not shown here yet.
-      relist();
+      taken = Math.max(taken, body.lastNumber);
       return "settled";
     }
     if (body.error === "PHOTO_DELETED") {
-      heard++;
+      news();
       drop(photo);
       return "settled";
     }
@@ -600,8 +609,15 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     return "settled";
   }
 
+  /** While numbers are taken, only a photo the host may have goes out: the others get new numbers after it. */
   const toSend = () =>
-    photos.find((p) => !p.busy && p.blob && (p.step === "waiting" || p.step === "checking"));
+    photos.find(
+      (p) =>
+        !p.busy &&
+        p.blob &&
+        (p.step === "waiting" || p.step === "checking") &&
+        (!taken || p.unsure),
+    );
   const toDelete = () => photos.find((p) => !p.busy && p.deleted && p.step === "stored");
 
   /** The first photo binds the set to the draft, and reopening moves the draft on as well. */
@@ -702,6 +718,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     unlisted = null;
     lost = [];
     newest = { lastNumber: 0, held: 0 };
+    taken = 0;
     openedAt = 1;
     for (const photo of [...photos]) if (photo.deleted || photo.step === "stored") drop(photo);
     for (const photo of photos) {
@@ -730,7 +747,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     if (answer.ok || error === "PHOTO_NOT_FOUND") {
       drop(photo);
       if (answer.ok) answered(answer.value, "set");
-      else heard++;
+      else news();
       makeRoom();
     } else if (error === "PHOTO_SET_CLOSED" && reason === "finished") finished = true;
     else if (answer.status === 0 || passes(answer.status)) wait();
@@ -766,14 +783,30 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   /** Starts whatever can start now. Every end of a call comes back here. */
   function work() {
     if (ended.signal.aborted || discarded || moving || !reachable()) return;
+    const quiet = !photos.some((p) => p.busy);
     if (wentWithout) {
       // A photo that is still out may have been in time for the message.
-      if (photos.some((p) => p.busy)) return;
+      if (!quiet) return;
       moveOn();
+    }
+    if (quiet) {
+      if (taken && !toSend()) {
+        renumber(taken);
+        taken = 0;
+        // The photos that have the numbers are not shown here yet.
+        relist();
+      }
+      if (recount) {
+        recount = false;
+        const here = photos.filter((p) => p.step === "stored").length;
+        // Another device changed the set too, or the last answer was not the newest. A list that is
+        // out is asked for again anyway.
+        if (!listing && here !== newest.held) relist();
+      }
     }
     const deletion = toDelete();
     if (finished ? deletion || toSend() : !bound && toSend()) {
-      if (!photos.some((p) => p.busy)) void move();
+      if (quiet) void move();
       return;
     }
     if (deletion && !deleting) void removeStored(deletion);
@@ -822,9 +855,13 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         const before = new Map(photos.map((p) => [p.number, p]));
         const named = new Set(onHost.map((p) => p.number));
         photos = [
-          ...onHost.map(({ number, bytes }) =>
-            Object.assign(before.get(number) ?? stored(number), { bytes }),
-          ),
+          ...onHost.map(({ number, bytes }) => {
+            const here = before.get(number);
+            // What is still on its way may not be the photo the host has with that number.
+            return here && here.step !== "stored"
+              ? here
+              : Object.assign(here ?? stored(number), { bytes });
+          }),
           // Taken on this page since: the list may be older than they are. One still on its way
           // stays whatever the list says of its number: only its own answer tells whose that was.
           ...photos.filter(
@@ -838,6 +875,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         listing = false;
         lost = lost.filter((n) => !named.has(n) && !deleted.includes(n));
         answered(answer.value, "set");
+        // The list is what the host has. Asking again would not make a failed photo a stored one.
+        recount = false;
         work();
         return changed();
       }
@@ -998,10 +1037,13 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       resume();
       changed();
     },
-    unstored: () =>
-      present()
+    unstored: () => [
+      ...present()
         .filter((p) => p.step !== "stored")
         .map((p) => p.number),
+      // A press has flashed and buzzed: it counts before the camera gave its photo.
+      ...Array.from({ length: presses }, (_, i) => next + i),
+    ],
     dispose,
   };
 }
