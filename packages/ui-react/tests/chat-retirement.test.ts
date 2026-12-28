@@ -1,3 +1,4 @@
+import { endDictation } from "../src/voice/dictation-capture.js";
 import { expect, test } from "bun:test";
 import { createBrainUiRoot } from "../src/root.js";
 import { createMemoryAnswerStorage } from "../src/lib/answer-delivery/storage.js";
@@ -481,6 +482,7 @@ for (const stage of ["probe", "check", "verify", "retry"] as const)
       let posts = 0;
       const root = createBrainUiRoot({
         storage: deviceStorage(),
+        storagePrefix: "ithaca",
         request: async (url, init) => {
           if (init?.method === "POST") posts++;
           const history = url.endsWith("/sessions/" + target);
@@ -616,6 +618,7 @@ for (const active of [false, true])
     let posts = 0;
     const root = createBrainUiRoot({
       storage: deviceStorage(),
+      storagePrefix: "ithaca",
       request: async (url, init) => {
         if (init?.method === "POST") posts++;
         if (url.includes("/chat-deletions/"))
@@ -727,6 +730,7 @@ test("release refreshes Working before a delayed old recovery can settle it", as
   const old = Promise.withResolvers<Response>();
   const root = createBrainUiRoot({
     storage: deviceStorage(),
+    storagePrefix: "ithaca",
     request: async (url) => {
       if (url.includes("/chat-deletions/"))
         return Response.json(
@@ -812,3 +816,92 @@ for (const timing of ["refused", "replaced", "disconnected"] as const)
       root.dispose();
     }
   });
+
+test("the active capture loses both transcript buffers before a late Done", () => {
+  const root = createBrainUiRoot({ storage: null });
+  const { chat, voice } = root.stores;
+  try {
+    chat.getState().setActiveSession(target);
+    voice.setState({
+      mode: "dictate",
+      draining: true,
+      finalText: marker,
+      partial: "The sail",
+      audioLevel: 0.5,
+      local: "recording",
+      dictationNotice: { phase: "ended", reason: "network", retained: true, kept: marker },
+    });
+    root.connection.handleServerMessage({ ...retired, historyOwnerIds: [] });
+    endDictation(voice, true, { draining: false });
+    expect(voice.getState().reviewText, "Done after retirement has no words to restore").toBe("");
+    expect(voice.getState().dictationNotice).toBeNull();
+    expect(voice.getState().local, "independent local recording continues").toBe("recording");
+    expect(voice.getState().audioLevel).toBe(0);
+  } finally {
+    root.dispose();
+  }
+});
+
+for (const prefix of [undefined, "", "odyssey"])
+  test(
+    "only a stable storage prefix admits deletion and restores its operation – " + String(prefix),
+    async () => {
+      const storage = deviceStorage();
+      let posts = 0;
+      const options = {
+        storage,
+        storagePrefix: prefix,
+        request: async (url: string, init?: RequestInit) => {
+          if (init?.method === "POST") posts++;
+          if (url.includes("/sessions?")) return Response.json({ sessions: [reviewed.session] });
+          return new Response(null, { status: 503 });
+        },
+      };
+      const first = createBrainUiRoot(options);
+      try {
+        first.connection.handleServerMessage(capable);
+        const status = await first.stores.deletions.submit(reviewed);
+        expect(posts, "ephemeral requests must stop before POST").toBe(
+          Number(prefix !== undefined),
+        );
+        expect(status).toBe(prefix === undefined ? "offline" : "checking");
+      } finally {
+        first.dispose();
+      }
+      const next = createBrainUiRoot(options);
+      try {
+        next.connection.handleServerMessage(capable);
+        await next.stores.sessions.getState().refresh();
+        expect(next.stores.deletions.blocked(target)).toBe(prefix !== undefined);
+        expect(next.stores.deletions.getState().operations.length).toBe(
+          Number(prefix !== undefined),
+        );
+        expect(next.stores.sessions.getState().sessions.length).toBe(Number(prefix === undefined));
+        expect(posts).toBe(Number(prefix !== undefined));
+      } finally {
+        next.dispose();
+      }
+    },
+  );
+
+test("admission checks that the recovery record was actually stored", async () => {
+  const storage = deviceStorage();
+  storage.setItem = () => {};
+  let posts = 0;
+  const root = createBrainUiRoot({
+    storage,
+    storagePrefix: "ithaca",
+    request: async (_url, init) => {
+      if (init?.method === "POST") posts++;
+      return new Response(null, { status: 503 });
+    },
+  });
+  try {
+    root.connection.handleServerMessage(capable);
+    expect(await root.stores.deletions.submit(reviewed)).toBe("offline");
+    expect(posts, "a silent storage failure cannot admit a deletion").toBe(0);
+    expect(root.stores.deletions.getState().operations).toEqual([]);
+  } finally {
+    root.dispose();
+  }
+});

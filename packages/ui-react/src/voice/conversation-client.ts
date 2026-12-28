@@ -322,7 +322,12 @@ export function createConversationClient(
     if (next.delete(id)) dialogueReads.setState(next, true);
   }
   function historyOwnerFor(key: string): string | undefined {
-    return root.stores.chat.getState().historyOwners[key];
+    const { sessionId, profile } = state.getState();
+    const liveOwner = sessionId === null ? profile?.historyOwnerId : undefined;
+    return (
+      root.stores.chat.getState().historyOwners[key] ??
+      (liveOwner && key === `dialogue:${liveOwner}` ? liveOwner : undefined)
+    );
   }
   function loadDialogue(key: string, older: boolean = false) {
     requestDialogue(key, older, !older);
@@ -1230,8 +1235,10 @@ export function createConversationClient(
       root.stores.connection.getState().wsStatus !== "connected"
     )
       return;
-    const sessionId = state.getState().sessionId;
-    const scope = sessionId ? { sessionId, historyOwnerId: historyOwnerFor(sessionId) } : {};
+    const { sessionId, profile } = state.getState();
+    const scope = sessionId
+      ? { sessionId, historyOwnerId: historyOwnerFor(sessionId) }
+      : { historyOwnerId: profile?.historyOwnerId };
     const deletions = root.stores.deletions;
     waitingStart = deletions.validatingFrame(scope);
     if (waitingStart || deletions.fencedFrame(scope)) return;
@@ -1567,6 +1574,11 @@ export function createConversationClient(
     )
       return;
     const provisionalKey = s.sessionId;
+    root.stores.deletions.bind(
+      sessionId,
+      ...(provisionalKey ? [provisionalKey] : []),
+      ...(p.historyOwnerId ? [`dialogue:${p.historyOwnerId}`] : []),
+    );
     const priorPage = provisionalKey ? s.dialogue[provisionalKey] : undefined;
     moveUnassignedWork(provisionalKey, sessionId, work.conversationId);
     state.setState({
@@ -1935,6 +1947,11 @@ export function createConversationClient(
       state.getState().dialogue[key] ??
       Object.values(state.getState().dialogue).find((p) => p.ownerId === message.ownerId);
     if (previousPage && previousPage.generation !== message.generation && !read) return;
+    root.stores.deletions.bind(
+      key,
+      `dialogue:${message.ownerId}`,
+      ...(read?.ownerId ? [read.key, `dialogue:${read.ownerId}`] : []),
+    );
     const firstLive = awaitingSnapshot.delete(read?.key ?? key) && !read;
     // Merge a matching refresh into the clicked window. Its records can
     // fill a gap even when a live arrival has advanced the last sequence.
@@ -2255,6 +2272,14 @@ export function createConversationClient(
       manualReview.clear();
       incompleteReview.clear();
       lastInput = undefined;
+      if (message.historyOwnerId) {
+        const ownerKey = `dialogue:${message.historyOwnerId}`;
+        root.stores.deletions.bind(
+          ownerKey,
+          ...(s.sessionId ? [s.sessionId] : []),
+          ...(message.sessionId ? [message.sessionId] : []),
+        );
+      }
       const disclosureMismatch =
         agreedEntry !== entryLifetime ||
         agreedDisclosure !== disclosureKey(message, message.agentProviderId ?? entryProfileId);
@@ -2558,6 +2583,8 @@ export function createConversationClient(
         )
           continue;
         if (receipt.sessionId !== null && !historyOwnerFor(receipt.sessionId)) continue;
+        if (receipt.sessionId)
+          root.stores.deletions.bind(receipt.sessionId, receipt.acceptedSessionId);
         const origin = next.originOf(next.sendDraftId(receipt.requestId) ?? receipt.draftId);
         moveUnassignedWork(receipt.sessionId, receipt.acceptedSessionId, undefined, origin);
       }

@@ -1,3 +1,4 @@
+import { retireDictation } from "../voice/dictation-capture.js";
 import type { BrainUiServices } from "../root.js";
 import { revokeAttachmentUrls } from "../stores/chat-slices/buffers.js";
 import { retireFiles } from "./draft-files.js";
@@ -6,8 +7,7 @@ import { retireTracks } from "./draft-tracks.js";
 /** Only keys proven to belong to the chat are discarded. Independent
  * Activity, Inbox, recordings, saved files and handoff destinations survive. */
 export function purgeChat(root: BrainUiServices, key: string, local: boolean, confirmed: boolean) {
-  const { chat, trackers, followUp, handoff, attachmentReads, sessions, deletions, voice } =
-    root.stores;
+  const { chat, trackers, followUp, handoff, attachmentReads, sessions, deletions } = root.stores;
   const without = <T>(map: Record<string, T>) => {
     if (!Object.hasOwn(map, key)) return map;
     const { [key]: _gone, ...kept } = map;
@@ -16,6 +16,7 @@ export function purgeChat(root: BrainUiServices, key: string, local: boolean, co
   const unbound = <T extends { sessionId?: string | null }>(map: Record<string, T>) =>
     Object.fromEntries(Object.entries(map).filter(([, v]) => v.sessionId !== key));
   const active = chat.getState().activeSessionId === key;
+  retireDictation(root.stores, key);
   if (handoff.getState().sheet?.sourceSessionId === key) handoff.getState().close();
   handoff.getState().setRetryOutcome(key, null);
   const rows = deletions.visible(sessions.getState().sessions);
@@ -39,7 +40,6 @@ export function purgeChat(root: BrainUiServices, key: string, local: boolean, co
     if (active) {
       chat.getState().clearMessages();
       chat.setState({ composerInsert: null });
-      voice.getState().setReviewText("");
       deletions.setState({ closedKey: key, closedView: "unconfirmed" });
     }
     chat.setState(transcript);
@@ -67,7 +67,6 @@ export function purgeChat(root: BrainUiServices, key: string, local: boolean, co
   }));
   if (active) {
     chat.getState().clearMessages();
-    voice.getState().setReviewText("");
     deletions.setState({
       closedKey: key,
       closedView: local ? "closed" : "other",

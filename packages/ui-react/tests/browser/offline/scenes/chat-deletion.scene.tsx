@@ -214,6 +214,35 @@ defineScene({
       return new AbortController().signal;
     };
   },
+  retire() {
+    net
+      .socket()!
+      .deliver({ type: "chat_retired", sessionId: id, historyOwnerIds: [], generation: 2 });
+  },
+  partial() {
+    if (!deletions.getState().operations[0]?.asking) throw new Error("POST no longer pending");
+    held!.resolve(
+      Response.json({
+        operationId: deletions.getState().operations[0]!.operationId,
+        status: "partial",
+        generation: 2,
+        stores: {
+          native: "partial",
+          tasks: "removed",
+          dialogue: "removed",
+          drafts: "removed",
+          projections: "removed",
+        },
+        retained: [
+          "independent_content",
+          "effects_and_audit",
+          "provider_copies",
+          "backups",
+          "offline_devices",
+        ],
+      }),
+    );
+  },
   refusePost() {
     if (!deletions.getState().operations[0]?.asking) throw new Error("POST no longer pending");
     localStorage.setItem("oar-busy", "1");
@@ -261,6 +290,8 @@ defineScene({
       late: chat.getState().buffers[id]?.messages.some((m) => m.content === late) ?? false,
       old: chat.getState().buffers[id]?.messages.some((m) => m.content === marker) ?? false,
       handles: deletions.getState().operations.length,
+      outcome: deletions.getState().operations[0]?.receipt?.status,
+      native: deletions.getState().operations[0]?.receipt?.stores.native,
       reads: net.requests.filter((r) => r.url.includes("/chat-deletions/")).length,
       validating: deletions.getState().validating.has(id),
       blocked: deletions.blocked(id),

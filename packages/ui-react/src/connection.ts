@@ -181,7 +181,9 @@ export function createWebSocketClient(root: BrainUiServices) {
   });
   const retainedKeys = () => {
     const { chat, drafts, trackers, deletions } = root.stores;
-    const voice = conversation.state.getState().sessionId;
+    const { sessionId, profile } = conversation.state.getState();
+    const voice =
+      sessionId ?? (profile?.historyOwnerId ? `dialogue:${profile.historyOwnerId}` : null);
     return [
       ...(chat.getState().activeSessionId ? [chat.getState().activeSessionId!] : []),
       ...root.stores.sessions

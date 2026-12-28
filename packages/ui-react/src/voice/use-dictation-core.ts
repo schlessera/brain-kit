@@ -12,6 +12,7 @@ import {
   speechError,
 } from "./dictation-failure.js";
 import {
+  beginDrain,
   endDictation,
   live,
   owners,
@@ -130,13 +131,13 @@ export function useDictationCore(
         clearTimeout(silence);
         if (voice.getState().quiet) voice.getState().setDictationFlow({ quiet: false });
         quiet = setTimeout(() => {
-          if (owners.get(capture.root) === capture && !stopping.has(capture))
+          if (owners.get(capture.root) === capture && !stopping(capture))
             voice.getState().setDictationFlow({ quiet: true });
         }, QUIET_MS);
         silence = setTimeout(() => {
           end();
           // What was heard is kept either way; a speech service that failed while finishing is reported (#5264).
-          if (owners.get(capture.root) === capture && !stopping.has(capture))
+          if (owners.get(capture.root) === capture && !stopping(capture))
             void stopRef
               .current(true)
               .catch((error: unknown) =>
@@ -148,7 +149,7 @@ export function useDictationCore(
         }, SILENCE_STOP_MS);
       };
       const unsubscribe = voice.subscribe((state, previous) => {
-        if (owners.get(capture.root) !== capture || stopping.has(capture)) {
+        if (owners.get(capture.root) !== capture || stopping(capture)) {
           end();
           return;
         }
@@ -175,7 +176,13 @@ export function useDictationCore(
       prior.wakeLock?.release();
       prior.wakeLock = undefined;
     }
-    const capture: Capture = { root: root.stores, client: null };
+    const abort = new AbortController();
+    const capture: Capture = {
+      root: root.stores,
+      sessionId: root.stores.chat.getState().activeSessionId,
+      abort,
+      client: null,
+    };
     captureRef.current = capture;
     owners.set(root.stores, capture);
     resetCapture();
@@ -189,7 +196,6 @@ export function useDictationCore(
     setConnecting(true);
     setMode("dictate");
 
-    const abort = new AbortController();
     sessionAbortRef.current = abort;
     const current = () => startGenRef.current === gen && live(capture);
     // Read alongside the session, so knowing whether the browser will ask
@@ -260,7 +266,7 @@ export function useDictationCore(
       // Superseded by a Stop/Escape/backdrop/unmount while the session was in
       // flight? Bail before opening the mic — a MediaStream created here would
       // have no reference left to stop it.
-      if (startGenRef.current !== gen) return;
+      if (!current()) return;
       if (sessionAbortRef.current === abort) sessionAbortRef.current = null;
       // An explicit selection is exact: a session for any other service is
       // refused, never used in its place.
@@ -294,7 +300,7 @@ export function useDictationCore(
         onError: (err: Error) => {
           if (!live(capture)) return;
           capture.failure = dictationFailure(err);
-          if (stopping.has(capture)) capture.drainFailure = capture.failure;
+          if (stopping(capture)) capture.drainFailure = capture.failure;
           setError(dictationExplanation(capture.failure, "open"));
         },
       };
@@ -318,14 +324,21 @@ export function useDictationCore(
       // grab and close it (releasing its MediaStream) while the mic is opening.
       clientRef.current = client;
       capture.client = client;
+      abort.signal.addEventListener(
+        "abort",
+        () => {
+          if (captureRef.current === capture && clientRef.current === client)
+            clientRef.current = null;
+        },
+        { once: true },
+      );
       // D2: the browser asks before the microphone opens.
-      if (await prompt) {
-        if (startGenRef.current !== gen || !live(capture)) {
-          if (clientRef.current === client) clientRef.current = null;
-          return;
-        }
-        root.stores.voice.getState().setDictationFlow({ micPrompt: true });
+      const willPrompt = await prompt;
+      if (!current()) {
+        if (clientRef.current === client) clientRef.current = null;
+        return;
       }
+      if (willPrompt) root.stores.voice.getState().setDictationFlow({ micPrompt: true });
       await client.start();
       // Stopped while the mic was opening? Close the client we just started —
       // its start() honors the closed flag and releases the stream.
@@ -403,8 +416,7 @@ export function useDictationCore(
       // ended has handed its words over, and draining it again would let a
       // late event commit them twice.
       const owned = captureRef.current?.root === root.stores ? captureRef.current : null;
-      const capture =
-        owned && (owners.get(owned.root) === owned || stopping.has(owned)) ? owned : null;
+      const capture = owned && (owners.get(owned.root) === owned || stopping(owned)) ? owned : null;
       // A second Done while the first still drains: the first hands
       // everything to review, this one has nothing to add.
       // A Cancel then discards what that drain was handing over.
@@ -412,11 +424,11 @@ export function useDictationCore(
         releaseCapture()?.stop();
         return;
       }
-      const ownDrain = Boolean(capture && stopping.has(capture));
+      const ownDrain = Boolean(capture && stopping(capture));
       if (commitToReview && ownDrain) return;
       // A slow connect must not open the mic after the user asked it to stop.
       const client = releaseCapture() ?? (!commitToReview ? capture?.client : null);
-      if (capture) stopping.add(capture);
+      if (capture) beginDrain(capture);
 
       const setDraining = root.stores.voice.getState().setDraining;
       // A failed drain still ends the dictation and keeps what was heard;
@@ -439,7 +451,7 @@ export function useDictationCore(
       // What was heard joins the review text in the update that ends the
       // drain, so nothing sees the drain over and the words not yet in review.
       // Auth cancellation may have invalidated a Done still awaiting drain.
-      if (commitToReview && capture && !stopping.has(capture)) return;
+      if (commitToReview && capture && !stopping(capture)) return;
       // A failure the client reported while it drained (an abnormal close, a
       // socket error) ends this Done as the provider-ended path would: the
       // kept words carry a notice saying why. One reported earlier, which the
@@ -453,11 +465,7 @@ export function useDictationCore(
         ...(drained || ownDrain ? { draining: false } : {}),
         ...(notice ? { dictationNotice: notice } : {}),
       });
-      if (capture) {
-        release(capture);
-        // Ended: nothing it reports from now on is heard.
-        stopping.delete(capture);
-      }
+      if (capture) release(capture);
       // Another hook's drain still owns the buffer: leave it to that drain.
       // endDictation already cleared the transcript; a notice stays shown.
       if (handled && !notice) resetCapture();
@@ -485,7 +493,7 @@ export function useDictationCore(
     return () => {
       releaseCapture()?.stop();
       const capture = captureRef.current;
-      if (!capture || capture.root !== root.stores || stopping.has(capture)) return;
+      if (!capture || capture.root !== root.stores || stopping(capture)) return;
       if (owners.get(root.stores) !== capture) return;
       release(capture);
       endDictation(root.stores.voice, true);

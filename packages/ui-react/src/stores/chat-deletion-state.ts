@@ -120,6 +120,18 @@ export function createChatDeletions(env: StoreEnvironment) {
   // disclosing another principal's operation or deleting its local records.
   const awaiting = new Set<string>();
   const verified = new Set<string>();
+  // Volatile by design. A receipt, storage event or reconnect cannot make
+  // a different tab the one that submitted the deletion.
+  const submitted = new Set<string>();
+  // Correlated dialogue reads and accepted sends can join multiple owner
+  // ids to a native chat. Retain the binding even after page eviction.
+  const aliases = new Map<string, Set<string>>();
+  const related = (key: string) => aliases.get(key) ?? new Set([key]);
+  function bind(...keys: string[]) {
+    const group = new Set(keys.flatMap((key) => [...related(key)]));
+    if (group.size < 2) return;
+    for (const key of group) aliases.set(key, group);
+  }
   const retired = new Set<string>();
   const pending = new Map<string, string>();
   const prefix = env.storageKey("chat-deletions:v1:");
@@ -197,23 +209,23 @@ export function createChatDeletions(env: StoreEnvironment) {
         return source && hidden(source) ? { ...s, handoffFrom: undefined } : s;
       });
   }
-  function peerReceipt(principal: string, op: DeletionOperation) {
-    try {
-      const raw = storage()?.getItem(keyOf(principal, op.operationId));
-      if (!raw) return;
-      const stored = record.parse(JSON.parse(raw));
-      if (
-        stored.operationId === op.operationId &&
-        stored.receipt?.operationId === op.operationId &&
-        targetKey(stored.target) === targetKey(op.target)
-      )
-        return stored;
-    } catch {
-      /* Missing or unreadable records prove nothing. */
-    }
-    return undefined;
+  function sameRequest(a: DeletionOperation, b: DeletionOperation) {
+    return (
+      a.operationId === b.operationId &&
+      ("sessionId" in a.target
+        ? "sessionId" in b.target && a.target.sessionId === b.target.sessionId
+        : "historyOwnerId" in b.target && a.target.historyOwnerId === b.target.historyOwnerId) &&
+      a.expected.backendId === b.expected.backendId &&
+      a.expected.generation === b.expected.generation
+    );
   }
-  function write(principal: string, op: DeletionOperation, create = false) {
+  function peerReceipt(principal: string, op: DeletionOperation) {
+    const store = storage();
+    if (!store) return;
+    const stored = readOperation(store, principal, keyOf(principal, op.operationId));
+    if (stored?.receipt && sameRequest(stored, op)) return stored;
+  }
+  function write(principal: string, op: DeletionOperation, create = false, received = false) {
     try {
       const key = keyOf(principal, op.operationId);
       const store = storage();
@@ -225,8 +237,11 @@ export function createChatDeletions(env: StoreEnvironment) {
       } else if (store.getItem(marker) !== "removed" && (create || store.getItem(key) !== null)) {
         // A metadata-only update, including a failed lookup, cannot
         // overwrite a receipt committed by another tab while it waited.
-        if (op.receipt || !peerReceipt(principal, op))
-          store.setItem(key, JSON.stringify(record.parse(op)));
+        if (received || !peerReceipt(principal, op)) {
+          const value = JSON.stringify(record.parse(op));
+          store.setItem(key, value);
+          if (create && store.getItem(key) !== value) return false;
+        }
       }
       return true;
     } catch {
@@ -244,13 +259,13 @@ export function createChatDeletions(env: StoreEnvironment) {
     }
     for (const op of state.getState().operations)
       if (targetKey(op.target) === key && op.receipt?.status !== "removed") forget(op);
-    if (!retired.has(key)) close(key, true, false);
+    if (!retired.has(key)) close(key);
     return true;
   }
   function change(op: DeletionOperation, create = false) {
     const { principal, operations } = state.getState();
     if (!principal || (op.receipt?.status !== "removed" && completed(targetKey(op.target)))) return;
-    write(principal, op, create);
+    write(principal, op, create, op.receipt !== current(op.operationId)?.receipt);
     state.setState({
       operations: operations.map((old) => (old.operationId === op.operationId ? op : old)),
     });
@@ -264,46 +279,52 @@ export function createChatDeletions(env: StoreEnvironment) {
     previousLogin.delete(key);
     state.setState({ validating, previousLogin });
   }
-  function close(key: string, confirmed: boolean, local: boolean) {
+  function close(key: string) {
+    closeKeys(related(key), true);
+  }
+  function closeKeys(keys: Set<string>, confirmed: boolean) {
+    const local = state
+      .getState()
+      .operations.some((op) => submitted.has(op.operationId) && keys.has(targetKey(op.target)));
     if (confirmed) {
-      retired.add(key);
-      try {
-        const store = storage();
-        if (store && store.getItem(fence + key) !== "removed") store.setItem(fence + key, "1");
-      } catch {
-        /* keep this lifetime fenced */
+      // Mark every known alias before the first store notifies a subscriber.
+      for (const key of keys) {
+        retired.add(key);
+        try {
+          const store = storage();
+          if (store && store.getItem(fence + key) !== "removed") store.setItem(fence + key, "1");
+        } catch {
+          /* keep this lifetime fenced */
+        }
       }
-    }
-    if (
-      confirmed &&
-      key === state.getState().closedKey &&
-      state.getState().closedView === "unconfirmed"
-    )
-      state.setState({ closedView: local ? "closed" : "other" });
-    if (!confirmed) {
+      const { closedKey, closedView } = state.getState();
+      if (closedKey && keys.has(closedKey) && closedView === "unconfirmed")
+        state.setState({ closedView: local ? "closed" : "other" });
+    } else {
       // A peer may still be waiting for its first POST. Keep the work
       // recoverable but invalidate any older list or history check.
-      checks.delete(key);
-      state.setState((s) => ({ validating: new Set([...s.validating, key]) }));
+      for (const key of keys) checks.delete(key);
+      state.setState((s) => ({ validating: new Set([...s.validating, ...keys]) }));
     }
-    hooks?.purge(key, local, confirmed);
-    if (confirmed) {
-      finishCheck(key);
-      // A device fence is a closure fact, never authority to retry a POST.
-      for (const op of state.getState().operations)
-        if (targetKey(op.target) === key && !op.closed) change({ ...op, closed: Date.now() });
-    }
+    for (const key of keys) hooks?.purge(key, local, confirmed);
+    if (!confirmed) return;
+    for (const key of keys) finishCheck(key);
+    // A device fence is a closure fact, never authority to retry a POST.
+    for (const op of state.getState().operations)
+      if (keys.has(targetKey(op.target)) && !op.closed) change({ ...op, closed: Date.now() });
+  }
+  function hold(op: DeletionOperation) {
+    const key = targetKey(op.target);
+    const keys = related(key);
+    for (const alias of keys) pending.set(alias, op.operationId);
+    closeKeys(keys, [...keys].some(known));
   }
   function retire(msg: Pick<ServerChatRetired, "sessionId" | "historyOwnerIds">) {
-    const keys = msg.historyOwnerIds.map((owner) => `dialogue:${owner}`);
-    if (msg.sessionId) keys.push(msg.sessionId);
-    // Mark all aliases before the first store notifies a subscriber.
-    for (const key of keys) retired.add(key);
-    for (const key of keys) {
-      const op = state.getState().operations.find((d) => targetKey(d.target) === key);
-      close(key, true, !!op);
-      if (op) verified.add(op.operationId);
-    }
+    const direct = msg.historyOwnerIds.map((owner) => `dialogue:${owner}`);
+    if (msg.sessionId) direct.push(msg.sessionId);
+    closeKeys(new Set(direct.flatMap((key) => [...related(key)])), true);
+    for (const op of state.getState().operations)
+      if (direct.includes(targetKey(op.target))) verified.add(op.operationId);
   }
   function forget(op: DeletionOperation, notAdmitted = false) {
     const { principal, operations } = state.getState();
@@ -316,13 +337,17 @@ export function createChatDeletions(env: StoreEnvironment) {
     const key = targetKey(op.target);
     verified.delete(op.operationId);
     const remaining = operations.filter((o) => o.operationId !== op.operationId);
-    const other = remaining.find((o) => targetKey(o.target) === key);
+    submitted.delete(op.operationId);
+    const keys = related(key);
+    const other = remaining.find((o) => keys.has(targetKey(o.target)));
     const release = pending.get(key) === op.operationId && !known(key) && !other;
-    if (release) pending.delete(key);
-    else if (other) pending.set(key, other.operationId);
+    for (const alias of keys) {
+      if (other) pending.set(alias, other.operationId);
+      else if (pending.get(alias) === op.operationId) pending.delete(alias);
+    }
     state.setState({
       operations: remaining,
-      ...(release && state.getState().closedKey === key
+      ...(release && keys.has(state.getState().closedKey ?? "")
         ? { closedView: null, closedKey: null }
         : {}),
       ...(notAdmitted
@@ -332,7 +357,7 @@ export function createChatDeletions(env: StoreEnvironment) {
           }
         : {}),
     });
-    if (release) void validate([key]);
+    if (release) void validate(keys);
     if (notAdmitted || release) hooks?.refresh();
   }
   // Abort is advisory for an injected request adapter. Race both reads
@@ -450,9 +475,22 @@ export function createChatDeletions(env: StoreEnvironment) {
         parsed.data.operationId === operationId &&
         (expected.backendId === null || parsed.data.stores.native)
       ) {
+        close(key);
+        // Keep facts learned while a read was in flight. A terminal host
+        // receipt still wins over any earlier or concurrent partial result.
+        if (
+          reading &&
+          latest.receipt &&
+          latest.receipt !== op.receipt &&
+          parsed.data.status !== "removed"
+        )
+          return "settled";
         verified.add(operationId);
-        close(key, true, true);
-        if (parsed.data.status === "removed" && state.getState().closedKey === key)
+        if (
+          parsed.data.status === "removed" &&
+          submitted.has(operationId) &&
+          related(key).has(state.getState().closedKey ?? "")
+        )
           state.setState({ closedView: "removed" });
         // A peer may have observed not_admitted before this first POST
         // reached the host. Its later admission must survive a reload.
@@ -476,6 +514,7 @@ export function createChatDeletions(env: StoreEnvironment) {
         // An older read can race a peer's admission in either direction.
         // Never remove a receipt the other tab has already recorded.
         const stored = peerReceipt(principal, latest);
+        if (latest.receipt && latest.receipt !== op.receipt) return "settled";
         if (stored && !latest.receipt) {
           change({
             ...latest,
@@ -485,7 +524,7 @@ export function createChatDeletions(env: StoreEnvironment) {
           });
           return "settled";
         }
-        if (known(key)) close(key, true, false);
+        if (known(key)) close(key);
         // A retained owner has no session history endpoint to verify an
         // absent operation. End just this request. A peer's retirement
         // fence remains in force and never authorizes a new deletion.
@@ -518,8 +557,7 @@ export function createChatDeletions(env: StoreEnvironment) {
     if (!active()) return "signed-out";
     if (action === "submit") {
       if (!known(key)) {
-        pending.set(key, operationId);
-        close(key, false, true);
+        hold(op);
         void probe(op);
       }
       return "checking";
@@ -541,9 +579,11 @@ export function createChatDeletions(env: StoreEnvironment) {
       state.getState().principal !== principal ||
       hidden(session.id) ||
       state.getState().operations.some((o) => targetKey(o.target) === session.id) ||
+      !env.stableStorage ||
       !write(principal, op, true)
     )
       return Promise.resolve("offline" as const);
+    submitted.add(op.operationId);
     state.setState((s) => ({ operations: [...s.operations, op], notice: null, reviewing: false }));
     return ask(op, "submit");
   }
@@ -552,12 +592,7 @@ export function createChatDeletions(env: StoreEnvironment) {
     const { reviewing, operations } = state.getState();
     // The cookie can expire after admission but before the POST replies.
     // Fence before auth takes a final local-work snapshot.
-    for (const op of operations)
-      if (op.asking && !op.closed) {
-        const key = targetKey(op.target);
-        pending.set(key, op.operationId);
-        close(key, false, true);
-      }
+    for (const op of operations) if (op.asking && !op.closed) hold(op);
     return operations.some((op) => op.asking)
       ? "You were signed out."
       : reviewing
@@ -592,7 +627,9 @@ export function createChatDeletions(env: StoreEnvironment) {
       if (
         key === keyOf(principal, op.operationId) &&
         op.receipt?.status !== "removed" &&
-        (!op.receipt || op.receipt.operationId === op.operationId)
+        (!op.receipt ||
+          (op.receipt.operationId === op.operationId &&
+            (op.expected.backendId === null || op.receipt.stores.native)))
       )
         return op;
     } catch {
@@ -609,7 +646,23 @@ export function createChatDeletions(env: StoreEnvironment) {
     // own in-flight submission with a peer's copy.
     const held = current(key.slice(scope(principal).length));
     if (held) {
-      if (held.asking || held.closed || completed(targetKey(held.target))) return;
+      if (held.receipt?.status === "removed" || completed(targetKey(held.target))) return;
+      const stored = peerReceipt(principal, held);
+      if (stored) {
+        if (JSON.stringify(held.receipt) === JSON.stringify(stored.receipt)) return;
+        // The operation may already be closed by a frame. Adopt the
+        // per-store facts without granting retry authority or echoing the
+        // write. Keep any request currently in flight in this tab.
+        state.setState((s) => ({
+          operations: s.operations.map((op) =>
+            op === held
+              ? { ...op, closed: op.closed ?? stored.closed, receipt: stored.receipt }
+              : op,
+          ),
+        }));
+        return;
+      }
+      if (held.asking || held.closed) return;
       try {
         // A removal could be a refusal, a forgotten operation or a storage
         // clear. Only a read of this operation can release its fence.
@@ -623,8 +676,7 @@ export function createChatDeletions(env: StoreEnvironment) {
     if (!op) return;
     const target = targetKey(op.target);
     if (completed(target)) return;
-    pending.set(target, op.operationId);
-    close(target, known(target), true);
+    hold(op);
     state.setState((s) => ({ operations: [...s.operations, op] }));
   }
 
@@ -648,6 +700,8 @@ export function createChatDeletions(env: StoreEnvironment) {
       // checks started before the socket could establish this login.
       resetChecks();
       verified.clear();
+      submitted.clear();
+      aliases.clear();
       epoch++;
       pending.clear();
       state.setState({
@@ -679,7 +733,11 @@ export function createChatDeletions(env: StoreEnvironment) {
           const op = key && readOperation(store, principal, key);
           if (!op) continue;
           const held = current(op.operationId);
-          operations.push(held?.asking ? held : op);
+          operations.push(
+            held && (held.asking || !sameRequest(held, op) || (held.receipt && !op.receipt))
+              ? held
+              : op,
+          );
         }
       } catch {
         /* storage unavailable: sending a new request will refuse */
@@ -694,9 +752,7 @@ export function createChatDeletions(env: StoreEnvironment) {
       // first submission can return an authoritative refusal.
       if (op.receipt?.status === "removed" || (op.asking && inFlight.get(op.operationId) === epoch))
         continue;
-      const key = targetKey(op.target);
-      pending.set(key, op.operationId);
-      close(key, known(key), true);
+      hold(op);
     }
     if (recheck.length) void validate(recheck);
     for (const op of state.getState().operations)
@@ -736,7 +792,7 @@ export function createChatDeletions(env: StoreEnvironment) {
             : await history(key);
       if (checks.get(key) !== call) return false;
       checks.delete(key);
-      if (result === "retired") close(key, true, false);
+      if (result === "retired") close(key);
       if (result === "live" && !awaiting.has(key)) {
         finishCheck(key);
         hooks?.resume(key);
@@ -774,6 +830,7 @@ export function createChatDeletions(env: StoreEnvironment) {
     retire,
     hello,
     submit,
+    bind,
     adopted(key: string) {
       if (!state.getState().validating.has(key) || blocked(key) || known(key) || awaiting.has(key))
         return;
@@ -792,6 +849,8 @@ export function createChatDeletions(env: StoreEnvironment) {
       resetChecks();
       pending.clear();
       verified.clear();
+      submitted.clear();
+      aliases.clear();
     },
     check: (op: DeletionOperation) => ask(op, "check"),
     async retry(op: DeletionOperation) {
@@ -825,7 +884,7 @@ export function createChatDeletions(env: StoreEnvironment) {
         if (event.key?.startsWith(prefix)) peerOperation(event.key);
         if (fenced(event.newValue) && event.key?.startsWith(fence)) {
           const key = event.key.slice(fence.length);
-          if (!completed(key) && !retired.has(key)) close(key, true, false);
+          if (!completed(key) && !retired.has(key)) close(key);
         }
       };
       if (typeof window !== "undefined") window.addEventListener("storage", onStorage);

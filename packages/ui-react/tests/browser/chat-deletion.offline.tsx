@@ -8,6 +8,8 @@ import axe from "axe-core";
 import type { ChatDeletionRequest, ChatDeletionOutcome } from "@schlessera/brain-ui-sdk/protocol";
 import { createBrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider } from "../../src/root-context.js";
+import { primeDictation } from "../fixtures/dictation-discovery.js";
+import { providerEnded } from "../../src/voice/dictation-capture.js";
 import { PROFILE } from "./conversation-scene.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { endGoogleReadGrant } from "../../src/components/chat/google-read-grants-panel.js";
@@ -99,6 +101,7 @@ async function scene(ctx: TestContext, width = 1280) {
     endGrant: null as null | (() => Promise<Response>),
     grants: null as null | (() => Response | Promise<Response>),
     voice: false,
+    speech: null as null | ((init: RequestInit) => Response | Promise<Response>),
     rows: [row(target, marker), row(control, "Telemachus returns")],
     post: (_request: ChatDeletionRequest): Response | Promise<Response> => {
       throw new TypeError("reply lost");
@@ -122,6 +125,8 @@ async function scene(ctx: TestContext, width = 1280) {
     onOpen: (socket) => socket.deliver(model.voice ? voiceHello() : hello(model.login)),
     routes: (url, init) => {
       const path = url.pathname;
+      if (path.endsWith("/voice/session")) return model.speech?.(init);
+      if (path.endsWith("/voice/overrides")) return Response.json({ overrides: [] });
       if (path.endsWith("/auth/principals") && model.principals) return model.principals(init);
       if (path.endsWith("/auth/principals"))
         return model.signedOut
@@ -146,9 +151,13 @@ async function scene(ctx: TestContext, width = 1280) {
     },
   });
   const cleanups = new Set<() => void>();
+  const initialKeys = new Set(Object.keys(localStorage));
   ctx.onTestFinished(() => {
     for (const cleanup of cleanups) cleanup();
     net.restore();
+    for (const key of Object.keys(localStorage))
+      if (/^brain-ui:[a-f0-9-]{36}:/.test(key) && !initialKeys.has(key))
+        localStorage.removeItem(key);
     if (notice === null) localStorage.removeItem("brain-ui:notice-client");
     else localStorage.setItem("brain-ui:notice-client", notice);
     for (const { object, key, own } of globals)
@@ -158,11 +167,17 @@ async function scene(ctx: TestContext, width = 1280) {
       for (const key of Object.keys(store)) if (key.includes(prefix)) store.removeItem(key);
     vi.useRealTimers();
   });
-  async function tab(beforeConnect?: (ui: ReturnType<typeof createBrainUiRoot>) => Promise<void>) {
+  async function tab(
+    beforeConnect?: (ui: ReturnType<typeof createBrainUiRoot>) => Promise<void>,
+    ephemeral = false,
+  ) {
     const host = document.createElement("div");
     host.style.cssText = "position:fixed;inset:0;display:flex;flex-direction:column";
     document.body.append(host);
-    const ui = createBrainUiRoot({ request: net.request, storagePrefix: prefix });
+    const ui = createBrainUiRoot({
+      request: net.request,
+      storagePrefix: ephemeral ? undefined : prefix,
+    });
     const renderer = createRoot(host);
     const dispose = () => {
       flushSync(() => renderer.unmount());
@@ -2263,3 +2278,372 @@ for (const otherLogin of [false, true])
     },
     watchdogMs(90_000),
   );
+
+for (const stage of ["opening", "listening", "draining", "other"] as const)
+  test("a retired dictation cannot reach the next composer – " + stage, async (ctx) => {
+    const s = await scene(ctx);
+    const { chat, drafts, voice, connection } = s.ui.stores;
+    chat.getState().setActiveSession(target);
+    s.socket.deliver({ type: "session_history", sessionId: target, messages: [] });
+    connection.getState().setVpnStatus("connected", owner);
+    const discovery = primeDictation(s.ui, "fixture");
+    const gate = Promise.withResolvers<void>();
+    const drain = Promise.withResolvers<void>();
+    let signal: AbortSignal | undefined;
+    s.model.speech = async (init) => {
+      signal = init.signal ?? undefined;
+      if (stage === "opening") await gate.promise;
+      return Response.json({
+        providerId: "fixture",
+        url: "",
+        expiresAt: Date.now() + 60_000,
+        capabilities: discovery.providers[0]!.capabilities,
+      });
+    };
+    let starts = 0;
+    let stops = 0;
+    let heard: (text: string) => void = () => {};
+    const client = {
+      async start() {
+        starts++;
+      },
+      stop() {
+        stops++;
+      },
+      drainAndStop() {
+        return drain.promise;
+      },
+    };
+    s.ui.asr.register("fixture", ({ onEvent }) => {
+      heard = (text) => {
+        onEvent({ type: "final", text, endsTurn: false });
+        onEvent({ type: "partial", text: "and sail" });
+      };
+      return client;
+    });
+    const mic = '[aria-label^="Dictate"]';
+    await expect.poll(() => !!find(mic)).toBe(true);
+    await userEvent.click(find(mic)!);
+    await expect.poll(() => signal).toBeInstanceOf(AbortSignal);
+    if (stage !== "opening") {
+      await expect.poll(() => starts).toBe(1);
+      heard(marker);
+      expect(voice.getState()).toMatchObject({ finalText: marker, partial: "and sail" });
+      if (stage === "draining") {
+        await expect.poll(() => !!find('[aria-label="Finish dictation"]')).toBe(true);
+        await userEvent.click(find('[aria-label="Finish dictation"]')!);
+        expect(voice.getState().draining).toBe(true);
+      }
+    }
+    const seen: string[] = [];
+    const off = voice.subscribe((v) => {
+      if (v.reviewText || v.finalText || v.partial)
+        seen.push(v.reviewText || v.finalText || v.partial);
+    });
+    if (stage === "opening") {
+      // The submitting tab keeps a mounted composer even after closure.
+      s.model.post = (op) => receipt(op.operationId, "removed");
+      await review();
+      await press("Delete chat");
+      await expect.poll(() => s.ui.stores.deletions.known(target)).toBe(true);
+      expect(signal?.aborted, "retirement cancels the session request").toBe(true);
+    } else s.socket.deliver(stage === "other" ? { ...gone, sessionId: control } : gone);
+    if (stage === "other") {
+      off();
+      expect(stops).toBe(0);
+      providerEnded(s.ui.stores, client);
+      await expect
+        .poll(() => drafts.getState().drafts[drafts.getState().idFor(target)]?.text)
+        .toBe(marker + " and sail");
+      return;
+    }
+    if (stage !== "opening") await press("New chat");
+    gate.resolve();
+    await frame();
+    heard("Late words");
+    providerEnded(s.ui.stores, client);
+    drain.resolve();
+    await frame();
+    off();
+    expect(starts, "a late session response cannot start capture").toBe(
+      Number(stage !== "opening"),
+    );
+    expect(seen, "neither a late transcript nor a drained take reaches review").toEqual([]);
+    expect(voice.getState()).toMatchObject({
+      mode: "idle",
+      connecting: false,
+      draining: false,
+      reviewText: "",
+      partial: "",
+      finalText: "",
+    });
+    if (stage !== "opening") expect(stops).toBeGreaterThan(0);
+    expect(find("[data-composer]")).not.toBeNull();
+    expect(JSON.stringify(drafts.getState().drafts)).not.toContain(marker);
+    expect(JSON.stringify(drafts.getState().drafts)).not.toContain("Late words");
+  });
+
+for (const result of ["live", "adopted", "retired"] as const)
+  test("a voice-only profile waits for its owner on reconnect – " + result, async (ctx) => {
+    const s = await scene(ctx);
+    const { deletions } = s.ui.stores;
+    const voice = s.ui.connection.conversation;
+    s.model.voice = true;
+    s.socket.deliver(voiceHello());
+    voice.enter();
+    voice.start();
+    const first = s.socket.frames("conversation_start")[0]!;
+    s.socket.deliver({
+      ...PROFILE,
+      sessionId: undefined,
+      historyOwnerId: "oar",
+      requestId: first.requestId,
+    });
+    expect(voice.state.getState().sessionId).toBeNull();
+    expect(voice.state.getState().profile?.historyOwnerId).toBe("oar");
+    const listing = Promise.withResolvers<void>();
+    s.model.list = async () => {
+      await listing.promise;
+      return Response.json({
+        sessions: s.model.rows,
+        retainedConversations: result === "adopted" ? [] : [{ id: "oar", created_at: 1 }],
+      });
+    };
+    s.net.drop();
+    s.net.recover();
+    s.ui.connection.reconnectNow();
+    await expect
+      .poll(() => s.net.socket() !== s.socket && voice.state.getState().available)
+      .toBe(true);
+    const socket = s.net.socket()!;
+    const starts = () => socket.frames("conversation_start");
+    expect(
+      starts(),
+      "a voice-only reconnect cannot send the previous conversation before validation",
+    ).toEqual([]);
+    expect(
+      deletions.getState().validating.has("dialogue:oar"),
+      "a live profile joins the reconnect checks",
+    ).toBe(true);
+    if (result === "retired")
+      socket.deliver({ type: "chat_retired", historyOwnerIds: ["oar"], generation: 2 });
+    listing.resolve();
+    await deletions.validate(["dialogue:oar"]);
+    if (result === "live") {
+      expect(starts()).toMatchObject([{ conversationId: PROFILE.conversationId }]);
+      await deletions.validate(["dialogue:oar"]);
+      expect(starts()).toHaveLength(1);
+    } else if (result === "adopted") {
+      const read = socket.frames("dialogue_read").at(-1)!;
+      expect(read.ownerId).toBe("oar");
+      expect(starts()).toHaveLength(0);
+      socket.deliver({
+        type: "dialogue_history",
+        requestId: read.requestId,
+        ownerId: "mast",
+        sessionId: target,
+        coverage: "complete",
+        generation: 1,
+        through: 0,
+        records: [],
+      });
+      expect(starts()).toMatchObject([{ conversationId: PROFILE.conversationId }]);
+      socket.deliver({ ...gone, historyOwnerIds: [] });
+      expect(voice.state.getState().active).toBe(false);
+      expect(deletions.known("dialogue:oar")).toBe(true);
+    } else {
+      expect(starts()).toHaveLength(0);
+      expect(voice.state.getState().active).toBe(false);
+    }
+  });
+
+for (const proof of ["receipt", "history", "frame", "owner", "unconfirmed"] as const)
+  test("retirement follows the original and canonical dialogue owners – " + proof, async (ctx) => {
+    const s = await scene(ctx);
+    const { chat, drafts, deletions } = s.ui.stores;
+    const key = "dialogue:mast";
+    chat.getState().setHistoryOwner(key, "mast");
+    chat.getState().setActiveSession(key);
+    chat.getState().addUserMessage(key, marker);
+    const id = drafts.getState().idFor(key);
+    drafts.getState().edit(id, key, { text: marker });
+    s.socket.deliver(voiceHello());
+    await deletions.validate([key]);
+    const read = s.socket.frames("dialogue_read").at(-1)!;
+    expect(read.ownerId).toBe("mast");
+    s.socket.deliver({
+      type: "dialogue_history",
+      sessionId: target,
+      ownerId: "oar",
+      requestId: read.requestId,
+      generation: 1,
+      coverage: "complete",
+      records: [],
+      through: 0,
+    });
+    expect(chat.getState().activeSessionId).toBe(target);
+    expect(chat.getState().buffers[key]?.messages[0]?.content).toBe(marker);
+    expect(drafts.getState().drafts[id]?.text).toBe(marker);
+    if (proof === "receipt") {
+      s.model.post = (op) => receipt(op.operationId, "removed");
+      await review();
+      await press("Delete chat");
+      await expect.poll(() => deletions.known(target)).toBe(true);
+    } else if (proof === "history") {
+      s.model.rows = [row(control, "Telemachus returns")];
+      s.model.history = () => Response.json({ error: "SESSION_NOT_FOUND" }, { status: 404 });
+      await deletions.validate([target]);
+    } else if (proof === "owner") {
+      s.socket.deliver({ type: "chat_retired", historyOwnerIds: ["oar"], generation: 2 });
+    } else if (proof === "unconfirmed") {
+      await drop();
+      await press("Close");
+      expect(deletions.blocked(key)).toBe(true);
+      expect(deletions.blocked("dialogue:oar")).toBe(true);
+      expect(deletions.known(key)).toBe(false);
+      expect(drafts.getState().drafts[id]?.text).toBe(marker);
+      s.model.read = missing;
+      await deletions.check(deletions.getState().operations[0]!);
+      expect(deletions.blocked(key)).toBe(false);
+      expect(deletions.blocked("dialogue:oar")).toBe(false);
+      expect(drafts.getState().drafts[id]?.text).toBe(marker);
+      expect(s.posts).toHaveLength(1);
+      return;
+    } else s.socket.deliver(gone);
+    expect(deletions.known(key), "the original owner cannot outlive its adopted chat").toBe(true);
+    expect(deletions.known("dialogue:oar"), "the canonical owner is retired too").toBe(true);
+    expect(deletions.known(target)).toBe(true);
+    expect(chat.getState().buffers[key]).toBeUndefined();
+    expect(drafts.getState().drafts[id]).toBeUndefined();
+    chat.getState().setActiveSession(key);
+    expect(chat.getState().activeSessionId).not.toBe(key);
+    expect(deletions.blocked(control)).toBe(false);
+    expect(
+      s.ui.connection.send({ type: "chat_message", historyOwnerId: "mast", text: marker }),
+    ).toBe(false);
+    expect(s.posts).toHaveLength(Number(proof === "receipt"));
+    if (proof === "receipt") {
+      s.dispose();
+      const next = await s.tab();
+      for (const id of [key, "dialogue:oar", target])
+        expect(next.ui.stores.deletions.blocked(id)).toBe(true);
+      expect(next.ui.stores.deletions.blocked(control)).toBe(false);
+    }
+  });
+
+test("an ephemeral root cannot promise recovery after reload", async (ctx) => {
+  const s = await scene(ctx);
+  s.dispose();
+  const tab = await s.tab(undefined, true);
+  await review();
+  await press("Delete chat");
+  await frame();
+  expect(s.posts, "no POST without a stable recovery key").toEqual([]);
+  await expect.poll(current).toBe("Try again");
+  expect(indicator()).toBeNull();
+  expect(tab.ui.stores.deletions.blocked(target)).toBe(false);
+  tab.dispose();
+  const next = await s.tab(undefined, true);
+  expect(next.ui.stores.sessions.getState().sessions.some((r) => r.id === target)).toBe(true);
+  expect(s.reads).toEqual([]);
+});
+
+for (const order of ["frame first", "receipt first"] as const)
+  test(
+    "a peer shows the receipt but requires New chat – " + order,
+    async (ctx) => {
+      const first = await openScene(
+        new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
+      );
+      ctx.onTestFinished(() => first.close());
+      await expect.poll(() => first.call("ready")).toBe(true);
+      const peer = await first.sibling();
+      ctx.onTestFinished(() => peer.close());
+      await expect.poll(() => peer.call("ready")).toBe(true);
+      await first.call("holdPost");
+      for (const name of ["More for " + marker, "Delete chat…", "Delete chat"])
+        await expect.poll(() => first.call("click", name)).toBe(true);
+      await expect
+        .poll(() => peer.call("evidence"))
+        .toMatchObject({
+          observed: true,
+          blocked: true,
+          composer: false,
+          handles: 1,
+          submitted: 0,
+        });
+      if (order === "frame first") {
+        await peer.call("retire");
+        await expect
+          .poll(() => peer.call("evidence"), { message: "the peer did not submit the request" })
+          .toMatchObject({
+            closed: true,
+            composer: false,
+            submitted: 0,
+          });
+      }
+      await first.call("partial");
+      await expect
+        .poll(() => first.call("evidence"))
+        .toMatchObject({ outcome: "partial", submitted: 1, composer: true });
+      await expect
+        .poll(() => peer.call("evidence"), {
+          message: "an existing peer operation learns the latest receipt",
+        })
+        .toMatchObject({ outcome: "partial", native: "partial", submitted: 0 });
+      if (order === "receipt first") await peer.call("retire");
+      await expect
+        .poll(() => peer.call("evidence"))
+        .toMatchObject({ closed: true, composer: false, submitted: 0, reads: 0 });
+      expect(await peer.call("click", "New chat")).toBe(true);
+      await expect
+        .poll(() => peer.call("evidence"))
+        .toMatchObject({ composer: true, closed: false, submitted: 0, started: 0 });
+    },
+    watchdogMs(90_000),
+  );
+
+test("a peer receives newer per-store facts during an outstanding read without granting retry", async (ctx) => {
+  const s = await scene(ctx);
+  s.ui.stores.chat.getState().setActiveSession(target);
+  await drop();
+  await press("Close");
+  const { deletions } = s.ui.stores;
+  const op = deletions.getState().operations[0]!;
+  const gate = Promise.withResolvers<Response>();
+  s.model.read = () => gate.promise;
+  const check = deletions.check(op);
+  const key = s.storage().find(([k]) => k.endsWith(op.operationId))![0];
+  const change = (value: unknown) => {
+    localStorage.setItem(key, JSON.stringify(value));
+    window.dispatchEvent(new StorageEvent("storage", { key, storageArea: localStorage }));
+  };
+  const partial = await receipt(op.operationId, "partial").json();
+  const stored = { ...op, closed: Date.now(), receipt: partial };
+  const currentOp = () => deletions.getState().operations[0]!;
+  change({ ...stored, expected: { ...op.expected, generation: 4 } });
+  change({ ...stored, target: { sessionId: control } });
+  change({ ...stored, receipt: { ...partial, operationId: "mast" } });
+  change({ ...stored, receipt: { ...partial, stores: { ...partial.stores, native: undefined } } });
+  expect(currentOp().receipt).toBeUndefined();
+  change(stored);
+  expect(currentOp().asking).toBe(true);
+  expect(currentOp().receipt?.status).toBe("partial");
+  gate.resolve(receipt(op.operationId, "pending"));
+  await check;
+  expect(currentOp().receipt?.status, "a stale GET cannot overwrite the peer's receipt").toBe(
+    "partial",
+  );
+  expect(JSON.parse(localStorage.getItem(key)!).receipt.status).toBe("partial");
+  await details();
+  await expect.poll(() => document.body.textContent).toContain("Some copies weren't removed");
+  expect(document.body.textContent).toContain("Backend history");
+  change({ ...stored, receipt: await receipt(op.operationId, "unknown").json() });
+  await expect.poll(() => document.body.textContent).toContain("Removal not confirmed");
+  expect(document.body.textContent).toContain("Not confirmed");
+  s.model.read = () => new Response(null, { status: 503 });
+  await press("Retry removal");
+  await expect.poll(() => currentOp().asking).toBe(false);
+  expect(s.posts, "device-only facts cannot authorize retry").toHaveLength(1);
+  expect(s.reads).toEqual([op.operationId, op.operationId]);
+});

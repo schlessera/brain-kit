@@ -17,6 +17,8 @@ type VoiceStore = BrainUiRoot["stores"]["voice"];
  */
 export type Capture = {
   root: object;
+  sessionId: string | null;
+  abort: AbortController;
   client: AsrClient | null;
   wakeLock?: ScreenWakeLock;
   failure?: DictationFailure;
@@ -32,9 +34,18 @@ export type Capture = {
  */
 export const owners = new WeakMap<object, Capture>();
 /** Captures a stop() has taken over: it ends them, not a teardown. */
-export const stopping = new WeakSet<Capture>();
+const drains = new WeakMap<object, Set<Capture>>();
+export function stopping(capture: Capture) {
+  return drains.get(capture.root)?.has(capture) ?? false;
+}
+export function beginDrain(capture: Capture) {
+  const set = drains.get(capture.root) ?? new Set<Capture>();
+  set.add(capture);
+  drains.set(capture.root, set);
+}
 
 export function release(capture: Capture) {
+  drains.get(capture.root)?.delete(capture);
   capture.wakeLock?.release();
   capture.wakeLock = undefined;
   if (owners.get(capture.root) === capture) owners.delete(capture.root);
@@ -42,7 +53,7 @@ export function release(capture: Capture) {
 
 /** The capture is still its root's dictation, or a stop() is draining it. */
 export function live(capture: Capture): boolean {
-  return owners.get(capture.root) === capture || stopping.has(capture);
+  return owners.get(capture.root) === capture || stopping(capture);
 }
 
 /**
@@ -61,7 +72,9 @@ export function live(capture: Capture): boolean {
 export function endDictation(
   voice: VoiceStore,
   commitToReview: boolean,
-  also: Partial<Pick<VoiceState, "draining" | "dictationNotice">> = {},
+  also: Partial<
+    Pick<VoiceState, "draining" | "dictationNotice" | "reviewText" | "providerId" | "error">
+  > = {},
 ): boolean {
   const { finalText, partial, reviewText, draining } = voice.getState();
   if (draining && also.draining !== false) {
@@ -93,6 +106,38 @@ export function endDictation(
   return true;
 }
 
+/** Invalidate every matching take before stopping a client. Even a synchronous
+ * close or a Done from a hook that unmounted must not publish the old buffer. */
+export function retireDictation(stores: BrainUiRoot["stores"], key: string) {
+  const owner = owners.get(stores);
+  const captures = new Set(drains.get(stores));
+  if (owner) captures.add(owner);
+  const active = stores.chat.getState().activeSessionId === key;
+  for (const capture of captures) {
+    if (capture.sessionId === key || (active && capture.sessionId === null)) release(capture);
+    else captures.delete(capture);
+  }
+  if (owner ? captures.has(owner) : active || captures.size > 0) {
+    endDictation(stores.voice, false, {
+      draining: false,
+      reviewText: "",
+      dictationNotice: null,
+      providerId: null,
+      error: null,
+    });
+  } else if (captures.size && !drains.get(stores)?.size) {
+    stores.voice.getState().setDraining(false);
+  }
+  for (const capture of captures) {
+    capture.abort.abort();
+    try {
+      capture.client?.stop();
+    } catch {
+      // A broken provider cannot veto the rest of the retirement.
+    }
+  }
+}
+
 /**
  * The provider ended `client`'s capture on its own: its socket closed or
  * the recognizer stopped without a stop() (#1189). What was heard goes to
@@ -101,7 +146,7 @@ export function endDictation(
  */
 export function providerEnded(stores: BrainUiRoot["stores"], client: AsrClient): void {
   const capture = owners.get(stores);
-  if (!capture || capture.client !== client || stopping.has(capture)) return;
+  if (!capture || capture.client !== client || stopping(capture)) return;
   release(capture);
   const { finalText, partial } = stores.voice.getState();
   endDictation(

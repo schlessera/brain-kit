@@ -264,6 +264,7 @@ export function createRoot(
         : typeof localStorage === "undefined"
           ? null
           : localStorage,
+    stableStorage: options.storagePrefix !== undefined,
     storageKey: (key) => (prefix ? `${prefix}:${key}` : key),
     // Only called once the root is built, so the auth lock is there.
     watchSignIn: () => watchSignIn(authLock!),
