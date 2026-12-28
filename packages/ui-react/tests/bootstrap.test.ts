@@ -1,6 +1,19 @@
 import { expect, test } from "bun:test";
 import { createBrainUiRoot } from "../src/root.js";
 
+const voice = {
+  providers: [],
+  dictation: {
+    saved: null,
+    savedUsable: false,
+    host: null,
+    effective: null,
+    source: "none" as const,
+    smart: false,
+    revision: "1",
+  },
+};
+
 test("simultaneous cold reads share bootstrap, keep successes and fall back only for missing sections", async () => {
   for (const mode of ["success", "partial", "legacy", "html", "auth"]) {
     const paths: string[] = [];
@@ -16,27 +29,27 @@ test("simultaneous cold reads share bootstrap, keep successes and fall back only
           if (mode === "auth") return new Response(null, { status: 403 });
           return Response.json({
             sections: {
-              sessions: { status: 200, body: { sessions: [] } },
+              voiceProviders: { status: 200, body: voice },
               ...(mode === "success"
                 ? { providers: { status: 200, body: { providers: [] } } }
                 : {}),
             },
           });
         }
-        return Response.json(path === "/api/sessions" ? { sessions: [] } : { providers: [] });
+        return Response.json(path === "/api/voice/providers" ? voice : { providers: [] });
       },
     });
     try {
-      const read = Promise.all([root.api.sessions(), root.api.providers()]);
+      const read = Promise.all([root.api.voiceProviders(), root.api.providers()]);
       if (mode === "auth") await expect(read).rejects.toMatchObject({ status: 403 });
-      else expect(await read).toEqual([{ sessions: [] }, { providers: [] }]);
+      else expect(await read).toEqual([voice, { providers: [] }]);
       expect(paths).toEqual([
         "/api/bootstrap",
         ...(mode === "success" || mode === "auth"
           ? []
           : mode === "partial"
             ? ["/api/providers"]
-            : ["/api/sessions", "/api/providers"]),
+            : ["/api/voice/providers", "/api/providers"]),
       ]);
     } finally {
       root.dispose();
@@ -108,7 +121,7 @@ test("a context change during a bootstrap read discards the reply without issuin
   });
   try {
     root.stores.connection.setState({ vpnStatus: "connected", accountKey: "ithaca" });
-    const reads = Promise.allSettled([root.api.sessions(), root.api.providers()]);
+    const reads = Promise.allSettled([root.api.voiceProviders(), root.api.providers()]);
     await started.promise;
     await root.authLock.expire();
     pending.resolve(new Response(null, { status: 404 }));
@@ -137,16 +150,58 @@ test("an older host's real static fallback never replaces the sessions or provid
     },
   });
   try {
-    const [list, providers] = await Promise.all([root.api.sessions(), root.api.providers()]);
+    const [list, providers] = await Promise.all([
+      root.api.sessions(),
+      root.api.providers(),
+      root.api.voiceProviders(),
+    ]);
     expect(list.sessions).toEqual(
       (await (await host.fetch("/api/sessions?includeRetainedConversations=true")).json()).sessions,
     );
     expect(providers.providers).toEqual(
       (await (await host.fetch("/api/providers")).json()).providers,
     );
-    expect(paths.length).toBe(3);
+    expect(paths.length).toBe(4);
   } finally {
     root.dispose();
     await host.close();
+  }
+});
+
+test("the session list is usable while optional cold reads are still blocked", async () => {
+  const started = Promise.withResolvers<string>();
+  const pending = Promise.withResolvers<Response>();
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async (url) => {
+      if (url.includes("/bootstrap?")) {
+        started.resolve(url);
+        return pending.promise;
+      }
+      return Response.json({ sessions: [{ id: "ithaca", title: "Voyage" }] });
+    },
+  });
+  const list = root.stores.sessions.getState().refresh();
+  const options = Promise.all([root.api.providers(), root.api.voiceProviders()]);
+  try {
+    const url = await started.promise;
+    await Bun.sleep(0);
+    expect(root.stores.sessions.getState()).toMatchObject({
+      loaded: true,
+      loading: false,
+      sessions: [{ id: "ithaca", title: "Voyage" }],
+    });
+    expect(url).not.toContain("sessions");
+  } finally {
+    pending.resolve(
+      Response.json({
+        sections: {
+          providers: { status: 200, body: { providers: [] } },
+          voiceProviders: { status: 200, body: voice },
+        },
+      }),
+    );
+    await Promise.all([list, options]);
+    root.dispose();
   }
 });

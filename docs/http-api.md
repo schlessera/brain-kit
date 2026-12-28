@@ -802,7 +802,9 @@ is nonempty, at most 2048 characters and cannot be a dot segment.
 Only explicit `digest` inclusion visits the Activity digest and forwards
 `client` for the separate Actions summary. Report the browser's notification
 zone first. The paired client keeps this visit separate. Status and the
-authenticated connectivity probe remain separate reads.
+authenticated connectivity probe remain separate reads. The PWA also fetches
+the session list independently so that a slow provider or wikilink lookup
+cannot delay the list.
 
 **GET /api/activity/runs?include=spans** adds `details` for unpruned finished
 runs, as on individual reads without payloads, and `omittedRunIds` for skipped
