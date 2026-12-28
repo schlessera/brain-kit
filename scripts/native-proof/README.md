@@ -601,7 +601,11 @@ carries `io`: the pool loop device's block reads and writes from
 `/proc/diskstats`, and this process's own I/O with its reaped transport
 workers from `/proc/self/io`, both since the previous row and after a `sync`.
 Cold, warm and refresh rows add `peak`, the highest combined charge and
-reservation sampled every 50 ms while the step ran. The run checks:
+reservation sampled while the step ran. The next sample starts 50 ms after
+the last answer, because the manager runs one operation at a time and samples
+on a fixed timer would queue ahead of the step. `reference-efficiency-manager.json`,
+written even when the case fails, holds how long every request waited for the
+manager's lock and held it, with the host's load at the end. The run checks:
 
 - **Reuse.** A repeat read inside the refresh window, and an unchanged
   refresh after it, reuse the one source root and allocate at most 256 KiB.

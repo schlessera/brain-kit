@@ -2181,7 +2181,10 @@ if (RUN_EXTENDED) {
 if (RUN_EXTENDED) {
   const { runReferenceEfficiency } = await import("./reference-efficiency.js");
   await manager.close();
-  const served = await serveNativeBrainManager(config);
+  // How long each request waited for the manager's one lock, behind which operation, and then
+  // held it: tells a slow manager from a queue when a client call runs out of time (#4048).
+  const spans: unknown[] = [];
+  const served = await serveNativeBrainManager(config, { trace: (span) => spans.push(span) });
   try {
     await runReferenceEfficiency({
       client: createNativeBrainManagerClient({ socketPath: config.socketPath, timeoutMs: 20_000 }),
@@ -2193,6 +2196,14 @@ if (RUN_EXTENDED) {
     });
   } finally {
     await served.close();
+    const load = ["loadavg", "pressure/cpu", "pressure/io"].map((name) => {
+      const path = `/proc/${name}`;
+      return { path, text: existsSync(path) ? readFileSync(path, "utf8").trim() : null };
+    });
+    writeFileSync(
+      join(ARTIFACTS, "reference-efficiency-manager.json"),
+      JSON.stringify({ load, spans }),
+    );
   }
   manager = await createNativeBrainManager(config);
 }
