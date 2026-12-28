@@ -38,7 +38,7 @@ async function updateWithChanges(
   },
 ) {
   writeFileSync(join(brain.root, "notes/demo.md"), doc(relevance));
-  const { outcome } = await applications(brain.root)("brain_update", "update", {
+  const { outcome } = await applications(brain.root).apply("brain_update", "update", {
     path: "notes/demo.md",
     ...input,
   });

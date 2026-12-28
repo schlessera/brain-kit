@@ -1,50 +1,82 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createKeyedLock, type BrainApplicationResult } from "@schlessera/brain-ui-sdk/server";
-import {
-  createBrainApplication,
-  inProcessPlanner,
-  readBrainApplicationBase,
-} from "../../../ui-server/src/brain/application.js";
+import { inProcessPlanner } from "../../../ui-server/src/brain/application.js";
 import { createIndexBatch } from "../../../ui-server/src/brain/index-batch.js";
+import { createApplication } from "../../../ui-server/src/ws/bridge-capabilities/application.js";
+import { createBridgeContext } from "../../../ui-server/src/ws/bridge-capabilities/context.js";
+import { createPiBackend } from "../../src/backend.js";
 import { createBrainAccess } from "../../src/brain-access.js";
-import { createBrainTools, toolLockFromKeyed } from "../../src/tools.js";
+import { DEFAULT_PI_ALLOWED_TOOLS, createBrainTools, toolLockFromKeyed } from "../../src/tools.js";
 import { createTurnContext } from "../../src/turn-context.js";
 import { makeMockBridge } from "../mock-bridge.js";
+import { permissionRpc } from "./permission-rpc.js";
 
-/** Connect the registered Pi tools to the server's Markdown writer and real index batch. */
-export function applications(root: string) {
-  const identity = { principalId: "odysseus", turnId: "voyage" };
-  const lock = createKeyedLock();
+function interactivePolicy(brainPath: string) {
+  const sessionDir = mkdtempSync(join(tmpdir(), "ithaca-sessions-"));
+  try {
+    return createPiBackend({ brainPath, sessionDir }).brainApplicationPolicy!({});
+  } finally {
+    rmSync(sessionDir, { recursive: true, force: true });
+  }
+}
+
+/** One interactive turn. The server sees the exact proposal, including its
+ * real read receipt. Only the user's answer to its card is scripted. */
+export function applications(root: string, mock = makeMockBridge()) {
+  const principalId = "odysseus";
   const indexBatch = createIndexBatch({
     index: (paths) => inProcessPlanner.index(root, undefined, paths),
   });
-  const apply = createBrainApplication({
-    ...identity,
-    root,
-    indexBatch,
-    planner: inProcessPlanner,
-    policy: { available: ["add", "update", "archive"], autoAllowed: ["add", "update"], lock },
-    signal: new AbortController().signal,
-    isAuthorized: () => true,
-    approve: async () => true,
-    record() {},
-  });
-  const turn = createTurnContext();
-  turn.bridge = {
-    ...makeMockBridge().bridge,
-    applyBrain: (input) => apply({ ...identity, input }),
-    readBrainBase: async (path) => readBrainApplicationBase(root, path),
-  };
+  const ctx = createBridgeContext(
+    {
+      brainPath: root,
+      applicationPlanner: inProcessPlanner,
+      indexBatch,
+      isPrincipalAuthorized: (id: string) => id === principalId,
+    } as unknown as Parameters<typeof createBridgeContext>[0],
+    {
+      turnId: "voyage",
+      principalId,
+      authorization: { valid: true, expiresAt: Number.MAX_SAFE_INTEGER },
+      startedAt: 1,
+      abortController: new AbortController(),
+    } as unknown as Parameters<typeof createBridgeContext>[1],
+    { backendId: "pi", promptText: "Return to Ithaca" },
+  );
+  const { bridge } = mock;
+  Object.assign(
+    bridge,
+    createApplication(ctx, () => bridge, root, interactivePolicy(root), {}).slice,
+  );
+  const admit = permissionRpc(
+    {
+      turn: { ...createTurnContext(), bridge, signal: ctx.signal, turnId: ctx.turnId },
+      allowedTools: new Set(DEFAULT_PI_ALLOWED_TOOLS),
+      confirmPatterns: [],
+    },
+    "strict",
+  );
   const tools = createBrainTools({
     brain: createBrainAccess(root),
-    turn,
-    lock: toolLockFromKeyed(lock),
+    turn: admit.workerTurn,
+    lock: toolLockFromKeyed(createKeyedLock()),
   });
-  const run = (name: string, id: string, input: Record<string, unknown>) =>
-    tools.find((tool) => tool.name === name)!.execute(id, input, undefined, undefined, {} as never);
-  return async (name: string, id: string, input: Record<string, unknown>) => {
-    if (input.path) await run("brain_read_base", "base-" + id, { path: input.path });
-    const result = await run(name, id, input);
-    await indexBatch.barrier();
-    return result.details as BrainApplicationResult;
+  const run = async (name: string, id: string, input: Record<string, unknown>) => {
+    const refusal = await admit({ toolName: name, toolCallId: id, input });
+    if (refusal?.block) throw new Error(refusal.reason);
+    const tool = tools.find((t) => t.name === name)!;
+    return admit.run(id, name, () => tool.execute(id, input, ctx.signal, undefined, {} as never));
+  };
+  return {
+    async apply(name: string, id: string, input: Record<string, unknown>) {
+      if (input.path) await run("brain_read_base", "base-" + id, { path: input.path });
+      const result = await run(name, id, input);
+      await indexBatch.barrier();
+      return result.details as BrainApplicationResult;
+    },
+    search: (query: string) => run("brain_search", "search", { query }),
+    permissionCalls: mock.permissionCalls,
   };
 }

@@ -279,7 +279,7 @@ describe("Wave 5 Pi backend turn-latency optimizations (#6300, #6301)", () => {
       return origIndexAll(d, opts);
     });
     try {
-      const run = applications(brain);
+      const { apply: run } = applications(brain);
       await run("brain_update", "update", {
         path: "projects/active/voyage.md",
         summary: "Updated summary",

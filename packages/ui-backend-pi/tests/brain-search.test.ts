@@ -145,7 +145,9 @@ describe("brain_context wrapper", () => {
 describe("brain_add wrapper", () => {
   test("adds a note and reports the written path", async () => {
     const content = "Odysseus captures a note about retrieval";
-    const result = await applications(brain.root)("brain_add", "a1", { content });
+    const app = applications(brain.root);
+    const result = await app.apply("brain_add", "a1", { content });
+    expect(app.permissionCalls).toEqual([]);
     const path = result.outcome!.path as string;
     expect(result.changes[0]?.path).toBe(path);
     expect(path).toEndWith(".md");

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { applications } from "./helpers/applications.js";
 import { scriptedWorkers, type WorkerScript } from "./helpers/scripted-worker.js";
 import { openPiWorkerSession } from "../src/worker-session.js";
@@ -39,34 +40,26 @@ function toolMap(tools: ToolDefinition[]): Record<string, ToolDefinition> {
   return Object.fromEntries(tools.map((t) => [t.name, t]));
 }
 
-// With no server route an interactive application call is denied. The
-// nonpersistent worker also exercises the ordinary policy for these names.
-function applicationPolicy(turn: ReturnType<typeof createTurnContext>) {
-  turn.autonomous = {
-    origin: "autonomous",
-    persistence: "none",
-    allowedTools: [...ALLOWED],
-    systemPromptAppend: "",
-  };
-  return permissionRpc({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
-}
-
 describe("worker approval policy", () => {
   async function asks(toolName: string, input: Record<string, unknown> = {}) {
     const turn = createTurnContext();
     const mock = makeMockBridge({ decision: { behavior: "deny", message: "Declined" } });
     turn.bridge = mock.bridge;
-    const result = await applicationPolicy(turn)({ toolName, toolCallId: "call", input });
+    const result = await permissionRpc({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM })({
+      toolName,
+      toolCallId: "call",
+      input,
+    });
     expect(Boolean(result?.block)).toBe(mock.permissionCalls.length > 0);
     return mock.permissionCalls[0]?.description;
   }
   test("allowlisted tools and plain bash need no approval", async () => {
-    for (const name of ["read_file", "write_file", "edit_file", "brain_add", "brain_update"])
+    for (const name of ["read_file", "write_file", "edit_file"])
       expect(await asks(name)).toBeUndefined();
     for (const command of ["git status", "echo hi"])
       expect(await asks("bash", { command })).toBeUndefined();
   });
-  test("destructive bash, archive and unknown tools need approval", async () => {
+  test("destructive bash and unknown tools need approval", async () => {
     for (const command of [
       "rm -rf notes/",
       "git push --force origin main",
@@ -74,7 +67,6 @@ describe("worker approval policy", () => {
       "brain archive notes/foo.md",
     ])
       expect(await asks("bash", { command })).toBeTruthy();
-    expect(await asks("brain_archive", { path: "x.md" })).toBeTruthy();
     expect(await asks("some_mcp_tool")).toBeTruthy();
   });
 });
@@ -102,7 +94,7 @@ describe("worker permission RPC", () => {
         },
       },
     };
-    const handler = applicationPolicy(turn);
+    const handler = permissionRpc({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
     expect(
       await handler({
         toolName: "write_file",
@@ -112,7 +104,7 @@ describe("worker permission RPC", () => {
     ).toBeUndefined();
     expect(
       await handler({
-        toolName: "brain_archive",
+        toolName: "some_mcp_tool",
         toolCallId: "declined",
         input: { path: "notes/suitors.md" },
       }),
@@ -120,7 +112,7 @@ describe("worker permission RPC", () => {
     expect(refused, "PI_GATE_BLOCK_REFUSES_THE_CALL").toEqual([["declined", true]]);
     expect(admitted, "PI_GATE_EVERY_TOOL_CALL_IS_AN_ADMISSION").toEqual([
       "write_file:allowed",
-      "brain_archive:declined",
+      "some_mcp_tool:declined",
     ]);
   });
 
@@ -439,47 +431,6 @@ describe("worker permission RPC", () => {
     expect(input).toEqual({ command: "brain archive notes/a.md" });
   });
 
-  test("an edit that moves a confirmed archive to another document is refused, not applied", async () => {
-    // The card showed notes/a.md being archived. An approval that comes back
-    // pointing at notes/b.md is a confirmation nobody gave (#145).
-    const turn = createTurnContext();
-    const mock = makeMockBridge({
-      decision: {
-        behavior: "allow",
-        updatedInput: { path: "notes/b.md", status: "archived" },
-      },
-    });
-    turn.bridge = mock.bridge;
-    const handler = applicationPolicy(turn);
-
-    const input = { path: "notes/a.md", status: "archived" };
-    const res = await handler({ toolName: "brain_update", toolCallId: "edit-doc", input });
-
-    expect(res?.block).toBe(true);
-    expect(res?.reason).toContain("brain_update");
-    expect(res?.reason).toContain("did not run");
-    // Nothing was patched: the call is refused as a whole.
-    expect(input).toEqual({ path: "notes/a.md", status: "archived" });
-  });
-
-  test("an edit that stays on the confirmed document is applied", async () => {
-    const turn = createTurnContext();
-    const mock = makeMockBridge({
-      decision: {
-        behavior: "allow",
-        updatedInput: { path: "notes/a.md", status: "archived", summary: "Superseded." },
-      },
-    });
-    turn.bridge = mock.bridge;
-    const handler = applicationPolicy(turn);
-
-    const input: Record<string, unknown> = { path: "notes/a.md", status: "archived" };
-    const res = await handler({ toolName: "brain_update", toolCallId: "edit-same-doc", input });
-
-    expect(res).toBeUndefined();
-    expect(input).toEqual({ path: "notes/a.md", status: "archived", summary: "Superseded." });
-  });
-
   test("an edit into a command matching a pattern the card did not show is refused", async () => {
     const turn = createTurnContext();
     const mock = makeMockBridge({
@@ -494,21 +445,6 @@ describe("worker permission RPC", () => {
     expect(res?.block).toBe(true);
     expect(res?.reason).toContain("bash");
     expect(input).toEqual({ command: "rm -rf notes" });
-  });
-
-  test("an edit that needs no confirmation at all is applied", async () => {
-    const turn = createTurnContext();
-    const mock = makeMockBridge({
-      decision: { behavior: "allow", updatedInput: { path: "notes/a.md", status: "active" } },
-    });
-    turn.bridge = mock.bridge;
-    const handler = applicationPolicy(turn);
-
-    const input: Record<string, unknown> = { path: "notes/a.md", status: "archived" };
-    const res = await handler({ toolName: "brain_update", toolCallId: "edit-unarchive", input });
-
-    expect(res).toBeUndefined();
-    expect(input).toEqual({ path: "notes/a.md", status: "active" });
   });
 
   test("the applied edit is what the executing tool takes its lock key from", async () => {
@@ -884,12 +820,13 @@ describe("brain document tools", () => {
   test("brain_update sets frontmatter and appends content", async () => {
     const brain = await makeIndexedBrain(LINKED_DOCS);
     try {
-      const run = applications(brain.root);
+      const { apply: run, permissionCalls } = applications(brain.root);
       const { outcome } = await run("brain_update", "u1", {
         path: "notes/beta.md",
         summary: "Updated summary",
         append_content: "New section.",
       });
+      expect(permissionCalls).toEqual([]);
       expect(outcome!.changes).toContain("summary");
       expect(outcome!.changes).toContain("content");
       const raw = readFileSync(join(brain.root, "notes/beta.md"), "utf-8");
@@ -903,12 +840,30 @@ describe("brain document tools", () => {
   test("brain_archive archives a document (dry run first)", async () => {
     const brain = await makeIndexedBrain(LINKED_DOCS);
     try {
-      const run = applications(brain.root);
+      const { apply: run, permissionCalls } = applications(brain.root);
       const dry = await run("brain_archive", "a1", { path: "notes/beta.md", dry_run: true });
       expect(dry.outcome?.dryRun).toBe(true);
       expect(readFileSync(join(brain.root, "notes/beta.md"), "utf-8")).toContain("status: active");
 
       const real = await run("brain_archive", "a2", { path: "notes/beta.md" });
+      expect(
+        permissionCalls.map(({ toolName, kind, input }) => ({ toolName, kind, input })),
+      ).toEqual([
+        {
+          toolName: "brain_archive",
+          kind: "command",
+          input: expect.objectContaining({
+            operation: "archive",
+            path: "notes/beta.md",
+            dry_run: true,
+          }),
+        },
+        {
+          toolName: "brain_archive",
+          kind: "command",
+          input: expect.objectContaining({ operation: "archive", path: "notes/beta.md" }),
+        },
+      ]);
       expect(real.outcome?.status).toBe("archived");
       expect(readFileSync(join(brain.root, "notes/beta.md"), "utf-8")).toContain(
         "status: archived",
@@ -1313,61 +1268,50 @@ describe("archiving through brain_update", () => {
       "tags: [graph]\nstatus: active\nrelevance: primary\n---\n\nStands alone.\n",
   });
 
-  /**
-   * Run one brain_update the way pi's runtime does: consult the gate, and
-   * execute the tool only when the gate did not block it.
-   */
-  async function updateThroughGate(
+  async function updateThroughServer(
     brain: TempBrain,
     input: Record<string, unknown>,
     decision: PermissionDecision,
   ) {
-    const turn = createTurnContext();
-    const mock = makeMockBridge({ decision });
-    turn.bridge = mock.bridge;
-    const handler = applicationPolicy(turn);
-    const tools = toolMap(
-      createBrainTools({
-        brain: createBrainAccess(brain.root),
-        turn,
-        lock: toolLockFromKeyed(createKeyedLock()),
-      }),
-    );
-
-    const gate = await handler({ toolName: "brain_update", toolCallId: "u1", input });
-    if (!gate?.block) {
-      await applications(brain.root)("brain_update", "u1", input);
-    }
-    const search = await tools.brain_search.execute(
-      "s1",
-      { query: "Beta" },
-      undefined,
-      undefined,
-      CTX,
-    );
+    const app = applications(brain.root, makeMockBridge({ decision }));
+    const result = await app
+      .apply("brain_update", "u1", input)
+      .catch((error: Error) => JSON.parse(error.message));
     return {
-      gate,
-      permissionCalls: mock.permissionCalls,
+      result,
+      permissionCalls: app.permissionCalls,
       raw: readFileSync(join(brain.root, "notes/beta.md"), "utf-8"),
-      searchText: resultText(search),
+      searchText: resultText(await app.search("Beta")),
     };
   }
+
+  const refused = {
+    ok: false,
+    code: "permission_denied",
+    message: "The exact application was not approved; no change was applied.",
+    changes: [],
+  };
 
   test("an archiving update asks, as a per-use confirmation", async () => {
     const brain = await makeIndexedBrain(docs());
     try {
-      const { permissionCalls } = await updateThroughGate(
+      const { permissionCalls } = await updateThroughServer(
         brain,
         { path: "notes/beta.md", status: "archived" },
         { behavior: "deny", message: "Keep it visible." },
       );
       expect(permissionCalls).toEqual([
         {
-          toolUseId: "u1",
+          toolUseId: expect.stringMatching(/^application-[a-f0-9-]+$/),
           toolName: "brain_update",
-          input: { path: "notes/beta.md", status: "archived" },
-          description:
-            'Setting status to "archived" removes this document from search, briefings and context assembly.',
+          input: {
+            operation: "update",
+            path: "notes/beta.md",
+            status: "archived",
+            expectedBaseHash: createHash("sha256").update(docs()["notes/beta.md"]).digest("hex"),
+          },
+          description: "Apply this exact bounded change to authoritative Markdown.",
+          outsideEnforcedAllowlist: false,
           // Never "tool": a remembered "always allow brain_update" would
           // reopen the hole permanently.
           kind: "command",
@@ -1381,32 +1325,69 @@ describe("archiving through brain_update", () => {
   test("denying it leaves the status unchanged on disk and in the index", async () => {
     const brain = await makeIndexedBrain(docs());
     try {
-      const { gate, raw, searchText } = await updateThroughGate(
+      const { result, permissionCalls, raw, searchText } = await updateThroughServer(
         brain,
         { path: "notes/beta.md", status: "archived" },
         { behavior: "deny", message: "Keep it visible." },
       );
-      // Asserted before the gate's own return value, so this case fails on
+      // Asserted before the server's own return value, so this case fails on
       // the harm (an archived document) and not only on a missing card.
       expect(raw).toContain("status: active");
       expect(raw).not.toContain("status: archived");
       // The point of the card: the document is still findable.
       expect(searchText).toContain("notes/beta.md");
-      expect(gate).toEqual({ block: true, reason: "Keep it visible." });
+      expect(permissionCalls).toHaveLength(1);
+      expect(result).toEqual(refused);
     } finally {
       brain.cleanup();
     }
   });
 
+  for (const [edit, updatedInput] of [
+    ["another document", { path: "notes/other.md", status: "archived" }],
+    [
+      "same document with a new summary",
+      { path: "notes/beta.md", status: "archived", summary: "Superseded." },
+    ],
+    ["non-archiving update", { path: "notes/beta.md", status: "active" }],
+  ] as const) {
+    test(`an edited approval must be reissued even for ${edit}`, async () => {
+      const original = docs()["notes/beta.md"];
+      const brain = await makeIndexedBrain({
+        ...docs(),
+        "notes/other.md": original.replace("Beta", "Ithaca"),
+      });
+      try {
+        const input = { path: "notes/beta.md", status: "archived" };
+        const { result, permissionCalls, raw, searchText } = await updateThroughServer(
+          brain,
+          input,
+          { behavior: "allow", updatedInput },
+        );
+        expect(raw).toBe(original);
+        expect(readFileSync(join(brain.root, "notes/other.md"), "utf8")).toBe(
+          original.replace("Beta", "Ithaca"),
+        );
+        expect(searchText).toContain("notes/beta.md");
+        expect(permissionCalls).toHaveLength(1);
+        expect(input).toEqual({ path: "notes/beta.md", status: "archived" });
+        expect(result).toEqual(refused);
+      } finally {
+        brain.cleanup();
+      }
+    });
+  }
+
   test("approving it archives, which is what the card is about", async () => {
     const brain = await makeIndexedBrain(docs());
     try {
-      const { gate, raw, searchText } = await updateThroughGate(
+      const { result, permissionCalls, raw, searchText } = await updateThroughServer(
         brain,
         { path: "notes/beta.md", status: "archived" },
         { behavior: "allow" },
       );
-      expect(gate).toBeUndefined();
+      expect(result.ok).toBe(true);
+      expect(permissionCalls).toHaveLength(1);
       expect(raw).toContain("status: archived");
       // Gone from search with no further action — the reason approval is asked.
       expect(searchText).not.toContain("notes/beta.md");
@@ -1424,12 +1405,16 @@ describe("archiving through brain_update", () => {
     for (const input of cases) {
       const brain = await makeIndexedBrain(docs());
       try {
-        const { gate, permissionCalls, raw, searchText } = await updateThroughGate(brain, input, {
-          behavior: "deny",
-          message: "should not ask",
-        });
+        const { result, permissionCalls, raw, searchText } = await updateThroughServer(
+          brain,
+          input,
+          {
+            behavior: "deny",
+            message: "should not ask",
+          },
+        );
         expect(permissionCalls, `${JSON.stringify(input)} must not ask`).toEqual([]);
-        expect(gate).toBeUndefined();
+        expect(result.ok).toBe(true);
         expect(raw).not.toContain("status: archived");
         // Still visible: nothing about these updates changes what search sees.
         expect(searchText).toContain("notes/beta.md");
@@ -1566,9 +1551,21 @@ test("the server route rejects an unknown brain_update status without changing t
   const original = "---\ntitle: Ithaca\ntype: note\nstatus: active\n---\nOdysseus sails home.\n";
   const brain = await makeIndexedBrain({ [path]: original });
   try {
-    await expect(
-      applications(brain.root)("brain_update", "lost", { path, status: "lost" }),
-    ).rejects.toThrow("invalid_request");
+    const mock = makeMockBridge();
+    const app = applications(brain.root, mock);
+    await expect(app.apply("brain_update", "lost", { path, status: "lost" })).rejects.toThrow(
+      "status",
+    );
+    // The dispatcher rejects malformed input before forwarding. Also require
+    // the server itself to refuse it if a backend bypasses that validation.
+    const { expectedBaseHash } = await mock.bridge.readBrainBase!(path);
+    expect(
+      await mock.bridge.applyBrain!(
+        { operation: "update", path, status: "lost", expectedBaseHash } as never,
+        "lost",
+      ),
+    ).toMatchObject({ ok: false, code: "invalid_request" });
+    expect(mock.permissionCalls).toEqual([]);
     expect(readFileSync(join(brain.root, path), "utf8")).toBe(original);
   } finally {
     brain.cleanup();

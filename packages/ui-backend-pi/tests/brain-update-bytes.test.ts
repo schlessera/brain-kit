@@ -31,7 +31,7 @@ test("setting one field leaves the rest of the frontmatter byte-identical", asyn
   // The test owns the clock: the stamped date cannot roll over between the update and the expectation.
   setSystemTime(new Date("2026-07-12T12:00:00Z"));
   try {
-    await applications(brain.root)("brain_update", "update", {
+    await applications(brain.root).apply("brain_update", "update", {
       path: "notes/demo.md",
       status: "draft",
     });
