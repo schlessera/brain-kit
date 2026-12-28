@@ -270,7 +270,6 @@ type Fixture = {
   hostDrafts(): Promise<
     Array<{ draftId: string; sessionId: string | null; revision: number; preview: string }>
   >;
-  clearHostDrafts(): Promise<void>;
 };
 const fixture = <T>(page: Page, fn: (f: Fixture) => T) =>
   page.evaluate(`(${fn.toString()})(window.__local)`) as Promise<Awaited<T>>;
@@ -1160,12 +1159,30 @@ describe.skipIf(!executablePath)("draft reconciliation kept on this device (#121
       id,
     );
   const hostDrafts = (page: Page) => fixture(page, (f) => f.hostDrafts());
+  function clearHostDrafts(page: Page) {
+    return page.evaluate(async () => {
+      const response = await fetch("/api/drafts");
+      if (!response.ok) throw new Error(`Cannot list fixture drafts (${response.status})`);
+      const { drafts } = (await response.json()) as {
+        drafts: Array<{ draftId: string; revision: number }>;
+      };
+      for (const draft of drafts) {
+        const removed = await fetch(`/api/drafts/${encodeURIComponent(draft.draftId)}`, {
+          method: "DELETE",
+          headers: { "if-match": String(draft.revision) },
+        });
+        if (!removed.ok) throw new Error(`Cannot clear fixture draft (${removed.status})`);
+      }
+    });
+  }
   async function newChat(page: Page) {
     await signIn(page);
+    // Clear the shared host before this fresh device boots. Otherwise it can
+    // load a previous case's draft for the session the backend will assign.
+    await clearHostDrafts(page);
     await page.goto(origin);
     await until(page, "f.connected() && f.accountKey() !== null && f.draftsSupported() === true");
     await fixture(page, (f) => f.restoring());
-    await fixture(page, (f) => f.clearHostDrafts());
     expect(
       await fixture(page, (f) => f.activeSessionId()),
       "a fresh device opens the new chat",
@@ -1236,7 +1253,7 @@ describe.skipIf(!executablePath)("draft reconciliation kept on this device (#121
         "the settled draft's record is no longer uncertain",
       ).toBe(true);
     } finally {
-      await fixture(page, (f) => f.clearHostDrafts()).catch(() => {});
+      await clearHostDrafts(page).catch(() => {});
       await context.close();
     }
   }, 120_000);
@@ -1346,7 +1363,7 @@ describe.skipIf(!executablePath)("draft reconciliation kept on this device (#121
         bind: null,
       });
     } finally {
-      await fixture(page, (f) => f.clearHostDrafts()).catch(() => {});
+      await clearHostDrafts(page).catch(() => {});
       await context.close();
     }
   }, 120_000);
@@ -1407,7 +1424,7 @@ describe.skipIf(!executablePath)("draft reconciliation kept on this device (#121
         "the newer words are that session's draft",
       ).toEqual([session]);
     } finally {
-      await fixture(page, (f) => f.clearHostDrafts()).catch(() => {});
+      await clearHostDrafts(page).catch(() => {});
       await context.close();
     }
   }, 120_000);

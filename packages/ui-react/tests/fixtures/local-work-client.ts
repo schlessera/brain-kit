@@ -62,10 +62,6 @@ Object.assign(window, {
     texts: () => Object.values(root.stores.drafts.getState().drafts).map((d) => d.text),
     /** What the host keeps, read with this page's session cookie. */
     hostDrafts: async () => ((await (await fetch("/api/drafts")).json()) as { drafts: Array<{ draftId: string; sessionId: string | null; revision: number; preview: string }> }).drafts,
-    clearHostDrafts: async () => {
-      const { drafts } = (await (await fetch("/api/drafts")).json()) as { drafts: Array<{ draftId: string; revision: number }> };
-      for (const d of drafts) await fetch(`/api/drafts/${encodeURIComponent(d.draftId)}`, { method: "DELETE", headers: { "if-match": String(d.revision) } });
-    },
     snapshotNow: () => outcome(root.localWork ? root.localWork.snapshotNow() : Promise.resolve()),
     /** The partition module itself, past any UI. */
     read: (accountKey: string, key: string) => outcome(root.partitions!.open(`account:${accountKey}`).get(key)),
