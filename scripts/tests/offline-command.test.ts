@@ -181,6 +181,52 @@ test("mixed batches use distinct JUnit paths for both outfile flag forms", async
   }
 });
 
+test("mixed batches keep input-only timings available to every command", async () => {
+  const { invocationFixture } = await import("../../tests/helpers/test-invocation-fixture");
+  const { root, write } = invocationFixture();
+  try {
+    const files = ["tests/ordinary.test.ts", "scripts/tests/workspace-lease.test.ts"];
+    const timings = "schedule.json";
+    const seed = JSON.stringify({ version: 1, files: { [files[0]!]: 20, [files[1]!]: 10 } }) + "\n";
+    write(timings, seed);
+    for (const file of files)
+      write(
+        file,
+        `import {test} from "bun:test";
+         test("--update-timings", async () => {
+           const input = await Bun.file("${timings}").text().catch(() => "");
+           console.log("SCHEDULE ${file}", input === ${JSON.stringify(seed)});
+         });`,
+      );
+    const { testCommandBatches } = (await import(
+      join(root, "scripts/test.ts")
+    )) as typeof import("../test");
+    for (const flags of [
+      ["--timings", timings],
+      // A test pattern is not permission to overwrite the input.
+      ["--timings=" + timings, "-t", "--update-timings"],
+    ]) {
+      const argv = [...flags, "--reporter=junit", "--reporter-outfile=report.xml", ...files];
+      const child = Bun.spawnSync([process.execPath, "run", "test", ...argv], {
+        cwd: root,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(child.exitCode, child.stdout.toString() + child.stderr.toString()).toBe(0);
+      for (const file of files)
+        expect(child.stdout.toString()).toContain("SCHEDULE " + file + " true");
+      expect(readFileSync(join(root, timings), "utf8"), "TIMING_INPUT_UNCHANGED").toBe(seed);
+      expect(readFileSync(join(root, "report.xml"), "utf8")).toContain('tests="2"');
+      const batches = await testCommandBatches(argv, root);
+      expect(batches).toHaveLength(2);
+      for (const batch of batches)
+        expect(batch.argv.slice(0, flags.length), "TIMING_INPUT_FORWARDED").toEqual(flags);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("mixed command reports retain every executed file in the requested aggregate", async () => {
   const { invocationFixture } = await import("../../tests/helpers/test-invocation-fixture");
   const { root: scratch } = invocationFixture();
@@ -196,15 +242,21 @@ test("mixed command reports retain every executed file in the requested aggregat
         join(scratch, file),
         `import {test,expect} from "bun:test";test("receipt ${index}",()=>expect(true).toBe(true));`,
       );
+    const additionalInput = join(scratch, "schedule.json");
+    const seed = JSON.stringify({ version: 1, files: {} }) + "\n";
+    writeFileSync(additionalInput, seed);
     const argv = [
       "--reporter=junit",
       "--reporter-outfile=" + join(scratch, "report.xml"),
       "--timings=" + join(scratch, "timings.json"),
+      "--timings",
+      additionalInput,
       "--update-timings",
       ...files,
     ];
     const batches = await testCommandBatches(argv, scratch);
     for (const batch of batches) {
+      expect(batch.argv, "ONLY_FIRST_TIMING_FILE_IS_OUTPUT").toContain(additionalInput);
       const child = Bun.spawnSync(
         [process.execPath, "test", "--no-env-file", "--timeout", "30000", ...batch.argv],
         { cwd: scratch, stdout: "pipe", stderr: "pipe" },
@@ -212,6 +264,7 @@ test("mixed command reports retain every executed file in the requested aggregat
       expect(child.exitCode, child.stderr.toString()).toBe(0);
     }
     await mergeBatchReports(argv, batches);
+    expect(readFileSync(additionalInput, "utf8")).toBe(seed);
     const xml = readFileSync(join(scratch, "report.xml"), "utf8");
     expect(xml, "MIXED_JUNIT_RETAINS_ORDINARY_CASE").toContain('name="receipt 0"');
     expect(xml, "MIXED_JUNIT_RETAINS_DOCKER_CASE").toContain('name="receipt 1"');
@@ -256,35 +309,84 @@ test("mixed substring selections run each match once and keep ordinary files out
     const { testCommandBatches } = (await import(
       join(root, "scripts/test.ts")
     )) as typeof import("../test");
-    const files = [
-      "tests/ordinary.test.ts",
-      "scripts/tests/workspace-lease.test.ts",
-      "tests/chat-focus-extra.test.ts",
-      "packages/ui-react/tests/chat-focus-runtime.test.ts",
-    ];
-    for (const file of files)
+    const ordinary = "tests/ordinary.test.ts";
+    const driver = "scripts/tests/workspace-lease.test.ts";
+    const extra = "tests/chat-focus-extra.test.ts";
+    const browser = "packages/ui-react/tests/chat-focus-runtime.test.ts";
+    const sibling = "tests-other/sibling.test.ts";
+    const sameName = "packages/ithaca/" + ordinary;
+    for (const file of [
+      ordinary,
+      driver,
+      extra,
+      browser,
+      sibling,
+      sameName,
+      "other/unrelated.test.ts",
+    ])
       write(
         file,
         `import {test} from "bun:test";test("${file}",()=>console.log("MATCHED_FILE ${file}"));`,
       );
-    const batches = await testCommandBatches(["chat-focus", files[0]!, files[1]!], root);
-    expect(batches).toHaveLength(3);
-    expect(
-      batches.find((batch) => batch.docker)!.argv,
-      "DOCKER_BATCH_HAS_ONLY_ITS_EXACT_DRIVER",
-    ).toEqual([join(root, files[1]!)]);
-    const executed: string[] = [];
-    for (const batch of batches) {
+    const run = (argv: string[]) => {
       const child = Bun.spawnSync(
-        [process.execPath, "test", "--no-env-file", "--timeout", "30000", ...batch.argv],
+        [process.execPath, "test", "--no-env-file", "--timeout", "30000", ...argv],
         { cwd: root, stdout: "pipe", stderr: "pipe" },
       );
       expect(child.exitCode, child.stderr.toString()).toBe(0);
-      executed.push(
-        ...[...child.stdout.toString().matchAll(/^MATCHED_FILE (.+)$/gm)].map((match) => match[1]!),
+      return [...child.stdout.toString().matchAll(/^MATCHED_FILE (.+)$/gm)].map(
+        (match) => match[1]!,
+      );
+    };
+    for (const { args, matches } of [
+      { args: [ordinary, driver], matches: [ordinary, sameName, driver] },
+      {
+        args: ["chat-focus", ordinary, driver],
+        matches: [ordinary, driver, extra, browser, sameName],
+      },
+      { args: ["tests", driver], matches: [ordinary, driver, extra, browser, sibling, sameName] },
+    ]) {
+      const expected = run(args).sort();
+      expect(expected).toEqual(matches.sort());
+      const batches = await testCommandBatches(args, root);
+      expect(
+        batches.flatMap((batch) => run(batch.argv)).sort(),
+        "SUBSTRING_MATCHES_RUN_EXACTLY_ONCE",
+      ).toEqual(expected);
+      expect(batches).toHaveLength(matches.includes(browser) ? 3 : 2);
+      expect(
+        batches.find((batch) => batch.docker)!.argv,
+        "DOCKER_BATCH_HAS_ONLY_ITS_EXACT_DRIVER",
+      ).toEqual([join(root, driver)]);
+      expect(batches.find((batch) => batch.browser)?.argv).toEqual(
+        matches.includes(browser) ? [join(root, browser)] : undefined,
       );
     }
-    expect(executed.sort(), "SUBSTRING_MATCHES_RUN_EXACTLY_ONCE").toEqual([...files].sort());
+    // One explicit path makes Bun resolve every positional as a path.
+    for (const args of [
+      ["./" + ordinary, driver],
+      [join(root, ordinary), driver],
+      [ordinary, "./" + driver],
+    ]) {
+      const batches = await testCommandBatches(args, root);
+      expect(run(args).sort()).toEqual([ordinary, driver].sort());
+      expect(
+        batches.flatMap((batch) => run(batch.argv)).sort(),
+        "EXPLICIT_FILE_STAYS_EXACT",
+      ).toEqual([ordinary, driver].sort());
+    }
+    for (const args of [
+      ["./tests", driver],
+      [join(root, "tests"), driver],
+      ["tests", "./" + driver],
+    ]) {
+      const batches = await testCommandBatches(args, root);
+      expect(run(args).sort()).toEqual([ordinary, extra, driver].sort());
+      expect(
+        batches.flatMap((batch) => run(batch.argv)).sort(),
+        "EXPLICIT_DIRECTORY_STAYS_EXACT",
+      ).toEqual([ordinary, extra, driver].sort());
+    }
     expect((await testCommandBatches(["chat-focus-runtime"], root))[0]!.argv).toEqual([
       "chat-focus-runtime",
     ]);

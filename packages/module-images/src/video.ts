@@ -9,8 +9,8 @@
  *
  * A small clip goes inline. A larger one is uploaded through the Files API
  * (a resumable start, then the bytes), polled until Google has processed it,
- * sent by its URI, and deleted once the call is over, so nothing this module
- * uploaded outlives the call. The requests are the ones the Gemini SDK sends,
+ * sent by its URI, and marked for deletion once the call is over. Any failed
+ * deletion is reported. The requests are the ones the Gemini SDK sends,
  * which the host's provider relay recognises for a worker without the key
  * (#2738).
  */
@@ -61,9 +61,19 @@ function fail(message: string): never {
   throw new ImageProviderError(`Gemini Files: ${message}`, { retryable: true });
 }
 
+/** Keep the original failure and its retry advice when cleanup also fails. */
+export function withRetainedClips(error: unknown, retained: string[]): unknown {
+  if (!retained.length) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  return new ImageProviderError(
+    [message, ...retained].join(" — "),
+    error instanceof ImageProviderError ? error.opts : undefined,
+  );
+}
+
 /**
  * Upload `video` through the Files API and wait until it is ACTIVE. On any
- * failure after the upload, the file is deleted before the error surfaces.
+ * failure after the upload, try to delete the file before reporting the error.
  */
 export async function uploadVideo(
   video: ImageInput,
@@ -136,7 +146,7 @@ export async function uploadVideo(
     if (file.state !== "ACTIVE" || !file.uri) fail(`${name} did not become ACTIVE (${file.state})`);
     return { uri: file.uri, remove };
   } catch (error) {
-    await remove();
-    throw error;
+    const left = await remove();
+    throw left ? withRetainedClips(error, [left]) : error;
   }
 }

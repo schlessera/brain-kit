@@ -47,6 +47,8 @@ function files(
     pollStatus?: number;
     deleteStatus?: number;
     interactionStatus?: number;
+    interactionThrows?: boolean;
+    noImage?: boolean;
   } = {},
 ) {
   const calls: Call[] = [];
@@ -91,6 +93,8 @@ function files(
       if (method === "DELETE") return Response.json({}, { status: opts.deleteStatus ?? 200 });
     }
     if (url === interaction && method === "POST") {
+      if (opts.interactionThrows) throw new Error("interaction offline");
+      if (opts.noImage) return Response.json({ status: "failed" });
       if (opts.interactionStatus)
         return Response.json(
           { error: { message: "fixture failure" } },
@@ -278,12 +282,22 @@ describe("uploadVideo: the Files API lifecycle (#5790)", () => {
     await expect(
       uploadVideo(clip(64), BASE, "k", send, noWait),
       "VIDEO_POLL_ERROR",
-    ).rejects.toThrow(/reading files\/harbour1 failed \(503\)/);
+    ).rejects.toMatchObject({ message: "Gemini Files: reading files/harbour1 failed (503)" });
     expect(requests(calls), "VIDEO_POLL_ERROR_CLEANUP").toEqual([
       ...start,
       `GET ${file(1)}`,
       `DELETE ${file(1)}`,
     ]);
+  });
+
+  test("a failed poll names a retained clip without losing the retryable error", async () => {
+    const { calls, send } = files({ states: ["PROCESSING"], pollStatus: 503, deleteStatus: 403 });
+    await expect(uploadVideo(clip(64), BASE, "k", send, noWait)).rejects.toMatchObject({
+      message:
+        "Gemini Files: reading files/harbour1 failed (503) — the uploaded clip files/harbour1 was not deleted (403); Google deletes it after 48 hours",
+      opts: { retryable: true },
+    });
+    expect(requests(calls)).toEqual([...start, `GET ${file(1)}`, `DELETE ${file(1)}`]);
   });
 
   test("ACTIVE without a URI is unusable and still needs cleanup", async () => {
@@ -474,9 +488,47 @@ describe.serial("gemini provider — video references (#5790)", () => {
         "k",
       ),
       "VIDEO_INTERACTION_FAILURE",
-    ).rejects.toThrow("Gemini: fixture failure");
+    ).rejects.toMatchObject({
+      message: "Gemini: fixture failure",
+      opts: { status: 400, retryable: false },
+    });
     expect(requests(calls), "VIDEO_INTERACTION_CLEANUP").toEqual(immediateUpload);
   });
+
+  test("an HTTP failure names every retained clip and preserves status and retry advice", async () => {
+    const calls = install(files({ interactionStatus: 503, deleteStatus: 500 }));
+    const video = clip(INLINE_VIDEO_MAX_BYTES + 1);
+    await expect(
+      geminiProvider.generate(NB3, { prompt: "Ithaca", references: [video, video] }, "k"),
+    ).rejects.toMatchObject({
+      message:
+        "Gemini: fixture failure — the uploaded clip files/harbour1 was not deleted (500); Google deletes it after 48 hours — the uploaded clip files/harbour2 was not deleted (500); Google deletes it after 48 hours",
+      opts: { status: 503, retryable: true },
+    });
+    expect(requests(calls).filter((call) => call.startsWith("DELETE"))).toEqual([
+      `DELETE ${file(1)}`,
+      `DELETE ${file(2)}`,
+    ]);
+  });
+
+  for (const [label, opts, message] of [
+    ["a thrown interaction", { interactionThrows: true }, "interaction offline"],
+    ["an HTTP 200 refusal", { noImage: true }, "Gemini returned no image (status: failed)"],
+  ] as const) {
+    test(`${label} names the retained clip when deletion throws`, async () => {
+      const calls = install(files({ ...opts, deleteThrows: true }));
+      await expect(
+        geminiProvider.generate(
+          NB3,
+          { prompt: "Ithaca", references: [clip(INLINE_VIDEO_MAX_BYTES + 1)] },
+          "k",
+        ),
+      ).rejects.toMatchObject({
+        message: `${message} — the uploaded clip files/harbour1 was not deleted; Google deletes it after 48 hours`,
+      });
+      expect(requests(calls)).toEqual(immediateUpload);
+    });
+  }
 
   test("a clip on Pro, with SVG or with a mask, and on OpenAI, is refused before any request", async () => {
     const base = { data: png(512, 512), mime: "image/png" };
@@ -555,7 +607,11 @@ describe("routing a video reference (#5790)", () => {
     expect(
       reason(
         route({
-          request: { prompt: "x", references: [clip(8)], mask: clip(8, "image/png") },
+          request: {
+            prompt: "x",
+            references: [clip(8)],
+            mask: { data: rgbaMask(16, 16, () => true), mime: "image/png" },
+          },
           available: ALL,
         }),
       ),
