@@ -59,6 +59,7 @@ No phone, no Gemini key and no speech provider was used.
 | V1 | The sheets, and about 2.5 frames per second picked while recording |
 | V2 | The clip on the host and a command that cuts frames from it, no sheets |
 | V2 + overview | The sheets, and that command |
+| V3 | Nothing: a video model gets the clip and answers. Not run, [calculated below](#the-video-model-calculated-and-not-run) |
 | V4 | V1 or V2 + overview, and a transcript with times |
 
 Correct answers of all questions, by clip:
