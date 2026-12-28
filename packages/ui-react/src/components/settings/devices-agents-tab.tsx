@@ -142,8 +142,9 @@ export function DevicesAgentsTab({ active }: { active: boolean }) {
       });
       if (principal.is_own) {
         // This device's principal is gone: its queued answers must not
-        // replay under whoever signs in next (#910).
-        await root.answers.logout();
+        // replay under whoever signs in next (#910). Another tab may already
+        // have signed in again, and keeps its own.
+        await root.answers.logout(false);
         window.location.reload();
       }
     } catch (err) {

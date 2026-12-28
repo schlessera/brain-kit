@@ -1298,12 +1298,24 @@ test.skipIf(!executablePath)(
 // The host still authenticates, negotiates and emits the real hello.
 async function startupPage(name: string) {
   const page = await browser!.newPage({ viewport: { width: 900, height: 700 } });
+  await traceWire(page);
+  await stopHost(host);
+  rewrite = undefined;
+  listReads.length = 0;
+  host = await startHost(`ithaca-${name}-${++cell}.db`);
+  await signIn(page);
+  return page;
+}
+
+/** Record this page's socket and let a test hold, drop or inject its frames. */
+async function traceWire(page: Page) {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "onLine", { configurable: true, get: () => true });
     const trace = {
       opened: 0,
       closed: 0,
       hellos: 0,
+      login: "",
       sent: [] as Record<string, unknown>[],
       hold: new URL(location.href).searchParams.has("hold"),
       pending: [] as (() => void)[],
@@ -1333,7 +1345,10 @@ async function startupPage(name: string) {
         this.addEventListener("message", (event) => {
           if (!event.isTrusted) return;
           const frame = JSON.parse(event.data);
-          if (frame.type === "server_hello") trace.hellos++;
+          if (frame.type === "server_hello") {
+            trace.hellos++;
+            trace.login = String(frame.principalKey);
+          }
           const inject = (data: string) =>
             this.dispatchEvent(new MessageEvent("message", { data }));
           const deliver = () => {
@@ -1360,12 +1375,6 @@ async function startupPage(name: string) {
       }
     };
   });
-  await stopHost(host);
-  rewrite = undefined;
-  listReads.length = 0;
-  host = await startHost(`ithaca-${name}-${++cell}.db`);
-  await signIn(page);
-  return page;
 }
 
 describe.skipIf(!executablePath)("authenticated parallel startup", () => {
@@ -1812,6 +1821,92 @@ describe.skipIf(!executablePath)("startup authority across recovery", () => {
       await page.close();
     }
   });
+
+  // #910: a login change clears the old login's queue, also for one account.
+  for (const offline of [false, true])
+    test(`16 unexpired answers of the previous login make room for the new one ${offline ? "offline" : "online"}`, async () => {
+      const page = await startupPage("previous");
+      try {
+        await page.goto(origin);
+        await until(page, "f.connected() && f.listed()===1");
+        const before = await page.evaluate<string>("__wire.login");
+        const account = await fixture(page, (f) => f.accountKey());
+        await page.evaluate<unknown>(`__local.seedFresh(${JSON.stringify(before)},16)`);
+        await signIn(page);
+        await page.reload();
+        await until(page, "f.connected() && f.listed()===1");
+        const now = await page.evaluate<string>("__wire.login");
+        expect(now).not.toBe(before);
+        expect(await fixture(page, (f) => f.accountKey())).toBe(account);
+        if (offline) {
+          await stopHost(host);
+          host = undefined;
+          await until(page, "!f.connected()");
+        }
+        expect(await page.evaluate<unknown>("__local.submitOwn('own-request')")).toEqual([
+          "admitted",
+          null,
+        ]);
+        expect(await page.evaluate<unknown>("__local.deliveries()")).toEqual(["own-request"]);
+        const owners = await page.evaluate<string[]>("__local.savedOwners()");
+        expect(owners).not.toContain(before);
+        if (offline) expect(owners).toEqual([now]);
+        expect(
+          await page.evaluate<string>("JSON.stringify(__wire.sent)"),
+          "nothing of the previous login left the device",
+        ).not.toContain(before);
+      } finally {
+        await page.close();
+      }
+    });
+
+  test("a tab left on the previous login cannot delete the new login's answers", async () => {
+    await (await startupPage("stale-tab")).close();
+    const context = await browser!.newContext({ viewport: { width: 900, height: 700 } });
+    const [old, fresh] = [await context.newPage(), await context.newPage()];
+    const owners = (page: Page) => page.evaluate<string[]>("__local.savedOwners()");
+    try {
+      await traceWire(old);
+      await traceWire(fresh);
+      await signIn(old);
+      await old.goto(origin);
+      await until(old, "f.connected() && f.listed()===1");
+      const before = await old.evaluate<string>("__wire.login");
+      await old.evaluate<unknown>(`__local.seedFresh(${JSON.stringify(before)},16)`);
+
+      await signIn(fresh);
+      await fresh.goto(origin);
+      await until(fresh, "f.connected() && f.listed()===1");
+      const now = await fresh.evaluate<string>("__wire.login");
+      expect(now).not.toBe(before);
+      await until(fresh, "f.savedOwners().then(o => o.length===0)");
+      await fresh.evaluate<unknown>(`__local.seedFresh(${JSON.stringify(now)},15)`);
+
+      // The old tab's own socket is still up under its own login.
+      expect(await old.evaluate<unknown>("[__local.phase(),__local.connected()]")).toEqual([
+        "active",
+        true,
+      ]);
+      expect(await old.evaluate<unknown>("__local.submitOwn('old-request')")).toEqual([
+        "admitted",
+        null,
+      ]);
+      expect((await owners(old)).filter((key) => key === now)).toHaveLength(15);
+
+      // Its next socket carries the new cookie. The page locks and clears nothing.
+      await old.evaluate<unknown>("__wire.drop()");
+      await until(old, "f.phase()==='locked'");
+      expect((await owners(old)).filter((key) => key === now)).toHaveLength(15);
+
+      expect(await fresh.evaluate<unknown>("__local.submitOwn('new-request')")).toEqual([
+        "admitted",
+        null,
+      ]);
+      expect(await owners(fresh)).not.toContain(before);
+    } finally {
+      await context.close();
+    }
+  }, 60_000);
 
   for (const channel of ["pagination", "replacement", "reconnect"] as const)
     test(`a new login cookie during ${channel} cannot inherit the first account context`, async () => {

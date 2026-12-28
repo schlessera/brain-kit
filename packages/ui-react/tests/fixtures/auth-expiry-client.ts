@@ -57,6 +57,19 @@ Object.assign(window, {
         sent:false, submittedAt:Date.now() - (expired ? 24 * 60 * 60 * 1000 : 0), payload:{kind:"ask_user",answers:{Port:"Ithaca"}},
       });
     },
+    seedFresh: async (key: string, count: number) => {
+      for (let i=0; i<count; i++) await root.answerStorage!.put({
+        v:1, principalKey:key, submissionId:`${key}-${i}`, requestId:`${key}-request-${i}`, sessionId:"ithaca", turnId:"sail",
+        sent:false, submittedAt:Date.now() - 60_000, payload:{kind:"ask_user",answers:{Port:"Ithaca"}},
+      });
+    },
+    savedOwners: async () => (await root.answerStorage!.load()).map((r) => (r as {principalKey:string}).principalKey),
+    submitOwn: async (id: string) => {
+      const chat=root.stores.chat.getState();
+      chat.setAskUserRequest("ithaca",id,[{question:"Which harbour first?",header:"Harbour",multiSelect:false,options:[{label:"Pylos",description:"Nestor"}]}],"own-turn");
+      const outcome=await root.answers.submit({requestId:id,sessionId:"ithaca",turnId:"own-turn",payload:{kind:"ask_user",answers:{Harbour:"Pylos"}}});
+      return [outcome, root.stores.chat.getState().deliveries[id]?.full ?? null];
+    },
     acknowledged: () => Object.values(root.stores.drafts.getState().drafts).some(d => d.host?.snapshots?.some(s => s.state==="dispatched")),
     opens: () => root.stores.connection.getState().socketOpens,
     listed: () => root.stores.sessions.getState().sessions.length,

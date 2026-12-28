@@ -206,8 +206,13 @@ describe("a host hello overtakes the stored principal read", () => {
         const read = new Promise<string | null>((resolve) => {
           finishRead = resolve;
         });
+        let reads = 0;
         const h = await harness({
-          storage: { ...storage, getPrincipalKey: () => read },
+          // Only the read begun before the hello is late. Later ones are true.
+          storage: {
+            ...storage,
+            getPrincipalKey: () => (reads++ ? storage.getPrincipalKey() : read),
+          },
           start: false,
         });
         try {
@@ -1300,6 +1305,210 @@ describe("verified queue admission", () => {
         tabs.dispose();
         observer.dispose();
       }
+    });
+
+  const PENELOPE = "principal-penelope";
+  const ODYSSEUS = "principal-odysseus";
+  const saved = (principalKey: string, id: string, submittedAt = T0): QueuedAnswer => ({
+    v: 1,
+    submissionId: id,
+    principalKey,
+    sessionId: "s1",
+    turnId: "turn-1",
+    payload: PAYLOADS.ask_user,
+    submittedAt,
+    sent: false,
+    requestId: `request-${id}`,
+  });
+  const owners = (storage: ReturnType<typeof createMemoryAnswerStorage>) =>
+    [...storage.records.values()].map((item) => (item as QueuedAnswer).principalKey);
+  const settled = async (h: Awaited<ReturnType<typeof harness>>) => {
+    await flush();
+    await h.queue.start();
+    await flush();
+  };
+  /** Two tabs of one browser, each on its own login. */
+  async function twoLogins(
+    storage = createMemoryAnswerStorage(),
+    old: AnswerStorage = storage,
+    fresh: AnswerStorage = storage,
+  ) {
+    const hub = createTabHub();
+    const tabs = [hub.tab(), hub.tab(), hub.tab()] as const;
+    const events: TabMessage[] = [];
+    tabs[2].subscribe((message) => events.push(message));
+    const a = await harness({ storage: old, tabs: tabs[0], activePrincipal: () => PENELOPE });
+    const b = await harness({ storage: fresh, tabs: tabs[1], activePrincipal: () => ODYSSEUS });
+    a.net.principal = PENELOPE;
+    b.net.principal = ODYSSEUS;
+    return {
+      storage,
+      hub,
+      events,
+      a,
+      b,
+      [Symbol.dispose]() {
+        for (const h of [a, b]) {
+          h.queue.dispose();
+          h.root.dispose();
+        }
+        for (const tab of tabs) tab.dispose();
+      },
+    };
+  }
+
+  for (const offline of [false, true])
+    test(`a new login clears 16 unexpired answers of the old one, ${offline ? "even when its socket drops at once" : "online"}`, async () => {
+      using t = await twoLogins();
+      for (let i = 0; i < 16; i++) await t.storage.put(saved(PENELOPE, `voyage-${i}`));
+      expect(await t.b.submit(), "no hello has proved this login yet").toBe("refused");
+      expect(t.storage.records.size).toBe(16);
+      t.b.root.stores.chat.getState().setDelivery("req-1", null);
+      t.b.connect();
+      if (offline) t.b.disconnect();
+      expect(await t.b.submit()).toBe("admitted");
+      expect(owners(t.storage)).toEqual([ODYSSEUS]);
+      expect(t.b.queue.held().map((item) => item.requestId)).toEqual(["req-1"]);
+      expect(JSON.stringify([t.b.sent, t.events])).not.toContain("voyage-");
+    });
+
+  test("a tab still on the old login cannot delete or displace the new login's answers", async () => {
+    using t = await twoLogins();
+    t.a.connect();
+    await settled(t.a);
+    t.b.connect();
+    await settled(t.b);
+    for (let i = 0; i < 15; i++) await t.storage.put(saved(ODYSSEUS, `new-${i}`));
+
+    // Its socket still serves the old login: the answer may go, nothing else changes.
+    expect(await t.a.submit()).toBe("admitted");
+    await flush();
+    expect(owners(t.storage).filter((key) => key === ODYSSEUS)).toHaveLength(15);
+    expect(t.a.answers()).toHaveLength(1);
+    // The new login does not lose its last place to it.
+    expect(await t.b.submit()).toBe("admitted");
+    expect(owners(t.storage)).toEqual(Array(16).fill(ODYSSEUS));
+
+    // Offline it can only return as the new login, so nothing more is kept.
+    t.a.disconnect();
+    t.a.root.stores.chat.getState().setDelivery("req-2", null);
+    expect(await t.a.submit("ask_user", { requestId: "req-2" })).toBe("refused");
+    expect(t.a.delivery("req-2")?.state).toBe("notSaved");
+    expect(owners(t.storage)).toEqual(Array(16).fill(ODYSSEUS));
+  });
+
+  test("the last hello wins, in the order the hellos arrived", async () => {
+    using t = await twoLogins();
+    await t.storage.put(saved(PENELOPE, "old"));
+    await t.storage.put(saved(ODYSSEUS, "new"));
+    // Both claims wait behind a write another tab is making.
+    const lock = Promise.withResolvers<void>();
+    const other = t.hub.tab();
+    void other.exclusive("admission", () => lock.promise);
+    t.a.connect();
+    t.b.connect();
+    lock.resolve();
+    await settled(t.b);
+    expect(await t.storage.getPrincipalKey()).toBe(ODYSSEUS);
+    expect(owners(t.storage)).not.toContain(PENELOPE);
+
+    // Signing in as the first login again gives the device back to it, although
+    // that tab has known the login all along.
+    await t.b.submit();
+    t.a.disconnect();
+    t.a.connect();
+    await settled(t.a);
+    expect(await t.storage.getPrincipalKey()).toBe(PENELOPE);
+    expect(owners(t.storage)).toEqual([]);
+    expect(await t.a.submit()).toBe("admitted");
+    expect(owners(t.storage)).toEqual([PENELOPE]);
+    other.dispose();
+  });
+
+  for (const ending of ["lock", "logout", "dispose"] as const)
+    test(`a claim still waiting when the login ends by ${ending} clears nothing`, async () => {
+      const storage = createMemoryAnswerStorage();
+      const hub = createTabHub();
+      const tab = hub.tab();
+      const other = hub.tab();
+      let active: string | null = ODYSSEUS;
+      const h = await harness({ storage, tabs: tab, activePrincipal: () => active });
+      await storage.setPrincipalKey(PENELOPE);
+      await storage.put(saved(PENELOPE, "kept"));
+      const lock = Promise.withResolvers<void>();
+      void other.exclusive("admission", () => lock.promise);
+      h.connect();
+      if (ending === "lock") active = null;
+      const ended = ending === "logout" ? h.queue.logout(false) : undefined;
+      if (ending === "dispose") h.queue.dispose();
+      lock.resolve();
+      if (ending !== "logout") {
+        await flush();
+        expect(owners(storage)).toEqual([PENELOPE]);
+        expect(await storage.getPrincipalKey()).toBe(PENELOPE);
+      } else {
+        // It never proved a login, so its sign-out covers the device, as before.
+        await ended;
+        expect(owners(storage)).toEqual([]);
+        expect(await storage.getPrincipalKey()).toBe(PENELOPE);
+      }
+      h.queue.dispose();
+      h.root.dispose();
+      tab.dispose();
+      other.dispose();
+    });
+
+  for (const failure of ["the login record", "one deletion"] as const)
+    test(`a failure to write ${failure} keeps the old answers until it can be repeated`, async () => {
+      const storage = createMemoryAnswerStorage();
+      let broken = true;
+      const failing: AnswerStorage = {
+        ...storage,
+        async setPrincipalKey(key) {
+          if (broken && failure === "the login record") throw new Error("storage unavailable");
+          return storage.setPrincipalKey(key);
+        },
+        async remove(id) {
+          if (broken && id === "voyage-3") throw new Error("storage unavailable");
+          return storage.remove(id);
+        },
+      };
+      using t = await twoLogins(storage, storage, failing);
+      await storage.setPrincipalKey(PENELOPE);
+      for (let i = 0; i < 16; i++) await storage.put(saved(PENELOPE, `voyage-${i}`));
+      t.b.connect();
+      await settled(t.b);
+      expect(storage.records.size).toBe(failure === "the login record" ? 16 : 1);
+      broken = false;
+      if (failure === "the login record") {
+        t.b.disconnect();
+        t.b.connect();
+      }
+      expect(await t.b.submit()).toBe("admitted");
+      expect(owners(storage)).toEqual([ODYSSEUS]);
+    });
+
+  for (const newer of [false, true])
+    test(`ending only this tab's login ${newer ? "spares a newer login" : "clears the device when it is the newest"}`, async () => {
+      using t = await twoLogins();
+      t.a.connect();
+      await settled(t.a);
+      if (newer) {
+        t.b.connect();
+        await settled(t.b);
+        await t.b.submit();
+        t.b.disconnect();
+      }
+      await t.a.submit();
+      t.events.length = 0;
+      await t.a.queue.logout(false);
+      expect(owners(t.storage)).toEqual(newer ? [ODYSSEUS] : []);
+      expect(t.events.some((event) => event.type === "cleared")).toBe(!newer);
+      if (newer) expect(t.b.queue.held()).toHaveLength(1);
+      // Signing out of the browser still clears everything.
+      await t.a.queue.logout();
+      expect(owners(t.storage)).toEqual([]);
+      expect(t.b.queue.held()).toEqual([]);
     });
 
   for (const outcome of ["same", "other", "new submission", "cleared"] as const)

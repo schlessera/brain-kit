@@ -125,6 +125,11 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   /** Requests with a Submit in flight, so a second tap is not a second answer. */
   const saving = new Set<string>();
   let principal: string | null = null;
+  /**
+   * The login the latest hello proved, once this tab has recorded it as the
+   * device's newest under the admission lock. Null until then.
+   */
+  let claimed: string | null = null;
   let disposed = false;
   let started: Promise<void> | null = null;
   /** start() has finished, so a Submit need not wait for it. */
@@ -514,11 +519,28 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     transmit(entry.item);
   }
 
-  // Under the admission lock, reclaim expired records from other logins
-  // without claiming, displaying or broadcasting them. They have no local
-  // expiry timer. Recheck on submit as well as restore for long-lived tabs.
+  /**
+   * Is the login this tab proved still the last one proved on this device?
+   * Another tab may have signed in since. Call under the admission lock, which
+   * also covers every write of the stored key.
+   */
+  async function newestLogin(store: AnswerStorage): Promise<boolean> {
+    if (!claimed || login() !== claimed) return false;
+    try {
+      return (await store.getPrincipalKey()) === claimed;
+    } catch {
+      return false;
+    }
+  }
+
+  // Under the admission lock, drop the records of other logins without
+  // claiming, displaying or broadcasting them (#910: a login change clears the
+  // old queue). Only the newest login may drop unexpired ones, so a tab still
+  // on an older login cannot delete what the new one saved. Expired records can
+  // never be sent, and any login may drop those.
   async function loadHeld(store: AnswerStorage): Promise<unknown[]> {
     const held: unknown[] = [];
+    const newest = await newestLogin(store);
     for (const raw of await store.load()) {
       const item = parseQueuedAnswer(raw);
       if (
@@ -526,7 +548,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         !disposed &&
         login() &&
         !admitted(item.principalKey) &&
-        now() - item.submittedAt >= MAX_REPLAY_AGE_MS
+        ((newest && login() === claimed) || now() - item.submittedAt >= MAX_REPLAY_AGE_MS)
       ) {
         try {
           await store.remove(item.submissionId);
@@ -538,6 +560,21 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       held.push(raw);
     }
     return held;
+  }
+
+  /** A hello proved `key`: record it as the newest login and clear the others. */
+  async function claimDevice(store: AnswerStorage, key: string): Promise<void> {
+    const provedIn = epoch;
+    claimed = null;
+    await exclusive(async () => {
+      if (disposed || epoch !== provedIn || principal !== key || login() !== key) return;
+      await store.setPrincipalKey(key);
+      if (disposed || epoch !== provedIn || principal !== key) return;
+      claimed = key;
+      await loadHeld(store);
+    }).catch(() => {
+      // Without the record there is no authority to clear. The next hello retries.
+    });
   }
 
   // ---------------------------------------------------------------- inputs
@@ -611,6 +648,10 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       // device holds, and an unreadable record is still held until removed.
       let held: unknown[];
       try {
+        // Another tab has signed in since, and this one is offline. When it
+        // reconnects it will be the new login, so this could never be sent.
+        if (claimed === key && !transport.ready() && !(await newestLogin(store)))
+          return "notSaved" as const;
         held = await loadHeld(store);
       } catch {
         return "notSaved" as const;
@@ -806,18 +847,34 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     settle(entry, { state: "signedOut" });
   }
 
-  /** Logout: no principal may replay what another submitted. */
-  async function logout(): Promise<void> {
+  /**
+   * Logout: no principal may replay what another submitted. `device` says the
+   * browser's own login ended, so everything goes. Without it only this tab's
+   * login did, and a newer login in another tab keeps its answers.
+   */
+  async function logout(device = true): Promise<void> {
+    const mine = claimed;
     epoch++;
     for (const entry of [...entries.values()]) signOut(entry);
     cancelled.clear();
-    principal = null;
-    tabs?.post({ type: "cleared" });
+    principal = claimed = null;
+    if (device || !mine) tabs?.post({ type: "cleared" });
     try {
       // Under the admission lock: a Submit already writing either finishes
       // first and is cleared here, or sees the new epoch and takes it back.
       const store = storage;
-      if (store) await exclusive(() => store.clear());
+      if (store)
+        await exclusive(async () => {
+          if (device || !mine) return store.clear();
+          if ((await store.getPrincipalKey()) === mine) {
+            tabs?.post({ type: "cleared" });
+            return store.clear();
+          }
+          for (const raw of await store.load()) {
+            const item = parseQueuedAnswer(raw);
+            if (item?.principalKey === mine) await store.remove(item.submissionId);
+          }
+        });
     } catch {
       // The next hello will refuse any survivor whose principal differs.
     }
@@ -838,10 +895,10 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       for (const entry of [...entries.values()]) {
         if (entry.item.principalKey !== key) signOut(entry);
       }
-      if (principal !== key) {
-        principal = key;
-        void storage?.setPrincipalKey(key).catch(() => {});
-      }
+      principal = key;
+      // On every hello, even for a known login: another tab may have signed in
+      // between, and the cookie of the newest hello decides.
+      if (storage) void claimDevice(storage, key);
     }
     for (const entry of entries.values()) replay(entry);
     // A cancel made offline still owes the user an honest Edit: ask now.
@@ -942,7 +999,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
             show(viewOf(entry, { state: "signedOut", settledAt: now(), mirror: true }), false);
           }
         }
-        principal = null;
+        principal = claimed = null;
         return;
       }
     }

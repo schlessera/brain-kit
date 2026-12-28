@@ -194,13 +194,16 @@ export async function performSignOut(
     failed = true;
   }
   // Clearing failure is reported after sign-out, never a veto on logout.
+  let ended = true;
   try {
     await root.api.logout();
   } catch {
     failed = true;
+    ended = false;
   }
   try {
-    await root.answers.logout();
+    // A login the host did not end may be a newer one from another tab.
+    await root.answers.logout(ended);
   } catch {
     failed = true;
   }
