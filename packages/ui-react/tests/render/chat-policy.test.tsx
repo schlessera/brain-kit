@@ -4749,3 +4749,101 @@ test("a later receipt for the same host and input cannot confirm a different ope
   p.openRow(HARBOR);
   expect(p.enabled(p.action("Refresh"))).toBe(true);
 });
+
+for (const mode of ["move", "vanish", "split", "manual", "back"] as const) {
+  test(`a retained mark follows its input after pruning: ${mode}`, async () => {
+    const records = longPolicy(false, true, 150);
+    const p = mount();
+    act(() => root.stores.safety.getState().begin("return"));
+    act(() => control.openAt(mode === "split" ? ["island_0", "island_1"] : ["island_0"]));
+    await flush();
+    expect(p.occurrences()).toHaveLength(100);
+    expect(document.activeElement === p.q("[data-occurrence][data-highlighted]")).toBe(true);
+    const close = p.q('button[aria-label="Close chat policy"]')!;
+    if (mode === "manual") close.focus();
+    if (mode === "back") p.back();
+    records.island_0 = occurrence("island_0", { source: "egress_connection", detailPruned: true });
+    const visible = mode === "vanish" ? { island_0: records.island_0 } : { ...records };
+    evidence({
+      records: visible,
+      projection: { unresolvedCount: Object.keys(visible).length },
+      hostFutureRules: true,
+    });
+    await flush();
+    expect(statusHosts()).toEqual(mode === "vanish" ? [] : [HARBOR]);
+    if (mode === "back" || mode === "split") {
+      expect(!p.detail(), "SPLIT_RETURNS_TO_MARKED_ROWS").toBe(true);
+      expect(p.qa("[data-policy-row][data-highlighted]")).toHaveLength(mode === "split" ? 2 : 1);
+      if (mode === "split") expect(document.activeElement === p.rowButton(HARBOR)).toBe(true);
+      return;
+    }
+    const moved = p.q("[data-occurrence][data-highlighted]");
+    expect(!!moved, "FOLLOW_THE_INPUT_OUT_OF_THE_HOST").toBe(true);
+    expect(p.occurrences()).toHaveLength(1);
+    expect(document.activeElement === (mode === "manual" ? close : moved)).toBe(true);
+    p.back();
+    expect(document.activeElement === p.rowButton("Network input")).toBe(true);
+  });
+}
+
+for (const interruption of ["refresh", "reopen", "replacement"] as const) {
+  test(`a cancelled Undo cannot block the next rule read after ${interruption}`, async () => {
+    const records = { har_new: fromHost("har_new", HARBOR), v1: verdict("har_new", "req_rule") };
+    harborRules({ records, projection: { unresolvedCount: 0 } });
+    hostRuleStatus = savedStatus(["har_new"], "verdict_committed");
+    const p = mount();
+    p.open();
+    await flush();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let signal: AbortSignal | undefined;
+    const commit = root.api.trustCommit;
+    root.api.trustCommit = async (...args) => {
+      const result = await commit(...args);
+      signal = args[1];
+      await held;
+      return result;
+    };
+    try {
+      p.press(p.row(HARBOR)!.querySelector("button"));
+      await flush();
+      await flush();
+      expect(signal?.aborted).toBe(false);
+      expect(p.row(HARBOR)?.textContent).toContain("removing the rule");
+      if (interruption === "reopen") {
+        act(() => control.close());
+        p.open();
+      } else {
+        const ready = root.stores.safety.getState();
+        act(() => ready.begin("return"));
+        const identity =
+          interruption === "replacement" ? { ...session, historyGeneration: "2" } : session;
+        const currentProjection = projection({ unresolvedCount: 0, session: identity });
+        hostRuleStatus = {
+          ...savedStatus(["har_new"], "verdict_committed"),
+          session: identity,
+          currentProjection,
+        };
+        act(() =>
+          root.stores.safety.setState({ ...ready, identity, projection: currentProjection }),
+        );
+      }
+      await flush();
+      expect(signal?.aborted).toBe(true);
+      expect(statusHosts(), "READ_AFTER_INTERRUPTED_UNDO").toEqual([HARBOR, HARBOR]);
+      expect(p.row(HARBOR)?.textContent).toContain("Undo");
+      release();
+      await flush();
+      expect(p.row(HARBOR)?.textContent).toContain("Undo");
+      expect(requests.filter(({ path }) => path.endsWith("/trust-settings/commit"))).toHaveLength(
+        1,
+      );
+    } finally {
+      release();
+      root.api.trustCommit = commit;
+      await flush();
+    }
+  });
+}

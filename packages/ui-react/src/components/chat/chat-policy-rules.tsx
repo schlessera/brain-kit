@@ -126,8 +126,15 @@ export function useHostRules(open: boolean, scope: string, announce: (text: stri
   useEffect(() => {
     const controller = new AbortController();
     live.current = controller;
-    return () => controller.abort();
-  }, [scope, enabled]);
+    const pending = undoing.current;
+    return () => {
+      controller.abort();
+      // A replacement session or read must not wait for aborted requests.
+      // Keep Check available even if a host moved off the next page.
+      for (const host of pending) set(scope, host, { state: "unconfirmed" });
+      pending.clear();
+    };
+  }, [scope, enabled, set]);
   const read = useCallback(
     (host: string) => {
       const s = root.stores.safety.getState(),
@@ -164,6 +171,7 @@ export function useHostRules(open: boolean, scope: string, announce: (text: stri
       let dispatched = false;
       try {
         const policy = await root.api.trustSettings(signal);
+        if (signal.aborted) return;
         const prepared = await root.api.trustPrepare(
           { action: "remove", ruleId: rule.ruleId },
           policy.revision,
@@ -185,7 +193,8 @@ export function useHostRules(open: boolean, scope: string, announce: (text: stri
         // Nothing was sent before the commit: the rule is as it was.
         set(key, host, dispatched ? { state: "unconfirmed" } : rule);
       } finally {
-        undoing.current.delete(host);
+        // An older request may settle during a new Undo for the same host.
+        if (!signal.aborted) undoing.current.delete(host);
       }
     },
     [announce, byHost, enabled, root, scope, set],

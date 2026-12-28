@@ -1929,7 +1929,7 @@ for (const width of [320, 1280])
     expect((await patch()).commits, "RELOAD_STATUS_NEVER_REPLAYS").toBe(1);
   });
 
-async function markedHosts(width: number, count: number) {
+async function markedHosts(width: number, count: number, oneHost = false) {
   await scene(width, "light");
   const state = ui!.stores.safety.getState();
   const sample = Object.values(state.records).find((r) => r.kind === "occurrence");
@@ -1945,10 +1945,14 @@ async function markedHosts(width: number, count: number) {
       sequence: String(i + 1),
       source: "web_fetch",
       detector: "proxy_input",
-      entry: i < 2 ? { kind: "tool", toolUseId: "tool_a" } : undefined,
+      entry: i < (oneHost ? 1 : 2) ? { kind: "tool", toolUseId: "tool_a" } : undefined,
       provenance: {
         kind: "web_origin",
-        origin: { scheme: "https", host: `isle-${i}.example`, port: 443 },
+        origin: {
+          scheme: "https",
+          host: oneHost ? "ithaca.example" : `isle-${i}.example`,
+          port: 443,
+        },
         verifiedBy: "host_transport",
       },
       turnId: i < 2 ? "voyage" : `turn_${i}`,
@@ -2315,3 +2319,39 @@ for (const width of [390, 1280]) {
     },
   );
 }
+
+for (const width of [390, 1280])
+  test(`${width}: a retained mark follows a pruned input out of a large host`, async () => {
+    const mark = await markedHosts(width, 150, true);
+    const safety = ui!.stores.safety;
+    const retained = safety.getState();
+    const { records } = retained;
+    flushSync(() => safety.getState().begin("return"));
+    await userEvent.click(mark);
+    const selected = () =>
+      detail()?.querySelector<HTMLElement>("[data-occurrence][data-highlighted]");
+    await expect.poll(() => selected() === document.activeElement).toBe(true);
+    expect(detail()!.querySelectorAll("[data-occurrence]")).toHaveLength(100);
+    const input = records.isle_0;
+    if (input?.kind !== "occurrence") throw new Error("Missing selected input");
+    flushSync(() =>
+      safety.setState({
+        ...retained,
+        records: { ...records, isle_0: { ...input, detailPruned: true, provenance: null } },
+      }),
+    );
+    await expect
+      .poll(() => selected() === document.activeElement, { message: "PRUNED_MARK_FOCUS" })
+      .toBe(true);
+    const rect = selected()!.getBoundingClientRect();
+    const bounds = panel()!.getBoundingClientRect();
+    expect(rect.top).toBeGreaterThanOrEqual(Math.max(0, bounds.top) - 1);
+    expect(rect.bottom).toBeLessThanOrEqual(Math.min(innerHeight, bounds.bottom) + 1);
+    expect(detail()!.querySelectorAll("[data-occurrence]")).toHaveLength(1);
+    expect(readHosts).toEqual(["ithaca.example"]);
+    await back();
+    expect(
+      document.activeElement ===
+        panel()!.querySelector("[data-policy-row][data-highlighted] button"),
+    ).toBe(true);
+  });

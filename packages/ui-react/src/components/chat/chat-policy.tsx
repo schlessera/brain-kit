@@ -210,7 +210,7 @@ const PARTIAL_RULE =
 
 /** An inner view: a row's detail, the long-form restriction rules, or the chat's limits. */
 type PolicyView =
-  | { kind: "detail"; key: string }
+  | { kind: "detail"; key: string; fromMark?: boolean }
   /** A host's rule screen, with the inputs its detail drew that can be accepted. */
   | { kind: "rule"; key: string; ids: readonly string[]; host: string | null; outcome: string }
   | { kind: "exact" }
@@ -406,6 +406,10 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   }
   const targets = useMemo(() => new Set(targetKey ? targetKey.split(" ") : []), [targetKey]);
   const targeted = groups.filter((g) => g.inputs.some((i) => targets.has(i.entry.occurrence.id)));
+  const markedKey = targeted.length === 1 ? targeted[0]!.key : null;
+  const markedDetail = markedKey
+    ? { kind: "detail" as const, key: markedKey, fromMark: true }
+    : null;
   // A step mark's inputs: one row opens straight into its detail, several
   // open the overview with those rows highlighted and drawn.
   if (open && (handled?.request !== request || handled.scope !== scope)) {
@@ -414,9 +418,13 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     // Limits and the restriction explanation contain no input selection.
     // They stay open and read the active chat's own facts on a switch.
     if (handled?.request !== request || view?.kind === "detail" || view?.kind === "rule")
-      setView(targeted.length === 1 ? { kind: "detail", key: targeted[0]!.key } : null);
+      setView(markedDetail);
     setShown(20);
     setPinned(null);
+  } else if (open && view?.kind === "detail" && view.fromMark && view.key !== markedKey) {
+    // A retained input can move while its former host survives. Only the
+    // detail opened by this mark follows it, never one chosen afterwards.
+    setView(markedDetail);
   }
   const viewGroup =
     view?.kind === "detail" || view?.kind === "rule"
@@ -428,7 +436,8 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       ? repositoryReadOf(viewGroup.inputs.find((i) => i.entry.occurrence.id === view.ids[0])?.entry)
       : null;
   // A row that no longer exists (another chat, a sign-out) has no detail.
-  if ((view?.kind === "detail" || view?.kind === "rule") && !viewGroup) setView(null);
+  if (((view?.kind === "detail" && !view.fromMark) || view?.kind === "rule") && !viewGroup)
+    setView(null);
 
   const hostRules = useHostRules(open, scope, say);
   const ruleOf = (g: PolicyGroup) =>
@@ -501,11 +510,13 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   const firstTargeted =
     !view && targeted.length ? page.find((g) => targeted.includes(g)) : undefined;
   const highlightNode = useRef<HTMLElement | null>(null);
+  const lostMark = useRef<string | null>(null);
   // A new callback for each target, so the kit attaches it afresh: the first
   // occurrence it gives it to, in drawn order, is the one focused.
   const highlightRef = useMemo(() => {
     let assigned = false;
     return (node: HTMLLIElement | null) => {
+      if (!node && document.activeElement === highlightNode.current) lostMark.current = requestKey;
       if (!node || assigned) return;
       assigned = true;
       highlightNode.current = node;
@@ -513,10 +524,10 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       initial.current = node;
     };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- a new callback for each request is the point: the kit attaches it afresh.
-  }, [requestKey]);
+  }, [requestKey, markedKey]);
   // Opened from a mark, focus starts on its input: the occurrence in a
   // detail, or the first highlighted row. Read by the panel once it is placed.
-  const focusDetail = view?.kind === "detail" && targeted.length === 1;
+  const focusDetail = view?.kind === "detail" && view.key === markedKey;
   const wantsFocus = focusDetail || !!firstTargeted;
   useLayoutEffect(() => {
     initial.current = focusDetail
@@ -568,10 +579,16 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   const detailOf = useRef<{ key: string; requestKey: string } | null>(null);
   useLayoutEffect(() => {
     const was = detailOf.current;
+    const restoreMark = lostMark.current === requestKey;
+    lostMark.current = null;
     detailOf.current =
       view?.kind === "detail" || view?.kind === "rule" ? { key: view.key, requestKey } : null;
-    if (was?.requestKey === requestKey && !view) rows.current.get(was.key)?.focus();
-  }, [view, requestKey]);
+    if (was?.requestKey !== requestKey) return;
+    if (restoreMark && was.key !== markedKey && initial.current?.isConnected) {
+      initial.current.focus({ preventScroll: true });
+      initial.current.scrollIntoView({ block: "nearest" });
+    } else if (!view) rows.current.get(was.key)?.focus();
+  });
 
   // A save settles on the rule screen: a saved rule returns to its row, now a
   // receipt; a rule not confirmed says so on its row until Check reads it.
