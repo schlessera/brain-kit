@@ -8,7 +8,3 @@ export const useGraphStore = Object.assign(function useGraphStore<T>(
 ): T {
   return useRootStore("graph", selector);
 }, defaultRoot.stores.graph);
-
-export function clearGraphSceneCache(): void {
-  defaultRoot.stores.graph.clearSceneCache();
-}
