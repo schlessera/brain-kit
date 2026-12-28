@@ -4,7 +4,8 @@
  *
  * Each principal's session gets a fresh private directory, created `0700`
  * under a host-chosen root and removed when that executor ends. It holds a
- * sanitized copy of the host's `web-search.json` and nothing else: no host
+ * sanitized copy of the host's `web-search.json` and, for a session that has
+ * any, its own retained results (#2766), and nothing else: no host
  * HOME, config directory, auth, models, settings, brain or cache is mounted
  * or copied. `HOME`, `XDG_CONFIG_HOME`, `PI_CODING_AGENT_DIR`, the fetch
  * cache and `TMPDIR` all point inside it, so `gh`, `git` and the extension's
@@ -191,7 +192,12 @@ export interface PrepareWebExecutorStateOptions {
   credentialEnv: Readonly<Record<string, string | undefined>>;
   /** PATH for the executor's own subprocesses. */
   path: string;
+  /** The session's retained results as the extension's own JSON records (#2766), restored before its first call. */
+  results?: readonly string[];
 }
+
+/** Where a session's retained results wait for its executor, inside its private directory. */
+export const WEB_RESULTS_FILE = "web-results.json";
 
 /** Create one executor session's private directory and environment. */
 export function prepareWebExecutorState(options: PrepareWebExecutorStateOptions): WebExecutorState {
@@ -214,6 +220,8 @@ export function prepareWebExecutorState(options: PrepareWebExecutorStateOptions)
     writeFileSync(join(dir, "agent", "web-search.json"), JSON.stringify(config, null, 2), {
       mode: 0o600,
     });
+    if (options.results?.length)
+      writeFileSync(join(dir, WEB_RESULTS_FILE), JSON.stringify(options.results), { mode: 0o600 });
     const env: Record<string, string> = {
       PATH: options.path,
       LANG: "C.UTF-8",

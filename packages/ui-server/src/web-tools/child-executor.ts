@@ -12,6 +12,8 @@
  *   a settled call is discarded.
  * - A malformed or oversized frame, an unknown call id or an early exit ends
  *   the session: every pending call settles as executor death.
+ * - A `record` frame reports a result the child stored (#2766), at any time
+ *   and for no call: the caller decides what of it is kept.
  * - Closing sends SIGTERM to the group, then SIGKILL after the grace period,
  *   and reports the exit it observed.
  *
@@ -23,6 +25,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import type {
   WebExecutor,
+  WebExecutorContext,
   WebExecutorExit,
   WebExecutorRequest,
   WebExecutorResult,
@@ -44,10 +47,11 @@ interface ChildWebExecutorOptions {
   /** The same launch for every session, or one prepared per principal's session (its own private state). */
   launch:
     | ChildWebExecutorLaunch
-    | ((owner: {
-        principalId: string;
-        sessionId: string;
-      }) => ChildWebExecutorLaunch | Promise<ChildWebExecutorLaunch>);
+    | ((
+        owner: { principalId: string; sessionId: string },
+        /** The owner's retained results, for the child to restore (#2766). */
+        results: WebExecutorContext["results"],
+      ) => ChildWebExecutorLaunch | Promise<ChildWebExecutorLaunch>);
   /** How long a started child may take to announce `ready`. */
   startMs?: number;
   /** How long a cancelled call or a closing child is given before the group is killed. */
@@ -83,12 +87,14 @@ function killGroup(pid: number | undefined, signal: NodeJS.Signals): void {
 export function createChildWebExecutor(options: ChildWebExecutorOptions): WebExecutor {
   const startMs = options.startMs ?? 10_000,
     graceMs = options.graceMs ?? 2_000,
-    maxFrameBytes = options.maxFrameBytes ?? 1_048_576;
+    maxFrameBytes = options.maxFrameBytes ?? 4 * 1_048_576;
   return {
-    async open(owner, signal) {
+    async open(owner, signal, context) {
       signal.throwIfAborted();
       const launch =
-        typeof options.launch === "function" ? await options.launch(owner) : options.launch;
+        typeof options.launch === "function"
+          ? await options.launch(owner, context?.results ?? [])
+          : options.launch;
       if (signal.aborted) {
         launch.cleanup?.();
         signal.throwIfAborted();
@@ -187,6 +193,23 @@ export function createChildWebExecutor(options: ChildWebExecutorOptions): WebExe
           }
           if (frame?.type === "ready") {
             ready.resolve();
+            continue;
+          }
+          if (frame?.type === "record") {
+            const data = frame.data;
+            if (
+              typeof frame.id !== "string" ||
+              !/^[\w-]{1,200}$/.test(frame.id) ||
+              !Number.isSafeInteger(frame.at) ||
+              frame.at < 0 ||
+              (data !== null && (typeof data !== "object" || data.id !== frame.id))
+            )
+              return stop("died");
+            context?.record({
+              id: frame.id,
+              at: frame.at,
+              data: data === null ? null : JSON.stringify(data),
+            });
             continue;
           }
           const waiting = typeof frame?.id === "string" ? pending.get(frame.id) : undefined;

@@ -12,7 +12,7 @@ import {
   sanitizeWebExecutorConfig,
   webExecutorCommand,
 } from "../src/internal.js";
-import { pinnedWebExtensionEntry } from "../src/web-executor.js";
+import { pinnedWebExtensionEntry, WEB_RESULTS_FILE } from "../src/web-executor.js";
 
 const REPO = join(import.meta.dir, "../../..");
 
@@ -226,6 +226,25 @@ describe("prepareWebExecutorState", () => {
     ).toEqual(["--ro-bind", join(root, "egress"), "/run/brain-egress"]);
     state.cleanup();
     expect(existsSync(state.dir)).toBe(false);
+  });
+
+  test("retained results are a private file, and absent when there are none (#2766)", () => {
+    const options = {
+      root,
+      hostConfigPath: join(root, "absent.json"),
+      credentialEnv: {},
+      path: "/bin",
+    };
+    const retained = ['{"id":"mast"}', '{"id":"oar"}'];
+    const file = join(
+      prepareWebExecutorState({ ...options, results: retained }).dir,
+      WEB_RESULTS_FILE,
+    );
+    expect(JSON.parse(readFileSync(file, "utf8")), "WEB_STATE_RESULTS_HANDED_OVER").toEqual(
+      retained,
+    );
+    expect(statSync(file).mode & 0o777, "WEB_STATE_RESULTS_PRIVATE").toBe(0o600);
+    expect(existsSync(join(prepareWebExecutorState(options).dir, WEB_RESULTS_FILE))).toBe(false);
   });
 
   test("an absent or unparseable host configuration runs with the forced defaults only", () => {

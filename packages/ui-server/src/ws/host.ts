@@ -1210,6 +1210,7 @@ export class WsHost {
       this.trackedGrantSessions.delete(retiredSessionId);
       this.lastGrantSnapshots.delete(retiredSessionId);
       this.networkTurns?.forget(retiredSessionId);
+      this.webTools?.forget(retiredSessionId);
       // A deleted chat's questions are never re-sent or answered (#5691).
       this.coordinator.endAwaitingAsks(retiredSessionId);
     }

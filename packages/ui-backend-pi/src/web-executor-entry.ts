@@ -23,9 +23,14 @@
  * turn's admitted model (#3688): for that call alone, the session's model
  * runtime knows only that model, with a placeholder credential, and its
  * requests go to the host's relay (`web-model-scope.ts`). The line protocol is `child-executor.ts`'s in ui-server: `call`
- * and `cancel` in; `ready`, `result` and `cancelled` out.
+ * and `cancel` in; `ready`, `result`, `cancelled` and `record` out.
+ *
+ * Results outlive this process on the host (#2766). The extension keeps them
+ * in its session's journal and restores them from there when a session
+ * starts, so this process reports each journal entry to the host and seeds a
+ * new session's journal with the entries the host retained.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { runToolCall } from "@earendil-works/pi-agent-core";
@@ -40,7 +45,7 @@ import { WEB_TOOL_NAME_LIST, type WebToolName } from "@schlessera/brain-ui-sdk/t
 import { WEB_SEARCH_PROVIDERS } from "@schlessera/brain-ui-sdk/internal";
 import { resolveWebSearchEnv } from "./config/env.js";
 import { guardCredentialRedirects, webCredentialValues } from "./web-credential-guard.js";
-import { pinnedWebExtensionEntry } from "./web-executor.js";
+import { pinnedWebExtensionEntry, WEB_RESULTS_FILE } from "./web-executor.js";
 import {
   createWebModelScope,
   parseWebModelGrant,
@@ -128,6 +133,50 @@ const modelRuntime = await ModelRuntime.create({
   allowModelNetwork: false,
   refreshOnCreate: false,
 });
+/** The extension's journal entry type for a stored result. */
+const RESULT_ENTRY = "web-search-results";
+/** The most of one result the host is sent; a larger one lives only as long as this process. */
+const MAX_RECORD_BYTES = 3 * 1024 * 1024;
+
+/** A fetched page's text is in the extension's cache file, not its journal entry: the host is sent the whole record. */
+function wholeRecord(data: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (data.type !== "fetch" || Array.isArray(data.urls)) return data;
+  const key = (data.fetchCache as { key?: unknown } | undefined)?.key;
+  if (typeof key !== "string" || !/^[\w-]+\.json$/.test(key)) return undefined;
+  try {
+    const cached = JSON.parse(
+      readFileSync(join(stateDir!, "cache", "web-search-cache", key), "utf8"),
+    ) as Record<string, unknown>;
+    return cached.id === data.id && Array.isArray(cached.urls) ? cached : undefined;
+  } catch {
+    return undefined;
+  }
+}
+function report(data: unknown): void {
+  if (!data || typeof data !== "object") return;
+  const { id, timestamp } = data as { id?: unknown; timestamp?: unknown };
+  if (typeof id !== "string" || typeof timestamp !== "number") return;
+  const whole = wholeRecord(data as Record<string, unknown>);
+  const kept = whole && Buffer.byteLength(JSON.stringify(whole)) <= MAX_RECORD_BYTES;
+  send({ type: "record", id, at: timestamp, data: kept ? whole : null });
+}
+
+const sessionManager = SessionManager.inMemory(cwd);
+const append = sessionManager.appendCustomEntry.bind(sessionManager);
+try {
+  const path = join(stateDir, WEB_RESULTS_FILE);
+  const retained = JSON.parse(readFileSync(path, "utf8")) as string[];
+  rmSync(path);
+  // The extension checks each entry itself, and leaves out one it cannot read.
+  for (const data of retained) append(RESULT_ENTRY, JSON.parse(data));
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+}
+sessionManager.appendCustomEntry = (type, data) => {
+  const entry = append(type, data);
+  if (type === RESULT_ENTRY) report(data);
+  return entry;
+};
 const { session } = await createAgentSession({
   cwd,
   agentDir,
@@ -135,7 +184,7 @@ const { session } = await createAgentSession({
   resourceLoader: loader,
   modelRuntime,
   noTools: "builtin",
-  sessionManager: SessionManager.inMemory(cwd),
+  sessionManager,
 });
 // The extension's registry reads this runtime: narrowed to each call's grant, and to nothing between calls.
 models = createWebModelScope(modelRuntime as never, (model) => {
@@ -150,6 +199,10 @@ if (tools.length !== WEB_TOOL_NAME_LIST.length) {
   );
   process.exit(70);
 }
+// Pi's own session start: the extension restores its journal's results. It also
+// lets the extension announce a finished background fetch with a model turn,
+// which the model scope above refuses like any other.
+await session.bindExtensions({});
 
 /** The ids of what a result stored, for the host to map to its own handles. */
 function storedIds(result: { details?: unknown; structuredContent?: unknown }): string[] {

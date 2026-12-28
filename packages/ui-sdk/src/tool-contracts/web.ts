@@ -100,6 +100,9 @@ export const WEB_TOOL_ERROR_CODES = [
   // The calling turn's authority refused a recipient (#3687).
   "policy_denied",
   "budget_exceeded",
+  // The caller's own stored result is gone (#2766): past its retention, or dropped, never kept or superseded.
+  "result_expired",
+  "result_unavailable",
 ] as const;
 export type WebToolErrorCode = (typeof WEB_TOOL_ERROR_CODES)[number];
 

@@ -793,6 +793,16 @@ schemas `WEB_SEARCH_INPUT_SCHEMA`, `FETCH_CONTENT_INPUT_SCHEMA`,
 helper `handleWebTool(name, input, bridge, toolCallId)`, and `BackendBridge`
 the optional `webAccess(call)`. No existing export changes.
 
+Since #2766 (0.47.0) `WEB_TOOL_ERROR_CODES` and `WebToolErrorCode` also have
+`result_expired` and `result_unavailable`; a consumer that switches over the
+codes treats an unknown one as a failed call. `ServerConfig.webResults?` is
+`{ retentionMs, sessionBytes, totalBytes }`. The host edge resolves it from
+`BRAIN_UI_WEB_RESULT_RETENTION_MINUTES` (default 60, 1–60),
+`BRAIN_UI_WEB_RESULT_SESSION_MIB` (default 16, 1–1024) and
+`BRAIN_UI_WEB_RESULT_TOTAL_MIB` (default 64, 1–4096); invalid values refuse
+startup. An absent field in a programmatic configuration uses those defaults.
+Why: [web-result-retention.md](../decisions/web-result-retention.md).
+
 Since #3688 `WebToolCall` has an optional `model: WebModelAccess`, the turn's
 admitted model as its backend lends it on the host, and `handleWebTool` takes
 it as an optional fifth argument, `model`. `WebModelAccess` is

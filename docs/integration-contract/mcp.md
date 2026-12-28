@@ -3488,8 +3488,9 @@ message, feature? } }` as a tool error. `text` is external content. The codes
 (`WEB_TOOL_ERROR_CODES`) are `invalid_input`, `unsupported`,
 `provider_not_admitted`, `unavailable`, `unknown_handle`, `replayed_call`,
 `busy`, `request_too_large`, `response_too_large`, `cancelled`, `deadline`,
-`executor_died`, `failed`, and, since #3687, `policy_denied` and
-`budget_exceeded`.
+`executor_died`, `failed`, since #3687 `policy_denied` and
+`budget_exceeded`, and since #2766 (0.47.0) `result_expired` and
+`result_unavailable`.
 
 Since #3687 every external recipient a call reaches is admitted for the
 calling turn: a provider the call names before anything is dispatched, and
@@ -3516,10 +3517,21 @@ like any other provider request. A turn without the relay has no Pi login to
 search with, as before.
 
 A `responseId` is an opaque handle the host issues. It is scoped to the
-calling principal and session and to the executor session that stored the
-content, and it ends when that executor ends. An executor's own result id
-never reaches the model. A guessed, foreign or expired handle is
-`unknown_handle`, with nothing saying which. Principal, session, turn,
+calling principal and session. An executor's own result id never reaches the
+model. A guessed or foreign handle is `unknown_handle`, with nothing saying
+which. Since #2766 (0.47.0) the host keeps each result in its UI database, so
+the same principal reads it in the same session after its executor ended, the
+server restarted or the chat was resumed. This is bounded: 60 minutes from when
+the result was made, 64 results and 16 MiB per session, and 64 MiB for the host,
+oldest dropped first ([settings](package-api.md#host-owned-web-tools-additive-0450-3685)).
+`get_search_content` checks the owner, the retention and the configuration on
+every read, and answers the session that owned a lost result with its reason:
+`result_expired` past the retention, or `result_unavailable` when it was
+dropped for a quota, when the host's web configuration or credentials changed
+since, or when it was too large to keep and its executor ended. Neither
+searches again or reaches a provider. A day after its expiry, such a handle is
+`unknown_handle`. A chat that continues another one by handoff does not
+inherit its handles. Principal, session, turn,
 tool-call id, worker profile, policy revision and cancellation come from the
 authenticated turn and are never inputs. A tool-call id runs once per turn.
 Each call taints the session (`web_search` or `web_fetch`) before it runs, and
@@ -3528,7 +3540,7 @@ ordinary tool result; no earlier message, tool or system text changes.
 
 Since #3686 the host runs these tools on the pinned upstream extension in a
 trusted Pi session. One child process serves each principal's session, and
-its stored results live and end with it. The brief of a session that lists
+a later one starts with the results the host kept for that session. The brief of a session that lists
 the tools names what they do not offer. Those features come from one list,
 `WEB_TOOL_UNAVAILABLE_FEATURES`: curator review and automatic summaries,
 answer mode, image, video and YouTube analysis, GitHub repository cloning,

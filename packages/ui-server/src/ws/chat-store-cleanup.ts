@@ -78,6 +78,8 @@ export const PROJECTION_TABLES = [
   // The chat's mark that it holds Google data (#5124) and the note rule's record of its results (#5126) go with the chat.
   "google_chat_markers",
   "google_note_prints",
+  // What the web tools stored for the chat (#2766); a trigger removes each result with its last row.
+  "web_results",
 ] as const;
 
 function scrub(db: Database, lifecycleId: string, store: HostChatStore, at: number): number {
