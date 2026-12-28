@@ -169,15 +169,15 @@ function conditions(
   return all.filter((c): c is Condition => Boolean(c));
 }
 
-/** True for `ms` after each call. */
-function useFor(ms: number): [boolean, () => void] {
-  const [turn, setTurn] = useState(0);
+/** The value of the last call, for `ms` after it. */
+function useFor<T>(ms: number): [T | undefined, (value: T) => void] {
+  const [last, setLast] = useState<{ value: T } | null>(null);
   useEffect(() => {
-    if (!turn) return;
-    const timer = setTimeout(() => setTurn(0), ms);
+    if (!last) return;
+    const timer = setTimeout(() => setLast(null), ms);
     return () => clearTimeout(timer);
-  }, [turn, ms]);
-  return [turn > 0, () => setTurn((n) => n + 1)];
+  }, [last, ms]);
+  return [last?.value, (value) => setLast({ value })];
 }
 
 export function PhotoCapture(p: PhotoCaptureProps) {
@@ -187,8 +187,9 @@ export function PhotoCapture(p: PhotoCaptureProps) {
   const finish = useRef<HTMLDivElement>(null);
   const primary = useRef<HTMLDivElement>(null);
   const close = useRef<HTMLButtonElement>(null);
-  const [flash, startFlash] = useFor(FLASH_MS);
-  const [fresh, startFresh] = useFor(FRESH_MS);
+  const [flash, startFlash] = useFor<true>(FLASH_MS);
+  /** The number of the photo that is ringed. */
+  const [fresh, startFresh] = useFor<number>(FRESH_MS);
   const [changes, sayChange] = useAnnouncer("status", p.open);
 
   const failures = p.failures ?? [];
@@ -234,8 +235,8 @@ export function PhotoCapture(p: PhotoCaptureProps) {
     newest.current = Math.max(before ?? 0, number);
     if (before === null || number <= before) return;
     sayChange(`Photo ${number} taken`);
-    startFresh();
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- `startFresh` only counts; its identity is not an event.
+    startFresh(number);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- `startFresh` only sets state; its identity is not an event.
   }, [p.open, number, sayChange]);
 
   // The review closes with the only photo, so its deletion is said here. The
@@ -269,7 +270,7 @@ export function PhotoCapture(p: PhotoCaptureProps) {
 
   const press = () => {
     if (off) return;
-    startFlash();
+    startFlash(true);
     navigator.vibrate?.(15);
     p.onShutter();
   };
@@ -346,7 +347,7 @@ export function PhotoCapture(p: PhotoCaptureProps) {
             <button
               type="button"
               className="bk-photo-thumb bk-capture-last"
-              data-fresh={fresh ? "" : undefined}
+              data-fresh={fresh === p.last.number ? "" : undefined}
               aria-label={`Review photos. Last: photo ${p.last.number}`}
               onClick={p.onReview}
             >

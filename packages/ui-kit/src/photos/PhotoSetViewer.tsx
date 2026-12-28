@@ -117,8 +117,15 @@ function Viewer(p: ViewerProps) {
   const takeFocus = useRef(false);
   /** What is typed; null shows the photo on screen. */
   const [typed, setTyped] = useState<string | null>(null);
-  /** The asked number that has no photo, for the photo it was asked on. */
-  const [asked, setAsked] = useState<{ text: string; on: number } | null>(null);
+  /** The notice about an asked number that has no photo. */
+  const [asked, setAsked] = useState<string | null>(null);
+  // Both belong to the photo they were typed on, also when the caller changes it.
+  const [on, setOn] = useState(number);
+  if (on !== number) {
+    setOn(number);
+    setTyped(null);
+    setAsked(null);
+  }
   const [changes, sayChange] = useAnnouncer("status", true);
   const [refusals, sayRefusal] = useAnnouncer("alert", true);
 
@@ -133,8 +140,8 @@ function Viewer(p: ViewerProps) {
   const failure = failures.find((f) => f.number === number);
   const notice: PhotoNoticeText | null = failure
     ? failureNotice([failure])
-    : asked?.on === number
-      ? { icon: "fyi", tone: "neutral", text: asked.text }
+    : asked
+      ? { icon: "fyi", tone: "neutral", text: asked }
       : null;
   const missingText = {
     title: `Photo ${number} can't be shown`,
@@ -215,7 +222,7 @@ function Viewer(p: ViewerProps) {
       wanted > 0 && wanted < photos.at(-1)!.number
         ? `Photo ${wanted} was deleted before sending.`
         : `There is no photo ${wanted}.`;
-    setAsked({ text: refusal, on: number });
+    setAsked(refusal);
     sayRefusal(refusal);
     field.current?.focus();
   };

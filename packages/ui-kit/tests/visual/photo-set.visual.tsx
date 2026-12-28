@@ -6,7 +6,7 @@
  * touch targets, the safe areas and the wording are proven in
  * `photo-targets.visual.tsx` and in the stories.
  */
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { commands, userEvent } from "vitest/browser";
 
@@ -221,6 +221,32 @@ describe("viewer: focus and speech", () => {
     draw(at(failed, false));
     draw(at(failed));
     expect(inRegions(), "a new opening says nothing of the last one").toEqual([]);
+  });
+
+  test("a typed number and its notice belong to the photo they were typed on", async () => {
+    const at = (selected: number) => (
+      <PhotoSetViewer
+        open
+        mode="sent"
+        photos={photosOf(numbers(1, 30, 7))}
+        size="14.2 MB"
+        selected={selected}
+        onSelect={nothing}
+        onClose={nothing}
+        onReload={nothing}
+      />
+    );
+    const field = () => document.querySelector<HTMLInputElement>(".bk-photo-goto input")!;
+    const notice = () => document.querySelector("[data-photo-notice]")?.textContent ?? null;
+    draw(at(6));
+    field().focus();
+    await userEvent.keyboard("7{Enter}");
+    await expect.poll(notice).toBe("Photo 7 was deleted before sending.");
+    // The caller shows another photo, without a press in the viewer.
+    draw(at(8));
+    expect([field().value, notice()]).toEqual(["8", null]);
+    draw(at(6));
+    expect([field().value, notice()], "back on photo 6").toEqual(["6", null]);
   });
 
   test("a missing photo is said once, and its thumbnail has focus when it is back", async () => {
@@ -485,6 +511,46 @@ describe("viewer: touch", () => {
     await touch("touchEnd");
     await swipe(120);
     await expect.poll(title, { message: "only the new swipe counted" }).toBe("Photo 12");
+  });
+
+  test("a wheel that turns as the photo changes zooms the new photo", async () => {
+    // The caller's own effect runs in the commit that shows the new photo.
+    function Turn(p: { on: number }) {
+      useLayoutEffect(() => {
+        if (p.on === 13)
+          stage().dispatchEvent(
+            new WheelEvent("wheel", { deltaY: -500, clientX: 195, clientY: 300 }),
+          );
+      }, [p.on]);
+      return null;
+    }
+    const at = (selected: number) => (
+      <>
+        <PhotoSetViewer
+          open
+          mode="sent"
+          photos={photosOf(numbers(1, 30, 7))}
+          size="14.2 MB"
+          selected={selected}
+          onSelect={nothing}
+          onClose={nothing}
+          onReload={nothing}
+        />
+        <Turn on={selected} />
+      </>
+    );
+    await atSize("390");
+    draw(at(12));
+    // Photo 13 is beside it, so its picture is there when it is shown.
+    await expect
+      .poll(() => stage().querySelector<HTMLImageElement>("[alt='Photo 13']")!.naturalWidth)
+      .toBe(900);
+    draw(at(13));
+    const drawn = scale();
+    await touch("touchStart", [195, 300]);
+    await touch("touchEnd");
+    expect(scale(), "a press changes nothing").toBe(drawn);
+    expect(drawn).toBeGreaterThan(1);
   });
 });
 

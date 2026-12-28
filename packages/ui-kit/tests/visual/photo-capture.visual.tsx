@@ -302,6 +302,17 @@ describe("the answer to a press", () => {
     vi.advanceTimersByTime(1);
     await until("the ring is gone at 600 ms", () => ring() === "none");
   });
+
+  test("the ring is the new photo's: an older one that comes back has none", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    draw(screen(taken(12)));
+    draw(screen(taken(13)));
+    await until("photo 13 is new", () => last().dataset.fresh === "");
+    draw(screen(taken(12)));
+    expect(last().dataset.fresh, "photo 12").toBeUndefined();
+    draw(screen(taken(14)));
+    await until("photo 14 is new", () => last().dataset.fresh === "");
+  });
 });
 
 test("the picture does not move when a notice comes", async () => {

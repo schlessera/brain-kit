@@ -7,7 +7,6 @@
  */
 import {
   useCallback,
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -106,7 +105,9 @@ export function PhotoStage(p: {
     pointers.current.clear();
   }, [number]);
 
-  useEffect(() => {
+  // In the commit that shows the photo: a listener that is changed after it
+  // could still zoom for the photo before.
+  useLayoutEffect(() => {
     const el = stage.current!;
     // React's own wheel listener is passive and could not stop the browser
     // from zooming the page on a trackpad pinch.
