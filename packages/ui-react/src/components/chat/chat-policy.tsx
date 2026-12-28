@@ -913,7 +913,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     <>
       {liveIn === "page" && live}
       <ChatPolicyPanel
-        id="chat-policy-panel"
+        id={p.panelId}
         open={open}
         phone={p.phone}
         anchor={disc}

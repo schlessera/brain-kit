@@ -531,7 +531,7 @@ function mount(profile?: ChatProfileSlot) {
   );
   const q = <T extends Element = HTMLElement>(s: string) => view.container.querySelector<T>(s);
   const qa = (s: string) => [...view.container.querySelectorAll<HTMLElement>(s)];
-  const disc = () => q<HTMLButtonElement>('button[aria-controls="chat-policy-panel"]')!;
+  const disc = () => q<HTMLButtonElement>('button[aria-label^="Chat policy:"]')!;
   const open = () =>
     act(() => {
       fireEvent.click(disc());
@@ -3708,4 +3708,23 @@ test("accepting a late target reveals the following unresolved row beyond the pa
   expect(document.activeElement, "NEXT_LATE_ROW").toBe(p.rowButton("island-0.example"));
   await flush();
   expect(p.rows().length).toBeLessThanOrEqual(20);
+});
+
+test("two UI roots address only their own policy panel and heading", async () => {
+  evidence();
+  const first = mount();
+  const second = mount();
+  first.open();
+  second.open();
+  await flush();
+  const ids = [first, second]
+    .map((p) => {
+      const panel = p.q("[data-policy-panel]")!;
+      const heading = p.q("[data-policy-band] h2")!;
+      expect(p.disc().getAttribute("aria-controls")).toBe(panel.id);
+      expect(panel.getAttribute("aria-labelledby")).toBe(heading.id);
+      return [panel.id, heading.id];
+    })
+    .flat();
+  expect(new Set(ids).size, "ROOT_LOCAL_PANEL_AND_TITLE").toBe(4);
 });

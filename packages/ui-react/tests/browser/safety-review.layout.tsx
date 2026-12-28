@@ -285,7 +285,7 @@ async function scene(
 const message = defaultMessage;
 
 const discIn = (root: ParentNode = host!) =>
-  root.querySelector<HTMLButtonElement>('button[aria-controls="chat-policy-panel"]')!;
+  root.querySelector<HTMLButtonElement>('button[aria-label^="Chat policy:"]')!;
 const panel = () => document.querySelector<HTMLElement>("[data-policy-panel]");
 /** The overview's rows: one per host (#5983), one per source, detector and turn for every other input (#6025). */
 const rows = () =>

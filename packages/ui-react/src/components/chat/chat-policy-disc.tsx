@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   type ComponentType,
@@ -20,6 +21,7 @@ import {
 
 export interface ChatPolicySheetProps extends ChatPolicyControlProps {
   factsResult: ChatPolicyFactsResult;
+  panelId: string;
   profile: ChatProfileSlot | null;
   disc: RefObject<HTMLButtonElement | null>;
   announced: string;
@@ -40,6 +42,7 @@ export function ChatPolicyDisc({
   ...p
 }: ChatPolicyControlProps & { Sheet?: ComponentType<ChatPolicySheetProps> }) {
   const factsResult = useChatPolicyFacts();
+  const panelId = useId();
   const { facts, auth } = factsResult;
   const profile = useChatProfileSlot()?.value ?? null;
   const strict = profile?.chat.profile === "strict";
@@ -99,7 +102,7 @@ export function ChatPolicyDisc({
         count={facts.count}
         strict={strict}
         expanded={open}
-        controls="chat-policy-panel"
+        controls={panelId}
         onClick={() => (open ? p.controller.close() : p.controller.openAt())}
         style={p.style}
       />
@@ -123,6 +126,7 @@ export function ChatPolicyDisc({
             <Sheet
               {...p}
               factsResult={factsResult}
+              panelId={panelId}
               profile={profile}
               disc={disc}
               announced={announced}
