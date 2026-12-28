@@ -4002,6 +4002,36 @@ test("a pruned input reads only its own rule status and verifies the returned id
 });
 
 for (const replacement of [{ historyOwnerId: "penelope" }, { historyGeneration: "2" }]) {
+  test(`a different ${Object.keys(replacement)[0]} discards a rule selection on the same host`, async () => {
+    harborRules();
+    const p = mount();
+    await openRule(p);
+    expect(rulePrepares().at(-1)?.occurrenceIds).toEqual(["har_new", "har_old"]);
+    const identity = { ...session, ...replacement };
+    requests = [];
+    act(() =>
+      root.stores.safety.setState({
+        identity,
+        projection: projection({ session: identity, unresolvedCount: 1 }),
+        records: { fresh: fromHost("fresh", HARBOR) },
+      }),
+    );
+    await flush();
+    await flush();
+    expect(rulePrepares(), "NO_PREPARE_FROM_A_PREVIOUS_SELECTION").toEqual([]);
+    expect(ruleScreen(p) === null, "DISCARD_THE_PREVIOUS_RULE_SCREEN").toBe(true);
+    expect(p.labels()).toEqual([HARBOR]);
+    p.openRow(HARBOR);
+    p.press(p.action("Always allow…"));
+    await flush();
+    await flush();
+    expect(rulePrepares().at(-1)).toMatchObject({
+      session: identity,
+      ruleOccurrenceId: "fresh",
+      occurrenceIds: ["fresh"],
+    });
+  });
+
   test(
     "retained rows drop at the first page with a different " + Object.keys(replacement)[0],
     async () => {
@@ -4032,6 +4062,31 @@ for (const replacement of [{ historyOwnerId: "penelope" }, { historyGeneration: 
     },
   );
 }
+
+test("a replacement history reusing an occurrence ID requires a fresh mark request", async () => {
+  harborRules();
+  const p = mount();
+  act(() => control.openAt(["har_old"]));
+  await flush();
+  expect(p.detail()).not.toBeNull();
+  act(() => root.stores.safety.getState().begin("return"));
+  expect(p.detail()).not.toBeNull();
+  const identity = { ...session, historyGeneration: "2" };
+  act(() =>
+    root.stores.safety.setState({
+      identity,
+      status: "ready",
+      projection: projection({ session: identity, unresolvedCount: 1 }),
+      records: { har_old: fromHost("har_old", HARBOR) },
+    }),
+  );
+  expect(p.detail() === null, "NO_INHERITED_MARK").toBe(true);
+  expect(p.qa("[data-highlighted]")).toHaveLength(0);
+  act(() => control.openAt(["har_old"]));
+  expect(p.detail()).not.toBeNull();
+  expect(p.q("[data-occurrence][data-highlighted]")).not.toBeNull();
+  await flush();
+});
 
 test("an occurrence ID matching a prototype name has no inherited review", async () => {
   evidence({ records: { toString: occurrence("toString") } });
