@@ -15,6 +15,12 @@ export function createViteBaseConfig() {
       // late PDF or Markdown decoder discovery can invalidate React URLs while a lazy graph imports
       // into an executing test (#1897). Dedupe alone cannot preserve that identity.
       include: [
+        // Visual specs reach the Storybook preview through stories such as
+        // GhostSweep. Include its runtime imports in the first bundle (#2461).
+        "@storybook/addon-a11y",
+        "@storybook/addon-themes",
+        "@storybook/react-vite",
+        "storybook/test",
         "react",
         "react-dom",
         "react-dom/client",
