@@ -89,16 +89,20 @@ export function commitCheckpoint(
 ): MtimeOperation[] {
   const head = checkpointAt(root, "HEAD");
   const old = workingFile(root);
+  // A local commit may have removed the file before this device built an
+  // index. Even a clean pull can leave HEAD missing the remote's tombstones.
+  const remote = fetched ? checkpointAt(root, "origin/main") : null;
   const operations = unionOperations(
     snapshot,
     head === null ? [] : parseCheckpoint(head),
+    remote === null || remote === head ? [] : parseCheckpoint(remote),
     old === null || old === head ? [] : parseCheckpoint(old),
   );
   if (!operations.length && head === null && old === null) return operations;
   const bytes = encode(operations);
   report.operations = operations.length;
   report.boundary = head === bytes ? "local" : "none";
-  if (fetched && checkpointAt(root, "origin/main") === bytes) report.boundary = "remote";
+  if (remote === bytes) report.boundary = "remote";
   if (head === bytes && old === bytes) return operations;
   if (git(root, ["diff", "--cached", "--quiet", "--", MTIME_FILE]).code !== 0)
     throw new Error(`Cannot replace a separately staged ${MTIME_FILE}`);

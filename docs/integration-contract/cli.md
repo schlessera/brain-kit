@@ -1535,8 +1535,6 @@ works as a baseline. A baseline is refused (exit `2`) unless every query
 appears once in every mode it names, keeps its class across modes, and has a
 hit or miss at every k, with `hit_at` null exactly for the `no-answer` class.
 
-<a id="brain-index-counters"></a>
-
 #### Mechanical-edit checkpoints
 
 `brain sync run --json` and the `run` of bare `brain sync --json` report
@@ -1570,10 +1568,12 @@ Only explicit operations are stored. Operations sort by ID and observed IDs
 are sorted and unique. Sync takes one consistent database snapshot, writes
 atomically, and unions committed records by ID across pulls and conflicts.
 Different payloads for one ID or unsupported data fail the checkpoint.
-Revocations remain indefinitely. An acceptance must cover every revocation
-for that exact path and hash. Neither clocks nor omission determine the
-outcome. Erasing the database can lose subsequent accepts and revocations.
-No document, permission or review state depends on this file.
+A fetched checkpoint participates even if a clone has no database and a
+local commit omitted the file. Revocations remain indefinitely.
+An acceptance must cover every revocation for that exact path and hash.
+Neither clocks nor omission determine the outcome. Erasing the database can
+lose subsequent accepts and revocations. No document, permission or review
+state depends on this file.
 
 Both `brain index` on a fresh clone and `brain index --force` restore
 `accept-mtime` operations from the checkpoint committed at `HEAD`. An
@@ -1585,6 +1585,8 @@ can be flagged again) or a later revocation (a committed acceptance can
 apply again). An unreadable or invalid checkpoint produces a warning on
 stderr. Document indexing continues with the existing local operations and
 the usual JSON counters.
+
+<a id="brain-index-counters"></a>
 
 #### `brain index` counters
 

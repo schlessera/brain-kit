@@ -323,3 +323,22 @@ test("an invalid committed checkpoint warns without disabling document indexing"
   expect(state(root).operations).toEqual([]);
   expect(state(root).flagged).toContain(FIELD_NOTE);
 });
+
+test("a clone without a database cannot push a checkpoint deletion over remote tombstones", async () => {
+  const brain = brainWithRemote();
+  await index(brain.root);
+  await cli(brain.root, "accept-mtime", FIELD_NOTE);
+  await cli(brain.root, "accept-mtime", "--revoke", FIELD_NOTE);
+  await sync(brain.root);
+  const bytes = git(brain.remote, "show", "main:" + file);
+  const fresh = clone(brain, "unindexed");
+  git(fresh, "rm", "-q", file);
+  git(fresh, "commit", "-qm", "Omit the checkpoint");
+  expect(existsSync(indexDbPath(fresh))).toBe(false);
+  const run = await sync(fresh);
+  expect(run.checkpoint).toEqual({ operations: 2, boundary: "remote" });
+  expect(git(brain.remote, "show", "main:" + file)).toBe(bytes);
+  expect(git(fresh, "show", "HEAD:" + file)).toBe(bytes);
+  await index(fresh);
+  expect(state(fresh).flagged).toContain(FIELD_NOTE);
+});
