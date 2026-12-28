@@ -74,8 +74,10 @@ export function draw(node: ReactNode): void {
 export async function frame(): Promise<void> {
   await new Promise((resolve) => requestAnimationFrame(resolve));
 }
-export async function until(met: () => boolean): Promise<void> {
-  while (!met()) await frame();
+/** React draws within a few frames; what takes this many does not come. */
+export async function until(what: string, met: () => boolean): Promise<void> {
+  for (let frames = 0; frames < 200 && !met(); frames++) await frame();
+  expect(met(), what).toBe(true);
 }
 
 export const named = (name: string): HTMLElement => {

@@ -254,7 +254,7 @@ describe("the answer to a press", () => {
     expect(flashes()).toBe(false);
     named("Take photo").click();
     draw(screen(taken(13)));
-    await until(() => last().dataset.fresh === "");
+    await until("photo 13 is new", () => last().dataset.fresh === "");
     expect(getComputedStyle(picture()).filter).toBe("brightness(1.5) contrast(0.8)");
     expect(ring(), "no ring").toBe("none");
     vi.advanceTimersByTime(119);
@@ -262,7 +262,7 @@ describe("the answer to a press", () => {
     await frame();
     expect(flashes(), "still there at 119 ms").toBe(true);
     vi.advanceTimersByTime(1);
-    await until(() => !flashes());
+    await until("the flash is over at 120 ms", () => !flashes());
   });
 
   test("with reduced motion: no flash, and the new photo wears a ring for 600 ms", async () => {
@@ -271,9 +271,9 @@ describe("the answer to a press", () => {
     expect(ring()).toBe("none");
     named("Take photo").click();
     draw(screen(taken(13)));
-    await until(() => last().dataset.fresh === "");
+    await until("photo 13 is new", () => last().dataset.fresh === "");
     // The flash's time and the ring's: both run now.
-    await until(() => vi.getTimerCount() === 2);
+    await until("both timers run", () => vi.getTimerCount() === 2);
     expect(flashes(), "no flash").toBe(false);
     expect(ring(), "a 2 px ring").toMatch(/ 0px 0px 0px 2px$/);
     vi.advanceTimersByTime(599);
@@ -281,7 +281,7 @@ describe("the answer to a press", () => {
     await frame();
     expect(ring(), "still there at 599 ms").not.toBe("none");
     vi.advanceTimersByTime(1);
-    await until(() => ring() === "none");
+    await until("the ring is gone at 600 ms", () => ring() === "none");
   });
 });
 
@@ -291,9 +291,14 @@ test("the picture does not move when a notice comes", async () => {
   const image = () => {
     const el = document.querySelector<HTMLImageElement>(".bk-capture-picture > img")!;
     const box = el.getBoundingClientRect();
-    // The drawn part of an `object-fit: contain` picture, from the top.
+    // Where `object-fit: contain` draws a 900 × 1200 picture in its box.
     const scale = Math.min(box.width / 900, box.height / 1200);
-    return { top: box.top, left: box.left + (box.width - 900 * scale) / 2, width: 900 * scale };
+    const [across, down] = getComputedStyle(el).objectPosition.split(" ").map(parseFloat);
+    return {
+      top: box.top + ((box.height - 1200 * scale) * down!) / 100,
+      left: box.left + ((box.width - 900 * scale) * across!) / 100,
+      width: 900 * scale,
+    };
   };
   await document.querySelector<HTMLImageElement>(".bk-capture-picture > img")!.decode();
   const before = image();
