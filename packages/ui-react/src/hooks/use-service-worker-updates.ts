@@ -125,7 +125,13 @@ export function useServiceWorkerUpdates({
     const onMessage = (event: MessageEvent) => {
       if (event.data?.type !== "CHECK_UPDATE" || !event.ports[0]) return;
       const port = event.ports[0];
-      const idle = !disposed && !suspended && !busy();
+      // Another tab can start a round before our registration resolves.
+      // Only vote for a worker we can notify if a hold changes afterwards.
+      const tracked = waiting?.state === "installed" && event.source === waiting;
+      // A field may have been cleared without an input event. Compare the
+      // next change to the actual vote, not an earlier sample of that field.
+      if (tracked) held = suspended || busy();
+      const idle = tracked && !disposed && !held;
       port.postMessage({
         type: idle ? (event.data.confirm ? "SKIP_WAITING" : "UPDATE_IDLE") : "UPDATE_BUSY",
       });

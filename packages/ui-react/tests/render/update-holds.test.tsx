@@ -798,3 +798,62 @@ test("foreground and online share the 30-minute update budget, retry failures an
     else Reflect.deleteProperty(document, "visibilityState");
   }
 });
+
+/** One request from the waiting worker while the other tab's reply is still outstanding. */
+function readiness(confirm: boolean, source = serviceWorker.worker) {
+  let answer: string | undefined;
+  serviceWorker.dispatchEvent(
+    Object.assign(new Event("message"), {
+      data: { type: "CHECK_UPDATE", confirm },
+      source,
+      ports: [{ postMessage: (vote: { type: string }) => (answer = vote.type), close() {} }],
+    }),
+  );
+  return answer;
+}
+
+test("a tab cannot vote idle until registration identifies the worker it can notify", async () => {
+  const { root } = voiceRoot();
+  const field = emptyComposer();
+  const worker = serviceWorker.worker;
+  worker.install();
+  let registered!: (registration: ServiceWorkerRegistration) => void;
+  serviceWorker.register = () => new Promise((resolve) => (registered = resolve));
+  await mountGuard(root);
+  expect(readiness(false)).toBe("UPDATE_BUSY");
+  expect(readiness(true)).toBe("UPDATE_BUSY");
+  field.value = "Keep the course";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  await act(async () => {
+    registered(
+      Object.assign(serviceWorker.registration, {
+        waiting: worker,
+      }) as unknown as ServiceWorkerRegistration,
+    );
+    await Promise.resolve();
+  });
+  expect(readiness(true)).toBe("UPDATE_BUSY");
+  field.value = "";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(readiness(true, new FakeServiceWorker())).toBe("UPDATE_BUSY");
+  expect(readiness(false)).toBe("UPDATE_IDLE");
+  expect(readiness(true)).toBe("SKIP_WAITING");
+});
+
+test("input revokes an idle reply after a programmatic clear without an input event", async () => {
+  const { root } = voiceRoot();
+  const field = emptyComposer();
+  field.value = "First course";
+  const request = spyOn(serviceWorker.worker, "postMessage");
+  await mountGuard(root);
+  serviceWorker.worker.install();
+  expect(readiness(false)).toBe("UPDATE_BUSY");
+  field.value = "";
+  expect(readiness(false)).toBe("UPDATE_IDLE");
+  expect(readiness(true)).toBe("SKIP_WAITING");
+  request.mockClear();
+  field.value = "Change course";
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+  expect(request).toHaveBeenCalledWith({ type: "CHECK_UPDATE", changed: true });
+  expect(readiness(true)).toBe("UPDATE_BUSY");
+});
