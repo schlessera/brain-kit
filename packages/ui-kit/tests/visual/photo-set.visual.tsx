@@ -505,10 +505,25 @@ describe("the set in the message", () => {
     await expect.poll(() => heard.slice(1)).toEqual(["alert: Photo 9 didn't upload."]);
   });
 
-  test("offline, what Finish added says that the rest waits for the connection", async () => {
-    draw(item({ status: { state: "offline", photos: 3 } }));
-    draw(item({ status: { state: "offline", photos: 3 }, added: 12 }));
-    await expect.poll(() => heard).toEqual(["status: 12 photos added. 3 waiting for connection."]);
+  test("what Finish added names the state of the rest as the item does", async () => {
+    const words = {
+      uploading: "12 photos added. 3 still uploading.",
+      offline: "12 photos added. 3 waiting for connection.",
+      checking: "12 photos added. Checking 3.",
+      preparing: "12 photos added.",
+    };
+    const states = [
+      { state: "uploading", photos: 3 },
+      { state: "offline", photos: 3 },
+      { state: "checking", photos: 3 },
+      { state: "preparing" },
+    ] as const;
+    for (const status of states) {
+      draw(item({ status }));
+      draw(item({ status, added: 12 }));
+      await expect.poll(() => heard.at(-1)).toBe(`status: ${words[status.state]}`);
+    }
+    expect(heard).toHaveLength(states.length);
   });
 
   test("Escape keeps the set, and focus goes back to ✕", async () => {

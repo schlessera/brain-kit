@@ -61,6 +61,19 @@ function waitingFor(status: PhotoSetItemStatus | undefined): string {
   }
 }
 
+/** What follows `12 photos added.`: the same states as the line above, in a sentence. */
+function stillWaiting(status: PhotoSetItemStatus | undefined): string {
+  if (!status || status.state === "preparing" || !status.photos) return "";
+  switch (status.state) {
+    case "uploading":
+      return ` ${status.photos} still uploading.`;
+    case "offline":
+      return ` ${status.photos} waiting for connection.`;
+    case "checking":
+      return ` Checking ${status.photos}.`;
+  }
+}
+
 export function PhotoSetItem(p: PhotoSetItemProps) {
   const lineId = useId();
   const noteId = useId();
@@ -83,10 +96,7 @@ export function PhotoSetItem(p: PhotoSetItemProps) {
     said,
   );
   const [arrival, sayArrival] = useAnnouncer("status", true);
-  const pending = p.status && "photos" in p.status ? p.status : undefined;
-  const rest = pending?.photos
-    ? ` ${pending.photos} ${pending.state === "offline" ? "waiting for connection" : "still uploading"}.`
-    : "";
+  const rest = stillWaiting(p.status);
   const waiting = useRef(rest);
   useLayoutEffect(() => {
     waiting.current = rest;
