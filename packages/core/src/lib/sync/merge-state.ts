@@ -14,9 +14,9 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { matchesAnyPattern } from "../tool-leftovers.js";
 import type { MtimeOperation } from "../mtime-operations.js";
 import { MTIME_FILE } from "../mtime-checkpoint.js";
-import { stageCheckpointUnion, stagedParentUnion } from "./mtime.js";
+import { importCommittedOperations, stageCheckpointUnion, stagedParentUnion } from "./mtime.js";
 import { DERIVED_CACHES, SENSITIVE_PATTERNS } from "./assess.js";
-import { git, gitPath, isAncestor, refExists, unmergedPaths } from "./git.js";
+import { git, gitPath, isAncestor, ORIGIN_MAIN, refExists, unmergedPaths } from "./git.js";
 
 /**
  * The stash leftover's paths, under the git directory beside git's own
@@ -115,8 +115,6 @@ export function rememberStash(root: string, state: PendingState): void {
     "utf-8",
   );
 }
-
-const ORIGIN_MAIN = "refs/remotes/origin/main";
 
 /**
  * The files a sync's resolution wrote beside a conflicted one (keep-both's
@@ -348,5 +346,11 @@ export function conclude(
   if (committed.code !== 0)
     return { outcome: "failed", kind, detail: committed.stderr || committed.stdout };
   rmSync(gitPath(root, EXTRAS_MARKER), { force: true });
+  try {
+    importCommittedOperations(root);
+  } catch (error) {
+    // The commit stands. The next index run or pull imports them again.
+    return { outcome: "committed", kind, detail: (error as Error).message };
+  }
   return { outcome: "committed", kind };
 }

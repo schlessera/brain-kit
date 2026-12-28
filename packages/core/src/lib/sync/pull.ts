@@ -17,11 +17,10 @@ import {
   importPulledOperations,
   checkIncoming,
   needsCheckpointMerge,
-  type PullCheckpoint,
 } from "./mtime.js";
 import type { MtimeOperation } from "../mtime-operations.js";
 import { MTIME_FILE } from "../mtime-checkpoint.js";
-import { git, isAncestor, unmergedPaths } from "./git.js";
+import { git, isAncestor, ORIGIN_MAIN, unmergedPaths } from "./git.js";
 import {
   conclude,
   foreignReason,
@@ -254,8 +253,8 @@ function mergeOriginMain(
   strategy: "rebase" | "merge",
   snapshot: MtimeOperation[],
 ): PullPass {
-  const localAhead = countCommits(root, "origin/main..HEAD");
-  const remoteAhead = countCommits(root, "HEAD..origin/main");
+  const localAhead = countCommits(root, `${ORIGIN_MAIN}..HEAD`);
+  const remoteAhead = countCommits(root, `HEAD..${ORIGIN_MAIN}`);
 
   // A cache this clone's reindex rewrote blocks a merge that touches it,
   // and post-sync pushes caches, so the other clone's commit usually does.
@@ -285,15 +284,13 @@ function mergeOriginMain(
   } else if (holdCheckpoint) {
     // Even a fast-forward can be a semantic conflict. Git must leave both
     // parents available if the hook refuses the union or this run stops.
-    const merge = git(root, ["merge", "--no-ff", "--no-commit", "--no-squash", "origin/main"]);
+    const merge = git(root, ["merge", "--no-ff", "--no-commit", "--no-squash", ORIGIN_MAIN]);
     conflicts = unmergedPaths(root);
     status = merge.code === 0 ? "merged" : conflicts.length ? "conflicted" : "merge-failed";
     if (status === "merge-failed") reason = merge.stderr || merge.stdout;
   } else if (localAhead === 0) {
     status =
-      git(root, ["merge", "--ff-only", "origin/main"]).code === 0
-        ? "fast-forwarded"
-        : "merge-failed";
+      git(root, ["merge", "--ff-only", ORIGIN_MAIN]).code === 0 ? "fast-forwarded" : "merge-failed";
   } else if (strategy === "rebase" && pendingState(root).kind === "none") {
     const before = git(root, ["rev-parse", "HEAD"]);
     // Only commits origin/main lacks are replayed. Never autostash other
@@ -304,7 +301,7 @@ function mergeOriginMain(
       "--no-autostash",
       "--no-update-refs",
       "--no-rebase-merges",
-      "origin/main",
+      ORIGIN_MAIN,
     ]);
     if (rebased.code === 0) {
       status = "rebased";
@@ -337,7 +334,7 @@ function mergeOriginMain(
       // today's merge path may run with the original cache/index bytes.
       return mergeOriginMain(root, "merge", snapshot);
     }
-  } else if (git(root, ["merge", "origin/main", "--no-edit"]).code === 0) {
+  } else if (git(root, ["merge", ORIGIN_MAIN, "--no-edit"]).code === 0) {
     status = "merged";
   } else {
     // Classify on what the failed merge left in the index, not on
@@ -499,7 +496,7 @@ function pullOriginMain(
   }
 
   let pass = mergeOriginMain(root, strategy, snapshot);
-  if (INTEGRATED.has(pass.status) && !isAncestor(root, "origin/main", "HEAD")) {
+  if (INTEGRATED.has(pass.status) && !isAncestor(root, ORIGIN_MAIN, "HEAD")) {
     // A pass that left state pending (a squash merge git did not commit)
     // would only be refused by a second merge.
     if (pendingState(root).kind === "none") {
@@ -509,7 +506,7 @@ function pullOriginMain(
         mergedCaches: [...new Set([...pass.mergedCaches, ...again.mergedCaches])],
       };
     }
-    if (INTEGRATED.has(pass.status) && !isAncestor(root, "origin/main", "HEAD")) {
+    if (INTEGRATED.has(pass.status) && !isAncestor(root, ORIGIN_MAIN, "HEAD")) {
       pass = { ...pass, status: "merge-failed", reason: "origin/main is not in HEAD" };
     }
   }
@@ -533,7 +530,7 @@ function pullOriginMain(
 function moveIncomingLegacyCaches(root: string, before: string, status: string): void {
   if (status === "fetch-failed" || status === "merge-failed" || !before) return;
   const legacy = LEGACY_SIDECAR_CACHES.map((pair) => pair.legacy);
-  if (!git(root, ["diff", "--name-only", before, "origin/main", "--", ...legacy]).stdout) return;
+  if (!git(root, ["diff", "--name-only", before, ORIGIN_MAIN, "--", ...legacy]).stdout) return;
   try {
     migrateSidecarCaches(root);
   } catch {
@@ -545,11 +542,11 @@ function moveIncomingLegacyCaches(root: string, before: string, status: string):
 export function pull(
   root: string,
   strategy: "rebase" | "merge" = "rebase",
-  checkpoint?: PullCheckpoint,
+  operations?: MtimeOperation[],
 ): PullEnvelope {
   // An explicit destination also updates the tracking ref when the owner
   // has no remote.origin.fetch mapping.
-  const fetch = git(root, ["fetch", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+  const fetch = git(root, ["fetch", "origin", `+refs/heads/main:${ORIGIN_MAIN}`]);
   if (fetch.code !== 0) {
     return {
       status: "fetch-failed",
@@ -562,12 +559,12 @@ export function pull(
     };
   }
   // Measured before anything below moves HEAD.
-  const localAhead = countCommits(root, "origin/main..HEAD");
-  const remoteAhead = countCommits(root, "HEAD..origin/main");
+  const localAhead = countCommits(root, `${ORIGIN_MAIN}..HEAD`);
+  const remoteAhead = countCommits(root, `HEAD..${ORIGIN_MAIN}`);
   const before = git(root, ["rev-parse", "HEAD"]).stdout;
   let integrated;
   try {
-    const snapshot = checkIncoming(root, checkpoint);
+    const snapshot = checkIncoming(root, operations);
     integrated = pullOriginMain(root, strategy, snapshot);
     if (INTEGRATED.has(integrated.pass.status)) importPulledOperations(root, before);
   } catch (error) {

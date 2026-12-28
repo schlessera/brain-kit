@@ -14,7 +14,7 @@ import {
 import { mergeOperations, readOperations, type MtimeOperation } from "../mtime-operations.js";
 import { inCanonicalDir, writeFileSafely } from "../safe-path.js";
 import { applyCommitPlan } from "./commit.js";
-import { git, refExists } from "./git.js";
+import { git, ORIGIN_MAIN, refExists } from "./git.js";
 
 export interface CheckpointReport {
   operations: number;
@@ -53,76 +53,151 @@ function committed(root: string, revision: string): MtimeOperation[] {
   return text === null ? [] : parseCheckpoint(text);
 }
 
-/** Take the single SQLite snapshot before any commit (including conclusion
- * of an interrupted merge). HEAD may be the only copy on an unindexed clone. */
-export function captureOperations(root: string, report?: CheckpointReport): MtimeOperation[] {
-  const local = unionOperations(committed(root, "HEAD"));
-  const path = indexDbPath(root);
-  let snapshot = local;
-  if (existsSync(path)) {
-    const db = openDatabase(path, { readonly: true });
+/** Every version of the checkpoint that the commits in `range` wrote. Each
+ * parent of a merge is compared, so a merge's own resolution is listed. A
+ * deletion is listed as null. */
+function versionsIn(root: string, range: string): (string | null)[] {
+  const log = git(root, [
+    "-c",
+    "log.showRoot=true",
+    "-c",
+    "log.follow=false",
+    "log",
+    "--no-show-signature",
+    "--format=",
+    "--raw",
+    "--no-abbrev",
+    "--no-renames",
+    "--full-history",
+    "-m",
+    range,
+    "--",
+    MTIME_FILE,
+  ]);
+  if (log.code !== 0) throw new Error(`Cannot read the history of ${MTIME_FILE}: ${log.stderr}`);
+  const versions = new Set<string | null>();
+  for (const line of log.stdout.split("\n")) {
+    const entry = /^:\d+ (\d+) [0-9a-f]+ ([0-9a-f]+) /.exec(line);
+    if (entry) versions.add(entry[1]!.startsWith("100") ? entry[2]! : null);
+  }
+  return [...versions];
+}
+
+/**
+ * The operations HEAD, `tips` and the commits between them hold. Comparing
+ * the tips alone misses a loss: both can carry the same stale copy of what
+ * their common base held, and a merge can be the only commit with a complete
+ * union. So the merge bases and every version since them take part.
+ *
+ * The tips must be valid and agree. An intermediate version that is not, or
+ * that contradicts them, was superseded and is left out: it must not block a
+ * corrected history forever.
+ */
+function operationsAcross(root: string, tips: string[]): MtimeOperation[] {
+  let known = unionOperations(committed(root, "HEAD"), ...tips.map((tip) => committed(root, tip)));
+  if (!refExists(root, "HEAD")) return known;
+  for (const tip of tips) known = withHistory(root, known, tip);
+  return known;
+}
+
+function withHistory(root: string, known: MtimeOperation[], tip: string): MtimeOperation[] {
+  const superseded: (() => MtimeOperation[])[] = [];
+  const bases = git(root, ["merge-base", "--all", "HEAD", tip]);
+  if (bases.code > 1) throw new Error(`Cannot find merge base for ${MTIME_FILE}`);
+  for (const id of versionsIn(root, `HEAD...${tip}`))
+    if (id) superseded.push(() => parseCheckpoint(checkpointBlob(root, id)));
+  for (const base of bases.stdout.split("\n").filter(Boolean))
+    superseded.push(() => committed(root, base));
+  for (const read of superseded) {
     try {
-      snapshot = unionOperations(local, validatedOperations(readOperations(db)));
-    } finally {
-      db.close();
+      known = unionOperations(known, read());
+    } catch {
+      // Superseded, see `operationsAcross`.
     }
   }
-  if (report) {
-    report.operations = snapshot.length;
-    report.boundary = snapshot.length && snapshot.length === local.length ? "local" : "none";
+  return known;
+}
+
+/** What is committed here and, when `fetched`, on the main just fetched. An
+ * older tracking ref still contributes what it can: a bad version there may
+ * be corrected by the next fetch. */
+function committedOperations(root: string, fetched: boolean): MtimeOperation[] {
+  if (fetched) return operationsAcross(root, [ORIGIN_MAIN]);
+  const known = operationsAcross(root, []);
+  if (!refExists(root, "HEAD") || !refExists(root, ORIGIN_MAIN)) return known;
+  const history = withHistory(root, known, ORIGIN_MAIN);
+  try {
+    return unionOperations(history, committed(root, ORIGIN_MAIN));
+  } catch {
+    return history;
   }
-  return snapshot;
 }
 
-export interface PullCheckpoint {
-  snapshot: MtimeOperation[];
-  report: CheckpointReport;
-}
-
-/** Validate the fetched history before Git moves any local commit. A pull
- * may stop for unrelated conflicts, so report what the fetch has proved now. */
-export function checkIncoming(root: string, run?: PullCheckpoint): MtimeOperation[] {
-  const remote = unionOperations(committed(root, "origin/main"));
-  if (!run) return unionOperations(captureOperations(root), remote);
+/** Take the single SQLite snapshot before any commit (including conclusion
+ * of an interrupted merge). HEAD may be the only copy on an unindexed clone. */
+export function captureOperations(root: string): MtimeOperation[] {
   const local = unionOperations(committed(root, "HEAD"));
-  const attempted = unionOperations(local, run.snapshot);
-  const combined = unionOperations(attempted, remote);
-  run.report.operations = attempted.length;
-  run.report.boundary =
-    combined.length === remote.length
+  const path = indexDbPath(root);
+  if (!existsSync(path)) return local;
+  const db = openDatabase(path, { readonly: true });
+  try {
+    return unionOperations(local, validatedOperations(readOperations(db)));
+  } finally {
+    db.close();
+  }
+}
+
+/** Describe every operation this sync would publish, and the best commit
+ * that alone holds them all. */
+export function reportCheckpoint(
+  root: string,
+  snapshot: MtimeOperation[],
+  report: CheckpointReport,
+  fetched: boolean,
+): void {
+  const known = committedOperations(root, fetched);
+  const attempted = unionOperations(known, snapshot);
+  const holdsAll = (revision: string) =>
+    unionOperations(committed(root, revision)).length === attempted.length;
+  report.operations = attempted.length;
+  report.boundary = !attempted.length
+    ? "none"
+    : fetched && holdsAll(ORIGIN_MAIN)
       ? "remote"
-      : attempted.length === local.length
+      : holdsAll("HEAD")
         ? "local"
         : "none";
-  return combined;
+}
+
+/** Why HEAD must not be pushed as it is, or null. A commit made outside sync
+ * can drop operations that this clone's history still holds. */
+export function droppedOperations(root: string): string | null {
+  try {
+    const head = unionOperations(committed(root, "HEAD"));
+    const missing = committedOperations(root, false).length - head.length;
+    return missing > 0
+      ? `HEAD lacks ${missing} committed operation(s) of ${MTIME_FILE}; run \`brain sync\` to restore them`
+      : null;
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+
+/** Validate the fetched history before Git moves any local commit. */
+export function checkIncoming(root: string, snapshot?: MtimeOperation[]): MtimeOperation[] {
+  return unionOperations(snapshot ?? captureOperations(root), committedOperations(root, true));
 }
 
 /** A file deletion or a replay can look clean to Git while dropping known
  * operations. Treat that semantic conflict as a merge, holding HEAD at the
  * last good commit until the union and the incoming files commit together. */
 export function needsCheckpointMerge(root: string, localAhead: number): boolean {
-  const head = checkpointAt(root, "HEAD");
-  const remote = checkpointAt(root, "origin/main");
-  if (head === remote) return false;
-  const localOps = unionOperations(head === null ? [] : parseCheckpoint(head));
-  const incoming = unionOperations(remote === null ? [] : parseCheckpoint(remote));
-  const all = unionOperations(localOps, incoming);
-  if (!localAhead) return all.length !== incoming.length;
-  const base = git(root, ["merge-base", "HEAD", "origin/main"]);
-  if (base.code !== 0) throw new Error(`Cannot find merge base for ${MTIME_FILE}`);
-  const common = checkpointAt(root, base.stdout);
-  // A one-sided append is safe to rebase as usual.
-  if (common === head) return all.length !== incoming.length;
-  // A rebase may drop a merge commit's own resolution. Hold on to both
-  // parents when only the local history carries some of the operations.
-  return true;
-}
-
-function parentOperations(root: string, parents: string[]): MtimeOperation[] {
-  return unionOperations(
-    committed(root, "HEAD"),
-    ...parents.map((parent) => committed(root, parent)),
-  );
+  const incoming = unionOperations(committed(root, ORIGIN_MAIN));
+  if (committedOperations(root, true).length !== incoming.length) return true;
+  // The remote has everything. A fast-forward keeps it, and so does a rebase
+  // of commits that leave the checkpoint alone. Replaying one that wrote it
+  // can repeat an omission, and drops the merge that had repaired it.
+  return localAhead > 0 && versionsIn(root, `${ORIGIN_MAIN}..HEAD`).length > 0;
 }
 
 /** The incoming diff can omit the checkpoint when only the local history
@@ -130,7 +205,7 @@ function parentOperations(root: string, parents: string[]): MtimeOperation[] {
  * even if interrupted immediately after git add. */
 export function stagedParentUnion(root: string, parents: string[]): boolean {
   try {
-    const union = parentOperations(root, parents);
+    const union = operationsAcross(root, parents);
     return union.length > 0 && stagedFile(root) === encode(union);
   } catch {
     return false;
@@ -147,7 +222,7 @@ export function stageCheckpointUnion(
 ): void {
   const staged = stagedFile(root);
   const union = unionOperations(
-    parentOperations(root, parents),
+    operationsAcross(root, parents),
     staged === null ? [] : parseCheckpoint(staged),
   );
   if (!union.length) return;
@@ -176,15 +251,25 @@ function stageCheckpoint(root: string, bytes: string): void {
  * operations belong to the next sync, and remain untouched on import. */
 export function importPulledOperations(root: string, before: string): void {
   const head = unionOperations(committed(root, "HEAD"));
-  const operations = unionOperations(committed(root, before), head, committed(root, "origin/main"));
+  const operations = operationsAcross(root, [ORIGIN_MAIN, before]);
   if (!operations.length) return;
   if (operations.length !== head.length) {
     if (workingFile(root) !== checkpointAt(root, "HEAD"))
       throw new Error(`Cannot replace local changes to ${MTIME_FILE}`);
     commitCheckpoint(root, operations, { operations: 0, boundary: "none" }, true);
   }
+  importOperations(root, operations);
+}
+
+/** Give an existing index what HEAD now holds: an accept recorded before that
+ * would not observe the revocations just committed. */
+export function importCommittedOperations(root: string): void {
+  importOperations(root, unionOperations(committed(root, "HEAD")));
+}
+
+function importOperations(root: string, operations: MtimeOperation[]): void {
   const path = indexDbPath(root);
-  if (!existsSync(path)) return;
+  if (!operations.length || !existsSync(path)) return;
   const db = openDatabase(path);
   try {
     mergeOperations(db, operations);
@@ -218,35 +303,32 @@ export function resolveCheckpoint(root: string, unmerged: string[], resuming = f
   return true;
 }
 
-/** Carry the same snapshot through every integration. A fast-forward or
- * clean Git merge can omit operations just as a conflicted merge can. */
+/**
+ * Commit the union of what is committed, what the working file adds and
+ * `snapshot`. A fast-forward or a clean Git merge can omit operations just as
+ * a conflicted merge can. Returns the union, for the next call.
+ */
 export function commitCheckpoint(
   root: string,
   snapshot: MtimeOperation[],
   report: CheckpointReport,
   fetched: boolean,
 ): MtimeOperation[] {
+  reportCheckpoint(root, snapshot, report, fetched);
   const head = checkpointAt(root, "HEAD");
   const old = workingFile(root);
-  // A local commit may have removed the file before this device built an
-  // index. Even a clean pull can leave HEAD missing the remote's tombstones.
-  const remote = fetched ? checkpointAt(root, "origin/main") : null;
-  const local = head === null ? [] : unionOperations(parseCheckpoint(head));
-  const upstream =
-    remote === null ? [] : remote === head ? local : unionOperations(parseCheckpoint(remote));
+  const known = committedOperations(root, fetched);
   const operations = unionOperations(
+    known,
     snapshot,
-    local,
-    upstream,
     old === null || old === head ? [] : parseCheckpoint(old),
   );
-
+  const carried = unionOperations(snapshot, operations);
   const bytes = encode(operations);
-  report.operations = operations.length;
-  // Coverage is by immutable operation ID. A peer can have the entire set
-  // even if its serialization still needs canonicalizing.
-  report.boundary = head !== null && local.length === operations.length ? "local" : "none";
-  if (remote !== null && upstream.length === operations.length) report.boundary = "remote";
+  if (operations.length !== report.operations) {
+    report.operations = operations.length;
+    report.boundary = "none";
+  }
   const diff = git(root, ["diff", "--cached", "--quiet", "--", MTIME_FILE]);
   // git add may have finished just before an interrupted first commit.
   // Never substitute working bytes for a different staged version.
@@ -255,12 +337,12 @@ export function commitCheckpoint(
     (diff.code !== 1 || stagedFile(root) !== bytes || old !== bytes || head === bytes)
   )
     throw new Error(`Cannot replace a separately staged ${MTIME_FILE}`);
-  if (!operations.length && head === null && old === null) return operations;
-  if (head === bytes && old === bytes) return operations;
+  if (!operations.length && head === null && old === null) return carried;
+  if (head === bytes && old === bytes) return carried;
   ensureCacheDir(root);
   const path = inCanonicalDir(join(root, MTIME_FILE));
   if (old !== bytes) writeFileSafely(path, bytes);
-  if (head === bytes) return operations;
+  if (head === bytes) return carried;
   const [result] = applyCommitPlan(
     root,
     {
@@ -285,5 +367,5 @@ export function commitCheckpoint(
   }
   if (checkpointAt(root, "HEAD") !== bytes) throw new Error(`Commit did not persist ${MTIME_FILE}`);
   if (report.boundary !== "remote") report.boundary = "local";
-  return operations;
+  return carried;
 }

@@ -8,6 +8,12 @@ import { constants as osConstants } from "os";
 import { join } from "path";
 import { inheritedEnv } from "../../config/env.js";
 
+/**
+ * The fetched main, by its full name. Git resolves the short `origin/main`
+ * to a tag or a local branch of that name before the remote-tracking ref.
+ */
+export const ORIGIN_MAIN = "refs/remotes/origin/main";
+
 /** Default watchdog timeout (ms) for remote sync git operations (`fetch`, `push`). */
 const SYNC_REMOTE_TIMEOUT_MS = 120_000;
 

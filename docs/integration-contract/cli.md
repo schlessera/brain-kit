@@ -1540,9 +1540,10 @@ hit or miss at every k, with `hit_at` null exactly for the `no-answer` class.
 `brain sync run --json` and the `run` of bare `brain sync --json` report
 `checkpoint: { operations: number, boundary: "none" | "local" | "remote" }`
 when checkpointing operations or reporting an export failure. The count
-covers the attempted snapshot, including merged operations. It excludes
-later local writes, which remain pending for the next sync. A failed
-capture can report zero. The boundary describes the entire snapshot.
+covers the attempted snapshot, including operations merged or still to be
+merged from the fetched main. It excludes later local writes, which remain
+pending for the next sync. A failed capture can report zero. The boundary describes the
+entire snapshot.
 `none` means no verified commit of that snapshot, `local` a verified local
 commit, and `remote` a successful push or a freshly fetched main that
 contains the entire snapshot. This also applies if an unrelated conflict
@@ -1550,7 +1551,8 @@ stops sync before a push. The usual failure exit and reason apply. A failed
 export or commit leaves the previous checkpoint committed. A rejected push
 leaves a new commit local. A retry can finish an interrupted export when
 the staged and working bytes both match the intended checkpoint. Sync
-refuses to overwrite a different staged version.
+refuses to overwrite a different staged version. The report follows a
+concluded or refused merge: `none` when no commit holds both sides.
 
 On a hosted sync the worker's mirror is intermediate. A refused local
 publication reports `none`. A successful local publication followed by a
@@ -1592,6 +1594,19 @@ committing a resolution, sync checks for conflicting IDs in pending local
 operations. A standalone pull or conclusion leaves these database writes
 for the next full sync. Revocations remain
 indefinitely.
+
+The union covers the two heads, their merge base and every version committed
+since, so two heads with the same stale copy cannot discard a revocation,
+whatever their JSON formatting. An invalid or contradictory version that a
+later commit replaced is left out. `brain sync commit` commits the union of
+the edited file and those versions, without pending database operations, and
+only restores the file when the edit adds nothing. An invalid edit fails
+that commit. No sync verb pushes a `HEAD` that lacks an operation its history
+holds: `brain sync push` reports `rejected` with the reason in `detail`, and
+a full sync repairs `HEAD` first. A merge that sync or `brain sync conclude`
+commits is imported into an existing database, so a later acceptance
+observes its revocations.
+
 An acceptance must cover every revocation for that exact path and hash.
 Neither clocks nor omission determine the outcome. Erasing the database can
 lose subsequent accepts and revocations. No document, permission or review
