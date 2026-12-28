@@ -2008,6 +2008,60 @@ describe.skipIf(!executablePath)("inconclusive login evidence", () => {
       }
     }, 60_000);
 
+  // Automatic polls stop while a page is hidden or offline (#2572). Neither the
+  // startup probe nor the proof of a verified login may be lost to that.
+  test("a page that opens hidden starts once, and one probe proves its login on return", async () => {
+    const page = await startupPage("hidden");
+    const show = (state: "hidden" | "visible") =>
+      page.evaluate<unknown>(`(() => {
+        window.__visibility = ${JSON.stringify(state)};
+        document.dispatchEvent(new Event("visibilitychange"));
+      })()`);
+    try {
+      await page.addInitScript(() => {
+        Object.assign(window, { __visibility: "hidden" });
+        Object.defineProperty(document, "visibilityState", {
+          configurable: true,
+          get: () => (window as unknown as { __visibility: string }).__visibility,
+        });
+      });
+      const probes: (string | null)[] = [];
+      let change: ((res: Response) => Response) | undefined;
+      rewrite = (path, res) => {
+        if (path !== "/api/vpn-check") return res;
+        probes.push(res.headers.get("x-brain-principal"));
+        return change ? change(res) : res;
+      };
+      await page.goto(origin);
+      await until(page, "f.connected() && f.listed()===1");
+      const state = () =>
+        page.evaluate<unknown>("[__local.phase(),__local.vpn(),__local.accountKey()]");
+      const key = await fixture(page, (f) => f.accountKey());
+      expect(key).toBeTruthy();
+      expect(await page.evaluate<unknown>("__wire.opened")).toBe(1);
+      expect(probes).toEqual([expect.any(String)]);
+
+      await page.evaluate<unknown>("window.dispatchEvent(new Event('online'))");
+      // Past the tighter cadence of a page without a connection.
+      await page.waitForTimeout(3_500);
+      expect(probes).toHaveLength(1);
+
+      change = (res) => altered(res, TRUNCATED);
+      await show("visible");
+      for (let i = 0; i < 200 && probes.length < 2; i++) await page.waitForTimeout(25);
+      await page.waitForTimeout(250);
+      expect(probes).toEqual([probes[0]!, probes[0]!]);
+      expect(await state()).toEqual(["active", "connected", key]);
+
+      await show("hidden");
+      change = (res) => altered(res, TRUNCATED, { "x-brain-principal": "another-login" });
+      await show("visible");
+      await until(page, "f.phase()==='locked'");
+    } finally {
+      await page.close();
+    }
+  });
+
   for (const [evidence, change] of [
     [
       "another login on a truncated body",
