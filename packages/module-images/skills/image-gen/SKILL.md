@@ -198,10 +198,10 @@ brain image "replace the sky with heavy storm clouds" \
 ```
 
 - `--ref` is repeatable; the first reference is the one a mask applies to.
-- A mask is a PNG the same size as the image whose **fully transparent pixels
-  mark what may change**, on every model; the command converts it for Nano
-  Banana 3, which keeps everything outside it. On OpenAI masking is guidance,
-  not a stencil — the model may soften the boundary.
+- Use a non-interlaced PNG that matches the displayed size of the first
+  image. At least one pixel must be fully transparent. **Fully transparent
+  pixels mark what may change** on every model. Nano Banana 3 receives a
+  hard mask. OpenAI receives the original mask and may soften the boundary.
 - Nano Banana 3 takes a mask only on a base image from 512x512 to 2048x2048,
   at most 8:1; anything else goes to OpenAI, or is refused without an OpenAI
   key. Say so if the user pinned Nano Banana 3.
@@ -233,8 +233,11 @@ reference:
 brain image "a poster of the moment the ship leaves the harbour" --ref clips/departure.mp4
 ```
 
-It goes to Nano Banana 3; `.mp4`, `.mov` and `.webm` work. A large clip takes
-longer, because it is uploaded to Google first, and is deleted after the call.
+Nano Banana 3 accepts `.mp4`, `.mov` and `.webm`. Clips that exceed the 12 MiB
+inline budget shared with the other references are uploaded to Google first.
+The command tries to delete them after the call, including on failure. If it
+reports a retained clip, tell the user which file remains and that Google
+deletes it after 48 hours.
 
 ## Grounding in current facts
 
@@ -265,12 +268,12 @@ brain image "the same scene at dusk, lanterns lit" --continue <interactionId> --
 - **Ask before using `--keep`.** It stores that request and answer, images
   included, at Google for up to 55 days on the paid tier (1 day on the free
   tier; a paid project can shorten it to 7, 14 or 28 days in AI Studio).
-  Without it, nothing is stored. Source: Google's Interactions guide, "Data
-  storage and retention" (https://aistudio.google.com/docs/interactions).
+  Without it, the interaction is not stored. Video uploads have a separate
+  lifetime. See [Google’s retention rules](https://aistudio.google.com/docs/interactions).
 - `--continue` takes the `interactionId` a kept answer reported. Add `--keep`
   again only if there will be another turn.
-- Gemini only, and not with `--format svg`. A plain `--ref` edit works on every
-  model and stores nothing.
+- Gemini only, and not with `--format svg`. A plain `--ref` image edit works
+  without a stored interaction.
 
 ## Upscaling
 
@@ -283,6 +286,8 @@ brain image upscale --ref photos/ithaca-harbour.png --resolution 4K
 
 - It writes `photos/ithaca-harbour-4k.png` beside the original; pass `--out`
   for one image, or several `--ref` (up to 14) to upscale a set in one call.
+  Keep outputs distinct from all inputs and each other. Use the reported path
+  because the command corrects the extension to match the returned image.
 - It takes no prompt, and keeps the image's composition and ratio.
 - 2K is the default. 8K needs a 2K-or-larger input, so take a 1K image to 2K
   first, then upscale that to 8K; the command says so when it refuses.

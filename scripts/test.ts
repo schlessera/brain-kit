@@ -159,9 +159,11 @@ function shortTakesNext(token: string): boolean {
   return false;
 }
 
-/** The `bun test` argv for the arguments `bun run test` received. */
-function testPathIndexes(args: readonly string[]): number[] {
+/** Only actual options can request output. A pattern like `-t --update-timings` cannot. */
+function testArguments(args: readonly string[]) {
   const paths: number[] = [];
+  const outputs = new Map<"--reporter-outfile" | "--timings", { index: number; path: string }>();
+  let updateTimings = false;
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--") {
@@ -171,7 +173,14 @@ function testPathIndexes(args: readonly string[]): number[] {
     // A bare `-` is a positional to Bun, like any other path.
     if (arg.startsWith("-") && arg !== "-") {
       if (arg.startsWith("--")) {
-        if (!arg.includes("=") && VALUE_FLAGS.has(arg)) i++;
+        if (arg === "--update-timings") updateTimings = true;
+        if (VALUE_FLAGS.has(arg)) i++;
+        const [flag] = arg.split("=", 1);
+        // Bun reads every --timings file but only updates the first.
+        if ((flag === "--reporter-outfile" || flag === "--timings") && !outputs.has(flag)) {
+          const path = arg === flag ? args[i] : arg.slice(flag.length + 1);
+          if (path) outputs.set(flag, { index: i, path });
+        }
       } else if (shortTakesNext(arg)) {
         i++;
       }
@@ -179,11 +188,12 @@ function testPathIndexes(args: readonly string[]): number[] {
     }
     paths.push(i);
   }
-  return paths;
+  if (!updateTimings) outputs.delete("--timings");
+  return { paths, outputs };
 }
 
 export function testPaths(args: readonly string[]): string[] {
-  return testPathIndexes(args).map((index) => args[index]!);
+  return testArguments(args).paths.map((index) => args[index]!);
 }
 
 /** Separate ordinary, browser-runtime and host Docker commands before isolation. */
@@ -204,18 +214,20 @@ export async function testCommandBatches(
   }
   const paths = testPaths(argv);
   const { discoverTests } = await import("./test-shards");
-  const files = paths.flatMap((path) => {
-    const absolute = resolve(cwd, path);
-    const stat = statSync(absolute, { throwIfNoEntry: false });
-    if (stat?.isDirectory())
-      return discoverTests(absolute, ["."]).map((file) => resolve(absolute, file));
-    if (stat) return [absolute];
-    // Bun path substrings are OR selections, not filenames. Discover their
-    // matches before splitting, without forwarding a filter to another batch.
-    return discoverTests(cwd, ["."])
-      .filter((file) => file.includes(path))
-      .map((file) => resolve(cwd, file));
-  });
+  // Bun switches the entire selection to exact paths if any one is explicit.
+  // Otherwise even existing files and directories are substring filters.
+  const explicit = paths.some((path) => isAbsolute(path) || /^\.{1,2}(?:\/|$)/.test(path));
+  const files = explicit
+    ? paths.flatMap((path) => {
+        const absolute = resolve(cwd, path);
+        const stat = statSync(absolute, { throwIfNoEntry: false });
+        if (stat?.isDirectory())
+          return discoverTests(absolute, ["."]).map((file) => resolve(absolute, file));
+        return stat ? [absolute] : [];
+      })
+    : discoverTests(cwd, ["."])
+        .filter((file) => paths.some((path) => file.includes(path)))
+        .map((file) => resolve(cwd, file));
   const browser = (file: string) =>
     runtimeBrowserSelection(resolve(import.meta.dir, ".."), cwd, [file]).length > 0;
   const kind = (file: string) =>
@@ -228,7 +240,7 @@ export async function testCommandBatches(
     return [
       { argv, docker: files.some((file) => isDockerTest(file)), browser: files.some(browser) },
     ];
-  const positions = new Set(testPathIndexes(argv));
+  const positions = new Set(testArguments(argv).paths);
   const flags = argv.filter((_, index) => !positions.has(index));
   const batches = ["ordinary", "browser", "docker"].flatMap((group) => {
     const selected = [...new Set(files.filter((file) => kind(file) === group))];
@@ -242,40 +254,26 @@ export async function testCommandBatches(
         ]
       : [];
   });
-  if (batches.length > 1)
-    for (const batch of batches) {
-      batch.argv = batch.argv.map((arg, index, args) => {
-        const suffix = batch.docker ? ".docker" : batch.browser ? ".browser" : ".ordinary";
-        if (arg.startsWith("--reporter-outfile=")) return arg + suffix + ".xml";
-        if (args[index - 1] === "--reporter-outfile") return arg + suffix + ".xml";
-        if (arg.startsWith("--timings=")) return arg + suffix + ".json";
-        return args[index - 1] === "--timings" ? arg + suffix + ".json" : arg;
-      });
-    }
+  const { outputs } = testArguments(flags);
+  for (const batch of batches) {
+    const suffix = batch.docker ? ".docker" : batch.browser ? ".browser" : ".ordinary";
+    for (const [flag, { index }] of outputs)
+      batch.argv[index] += suffix + (flag === "--timings" ? ".json" : ".xml");
+  }
   return batches;
 }
-
-const optionValue = (argv: readonly string[], flag: string) => {
-  const index = argv.findIndex((arg) => arg === flag || arg.startsWith(flag + "="));
-  return index < 0
-    ? undefined
-    : argv[index] === flag
-      ? argv[index + 1]
-      : argv[index]!.slice(flag.length + 1);
-};
 
 /** Keep the requested aggregate as well as each command's separate report. */
 export async function mergeBatchReports(
   argv: readonly string[],
   batches: readonly { argv: string[]; empty?: boolean }[],
 ) {
-  for (const flag of ["--reporter-outfile", "--timings"]) {
-    const destination = optionValue(argv, flag);
-    if (!destination) continue;
+  const completed = batches
+    .filter((batch) => !batch.empty)
+    .map((batch) => testArguments(batch.argv).outputs);
+  for (const [flag, { path: destination }] of testArguments(argv).outputs) {
     const reports = await Promise.all(
-      batches
-        .filter((batch) => !batch.empty)
-        .map((batch) => Bun.file(optionValue(batch.argv, flag)!).text()),
+      completed.map((outputs) => Bun.file(outputs.get(flag)!.path).text()),
     );
     if (flag === "--timings") {
       await Bun.write(
@@ -463,15 +461,8 @@ if (import.meta.main) {
   if (!help && batches.length > 1) {
     let code = 0;
     const completed: { argv: string[]; empty?: boolean }[] = [];
-    for (const flag of ["--reporter-outfile", "--timings"]) {
-      const path = optionValue(argv, flag);
-      if (path) rmSync(path, { force: true });
-    }
-    for (const batch of batches)
-      for (const flag of ["--reporter-outfile", "--timings"]) {
-        const path = optionValue(batch.argv, flag);
-        if (path) rmSync(path, { force: true });
-      }
+    for (const command of [argv, ...batches.map((batch) => batch.argv)])
+      for (const { path } of testArguments(command).outputs.values()) rmSync(path, { force: true });
     let splitHost: SplitBatchHost | undefined;
     const preparedSplitTree =
       fullPreparation && !unsupported && workspaceTestAccess() === "write"

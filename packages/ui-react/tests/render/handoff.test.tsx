@@ -21,6 +21,7 @@ import {
   HANDOFF_RETRY_CAPABILITY,
   HANDOFF_RETRY_NOT_FIRST,
   PROTOCOL_REV,
+  type AttachmentFile,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
@@ -34,6 +35,7 @@ import { clockTime } from "../../src/lib/format-time.js";
 import { MessageBubble } from "../../src/components/chat/message-bubble.js";
 import type { ChatMessage } from "../../src/stores/chat-state.js";
 import { useChatStore } from "../../src/stores/chat-store.js";
+import { permitImage, photoSetFile, SET_ID } from "../photo-set-fixtures.js";
 
 afterEach(cleanup);
 afterAll(unregisterHandoffDom);
@@ -692,7 +694,7 @@ describe("carrying the source's attachments (#5708)", () => {
    * the real frame parser: a kind and reader this client does not know arrive
    * unchanged.
    */
-  function withAttachments(socket: FakeSocket, capable = true) {
+  function withAttachments(socket: FakeSocket, capable = true, more: AttachmentFile[] = []) {
     act(() =>
       socket.deliver({
         type: "server_hello",
@@ -715,7 +717,7 @@ describe("carrying the source's attachments (#5708)", () => {
           // An assistant output naming a file is never offered.
           entry("assistant", "Here is a draft route.", [scratch]),
           // The same original sent again is listed once.
-          entry("user", "And the star chart.", [chart, voyage]),
+          entry("user", "And the star chart.", [chart, voyage, ...more]),
           entry("assistant", "Noted."),
         ],
       }),
@@ -762,6 +764,27 @@ describe("carrying the source's attachments (#5708)", () => {
     expect(sent.attachments).toBeUndefined();
     // What the destination's first bubble draws keeps the host's values, unknown ones included.
     expect(root.stores.handoff.getState().pendingSend!.attachmentFiles).toEqual([voyage, chart]);
+  });
+
+  test("a photo set is one entry with its size, and unchecking it leaves out the whole set (#6586)", async () => {
+    const { root, socket } = setup({ summarize: false });
+    // More than the 25 MB that `AttachmentFile.bytes` can say.
+    withAttachments(socket, true, [photoSetFile(200, 148_000_000)]);
+    open(root);
+    await flush();
+    const entry = screen.q.getByRole("checkbox", { name: /200 photos/ });
+    expect(entry.textContent).toBe("200 photosPhoto set · 141.1 MB");
+    expect(boxes()).toHaveLength(4);
+    fireEvent.click(entry);
+    expect(screen.q.getByText("200 photos · unchecked")).toBeTruthy();
+    fireEvent.click(start());
+    const sent = socket.frames().find((f) => f.type === "chat_message")!;
+    expect(sent.handoff.attachmentRefs.map((ref: { fileId: string }) => ref.fileId)).toEqual([
+      voyage.fileId,
+      permit.fileId,
+      chart.fileId,
+    ]);
+    expect(JSON.stringify(sent)).not.toContain(SET_ID);
   });
 
   test("nothing is carried once every attachment is unchecked, and a chat without any lists none", async () => {
@@ -1406,6 +1429,7 @@ describe("retry on another profile (#5692)", () => {
       supported?: boolean;
       askImages?: number;
       askTracks?: boolean;
+      askFiles?: AttachmentFile[];
       /** The request the failure names, and the one the row before it was sent as. */
       requestIds?: { failure?: string; ask: string };
       /** The failure arrived live in this tab. */
@@ -1446,6 +1470,7 @@ describe("retry on another profile (#5692)", () => {
     const ask: ChatMessage = {
       ...message("user", "Draft a pre-call brief from this council transcript."),
       ...(opts.askImages ? { attachmentCount: opts.askImages } : {}),
+      ...(opts.askFiles ? { attachmentFiles: opts.askFiles } : {}),
       ...(opts.requestIds ? { requestId: opts.requestIds.ask } : {}),
       ...(opts.askHandoff
         ? {
@@ -1684,6 +1709,34 @@ describe("retry on another profile (#5692)", () => {
       retried: { offset: 0, sentAt: failed.retrySentAt },
       attachmentCount: 2,
     });
+  });
+
+  test("a retried photo set is named by its photos and stays one attachment, its contact sheets not counted as images (#6586)", async () => {
+    const set = photoSetFile(37);
+    failedChat({ earlier: true, askImages: 4, askFiles: [set] });
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+    await flush();
+    expect(screen.q.getByRole("list", { name: "Sent with it" }).textContent).toBe("37 photos");
+    cleanup();
+    // Four contact sheets and one image of the user's own were in the message.
+    const files = [permitImage, set];
+    const { root, socket } = failedChat({ askImages: 5, askFiles: files });
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+    await flush();
+    const sent = socket.frames().filter((f) => f.type === "chat_message")[0]!;
+    act(() =>
+      socket.deliver({
+        type: "session_info",
+        sessionId: "dst",
+        isNew: true,
+        draftId: sent.draftId,
+        requestId: sent.requestId,
+      }),
+    );
+    await flush();
+    const first = root.stores.chat.getState().buffers.dst!.messages[0]!;
+    expect(first.attachmentFiles).toEqual(files);
+    expect(first.attachmentCount).toBe(1);
   });
 
   test("a failure whose own request row this tab never saw offers no Retry-on, never an earlier message", () => {
