@@ -18,6 +18,7 @@ import { shrinkForReplication, HISTORY_CHUNK_BYTES } from "../../ui-server/src/w
 import { approvalOutcome } from "../src/components/activity/approval-card.js";
 import { replyToToolApproval } from "../src/lib/tool-approval.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
+import { permitImage } from "./photo-set-fixtures.js";
 
 class Socket {
   static instances: Socket[] = [];
@@ -3130,6 +3131,106 @@ for (const variant of [
     });
     chat.appendText("s1", " Aye.");
     expect(buffer(root).messages.at(-1)?.content).toBe(expected.at(-1) + " Aye.");
+  });
+}
+
+for (const variant of [
+  "completed",
+  "completed during transfer",
+  "prompt only during transfer",
+  "unlabelled",
+  "shifted split answer",
+  "different turn",
+  "different prompt",
+  "different count",
+  "different original",
+  "unlabelled different answer",
+  "streaming",
+  "streaming different count",
+]) {
+  test(`stale range keeps a sent image preview only on its own prompt (${variant})`, () => {
+    const { root, socket, earlier, page } = openTail();
+    const chat = root.stores.chat.getState();
+    const previewUrl = URL.createObjectURL(new Blob(["sail"]));
+    const user = { role: "user", content: "Chart the harbour", attachmentCount: 1, toolCalls: [] };
+    const turnId = variant.startsWith("unlabelled") ? undefined : "sail";
+    const answer = { role: "assistant", content: "Sail home.", turnId, toolCalls: [] };
+    chat.addUserMessage(
+      "s1",
+      user.content,
+      "typed",
+      [{ previewUrl, mediaType: "image/png" }],
+      undefined,
+      undefined,
+      [permitImage],
+    );
+    const prompt = buffer(root).messages.at(-1)!;
+    chat.startAssistantMessage("s1", turnId);
+    chat.appendText("s1", answer.content);
+    const streaming = variant.startsWith("streaming");
+    const inTransit = variant.endsWith("during transfer");
+    if (!streaming && !inTransit) chat.finishAssistantMessage("s1");
+
+    const shifted = variant === "shifted split answer";
+    const saved = [
+      ...voyage,
+      ...(shifted ? [user, { ...answer, turnId: "reef" }] : []),
+      {
+        ...user,
+        content: variant === "different prompt" ? "Chart the shore" : user.content,
+        attachmentCount: variant.endsWith("different count") ? 2 : 1,
+        attachmentFiles:
+          variant === "different original"
+            ? [{ ...permitImage, fileId: "00000000-0000-4000-8000-000000000013" }]
+            : variant === "unlabelled"
+              ? undefined
+              : [permitImage],
+      },
+      ...(shifted ? [{ role: "assistant", content: "Sail ", toolCalls: [] }] : []),
+      {
+        ...answer,
+        turnId: variant === "different turn" ? "reef" : inTransit ? undefined : turnId,
+        content: shifted
+          ? "home."
+          : variant.endsWith("different answer")
+            ? "Wait."
+            : answer.content,
+      },
+    ];
+    const sent = variant === "prompt only during transfer" ? saved.slice(0, -1) : saved;
+    earlier();
+    const header = {
+      ...page,
+      pageId: resumeFrame(socket).pageId,
+      startIndex: 0,
+      hasMore: false,
+      totalMessages: sent.length,
+    };
+    socket.deliver({ ...header, chunkIndex: 0, messages: sent.slice(0, 100) });
+    expect(resolveObjectURL(previewUrl), "still drawn during staging").toBeDefined();
+    if (inTransit) chat.finishAssistantMessage("s1");
+    socket.deliver({ ...header, chunkIndex: 100, append: true, messages: sent.slice(100) });
+    const rows = buffer(root).messages;
+    expect(rows.map((m) => m.content)).toEqual(saved.map((m) => m.content));
+    expect(buffer(root).isStreaming).toBe(streaming);
+    if (variant.includes("different")) {
+      expect(rows.flatMap((m) => m.attachments ?? [])).toEqual([]);
+      expect(resolveObjectURL(previewUrl), "an unrelated row releases the preview").toBeUndefined();
+      return;
+    }
+    expect(rows[shifted ? 302 : 300]).toMatchObject({
+      id: prompt.id,
+      timestamp: prompt.timestamp,
+      attachments: prompt.attachments,
+    });
+    expect(rows.flatMap((m) => m.attachments ?? [])).toEqual([
+      { previewUrl, mediaType: "image/png" },
+    ]);
+    expect(resolveObjectURL(previewUrl), "the retained preview still resolves").toBeDefined();
+    if (streaming) chat.finishAssistantMessage("s1");
+    socket.deliver({ type: "session_history", sessionId: "s1", messages: [] });
+    socket.deliver({ type: "status", sessionId: "s1", status: "idle" });
+    expect(resolveObjectURL(previewUrl), "removing the row releases its URL").toBeUndefined();
   });
 }
 

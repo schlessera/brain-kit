@@ -1,3 +1,4 @@
+import { PROTOCOL_REV } from "@schlessera/brain-ui-sdk/protocol";
 import { expect, test } from "vitest";
 import { commands, page, userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
@@ -30,11 +31,20 @@ interface Scene {
 async function scene(
   ctx: { onTestFinished(fn: () => unknown): void },
   width: number,
+  paging = false,
 ): Promise<Scene> {
   const before = { width: innerWidth, height: innerHeight };
   const outer = await commands.formViewport(width, 800);
   await page.viewport(width, 800);
   const net = installFaultNetwork({
+    onOpen: (socket) => {
+      if (paging)
+        socket.deliver({
+          type: "server_hello",
+          protocolRev: PROTOCOL_REV,
+          capabilities: { historyPaging: true },
+        });
+    },
     routes: () =>
       Response.json({
         entries: [],
@@ -183,3 +193,60 @@ for (const width of [390, 1280]) {
     expect(s.host.textContent).not.toContain("Calypso checked every knot at dawn.");
   });
 }
+
+test("390: loading earlier messages keeps a completed image visible and decodable", async (ctx) => {
+  const s = await scene(ctx, 390, true);
+  const socket = s.net.socket()!;
+  const messages = Array.from({ length: 300 }, (_, i) => HISTORY[i % 2]!);
+  const header = {
+    type: "session_history",
+    sessionId: OGYGIA,
+    mode: "replace",
+    rangeDigest: "a".repeat(64),
+  };
+  socket.deliver({
+    ...header,
+    pageId: resumes(s)[0]!.pageId,
+    startIndex: 200,
+    chunkIndex: 200,
+    totalMessages: 300,
+    hasMore: true,
+    messages: messages.slice(200),
+  });
+  socket.deliver({ type: "status", sessionId: OGYGIA, status: "idle" });
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 1;
+  const png = await new Promise<Blob>((resolve) => canvas.toBlob((blob) => resolve(blob!)));
+  const previewUrl = URL.createObjectURL(png);
+  ctx.onTestFinished(() => URL.revokeObjectURL(previewUrl));
+  const chat = s.ui.stores.chat.getState();
+  chat.addUserMessage(OGYGIA, DRAFT, "typed", [{ previewUrl, mediaType: "image/png" }]);
+  chat.startAssistantMessage(OGYGIA, "crossing");
+  chat.appendText(OGYGIA, "Wait for dawn.");
+  chat.finishAssistantMessage(OGYGIA);
+  const preview = () => s.host.querySelector<HTMLImageElement>('img[alt="Attached image"]');
+  await expect.poll(() => preview()?.naturalWidth).toBe(1);
+  await page.getByRole("button", { name: "Show all for Find" }).click();
+  const read = resumes(s).at(-1)!;
+  expect(read.beforeIndex).toBe(200);
+  socket.deliver({
+    ...header,
+    pageId: read.pageId,
+    startIndex: 0,
+    chunkIndex: 0,
+    totalMessages: 302,
+    hasMore: false,
+    messages: [
+      ...messages,
+      { role: "user", content: DRAFT, attachmentCount: 1, toolCalls: [] },
+      { role: "assistant", content: "Wait for dawn.", turnId: "crossing", toolCalls: [] },
+    ],
+  });
+  await expect.poll(() => s.host.textContent).not.toContain("Show all for Find");
+  expect(s.ui.stores.chat.getState().buffers[OGYGIA]?.messages).toHaveLength(302);
+  expect(preview()?.src).toBe(previewUrl);
+  const fresh = new Image();
+  fresh.src = previewUrl;
+  await fresh.decode();
+  expect(fresh.naturalWidth).toBe(1);
+});

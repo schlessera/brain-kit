@@ -577,6 +577,25 @@ function afterPublishedSteps(live: ChatMessage, steps: ChatMessage[]): ChatMessa
   };
 }
 
+/** History carries counts, never the local image bytes. Keep the host's
+ * message, including any file metadata, when restoring a matching prompt. */
+function keepPagePrompt(saved: ChatMessage, local: ChatMessage): ChatMessage {
+  if (saved.role !== "user" || saved.content !== local.content || saved.source !== local.source)
+    return saved;
+  if (local.attachments) {
+    if (saved.attachmentCount !== local.attachments.length) return saved;
+    const files = local.attachmentFiles;
+    const received = saved.attachmentFiles;
+    if (
+      files &&
+      received &&
+      (files.length !== received.length || files.some((f, i) => f.fileId !== received[i]?.fileId))
+    )
+      return saved;
+  }
+  return { ...saved, id: local.id, timestamp: local.timestamp, attachments: local.attachments };
+}
+
 /** A range replacement is authoritative for completed turns. Only the
  * outstanding exchange can extend it. Local commands, other clients and
  * split answers make the old row count unreliable beyond the saved range. */
@@ -600,14 +619,44 @@ function reconcilePage(
     false,
     prefix,
   ).messages;
-  // An answer may have ended while byte chunks were still arriving. A
-  // later full replay can settle it, but this older snapshot cannot.
-  const turns = new Set(next.flatMap((m) => (m.turnId ? [m.turnId] : [])));
+  // The host can identify an answer on its final step. Index the prompt
+  // before those steps, stopping at any intervening turn.
+  const turns = new Map<string, number>();
+  let promptAt = -1;
+  for (const [i, row] of next.entries()) {
+    if (row.role === "user") promptAt = i;
+    if (row.turnId) {
+      if (!turns.has(row.turnId)) turns.set(row.turnId, promptAt);
+      promptAt = -1;
+    }
+  }
   const pending = new Set(next.flatMap((m) => (m.localExchange ? [m.localExchange.id] : [])));
   for (let i = count; i < prior.length; i++) {
     const row = prior[i]!;
     if (row === live || row.role !== "assistant") continue;
     const id = row.turnId ?? row.streamTurnId;
+    const user = prior[i - 1];
+    if (i > count && user?.role === "user" && !row.localExchange) {
+      const owner = id ? turns.get(id) : undefined;
+      const at = owner ?? base.startIndex + i - 1;
+      const answer = next[at + 1];
+      // Without a turn binding, require the same exchange at its original
+      // position. Never search for an image by prompt text alone.
+      const aligned =
+        answer?.role === "assistant" &&
+        !(id && answer.turnId) &&
+        drawnText(answer) === drawnText(row) &&
+        compatibleToolOrder(answer.toolCalls, row.toolCalls);
+      if (at >= base.startIndex + count && (owner !== undefined || aligned)) {
+        const saved = next[at]!;
+        if (user.attachments?.length) next[at] = keepPagePrompt(saved, user);
+        // This answer may have ended during transfer. An unlabelled
+        // matching copy is already on screen too.
+        if (saved.role === "user" && saved.content === user.content) continue;
+      }
+    }
+    // An answer may have ended while byte chunks were still arriving. A
+    // later full replay can settle it, but this older snapshot cannot.
     const exchange = row.localExchange;
     if (
       exchange
@@ -616,13 +665,12 @@ function reconcilePage(
           (id ? turns.has(id) : next.length > base.totalMessages)
     )
       continue;
-    const user = prior[i - 1];
-    if (
-      user?.role === "user" &&
-      i > count &&
-      !(next.at(-1)?.role === "user" && next.at(-1)?.content === user.content)
-    )
-      next.push(user);
+    if (user?.role === "user" && i > count) {
+      const last = next.at(-1);
+      if (last?.role === "user" && last.content === user.content)
+        next[next.length - 1] = keepPagePrompt(last, user);
+      else next.push(user);
+    }
     next.push(row);
   }
   const prompt = live ? prior[liveAt - 1] : prior.at(-1);
@@ -636,14 +684,7 @@ function reconcilePage(
     prompt?.role === "user" &&
     start >= base.startIndex + count &&
     next[start]!.content === prompt.content;
-  if (samePrompt) {
-    next[start] = {
-      ...next[start]!,
-      id: prompt.id,
-      timestamp: prompt.timestamp,
-      attachments: prompt.attachments,
-    };
-  }
+  if (samePrompt) next[start] = keepPagePrompt(next[start]!, prompt);
   if (
     live &&
     last?.role === "assistant" &&
