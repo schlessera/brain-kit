@@ -372,9 +372,18 @@ export function photosBusy(root: BrainUiServices): boolean {
   return atRisk(reg) || [...reg.entries].some((entry) => entry.capture?.state().open);
 }
 
-/** The chat or the page was left: a camera that still waits for its code does not start on the way back. */
-export function cancelOpening(root: BrainUiServices, key: number): void {
-  for (const entry of registry(root).entries) if (entry.key === key) entry.opening = false;
+/**
+ * The chat or the page was left, or the code of the camera could not be loaded: a camera that waits
+ * for it does not start later by itself. Says whether one waited.
+ */
+export function cancelOpening(root: BrainUiServices, key: number): boolean {
+  let waited = false;
+  for (const entry of registry(root).entries) {
+    if (entry.key !== key) continue;
+    waited = entry.opening;
+    entry.opening = false;
+  }
+  return waited;
 }
 
 /** Stops the camera at once, and one that still waits for its code. Photos already taken stay. */

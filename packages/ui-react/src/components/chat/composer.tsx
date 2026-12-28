@@ -264,7 +264,7 @@ function usePhotos(draftId: string): PhotoSummary | undefined {
   // Once its code is loaded, `DraftPhotos` stops the camera. Until then a tap on Camera waits here.
   useEffect(() => {
     if (key === undefined) return;
-    const left = () => cancelOpening(root, key);
+    const left = () => void cancelOpening(root, key);
     const hidden = () => {
       if (document.visibilityState === "hidden") left();
     };
@@ -532,6 +532,10 @@ export const Composer = memo(function Composer({
     if (photosOn && photoSet) showPhotos(root, draftId, sessionId);
   }, [root, photosOn, photoSet, draftId, sessionId]);
   const [captureOffered, setCaptureOffered] = useState(cameraOffered);
+  /** Each tap on Camera loads its code again if that failed. */
+  const [cameraTaps, setCameraTaps] = useState(0);
+  /** The photos whose camera waited when its code failed: Retry opens it, the connection's return does not. */
+  const cameraFailed = useRef<number>(undefined);
   // A photo set is sent from the host's snapshot of its message, which can't hold an
   // older draft's inline images or staged tracks. One picture goes with them.
   const photosFit = photosOn && attachments.length === 0 && tracks.length === 0;
@@ -1151,6 +1155,7 @@ export const Composer = memo(function Composer({
       setAttachErrors([`Up to ${maxFiles} files per message. Remove one to take photos.`]);
       return;
     }
+    setCameraTaps((n) => n + 1);
     takePhotos(root, draftId, sessionId);
   }
 
@@ -2155,7 +2160,13 @@ export const Composer = memo(function Composer({
                 <LazyChunkBoundary
                   label="photo-capture"
                   message="Couldn’t load the camera. Retry when back online."
-                  resetKeys={[wsStatus === "connected"]}
+                  resetKeys={[wsStatus === "connected", cameraTaps]}
+                  onError={() => {
+                    if (cancelOpening(root, photos.key)) cameraFailed.current = photos.key;
+                  }}
+                  onRetry={() => {
+                    if (cameraFailed.current === photos.key) takePhotos(root, draftId, sessionId);
+                  }}
                 >
                   <LazyDraftPhotos
                     key={photos.key}

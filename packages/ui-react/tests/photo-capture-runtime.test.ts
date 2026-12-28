@@ -86,6 +86,14 @@ beforeAll(async () => {
       },
     },
   });
+  // Chromium never asks again for a file it could not load (#6689), so this page fails in its place.
+  const client = join(host.assets, "client.js");
+  const code = await Bun.file(client).text();
+  expect(code.split('import("./draft-photos-')).toHaveLength(2);
+  await Bun.write(
+    client,
+    code.replace('import("./draft-photos-', 'photosPage.code("./draft-photos-'),
+  );
 }, 180_000);
 afterAll(() => host?.close());
 
@@ -175,6 +183,18 @@ const line = (page: Page) => screen(page).locator(".bk-photo-status");
 const item = (page: Page) => page.locator("[data-photo-set-item]");
 const set = (page: Page) => page.evaluate(() => photosPage.set());
 const cameras = (page: Page) => page.evaluate(() => photosPage.cameras());
+/** The notice that the camera's code could not be loaded. */
+const noCode = (page: Page) => page.locator('[data-lazy-chunk-error="photo-capture"]');
+/** Capture mode did not open, and asked for no camera, though its code has run. */
+async function staysOff(page: Page, code: string) {
+  // Asks for the same code, so it is answered once that has run.
+  await page.evaluate((name) => import(name), code);
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
+  expect(await page.evaluate(() => photosPage.asked().length)).toBe(0);
+  expect(await screen(page).count()).toBe(0);
+}
 
 /** Sends what is in the message field and waits for the agent's turn. */
 async function send(page: Page, text: string) {
@@ -744,13 +764,7 @@ describe.skipIf(!executablePath)("the camera", () => {
         release();
         await (await loaded).finished();
         await back(page, ithaca);
-        // Asks for the same code, so it is answered once that has run.
-        await page.evaluate((path) => import(path), code);
-        await page.evaluate(
-          () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
-        );
-        expect(await page.evaluate(() => photosPage.asked().length)).toBe(0);
-        expect(await screen(page).count()).toBe(0);
+        await staysOff(page, code);
         await openCamera(page);
         await shutter(page).waitFor();
         expect(await cameras(page)).toEqual(["live"]);
@@ -758,6 +772,70 @@ describe.skipIf(!executablePath)("the camera", () => {
     },
     60_000,
   );
+
+  const loseCode = (page: Page, lost: boolean) =>
+    page.evaluate((yes) => photosPage.loseCode(yes), lost);
+  /** The camera's code is asked for again, and fails again. */
+  async function failsAgain(page: Page, after: () => Promise<unknown>) {
+    const failed = page.waitForEvent("console", (m) => m.text().startsWith("[photo-capture]"));
+    await after();
+    await failed;
+    await noCode(page).waitFor();
+  }
+  const online = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("online")));
+
+  test("does not start by itself when its code failed and the connection is back, only on the next tap", async () => {
+    await withPhone(async ({ page }) => {
+      await loseCode(page, true);
+      await failsAgain(page, () => openCamera(page));
+      await failsAgain(page, () => openCamera(page));
+      await loseCode(page, false);
+      await online(page);
+      await noCode(page).waitFor({ state: "detached" });
+      await staysOff(page, await captureCode());
+      await openCamera(page);
+      await shutter(page).waitFor();
+      expect(await cameras(page)).toEqual(["live"]);
+    });
+  }, 60_000);
+
+  test("starts on Camera or Retry once its code can be loaded, also when it failed again in between", async () => {
+    for (const again of [
+      (page: Page) => openCamera(page),
+      (page: Page) => noCode(page).getByRole("button", { name: "Retry" }).click(),
+    ])
+      await withPhone(async ({ page }) => {
+        await loseCode(page, true);
+        await failsAgain(page, () => openCamera(page));
+        await failsAgain(page, () => online(page));
+        await loseCode(page, false);
+        await again(page);
+        await shutter(page).waitFor();
+        expect(await cameras(page)).toEqual(["live"]);
+      });
+  }, 60_000);
+
+  test("stays off on Retry in a chat that only shows its photos, after its code failed in another", async () => {
+    await withPhone(async ({ page }) => {
+      await send(page, "The ships are in.");
+      await page.waitForFunction(() => photosPage.session() !== null);
+      const ithaca = (await page.evaluate(() => photosPage.session()))!;
+      await openCamera(page);
+      await take(page, 1);
+      await line(page).getByText("1 photo · all stored").waitFor();
+      await loseCode(page, true);
+      await page.reload();
+      await page.waitForFunction(() => photosPage.ready());
+      await page.evaluate(() => photosPage.show(null));
+      await failsAgain(page, () => openCamera(page));
+      await page.evaluate((id) => photosPage.show(id), ithaca);
+      await page.waitForFunction(() => photosPage.set()?.count === 1);
+      await loseCode(page, false);
+      await noCode(page).getByRole("button", { name: "Retry" }).click();
+      await noCode(page).waitFor({ state: "detached" });
+      await staysOff(page, await captureCode());
+    });
+  }, 60_000);
 
   test("is off before a sign-out reloads the page, which asks nothing about a photo that is still uploading", async () => {
     await withPhone(async ({ page, hold }) => {

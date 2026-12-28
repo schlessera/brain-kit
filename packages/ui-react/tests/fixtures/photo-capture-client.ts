@@ -155,6 +155,12 @@ const photosPage = {
       ],
     });
   },
+  /** Loads the file with capture mode, unless it is lost. Also after a reload. */
+  code: (path: string): Promise<unknown> =>
+    sessionStorage.getItem("code-lost")
+      ? Promise.reject(new TypeError("Failed to fetch dynamically imported module"))
+      : import(path),
+  loseCode: (lost: boolean) => sessionStorage.setItem("code-lost", lost ? "yes" : ""),
   /** One call of the app to the host. */
   call: () => void root.request("/api/status").catch(() => {}),
   /** Another page of the app takes the chat's place. */
