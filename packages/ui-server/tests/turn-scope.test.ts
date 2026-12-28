@@ -289,6 +289,7 @@ test("workspace writes still count toward turn_bytes and pause the turn there (#
 test("repeated ignored 100 MB observations count once per path while hashed rewrites keep their version bytes", async () => {
   const size = 100_000_000;
   const f = scopeFixture({ max_bytes_written: size * 2 });
+  const clock = registeredInterval();
   const facts: number[] = [];
   f.journal.onObservation((turnId, observation) => {
     if (turnId === "voyage") facts.push(observation.observedBytes);
@@ -298,7 +299,11 @@ test("repeated ignored 100 MB observations count once per path while hashed rewr
     const ignored = join(f.brain, "ignored.txt");
     writeFileSync(ignored, "");
     truncateSync(ignored, size);
+    // Only the explicit metadata changes below should publish observations.
+    // A real 15 s tick can otherwise insert another fact while copies are slow.
     await f.begin();
+    clock.finishRegistration();
+    expect(clock.registrations.map(({ delay }) => delay)).toEqual([15_000]);
     for (let index = 0; index < 10; index++) {
       // Different metadata stamps with identical bytes still produce retained observations.
       chmodSync(ignored, index % 2 === 0 ? 0o600 : 0o644);
@@ -337,7 +342,7 @@ test("repeated ignored 100 MB observations count once per path while hashed rewr
       "IGNORED_SCOPE_COUNTER_RETAINED_AFTER_FINISH",
     ).toBe(facts.at(-1)!);
   } finally {
-    await f.close();
+    await clock.cleanup([() => f.close()]);
   }
 });
 
