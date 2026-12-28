@@ -2319,11 +2319,16 @@ describe.skipIf(!executablePath)(
         try {
           await failProbe();
           // One task: a changed account also reloads the page straight after.
-          const [phase, observed] = (await page.evaluate<unknown>(`(() => {
+          // Wait for that reload: Chromium can hang on a close that meets it.
+          const [evaluated] = await Promise.all([
+            page.evaluate<unknown>(`(() => {
           __local.switchAccount();
           __wire.inject({ type: "error", code: "ITHACA_LATE", message: "Ithaca" });
           return [__local.phase(), __local.observed()];
-        })()`)) as [string, string[]];
+        })()`),
+            page.waitForEvent("load", { timeout: 15_000 }),
+          ]);
+          const [phase, observed] = evaluated as [string, string[]];
           expect(observed).not.toContain("ITHACA_LATE");
           expect(phase).not.toBe("active");
         } finally {
