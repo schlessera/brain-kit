@@ -114,8 +114,11 @@ let sequence = 0;
 const settlements = new Map<string, unknown[]>();
 /** Every turn's first prompt line, in arrival order. */
 const prompts: string[] = [];
-/** When each asking turn started and when its signal aborted, by request id. */
-const clocks = new Map<string, { startedAt: number; askedAt?: number; abortedAt?: number }>();
+const observability = createRecordingObservability();
+const clocks = new Map<
+  string,
+  { askedAt: number; aborted: Promise<{ at: number; hostLimits: number }> }
+>();
 const histories = new Map<string, SessionHistoryMessage[]>();
 
 const hook = runtimeHookPhases("ended-question-runtime");
@@ -188,14 +191,19 @@ beforeAll(async () => {
       const n = ++sequence;
       const sessionId = `odysseus-ended-${n}`;
       const requestId = `toolu_${kind}_${n}`;
-      const clock: { startedAt: number; askedAt?: number; abortedAt?: number } = {
-        startedAt: Date.now(),
-      };
-      clocks.set(requestId, clock);
+      const aborted = Promise.withResolvers<{ at: number; hostLimits: number }>();
       signal.addEventListener(
         "abort",
         () => {
-          clock.abortedAt = Date.now();
+          // The host logs its limit immediately before draining the question
+          // and aborting. Snapshot that evidence here, before any later notice.
+          aborted.resolve({
+            at: performance.now(),
+            hostLimits: observability.logs.count({
+              body: "turn timed out",
+              attributes: { "session.id": sessionId, "timeout.ms": TURN_TIMEOUT_MS },
+            }),
+          });
         },
         { once: true },
       );
@@ -221,7 +229,7 @@ beforeAll(async () => {
       } as SessionHistoryMessage["toolCalls"][number];
       const settled: unknown[] = [];
       settlements.set(requestId, settled);
-      clock.askedAt = Date.now();
+      clocks.set(requestId, { askedAt: performance.now(), aborted: aborted.promise });
       try {
         settled.push(
           kind === "ask_user"
@@ -283,7 +291,7 @@ beforeAll(async () => {
       config: testServerConfig({ brain, db: resolve(scratch!, "ui.db") }),
       staticRoot: assets,
       registry: createStaticBackendRegistry([backend], backend.id),
-      observability: createRecordingObservability(),
+      observability,
       turnTimeoutMs: TURN_TIMEOUT_MS,
     }),
   );
@@ -361,10 +369,7 @@ async function openPage(context: BrowserContext, theme: "dark" | "light"): Promi
   return page;
 }
 
-/** When the test pressed Send for the latest question's turn (same process clock as the host). */
-let sentAt = 0;
-
-async function ask(page: Page, kind: Kind): Promise<string> {
+async function ask(page: Page, kind: Kind) {
   const composer = page.locator("textarea.bk-composer");
   await composer.fill(kind);
   await page.waitForFunction(() => {
@@ -375,7 +380,7 @@ async function ask(page: Page, kind: Kind): Promise<string> {
       send.getClientRects().length > 0
     );
   });
-  sentAt = Date.now();
+  const sentAt = performance.now();
   await composer.press("Enter");
   const request = await page.waitForFunction(() => {
     const ids = (
@@ -385,7 +390,7 @@ async function ask(page: Page, kind: Kind): Promise<string> {
   });
   const requestId = (await request.jsonValue()) as string;
   await request.dispose();
-  return requestId;
+  return { requestId, sentAt };
 }
 
 /** Leave a draft on the card, without submitting it. */
@@ -442,25 +447,28 @@ describe.skipIf(!executablePath)("a question whose turn timed out, in Chrome", (
               document.documentElement.style.fontSize = "200%";
             });
           }
-          const requestId = await ask(page, kind);
+          const { requestId, sentAt } = await ask(page, kind);
           await draft(page, kind);
 
           // The host's limit ends the turn; the conversation says it timed out.
-          await page
-            .locator('[data-turn-notice="timeout"]')
-            .waitFor({ timeout: TURN_TIMEOUT_MS + 15_000 });
           const clock = clocks.get(requestId)!;
+          const [abortedAt] = await Promise.all([
+            clock.aborted.then(({ at, hostLimits }) => {
+              expect(hostLimits, "ABORTED_BY_HOST_TURN_LIMIT").toBe(1);
+              return at;
+            }),
+            page
+              .locator('[data-turn-notice="timeout"]')
+              .waitFor({ timeout: TURN_TIMEOUT_MS + 15_000 }),
+          ]);
           // The host arms its limit when it admits the turn, before the backend
           // starts: never earlier than the limit after the user's send, and
           // less than the limit after the question arrived, so the question
           // neither restarted nor extended it.
-          expect(clock.abortedAt! - sentAt, "TIMEOUT_NOT_EARLY").toBeGreaterThanOrEqual(
+          expect(abortedAt - sentAt, "TIMEOUT_NOT_EARLY").toBeGreaterThanOrEqual(TURN_TIMEOUT_MS);
+          expect(abortedAt - clock.askedAt, "TIMEOUT_NOT_RESTARTED_BY_QUESTION").toBeLessThan(
             TURN_TIMEOUT_MS,
           );
-          expect(
-            clock.abortedAt! - clock.askedAt!,
-            "TIMEOUT_NOT_RESTARTED_BY_QUESTION",
-          ).toBeLessThan(TURN_TIMEOUT_MS);
           expect(
             await page.locator('[data-turn-notice="timeout"] [aria-live="polite"]').textContent(),
             "TIMEOUT_ANNOUNCED_ONCE_LIVE",
