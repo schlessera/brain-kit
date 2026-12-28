@@ -314,14 +314,19 @@ and record its collisions (or none) with the PR head in the PR. Open a draft wit
 coverage. Use the [merge workflow](references/ci-and-merge.md#merging-through-the-merge-workflow)
 once the required gates pass.
 
-- Outside the core packages, keep the PR draft through fast-lane dispatch.
+Check `gh pr diff <pr> --name-only | bun scripts/merge/fast-lane.ts`.
+[Package changes that affect core unit tests](../../../docs/decisions/fast-lane-unit-closure.md)
+need full confirmation even when the diff has no core paths.
+
+- For the fast lane, keep the PR draft through dispatch.
   Check the draft gates, including changed-test repetitions, contract and
   any required off-main qualification. While qualification runs, check for
   [a stale draft base](references/ci-and-merge.md#prepare-a-draft-during-qualification)
   so fresh draft checks can finish outside the merge queue. The workflow marks it ready before
   squashing. A separate ready confirmation usually duplicates work.
-- For a core package, record the [independent review](#independent-review)
-  before requesting confirmation. After review, mark ready to overlap
+- For the full lane, record the [independent review](#independent-review)
+  before requesting confirmation if the diff directly touches a core
+  package. Once any required review is recorded, mark ready to overlap
   confirmation with the dry run and queue wait. Dispatch with
   `-f confirm=true` to wait for that exact head and base or request fresh
   confirmation when needed. If a refresh is already necessary, let the

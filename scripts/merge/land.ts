@@ -50,7 +50,7 @@ import {
 import { expeditedTests } from "../red-main/red-main-expedite";
 import { declareFix, recordExpedited } from "../red-main/red-main";
 import { receiptFromBody, receiptRefusal } from "../checks/check-receipt";
-import { touchesCorePackages } from "./fast-lane";
+import { mergeLane } from "./fast-lane";
 import { CATEGORIES, type Category } from "../red-main/red-main";
 import { isAncestor as gitAncestor } from "../red-main-cli";
 import { reviewGate as recordedReview } from "./review-receipt";
@@ -353,10 +353,16 @@ export async function runLand(io: LandIO): Promise<number> {
     for (const sha of [desired.base, desired.head])
       if (!io.hasCommit(sha, store.root)) store.git(["fetch", "origin", sha]);
     const paths = store
-      .git(["diff", "--name-only", "--no-renames", `${desired.base}...${desired.head}`])
-      .split("\n")
+      .git(["diff", "--name-only", "--no-renames", "-z", `${desired.base}...${desired.head}`])
+      .split("\0")
       .filter(Boolean);
-    const lane = touchesCorePackages(paths) ? "full" : "fast";
+    // Never grant fast admission from an older package graph after a queued
+    // main dispatch. A dry run may intentionally evaluate a branch checkout.
+    const staleGraph =
+      !request.dryRun &&
+      paths.some((path) => path.startsWith("packages/")) &&
+      store.git(["rev-parse", "HEAD"]) !== desired.base;
+    const lane = staleGraph ? "full" : mergeLane(paths, store.root);
     pass(`${lane} lane`);
 
     let refreshed = false,

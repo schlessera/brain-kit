@@ -16,6 +16,7 @@ somebody already learn the hard way?*
 | [apify-actor-approval.md](apify-actor-approval.md) | Actor-scoped approve once/always/deny, credential-extraction scanning, shared Apify/turn spending and module availability; supersedes qualified-build admission. |
 | [github-actions-ci.md](github-actions-ci.md) | GitHub Actions as the sole CI provider, with preserved automatic/local guarantees and safe fork execution. |
 | [ci-utility.md](ci-utility.md) | Complete affected hosted proof, cheap local feedback and concurrent ready-PR scheduling without removing tests or blocking unrelated merges. |
+| [fast-lane-unit-closure.md](fast-lane-unit-closure.md) | Why package changes reaching core unit tests need ready confirmation while independent review stays path-based. |
 | [ci-evidence.md](ci-evidence.md) | Permanent append-only CI measurements, monthly versioned records, pinned-issue delivery, daily/weekly cadence and job-scoped publication permissions. |
 | [tooling-test-root.md](tooling-test-root.md) | Why tests of `scripts/` and the workflows run from their own root only when the tooling changes, and why pruning a redundant test needs only a coverage justification outside security and containment. Supersedes the removal proof of test-health.md. |
 | [test-health.md](test-health.md) | Why existing tests are kept in shape by a recurring scripted audit that lands unreviewed per-package batches behind mechanical proof, with its ledger on a separate ref and a full-pass wrapper that adds only scale. |

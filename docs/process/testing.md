@@ -843,13 +843,14 @@ in the [CI and merge reference](../../.agents/skills/work-issue/references/ci-an
   native host, pinned browser, layout, capture and endurance proof runs on
   every main squash
   ([hybrid ruling](../decisions/ci-utility.md#hybrid-post-merge-heavy-proof)).
-  Agents keep focused local behavioral proof. A PR that touches none of
+  Agents keep focused local behavioral proof. An ordinary PR may take the
+  [fast lane](../decisions/fast-lane-unit-closure.md) when neither its diff
+  nor the unit tests affected by its changed package paths reach
   `packages/ui-react/`, `packages/ui-kit/`, `packages/ui-server/` or
-  `packages/core/` may instead take the
-  [fast lane](../decisions/ci-utility.md#fast-lane-outside-the-core-packages):
-  it skips ready-candidate confirmation and is proved by its `check:pr`
-  receipt and its squash's main run.
-- A PR that does touch one of those four packages needs a recorded
+  `packages/core/`. Root paths stay outside the closure calculation.
+  The fast lane skips ready confirmation and keeps exact-head CI and
+  contract gates, the `check:pr` receipt and the squash's main run.
+- A PR directly touching one of those four packages needs a recorded
   independent review before the merge workflow will merge it
   ([ruling](../decisions/ci-utility.md#recorded-independent-review-of-core-package-prs)).
   The reviewer is a fresh agent context or a human, given only the PR and its

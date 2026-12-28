@@ -335,7 +335,7 @@ squashes, the workflow checks, from the same code `integrate.ts` used:
   two-parent merge of `main`'s live tip (`update-branch` pinned to
   `expected_head_sha`), verifies the new commit's parents and tree, waits for
   fresh `contract.yml` and `ci.yml` runs (and requests ready confirmation
-  automatically for core-package PRs), and lands the verified refreshed head. A
+  automatically for full-lane PRs), and lands the verified refreshed head. A
   merge conflict, a moved head or a non-ordinary candidate refuses without
   writing — resolve locally, push and dispatch again for the new head.
 - **Red main.** While main is red in a fast category (or with an unknown
@@ -366,13 +366,13 @@ squashes, the workflow checks, from the same code `integrate.ts` used:
   `bun scripts/merge/integrate.ts lane --json`; product candidates and declared
   red-main fixes are never held
   ([proof-system lane](../../../../docs/decisions/ci-utility.md#lane-and-qualification-gates)).
-- **The hosted evidence.** A PR outside the core packages takes the
-  [fast lane](../../../../docs/decisions/ci-utility.md#fast-lane-outside-the-core-packages):
-  the newest exact-head CI run has no failed or cancelled job except `proof`,
-  and the newest contract run passed (`gh pr diff <pr> --name-only | bun
-  scripts/merge/fast-lane.ts` prints the lane). A core-package PR needs exact-head
-  ready confirmation. Add `-f confirm=true` to wait for the newest confirmation
-  of that head and base in the queue. After recording independent review,
+- **The hosted evidence.** Check the [lane](../../../../docs/decisions/fast-lane-unit-closure.md)
+  with `gh pr diff <pr> --name-only | bun scripts/merge/fast-lane.ts`.
+  On the fast lane the newest exact-head CI run has no failed or cancelled
+  job except `proof`, and the newest contract run passed. A direct core change
+  or a package change affecting core unit tests needs exact-head ready
+  confirmation. Add `-f confirm=true` to wait for the newest confirmation
+  of that head and base in the queue. After any required independent review,
   marking ready can start that proof before dispatch. The workflow requests it if absent or after a refresh. A
   body edit or a label change starts a fresh contract run; edit the body
   before pushing so one push does not start two racing contract runs (#3573).

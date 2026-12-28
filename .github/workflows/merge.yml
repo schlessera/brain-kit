@@ -28,7 +28,7 @@ on:
         required: true
         type: string
       confirm:
-        description: Request ready confirmation for a core-package PR and wait for it
+        description: Request ready confirmation for a full-lane PR and wait for it
         required: false
         type: boolean
         default: false

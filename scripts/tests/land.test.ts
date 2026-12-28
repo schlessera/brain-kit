@@ -1,5 +1,8 @@
 /** The server-side merge (#5259): every merge gate, writes only with the app token. */
 import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { emptyRedMain, openRed, type RedMainRecord } from "../red-main/red-main";
 import { fixProbeTitle, PROBE_RECEIPT } from "../red-main/red-main-expedite";
 import { receiptBlock, type CheckReceipt } from "../checks/check-receipt";
@@ -54,6 +57,7 @@ type Options = {
   env?: Record<string, string>;
   red?: boolean;
   core?: boolean;
+  diff?: { root: string; paths: string[]; checkout?: string };
   intermediate?: "only" | "before-confirmation";
   superseded?: { confirmation: "failure" | "cancelled"; cadence: "draft" | "feedback" };
   current?: "passed" | "running" | "failed" | "feedback" | "old-base" | "replaced" | "cancelled";
@@ -344,12 +348,17 @@ function fixture(options: Options = {}) {
       },
     }),
     store: () => ({
-      root: "/odysseus",
+      root: options.diff?.root ?? "/odysseus",
       read: snapshot,
       git(args: string[]) {
         if (args[0] === "remote") return URL;
-        if (args[0] === "diff")
-          return options.core ? "packages/core/src/raft.ts\nraft.md" : "raft.md";
+        if (args[0] === "rev-parse") return options.diff?.checkout ?? BASE;
+        if (args[0] === "diff") {
+          const paths =
+            options.diff?.paths ??
+            (options.core ? ["packages/core/src/raft.ts", "raft.md"] : ["raft.md"]);
+          return paths.join(args.includes("-z") ? "\0" : "\n");
+        }
         return "";
       },
     }),
@@ -540,6 +549,110 @@ test("a core-package candidate merges on its exact-head confirmation proof, neve
     "would request ready confirmation and wait for it",
   );
   expect(confirming.writes).toEqual([]);
+});
+
+// The complete diff of #5016 (248db5e5), before the maintenance worker moved to host-runtime.
+const maintenance = [
+  ".changeset/4301-maintenance-start-gate.md",
+  "packages/ui-sdk/src/server/maintenance-worker.ts",
+  "packages/ui-sdk/src/server/worker-launcher.ts",
+  "packages/ui-sdk/src/server/worker-status.ts",
+  "packages/ui-sdk/tests/maintenance-start-gate.test.ts",
+  "packages/ui-sdk/tests/maintenance-worker-kill-child.ts",
+];
+
+test("the lane CLI and server require confirmation for #5016 and cross-package test inputs (#5037)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-lane-"));
+  const write = (file: string, text: string) => {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), text);
+  };
+  try {
+    for (const dir of ["ui-sdk", "ui-server", "module-speaking"]) {
+      write(
+        `packages/${dir}/package.json`,
+        JSON.stringify({
+          name: dir,
+          dependencies: dir === "ui-server" ? { "ui-sdk": "*" } : {},
+        }),
+      );
+    }
+    write(maintenance[1]!, "export const deadline = 1;");
+    write(
+      "packages/ui-sdk/tests/helpers/deadline.ts",
+      'import { readFileSync } from "node:fs"; readFileSync(new URL("../../src/server/maintenance-worker.ts", import.meta.url));',
+    );
+    const helper = "packages/module-speaking/tests/helpers/voyage.ts";
+    const source = "packages/module-speaking/src/ship.ts";
+    write(source, "export const ship = 1;");
+    write(
+      helper,
+      'import { readFileSync } from "node:fs"; readFileSync(new URL("../../src/ship.ts", import.meta.url));',
+    );
+    write(
+      "packages/ui-server/tests/brain-client.test.ts",
+      `
+      import "../../ui-sdk/tests/helpers/deadline";
+      import "../../module-speaking/tests/helpers/voyage";
+      import(unknownInput);
+    `,
+    );
+    const isolated = "packages/module-speaking/src/index.ts";
+    write(isolated, "export const song = 1;");
+    write("packages/module-speaking/tests/ship.test.ts", 'import "../src/index";');
+    const roots = [
+      "scripts/ci-plan.ts",
+      "tests/raft.test.ts",
+      "experiments/raft.ts",
+      "website/index.ts",
+    ];
+    for (const [paths, lane] of [
+      [maintenance, "full"],
+      [[maintenance[1]!], "full"],
+      [[helper], "full"],
+      [[source], "full"],
+      [[isolated], "fast"],
+      [[...roots, isolated], "fast"],
+      [roots, "fast"],
+      [[...roots, helper], "full"],
+      [["packages/unknown/src/index.ts"], "full"],
+    ] as const) {
+      const label = paths.join(", ");
+      const result = Bun.spawnSync(
+        [process.execPath, join(import.meta.dir, "../merge/fast-lane.ts")],
+        {
+          cwd: root,
+          stdin: Buffer.from(paths.join("\n")),
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(JSON.parse(result.stdout.toString()), label).toEqual({
+        lane,
+        paths: paths.length,
+        corePaths: [],
+      });
+      const { io, outs, errs } = fixture({ diff: { root, paths: [...paths] } });
+      expect(await runLand(io), errs.join("\n")).toBe(0);
+      expect(JSON.parse(outs[0]!), label).toMatchObject({
+        lane,
+        proofRun: lane === "full" ? 21 : 17,
+      });
+    }
+    const stale = fixture({
+      diff: { root, paths: [isolated], checkout: OLD_BASE },
+      env: { DRY_RUN: "false", BRAIN_MERGE_TOKEN: "ghs_odysseus" },
+      proof: async () => {
+        throw new Error("NEEDS_CURRENT_GRAPH_OR_CONFIRMATION");
+      },
+    });
+    expect(await runLand(stale.io)).toBe(1);
+    expect(stale.errs.join(" ")).toContain("NEEDS_CURRENT_GRAPH_OR_CONFIRMATION");
+    expect(stale.writes).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 const confirmEnv = { DRY_RUN: "false", BRAIN_MERGE_TOKEN: "ghs_odysseus", CONFIRM: "true" };
