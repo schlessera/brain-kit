@@ -73,6 +73,20 @@ describe("one notice for the failed photos", () => {
     expect(failureNotice(failed("not-stored", 9, 11))!.retry).toBe(false);
   });
 
+  test("several photos the host refused were not stored, as the status line says", () => {
+    expect(failureNotice(failed("not-stored", 9, 11))).toMatchObject({
+      text: "2 photos weren't stored.",
+      retry: false,
+    });
+    expect(
+      failureNotice([...failed("not-stored", 9), ...failed("host-full", 11, 12)]),
+    ).toMatchObject({ text: "3 photos weren't stored.", retry: true });
+    // One notice for different failures keeps the approved words.
+    expect(failureNotice([...failed("not-stored", 9), ...failed("not-uploaded", 11)])!.text).toBe(
+      "2 photos didn't upload.",
+    );
+  });
+
   test("several photos that did not work ask to be taken again, without Retry", () => {
     const notice = failureNotice(failed("not-processed", 9, 11))!;
     expect(notice.text).toBe("2 photos didn't work. Take them again.");

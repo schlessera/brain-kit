@@ -98,24 +98,28 @@ export interface PhotoNoticeText {
   retry?: boolean;
 }
 
+/** What happened to several failed photos, when it is the same for all of them. */
+const SEVERAL: Record<PhotoFailureReason, string> = {
+  "not-uploaded": "didn't upload.",
+  "host-full": "weren't stored.",
+  "not-stored": "weren't stored.",
+  "not-processed": "didn't work. Take them again.",
+};
+
 /** One notice for every failed photo; null when none failed. */
 export function failureNotice(failures: readonly PhotoFailure[]): PhotoNoticeText | null {
   const first = failures[0];
   if (!first) return null;
-  if (failures.length > 1 && failures.every((f) => f.reason === "not-processed"))
+  if (failures.length > 1) {
+    const [same, other] = new Set(failures.map((f) => SEVERAL[f.reason]));
     return {
       icon: "stopped",
       tone: "red",
-      text: `${failures.length} photos didn't work. Take them again.`,
-    };
-  if (failures.length > 1)
-    return {
-      icon: "stopped",
-      tone: "red",
-      text: `${failures.length} photos didn't upload.`,
+      text: `${failures.length} photos ${other ? SEVERAL["not-uploaded"] : same}`,
       // A refused or unprocessed photo cannot be sent again.
       retry: failures.some((f) => f.reason === "not-uploaded" || f.reason === "host-full"),
     };
+  }
   const photo = `Photo ${first.number}`;
   switch (first.reason) {
     case "not-uploaded":
