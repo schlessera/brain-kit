@@ -1749,3 +1749,73 @@ test("letters without a decomposition match their usual ASCII spelling", async (
     });
   }
 }, 60_000);
+
+test("a refusal of search stops discovery like a refusal of AI input", async () => {
+  const { run, replies } = setup(true);
+  for (const signal of ["search=no", "/en/ search=no", "ai-input=yes, search=no"]) {
+    replies[robots] = { body: "User-agent: *\nContent-Signal: " + signal };
+    const result = await run("Ithaca");
+    expect(result.code, signal).toBe(1);
+    expect(result.stderr, signal).toContain("Content-Signal refuses");
+    expect(result.stdout, signal).toBe("");
+    expect(result.urls, signal).toEqual([robots]);
+  }
+  replies[robots] = { body: "User-agent: *\nContent-Signal: search=yes, ai-input=yes" };
+  replies[geocode] = { body: JSON.stringify([bounded]) };
+  const allowed = await run("Ithaca");
+  expect(allowed.code, allowed.stderr).toBe(0);
+});
+
+test("a cached geography map or index is not used once robots.txt refuses it", async () => {
+  const { run, replies } = setup();
+  const allowed = replies[robots];
+  const rules = [
+    ["Disallow: /en/5130/", /robots.txt disallows/],
+    ["Content-Signal: /en/5130/ search=no", /Content-Signal/],
+    ["Content-Signal: /en/5130/ ai-input=no", /Content-Signal/],
+    ["Disallow: /en/sitemap-index.xml", /robots.txt disallows/],
+  ] as const;
+  expect((await run("Ithaca")).code).toBe(0);
+  for (const [rule, error] of rules) {
+    replies[robots] = { body: "User-agent: *\n" + rule };
+    const refused = await run("Ithaca");
+    expect(refused.code, rule).toBe(1);
+    expect(refused.stderr, rule).toMatch(error);
+    expect(refused.stdout, rule).toBe("");
+    expect(refused.urls, rule).toEqual([robots]);
+    // The maps were cached all along. Only the rule stopped the run.
+    replies[robots] = allowed!;
+    expect((await run("Ithaca")).urls, rule).toEqual([robots, region, route(1), route(2)]);
+  }
+});
+
+test("an explicit one-way or round trip is reported and filtered, anything else is unknown", async () => {
+  const { run, replies } = setup();
+  const marks = [
+    [{ name: "Round trip", value: false }, "one_way"],
+    [{ name: "Round trip", value: "false" }, "one_way"],
+    [{ name: "One way", value: true }, "one_way"],
+    [{ name: "Round trip", value: true }, "loop"],
+    [{ name: "Round trip", value: "true" }, "loop"],
+    [{ name: "One way", value: false }, null],
+    [{ name: "Round trip", value: "unsure" }, null],
+  ] as const;
+  replies[region] = { body: marks.map((_, i) => link(route(i + 1))).join("") };
+  marks.forEach(([property], i) => {
+    replies[route(i + 1)] = {
+      body: ld({ "@type": "SportsActivityLocation", additionalProperty: [property] }),
+    };
+  });
+  const all = await run("Ithaca");
+  expect(all.code, all.stderr).toBe(0);
+  expect(all.discovery.candidates.map((c: { shape: unknown }) => c.shape)).toEqual(
+    marks.map(([, shape]) => shape),
+  );
+  for (const wanted of ["one_way", "loop"]) {
+    const result = await run("Ithaca", "--shape", wanted);
+    expect(result.discovery.status, wanted).toBe("ok");
+    expect(found(result.discovery), wanted).toEqual(
+      marks.flatMap(([, shape], i) => (shape === wanted ? [route(i + 1)] : [])),
+    );
+  }
+});
