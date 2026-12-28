@@ -141,8 +141,10 @@ Prefer the CLI/MCP. If reading directly:
 
 - The database is `<brain>/.brain-index/brain.db` (breaking in 0.44.0, #1668;
   it was `<brain>/brain.db` before). Its SQLite sidecars sit beside it in the
-  same directory, which holds nothing authoritative: `brain index --force`
-  regenerates all of it. A root-level `brain.db` is a stale copy from an
+  same directory. `brain index --force` regenerates the entire derived index.
+  Only [mechanical-edit acknowledgements](cli.md#mechanical-edit-checkpoints)
+  can lose operations since the last committed checkpoint if that directory
+  is erased. A root-level `brain.db` is a stale copy from an
   earlier release that nothing updates.
 
 - Check `index_metadata` first: `schema_version` (currently **18**),

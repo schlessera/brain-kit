@@ -1537,6 +1537,44 @@ hit or miss at every k, with `hit_at` null exactly for the `no-answer` class.
 
 <a id="brain-index-counters"></a>
 
+#### Mechanical-edit checkpoints
+
+`brain sync run --json` and the `run` of bare `brain sync --json` report
+`checkpoint: { operations: number, boundary: "none" | "local" | "remote" }`
+when checkpointing operations or reporting an export failure. The count
+covers the attempted snapshot, including merged operations. It excludes
+later local writes, which remain pending for the next sync. A failed
+capture can report zero. The boundary describes the entire snapshot.
+`none` means no verified commit of that snapshot, `local` a verified local
+commit, and `remote` a successful push or matching fetched main. The usual
+failure exit and reason apply. A failed export or commit leaves the previous
+checkpoint in place. A rejected push leaves the new commit local.
+
+The tracked file at the repository root is `.mtime-acknowledgements.json`.
+Version 1 is UTF-8 compact JSON followed by LF, with keys in the order shown.
+
+```ts
+{
+  version: 1,
+  operations: Array<{
+    id: string,        // UUID
+    path: string,      // exact repository-relative path
+    hash: string,      // lowercase SHA-256 of indexed content
+    kind: "accept" | "revoke",
+    observed: string[] // revocation IDs observed by this accept, empty on revoke
+  }>
+}
+```
+
+Only explicit operations are stored. Operations sort by ID and observed IDs
+are sorted and unique. Sync takes one consistent database snapshot, writes
+atomically, and unions committed records by ID across pulls and conflicts.
+Different payloads for one ID or unsupported data fail the checkpoint.
+Revocations remain indefinitely. An acceptance must cover every revocation
+for that exact path and hash. Neither clocks nor omission determine the
+outcome. Erasing the database can lose subsequent accepts and revocations.
+No document, permission or review state depends on this file.
+
 #### `brain index` counters
 
 Each counter describes this run, not the index as a whole, and they do not

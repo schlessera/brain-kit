@@ -12,6 +12,8 @@ import { resolve } from "path";
 import { migrateSidecarCaches } from "../indexer/caches.js";
 import { parseHistory, STATS_HISTORY_FILE } from "../stats-history.js";
 import { classifyPostSyncDirt, DERIVED_CACHES, workingTreeDirt } from "./assess.js";
+import { resolveCheckpoint, importPulledOperations } from "./mtime.js";
+import { MTIME_FILE } from "../mtime-checkpoint.js";
 import { git, isAncestor, unmergedPaths } from "./git.js";
 import {
   conclude,
@@ -339,7 +341,8 @@ function mergeOriginMain(root: string, strategy: "rebase" | "merge"): PullPass {
     unionDerivedCaches(root, mergedCaches, aside, new Set(cacheConflicts), status === "rebased");
     const historyMerged = mergeStatsHistory(root, conflicts);
     if (historyMerged) mergedCaches.push(STATS_HISTORY_FILE);
-    if (cacheConflicts.length > 0 || historyMerged) {
+    const checkpointMerged = resolveCheckpoint(root, conflicts);
+    if (cacheConflicts.length > 0 || historyMerged || checkpointMerged) {
       if (cacheConflicts.length > 0) {
         const added = git(root, ["add", "--", ...cacheConflicts]);
         if (added.code !== 0) {
@@ -352,7 +355,10 @@ function mergeOriginMain(root: string, strategy: "rebase" | "merge"): PullPass {
         }
       }
       conflicts = conflicts.filter(
-        (file) => !DERIVED_CACHES.has(file) && !(historyMerged && file === STATS_HISTORY_FILE),
+        (file) =>
+          !DERIVED_CACHES.has(file) &&
+          !(historyMerged && file === STATS_HISTORY_FILE) &&
+          !(checkpointMerged && file === MTIME_FILE),
       );
       if (conflicts.length === 0) {
         const done = conclude(root);
@@ -443,7 +449,10 @@ function pullOriginMain(
       }
     }
     if (mergeStatsHistory(root, pending.unmerged)) resolvedCaches.push(STATS_HISTORY_FILE);
-    const conflicts = pending.unmerged.filter((file) => !resolvedCaches.includes(file));
+    const checkpointMerged = resolveCheckpoint(root, pending.unmerged);
+    const conflicts = pending.unmerged.filter(
+      (file) => !resolvedCaches.includes(file) && !(checkpointMerged && file === MTIME_FILE),
+    );
     if (conflicts.length > 0) {
       rememberStash(root, pending);
       return {
@@ -524,7 +533,22 @@ export function pull(root: string, strategy: "rebase" | "merge" = "rebase"): Pul
   const localAhead = countCommits(root, "origin/main..HEAD");
   const remoteAhead = countCommits(root, "HEAD..origin/main");
   const before = git(root, ["rev-parse", "HEAD"]).stdout;
-  const { pass, concluded } = pullOriginMain(root, strategy);
+  let integrated;
+  try {
+    integrated = pullOriginMain(root, strategy);
+    if (INTEGRATED.has(integrated.pass.status)) importPulledOperations(root, before);
+  } catch (error) {
+    return {
+      status: "merge-failed",
+      localAhead,
+      remoteAhead,
+      conflicts: unmergedPaths(root),
+      mergedCaches: [],
+      concluded: null,
+      reason: (error as Error).message,
+    };
+  }
+  const { pass, concluded } = integrated;
   const { status, conflicts, mergedCaches, reason } = pass;
   moveIncomingLegacyCaches(root, before, status);
   return {

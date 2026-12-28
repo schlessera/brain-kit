@@ -1,0 +1,224 @@
+import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { chmodSync, existsSync, readFileSync, rmSync, symlinkSync, utimesSync } from "node:fs";
+import { join } from "node:path";
+import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
+import { openDatabase } from "../src/lib/db";
+import { silentEdits } from "../src/lib/hygiene";
+import { parseCheckpoint, unionOperations } from "../src/lib/mtime-checkpoint";
+import { readOperations } from "../src/lib/mtime-operations";
+import { runSync } from "../src/lib/sync/run";
+import { runCliInProcess } from "./cli-in-process-runner";
+import { withoutSigningForEach } from "./git-fixture";
+import {
+  brainWithRemote,
+  cleanupFixtures,
+  envFor,
+  FIELD_NOTE,
+  git,
+  judgeWith,
+  otherClone,
+  prePushHook,
+  syncJson,
+  write,
+  type Brain,
+} from "./sync-fixture";
+
+withoutSigningForEach();
+afterEach(cleanupFixtures);
+
+const file = ".mtime-acknowledgements.json";
+const other = "context/current-focus.md";
+
+function clone(brain: Brain, name: string) {
+  const root = otherClone(brain, name);
+  symlinkSync(join(brain.root, "node_modules"), join(root, "node_modules"));
+  return root;
+}
+
+async function cli(root: string, ...args: string[]) {
+  const result = await runCliInProcess(root, [...args, "--json"]);
+  expect(result.code, result.stderr).toBe(0);
+}
+
+async function index(root: string, date = "2026-07-12") {
+  const at = new Date(date + "T12:00:00Z");
+  for (const path of [FIELD_NOTE, other, "me/identity.md"]) utimesSync(join(root, path), at, at);
+  await cli(root, "index", "--force");
+}
+
+function state(root: string) {
+  const db = openDatabase(indexDbPath(root), { readonly: true });
+  try {
+    return { operations: readOperations(db), flagged: silentEdits(db).map((row) => row.path) };
+  } finally {
+    db.close();
+  }
+}
+
+async function sync(root: string) {
+  const run = await runSync(await envFor(root, judgeWith(null)));
+  expect(run.status, run.reason).toBe("complete");
+  return run;
+}
+
+test("sync commits a deterministic snapshot and leaves a concurrent acknowledgement pending", async () => {
+  const { root, remote } = brainWithRemote();
+  await index(root);
+  await cli(root, "accept-mtime", FIELD_NOTE);
+  expect(existsSync(join(root, file))).toBe(false);
+  const captured = state(root).operations;
+  const hook = ".git/hooks/pre-commit";
+  write(
+    root,
+    hook,
+    `#!/bin/sh
+set -e
+if [ -f ${file} ] && [ ! -f .git/accepted ]; then
+  touch .git/accepted
+  bun "${join(import.meta.dir, "../src/cli/brain.ts")}" accept-mtime ${other} --json
+fi
+`,
+  );
+  chmodSync(join(root, hook), 0o755);
+  const first = await syncJson(root, "run");
+  expect(first.code, first.stderr + JSON.stringify(first.body)).toBe(0);
+  expect(existsSync(join(root, file))).toBe(true);
+  expect(first.body.checkpoint).toEqual({ operations: 1, boundary: "remote" });
+  expect(JSON.parse(git(remote, "show", "main:" + file))).toEqual({
+    version: 1,
+    operations: captured,
+  });
+  const pending = state(root).operations;
+  expect(pending).toHaveLength(2);
+  expect((await sync(root)).checkpoint).toEqual({ operations: 2, boundary: "remote" });
+  const bytes = readFileSync(join(root, file), "utf8");
+  expect(JSON.parse(bytes).operations).toEqual(pending);
+  const before = git(root, "rev-parse", "HEAD");
+  await sync(root);
+  expect(readFileSync(join(root, file), "utf8")).toBe(bytes);
+  expect(git(root, "rev-parse", "HEAD")).toBe(before);
+});
+
+test("divergent replicas union by identity, keep concurrent revocations and reject stale replay", async () => {
+  const brain = brainWithRemote();
+  const west = brain.root;
+  const east = clone(brain, "east");
+  await index(west);
+  await index(east, "2026-07-11");
+  try {
+    setSystemTime(new Date("2026-07-12T23:00:00Z"));
+    expect(state(east).flagged).toContain("me/identity.md");
+    expect(state(west).flagged).toContain(other);
+    await cli(west, "accept-mtime", "me/identity.md");
+    await cli(west, "accept-mtime", FIELD_NOTE);
+    await sync(west);
+    const stale = readFileSync(join(west, file), "utf8");
+    setSystemTime(new Date("2026-07-12T01:00:00Z"));
+    await cli(east, "accept-mtime", other);
+    await cli(east, "accept-mtime", "--revoke", FIELD_NOTE);
+    const left = state(west).operations;
+    const right = state(east).operations;
+    const merged = await sync(east);
+    expect(merged.steps.pull[0].status).toBe("merged");
+    expect(merged.checkpoint).toEqual({ operations: 4, boundary: "remote" });
+    await sync(west);
+    expect(state(west).operations).toEqual(state(east).operations);
+    expect(state(east).flagged).not.toContain("me/identity.md");
+    expect(unionOperations(right, left, right)).toEqual(state(west).operations);
+    expect(unionOperations(left, right)).toEqual(state(west).operations);
+    expect(state(west).flagged).toContain(FIELD_NOTE);
+    expect(state(west).flagged).not.toContain(other);
+    expect(readFileSync(join(west, file), "utf8")).toBe(readFileSync(join(east, file), "utf8"));
+
+    // Replay a complete old snapshot, omitting both the tombstone and
+    // the unrelated acceptance. Even a clean fast-forward cannot erase them.
+    write(east, file, stale);
+    git(east, "commit", "-qam", "Replay the early voyage log");
+    git(east, "push", "-q");
+    await sync(west);
+    expect(JSON.parse(git(brain.remote, "show", "main:" + file)).operations).toHaveLength(4);
+    expect(state(west).flagged).toContain(FIELD_NOTE);
+    await cli(west, "accept-mtime", FIELD_NOTE);
+    await sync(west);
+    await sync(east);
+    expect(state(east).flagged).not.toContain(FIELD_NOTE);
+    expect(state(east).operations).toEqual(state(west).operations);
+    const db = openDatabase(indexDbPath(east));
+    try {
+      db.run("UPDATE documents SET content_hash=? WHERE path=?", ["f".repeat(64), FIELD_NOTE]);
+      expect(silentEdits(db).some((row) => row.path === FIELD_NOTE)).toBe(true);
+    } finally {
+      db.close();
+    }
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("checkpoint failures distinguish an uncommitted export from a rejected push and recover", async () => {
+  const { root, remote } = brainWithRemote();
+  await index(root);
+  await cli(root, "accept-mtime", FIELD_NOTE);
+  await sync(root);
+  const old = readFileSync(join(root, file), "utf8");
+  await cli(root, "accept-mtime", "--revoke", FIELD_NOTE);
+  const env = await envFor(root, judgeWith(null));
+
+  // The target cannot be safely replaced. Its previous bytes and the
+  // committed checkpoint remain intact.
+  rmSync(join(root, file));
+  write(root, ".git/saved", old);
+  symlinkSync(".git/saved", join(root, file));
+  const failed = await runSync(env);
+  expect(failed.status).toBe("failed");
+  expect(failed.checkpoint).toEqual({ boundary: "none", operations: 2 });
+  expect(failed.reason).toContain("regular file");
+  expect(readFileSync(join(root, file), "utf8")).toBe(old);
+  expect(git(root, "show", "HEAD:" + file)).toBe(old.trim());
+  expect(state(root).flagged).toContain(FIELD_NOTE);
+  rmSync(join(root, file));
+  git(root, "restore", file);
+
+  const hook = ".git/hooks/pre-commit";
+  write(root, hook, "#!/bin/sh\nexit 1\n");
+  chmodSync(join(root, hook), 0o755);
+  const refused = await runSync(env);
+  expect(refused.status).toBe("failed");
+  expect(refused.reason).toContain("Checkpoint commit failed");
+  expect(refused.checkpoint?.boundary).toBe("none");
+  expect(readFileSync(join(root, file), "utf8")).toBe(old);
+  expect(git(root, "status", "--porcelain", "--", file)).toBe("");
+  rmSync(join(root, hook));
+
+  prePushHook(root, "exit 1");
+  const rejected = await runSync(env);
+  expect(rejected.status).toBe("failed");
+  expect(rejected.checkpoint).toEqual({ boundary: "local", operations: 2 });
+  expect(git(remote, "show", "main:" + file)).toBe(old.trim());
+  expect(JSON.parse(git(root, "show", "HEAD:" + file)).operations).toEqual(state(root).operations);
+  git(root, "config", "--unset", "core.hooksPath");
+  expect((await sync(root)).checkpoint?.boundary).toBe("remote");
+  expect(git(remote, "show", "main:" + file)).toBe(git(root, "show", "HEAD:" + file));
+});
+
+test("unsupported versions and conflicting IDs cannot overwrite a good checkpoint", async () => {
+  const { root, remote } = brainWithRemote();
+  await index(root);
+  await cli(root, "accept-mtime", FIELD_NOTE);
+  await sync(root);
+  const bytes = git(root, "show", "HEAD:" + file);
+  const [op] = parseCheckpoint(bytes);
+  const env = await envFor(root, judgeWith(null));
+  for (const bad of [
+    { version: 2, operations: [] },
+    { version: 1, operations: [{ ...op, kind: "revoke" }] },
+  ]) {
+    write(root, file, JSON.stringify(bad));
+    const failed = await runSync(env);
+    expect(failed.status).toBe("failed");
+    expect(failed.reason).toContain(file);
+    expect(git(remote, "show", "main:" + file)).toBe(bytes);
+    expect(git(root, "show", "HEAD:" + file)).toBe(bytes);
+    expect(state(root).operations).toEqual([op]);
+  }
+});

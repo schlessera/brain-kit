@@ -17,13 +17,15 @@ rebuilt at any time:
 brain index --force   # rebuilds the derived index from the markdown
 ```
 
-Nothing is ever authoritative in `brain.db` that is not already in a file.
-Practical consequences:
+The [one recovery exception](decisions/mechanical-edit-checkpoints.md) covers
+acknowledgements of mechanical edits. Sync commits them to
+`.mtime-acknowledgements.json`. Deleting the database loses any later local
+acknowledgements or revocations. This affects silent-edit warnings only.
 
 - **Never write to `brain.db` directly.** Create or edit markdown (or call
   `brain add` / the MCP write tools) and let the indexer sync.
 - **Upgrades are re-indexes.** A new `@schlessera/brain` with a new schema does
-  not need a data migration — `brain index --force` regenerates everything.
+  not need a data migration — `brain index --force` regenerates the derived index.
   The same goes for the index's location: 0.44.0 moved it from a root-level
   `brain.db` into `.brain-index/`, and a brain upgrading rebuilds it there.
   `brain doctor --fix` deletes the old root-level files.

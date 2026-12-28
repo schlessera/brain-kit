@@ -18,6 +18,7 @@
 import { closeSync, existsSync, mkdirSync, openSync, readSync } from "fs";
 import { dirname, resolve } from "path";
 
+import { captureOperations, commitCheckpoint, type CheckpointReport } from "./mtime.js";
 import type { MediaPolicy } from "../media.js";
 import { syncMediaCounts } from "../media-review.js";
 import type { Taxonomy } from "../taxonomy.js";
@@ -448,6 +449,7 @@ interface PushEnvelope {
 type RunStatus = "complete" | "needs-judgment" | "failed";
 
 export interface RunEnvelope {
+  checkpoint?: CheckpointReport;
   status: RunStatus;
   /** Why the run stopped, when it did not complete. */
   reason?: string;
@@ -633,6 +635,14 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
     push: [],
     postSync: [],
   };
+  let snapshot: ReturnType<typeof captureOperations> = [];
+  const checkpoint: CheckpointReport = { operations: 0, boundary: "none" };
+  let exporting = false;
+  const persist = () => {
+    exporting = true;
+    snapshot = commitCheckpoint(root, snapshot, checkpoint, steps.pull.length > 0);
+    exporting = false;
+  };
   let lastAssess: AssessFixEnvelope | null = null;
   const unresolved: Unresolved[] = [];
   const timings: RunEnvelope["timings"] = {};
@@ -655,6 +665,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
     const media = syncMediaCounts(root, env.media, files, new Date());
     const envelope: RunEnvelope = {
       status,
+      ...(exporting || checkpoint.operations ? { checkpoint } : {}),
       ...(reason === undefined ? {} : { reason }),
       steps,
       leftovers: {
@@ -680,6 +691,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
 
   /** Assess, fix and commit the local work; why it failed, or null. */
   const commitLocal = async (): Promise<string | null> => {
+    persist();
     const assessed = await timed("assess", () => assessFix(env));
     lastAssess = assessed;
     steps.assess.push(assessed);
@@ -713,6 +725,10 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
     const settled = await timed("stash", () => reconcileStashes(root));
     steps.stash.push(settled);
     if (settled.failed.length > 0) return finish("failed", stashFailure(settled));
+    exporting = true;
+    snapshot = captureOperations(root);
+    checkpoint.operations = snapshot.length;
+    exporting = false;
     const pendingAtStart = pendingState(root);
     let commitAfterPull = false;
     if (pendingAtStart.kind === "none") {
@@ -801,6 +817,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
         const failed = await commitLocal();
         if (failed) return finish("failed", failed);
       }
+      persist();
       const blocked = unpushable(env);
       if ("error" in blocked) return finish("failed", blocked.error);
       if (blocked.unresolved.length > 0) {
@@ -812,7 +829,10 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
       }
       const pushed = await timed("push", () => pushMain(root));
       steps.push.push(pushed);
-      if (pushed.status !== "rejected") break;
+      if (pushed.status !== "rejected") {
+        if (checkpoint.operations) checkpoint.boundary = "remote";
+        break;
+      }
     }
 
     const post = await timed("postSync", () => env.postSync());
@@ -831,6 +851,9 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
       return finish("needs-judgment", "files with conflict markers were left uncommitted");
     return finish("complete");
   } catch (e) {
-    return finish("failed", `${running ?? "run"} threw: ${(e as Error)?.message ?? String(e)}`);
+    return finish(
+      "failed",
+      `${exporting ? "checkpoint" : (running ?? "run")} threw: ${(e as Error)?.message ?? String(e)}`,
+    );
   }
 }

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 
 /** Immutable. Only revocations need to be observed: an accept must cover
  * every tombstone for its exact identity, including those learned later. */
-interface MtimeOperation {
+export interface MtimeOperation {
   id: string;
   path: string;
   hash: string;
