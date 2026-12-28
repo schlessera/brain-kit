@@ -518,11 +518,15 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
     ...(!captures.length
       ? [{ field: "collisions", reason: "no collision capture in the window" }]
       : []),
-    {
-      field: "reservationDemand",
-      reason:
-        "reservation requests and reconfirmation reasons are not archived; acquisition is #4044",
-    },
+    ...(!throughput.mergeDemand ||
+    throughput.mergeDemand.some((m) => !m.requestedAt || !m.admittedAt || m.outcome === "unknown")
+      ? [
+          {
+            field: "mergeDemand",
+            reason: "missing dispatch, admission or outcome evidence stays unknown",
+          },
+        ]
+      : []),
   ];
   if (!red) unknowns.push({ field: "redMain", reason: "no red-main history in the archive" });
   if (!throughput.epochs || throughput.epochs.status !== "derived")
@@ -644,6 +648,7 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
           pairs: captures.flatMap((c) => c.pairs).length,
         }
       : null,
+    mergeDemand: throughput.mergeDemand,
     runnerSlotWait: wait,
     localContention: contention.length
       ? {
@@ -828,6 +833,15 @@ export function evidenceMarkdown(r: EvidenceReport): string {
     r.collisions
       ? `${r.collisions.captures} captures, ${r.collisions.partial} partial or failed, ${r.collisions.pairs} pair observations including repeats and unknowns.`
       : "Unknown. No captures in this window.",
+    "",
+    "## Merge demand",
+    "",
+    ...(r.mergeDemand
+      ? r.mergeDemand.map(
+          (m) =>
+            `- ${m.request} (${m.dryRun ? "dry run" : "merge"}, PR #${m.pr}) — ${m.outcome}, dispatch to admission ${m.waitSeconds === null ? "unknown" : m.waitSeconds + " s"}, confirmation reason ${m.confirmation ?? "unobserved"}.`,
+        )
+      : ["Unknown. No merge events observed."]),
     "",
     "## Runner-slot wait",
     "",

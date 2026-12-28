@@ -6,6 +6,7 @@ import {
   type CollisionCapture,
   type EscapeObservation,
 } from "./ci-observations";
+import { collectMergeEvents } from "./ci-merge-events";
 import { publishEvents } from "./ci-event-publish";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -1483,7 +1484,7 @@ if (import.meta.main) {
         throw new Error("Event repository differs from --repo");
       const event = validateWorkEvent({
         ...input,
-        version: 1,
+        version: input.version ?? 1,
         repository,
         id: input.id ?? crypto.randomUUID(),
         at: input.at ?? new Date().toISOString(),
@@ -1718,6 +1719,15 @@ if (import.meta.main) {
         await Bun.write(join(dir, RED_MAIN_ARCHIVE), JSON.stringify(redHistory, null, 2) + "\n");
       }
       const enrichmentErrors = await enrich(dir, api, repository, false, pulls);
+      if (observations && since) {
+        try {
+          collection.observationProblems.push(
+            ...(await collectMergeEvents(api, repository, dir, since, cutoff)),
+          );
+        } catch {
+          collection.observationProblems.push("merge workflow inventory unavailable");
+        }
+      }
       if (api.budget.stopped)
         errors.push({
           run: 0,

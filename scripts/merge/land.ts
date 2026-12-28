@@ -58,6 +58,7 @@ import { checkQualification as qualify, readLane as laneAt } from "../proof-syst
 import { gitResult } from "../lib/git";
 import { gh as runGh } from "../lib/gh";
 import type { API } from "../proof-api";
+import { mergeRecorder } from "../ci-merge-events";
 
 /** How long a `CONFIRM` run waits for the candidate confirmation it requested, inside the workflow's 105-minute limit. */
 const CONFIRM_WAIT_MS = 75 * 60_000;
@@ -212,12 +213,23 @@ async function fastLaneEvidence(
 
 /** Runs one server-side merge; resolves to the exit code: 0 merged or a passing dry run, 1 refused. */
 export async function runLand(io: LandIO): Promise<number> {
+  const recorder = mergeRecorder(io);
+  const code = await evaluateLand(io, recorder);
+  recorder.finish(code);
+  return code;
+}
+
+async function evaluateLand(
+  io: LandIO,
+  recorder: ReturnType<typeof mergeRecorder>,
+): Promise<number> {
   const gates: string[] = [],
     pass = (gate: string) => {
       gates.push(gate);
     };
   try {
     const request = landRequest(io.env);
+    recorder.admitted();
     if (!request.dryRun) {
       // A real merge runs only main's own gate code with the app's token.
       if (io.env.GITHUB_REF !== "refs/heads/main")
@@ -282,17 +294,21 @@ export async function runLand(io: LandIO): Promise<number> {
         ),
       );
     const initial = await ordinaryMainCandidate(ctx, request.pr);
-    if (initial.candidate.head !== request.head) {
-      throw new Error(
+    recorder.candidate(initial.candidate);
+    const movedHead = (message: string) => {
+      recorder.moved();
+      return new Error(message);
+    };
+    if (initial.candidate.head !== request.head)
+      throw movedHead(
         `PR #${request.pr} moved: its head is ${initial.candidate.head}, not the requested ${request.head}; dispatch again for the new head`,
       );
-    }
     let expectedHead = request.head;
     /** The candidate must still be the expected head on main's current tip. */
     const live = async (): Promise<Candidate> => {
       const current = await exactMainCandidate(ctx, request.pr);
       if (current.head !== expectedHead)
-        throw new Error(
+        throw movedHead(
           `PR #${request.pr} moved: its head is ${current.head}, not the requested ${expectedHead}; dispatch again for the new head`,
         );
       return current;
@@ -334,6 +350,7 @@ export async function runLand(io: LandIO): Promise<number> {
           recordedBase: initial.recordedBase,
           setHead: (head) => {
             expectedHead = head;
+            recorder.candidate({ ...desired, head });
           },
           cleanTree,
         },
@@ -390,6 +407,7 @@ export async function runLand(io: LandIO): Promise<number> {
       updatedFrom = desired.head;
       desired = await refreshStaleBase(io, ctx, desired, refreshTree);
       expectedHead = desired.head;
+      recorder.candidate(desired);
       refreshed = true;
       pass("refreshed PR branch cleanly onto main's tip");
       // Re-verify the clean merge kept both the review record and proof-system qualification valid.
@@ -419,7 +437,7 @@ export async function runLand(io: LandIO): Promise<number> {
       pass("would request ready confirmation and wait for it");
     } else {
       if (request.confirm || refreshed)
-        await requestConfirmation(io, api, desired, live, refreshed);
+        await requestConfirmation(io, api, recorder, desired, live, refreshed);
       const proof = await io.verifyIntegrationProof(store.root, repository, desired, api, (sha) => {
         store.git(["fetch", "origin", sha]);
       });
@@ -910,6 +928,7 @@ async function currentConfirmation(
   desired: Candidate,
   live: () => Promise<Candidate>,
   initial: { id: number; run_attempt: number; status: string },
+  mismatch: (reason: "base-advanced" | "head-changed") => void,
 ) {
   for (const start = io.now(); ; await io.sleep(PROOF_POLL_MS)) {
     const inventory = await api.json(
@@ -920,7 +939,20 @@ async function currentConfirmation(
       const lines = (await api.log(job.id))
         .split("\n")
         .filter((line) => line.includes("BRAIN_CANDIDATE_RECEIPT "));
-      return lines.length === 1 && !!candidateReceipt(lines[0]!, desired);
+      if (lines.length !== 1) return false;
+      if (candidateReceipt(lines[0]!, desired)) return true;
+      // The gate already parsed this receipt. Only explicit identities distinguish
+      // why a new confirmation is needed, never the prose of a refusal.
+      const prior = JSON.parse(lines[0]!.split("BRAIN_CANDIDATE_RECEIPT ")[1]!);
+      if (/^[a-f0-9]{40}$/.test(prior.head) && prior.head !== desired.head)
+        mismatch("head-changed");
+      else if (
+        prior.head === desired.head &&
+        /^[a-f0-9]{40}$/.test(prior.base) &&
+        prior.base !== desired.base
+      )
+        mismatch("base-advanced");
+      return false;
     }
     if (initial.status === "completed" || job?.conclusion === "skipped") return false;
     if (io.now() - start >= RUN_APPEAR_WAIT_MS)
@@ -937,10 +969,14 @@ async function currentConfirmation(
 async function requestConfirmation(
   io: LandIO,
   api: API,
+  recorder: ReturnType<typeof mergeRecorder>,
   desired: Candidate,
   live: () => Promise<Candidate>,
   newlyRefreshed = false,
 ) {
+  let reason: "head-changed" | "base-advanced" | "other" = newlyRefreshed
+    ? "base-advanced"
+    : "other";
   await waitForContract(io, api, desired, live, newlyRefreshed);
   const previous = await latestIntegrationRun(api, "ci.yml", desired);
   const repository = desired.repository.replace("https://github.com/", "");
@@ -949,12 +985,15 @@ async function requestConfirmation(
     !newlyRefreshed &&
     !draft &&
     previous &&
-    (await currentConfirmation(io, api, desired, live, previous));
+    (await currentConfirmation(io, api, desired, live, previous, (r) => {
+      reason = r;
+    }));
   if (!keep) {
     if (!sameCandidate(await live(), desired))
       throw new Error("Candidate changed before confirmation");
     if (!draft) await io.ghWrite("pr", "ready", String(desired.pr), "--repo", repository, "--undo");
     await io.ghWrite("pr", "ready", String(desired.pr), "--repo", repository);
+    recorder.confirmation(reason);
   }
   for (
     const started = io.now();

@@ -16,6 +16,11 @@ const opaque = (value: unknown) =>
 function screenPublishedEvent(value: unknown, repository: string): WorkEvent {
   const e = validateWorkEvent(value);
   if (e.repository !== repository) throw new Error("Event repository differs from --repo");
+  if (e.kind === "merge") {
+    if (scanText("event", JSON.stringify(e)).length)
+      throw new Error("Event refused by leakage screen");
+    return e;
+  }
   if (
     !["work-started", "work-finished", "wait-started", "wait-finished", "preempted"].includes(
       e.kind,

@@ -1129,3 +1129,56 @@ test("a stale-base expedited red-main fix refreshes cleanly, probes main and the
     lane: "expedited",
   });
 });
+
+test("the workflow records actual admission, reproof and outcome on one opaque request", async () => {
+  const env = {
+    DRY_RUN: "false",
+    BRAIN_MERGE_TOKEN: "ghs_odysseus",
+    GITHUB_REPOSITORY: REPO,
+    GITHUB_SHA: OLD_BASE,
+    GITHUB_RUN_ID: "33",
+    GITHUB_RUN_ATTEMPT: "1",
+  };
+  const { io, outs } = fixture({ recordedBase: OLD_BASE, core: true, refresh: "clean", env });
+  expect(await runLand(io)).toBe(0);
+  const events = outs
+    .filter((line) => line.startsWith("BRAIN_MERGE_EVENT "))
+    .map((line) => JSON.parse(line.slice("BRAIN_MERGE_EVENT ".length)));
+  expect(events.map((e) => e.merge.reason)).toEqual(["started", "base-advanced", "merged"]);
+  for (const event of events) {
+    expect(event.merge).toMatchObject({
+      request: "merge-33-1",
+      head: HEAD,
+      base: OLD_BASE,
+      dryRun: false,
+    });
+    expect(JSON.stringify(event)).not.toContain("ghs_");
+  }
+  expect(events[1].merge).toMatchObject({ candidateHead: REFRESHED, candidateBase: BASE });
+});
+
+test.each([
+  { current: "feedback" as const, reason: "other" },
+  { current: "old-base" as const, reason: "base-advanced" },
+  { current: "passed" as const, reason: "head-changed" },
+])("a new confirmation records the observed mismatch: %j", async ({ current, reason }) => {
+  const { io, outs } = fixture({
+    core: true,
+    current,
+    env: {
+      ...confirmEnv,
+      GITHUB_REPOSITORY: REPO,
+      GITHUB_SHA: BASE,
+      GITHUB_RUN_ID: "34",
+      GITHUB_RUN_ATTEMPT: "1",
+    },
+  });
+  if (reason === "head-changed") {
+    const gh = io.gh;
+    io.gh = async (...args) =>
+      (await gh(...args)).replace(`"head":"${HEAD}","base"`, `"head":"${REFRESHED}","base"`);
+  }
+  expect(await runLand(io)).toBe(0);
+  expect(outs.filter((s) => s.includes('"phase":"confirmation"'))).toHaveLength(1);
+  expect(outs.find((s) => s.includes('"phase":"confirmation"'))).toContain(`"reason":"${reason}"`);
+});

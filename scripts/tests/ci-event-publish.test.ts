@@ -195,3 +195,78 @@ test("unknown versions, duplicate IDs and oversized records fail before remote p
   await expect(publishEvents(one)).rejects.toThrow("size bounds");
   expect(git(remote, "for-each-ref", "--format=%(refname)")).toBe("");
 });
+
+test("merge requests join only their own observations, preserving refused, dry, interrupted and unobserved work across publication", async () => {
+  const { one } = setup();
+  const { collectMergeEvents, mergeRecorder, mergeDemand } = await import("../ci-merge-events");
+  const { GitArchiveStore, readArchive } = await import("../ci-archive");
+  const since = "2026-07-12T00:00:00Z",
+    until = "2026-07-13T00:00:00Z";
+  const events = new Map<number, string[]>();
+  const head = "a".repeat(40),
+    base = "b".repeat(40);
+  const runs = [1, 2, 3, 4, 5].map((id) => {
+    const dry = id === 4;
+    const lines: string[] = [];
+    const recorder = mergeRecorder({
+      env: {
+        GITHUB_REPOSITORY: repository,
+        PR: "7",
+        DRY_RUN: String(dry),
+        GITHUB_SHA: base,
+        HEAD_SHA: head,
+        GITHUB_RUN_ID: String(id),
+        GITHUB_RUN_ATTEMPT: "1",
+      },
+      now: () => Date.parse(since) + 30000,
+      out: (line) => lines.push(`${since} ${line}`),
+    });
+    recorder.admitted();
+    if (id === 1) recorder.confirmation("other");
+    if (id === 2) recorder.moved();
+    if (id !== 3) recorder.finish(id === 2 ? 1 : 0);
+    events.set(id, lines);
+    return {
+      id,
+      event: "workflow_dispatch",
+      path: ".github/workflows/merge.yml",
+      head_branch: "main",
+      head_sha: base,
+      run_attempt: 1,
+      created_at: since,
+      status: id === 5 ? "queued" : "completed",
+      display_title: (dry ? "Dry-run merge" : "Merge") + " of PR 7",
+    };
+  });
+  const api = {
+    async json(path: string) {
+      if (path.includes("merge.yml/runs")) return { total_count: runs.length, workflow_runs: runs };
+      const id = Number(path.split("/")[2]);
+      return { jobs: [{ id, name: "merge", run_id: id, run_attempt: 1 }] };
+    },
+    async log(id: number) {
+      return events.get(id)!.join("\n");
+    },
+  };
+  expect(await collectMergeEvents(api, repository, one.dir, since, until)).toEqual([]);
+  const result = await publishEvents(one);
+  expect(result.added).toBe(13);
+  expect(await collectMergeEvents(api, repository, one.dir, since, until)).toEqual([]);
+  expect(await publishEvents(one)).toEqual({ added: 0, existing: 13, head: result.head });
+  const { rows } = await readArchive(new GitArchiveStore(one.root), repository);
+  const observed = rows.event as import("../ci-throughput").WorkEvent[];
+  const demand = mergeDemand(observed, Date.parse(since), Date.parse(until))!;
+  expect(demand.map((r) => [r.outcome, r.waitSeconds])).toEqual([
+    ["merged", 30],
+    ["head-changed", 30],
+    ["unknown", 30],
+    ["would-merge", null],
+    ["unknown", null],
+  ]);
+  expect(demand[0]).toMatchObject({ head, base, confirmation: "other", request: "merge-1-1" });
+  expect(demand[4]!.admittedAt).toBeNull();
+  expect(mergeDemand([], 0, Infinity)).toBeNull();
+  const first = observed[0]!;
+  record(one.dir, { ...first, merge: { ...first.merge, reason: "arbitrary text" } });
+  await expect(publishEvents(one)).rejects.toThrow("Invalid merge event");
+});

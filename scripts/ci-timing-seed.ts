@@ -2,6 +2,7 @@
 import { lstat, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { validateMergeEvent } from "./ci-merge-events";
 import type { TimingClient } from "./ci-timing-api";
 
 export async function seedTimings(
@@ -65,7 +66,9 @@ export async function seedTimings(
         .trim()
         .split("\n")
         .filter((name) =>
-          /^(?:run-\d+-attempt-\d+|pull-\d+|coordinator-\d+-attempt-\d+)\.json$/.test(name),
+          /^(?:run-\d+-attempt-\d+|pull-\d+|coordinator-\d+-attempt-\d+|event-merge-[\w-]+)\.json$/.test(
+            name,
+          ),
         );
       if (!names.length || names.length > 20000 || new Set(names).size !== names.length)
         throw new Error("Empty or invalid normalized seed inventory");
@@ -76,6 +79,17 @@ export async function seedTimings(
         const path = join(extracted, name);
         if (!(await lstat(path)).isFile()) throw new Error("Seed contains a non-file observation");
         const value = await Bun.file(path).json();
+        if (name.startsWith("event-merge-")) {
+          const event = validateMergeEvent(value);
+          if (name !== `event-${event.id}.json` || event.repository !== repository)
+            throw new Error("Invalid merge event identity");
+          if (
+            Date.parse(event.at) >= Date.parse(since) &&
+            !(await Bun.file(join(dir, name)).exists())
+          )
+            await Bun.write(join(dir, name), JSON.stringify(event));
+          continue;
+        }
         if (
           !(name.startsWith("run-") ? [1, 2].includes(value.version) : value.version === 1) ||
           value.repository !== repository

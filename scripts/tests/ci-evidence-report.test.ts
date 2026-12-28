@@ -433,7 +433,7 @@ test("the weekly report's numbers match a manual recomputation of the same windo
   expect(r.coverage.unknowns.map((u) => u.field)).toEqual([
     "escapeClasses",
     "collisions",
-    "reservationDemand",
+    "mergeDemand",
     "reservation",
   ]);
   expect(r.gate.status).toBe("met");

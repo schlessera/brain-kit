@@ -14,7 +14,7 @@ unknown, never zero. A successful hourly workflow can contain partial data.
 ## Record kinds, schemas and retention
 
 The following names identify normalized kinds, independent of individual file
-IDs. Every versioned kind below has integer `version: 1`, except `run` and `summary`. Each
+IDs. Every versioned kind below has integer `version: 1`, except `run`, `event` and `summary`. Each
 is v1 or v2 ([runner-slot wait](ci-throughput.md#runner-slot-wait)). The durable
 layout is `YYYY-MM/run/DD.json` for new runs, by UTC `run.createdAt` day,
 and `YYYY-MM/<record-kind>.json` for other kinds on `refs/heads/brain-ci-metrics`, with
@@ -31,7 +31,7 @@ are refused; future schemas append rather than rewrite history.
 | `reservations` (`reservations.json`) v1 | `ReservationArchive`, ref/head plus leases keyed by lease ID and immutable source commits. | Hourly `--reservations` until the lease retired with #5259; archived only since. | Archived artifacts request 90 days. |
 | `red-main` (`red-main.json`) v1 | `RedMainArchive`, ref/head, incident opening run and flake observations with source commits. This is the normalized archive, distinct from the live coordination record with the same filename. | Hourly `--red-main`, history back to green before the window. | Coordination ref history has no configured TTL; artifacts request 90 days. |
 | `coordinator` (`coordinator-<run>-attempt-<n>.json`) v1 | `CoordinatorObservation`, repository/run/attempt, cancellation IDs or explicit unknown/problem. | Hourly only across red intervals; each archived attempt seeded forward. | Coordinator job logs share Actions retention (public cap 90 days); artifacts request 90 days. |
-| `event` (`event-<id>.json`) v1 | `WorkEvent`, immutable opaque event ID, repository, timestamp and kind; work/wait pairs or evidence-linked classifications/incidents/reverts/expedited fixes. | Explicit local `record`; automatic host-admission wait pairs. Explicit coordination publication. | Local ignored files have owner-controlled lifetime, no automatic hosted retention; published copies persist on the data ref. |
+| `event` (`event-<id>.json`) v1/v2 | `WorkEvent`, immutable opaque event ID, repository, timestamp and kind; work/wait pairs or evidence-linked classifications/incidents/reverts/expedited fixes. `MergeEvent` v2 carries merge observations. | Hourly merge collection. Explicit local `record`; automatic host-admission wait pairs. Explicit coordination publication. | Local ignored files have owner-controlled lifetime, no automatic hosted retention; published copies persist on the data ref. |
 | `collection` (`collection.json`, `collections/<id>/collection.json`) v1 | Collection ID, requested window, discovered attempts, errors, budget and seed observations. | Every collect invocation, including partial acquisition. | API responses transient; manifests in hourly artifacts request 90 days. |
 | `enrichment` (`enrichment.json`) v1 | `LifecycleAcquisition`, repository, timestamp, expected PRs and acquisition errors. | Every lifecycle enrichment. | API responses transient; artifacts request 90 days. |
 | `collision` (`collision-<id>.json`) v1 | `CollisionCapture`, collection ID and capture time, graph commit, PR head/base identities, pair kinds and acquisition problem. | Hourly `--observations`, at most 20 open PRs. | PR refs can disappear. Normalized artifacts request 90 days. |
@@ -40,7 +40,8 @@ are refused; future schemas append rather than rewrite history.
 | `summary` (`summary.json`) v1/v2 | `summarize` and report joins: derived timings, throughput, epochs, red-main and coverage sections. Markdown is a rendering, not another schema. | Local `report` and hourly collect. | Derived from retained inputs; artifacts request 90 days. |
 | `evidence report` (`digest.json`, `weekly.json`) v1 | `evidenceReport` (`scripts/ci-evidence-report.ts`): gate, throughput headline, epochs, red-main, families, runner wait, contention, activity and coverage for one window, read from the data ref. Markdown is a rendering. | Daily digest, weekly report on Mondays ([scheduled reports](ci-timings.md#scheduled-evidence-reports)). | Derived from the data ref; the `ci-evidence-report` artifact requests 90 days. |
 
-Schema anchors: (`CollisionCapture`, `scripts/ci-observations.ts`),
+Schema anchors: (`MergeEvent`, `scripts/ci-merge-events.ts`),
+(`CollisionCapture`, `scripts/ci-observations.ts`),
 (`EscapeObservation`, `scripts/ci-observations.ts`),
 (`TimingSnapshot`, `scripts/ci-timings.ts`),
 (`PullObservation`, `scripts/ci-throughput.ts`),
@@ -120,8 +121,8 @@ classifications, incident, revert or expedited-fix annotations.
 | Runner-slot wait | Job created → started, per workflow/category/event with median/p90/max/count and >5-minute share; Actions jobs API. Only observed execution with a valid interval contributes. | R v2 → S v2 `runnerSlotWait` (`runnerSlotWait`, `scripts/ci-timings.ts`) | collected, missing timestamps and legacy jobs unknown |
 | Collision snapshots | Each sample of open heads preserves repeated pairs. Missing objects, a truncated list or unavailable graph leave comparison coverage partial. | `collision` v1 → report `collisions` | collected hourly |
 | Escape classes | The published per-run ledgers distinguish bypassed-confirmation, selection-miss, harness-change, confirmed-then-flaked, inherited-red and unknown. A failure mechanism alone cannot establish one. | `escape` v1 → report `escapeClasses` | audited attempts only, other attribution unknown |
-| Reservation requests | Request → admission/refusal demand, including unsuccessful callers, beyond acquired leases. Live command outcomes are not an archived event stream; no raw retention guarantee. | No kind/version | gap #4044 |
-| Reconfirmation reasons | Distinguish base advance, head change and other reproof causes; current leases/ready times cannot establish them. No retained structured source. | No kind/version | gap #4044 |
+| Merge demand | Dispatch, observed admission and gate outcome by workflow run and attempt. Read-only dry runs are separate. Missing observations and earlier lease-era demand remain unknown. | `event` v2 → `mergeDemand` | hourly with `--observations` |
+| Reconfirmation reasons | A fresh confirmation records `base-advanced`, `head-changed` or `other`. Kept confirmations never count as requests for fresh proof. | `event` v2 → `mergeDemand` | hourly, subject to job log retention |
 | Coverage gaps | Missing attempts, incomplete snapshots, lifecycle errors, budget/seed stops, failed reservation/red-main scopes and unknown coordinator logs; `ci-timings.ts` acquisition/report joins. | collection + enrichment v1, R/L/M/C → S coverage/acquisition → report `coverage` (missing hours, expired sources, failed acquisitions, unknowns) | collected; collection recovery #3853 |
 
 ## Phase B gate and scheduled report

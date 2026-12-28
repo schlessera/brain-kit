@@ -43,7 +43,7 @@ export const ARCHIVE_VERSIONS: Record<ArchiveKind, readonly number[]> = {
   coordinator: [1],
   collision: [1],
   escape: [1],
-  event: [1],
+  event: [1, 2],
   collection: [1],
   enrichment: [1],
   reservations: [1],
@@ -291,6 +291,7 @@ export function parseMonthFile(
   for (const row of rows) {
     if (!ARCHIVE_VERSIONS[kind].includes(row?.version))
       throw new Error(`Unknown ${kind} version ${JSON.stringify(row?.version)} in ${path}`);
+    if (kind === "event" && row.version === 2) validateWorkEvent(row);
     if ((kind === "escape" || kind === "collision") && screenRecord(kind, row, repository))
       throw new Error(`Invalid ${kind} in ${path}`);
     if (row.repository !== repository)

@@ -189,6 +189,32 @@ the collection manifest. Publication dates do not date the underlying runs.
 The report joins by run and attempt, keeping unavailable evidence unknown.
 These records never supply failure classifications for the Phase B gate.
 
+## Merge queue observations
+
+`collect --observations` also reads a page of up to 100 merge dispatches,
+up to ten attempts per run and at most twelve job inventories and logs per
+invocation, within the same hourly budget. The collector reuses completed
+observations from the previous artifact. The collection manifest records
+truncation and acquisition failures. Only the main branch's merge job supplies
+structured log events. Neither free-form logs nor dispatcher identities are
+retained.
+
+`event` v2 uses `kind: merge` and groups immutable phase IDs by workflow run
+and attempt. The original request time comes from dispatch creation. A rerun
+has no separate known dispatch time. The first marker from `runLand`
+(`scripts/merge/land.ts`) observes admission after runner setup, so the elapsed
+time includes setup and runner delay. It cannot isolate queue wait. Dry runs
+are identified separately and contribute no real merge wait. An interrupted
+run can have a request and no admission, or an admission and no outcome.
+The `mergeDemand` report preserves these unknowns. Refusal describes the
+gate command's result, which alone cannot establish the state of a squash.
+
+The dispatch head input and workflow SHA stay paired across observations.
+A fresh confirmation also records its actual candidate head and base, with
+`base-advanced` for a refresh or an older base receipt, `head-changed` for
+a different head receipt and `other` when neither is established.
+No event authorizes a merge or establishes historical demand.
+
 ## Durable archive
 
 `.github/workflows/ci-evidence-archive.yml` runs daily at 02:17 UTC and on
@@ -449,7 +475,7 @@ measurement script prints JSON with `added`, `existing` and `head`; it is not
 the supported `brain --json` contract. Collection and report modes remain
 read-only. Publication grants no proof, selection or merge authority.
 
-The input directory holds `event-<id>.json` files from `record`. Each event
+The input directory holds `event-<id>.json` files from `record`. Each local worker event
 uses schema version 1, an immutable ID, repository and UTC ISO timestamp.
 Allowed kinds are `work-started`, `work-finished`, `wait-started`,
 `wait-finished` and `preempted`. Worker/task IDs are required; `orchestrator`
@@ -460,13 +486,17 @@ is `reservation`, `ci`, `review`, `conflict` or `other` and is required for wait
 boundaries. Preemption remains neither pass nor failure. Event emission is the
 orchestrator's responsibility; this command does not read the host ledger.
 
+The same explicit publisher accepts the bounded [merge observations](#merge-queue-observations)
+as version 2. A batch may mix the two versions. Only the closed merge schema
+is valid in version 2.
+
 Each invocation accepts at most 100 events, 8 KiB per file and 256 KiB total.
 For a larger backlog, select smaller input directories while retaining each
 original event's ID and bytes. Non-event files are ignored; selected symlinks,
 unknown versions, arbitrary fields, hostname/path-like IDs and personal-string
 leakage are refused before contacting the remote. Incident/classification
 annotations are outside this publisher's local-event schema: select a directory
-containing only work, wait and preemption events.
+containing only coordination and merge events.
 
 The publisher appends immutable `events/<id>.json` files to
 `refs/heads/brain-ci-metrics`, preserving the inspected tree's other files.

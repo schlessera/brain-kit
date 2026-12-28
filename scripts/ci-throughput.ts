@@ -1,4 +1,5 @@
 /** Descriptive integration outcomes, explicit assumptions, and coordination evidence. */
+import { validateMergeEvent, mergeDemand, type MergeFields } from "./ci-merge-events";
 import { seconds, stats, percentage } from "./ci-timing-stats";
 import type { TimingAPI, TimingSnapshot } from "./ci-timings";
 import type { LeaseObservation } from "./ci-coordination";
@@ -25,10 +26,12 @@ export interface PullObservation {
   mergedByApp?: boolean;
 }
 export interface WorkEvent {
-  version: 1;
+  version: 1 | 2;
+  merge?: MergeFields;
   id: string;
   repository: string;
   kind:
+    | "merge"
     | "work-started"
     | "work-finished"
     | "wait-started"
@@ -93,6 +96,7 @@ function green(s: TimingSnapshot): boolean {
 /** Only public operational references and opaque coordination IDs are retained. */
 export function validateWorkEvent(value: unknown): WorkEvent {
   const e = value as WorkEvent;
+  if (e?.version === 2 && e.kind === "merge") return validateMergeEvent(e);
   const allowed = new Set([
     "version",
     "id",
@@ -666,6 +670,7 @@ export function summarizeThroughput(
       incidentRate: null,
       note: "No incident records does not establish no incidents. Green-main discordance is not a diagnosed escaped defect; same-source recovery is not a diagnosed flaky test.",
     },
+    mergeDemand: mergeDemand(events, since, until),
     parallelism: {
       ciJobs: concurrency(jobIntervals, window),
       distinctPRVerification: concurrency([...byPR.values()].flatMap(mergeIntervals), window),
