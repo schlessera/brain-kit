@@ -403,6 +403,17 @@ export function offlineClaudeSandbox(scratch: string): string[] {
 }
 
 /**
+ * Further bwrap options for that sandbox: a /tmp of its own. It keeps host-wide
+ * /tmp state, such as the per-UID maintenance ledger that other test processes
+ * hold, out of the probe (#3019). The checkout and `scratch` stay where they
+ * are, because either may itself be below the /tmp this covers (#1931).
+ */
+export function privateTmp(scratch: string): string[] {
+  const checkout = resolve(import.meta.dir, "../..");
+  return ["--tmpfs", "/tmp", "--bind", checkout, checkout, "--bind", scratch, scratch];
+}
+
+/**
  * Runs a probe file with `bun`, passing it a scratch directory, inside a network
  * namespace with only loopback, and returns the JSON it wrote to
  * `<scratch>/requests.json`.

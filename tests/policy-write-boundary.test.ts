@@ -19,7 +19,7 @@ import {
 } from "node:fs";
 import { availableParallelism, release, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { offlineClaudeSandbox } from "./helpers/provider-history.ts";
+import { offlineClaudeSandbox, privateTmp } from "./helpers/provider-history.ts";
 
 const ROOT = join(import.meta.dir, "..");
 // Mirrors the fixture's constants; the fixture is a program, not a module.
@@ -74,16 +74,10 @@ async function probe(
     const root = mkdtempSync(join(tmpdir(), "policy-boundary-"));
     try {
       const hidden = hiddenPython(root);
-      // A private /tmp keeps host-wide /tmp state, such as the per-UID maintenance
-      // budget ledger other test processes on this host hold, out of the probe (#3019).
       const child = Bun.spawn(
         [
           ...offlineClaudeSandbox(root),
-          "--tmpfs",
-          "/tmp",
-          "--bind",
-          root,
-          root,
+          ...privateTmp(root),
           process.execPath,
           "--preload",
           join(ROOT, "scripts/test-network-child-preload.ts"),

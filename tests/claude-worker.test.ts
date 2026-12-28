@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, readFileSync, readdirSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { offlineClaudeSandbox } from "./helpers/provider-history.ts";
+import { offlineClaudeSandbox, privateTmp } from "./helpers/provider-history.ts";
 const ROOT = resolve(import.meta.dir, "..");
 const PREFETCH_WINDOW = Math.min(3, Math.max(2, Math.floor(availableParallelism() / 2)));
 
@@ -17,13 +17,7 @@ async function runProbe(scenario: string) {
     const child = Bun.spawn(
       [
         ...offlineClaudeSandbox(root),
-        // A private /tmp keeps the per-UID maintenance ledger that other test
-        // processes on this host hold out of the probe (#3019).
-        "--tmpfs",
-        "/tmp",
-        "--bind",
-        root,
-        root,
+        ...privateTmp(root),
         process.execPath,
         "--preload",
         join(ROOT, "scripts/test-network-child-preload.ts"),

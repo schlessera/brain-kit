@@ -8,11 +8,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { isolationGap } from "../scripts/claude-launch";
 import {
   offlineClaudeSandbox,
   offlineIsolation,
+  privateTmp,
   UNREACHABLE_MANAGED_SETTINGS,
 } from "./helpers/provider-history";
 
@@ -109,7 +110,36 @@ test("the sandbox a test lays around its own probe hides the managed settings of
   const root = scratch();
   expect(await gapBehind(offlineClaudeSandbox(root)), "NO_GAP_IN_THE_SANDBOX").toBeNull();
   expect(
-    await gapBehind([...offlineClaudeSandbox(root), "--tmpfs", "/tmp"]),
+    await gapBehind([...offlineClaudeSandbox(root), ...privateTmp(root)]),
     "FURTHER_MOUNTS_KEEP_IT_CLOSED",
   ).toBeNull();
+}, 60_000);
+
+test("a private /tmp hides the host's and keeps a checkout that is itself below /tmp", async () => {
+  const checkout = "/tmp/odysseus-checkout";
+  const inside = `import { readdirSync } from "node:fs";
+import { isolationGap } from ${JSON.stringify(`${checkout}/scripts/claude-launch.ts`)};
+console.log(JSON.stringify({ gap: isolationGap(), tmp: readdirSync("/tmp").sort() }));`;
+  const outside = `import { mkdirSync, writeFileSync } from "node:fs";
+import { offlineClaudeSandbox, privateTmp } from ${JSON.stringify(`${checkout}/tests/helpers/provider-history.ts`)};
+mkdirSync("/tmp/odysseus-scratch");
+writeFileSync("/tmp/held-by-penelope", "");
+const { exitCode } = Bun.spawnSync(
+  [...offlineClaudeSandbox("/tmp/odysseus-scratch"), ...privateTmp("/tmp/odysseus-scratch"), process.execPath, "--eval", ${JSON.stringify(inside)}],
+  { stdout: "inherit", stderr: "inherit" },
+);
+process.exit(exitCode);`;
+  const host = ["bwrap", "--unshare-net", "--bind", "/", "/", "--tmpfs", "/tmp"];
+  const moved = ["--bind", resolve(import.meta.dir, ".."), checkout, "--chdir", checkout];
+  const child = Bun.spawn(
+    [...host, ...moved, "--proc", "/proc", "--dev", "/dev", process.execPath, "--eval", outside],
+    { env: { PATH: process.env.PATH, LANG: "C.UTF-8" }, stdout: "pipe", stderr: "pipe" },
+  );
+  const [out, err, exit] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  expect(exit, `THE_PROBE_FINDS_ITS_CHECKOUT\n${err || out}`).toBe(0);
+  expect(JSON.parse(out)).toEqual({ gap: null, tmp: ["odysseus-checkout", "odysseus-scratch"] });
 }, 60_000);
