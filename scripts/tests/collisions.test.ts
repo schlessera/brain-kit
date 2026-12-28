@@ -331,7 +331,7 @@ test("clean no-install collection measures closures and leaves unwitnessed compa
     recursive: true,
     filter: (path) => !path.endsWith("/tests") && !path.includes("node_modules"),
   });
-  const capture = (open: OpenPr[]) => {
+  const capture = (open: OpenPr[], env: Record<string, string> = {}) => {
     const child = Bun.spawnSync(
       [
         process.execPath,
@@ -347,7 +347,7 @@ test("clean no-install collection measures closures and leaves unwitnessed compa
       {
         cwd: dir,
         stdin: Buffer.from(JSON.stringify({ root, open })),
-        env: { ...process.env, NODE_PATH: "" },
+        env: { ...process.env, NODE_PATH: "", ...env },
       },
     );
     expect(child.exitCode, child.stderr.toString()).toBe(0);
@@ -370,8 +370,37 @@ test("clean no-install collection measures closures and leaves unwitnessed compa
     comparison: "limited",
     pairs: [{ left: 101, right: 106, kind: "closure" }],
   });
-  const partial = capture([prs.rowers, prs.chart]);
-  expect(partial.problem).toBe("comparison");
-  expect(partial.pairs).toEqual([{ left: 101, right: 103, kind: "unknown" }]);
+  // This graph never proves two closures disjoint. That is its known limit, not
+  // a failed acquisition. The pair itself stays unknown.
+  const unwitnessed = capture([prs.rowers, prs.chart]);
+  expect(unwitnessed.pairs).toEqual([{ left: 101, right: 103, kind: "unknown" }]);
+  expect(unwitnessed, "EXPECTED_LIMIT_IS_NOT_A_FAILURE").toMatchObject({
+    comparison: "limited",
+    problem: null,
+  });
+  // A missing object, or a trial merge that cannot run, is a real failure on the same graph.
+  const absent = { ...prs.chart, head: "f".repeat(40) };
+  expect(capture([prs.rowers, absent]), "MISSING_OBJECT").toMatchObject({
+    comparison: "limited",
+    problem: "comparison",
+    pairs: [{ left: 101, right: 103, kind: "unknown" }],
+  });
+  const git = join(dirname(root), "git-without-merge");
+  mkdirSync(git);
+  writeFileSync(
+    join(git, "git"),
+    `#!/bin/sh\ncase " $* " in *" merge-tree "*) exit 128;; esac\nexec ${Bun.which("git")} "$@"\n`,
+    { mode: 0o755 },
+  );
+  expect(
+    capture([prs.rowers, prs.chart], { PATH: `${git}:${process.env.PATH}` }),
+    "FAILED_TRIAL_MERGE",
+  ).toMatchObject({ comparison: "limited", problem: "comparison" });
+  // The 20-PR sample limit never hides a failure inside the sample.
+  const many = Array.from({ length: 21 }, (_, i) => ({ ...prs.chart, number: 200 + i }));
+  expect(capture(many).problem).toBe("truncated");
+  expect(capture([{ ...absent, number: 199 }, ...many]).problem, "FAILURE_BEFORE_LIMIT").toBe(
+    "comparison",
+  );
   expect(state(root)).toEqual(before);
 });

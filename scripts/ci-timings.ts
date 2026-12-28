@@ -1399,6 +1399,8 @@ if (import.meta.main) {
         throw new Error("Invalid timing option");
       options.set(flag, args.shift()!);
     }
+    if (observations && mode !== "collect")
+      throw new Error("--observations applies to collect only");
     if (
       mode === "publish" &&
       (resources ||
@@ -1558,7 +1560,8 @@ if (import.meta.main) {
         requestedRun: options.get("--run") ?? null,
         expected: [] as { run: number; attempts: number }[],
         resourcesRequested: resources,
-        observationProblems: [] as string[],
+        // Absent unless requested, so an empty list means every observation was read.
+        ...(observations ? { observationProblems: [] as string[] } : {}),
         errors,
         requestBudget: api.budget,
         seed: null as Awaited<ReturnType<typeof seedTimings>> | null,
@@ -1588,11 +1591,11 @@ if (import.meta.main) {
       // before paged discovery or lifecycle enrichment can exhaust the budget.
       if (observations && since) {
         try {
-          collection.observationProblems.push(
+          collection.observationProblems!.push(
             ...(await collectMergeEvents(api, repository, dir, since, cutoff)),
           );
         } catch {
-          collection.observationProblems.push("merge workflow inventory unavailable");
+          collection.observationProblems!.push("merge workflow inventory unavailable");
         }
       }
       if (options.has("--run")) {

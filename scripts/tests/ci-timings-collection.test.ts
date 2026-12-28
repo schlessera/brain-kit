@@ -352,6 +352,34 @@ test("the retired --reservations collection is refused by name: the client-side 
   }
 });
 
+test.each(["publish", "archive", "report", "record", "enrich"])(
+  "%s refuses --observations, which only collect can honour",
+  (mode) => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-timing-options-"));
+    try {
+      const child = Bun.spawnSync(
+        [
+          process.execPath,
+          "scripts/ci-timings.ts",
+          mode,
+          "--repo",
+          repository,
+          "--observations",
+          ...(mode === "archive" ? [] : ["--out", join(dir, "out")]),
+        ],
+        { stdout: "pipe", stderr: "pipe", env: { ...process.env, PATH: dir }, timeout: 30000 },
+      );
+      expect(child.stderr.toString(), "NAMED_REFUSAL").toContain(
+        "--observations applies to collect only",
+      );
+      expect(child.exitCode).toBe(1);
+      expect(existsSync(join(dir, "out"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 test.each(["failure", "startup_failure"])(
   "collect records a verified empty %s attempt without failing acquisition",
   (conclusion) => {

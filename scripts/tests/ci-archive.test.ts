@@ -996,6 +996,7 @@ test("every acquisition problem the collectors report can be archived with its m
       return {
         id,
         created_at: at(0),
+        updated_at: at(0),
         html_url: `https://github.com/${DEFAULT_REPO}/issues/2934#issuecomment-${id}`,
         body,
       };

@@ -46,6 +46,8 @@ interface Collision {
   /** Workspaces in both affected closures. */
   workspaces: string[];
   reason?: string;
+  /** Unknown only because the limited graph cannot prove two known closures disjoint. */
+  unwitnessed?: true;
 }
 
 interface CollisionReport {
@@ -342,10 +344,9 @@ export async function collisions(options: CollisionOptions): Promise<CollisionRe
           found.push({ kind: "textual", prs, paths, categories: [], workspaces: [] });
           continue;
         }
-        const compared = compareClosures(
-          closure(a.number, changed.get(a.number)),
-          closure(b.number, changed.get(b.number)),
-        );
+        const left = closure(a.number, changed.get(a.number)),
+          right = closure(b.number, changed.get(b.number));
+        const compared = compareClosures(left, right);
         if (compared.status === "overlap")
           found.push({
             kind: "closure",
@@ -361,7 +362,9 @@ export async function collisions(options: CollisionOptions): Promise<CollisionRe
             paths: [],
             categories: [],
             workspaces: [],
-            reason: unknownReason(a.number, b.number),
+            ...(left && right
+              ? { reason: "No overlap witnessed by the limited graph", unwitnessed: true }
+              : { reason: unknownReason(a.number, b.number) }),
           });
       }
   }

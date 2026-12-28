@@ -31,6 +31,7 @@ import {
   type ReportInputs,
   type TimingSnapshot,
 } from "./ci-timings";
+import { currentAudits } from "./ci-observations";
 import { resolveRepository } from "./lib/gh";
 
 const EVIDENCE_REPORT_VERSION = 1;
@@ -128,6 +129,67 @@ function collectionHours(
     else if (!covered(complete, hour)) partialOnly.push(iso(hour));
   }
   return { expected, covered: expected - missing.length, missing, partialOnly };
+}
+
+/**
+ * What the collectors' hourly observations still lack. Each collection re-reads
+ * a two-day window, so one gap repeats in up to 48 manifests: it counts once, at
+ * its first observation in the window, and not at all once any archived evidence
+ * closes it. What closes it depends on what was lost.
+ */
+function observationFailures(
+  collections: any[],
+  events: WorkEvent[],
+  inWindow: (at: unknown) => boolean,
+) {
+  const first = new Map<string, any[]>();
+  for (const c of collections
+    .filter((c) => inWindow(c.collectedAt))
+    .sort((a, b) => Date.parse(a.collectedAt) - Date.parse(b.collectedAt)))
+    for (const reason of new Set<string>(c.observationProblems ?? []))
+      first.set(reason, [...(first.get(reason) ?? []), c]);
+  const observed = new Set(
+    events.flatMap((e) =>
+      e.kind === "merge" && !["requested", "inventory"].includes(e.merge!.phase)
+        ? [e.merge!.request]
+        : [],
+    ),
+  );
+  const unlisted = "merge workflow inventory unavailable";
+  const closed = (reason: string, lost: any[]) => {
+    // An attempt's own markers, or the inventory that proves it had none.
+    const request = /^(merge-\d+-\d+) evidence unavailable$/.exec(reason)?.[1];
+    if (request) return observed.has(request);
+    // Only a finished collection that asked for observations attests anything.
+    const healthy = collections.filter(
+      (c) =>
+        ["completed", "partial"].includes(c.status) &&
+        Array.isArray(c.observationProblems) &&
+        !c.observationProblems.includes(reason),
+    );
+    // Audits are read whole every time, so the newest read decides.
+    if (/escape audit/.test(reason))
+      return healthy.some((c) => Date.parse(c.collectedAt) > Date.parse(lost.at(-1)!.collectedAt));
+    // A dispatch listing covers only its own creation window.
+    const covered = mergeIntervals(
+      healthy
+        .filter(
+          (c) => stamp(c.since) && stamp(c.until) && !c.observationProblems.includes(unlisted),
+        )
+        .map((c) => ({ start: Date.parse(c.since), end: Date.parse(c.until) })),
+    );
+    return lost.every((c) =>
+      covered.some((i) => i.start <= Date.parse(c.since) && i.end >= Date.parse(c.until)),
+    );
+  };
+  return [...first]
+    .filter(([reason, lost]) => !closed(reason, lost))
+    .map(([reason, lost]) => ({
+      source: "observations",
+      at: lost[0]!.collectedAt as string,
+      reason,
+      expired: false,
+    }));
 }
 
 interface Loaded {
@@ -480,21 +542,18 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
   const pairs = captures.flatMap((capture) => capture.pairs);
   const byKind = { textual: 0, path: 0, closure: 0, unknown: 0 };
   for (const pair of pairs) byKind[pair.kind]++;
-  const partial = captures.filter(
-    (c) => c.problem || c.pairs.some((p) => p.kind === "unknown"),
-  ).length;
+  const partial = captures.filter((c) => c.problem).length;
+  // A sample cut at its fixed size is partial by design, not a failed acquisition.
   for (const c of captures)
-    if (c.problem)
+    if (c.problem && c.problem !== "truncated")
       failed.push({
         source: `collision capture ${c.id}`,
         at: c.at,
         reason: c.problem,
         expired: false,
       });
-  for (const c of collections.filter((c) => inWindow(c.collectedAt)))
-    for (const reason of c.observationProblems ?? [])
-      failed.push({ source: "observations", at: c.collectedAt, reason, expired: false });
-  const audited = op.escapes ?? [];
+  failed.push(...observationFailures(collections, op.events, inWindow));
+  const audited = currentAudits(op.escapes ?? []);
   const escapes = throughput.prs.flatMap((p) => {
     if (p.firstMainOutcome !== "failure" || !p.firstMain) return [];
     const { run, attempt } = p.firstMain;
@@ -521,7 +580,7 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
           },
         ]
       : []),
-    ...(!captures.length || partial
+    ...(!captures.length || partial || byKind.unknown
       ? [
           {
             field: "collisions",
@@ -533,7 +592,10 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
       : []),
     ...(!throughput.mergeDemand ||
     throughput.mergeDemand.some(
-      (m) => !m.requestedAt || !m.admittedAt || m.outcome === "unknown" || !m.candidateHead,
+      (m) =>
+        !m.requestedAt ||
+        (m.outcome !== "never-admitted" &&
+          (!m.admittedAt || m.outcome === "unknown" || !m.candidateHead)),
     )
       ? [
           {

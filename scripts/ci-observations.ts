@@ -68,13 +68,16 @@ export async function captureCollisions(
       right: c.prs[1]!.number,
       kind: c.kind,
     }));
+    // The hourly graph cannot prove closures disjoint and the sample stops at a
+    // fixed size. Those limits stay visible in the pairs and in `truncated`, and
+    // never stand in for, or hide, a comparison that failed.
     capture.problem =
-      list.length > limit
-        ? "truncated"
-        : result.graph.status === "unknown"
-          ? "graph"
-          : result.prs.some((p) => p.reason) || capture.pairs.some((p) => p.kind === "unknown")
-            ? "comparison"
+      result.graph.status === "unknown"
+        ? "graph"
+        : result.collisions.some((c) => c.kind === "unknown" && !c.unwitnessed)
+          ? "comparison"
+          : list.length > limit
+            ? "truncated"
             : null;
   } catch {
     /* Keep the failed stage, never raw git or API diagnostics. */
@@ -93,7 +96,10 @@ const classes = [
 export interface EscapeObservation {
   version: 1;
   repository: string;
+  /** The ledger comment's publication. */
   at: string;
+  /** The comment's last edit when this row was read. */
+  revised?: string;
   run: number;
   attempt: number;
   escape: (typeof classes)[number];
@@ -112,6 +118,7 @@ export function auditRows(
   comment: number,
   at: string,
   body: string,
+  revised?: string,
 ): EscapeObservation[] {
   const rows: EscapeObservation[] = [];
   const evidence = `https://github.com/${repository}/issues/2934#issuecomment-${comment}`;
@@ -136,6 +143,7 @@ export function auditRows(
       version: 1,
       repository,
       at,
+      ...(revised ? { revised } : {}),
       run: Number(main[1]),
       attempt: 1,
       escape: known ?? "unknown",
@@ -146,10 +154,32 @@ export function auditRows(
   return rows;
 }
 
+/** A maintainer can edit a ledger. Every revision stays archived, and only the
+ * newest one of each source describes an attempt. Rows of one revision that
+ * disagree are all returned, so a reader sees the conflict. */
+export function currentAudits(rows: EscapeObservation[]): EscapeObservation[] {
+  const key = (r: EscapeObservation) => `${r.run}/${r.attempt}/${r.evidence}`;
+  const revision = (r: EscapeObservation) => Date.parse(r.revised ?? r.at);
+  const newest = new Map<string, number>();
+  for (const r of rows) newest.set(key(r), Math.max(newest.get(key(r)) ?? -Infinity, revision(r)));
+  return rows.filter((r) => revision(r) === newest.get(key(r)));
+}
+
 export function validEscape(r: EscapeObservation) {
   return (
-    only(r, ["version", "repository", "at", "run", "attempt", "escape", "evidence", "unknown"]) &&
+    only(r, [
+      "version",
+      "repository",
+      "at",
+      "revised",
+      "run",
+      "attempt",
+      "escape",
+      "evidence",
+      "unknown",
+    ]) &&
     instant(r.at) &&
+    (r.revised === undefined || instant(r.revised)) &&
     positive(r.run) &&
     positive(r.attempt) &&
     classes.includes(r.escape) &&
@@ -241,6 +271,7 @@ export async function collectObservations(
           comment,
           new Date(source.created_at).toISOString(),
           source.body,
+          new Date(source.updated_at).toISOString(),
         );
         if (rows.length !== count || new Set(rows.map((r) => r.run)).size !== count)
           throw new Error("Audit incomplete");

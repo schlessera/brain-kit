@@ -8,6 +8,7 @@ const MARKER = "BRAIN_MERGE_EVENT ";
 const reasons = {
   requested: ["dispatch"],
   inventory: ["rerun"],
+  unadmitted: ["never-started"],
   admitted: ["started"],
   confirmation: ["base-advanced", "head-changed", "other", "unknown"],
   outcome: ["merged", "would-merge", "refused", "head-changed"],
@@ -31,6 +32,8 @@ export interface MergeEvent extends WorkEvent {
   merge: MergeFields;
   pr: number;
 }
+/** The workflow step that runs `scripts/merge/land.ts` and prints the markers. */
+const GATE_STEP = "Evaluate every merge gate, then squash-merge the exact head";
 const sha = (s: unknown): s is string => typeof s === "string" && /^[a-f0-9]{40}$/.test(s);
 const positive = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) > 0;
 const identity = (m: MergeFields) => `${m.request}-${m.phase}${m.head === null ? "-unknown" : ""}`;
@@ -59,7 +62,11 @@ export function validateMergeEvent(value: unknown): MergeEvent {
     (m.reason === "merged" && m.dryRun) ||
     (m.reason === "would-merge" && !m.dryRun) ||
     !sha(m.base) ||
-    !(sha(m.head) || (["requested", "inventory"].includes(m.phase) && m.head === null)) ||
+    !(
+      sha(m.head) ||
+      (["requested", "inventory", "unadmitted"].includes(m.phase) && m.head === null)
+    ) ||
+    (m.phase === "unadmitted" && (m.head !== null || m.candidateHead !== null)) ||
     (m.phase === "requested" && !m.request.endsWith("-1")) ||
     (m.phase === "inventory" &&
       (m.request.endsWith("-1") || m.head !== null || m.candidateHead !== null)) ||
@@ -159,6 +166,28 @@ export function mergeRecorder(io: {
   };
 }
 
+/** GitHub's own inventory proves that a finished attempt never reached the gate:
+ * it created no job, or its job ended with the gate step skipped. A missing
+ * marker, an unverified inventory or any other step state proves nothing. */
+function neverAdmitted(run: any, attempt: number, inventory: any) {
+  if (inventory.total_count === 0 && inventory.jobs.length === 0)
+    return (
+      attempt < run.run_attempt ||
+      ["cancelled", "failure", "startup_failure"].includes(run.conclusion)
+    );
+  const jobs = inventory.jobs.filter(
+    (j: any) => j.name === "merge" && j.run_id === run.id && j.run_attempt === attempt,
+  );
+  const steps = jobs[0]?.steps?.filter((s: any) => s.name === GATE_STEP) ?? [];
+  return (
+    jobs.length === 1 &&
+    jobs[0].status === "completed" &&
+    ["cancelled", "failure"].includes(jobs[0].conclusion) &&
+    steps.length === 1 &&
+    steps[0].conclusion === "skipped"
+  );
+}
+
 /** Keep the request even if no job ever ran. Dispatch creation is available
  * only for the first attempt. A rerun has its own identity, no invented start. */
 export async function collectMergeEvents(
@@ -197,7 +226,11 @@ export async function collectMergeEvents(
     for (let attempt = 1; attempt <= Math.min(run.run_attempt, 10); attempt++) {
       const request = `merge-${run.id}-${attempt}`;
       const file = (id: string) => join(dir, `event-${id}.json`);
-      if (await Bun.file(file(request + "-outcome")).exists()) continue;
+      if (
+        (await Bun.file(file(request + "-outcome")).exists()) ||
+        (await Bun.file(file(request + "-unadmitted-unknown")).exists())
+      )
+        continue;
       const observed: MergeEvent[] = [];
       // A branch dry run can run arbitrary branch code. Its metadata is useful,
       // but its log cannot attest to the default branch's merge implementation.
@@ -207,11 +240,12 @@ export async function collectMergeEvents(
           const jobs = await api.json(
             `actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100`,
           );
+          const never = neverAdmitted(run, attempt, jobs);
           const job = jobs.jobs.find(
             (j: any) => j.name === "merge" && j.run_id === run.id && j.run_attempt === attempt,
           );
-          if (!positive(job?.id)) throw new Error("no merge job");
-          const log = await api.log(job.id);
+          if (!never && !positive(job?.id)) throw new Error("no merge job");
+          const log = never ? "" : await api.log(job.id);
           for (const line of log.split(/\r?\n/)) {
             const match = /^(?:\S+Z )?BRAIN_MERGE_EVENT (\{.*\})$/.exec(line);
             if (!match) continue;
@@ -224,11 +258,26 @@ export async function collectMergeEvents(
               e.merge.base !== run.head_sha ||
               e.merge.phase === "requested" ||
               e.merge.phase === "inventory" ||
+              e.merge.phase === "unadmitted" ||
               observed.some((o) => o.merge.head !== e.merge.head || o.id === e.id)
             )
               throw new Error("contradictory observation");
             observed.push(e);
           }
+          // Anchored at workflow creation, like a rerun. Nothing dates the end.
+          if (never)
+            observed.push(
+              event(repository, pr, run.created_at, {
+                request,
+                phase: "unadmitted",
+                reason: "never-started",
+                dryRun,
+                head: null,
+                base: run.head_sha,
+                candidateHead: null,
+                candidateBase: null,
+              }),
+            );
           if (!observed.length) throw new Error("no observation");
         } catch {
           observed.length = 0;
@@ -343,16 +392,18 @@ export function mergeDemand(
       items.find((e) => e.merge.phase === phase);
     const requested = find("requested"),
       inventory = find("inventory"),
+      unadmitted = find("unadmitted"),
       admitted = find("admitted"),
       confirmation = find("confirmation"),
       outcome = find("outcome");
-    const first = requested ?? admitted ?? confirmation ?? outcome ?? inventory!;
+    const first = requested ?? admitted ?? confirmation ?? outcome ?? inventory ?? unadmitted!;
     const at = Date.parse(first.at);
     if (at < since || at >= until) continue;
     const head = items.find((e) => e.merge.head !== null)?.merge.head ?? null;
     const candidate = outcome?.merge ?? confirmation?.merge;
     const phases = [requested, admitted, confirmation, outcome].filter((e): e is MergeEvent => !!e);
     const conflict =
+      (unadmitted && (admitted || confirmation || outcome)) ||
       phases.some((e, i) => i > 0 && Date.parse(e.at) < Date.parse(phases[i - 1]!.at)) ||
       items.some(
         (e) =>
@@ -396,7 +447,11 @@ export function mergeDemand(
       confirmationAt: conflict ? null : (confirmation?.at ?? null),
       confirmation: reason,
       previousConfirmation,
-      outcome: conflict ? "unknown" : (outcome?.merge.reason ?? "unknown"),
+      outcome: conflict
+        ? "unknown"
+        : unadmitted
+          ? "never-admitted"
+          : (outcome?.merge.reason ?? "unknown"),
       finishedAt: conflict ? null : (outcome?.at ?? null),
     });
   }

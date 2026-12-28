@@ -183,7 +183,9 @@ dependencies the command uses the CI selection graph. On the clean hourly
 checkout, Bun scans relative imports from runnable tests and the collector
 shares CI's manifest dependency and reverse-owner walks. This limited graph
 can establish overlap. A comparison without a positive witness remains
-unknown because it may depend on indirect or package imports. It cannot
+unknown because it may depend on indirect or package imports. That known limit
+is not a capture problem. A missing object, a failed trial merge or an
+unavailable graph is, and takes precedence over `truncated`. The limited graph cannot
 change proof selection. The report counts textual, path, closure and unknown
 pairs separately, including repeats across capture IDs. Each collection ID
 identifies one snapshot, including failed acquisitions.
@@ -192,8 +194,12 @@ Two more reads on the project repository load the
 [49-attempt audit](https://github.com/schlessera/brain-kit/issues/2934#issuecomment-6574310830)
 and the [25-attempt extension](https://github.com/schlessera/brain-kit/issues/2934#issuecomment-8139903519).
 Both review first automatic main attempts. Each normalized row records the
-publication time and source comment. The filename and archive key distinguish
+publication time, the comment's last edit as `revised`, and the source comment.
+The filename and archive key distinguish
 audit sources for the same attempt. Repeated copies of one audit count once.
+After an edit, compaction appends the revised rows and keeps the earlier ones.
+`currentAudits` (`scripts/ci-observations.ts`) uses each source's newest revision.
+Different rows with the same edit time stay in conflict until the next edit.
 Disagreements and acquisition problems appear in the collection manifest.
 Publication dates do not date the underlying runs.
 The reader includes all escape partitions even when the audit was published
@@ -217,6 +223,10 @@ the bounded observations and seed, before run discovery and PR enrichment.
 This leaves room for the listing and up to 24 job and log calls even on a
 busy hour, subject to the same 200-request ceiling and 500-request reserve.
 The collector reuses completed observations from the previous artifact.
+A finished attempt with a verified empty job inventory, or whose job ended with
+the gate step skipped, gets one `unadmitted` row and is not read again. Its
+outcome is `never-admitted`, with no invented end time. A missing marker alone
+proves nothing and stays `evidence unavailable`.
 The collection manifest records truncation and acquisition failures.
 Only the main branch's merge job supplies structured log events. The
 collector discards free-form logs and dispatcher identities.
@@ -234,6 +244,9 @@ are identified separately and contribute no real merge wait. An interrupted
 run can have a request and no admission, or an admission and no outcome.
 The `mergeDemand` report preserves these unknowns. Refusal describes the
 gate command's result, which alone cannot establish the state of a squash.
+A head that an author's push changed gives `head-changed`, including a push
+during the branch refresh or just before the squash. A refresh that GitHub
+got wrong, a timeout or another failed write stays `refused`.
 
 The dispatch head input and workflow SHA stay paired as `head` and `base`.
 The separate `candidateHead` and `candidateBase` come from the outcome,
@@ -391,7 +404,7 @@ Each report has these sections, all computed from the archive for its window:
 | `redMain` | Red-main incidents open at any time in the window, with time to green, those still open at its end, and the ones first observed in it. |
 | `families` | The ten failing test families most often named by those incidents, the ten most-suspected flaky families with probe outcomes, first-main failed job categories and failure classifications. |
 | `escapeClasses` | First-main failures joined to the exact audited run and attempt. Missing, unsupported or conflicting attribution stays unknown. |
-| `collisions` | Captures, partial acquisitions and pair observations including repeats. No captures means unknown. |
+| `collisions` | Captures, partial captures and pair observations including repeats. Unknown pairs are listed under `coverage.unknowns`. No captures means unknown. |
 | `runnerSlotWait` | [Runner-slot wait](ci-throughput.md#runner-slot-wait) over the attempts created in the window. |
 | `localContention` | Published work, wait and preemption events in the window. The section is `null` without any events. The preemption count is `null` without a published preemption. |
 | `activity` | Run attempts and merges per UTC day. A day with a missing collection hour reports `null` counts and the observed numbers as `observedRunAttempts` and `observedMerges`. |
@@ -405,7 +418,12 @@ hour or failed acquisition more than 90 days old is also counted under
 `expiredSources`: GitHub no longer holds its raw source, so the gap is permanent.
 Failed acquisitions list partial collections, lifecycle errors, failed
 reservation and red-main histories, partial coordinator scopes and coordinator
-logs that could not say what they cancelled.
+logs that could not say what they cancelled. They also list failed collision
+captures, except `truncated`, and the collectors' observation problems.
+Each hour re-reads two days, so an observation problem counts once, at its
+first observation in the window. It is dropped once archived evidence closes
+the gap: evidence for that merge attempt, a later complete audit read, or
+healthy dispatch listings that together cover the lost window.
 
 **Phase B gate.** The gate is `met` only when all three conditions are met for
 the seven days before `--until`; otherwise it is `not met` and `failing` names

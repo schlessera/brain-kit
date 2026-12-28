@@ -116,7 +116,14 @@ const SPECS: Record<
   pull: { at: (r) => r.createdAt, key: (r) => String(r.number) },
   coordinator: { at: (r) => r.createdAt, key: (r) => `${r.run}/${r.attempt}` },
   collision: { at: (r) => r.at, key: (r) => r.id },
-  escape: { at: (r) => r.at, key: (r) => `${r.run}/${r.attempt}/${r.evidence}` },
+  // A revised ledger is a new observation, stored beside the earlier one. Edits
+  // share a one-second clock, so the class is part of a revision's identity.
+  escape: {
+    at: (r) => r.at,
+    key: (r) =>
+      `${r.run}/${r.attempt}/${r.evidence}` +
+      (r.revised === undefined ? "" : `/${r.revised}/${r.escape}/${r.unknown}`),
+  },
   event: { at: (r) => r.at, key: (r) => r.id },
   collection: { at: (r) => r.collectedAt, key: (r) => r.id, list: "expected" },
   enrichment: { at: (r) => r.collectedAt, key: (r) => digest(r) },

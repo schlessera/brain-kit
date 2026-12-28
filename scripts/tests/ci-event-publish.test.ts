@@ -398,6 +398,129 @@ test("merge inventory preserves unobserved reruns and joins later markers withou
   });
 });
 
+test("a merge that never reached its gate is recorded once from the job inventory, never from a missing marker", async () => {
+  const { one } = setup();
+  const { collectMergeEvents, mergeDemand } = await import("../ci-merge-events");
+  const { GitArchiveStore, readArchive } = await import("../ci-archive");
+  const start = "2026-07-12T10:00:00Z",
+    end = "2026-07-12T11:00:00Z";
+  const gate = "Evaluate every merge gate, then squash-merge the exact head";
+  const workflow = await Bun.file(
+    resolve(import.meta.dir, "../../.github/workflows/merge.yml"),
+  ).text();
+  expect(workflow, "GATE_STEP_IS_THE_WORKFLOWS").toContain(`      - name: ${gate}\n`);
+  const step = (name: string, conclusion: string | null) => ({ name, conclusion });
+  const job = (conclusion: string, steps: object[]) => ({
+    total_count: 1,
+    jobs: [{ name: "merge", status: "completed", conclusion, steps }],
+  });
+  // The first three are GitHub's answers for a merge cancelled in the queue, one
+  // cancelled in setup and one whose setup failed.
+  const cases: { conclusion: string; inventory: any; admitted: false | null; attempts?: number }[] =
+    [
+      { conclusion: "cancelled", inventory: { total_count: 0, jobs: [] }, admitted: false },
+      {
+        conclusion: "cancelled",
+        inventory: job("cancelled", [step("Set up job", "success"), step(gate, "skipped")]),
+        admitted: false,
+      },
+      {
+        conclusion: "failure",
+        inventory: job("failure", [step("Run setup", "failure"), step(gate, "skipped")]),
+        admitted: false,
+      },
+      // Nothing below proves that the gate never ran.
+      { conclusion: "cancelled", inventory: { jobs: [] }, admitted: null },
+      { conclusion: "cancelled", inventory: { total_count: 1, jobs: [] }, admitted: null },
+      { conclusion: "success", inventory: { total_count: 0, jobs: [] }, admitted: null },
+      { conclusion: "failure", inventory: job("failure", [step(gate, "failure")]), admitted: null },
+      {
+        conclusion: "failure",
+        inventory: job("failure", [step("Set up", "failure")]),
+        admitted: null,
+      },
+      { conclusion: "cancelled", inventory: job("cancelled", [step(gate, null)]), admitted: null },
+      { conclusion: "success", inventory: job("success", [step(gate, "skipped")]), admitted: null },
+      {
+        conclusion: "cancelled",
+        inventory: { total_count: 0, jobs: [] },
+        admitted: false,
+        attempts: 2,
+      },
+    ];
+  const runs = cases.map(({ conclusion, attempts }, i) => ({
+    id: i + 1,
+    event: "workflow_dispatch",
+    path: ".github/workflows/merge.yml",
+    head_branch: "main",
+    head_sha: "b".repeat(40),
+    run_attempt: attempts ?? 1,
+    created_at: start,
+    status: "completed",
+    conclusion,
+    display_title: "Merge of PR 7",
+  }));
+  let reads: string[] = [];
+  const api = {
+    async json(path: string) {
+      if (path.includes("merge.yml/runs")) return { total_count: runs.length, workflow_runs: runs };
+      reads.push(path);
+      const [id, attempt] = /runs\/(\d+)\/attempts\/(\d+)/.exec(path)!.slice(1).map(Number);
+      const { inventory } = cases[id! - 1]!;
+      return {
+        ...inventory,
+        jobs: inventory.jobs.map((j: object) => ({
+          id: id! * 10,
+          run_id: id,
+          run_attempt: attempt,
+          ...j,
+        })),
+      };
+    },
+    async log() {
+      return "setup output without a marker";
+    },
+  };
+  const lost = cases.flatMap(({ admitted }, i) =>
+    admitted === null ? [`merge-${i + 1}-1 evidence unavailable`] : [],
+  );
+  const collect = () => collectMergeEvents(api, repository, one.dir, start, end);
+  expect(await collect(), "VERIFIED_ABSENCE_IS_NOT_A_FAILURE").toEqual(lost);
+  reads = [];
+  expect(await collect()).toEqual(lost);
+  expect(reads, "NOT_READ_AGAIN").toHaveLength(lost.length);
+  await publishEvents(one);
+  const { rows } = await readArchive(new GitArchiveStore(one.root), repository);
+  const events = rows.event as import("../ci-throughput").WorkEvent[];
+  const demand = mergeDemand(events, Date.parse(start), Date.parse(end))!;
+  for (const [i, { admitted, attempts }] of cases.entries())
+    for (let attempt = 1; attempt <= (attempts ?? 1); attempt++)
+      expect(
+        demand.find((r) => r.request === `merge-${i + 1}-${attempt}`),
+        `case ${i + 1}`,
+      ).toMatchObject({
+        outcome: admitted === false ? "never-admitted" : "unknown",
+        requestedAt: attempt === 1 ? start : null,
+        admittedAt: null,
+        waitSeconds: null,
+        confirmation: null,
+        head: null,
+        candidateHead: null,
+        finishedAt: null,
+      });
+  // A marker for the same attempt contradicts the inventory: neither is chosen.
+  const { merged } = await outcomes();
+  const contradiction = {
+    ...merged,
+    id: "merge-1-1-outcome",
+    merge: { ...merged.merge, request: "merge-1-1" },
+  };
+  expect(mergeDemand([...events, contradiction], 0, Infinity)![0]).toMatchObject({
+    request: "merge-1-1",
+    outcome: "unknown",
+  });
+});
+
 /** One merge outcome, and the same record with every property written in reverse order. */
 async function outcomes() {
   const { mergeRecorder } = await import("../ci-merge-events");

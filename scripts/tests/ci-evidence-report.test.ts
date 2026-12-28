@@ -923,6 +923,7 @@ test("two valid escape ledgers preserve contradictory evidence for the same atte
       return {
         id,
         created_at: UNTIL,
+        updated_at: UNTIL,
         html_url: `https://github.com/${DEFAULT_REPO}/issues/2934#issuecomment-${id}`,
         body,
       };
@@ -1008,4 +1009,219 @@ test("weekly reports count published preemptions once in their window, never as 
   expect(absent.localContention!.preemptions).toBeNull();
   expect(absent.detail!.throughput.parallelism.preemptions).toBeNull();
   expect(evidenceMarkdown(absent)).toContain("Published preemptions unknown");
+});
+
+test("a comparison limit stays unknown without failing coverage, and a real capture failure is still one failure", () => {
+  const data = inputs(world());
+  const capture = {
+    version: 1 as const,
+    repository,
+    at: "2026-07-12T10:00:00Z",
+    id: "hour1",
+    graph: sha(10),
+    comparison: "limited" as const,
+    heads: [41, 42].map((number) => ({ number, head: sha(number), base: sha(10) })),
+    pairs: [{ left: 41, right: 42, kind: "unknown" as const }],
+    problem: null,
+  };
+  const weekly = () => evidenceReport(data, { cadence: "weekly", until: UNTIL, now: NOW });
+  const before = weekly().coverage;
+  data.operational.captures = [
+    capture,
+    { ...capture, id: "hour2" },
+    { ...capture, id: "hour3", problem: "truncated" },
+  ];
+  const limited = weekly();
+  expect(limited.coverage.failedAcquisitions, "LIMIT_IS_NOT_A_FAILURE").toEqual(
+    before.failedAcquisitions,
+  );
+  expect(limited.coverage.complete).toBe(before.complete);
+  expect(limited.collisions).toMatchObject({ captures: 3, partial: 1, byKind: { unknown: 3 } });
+  expect(limited.coverage.unknowns).toContainEqual({
+    field: "collisions",
+    reason: "1 partial or failed captures, 3 unknown comparisons",
+  });
+  data.operational.captures.push(
+    { ...capture, id: "hour4", problem: "graph" as never },
+    { ...capture, id: "hour5", problem: "comparison" as never },
+  );
+  expect(
+    weekly()
+      .coverage.failedAcquisitions.filter((f) => f.source.startsWith("collision"))
+      .map((f) => [f.source, f.reason]),
+  ).toEqual([
+    ["collision capture hour4", "graph"],
+    ["collision capture hour5", "comparison"],
+  ]);
+});
+
+test("one acquisition gap is one failure however many hours repeat it, and none once later evidence closes it", async () => {
+  const { validateMergeEvent } = await import("../ci-merge-events");
+  const data = inputs(world());
+  const weekly = () => evidenceReport(data, { cadence: "weekly", until: UNTIL, now: NOW });
+  const before = weekly();
+  expect(before.coverage.failedAcquisitions).toEqual([]);
+  // Hourly collections, each re-reading a two-day window.
+  const end = ms("2026-07-12T00:00:00Z");
+  const hourly = (hour: number, observationProblems: string[] | undefined) => ({
+    ...collection(
+      `hour-${hour}`,
+      iso(end + hour * 3600000 - 2 * DAY),
+      iso(end + hour * 3600000),
+      [],
+    ),
+    collectedAt: iso(end + hour * 3600000),
+    observationProblems,
+  });
+  const failures = (rows: object[], events: object[] = []) => {
+    const saved = [data.collections, data.operational.events] as const;
+    data.collections = [...saved[0], ...rows];
+    data.operational.events = [...saved[1], ...events] as typeof data.operational.events;
+    const { failedAcquisitions } = weekly().coverage;
+    [data.collections, data.operational.events] = saved;
+    return failedAcquisitions.map((f) => [f.at, f.reason]);
+  };
+  const lost = "merge-601-1 evidence unavailable";
+  const repeated = Array.from({ length: 10 }, (_, hour) => hourly(hour, [lost]));
+  expect(failures(repeated.toReversed()), "ONE_GAP_ONCE").toEqual([[iso(end), lost]]);
+  expect(failures([...repeated, hourly(11, ["merge-602-1 evidence unavailable"])])).toHaveLength(2);
+
+  // A deferred or transient log read closes when any attempt evidence is archived.
+  const event = (request: string, phase: string, reason: string) => {
+    const none = phase === "requested" || phase === "unadmitted";
+    return validateMergeEvent({
+      version: 2,
+      id: `${request}-${phase}${none ? "-unknown" : ""}`,
+      repository,
+      kind: "merge",
+      at: iso(end),
+      pr: 45,
+      merge: {
+        request,
+        phase,
+        reason,
+        dryRun: false,
+        head: none ? null : sha(1),
+        base: sha(2),
+        candidateHead: null,
+        candidateBase: null,
+      },
+    });
+  };
+  const requested = event("merge-601-1", "requested", "dispatch");
+  expect(failures(repeated, [requested]), "REQUEST_IS_NOT_RECOVERY").toHaveLength(1);
+  expect(
+    failures(repeated, [requested, event("merge-601-1", "outcome", "refused")]),
+    "ATTEMPT_RECOVERED",
+  ).toEqual([]);
+  expect(failures(repeated, [event("merge-602-1", "outcome", "refused")])).toHaveLength(1);
+
+  // Both audits are re-read whole, so a later clean observation closes the gap.
+  const audit = "escape audit 8139903519 unavailable or incomplete";
+  expect(failures([hourly(1, [audit]), hourly(2, [audit])])).toHaveLength(1);
+  expect(failures([hourly(1, [audit]), hourly(2, [])]), "AUDIT_RECOVERED").toEqual([]);
+  expect(failures([hourly(1, []), hourly(2, [audit])]), "EARLIER_IS_NOT_RECOVERY").toHaveLength(1);
+  expect(
+    failures([hourly(1, [audit]), hourly(2, undefined)]),
+    "UNOBSERVED_IS_NOT_RECOVERY",
+  ).toHaveLength(1);
+  expect(
+    failures([hourly(1, [audit]), { ...hourly(2, []), status: "collecting" }]).map((f) => f[1]),
+    "INTERRUPTED_IS_NOT_RECOVERY",
+  ).toEqual(["status collecting", audit]);
+
+  // A lost dispatch listing closes only when healthy listings cover its whole window.
+  const inventory = "merge workflow inventory unavailable";
+  expect(failures([hourly(1, [inventory]), hourly(2, [])]), "UNCOVERED_HOUR").toHaveLength(1);
+  expect(
+    failures([hourly(0, []), hourly(1, [inventory]), hourly(2, [])]),
+    "LISTING_RECOVERED",
+  ).toEqual([]);
+  expect(
+    failures([hourly(0, []), hourly(1, ["partial merge inventory"]), hourly(2, [inventory])]),
+  ).toHaveLength(2);
+});
+
+test("an audited class revised in place is appended and supersedes the old one in later reports", async () => {
+  const { collectObservations } = await import("../ci-observations");
+  const { directoryBatch } = await import("../ci-archive");
+  const { DEFAULT_REPO } = await import("../lib/gh");
+  const base = mkdtempSync(join(tmpdir(), "ithaca-revision-"));
+  dirs.push(base);
+  let label = "unknown",
+    updated = "2026-07-10T10:00:00Z";
+  const api = {
+    async json(path: string) {
+      if (path.startsWith("pulls?")) return [];
+      const id = Number(path.split("/").at(-1));
+      const old = id === 6574310830;
+      const body = Array.from({ length: old ? 49 : 25 }, (_, i) => {
+        const run = i === 0 && old ? 452 : (old ? 1000 : 2000) + i;
+        return `#45 [${run}](https://github.com/${DEFAULT_REPO}/actions/runs/${run}) | no | no | yes | ledger | ${run === 452 ? label : "inherited-red"}`;
+      }).join("\n");
+      return {
+        id,
+        created_at: "2026-07-10T10:00:00Z",
+        updated_at: old ? updated : "2026-07-10T10:00:00Z",
+        html_url: `https://github.com/${DEFAULT_REPO}/issues/2934#issuecomment-${id}`,
+        body,
+      };
+    },
+    async log() {
+      throw new Error("no log requests");
+    },
+  };
+  const { clone } = await archived(world());
+  const store = new GitArchiveStore(clone);
+  let hour = 0;
+  /** One hourly collection and its daily compaction. */
+  const cycle = async () => {
+    const dir = join(base, String(hour++));
+    mkdirSync(dir);
+    expect(await collectObservations(api, DEFAULT_REPO, dir, `hour${hour}`)).toEqual([]);
+    const batch = await directoryBatch(dir, DEFAULT_REPO);
+    expect(batch.refused).toEqual([]);
+    const records = batch.records
+      .filter(({ kind }) => kind === "escape")
+      .map(({ kind, row }) => ({
+        kind,
+        row: { ...row, repository, evidence: row.evidence.replace(DEFAULT_REPO, repository) },
+      }));
+    return publishBatch(store, repository, { records, refused: [], sources: [] });
+  };
+  const read = async () => {
+    const loaded = await archiveInputs("origin", repository, archiveSince(UNTIL), UNTIL, clone);
+    return {
+      rows: loaded.operational.escapes!.filter((e) => e.run === 452),
+      classes: evidenceReport(loaded, { cadence: "weekly", until: UNTIL, now: NOW }).escapeClasses!,
+    };
+  };
+  expect((await cycle()).refused).toEqual([]);
+  const first = await read();
+  expect(first.classes).toMatchObject([{ run: 452, escape: "unknown" }]);
+  expect((await cycle()).committed, "UNCHANGED_LEDGER").toBe(false);
+
+  label = "selection-miss";
+  updated = "2026-07-11T10:00:00Z";
+  for (const day of [1, 2]) {
+    const compacted = await cycle();
+    expect(compacted.refused, `REVISION_IS_ARCHIVED_${day}`).toEqual([]);
+    expect(compacted.committed).toBe(day === 1);
+  }
+  const revised = await read();
+  expect(revised.rows, "FIRST_OBSERVATION_IS_KEPT").toHaveLength(2);
+  expect(revised.rows).toContainEqual(first.rows[0]!);
+  expect(revised.classes, "NEWEST_REVISION_DECIDES").toMatchObject([
+    { run: 452, escape: "selection-miss", unknown: null },
+  ]);
+
+  // Two edits inside one second cannot be ordered: both are kept and neither is chosen.
+  label = "harness-change";
+  expect((await cycle()).refused).toEqual([]);
+  expect((await read()).classes).toMatchObject([
+    { escape: "unknown", unknown: "conflicting audits" },
+  ]);
+  updated = "2026-07-11T10:00:01Z";
+  expect((await cycle()).refused).toEqual([]);
+  expect((await read()).classes).toMatchObject([{ escape: "harness-change" }]);
 });
