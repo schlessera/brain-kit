@@ -34,18 +34,33 @@ BEGIN
   SELECT RAISE(ABORT, 'Inconsistent compute budget charge');
 END;
 
+-- The charge can settle before the job, Activity or the hosting record.
+-- Remember the outstanding work independently of the binding needed to
+-- perform it. Losing or restoring the binding must not cancel that work.
+CREATE TABLE compute_unfinished_jobs (job_id TEXT PRIMARY KEY);
+INSERT INTO compute_unfinished_jobs SELECT job_id FROM compute_hosted_jobs WHERE settled_at IS NULL;
+CREATE TRIGGER compute_track_job AFTER INSERT ON compute_hosted_jobs
+WHEN NEW.settled_at IS NULL
+BEGIN
+  INSERT INTO compute_unfinished_jobs (job_id) VALUES (NEW.job_id) ON CONFLICT DO NOTHING;
+END;
+
 -- Boot, diagnostics and the owner read agree on what still needs recovery.
--- A recorded job owns its settlement. Otherwise a charge without a completed
--- settlement (even if its reservation went missing) needs a local retry.
+-- Only charges without any evidence of admission can be orphans.
 CREATE INDEX compute_budget_charges_pending ON compute_budget_charges(job_id) WHERE settled_at IS NULL;
 CREATE INDEX compute_budget_reservations_active ON compute_budget_reservations(job_id) WHERE status = 'active';
 CREATE VIEW compute_pending_settlements AS
   SELECT job_id, 0 AS orphan, NULL AS reserved_usd
   FROM compute_hosted_jobs WHERE settled_at IS NULL
   UNION ALL
+  SELECT job_id, 0, NULL FROM compute_unfinished_jobs u
+  WHERE NOT EXISTS (SELECT 1 FROM compute_hosted_jobs WHERE job_id = u.job_id)
+  UNION ALL
   SELECT job_id, 1, reserved_usd FROM compute_budget_charges c
   WHERE settled_at IS NULL AND NOT EXISTS (SELECT 1 FROM compute_hosted_jobs WHERE job_id = c.job_id)
+    AND NOT EXISTS (SELECT 1 FROM compute_unfinished_jobs WHERE job_id = c.job_id)
   UNION ALL
   SELECT job_id, 1, reserved_usd FROM compute_budget_reservations r
   WHERE status = 'active' AND NOT EXISTS (SELECT 1 FROM compute_budget_charges WHERE job_id = r.job_id)
-    AND NOT EXISTS (SELECT 1 FROM compute_hosted_jobs WHERE job_id = r.job_id);
+    AND NOT EXISTS (SELECT 1 FROM compute_hosted_jobs WHERE job_id = r.job_id)
+    AND NOT EXISTS (SELECT 1 FROM compute_unfinished_jobs WHERE job_id = r.job_id);

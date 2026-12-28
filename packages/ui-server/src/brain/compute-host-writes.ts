@@ -266,13 +266,15 @@ export function setup(db: Database) {
                 "UPDATE compute_hosted_jobs SET settled_at = ? WHERE job_id = ? AND settled_at IS NULL RETURNING job_id",
               )
               .all(at, row.job_id).length > 0;
+          db.query("DELETE FROM compute_unfinished_jobs WHERE job_id = ?").run(row.job_id);
           if (activity) verifyActivity(db, row, activity, updated, at);
           // Check the final state in the same transaction so a partial write
           // cannot remove the only retry signal. The job id alone is not proof.
           const saved = db
             .query(`SELECT settled_at FROM compute_hosted_jobs
           WHERE job_id = ? AND run_id = ? AND principal_id = ? AND session_id = ? AND turn_id = ?
-            AND tool_use_id IS ? AND instance = ? AND instance_config = ? AND created_at = ? AND observed IS ?`)
+            AND tool_use_id IS ? AND instance = ? AND instance_config = ? AND created_at = ? AND observed IS ?
+            AND NOT EXISTS (SELECT 1 FROM compute_unfinished_jobs WHERE job_id = compute_hosted_jobs.job_id)`)
             .get(
               row.job_id,
               row.run_id,

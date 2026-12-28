@@ -1393,13 +1393,79 @@ describe("ledger settlement", () => {
     expect(hostRow(f, id)).toEqual(expect.any(Number));
   });
 
-  for (const evidence of ["job", "Activity", "both"] as const)
+  for (const [site, write] of [
+    ["observation", "UPDATE OF observed ON compute_hosted_jobs"],
+    ["activity", "INSERT ON activity_run_rollups"],
+    ["host", "UPDATE OF settled_at ON compute_hosted_jobs"],
+  ] as const)
+    for (const reboot of [false, true])
+      test(`losing the admission after budget commit retries ${site} (restart=${reboot})`, async () => {
+        let now = Date.UTC(2026, 6, 12, 9);
+        // Include a priced retained job without Activity evidence.
+        const priced = site === "host";
+        const host = {
+          clock: () => now,
+          driver: { initialDelayMs: 60_000, maxDelayMs: 120_000, maxFailures: 2 },
+          ...(priced ? { activity: undefined } : {}),
+        };
+        const f = fixture({
+          config: summary({ "boat-small": { hourlyCeilingUsd: 0.6, retainOnRelease: priced } }),
+          host,
+        });
+        await f.begin("t-1");
+        if (!priced) f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+        const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run({ argv: ["sleep", "30"] }))).job;
+        const runId = `compute:${id}`;
+        f.db.exec(`CREATE TRIGGER blocked BEFORE ${write} BEGIN SELECT RAISE(IGNORE); END`);
+        if (priced) {
+          f.tick(60_000);
+          await f.host.drive();
+        } else expect(await f.host.abandon(id, async () => true)).toMatchObject({ settled: false });
+        const charge = reservation(f, id);
+        expect(charge).toEqual({
+          status: "settled",
+          actual_usd: priced ? expect.any(Number) : null,
+        });
+        expect(hostRow(f, id)).toBeNull();
+        if (site === "observation") expect(f.store.getSpan(runId)?.outcome).toBeNull();
+        const requests = f.fake.requests.length;
+        const totals = () => f.budgets.receipt("t-1").scopes.map((o) => o.costUsd);
+        const first = totals();
+        f.db.exec(`DROP TRIGGER blocked;
+          CREATE TEMP TABLE saved AS SELECT * FROM compute_hosted_jobs;
+          DELETE FROM compute_hosted_jobs`);
+        if (reboot) await f.host.close();
+        const next = reboot ? restart(f, host) : f;
+        if (reboot) await next.host.recover();
+        else await next.host.drive();
+        await next.host.drive();
+        expect(next.host.recoveryStatus(), "LOST_ADMISSION_AFTER_CHARGE").toMatchObject({
+          unresolvedJobs: 1,
+          firstCause: { site: "visit", jobId: id },
+        });
+        expect(next.host.status().openJobs).toBe(0);
+        expect(f.fake.requests).toHaveLength(requests);
+        expect(f.store.runRollup!(runId)).toBeNull();
+        f.db.exec("INSERT INTO compute_hosted_jobs SELECT * FROM saved");
+        now += 120_000;
+        await next.host.drive();
+        expect(hostRow(f, id), "REPAIRED_ADMISSION_AFTER_CHARGE").toBe(now);
+        expect(next.host.recoveryStatus().unresolvedJobs).toBe(0);
+        if (!priced) expect(f.store.runRollup!(runId)?.outcome).toBe("error");
+        expect(reservation(f, id)).toEqual(charge);
+        expect(totals()).toEqual(first);
+        expect(f.fake.requests).toHaveLength(requests);
+      });
+
+  for (const evidence of ["job", "Activity", "both", "unfinished job only"] as const)
     test(`a missing hosting row stays pending until admission is restored (evidence: ${evidence})`, async () => {
+      const activity = evidence === "Activity" || evidence === "both";
+      const file = evidence === "job" || evidence === "both";
       const f = fixture({
         config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
         host: {
           driver: { initialDelayMs: 60_000 },
-          ...(evidence === "job" ? { activity: undefined } : {}),
+          ...(activity ? {} : { activity: undefined }),
         },
       });
       await f.begin("t-1");
@@ -1415,8 +1481,10 @@ describe("ledger settlement", () => {
       expect(state).toBe("uncertain");
       expect(await f.host.abandon(id, async () => true)).toBe("unknown");
       await f.host.close();
+      // Simulate a pre-upgrade loss with only the named evidence surviving.
+      if (evidence !== "unfinished job only") f.db.exec("DELETE FROM compute_unfinished_jobs");
       const path = `${f.state}/jobs/${id}/job.json`;
-      if (evidence === "Activity") renameSync(path, path + ".saved");
+      if (!file) renameSync(path, path + ".saved");
       let now = Date.UTC(2026, 6, 12, 9);
       const second = restart(f, {
         driver: { initialDelayMs: 60_000, maxDelayMs: 120_000, maxFailures: 2 },
@@ -1436,9 +1504,9 @@ describe("ledger settlement", () => {
       expect(f.fake.liveSandboxes()).toBe(1);
       expect(f.fake.requests).toHaveLength(requests);
       expect(f.budgets.receipt("t-1").scopes.map((o) => o.costUsd)).toEqual([0.6, 0.6, 0.6]);
-      if (evidence !== "job") expect(f.store.getSpan(`compute:${id}`)?.outcome).toBeNull();
+      if (activity) expect(f.store.getSpan(`compute:${id}`)?.outcome).toBeNull();
       f.db.exec("DROP TRIGGER lose_job; INSERT INTO compute_hosted_jobs SELECT * FROM saved");
-      if (evidence === "Activity") renameSync(path + ".saved", path);
+      if (!file) renameSync(path + ".saved", path);
       now += 120_000;
       await second.host.drive();
       expect(hostRow(f, id)).toBeNull();
@@ -1574,9 +1642,15 @@ describe("ledger settlement", () => {
       await f.budgets.compute.reserve(id, "t-1", "sess-ogygia", 0.5);
     await f.budgets.compute.settle("loom-2", null);
     await f.budgets.compute.settle("loom-3", 0.25);
-    f.db.exec(
-      "DROP VIEW compute_pending_settlements; DROP INDEX compute_budget_reservations_active; DROP TABLE compute_budget_charges",
-    );
+    f.db.exec(`DROP VIEW compute_pending_settlements;
+      DROP INDEX compute_budget_reservations_active;
+      DROP TABLE compute_budget_charges;
+      DROP TRIGGER compute_track_job;
+      DROP TABLE compute_unfinished_jobs;
+      INSERT INTO compute_hosted_jobs
+        (job_id, principal_id, session_id, turn_id, instance, instance_config, run_id, created_at, settled_at)
+      SELECT job_id, 'odysseus', session_id, turn_id, 'boat-small', '{}', 'compute:' || job_id,
+        reserved_at, CASE WHEN job_id = 'loom-3' THEN settled_at END FROM compute_budget_reservations`);
     f.db.exec(
       await Bun.file(
         new URL("../migrations/138_compute_budget_charges.sql", import.meta.url),
@@ -1584,6 +1658,14 @@ describe("ledger settlement", () => {
     );
     const totals = () => f.budgets.receipt("t-1").scopes.map((o) => o.costUsd);
     expect(totals(), "BACKFILL_ADMITTED_CHARGES").toEqual([1.25, 1.25, 1.25]);
+    f.db.exec("DELETE FROM compute_hosted_jobs");
+    expect(
+      f.db.query("SELECT job_id, orphan FROM compute_pending_settlements ORDER BY job_id").all(),
+      "BACKFILL_UNFINISHED_JOBS",
+    ).toEqual([
+      { job_id: "loom-1", orphan: 0 },
+      { job_id: "loom-2", orphan: 0 },
+    ]);
     expect(await f.budgets.compute.settle("loom-1", 0.25)).toBe(true);
     expect(await f.budgets.compute.settle("loom-3", null)).toBe(false);
     f.db.exec("DELETE FROM compute_budget_reservations");
@@ -1741,35 +1823,44 @@ describe("ledger settlement", () => {
       expect(f.fake.requests.length).toBe(requests);
     });
 
-  test("an orphan cannot settle over Activity restored during the ledger write", async () => {
-    const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
-    await f.begin("t-1");
-    await f.budgets.compute.reserve("loom-1", "t-1", "sess-ogygia", 0.6);
-    f.db.exec(`CREATE TRIGGER restore_activity AFTER UPDATE OF status ON compute_budget_reservations
-      BEGIN INSERT INTO activity_run_rollups (run_id, origin, name, started_at, detail_pruned)
-        VALUES ('compute:' || NEW.job_id, 'compute', 'compute_job', 1, 1); END`);
-    await f.host.recover();
-    expect(reservation(f, "loom-1"), "ORPHAN_ACTIVITY_RACE").toEqual({
-      status: "active",
-      actual_usd: null,
+  for (const [evidence, restore] of [
+    [
+      "Activity",
+      `INSERT INTO activity_run_rollups (run_id, origin, name, started_at, detail_pruned)
+        VALUES ('compute:' || NEW.job_id, 'compute', 'compute_job', 1, 1)`,
+    ],
+    ["unfinished job", "INSERT INTO compute_unfinished_jobs (job_id) VALUES (NEW.job_id)"],
+  ] as const)
+    test(`an orphan cannot settle over ${evidence} restored during the ledger write`, async () => {
+      const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
+      await f.begin("t-1");
+      await f.budgets.compute.reserve("loom-1", "t-1", "sess-ogygia", 0.6);
+      f.db
+        .exec(`CREATE TRIGGER restore_activity AFTER UPDATE OF status ON compute_budget_reservations
+      BEGIN ${restore}; END`);
+      await f.host.recover();
+      expect(reservation(f, "loom-1"), "ORPHAN_ACTIVITY_RACE").toEqual({
+        status: "active",
+        actual_usd: null,
+      });
+      expect(f.store.runRollup!("compute:loom-1")).toBeNull();
+      f.db.exec("DROP TRIGGER restore_activity");
+      await f.host.drive();
+      expect(reservation(f, "loom-1")).toEqual({ status: "settled", actual_usd: null });
     });
-    expect(f.store.runRollup!("compute:loom-1")).toBeNull();
-    f.db.exec("DROP TRIGGER restore_activity");
-    await f.host.drive();
-    expect(reservation(f, "loom-1")).toEqual({ status: "settled", actual_usd: null });
-  });
 
   test("an orphan write rolls back if the host admission arrives during the ledger transaction", async () => {
     const f = fixture({ host: { driver: { initialDelayMs: 60_000 }, activity: undefined } });
     await f.begin("t-1");
     const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run({ argv: ["sleep", "600"] }))).job;
     await f.host.close();
-    // Withhold both the admission and the file so the retry gets as
+    // Withhold all admission evidence and the file so the retry gets as
     // far as the writer. Its trigger restores the binding during commit.
     const path = `${f.state}/jobs/${id}/job.json`;
     renameSync(path, path + ".saved");
     f.db.exec(`CREATE TEMP TABLE saved_job AS SELECT * FROM compute_hosted_jobs;
       DELETE FROM compute_hosted_jobs;
+      DELETE FROM compute_unfinished_jobs;
       CREATE TEMP TRIGGER restore_admission AFTER UPDATE OF status ON compute_budget_reservations
         BEGIN INSERT INTO compute_hosted_jobs SELECT * FROM saved_job; END`);
     const second = restart(f);
@@ -1815,8 +1906,9 @@ describe("ledger settlement", () => {
     ["budget", "UPDATE OF status ON compute_budget_reservations"],
     ["activity", "INSERT ON activity_run_rollups"],
     ["host", "UPDATE OF settled_at ON compute_hosted_jobs"],
+    ["host", "DELETE ON compute_unfinished_jobs"],
   ] as const)
-    test(`persistent ${site} failure records one cause and retries after a restart`, async () => {
+    test(`persistent ${site} failure records one cause and retries after a restart (${write})`, async () => {
       let now = Date.UTC(2026, 6, 12, 9);
       const logs: unknown[] = [];
       const f = fixture({

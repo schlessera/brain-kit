@@ -668,11 +668,12 @@ export function budgetLedger(db: Database) {
             actualUsd,
             reservedUsd === undefined ? original!.reserved_usd : reservedUsd,
           );
-          // Either record can reappear after the recovery read. Never
+          // Evidence can reappear after the recovery read. Never
           // settle a published job as a pre-creation orphan.
           if (
             orphanRunId !== undefined &&
             (db.query("SELECT 1 FROM compute_hosted_jobs WHERE job_id = ?").get(jobId) ||
+              db.query("SELECT 1 FROM compute_unfinished_jobs WHERE job_id = ?").get(jobId) ||
               hasComputeActivity(db, orphanRunId))
           )
             throw new Error("Hosted job appeared during orphan recovery");

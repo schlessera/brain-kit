@@ -1512,9 +1512,13 @@ No vendor is called to produce it.
 The host owner also receives `computeRecovery` on `GET /api/status` (#3347).
 It contains `{ unresolvedJobs, firstCause }` for open jobs and orphaned
 reservations that entered slow reconciliation after repeated failures.
-A reservation left without a host record at boot uses its job ID. When
-both the job file and Activity evidence are absent, it can settle locally
-at unknown cost. A failed ledger write uses the `budget` site. If Activity
+A reservation left without a host record at boot uses its job ID. The
+host remembers unfinished jobs separately until host settlement commits.
+Losing the original binding keeps that job in recovery even after the
+budget has settled. Restoring it lets a later visit finish Activity and
+host settlement without a restart. Only a reservation with no unfinished
+job, job file or Activity evidence can settle locally at unknown cost.
+A failed ledger write uses the `budget` site. If Activity
 still records the run or the host cannot establish that the job file is
 absent, the reservation stays active. The host reports the failed `visit`
 and makes no provider call without the binding. Restoring that binding

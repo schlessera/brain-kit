@@ -1014,20 +1014,25 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
   async function visit(jobId: string, orphan = false): Promise<"keep" | "drop"> {
     const row = await jobRow(jobId);
     if (!row) {
-      const charge = db
-        .query<{ reserved_usd: number | null }, [string]>(
-          "SELECT reserved_usd FROM compute_pending_settlements WHERE job_id = ? AND orphan = 1",
+      const pending = db
+        .query<{ orphan: number; reserved_usd: number | null }, [string]>(
+          "SELECT orphan, reserved_usd FROM compute_pending_settlements WHERE job_id = ?",
         )
         .get(jobId);
-      if (!charge) return "drop";
+      if (!pending) return "drop";
       // Only a boot-discovered reservation with no evidence of a published
       // job can settle locally. A missing binding cannot authorize a provider
       // call or prove cleanup. Recheck for a repaired admission on each visit.
       const runId = COMPUTE_RUN_PREFIX + jobId;
-      if (!orphan || hasJobFile(jobId) || computeHostWrites.hasComputeActivity(db, runId))
+      if (
+        !orphan ||
+        !pending.orphan ||
+        hasJobFile(jobId) ||
+        computeHostWrites.hasComputeActivity(db, runId)
+      )
         throw new ComputeSettlementError("visit");
       try {
-        await orphanLedger.settle(jobId, null, charge.reserved_usd);
+        await orphanLedger.settle(jobId, null, pending.reserved_usd);
       } catch {
         throw new ComputeSettlementError("budget");
       }
@@ -1691,12 +1696,13 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       }
       // No new admission is running yet. Use the job driver's bounded
       // passes, backoff and durable diagnostics even without a host row.
-      const orphans = db
-        .query<{ job_id: string }, []>(
-          "SELECT job_id FROM compute_pending_settlements WHERE orphan = 1",
+      const unbound = db
+        .query<{ job_id: string; orphan: number }, []>(
+          `SELECT job_id, orphan FROM compute_pending_settlements p
+          WHERE NOT EXISTS (SELECT 1 FROM compute_hosted_jobs WHERE job_id = p.job_id)`,
         )
         .all();
-      for (const { job_id } of orphans) track(job_id, true);
+      for (const { job_id, orphan } of unbound) track(job_id, !!orphan);
       if (tracked.size) {
         if (timer) {
           clearTimeout(timer);
