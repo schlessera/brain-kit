@@ -669,6 +669,7 @@ function EntryList(p: EntryListProps) {
         >
           <input
             className="bk-google-input"
+            readOnly={p.held}
             type="text"
             aria-label={p.inputLabel}
             aria-describedby={refusal ? `${id}-refusal` : `${id}-text`}

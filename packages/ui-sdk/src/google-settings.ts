@@ -38,6 +38,8 @@ export interface GoogleScopeRead {
 
 /** The connected account, as the host's credential check reports it. */
 export interface GoogleSettingsAccountRead {
+  /** A saved remote connect attempt can be removed by Disconnect. Absent on older hosts. */
+  pendingConnect?: boolean;
   state: "available" | "unavailable";
   /** Why it is unavailable, as the host's reason code; null when available. */
   reason: string | null;

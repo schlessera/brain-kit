@@ -338,6 +338,19 @@ function AccountCard({
   off: boolean;
   onOpenDisconnect?: () => void;
 }) {
+  const disconnectButton = onOpenDisconnect ? (
+    <div>
+      <Button
+        label="Disconnect…"
+        tone="quiet"
+        size="sm"
+        block={false}
+        reach
+        ariaLabel={`Disconnect ${account?.email ?? "Google"}…`}
+        onClick={onOpenDisconnect}
+      />
+    </div>
+  ) : null;
   if (!account || notConnected(account)) {
     return (
       <Surface emphasis="hairline" pad={13}>
@@ -350,6 +363,12 @@ function AccountCard({
             Connect one on the host with <Command>brain google connect</Command>, then name it in
             your policy.
           </p>
+          {account && disconnectButton ? (
+            <>
+              <p style={note}>Disconnect to cancel the pending connection.</p>
+              {disconnectButton}
+            </>
+          ) : null}
           {account?.detail ? (
             <p style={note} data-google-account-detail="">
               {account.detail}
@@ -474,19 +493,7 @@ function AccountCard({
           showGmailWrite && <WriteLine write={account.write} policyWrites={account.policyWrites} />
         )}
 
-        {onOpenDisconnect && !restricted ? (
-          <div>
-            <Button
-              label="Disconnect…"
-              tone="quiet"
-              size="sm"
-              block={false}
-              reach
-              ariaLabel={`Disconnect ${account.email ?? "Google"}…`}
-              onClick={onOpenDisconnect}
-            />
-          </div>
-        ) : null}
+        {!restricted && disconnectButton}
       </div>
     </Surface>
   );

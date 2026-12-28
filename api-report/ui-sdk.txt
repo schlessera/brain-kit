@@ -16694,6 +16694,7 @@ signatures (every public export and the types it is made of)
     }
   GoogleSettingsAccountRead (packages/ui-sdk/src/google-settings.ts)
     export interface GoogleSettingsAccountRead {
+        pendingConnect?: boolean;
         state: "available" | "unavailable";
         reason: string | null;
         detail: string | null;

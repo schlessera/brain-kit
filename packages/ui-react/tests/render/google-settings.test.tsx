@@ -553,6 +553,32 @@ describe("the section's read", () => {
     ).toBeNull();
   });
 
+  test("Google offers Disconnect for a pending first connect only while the attempt exists (#6031)", async () => {
+    for (const pendingConnect of [false, true]) {
+      answer("GET /api/google/status", () => ({
+        body: status({
+          state: "unavailable",
+          reason: "token_missing",
+          email: null,
+          pendingConnect,
+        }),
+      }));
+      const s = mount();
+      await flush();
+      const button = s.view.container.querySelector<HTMLElement>(
+        '[aria-label="Disconnect Google…"]',
+      );
+      expect(Boolean(button), "GOOGLE_PENDING_CONNECT_DISCONNECT").toBe(pendingConnect);
+      if (button) {
+        await s.click(button);
+        expect(sent.some((r) => r.path === "/api/google/disconnect" && r.method === "GET")).toBe(
+          true,
+        );
+      }
+      cleanup();
+    }
+  });
+
   test("the status route through not set up, off in the policy and on: the panel says which, and offers only what applies (#6014)", async () => {
     const off = (over: Partial<GoogleSettingsRead["policy"]> = {}) => ({
       ...status().policy,

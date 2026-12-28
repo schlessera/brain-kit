@@ -711,6 +711,21 @@ describe("GooglePolicyControls: one proposal at a time", () => {
     expect(named("Remove self").getAttribute("aria-disabled")).toBe("true");
   });
 
+  test("Google list entries cannot be typed while the policy is off or invalid (#6031)", async () => {
+    for (const readOnlyReason of [fx.POLICY_OFF_REASON, "Invalid policy"]) {
+      const props = policyProps({
+        policy: { ...fx.policy(), invite: [] },
+        editable: false,
+        readOnlyReason,
+      });
+      await render(<GooglePolicyControls {...props} />);
+      expect(
+        ["send_to", "invite", "hidden_labels"].map((key) => field(key).readOnly),
+        "GOOGLE_LISTS_HELD",
+      ).toEqual([true, true, true]);
+    }
+  });
+
   test("read-only: nothing proposes, and the reason is shown", async () => {
     const p = policyProps({
       editable: false,

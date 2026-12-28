@@ -2703,6 +2703,7 @@ ol.bk-ut-list { list-style: decimal outside; }
   font: 500 12px/1.4 "JetBrains Mono", ui-monospace, monospace;
   outline: none;
 }
+.bk-google-input:read-only { cursor: not-allowed; color: var(--bk-color-ink-mute); }
 .bk-google-input::placeholder { color: var(--bk-color-ink-mute); opacity: 1; font-family: "Plus Jakarta Sans", sans-serif; }
 /* Disconnect's Keep switch (#4218): the whole button is the switch, its word
  * and the kit's Toggle drawn inside it, decorative. Toggle alone paints 38x22,

@@ -737,7 +737,8 @@ export function GoogleSection({
         endpoints={read ? endpointViews(read.endpoints, now) : []}
         {...(account?.state === "available" ? { onCheckEndpoints: checkEndpoints } : {})}
         checking={checking || (read?.checking === true && !failed)}
-        {...(account && (account.reason !== "token_missing" || account.revocation)
+        {...(account &&
+        (account.reason !== "token_missing" || account.revocation || account.pendingConnect)
           ? { onOpenDisconnect: openDisconnect }
           : {})}
         onRetry={() => void load()}

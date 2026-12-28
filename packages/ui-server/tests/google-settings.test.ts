@@ -28,7 +28,15 @@ import type { AppEnv } from "../src/app-env.js";
 import { createUiDb } from "../src/db/client.js";
 import { createPolicyProposals } from "../src/brain/policy-proposal.js";
 import type { OwnerPolicyJournal } from "../src/brain/owner-policy-reviews.js";
-import type { GoogleAvailabilityStatus } from "../src/google/credential.js";
+import { connectGoogleOAuth } from "../../core/src/lib/google/oauth.js";
+import { createGoogleTokenReader } from "@schlessera/brain-common/internal/google-token";
+import { googleWorkerMasks } from "../src/google/home.js";
+import {
+  GOOGLE_TEST_KEY,
+  googleTokenFetch,
+  seedGoogleToken,
+} from "./fixtures/google-host-fixture.js";
+import { createGoogleCredential, type GoogleAvailabilityStatus } from "../src/google/credential.js";
 import {
   createGoogleEndpointCheck,
   createGooglePolicyEdits,
@@ -282,6 +290,100 @@ function settings(
   };
 }
 
+/** The actual encrypted file and token session, with only the OAuth endpoint replaced. */
+function liveCredential(onLoad: (phase: "initial" | "retry") => void = () => {}) {
+  const home = mkdtempSync(resolve("tmp/ithaca-google-"));
+  const layout = { brainPath: brain, workerMounts: [], tempAreas: [] };
+  const masks = googleWorkerMasks(home, layout, { hold: true });
+  cleanups.push(() => {
+    masks.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const reader = createGoogleTokenReader();
+  let phase: "initial" | "retry" | undefined;
+  let refreshes = 0;
+  const real = createGoogleCredential({
+    env: { home, tokenKey: () => GOOGLE_TEST_KEY, ledgerPath: undefined },
+    layout,
+    masks,
+    tokenReader: {
+      forget: reader.forget,
+      async read(...args) {
+        const answer = await reader.read(...args);
+        if (phase) onLoad(phase);
+        return answer;
+      },
+    },
+    fetch: async () => {
+      refreshes++;
+      return googleTokenFetch();
+    },
+  });
+  const cred = Object.assign(credential(), {
+    status: real.status.bind(real),
+    accessToken: (...args: Parameters<typeof real.accessToken>) => {
+      phase = "initial";
+      return real.accessToken(...args);
+    },
+    onInvalidToken: (...args: Parameters<typeof real.onInvalidToken>) => {
+      phase = "retry";
+      return real.onInvalidToken(...args);
+    },
+  });
+  return { home, cred, refreshes: () => refreshes };
+}
+
+describe("Google Settings with the real token session (#6031)", () => {
+  for (const lost of ["initial", "retry"] as const) {
+    test(`losing authority during the ${lost} token load sends no further OAuth or MCP request`, async () => {
+      let owner = true;
+      const live = liveCredential((phase) => {
+        if (phase === lost) owner = false;
+      });
+      await seedGoogleToken(live.home);
+      const s = settings({
+        credential: live.cred,
+        fake: mcp([{ status: 401 }]),
+        authorized: () => owner,
+      });
+      const result = await s.check();
+      expect(owner).toBe(false);
+      const sentBeforeLoss = lost === "initial" ? 0 : 1;
+      expect(
+        [live.refreshes(), s.fake.requests.length],
+        "GOOGLE_NO_REQUEST_AFTER_OWNER_LOSS",
+      ).toEqual([sentBeforeLoss, sentBeforeLoss]);
+      expect(result.status).toBe(403);
+    });
+  }
+
+  test("a real pending first connect exposes only the flag that offers Disconnect", async () => {
+    const live = liveCredential();
+    const s = settings({ credential: live.cred });
+    const before = (await s.read()).account;
+    expect(before.reason).toBe("token_missing");
+    const client = join(live.home, "client.json");
+    writeFileSync(client, JSON.stringify({ installed: { client_id: "ithaca-desktop" } }));
+    await connectGoogleOAuth(
+      { credentials: client, remote: true, write: false },
+      {
+        home: live.home,
+        key: GOOGLE_TEST_KEY,
+        address: ODYSSEUS,
+        scopes: [READ],
+        checkHome() {},
+        deps: { stderr() {} },
+      },
+    );
+    expect((await s.read()).account, "GOOGLE_FIRST_CONNECT_CAN_DISCONNECT").toEqual({
+      ...before,
+      pendingConnect: true,
+    });
+    expect(before.pendingConnect).toBe(false);
+    expect(live.refreshes()).toBe(0);
+  });
+});
+
 describe("the status read", () => {
   test("the Google owner only, private and never stored", async () => {
     const s = settings();
@@ -359,6 +461,7 @@ describe("the status read", () => {
       "GOOGLE_STATUS_NEVER_REACHES_GOOGLE",
     ).toEqual(sent);
     expect(read.account, "GOOGLE_STATUS_ACCOUNT").toEqual({
+      pendingConnect: false,
       state: "available",
       reason: null,
       detail: null,

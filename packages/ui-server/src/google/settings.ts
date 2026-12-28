@@ -34,6 +34,8 @@
  *   existing policy proposals, and only the owner's approval of that exact
  *   review writes it, inside a `user` journal window.
  */
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import {
   checkGovernancePolicy,
   GOVERNANCE_POLICY_PATH,
@@ -57,7 +59,10 @@ import {
   type McpFetch,
   type McpServer,
 } from "@schlessera/brain-common/internal/google-mcp";
-import { GOOGLE_GMAIL_WRITE_SCOPE } from "@schlessera/brain-common/internal/google-token";
+import {
+  GOOGLE_GMAIL_WRITE_SCOPE,
+  GOOGLE_PENDING_FILE,
+} from "@schlessera/brain-common/internal/google-token";
 import type {
   GoogleEndpointRead,
   GoogleEndpointState,
@@ -198,6 +203,19 @@ function googleScopeReads(
   return reads;
 }
 
+/** A saved remote attempt can be cleared even after expiry. Never open it or expose its contents. */
+function hasPendingConnect({ home }: GoogleAvailabilityStatus): boolean {
+  if (!home.path || home.check !== "ok") return false;
+  try {
+    return (
+      lstatSync(join(home.path, GOOGLE_PENDING_FILE), { throwIfNoEntry: false })?.isFile() === true
+    );
+  } catch {
+    // An unreadable directory cannot establish a pending attempt.
+    return false;
+  }
+}
+
 /** The account as the section draws it, from the host's credential check and the policy in force. */
 function googleSettingsAccount(
   status: GoogleAvailabilityStatus,
@@ -205,6 +223,7 @@ function googleSettingsAccount(
 ): GoogleSettingsAccountRead {
   return {
     state: status.state,
+    pendingConnect: hasPendingConnect(status),
     reason: status.reason,
     detail: status.detail,
     email: status.account?.email ?? null,
@@ -352,9 +371,10 @@ export function createGoogleEndpointCheck(options: GoogleEndpointCheckOptions) {
               server: service,
               ...(options.fetch ? { fetch: options.fetch } : {}),
               ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
-              accessToken: (tokenSignal) => options.credential.accessToken(tokenSignal, account),
+              accessToken: (tokenSignal) =>
+                options.credential.accessToken(tokenSignal, account, undefined, authorized),
               onInvalidToken: (tokenSignal) =>
-                options.credential.onInvalidToken(tokenSignal, account),
+                options.credential.onInvalidToken(tokenSignal, account, authorized),
               admitRequest: () => (authorized() ? null : "not_authorized"),
             },
             stop,

@@ -377,7 +377,7 @@ export const DisconnectUnfinishedNarrow = DisconnectUnfinished.extend({ ...narro
 /** No account is connected: how to connect one, and no endpoint in use. */
 export const NotConnected = meta.story({
   ...desktop,
-  args: { account: fx.notConnected(), endpoints: [] },
+  args: { account: fx.notConnected(), endpoints: [], onOpenDisconnect: undefined },
   play: async (context) => {
     await holdsTogether(context, { controls: 0 });
     const canvas = section(context.canvasElement);
@@ -388,6 +388,22 @@ export const NotConnected = meta.story({
   },
 });
 export const NotConnectedNarrow = NotConnected.extend({ ...narrow });
+
+/** A remote first connect has saved an attempt but has no token yet (#6031). */
+export const PendingConnect = meta.story({
+  ...desktop,
+  args: { account: fx.notConnected(), endpoints: [] },
+  play: async (context) => {
+    await holdsTogether(context, { controls: 1 });
+    const canvas = section(context.canvasElement);
+    await expect(canvas.getByText("Disconnect to cancel the pending connection.")).toBeTruthy();
+    const before = callsOf(context.args.onOpenDisconnect).length;
+    await userEvent.click(canvas.getByRole("button", { name: "Disconnect Google…" }));
+    await expect(callsOf(context.args.onOpenDisconnect).length).toBe(before + 1);
+    blurActive();
+  },
+});
+export const PendingConnectNarrow = PendingConnect.extend({ ...narrow });
 
 /**
  * Google was never set up on this host (#6014): no Google home, so no token

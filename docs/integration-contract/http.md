@@ -3119,7 +3119,11 @@ is 401, any other principal is 403, and a failure is a scoped 503
 - **The status read never contacts Google itself.** `account` is the host's
   credential check (`GoogleCredential.status`, which reaches no network) for
   the policy's account: `{ state, reason, detail, email, connectedAt,
-  scopes, write, policyWrites, revocation, disconnect }`. `scopes` lists every
+  scopes, write, policyWrites, revocation, disconnect, pendingConnect }`.
+  `pendingConnect` (additive, #6031) is true when the checked home holds a
+  saved remote connect attempt, even before the first token exists. Disconnect
+  can clear the file even after expiry. No attempt data is returned.
+  `scopes` lists every
   scope the grant holds or the policy needs (`{ scope, granted, needed }`):
   with Calendar on, the identity scopes and `calendar.calendarlist.readonly`,
   `calendar.events.readonly` and `calendar.events.freebusy` under
@@ -3177,7 +3181,9 @@ is 401, any other principal is 403, and a failure is a scoped 503
   refreshed): the transport's own retry for reads, unchanged. A catalog Google answers in
   pages is listed page by page, at most 33 pages, so one check sends one
   endpoint at most 2 requests per page: 2 for a one-page catalog, 66 at
-  most. Each request first asks the credential for a token.
+  most. Each request first asks the credential for a token. The live owner
+  check covers OAuth refreshes too, including a refresh after a rejected
+  token (#6031).
 - **The check runs under the disconnect fence** ([disconnect](#google-disconnect)),
   as one of the tools host's calls: while a fence stands it refuses
   `disconnected` before it asks for a token, whatever the credential answers;
