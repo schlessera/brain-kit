@@ -44,7 +44,7 @@ import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { GraphPage } from "../../src/components/graph/graph-page.js";
 import { useUIStore } from "../../src/stores/ui-store.js";
-import { OWNED, edgeOwners } from "./hit-reach.js";
+import { OWNED, edgeOwners, scrollForReach } from "./hit-reach.js";
 import {
   DESKTOP,
   PALETTE_ROWS,
@@ -300,7 +300,7 @@ async function press(s: Scene, el: HTMLElement, mode: string) {
   let r = rect(el);
   let point = { x: r.left + Math.min(6, r.width / 4), y: r.top + r.height / 2 };
   if (!el.contains(document.elementFromPoint(point.x, point.y))) {
-    el.scrollIntoView({ block: "nearest" });
+    scrollForReach(el, "nearest");
     await settle(s, 1);
     r = rect(el);
     point = { x: r.left + Math.min(6, r.width / 4), y: r.top + r.height / 2 };

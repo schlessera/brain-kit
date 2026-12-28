@@ -259,9 +259,20 @@ test("artifact offline remains unknown; manual retry is one flight and online do
   }
 });
 
+async function settledLoad(page: Page, id: number) {
+  await page.waitForFunction((id) => (window as any).__artifactFixture.observed.settled === id, id);
+  return page.evaluate(() => {
+    const fixture = (window as any).__artifactFixture;
+    const { open, path, failure, loading, mode } = fixture.state();
+    return { open, path, failure, loading, mode, aborted: fixture.observed.aborted };
+  });
+}
+
 test("artifact delayed load closes immediately and late completion never reopens it", async () => {
   const { page, context } = await scene();
   try {
+    const id = await page.evaluate(() => (window as any).__artifactFixture.watch("file"));
+    const pending = Promise.withResolvers<void>();
     let hold: (() => Promise<void>) | undefined;
     await page.route("**/api/files/content?*", (route) => {
       if (
@@ -274,16 +285,25 @@ test("artifact delayed load closes immediately and late completion never reopens
           await route.fulfill({ status: 500, body: JSON.stringify({ error: "old failure" }) });
           resolve();
         };
+        pending.resolve();
       });
     });
     await page.getByRole("link", { name: "the raft overview", exact: true }).click();
+    await pending.promise;
     await page.getByRole("status").waitFor();
     expect(await page.getByRole("status").textContent()).toContain("Loading file");
     await page.getByRole("button", { name: "Close", exact: true }).click();
     expect(await page.evaluate(() => (window as any).__artifactFixture.state().path)).toBeNull();
     await hold!();
-    expect(await page.evaluate(() => (window as any).__artifactFixture.state().open)).toBe(false);
-    expect(await page.evaluate(() => (window as any).__artifactFixture.state().path)).toBeNull();
+    const { aborted, ...state } = await settledLoad(page, id);
+    expect(aborted, "ARTIFACT_FILE_REQUEST_ABORTED").toBe(id);
+    expect(state, "ARTIFACT_FILE_LATE_FAILURE_IGNORED").toEqual({
+      open: false,
+      path: null,
+      failure: undefined,
+      loading: false,
+      mode: "preview",
+    });
   } finally {
     await context.close();
   }
@@ -900,6 +920,15 @@ test("SVG Raw abandons a late source response when Preview replaces it", async (
   const { page, context } = await scene(320, "dark", svgPath);
   try {
     await activate(page);
+    await page
+      .locator(`img[alt="${svgPath}"]`)
+      .evaluate((image: HTMLImageElement) => image.decode());
+    const failSource = async () => {
+      await page.getByRole("tab", { name: "Raw", exact: true }).click();
+      await page.getByRole("heading", { name: "Couldn't open this file.", exact: true }).waitFor();
+      return page.evaluate(() => (window as any).__artifactFixture.sourceFailures());
+    };
+    let id: number | undefined;
     let release: (() => Promise<void>) | undefined;
     let requested: () => void = () => {};
     const pending = new Promise<void>((resolve) => {
@@ -907,7 +936,13 @@ test("SVG Raw abandons a late source response when Preview replaces it", async (
     });
     await page.route("**/api/files/content?*", (route) => {
       const url = new URL(route.request().url());
-      if (route.request().method() === "GET" && url.searchParams.has("raw")) {
+      if (
+        route.request().method() !== "GET" ||
+        route.request().resourceType() !== "fetch" ||
+        !url.searchParams.has("raw")
+      )
+        return route.fallback();
+      if (id !== undefined && route.request().headers()["x-artifact-load"] === String(id)) {
         return new Promise<void>((resolve) => {
           release = async () => {
             await route.fulfill({ contentType: "image/svg+xml", body: svg });
@@ -916,14 +951,28 @@ test("SVG Raw abandons a late source response when Preview replaces it", async (
           requested();
         });
       }
-      return route.fallback();
+      return route.fulfill({ status: 500, body: "unavailable" });
     });
-    await page.getByRole("tab", { name: "Raw", exact: true }).click();
+    // A real success clears the once-per-path report. A detached Raw view
+    // must not clear it when a superseded retry finishes decoding.
+    expect(await failSource(), "ARTIFACT_SOURCE_FAILURE_REPORTED").toBe(1);
+    id = await page.evaluate(() => (window as any).__artifactFixture.watch("source") as number);
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
     await pending;
     await page.getByRole("tab", { name: "Preview", exact: true }).click();
     await release!();
+    const { aborted, ...state } = await settledLoad(page, id);
+    expect(aborted, "ARTIFACT_SOURCE_REQUEST_ABANDONED").toBe(id);
+    expect(state).toEqual({
+      open: true,
+      path: svgPath,
+      failure: undefined,
+      loading: false,
+      mode: "preview",
+    });
     expect(await page.locator(`img[alt="${svgPath}"]`).count()).toBe(1);
     expect(await page.locator("pre").count()).toBe(0);
+    expect(await failSource(), "ARTIFACT_SOURCE_LATE_SUCCESS_IGNORED").toBe(1);
   } finally {
     await context.close();
   }

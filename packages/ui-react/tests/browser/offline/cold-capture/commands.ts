@@ -795,7 +795,10 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
     // target about that paint. Any other control is held to a 44px box.
     const targets = await page.getByRole("button").evaluateAll((els) =>
       els.map((el) => {
-        el.scrollIntoView({ block: "center" });
+        const scene = (
+          globalThis as unknown as { __offlineScene: { scrollForReach(el: Element): void } }
+        ).__offlineScene;
+        scene.scrollForReach(el);
         const r = el.getBoundingClientRect(),
           label = el.getAttribute("aria-label") ?? el.textContent?.trim() ?? null;
         if (!el.classList.contains("bk-hit"))

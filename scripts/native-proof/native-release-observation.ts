@@ -211,30 +211,35 @@ export const DEADLINE_CLIENT_ERRORS = [
   "Native manager outcome is unknown; reconcile the same checkpoint identity.",
   `Native manager command was interrupted; reconcile recorded intent. ${DEADLINE_ABORT_REASONS[1]}`,
 ] as const;
+// These clients supply no external cancellation signal. On the pinned Bun,
+// node:http reports AbortSignal.timeout as ABORT_ERR. A socket reset has the
+// same unknown-outcome prefix, so match the entire transport error.
+function deadlineReason(message: unknown): string | undefined {
+  const unknown = `NativeBrainManagerError: ${DEADLINE_CLIENT_ERRORS[0]}`;
+  if (
+    message === `${unknown} AbortError [ABORT_ERR]: The operation was aborted` ||
+    message === `${unknown} TimeoutError: The operation timed out.`
+  )
+    return DEADLINE_ABORT_REASONS[0];
+  if (message === `NativeBrainManagerError: ${DEADLINE_CLIENT_ERRORS[1]}`)
+    return DEADLINE_ABORT_REASONS[1];
+  return undefined;
+}
+
 export function deadlineClientError(message: unknown): boolean {
-  return (
-    typeof message === "string" &&
-    DEADLINE_CLIENT_ERRORS.some((wording) =>
-      message.includes(`NativeBrainManagerError: ${wording}`),
-    )
-  );
+  return deadlineReason(message) !== undefined;
 }
-function deadlineSigkill(signal: any): boolean {
-  return (
-    signal?.signal === "SIGKILL" &&
-    (DEADLINE_ABORT_REASONS as readonly string[]).includes(signal.abort?.reason)
-  );
+
+function normalizeSignal(signal: unknown) {
+  return signal === 9 ? "SIGKILL" : signal;
 }
-/**
- * SIGKILL cannot be caught, so the first one recorded ended the process; any
- * later attempt (the observer records kills while termination is pending) was
- * redundant. That first SIGKILL must be a deadline kill.
- */
-export function deadlineKillEnded(signals: unknown): boolean {
-  return (
-    Array.isArray(signals) &&
-    deadlineSigkill(signals.find((signal) => signal?.signal === "SIGKILL"))
-  );
+
+/** Later attempts while termination is pending cannot change what ended sync. */
+export function deadlineOutcome(message: unknown, signals: unknown): boolean {
+  const reason = deadlineReason(message);
+  if (!reason || !Array.isArray(signals)) return false;
+  const first = signals.find((entry) => normalizeSignal(entry?.signal) === "SIGKILL");
+  return first?.abort?.reason === reason;
 }
 
 /** Called only by the real native fixture's existing spawn observer, never production. */
@@ -302,7 +307,7 @@ export function nativeReleaseObservations(directory: string) {
           configurable: true,
           value(signal?: NodeJS.Signals | number) {
             const evidence = {
-              signal: signal ?? "SIGTERM",
+              signal: normalizeSignal(signal ?? "SIGTERM"),
               at: performance.now(),
               wallAt: Date.now(),
               abort: currentAbort,

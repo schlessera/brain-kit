@@ -11,6 +11,7 @@ export class NativeBrainManagerError extends Error {
   constructor(
     readonly code: NativeManagerErrorCode,
     message: string,
+    readonly checkpointRefusal?: "changing",
   ) {
     super(message);
     this.name = "NativeBrainManagerError";

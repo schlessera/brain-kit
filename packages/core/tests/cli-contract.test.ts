@@ -1538,7 +1538,7 @@ describe("google", () => {
     const result = await google(["status"]);
     expect(result.code).toBe(0);
     const out = JSON.parse(result.stdout);
-    expect(out).toMatchObject({
+    expect(structuredClone(out)).toMatchObject({
       ok: true,
       operation: "status",
       data: {
