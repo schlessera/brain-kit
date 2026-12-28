@@ -3681,6 +3681,11 @@ gains the server settings `BRAIN_UI_COMPUTE_KEYS` and
 `BRAIN_UI_COMPUTE_STATE_DIR`, and `ServerConfig.compute`. The tools are
 specified in the [MCP contract](mcp.md#external-compute-bridge-tools-additive-0450-3108).
 
+**Hosted compute budget coverage (additive, #3349).** The UI SDK exports
+`BUDGET_COMPUTE_CAPABILITY` from `/protocol` and its re-exports. The shipped
+`BrainWsClient` declares it. `TurnBudgetCoverage` and receipt validation accept
+the three additional [coverage statements](wire.md#completed-inference-usage-and-budgets-additive-1669).
+
 ### Boat compute provider (additive, #3106)
 
 `@schlessera/brain-compute-boat` is a new lockstep package and core's optional

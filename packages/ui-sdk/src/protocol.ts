@@ -210,6 +210,9 @@ export const FOLLOW_UP_EDIT_HOLD_MS = 120_000;
  */
 export const ACTIVITY_COMPUTE_CAPABILITY = "activityCompute";
 
+/** `client_hello` opt-in to budget coverage naming hosted compute, independent of Activity (#3349). */
+export const BUDGET_COMPUTE_CAPABILITY = "budgetCompute";
+
 /**
  * `server_hello` capability (additive, #4966): the host updates pending
  * Network taint approval cards in place under the same `toolUseId` with a new

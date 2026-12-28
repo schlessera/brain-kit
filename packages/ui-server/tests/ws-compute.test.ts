@@ -15,7 +15,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
+import type { ServerMessage, SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import type { ComputeToolResult } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.js";
@@ -52,7 +52,9 @@ async function hosted(backendId: "claude" | "pi", scripts: Script[]) {
   const session = `sess-ithaca-${backendId}`;
   let turn = 0;
   const requests: StartTurnRequest[] = [];
+  const history: SessionHistoryMessage[] = [];
   const backend = makeFakeBackend({
+    getHistory: async () => history,
     id: backendId,
     capabilities: { historyRemoval: true },
     startTurn: async (request) => {
@@ -132,6 +134,7 @@ async function hosted(backendId: "claude" | "pi", scripts: Script[]) {
   return {
     app,
     principal,
+    history,
     async post(path: string, body: unknown, as: string | null = principal.id) {
       const cookie = as
         ? (await generateSignedCookie("brain_ui_session", as, SECRET)).split(";")[0]!
@@ -511,6 +514,82 @@ test("owner retirement cancels and releases every outstanding job and settles it
         h.app.db.query("SELECT settled_at FROM compute_hosted_jobs WHERE job_id = ?").get(id),
       ).toEqual({ settled_at: expect.any(Number) });
     }
+  } finally {
+    await h.close();
+  }
+}, 60_000);
+
+test("budgetCompute gates usage, journal and history per connection even for two tabs of one login", async () => {
+  const legacy =
+    "Built-in inference, relayed brain CLI providers and Apify runs this host admitted; other provider and tool spend is not metered";
+  const current =
+    "Built-in inference, relayed brain CLI providers, hosted compute jobs and Apify runs this host admitted; other provider and tool spend is not metered";
+  const h = await hosted("pi", [
+    async (bridge) => {
+      const run = await bridge.compute!({
+        tool: "brain_compute_run",
+        input: { provider: "boat-small", argv: ["sleep", "600"] },
+        toolUseId: "toolu_survey",
+      });
+      if (!run.ok) throw new Error(JSON.stringify(run));
+      bridge.activity?.({
+        kind: "usage",
+        usage: { inputTokens: 10, outputTokens: 5 },
+        atToolBoundary: false,
+      });
+      await h.until(() => h.frames().some((f) => f.type === "usage" && !!f.budget), "budget usage");
+    },
+  ]);
+  try {
+    const host = h.app.wsHost;
+    const handlers = createWsHandlers(host, h.principal);
+    const frames: ServerMessage[] = [];
+    const ws: WSContext = { send: (data) => frames.push(JSON.parse(data)) };
+    const send = (payload: unknown) =>
+      handlers.onMessage({ data: JSON.stringify(payload) } as MessageEvent, ws);
+    await handlers.onOpen(undefined as never, ws);
+    await send({ type: "client_hello", protocolRev: 5, capabilities: { budgetCompute: true } });
+    await h.send({ type: "client_hello", protocolRev: 5, capabilities: { activityCompute: true } });
+    h.send({ type: "chat_message", text: "Survey the coast", requestId: "survey-budget" });
+    await h.until(() => h.frames().some((f) => f.type === "tool_approval_request"), "survey card");
+    const card = h.frames().find((f) => f.type === "tool_approval_request")!;
+    h.send({ type: "tool_approval", toolUseId: card.toolUseId, turnId: card.turnId });
+    await h.until(
+      () => !host.coordinator.isTurnActive() && h.frames().some((f) => f.type === "result"),
+      "survey end",
+    );
+    await host.historySettled();
+
+    const usage = h.frames().find((f) => f.type === "usage")!;
+    expect(usage.budget?.coverage, "LEGACY_USAGE_BYTES").toBe(legacy);
+    const live = frames.find((f) => f.type === "usage")!;
+    expect(live.budget).toEqual({ ...usage.budget!, coverage: current });
+    expect(frames.findLast((f) => f.type === "turn_journal")?.journal.budget?.coverage).toBe(
+      current,
+    );
+    expect(h.frames().findLast((f) => f.type === "turn_journal")?.journal.budget?.coverage).toBe(
+      legacy,
+    );
+
+    h.history.push({
+      role: "assistant",
+      content: "The survey began.",
+      turnId: usage.turnId,
+      toolCalls: [],
+    });
+    const read = () =>
+      h.app.db.query("SELECT receipt FROM turn_budget_usage WHERE turn_id = ?").get(usage.turnId);
+    const stored = read();
+    await send({ type: "session_resume", sessionId: h.session });
+    await h.send({ type: "session_resume", sessionId: h.session });
+    const replay = (messages: ServerMessage[]) =>
+      messages.findLast((f) => f.type === "session_history")?.messages[0]?.journal?.budget
+        ?.coverage;
+    await h.until(() => !!replay(frames) && !!replay(h.frames()), "both journal replays");
+    expect([replay(frames), replay(h.frames())]).toEqual([current, legacy]);
+    expect(read()).toEqual(stored);
+    expect(host.prepareHistory(h.session, h.history)[0]?.journal?.budget?.coverage).toBe(legacy);
+    expect(h.history[0]?.journal).toBeUndefined();
   } finally {
     await h.close();
   }

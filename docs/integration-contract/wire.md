@@ -193,6 +193,22 @@ value and never sends `apifyUsd`. A client that validated the earlier
 literals must accept both new values. `listPriceCostUsd` and `tokens` stay
 the agent's own completed inference.
 
+**Hosted compute (additive, #3349).** The shipped client declares
+`capabilities.budgetCompute: true` in `client_hello` (`BUDGET_COMPUTE_CAPABILITY`).
+This opt-in applies to one connection, independently of `activityCompute`.
+When any turn, session or UTC day scope counts a hosted compute job, including
+an unpriced one, new receipts on that connection use one of three values.
+
+- Without an Apify ledger, `Built-in inference, relayed brain CLI providers and hosted compute jobs; other provider and tool spend is not metered`.
+- With a readable ledger, `Built-in inference, relayed brain CLI providers, hosted compute jobs and Apify runs this host admitted; other provider and tool spend is not metered`.
+- With an unreadable ledger, `Built-in inference, relayed brain CLI providers and hosted compute jobs; Apify accounting is unavailable, so Apify spend is not counted; other provider and tool spend is not metered`.
+
+This applies to `usage`, `turn_journal` and replayed session history. Before
+opt-in, including on HTTP, the host sends the corresponding earlier text above
+byte for byte. Receipts without compute keep their wording. No earlier receipt
+is rewritten or upgraded on replay. The SDK accepts all seven statements.
+Accounting, provider-facing limits and earlier provider history stay unchanged.
+
 A turn refused because its safety record could not be written ends with the
 additive error code `SAFETY_RECORDING_UNAVAILABLE` (#3810, #3812) and the
 additive failure classes `safety_recording_unavailable` (a one-turn failure

@@ -1,5 +1,8 @@
 # External compute: interchangeable providers for bounded command jobs
 
+2026-12-28 — [Hosted compute in budget coverage](hosted-compute-budget-coverage.md)
+supersedes the unchanged coverage text under Budget.
+
 2026-12-28 — [Hosted abandonment](hosted-compute-abandonment.md) supersedes
 the CLI-only rule for abandonment of hosted jobs.
 

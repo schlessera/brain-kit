@@ -9,6 +9,14 @@ import type { ProviderRelayReceipt } from "@schlessera/brain-host-runtime/intern
 import type { BudgetObservation, TurnBudgetReceipt } from "@schlessera/brain-ui-sdk/protocol";
 import { procedureCaller, trackedCaller, type SqliteWriter } from "../db/write-worker.js";
 import type { ApifyInferenceSpend } from "@schlessera/brain-apify/internal";
+import {
+  computeCoverage,
+  legacyBudget,
+  TURN_BUDGET_COVERAGE,
+  TURN_BUDGET_APIFY_COVERAGE,
+  TURN_BUDGET_APIFY_UNAVAILABLE_COVERAGE,
+} from "./budget-coverage.js";
+
 export class BudgetUnavailable extends Error {
   constructor() {
     super(
@@ -58,20 +66,11 @@ const tokensOf = (usage: TurnUsage): number | null => {
   if (!Number.isSafeInteger(sum)) throw new Error("Completed inference token total overflow");
   return sum;
 };
-/**
- * What a budget receipt covers: the agent's own inference and the CLI's
- * relayed providers (#1673). Hosted external compute reservations (#3108)
- * count in the same scopes; the text is a closed enum on the wire, so it is
- * left unchanged rather than refused by older clients (see the compute ADR).
- */
-export const TURN_BUDGET_COVERAGE =
-  "Built-in inference and relayed brain CLI providers; other provider and tool spend is not metered" as const;
-/** With an Apify ledger wired and read: its admitted liability counts too (#3307). */
-export const TURN_BUDGET_APIFY_COVERAGE =
-  "Built-in inference, relayed brain CLI providers and Apify runs this host admitted; other provider and tool spend is not metered" as const;
-/** With an Apify ledger wired but unreadable: its spend is unknown, never zero, and not counted. */
-export const TURN_BUDGET_APIFY_UNAVAILABLE_COVERAGE =
-  "Built-in inference and relayed brain CLI providers; Apify accounting is unavailable, so Apify spend is not counted; other provider and tool spend is not metered" as const;
+export {
+  TURN_BUDGET_COVERAGE,
+  TURN_BUDGET_APIFY_COVERAGE,
+  TURN_BUDGET_APIFY_UNAVAILABLE_COVERAGE,
+} from "./budget-coverage.js";
 
 /** Admitted Apify liability in the global budget scopes, USD: this turn, its session and this brain's UTC day. */
 export interface ApifyBudgetLiability {
@@ -329,6 +328,7 @@ export function budgetLedger(db: Database) {
     };
     const all = rows(id, ownRow.session_id, day),
       own = all.find((row) => row.turn_id === id)!;
+    let hasCompute = false;
     const scopes = (["turn", "session", "day"] as const).map((scope) => {
       const selected =
         scope === "turn"
@@ -355,6 +355,7 @@ export function budgetLedger(db: Database) {
               ? NO_COMPUTE_JOBS
               : computeTotals("session_id = ?", own.session_id)
             : computeTotals("day_start = ?", day);
+      hasCompute ||= compute.jobs > 0;
       return observation(scope, selected, provider, policy, day, apifyIn(apify, scope), compute);
     });
     return {
@@ -362,7 +363,7 @@ export function budgetLedger(db: Database) {
       listPriceIsEstimate: own.pricing_estimate === null ? null : Boolean(own.pricing_estimate),
       tokens: own.tokens,
       observedAt: now,
-      coverage: coverageOf(apify),
+      coverage: hasCompute ? computeCoverage[coverageOf(apify)] : coverageOf(apify),
       scopes,
     };
   };
@@ -966,7 +967,7 @@ export function createTurnBudgets(
 export type TurnBudgets = ReturnType<typeof createTurnBudgets>;
 /** Configured limits only: no observation timestamp, reset time or running usage. */
 export function inferenceBudgetLimits(receipt: TurnBudgetReceipt): string {
-  return `Host inference limits (list-price limits, not subscription invoices; ${receipt.coverage}): ${receipt.scopes.map((item) => `${item.scope}: warn $${item.warnUsd}; stop $${item.blockUsd}; unpriced token warn ${item.warnTokens ?? "unconfigured"}; stop ${item.blockTokens}`).join(". ")}. Stops preserve partial work for review.`;
+  return `Host inference limits (list-price limits, not subscription invoices; ${legacyBudget(receipt).coverage}): ${receipt.scopes.map((item) => `${item.scope}: warn $${item.warnUsd}; stop $${item.blockUsd}; unpriced token warn ${item.warnTokens ?? "unconfigured"}; stop ${item.blockTokens}`).join(". ")}. Stops preserve partial work for review.`;
 }
 /** Actionable state only; a stable warning does not become a routine usage ticker. */
 export function inferenceBudgetContext(receipt: TurnBudgetReceipt): string | undefined {
