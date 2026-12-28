@@ -145,7 +145,7 @@ export function compressMiddleware(): MiddlewareHandler {
     const api = path.startsWith("/api/");
     const selected = reads.has(path) || /^\/api\/activity\/runs\/[^/]+$/.test(path);
     if (
-      c.req.method !== "GET" ||
+      (c.req.method !== "GET" && c.req.method !== "HEAD") ||
       c.req.header("upgrade") ||
       c.req.header("range") !== undefined ||
       (path === "/api/files/content" && c.req.query("raw") === "1") ||
@@ -184,6 +184,11 @@ export function compressMiddleware(): MiddlewareHandler {
     const revalidate = selected && !/\bno-store\b/i.test(cacheControl ?? "");
     const { candidates, identity } = negotiate(c.req.header("accept-encoding"));
     appendVary(headers, "Accept-Encoding");
+    // HEAD states the same policy as GET without building the representation.
+    if (c.req.method === "HEAD") {
+      if (revalidate) headers.set("Cache-Control", "private, no-cache");
+      return;
+    }
     if (Number(headers.get("content-length")) > MAX_COMPRESS_BYTES) return;
     if (!revalidate && !candidates.length && identity) return;
 

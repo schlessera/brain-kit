@@ -296,7 +296,9 @@ below rather than removing their handlers. Only static serving is conditional.
 
 Hono dispatches **HEAD through GET**, preserving response status/headers and
 removing the body. This applies to each GET row and the conditional fallback;
-it does not create another payload contract. Middleware still sees the original
+it does not create another payload contract. HEAD states the same `Vary` and
+`Cache-Control` as GET, but negotiated reads omit the content coding and weak
+ETag they would compute from the body. Middleware still sees the original
 HEAD method, so the non-GET origin policy also applies. Raw-file HEAD ignores
 Range. WebSocket upgrade requires an actual GET.
 
