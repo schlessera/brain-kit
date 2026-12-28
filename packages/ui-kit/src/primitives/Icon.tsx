@@ -146,6 +146,9 @@ import {
   EyeOff,
   Mail,
   Trash2,
+  Camera,
+  CameraOff,
+  Flashlight,
 } from "lucide-react";
 
 import { warnOnce } from "../internal/dev.js";
@@ -276,6 +279,11 @@ export const ICONS = {
   "zoom-in": ZoomIn,
   "zoom-out": ZoomOut,
   fit: Scan,
+  // Photo capture (#6583): the camera, a camera that gives no picture, and
+  // the phone's light.
+  camera: Camera,
+  "camera-off": CameraOff,
+  torch: Flashlight,
   // GitHub objects and reviews (#3800). Four reuse a session-state glyph
   // under their own meaning, so a future icon set can tell them apart.
   "pr-open": GitPullRequest,

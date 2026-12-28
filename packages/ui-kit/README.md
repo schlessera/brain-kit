@@ -46,6 +46,13 @@ scrims, scroll lock and motion. `z` and `LAYERS` name the six document layers.
 checked against `MARKUP_MAX_BYTES` (52,428,800) before `onSubmit`.
 `MarkupResultCard` and `MarkupFallback` state the result afterwards.
 
+`PhotoCapture` is the camera screen for many photos in a row, `PhotoSetViewer`
+the review of a set before sending and the viewer after it, and `PhotoSetItem`
+the set's one item in the composer. All three take props and callbacks; the app
+supplies the live picture, the numbers and the uploads. They announce their own
+changes, so the app adds no live region for them. The first two use
+`ImageEditorFrame` with its `capture` slots.
+
 Printed keyboard hints follow `(any-pointer: fine)` in the mandatory stylesheet,
 including command-picker fallbacks, the rail palette cap, composer instructions
 and answer-field Enter glyph. Touch-only All commands keeps its labelled icon
