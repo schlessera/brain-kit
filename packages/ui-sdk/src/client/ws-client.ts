@@ -322,6 +322,7 @@ export class BrainUiClient {
       this.retired.add(prior);
       this.ws = null;
       this.stopLiveness();
+      this.endOutageIfStable();
       this.clearHandshake();
       try {
         prior.close();
@@ -412,12 +413,7 @@ export class BrainUiClient {
         this.retired.add(ws);
         this.stopLiveness();
         const established = opened && this.hello !== "pending";
-        // An immediate greeting followed by another drop is still the
-        // same outage. Re-arm only after a full base interval of stability.
-        if (established && Date.now() - this.firstFrameAt >= BASE_RECONNECT_MS) {
-          this.recoveringDrop = false;
-          this.reconnectAttempt = 0;
-        }
+        this.endOutageIfStable();
         const fast = established && event.code === 1006 && this.foreground && !this.recoveringDrop;
         this.clearHandshake();
         this.options.onClose?.({ code: event.code, reason: event.reason, opened });
@@ -627,6 +623,18 @@ export class BrainUiClient {
     return ASK_ANSWERS.has(msg.type) && this.supportsAskReceipts;
   }
 
+  /**
+   * Every path that gives up a socket calls this before it forgets the
+   * handshake. An immediate greeting followed by another loss is still the
+   * same outage, so the backoff starts again only after a full base interval
+   * since the first valid frame. A socket without one proves nothing.
+   */
+  private endOutageIfStable(): void {
+    if (this.hello === "pending" || Date.now() - this.firstFrameAt < BASE_RECONNECT_MS) return;
+    this.recoveringDrop = false;
+    this.reconnectAttempt = 0;
+  }
+
   private clearHandshake(): void {
     this.protocolRev = null;
     this.capabilities = {};
@@ -744,6 +752,7 @@ export class BrainUiClient {
     this.stopLiveness();
     this.retired.add(stale);
     this.ws = null;
+    this.endOutageIfStable();
     this.clearHandshake();
     try {
       stale.close(STALE_SOCKET_CLOSE_CODE, reason);
@@ -751,8 +760,10 @@ export class BrainUiClient {
       // Already closing; its callbacks are ignored either way.
     }
     this.options.onClose?.({ code: STALE_SOCKET_CLOSE_CODE, reason, opened });
+    // A callback that already connected again owns the replacement.
+    if (this.ws) return;
     this.options.onStatusChange?.("disconnected");
-    if (this.closed) return;
+    if (this.closed || this.ws) return;
     if (backoff) {
       this.scheduleReconnect();
       return;

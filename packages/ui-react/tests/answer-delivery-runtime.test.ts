@@ -1765,4 +1765,121 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
       await context.close();
     }
   }, 60_000);
+
+  test("Liveness B: a half-open socket replaced after a stable recovery retries at 1 s, not at the old 30 s delay", async () => {
+    // A second listener for the same host, with no WebSocket route in the
+    // page: drops, refused handshakes and closes are Chromium's own.
+    const sockets = new Set<Bun.ServerWebSocket<never>>();
+    const host = app!.websocket as unknown as Bun.WebSocketHandler<never>;
+    let refuse = false;
+    let deaf = false;
+    const front = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (request, listener) =>
+        refuse && new URL(request.url).pathname === "/ws"
+          ? new Response(null, { status: 503 })
+          : app!.fetch(request, listener),
+      websocket: {
+        ...host,
+        open(ws) {
+          sockets.add(ws);
+          return host.open?.(ws);
+        },
+        message(ws, message) {
+          if (!deaf) return host.message(ws, message as never);
+        },
+        close(ws, code, reason) {
+          sockets.delete(ws);
+          return host.close?.(ws, code, reason);
+        },
+      } as Bun.WebSocketHandler<never>,
+    });
+    const own = `http://127.0.0.1:${front.port}`;
+    const context = await browser!.newContext({ serviceWorkers: "block" });
+    try {
+      await context.route("**/*", (route) =>
+        new URL(route.request().url()).origin === own ? route.continue() : route.abort(),
+      );
+      const page = await context.newPage();
+      await installPausedLivenessClock(page);
+      await page.addInitScript(() => {
+        const seen = { attempts: 0, hellos: 0, closes: [] as number[] };
+        const NativeSocket = WebSocket;
+        class ObservedSocket extends NativeSocket {
+          constructor(url: string | URL, protocols?: string | string[]) {
+            super(url, protocols);
+            seen.attempts++;
+            // Read by later page evaluations, after the client's own handlers.
+            this.addEventListener("message", (event) => {
+              if (JSON.parse(event.data).type === "server_hello") seen.hellos++;
+            });
+            this.addEventListener("close", (event) => seen.closes.push(event.code));
+          }
+        }
+        Object.assign(window, { WebSocket: ObservedSocket, __sockets: seen });
+      });
+      const seen = () =>
+        page.evaluate(
+          () =>
+            (
+              window as unknown as {
+                __sockets: { attempts: number; hellos: number; closes: number[] };
+              }
+            ).__sockets,
+        );
+      const reaches = async (field: "hellos" | "closes", count: number) => {
+        const deadline = Date.now() + watchdogMs(5_000);
+        for (;;) {
+          const value = (await seen())[field];
+          if ((typeof value === "number" ? value : value.length) >= count) return;
+          if (Date.now() >= deadline) throw new Error(`Socket ${field} did not reach ${count}`);
+          await Bun.sleep(10);
+        }
+      };
+      const retriesAt = async (delay: number, attempts: number) => {
+        await page.clock.runFor(delay - 1);
+        expect((await seen()).attempts, `BROWSER_RETRY_NOT_BEFORE_${delay}`).toBe(attempts - 1);
+        await page.clock.runFor(1);
+        expect((await seen()).attempts, `BROWSER_RETRY_AT_${delay}`).toBe(attempts);
+      };
+      await page.goto(own);
+      await page.waitForFunction("window.__answers?.connected()");
+      await reaches("hellos", 1);
+
+      refuse = true;
+      for (const ws of sockets) ws.terminate();
+      await reaches("closes", 1);
+      expect((await seen()).closes).toEqual([1006]);
+      for (const [index, delay] of [150, 1000, 2000, 4000, 8000, 16_000].entries()) {
+        await retriesAt(delay, index + 2);
+        await reaches("closes", index + 2);
+      }
+      refuse = false;
+      await retriesAt(30_000, 8);
+      await reaches("hellos", 2);
+      await page.clock.runFor(10_000);
+
+      // The host stops answering but its socket stays open; then it is gone.
+      deaf = true;
+      refuse = true;
+      await online(page);
+      await page.clock.runFor(4_999);
+      expect((await seen()).attempts, "BROWSER_REPLACEMENT_NOT_EARLY").toBe(8);
+      await page.clock.runFor(1);
+      expect((await seen()).attempts, "BROWSER_REPLACED_AT_ONCE").toBe(9);
+      // The six refused attempts and the drop came before the deliberate
+      // close of the deaf socket and this refusal.
+      await reaches("closes", 9);
+      deaf = false;
+      refuse = false;
+      await retriesAt(1000, 10);
+      await reaches("hellos", 3);
+      expect(await page.evaluate<boolean>("window.__answers.connected()")).toBe(true);
+      expect(sockets.size, "ONE_LIVE_SOCKET").toBe(1);
+    } finally {
+      await context.close();
+      await front.stop(true);
+    }
+  }, 60_000);
 });

@@ -517,3 +517,123 @@ test("one 150 ms retry, then bounded backoff through failed handshakes and rapid
   }
   client.close();
 });
+
+describe("the backoff after a stable recovery", () => {
+  /** A drop, then failed retries until the delay is at its 30 s cap. Returns the next open attempt. */
+  async function reachCap({ client, sockets }: ReturnType<typeof harness>) {
+    for (const delay of [150, 1000, 2000, 4000, 8000, 16_000, 30_000]) {
+      sockets.at(-1)!.close(1006);
+      await clock.advance(0);
+      await clock.advance(delay);
+    }
+    expect(sockets).toHaveLength(8);
+    expect(client.isConnected).toBe(false);
+    return sockets.at(-1)!;
+  }
+  /** The next attempt starts exactly `delay` after the current one fails. */
+  async function expectRetry({ sockets }: ReturnType<typeof harness>, delay: number) {
+    const before = sockets.length;
+    sockets.at(-1)!.close(1006);
+    await clock.advance(0);
+    await clock.advance(delay - 1);
+    expect(sockets, `RETRY_NOT_BEFORE_${delay}`).toHaveLength(before);
+    await clock.advance(1);
+    expect(sockets, `RETRY_AT_${delay}`).toHaveLength(before + 1);
+  }
+
+  const replacements = {
+    "an unanswered probe": async ({ client }: ReturnType<typeof harness>) => {
+      client.checkLiveness();
+      await clock.advance(5000);
+    },
+    "a probe the socket cannot take": async ({ client, sockets }: ReturnType<typeof harness>) => {
+      sockets.at(-1)!.failSend = true;
+      client.checkLiveness();
+    },
+    "a new connect": async ({ client }: ReturnType<typeof harness>) => client.connect(),
+  };
+  for (const [name, replace] of Object.entries(replacements))
+    test(`starts again at 1 s when ${name} replaces the socket`, async () => {
+      const h = harness();
+      h.openWithHello(await reachCap(h));
+      await clock.advance(1000);
+      await replace(h);
+      expect(h.sockets, "REPLACED_AT_ONCE").toHaveLength(9);
+      await expectRetry(h, 1000);
+      await expectRetry(h, 2000);
+      expect(clock.timers.size, "ONE_PENDING_DEADLINE").toBe(1);
+      h.client.close();
+      await clock.advance(120_000);
+      expect(h.sockets, "CLOSE_ENDS_THE_RETRIES").toHaveLength(11);
+    });
+
+  test("continues when the recovered socket is replaced within a second", async () => {
+    const h = harness();
+    h.openWithHello(await reachCap(h));
+    await clock.advance(999);
+    await replacements["a probe the socket cannot take"](h);
+    expect(h.sockets).toHaveLength(9);
+    await expectRetry(h, 30_000);
+  });
+
+  for (const opens of [false, true])
+    test(`continues when a replacement times out before its first frame, opened=${opens}`, async () => {
+      const h = harness();
+      h.openWithHello(await reachCap(h));
+      // This greeting is too short to end the outage, but its age must not
+      // be credited to the next socket, which never delivers a frame.
+      await expectRetry(h, 30_000);
+      if (opens) h.sockets.at(-1)!.open();
+      await clock.advance(10_000);
+      expect(h.sockets.at(-1)!.closedWith).toBe(4000);
+      const before = h.sockets.length;
+      await clock.advance(29_999);
+      expect(h.sockets).toHaveLength(before);
+      await clock.advance(1);
+      expect(h.sockets).toHaveLength(before + 1);
+    });
+
+  test("a replaced socket allows one more 150 ms retry, then backs off", async () => {
+    const h = harness();
+    h.openWithHello(await reachCap(h));
+    await clock.advance(1000);
+    await replacements["an unanswered probe"](h);
+    h.openWithHello(h.sockets.at(-1)!);
+    await expectRetry(h, 150);
+    h.openWithHello(h.sockets.at(-1)!);
+    await expectRetry(h, 1000);
+  });
+});
+
+for (const backoff of [false, true])
+  test(`a consumer that reconnects while a socket is abandoned gets one replacement, backoff=${backoff}`, async () => {
+    const sockets: FakeSocket[] = [];
+    const statuses: string[] = [];
+    const client: BrainUiClient = new BrainUiClient({
+      url: "ws://test/ws",
+      handlers: { onAny: () => {} },
+      onStatusChange: (status) => statuses.push(status),
+      onClose: () => client.checkLiveness(),
+      socketFactory: () => {
+        sockets.push(new FakeSocket());
+        return sockets.at(-1) as unknown as WebSocket;
+      },
+    });
+    clients.push(client);
+    const hello = { type: "server_hello", protocolRev: 5, capabilities: { liveness: true } };
+    client.connect();
+    sockets[0]!.open();
+    if (backoff) await clock.advance(10_000);
+    else {
+      sockets[0]!.deliver(hello);
+      client.checkLiveness();
+      await clock.advance(5000);
+    }
+    expect(sockets, "ONE_REPLACEMENT").toHaveLength(2);
+    sockets[1]!.open();
+    sockets[1]!.deliver(hello);
+    await clock.advance(1000);
+    expect(sockets, "NO_LATE_RETRY").toHaveLength(2);
+    expect(sockets[1]!.closedWith).toBeNull();
+    expect(statuses.at(-1)).toBe("connected");
+  });
