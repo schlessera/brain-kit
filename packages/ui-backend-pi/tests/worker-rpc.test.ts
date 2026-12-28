@@ -19,6 +19,7 @@ import {
 
 import type { SessionCaps } from "../src/backend-options";
 import { DEFAULT_PI_ALLOWED_TOOLS } from "../src/tools";
+import { createWorkerToolBindings } from "../src/worker-tools";
 import { createTurnContext } from "../src/turn-context";
 import {
   createPiWorkerRpcDispatcher,
@@ -810,30 +811,30 @@ test.each([
       { toolLockFromKeyed } = await import("../src/tools.js"),
       { createKeyedLock } = await import("@schlessera/brain-ui-sdk/server");
     mkdirSync(join(root, "workspaces/ithaca"), { recursive: true });
+    const worker = createWorkerToolBindings(
+      (method, name, id, input) => dispatch(rpc(method, name, input, id)),
+      { env: {} },
+    );
     const kit = createBrainToolKit({
       brain: createBrainAccess(root),
-      turn: createTurnContext(),
+      turn: { ...createTurnContext(), bridge: worker.bridge },
       lock: toolLockFromKeyed(createKeyedLock()),
       exec: {},
     });
     const args = {
       command: `printf %s ${"'" + diagnostic.replaceAll("'", "'\"'\"'") + "'"} >&2; exit 1`,
     };
+    const call = { toolCall: { id: "verify", name: "bash" }, args };
+    expect(
+      await agent.beforeToolCall!(call as never),
+      "INSTALLED_AGENT_ADMITS_VERIFICATION",
+    ).toBeUndefined();
     const result = await bashTool(kit).execute("verify", args, undefined, undefined, {} as never);
     expect(
       (result.details as { exitCode: number }).exitCode,
       "REAL_BASH_USES_EXIT_CODE_DETAILS",
     ).toBe(1);
-    const context = {
-      toolCall: { id: "verify", name: "bash" },
-      args,
-      result,
-      isError: false,
-    } as never;
-    expect(
-      await agent.beforeToolCall!(context),
-      "INSTALLED_AGENT_ADMITS_VERIFICATION",
-    ).toBeUndefined();
+    const context = { ...call, result, isError: false } as never;
     const answer = await agent.afterToolCall!(context);
     expect(answer!.content, "INSTALLED_AGENT_DELIVERS_REMEDY_AFTER_BASH_EXIT_FAILURE").toEqual([
       ...result.content,

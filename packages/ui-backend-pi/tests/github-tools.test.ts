@@ -39,7 +39,7 @@ async function acquiredTools(
       turnContext: createTurnContext(),
     };
   };
-  const pool = createSessionPool({ newSession: make, openSession: make } as never, false);
+  const pool = createSessionPool({ newSession: make, openSession: make } as never);
   const bridge = {
     emit() {},
     requestPermission: async () => ({ behavior: "allow" }),

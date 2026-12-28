@@ -89,7 +89,7 @@ export interface ChatMessage {
   files?: SharedFileMeta[];
   /** Composer originals the message named (#3155). Stored is not read: no read state is implied. */
   attachmentFiles?: AttachmentFile[];
-  /** Attachment count for history-loaded messages without preview data. */
+  /** How many images are the user's own, for messages without preview data. A photo set's frames are not (#6584). */
   attachmentCount?: number;
   /**
    * Blocks the surface classified out of this message's text (D42), each

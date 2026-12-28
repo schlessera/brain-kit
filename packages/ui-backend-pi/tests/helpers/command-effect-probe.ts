@@ -1,10 +1,18 @@
+import { permissionRpc } from "./permission-rpc.js";
 import { createFixtureMaintenanceHost } from "../../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
-/** Actual offline fake-git effects behind pi's host RPC and in-process tool gate. */
+/** Actual offline fake-git effects behind the worker pipe and direct dispatcher. */
 import { expect, spyOn } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { PassThrough, Writable } from "node:stream";
 import * as worker from "@schlessera/brain-host-runtime/internal";
 import type {
   BackendActivityEvent,
@@ -12,9 +20,32 @@ import type {
   PermissionRequest,
 } from "@schlessera/brain-ui-sdk/server";
 import { createPiBackend } from "../../src/backend";
-import { createPermissionGate } from "../../src/permission-gate";
 import { createTurnContext } from "../../src/turn-context";
-import { sendPipe } from "../../src/worker-protocol";
+import { scriptedWorkerPeer, workerTools } from "./scripted-worker";
+import { bashTool } from "../../src/file-tools";
+import { createBrainToolKit } from "../../src/tool-kit";
+import { createBrainAccess } from "../../src/brain-access";
+import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
+import { toolLockFromKeyed } from "../../src/tools";
+
+/** Only the fixture executables are reachable even if a denial regresses. */
+export async function executeFixtureBash(
+  bin: string,
+  signal: AbortSignal,
+  tool: ReturnType<typeof bashTool>,
+  id: string,
+  input: { command: string },
+) {
+  const prior = Object.getOwnPropertyDescriptor(process.env, "PATH");
+  try {
+    process.env.PATH = bin;
+    const result = await tool.execute(id, input, signal, undefined, {} as never);
+    expect(result.details).toMatchObject({ exitCode: 0 });
+  } finally {
+    if (prior) Object.defineProperty(process.env, "PATH", prior);
+    else delete process.env.PATH;
+  }
+}
 
 const force = { pattern: "^git push (-f|--force)", reason: "No force pushes.", index: 1 };
 type Rule = typeof force;
@@ -69,16 +100,7 @@ export async function probe(
         return options.decision ?? { behavior: "allow" as const };
       },
     };
-    async function execute(input: Record<string, unknown>) {
-      const child = Bun.spawn(["/bin/sh", "-c", String(input.command)], {
-        cwd: root,
-        env: { PATH: bin },
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const stderr = await new Response(child.stderr).text();
-      expect(await child.exited, stderr).toBe(0);
-    }
+    symlinkSync(Bun.which("bash")!, join(bin, "bash"));
     const signal = controller.signal;
     const allowedTools = options.allowedTools ?? ["bash"];
     if (binding === "gate") {
@@ -93,23 +115,23 @@ export async function probe(
           ? { posture: "voice" as const, noGrantSurface: true, enforceAllowedTools: true }
           : {}),
       };
-      let handler: ((event: any) => Promise<any>) | undefined;
-      const extension = createPermissionGate({
+      const handler = permissionRpc({
         turn,
         allowedTools: new Set(allowedTools),
         confirmPatterns: [],
       });
-      if (typeof extension === "function")
-        throw new Error("Expected named inline permission extension");
-      extension.factory({
-        on: (_name: string, callback: any) => {
-          handler = callback;
-        },
-      } as never);
+      const tool = bashTool(
+        createBrainToolKit({
+          brain: createBrainAccess(root),
+          turn: handler.workerTurn,
+          exec: {},
+          lock: toolLockFromKeyed(createKeyedLock()),
+        }),
+      );
       for (let index = 0; index < (options.repeats ?? 1); index++) {
         const input = { command: options.command };
-        const result = await handler!({ toolName: "bash", input, toolCallId: `odysseus-${index}` });
-        if (!result?.block) await execute(input);
+        const result = await handler({ toolName: "bash", input, toolCallId: `odysseus-${index}` });
+        if (!result?.block) await executeFixtureBash(bin, signal, tool, `odysseus-${index}`, input);
       }
     } else {
       const prior = process.env.PI_CODING_AGENT_DIR;
@@ -120,61 +142,26 @@ export async function probe(
       });
       const host = spyOn(worker.workerHostBoundary, "probe").mockReturnValue({ ok: true });
       cleanup.push(() => host.mockRestore());
+      let failure: unknown;
       const launch = spyOn(worker, "launchAgentWorkerAsync").mockImplementation(async () => {
-        const configurationRoot = join(root, "brain");
-        const stdout = new PassThrough(),
-          stderr = new PassThrough(),
-          exited = Promise.withResolvers<number>();
-        let next = 0;
-        const stop = () => {
-          stdout.end();
-          stderr.end();
-          exited.resolve(0);
-        };
-        cleanup.push(stop);
-        const ask = () =>
-          sendPipe(stdout, {
-            type: "rpc",
-            id: ++next,
-            method: "permission",
-            toolName: "bash",
-            toolCallId: `odysseus-${next}`,
-            input: { command: options.command },
-          });
-        const stdin = new Writable({
-          write(chunk, _encoding, callback) {
-            const message = JSON.parse(String(chunk));
-            if (message.type === "init")
-              sendPipe(stdout, {
-                type: "ready",
-                sessionId: message.sessionId,
-                levels: [],
-                cost: 0,
-              });
-            else if (message.type === "prompt") ask();
-            else if (message.type === "answer") {
-              void (async () => {
-                if (message.error) throw new Error(message.error);
-                if (message.value?.behavior === "allow")
-                  await execute(message.value.updatedInput ?? { command: options.command });
-                if (next < (options.repeats ?? 1)) ask();
-                else sendPipe(stdout, { type: "done", cost: 0 });
-              })().then(() => callback(), callback);
-              return;
+        const child = scriptedWorkerPeer({
+          async prompt(turn) {
+            try {
+              const { tools, admit } = workerTools(turn);
+              const tool = tools.find((t) => t.name === "bash")!;
+              for (let index = 0; index < (options.repeats ?? 1); index++) {
+                const input = { command: options.command },
+                  id = `odysseus-${index}`;
+                const result = await admit({ toolName: "bash", input, toolCallId: id });
+                if (!result?.block) await executeFixtureBash(bin, signal, tool, id, input);
+              }
+            } catch (error) {
+              failure = error;
             }
-            callback();
           },
         });
-        return {
-          configurationRoot,
-          stdin,
-          stdout,
-          stderr,
-          exited: exited.promise,
-          kill: stop,
-          limitReport: () => ({ hits: [], fatal: false }),
-          released: async () => {},
-        } as unknown as ReturnType<typeof worker.launchAgentWorker>;
+        cleanup.push(() => child.kill());
+        return Object.assign(child, { configurationRoot: join(root, "brain") });
       });
       cleanup.push(() => launch.mockRestore());
       const brain = join(root, "brain");
@@ -201,6 +188,12 @@ export async function probe(
         await expect(start).rejects.toThrow("The pi backend declares no voice tool posture");
         expect(launch).not.toHaveBeenCalled();
       } else await start;
+      if (options.cancelOnApproval) {
+        expect(signal.aborted).toBe(true);
+        expect(failure).toEqual(
+          new Error("Pi worker RPC refused: turn is inactive, cancelled or revoked."),
+        );
+      } else if (failure) throw failure;
     }
     return {
       requests,

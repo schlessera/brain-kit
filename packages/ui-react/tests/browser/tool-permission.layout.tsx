@@ -5,7 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { timelineHeaders } from "./timeline-headers.js";
+import { ToolMessage } from "../tool-message.js";
 import { SubagentView } from "../../src/components/chat/subagent-view.js";
 import { activeChat, useChatStore, type ToolCall } from "../../src/stores/chat-store.js";
 import { replyToToolApproval } from "../../src/lib/tool-approval.js";
@@ -111,7 +112,7 @@ for (const width of [320, 1280])
           return (
             <>
               {location === "main" ? (
-                <ToolCallTimeline live toolCalls={calls} onApproval={decide} />
+                <ToolMessage live toolCalls={calls} onApproval={decide} />
               ) : (
                 <SubagentView spanId={parent.spanId} onApproval={decide} />
               )}
@@ -208,5 +209,6 @@ for (const width of [320, 1280])
         });
         await expect.poll(() => document.activeElement).toBe(host!.querySelector("textarea"));
         expect(host.querySelectorAll("[data-kit-approval-card]")).toHaveLength(0);
+        if (location === "main") expect(timelineHeaders(host)).toHaveLength(2);
       });
     }

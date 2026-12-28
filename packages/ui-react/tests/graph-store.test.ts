@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { withQueuedCallbacks } from "./queued-callbacks.js";
-import { clearGraphSceneCache, useGraphStore } from "../src/stores/graph-store.js";
+import { useGraphStore } from "../src/stores/graph-store.js";
 
 /** Route-matching fetch mock; records calls for cache assertions. */
 function mockFetch(routes: Record<string, { status?: number; body: unknown }>) {
@@ -69,7 +69,7 @@ function resetStore() {
 
 beforeEach(() => {
   resetStore();
-  clearGraphSceneCache();
+  useGraphStore.clearSceneCache();
   // Setters fire the real action without returning its promise. Keep it so
   // a stale completion is observed even when it publishes no store update.
   useGraphStore.setState({

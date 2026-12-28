@@ -1,3 +1,4 @@
+import { permissionRpc } from "../../ui-backend-pi/tests/helpers/permission-rpc.js";
 /** Partial-write non-delivery settlement, synchronous per-ID latch, and controlled-clock hook sync (#4514, #4940). */
 import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { afterEach, expect, setSystemTime, test } from "bun:test";
@@ -6,7 +7,6 @@ import { createSafetyCollector } from "../src/governance/safety-collector";
 import { SafetyHistory } from "../src/governance/safety-history";
 import { SafetyRecordingUnavailable } from "../src/governance/safety-store";
 import { createPermissionWiring } from "../../ui-backend-claude/src/permission-hooks";
-import { createPermissionGate } from "../../ui-backend-pi/src/permission-gate";
 import { createTurnContext } from "../../ui-backend-pi/src/turn-context";
 import { createPiWorkerRpcDispatcher } from "../../ui-backend-pi/src/worker-rpc";
 import { safetyHistoryFixture } from "./helpers/safety-history-fixture";
@@ -752,8 +752,7 @@ test("Pi permission gate synchronizes held partial-write begin() hook with safet
       stop: (error) => controller.abort(error),
     });
 
-    let toolCallHandler: ((event: any) => Promise<any>) | undefined;
-    const gate = createPermissionGate({
+    const toolCallHandler = permissionRpc({
       turn: {
         ...createTurnContext(),
         signal: controller.signal,
@@ -766,14 +765,8 @@ test("Pi permission gate synchronizes held partial-write begin() hook with safet
       allowedTools: new Set(["WebFetch"]),
       confirmPatterns: [],
     });
-    const register = typeof gate === "function" ? gate : gate.factory;
-    register({
-      on(name: string, fn: (event: any) => Promise<any>) {
-        if (name === "tool_call") toolCallHandler = fn;
-      },
-    } as never);
 
-    const hookPromise = toolCallHandler!({
+    const hookPromise = toolCallHandler({
       toolCallId: "fetch",
       toolName: "WebFetch",
       input: { url: "https://ithaca.example/harbour" },

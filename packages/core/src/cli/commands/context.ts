@@ -1,11 +1,7 @@
-import { rerankSetup } from "../../lib/registry.js";
-import {
-  assembleContext,
-  coverageNote,
-  emptyContextCoverage,
-} from "../../lib/context-assembler.js";
+import { coverageNote } from "../../lib/context-assembler.js";
 import { parseContextScope } from "../../lib/context-scope.js";
 import { loadVecSupport } from "../../lib/db.js";
+import { contextBriefing } from "../../lib/ops/read.js";
 import type { CoreCommand } from "../types.js";
 import { positiveIntegerFlag, repeatedFlag } from "../flags.js";
 import { openReadonlyDb, parseArgs, UsageError } from "../io.js";
@@ -39,24 +35,19 @@ export const contextCommand: CoreCommand = {
       include: repeatedFlag(args, "include"),
       exclude: repeatedFlag(args, "exclude"),
     };
-    let scoped: boolean;
     try {
-      scoped = parseContextScope(scope) !== null;
+      parseContextScope(scope);
     } catch (e) {
       throw new UsageError((e as Error).message);
     }
-    const coverage = scoped ? emptyContextCoverage() : undefined;
 
     const db = openReadonlyDb(cli.brain);
     try {
       await loadVecSupport(db);
-      const context = await assembleContext(db, cli.brain, {
-        query,
-        maxTokens,
-        embeddings: cli.embeddings,
-        rerank: rerankSetup(cli.brain.config?.reranker),
-        ...(scoped ? { scope, coverage } : {}),
-      });
+      const { context, coverage } = await contextBriefing(
+        { db, brain: cli.brain, embeddings: cli.embeddings },
+        { query, maxTokens, ...scope },
+      );
       // Context is always plain-text output (contract: markdown, not an envelope).
       console.log(
         coverage ? `${context}${context ? "\n\n" : ""}${coverageNote(coverage)}` : context,

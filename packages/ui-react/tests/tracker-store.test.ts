@@ -8,7 +8,7 @@ import type {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { createBrainUiRoot, type BrainUiRoot, type BrainUiRootOptions } from "../src/root.js";
 import { trackerViews } from "../src/stores/tracker-state.js";
-import { TRACKER_STORAGE_KEY, trackerWords } from "../src/lib/trackers.js";
+import { TRACKER_STORAGE_KEY } from "../src/lib/trackers.js";
 import { observeTrackerSeen } from "../src/hooks/use-tracker-seen.js";
 
 // Trackers in one real root (#948, D52 §4): the chat store, the actual
@@ -1959,16 +1959,16 @@ describe("recovery (Recovery A)", () => {
     expect(state(r, A)).toBe("done");
   });
 
-  test("each unavailable read prints its reason", async () => {
+  test("each unavailable read retains its reason", async () => {
     const cases: Array<[() => Response, string]> = [
       [
         () => Response.json({ error: "SESSION_NOT_FOUND", message: "gone" }, { status: 404 }),
-        "session not found",
+        "session_not_found",
       ],
-      [() => new Response("", { status: 404 }), "host too old"],
+      [() => new Response("", { status: 404 }), "host_too_old"],
       [
         () => Response.json({ error: "SESSION_RECOVERY_FAILED", message: "x" }, { status: 500 }),
-        "host unreachable",
+        "host_unreachable",
       ],
     ];
     for (const [respond, detail] of cases) {
@@ -1977,7 +1977,7 @@ describe("recovery (Recovery A)", () => {
       runningIn(r, A);
       r.stores.chat.getState().setActiveSession(B);
       await settle();
-      expect(trackerWords(views(r)[0]!, 0)).toEqual({ word: "can't check", detail });
+      expect(views(r)[0]).toMatchObject({ state: "cant_check", cantCheck: detail });
     }
   });
 

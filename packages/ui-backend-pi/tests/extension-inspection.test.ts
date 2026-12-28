@@ -10,8 +10,8 @@ import {
 } from "@schlessera/brain-ui-sdk/server";
 
 import { createBrainAccess } from "../src/brain-access";
+import { discoversPiExtensions } from "../src/extension-policy";
 import {
-  discoversPiExtensions,
   gateUnsupportedConfiguration,
   inspectPiExtensions,
   type PiExtensionInspection,
@@ -94,10 +94,7 @@ test("the curated default loads no extension and keeps skills and context files"
     backend: { brainPath: brain },
     brain: createBrainAccess(brain),
     lock: toolLockFromKeyed(createKeyedLock()),
-    allowedTools: new Set(),
-    confirmPatterns: [],
     loadExtensions: discoversPiExtensions({}),
-    managedToolSafety: true,
   });
   const caps = {
     askUser: false,
@@ -107,7 +104,7 @@ test("the curated default loads no extension and keeps skills and context files"
     activity: false,
     mask: false,
   };
-  const { loader } = await resources.build(resources.buildToolkit(caps), { caps });
+  const { loader } = await resources.build({ caps });
   const loaded = loader.getExtensions();
   expect([loaded.extensions.length, loaded.errors.length], "PI_CURATED_LOADS_NO_EXTENSION").toEqual(
     [0, 0],
@@ -328,14 +325,9 @@ test("a discovering worker's loader counts each installed or repo-local extensio
       backend: { brainPath: brain },
       brain: createBrainAccess(brain),
       lock: toolLockFromKeyed(createKeyedLock()),
-      allowedTools: new Set(),
-      confirmPatterns: [],
       loadExtensions,
-      managedToolSafety: true,
     });
-    return loadedPiExtensions(
-      (await resources.build(resources.buildToolkit(caps), { caps })).loader,
-    );
+    return loadedPiExtensions((await resources.build({ caps })).loader);
   };
   expect(await count(false), "PI_CURATED_REPORTS_NONE").toBe(0);
   rmSync(join(agent, "extensions/aeolus.ts"));
@@ -362,10 +354,7 @@ test("a discovering worker's session reports zero only when it loaded no extensi
       backend,
       brain: createBrainAccess(brain),
       lock: toolLockFromKeyed(createKeyedLock()),
-      allowedTools: new Set(),
-      confirmPatterns: [],
       loadExtensions: true,
-      managedToolSafety: true,
     });
     const stopped: string[] = [];
     const runtime = createSessionRuntime({

@@ -1,3 +1,4 @@
+import { permissionRpc } from "../../ui-backend-pi/tests/helpers/permission-rpc.js";
 /** Real FULL SQLite writers, loopback transport and backend permission bindings. */
 import {
   createTestUiDb as createUiDb,
@@ -20,10 +21,7 @@ import type {
 } from "@schlessera/brain-ui-sdk/server";
 import { createPermissionWiring } from "../../ui-backend-claude/src/permission-hooks";
 import { MUTATING_TOOL_MATCHER } from "../../ui-backend-claude/src/tool-policy";
-import {
-  createPermissionGate,
-  decidePiToolPermission,
-} from "../../ui-backend-pi/src/permission-gate";
+import { decidePiToolPermission } from "../../ui-backend-pi/src/permission-gate";
 import { createTurnContext } from "../../ui-backend-pi/src/turn-context";
 import { createBrainAccess } from "../../ui-backend-pi/src/brain-access";
 import { createBrainToolKit } from "../../ui-backend-pi/src/tool-kit";
@@ -367,27 +365,21 @@ async function execute(
       signal: f.controller.signal,
       commandPolicy: policy,
     };
-    piRun = () =>
-      bashTool(
-        createBrainToolKit({
-          brain: createBrainAccess(f.root),
-          turn,
-          exec: {},
-          lock: { withKey: async (_key, body) => body() },
-        }),
-      ).execute(id, input, f.controller.signal, undefined, {} as never);
-    const gate = createPermissionGate({
+    const handler = permissionRpc({
       turn,
       allowedTools: new Set(options.phase === "approval" && !options.explicit ? [] : ["bash"]),
       confirmPatterns: [],
     });
-    let handler: ((event: unknown) => Promise<{ block?: boolean } | undefined>) | undefined;
-    (typeof gate === "function" ? gate : gate.factory)({
-      on: (name: string, callback: unknown) => {
-        if (name === "tool_call") handler = callback as typeof handler;
-      },
-    } as never);
-    allowed = !(await handler!({ toolName: "bash", toolCallId: id, input }))?.block;
+    piRun = () =>
+      bashTool(
+        createBrainToolKit({
+          brain: createBrainAccess(f.root),
+          turn: handler.workerTurn,
+          exec: {},
+          lock: { withKey: async (_key, body) => body() },
+        }),
+      ).execute(id, input, f.controller.signal, undefined, {} as never);
+    allowed = !(await handler({ toolName: "bash", toolCallId: id, input }))?.block;
   } else {
     const wiring = createPermissionWiring({
       req: {
@@ -496,22 +488,16 @@ for (const mode of ["in-process-lock", "rpc-lock", "rpc-final"] as const)
       const interleave = () => f.add("post-gate-input");
       try {
         if (mode === "in-process-lock") {
-          const gate = createPermissionGate({
+          const handler = permissionRpc({
             turn,
             allowedTools: new Set(["bash"]),
             confirmPatterns: [],
           });
-          let handler: ((event: unknown) => Promise<unknown>) | undefined;
-          (typeof gate === "function" ? gate : gate.factory)({
-            on(name: string, callback: unknown) {
-              if (name === "tool_call") handler = callback as typeof handler;
-            },
-          } as never);
-          expect(await handler!({ toolName: "bash", toolCallId: id, input })).toBeUndefined();
+          expect(await handler({ toolName: "bash", toolCallId: id, input })).toBeUndefined();
           const tool = bashTool(
             createBrainToolKit({
               brain: createBrainAccess(f.root),
-              turn,
+              turn: handler.workerTurn,
               exec: {},
               lock: {
                 async withKey(_key, body) {
@@ -731,18 +717,13 @@ test("Pi in-process Bash runs after a sibling write starts under its execution l
       admissionSafety: f.safety,
     };
     const turn = { ...createTurnContext(), bridge, signal: f.controller.signal };
-    const decision = await decidePiToolPermission(
-      { turn, allowedTools: new Set(["bash"]), confirmPatterns: [] },
-      "bash",
-      input,
-      id,
-    );
-    expect(decision.behavior).toBe("allow");
+    const handler = permissionRpc({ turn, allowedTools: new Set(["bash"]), confirmPatterns: [] });
+    expect(await handler({ toolName: "bash", toolCallId: id, input })).toBeUndefined();
     const reply = await raceSiblingWrite(f, (reserve) => {
       const tool = bashTool(
         createBrainToolKit({
           brain: createBrainAccess(f.root),
-          turn,
+          turn: handler.workerTurn,
           exec: {},
           lock: {
             async withKey(_key, body) {
@@ -2513,19 +2494,13 @@ for (const route of ["gate", "rpc"] as const)
           }),
         ).toMatchObject({ behavior: "deny" });
       } else {
-        const gate = createPermissionGate({
+        const handler = permissionRpc({
           turn,
           allowedTools: new Set(["bash"]),
           confirmPatterns: [],
         });
-        let handler: ((event: unknown) => Promise<unknown>) | undefined;
-        (typeof gate === "function" ? gate : gate.factory)({
-          on(name: string, callback: unknown) {
-            if (name === "tool_call") handler = callback as typeof handler;
-          },
-        } as never);
         expect(
-          await handler!({ toolName: "bash", toolCallId: "view_failure", input: { command } }),
+          await handler({ toolName: "bash", toolCallId: "view_failure", input: { command } }),
         ).toMatchObject({ block: true });
       }
       expect(refusals).toContain("view_failure");
@@ -2743,19 +2718,13 @@ for (const route of ["gate", "rpc"] as const)
       const turn = { ...createTurnContext(), bridge, signal: f.controller.signal };
       const input = { path: "notes/loom.md" };
       if (route === "gate") {
-        const gate = createPermissionGate({
+        const handler = permissionRpc({
           turn,
           allowedTools: new Set(["read_file"]),
           confirmPatterns: [],
         });
-        let handler: ((event: unknown) => Promise<{ block?: boolean } | undefined>) | undefined;
-        (typeof gate === "function" ? gate : gate.factory)({
-          on(name: string, callback: unknown) {
-            if (name === "tool_call") handler = callback as typeof handler;
-          },
-        } as never);
         expect(
-          await handler!({ toolName: "read_file", toolCallId: "legacy_read", input }),
+          await handler({ toolName: "read_file", toolCallId: "legacy_read", input }),
           "NON_BASH_GATE_RECHECKS_AFTER_ALLOWED",
         ).toMatchObject({ block: true });
       } else {
@@ -2815,29 +2784,23 @@ for (const route of ["allowed", "rpc"] as const)
         requestPermission: async () => ({ behavior: "allow" }),
       };
       const turn = { ...createTurnContext(), bridge, signal: f.controller.signal };
-      if (route === "rpc")
-        bridge.commitToolAdmission = async () => {
-          waited = true;
-          await Promise.resolve();
-          tool.abort();
-        };
       const marker = join(f.root, "cancelled-tool-spawned");
+      const input = { command: `printf Ithaca > '${marker}'` };
+      const handler = permissionRpc({ turn, allowedTools: new Set(["bash"]), confirmPatterns: [] });
+      if (route === "rpc")
+        expect(
+          await handler({ toolName: "bash", toolCallId: "cancel-tool", input }),
+        ).toBeUndefined();
       let denied = false;
       try {
         await bashTool(
           createBrainToolKit({
             brain: createBrainAccess(f.root),
-            turn,
+            turn: route === "rpc" ? handler.workerTurn : turn,
             exec: {},
             lock: { withKey: async (_key, body) => body() },
           }),
-        ).execute(
-          "cancel-tool",
-          { command: `printf Ithaca > '${marker}'` },
-          tool.signal,
-          undefined,
-          {} as never,
-        );
+        ).execute("cancel-tool", input, tool.signal, undefined, {} as never);
       } catch {
         denied = true;
       }
@@ -3412,18 +3375,12 @@ for (const binding of ["claude-hook", "claude-callback", "pi"] as const)
           commandPolicy: { hash: null, deny: [], confirm: [], outwardAllow: [] },
         };
         sibling = () => f.collector.begin(id, "bash", input);
-        const gate = createPermissionGate({
+        const handler = permissionRpc({
           turn,
           allowedTools: new Set(["bash"]),
           confirmPatterns: [],
         });
-        let handler: ((event: unknown) => Promise<{ block?: boolean } | undefined>) | undefined;
-        (typeof gate === "function" ? gate : gate.factory)({
-          on: (name: string, callback: unknown) => {
-            if (name === "tool_call") handler = callback as typeof handler;
-          },
-        } as never);
-        const answer = await handler!({ toolName: "bash", toolCallId: id, input });
+        const answer = await handler({ toolName: "bash", toolCallId: id, input });
         expect(
           answer?.block,
           "OWN_INPUT_DOES_NOT_INVALIDATE_THE_OPEN_CARD " + JSON.stringify(answer),

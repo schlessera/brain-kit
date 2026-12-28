@@ -62,8 +62,6 @@ test("both turn_temp registrations report real private usage, keep linked bytes 
       backend: { brainPath: brain },
       brain: createBrainAccess(brain),
       lock: toolLockFromKeyed(createKeyedLock()),
-      allowedTools: new Set(),
-      confirmPatterns: [],
       loadExtensions: false,
     });
     const caps = {

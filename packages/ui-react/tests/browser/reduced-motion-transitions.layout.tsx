@@ -18,7 +18,7 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { ToolMessage } from "../tool-message.js";
 import type { ToolCall } from "../../src/stores/chat-store.js";
 
 let styles: HTMLStyleElement;
@@ -59,7 +59,7 @@ async function mount(ctx: TestContext, motion?: "reduce"): Promise<HTMLButtonEle
   flushSync(() =>
     renderer.render(
       <BrainUiProvider root={ui}>
-        <ToolCallTimeline live toolCalls={[RAFT]} onApproval={() => {}} />
+        <ToolMessage live toolCalls={[RAFT]} onApproval={() => {}} />
       </BrainUiProvider>,
     ),
   );
