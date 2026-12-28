@@ -253,6 +253,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   let heard = 0;
   /** The host told of a change: once no call is out, the page compares how many photos there are. */
   let recount = false;
+  /** The host named a number this page never gave: another device added a photo. */
+  let others = false;
   /** Another device used the numbers up to this one, and photos that are only here have some of them. */
   let taken = 0;
   /** The set's deleted numbers as the host last listed them. */
@@ -503,6 +505,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     if (answer.space) space = answer.space.bytes;
     if (answer.draft) bound = true;
     const { state, count: held, lastNumber } = answer.file.photoSet!;
+    others ||= lastNumber >= next;
     next = Math.max(next, lastNumber + 1);
     // Two photos go out at once, and the older answer may come last. It is not older if another
     // device deleted photos: `recount` finds out.
@@ -718,6 +721,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     unlisted = null;
     lost = [];
     newest = { lastNumber: 0, held: 0 };
+    recount = others = false;
     taken = 0;
     openedAt = 1;
     for (const photo of [...photos]) if (photo.deleted || photo.step === "stored") drop(photo);
@@ -797,11 +801,12 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         relist();
       }
       if (recount) {
-        recount = false;
         const here = photos.filter((p) => p.step === "stored").length;
+        const differs = others || here !== newest.held;
+        recount = others = false;
         // Another device changed the set too, or the last answer was not the newest. A list that is
         // out is asked for again anyway.
-        if (!listing && here !== newest.held) relist();
+        if (differs && !listing) relist();
       }
     }
     const deletion = toDelete();
@@ -876,7 +881,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         lost = lost.filter((n) => !named.has(n) && !deleted.includes(n));
         answered(answer.value, "set");
         // The list is what the host has. Asking again would not make a failed photo a stored one.
-        recount = false;
+        recount = others = false;
         work();
         return changed();
       }
