@@ -130,6 +130,13 @@ Image SVG authoring tokens are billed at a rate this module does not know, so
 that cost is reported as unknown too. The `svg` authoring-model option is
 never sent.
 
+`--mask <path>` marks the editable area with fully transparent pixels. Use a
+non-interlaced PNG with at least one such pixel, matching the first `--ref`
+after EXIF orientation. These checks also apply when you pin an OpenAI
+model. A valid mask on a base outside Nano Banana 3’s size or aspect limits
+can still go to OpenAI, which receives the original mask. Nano Banana 3
+receives a binary mask with the editable area in white.
+
 `--markup <path>` sends an annotation layer with an edit: a transparent PNG,
 the same width and height as the first `--ref`, whose circles, arrows and notes
 show the model what to change. It needs at least one `--ref` and cannot be

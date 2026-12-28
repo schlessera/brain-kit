@@ -67,12 +67,15 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+const house = png(16, 16);
+const houseMask = rgbaMask(16, 16, (x) => x < 4);
+
 function writeHouse() {
-  writeFileSync(join(root, "photos", "house.png"), new Uint8Array([1, 2, 3]));
+  writeFileSync(join(root, "photos", "house.png"), house);
 }
 
 function writeMask() {
-  writeFileSync(join(root, "photos", "mask.png"), new Uint8Array([4, 5, 6]));
+  writeFileSync(join(root, "photos", "mask.png"), houseMask);
 }
 
 const run = (argv: string[], config: Record<string, unknown> = {}, json = true) =>
@@ -214,8 +217,8 @@ describe("brain image — default and explicit model", () => {
     expect(form.get("output_format")).toBe("png");
     expect(form.getAll("image[]")).toHaveLength(1);
     for (const [field, name, bytes] of [
-      ["image[]", "house.png", [1, 2, 3]],
-      ["mask", "mask.png", [4, 5, 6]],
+      ["image[]", "house.png", house],
+      ["mask", "mask.png", houseMask],
     ] as const) {
       const file = form.get(field) as File;
       expect(file.name).toBe(name);
@@ -1300,7 +1303,7 @@ describe("brain image — hard masks on Nano Banana 3 (#5786)", () => {
     expect(sentMask, "IMAGE_MASK_OPENAI_UNCONVERTED").toEqual(mask);
   });
 
-  const refusals: [string, () => void, RegExp][] = [
+  const invalidMasks: [string, () => void, RegExp][] = [
     [
       "a JPEG mask",
       () => writeFileSync(join(root, "photos", "ithaca-mask.png"), jpeg(512, 512)),
@@ -1324,26 +1327,42 @@ describe("brain image — hard masks on Nano Banana 3 (#5786)", () => {
         ),
       /no fully transparent pixel/,
     ],
-    [
-      "a base below 512x512",
-      () => {
-        writeFileSync(join(root, "photos", "ithaca.png"), png(256, 256));
-        writeFileSync(
-          join(root, "photos", "ithaca-mask.png"),
-          rgbaMask(256, 256, () => true),
-        );
-      },
-      /between 512x512 and 2048x2048/,
-    ],
   ];
-  for (const [label, arrange, why] of refusals) {
-    test(`${label} on Nano Banana 3 is refused before any request`, async () => {
-      arrange();
-      expect(await masked("--model", NB3)).toBe(1);
-      expect(calls, `IMAGE_MASK_REFUSED_${label}`).toHaveLength(0);
-      expect(out.join("\n")).toMatch(why);
-    });
+  for (const [label, arrange, why] of invalidMasks) {
+    for (const model of [undefined, SUNBURST, NB3]) {
+      test(`${label} on ${model ?? "the default route"} is refused before any request`, async () => {
+        arrange();
+        const code = await masked(...(model ? ["--model", model] : []));
+        expect(calls, `IMAGE_MASK_REFUSED_${label}`).toHaveLength(0);
+        expect(code).toBe(1);
+        expect(out.join("\n")).toMatch(why);
+        expect(out.join("\n")).not.toContain("Pin an OpenAI");
+      });
+    }
   }
+
+  test("a base below 512x512 can use OpenAI only with a valid matching mask", async () => {
+    writeFileSync(join(root, "photos/ithaca.png"), png(256, 256));
+    writeFileSync(join(root, "photos/ithaca-mask.png"), mixed());
+    expect(await masked()).toBe(1);
+    expect(calls).toHaveLength(0);
+    expect(out[0]).toContain("must match the first --ref exactly");
+
+    const valid = rgbaMask(256, 256, (x) => x < 32);
+    writeFileSync(join(root, "photos/ithaca-mask.png"), valid);
+    out = [];
+    expect(await masked("--model", NB3)).toBe(1);
+    expect(calls).toHaveLength(0);
+    expect(out[0]).toMatch(/between 512x512 and 2048x2048/);
+    expect(await masked()).toBe(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toEndWith("/images/edits");
+    const form = calls[0].init.body as FormData;
+    expect(form.get("model")).toBe(SUNBURST);
+    const sent = form.get("mask") as Blob;
+    const bytes: Uint8Array = new Uint8Array(await sent.arrayBuffer());
+    expect(bytes).toEqual(valid);
+  });
 });
 
 describe("brain image — markup on Nano Banana 3 (#5787)", () => {

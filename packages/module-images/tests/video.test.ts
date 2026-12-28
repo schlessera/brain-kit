@@ -555,7 +555,11 @@ describe("routing a video reference (#5790)", () => {
     expect(
       reason(
         route({
-          request: { prompt: "x", references: [clip(8)], mask: clip(8, "image/png") },
+          request: {
+            prompt: "x",
+            references: [clip(8)],
+            mask: { data: rgbaMask(16, 16, () => true), mime: "image/png" },
+          },
           available: ALL,
         }),
       ),

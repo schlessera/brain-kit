@@ -145,9 +145,9 @@ Shape (--aspect and --resolution work on every model):
 Editing:
   --ref <path>            Reference image, or a video clip (.mp4, .mov, .webm) on Nano
                           Banana 3 and the 3.1 Flash models; repeatable
-  --mask <path>           PNG mask the size of the first --ref; its transparent pixels mark
-                          what may change. A hard mask on Nano Banana 3 (base 512x512 to
-                          2048x2048, at most 8:1); an alpha mask on OpenAI otherwise
+  --mask <path>           PNG matching the first --ref. At least one pixel must be fully
+                          transparent to mark what may change. Nano Banana 3 uses a hard
+                          mask (base 512x512 to 2048x2048, at most 8:1). OpenAI uses alpha.
   --markup <path>         Annotation layer: a transparent PNG the exact size of the first
                           --ref, whose circles, arrows and notes guide the edit. Needs a
                           --ref, excludes --mask. Nano Banana 3 reads it as a second
