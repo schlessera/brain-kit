@@ -1,0 +1,66 @@
+/** The full rows and caller options used by the CLI alongside the default MCP projections. */
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import type { Database } from "bun:sqlite";
+import { initContext, type BrainContext } from "../src/lib/context";
+import { openDatabase } from "../src/lib/db";
+import { searchDocuments } from "../src/lib/ops/read";
+import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+
+let root: string;
+let brain: BrainContext;
+let db: Database;
+
+beforeAll(async () => {
+  root = makeTempBrain();
+  const indexed = await runCli(root, ["index", "--json"]);
+  expect(indexed.code, indexed.stderr).toBe(0);
+  brain = await initContext({ root });
+  db = openDatabase(brain.dbPath);
+});
+
+afterAll(() => {
+  db?.close();
+  cleanup(root);
+});
+
+const archived = "projects/archive/one-old-build.md";
+
+test("filter-only search preserves full archived rows with empty chunks", async () => {
+  const found = await searchDocuments(
+    { db, brain },
+    {
+      mode: "hybrid",
+      status: "archived",
+      includeArchived: true,
+      assetsOnly: false,
+      chunks: true,
+      limit: 20,
+      upcoming: false,
+      full: true,
+    },
+  );
+  expect(found.results.map((r) => r.path)).toEqual([archived]);
+  expect(found.results[0]!.chunks).toEqual([]);
+  const cli = await runCli(root, ["search", "--status", "archived", "--chunks", "--json"]);
+  expect(cli).toEqual({ code: 0, stdout: JSON.stringify(found, null, 2) + "\n", stderr: "" });
+});
+
+test("grep honors status and ignores document ranking flags", async () => {
+  const cli = await runCli(root, [
+    "search",
+    "raft",
+    "--mode",
+    "grep",
+    "--status",
+    "archived",
+    "--rerank",
+    "unknown",
+    "--chunks",
+    "--json",
+  ]);
+  expect(cli.code, cli.stderr).toBe(0);
+  const output = JSON.parse(cli.stdout);
+  expect(output.results).toEqual([]);
+  expect(output.matches.map((m: { path: string }) => m.path)).toEqual([archived]);
+  expect(output.warnings).toEqual([]);
+});
