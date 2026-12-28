@@ -9,7 +9,7 @@
  * packed tarball and resolves through the export.
  */
 
-import { BRAND_ICON_GROUND } from "./tokens.js";
+import { BRAND_ICON_GROUND, LIGHT_TOKENS, TOKENS } from "./tokens.js";
 
 /** The prefix every brand file resolves under. */
 export const BRAND_ASSET_SPECIFIER = "@schlessera/brain-ui-kit/brand/";
@@ -86,6 +86,18 @@ export const WEB_APP_MANIFEST_ICONS: readonly WebAppManifestIcon[] = [
 export const WEB_APP_COLORS = {
   theme_color: BRAND_ICON_GROUND,
   background_color: BRAND_ICON_GROUND,
+} as const;
+
+/** Page theme colours match the canvas in each effective colour scheme. */
+export const THEME_COLORS = {
+  light: LIGHT_TOKENS["color-canvas"],
+  dark: TOKENS["color-canvas"],
+} as const;
+
+/** The initial page theme matches the default dark preference. */
+export const HTML_THEME_COLOR_META = {
+  name: "theme-color",
+  content: THEME_COLORS.dark,
 } as const;
 
 /** One `<link>` a host page declares for its tab and home-screen icons. */

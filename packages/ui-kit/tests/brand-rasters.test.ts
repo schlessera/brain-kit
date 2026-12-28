@@ -5,9 +5,12 @@ import {
   BRAND_ASSET_SPECIFIER,
   BRAND_RASTERS,
   HTML_ICON_LINKS,
+  HTML_THEME_COLOR_META,
+  THEME_COLORS,
   WEB_APP_COLORS,
   WEB_APP_MANIFEST_ICONS,
 } from "../src/brand.js";
+import { LIGHT_TOKENS, TOKENS } from "../src/tokens.js";
 import { BRAND_DIR, renderBrandRasters, type GeneratedRaster } from "../tools/brand/generate.js";
 import { decodePng, type Rgba } from "./_png.js";
 
@@ -102,6 +105,15 @@ describe("brand rasters", () => {
     }
     expect(drawn, "the mark is drawn at all").toBeGreaterThan(1000);
     expect(outside).toEqual([]);
+  });
+
+  test("page colours follow the canvas tokens and default to Dark", () => {
+    expect(THEME_COLORS).toEqual({
+      light: LIGHT_TOKENS["color-canvas"],
+      dark: TOKENS["color-canvas"],
+    });
+    expect(THEME_COLORS).toEqual({ light: "#ece7dc", dark: "#0c0e12" });
+    expect(HTML_THEME_COLOR_META).toEqual({ name: "theme-color", content: THEME_COLORS.dark });
   });
 
   test("the manifest colours are the install icons' ground", () => {

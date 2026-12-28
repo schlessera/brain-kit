@@ -3111,6 +3111,14 @@ before any release shipped it.
 `HTML_ICON_LINKS` the head `<link>`s (`rel`, `href`, optional `type` and
 `sizes`). Every `src` and `href` is a bare brand file name.
 
+The same brand entry exports `THEME_COLORS` with the light and dark canvas
+colours and `HTML_THEME_COLOR_META` with `name: "theme-color"` and
+`content: THEME_COLORS.dark` (#2574). A host can include that tag beside its
+icon links for first paint. The mounted React shell creates or updates the
+first theme-colour tag to match Paper, Dark or the current system scheme.
+It clears that tag's media condition and leaves any later tags alone.
+The manifest colours still match the install icons.
+
 <a id="logo-in-the-empty-state-additive-1426"></a>
 
 ## Logo in the empty state (additive, #1426)
