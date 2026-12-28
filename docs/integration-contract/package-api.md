@@ -3287,6 +3287,17 @@ credentials is now refused. All of this is additive and ships in a minor.
 Browser navigation had no address policy until
 [#5252](#browser-session-address-policy-5252).
 
+The rules from `await cache.forUrl(url)` expose
+`contentSignals?.(url, userAgent)`. The method is optional on `RobotsRules`
+so existing implementations remain valid. Its `ContentSignals` map records
+`search`, `ai-input`, `ai-train` and other declared names with `"yes"` or
+`"no"` values. Names and values are lowercased. Malformed pairs are ignored.
+The named product group takes precedence over `*`. Matching path-specific
+and general declarations in that group combine, with `no` winning conflicts.
+No applicable signals, unavailable rules or a different origin yield an empty
+map. Check `loaded` separately. The lookup is informational and never changes
+`isAllowed`, pacing or request policy.
+
 <a id="robots-txt-cache-lifetime-additive-0450-4813"></a>
 
 ## Robots.txt cache lifetime (additive, 0.45.0, #4813)

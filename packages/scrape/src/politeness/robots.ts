@@ -27,11 +27,92 @@ import { checkMaxBytes, readBoundedText } from "@schlessera/brain-common/interna
 import { checkPublicUrl, fetchUnderPolicy } from "./address.js";
 import type { AddressLookup, AddressPolicy } from "./address.js";
 
+/** A missing key says nothing about permission. Additional signal names are preserved. */
+export interface ContentSignals {
+  readonly search?: "yes" | "no";
+  readonly "ai-input"?: "yes" | "no";
+  readonly "ai-train"?: "yes" | "no";
+  readonly [name: string]: "yes" | "no" | undefined;
+}
+
+// Match robots-parser's product token and consecutive User-agent grouping.
+// https://contentsignals.org/ (Advanced Usage) also permits a path pattern
+// before the comma-separated key=yes/no pairs. Use the same path matcher
+// as Disallow, separately from the site's actual access rules.
+function signalLookup(robotsUrl: string, body: string) {
+  type Signal = {
+    path?: ReturnType<typeof robotsParser>;
+    values: Map<string, "yes" | "no">;
+  };
+  const groups = new Map<string, Signal[][]>();
+  const token = (agent: string) => agent.split("/", 1)[0].trim().toLowerCase();
+  let agents = new Set<string>();
+  let group: Signal[] | undefined;
+  let consecutive = false;
+  for (const raw of body.split(/\r\n?|\n/)) {
+    const line = raw.split("#", 1)[0];
+    const colon = line.indexOf(":");
+    if (colon < 0) continue;
+    const field = line.slice(0, colon).trim().toLowerCase();
+    if (!field) continue;
+    const value = line.slice(colon + 1).trim();
+    if (field === "user-agent") {
+      if (!consecutive) {
+        agents = new Set();
+        group = undefined;
+      }
+      if (value) agents.add(token(value));
+      consecutive = true;
+      continue;
+    }
+    consecutive = false;
+    if (!["allow", "disallow", "crawl-delay", "content-signal"].includes(field)) continue;
+    if (!group) {
+      group = [];
+      for (const agent of agents) {
+        const entries = groups.get(agent) ?? [];
+        entries.push(group);
+        groups.set(agent, entries);
+      }
+    }
+    if (field !== "content-signal") continue;
+    const pattern = value.match(/^\/\S*/)?.[0];
+    const pairs = value.slice(pattern?.length ?? 0);
+    const values = new Map<string, "yes" | "no">();
+    for (const pair of pairs.toLowerCase().split(",")) {
+      const match = pair.trim().match(/^([a-z][a-z0-9._-]*)\s*=\s*(yes|no)$/);
+      if (match && values.get(match[1]) !== "no") {
+        values.set(match[1], match[2] === "yes" ? "yes" : "no");
+      }
+    }
+    group.push({
+      path: pattern ? robotsParser(robotsUrl, `User-agent: *\nDisallow: ${pattern}`) : undefined,
+      values,
+    });
+  }
+  const origin = new URL(robotsUrl).origin;
+  return (url: string, userAgent: string): ContentSignals => {
+    const signals: Record<string, "yes" | "no"> = Object.create(null);
+    if (!URL.canParse(url) || new URL(url).origin !== origin) return signals;
+    for (const rules of groups.get(token(userAgent || "*")) ?? groups.get("*") ?? []) {
+      for (const { path, values } of rules) {
+        if (path && !path.isDisallowed(url, "*")) continue;
+        for (const [name, value] of values) {
+          if (signals[name] !== "no") signals[name] = value;
+        }
+      }
+    }
+    return signals;
+  };
+}
+
 /** What a robots.txt fetch concluded, before any URL is tested against it. */
 export interface RobotsRules {
   /** True when `isAllowed` may be trusted; false when the fetch failed. */
   loaded: boolean;
   isAllowed(url: string, userAgent: string): boolean;
+  /** Declared content uses for this URL and agent. Does not grant access. */
+  contentSignals?(url: string, userAgent: string): ContentSignals;
   /** Crawl-delay in ms for this user agent, or undefined when unset. */
   crawlDelayMs(userAgent: string): number | undefined;
 }
@@ -39,6 +120,7 @@ export interface RobotsRules {
 /** Rules that permit everything — a 404, or a fetch we could not complete. */
 const ALLOW_ALL: RobotsRules = {
   loaded: false,
+  contentSignals: () => ({}),
   isAllowed: () => true,
   crawlDelayMs: () => undefined,
 };
@@ -47,6 +129,7 @@ function parse(robotsUrl: string, body: string): RobotsRules {
   const parsed = robotsParser(robotsUrl, body);
   return {
     loaded: true,
+    contentSignals: signalLookup(robotsUrl, body),
     isAllowed(url, userAgent) {
       // The library returns undefined when it has no opinion (no matching
       // group, unparseable URL). No opinion means allowed.
