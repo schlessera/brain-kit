@@ -22,7 +22,7 @@ import { detectClientEnvironment } from "./client-environment.js";
 import { restorationOf } from "../stores/chat-state.js";
 import type { PendingAttachment } from "./image-attachments.js";
 import { moveTracks, removeTracks, trackKey } from "./draft-tracks.js";
-import { ensureFrame, framesFor, subscribeFrames } from "./image-frames.js";
+import { ensureFrame, framesFor, isPicture, subscribeFrames } from "./image-frames.js";
 
 /** How long a Check again may wait for the host before it counts as unreachable. */
 const CHECK_TIMEOUT_MS = 10_000;
@@ -1138,7 +1138,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     if (buffer?.messages.some((m) => m.role === "user" && m.requestId === send.requestId)) return;
     // Image originals' frames are the message's own (#3155), drawn from the frame it sent.
     const framed = (send.message.attachments ?? [])
-      .filter((a) => a.fileId)
+      .filter((a) => a.fileId && isPicture(a))
       .map((a) => ({ previewUrl: `data:${a.mediaType};base64,${a.data}`, mediaType: a.mediaType }));
     const previews = [
       ...send.attachments.map((a) => ({
