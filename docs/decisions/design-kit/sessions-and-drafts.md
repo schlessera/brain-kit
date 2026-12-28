@@ -34,7 +34,7 @@ which amends the #943 strip.
 > `packages/ui-server/src/drafts/`). The report held measurements and
 > follow-up ownership, not rulings; every ruling it fed is in this entry. Read
 > it unchanged at the pinned link above. Its probes stay in the tree at
-> `scripts/probes/navigation-recovery/`.
+> [`scripts/probes/navigation-recovery/`](https://github.com/schlessera/brain-kit/tree/6a01a87293978e14b230f47ca47872339abe528a/scripts/probes/navigation-recovery).
 
 **What this amends.** D37 §1's destinations and New chat placement; D22's
 ≥1280 list pane and the space between transcript and composer; and the
