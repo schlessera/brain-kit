@@ -19,6 +19,7 @@ import {
   focusedName,
   frame,
   heard,
+  inRegions,
   installPhotoScene,
   named,
   until,
@@ -226,6 +227,24 @@ describe("what is said", () => {
         "status: Offline. Photos will upload when the connection is back.",
         "alert: The camera was paused. Your phone stopped it. Your 17 photos are still here.",
       ]);
+  });
+
+  test("a new opening says nothing of the last one", async () => {
+    const offline = { status: { state: "offline", photos: 2 } } as const;
+    draw(screen(taken(17)));
+    draw(screen({ ...taken(18), ...offline, ...failed(9) }));
+    await expect
+      .poll(() => inRegions().sort())
+      .toEqual([
+        "Offline. Photos will upload when the connection is back.",
+        "Photo 18 taken",
+        "Photo 9 didn't upload.",
+      ]);
+    draw(screen({ ...taken(18), ...offline, ...failed(9), open: false }));
+    draw(screen({ ...taken(18), ...offline, ...failed(9) }));
+    expect(inRegions(), "the live regions of the new opening").toEqual([]);
+    draw(screen({ ...taken(19), ...offline, ...failed(9) }));
+    await expect.poll(inRegions).toEqual(["Photo 19 taken"]);
   });
 
   test("the text that is there on opening describes the dialog and is not announced", () => {

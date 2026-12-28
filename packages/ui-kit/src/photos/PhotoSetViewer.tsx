@@ -118,8 +118,8 @@ function Viewer(p: ViewerProps) {
   const [typed, setTyped] = useState<string | null>(null);
   /** The asked number that has no photo, for the photo it was asked on. */
   const [asked, setAsked] = useState<{ text: string; on: number } | null>(null);
-  const [changes, sayChange] = useAnnouncer("status");
-  const [refusals, sayRefusal] = useAnnouncer("alert");
+  const [changes, sayChange] = useAnnouncer("status", true);
+  const [refusals, sayRefusal] = useAnnouncer("alert", true);
 
   const review = p.mode === "review";
   const missing = p.mode === "sent" && Boolean(photo.missing);

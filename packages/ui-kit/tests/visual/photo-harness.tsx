@@ -22,6 +22,11 @@ const theme = document.documentElement.dataset.theme;
 /** Everything a live region said, in order, by its role. */
 export let heard: string[] = [];
 let listener: MutationObserver | undefined;
+/** The text now in the live regions. A region that is mounted with text can be read out again. */
+export const inRegions = (): string[] =>
+  [...document.querySelectorAll("[role=status], [role=alert]")]
+    .map((region) => region.textContent!)
+    .filter(Boolean);
 
 export function installPhotoScene(): void {
   beforeEach(async () => {

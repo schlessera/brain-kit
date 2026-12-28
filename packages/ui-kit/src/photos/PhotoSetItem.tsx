@@ -82,7 +82,7 @@ export function PhotoSetItem(p: PhotoSetItemProps) {
     said.map((a) => a.key),
     said,
   );
-  const [arrival, sayArrival] = useAnnouncer("status");
+  const [arrival, sayArrival] = useAnnouncer("status", true);
   const pending = p.status && "photos" in p.status ? p.status.photos : 0;
   const waiting = useRef(pending);
   useLayoutEffect(() => {

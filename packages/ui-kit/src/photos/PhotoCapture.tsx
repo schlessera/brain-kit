@@ -188,7 +188,7 @@ export function PhotoCapture(p: PhotoCaptureProps) {
   const close = useRef<HTMLButtonElement>(null);
   const [flash, startFlash] = useFor(FLASH_MS);
   const [fresh, startFresh] = useFor(FRESH_MS);
-  const [taken, sayTaken] = useAnnouncer("status");
+  const [taken, sayTaken] = useAnnouncer("status", p.open);
 
   const failures = p.failures ?? [];
   const off = Boolean(p.full) || failures.some((f) => f.reason === "host-full");

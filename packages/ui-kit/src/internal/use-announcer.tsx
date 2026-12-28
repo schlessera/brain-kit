@@ -10,10 +10,15 @@ export interface Announcement {
 /**
  * A live region and the function that speaks through it. Each call replaces
  * the text with a new node, so the same words are said again when they are
- * true again.
+ * true again. Closing the surface (`open`) empties the region: one that is
+ * mounted with text can be read out again at the next opening.
  */
-export function useAnnouncer(role: "status" | "alert"): [ReactNode, (text: string) => void] {
+export function useAnnouncer(
+  role: "status" | "alert",
+  open: boolean,
+): [ReactNode, (text: string) => void] {
   const [said, setSaid] = useState({ text: "", turn: 0 });
+  if (!open && said.text) setSaid({ text: "", turn: said.turn });
   const say = useCallback((text: string) => setSaid((p) => ({ text, turn: p.turn + 1 })), []);
   return [
     <div key={role} role={role} className="bk-sr-only">
@@ -37,8 +42,8 @@ export function useAnnounceOnce(
   active: readonly string[],
   shown: readonly Announcement[],
 ): ReactNode {
-  const [polite, sayPolite] = useAnnouncer("status");
-  const [alert, sayAlert] = useAnnouncer("alert");
+  const [polite, sayPolite] = useAnnouncer("status", open);
+  const [alert, sayAlert] = useAnnouncer("alert", open);
   const said = useRef<Set<string> | null>(null);
   useEffect(() => {
     if (!open) {

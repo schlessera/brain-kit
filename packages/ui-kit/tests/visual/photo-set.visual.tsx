@@ -26,6 +26,7 @@ import {
   draw,
   focusedName,
   heard,
+  inRegions,
   installPhotoScene,
   named,
 } from "./photo-harness.js";
@@ -194,9 +195,9 @@ describe("viewer: focus and speech", () => {
 
   test("a photo that fails during the review is said once", async () => {
     const photos: ReviewPhoto[] = photosOf([1, 2, 3]);
-    const at = (list: ReviewPhoto[]) => (
+    const at = (list: ReviewPhoto[], open = true) => (
       <PhotoSetViewer
-        open
+        open={open}
         mode="review"
         from="camera"
         photos={list}
@@ -217,6 +218,9 @@ describe("viewer: focus and speech", () => {
     await expect.poll(() => heard).toEqual(["alert: Photo 2 didn't upload."]);
     expect(document.querySelector("[data-photo-notice]"), "photo 3 has none").toBeNull();
     expect(named("Photo 2, not uploaded")).toBeTruthy();
+    draw(at(failed, false));
+    draw(at(failed));
+    expect(inRegions(), "a new opening says nothing of the last one").toEqual([]);
   });
 
   test("a missing photo is said once, and its thumbnail has focus when it is back", async () => {
