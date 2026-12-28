@@ -39,7 +39,7 @@
  */
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import type { Database } from "bun:sqlite";
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { z } from "zod";
 
@@ -605,6 +605,18 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     return join(options.stateDir, "jobs", jobId, "job.json");
   }
 
+  // Older peers return job_unknown even on a transient read failure.
+  // An inaccessible entry or a dangling link is not evidence of absence.
+  function hasJobFile(jobId: string): boolean {
+    try {
+      lstatSync(jobFile(jobId));
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw new ComputeSettlementError("visit");
+    }
+  }
+
   /**
    * The host ledger behind core's `ComputeBudget`. Without one, or without
    * the turn's frozen admission, accounting is unavailable and nothing
@@ -664,7 +676,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         }
       }
       // Zero changes can mean a replay, a missing reservation or a suppressed write.
-      if (!(await options.budgets.compute.settle(jobId, actualUsd, reservedUsd, orphan))) {
+      const orphanRunId = orphan ? COMPUTE_RUN_PREFIX + jobId : undefined;
+      if (!(await options.budgets.compute.settle(jobId, actualUsd, reservedUsd, orphanRunId))) {
         computeHostWrites.requireSettledReservation(db, jobId, actualUsd, reservedUsd);
       }
     },
@@ -989,22 +1002,27 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
 
   async function visit(jobId: string, orphan = false): Promise<"keep" | "drop"> {
     const row = await jobRow(jobId);
-    if (!row && orphan) {
-      // Only a boot-discovered orphan can enter this path. Re-read before
-      // each retry so an admission repaired since boot is driven normally.
+    if (!row) {
+      const charge = db
+        .query<{ reserved_usd: number | null }, [string]>(
+          "SELECT reserved_usd FROM compute_pending_settlements WHERE job_id = ? AND orphan = 1",
+        )
+        .get(jobId);
+      if (!charge) return "drop";
+      // Only a boot-discovered reservation with no evidence of a published
+      // job can settle locally. A missing binding cannot authorize a provider
+      // call or prove cleanup. Recheck for a repaired admission on each visit.
+      const runId = COMPUTE_RUN_PREFIX + jobId;
+      if (!orphan || hasJobFile(jobId) || computeHostWrites.hasComputeActivity(db, runId))
+        throw new ComputeSettlementError("visit");
       try {
-        const charge = db
-          .query<{ reserved_usd: number | null }, [string]>(
-            "SELECT reserved_usd FROM compute_pending_settlements WHERE job_id = ? AND orphan = 1",
-          )
-          .get(jobId);
-        if (charge) await orphanLedger.settle(jobId, null, charge.reserved_usd);
+        await orphanLedger.settle(jobId, null, charge.reserved_usd);
       } catch {
         throw new ComputeSettlementError("budget");
       }
       return "drop";
     }
-    if (!row || row.settled_at !== null) return "drop";
+    if (row.settled_at !== null) return "drop";
     // No evidence about the admission or cleanup is available while core
     // cannot load. Keep the reservation and retry the same job.
     if (!(await coreModule())) throw new ComputeSettlementError("visit");
@@ -1025,7 +1043,14 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         }
       },
     });
+    // A prior owner decision or failed release outlives a damaged binding
+    // or a missing file. Neither permits the host to infer cleanup.
+    const pendingCleanup =
+      row.observed?.startsWith("abandoned/") ||
+      row.observed?.startsWith("releasing/") ||
+      row.observed?.endsWith("/release_failed");
     if (!ops) {
+      if (pendingCleanup) throw new ComputeSettlementError("visit");
       failed = await abandonRun(
         row,
         "the job's admission record cannot be read; reconcile it with brain compute reconcile",
@@ -1042,6 +1067,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         const observed = await observe(row, result.job);
         failed ??= observed;
       } else if (result.error.code === "job_unknown") {
+        if (pendingCleanup || hasJobFile(jobId)) throw new ComputeSettlementError("visit");
         failed = await abandonRun(row, "the job record is gone from the compute state directory");
       }
     }
@@ -1350,7 +1376,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
           log("WARN", `hosted compute ${call.tool} failed: ${String(error)}`);
           return refusal(
             "provider_unavailable",
-            "The compute service failed; the job's record is unchanged. Try status again later.",
+            "The compute service could not confirm the job's state. Try status again later.",
           );
         }
       }
@@ -1517,8 +1543,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
               observed: null,
             };
             // Submitted now, so it commits before any later write or read of
-            // this job; a record that fails leaves the reservation to
-            // recovery's orphan settlement.
+            // this job. A lost binding leaves the reservation unresolved
+            // while evidence of the job survives.
             const { settled_at: _settled, observed: _observed, ...record } = row;
             writes
               .call("created", record)

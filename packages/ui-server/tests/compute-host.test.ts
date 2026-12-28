@@ -6,6 +6,8 @@
  * reservation, unknown accounting, cancellation, restart and uncertain
  * outcomes in Activity. Keyless, offline, disposable state.
  */
+import { Database } from "bun:sqlite";
+import { existsSync, mkdirSync, renameSync, rmdirSync } from "node:fs";
 import { afterEach, describe, expect, test } from "bun:test";
 import { watchdogMs } from "../../../scripts/test-deadlines";
 import { until } from "../../../tests/helpers/until";
@@ -1224,6 +1226,183 @@ describe("ledger settlement", () => {
       expect(f.fake.requests.length).toBe(requests);
     });
 
+  for (const fault of ["unreadable", "missing", "missing its binding"] as const)
+    test(`a record that is ${fault} cannot hide a sandbox awaiting release`, async () => {
+      const f = fixture({
+        config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
+        host: { driver: { initialDelayMs: 60_000 } },
+      });
+      await f.begin("t-1");
+      f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+      const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+      f.fake.failNext("delete", { status: 403, code: "forbidden" });
+      expect(await f.host.abandon(id, async () => true)).toMatchObject({
+        state: "abandoned",
+        cleanup: "release_failed",
+        settled: false,
+      });
+      await f.host.close();
+      const path = `${f.state}/jobs/${id}/job.json`;
+      if (fault === "missing its binding") {
+        f.db.exec(`CREATE TEMP TABLE saved AS SELECT * FROM compute_hosted_jobs;
+          UPDATE compute_hosted_jobs SET instance_config = '{'`);
+      } else {
+        renameSync(path, path + ".saved");
+        // A directory in place of the file causes a real read failure even as root.
+        if (fault === "unreadable") mkdirSync(path);
+      }
+      const second = restart(f, { driver: { initialDelayMs: 60_000, maxFailures: 1 } });
+      second.tick(60_000);
+      const before = f.fake.requests.length;
+      await second.host.recover();
+      expect(hostRow(f, id), "PENDING_RELEASE_SURVIVES_READ_FAILURE").toBeNull();
+      expect(second.host.recoveryStatus()).toMatchObject({
+        unresolvedJobs: 1,
+        firstCause: { jobId: id, site: "visit" },
+      });
+      expect(reservation(f, id)).toEqual({ status: "active", actual_usd: null });
+      expect(f.store.getSpan(`compute:${id}`)?.outcome).toBeNull();
+      expect(f.fake.requests).toHaveLength(before);
+      expect(f.fake.liveSandboxes()).toBe(1);
+      await second.host.close();
+      if (fault === "missing its binding") {
+        f.db.exec(
+          "UPDATE compute_hosted_jobs SET instance_config = (SELECT instance_config FROM saved)",
+        );
+      } else {
+        if (fault === "unreadable") rmdirSync(path);
+        renameSync(path + ".saved", path);
+      }
+      const third = restart(f);
+      await third.host.recover();
+      expect(third.host.status().openJobs).toBe(0);
+      expect(third.host.recoveryStatus().unresolvedJobs).toBe(0);
+      expect(f.fake.liveSandboxes()).toBe(0);
+      expect(f.fake.routes().filter((r) => r === "delete")).toHaveLength(2);
+      expect(reservation(f, id)).toEqual({ status: "settled", actual_usd: null });
+      expect(f.store.getSpan(`compute:${id}`)).toMatchObject({
+        outcome: "error",
+        attrs: { "brain.compute.cleanup": "released" },
+      });
+    });
+
+  test("cancellation cannot drive a stale view after losing the locked job read", async () => {
+    const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
+    await f.begin("t-1");
+    const call = f.host.forTurn(f.turn("t-1"));
+    const { id } = ok(await call(run({ argv: ["sleep", "600"] }))).job;
+    const dir = `${f.state}/jobs/${id}`;
+    const path = `${dir}/job.json`;
+    const holder = new Database(`${dir}/owner.lock`);
+    holder.exec("BEGIN IMMEDIATE");
+    const before = f.fake.requests.length;
+    const cancellation = call(job("brain_compute_cancel", id));
+    try {
+      await until(() => existsSync(`${dir}/cancel`), "cancel request before the locked read");
+      renameSync(path, path + ".saved");
+    } finally {
+      holder.close();
+    }
+    const result = await cancellation;
+    expect(f.fake.requests.length, "NO_STALE_DRIVE_AFTER_LOCK").toBe(before);
+    expect(code(result)).toBe("provider_unavailable");
+    expect(hostRow(f, id)).toBeNull();
+    expect(reservation(f, id)).toMatchObject({ status: "active" });
+    renameSync(path + ".saved", path);
+    await f.host.drive();
+    expect(f.fake.liveSandboxes()).toBe(0);
+    expect(hostRow(f, id)).toEqual(expect.any(Number));
+  });
+
+  test("a temporary job_unknown before the first abandonment observation retries in place", async () => {
+    const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
+    await f.begin("t-1");
+    f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+    const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+    f.db.exec(`CREATE TRIGGER blocked BEFORE UPDATE OF observed ON compute_hosted_jobs
+      BEGIN SELECT RAISE(IGNORE); END`);
+    f.fake.failNext("delete", { status: 403, code: "forbidden" });
+    expect(await f.host.abandon(id, async () => true)).toMatchObject({
+      cleanup: "release_failed",
+      settled: false,
+    });
+    f.db.exec("DROP TRIGGER blocked");
+    const path = `${f.state}/jobs/${id}/job.json`;
+    renameSync(path, path + ".saved");
+    mkdirSync(path);
+    f.tick(60_000);
+    await f.host.drive();
+    expect(hostRow(f, id), "UNREADABLE_IS_NOT_ABSENT").toBeNull();
+    expect(reservation(f, id)).toEqual({ status: "active", actual_usd: null });
+    expect(f.fake.liveSandboxes()).toBe(1);
+    rmdirSync(path);
+    renameSync(path + ".saved", path);
+    await f.host.drive();
+    expect(f.fake.liveSandboxes()).toBe(0);
+    expect(hostRow(f, id)).toEqual(expect.any(Number));
+  });
+
+  for (const evidence of ["job", "Activity", "both"] as const)
+    test(`a missing hosting row stays pending until admission is restored (evidence: ${evidence})`, async () => {
+      const f = fixture({
+        config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
+        host: {
+          driver: { initialDelayMs: 60_000 },
+          ...(evidence === "job" ? { activity: undefined } : {}),
+        },
+      });
+      await f.begin("t-1");
+      // Save the original binding for repair, then lose the insert before
+      // any observation. A real uncertain command remains in the pool.
+      f.db.exec(`CREATE TEMP TABLE saved AS SELECT * FROM compute_hosted_jobs WHERE 0;
+        CREATE TEMP TRIGGER lose_job AFTER INSERT ON compute_hosted_jobs BEGIN
+          INSERT INTO saved SELECT * FROM compute_hosted_jobs WHERE job_id = NEW.job_id;
+          DELETE FROM compute_hosted_jobs WHERE job_id = NEW.job_id;
+        END`);
+      f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+      const { id, state } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+      expect(state).toBe("uncertain");
+      expect(await f.host.abandon(id, async () => true)).toBe("unknown");
+      await f.host.close();
+      const path = `${f.state}/jobs/${id}/job.json`;
+      if (evidence === "Activity") renameSync(path, path + ".saved");
+      let now = Date.UTC(2026, 6, 12, 9);
+      const second = restart(f, {
+        driver: { initialDelayMs: 60_000, maxDelayMs: 120_000, maxFailures: 2 },
+        clock: () => now,
+      });
+      const requests = f.fake.requests.length;
+      await second.host.recover();
+      await second.host.drive();
+      expect(reservation(f, id), "ORPHAN_NEEDS_PROOF_OF_NO_JOB").toEqual({
+        status: "active",
+        actual_usd: null,
+      });
+      expect(second.host.recoveryStatus(), "UNKNOWN_ORPHAN_VISIBLE").toMatchObject({
+        unresolvedJobs: 1,
+        firstCause: { site: "visit", jobId: id },
+      });
+      expect(f.fake.liveSandboxes()).toBe(1);
+      expect(f.fake.requests).toHaveLength(requests);
+      expect(f.budgets.receipt("t-1").scopes.map((o) => o.costUsd)).toEqual([0.6, 0.6, 0.6]);
+      if (evidence !== "job") expect(f.store.getSpan(`compute:${id}`)?.outcome).toBeNull();
+      f.db.exec("DROP TRIGGER lose_job; INSERT INTO compute_hosted_jobs SELECT * FROM saved");
+      if (evidence === "Activity") renameSync(path + ".saved", path);
+      now += 120_000;
+      await second.host.drive();
+      expect(hostRow(f, id)).toBeNull();
+      expect(f.fake.liveSandboxes()).toBe(1);
+      expect(await second.host.abandon(id, async () => true)).toMatchObject({
+        state: "abandoned",
+        cleanup: "released",
+        settled: true,
+      });
+      expect(f.fake.liveSandboxes()).toBe(0);
+      expect(second.host.recoveryStatus().unresolvedJobs).toBe(0);
+      expect(reservation(f, id)).toEqual({ status: "settled", actual_usd: null });
+      expect(f.store.runRollup!(`compute:${id}`)?.outcome).toBe("error");
+    });
+
   test("missing core during restart defers cleanup and retries the admitted sandbox when restored", async () => {
     const f = fixture({
       config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
@@ -1511,11 +1690,33 @@ describe("ledger settlement", () => {
       expect(f.fake.requests.length).toBe(requests);
     });
 
-  test("an orphan write rolls back if the host admission arrives during the ledger transaction", async () => {
+  test("an orphan cannot settle over Activity restored during the ledger write", async () => {
     const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
+    await f.begin("t-1");
+    await f.budgets.compute.reserve("loom-1", "t-1", "sess-ogygia", 0.6);
+    f.db.exec(`CREATE TRIGGER restore_activity AFTER UPDATE OF status ON compute_budget_reservations
+      BEGIN INSERT INTO activity_run_rollups (run_id, origin, name, started_at, detail_pruned)
+        VALUES ('compute:' || NEW.job_id, 'compute', 'compute_job', 1, 1); END`);
+    await f.host.recover();
+    expect(reservation(f, "loom-1"), "ORPHAN_ACTIVITY_RACE").toEqual({
+      status: "active",
+      actual_usd: null,
+    });
+    expect(f.store.runRollup!("compute:loom-1")).toBeNull();
+    f.db.exec("DROP TRIGGER restore_activity");
+    await f.host.drive();
+    expect(reservation(f, "loom-1")).toEqual({ status: "settled", actual_usd: null });
+  });
+
+  test("an orphan write rolls back if the host admission arrives during the ledger transaction", async () => {
+    const f = fixture({ host: { driver: { initialDelayMs: 60_000 }, activity: undefined } });
     await f.begin("t-1");
     const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run({ argv: ["sleep", "600"] }))).job;
     await f.host.close();
+    // Withhold both the admission and the file so the retry gets as
+    // far as the writer. Its trigger restores the binding during commit.
+    const path = `${f.state}/jobs/${id}/job.json`;
+    renameSync(path, path + ".saved");
     f.db.exec(`CREATE TEMP TABLE saved_job AS SELECT * FROM compute_hosted_jobs;
       DELETE FROM compute_hosted_jobs;
       CREATE TEMP TRIGGER restore_admission AFTER UPDATE OF status ON compute_budget_reservations
@@ -1530,6 +1731,7 @@ describe("ledger settlement", () => {
     f.db.exec(
       "DROP TRIGGER restore_admission; INSERT INTO compute_hosted_jobs SELECT * FROM saved_job",
     );
+    renameSync(path + ".saved", path);
     second.tick(700_000);
     await second.host.drive();
     expect(hostRow(f, id)).toEqual(expect.any(Number));
@@ -1542,14 +1744,10 @@ describe("ledger settlement", () => {
     const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run({ argv: ["sleep", "600"] }))).job;
     await f.host.close();
     f.db.exec(`CREATE TEMP TABLE saved_job AS SELECT * FROM compute_hosted_jobs;
-      DELETE FROM compute_hosted_jobs;
-      CREATE TRIGGER reject_orphan BEFORE UPDATE OF status ON compute_budget_reservations
-        BEGIN SELECT RAISE(IGNORE); END`);
+      DELETE FROM compute_hosted_jobs;`);
     const second = restart(f);
     await second.host.recover();
-    f.db.exec(
-      "DROP TRIGGER reject_orphan; INSERT INTO compute_hosted_jobs SELECT * FROM saved_job",
-    );
+    f.db.exec("INSERT INTO compute_hosted_jobs SELECT * FROM saved_job");
     await second.host.drive();
     expect(reservation(f, id), "NEVER_ORPHAN_A_LIVE_JOB").toEqual({
       status: "active",

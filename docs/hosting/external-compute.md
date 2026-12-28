@@ -105,6 +105,14 @@ settlement fails, the driver retries the reservation without contacting a
 provider. The owner can see persistent failures in `computeRecovery` even
 if the process stopped before creating an Activity run.
 
+A missing host admission does not prove that no sandbox exists. When a job
+file or Activity evidence survives, the host keeps the reservation active,
+reports a persistent failure under `visit` and retries without making a
+provider call. Restore the original admission to let the host reattach.
+A temporary failure to read a job or confirm an outstanding release also
+keeps it open. Recovery resumes automatically once the record is readable
+and the host can verify its binding.
+
 Each job is its own Activity run, `compute:<job id>` with origin `compute`,
 linked to its turn and tool call. It ends `success`, `error`, `cancelled` or
 `timeout` with the cleanup fact; a job whose outcome is `uncertain` stays open

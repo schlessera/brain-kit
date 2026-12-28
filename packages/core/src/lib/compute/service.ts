@@ -486,6 +486,21 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
     return { job, store: s.store };
   }
 
+  // A hosted job can change while a caller waits for its lock. Never
+  // advance, authorize or report settlement from a superseded snapshot if
+  // the current record cannot be verified. Standalone callers keep their
+  // existing fallback.
+  function reread(jobStore: ComputeJobStore, previous: ComputeJobRecord): ComputeJobRecord {
+    const current = jobStore.read(previous.id);
+    if (
+      options.budget &&
+      previous.caller.kind === "hosted" &&
+      (!current || current.brain !== previous.brain || !sameCaller(current.caller, previous.caller))
+    )
+      throw new Error("Cannot verify the current hosted compute job");
+    return current ?? previous;
+  }
+
   /**
    * Advance a job when no live process holds it; otherwise report it as
    * recorded. `blocked` says why a job that is not held could not be driven.
@@ -499,7 +514,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
     const held = lock ?? tryLock(jobStore.ownerLockPath(job.id));
     if (!held) return { job, blocked: null };
     try {
-      const fresh = jobStore.read(job.id) ?? job;
+      const fresh = reread(jobStore, job);
       // Neither owner abandonment nor a published settlement intent needs
       // another usage read. Any pending release still needs the pinned target.
       if (
@@ -668,7 +683,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
         writeFileSafely(found.store.cancelMarkerPath(jobId), `${clock.now()}\n`, { mode: 0o600 });
       }
       const lock = await acquireLock(found.store.ownerLockPath(jobId), lockWaitMs);
-      if (!lock) return { ok: true, job: computeJobView(found.store.read(jobId) ?? found.job) };
+      if (!lock) return { ok: true, job: computeJobView(reread(found.store, found.job)) };
       return { ok: true, job: view(await advance(found.job, found.store, "progress", lock)) };
     },
 
@@ -714,7 +729,10 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
       const lock = await acquireLock(found.store.ownerLockPath(jobId), lockWaitMs);
       if (!lock) return refuse("concurrency_exhausted", "another process is advancing this job");
       try {
-        const job = found.store.read(jobId)!;
+        const job =
+          options.budget && caller.kind === "hosted"
+            ? reread(found.store, found.job)
+            : found.store.read(jobId)!;
         if (job.state !== "uncertain") {
           lock.release();
           return refuse(

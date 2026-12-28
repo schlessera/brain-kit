@@ -54,6 +54,14 @@ export function requireSettledReservation(
 
 export const COMPUTE_SPAN_NAME = "compute_job";
 
+/** Retained or pruned evidence of a published run precludes local orphan settlement. */
+export function hasComputeActivity(db: Database, runId: string): boolean {
+  return !!db
+    .query(`SELECT 1 FROM activity_spans WHERE run_id = ?
+    UNION ALL SELECT 1 FROM activity_run_rollups WHERE run_id = ? LIMIT 1`)
+    .get(runId, runId);
+}
+
 /**
  * Validate retained evidence before a retry fills any gap, then again at
  * the host commit. A matching outcome alone cannot prove cleanup or cost.

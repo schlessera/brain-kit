@@ -9,7 +9,7 @@ import type { ProviderRelayReceipt } from "@schlessera/brain-host-runtime/intern
 import type { BudgetObservation, TurnBudgetReceipt } from "@schlessera/brain-ui-sdk/protocol";
 import { procedureCaller, trackedCaller, type SqliteWriter } from "../db/write-worker.js";
 import type { ApifyInferenceSpend } from "@schlessera/brain-apify/internal";
-import { requireSettledReservation } from "./compute-host-writes.js";
+import { hasComputeActivity, requireSettledReservation } from "./compute-host-writes.js";
 import {
   computeCoverage,
   legacyBudget,
@@ -634,7 +634,7 @@ export function budgetLedger(db: Database) {
       actualUsd: number | null,
       now: number,
       reservedUsd?: number | null,
-      orphan = false,
+      orphanRunId?: string,
     ): boolean {
       return db
         .transaction(() => {
@@ -668,9 +668,13 @@ export function budgetLedger(db: Database) {
             actualUsd,
             reservedUsd === undefined ? original!.reserved_usd : reservedUsd,
           );
-          // A host record can reappear between a recovery read and this
-          // commit. Only the job itself may settle a recorded reservation.
-          if (orphan && db.query("SELECT 1 FROM compute_hosted_jobs WHERE job_id = ?").get(jobId))
+          // Either record can reappear after the recovery read. Never
+          // settle a published job as a pre-creation orphan.
+          if (
+            orphanRunId !== undefined &&
+            (db.query("SELECT 1 FROM compute_hosted_jobs WHERE job_id = ?").get(jobId) ||
+              hasComputeActivity(db, orphanRunId))
+          )
             throw new Error("Hosted job appeared during orphan recovery");
           return !!updated;
         })
@@ -1007,9 +1011,9 @@ export function createTurnBudgets(
         jobId: string,
         actualUsd: number | null,
         reservedUsd?: number | null,
-        orphan = false,
+        orphanRunId?: string,
       ): Promise<boolean> {
-        return call("settleCompute", jobId, actualUsd, clock(), reservedUsd, orphan);
+        return call("settleCompute", jobId, actualUsd, clock(), reservedUsd, orphanRunId);
       },
     },
     /**

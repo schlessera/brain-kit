@@ -1468,7 +1468,11 @@ price supplied by an older core peer before the result arrives is subject to
 the same rule. Hosted run, status, cancel and collect results keep
 `settled: false` until the host commits its own settlement. If the optional
 core package cannot load during recovery, the host keeps the job open and
-retries cleanup when core becomes available.
+retries cleanup when core becomes available. A failed read of an existing
+job or a missing record during an outstanding release keeps the host job
+open. After waiting for the job lock, hosted operations verify the current
+record before acting. A failed read cannot authorize a provider action
+from an earlier snapshot.
 
 Abandonment ends the Activity run and its rollup with `error`. A retry
 checks the retained reason, cleanup, stuck flag, cost coverage and price
@@ -1506,9 +1510,15 @@ No vendor is called to produce it.
 The host owner also receives `computeRecovery` on `GET /api/status` (#3347).
 It contains `{ unresolvedJobs, firstCause }` for open jobs and orphaned
 reservations that entered slow reconciliation after repeated failures.
-A reservation left without a host record at boot uses its job ID and the
-`budget` site. It keeps counting against its original limits and retries
-automatically. It does not add a hosted job to `runtime.compute.openJobs`.
+A reservation left without a host record at boot uses its job ID. When
+both the job file and Activity evidence are absent, it can settle locally
+at unknown cost. A failed ledger write uses the `budget` site. If Activity
+still records the run or the host cannot establish that the job file is
+absent, the reservation stays active. The host reports the failed `visit`
+and makes no provider call without the binding. Restoring that binding
+lets normal reconciliation resume. The reservation keeps counting against
+its original limits and retries automatically. It does not add a hosted job
+to `runtime.compute.openJobs`.
 With nothing in slow reconciliation the count is zero and `firstCause` is
 null. Otherwise the earliest recorded cause
 is `{ jobId, at, site, errorClass, message }`. The timestamp is epoch
