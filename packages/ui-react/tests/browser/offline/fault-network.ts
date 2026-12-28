@@ -25,6 +25,10 @@
  * in-container Vite server answers. A test asserting that nothing left the
  * device reads `network.requests` and `network.frames`.
  *
+ * While installed it also answers `navigator.onLine`, true by default. The
+ * pinned runner has no network, so Chromium's own value there is false, and
+ * the app pauses its automatic probes on that (#6701).
+ *
  * Call `restore()` when the test ends (`ctx.onTestFinished`).
  */
 
@@ -49,6 +53,11 @@ export interface FaultNetworkOptions {
   routes?: (url: URL, init: RequestInit) => Response | Promise<Response> | undefined;
   /** Runs when a socket opens while online, e.g. to deliver the host's hello. */
   onOpen?: (socket: FaultSocket) => void;
+  /**
+   * What `navigator.onLine` says except during an announced drop. Default true.
+   * False is a browser with no network beside a host on the same machine.
+   */
+  browserOnline?: boolean;
 }
 
 const PROBE_PATH = "/api/vpn-check";
@@ -178,6 +187,8 @@ export function installFaultNetwork(options: FaultNetworkOptions = {}): FaultNet
   const requests: RecordedRequest[] = [];
   const internals: FaultNetworkInternals = { frames: [] };
 
+  const { browserOnline = true } = options;
+
   const failure = () => new TypeError("Failed to fetch");
   const unauthorized = () =>
     Response.json({ error: "UNAUTHORIZED", message: "Session expired" }, { status: 401 });
@@ -199,6 +210,10 @@ export function installFaultNetwork(options: FaultNetworkOptions = {}): FaultNet
     sendBeacon: navigator.sendBeacon,
     onLine: Object.getOwnPropertyDescriptor(navigator, "onLine"),
   };
+  Object.defineProperty(navigator, "onLine", {
+    configurable: true,
+    get: () => browserOnline && !announced,
+  });
   globalThis.fetch = function spiedFetch(input: RequestInfo | URL, init?: RequestInit) {
     const url = input instanceof Request ? input.url : String(input);
     const method = init?.method ?? (input instanceof Request ? input.method : "GET");
@@ -286,7 +301,6 @@ export function installFaultNetwork(options: FaultNetworkOptions = {}): FaultNet
       closeOpen(1006, "", false);
       if (announce) {
         announced = true;
-        Object.defineProperty(navigator, "onLine", { configurable: true, get: () => false });
         window.dispatchEvent(new Event("offline"));
       }
     },
@@ -294,8 +308,6 @@ export function installFaultNetwork(options: FaultNetworkOptions = {}): FaultNet
       state = "online";
       if (announced) {
         announced = false;
-        if (original.onLine) Object.defineProperty(navigator, "onLine", original.onLine);
-        else delete (navigator as { onLine?: boolean }).onLine;
         window.dispatchEvent(new Event("online"));
       }
     },
@@ -310,10 +322,8 @@ export function installFaultNetwork(options: FaultNetworkOptions = {}): FaultNet
       XMLHttpRequest.prototype.open = original.xhrOpen;
       XMLHttpRequest.prototype.send = original.xhrSend;
       navigator.sendBeacon = original.sendBeacon;
-      if (announced) {
-        if (original.onLine) Object.defineProperty(navigator, "onLine", original.onLine);
-        else delete (navigator as { onLine?: boolean }).onLine;
-      }
+      if (original.onLine) Object.defineProperty(navigator, "onLine", original.onLine);
+      else delete (navigator as { onLine?: boolean }).onLine;
     },
   };
 }

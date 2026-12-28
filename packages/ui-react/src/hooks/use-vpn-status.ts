@@ -44,10 +44,24 @@ export function useVpnStatus(localOnly = false) {
     let recheckRequested = false;
     let disposed = false;
 
+    // An open socket disproves both a lost connection and a browser that says
+    // it is offline, as it does beside a host on the same machine. Only a
+    // probe can then name the account again, so that contradiction keeps
+    // checks going until one settles it (#6701).
+    const reconnected = () => {
+      const { wsStatus, vpnStatus } = root.stores.connection.getState();
+      return (
+        document.visibilityState !== "hidden" &&
+        wsStatus === "connected" &&
+        vpnStatus === "unreachable"
+      );
+    };
+    const mayPoll = () => canPollVpn() || reconnected();
     const poll = () => {
-      if (canPollVpn()) void check();
+      if (mayPoll()) void check();
     };
     const pause = () => {
+      if (mayPoll()) return;
       clearTimeout(timer);
       recheckRequested = false;
     };
@@ -98,7 +112,7 @@ export function useVpnStatus(localOnly = false) {
           if (recheckRequested) {
             recheckRequested = false;
             void check();
-          } else if (canPollVpn()) {
+          } else if (mayPoll()) {
             const status = root.stores.connection.getState().vpnStatus;
             // Auth required but no valid session is still a reachable server.
             const reachable = status === "connected" || status === "unauthorized";
@@ -113,9 +127,13 @@ export function useVpnStatus(localOnly = false) {
     const recheckNow = () => void check();
     const removeRecheck = root.registerVpnRecheck(recheckNow);
     const onVisible = () => {
-      if (canPollVpn()) void check();
+      if (mayPoll()) void check();
       else pause();
     };
+    const stopWatching = root.stores.connection.subscribe((state, previous) => {
+      if (state.socketOpens !== previous.socketOpens && !canPollVpn() && reconnected())
+        void check();
+    });
     window.addEventListener("online", poll);
     window.addEventListener("offline", pause);
     document.addEventListener("visibilitychange", onVisible);
@@ -128,6 +146,7 @@ export function useVpnStatus(localOnly = false) {
       disposed = true;
       clearTimeout(timer);
       removeRecheck();
+      stopWatching();
       window.removeEventListener("online", poll);
       window.removeEventListener("offline", pause);
       document.removeEventListener("visibilitychange", onVisible);
