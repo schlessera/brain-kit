@@ -139,6 +139,46 @@ const snap = (
 });
 
 describe("the snapshot list", () => {
+  test("a restored snapshot matches by id, keeps records out of saves and recognises its acknowledgement (#6626)", () => {
+    const store = createDraftStore();
+    const draftId = "draft-harbour";
+    const set = photoSetFile(29);
+    const write = {
+      snapshotId: "snap",
+      requestId: "req",
+      text: "Check the labels.",
+      fileIds: [SET_ID, permitImage.fileId],
+      state: "held" as const,
+    };
+    const read = {
+      draftId,
+      sessionId: SESSION,
+      updatedAt: 1,
+      revision: 1,
+      text: "",
+      attachments: [],
+      snapshots: [{ ...write, createdAt: 1, files: [permitImage, set] }],
+    };
+    store.getState().restore(read);
+    const draft = () => store.getState().drafts[draftId]!;
+    expect(draft().snapshots![0]!.files.map((f) => f.file)).toEqual([set, permitImage]);
+    expect(draft().host!.snapshots).toEqual([write]);
+    expect(snapshotSaveList(draft()).writes).toEqual([write]);
+    store.getState().edit(draftId, SESSION, { text: "And the oars?" });
+    store.getState().restore({
+      ...read,
+      revision: 2,
+      text: "And the oars?",
+      snapshots: [{ ...read.snapshots[0]!, files: [set] }],
+    });
+    expect(draft().conflict).toBeNull();
+    expect(draft().host?.edit).toBe(draft().edit);
+    expect(draft().snapshots![0]!.paused).toBe(true);
+    expect(draft().snapshots![0]!.files[1]?.missing).toBe(true);
+    store.getState().adoptHostSnapshots(draftId, { ...read, revision: 3 }, { sameEdit: true });
+    expect(draft().snapshots![0]!.files[1]?.file).toEqual(permitImage);
+  });
+
   test("Send again is two saves: the old one returns, then leaves as its successor is created", () => {
     const old = snap({
       snapshotId: "s-old",
@@ -537,6 +577,33 @@ describe("the draft client", () => {
       "the accepted one is never listed again",
     ).toEqual(["kept"]);
     expect(drafts().drafts["draft-ithaca"]!.conflict).toBeNull();
+  });
+
+  test("restored file names alone never send or start an image download (#6626)", async () => {
+    const host = snapshotHost();
+    const draftId = "draft-ithaca";
+    const files = [permitImage];
+    for (const file of files) host.files.set(file.fileId, { ...file, draftId });
+    host.seed(draftId, [
+      {
+        snapshotId: "held",
+        requestId: "req-labels",
+        text: "Check the labels.",
+        state: "held",
+        fileIds: files.map((f) => f.fileId),
+        files,
+      },
+    ]);
+    const { drafts, ui, socket } = boot(host);
+    await until(() => !!drafts().drafts[draftId]?.snapshots?.[0]?.paused, "paused after reload");
+    expect(socket.messages()).toEqual([]);
+    ui.connection.drafts.sendPaused(draftId, "held");
+    await until(() => socket.messages().length === 1, "the owner sends the held message");
+    expect(socket.messages()[0]!.attachmentRefs?.map((ref) => ref.fileId)).toEqual([
+      permitImage.fileId,
+    ]);
+    expect(host.calls.filter((call) => call.includes(permitImage.fileId))).toEqual([]);
+    expect(drafts().sends["req-labels"]?.attachmentFiles?.map((f) => f.file)).toEqual(files);
   });
 
   test("a dispatched snapshot restored after reload reads as unconfirmed and never sends by itself", async () => {

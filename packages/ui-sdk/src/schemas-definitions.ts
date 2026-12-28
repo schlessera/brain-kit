@@ -77,6 +77,7 @@ export {
   turnFailureSchema,
 };
 import {
+  ATTACHMENT_MAX_FILES,
   CONVERSATION_LIMITS,
   HOST_STOP_CAUSES,
   LIVE_PERSONA_LIMITS,
@@ -2396,6 +2397,11 @@ export const draftSchema = /* @__PURE__ */ lazySchema(() =>
           requestId: id,
           text: z.string(),
           fileIds: z.array(z.string().regex(/^[a-f0-9-]{36}$/)).max(10),
+          files: z
+            .array(attachmentFileSchema)
+            .max(ATTACHMENT_MAX_FILES)
+            .optional()
+            .catch(undefined),
           state: z.enum(["held", "returned", "dispatched"]),
           createdAt: byteCount,
         }),
@@ -3962,6 +3968,11 @@ export const queuedFollowUpViewSchema = /* @__PURE__ */ lazySchema(() =>
     textTruncated: z.boolean().optional().catch(undefined),
     attachmentCount: z.number().int().min(0).optional(),
     fileCount: z.number().int().min(0).optional(),
+    attachmentFiles: z
+      .array(attachmentFileSchema)
+      .max(ATTACHMENT_MAX_FILES)
+      .optional()
+      .catch(undefined),
     source: optionalMessageSource,
     queuedAt: z.number(),
     // A label is decoration: a bad one is dropped, never the report.

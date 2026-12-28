@@ -1015,13 +1015,15 @@ export interface DraftSnapshot {
   requestId: string;
   text: string;
   fileIds: string[];
+  /** Stored originals in fileIds order (#6626). An omitted id is unavailable. Older hosts omit the whole field. */
+  files?: AttachmentFile[];
   state: DraftSnapshotState;
   /** Host milliseconds since epoch of the save that created it. */
   createdAt: number;
 }
 
-/** A snapshot as a save names it: the host stamps `createdAt`. */
-export type DraftSnapshotWrite = Omit<DraftSnapshot, "createdAt">;
+/** A save names only ids. The host supplies the creation time and file records. */
+export type DraftSnapshotWrite = Omit<DraftSnapshot, "createdAt" | "files">;
 
 export interface DraftListResponse {
   /** Every live draft, newest change first; bounded by `maxDrafts`. */
@@ -3581,7 +3583,7 @@ export interface ServerToolResolution extends SessionScoped {
  * One message the host accepted while its session was busy and has not yet
  * handed to the agent (additive, #1002). `id` is host-minted and stable while
  * the entry waits; `requestId` is the sender's `chat_message` correlation id,
- * when it sent one. Attachments are counted, never repeated.
+ * when it sent one. Attachment bytes are never repeated.
  */
 export interface QueuedFollowUpView {
   id: string;
@@ -3593,6 +3595,8 @@ export interface QueuedFollowUpView {
   attachmentCount?: number;
   /** Shared files the message carries. */
   fileCount?: number;
+  /** Composer originals among those files (#6626). A full pending list may carry only counts until turn start. */
+  attachmentFiles?: AttachmentFile[];
   source?: MessageSource;
   /** Host clock when the entry was queued. */
   queuedAt: number;

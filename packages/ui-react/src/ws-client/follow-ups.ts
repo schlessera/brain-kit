@@ -70,11 +70,9 @@ export function createFollowUpPlacement(
     if (!started.attachments?.length && started.attachmentCount)
       chat.noteAttachmentCount(started.sessionId, started.attachmentCount);
     chat.startAssistantMessage(started.sessionId, started.turnId, started.requestId);
-    // Another client's message: the report counts its files but cannot carry
-    // what they are, and may carry only the head of a long text. History has
-    // both, so this session's is read again once this turn ends.
-    const known = Boolean(started.files?.length || started.attachmentFiles?.length);
-    if ((started.fileCount && !known) || started.textTruncated)
+    // History fills in legacy tracks, older hosts' count-only reports and long texts.
+    const known = (started.files?.length ?? 0) + (started.attachmentFiles?.length ?? 0);
+    if ((started.fileCount ?? 0) > known || started.textTruncated)
       deps.healing.refreshAfterTurn(started.sessionId);
   }
 

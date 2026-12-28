@@ -1381,7 +1381,14 @@ and not yet confirmed. The client mints `snapshotId`; the host stamps
 `createdAt` at creation. `GET` returns them as `snapshots`, oldest first, and
 omits the field when there are none.
 
-`PUT` takes the whole list as `snapshots` (each item without `createdAt`);
+On `GET` and in a conflict's current draft, a snapshot with file ids also
+has `files` (additive, 0.47.0, #6626). It lists up to 10 `AttachmentFile`
+records, as on the draft itself, in `fileIds` order. Match by `fileId`.
+An unavailable file keeps its id but has no record, so `files: []` means
+all are unavailable. Older hosts omit the field and the page can still
+show the count.
+
+`PUT` takes the whole list as `snapshots` (each item without `createdAt` or `files`);
 absent keeps it. Under the save's `If-Match` and `Idempotency-Key`:
 
 - **Create.** A `snapshotId` the draft does not hold creates a `held` or

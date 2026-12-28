@@ -94,8 +94,8 @@ export interface ComposerSnapshot {
   snapshotId: string;
   requestId: string;
   text: string;
-  /** Its stored originals, in order. `file` is the host's record when this tab saw it; a restored one names only the id. */
-  files: { fileId: string; file?: AttachmentFile }[];
+  /** Older hosts return ids only. A restored image's record does not restore its local preview (#3987). */
+  files: { fileId: string; file?: AttachmentFile; missing?: true; restoredImage?: true }[];
   state: DraftSnapshotState;
   /** The host's creation time, once known. */
   createdAt: number | null;
@@ -167,7 +167,42 @@ export function snapshotSaveList(d: Pick<ComposerDraft, "snapshots" | "host">): 
   return { writes, complete };
 }
 
-/** A host list as this tab keeps it: held ones restored are paused, and what this tab knew of each is kept. */
+/** Only the fields of a save participate in acknowledging one, regardless of record or key order. */
+function savedSnapshot({
+  snapshotId,
+  requestId,
+  text,
+  fileIds,
+  state,
+}: DraftSnapshot): DraftSnapshotWrite {
+  return { snapshotId, requestId, text, fileIds: [...fileIds], state };
+}
+
+/** Match by id, never position: the host leaves unavailable originals out of files (#6626). */
+function snapshotFiles(host: DraftSnapshot, local?: ComposerSnapshot): ComposerSnapshot["files"] {
+  return host.fileIds.map((fileId) => {
+    const known = local?.files.find((f) => f.fileId === fileId);
+    if (!host.files) return known ?? { fileId };
+    const file = host.files.find((f) => f.fileId === fileId);
+    if (!file) return { fileId, missing: true };
+    if (file.kind === "image" && (!known?.file || known.restoredImage))
+      return { fileId, file, restoredImage: true };
+    return { fileId, file };
+  });
+}
+
+/** An acknowledgement or a re-read of our edit can reveal a missing file.
+ * Keep local changes, including uploads that joined after that save. */
+function refreshSnapshot(local: ComposerSnapshot, host?: DraftSnapshot): ComposerSnapshot {
+  if (!host) return local;
+  const records = snapshotFiles(host, local);
+  return {
+    ...local,
+    createdAt: local.createdAt ?? host.createdAt,
+    files: local.files.map((file) => records.find((r) => r.fileId === file.fileId) ?? file),
+  };
+}
+
 /** How far a message has gone: the host never takes one back to an earlier stage (#4566). */
 const SNAPSHOT_STAGE: Record<ComposerSnapshot["state"], number> = {
   held: 0,
@@ -175,6 +210,7 @@ const SNAPSHOT_STAGE: Record<ComposerSnapshot["state"], number> = {
   returned: 2,
 };
 
+/** A host list as this tab keeps it: held ones restored are paused, and what this tab knew of each is kept. */
 function mergeSnapshots(
   local: readonly ComposerSnapshot[] | undefined,
   host: readonly DraftSnapshot[] | undefined,
@@ -182,12 +218,7 @@ function mergeSnapshots(
   const known = new Map((local ?? []).map((s) => [s.snapshotId, s]));
   return (host ?? []).map((h) => {
     const mine = known.get(h.snapshotId);
-    const files = h.fileIds.map((fileId) => ({
-      fileId,
-      ...(mine?.files.find((f) => f.fileId === fileId)?.file
-        ? { file: mine.files.find((f) => f.fileId === fileId)!.file }
-        : {}),
-    }));
+    const files = snapshotFiles(h, mine);
     if (!mine)
       return {
         snapshotId: h.snapshotId,
@@ -655,14 +686,7 @@ function hostCopy(draft: Draft, edit: number): DraftHostCopy {
     sessionId: draft.sessionId,
     attachmentIds: draft.attachments.map((a) => a.attachmentId),
     ...(draft.files ? { fileIds: draft.files.map((f) => f.fileId) } : {}),
-    ...(draft.snapshots?.length
-      ? {
-          snapshots: draft.snapshots.map(({ createdAt: _at, ...write }) => ({
-            ...write,
-            fileIds: [...write.fileIds],
-          })),
-        }
-      : {}),
+    ...(draft.snapshots?.length ? { snapshots: draft.snapshots.map(savedSnapshot) } : {}),
     updatedAt: draft.updatedAt,
   };
 }
@@ -1870,7 +1894,7 @@ export function createDraftStore(
                 snapshotId: h.snapshotId,
                 requestId: h.requestId,
                 text: h.text,
-                files: h.fileIds.map((fileId) => ({ fileId })),
+                files: snapshotFiles(h),
                 state: "returned",
                 createdAt: h.createdAt,
                 why: { kind: "cancelled" },
@@ -1881,11 +1905,7 @@ export function createDraftStore(
           // A message neither this tab nor its last host copy knew (one a reload did not keep here) joins, paused.
           // Unless the host has moved it further (another device sent or returned it): that is never undone.
           if (options.sameEdit && local && SNAPSHOT_STAGE[h.state] <= SNAPSHOT_STAGE[local.state])
-            snapshots.push(
-              local.createdAt == null && h.createdAt != null
-                ? { ...local, createdAt: h.createdAt }
-                : local,
-            );
+            snapshots.push(refreshSnapshot(local, h));
           else snapshots.push(...mergeSnapshots(local ? [local] : undefined, [h]));
         }
         const onHost = new Set(host.map((h) => h.snapshotId));
@@ -2045,12 +2065,18 @@ export function createDraftStore(
             (f, i) => f.lineage === draft.draftId && f.file.fileId === hostFiles[i]!.fileId,
           ) &&
           JSON.stringify(snapshotSaveList(local).writes) ===
-            JSON.stringify((draft.snapshots ?? []).map(({ createdAt: _at, ...w }) => w))
+            JSON.stringify((draft.snapshots ?? []).map(savedSnapshot))
         ) {
           // Bound on another device meanwhile: it is that session's draft here too.
           put({
             ...local,
             sessionId: local.sessionId ?? draft.sessionId,
+            snapshots: local.snapshots?.map((s) =>
+              refreshSnapshot(
+                s,
+                draft.snapshots?.find((h) => h.snapshotId === s.snapshotId),
+              ),
+            ),
             host: hostCopy(draft, local.edit),
             uploads: new Map(
               local.attachments.map((a, i) => [a, draft.attachments[i]!.attachmentId]),

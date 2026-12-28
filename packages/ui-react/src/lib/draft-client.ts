@@ -852,7 +852,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         !drafts.getState().sends[s.requestId]
       ) {
         // Its images' frames go with it (#3155): it waits for them, and a frame's settling advances it.
-        const known = s.files.flatMap((f) => (f.file ? [f.file] : []));
+        // A restored image's display record alone does not start a new preview download (#3987).
+        const known = s.files.flatMap((f) => (f.file && !f.restoredImage ? [f.file] : []));
         for (const file of known) ensureFrame(root, file);
         const frames = framesFor(root, known);
         if (frames) dispatch(now, s, frames);
@@ -902,9 +903,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       // Each image original's frame, naming it (`ChatImageAttachment.fileId`).
       ...(frames.attachments.length ? { attachments: frames.attachments } : {}),
     };
-    const attachmentFiles = s.files.flatMap((f) =>
-      f.file ? [{ file: f.file, lineage: d.draftId }] : [],
-    );
+    const attachmentFiles = snapshotOriginals(d, s);
     drafts.getState().patchSnapshot(d.draftId, s.snapshotId, { dispatch: "sent" }, true);
     drafts.getState().beginSnapshotSend({
       requestId: s.requestId,
@@ -1281,12 +1280,14 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
           !hostState(d, s)
         )
           continue;
+        const attachmentFiles = snapshotOriginals(d, s);
         drafts.getState().beginSnapshotSend({
           requestId: s.requestId,
           draftId: d.draftId,
           sessionId: d.sessionId,
           text: s.text,
           attachments: [],
+          ...(attachmentFiles.length ? { attachmentFiles } : {}),
           snapshotId: s.snapshotId,
           draftRef: null,
           message: s.message ?? frameFor(d, s),
@@ -1294,6 +1295,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         });
       }
     }
+  }
+
+  function snapshotOriginals(d: ComposerDraft, s: ComposerSnapshot): DraftFile[] {
+    return s.files.flatMap((f) => (f.file ? [{ file: f.file, lineage: d.draftId }] : []));
   }
 
   /** Every send still waiting is held for review: nothing will answer for it now. */

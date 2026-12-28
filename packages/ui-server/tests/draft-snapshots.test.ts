@@ -344,6 +344,21 @@ test("an all-ready send records a dispatched snapshot, and the composer keeps it
   storeOriginal(f.dir, f.store, f.owner, "draft-ithaca", "sail.txt", "linen\n");
 });
 
+test("a missing original leaves its id and the other snapshot records intact (#6626)", () => {
+  const f = fixture();
+  const draftId = "draft-ithaca";
+  const files = ["oars", "sails", "mast"].map((item) =>
+    storeOriginal(f.dir, f.store, f.owner, draftId, `${item}.txt`, item),
+  );
+  const ids = files.map((file) => file.fileId);
+  f.save(draftId, { snapshots: [f.snapshot(1, "held", ids)] });
+  f.store.markMissing([ids[1]!]);
+  const read = () => draftSchema.parse(f.store.get(f.owner, draftId)).snapshots![0]!;
+  expect(read()).toMatchObject({ fileIds: ids, files: [files[0], files[2]] });
+  f.store.markMissing(ids);
+  expect(read()).toMatchObject({ fileIds: ids, files: [] });
+});
+
 test("the single-slot field keeps working beside the list", () => {
   const f = fixture();
   f.save("draft-ithaca", { snapshots: [f.snapshot(1, "held")] });

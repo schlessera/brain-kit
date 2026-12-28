@@ -47,7 +47,7 @@ export interface PendingFollowUp {
   text: string;
   attachmentCount?: number;
   fileCount?: number;
-  /** The originals among them, when this client sent it: the host reports only the counts. */
+  /** Composer originals, from this client or the host's queue report. */
   attachmentFiles?: AttachmentFile[];
   source?: MessageSource;
   queuedAt: number;
@@ -96,7 +96,7 @@ export interface StartedFollowUp {
   attachmentCount?: number;
   files?: SharedFileMeta[];
   attachmentFiles?: AttachmentFile[];
-  /** Shared files the host counted; their metadata comes from the sender or history. */
+  /** Shared files the host counted, including any legacy tracks without records here. */
   fileCount?: number;
   /** `text` is the host's shortened report of a longer message; history has it whole. */
   textTruncated?: boolean;
@@ -554,6 +554,7 @@ export function createFollowUpStore() {
         if (!frame.started) return null;
         const started = frame.started;
         const own = mine && sameText(mine, started);
+        const originals = mine?.attachmentFiles ?? started.attachmentFiles;
         return {
           sessionId,
           turnId: started.turnId,
@@ -565,7 +566,7 @@ export function createFollowUpStore() {
           ...(started.fileCount ? { fileCount: started.fileCount } : {}),
           ...(!own && started.textTruncated ? { textTruncated: true } : {}),
           ...(mine?.files?.length ? { files: mine.files } : {}),
-          ...(mine?.attachmentFiles ? { attachmentFiles: mine.attachmentFiles } : {}),
+          ...(originals ? { attachmentFiles: originals } : {}),
           ...(mine?.thinkingLevel !== undefined ? { thinkingLevel: mine.thinkingLevel } : {}),
         };
       },

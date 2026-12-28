@@ -25,6 +25,7 @@ import { assertLive, ChatRetiredError, type RetiredChatIdentities } from "./chat
 import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { TurnClassifier } from "../classification/classify-turn.js";
 import { ClientSet, sendTo, type WSContext } from "./clients.js";
+import { jsonBytes, MAX_WS_MESSAGE_BYTES } from "./shrink.js";
 import {
   keepsNetworkTurns,
   networkCardEntry,
@@ -1400,7 +1401,7 @@ export class WsHost {
     const now = Date.now();
     const waiting = this.coordinator.waitingOn(sessionId, now);
     const handingOver = this.coordinator.bySession.get(sessionId)?.handingOver;
-    return {
+    const frame: ServerSessionQueue = {
       type: "session_queue",
       sessionId,
       followUps: this.coordinator
@@ -1425,6 +1426,26 @@ export class WsHost {
       // How long, not until when: the client's clock is not this one.
       ...(waiting ? { waiting: { id: waiting.id, remainingMs: waiting.until - now } } : {}),
     };
+    // At 50 messages of ten files each, the records alone can exceed one
+    // frame. Keep every pending entry and count. The one entering the chat
+    // now gets its records first, then those nearest to starting (#6626).
+    if (frame.started?.attachmentFiles || frame.followUps.some((view) => view.attachmentFiles)) {
+      let bytes = jsonBytes(frame);
+      for (let i = frame.followUps.length - 1; bytes > MAX_WS_MESSAGE_BYTES && i >= 0; i--) {
+        const view = frame.followUps[i]!;
+        if (!view.attachmentFiles) continue;
+        bytes -= jsonBytes(view.attachmentFiles) + ',"attachmentFiles":'.length;
+        delete view.attachmentFiles;
+      }
+      // Even a single message can have ten detailed track summaries.
+      if (bytes > MAX_WS_MESSAGE_BYTES && frame.started?.attachmentFiles)
+        for (const file of frame.started.attachmentFiles) {
+          if (!file.track?.summary) continue;
+          const { summary: _summary, ...track } = file.track;
+          file.track = track;
+        }
+    }
+    return frame;
   }
 
   /**
