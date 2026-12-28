@@ -54,6 +54,8 @@ type Options = {
   env?: Record<string, string>;
   red?: boolean;
   core?: boolean;
+  intermediate?: "only" | "before-confirmation";
+  superseded?: { confirmation: "failure" | "cancelled"; cadence: "draft" | "feedback" };
   current?: "passed" | "running" | "failed" | "feedback" | "old-base" | "replaced" | "cancelled";
   liveHead?: string;
   issueMilestone?: string;
@@ -104,7 +106,7 @@ function fixture(options: Options = {}) {
     if (updateRequested) updatePolls++;
     return {
       state: "open",
-      draft: !options.current,
+      draft: readied ? options.superseded?.cadence === "draft" : !options.current,
       merged,
       merge_commit_sha: merged ? SQUASH : null,
       body:
@@ -141,6 +143,20 @@ function fixture(options: Options = {}) {
         ...(options.current === "failed" ? { conclusion: "failure" } : {}),
         ...(options.current === "cancelled" ? { conclusion: "cancelled" } : {}),
       });
+      if (
+        readied &&
+        options.intermediate &&
+        (options.intermediate === "only" || currentPolls === 2)
+      )
+        return { workflow_runs: [latest, run(22)] };
+      if (readied && options.superseded)
+        return {
+          workflow_runs: [
+            latest,
+            run(22, { conclusion: options.superseded.confirmation }),
+            run(23),
+          ],
+        };
       return { workflow_runs: [latest, ...(readied || replaced ? [run(23)] : [])] };
     },
     [`actions/workflows/ci.yml/runs?event=pull_request&head_sha=${REFRESHED}&per_page=10`]: () => {
@@ -207,6 +223,9 @@ function fixture(options: Options = {}) {
     }),
     "actions/runs/61/attempts/1/jobs?per_page=100": () => ({ jobs: [{ id: 610, name: "probe" }] }),
     "actions/runs/62/attempts/1/jobs?per_page=100": () => ({ jobs: [{ id: 620, name: "probe" }] }),
+    "actions/runs/22/attempts/1/jobs?per_page=100": () => ({
+      jobs: [{ ...job("changeset", "success"), id: 220 }],
+    }),
     "actions/runs/23/attempts/1/jobs?per_page=100": () => ({
       total_count: 2,
       jobs: [
@@ -274,7 +293,12 @@ function fixture(options: Options = {}) {
       options.current === "feedback"
         ? '{"cadence":"feedback"}'
         : `BRAIN_CANDIDATE_RECEIPT ${JSON.stringify({ event: "ready_for_review", head: HEAD, base: options.current === "old-base" ? OLD_BASE : BASE })}`,
-    "actions/jobs/230/logs": options.fix ? '{"cadence":"feedback"}' : '{"cadence":"confirmation"}',
+    "actions/jobs/220/logs": '{"cadence":"draft"}',
+    "actions/jobs/230/logs": options.superseded
+      ? JSON.stringify({ cadence: options.superseded.cadence })
+      : options.fix
+        ? '{"cadence":"feedback"}'
+        : '{"cadence":"confirmation"}',
     "actions/jobs/290/logs": `{ "cadence": "${options.fix ? "feedback" : "confirmation"}" }`,
   };
   const snapshot = () => ({ oid: null, redMain });
@@ -519,6 +543,32 @@ test("a core-package candidate merges on its exact-head confirmation proof, neve
 });
 
 const confirmEnv = { DRY_RUN: "false", BRAIN_MERGE_TOKEN: "ghs_odysseus", CONFIRM: "true" };
+for (const confirmation of ["failure", "cancelled"] as const)
+  for (const cadence of ["draft", "feedback"] as const)
+    test(`newer ${cadence} cannot hide requested confirmation ${confirmation} (#3648)`, async () => {
+      const { io, writes, errs, elapsed } = fixture({
+        core: true,
+        env: confirmEnv,
+        superseded: { confirmation, cadence },
+      });
+      expect(await runLand(io)).toBe(1);
+      expect(errs.join(" ")).toContain(cadence === "draft" ? "returned to draft" : "superseded");
+      expect(elapsed()).toBe(0);
+      expect(writes.map((args) => args[1])).toEqual(["ready"]);
+    });
+
+test("a readiness toggle can precede fresh confirmation but cannot hold the queue indefinitely (#3648)", async () => {
+  const request = { core: true, current: "feedback", env: confirmEnv } as const;
+  const healthy = fixture({ ...request, intermediate: "before-confirmation" });
+  expect(await runLand(healthy.io)).toBe(0);
+  expect(healthy.elapsed()).toBe(20_000);
+  const missing = fixture({ ...request, intermediate: "only" });
+  expect(await runLand(missing.io)).toBe(1);
+  expect(missing.errs.join(" ")).toContain("superseded");
+  expect(missing.elapsed()).toBe(RUN_APPEAR_WAIT_MS);
+  expect(missing.writes.some((args) => args[1] === "merge")).toBe(false);
+});
+
 for (const current of ["passed", "running"] as const)
   test(`confirm keeps a ${current} exact confirmation and verifies the whole proof (#6195)`, async () => {
     const { io, writes, elapsed } = fixture({ core: true, current, env: confirmEnv });
