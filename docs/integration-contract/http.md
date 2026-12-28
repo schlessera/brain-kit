@@ -1549,7 +1549,9 @@ provider or an unconfirmed failed release counts as a failed visit even
 when the host can read the job. A running command or an uncertain outcome
 awaiting a decision alone does not. The class is
 `ComputeSettlementError` and the message names the failed operation.
-Raw exception text is excluded. The field is absent if the
+The recovery event and stuck span use the same message. The host excludes
+raw exception text from these diagnostics, logs and ledger failure receipts.
+The field is absent if the
 owner check or diagnostic read fails. A job leaves the count when its
 host settlement commits. An orphan leaves when its ledger settlement
 commits. This also applies after a restart. The read does not depend on

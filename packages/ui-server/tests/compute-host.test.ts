@@ -7,7 +7,7 @@
  * outcomes in Activity. Keyless, offline, disposable state.
  */
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, renameSync, rmdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmdirSync } from "node:fs";
 import { afterEach, describe, expect, test } from "bun:test";
 import { watchdogMs } from "../../../scripts/test-deadlines";
 import { until } from "../../../tests/helpers/until";
@@ -2458,6 +2458,78 @@ describe("ledger settlement", () => {
         expect(totals()).toEqual(first);
       });
 
+  for (const site of ["visit", "budget", "publication"] as const)
+    test(`recovery keeps unexpected ${site} errors out of hosted diagnostics`, async () => {
+      let now = Date.UTC(2026, 6, 12, 9);
+      let blocked = true;
+      const logs: unknown[] = [];
+      const f = fixture({
+        host: {
+          clock: () => now,
+          driver: { initialDelayMs: 60_000, maxDelayMs: 120_000, maxFailures: 2 },
+          log: { enabled: () => true, emit: (record: unknown) => logs.push(record) },
+        },
+        beforePublish(path) {
+          if (!blocked || site === "budget" || !existsSync(path)) return;
+          // The previous publish shows whether this is the ledger intent
+          // or the terminal job after the ledger has committed.
+          const prior = JSON.parse(readFileSync(path, "utf8"));
+          if (
+            prior.state === "abandoned" &&
+            Boolean(prior.reservation.settlementPending) === (site === "publication")
+          )
+            throw new Error(SENTINEL);
+        },
+      });
+      await f.begin("t-1");
+      f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+      const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+      const runId = `compute:${id}`;
+      const file = Bun.file(`${f.state}/jobs/${id}/job.json`);
+      if (site === "budget") {
+        f.db.exec(`CREATE TRIGGER refused BEFORE UPDATE OF status ON compute_budget_reservations
+          BEGIN SELECT RAISE(ABORT, '${SENTINEL}'); END`);
+        expect(await f.host.abandon(id, async () => true)).toMatchObject({ settled: false });
+      } else {
+        await expect(f.host.abandon(id, async () => true)).rejects.toThrow(SENTINEL);
+      }
+      const requests = f.fake.requests.length;
+      await f.host.drive();
+      expect(f.host.recoveryStatus().unresolvedJobs).toBe(0);
+      await f.host.drive();
+      const cause = f.host.recoveryStatus().firstCause;
+      expect(cause).toMatchObject({ jobId: id, site, errorClass: "ComputeSettlementError" });
+      expect(reservation(f, id)).toEqual({
+        status: site === "publication" ? "settled" : "active",
+        actual_usd: null,
+      });
+      expect(JSON.stringify(f.store.snapshotRun(runId)), "PRIVATE_VISIT_ACTIVITY").not.toContain(
+        SENTINEL,
+      );
+      expect(f.store.getSpan(runId)).toMatchObject({
+        outcome: null,
+        attrs: { "brain.compute.uncertain": cause!.message },
+      });
+      expect(await file.text(), "PRIVATE_VISIT_RECEIPT").not.toContain(SENTINEL);
+      const status = await f.host.forTurn(f.turn("t-1"))(job("brain_compute_status", id));
+      expect(
+        JSON.stringify([cause, logs, status, f.host.status(), f.governance]),
+        "PRIVATE_VISIT_DIAGNOSTICS",
+      ).not.toContain(SENTINEL);
+      blocked = false;
+      if (site === "budget") f.db.exec("DROP TRIGGER refused");
+      now += 120_000;
+      await f.host.drive();
+      expect(f.host.recoveryStatus().unresolvedJobs).toBe(0);
+      expect(hostRow(f, id)).toBe(now);
+      expect(f.fake.requests).toHaveLength(requests);
+      expect(f.store.getSpan(runId)).toMatchObject({
+        outcome: "error",
+        attrs: { "brain.compute.stuck": false },
+      });
+      expect(JSON.stringify(f.store.snapshotRun(runId))).not.toContain(SENTINEL);
+    });
+
   test("the owner cause retries a suppressed diagnostic write without Activity detail", async () => {
     let now = Date.UTC(2026, 6, 12, 9);
     const f = fixture({
@@ -2953,7 +3025,7 @@ test("failed compute visits reconcile beyond maxFailures without a restart or ne
       credential() {
         if (failing) {
           visits++;
-          throw new Error("Odysseus credential store unavailable");
+          throw new Error(SENTINEL);
         }
         return SENTINEL;
       },
@@ -2976,9 +3048,15 @@ test("failed compute visits reconcile beyond maxFailures without a restart or ne
     ).toBeCloseTo(0.6);
     const span = f.store.getSpan(`compute:${started.job.id}`)!;
     expect(span.attrs["brain.compute.stuck"]).toBe(true);
-    expect(span.attrs["brain.compute.uncertain"]).toContain(
-      "Odysseus credential store unavailable",
-    );
+    expect(
+      JSON.stringify(f.store.snapshotRun(`compute:${started.job.id}`)),
+      "PRIVATE_CREDENTIAL_ERROR",
+    ).not.toContain(SENTINEL);
+    expect(span.attrs["brain.compute.uncertain"]).toBe("Could not complete the hosted job visit");
+    expect(f.host.status(), "CREDENTIAL_FAILURE_KEEPS_STATUS_READABLE").toMatchObject({
+      openJobs: 1,
+      instances: [{ present: false }],
+    });
     failing = false;
     await until(
       () => f.store.getSpan(`compute:${started.job.id}`)!.outcome === "success",

@@ -312,7 +312,23 @@ class ComputeSettlementError extends Error {
 export function createComputeHost(options: ComputeHostOptions): ComputeHost {
   const { db, brainPath } = options;
   const now = options.clock ?? Date.now;
-  const credential = options.credential ?? hostComputeCredential;
+  function credential(name: string) {
+    try {
+      return (options.credential ?? hostComputeCredential)(name);
+    } catch {
+      throw new ComputeSettlementError("visit");
+    }
+  }
+
+  // An unreadable credential is unavailable. A failed readiness probe
+  // must not suppress the owner's recovery status for the affected job.
+  function credentialPresent(name: string): boolean {
+    try {
+      return Boolean(credential(name));
+    } catch {
+      return false;
+    }
+  }
   const loadCore =
     (options.core as (() => Promise<CoreInternal>) | undefined) ??
     (() => import("@schlessera/brain/internal"));
@@ -529,7 +545,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         builtin: !instance.byValue && instance.provider !== null,
         credential: keyEnv,
         bound,
-        present: bound && Boolean(credential(keyEnv!)),
+        present: bound && credentialPresent(keyEnv!),
         refusal: instance.byValue ? "provider value" : !bound ? "credential not bound" : null,
       };
     });
@@ -567,7 +583,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
           }
           return {
             ok: false as const,
-            reason: `the brain's compute configuration could not be read: ${error instanceof Error ? error.message : String(error)}`,
+            reason: "the brain's compute configuration could not be read",
           };
         },
       );
@@ -668,12 +684,13 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       if (!options.budgets) throw new Error("this host has no budget ledger");
       if (caller.kind !== "hosted")
         throw new Error("only a hosted caller reserves against turn budgets");
-      const reserved = await options.budgets.compute.reserve(
-        jobId,
-        caller.turn,
-        caller.session,
-        usd,
-      );
+      let reserved;
+      try {
+        reserved = await options.budgets.compute.reserve(jobId, caller.turn, caller.session, usd);
+      } catch {
+        // Core includes the reason in the refusal it returns to the caller.
+        throw new ComputeSettlementError("budget");
+      }
       for (const item of reserved.warnings) {
         const unit = item.costUsd !== null && item.costUsd >= item.warnUsd ? "usd" : "tokens";
         try {
@@ -687,42 +704,44 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
               source: ctx.policyHash ? "policy" : "default",
             } as never,
           });
-        } catch (error) {
-          log("WARN", `compute budget warning not recorded: ${String(error)}`);
+        } catch {
+          log("WARN", "compute budget warning not recorded");
         }
       }
       return reserved.verdict;
     },
     async settle(jobId, actualUsd, reservedUsd) {
       if (!options.budgets) throw new Error("this host has no budget ledger");
-      // Older peers pass only two arguments and can price abandonment
-      // before returning the view to observe(). Under their owner lock,
-      // verify the terminal record before accepting any provider reading.
-      if (reservedUsd === undefined && actualUsd === null) {
-        // Unknown actual spend still has an original reservation, possibly
-        // itself null. The admission charge survives failed publication,
-        // including a failed first publish with no job file to read.
-        if (!ctx || hasJobFile(jobId)) terminalRecord(jobId);
-        const charge = db
-          .query<{ reserved_usd: number | null }, [string]>(
-            "SELECT reserved_usd FROM compute_budget_charges WHERE job_id = ?",
-          )
-          .get(jobId);
-        if (!charge) throw new ComputeSettlementError("budget");
-        reservedUsd = charge.reserved_usd;
-      } else if (reservedUsd === undefined) {
-        try {
+      try {
+        // Older peers pass only two arguments and can price abandonment
+        // before returning the view to observe(). Under their owner lock,
+        // verify the terminal record before accepting any provider reading.
+        if (reservedUsd === undefined && actualUsd === null) {
+          // Unknown actual spend still has an original reservation, possibly
+          // itself null. The admission charge survives failed publication,
+          // including a failed first publish with no job file to read.
+          if (!ctx || hasJobFile(jobId)) terminalRecord(jobId);
+          const charge = db
+            .query<{ reserved_usd: number | null }, [string]>(
+              "SELECT reserved_usd FROM compute_budget_charges WHERE job_id = ?",
+            )
+            .get(jobId);
+          if (!charge) throw new ComputeSettlementError("budget");
+          reservedUsd = charge.reserved_usd;
+        } else if (reservedUsd === undefined) {
           const record = terminalRecord(jobId);
           reservedUsd = record.reservation.usd;
           if (record.terminal.state === "abandoned") actualUsd = null;
-        } catch {
-          throw new ComputeSettlementError("budget");
         }
-      }
-      // Zero changes can mean a replay, a missing reservation or a suppressed write.
-      const orphanRunId = orphan ? COMPUTE_RUN_PREFIX + jobId : undefined;
-      if (!(await options.budgets.compute.settle(jobId, actualUsd, reservedUsd, orphanRunId))) {
-        computeHostWrites.requireSettledReservation(db, jobId, actualUsd, reservedUsd);
+        // Zero changes can mean a replay, a missing reservation or a suppressed write.
+        const orphanRunId = orphan ? COMPUTE_RUN_PREFIX + jobId : undefined;
+        if (!(await options.budgets.compute.settle(jobId, actualUsd, reservedUsd, orphanRunId))) {
+          computeHostWrites.requireSettledReservation(db, jobId, actualUsd, reservedUsd);
+        }
+      } catch {
+        // Both current and older peers persist the thrown message in a
+        // receipt. Never pass through database, file or credential errors.
+        throw new ComputeSettlementError("budget");
       }
     },
   });
@@ -777,13 +796,12 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     try {
       const result = write();
       if (result && typeof (result as Promise<unknown>).then === "function") {
-        (result as Promise<unknown>).then(
-          () => options.activity?.stream.pump(),
-          (error) => log("WARN", `compute activity ${what} failed: ${String(error)}`),
-        );
+        void Promise.resolve(result)
+          .then(() => options.activity?.stream.pump())
+          .catch(() => log("WARN", `compute activity ${what} failed`));
       } else options.activity?.stream.pump();
-    } catch (error) {
-      log("WARN", `compute activity ${what} failed: ${String(error)}`);
+    } catch {
+      log("WARN", `compute activity ${what} failed`);
     }
   };
 
@@ -892,8 +910,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     }
     try {
       activity?.stream.pump();
-    } catch (error) {
-      log("WARN", `compute Activity notification failed: ${String(error)}`);
+    } catch {
+      log("WARN", "compute Activity notification failed");
     }
   }
 
@@ -1160,12 +1178,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     return row.settled_at !== null ? "drop" : "keep";
   }
 
-  async function reportSettlementFailure(
-    id: string,
-    error: ComputeSettlementError,
-    visitDetail?: string,
-  ) {
-    const cause = error.causeFor(id, now());
+  async function reportSettlementFailure(id: string, site: SettlementSite) {
+    const cause = new ComputeSettlementError(site).causeFor(id, now());
     try {
       if (!(await writes.call("recordFailure", id, cause.site, cause.at))) return true;
     } catch {
@@ -1188,7 +1202,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         store.patchSpan(runId, {
           attrs: {
             "brain.compute.stuck": true,
-            "brain.compute.uncertain": visitDetail ?? cause.message,
+            "brain.compute.uncertain": cause.message,
             "brain.compute.reconcile_failed_at": cause.at,
           },
         }),
@@ -1225,15 +1239,11 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
           };
           tracked.set(id, retry);
           if (failures >= maxFailures && !retry.reported) {
-            // Every failed visit gets a durable, bounded diagnostic. Preserve
-            // the existing detail on an open span for ordinary visit failures.
-            const known = error instanceof ComputeSettlementError;
+            // Unexpected exceptions can contain credentials. Report only
+            // the failed operation, even when credential lookup itself failed.
             retry.reported = await reportSettlementFailure(
               id,
-              known ? error : new ComputeSettlementError("visit"),
-              known
-                ? undefined
-                : `Visits failed: ${String(error)}; reconciliation continues with its reservation held`,
+              error instanceof ComputeSettlementError ? error.site : "visit",
             );
           }
         }
@@ -1278,8 +1288,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
           const result = await ops.cancel({ job: row.job_id });
           if (result.ok) await observe(row, result.job);
           if (!result.ok || row.settled_at === null) track(row.job_id);
-        } catch (error) {
-          log("WARN", `hosted compute could not cancel ${row.job_id}: ${String(error)}`);
+        } catch {
+          log("WARN", `hosted compute could not cancel ${row.job_id}`);
           track(row.job_id);
         }
       }),
@@ -1457,8 +1467,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
             });
           }
           return redact(result);
-        } catch (error) {
-          log("WARN", `hosted compute ${call.tool} failed: ${String(error)}`);
+        } catch {
+          log("WARN", `hosted compute ${call.tool} failed`);
           return refusal(
             "provider_unavailable",
             "The compute service could not confirm the job's state. Try status again later.",
@@ -1579,8 +1589,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
                 rule: null,
               } as never,
             });
-          } catch (error) {
-            log("WARN", `compute outward action not recorded: ${String(error)}`);
+          } catch {
+            log("WARN", "compute outward action not recorded");
           }
         };
         if (!canAsk()) {
@@ -1633,9 +1643,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
             const { settled_at: _settled, observed: _observed, ...record } = row;
             writes
               .call("created", record)
-              .catch((error: unknown) =>
-                log("ERROR", `compute job ${jobId} was not recorded: ${String(error)}`),
-              );
+              .catch(() => log("ERROR", `compute job ${jobId} was not recorded`));
             startRun(row, {
               "brain.compute.provider": instance?.provider ?? null,
               "brain.compute.lease_seconds":
@@ -1679,8 +1687,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
           } else result.job.settled = false;
         }
         return redact(result);
-      } catch (error) {
-        log("WARN", `hosted compute ${call.tool} failed: ${String(error)}`);
+      } catch {
+        log("WARN", `hosted compute ${call.tool} failed`);
         return refusal(
           "provider_unavailable",
           "The compute service failed before the job started; nothing new is running.",
@@ -1828,7 +1836,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
             credentials: [...boundNames(provider)].sort().map((name) => ({
               name,
               implicit: !explicit.has(name),
-              present: Boolean(credential(name)),
+              present: credentialPresent(name),
               leakedToWorkers: leaked(name),
             })),
           };

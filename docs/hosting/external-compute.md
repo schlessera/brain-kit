@@ -156,5 +156,8 @@ The host owner can check
 `computeRecovery` on `GET /api/status` for the number of affected jobs
 and orphan reservations and the first recorded cause, even after restart
 or Activity pruning. When detail is available, the run also records the failure in a
-`compute_settlement_failed` event. A closed span keeps its outcome. A
+`compute_settlement_failed` event. The event, stuck span and owner status
+name the failed step without exposing exception text. If a credential lookup
+fails, readiness reports the credential as unavailable and recovery status
+remains readable. A closed span keeps its outcome. A
 successful retry removes the job from the count without another decision.
