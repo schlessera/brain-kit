@@ -20,8 +20,12 @@ const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
 const asked: MediaStreamConstraints[] = [];
 /** The name of the error the browser answers with instead of a camera. */
 let refusal = "";
+/** What happens the moment the camera is asked for next. */
+let atAsk = () => {};
 navigator.mediaDevices.getUserMedia = async (constraints) => {
   asked.push(structuredClone(constraints ?? {}));
+  atAsk();
+  atAsk = () => {};
   if (refusal) throw new DOMException("The test has no camera to give.", refusal);
   const stream = await open(constraints);
   cameras.push(...stream.getTracks());
@@ -90,6 +94,9 @@ const photosPage = {
   cameras: () => cameras.map((track) => track.readyState),
   camerasAtExit: () => JSON.parse(sessionStorage.getItem("cameras-at-exit") ?? "[]") as string[],
   asked: () => asked,
+  atAsk: (then: () => void) => {
+    atAsk = then;
+  },
   refuse: (name: string) => {
     refusal = name;
   },

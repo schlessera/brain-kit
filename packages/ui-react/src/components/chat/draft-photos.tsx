@@ -34,8 +34,26 @@ export function DraftPhotos(props: DraftPhotosProps) {
   const root = useBrainUiRoot();
   const [capture, setCapture] = useState<PhotoCapture | null>(null);
   const set = useRootStore("drafts", (s) => photoSetOf(s.drafts[draftId]));
+  // The camera never outlives this view, and may start right here, before the view has drawn anything.
+  // One that is mounted again at once (React's strict mode) is the same view, so the end is read after it.
+  const mounted = useRef(false);
   useEffect(() => {
-    setCapture(captureFor(root, draftId, sessionId));
+    mounted.current = true;
+    const capture = captureFor(root, draftId, sessionId);
+    setCapture(capture);
+    const hidden = () => {
+      if (document.visibilityState === "hidden") capture.stopCamera();
+    };
+    document.addEventListener("visibilitychange", hidden);
+    window.addEventListener("pagehide", capture.stopCamera);
+    return () => {
+      mounted.current = false;
+      document.removeEventListener("visibilitychange", hidden);
+      window.removeEventListener("pagehide", capture.stopCamera);
+      queueMicrotask(() => {
+        if (!mounted.current) capture.close();
+      });
+    };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- mounted per set (`key`); its draft may get another id, and stays its draft.
   }, [root]);
   useEffect(() => {
@@ -76,31 +94,6 @@ function Photos({
   const cameraApp = useRef<HTMLInputElement>(null);
   /** Finish goes on with the message; any other way out goes back to where capture was opened. */
   const finished = useRef(false);
-
-  // The camera never outlives this view. A view that is mounted again at once (React's
-  // strict mode) is the same one, so the end is read after it.
-  const mounted = useRef(false);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      queueMicrotask(() => {
-        if (!mounted.current) capture.close();
-      });
-    };
-  }, [capture]);
-  useEffect(() => {
-    if (!s.open) return;
-    const hidden = () => {
-      if (document.visibilityState === "hidden") capture.stopCamera();
-    };
-    document.addEventListener("visibilitychange", hidden);
-    window.addEventListener("pagehide", capture.stopCamera);
-    return () => {
-      document.removeEventListener("visibilitychange", hidden);
-      window.removeEventListener("pagehide", capture.stopCamera);
-    };
-  }, [capture, s.open]);
 
   const none = !s.open && s.count === 0 ? failureNotice(s.failures)?.text : undefined;
   useEffect(() => {

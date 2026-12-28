@@ -757,12 +757,23 @@ describe.skipIf(!executablePath)("the camera", () => {
     });
   }, 60_000);
 
-  const hide = (page: Page, how: "tab" | "page") =>
-    page.evaluate((how) => {
-      if (how === "page") return dispatchEvent(new PageTransitionEvent("pagehide"));
-      Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
-      return document.dispatchEvent(new Event("visibilitychange"));
-    }, how);
+  /** `atAsk`: not now, but right after the page asked for the camera. */
+  const hide = (page: Page, how: "tab" | "page", atAsk = false) =>
+    page.evaluate(
+      ({ how, atAsk }) => {
+        const go = () => {
+          if (how === "page") return dispatchEvent(new PageTransitionEvent("pagehide"));
+          Object.defineProperty(document, "visibilityState", {
+            value: "hidden",
+            configurable: true,
+          });
+          return document.dispatchEvent(new Event("visibilitychange"));
+        };
+        if (atAsk) photosPage.atAsk(() => queueMicrotask(go));
+        else go();
+      },
+      { how, atAsk },
+    );
   test.each<[string, (page: Page) => Promise<unknown>]>([
     ["Finish", (page) => finish(page).click()],
     ["the X", (page) => screen(page).getByRole("button", { name: "Close" }).click()],
@@ -788,6 +799,27 @@ describe.skipIf(!executablePath)("the camera", () => {
         await take(page, 1);
         expect(await cameras(page)).toEqual(["live"]);
         await leave(page);
+        await page.waitForFunction(() => photosPage.cameras().every((state) => state === "ended"));
+        expect(await cameras(page)).toEqual(["ended"]);
+      });
+    },
+    60_000,
+  );
+
+  test.each<[string, (page: Page) => Promise<unknown>]>([
+    [
+      "another page of the app",
+      (page) => page.evaluate(() => photosPage.atAsk(() => photosPage.leaveChat())),
+    ],
+    ["another tab in front", (page) => hide(page, "tab", true)],
+    ["the page being put away", (page) => hide(page, "page", true)],
+  ])(
+    "is off after %s in the moment it is asked for, before its screen is there",
+    async (_way, leaveAtAsk) => {
+      await withPhone(async ({ page }) => {
+        await leaveAtAsk(page);
+        await openCamera(page);
+        await page.waitForFunction(() => photosPage.cameras().length > 0);
         await page.waitForFunction(() => photosPage.cameras().every((state) => state === "ended"));
         expect(await cameras(page)).toEqual(["ended"]);
       });
