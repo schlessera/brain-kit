@@ -1490,6 +1490,29 @@ describe("a set found in the draft", () => {
     s.capture.open();
     expect(s.state().lost).toEqual([]);
   });
+
+  test("a photo the last page lost keeps its number, for a new set as well", async () => {
+    const next = async (stored: number, lost: number[]) => {
+      const s = scene({ host: createHost({ stored }), found: stored > 0, lost });
+      await turn();
+      s.capture.open();
+      await s.press();
+      return s.host.calls.filter((call) => call.startsWith("PUT"));
+    };
+    expect(await next(12, [13, 14])).toEqual(["PUT 15"]);
+    expect(await next(0, [1])).toEqual(["PUT 2"]);
+  });
+
+  test("a photo another device has with the number of a lost one is found, also when as many photos are left", async () => {
+    const s = scene({ host: createHost({ stored: 3 }), found: true, lost: [4] });
+    await turn();
+    s.host.drop(1);
+    s.host.stored.set(4, { key: "other", takenAt: null });
+    s.host.lastNumber = 4;
+    s.capture.open();
+    await s.press();
+    expect(s.state().photos.map((p) => p.number)).toEqual([2, 3, 4, 5]);
+  });
 });
 
 test("across sixty photos the page holds full-size pictures only of those not stored yet", async () => {

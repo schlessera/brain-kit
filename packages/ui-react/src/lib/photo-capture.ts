@@ -218,11 +218,12 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   let bound = setId !== null;
   let finished = options.set?.photoSet?.state === "finished";
   const known = options.set?.photoSet;
-  let next = (known?.lastNumber ?? 0) + 1;
+  let lost: readonly number[] = options.lost ?? [];
+  // A lost photo keeps its number: the message may speak of it.
+  let next = Math.max(known?.lastNumber ?? 0, ...lost) + 1;
   let photos: Photo[] = [];
   /** What the host said the set holds, until its photos are listed. */
   let unlisted: { count: number; bytes: number } | null = null;
-  let lost: readonly number[] = options.lost ?? [];
   /** Photos that could not be processed, and when that was said. They never joined the set. */
   let spoiled: { number: number; at: number }[] = [];
   /** A press or a close clears what has been on screen long enough to be read. */
@@ -255,8 +256,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   let recount = false;
   /** Another device added a photo, or may have: the host is past a number that was not a photo of this page. */
   let others = false;
-  /** The lowest number this page gave up without the host having it. */
-  let givenUp = Infinity;
+  /** The lowest number this page or the last one gave up without the host having it. */
+  let givenUp = Math.min(...lost);
   /** Another device used the numbers up to this one, and photos that are only here have some of them. */
   let taken = 0;
   /** The set's deleted numbers as the host last listed them. */

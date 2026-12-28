@@ -551,6 +551,12 @@ describe.skipIf(!executablePath)("after a reload", () => {
         .getByText("The page closed before photo 3 was stored. Take it again if you need it.")
         .waitFor();
       expect(await set(page)).toMatchObject({ count: 2 });
+      // Its number stays its own.
+      await page.getByRole("button", { name: /^Attach/ }).click();
+      await page.getByText("Add to your 2 photos").click();
+      await take(page, 4);
+      await line(page).getByText("3 photos · all stored").waitFor();
+      expect(await set(page)).toMatchObject({ count: 3, lastNumber: 4 });
     });
   }, 60_000);
 
