@@ -73,6 +73,10 @@ interface AnalysisWindow {
 type Interval = { start: number; end: number };
 const SHA = /^[a-f0-9]{40}$/;
 const stamp = (x: unknown): x is string => typeof x === "string" && Number.isFinite(Date.parse(x));
+const instant = (x: unknown) =>
+  stamp(x) && /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?(?:Z|[+-]\d\d:\d\d)$/.test(x);
+const REASONS: unknown[] = ["reservation", "ci", "review", "conflict", "other"];
+const opaque = (x: unknown) => typeof x === "string" && /^[a-zA-Z0-9_-]{1,100}$/.test(x);
 const number = (x: unknown): x is number => Number.isSafeInteger(x) && (x as number) > 0;
 const ci = (s: TimingSnapshot) => s.run.path === ".github/workflows/ci.yml";
 const execution = (s: TimingSnapshot) => s.jobs.reduce((n, j) => n + (j.seconds ?? 0), 0);
@@ -123,7 +127,7 @@ export function validateWorkEvent(value: unknown): WorkEvent {
     typeof e.id !== "string" ||
     !/^[a-zA-Z0-9_-]{1,100}$/.test(e.id) ||
     !/^[\w.-]+\/[\w.-]+$/.test(e.repository) ||
-    !stamp(e.at) ||
+    !instant(e.at) ||
     ![
       "work-started",
       "work-finished",
@@ -142,21 +146,26 @@ export function validateWorkEvent(value: unknown): WorkEvent {
     (typeof e.orchestrator !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(e.orchestrator))
   )
     throw new Error("Opaque orchestrator ID required");
+  // Each optional text field belongs to the kinds that define its values.
+  const local = /^(work|wait)-/.test(e.kind) || e.kind === "preempted";
+  if (e.reason !== undefined && (!local || !REASONS.includes(e.reason)))
+    throw new Error("Only local work, waits and preemptions have a reason, from the fixed list");
+  if (e.classification !== undefined && e.kind !== "failure-classified")
+    throw new Error("Only a classified failure has a classification");
+  if ([e.worker, e.task].some((x) => x !== undefined && !opaque(x)))
+    throw new Error("Opaque worker/task IDs required");
   for (const field of ["pr", "run", "attempt", "job", "relatedPR"] as const)
     if (e[field] !== undefined && !number(e[field])) throw new Error(`Invalid event ${field}`);
-  if (/^(work|wait)-/.test(e.kind) || e.kind === "preempted") {
-    if (![e.worker, e.task].every((x) => typeof x === "string" && /^[a-zA-Z0-9_-]{1,100}$/.test(x)))
-      throw new Error("Opaque worker/task IDs required");
-    if (
-      e.kind.startsWith("wait-") &&
-      !["reservation", "ci", "review", "conflict", "other"].includes(e.reason ?? "")
-    )
+  if (local) {
+    if (![e.worker, e.task].every(opaque)) throw new Error("Opaque worker/task IDs required");
+    if (e.evidence !== undefined) throw new Error("Work, waits and preemptions have no evidence");
+    if (e.kind.startsWith("wait-") && e.reason === undefined)
       throw new Error("Wait reason required");
   } else {
     if (
       typeof e.evidence !== "string" ||
       !e.evidence.startsWith(`https://github.com/${e.repository}/`) ||
-      !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull|actions\/runs)\/\d+(?:[/?#][^\s]*)?$/.test(
+      !/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:(?:issues|pull)\/\d+(?:#(?:issuecomment-|discussion_r|pullrequestreview-)\d+)?|actions\/runs\/\d+(?:\/attempts\/\d+)?(?:\/job\/\d+)?)$/.test(
         e.evidence,
       )
     )

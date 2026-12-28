@@ -611,6 +611,12 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
       reason:
         "a fresh confirmation lacks an observed reason or sufficient prior candidate evidence",
     });
+  const refused = inputs.refused ?? [];
+  if (refused.length)
+    unknowns.push({
+      field: "refusedRecords",
+      reason: `${refused.length} archived records do not fit their schema and are left out of every count`,
+    });
   if (!red) unknowns.push({ field: "redMain", reason: "no red-main history in the archive" });
   if (!throughput.epochs || throughput.epochs.status !== "derived")
     unknowns.push({
@@ -746,7 +752,11 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
       : null,
     activity,
     coverage: {
-      complete: hours.missing.length === 0 && failed.length === 0 && missingAttempts.length === 0,
+      complete:
+        hours.missing.length === 0 &&
+        failed.length === 0 &&
+        missingAttempts.length === 0 &&
+        refused.length === 0,
       collectionHours: hours,
       expiredSources: {
         hours: hours.missing.filter((h) => expired(Date.parse(h) + HOUR)),
@@ -755,6 +765,7 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
       },
       failedAcquisitions: failed,
       missingAttempts,
+      refusedRecords: refused,
       unknowns,
     },
     /** The weekly report also carries the full throughput summary it was computed from. */
@@ -817,7 +828,7 @@ export function evidenceMarkdown(r: EvidenceReport): string {
     ...(c.complete
       ? []
       : [
-          `- **Coverage is incomplete**: ${c.collectionHours.missing.length} missing collection hours, ${c.failedAcquisitions.length} failed acquisitions, ${c.missingAttempts.length} missing run attempts. Counts below are lower bounds.`,
+          `- **Coverage is incomplete**: ${c.collectionHours.missing.length} missing collection hours, ${c.failedAcquisitions.length} failed acquisitions, ${c.missingAttempts.length} missing run attempts, ${c.refusedRecords.length} refused archive records. Counts below are lower bounds.`,
         ]),
     `- Phase B gate: **${g.status}**${g.failing.length ? ` (failing: ${g.failing.join(", ")})` : ""}${r.triggers.gateChanged ? `, changed from ${r.triggers.gateChanged.from}` : ""}.`,
     `- Merged PRs: ${t.mergedInWindow}; first-main green ${pct(t.firstPassGreen)}; first-pass greens/day ${t.firstPassGreenPerDay.toFixed(2)}.`,
@@ -988,6 +999,14 @@ export function evidenceMarkdown(r: EvidenceReport): string {
       : []),
     "",
     `Missing run attempts: ${c.missingAttempts.length}.`,
+    "",
+    `Refused archive records: ${c.refusedRecords.length}.`,
+    ...c.refusedRecords
+      .slice(0, 20)
+      .map((f) => `- ${f.kind} at ${f.at ?? "an unknown time"}: ${cell(f.reason)}`),
+    ...(c.refusedRecords.length > 20
+      ? [`- ${c.refusedRecords.length - 20} more in the JSON report`]
+      : []),
     "",
     "Unknown:",
     ...c.unknowns.map((u) => `- ${u.field}: ${u.reason}`),

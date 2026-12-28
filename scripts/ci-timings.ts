@@ -24,6 +24,8 @@ import {
 import { mergeLeaseObservations, type ReservationArchive } from "./ci-coordination";
 import { TimingClient, TimingBudgetStop } from "./ci-timing-api";
 import { seedTimings } from "./ci-timing-seed";
+import { readRecord, recordText } from "./ci-record-schema";
+import type { RefusedRow } from "./ci-archive";
 import { gitEpochSource } from "./ci-epochs";
 import {
   collectCoordinatorRuns,
@@ -850,7 +852,7 @@ async function readSnapshots(dir: string): Promise<TimingSnapshot[]> {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) result.push(...(await readSnapshots(path)));
     else if (/^run-\d+-attempt-\d+\.json$/.test(entry.name))
-      result.push(await Bun.file(path).json());
+      result.push(await readRecord("run", path));
   }
   return result;
 }
@@ -859,7 +861,7 @@ async function readCollections(dir: string): Promise<any[]> {
   for (const entry of await sortedEntries(dir)) {
     if (entry.isDirectory()) rows.push(...(await readCollections(join(dir, entry.name))));
     else if (entry.name === "collection.json")
-      rows.push(await Bun.file(join(dir, entry.name)).json());
+      rows.push(await readRecord("collection", join(dir, entry.name)));
   }
   return rows;
 }
@@ -965,13 +967,16 @@ async function readOperationalData(dir: string): Promise<{
       if (row.version !== 1 || !validEscape(row))
         throw new Error("Invalid escape observation or version");
       escapes.push(row);
-    } else if (/^pull-\d+\.json$/.test(entry.name)) pulls.push(await Bun.file(path).json());
+    } else if (/^pull-\d+\.json$/.test(entry.name)) pulls.push(await readRecord("pull", path));
     else if (/^event-[\w-]+\.json$/.test(entry.name))
       events.push(validateWorkEvent(await Bun.file(path).json()));
-    else if (entry.name === "enrichment.json") acquisitions.push(await Bun.file(path).json());
-    else if (entry.name === "reservations.json") reservations.push(await Bun.file(path).json());
-    else if (entry.name === RED_MAIN_ARCHIVE) redMain.push(await Bun.file(path).json());
-    else if (COORDINATOR_FILE.test(entry.name)) coordinator.push(await Bun.file(path).json());
+    else if (entry.name === "enrichment.json")
+      acquisitions.push(await readRecord("enrichment", path));
+    else if (entry.name === "reservations.json")
+      reservations.push(await readRecord("reservations", path));
+    else if (entry.name === RED_MAIN_ARCHIVE) redMain.push(await readRecord("red-main", path));
+    else if (COORDINATOR_FILE.test(entry.name))
+      coordinator.push(await readRecord("coordinator", path));
   }
   return {
     pulls: newestPulls(pulls),
@@ -1019,7 +1024,7 @@ export async function archiveInputs(
     return d.toISOString().slice(0, 7);
   };
   const range = since && until ? ([shift(since, -1), shift(until, 1)] as const) : null;
-  const { head, rows } = await readArchive(
+  const { head, rows, refused } = await readArchive(
     new GitArchiveStore(root, remote),
     repository,
     range ? (m) => m >= range[0] && m <= range[1] : undefined,
@@ -1027,6 +1032,7 @@ export async function archiveInputs(
   if (!head) throw new Error("The archive ref does not exist on that remote");
   return {
     head,
+    refused,
     snapshots: rows.run as TimingSnapshot[],
     collections: rows.collection,
     operational: {
@@ -1118,6 +1124,8 @@ export interface ReportInputs {
   snapshots: TimingSnapshot[];
   collections: any[];
   operational: Awaited<ReturnType<typeof readOperationalData>>;
+  /** Archived records the reader left out, so the rows above are incomplete. */
+  refused?: RefusedRow[];
 }
 async function writeReport(
   dir: string,
@@ -1208,6 +1216,7 @@ async function writeReport(
         : null,
     collectionCoverage: {
       missingAttempts: [...missing],
+      refusedRecords: inputs?.refused ?? [],
       scopes: collections.map((c) => ({
         repository: c.repository,
         since: c.since,
@@ -1239,7 +1248,7 @@ async function writeReport(
         : "\nPR lifecycle throughput is unknown until enrichment and an analysis window are available.\n") +
       `\nPartial collection scopes: ${collections.filter((c) => c.status !== "completed").length}; budget stops: ${collections.filter((c) => c.requestBudget?.stopped).length}; seed gaps: ${collections.filter((c) => c.seed?.error).length}.\n` +
       `Reservation acquisition gaps: ${reservationAcquisition?.scopes.filter((s) => s.error !== undefined).length ?? "unknown"}.\n` +
-      `\nMissing discovered attempts: ${missing.size}. See summary.json for collection windows and acquisition errors.\n` +
+      `\nMissing discovered attempts: ${missing.size}. Archived records left out: ${inputs?.refused?.length ?? 0}. See summary.json for collection windows and acquisition errors.\n` +
       redMainMarkdown(redMain),
   );
   return report;
@@ -1301,7 +1310,7 @@ async function enrich(
           )
             continue;
           const p = await collectPullObservation(api, repository, pr);
-          await Bun.write(path, JSON.stringify(p, null, 2) + "\n");
+          await Bun.write(path, recordText("pull", p));
           errors.push(...p.problems.map((problem) => ({ pr, problem })));
           if (!evidence) continue;
           const pre = snapshots
@@ -1329,7 +1338,7 @@ async function enrich(
             }
             await Bun.write(
               join(dir, `run-${latest.run.id}-attempt-${latest.run.attempt}.json`),
-              JSON.stringify(latest, null, 2) + "\n",
+              recordText("run", latest),
             );
           }
         } catch (e) {
@@ -1340,11 +1349,13 @@ async function enrich(
   );
   await Bun.write(
     join(dir, "enrichment.json"),
-    JSON.stringify(
-      { version: 1, repository, collectedAt: new Date().toISOString(), expectedPRs: ids, errors },
-      null,
-      2,
-    ),
+    recordText("enrichment", {
+      version: 1,
+      repository,
+      collectedAt: new Date().toISOString(),
+      expectedPRs: ids,
+      errors,
+    }),
   );
   return errors;
 }
@@ -1440,6 +1451,7 @@ if (import.meta.main) {
       if (!options.has("--since")) throw new Error("Red-main history requires --since");
       try {
         redHistory = collectRedMainHistory(repository, options.get("--since")!);
+        recordText("red-main", redHistory);
       } catch (error) {
         redHistory = {
           version: 1,
@@ -1453,7 +1465,7 @@ if (import.meta.main) {
           error: String(error),
         };
       }
-      await Bun.write(join(dir, RED_MAIN_ARCHIVE), JSON.stringify(redHistory, null, 2) + "\n");
+      await Bun.write(join(dir, RED_MAIN_ARCHIVE), recordText("red-main", redHistory));
     }
     if (options.has("--scenario"))
       await Bun.write(
@@ -1566,9 +1578,9 @@ if (import.meta.main) {
         requestBudget: api.budget,
         seed: null as Awaited<ReturnType<typeof seedTimings>> | null,
       };
-      await Bun.write(join(dir, "collection.json"), JSON.stringify(collection, null, 2) + "\n");
+      await Bun.write(join(dir, "collection.json"), recordText("collection", collection));
       const collectionArchive = join(dir, "collections", collection.id, "collection.json");
-      await Bun.write(collectionArchive, JSON.stringify(collection, null, 2) + "\n");
+      await Bun.write(collectionArchive, recordText("collection", collection));
       if (observations)
         collection.observationProblems = await collectObservations(
           api,
@@ -1637,7 +1649,7 @@ if (import.meta.main) {
               if (previous && !previous.run.branch) {
                 previous.run.branch = raw.head_branch;
                 previous.run.headRepository = raw.head_repository?.full_name;
-                await Bun.write(path, JSON.stringify(previous, null, 2) + "\n");
+                await Bun.write(path, recordText("run", previous));
               }
               if (
                 previous?.repository === repository &&
@@ -1657,8 +1669,7 @@ if (import.meta.main) {
                 const fresh = await collectAttempt(api, repository, raw, attempt, resources);
                 await Bun.write(
                   path,
-                  JSON.stringify(previous ? deduplicate([previous, fresh])[0] : fresh, null, 2) +
-                    "\n",
+                  recordText("run", previous ? deduplicate([previous, fresh])[0] : fresh),
                 );
               } catch (error) {
                 errors.push({ run: raw.id, attempt, error: String(error) });
@@ -1682,7 +1693,7 @@ if (import.meta.main) {
               attributePR(s, pulls);
               await Bun.write(
                 join(dir, `run-${s.run.id}-attempt-${s.run.attempt}.json`),
-                JSON.stringify(s, null, 2) + "\n",
+                recordText("run", s),
               );
             }
         } catch (error) {
@@ -1729,7 +1740,7 @@ if (import.meta.main) {
           : "unresolved exact squash lookup";
         await Bun.write(
           join(dir, `run-${s.run.id}-attempt-${s.run.attempt}.json`),
-          JSON.stringify(s, null, 2) + "\n",
+          recordText("run", s),
         );
       }
       // Coordinator logs only for the hours main was red; a gap stays a red-main coverage gap, never zero cancellations.
@@ -1744,12 +1755,12 @@ if (import.meta.main) {
           for (const row of await collectCoordinatorRuns(api, repository, intervals, known))
             await Bun.write(
               join(dir, `coordinator-${row.run}-attempt-${row.attempt}.json`),
-              JSON.stringify(row, null, 2) + "\n",
+              recordText("coordinator", row),
             );
         } catch (error) {
           redHistory.coordinatorScope = { intervals, status: "partial", error: String(error) };
         }
-        await Bun.write(join(dir, RED_MAIN_ARCHIVE), JSON.stringify(redHistory, null, 2) + "\n");
+        await Bun.write(join(dir, RED_MAIN_ARCHIVE), recordText("red-main", redHistory));
       }
       const enrichmentErrors = await enrich(dir, api, repository, false, pulls);
       if (api.budget.stopped)
@@ -1762,8 +1773,8 @@ if (import.meta.main) {
       const incomplete = collected.some((s) => s.problems.length || s.run.status !== "completed");
       collection.status =
         errors.length || enrichmentErrors.length || incomplete ? "partial" : "completed";
-      await Bun.write(join(dir, "collection.json"), JSON.stringify(collection, null, 2) + "\n");
-      await Bun.write(collectionArchive, JSON.stringify(collection, null, 2) + "\n");
+      await Bun.write(join(dir, "collection.json"), recordText("collection", collection));
+      await Bun.write(collectionArchive, recordText("collection", collection));
       const report = await writeReport(dir, history);
       console.log(
         JSON.stringify({ directory: dir, coverage: report.coverage, errors: errors.length }),

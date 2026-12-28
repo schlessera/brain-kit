@@ -12,7 +12,7 @@ const sha = "a".repeat(40), stamp = "2026-07-12T10:00:00Z";
 const run = (id: number) => ({ id, run_attempt: id === 12 && config.rerun ? 2 : 1,
   name: "CI", path: ".github/workflows/ci.yml", event: "pull_request", head_sha: sha,
   head_branch: "feat/ithaca", created_at: stamp, run_started_at: stamp,
-  status: "completed", conclusion: config.conclusion ?? "success", pull_requests: config.pullCount ? [{ number: 42 }] : [] });
+  status: "completed", conclusion: (config.conclusionRun ?? id) === id ? config.conclusion ?? "success" : "success", pull_requests: config.pullCount ? [{ number: 42 }] : [] });
 let body: unknown, code = 0;
 if (path === "rate_limit") body = config.badQuota ? {} : { resources: { core: { remaining, limit: 1000, reset: 1783854000 } } };
 else if (path.includes("actions/workflows/ci-timings.yml/runs")) body = { workflow_runs: [{

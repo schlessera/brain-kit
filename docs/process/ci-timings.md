@@ -326,12 +326,31 @@ month's earliest record carrying it. The report's joins are idempotent over
 identical entries, so nothing they read is lost. Every record keeps its own
 schema version; nothing is migrated.
 
-Every record passes the schema check and the tree's leakage screen before it
-is merged. A refused record is excluded, named with its kind, artifact path and
+Every record passes its kind's closed schema (`fitRecord`,
+`scripts/ci-record-schema.ts`) and the tree's leakage screen before it is
+merged. The schema lists each field at every level and the form of its value.
+A record with any other field or form is refused, and the reason names the
+place in the schema, such as `run.jobs[]`, but never the field's name or value.
+A new collector field needs its schema entry in the same change.
+
+A failure message is the only text a collector relays. It keeps its stage, API
+path and HTTP status, or the collector's own cause; anything else becomes
+`no response` or `unrecognized failure`, so the failure still counts. The
+collector's console keeps the original text of collection and enrichment
+failures. Workflow, job, step, label and branch names come from the public
+repository and are stored as they are, on one line of at most 300 characters.
+
+A refused record is excluded, named with its kind, artifact path and
 reason in the JSON output and job summary, and makes the command exit 1 after
 publishing the rest. Each artifact gets a `source` record with its ID,
 collector run, creation time, SHA-256 digest and record/refusal counts.
 An unreadable artifact is refused as a source and retried next time.
+
+The collector writes and seeds only records that fit. A seeded record that does
+not is left out and collected again, and `seed.error` says so. Reports from a
+directory refuse such a file. Reports from the archive leave the row out, list
+it under `refusedRecords` with its kind, time and reason, and treat their
+coverage as incomplete. The row itself stays in the archive unchanged.
 
 Each commit is parented by the inspected remote head and pushed with exact
 `--force-with-lease`, using an isolated index; the caller's checkout and index

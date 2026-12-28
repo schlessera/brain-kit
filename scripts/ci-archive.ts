@@ -4,13 +4,7 @@
  * selection or merging. Downloaded artifacts are parsed as data; nothing in
  * them is executed, and only exact normalized filenames are extracted.
  */
-import {
-  validCapture,
-  validEscape,
-  validProblems,
-  type CollisionCapture,
-  type EscapeObservation,
-} from "./ci-observations";
+import { fitRecord, recordFault } from "./ci-record-schema";
 import { createHash } from "node:crypto";
 import { lstat, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -144,25 +138,25 @@ const partitionOf = (kind: ArchiveKind, record: Row) =>
 export const monthOf = (kind: ArchiveKind, record: Row) =>
   new Date(SPECS[kind].at(record) as string).toISOString().slice(0, 7);
 
+/** A refusal repeats an unknown version only when it is a number. */
+const shown = (version: unknown) => (typeof version === "number" ? ` ${version}` : "");
+
 /** Schema, identity and leakage screen for one record. Returns why it is refused, or null. */
 export function screenRecord(kind: ArchiveKind, value: unknown, repository: string): string | null {
   const r = value as Row;
   if (!r || typeof r !== "object" || Array.isArray(r)) return "not a record";
   if (!ARCHIVE_VERSIONS[kind].includes(r.version))
-    return `unknown ${kind} version ${JSON.stringify(r.version)}`;
+    return `unknown ${kind} version${shown(r.version)}`;
   if (r.repository !== repository) return "repository differs";
   try {
     if (!stamp(SPECS[kind].at(r))) return "invalid timestamp";
+    const fault = recordFault(kind, r);
+    if (fault) return fault;
     if (kind === "run") {
       deduplicate([r as TimingSnapshot]);
       if (r.noJobs !== undefined && (r.noJobs !== true || r.jobs.length))
         return "invalid empty job inventory";
-    } else if (kind === "collision" && !validCapture(r as CollisionCapture))
-      return "invalid collision capture";
-    else if (kind === "escape" && !validEscape(r as EscapeObservation))
-      return "invalid escape observation";
-    else if (kind === "event") validateWorkEvent(r);
-    else if (
+    } else if (
       kind === "pull" &&
       (!positive(r.number) || !stamp(r.collectedAt) || !Array.isArray(r.problems))
     )
@@ -180,10 +174,7 @@ export function screenRecord(kind: ArchiveKind, value: unknown, repository: stri
       (typeof r.id !== "string" ||
         !/^[\w-]{1,100}$/.test(r.id) ||
         !Array.isArray(r.expected) ||
-        !r.expected.every(
-          (e: Row) => positive(e?.run) && positive(e.attempts) && Object.keys(e).length === 2,
-        ) ||
-        !validProblems(r.observationProblems))
+        !r.expected.every((e: Row) => positive(e?.run) && positive(e.attempts)))
     )
       return "invalid collection manifest";
     else if (kind === "reservations") {
@@ -310,7 +301,7 @@ export function parseMonthFile(
   if (!Array.isArray(rows)) throw new Error(`Invalid archive file ${path}`);
   for (const row of rows) {
     if (!ARCHIVE_VERSIONS[kind].includes(row?.version))
-      throw new Error(`Unknown ${kind} version ${JSON.stringify(row?.version)} in ${path}`);
+      throw new Error(`Unknown ${kind} version${shown(row?.version)} in ${path}`);
     if (kind === "event" && row.version === 2) validateWorkEvent(row);
     if ((kind === "escape" || kind === "collision") && screenRecord(kind, row, repository))
       throw new Error(`Invalid ${kind} in ${path}`);
@@ -541,15 +532,16 @@ export async function publishBatch(
   );
 }
 
-/** Screens one decoded input into a batch. */
+/** Screens one decoded input into a batch. Relayed text is reduced first, so it never costs the evidence beside it. */
 function screenInto(
   batch: Batch,
   kind: ArchiveKind,
-  row: unknown,
+  input: unknown,
   repository: string,
   key: string,
   source?: number,
 ): boolean {
+  const { row } = fitRecord(kind, input);
   const reason = screenRecord(kind, row, repository);
   if (reason) {
     batch.refused.push({ kind, key, reason });
@@ -819,12 +811,31 @@ async function archivedSources(
   return archived;
 }
 
-/** Loads the archive at the remote data ref for reporting. `months` limits the partitions read. */
+/** An archived record the reader left out, by kind and record time. */
+export interface RefusedRow {
+  kind: ArchiveKind;
+  at: string | null;
+  reason: string;
+}
+
+/**
+ * Loads the archive at the remote data ref for reporting. `months` limits the
+ * partitions read. A stored row outside its closed schema is left out and named
+ * in `refused`. It stays in the archive and cannot stop the rest from being read.
+ */
 export async function readArchive(
   store: GitArchiveStore,
   repository: string,
   months?: (month: string) => boolean,
-): Promise<{ head: string | null; rows: Record<ArchiveKind, Row[]> }> {
+): Promise<{ head: string | null; rows: Record<ArchiveKind, Row[]>; refused: RefusedRow[] }> {
+  const refused: RefusedRow[] = [];
+  const accept = (kind: ArchiveKind, stored: Row) => {
+    const { row, fault } = fitRecord(kind, stored);
+    if (fault) {
+      const at = SPECS[kind].at(row);
+      refused.push({ kind, at: stamp(at) ? new Date(at).toISOString() : null, reason: fault });
+    } else rows[kind].push(row);
+  };
   const head = await store.read(),
     rows = Object.fromEntries(ARCHIVE_KINDS.map((k) => [k, [] as Row[]])) as Record<
       ArchiveKind,
@@ -832,10 +843,10 @@ export async function readArchive(
     >;
   for (const [path, blob] of await store.files(head)) {
     if (path.startsWith("events/")) {
-      const row = validateWorkEvent(JSON.parse(await store.blob(blob)));
-      if (row.repository !== repository)
+      const row = JSON.parse(await store.blob(blob));
+      if (row?.repository !== repository)
         throw new Error("Archived event belongs to another repository");
-      if (!months || months(monthOf("event", row))) rows.event.push(row);
+      if (!months || !stamp(row.at) || months(monthOf("event", row))) accept("event", row);
       continue;
     }
     const month = path.slice(0, 7);
@@ -844,7 +855,7 @@ export async function readArchive(
     // from any earlier cohort. Only load these small ledgers outside the window.
     if (months && !months(month) && path !== `${month}/escape.json`) continue;
     const parsed = parseMonthFile(path, await store.blob(blob), repository);
-    rows[parsed.kind].push(...parsed.rows);
+    for (const row of parsed.rows) accept(parsed.kind, row);
   }
   // Both layouts may contain an attempt. Apply the writer's deterministic join
   // before any consumer counts it; contradictions remain an explicit refusal.
@@ -863,5 +874,5 @@ export async function readArchive(
       }),
     ).values(),
   ];
-  return { head, rows };
+  return { head, rows, refused };
 }

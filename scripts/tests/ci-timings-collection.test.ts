@@ -302,6 +302,57 @@ test("scheduled seeded collection fetches only new, incomplete and rerun attempt
   }
 });
 
+test("a seeded record outside its schema is left out alone and collected again, and relayed text is reduced", () => {
+  const f = fixture({ count: 2, headerlessDownloads: true });
+  const named = { ...seededSnapshot(12), author: "Odysseus of Ithaca" };
+  const relayed = seededSnapshot(13);
+  relayed.jobs[0]!.resourceProblem =
+    "Error: GitHub evidence unavailable (actions/jobs/131/logs): proxy.ithaca.example refused Odysseus (HTTP 502)";
+  try {
+    f.seed({ "run-12-attempt-1.json": named, "run-13-attempt-1.json": relayed });
+    const child = f.invoke(["--seed", "main", "--request-budget", "200", "--reserve", "500"]);
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    expect(f.json("collection.json").seed, "REFUSED_SEED_IS_VISIBLE").toMatchObject({
+      snapshots: 1,
+      error: "Error: Seed records refused",
+    });
+    expect(
+      f
+        .calls()
+        .filter((p) => p.includes("/jobs?"))
+        .map((p) => /runs\/(\d+)/.exec(p)![1]),
+      "ONLY_THE_REFUSED_RECORD_IS_COLLECTED_AGAIN",
+    ).toEqual(["12"]);
+    expect(f.json("run-12-attempt-1.json").author).toBeUndefined();
+    expect(f.json("run-13-attempt-1.json").jobs[0].resourceProblem, "RELAYED_TEXT_REDUCED").toBe(
+      "Error: GitHub evidence unavailable (actions/jobs/131/logs): gh: HTTP 502",
+    );
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("a collected record outside its schema is an error for that run alone and is never written", () => {
+  const f = fixture({ count: 2, conclusion: "Penelope waits at the loom", conclusionRun: 13 });
+  try {
+    const child = f.invoke();
+    expect(existsSync(join(f.out, "run-13-attempt-1.json")), "NEVER_WRITTEN").toBe(false);
+    expect(child.exitCode).toBe(1);
+    expect(child.stderr.toString()).toContain(
+      "run 13 attempt 1 — Error: Record refused by its schema: run.run.conclusion is not in its expected form",
+    );
+    expect(f.json("collection.json").errors).toEqual([
+      { run: 13, attempt: 1, error: "Error: Record refused by its schema" },
+    ]);
+    expect(f.json("run-12-attempt-1.json").run.conclusion).toBe("success");
+    expect(f.json("summary.json").collectionCoverage.missingAttempts).toEqual([
+      "odysseus/chronicle/13/1",
+    ]);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("scheduled artifact seed requests count toward the hard limit", () => {
   const f = fixture({ count: 2, headerlessDownloads: true });
   try {

@@ -285,7 +285,7 @@ function writeReportWindow(dir: string) {
       since: "2026-07-12T00:00:00Z",
       until: "2026-07-13T00:00:00Z",
       expected: [{ run: 12, attempts: 2 }],
-      errors: [{ run: 12, attempt: 2, error: "unavailable" }],
+      errors: [{ run: 12, attempt: 2, error: "Error: Job identity mismatch" }],
       status: "completed",
     }),
   );
@@ -329,7 +329,7 @@ test("directory reports keep PR attribution and the same summary in either input
     const attributed = snapshot(),
       missing = snapshot();
     missing.run.prs = [];
-    missing.run.attribution = "unattributed";
+    missing.run.attribution = "unresolved exact squash lookup";
     for (const name of ["first", "second"]) mkdirSync(join(dir, name));
     writeReportWindow(dir);
     const reportFor = (copies: TimingSnapshot[]) => {
@@ -361,7 +361,9 @@ test("native report CLI persists statistics and missing-acquisition evidence off
     expect(report.throughput.coverage.mergedInWindow).toBe(1);
     expect(report.throughput.velocity.firstPassGreen.percent).toBeNull();
     expect(report.collectionCoverage.missingAttempts).toEqual(["odysseus/chronicle/12/2"]);
-    expect(report.collectionCoverage.scopes[0].errors[0].error).toBe("unavailable");
+    expect(report.collectionCoverage.scopes[0].errors[0].error).toBe(
+      "Error: Job identity mismatch",
+    );
     expect(readFileSync(join(dir, "summary.md"), "utf8")).toContain(
       "Missing discovered attempts: 1",
     );
@@ -495,7 +497,7 @@ test("native report joins overlapping downloaded reservation and acquisition arc
             ? []
             : [
                 { pr: 42, problem: "temporarily unavailable" },
-                { pr: 0, problem: "PR index incomplete" },
+                { pr: 0, problem: "PR index unavailable: Error: Invalid PR identity inventory" },
               ],
         }),
       );
@@ -553,7 +555,9 @@ test("native report joins overlapping downloaded reservation and acquisition arc
     expect(report.throughput.reservation?.activeWallSeconds).toBe(360);
     expect(report.observedRunnerSeconds).toBe(60);
     expect(report.lifecycleAcquisition.expectedPRs).toEqual([42, 43]);
-    expect(report.lifecycleAcquisition.errors).toEqual([{ pr: 0, problem: "PR index incomplete" }]);
+    expect(report.lifecycleAcquisition.errors).toEqual([
+      { pr: 0, problem: "PR index unavailable: Error: Invalid PR identity inventory" },
+    ]);
     expect(report.lifecycleAcquisition.missingPRs).toEqual([43]);
     expect(readFileSync(join(dir, "summary.md"), "utf8")).toContain(
       "Missing requested lifecycle PRs: 1",

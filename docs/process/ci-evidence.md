@@ -22,7 +22,10 @@ per-record versions preserved. Legacy monthly run files remain readable and unch
 run/attempt identities across layouts before counting them. The daily writer
 and backfill ([#2955](https://github.com/schlessera/brain-kit/issues/2955))
 are described in the [durable archive guide](ci-timings.md#durable-archive). Unknown versions
-are refused; future schemas append rather than rewrite history.
+are refused; future schemas append rather than rewrite history. Each archived
+kind also has one closed schema (`fitRecord`, `scripts/ci-record-schema.ts`):
+a field or value it does not list is refused, not stored
+([durable archive](ci-timings.md#durable-archive)).
 
 | Kind (file) | Schema source and identity | Acquisition cadence | Raw-source retention |
 | --- | --- | --- | --- |

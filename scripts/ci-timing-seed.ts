@@ -3,6 +3,7 @@ import { lstat, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateMergeEvent } from "./ci-merge-events";
+import { fitRecord, recordText } from "./ci-record-schema";
 import type { TimingClient } from "./ci-timing-api";
 
 export async function seedTimings(
@@ -21,7 +22,8 @@ export async function seedTimings(
     coordinator: 0,
     error: null as string | null,
   };
-  let temp: string | undefined;
+  let temp: string | undefined,
+    refused = 0;
   try {
     const runs = await api.json(
       `actions/workflows/ci-timings.yml/runs?branch=${encodeURIComponent(branch)}&status=completed&per_page=5`,
@@ -80,6 +82,10 @@ export async function seedTimings(
         if (!(await lstat(path)).isFile()) throw new Error("Seed contains a non-file observation");
         const value = await Bun.file(path).json();
         if (name.startsWith("event-merge-")) {
+          if (fitRecord("event", value).fault) {
+            refused++;
+            continue;
+          }
           const event = validateMergeEvent(value);
           if (name !== `event-${event.id}.json` || event.repository !== repository)
             throw new Error("Invalid merge event identity");
@@ -95,6 +101,7 @@ export async function seedTimings(
           value.repository !== repository
         )
           throw new Error("Seed repository/version mismatch");
+        let kind: "run" | "pull" | "coordinator";
         if (name.startsWith("run-")) {
           if (
             name !== `run-${value.run?.id}-attempt-${value.run?.attempt}.json` ||
@@ -108,7 +115,7 @@ export async function seedTimings(
             Date.parse(value.run.createdAt) > Date.parse(until)
           )
             continue;
-          seed.snapshots++;
+          kind = "run";
         } else if (name.startsWith("coordinator-")) {
           // Red-main coordinator observations (#2953): an archived log is never fetched twice.
           if (
@@ -122,16 +129,23 @@ export async function seedTimings(
             Date.parse(value.createdAt) > Date.parse(until)
           )
             continue;
-          seed.coordinator++;
+          kind = "coordinator";
         } else {
           if (name !== `pull-${value.number}.json` || !Array.isArray(value.problems))
             throw new Error("Invalid seed PR identity");
           if (value.closedAt && Date.parse(value.closedAt) < Date.parse(since)) continue;
-          seed.pulls++;
+          kind = "pull";
         }
+        // A refused record is left out alone. This collection fetches it again.
+        if (fitRecord(kind, value).fault) {
+          refused++;
+          continue;
+        }
+        seed[({ run: "snapshots", pull: "pulls", coordinator: "coordinator" } as const)[kind]]++;
         if (!(await Bun.file(join(dir, name)).exists()))
-          await Bun.write(join(dir, name), JSON.stringify(value, null, 2) + "\n");
+          await Bun.write(join(dir, name), recordText(kind, value));
       }
+      if (refused) seed.error = "Error: Seed records refused";
       return seed;
     }
     throw new Error(

@@ -1,0 +1,605 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { git } from "../../packages/core/tests/git-fixture";
+import {
+  directoryBatch,
+  GitArchiveStore,
+  publishBatch,
+  readArchive,
+  screenRecord,
+  type ArchiveKind,
+} from "../ci-archive";
+import { evidenceMarkdown, evidenceReport } from "../ci-evidence-report";
+import { validateWorkEvent } from "../ci-throughput";
+import { archiveInputs, type ReportInputs } from "../ci-timings";
+
+const repository = "odysseus/chronicle",
+  ref = "refs/heads/brain-ci-metrics",
+  at = "2026-07-12T10:00:00Z",
+  later = "2026-07-12T10:04:00.000Z",
+  ms = Date.parse(at),
+  sha = "a".repeat(40),
+  tree = "c".repeat(40),
+  merge = "d".repeat(40);
+const SECRET = "Penelope waits at the loom",
+  FIELD = "weaverName";
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+const temporary = () => {
+  const dir = mkdtempSync(join(tmpdir(), "odysseus-schema-"));
+  dirs.push(dir);
+  return dir;
+};
+
+type Row = Record<string, any>;
+const base = { version: 1, repository };
+/** One full record per archived kind, with every optional part a collector writes. */
+const ROWS: Record<ArchiveKind, Row> = {
+  run: {
+    ...base,
+    version: 2,
+    collectedAt: later,
+    run: {
+      id: 12,
+      attempt: 1,
+      workflow: "CI",
+      path: ".github/workflows/ci.yml",
+      event: "pull_request",
+      head: sha,
+      branch: "feat/ithaca-loom",
+      headRepository: repository,
+      createdAt: at,
+      startedAt: at,
+      status: "completed",
+      conclusion: "failure",
+      prs: [42],
+      attribution: "exact PR head SHA",
+    },
+    jobs: [
+      {
+        id: 121,
+        name: "unit (${{ github.event_name == 'push' && 'main' || 'pr' }})",
+        category: "unit",
+        conclusion: "failure",
+        labels: ["ubuntu-24.04"],
+        execution: "observed",
+        createdAt: at,
+        startedAt: at,
+        completedAt: later,
+        seconds: 240,
+        steps: [{ number: 1, name: "Unit proof", conclusion: "failure", seconds: 200.5 }],
+        resource: {
+          category: "unit",
+          shard: "1/2",
+          checkout: { sha, tree, parents: [merge] },
+          elapsedSeconds: 210,
+          phases: [{ name: "tests", elapsedSeconds: 200, success: false }],
+          machine: {
+            logicalCpus: 4,
+            totalBytes: 16e9,
+            activeCpuSeconds: 300.25,
+            sampledPeakUsedBytes: 4e9,
+          },
+        },
+        resourceProblem: null,
+      },
+      {
+        id: 122,
+        name: "browser",
+        category: "browser",
+        conclusion: "skipped",
+        labels: [],
+        execution: "excluded",
+        createdAt: null,
+        startedAt: null,
+        completedAt: null,
+        seconds: null,
+        steps: [],
+        resource: null,
+        resourceProblem: "Error: Resource receipt missing or ambiguous",
+      },
+    ],
+    problems: ["TimingBudgetStop: request limit 200 reached before actions/jobs/121/logs"],
+    selection: { selections: { unit: "true", browser: "false" }, retained: ["layout"] },
+    selectionProblem: "SyntaxError: unreadable response",
+    context: { cadence: "feedback", global: false, head: sha },
+    candidate: { head: sha, base: merge, checkout: { sha, tree, parents: [merge] } },
+    evidenceProblem: "Error: Timing evidence head mismatch",
+  },
+  pull: {
+    ...base,
+    number: 42,
+    collectedAt: later,
+    createdAt: at,
+    mergedAt: later,
+    closedAt: later,
+    head: sha,
+    merge,
+    baseBranch: "main",
+    changedFiles: 2,
+    additions: 5,
+    deletions: 0,
+    timeline: [{ event: "ready_for_review", at }],
+    problems: ["Timeline unavailable: Error: Invalid PR timeline"],
+    mergeObject: { sha: merge, tree, parents: [sha] },
+    mergedByApp: true,
+  },
+  coordinator: {
+    ...base,
+    collectedAt: later,
+    run: 900,
+    attempt: 1,
+    createdAt: at,
+    conclusion: null,
+    cancelled: null,
+    problem: "Error: Coordinator job unavailable",
+  },
+  event: {
+    ...base,
+    id: "work-1",
+    kind: "wait-started",
+    at,
+    worker: "worker-1",
+    task: "ithaca-42",
+    orchestrator: "fleet-1",
+    reason: "ci",
+    pr: 42,
+  },
+  collection: {
+    ...base,
+    id: "hour-1",
+    collectedAt: later,
+    status: "partial",
+    since: "2026-07-12",
+    until: later,
+    requestedRun: null,
+    expected: [{ run: 12, attempts: 2 }],
+    resourcesRequested: false,
+    observationProblems: ["merge workflow inventory unavailable"],
+    errors: [
+      {
+        run: 12,
+        attempt: 2,
+        error:
+          "Error: GitHub evidence unavailable (actions/runs/12/attempts/2/jobs?per_page=100&page=1): gh: HTTP 502",
+      },
+    ],
+    requestBudget: {
+      limit: 200,
+      reserve: 500,
+      requests: 200,
+      remaining: null,
+      stopped: "quota reserve 500 reached before pulls/42",
+    },
+    seed: {
+      run: 99,
+      artifact: 77,
+      snapshots: 1,
+      pulls: 1,
+      coordinator: 0,
+      error: "Error: Seed records refused",
+    },
+  },
+  enrichment: {
+    ...base,
+    collectedAt: later,
+    expectedPRs: [42],
+    errors: [{ pr: 42, problem: "Squash identity unavailable: Error: Invalid PR timeline" }],
+  },
+  reservations: {
+    ...base,
+    collectedAt: later,
+    sourceRef: "refs/heads/brain-integration-reservation",
+    sourceHead: sha,
+    leases: [
+      {
+        id: "1".repeat(32),
+        pr: 42,
+        head: sha,
+        base: merge,
+        acquired: ms,
+        expires: ms + 600000,
+        cap: ms + 3600000,
+        endedAt: null,
+        ending: "expiry-inferred",
+        sources: [sha],
+      },
+    ],
+  },
+  "red-main": {
+    ...base,
+    collectedAt: later,
+    sourceRef: "refs/heads/brain-red-main",
+    sourceHead: sha,
+    since: at,
+    incidents: [
+      {
+        run: 12,
+        opened: ms,
+        firstBad: merge,
+        firstBadHistory: [{ sha: merge, at: ms }],
+        failures: [
+          {
+            test: "tests/ithaca-loom.test.ts",
+            category: "unit",
+            reasons: ["in-affected-closure"],
+            run: 12,
+            sha: merge,
+            escalated: "probe-reproduced",
+            priorSuspectRun: null,
+          },
+        ],
+        incident: 610,
+        fixes: [46],
+        expedited: [{ pr: 46, squash: sha, at: ms }],
+        reported: [sha],
+        cleared: { at: ms + 60000, run: null },
+        sources: [sha],
+      },
+    ],
+    flakes: [
+      {
+        test: "tests/sirens-call.test.ts",
+        category: "browser",
+        run: 13,
+        sha: merge,
+        at: ms,
+        probe: "pending",
+        issue: null,
+        sources: [sha],
+      },
+    ],
+    coordinatorScope: {
+      intervals: [{ since: at, until: later }],
+      status: "partial",
+      error: "Error: Incomplete coordinator run pagination",
+    },
+  },
+  source: {
+    ...base,
+    artifact: 1,
+    run: 1001,
+    createdAt: at,
+    sha256: "b".repeat(64),
+    records: 8,
+    refused: 0,
+  },
+  collision: {
+    ...base,
+    at,
+    id: "hour1",
+    graph: sha,
+    comparison: "built",
+    heads: [
+      { number: 42, head: sha, base: tree },
+      { number: 43, head: merge, base: tree },
+    ],
+    pairs: [{ left: 42, right: 43, kind: "textual" }],
+    problem: null,
+  },
+  escape: {
+    ...base,
+    at,
+    run: 12,
+    attempt: 1,
+    escape: "inherited-red",
+    evidence: `https://github.com/${repository}/issues/2934#issuecomment-42`,
+    unknown: null,
+  },
+};
+const KINDS = Object.keys(ROWS) as ArchiveKind[];
+
+/** Every copy of a record with one unlisted field, at the top level or in one nested object. */
+function widened(value: unknown, rebuild: (v: unknown) => Row, path: string): [string, Row][] {
+  if (Array.isArray(value))
+    return value.flatMap((part, i) =>
+      widened(part, (v) => rebuild(value.map((old, j) => (i === j ? v : old))), `${path}[]`),
+    );
+  if (!value || typeof value !== "object") return [];
+  return [
+    [path, rebuild({ ...value, [FIELD]: SECRET })] as [string, Row],
+    ...Object.entries(value).flatMap(([k, part]) =>
+      widened(part, (v) => rebuild({ ...value, [k]: v }), `${path}.${k}`),
+    ),
+  ];
+}
+
+test.each(KINDS)("%s: a full collector record passes and an unlisted field never does", (kind) => {
+  expect(screenRecord(kind, ROWS[kind], repository), "COLLECTOR_RECORD_PASSES").toBeNull();
+  const cases = widened(ROWS[kind], (v) => v as Row, kind);
+  const reasons = cases.map(([path, row]) => [path, screenRecord(kind, row, repository)] as const);
+  expect(
+    reasons.filter(([, reason]) => reason === null).map(([path]) => path),
+    "UNLISTED_FIELD_REFUSED",
+  ).toEqual([]);
+  expect(JSON.stringify(reasons), "REFUSAL_REPEATS_NOTHING").not.toMatch(/Penelope|weaver/);
+  // A closed walk names the place in the schema, so the refusal can be acted on.
+  if (!["event", "collision", "escape"].includes(kind))
+    expect(reasons).toEqual(cases.map(([path]) => [path, `${path} has an unlisted field`]));
+});
+
+test("a failed history acquisition passes with its named cause and no other text", () => {
+  for (const [kind, empty, cause] of [
+    ["reservations", { leases: [] }, "Reservation ref unavailable"],
+    ["red-main", { incidents: [], flakes: [] }, "Red-main history unavailable"],
+  ] as const) {
+    const failed = { ...ROWS[kind], ...empty, sourceHead: null, error: `Error: ${cause}` };
+    expect(screenRecord(kind, failed, repository)).toBeNull();
+    expect(
+      screenRecord(kind, { ...failed, error: `Error: ${cause}: ${SECRET}` }, repository),
+      "RELAYED_CAUSE_REFUSED",
+    ).toBe(`${kind} has a message no collector writes`);
+  }
+});
+
+test.each([
+  ["run", (r: Row) => (r.problems = [SECRET]), "run has a message no collector writes"],
+  ["run", (r: Row) => (r.run.attribution = SECRET), "run.run.attribution"],
+  ["run", (r: Row) => (r.run.branch = "feat/loom\u202eevil"), "run.run.branch"],
+  ["run", (r: Row) => (r.run.workflow = "CI\nPenelope"), "run.run.workflow"],
+  ["run", (r: Row) => (r.jobs[0].seconds = "240"), "run.jobs[].seconds"],
+  ["pull", (r: Row) => (r.timeline[0].event = SECRET), "pull.timeline[].event"],
+  ["pull", (r: Row) => (r.createdAt = "Jul 12 2026 (Penelope)"), "pull.createdAt"],
+  ["coordinator", (r: Row) => (r.conclusion = SECRET), "coordinator.conclusion"],
+  ["collection", (r: Row) => (r.status = SECRET), "collection.status"],
+  ["enrichment", (r: Row) => (r.errors[0].pr = SECRET), "enrichment.errors[].pr"],
+  ["reservations", (r: Row) => (r.leases[0].ending = SECRET), "reservations.leases[].ending"],
+  ["red-main", (r: Row) => (r.flakes[0].test = SECRET), "red-main.flakes[].test"],
+  ["source", (r: Row) => (r.records = SECRET), "source.records"],
+  ["source", (r: Row) => (r.version = SECRET), "unknown source version"],
+] as [ArchiveKind, (r: Row) => unknown, string][])(
+  "%s: a listed field holds only its own form (%#)",
+  (kind, change, place) => {
+    const row = structuredClone(ROWS[kind]);
+    change(row);
+    const reason = screenRecord(kind, row, repository);
+    expect(reason, "VALUE_OUTSIDE_ITS_FORM_REFUSED").not.toBeNull();
+    expect(reason).toContain(place);
+    expect(reason, "REFUSAL_REPEATS_NOTHING").not.toContain("Penelope");
+  },
+);
+
+const EVENTS: Row[] = [
+  ...["work-started", "work-finished", "preempted"].map((kind) => ({
+    ...base,
+    id: kind,
+    kind,
+    at,
+    worker: "worker-1",
+    task: "ithaca-42",
+  })),
+  ...["incident", "revert", "expedited-fix", "failure-classified"].map((kind) => ({
+    ...base,
+    id: kind,
+    kind,
+    at,
+    pr: 42,
+    run: 12,
+    attempt: 1,
+    evidence: `https://github.com/${repository}/actions/runs/12`,
+    ...(kind === "failure-classified" ? { classification: "test" } : {}),
+  })),
+];
+test.each(EVENTS.map((e) => [e.kind, e] as const))("%s takes no free text", (kind, event) => {
+  expect(screenRecord("event", event, repository)).toBeNull();
+  const local = event.worker !== undefined;
+  for (const extra of [
+    { reason: SECRET },
+    { at: "Jul 12 2026 (Penelope)" },
+    { worker: SECRET },
+    { task: SECRET },
+    ...(kind === "failure-classified" ? [] : [{ classification: "test" }]),
+    ...(local
+      ? [{ evidence: SECRET }]
+      : [
+          { reason: "other" },
+          ...["?by=Penelope", "#Penelope", "/job/Penelope"].map((suffix) => ({
+            evidence: event.evidence + suffix,
+          })),
+        ]),
+  ]) {
+    const reason = screenRecord("event", { ...event, ...extra }, repository);
+    expect(reason, `FREE_TEXT_REFUSED ${Object.keys(extra)}`).not.toBeNull();
+    expect(reason).not.toContain("Penelope");
+  }
+});
+
+test("listed reasons and public evidence links still pass", () => {
+  const local = { ...base, id: "e", at, worker: "worker-1", task: "ithaca-42" };
+  for (const kind of ["wait-started", "wait-finished", "preempted"])
+    for (const reason of ["reservation", "ci", "review", "conflict", "other"])
+      expect(validateWorkEvent({ ...local, kind, reason }).reason).toBe(reason as never);
+  expect(() => validateWorkEvent({ ...local, kind: "wait-started" })).toThrow(
+    "Wait reason required",
+  );
+  for (const path of [
+    "issues/42#issuecomment-7",
+    "pull/42#discussion_r7",
+    "pull/42#pullrequestreview-7",
+    "pull/42",
+    "actions/runs/12/job/7",
+    "actions/runs/12/attempts/2",
+  ])
+    expect(
+      validateWorkEvent({
+        ...base,
+        id: "e",
+        at,
+        kind: "incident",
+        pr: 42,
+        evidence: `https://github.com/${repository}/${path}`,
+      }).kind,
+    ).toBe("incident");
+  const row = {
+    version: 2,
+    id: "merge-7-1-confirmation",
+    repository,
+    kind: "merge",
+    at,
+    pr: 42,
+    merge: {
+      request: "merge-7-1",
+      phase: "confirmation",
+      reason: "base-advanced",
+      dryRun: false,
+      head: sha,
+      base: merge,
+      candidateHead: null,
+      candidateBase: null,
+    },
+  };
+  expect(screenRecord("event", row, repository)).toBeNull();
+  expect(
+    screenRecord("event", { ...row, merge: { ...row.merge, reason: SECRET } }, repository),
+  ).toBe("Invalid merge event");
+});
+
+function archive() {
+  const root = temporary(),
+    remote = join(root, "remote.git"),
+    clone = join(root, "clone");
+  git(root, "init", "-q", "--bare", remote);
+  mkdirSync(clone);
+  git(clone, "init", "-q");
+  git(clone, "remote", "add", "origin", remote);
+  return { root, remote, clone, store: new GitArchiveStore(clone) };
+}
+
+test("one refused record is named and the rest are archived, with relayed failure text reduced", async () => {
+  const f = archive(),
+    dir = join(f.root, "hour");
+  mkdirSync(dir);
+  const relayed = structuredClone(ROWS.run);
+  const path = "actions/runs/12/attempts/1/jobs?per_page=100&page=1";
+  relayed.problems = [
+    `Error: GitHub evidence unavailable (${path}): ${SECRET} (HTTP 503)`,
+    `Error: GitHub evidence unavailable (${path}): ${SECRET}`,
+    `Squash attribution unavailable: TypeError: ${SECRET}`,
+    `Error: ${SECRET}`,
+  ];
+  const files = {
+    "run-12-attempt-1.json": relayed,
+    "pull-42.json": ROWS.pull,
+    "pull-43.json": { ...ROWS.pull, number: 43, [FIELD]: SECRET },
+    "enrichment.json": ROWS.enrichment,
+  };
+  for (const [name, row] of Object.entries(files))
+    writeFileSync(join(dir, name), JSON.stringify(row));
+  const result = await publishBatch(f.store, repository, await directoryBatch(dir, repository));
+  expect(result.refused, "ONLY_THE_BAD_RECORD_REFUSED").toEqual([
+    { kind: "pull", key: "pull-43.json", reason: "pull has an unlisted field" },
+  ]);
+  const { rows } = await readArchive(f.store, repository);
+  expect(rows.pull.map((p) => p.number)).toEqual([42]);
+  expect(rows.enrichment).toEqual([ROWS.enrichment]);
+  expect(rows.run[0]!.problems, "FAILURES_KEEP_THEIR_COUNT_STAGE_AND_STATUS").toEqual([
+    `Error: GitHub evidence unavailable (${path}): gh: HTTP 503`,
+    `Error: GitHub evidence unavailable (${path}): no response`,
+    "Squash attribution unavailable: TypeError: unreadable response",
+    "unrecognized failure",
+  ]);
+  expect(git(f.remote, "log", "-p", ref), "NOTHING_FREE_PUBLISHED").not.toMatch(/Penelope|weaver/);
+});
+
+test("an archived record outside its schema leaves every count, is reported unknown, and stays as stored", async () => {
+  const f = archive(),
+    stored = (rows: Row[]) => "[\n" + rows.map((r) => JSON.stringify(r)).join(",\n") + "\n]\n";
+  const second = { ...ROWS.pull, number: 43, [FIELD]: SECRET };
+  const event = { ...EVENTS[2], reason: SECRET };
+  const pulls = stored([ROWS.pull, second]);
+  await f.store.commit(
+    null,
+    new Map([
+      ["2026-07/pull.json", pulls],
+      ["2026-07/collection.json", stored([{ ...ROWS.collection, expected: [] }])],
+      ["events/preempted.json", JSON.stringify(event) + "\n"],
+    ]),
+    "legacy rows",
+  );
+  const until = "2026-07-13T00:00:00.000Z";
+  const inputs = await archiveInputs("origin", repository, at, until, f.clone);
+  expect(
+    inputs.operational.pulls.map((p) => p.number),
+    "BAD_ROW_LEFT_OUT",
+  ).toEqual([42]);
+  expect(inputs.operational.events).toEqual([]);
+  const options = { cadence: "daily" as const, until, now: until };
+  const report = evidenceReport(inputs, options);
+  expect(report.coverage.complete).toBe(false);
+  expect(report.coverage.unknowns, "LEFT_OUT_ROW_IS_UNKNOWN").toContainEqual({
+    field: "refusedRecords",
+    reason: "2 archived records do not fit their schema and are left out of every count",
+  });
+  const text = evidenceMarkdown(report);
+  expect(text).toContain("Refused archive records: 2.");
+  expect(text).toContain(`- pull at ${new Date(at).toISOString()}: pull has an unlisted field`);
+  expect(JSON.stringify(report) + text, "REPORT_REPEATS_NOTHING").not.toMatch(/Penelope|weaver/);
+  // The missing hours alone cannot be what makes the coverage incomplete.
+  const covered: ReportInputs = {
+    ...inputs,
+    collections: [
+      {
+        ...ROWS.collection,
+        status: "completed",
+        since: "2026-07-01T00:00:00Z",
+        until: "2026-07-14T00:00:00Z",
+        expected: [],
+        observationProblems: [],
+        errors: [],
+        requestBudget: { ...ROWS.collection.requestBudget, stopped: null },
+        seed: null,
+      },
+    ],
+    operational: { ...inputs.operational, pulls: [] },
+  };
+  expect(evidenceReport({ ...covered, refused: [] } as never, options).coverage.complete).toBe(
+    true,
+  );
+  expect(evidenceReport(covered, options).coverage.complete, "LEFT_OUT_ROW_ALONE_IS_A_GAP").toBe(
+    false,
+  );
+
+  // A later write keeps the stored rows byte for byte.
+  await publishBatch(f.store, repository, {
+    records: [{ kind: "pull", row: { ...ROWS.pull, number: 44 } }],
+    refused: [],
+    sources: [],
+  });
+  const after = git(f.remote, "show", `${ref}:2026-07/pull.json`).split("\n");
+  for (const line of pulls.trim().split("\n").slice(1, -1))
+    expect(
+      after.map((l) => l.replace(/,$/, "")),
+      "STORED_ROW_UNCHANGED",
+    ).toContain(line.replace(/,$/, ""));
+});
+
+test.each([
+  ["run", "run-12-attempt-1.json"],
+  ["pull", "pull-42.json"],
+  ["coordinator", "coordinator-900-attempt-1.json"],
+  ["collection", "collection.json"],
+  ["enrichment", "enrichment.json"],
+  ["reservations", "reservations.json"],
+  ["red-main", "red-main.json"],
+] as const)("the local report refuses a %s file with an unlisted field", (kind, name) => {
+  const dir = temporary(),
+    script = resolve(import.meta.dir, "../ci-timings.ts");
+  const report = () =>
+    Bun.spawnSync([process.execPath, script, "report", "--repo", repository, "--out", dir], {
+      cwd: dir,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  writeFileSync(join(dir, name), JSON.stringify(ROWS[kind]));
+  const good = report();
+  expect(good.exitCode, good.stderr.toString()).toBe(0);
+  writeFileSync(join(dir, name), JSON.stringify({ ...ROWS[kind], [FIELD]: SECRET }));
+  const bad = report();
+  expect(bad.exitCode, "LOCAL_REPORT_REFUSES").toBe(1);
+  expect(bad.stderr.toString()).toContain(`Invalid ${kind} record: ${kind} has an unlisted field`);
+  expect(readFileSync(join(dir, "summary.json"), "utf8")).not.toMatch(/Penelope|weaver/);
+});
