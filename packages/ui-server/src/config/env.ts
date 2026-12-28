@@ -352,6 +352,15 @@ export const ENV_VARS: readonly EnvVarDescriptor[] = [
     required: false,
   },
   {
+    name: "BRAIN_SQLITE_LIBRARY",
+    description:
+      "macOS only: absolute path of the SQLite library this process loads instead of the system's, for a system SQLite older than 3.43, which session export needs. " +
+      "Read by @schlessera/brain-ui-server/sqlite-bootstrap, which must be the entry's first import (or a Bun preload). " +
+      "The startup log line `session export: SQLite …` shows which library was loaded.",
+    default: null,
+    required: false,
+  },
+  {
     name: "HOST",
     description:
       "Bind host; consulted by the auth validation to decide whether AUTH_MODE=none is loopback-safe.",

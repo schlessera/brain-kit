@@ -89,6 +89,10 @@ export "./internal" (./src/internal.ts)
 
 export "./package.json" (./package.json) [asset]
 
+export "./sqlite-bootstrap" (./src/db/sqlite-bootstrap.ts)
+  type SqliteLibraryRequest
+  sqliteLibraryRequest
+
 signatures (every public export and the types it is made of)
   AcceptedWork (packages/ui-server/src/ws/session-work.ts)
     export interface AcceptedWork {
@@ -2919,6 +2923,11 @@ signatures (every public export and the types it is made of)
         costUsd?: number;
         model?: string;
     }
+  SqliteLibraryRequest (packages/ui-server/src/db/sqlite-bootstrap.ts)
+    export interface SqliteLibraryRequest {
+        readonly path: string | null;
+        readonly error: string | null;
+    }
   SqliteWriter (packages/ui-server/src/db/write-worker.ts)
     export interface SqliteWriter {
         readonly offloop: boolean;
@@ -3735,6 +3744,8 @@ signatures (every public export and the types it is made of)
             token: "token";
         }>;
     }, z.core.$strict>;
+  sqliteLibraryRequest (packages/ui-server/src/db/sqlite-bootstrap.ts)
+    const sqliteLibraryRequest: SqliteLibraryRequest;
   summaries (packages/ui-server/src/brain/turn-journal.ts)
     function summaries(turnIds: readonly string[]): Map<string, TurnJournalSummary>;
   summary (packages/ui-server/src/brain/turn-journal.ts)

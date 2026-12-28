@@ -65,6 +65,15 @@ See [the wire component](integration-contract/wire.md#stable-scoped-network-appr
 and [the package API](integration-contract/package-api.md#stable-scoped-network-approvals-additive-0450-4966-3595-4967).
 This ships in a minor.
 
+## Session evidence (additive, 0.47.0, #2776)
+
+What the server retains about a session can be written to one deterministic
+[evidence file](session-evidence.md), whose format, exclusions, coverage and
+refusals are a contract. A backend supplies the stored transcript through the
+optional `AgentBackend.openEvidence`.
+See [the package API](integration-contract/package-api.md#session-evidence-additive-0470-2776).
+This ships in a minor.
+
 ## Changing a pending follow-up (additive, 0.47.0, #6568)
 
 A client that declares `followUpActions` can delete a follow-up the agent has

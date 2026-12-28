@@ -139,6 +139,17 @@ describe("environment documentation", () => {
     ).toEqual([]);
   });
 
+  test("the SQLite bootstrap may read its one variable and nothing else", () => {
+    const rules = (file: string, text: string) => scanSource(file, text).map((f) => f.rule);
+    const bootstrap = "packages/ui-server/src/db/sqlite-bootstrap.ts";
+    const read = (name: string) => `export const read = () => process.env.${name};`;
+    expect(rules(bootstrap, read("BRAIN_SQLITE_LIBRARY"))).toEqual([]);
+    expect(rules(bootstrap, read("DB_PATH"))).toEqual([1]);
+    expect(rules(bootstrap, "export const read = () => process.env;")).toEqual([1]);
+    expect(rules(bootstrap, "export const path = process.env.BRAIN_SQLITE_LIBRARY;")).toEqual([2]);
+    expect(rules("packages/ui-server/src/db/open.ts", read("BRAIN_SQLITE_LIBRARY"))).toEqual([1]);
+  });
+
   for (const dir of withEnv) {
     test(`packages/${dir}: README env table matches the descriptor`, async () => {
       const pkg = await loadPackageEnv(dir);
@@ -188,7 +199,13 @@ describe("environment documentation", () => {
       // has none — only the dynamic `readEnvVar(name)` escape hatch.)
       const pkg = await loadPackageEnv(dir);
       const envCore = join(PACKAGES_DIR, "common", "src", "env-core.ts");
-      const literals = new Set([...envReadsIn(pkg.envModule), ...envReadsIn(envCore)]);
+      // So is the one module check-env-access.ts lets read a single name itself.
+      const bootstrap = join(PACKAGES_DIR, "ui-server", "src", "db", "sqlite-bootstrap.ts");
+      const literals = new Set([
+        ...envReadsIn(pkg.envModule),
+        ...envReadsIn(envCore),
+        ...(dir === "ui-server" ? envReadsIn(bootstrap) : []),
+      ]);
       const declared = new Set(pkg.vars.map((spec) => spec.name));
       expect([...literals].filter((name) => !declared.has(name)).sort()).toEqual([]);
     });

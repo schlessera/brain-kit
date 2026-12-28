@@ -206,7 +206,7 @@ export function createScheduleAdmission(db: Database, deps: ScheduleAdmissionDep
             reservation?.status === "settled"
               ? ((db
                   .query(
-                    "SELECT outcome, ended_at FROM activity_spans WHERE run_id = ? AND parent_span_id IS NULL ORDER BY started_at LIMIT 1",
+                    "SELECT outcome, ended_at FROM activity_spans WHERE run_id = ? AND parent_span_id IS NULL ORDER BY started_at, rowid LIMIT 1",
                   )
                   .get(attempt.run_id) ??
                   db

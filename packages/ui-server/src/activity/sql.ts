@@ -14,8 +14,8 @@ export const ACTIVITY_SQL = {
          model = COALESCE(?, model)
        WHERE span_id = ?`,
   openSpansByRun:
-    "SELECT span_id FROM activity_spans WHERE run_id = ? AND outcome IS NULL ORDER BY started_at DESC",
-  spansByRun: "SELECT * FROM activity_spans WHERE run_id = ? ORDER BY started_at",
+    "SELECT span_id FROM activity_spans WHERE run_id = ? AND outcome IS NULL ORDER BY started_at DESC, rowid DESC",
+  spansByRun: "SELECT * FROM activity_spans WHERE run_id = ? ORDER BY started_at, rowid",
   upsertRollup: `INSERT INTO activity_run_rollups
          (run_id, origin, name, session_id, job_name, principal_id, principal_label,
           principal_kind, started_at, ended_at, outcome,
@@ -101,7 +101,7 @@ export const ACTIVITY_SQL = {
            GROUP BY run_id`,
   eventsByRun: `SELECT e.* FROM activity_events e
                JOIN activity_spans s ON s.span_id = e.span_id
-               WHERE s.run_id = ? ORDER BY e.ts, e.event_index`,
+               WHERE s.run_id = ? ORDER BY e.ts, e.event_index, s.started_at, s.rowid`,
   openRootSpans:
     "SELECT * FROM activity_spans WHERE outcome IS NULL AND parent_span_id IS NULL ORDER BY started_at DESC",
   pruneCandidates: `SELECT run_id, ended_at AS ended FROM activity_run_rollups r

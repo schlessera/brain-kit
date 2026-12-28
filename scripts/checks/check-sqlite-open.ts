@@ -30,15 +30,24 @@
 // reaching the class through a value (`db.constructor`) are deliberate
 // evasion that an AST gate cannot bound, so they are not covered. There is
 // no allow list: a new site is a new helper in src/db/.
+//
+// A second rule covers every package (#2776). SQLite loads once per process,
+// so choosing the library is one module's job, done before any database opens:
+// only packages/ui-server/src/db/sqlite-bootstrap.ts may name
+// `setCustomSQLite`, and app.ts must import that module before anything else.
 
 import { readFileSync } from "fs";
 import { relative, resolve } from "path";
 import ts from "typescript";
 import { leadingImportsEnd, parseShallow, treeFiles } from "../lib/source";
 
-const SCOPE = "packages/ui-server/src/**/*.{ts,tsx}";
+const SERVER = "packages/ui-server/src/";
 const OWNER = "packages/ui-server/src/db/";
 const MODULE = "bun:sqlite";
+const PACKAGES = "packages/*/src/**/*.{ts,tsx}";
+const BOOTSTRAP = `${OWNER}sqlite-bootstrap.ts`;
+const APP = "packages/ui-server/src/app.ts";
+const SET_LIBRARY = "setCustomSQLite";
 const CLASS_NAMES = new Set(["Database", "default"]);
 
 interface Finding {
@@ -118,17 +127,51 @@ function sites(file: string, text: string): Finding[] {
   return found;
 }
 
+/** Uses of `setCustomSQLite` outside the bootstrap, and an app.ts that does not start with it. */
+function librarySites(file: string, text: string): Finding[] {
+  if (file === BOOTSTRAP || (file !== APP && !text.includes(SET_LIBRARY))) return [];
+  const source = parseShallow(file, text);
+  const found: Finding[] = [];
+  const report = (node: ts.Node, message: string) => {
+    const { line, character } = source.getLineAndCharacterOfPosition(node.getStart(source));
+    found.push({ file, line: line + 1, column: character + 1, message });
+  };
+  const visit = (node: ts.Node) => {
+    const named =
+      (ts.isIdentifier(node) && node.text === SET_LIBRARY) ||
+      (ts.isStringLiteralLike(node) && node.text === SET_LIBRARY);
+    if (named)
+      report(node, `${SET_LIBRARY} outside ${BOOTSTRAP} — set BRAIN_SQLITE_LIBRARY instead`);
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  const first = source.statements[0];
+  if (
+    file === APP &&
+    first &&
+    !(
+      ts.isImportDeclaration(first) &&
+      ts.isStringLiteralLike(first.moduleSpecifier) &&
+      first.moduleSpecifier.text === "./db/sqlite-bootstrap.js"
+    )
+  )
+    report(first, `${APP} must import ./db/sqlite-bootstrap.js before anything else`);
+  return found;
+}
+
 /** Checks `files` (path → text): every value binding of the class outside src/db/ is a finding. */
 export function check(files: ReadonlyMap<string, string>): Finding[] {
   return [...files]
     .sort(([a], [b]) => a.localeCompare(b))
-    .filter(([file]) => !file.startsWith(OWNER))
-    .flatMap(([file, text]) => sites(file, text));
+    .flatMap(([file, text]) => [
+      ...(file.startsWith(SERVER) && !file.startsWith(OWNER) ? sites(file, text) : []),
+      ...librarySites(file, text),
+    ]);
 }
 
 export function scanTree(root: string): Finding[] {
   const files = new Map<string, string>();
-  for (const file of treeFiles(root, SCOPE))
+  for (const file of treeFiles(root, PACKAGES))
     files.set(file, readFileSync(resolve(root, file), "utf8"));
   return check(files);
 }
@@ -137,10 +180,12 @@ export function scanTree(root: string): Finding[] {
 export function lintGate(root: string): number {
   const findings = scanTree(root);
   if (findings.length === 0) {
-    console.log("ui-server opens SQLite connections only in packages/ui-server/src/db/.");
+    console.log(
+      "ui-server opens SQLite connections only in packages/ui-server/src/db/, and only its bootstrap chooses the library.",
+    );
     return 0;
   }
-  console.error("bun:sqlite's Database available outside packages/ui-server/src/db/:");
+  console.error("bun:sqlite used outside the modules that own it:");
   for (const f of findings)
     console.error(`  ${relative(root, resolve(root, f.file))}:${f.line}:${f.column}: ${f.message}`);
   console.error(`\n${findings.length} finding(s); see scripts/checks/check-sqlite-open.ts.`);

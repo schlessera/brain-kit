@@ -516,6 +516,30 @@ A host connected to Google has two more pieces of state, the Google home and
 the Google ledger; [Google tools](google.md#backups) says what backing them up
 and restoring them does.
 
+## Session evidence export
+
+Exporting a session's retained evidence needs SQLite 3.43 or later in the
+server process ([why](../session-evidence.md#the-sqlite-requirement)). Check
+the running server: at startup it logs one line that begins with
+`session export: SQLite` and names the library its own database connection
+found. A separate `bun -e` command can load another library, so it proves
+nothing about the server.
+
+- **Linux and Windows.** Bun carries its own SQLite. Update Bun.
+- **macOS.** Bun uses the system's SQLite. When that is too old, install a
+  newer one and set `BRAIN_SQLITE_LIBRARY` to the absolute path of its
+  `.dylib`. SQLite loads once per process, so this must happen before anything
+  opens a database. Make it the first import of the server's entry:
+
+  ```ts
+  import "@schlessera/brain-ui-server/sqlite-bootstrap";
+  ```
+
+  A host that does not control its entry's import order can name the same
+  module in Bun's `preload`. Restart, then read the startup line again. The
+  line reports what loaded, not what was asked for; a library Bun refused is
+  logged as a warning, and the server continues with the one it has.
+
 ## See also
 
 - [quickstart.md](../quickstart.md) — the local-first starting point.

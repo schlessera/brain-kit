@@ -171,7 +171,7 @@ export function turnTimingSummary(
     SELECT record FROM recent WHERE (? IS NULL OR json_extract(record,'$.outcome') = ?)
     AND (? IS NULL OR ? = COALESCE(
       (SELECT origin FROM activity_run_rollups WHERE run_id=json_extract(record,'$.backendRunId')),
-      (SELECT origin FROM activity_spans WHERE run_id=json_extract(record,'$.backendRunId') AND parent_span_id IS NULL LIMIT 1),
+      (SELECT origin FROM activity_spans WHERE run_id=json_extract(record,'$.backendRunId') AND parent_span_id IS NULL ORDER BY started_at, rowid LIMIT 1),
       'unknown'))`)
     .all(
       since,

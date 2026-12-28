@@ -528,6 +528,12 @@ export "." (./src/index.ts)
   type ServerUsage
   type SessionAttachmentReadsResponse
   type SessionDraftLimits
+  type SessionExportCoverage
+  type SessionExportGap
+  type SessionExportOmission
+  type SessionExportRefusal
+  type SessionExportRefusalCode
+  type SessionExportSqlite
   type SessionHistoryMessage
   type SessionNetworkGrantsResponse
   type SessionRecovery
@@ -1617,6 +1623,12 @@ export "./client" (./src/client/index.ts)
   type ServerUsage
   type SessionAttachmentReadsResponse
   type SessionDraftLimits
+  type SessionExportCoverage
+  type SessionExportGap
+  type SessionExportOmission
+  type SessionExportRefusal
+  type SessionExportRefusalCode
+  type SessionExportSqlite
   type SessionHistoryMessage
   type SessionNetworkGrantsResponse
   type SessionRecovery
@@ -2658,6 +2670,12 @@ export "./protocol" (./src/protocol.ts)
   type ServerUsage
   type SessionAttachmentReadsResponse
   type SessionDraftLimits
+  type SessionExportCoverage
+  type SessionExportGap
+  type SessionExportOmission
+  type SessionExportRefusal
+  type SessionExportRefusalCode
+  type SessionExportSqlite
   type SessionHistoryMessage
   type SessionNetworkGrantsResponse
   type SessionRecovery
@@ -3446,9 +3464,12 @@ export "./server" (./src/server/index.ts)
   type DraftSnapshotState
   type DraftSnapshotWrite
   type DraftSummary
+  EVIDENCE_CHUNK_BYTES
   EXEC_KILLER_ENV
   EXEC_WRAPPER_ENV
   type EditedApprovalCheckInput
+  type EvidenceStream
+  type EvidenceStreamKind
   type ExecWrapperConfig
   type ExecutionBrief
   FETCH_CONTENT_INPUT_SCHEMA
@@ -4109,6 +4130,12 @@ export "./server" (./src/server/index.ts)
   type ServerUsage
   type SessionAttachmentReadsResponse
   type SessionDraftLimits
+  type SessionExportCoverage
+  type SessionExportGap
+  type SessionExportOmission
+  type SessionExportRefusal
+  type SessionExportRefusalCode
+  type SessionExportSqlite
   type SessionHistoryMessage
   type SessionHistoryRemovalOutcome
   type SessionHistoryRemovalRequest
@@ -5930,6 +5957,7 @@ signatures (every public export and the types it is made of)
         }[];
         listSessions(): Promise<ChatSession[]>;
         getHistory(sessionId: string): Promise<SessionHistoryMessage[]>;
+        openEvidence?(sessionId: string, signal: AbortSignal): Promise<import("./session-evidence.js").EvidenceStream | null>;
         removeSessionHistory?(req: SessionHistoryRemovalRequest): Promise<SessionHistoryRemovalResult>;
     }
   AgentPolicyRead (packages/ui-sdk/src/protocol.ts)
@@ -10552,6 +10580,8 @@ signatures (every public export and the types it is made of)
         readonly name: "MAX_CONCURRENT_SESSIONS";
         readonly required: false;
     }];
+  EVIDENCE_CHUNK_BYTES (packages/ui-sdk/src/server/session-evidence.ts)
+    const EVIDENCE_CHUNK_BYTES: number;
   EXEC_KILLER_ENV (packages/ui-sdk/src/server/exec-wrapper.ts)
     const EXEC_KILLER_ENV: "BRAIN_UI_EXEC_KILLER";
   EXEC_WRAPPER_ENV (packages/ui-sdk/src/server/exec-wrapper.ts)
@@ -10561,6 +10591,19 @@ signatures (every public export and the types it is made of)
         originalInput: unknown;
         editedInput: unknown;
     }
+  EvidenceStream (packages/ui-sdk/src/server/session-evidence.ts)
+    export interface EvidenceStream {
+        readonly kind: EvidenceStreamKind;
+        readonly admitted: {
+            readonly storedBytes: number;
+            readonly compressed: boolean;
+        };
+        readonly subordinateFiles?: number;
+        chunks(): AsyncIterable<Uint8Array>;
+        close(): Promise<void>;
+    }
+  EvidenceStreamKind (packages/ui-sdk/src/server/session-evidence.ts)
+    export type EvidenceStreamKind = "claude-jsonl" | "claude-jsonl-gz" | "pi-jsonl";
   ExecWrapperConfig (packages/ui-sdk/src/server/exec-wrapper.ts)
     export interface ExecWrapperConfig {
         wrapper?: string;
@@ -21355,6 +21398,76 @@ signatures (every public export and the types it is made of)
         maxDraftFileBytes?: number;
         maxDraftFilesBytes?: number;
         maxOutgoingSnapshots?: number;
+    }
+  SessionExportCoverage (packages/ui-sdk/src/session-export.ts)
+    export interface SessionExportCoverage {
+        readonly retained: "all-supported" | "partial";
+        readonly records: number;
+        readonly storedBytesRead: number;
+        readonly inspectedBytes: number;
+        readonly cutoff: {
+            readonly storedBytes: number;
+        };
+        readonly trailingPartial: boolean;
+        readonly concurrentEdits: "not-detected";
+        readonly subordinateFiles: number;
+        readonly omissions: readonly {
+            readonly reason: SessionExportOmission;
+            readonly count: number;
+            readonly bytes: number;
+        }[];
+        readonly gaps: {
+            readonly kinds: readonly {
+                readonly kind: SessionExportGap;
+                readonly count: number;
+            }[];
+            readonly list: readonly {
+                readonly kind: SessionExportGap;
+                readonly seq: number;
+            }[];
+            readonly listComplete: boolean;
+        };
+        readonly activity: {
+            readonly runs: number;
+            readonly prunedRuns: number;
+            readonly events: number;
+            readonly payloadTruncated: number;
+            readonly typeAnomalies: readonly {
+                readonly column: string;
+                readonly count: number;
+            }[];
+        };
+        readonly lookup: {
+            readonly keys: number;
+        };
+    }
+  SessionExportGap (packages/ui-sdk/src/session-export.ts)
+    export type SessionExportGap = "record-unsupported" | "broken-parent" | "activity-pruned";
+  SessionExportOmission (packages/ui-sdk/src/session-export.ts)
+    export type SessionExportOmission = "reasoning" | "credential-field" | "config-path" | "unverifiable-call" | "attachment" | "runtime-config" | "unsupported" | "principal";
+  SessionExportRefusal (packages/ui-sdk/src/session-export.ts)
+    export interface SessionExportRefusal {
+        readonly code: SessionExportRefusalCode;
+        readonly retry: boolean;
+        readonly limitBytes?: number;
+        readonly observedBytes?: number;
+        readonly source?: "transcript" | "activity";
+        readonly column?: string;
+        readonly reason?: "sqlite-version" | "probe-mismatch" | "probe-error";
+        readonly sqlite?: {
+            readonly version: string | null;
+            readonly sourceId: string | null;
+        };
+        readonly required?: string;
+    }
+  SessionExportRefusalCode (packages/ui-sdk/src/session-export.ts)
+    export type SessionExportRefusalCode = "source-unsupported" | "source-changed" | "source-too-large" | "record-too-large" | "output-too-large" | "artifact-capacity" | "activity-size-unenforceable" | "activity-snapshot-unavailable" | "activity-changed" | "cancelled" | "preparation-failed";
+  SessionExportSqlite (packages/ui-sdk/src/session-export.ts)
+    export interface SessionExportSqlite {
+        readonly version: string | null;
+        readonly sourceId: string | null;
+        readonly octetLength: "supported" | "unsupported" | "unknown";
+        readonly checkedAt: string;
     }
   SessionHistoryMessage (packages/ui-sdk/src/protocol.ts)
     export interface SessionHistoryMessage {

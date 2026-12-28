@@ -1,3 +1,7 @@
+// First: SQLite loads once per process, with the library chosen here.
+import { sqliteLibraryRequest } from "./db/sqlite-bootstrap.js";
+import { probeSqlite } from "./db/evidence-activity.js";
+import { sqliteRequestLine, sqliteStartupLine } from "./session-evidence/capability.js";
 import { createGoogleApprovalRoutes } from "./routes/google-approvals.js";
 import {
   googleBrainId,
@@ -988,6 +992,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     const dbLog = observability.logger("db");
     const db = createUiDb(config.dbPath, { log: dbLog });
     disposal.own("db", () => db.close());
+    const sqlite = probeSqlite(db);
+    const refusedLibrary = sqliteRequestLine(sqliteLibraryRequest);
+    if (refusedLibrary) dbLog.emit({ severityText: "WARN", body: refusedLibrary });
+    dbLog.emit({
+      severityText: sqlite.octetLength === "supported" ? "INFO" : "WARN",
+      body: sqliteStartupLine(sqlite),
+    });
     // The app connection writes only until the write worker opens (#5262), so
     // these boot writes come first. A database with a restore still pending is
     // refused before any of them: the restore compares it with its image.

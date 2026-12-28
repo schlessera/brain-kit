@@ -486,7 +486,7 @@ export function settleInboxBudgetRun(
   if (inboxRunIsLive(db, runId)) return false;
   const root = db
     .query(
-      "SELECT attrs, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, cost_usd, origin FROM activity_spans WHERE run_id = ? AND parent_span_id IS NULL ORDER BY started_at LIMIT 1",
+      "SELECT attrs, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, cost_usd, origin FROM activity_spans WHERE run_id = ? AND parent_span_id IS NULL ORDER BY started_at, rowid LIMIT 1",
     )
     .get(runId) as {
     attrs: string | null;

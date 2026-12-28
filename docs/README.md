@@ -52,6 +52,7 @@ the published template rather than a source checkout.
 | [conditional-forms.md](conditional-forms.md) | Conditional questions in one card, visible-answer results, configurable limits and keyless schema-cost estimates. |
 | [http-api.md](http-api.md) | Complete mounted-route inventory, supported HTTP authentication/inputs/responses/errors, SDK dependencies and internal UI transport boundary. |
 | [http-api-coverage.md](http-api-coverage.md) | Route-level verification and proof coverage matrix for the HTTP API surface. |
+| [session-evidence.md](session-evidence.md) | The session evidence file: record types, exclusion rules, coverage, limits and the SQLite requirement. |
 | [content-index-queries.md](content-index-queries.md) | Supported synchronous content-index results, validation, compatibility and snapshot lifetime. |
 | [inbox-triage.md](inbox-triage.md) | Autonomous inbox triage workflow, classification outputs and escalation boundaries. |
 | [inbox-storage.md](inbox-storage.md) | Internal durable Queue and Action storage, guarded transactions, checkpoints, cursor replay and recovery ownership. |

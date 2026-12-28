@@ -150,6 +150,21 @@ const get = async (path: string, headers?: Record<string, string>) => {
   }
 };
 
+test("boot logs the SQLite library its own database connection found", async () => {
+  const observability = createRecordingObservability();
+  const instance = await createApp({ observability });
+  const found = instance.db
+    .query("SELECT sqlite_version() AS version, sqlite_source_id() AS source")
+    .get() as { version: string; source: string };
+  const lines = observability.logs
+    .find()
+    .map((log) => String(log.body))
+    .filter((body) => body.startsWith("session export:"));
+  expect(lines).toEqual([
+    `session export: SQLite ${found.version} (${found.source}) — octet_length supported`,
+  ]);
+});
+
 describe("app wiring — auth guard ordering", () => {
   test("/api/health is public and carries no version/SHA", async () => {
     const res = await get("/api/health");

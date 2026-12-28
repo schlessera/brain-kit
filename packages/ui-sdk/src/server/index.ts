@@ -67,6 +67,8 @@ export type {
 } from "./backend-module.js";
 export { BackendProfileConfigError, defineBackendModule } from "./backend-module.js";
 
+export { EVIDENCE_CHUNK_BYTES } from "./session-evidence.js";
+export type { EvidenceStream, EvidenceStreamKind } from "./session-evidence.js";
 export type { ExecWrapperConfig, KillableProcess, WrappedKillOptions } from "./exec-wrapper.js";
 export { safeStartupTiming } from "./startup-timing.js";
 export { textOfParts, textParts } from "./content-text.js";

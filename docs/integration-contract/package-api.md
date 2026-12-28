@@ -58,6 +58,40 @@ Its [shared scope and versioning policy](../integration-contract.md) apply to ev
   origin grouping and truthful expiry receipts. No existing export is removed
   or narrowed.
 
+<a id="session-evidence-additive-0470-2776"></a>
+
+## Session evidence (additive, 0.47.0, #2776)
+
+The [session evidence file](../session-evidence.md) is a contract: its record
+types, `version` 1, exclusion rules `exclusions` 1, coverage and refusals. New
+record types, optional fields, omission reasons, gap kinds and refusal codes
+are additive; a reader skips what it does not know. A change to what a rule
+excludes raises `exclusions`.
+
+`@schlessera/brain-ui-sdk/protocol` gains `SessionExportCoverage`,
+`SessionExportGap`, `SessionExportOmission`, `SessionExportRefusal`
+(`{ code, retry, limitBytes?, observedBytes?, source?, column?, reason?,
+sqlite?, required? }`), `SessionExportRefusalCode` and `SessionExportSqlite`
+(`{ version, sourceId, octetLength, checkedAt }`).
+`activity-size-unenforceable` carries `reason` (`sqlite-version`,
+`probe-mismatch` or `probe-error`), the `sqlite` that answered and
+`required: "octet_length (SQLite ≥ 3.43)"`. `sqlite-version` is reported only
+when the function is missing and the version read is below 3.43.
+
+`@schlessera/brain-ui-sdk/server` gains the optional
+`AgentBackend.openEvidence?(sessionId, signal)`, `EvidenceStream`
+(`{ kind, admitted: { storedBytes, compressed }, subordinateFiles?, chunks(),
+close() }`), `EvidenceStreamKind` and `EVIDENCE_CHUNK_BYTES`. A backend without
+the method keeps working; its sessions cannot be exported. The Claude and Pi
+backends implement it.
+
+`@schlessera/brain-ui-server/sqlite-bootstrap` is a new entry with a side
+effect: with `BRAIN_SQLITE_LIBRARY` set, it asks Bun to load that SQLite
+library. It exports `sqliteLibraryRequest` (`{ path, error }`), which records
+the request and is not evidence of what loaded. `createApp` logs the library
+its own database connection found. Migration 137 adds four Activity indexes and
+replaces `idx_activity_spans_run` with one that starts with the same column.
+
 <a id="deleting-a-pending-follow-up-additive-0470-6568"></a>
 
 ## Deleting a pending follow-up (additive, 0.47.0, #6568)

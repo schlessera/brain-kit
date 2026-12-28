@@ -1403,6 +1403,18 @@ export interface AgentBackend {
   /** Normalized-at-read history; backends own raw transcripts. */
   getHistory(sessionId: string): Promise<SessionHistoryMessage[]>;
   /**
+   * The session's retained native transcript as a held, bounded byte stream
+   * for the evidence export (#2776). Null when this backend cannot supply one
+   * for the session: unknown, retired, or stored in a form it cannot read
+   * within bounds. Optional; without it, or on null, the export refuses
+   * `source-unsupported`. Never built from `getHistory`, and never restores,
+   * migrates or writes the stored transcript. Aborting `signal` ends the read.
+   */
+  openEvidence?(
+    sessionId: string,
+    signal: AbortSignal,
+  ): Promise<import("./session-evidence.js").EvidenceStream | null>;
+  /**
    * Only with `capabilities.historyRemoval` (#3229). Before its first await
    * the session is fenced, durably and permanently: `listSessions` omits it,
    * `getHistory` returns `[]`, and resume, follow-up, archive and restore

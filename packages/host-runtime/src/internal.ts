@@ -352,3 +352,4 @@ export type {
   CleanupReconcilerOptions,
   RetainedCleanup,
 } from "./server/cleanup-reconciler.js";
+export { openEvidenceFile } from "./server/evidence-file.js";

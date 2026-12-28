@@ -40,6 +40,28 @@ function startTurn(store: ActivityStore, runId = "run-1", sessionId = "sess-1") 
 }
 
 describe("activity store: spans and ordering", () => {
+  test("spans that start at the same moment keep the order they were written in", () => {
+    const { store, db } = freshStore();
+    startTurn(store);
+    const written = ["tool-c", "tool-a", "tool-b"];
+    for (const spanId of written) {
+      store.startSpan({
+        spanId,
+        runId: "run-1",
+        parentSpanId: "run-1-root",
+        name: "execute_tool Read",
+        kind: "tool",
+        origin: "session",
+        sessionId: "sess-1",
+      });
+      store.appendEvent(spanId, "tool_output", spanId);
+    }
+    db.exec("UPDATE activity_spans SET started_at = 1; UPDATE activity_events SET ts = 1");
+    const { spans, events } = store.snapshotRun("run-1")!;
+    expect(spans.map((span) => span.spanId)).toEqual(["run-1-root", ...written]);
+    expect(events.map((event) => event.spanId)).toEqual(written);
+  });
+
   test("span tree round-trips with per-run seq ordering", () => {
     const { store } = freshStore();
     startTurn(store);
