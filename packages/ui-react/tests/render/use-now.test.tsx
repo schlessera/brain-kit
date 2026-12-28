@@ -19,7 +19,7 @@ import { useStorageGuidance } from "../../src/components/settings/storage/use-st
 import { TurnStatus } from "../../src/components/chat/turn-status.js";
 import { RunLanes } from "../../src/components/activity/run-lanes.js";
 import type { ChatMessage } from "../../src/stores/chat-store.js";
-import type { ActivitySpan } from "@schlessera/brain-ui-sdk/protocol";
+import type { ActivityIntent, ActivitySpan } from "@schlessera/brain-ui-sdk/protocol";
 import { useNow } from "../../src/hooks/use-now.js";
 import { visibleTimeout } from "../../src/lib/visible-timeout.js";
 
@@ -399,6 +399,96 @@ test("inbox pauses on hide or freeze and refreshes on return until disposal", as
   }
 });
 
+test("only the newest inbox read counts, and an acknowledged item never comes back", async () => {
+  const intent = (id: number) => ({ id, title: "Course " + id }) as ActivityIntent;
+  const reads: PromiseWithResolvers<Response>[] = [];
+  const acks: PromiseWithResolvers<Response>[] = [];
+  const root = createBrainUiRoot({
+    storage: null,
+    request: (_url, init) => {
+      const reply = Promise.withResolvers<Response>();
+      (init?.method === "POST" ? acks : reads).push(reply);
+      return reply.promise;
+    },
+  });
+  const page = pageState();
+  const warnings = spyOn(console, "warn").mockImplementation(() => {});
+  const answer = async (at: number, ...ids: number[]) => {
+    reads[at]!.resolve(Response.json({ intents: ids.map(intent) }));
+    await settle();
+  };
+  const activity = root.stores.activity;
+  const badge = () => activity.getState().inbox.map(({ id }) => id);
+  try {
+    activity.getState().setSupported(true);
+    page.visible(false);
+    page.visible(true);
+    expect(reads).toHaveLength(2);
+    await answer(1, 1);
+    await answer(0);
+    expect(badge(), "the read from before the hide is stale").toEqual([1]);
+
+    // A late failure is as stale as a late answer, and an older answer still
+    // counts when every newer read has failed.
+    page.visible(true);
+    page.visible(true);
+    page.visible(true);
+    await answer(3, 1, 2);
+    reads[2]!.reject(new Error("offline"));
+    await settle();
+    expect(warnings).not.toHaveBeenCalled();
+    reads[4]!.reject(new Error("offline"));
+    await settle();
+    expect(warnings).toHaveBeenCalledTimes(1);
+    expect(badge()).toEqual([1, 2]);
+
+    page.visible(true);
+    page.visible(true);
+    reads[6]!.reject(new Error("offline"));
+    await answer(5, 1, 2, 3);
+    expect(badge()).toEqual([1, 2, 3]);
+
+    // One read overlaps the acknowledgement. Its item is gone, and a fresh
+    // read then finds what that overtaken one would have shown.
+    page.visible(true);
+    const acknowledged = activity.getState().acknowledgeIntent(1);
+    await answer(7, 1, 2, 3, 4);
+    expect(badge()).toEqual([2, 3]);
+    page.visible(true);
+    acks[0]!.resolve(Response.json({ ok: true }));
+    await acknowledged;
+    await answer(8, 1, 2, 3, 4);
+    expect(badge()).toEqual([2, 3]);
+    await answer(9, 2, 3, 4);
+    expect(badge()).toEqual([2, 3, 4]);
+
+    page.visible(true);
+    const cleared = activity.getState().acknowledgeAllIntents();
+    await answer(10, 2, 3, 4);
+    expect(badge()).toEqual([]);
+    acks[1]!.resolve(Response.json({ ok: true }));
+    await cleared;
+    await answer(11, 5, 6);
+    expect(badge()).toEqual([5, 6]);
+
+    // Two at once share the read that follows the last of them.
+    const first = activity.getState().acknowledgeIntent(5);
+    const second = activity.getState().acknowledgeIntent(6);
+    acks[2]!.reject(new Error("offline"));
+    await first;
+    expect(reads).toHaveLength(12);
+    acks[3]!.resolve(Response.json({ ok: true }));
+    await second;
+    await answer(12, 5);
+    expect(badge()).toEqual([5]);
+    expect(reads).toHaveLength(13);
+  } finally {
+    warnings.mockRestore();
+    page.restore();
+    root.dispose();
+  }
+});
+
 const settle = () => act(() => new Promise<void>((resolve) => setImmediate(resolve)));
 
 test("reachability skips hidden and offline polls, with one immediate probe on return", async () => {
@@ -486,6 +576,77 @@ test("native deadlines still fail reachability and guidance, and disposal aborts
     view.unmount();
     expect(signals.at(-1)?.aborted).toBe(true);
   } finally {
+    timeout.mockRestore();
+    root.dispose();
+  }
+});
+
+test("a probe whose body never completes is no success and keeps the account", async () => {
+  const cut = '{"vpn":true,"accountKey":"odys';
+  let answer: (signal: AbortSignal) => Response = () =>
+    Response.json({ vpn: true, accountKey: "odysseus-ithaca" });
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async (_url, init) => answer(init!.signal!),
+  });
+  let expire = () => {};
+  const timeout = spyOn(AbortSignal, "timeout").mockImplementation(() => {
+    const controller = new AbortController();
+    expire = () => controller.abort(new DOMException("Timed out", "TimeoutError"));
+    return controller.signal;
+  });
+  const view = renderHook(() => useVpnStatus(), {
+    wrapper: ({ children }) => <BrainUiProvider root={root}>{children}</BrainUiProvider>,
+  });
+  const connection = () => {
+    const { vpnStatus, accountKey } = root.stores.connection.getState();
+    return [vpnStatus, accountKey, view.result.current.successfulProbeCount];
+  };
+  // Each of these is an explicit retry.
+  const retry = async (next: typeof answer) => {
+    answer = next;
+    root.recheckVpn();
+    await settle();
+  };
+  try {
+    await settle();
+    expect(connection()).toEqual(["connected", "odysseus-ithaca", 1]);
+
+    // The headers and part of the body arrive, then the native deadline passes.
+    await retry(
+      (signal) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(cut));
+              signal.addEventListener("abort", () => controller.error(signal.reason));
+            },
+          }),
+        ),
+    );
+    expect(connection()).toEqual(["connected", "odysseus-ithaca", 1]);
+    expire();
+    await settle();
+    expect(connection()).toEqual(["unreachable", "odysseus-ithaca", 1]);
+
+    for (const [index, body] of [cut, "", "<!doctype html>", "null"].entries()) {
+      await retry(() => new Response(body));
+      expect(connection(), JSON.stringify(body)).toEqual([
+        "unreachable",
+        "odysseus-ithaca",
+        1 + index,
+      ]);
+      await retry(() => Response.json({ vpn: true, accountKey: "odysseus-ithaca" }));
+      expect(connection()).toEqual(["connected", "odysseus-ithaca", 2 + index]);
+    }
+
+    // A complete answer that names nobody still says so.
+    await retry(() => Response.json({ vpn: true }));
+    expect(connection()).toEqual(["connected", null, 6]);
+    await retry(() => new Response(cut, { status: 403 }));
+    expect(connection()).toEqual(["forbidden", null, 6]);
+  } finally {
+    view.unmount();
     timeout.mockRestore();
     root.dispose();
   }

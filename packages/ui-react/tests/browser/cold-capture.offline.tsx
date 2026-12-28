@@ -27,6 +27,7 @@ for (const scenario of [
   "request-full",
   "discard-failure",
   "restore-race",
+  "probe-body",
 ] as const)
   test(`${scenario} local-capture boundary`, async () => {
     expect(

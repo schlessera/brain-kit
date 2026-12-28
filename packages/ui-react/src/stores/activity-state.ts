@@ -59,6 +59,30 @@ export function createActivityStore(env: StoreEnvironment) {
   let generation = 0;
   /** The inbox could not be read last time: a failure is said once per outage, not on every poll (#5264). */
   let inboxFailing = false;
+  /** Inbox reads begun, and the newest whose answer counts: an answer to an
+   *  earlier one is stale. */
+  let inboxReads = 0;
+  let inboxSettled = 0;
+  let acknowledging = 0;
+  let inboxOverdue = false;
+  /** A read that overlaps an acknowledgement may bring its item back, so none
+   *  counts. One read follows instead, or after a failure (#5264), when the
+   *  removal may not hold. */
+  async function acknowledge(what: string, send: () => Promise<unknown>) {
+    acknowledging++;
+    try {
+      await send();
+    } catch (error) {
+      console.warn(`[activity] Acknowledging ${what} failed:`, error);
+      inboxOverdue = true;
+    }
+    acknowledging--;
+    if (inboxSettled < inboxReads) inboxOverdue = true;
+    inboxSettled = inboxReads;
+    if (acknowledging || !inboxOverdue) return;
+    inboxOverdue = false;
+    if (!disposed) void store.getState().loadInbox();
+  }
   const store = createStore<ActivityState>((set, get) => ({
     supported: false,
     lifecycles: {},
@@ -74,11 +98,16 @@ export function createActivityStore(env: StoreEnvironment) {
 
     loadInbox: async () => {
       const epoch = generation;
+      const read = ++inboxReads;
+      const stale = () => read <= inboxSettled || acknowledging > 0;
       try {
         const { intents } = await api.activityInbox();
+        if (stale()) return;
+        inboxSettled = read;
         inboxFailing = false;
         if (!disposed && epoch === generation) set({ inbox: intents });
       } catch (error) {
+        if (stale()) return;
         // Badge absence over a crash — the inbox is reachable from Activity.
         if (!inboxFailing) console.warn("[activity] Reading the inbox failed:", error);
         inboxFailing = true;
@@ -87,27 +116,15 @@ export function createActivityStore(env: StoreEnvironment) {
 
     acknowledgeIntent: async (id) => {
       // A job item names the version it was read at (#5699): one raised again
-      // since stays, and the read below brings it back.
+      // since stays, and the next read brings it back.
       const version = get().inbox.find((i) => i.id === id)?.version;
       set((s) => ({ inbox: s.inbox.filter((i) => i.id !== id) }));
-      try {
-        await api.activityInboxAck(id, version);
-      } catch (error) {
-        // The removal may not hold (#5264): say so, and read the inbox again now, not at the next poll.
-        console.warn("[activity] Acknowledging an inbox item failed:", error);
-        void get().loadInbox();
-      }
+      await acknowledge("an inbox item", () => api.activityInboxAck(id, version));
     },
 
     acknowledgeAllIntents: async () => {
       set({ inbox: [] });
-      try {
-        await api.activityInboxAckAll();
-      } catch (error) {
-        // As for one item (#5264).
-        console.warn("[activity] Acknowledging the inbox failed:", error);
-        void get().loadInbox();
-      }
+      await acknowledge("the inbox", () => api.activityInboxAckAll());
     },
 
     setSupported: (supported) => {

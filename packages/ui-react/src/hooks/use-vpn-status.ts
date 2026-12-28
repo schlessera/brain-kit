@@ -22,7 +22,9 @@ async function fetchVpnStatus(root: BrainUiRoot): Promise<VpnReading> {
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
 
-    if (status >= 200 && status < 300)
+    // A 2xx whose body timed out, broke off or is not a JSON object proves
+    // neither a working connection nor whose account it is.
+    if (status >= 200 && status < 300 && accountKey !== undefined)
       return { status: "connected", accountKey: validAccountKey(accountKey) };
     if (status === 401) return { status: "unauthorized" };
     if (status === 403) return { status: "forbidden" };

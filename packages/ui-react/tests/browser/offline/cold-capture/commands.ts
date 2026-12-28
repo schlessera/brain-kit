@@ -34,7 +34,8 @@ interface Cell {
     | "initial-continue"
     | "request-full"
     | "discard-failure"
-    | "restore-race";
+    | "restore-race"
+    | "probe-body";
   width: number;
   theme: "dark" | "light";
   pointer: "fine" | "coarse";
@@ -123,6 +124,8 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
   const files = await bundles();
   let online = true;
   let version = 1;
+  /** How the host answers a probe: in full, or after its headers and part of its body. */
+  let probe: "whole" | "stalled" | "broken" | "truncated" | "anonymous" = "whole";
   const updating = cell.scenario.startsWith("update");
   const server: Server = createServer((req, res) => {
     const path = new URL(req.url!, "http://localhost").pathname;
@@ -132,7 +135,11 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
     }
     if (path === "/api/vpn-check") {
       res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify({ accountKey: "odysseus-ithaca" }));
+      const cut = '{"vpn":true,"accountKey":"odys';
+      if (probe === "whole") res.end(JSON.stringify({ accountKey: "odysseus-ithaca" }));
+      else if (probe === "anonymous") res.end(JSON.stringify({ vpn: true }));
+      else if (probe === "truncated") res.end(cut);
+      else res.write(cut, () => probe === "broken" && res.destroy());
       return;
     }
     if (path === "/api/files/content") {
@@ -389,6 +396,38 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
       image.complete && image.width === 1,
       "a real authenticated API image decoded through the controlled worker",
     );
+    if (cell.scenario === "probe-body") {
+      const connection = () => action(page, "connection");
+      const known = "odysseus-ithaca";
+      assert.deepEqual(await connection(), ["connected", known]);
+      const recheck = async (next: typeof probe, status: string, key: string | null) => {
+        probe = next;
+        // An explicit retry: the browser may report no network here, which only
+        // pauses automatic checks.
+        await action(page, "recheck");
+        await page
+          .waitForFunction(
+            ([status, key]) =>
+              JSON.stringify(
+                (
+                  globalThis as unknown as { __offlineScene: { connection(): unknown } }
+                ).__offlineScene.connection(),
+              ) === JSON.stringify([status, key]),
+            [status, key] as const,
+            { timeout: 15_000 },
+          )
+          .catch(async () =>
+            assert.fail(`${next} probe: expected ${status}, got ${await connection()}`),
+          );
+      };
+      // The stalled answer runs into the app's own five-second native deadline.
+      for (const failure of ["stalled", "broken", "truncated"] as const) {
+        await recheck(failure, "unreachable", known);
+        await recheck("whole", "connected", known);
+      }
+      await recheck("anonymous", "connected", null);
+      return "incomplete probe bodies passed";
+    }
     await noApiCaches(page);
     assert(
       apiRequests.includes("/api/sessions") && apiRequests.includes("/api/files/content"),
