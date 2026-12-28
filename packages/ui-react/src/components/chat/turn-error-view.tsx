@@ -1,3 +1,4 @@
+import { visibleTimeout } from "../../lib/visible-timeout.js";
 import { useEffect, useState, type ComponentType } from "react";
 import { TurnErrorCard } from "@schlessera/brain-ui-kit";
 import {
@@ -32,15 +33,15 @@ function useResetCountdown(resetsAt: number | undefined) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (resetsAt === undefined) return;
-    let timer: ReturnType<typeof setTimeout>;
+    let stopTimer: (() => void) | undefined;
     const tick = () => {
       const current = Date.now();
       setNow(current);
       const remaining = resetsAt - current;
-      if (remaining > 0) timer = setTimeout(tick, Math.min(1000, remaining));
+      if (remaining > 0) stopTimer = visibleTimeout(tick, Math.min(1000, remaining));
     };
     tick();
-    return () => clearTimeout(timer);
+    return () => stopTimer?.();
   }, [resetsAt]);
   return { remaining: resetsAt === undefined ? 0 : Math.max(0, resetsAt - now), now };
 }

@@ -9,7 +9,7 @@
  * packed tarball and resolves through the export.
  */
 
-import { BRAND_ICON_GROUND } from "./tokens.js";
+import { BRAND_ICON_GROUND, LIGHT_TOKENS, TOKENS } from "./tokens.js";
 
 /** The prefix every brand file resolves under. */
 export const BRAND_ASSET_SPECIFIER = "@schlessera/brain-ui-kit/brand/";
@@ -39,7 +39,8 @@ export type BrandMaster = (typeof BRAND_MASTERS)[number];
 
 /**
  * The raster brand files, for clients that need one: a 16/32/48px
- * `favicon.ico`, an opaque 180px `apple-touch-icon.png` and the web app
+ * `favicon.ico`, an opaque 180px `apple-touch-icon.png`, a transparent 96px
+ * notification badge and the web app
  * manifest icons, rendered from the masters by `tools/brand/generate.ts`
  * (`bun run brand:generate`), and the 1200x630 `social-card.png` for Open
  * Graph and repository previews, with `social-card@2x.png` (2400x1260) where
@@ -51,6 +52,7 @@ export type BrandMaster = (typeof BRAND_MASTERS)[number];
 export const BRAND_RASTERS = [
   "favicon.ico",
   "apple-touch-icon.png",
+  "badge-96.png",
   "icon-192.png",
   "icon-512.png",
   "icon-maskable-512.png",
@@ -84,6 +86,18 @@ export const WEB_APP_MANIFEST_ICONS: readonly WebAppManifestIcon[] = [
 export const WEB_APP_COLORS = {
   theme_color: BRAND_ICON_GROUND,
   background_color: BRAND_ICON_GROUND,
+} as const;
+
+/** Page theme colours match the canvas in each effective colour scheme. */
+export const THEME_COLORS = {
+  light: LIGHT_TOKENS["color-canvas"],
+  dark: TOKENS["color-canvas"],
+} as const;
+
+/** The initial page theme matches the default dark preference. */
+export const HTML_THEME_COLOR_META = {
+  name: "theme-color",
+  content: THEME_COLORS.dark,
 } as const;
 
 /** One `<link>` a host page declares for its tab and home-screen icons. */

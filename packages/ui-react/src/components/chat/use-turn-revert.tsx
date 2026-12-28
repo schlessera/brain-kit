@@ -1,3 +1,4 @@
+import { visibleInterval } from "../../lib/visible-interval.js";
 import { Button, Overlay } from "@schlessera/brain-ui-kit";
 import type {
   TurnRevertPlan,
@@ -140,28 +141,32 @@ export function useTurnRevert(
       ownKey = key;
     // One read at a time (#5264): a slow answer is waited for, never overtaken by the next tick's.
     let reading = false;
-    const timer = setInterval(() => {
-      if (reading) return;
-      reading = true;
-      root.api
-        .turnRevertReceipt(sessionId, receiptTurnId, receiptId, controller.signal)
-        .then((value) => {
-          if (!controller.signal.aborted) accept(value, ownKey);
-        })
-        .catch(() => {
-          if (
-            !controller.signal.aborted &&
-            identity.current === ownKey &&
-            latestReceipt.current?.id === receiptId
-          )
-            setReceipt((previous) => (previous ? { ...previous, state: "unknown" } : null));
-        })
-        .finally(() => {
-          reading = false;
-        });
-    }, 500);
+    const stopTimer = visibleInterval(
+      () => {
+        if (reading) return;
+        reading = true;
+        root.api
+          .turnRevertReceipt(sessionId, receiptTurnId, receiptId, controller.signal)
+          .then((value) => {
+            if (!controller.signal.aborted) accept(value, ownKey);
+          })
+          .catch(() => {
+            if (
+              !controller.signal.aborted &&
+              identity.current === ownKey &&
+              latestReceipt.current?.id === receiptId
+            )
+              setReceipt((previous) => (previous ? { ...previous, state: "unknown" } : null));
+          })
+          .finally(() => {
+            reading = false;
+          });
+      },
+      500,
+      true,
+    );
     return () => {
-      clearInterval(timer);
+      stopTimer();
       controller.abort();
     };
   }, [root, key, sessionId, receiptId, receiptTurnId, receiptState]);

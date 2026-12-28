@@ -6,10 +6,22 @@
 // from `render()`, never `screen` (tests/render/dom.ts says why).
 import { registerDom, unregisterDom } from "./dom.js";
 
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { act, cleanup, render } from "@testing-library/react";
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
 
+import { BrainUiProvider } from "../../src/root-context.js";
+import { createBrainUiRoot } from "../../src/root.js";
+import { handleSocketClose } from "../../src/ws-client/account.js";
+import { useGoogleUndo } from "../../src/lib/google-undo.js";
+import { DigestCardGate } from "../../src/components/activity/digest-card-gate.js";
+import { useVpnStatus } from "../../src/hooks/use-vpn-status.js";
+import { useStorageGuidance } from "../../src/components/settings/storage/use-storage-guidance.js";
+import { TurnStatus } from "../../src/components/chat/turn-status.js";
+import { RunLanes } from "../../src/components/activity/run-lanes.js";
+import type { ChatMessage } from "../../src/stores/chat-store.js";
+import type { ActivityIntent, ActivitySpan } from "@schlessera/brain-ui-sdk/protocol";
 import { useNow } from "../../src/hooks/use-now.js";
+import { visibleTimeout } from "../../src/lib/visible-timeout.js";
 
 beforeAll(registerDom);
 afterAll(unregisterDom);
@@ -17,11 +29,14 @@ afterAll(unregisterDom);
 const saved = (["setTimeout", "clearTimeout", "setInterval", "clearInterval"] as const).map(
   (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)!] as const,
 );
+const savedMonotonic = Object.getOwnPropertyDescriptor(performance, "now");
 const savedNow = Object.getOwnPropertyDescriptor(Date, "now")!;
 afterEach(() => {
   cleanup();
   for (const [key, descriptor] of saved) Object.defineProperty(globalThis, key, descriptor);
   Object.defineProperty(Date, "now", savedNow);
+  if (savedMonotonic) Object.defineProperty(performance, "now", savedMonotonic);
+  else Reflect.deleteProperty(performance, "now");
 });
 
 // A whole multiple of every cadence used here: beats fall on each cadence's multiples.
@@ -60,6 +75,7 @@ function controlledClock() {
     },
   });
   Object.defineProperty(Date, "now", { ...savedNow, value: () => now + wall });
+  Object.defineProperty(performance, "now", { configurable: true, value: () => now });
   const fireDue = () => {
     for (;;) {
       const due = [...timers.entries()]
@@ -68,7 +84,9 @@ function controlledClock() {
       if (!due) return;
       if (due[1].every) due[1].at += due[1].every;
       else timers.delete(due[0]);
-      act(() => due[1].run());
+      act(() => {
+        due[1].run();
+      });
     }
   };
   return {
@@ -259,4 +277,545 @@ test("a coarser row that mounts between a backward step and the next wake-up nev
     -599_000,
   );
   expect(clock.pending(), "still one shared timer").toBe(1);
+});
+
+function pageState() {
+  const saved = [
+    [document, "visibilityState"],
+    [navigator, "onLine"],
+  ] as const;
+  const restore = saved.map(([target, key]) => {
+    const descriptor = Object.getOwnPropertyDescriptor(target, key);
+    return () =>
+      descriptor
+        ? Object.defineProperty(target, key, descriptor)
+        : Reflect.deleteProperty(target, key);
+  });
+  return {
+    visible(value: boolean) {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: value ? "visible" : "hidden",
+      });
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    },
+    online(value: boolean) {
+      Object.defineProperty(navigator, "onLine", { configurable: true, value });
+      act(() => {
+        window.dispatchEvent(new Event(value ? "online" : "offline"));
+      });
+    },
+    restore() {
+      for (const reset of restore) reset();
+    },
+  };
+}
+
+test("hidden clocks stop and both elapsed labels resume with their own cadence", () => {
+  const root = createBrainUiRoot({ storage: null });
+  const page = pageState();
+  const clock = controlledClock();
+  const view = render(
+    <BrainUiProvider root={root}>
+      <Label every={30_000} name="row" />
+      <Label every={1000} name="label" />
+      <TurnStatus message={{ id: "ithaca", timestamp: START } as ChatMessage} mode="thinking" />
+      <RunLanes
+        liveRun
+        spans={[
+          {
+            spanId: "oars",
+            name: "oars",
+            parentSpanId: "ithaca",
+            startedAt: START,
+          } as ActivitySpan,
+        ]}
+      />
+    </BrainUiProvider>,
+  );
+  try {
+    clock.advance(1000);
+    expect(view.getByText("1s")).toBeTruthy();
+    expect(view.container.querySelector("[data-lane-record]")?.textContent).toContain("1.0s");
+    page.visible(false);
+    expect(clock.pending()).toBe(0);
+    clock.advance(40000);
+    expect(read(view.container, "label")).toBe(1000);
+    page.visible(true);
+    expect(read(view.container, "row")).toBe(41000);
+    expect(read(view.container, "label")).toBe(41000);
+    clock.advance(1000);
+    expect(view.getByText("42s")).toBeTruthy();
+    expect(view.container.querySelector("[data-lane-record]")?.textContent).toContain("42.0s");
+    expect(read(view.container, "row")).toBe(41000);
+    expect(clock.pending()).toBe(1);
+    view.unmount();
+    expect(clock.pending()).toBe(0);
+  } finally {
+    page.restore();
+    root.dispose();
+  }
+});
+
+test("inbox pauses on hide or freeze and refreshes on return until disposal", async () => {
+  let reads = 0;
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async () => {
+      reads++;
+      return Response.json({ intents: [] });
+    },
+  });
+  const page = pageState();
+  const clock = controlledClock();
+  try {
+    root.stores.activity.getState().setSupported(true);
+    expect(reads).toBe(1);
+    page.visible(false);
+    clock.advance(60000);
+    expect(reads).toBe(1);
+    page.visible(true);
+    expect(reads).toBe(2);
+    clock.advance(60000);
+    expect(reads).toBe(3);
+    document.dispatchEvent(new Event("freeze"));
+    clock.advance(60000);
+    expect(reads).toBe(3);
+    document.dispatchEvent(new Event("resume"));
+    expect(reads).toBe(4);
+    window.dispatchEvent(new Event("pageshow"));
+    expect(reads).toBe(5);
+    await settle();
+    root.dispose();
+    page.visible(true);
+    window.dispatchEvent(new Event("pageshow"));
+    expect(clock.pending()).toBe(0);
+    expect(reads).toBe(5);
+  } finally {
+    page.restore();
+    root.dispose();
+  }
+});
+
+test("only the newest inbox read counts, and an acknowledged item never comes back", async () => {
+  const intent = (id: number) => ({ id, title: "Course " + id }) as ActivityIntent;
+  const reads: PromiseWithResolvers<Response>[] = [];
+  const acks: PromiseWithResolvers<Response>[] = [];
+  const root = createBrainUiRoot({
+    storage: null,
+    request: (_url, init) => {
+      const reply = Promise.withResolvers<Response>();
+      (init?.method === "POST" ? acks : reads).push(reply);
+      return reply.promise;
+    },
+  });
+  const page = pageState();
+  const warnings = spyOn(console, "warn").mockImplementation(() => {});
+  const answer = async (at: number, ...ids: number[]) => {
+    reads[at]!.resolve(Response.json({ intents: ids.map(intent) }));
+    await settle();
+  };
+  const activity = root.stores.activity;
+  const badge = () => activity.getState().inbox.map(({ id }) => id);
+  try {
+    activity.getState().setSupported(true);
+    page.visible(false);
+    page.visible(true);
+    expect(reads).toHaveLength(2);
+    await answer(1, 1);
+    await answer(0);
+    expect(badge(), "the read from before the hide is stale").toEqual([1]);
+
+    // A late failure is as stale as a late answer, and an older answer still
+    // counts when every newer read has failed.
+    page.visible(true);
+    page.visible(true);
+    page.visible(true);
+    await answer(3, 1, 2);
+    reads[2]!.reject(new Error("offline"));
+    await settle();
+    expect(warnings).not.toHaveBeenCalled();
+    reads[4]!.reject(new Error("offline"));
+    await settle();
+    expect(warnings).toHaveBeenCalledTimes(1);
+    expect(badge()).toEqual([1, 2]);
+
+    page.visible(true);
+    page.visible(true);
+    reads[6]!.reject(new Error("offline"));
+    await answer(5, 1, 2, 3);
+    expect(badge()).toEqual([1, 2, 3]);
+
+    // One read overlaps the acknowledgement. Its item is gone, and a fresh
+    // read then finds what that overtaken one would have shown.
+    page.visible(true);
+    const acknowledged = activity.getState().acknowledgeIntent(1);
+    await answer(7, 1, 2, 3, 4);
+    expect(badge()).toEqual([2, 3]);
+    page.visible(true);
+    acks[0]!.resolve(Response.json({ ok: true }));
+    await acknowledged;
+    await answer(8, 1, 2, 3, 4);
+    expect(badge()).toEqual([2, 3]);
+    await answer(9, 2, 3, 4);
+    expect(badge()).toEqual([2, 3, 4]);
+
+    page.visible(true);
+    const cleared = activity.getState().acknowledgeAllIntents();
+    await answer(10, 2, 3, 4);
+    expect(badge()).toEqual([]);
+    acks[1]!.resolve(Response.json({ ok: true }));
+    await cleared;
+    await answer(11, 5, 6);
+    expect(badge()).toEqual([5, 6]);
+
+    // Two at once share the read that follows the last of them.
+    const first = activity.getState().acknowledgeIntent(5);
+    const second = activity.getState().acknowledgeIntent(6);
+    acks[2]!.reject(new Error("offline"));
+    await first;
+    expect(reads).toHaveLength(12);
+    acks[3]!.resolve(Response.json({ ok: true }));
+    await second;
+    await answer(12, 5);
+    expect(badge()).toEqual([5]);
+    expect(reads).toHaveLength(13);
+  } finally {
+    warnings.mockRestore();
+    page.restore();
+    root.dispose();
+  }
+});
+
+const settle = () => act(() => new Promise<void>((resolve) => setImmediate(resolve)));
+
+test("reachability skips hidden and offline polls, with one immediate probe on return", async () => {
+  let reads = 0;
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async () => {
+      reads++;
+      return Response.json({});
+    },
+  });
+  const page = pageState();
+  const clock = controlledClock();
+  const view = render(
+    <BrainUiProvider root={root}>
+      <Probe />
+    </BrainUiProvider>,
+  );
+  function Probe() {
+    useVpnStatus();
+    return null;
+  }
+  try {
+    page.visible(false);
+    await settle();
+    clock.advance(30000);
+    expect(reads).toBe(1);
+    page.visible(true);
+    await settle();
+    expect(reads).toBe(2);
+    page.online(false);
+    clock.advance(30000);
+    expect(reads).toBe(2);
+    page.online(true);
+    await settle();
+    expect(reads).toBe(3);
+    clock.advance(15000);
+    await settle();
+    expect(reads).toBe(4);
+    view.unmount();
+    page.online(true);
+    expect(reads).toBe(4);
+    expect(clock.pending()).toBe(0);
+  } finally {
+    page.restore();
+    root.dispose();
+  }
+});
+
+test("native deadlines still fail reachability and guidance, and disposal aborts a pending read", async () => {
+  const signals: AbortSignal[] = [];
+  const root = createBrainUiRoot({
+    storage: null,
+    request: (_url, init) =>
+      new Promise<Response>((_, reject) => {
+        const signal = init!.signal!;
+        signals.push(signal);
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+  });
+  const deadlines = new Map<number, AbortController>();
+  const timeout = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const controller = new AbortController();
+    deadlines.set(ms, controller);
+    return controller.signal;
+  });
+  root.stores.connection.setState({ vpnStatus: "connected" });
+  const view = renderHook(
+    () => {
+      useVpnStatus();
+      return useStorageGuidance(root);
+    },
+    { wrapper: ({ children }) => <BrainUiProvider root={root}>{children}</BrainUiProvider> },
+  );
+  try {
+    expect([...deadlines.keys()].sort((a, b) => a - b)).toEqual([5000, 10000]);
+    for (const controller of deadlines.values()) controller.abort();
+    await settle();
+    expect(root.stores.connection.getState().vpnStatus).toBe("unreachable");
+    expect(view.result.current.error).toBe("unavailable");
+    act(() => {
+      void view.result.current.refresh();
+    });
+    expect(signals.at(-1)?.aborted).toBe(false);
+    view.unmount();
+    expect(signals.at(-1)?.aborted).toBe(true);
+  } finally {
+    timeout.mockRestore();
+    root.dispose();
+  }
+});
+
+test("a probe whose body never completes is no success and keeps the account", async () => {
+  const cut = '{"vpn":true,"accountKey":"odys';
+  let answer: (signal: AbortSignal) => Response = () =>
+    Response.json({ vpn: true, accountKey: "odysseus-ithaca" });
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async (_url, init) => answer(init!.signal!),
+  });
+  let expire = () => {};
+  const timeout = spyOn(AbortSignal, "timeout").mockImplementation(() => {
+    const controller = new AbortController();
+    expire = () => controller.abort(new DOMException("Timed out", "TimeoutError"));
+    return controller.signal;
+  });
+  const view = renderHook(() => useVpnStatus(), {
+    wrapper: ({ children }) => <BrainUiProvider root={root}>{children}</BrainUiProvider>,
+  });
+  const connection = () => {
+    const { vpnStatus, accountKey } = root.stores.connection.getState();
+    return [vpnStatus, accountKey, view.result.current.successfulProbeCount];
+  };
+  // Each of these is an explicit retry.
+  const retry = async (next: typeof answer) => {
+    answer = next;
+    root.recheckVpn();
+    await settle();
+  };
+  try {
+    await settle();
+    expect(connection()).toEqual(["connected", "odysseus-ithaca", 1]);
+
+    // The headers and part of the body arrive, then the native deadline passes.
+    await retry(
+      (signal) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(cut));
+              signal.addEventListener("abort", () => controller.error(signal.reason));
+            },
+          }),
+        ),
+    );
+    expect(connection()).toEqual(["connected", "odysseus-ithaca", 1]);
+    expire();
+    await settle();
+    expect(connection()).toEqual(["unreachable", "odysseus-ithaca", 1]);
+
+    for (const [index, body] of [cut, "", "<!doctype html>", "null"].entries()) {
+      await retry(() => new Response(body));
+      expect(connection(), JSON.stringify(body)).toEqual([
+        "unreachable",
+        "odysseus-ithaca",
+        1 + index,
+      ]);
+      await retry(() => Response.json({ vpn: true, accountKey: "odysseus-ithaca" }));
+      expect(connection()).toEqual(["connected", "odysseus-ithaca", 2 + index]);
+    }
+
+    // A complete answer that names nobody still says so.
+    await retry(() => Response.json({ vpn: true }));
+    expect(connection()).toEqual(["connected", null, 6]);
+    await retry(() => new Response(cut, { status: 403 }));
+    expect(connection()).toEqual(["forbidden", null, 6]);
+  } finally {
+    view.unmount();
+    timeout.mockRestore();
+    root.dispose();
+  }
+});
+
+test("chained polls pause without replaying missed attempts or shortening a backoff", () => {
+  const page = pageState();
+  const clock = controlledClock();
+  let calls = 0;
+  let stop = () => {};
+  const poll = () => {
+    calls++;
+    stop = visibleTimeout(poll, 500);
+  };
+  try {
+    page.visible(false);
+    stop = visibleTimeout(poll, 500);
+    expect(clock.pending()).toBe(0);
+    clock.advance(100);
+    clock.stepWall(60_000);
+    page.visible(true);
+    clock.advance(399);
+    expect(calls).toBe(0);
+    clock.advance(1);
+    expect(calls).toBe(1);
+    page.visible(false);
+    expect(clock.pending()).toBe(0);
+    clock.advance(60_000);
+    page.visible(true);
+    clock.advance(0);
+    expect(calls).toBe(2);
+    page.visible(false);
+    stop();
+    page.visible(true);
+    expect(clock.pending()).toBe(0);
+  } finally {
+    stop();
+    page.restore();
+  }
+});
+
+test("failed handshakes pause automatic probes while explicit retries still work", async () => {
+  let reads = 0;
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async (url) => {
+      if (String(url).endsWith("/api/vpn-check")) reads++;
+      return Response.json({ accountKey: "odysseus-ithaca" });
+    },
+  });
+  const page = pageState();
+  const clock = controlledClock();
+  const view = renderHook(() => useVpnStatus(), {
+    wrapper: ({ children }) => <BrainUiProvider root={root}>{children}</BrainUiProvider>,
+  });
+  const refused = async () => {
+    handleSocketClose(root, { opened: false, code: 1006, reason: "" }, { revoked() {} });
+    await settle();
+  };
+  try {
+    await settle();
+    page.visible(false);
+    for (let i = 0; i < 5; i++) await refused();
+    expect(reads).toBe(1);
+    expect(root.stores.connection.getState().vpnStatus).toBe("connected");
+    page.online(false);
+    page.visible(true);
+    await refused();
+    expect(reads).toBe(1);
+    expect(root.stores.connection.getState()).toMatchObject({
+      vpnStatus: "unreachable",
+      accountKey: "odysseus-ithaca",
+    });
+    root.recheckVpn();
+    await settle();
+    expect(reads).toBe(2);
+    expect(root.stores.connection.getState().vpnStatus).toBe("connected");
+    for (const status of ["unauthorized", "forbidden"] as const) {
+      root.stores.connection.getState().setVpnStatus(status);
+      await refused();
+      expect(root.stores.connection.getState().vpnStatus).toBe(status);
+    }
+    expect(clock.pending()).toBe(0);
+    page.online(true);
+    await settle();
+    expect(reads).toBe(3);
+    await refused();
+    expect(reads).toBe(4);
+  } finally {
+    view.unmount();
+    page.restore();
+    root.dispose();
+  }
+});
+
+test("a failed undo listing resumes one overdue read and retains its backoff", async () => {
+  let reads = 0;
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async () => {
+      reads++;
+      return new Response(null, { status: 503 });
+    },
+  });
+  const page = pageState();
+  const clock = controlledClock();
+  const view = renderHook(() => useGoogleUndo("odysseus-ithaca", true), {
+    wrapper: ({ children }) => <BrainUiProvider root={root}>{children}</BrainUiProvider>,
+  });
+  try {
+    await settle();
+    expect(reads).toBe(1);
+    page.visible(false);
+    clock.advance(60_000);
+    await settle();
+    expect(reads).toBe(1);
+    expect(clock.pending()).toBe(0);
+    page.visible(true);
+    clock.advance(0);
+    await settle();
+    expect(reads).toBe(2);
+    clock.advance(1_999);
+    expect(reads).toBe(2);
+    clock.advance(1);
+    await settle();
+    expect(reads).toBe(3);
+    view.unmount();
+    expect(clock.pending()).toBe(0);
+  } finally {
+    view.unmount();
+    page.restore();
+    root.dispose();
+  }
+});
+
+test("digest slots missed while hidden produce one read on return", async () => {
+  let reads = 0;
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async () => {
+      reads++;
+      return Response.json({ digest: null, dismissedAt: 0 });
+    },
+  });
+  const page = pageState();
+  const clock = controlledClock();
+  const view = render(
+    <BrainUiProvider root={root}>
+      <DigestCardGate Body={() => null} />
+    </BrainUiProvider>,
+  );
+  try {
+    await settle();
+    expect(reads).toBe(1);
+    page.visible(false);
+    clock.advance(24 * 60 * 60 * 1000);
+    await settle();
+    expect(reads).toBe(1);
+    expect(clock.pending()).toBe(0);
+    page.visible(true);
+    clock.advance(0);
+    await settle();
+    expect(reads).toBe(2);
+    expect(clock.pending()).toBe(1);
+    view.unmount();
+    expect(clock.pending()).toBe(0);
+  } finally {
+    view.unmount();
+    page.restore();
+    root.dispose();
+  }
 });
