@@ -1,5 +1,6 @@
 /// <reference types="@vitest/browser-playwright" />
 import { expect, test, vi } from "vitest";
+import { watchdogMs } from "../../../../scripts/test-deadlines.ts";
 import type { PartitionId } from "../../src/lib/local-partitions.js";
 import { createRecordingStore, type RecordingRecovery } from "../../src/lib/recordings.js";
 import { startLocalCapture } from "../../src/voice/local-capture.js";
@@ -230,31 +231,50 @@ test("auth stop accepts at most the in-flight chunk and holds updates until fina
   expect(updateHeld(c.root)).toBe(false);
 });
 
-test("page termination at 5.5 seconds recovers committed playable audio with no microphone restart", async (ctx) => {
-  const scene = await openScene(sceneUrl);
-  ctx.onTestFinished(() => scene.close());
-  await scene.call("start");
-  await expect
-    .poll(async () => (await scene.call<{ elapsed: number }>("boundary")).elapsed, {
-      timeout: 8000,
-    })
-    .toBeGreaterThan(5500);
-  const before = await scene.call<{ committed: number }>("boundary");
-  expect(before.committed).toBeGreaterThan(0);
-  await scene.terminate();
-  expect(await scene.call("micCalls")).toBe(0);
-  const recovered = await scene.call<RecordingRecovery>("recover");
-  expect(recovered.recordings).toHaveLength(1);
-  expect(recovered.recordings[0]).toMatchObject({
-    state: "interrupted",
-    savedThroughMs: before.committed,
-  });
-  const duration = await scene.call<number>("playback", recovered.recordings[0]!.id);
-  expect(duration).toBeGreaterThan(0);
-  expect(Math.abs(duration * 1000 - before.committed)).toBeLessThan(100);
-  await scene.reload();
-  expect(await scene.call("micCalls")).toBe(0);
-});
+// Under load the first page alone took 9 s. The watchdog must also cover
+// the real recording interval, renderer replacement, decode and reload (#6688).
+test(
+  "page termination at 5.5 seconds recovers committed playable audio with no microphone restart",
+  async (ctx) => {
+    let phase = "opening the recording page";
+    ctx.signal.addEventListener(
+      "abort",
+      () => console.error(`Recording recovery stopped while ${phase}`),
+      { once: true },
+    );
+    const scene = await openScene(sceneUrl);
+    ctx.onTestFinished(() => scene.close());
+    phase = "starting the microphone";
+    await scene.call("start");
+    phase = "waiting for committed audio";
+    await expect
+      .poll(async () => (await scene.call<{ elapsed: number }>("boundary")).elapsed, {
+        timeout: 8000,
+      })
+      .toBeGreaterThan(5500);
+    const before = await scene.call<{ committed: number }>("boundary");
+    expect(before.committed).toBeGreaterThan(0);
+    phase = "replacing the terminated page";
+    await scene.terminate();
+    phase = "recovering committed audio";
+    expect(await scene.call("micCalls")).toBe(0);
+    const recovered = await scene.call<RecordingRecovery>("recover");
+    expect(recovered.recordings).toHaveLength(1);
+    expect(recovered.recordings[0]).toMatchObject({
+      state: "interrupted",
+      savedThroughMs: before.committed,
+    });
+    phase = "decoding the recovered audio";
+    const duration = await scene.call<number>("playback", recovered.recordings[0]!.id);
+    expect(duration).toBeGreaterThan(0);
+    expect(Math.abs(duration * 1000 - before.committed)).toBeLessThan(100);
+    phase = "reloading the recovered page";
+    await scene.reload();
+    phase = "checking for a microphone restart";
+    expect(await scene.call("micCalls")).toBe(0);
+  },
+  watchdogMs(45_000),
+);
 
 test("a second real tab cannot open the microphone while another tab records", async (ctx) => {
   const scene = await openScene(sceneUrl);
