@@ -1819,3 +1819,25 @@ test("an explicit one-way or round trip is reported and filtered, anything else 
     );
   }
 });
+
+test("human output spells out control characters from the source, JSON keeps them", async () => {
+  const { run, replies } = setup();
+  const name = "Walk\u001b[2J\u009b2J\nOutdooractive\r\u0007";
+  replies[route(1)] = {
+    body: ld({
+      "@type": "SportsActivityLocation",
+      name: name + "end",
+      amenityFeature: [{ name: "difficulty", value: "ea\tsy\u007f!" }],
+    }),
+  };
+  const human = await run("Ithaca", "--human");
+  expect(human.code, human.stderr).toBe(0);
+  expect(human.stdout.split("\n")).toContain(
+    `Walk\\x1b[2J\\x9b2J\\x0aOutdooractive\\x0d\\x07end · ea\\x09sy\\x7f! · ${route(1)}`,
+  );
+  const json = await run("Ithaca");
+  expect(json.discovery.candidates[0]).toMatchObject({
+    name: name + "end",
+    difficulty: "ea\tsy\u007f!",
+  });
+});

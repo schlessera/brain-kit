@@ -436,7 +436,8 @@ verified match left continues with its routes, several are `ambiguous`, both wit
 `partial` set. If none is left, including a region chosen with `--region-id`, the
 result is `partial` with no regions or candidates. Without geocoding, an
 unavailable sole match stays in `regions` with no candidates.
-The human output also marks incomplete region lists.
+The human output also marks incomplete region lists and shows control characters
+from the source as `\xHH` escapes. JSON output keeps them.
 See the [JSON contract](../../docs/integration-contract/cli.md).
 
 Discovery stops before any catalogue or geocoder request when robots.txt is

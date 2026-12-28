@@ -364,6 +364,15 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
   return finish();
 }
 
+// Names and difficulties come from the source. In the one-line human output a
+// control character could drive the terminal or forge a line. JSON output keeps the text.
+function printable(text: string) {
+  return text.replace(
+    /[\u0000-\u001f\u007f-\u009f]/g,
+    (c) => "\\x" + c.charCodeAt(0).toString(16).padStart(2, "0"),
+  );
+}
+
 export async function runDiscovery(args: string[], ctx: CommandContext): Promise<number> {
   try {
     const discovery = await discover(options(args), ctx);
@@ -382,7 +391,7 @@ export async function runDiscovery(args: string[], ctx: CommandContext): Promise
           route.difficulty,
           route.shape,
         ].filter(Boolean);
-        console.log([route.name ?? "Unknown", ...facts, route.url].join(" · "));
+        console.log(printable([route.name ?? "Unknown", ...facts, route.url].join(" · ")));
       }
     }
     return 0;
