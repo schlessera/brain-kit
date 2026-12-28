@@ -1,4 +1,10 @@
-import { useEffect, useState, useSyncExternalStore, type ComponentType } from "react";
+import {
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ComponentType,
+  type SyntheticEvent,
+} from "react";
 import { Button, Overlay } from "@schlessera/brain-ui-kit";
 import { useUIStore } from "../../stores/ui-store.js";
 import { useBrainUiRoot } from "../../root-context.js";
@@ -43,14 +49,30 @@ export function createLazyDesktopPalette(
     );
     // Kept after the palette closes: the closing render still names the opener.
     const [held, setHeld] = useState<HeldPalette | null>(null);
+    const [waiting, setWaiting] = useState(false);
     const [prevOpen, setPrevOpen] = useState(false);
     if (prevOpen !== open) {
       setPrevOpen(open);
+      setWaiting(open && !loaded);
       if (open)
         setHeld(
-          loaded ? null : { query: "", opener: document.activeElement as HTMLElement | null },
+          loaded
+            ? null
+            : {
+                query: "",
+                selection: [0, 0],
+                opener: document.activeElement as HTMLElement | null,
+              },
         );
+    } else if (waiting && (loaded || loadFailed) && !openModal("[data-palette-held]")) {
+      setWaiting(false);
     }
+    // Still waiting: another dialog opened in the meantime. It stays on top (D54), and the
+    // palette gives way instead of opening over it.
+    const displaced = waiting && (loaded || loadFailed);
+    useEffect(() => {
+      if (displaced) root.stores.ui.getState().setPaletteOpen(false);
+    }, [displaced, root]);
     // Below 480 there is no palette. The shell clears a programmatic open
     // itself instead of leaving it to the deferred body, whose chunk may not
     // have loaded yet (or cannot load offline): until then the store would
@@ -86,7 +108,15 @@ export function createLazyDesktopPalette(
 
     if (!everOpened) return null;
     const closePalette = () => root.stores.ui.getState().setPaletteOpen(false);
-    const waiting = open && eligible && !loaded && !loadFailed;
+    const hold = (e: SyntheticEvent<HTMLInputElement>) => {
+      const { value: query, selectionStart, selectionEnd, selectionDirection } = e.currentTarget;
+      const selection: HeldPalette["selection"] = [
+        selectionStart,
+        selectionEnd,
+        selectionDirection ?? undefined,
+      ];
+      setHeld((current) => current && { ...current, query, selection });
+    };
     const errorBoundary = (
       <ErrorBoundary
         resetKeys={[open]}
@@ -106,7 +136,7 @@ export function createLazyDesktopPalette(
           };
           return (
             <Overlay
-              open
+              open={!waiting}
               variant="dialog"
               size="sm"
               title={
@@ -156,13 +186,13 @@ export function createLazyDesktopPalette(
           );
         }}
       >
-        <LazyDesktopPaletteBody open={open} held={held} />
+        <LazyDesktopPaletteBody open={open && !waiting} held={held} />
       </ErrorBoundary>
     );
     return (
       <>
         <Overlay
-          open={waiting}
+          open={waiting && eligible}
           variant="dialog"
           placement="top"
           size="lg"
@@ -177,10 +207,8 @@ export function createLazyDesktopPalette(
             autoComplete="off"
             aria-label="Search places, questions and commands"
             value={held?.query ?? ""}
-            onChange={(e) => {
-              const query = e.target.value;
-              setHeld((current) => current && { ...current, query });
-            }}
+            onChange={hold}
+            onSelect={hold}
           />
         </Overlay>
         {errorBoundary}

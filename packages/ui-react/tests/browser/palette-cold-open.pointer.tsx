@@ -16,6 +16,7 @@ import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { AppShell } from "../../src/components/layout/app-shell.js";
 import { createLazyDesktopPalette } from "../../src/components/layout/desktop-palette-lazy.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
+import { OneTimeAgentCredentialDialog } from "../../src/components/settings/one-time-agent-credential.js";
 import { keepChunkCold } from "./deferred-chunks.js";
 
 const paletteChunk = keepChunkCold("desktop-palette-body", { surface: ["[data-palette]"] });
@@ -159,7 +160,8 @@ test("keys pressed before the palette's chunk arrives belong to the palette", as
   await userEvent.keyboard(" today");
   expect(s.box.value, "the message box takes keys again").toBe(`${draft} today`);
 
-  await userEvent.keyboard(`${PALETTE_KEY}Graph{Enter}`);
+  // "ph" is selected when the chunk arrives.
+  await userEvent.keyboard(`${PALETTE_KEY}Graph{Enter}{Shift>}{ArrowLeft}{ArrowLeft}{/Shift}`);
   expect(chat()).toEqual({ open: true, focus: "elsewhere", draft: `${draft} today`, sent: [] });
   expect(
     await commands.destinationImportGate(ctx.task.id, "palette", "arrived"),
@@ -174,8 +176,8 @@ test("keys pressed before the palette's chunk arrives belong to the palette", as
     [...s.host.querySelectorAll('[data-palette] [role="option"]')].map((row) => row.textContent),
     "the results of that query",
   ).toEqual([expect.stringContaining("Graph")]);
-  await userEvent.keyboard("s");
-  expect(query(s)!.value, "typing goes on where it stopped").toBe("Graphs");
+  await userEvent.keyboard("ce");
+  expect(query(s)!.value, "typing goes on where it stopped").toBe("Grace");
   await userEvent.keyboard("{Escape}");
   await expect.poll(chat, { message: "the palette gives the message box back" }).toEqual({
     open: false,
@@ -225,3 +227,67 @@ test("a palette that cannot load gives the keyboard back with its error dialog",
   expect(s.box.value).toBe(`${draft} today`);
   expect(s.socket.chatMessages()).toEqual([]);
 });
+
+for (const outcome of ["loads", "fails to load"] as const)
+  test(`a dialog that opened meanwhile stays on top when the palette ${outcome}`, async (ctx) => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    ctx.onTestFinished(() => logged.mockRestore());
+    // Only after the first test, which needs this module not to have been loaded.
+    const { DesktopPaletteBody } =
+      await import("../../src/components/layout/desktop-palette-body.js");
+    let settle!: () => void;
+    const Palette = createLazyDesktopPalette(
+      () =>
+        new Promise((resolve, reject) => {
+          settle = () =>
+            outcome === "loads"
+              ? resolve({ default: DesktopPaletteBody })
+              : reject(new Error("Failed to fetch dynamically imported module"));
+        }),
+    );
+    const s = await mount(
+      ctx,
+      "Ask Calypso for sailcloth",
+      <>
+        <ChatPage />
+        <Palette />
+        <OneTimeAgentCredentialDialog />
+      </>,
+    );
+    await userEvent.keyboard(`${PALETTE_KEY}Graph`);
+    const principals = s.ui.stores.principal;
+    flushSync(() =>
+      principals.setState({
+        oneTimeCredential: {
+          id: "eumaeus",
+          label: "Eumaeus",
+          cookie: "odysseus-fixture-cookie",
+          expiresAt: Date.UTC(2026, 6, 19),
+        },
+      }),
+    );
+    const credential = s.host.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    const copy = document.activeElement;
+    expect(credential.contains(copy), "the credential has the focus").toBe(true);
+
+    settle();
+    await expect
+      .poll(() => s.ui.stores.ui.getState().paletteOpen, { message: "the palette gives way" })
+      .toBe(false);
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    expect([...s.host.querySelectorAll("dialog")], "no other dialog").toEqual([credential]);
+    expect(document.activeElement, "the credential keeps the focus").toBe(copy);
+
+    // The next ⌘K is an ordinary opening.
+    flushSync(() => principals.getState().acknowledgeAgentCredential());
+    await userEvent.click(s.box);
+    await userEvent.keyboard(PALETTE_KEY);
+    if (outcome === "loads") {
+      await expect.poll(() => query(s)?.value, { message: "a new opening" }).toBe("");
+      await userEvent.keyboard("{Escape}");
+      await expect.poll(() => document.activeElement === s.box).toBe(true);
+    } else {
+      expect(s.ui.stores.ui.getState().paletteOpen, "it can be tried again").toBe(true);
+      expect(document.activeElement).not.toBe(s.box);
+    }
+  });

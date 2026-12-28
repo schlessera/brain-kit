@@ -7,6 +7,7 @@ import {
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -24,6 +25,8 @@ import { useDesktopRoutes } from "./desktop-routes.js";
 export interface HeldPalette {
   /** The text typed in the meantime. */
   query: string;
+  /** Its caret or selection, as `setSelectionRange` takes it. */
+  selection: Parameters<HTMLInputElement["setSelectionRange"]>;
   /** What had the focus at the opening. */
   opener: HTMLElement | null;
 }
@@ -37,7 +40,7 @@ export function DesktopPaletteBody({
 }) {
   const setPaletteOpen = useUIStore((s) => s.setPaletteOpen);
   const root = useBrainUiRoot();
-  const [query, setQuery] = useState(open && held ? held.query : "");
+  const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
   const boxRef = useRef<HTMLDivElement>(null);
   const eligible = useMediaQuery("(min-width: 480px)");
@@ -73,16 +76,21 @@ export function DesktopPaletteBody({
   }
 
   // However it closed, the next opening starts from an empty query and restores focus on dismiss.
-  const [prevOpen, setPrevOpen] = useState(open);
+  const [prevOpen, setPrevOpen] = useState(false);
   if (prevOpen !== open) {
     setPrevOpen(open);
     if (open) {
       setRestoreFocus(true);
+      if (held) setQuery(held.query);
     } else {
       setQuery("");
       setSelected(0);
     }
   }
+  // Runs after the overlay's own effect has focused the field.
+  useLayoutEffect(() => {
+    if (open && held) boxRef.current?.querySelector("input")?.setSelectionRange(...held.selection);
+  }, [open, held]);
 
   type CommandEntry = Omit<PaletteItem, "onClick"> & { action: () => void };
   const jumpTo: CommandEntry[] = [
