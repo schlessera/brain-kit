@@ -4193,13 +4193,47 @@ typed invalid-JSON failures and occupied-id collisions. A backend that passed
 the earlier suite may fail these stricter cases; the testing harness's
 `permission` member is newly required.
 
-Module manifests are two-phase: `defineModule({ name, configSchema?, setup })`,
-where `setup(validatedConfig)` returns the contribution. The contribution is
-schema-validated at load — unknown keys are load errors — and module commands
-receive `{ root, json, config, taxonomy }`, so a command must NOT re-read
-`brain.config` itself. The explicit `brain travel migrate` source-edit job
-above is an exception: it never computes effective configuration or
-serializes evaluated TypeScript. See [modules.md](../modules.md).
+## Module authoring
+
+The [module-authoring API](../modules.md#what-a-module-is) and its load-time
+lifecycle are `@experimental` until 1.0. From 1.0, breaking either requires a
+major. Compatible additions ship in minors. The [authoring decision](../decisions/module-authoring.md)
+applies the [public export boundary](../decisions/public-export-boundary.md)
+to every type reachable through these signatures, including types without
+their own import. The [core API report](../../api-report/core.txt) records
+the full declarations.
+
+| Authoring surface in `@schlessera/brain` | Supported inputs and results |
+| --- | --- |
+| `defineModule`, `ModuleManifest<C>` | `name`, optional `canBeDormant`, `dormancyReason`, `configSchema`, `settings`, required `setup(config: C)` |
+| `ModuleSettings<C>` | Recursive `ModuleSettingsField` and `ModuleSettingsOption`, actions, notes and a migration planner returning `ModuleSettingsMigrationPlan` |
+| `ModuleContribution<C>` | Optional `taxonomy` (types, classifier hints, asset title rules, propagation via `TypeSpec`, `AssetTitleRule`, `PropagationRule`), `skills`, `instructions`, `commands`, `tools`, `hygieneChecks`, `indexRules`, `exclude`, `renderers` (`ModuleRenderer`) and `cron` (`ModuleCronEntry`) |
+| `CommandModule<C>`, `CommandContext<C>` | Lazy command with summary, optional help and async `run(args, ctx)`. Context supplies `root`, `json`, parsed `config`, merged `taxonomy` (`Taxonomy`), optional `completions` (`BrainConfig["completions"]`) and optional `stateDir()` (always supplied by the CLI). |
+| `defineModuleTool`, `ModuleTool<C, I, O>`, `ToolContext<C>` | Strict Zod input and output schemas, annotations, async handler with `root`, parsed `config`, `taxonomy` and cancellation `signal` |
+| `hygieneChecks` (reachable `HygieneCheck<C>`), `HygieneContext<C>` | Sync or awaited `AuditIssue[]` with `root`, parsed `config` and frozen `queries: ContentIndexQueries`. Its nine [bound reads](../modules.md#hygiene-checks-read-the-index-through-ctxqueries) retain the [query options and results](../content-index-queries.md) except for caller `brainPath`. No raw handle. |
+| `LoadedModule<C>` | Its public shape, including the resolved contribution (`ResolvedManifest<C>`), is supported. Import caches and registration bookkeeping remain private. |
+
+The [helper inventory](../modules.md#the-module-authoring-entry) covers
+`@schlessera/brain/module`, including path and write options, scratch reports,
+state, parsing, generated regions, taxonomy, registry results, completions,
+fences and offline rendering. Standalone `@schlessera/brain/queries` and
+the user-facing [settings format](../supported-inputs.md) retain their own
+compatibility guarantees.
+
+Core reads the manifest, separates `enabled` and `repositories`, overlays
+saved module settings where supported, then calls the optional schema's
+`parse` before synchronous `setup`. Rejection fails load before setup.
+The parsed value, including transformations and defaults, reaches setup and
+the module's commands, checks and tools. Unknown contribution keys fail load
+before registration. Commands use that config directly. The explicit
+`brain travel migrate` source edit never computes effective configuration
+or serializes evaluated TypeScript.
+
+A module declaring tools uses a name matching `^[a-z][a-z0-9-]{0,30}$`
+other than `brain`. [Namespaced tools](../modules.md#authoring-mcp-tools)
+register at MCP startup for active modules only. Dormant modules keep their
+declarations but skip audit checks and cannot run commands. Changing enabled
+state takes effect on the next load, with no mid-process tool replacement.
 
 <a id="hygiene-review-data-additive-1024"></a>
 

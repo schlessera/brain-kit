@@ -17,6 +17,12 @@ A module is an npm package (or a local directory referenced by path) whose entry
 default-exports a **manifest** via `defineModule()`. There is no plugin daemon
 and no lifecycle beyond load-time registration.
 
+The [authoring contract](integration-contract/package-api.md#module-authoring)
+covers manifests, contributions, contexts, helper signatures and this load-time
+lifecycle. These are `@experimental` until 1.0. From 1.0, a breaking change to
+any of them requires a major version. Compatible optional additions can ship
+in minors. The [decision](decisions/module-authoring.md) explains the boundary.
+
 A manifest is two-phase: static identity (`name`, `configSchema`), then a
 `setup(config)` function that builds the module's **contribution** from the
 user's already-validated config block. This is what lets a taxonomy dir follow
@@ -44,7 +50,7 @@ Manifest fields:
 | Field          | Type       | Purpose                                                              |
 | -------------- | ---------- | -------------------------------------------------------------------- |
 | `name`         | `string`   | The module's short name. Required.                                   |
-| `configSchema` | zod schema | Validates the brain-config block merged with `settings/<name>.json`. Load fails hard on a rejected block. |
+| `configSchema` | optional schema with `parse` | Validates the brain-config block merged with `settings/<name>.json`. Load fails hard on a rejected block. |
 | `settings` | `ModuleSettings<C>` | Optional data-only editor description, module actions, notes and explicit migration planner. |
 | `setup`        | `(config) => Contribution` | Builds the contribution from the validated config. Required. |
 | `canBeDormant` | `boolean?` | Defaults to permitted; `false` makes CLI disable refuse. |
@@ -693,13 +699,15 @@ annotations, schemas, input descriptions and README coverage.
 A module imports core from two supported entries: `@schlessera/brain` for the
 manifest API (`defineModule`, `CommandModule`, `CommandContext` …) and
 `@schlessera/brain/module` for the helpers that touch the brain's files the
-way core does. Both are `@experimental` until 1.0. Never import
+way core does. The authoring API is `@experimental` until 1.0. Never import
 `@schlessera/brain/internal`: it has no compatibility promise, and the
 first-party modules do not use it either.
 
 | Need | `@schlessera/brain/module` exports |
 | --- | --- |
 | Read configuration from a worker's frozen view | `configurationRoot(root)`; other roots pass through unchanged |
+| Manage durable state | `MODULE_STATE_DIR`, `moduleStatePath`, `moduleStateDir`, `ModuleStateError`. In a CLI command call `ctx.stateDir?.()` |
+| Inspect Markdown fences and render offline | `markdownFences`, `MarkdownFence`, `renderHtmlArtifact` |
 | Keep a path inside the brain | `safeResolve`, `resolveWritable`: a path relative to the root, never absolute and without `..`; dangling and out-and-back links are refused ([0.45.0](integration-contract/package-api.md#strictest-path-containment-answers-breaking-before-10-0450-3422)). A path argument from the command line goes through `brainRelativeArgument(root, arg)` first, which makes an absolute path inside the brain brain-relative |
 | Write a document atomically | `writeFileSafely` (`replace: false` refuses an existing name with `WriteRefusedError`, `code: "EEXIST"`) |
 | Intermediate files that are never canonical | `SCRATCH_DIR`, `scratchName`, `writeScratchFile`, `assertScratchWritable`, `isInScratch`, `isWriteRefusal`, `pruneScratch` |
