@@ -244,12 +244,34 @@ export function createActivityStore(env: StoreEnvironment) {
   /** One badge poller per page lifetime — the inbox is cheap and the badge
    *  must be honest even when the Activity surface never opens. */
   let inboxPoller: ReturnType<typeof setInterval> | null = null;
-  function startInboxPolling() {
-    if (inboxPoller || disposed) return;
+  let watching = false;
+  function pauseInbox() {
+    if (inboxPoller !== null) clearInterval(inboxPoller);
+    inboxPoller = null;
+  }
+  function refreshInbox() {
+    pauseInbox();
+    if (
+      !watching ||
+      disposed ||
+      (typeof document !== "undefined" && document.visibilityState === "hidden")
+    )
+      return;
     void store.getState().loadInbox();
     inboxPoller = setInterval(() => {
       void store.getState().loadInbox();
     }, 60_000);
+  }
+  function startInboxPolling() {
+    if (watching || disposed) return;
+    watching = true;
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", refreshInbox);
+      document.addEventListener("freeze", pauseInbox);
+      document.addEventListener("resume", refreshInbox);
+      window.addEventListener("pageshow", refreshInbox);
+    }
+    refreshInbox();
   }
 
   /** Runs whose history has been fetched already (per page lifetime). */
@@ -330,8 +352,15 @@ export function createActivityStore(env: StoreEnvironment) {
     }
   }
   function stopInboxPolling() {
-    if (inboxPoller) clearInterval(inboxPoller);
-    inboxPoller = null;
+    if (!watching) return;
+    watching = false;
+    pauseInbox();
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", refreshInbox);
+      document.removeEventListener("freeze", pauseInbox);
+      document.removeEventListener("resume", refreshInbox);
+      window.removeEventListener("pageshow", refreshInbox);
+    }
   }
   return Object.assign(store, {
     loadSessionActivityHistory,

@@ -6,9 +6,17 @@
 // from `render()`, never `screen` (tests/render/dom.ts says why).
 import { registerDom, unregisterDom } from "./dom.js";
 
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { act, cleanup, render } from "@testing-library/react";
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
 
+import { BrainUiProvider } from "../../src/root-context.js";
+import { createBrainUiRoot } from "../../src/root.js";
+import { useVpnStatus } from "../../src/hooks/use-vpn-status.js";
+import { useStorageGuidance } from "../../src/components/settings/storage/use-storage-guidance.js";
+import { TurnStatus } from "../../src/components/chat/turn-status.js";
+import { RunLanes } from "../../src/components/activity/run-lanes.js";
+import type { ChatMessage } from "../../src/stores/chat-store.js";
+import type { ActivitySpan } from "@schlessera/brain-ui-sdk/protocol";
 import { useNow } from "../../src/hooks/use-now.js";
 
 beforeAll(registerDom);
@@ -68,7 +76,9 @@ function controlledClock() {
       if (!due) return;
       if (due[1].every) due[1].at += due[1].every;
       else timers.delete(due[0]);
-      act(() => due[1].run());
+      act(() => {
+        due[1].run();
+      });
     }
   };
   return {
@@ -259,4 +269,216 @@ test("a coarser row that mounts between a backward step and the next wake-up nev
     -599_000,
   );
   expect(clock.pending(), "still one shared timer").toBe(1);
+});
+
+function pageState() {
+  const saved = [
+    [document, "visibilityState"],
+    [navigator, "onLine"],
+  ] as const;
+  const restore = saved.map(([target, key]) => {
+    const descriptor = Object.getOwnPropertyDescriptor(target, key);
+    return () =>
+      descriptor
+        ? Object.defineProperty(target, key, descriptor)
+        : Reflect.deleteProperty(target, key);
+  });
+  return {
+    visible(value: boolean) {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: value ? "visible" : "hidden",
+      });
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    },
+    online(value: boolean) {
+      Object.defineProperty(navigator, "onLine", { configurable: true, value });
+      act(() => {
+        window.dispatchEvent(new Event(value ? "online" : "offline"));
+      });
+    },
+    restore() {
+      for (const reset of restore) reset();
+    },
+  };
+}
+
+test("hidden clocks stop and both elapsed labels resume with their own cadence", () => {
+  const root = createBrainUiRoot({ storage: null });
+  const page = pageState();
+  const clock = controlledClock();
+  const view = render(
+    <BrainUiProvider root={root}>
+      <Label every={30_000} name="row" />
+      <Label every={1000} name="label" />
+      <TurnStatus message={{ id: "ithaca", timestamp: START } as ChatMessage} mode="thinking" />
+      <RunLanes
+        liveRun
+        spans={[
+          {
+            spanId: "oars",
+            name: "oars",
+            parentSpanId: "ithaca",
+            startedAt: START,
+          } as ActivitySpan,
+        ]}
+      />
+    </BrainUiProvider>,
+  );
+  try {
+    clock.advance(1000);
+    expect(view.getByText("1s")).toBeTruthy();
+    expect(view.container.querySelector("[data-lane-record]")?.textContent).toContain("1.0s");
+    page.visible(false);
+    expect(clock.pending()).toBe(0);
+    clock.advance(40000);
+    expect(read(view.container, "label")).toBe(1000);
+    page.visible(true);
+    expect(read(view.container, "row")).toBe(41000);
+    expect(read(view.container, "label")).toBe(41000);
+    clock.advance(1000);
+    expect(view.getByText("42s")).toBeTruthy();
+    expect(view.container.querySelector("[data-lane-record]")?.textContent).toContain("42.0s");
+    expect(read(view.container, "row")).toBe(41000);
+    expect(clock.pending()).toBe(1);
+    view.unmount();
+    expect(clock.pending()).toBe(0);
+  } finally {
+    page.restore();
+    root.dispose();
+  }
+});
+
+test("inbox pauses on hide or freeze and refreshes on return until disposal", async () => {
+  let reads = 0;
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async () => {
+      reads++;
+      return Response.json({ intents: [] });
+    },
+  });
+  const page = pageState();
+  const clock = controlledClock();
+  try {
+    root.stores.activity.getState().setSupported(true);
+    expect(reads).toBe(1);
+    page.visible(false);
+    clock.advance(60000);
+    expect(reads).toBe(1);
+    page.visible(true);
+    expect(reads).toBe(2);
+    clock.advance(60000);
+    expect(reads).toBe(3);
+    document.dispatchEvent(new Event("freeze"));
+    clock.advance(60000);
+    expect(reads).toBe(3);
+    document.dispatchEvent(new Event("resume"));
+    expect(reads).toBe(4);
+    window.dispatchEvent(new Event("pageshow"));
+    expect(reads).toBe(5);
+    await settle();
+    root.dispose();
+    page.visible(true);
+    window.dispatchEvent(new Event("pageshow"));
+    expect(clock.pending()).toBe(0);
+    expect(reads).toBe(5);
+  } finally {
+    page.restore();
+    root.dispose();
+  }
+});
+
+const settle = () => act(() => new Promise<void>((resolve) => setImmediate(resolve)));
+
+test("reachability skips hidden and offline polls, with one immediate probe on return", async () => {
+  let reads = 0;
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async () => {
+      reads++;
+      return Response.json({});
+    },
+  });
+  const page = pageState();
+  const clock = controlledClock();
+  const view = render(
+    <BrainUiProvider root={root}>
+      <Probe />
+    </BrainUiProvider>,
+  );
+  function Probe() {
+    useVpnStatus();
+    return null;
+  }
+  try {
+    page.visible(false);
+    await settle();
+    clock.advance(30000);
+    expect(reads).toBe(1);
+    page.visible(true);
+    await settle();
+    expect(reads).toBe(2);
+    page.online(false);
+    clock.advance(30000);
+    expect(reads).toBe(2);
+    page.online(true);
+    await settle();
+    expect(reads).toBe(3);
+    clock.advance(15000);
+    await settle();
+    expect(reads).toBe(4);
+    view.unmount();
+    page.online(true);
+    expect(reads).toBe(4);
+    expect(clock.pending()).toBe(0);
+  } finally {
+    page.restore();
+    root.dispose();
+  }
+});
+
+test("native deadlines still fail reachability and guidance, and disposal aborts a pending read", async () => {
+  const signals: AbortSignal[] = [];
+  const root = createBrainUiRoot({
+    storage: null,
+    request: (_url, init) =>
+      new Promise<Response>((_, reject) => {
+        const signal = init!.signal!;
+        signals.push(signal);
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+  });
+  const deadlines = new Map<number, AbortController>();
+  const timeout = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const controller = new AbortController();
+    deadlines.set(ms, controller);
+    return controller.signal;
+  });
+  root.stores.connection.setState({ vpnStatus: "connected" });
+  const view = renderHook(
+    () => {
+      useVpnStatus();
+      return useStorageGuidance(root);
+    },
+    { wrapper: ({ children }) => <BrainUiProvider root={root}>{children}</BrainUiProvider> },
+  );
+  try {
+    expect([...deadlines.keys()].sort((a, b) => a - b)).toEqual([5000, 10000]);
+    for (const controller of deadlines.values()) controller.abort();
+    await settle();
+    expect(root.stores.connection.getState().vpnStatus).toBe("unreachable");
+    expect(view.result.current.error).toBe("unavailable");
+    act(() => {
+      void view.result.current.refresh();
+    });
+    expect(signals.at(-1)?.aborted).toBe(false);
+    view.unmount();
+    expect(signals.at(-1)?.aborted).toBe(true);
+  } finally {
+    timeout.mockRestore();
+    root.dispose();
+  }
 });

@@ -17,11 +17,9 @@ function validAccountKey(key: unknown): string | null {
 }
 
 async function fetchVpnStatus(root: BrainUiRoot): Promise<VpnReading> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
     const { status, accountKey } = await readVpnCheck(root, {
-      signal: controller.signal,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
     });
 
     if (status >= 200 && status < 300)
@@ -31,8 +29,6 @@ async function fetchVpnStatus(root: BrainUiRoot): Promise<VpnReading> {
     return { status: "unreachable" };
   } catch {
     return { status: "unreachable" };
-  } finally {
-    clearTimeout(timeout);
   }
 }
 
@@ -51,6 +47,14 @@ export function useVpnStatus(localOnly = false) {
     let recheckRequested = false;
     let disposed = false;
 
+    const canPoll = () => document.visibilityState !== "hidden" && navigator.onLine !== false;
+    const poll = () => {
+      if (canPoll()) void check();
+    };
+    const pause = () => {
+      clearTimeout(timer);
+      recheckRequested = false;
+    };
     async function check() {
       if (disposed) return;
       if (inFlight) {
@@ -98,11 +102,11 @@ export function useVpnStatus(localOnly = false) {
           if (recheckRequested) {
             recheckRequested = false;
             void check();
-          } else {
+          } else if (canPoll()) {
             const status = root.stores.connection.getState().vpnStatus;
             // Auth required but no valid session is still a reachable server.
             const reachable = status === "connected" || status === "unauthorized";
-            timer = setTimeout(check, reachable ? POLL_INTERVAL : OFFLINE_POLL_INTERVAL);
+            timer = setTimeout(poll, reachable ? POLL_INTERVAL : OFFLINE_POLL_INTERVAL);
           }
         }
       }
@@ -113,18 +117,23 @@ export function useVpnStatus(localOnly = false) {
     const recheckNow = () => void check();
     const removeRecheck = root.registerVpnRecheck(recheckNow);
     const onVisible = () => {
-      if (document.visibilityState === "visible") void check();
+      if (canPoll()) void check();
+      else pause();
     };
-    window.addEventListener("online", recheckNow);
+    window.addEventListener("online", poll);
+    window.addEventListener("offline", pause);
     document.addEventListener("visibilitychange", onVisible);
 
+    // The initial reachability probe and explicit user retries also work
+    // on local networks where the browser reports no internet connection.
     void check();
 
     return () => {
       disposed = true;
       clearTimeout(timer);
       removeRecheck();
-      window.removeEventListener("online", recheckNow);
+      window.removeEventListener("online", poll);
+      window.removeEventListener("offline", pause);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [root]);
