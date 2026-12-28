@@ -19,17 +19,22 @@ import { photoNumbers, verifyOriginals } from "./verify.js";
  * already references. Anything else is refused; attaching a file grants no
  * path, ownership or execution authority.
  *
- * A draft's photo set (#6581) is sent only from an outgoing snapshot. That
- * reference keeps the set finished from here until the message is accepted,
- * so the set the agent is told about is the one that was checked.
+ * A draft's photo set (#6581) is sent only from the outgoing snapshot of its
+ * own request, which keeps the set finished. A save can take that snapshot
+ * back while the message waits, so the set's digest travels with the message
+ * and is decided again before the agent reads it and where the message is
+ * accepted (`photoSetsUnchanged`, `packages/ui-server/src/drafts/store.ts`).
  */
 export async function resolveAttachmentRefs(
   brainRoot: string | undefined,
   store:
-    | Pick<AwaitableDraftStore, "attachments" | "attachmentRef" | "photos" | "settled">
+    | Pick<
+        AwaitableDraftStore,
+        "attachments" | "attachmentRef" | "photos" | "photoSetsUnchanged" | "settled"
+      >
     | undefined,
   refs: readonly ChatAttachmentReference[] | undefined,
-  scope: { draftId?: string; sessionId?: string },
+  scope: { draftId?: string; requestId?: string; sessionId?: string },
   images: readonly ChatImageAttachment[] = [],
 ): Promise<MessageAttachment[]> {
   const frameIds = images.flatMap((i) => (i.fileId ? [i.fileId] : []));
@@ -55,7 +60,16 @@ export async function resolveAttachmentRefs(
           store.attachmentRef(id, "outgoing", scope.draftId))
       : scope.sessionId !== undefined && store.attachmentRef(id, "message", scope.sessionId);
     if (!bound) throw Error("An attached file does not belong to this draft. Attach it again.");
-    if (row.photo_set && scope.draftId && !store.attachmentRef(id, "outgoing", scope.draftId))
+    if (
+      row.photo_set &&
+      scope.draftId &&
+      !store.photoSetsUnchanged({
+        draftId: scope.draftId,
+        requestId: scope.requestId,
+        fileIds: [id],
+        photoSets: { [id]: row.sha256 },
+      })
+    )
       throw Error(
         row.photo_set.state === "open"
           ? "The photo set isn't finished. Finish it, then send the message."

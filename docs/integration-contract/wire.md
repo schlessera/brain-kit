@@ -1803,6 +1803,7 @@ status.detail?: "Stopped by the host"                 // on the same turn's stat
 tool_result.hostStop?: HostStopCause                  // on a tool the host cut short
 tool_result.hostRefusal?: string                      // additive in 0.46.0 (#5690): the host's account of a relay refusal
 HostStopCause = "safety_recording" | "change_journal" | "approval_record" | "inbox_share" | "egress_record"
+              | "photo_set"                           // additive in 0.47.0 (#6581)
 HOST_STOP_CAUSES, HOST_STOP_OUTCOME_DETAIL_PREFIX = "host_stop:",
 hostStopOutcomeDetail(cause), hostStopFromOutcomeDetail(detail)   // exported from @schlessera/brain-ui-sdk/protocol
 ```
@@ -1810,7 +1811,8 @@ hostStopOutcomeDetail(cause), hostStopFromOutcomeDetail(detail)   // exported fr
 - **A host stop** is the host itself ending a turn because something it must
   keep for that turn failed: its safety checks, its change journal, an
   approval's outcome, the chat's inbox shares or its network requests could
-  not be recorded. Like a
+  not be recorded. From 0.47.0 (#6581) it is also the stop of a turn whose
+  photo set was changed before its message was accepted (`photo_set`). Like a
   timeout it is set by the owner that stopped the turn, never inferred from an
   aborted signal, and never over a cancel or a timeout that ended the turn
   first. The turn stays `outcome: "cancelled"` and `isError: false`.
@@ -3045,7 +3047,9 @@ D52's tab-only track path.
   id against its own records: the file must be `stored`, minted for that draft,
   bound by its saved revision or outgoing snapshot, and its bytes on disk must
   still match the recorded size and SHA-256 through no link. Anything else is
-  an `error` with code `ATTACHMENT_REJECTED` before a backend runs. The client
+  an `error` with code `ATTACHMENT_REJECTED` before a backend runs (a photo set
+  changed at the last moment is the
+  [one exception](#photo-sets-additive-0470-6581)). The client
   never supplies a path, kind, size or digest. The references are a separate
   field rather than a new `files` variant so `ChatFileAttachment` keeps its
   type.
@@ -3164,11 +3168,20 @@ host. The routes are in the
   finished set (409 `PHOTO_SET_OPEN`), and while a snapshot or a sent message
   names it, it neither changes nor reopens (409 `PHOTO_SET_CLOSED`).
 - **Sending.** `chat_message.attachmentRefs` names the set by its `fileId`,
-  once. A set that comes from a draft must be held by that draft's outgoing
-  snapshot; a revision alone is not enough. The host checks every photo's size
-  and SHA-256, at most four at a time. A missing or changed photo refuses the
-  message (`ATTACHMENT_REJECTED`) or handoff (`HANDOFF_REJECTED`), and the
-  message names it by number.
+  once. A set that comes from a draft must be held by the outgoing snapshot
+  that draft saved for this message, the one with its `requestId`; a revision
+  alone is not enough. The host checks every photo's size and SHA-256, at most
+  four at a time. A missing or changed photo refuses the message
+  (`ATTACHMENT_REJECTED`) or handoff (`HANDOFF_REJECTED`), and the message
+  names it by number.
+- **A set changed while its message is being sent.** A save can take the
+  snapshot back, and then the set can be reopened. The host therefore decides
+  again before the agent starts, and in the transaction that accepts the
+  message: the set must still be held by that snapshot and still have the
+  digest that was checked. Otherwise the message is refused with
+  `ATTACHMENT_REJECTED` and nothing is recorded as sent. A queued message
+  leaves the queue (`session_queue.dropped`). An agent that has already started
+  is stopped, and its turn ends with `outcomeDetail: "host_stop:photo_set"`.
 - **What the provider receives.** The set's one entry in the
   `<brain-attachments>` block: `kind: "photo-set"`, `path` its directory,
   `bytes` the photos' true total. Retry and handoff carry the same entry.

@@ -178,13 +178,17 @@ test("draft acceptance returns immediately behind a slow write; reads wait and a
     });
     const beforeAccept = performance.now();
     expect(
-      acceptDraft(host, {
-        draftRef: { draftId: "ithaca-draft", revision: 1 },
-        sessionId: "ithaca",
-        resumed: false,
-        requestId: "accepted",
-        principalId: f.owner.id,
-      }),
+      acceptDraft(
+        host,
+        {
+          draftRef: { draftId: "ithaca-draft", revision: 1 },
+          sessionId: "ithaca",
+          resumed: false,
+          requestId: "accepted",
+          principalId: f.owner.id,
+        },
+        () => {},
+      ),
       "ACCEPT_DRAFT_RETURNS_WITHOUT_WAITING",
     ).toBeUndefined();
     expect(

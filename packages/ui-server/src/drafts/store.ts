@@ -46,6 +46,7 @@ import {
   releaseMessageRefs,
   setRefs,
   toAttachmentFile,
+  type AttachmentOwner,
   type NewAttachment,
 } from "../attachments/store.js";
 import {
@@ -146,10 +147,22 @@ interface AcceptDraftInput {
    * the draft revision is consumed.
    */
   fileIds?: string[];
+  /** The digest each photo set among `fileIds` was checked at (#6581). */
+  photoSets?: Readonly<Record<string, string>>;
 }
 
-/** What an accepted chat message did to the draft it named. */
-type DraftAcceptOutcome = "consumed" | "kept" | "unauthorized";
+/** A message from a draft, by the photo sets it names (#6581). */
+interface PhotoSetMessage extends Pick<AcceptDraftInput, "requestId" | "fileIds" | "photoSets"> {
+  draftId: string;
+  /** The session it runs in, once it has one. */
+  sessionId?: string;
+}
+
+/**
+ * What an accepted chat message did to the draft it named. `changed`: nothing was recorded, because a photo set it
+ * names is no longer the one that was checked (#6581).
+ */
+type DraftAcceptOutcome = "consumed" | "kept" | "unauthorized" | "changed";
 
 export interface DraftStore extends PhotoSetStore {
   readonly limits: Readonly<SessionDraftLimits>;
@@ -175,6 +188,11 @@ export interface DraftStore extends PhotoSetStore {
    * also recorded, so `bind` can later attach newer edits to that session.
    */
   accept(input: AcceptDraftInput): DraftAcceptOutcome;
+  /**
+   * Read side: whether every photo set a message names has the content it was checked at and can't change (#6581).
+   * The snapshot of the message's own request holds it, or its session has the message already.
+   */
+  photoSetsUnchanged(message: PhotoSetMessage): boolean;
 
   // --- Composer originals (#3153) ---
   /** Reserve pool room for one upload before its bytes are streamed. */
@@ -224,11 +242,7 @@ export interface DraftStore extends PhotoSetStore {
     fileIds: readonly string[],
   ): Map<string, import("../attachments/store.js").AttachmentRow>;
   /** Read side: whether `fileId` has a reference of this owner. */
-  attachmentRef(
-    fileId: string,
-    owner: import("../attachments/store.js").AttachmentOwner,
-    ownerId: string,
-  ): boolean;
+  attachmentRef(fileId: string, owner: AttachmentOwner, ownerId: string): boolean;
   /** Read side: whether `principalId`'s account uploaded `fileId` (`attachmentUploadedBy`). */
   attachmentUploadedBy(fileId: string, principalId: string): boolean;
   /** Read side: whether any reference protects `fileId`. */
@@ -431,6 +445,28 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
       )
       .get(sessionId, draftId) as { n: number };
     return row.n;
+  }
+
+  function photoSetsUnchanged(message: PhotoSetMessage): boolean {
+    const draft = readDraft(message.draftId);
+    const held = (draft ? snapshotsOf(draft) : [])
+      .filter((snapshot) => snapshot.requestId === message.requestId)
+      .flatMap((snapshot) => snapshot.fileIds);
+    return [...readAttachments(db, [...new Set(message.fileIds ?? [])])].every(
+      ([id, file]) =>
+        !file.photo_set ||
+        (file.sha256 === message.photoSets?.[id] &&
+          (held.includes(id) ||
+            (message.sessionId !== undefined && attachmentRef(id, "message", message.sessionId)))),
+    );
+  }
+
+  function attachmentRef(fileId: string, owner: AttachmentOwner, ownerId: string): boolean {
+    return (
+      db
+        .query("SELECT 1 FROM attachment_refs WHERE file_id = ? AND owner = ? AND owner_id = ?")
+        .get(fileId, owner, ownerId) !== null
+    );
   }
 
   function toDraft(row: DraftRow): Draft {
@@ -1138,6 +1174,9 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
             throw error;
           }
           const { draftId, revision } = input.draftRef;
+          // A photo set could be taken back and changed since the host checked it (#6581). It is decided here, in
+          // the transaction that writes the reference which keeps the set as it is from now on.
+          if (!photoSetsUnchanged({ ...input, draftId })) return "changed";
           // The message reference is written before anything of the draft goes,
           // so an accepted send never leaves its originals unprotected. Lineage
           // limits it to files minted for this draft.
@@ -1420,13 +1459,8 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
       return readAttachments(db, fileIds);
     },
 
-    attachmentRef(fileId, owner, ownerId) {
-      return (
-        db
-          .query("SELECT 1 FROM attachment_refs WHERE file_id = ? AND owner = ? AND owner_id = ?")
-          .get(fileId, owner, ownerId) !== null
-      );
-    },
+    attachmentRef,
+    photoSetsUnchanged,
 
     attachmentUploadedBy(fileId, principalId) {
       return attachmentUploadedBy(db, fileId, principalId);

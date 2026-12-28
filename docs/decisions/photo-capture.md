@@ -58,11 +58,19 @@ These follow from the rulings and were settled with the store
   while a snapshot or a sent message names it, it does not reopen. Reopening
   moves the draft to a new revision, so a save prepared from the finished set
   conflicts.
-- **A set is sent from a snapshot.** Between the check of its photos and the
-  acceptance of the message, seconds can pass. The snapshot's reference keeps
-  the set closed for that time, so the agent is told about the photos that were
-  checked. A client that sends a draft revision without a snapshot is refused.
-  The React client already sends every message through one.
+- **A set is sent from a snapshot.** While that snapshot names the set, it
+  stays closed. A client that sends a draft revision without a snapshot is
+  refused. The React client already sends every message through one.
+- **A message is accepted only with the set that was checked.** Between the
+  check of the photos and the acceptance of the message, seconds can pass, and
+  another tab can take the snapshot back and reopen the set. The transaction
+  that accepts the message therefore requires that the message's own snapshot
+  still holds the set and that its digest is the checked one (`accept`,
+  `packages/ui-server/src/drafts/store.ts`). The host asks the same just before
+  it starts the agent (`requireUnchangedPhotoSets`,
+  `packages/ui-server/src/ws/drafts.ts`). A new chat has its id only after the
+  agent has started, so a change in that short time stops the turn. A refused
+  message records nothing as sent.
 - **Numbers are never used again.** Deleting photo 7 leaves a gap. The host
   keeps the number and the upload key of a deleted photo, so a late retry of
   its upload does not bring it back under its old number.

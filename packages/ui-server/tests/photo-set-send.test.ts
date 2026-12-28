@@ -20,7 +20,7 @@ import { createDraftStore } from "../src/drafts/store";
 import { draft0460, draftList0460, transcriptMessage0460 } from "./helpers/attachment-wire-0-46-0";
 import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { httpContractApp } from "./helpers/http-contract-app";
-import { digestOf, jpeg } from "./helpers/photo-set-fixture";
+import { addPhoto, digestOf, jpeg } from "./helpers/photo-set-fixture";
 import { seedServingDb, writableTestConnection } from "./helpers/serving-seed.js";
 import { until } from "../../../tests/helpers/until";
 
@@ -42,8 +42,14 @@ afterEach(async () => {
 
 async function harness() {
   const starts: StartTurnRequest[] = [];
-  /** Whether the next turn fails in a way its user may retry. */
-  const script = { failNext: false };
+  const script = {
+    /** Whether the next turn fails in a way its user may retry. */
+    failNext: false,
+    /** Runs once the next turn's agent has its prompt, before its chat has a name. */
+    beforeNamed: () => {},
+    /** Keeps the next turn running after its chat has a name. */
+    running: async () => {},
+  };
   let sessions = 0;
   const backend = {
     ...makeFakeBackend({
@@ -53,10 +59,12 @@ async function harness() {
         starts.map((req) => ({ role: "user" as const, content: req.prompt, toolCalls: [] })),
       async startTurn(req) {
         starts.push(req);
+        const { beforeNamed, running, failNext: failed } = script;
+        Object.assign(script, { beforeNamed: () => {}, running: async () => {}, failNext: false });
+        beforeNamed();
         const sessionId = req.sessionId ?? `voyage-${++sessions}`;
         req.bridge.emit({ type: "session_info", sessionId, isNew: !req.sessionId });
-        const failed = script.failNext;
-        script.failNext = false;
+        await running();
         req.bridge.emit(
           failed
             ? resultFrame(sessionId, {
@@ -64,7 +72,7 @@ async function harness() {
                 outcome: "error",
                 failure: { errorClass: "server_error", status: 500, message: "Provider failed" },
               })
-            : resultFrame(sessionId),
+            : resultFrame(sessionId, req.signal.aborted ? { outcome: "cancelled" } : {}),
         );
       },
     }),
@@ -180,18 +188,16 @@ async function harness() {
       },
       draftId,
     );
+  const message = (revision: number, fileIds: string[], draftId = DRAFT) => ({
+    type: "chat_message",
+    text: TEXT,
+    requestId: `${draftId}-send`,
+    draftId,
+    draftRef: { draftId, revision },
+    attachmentRefs: fileIds.map((fileId) => ({ kind: "attachment", fileId })),
+  });
   const send = (revision: number, fileIds: string[], draftId = DRAFT) =>
-    answer(
-      {
-        type: "chat_message",
-        text: TEXT,
-        requestId: `${draftId}-send`,
-        draftId,
-        draftRef: { draftId, revision },
-        attachmentRefs: fileIds.map((fileId) => ({ kind: "attachment", fileId })),
-      },
-      `${draftId}-send`,
-    );
+    answer(message(revision, fileIds, draftId), `${draftId}-send`);
   /** Send one frame; its refusal, or the result of the session it named. */
   async function answer(frame: Record<string, unknown>, requestId: string) {
     const seen = frames.length;
@@ -221,6 +227,76 @@ async function harness() {
     await until(() => row("SELECT 1 FROM sessions WHERE id = ?", sessionId) !== null);
     return { file, sessionId, result };
   }
+  /** Send the held set to a chat whose agent is still at work, and let that turn end once the message was decided. */
+  async function sendWhileRunning(fileId: string) {
+    const turn = Promise.withResolvers<void>();
+    cleanups.push(() => turn.resolve());
+    script.running = () => turn.promise;
+    ws.send(
+      JSON.stringify({
+        type: "client_hello",
+        protocolRev: 5,
+        capabilities: { followUpQueue: true },
+      }),
+    );
+    ws.send(
+      JSON.stringify({
+        type: "chat_message",
+        text: "Count the oars.",
+        requestId: "oars",
+        draftId: "oars",
+      }),
+    );
+    await until(() => frames.some((f) => f.type === "session_info" && f.requestId === "oars"));
+    ws.send(JSON.stringify({ ...message(2, [fileId]), sessionId: "voyage-1" }));
+    await until(() => frames.some((f) => f.type === "status" && f.status === "queued"));
+    const { queue } = t.app.wsHost.coordinator.bySession.get("voyage-1")!;
+    // Until the host decided about the message; a test asserts what it decided.
+    await until(() => queue.length === 0 || messageRef(fileId)).catch(() => {});
+    turn.resolve();
+    await turnClosed("voyage-1");
+  }
+  /** Run `action` once, while the host checks the photos of a message. */
+  const duringCheck = (action: () => void) => {
+    const drafts = t.app.wsHost.drafts!;
+    const { photos } = drafts;
+    drafts.photos = (setId) => {
+      drafts.photos = photos;
+      const checked = photos(setId);
+      action();
+      return checked;
+    };
+  };
+  /** Take the message with the set back, open the set again and add photo `number`, as another tab could. */
+  const change = (fileId: string, number: number) => {
+    const db = writableTestConnection(t.app.db);
+    try {
+      const store = createDraftStore(db);
+      const [held] = store.get(owner.id, DRAFT).snapshots!;
+      for (const snapshots of [[{ ...held!, state: "returned" as const }], []])
+        store.save(owner.id, DRAFT, {
+          ifMatch: store.get(owner.id, DRAFT).revision,
+          idempotencyKey: `take-back-${snapshots.length}`,
+          sessionId: null,
+          text: TEXT,
+          attachmentIds: [],
+          fileIds: [fileId],
+          snapshots,
+        });
+      store.reopenPhotoSet(owner.id, fileId);
+      addPhoto(store, owner.id, fileId, number, { brain: t.brainPath });
+    } finally {
+      db.close();
+    }
+  };
+  /** The message is not recorded as sent, and its draft still has the set, open. */
+  const expectNotSent = async (fileId: string) => {
+    await expectRefs(fileId, [`draft:${DRAFT}`]);
+    expect(row("SELECT 1 FROM session_draft_sends WHERE draft_id = ?", DRAFT)).toBeNull();
+    expect((await load()).files).toMatchObject([{ fileId, photoSet: { state: "open", count: 2 } }]);
+  };
+  const messageRef = (fileId: string) =>
+    row("SELECT 1 FROM attachment_refs WHERE owner = 'message' AND file_id = ?", fileId) !== null;
   const resume = (sessionId: string) =>
     ws.send(JSON.stringify({ type: "session_resume", sessionId }));
   const row = (sql: string, ...args: string[]) => t.app.db.query(sql).get(...args);
@@ -273,6 +349,11 @@ async function harness() {
     send,
     answer,
     sentSet,
+    sendWhileRunning,
+    duringCheck,
+    change,
+    expectNotSent,
+    messageRef,
     resume,
     row,
     expectRefs,
@@ -367,6 +448,67 @@ test("an altered photo and a missing one refuse the send, each by its number", a
     message: "The photo set can't be sent: photos 7 and 9 are missing or changed since stored.",
   });
   expect(h.starts).toEqual([]);
+});
+
+const CHANGED = {
+  type: "error",
+  code: "ATTACHMENT_REJECTED",
+  requestId: `${DRAFT}-send`,
+  message:
+    "The photo set was changed while the message was being sent. Finish the set, then send the message again.",
+};
+
+test("a set that changes while its photos are checked is refused before the agent reads about it", async () => {
+  const h = await harness();
+  const { fileId } = await h.finishedSet([1]);
+  expect((await h.hold(1, [fileId])).status).toBe(200);
+  h.duringCheck(() => h.change(fileId, 2));
+  expect(await h.send(2, [fileId])).toMatchObject(CHANGED);
+  expect(h.starts).toEqual([]);
+  await h.expectNotSent(fileId);
+});
+
+test("a queued message whose set changed leaves the queue, and its sender is told", async () => {
+  const h = await harness();
+  const { fileId } = await h.finishedSet([1]);
+  expect((await h.hold(1, [fileId])).status).toBe(200);
+  h.duringCheck(() => h.change(fileId, 2));
+  await h.sendWhileRunning(fileId);
+  expect(h.starts).toHaveLength(1);
+  expect(h.frames.filter((f) => f.type === "error")).toMatchObject([CHANGED]);
+  expect(h.frames.flatMap((f) => (f.type === "session_queue" && f.dropped) || [])).toMatchObject([
+    { requestId: CHANGED.requestId, reason: CHANGED.message },
+  ]);
+  await h.expectNotSent(fileId);
+});
+
+test("a queued message sends the set it was checked with", async () => {
+  const h = await harness();
+  const set = await h.finishedSet([1]);
+  expect((await h.hold(1, [set.fileId])).status).toBe(200);
+  await h.sendWhileRunning(set.fileId);
+  expect(h.starts).toHaveLength(2);
+  expect(attachmentBlock(h.starts[1]!.prompt)).toMatchObject([
+    { id: set.fileId, sha256: set.sha256 },
+  ]);
+  await h.expectRefs(set.fileId, ["message:voyage-1"]);
+});
+
+test("a set that changes after the agent started stops the turn, and nothing is recorded as sent", async () => {
+  const h = await harness();
+  const { fileId } = await h.finishedSet([1]);
+  expect((await h.hold(1, [fileId])).status).toBe(200);
+  h.script.beforeNamed = () => h.change(fileId, 2);
+  // Until the host decided about the message; the assertions below say what it decided.
+  h.script.running = () =>
+    until(() => h.frames.some((f) => f.type === "error") || h.messageRef(fileId)).catch(() => {});
+  expect(await h.send(2, [fileId])).toMatchObject(CHANGED);
+  await h.turnClosed("voyage-1");
+  expect(h.frames.findLast((f) => f.type === "result")).toMatchObject({
+    outcome: "cancelled",
+    outcomeDetail: "host_stop:photo_set",
+  });
+  await h.expectNotSent(fileId);
 });
 
 test("a retried message names its set again as the same one attachment", async () => {

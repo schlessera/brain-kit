@@ -2023,6 +2023,7 @@ export const HOST_TIMEOUT_OUTCOME_DETAIL = "host_timeout";
  * - `approval_record`: the host could not keep an approval's outcome.
  * - `inbox_share`: the host could not bind the chat's inbox shares.
  * - `egress_record`: the host could not record the turn's network requests.
+ * - `photo_set`: the message's photo set was changed while it was being sent (0.47.0, #6581).
  *
  * A new cause is additive; a client that does not know one shows a generic
  * host stop.
@@ -2033,6 +2034,7 @@ export const HOST_STOP_CAUSES = [
   "approval_record",
   "inbox_share",
   "egress_record",
+  "photo_set",
 ] as const;
 export type HostStopCause = (typeof HOST_STOP_CAUSES)[number];
 

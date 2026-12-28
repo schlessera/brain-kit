@@ -43,7 +43,10 @@ export const handleChatMessageFrame: ClientMessageHandler<"chat_message"> = asyn
       host.brainPath,
       host.drafts ?? undefined,
       msg.attachmentRefs,
-      { ...(msg.draftRef ? { draftId: msg.draftRef.draftId } : {}) },
+      {
+        ...(msg.draftRef ? { draftId: msg.draftRef.draftId } : {}),
+        ...(msg.requestId ? { requestId: msg.requestId } : {}),
+      },
       attachmentResult.attachments,
     );
     // One envelope, images included: an image frame of an attached original

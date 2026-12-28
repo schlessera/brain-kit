@@ -17004,7 +17004,7 @@ signatures (every public export and the types it is made of)
   HANDOFF_UNANSWERED_NOTE (packages/ui-sdk/src/protocol.ts)
     const HANDOFF_UNANSWERED_NOTE: "An earlier question in the original chat is still unanswered. It was not carried over; ask it again here if it still matters.";
   HOST_STOP_CAUSES (packages/ui-sdk/src/protocol.ts)
-    const HOST_STOP_CAUSES: readonly ["safety_recording", "change_journal", "approval_record", "inbox_share", "egress_record"];
+    const HOST_STOP_CAUSES: readonly ["safety_recording", "change_journal", "approval_record", "inbox_share", "egress_record", "photo_set"];
   HOST_STOP_OUTCOME_DETAIL_PREFIX (packages/ui-sdk/src/protocol.ts)
     const HOST_STOP_OUTCOME_DETAIL_PREFIX: "host_stop:";
   HOST_TIMEOUT_OUTCOME_DETAIL (packages/ui-sdk/src/protocol.ts)

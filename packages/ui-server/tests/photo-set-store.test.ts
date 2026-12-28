@@ -336,6 +336,7 @@ for (const [reason, close] of [
   [
     "sent",
     ({ store, owner, save, fileId }) => {
+      const { sha256 } = store.photoSet(fileId)!.file;
       save(1, { snapshots: [snapshot([fileId], "dispatched")] });
       store.accept({
         draftRef: { draftId: DRAFT, revision: 2 },
@@ -344,6 +345,7 @@ for (const [reason, close] of [
         requestId: "request-1",
         principalId: owner,
         fileIds: [fileId],
+        photoSets: { [fileId]: sha256 },
       });
     },
   ],
@@ -380,6 +382,51 @@ test("a held set opens again once its message is taken back", () => {
     draft: { revision: 5 },
   });
 });
+
+const taken: Array<[string, (h: ReturnType<typeof setup>, fileId: string) => void]> = [
+  ["taken back", () => {}],
+  [
+    "taken back, changed and held again for the same request",
+    ({ store, owner, save }, fileId) => {
+      store.reopenPhotoSet(owner, fileId);
+      addPhoto(store, owner, fileId, 2);
+      store.finishPhotoSet(owner, fileId);
+      save(5, { snapshots: [snapshot([fileId])] });
+    },
+  ],
+  [
+    "taken back and held for another request",
+    ({ save }, fileId) =>
+      save(4, { snapshots: [{ ...snapshot([fileId]), snapshotId: "snap-2", requestId: "other" }] }),
+  ],
+];
+for (const [what, then] of taken)
+  test(`a message is not accepted once its set was ${what}`, () => {
+    const h = setup();
+    const { store, owner, save, db } = h;
+    const { fileId } = openSet(store, owner).file;
+    addPhoto(store, owner, fileId, 1);
+    const { sha256 } = store.finishPhotoSet(owner, fileId).file;
+    save(1, { snapshots: [snapshot([fileId])] });
+    save(2, { fileIds: [fileId], snapshots: [snapshot([fileId], "returned")] });
+    save(3, { fileIds: [fileId], snapshots: [] });
+    then(h, fileId);
+    const before = store.get(owner, DRAFT);
+    expect(
+      store.accept({
+        draftRef: { draftId: DRAFT, revision: 2 },
+        sessionId: "voyage-1",
+        resumed: false,
+        requestId: "request-1",
+        principalId: owner,
+        fileIds: [fileId],
+        photoSets: { [fileId]: sha256 },
+      }),
+    ).toBe("changed");
+    expect(store.get(owner, DRAFT)).toEqual(before);
+    expect(store.attachmentRef(fileId, "message", "voyage-1")).toBe(false);
+    expect(db.query("SELECT * FROM session_draft_sends").all()).toEqual([]);
+  });
 
 test("a save from before a reopening conflicts", () => {
   const { store, owner, save } = setup();
