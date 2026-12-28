@@ -128,8 +128,7 @@ export type ComputeEnvelope =
   | ComputeCollectEnvelope
   | ComputeReconcileEnvelope;
 
-export interface ComputeOps {
-  readonly caller: ComputeCaller;
+export interface HostedComputeOps {
   health(input: ComputeHealthInput): Promise<ComputeHealthEnvelope>;
   plan(input: ComputeRequestInput): Promise<ComputePlanEnvelope>;
   /** `hooks.onCreated` hears the job id as soon as its record exists, before the provider is called. */
@@ -137,13 +136,17 @@ export interface ComputeOps {
   status(input: ComputeJobInput): Promise<ComputeJobEnvelope>;
   cancel(input: ComputeJobInput): Promise<ComputeJobEnvelope>;
   collect(input: ComputeJobInput): Promise<ComputeCollectEnvelope>;
-  /** CLI only: accept an unresolved `uncertain` outcome. */
-  abandon(input: ComputeJobInput): Promise<ComputeJobEnvelope>;
   /** A separate entry so a host with an older optional peer cannot skip the audit. */
   abandonHosted?(
     input: ComputeJobInput,
     authorize: () => Promise<boolean>,
   ): Promise<ComputeJobEnvelope>;
+}
+
+export interface ComputeOps extends HostedComputeOps {
+  readonly caller: ComputeCaller;
+  /** CLI only: accept an unresolved `uncertain` outcome. */
+  abandon(input: ComputeJobInput): Promise<ComputeJobEnvelope>;
   /** CLI only: visit every unfinished job of this brain not held by a live process. */
   reconcile(): Promise<ComputeReconcileEnvelope>;
 }

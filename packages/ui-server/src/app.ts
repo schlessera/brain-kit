@@ -223,6 +223,7 @@ import { createToolPermissionRoutes } from "./routes/tool-permissions.js";
 import { createSkillRoutes } from "./routes/skills.js";
 import { createGeoRoutes } from "./routes/geo.js";
 import { createGraphRoutes } from "./routes/graph.js";
+import { resolveCore, operations } from "./core-peer.js";
 import { createCoreQueryAccess } from "./core-queries.js";
 import {
   resolveAuthMode,
@@ -1276,14 +1277,18 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     disposal.own("index-batch", () => indexBatch.idle());
     // Managed worktree findings (#2431) reuse core's hygiene rules; without core there is no review to join.
     const hygieneCore = referenceWorktrees
-      ? await import("@schlessera/brain/internal").catch(() => undefined)
+      ? operations<typeof import("@schlessera/brain/host")>(resolveCore("host"), [
+          "canonicalFindings",
+          "selectHygieneNext",
+          "hygieneReviewRank",
+        ])
       : undefined;
     const worktreeHygiene =
-      referenceWorktrees && hygieneCore
+      referenceWorktrees && hygieneCore?.ok
         ? createReferenceWorktreeHygiene({
             db,
             worktrees: referenceWorktrees,
-            core: async () => hygieneCore,
+            core: async () => hygieneCore.value,
             brainPath: config.brainPath,
           })
         : undefined;

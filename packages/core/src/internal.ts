@@ -1,8 +1,8 @@
 /**
  * First-party implementation sharing between brain-kit packages: the
- * native-handle search/context/write helpers the pi backend uses, and the
- * index, hygiene, governance-policy and compute helpers the hosted server
- * uses. Modules never import this entry; they use @schlessera/brain/module.
+ * native-handle search/context/write helpers the pi backend uses, and other
+ * lockstep implementation helpers. Hosted operations use @schlessera/brain/host.
+ * Modules never import this entry; they use @schlessera/brain/module.
  * Not a supported API: no compatibility guarantee, and consumers must use the
  * same lockstep version (docs/decisions/public-export-boundary.md).
  * Content-index reads use @schlessera/brain/queries instead of this entry.

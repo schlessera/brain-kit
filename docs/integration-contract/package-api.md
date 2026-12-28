@@ -3556,6 +3556,50 @@ take theirs from the supported `@schlessera/brain/module` entry
 ([package entry points](#package-entry-points)).
 Existing direct-SQL guarantees remain binding until the explicit retirement.
 
+<a id="host-operations"></a>
+
+### Supported host operations (additive, #2488)
+
+`@schlessera/brain/host` exposes concrete operations for Bun hosts. Its
+functions and signature-reachable types follow the package contract and
+remain experimental until 1.0. [The amendment](../decisions/host-core-peer.md)
+records the compatibility evidence.
+
+- `planCapture` takes a root, `IngestInput`, a caller-controlled document
+  reader and an optional read-only index flag. It returns the destination,
+  proposed content, base content (null for a new file) and ingest outcome
+  without writing the document. `indexBrain` refreshes committed Markdown,
+  optionally limited to changed paths when the index permits. Both evaluate
+  brain configuration and close the database before returning. Governed
+  hosts run them in credential-free maintenance workers. The caller still
+  enforces masking, checks the base and authorizes the write.
+- `updateDocument` and `relevanceOnArchive` apply core's text-edit and archive
+  rules without writing files. `canonicalFindings`, `selectHygieneNext` and
+  `hygieneReviewRank` let a host join its own findings to a review.
+- `computeBuiltinInfo` reports one installed provider's remote expiry support
+  and default credential variable name. `createHostedComputeOps` requires
+  caller identity, environment, state directory, source policy, approval and
+  accounting. It returns health, plan, run, status, cancel and collect.
+  Optional `abandonHosted` requires a fresh authorization callback for
+  audited abandonment. Hosts refuse abandonment if the peer lacks this
+  method. CLI-only `abandon` and `reconcile` stay off the host entry.
+  `createApifySitePermission` constructs a cached public-address robots
+  checker. These operations confer no permission to start a job.
+
+The server resolves `@schlessera/brain/package.json` and the selected entry
+on demand. A feature requires a matching package name, a version in range,
+a resolved entry inside that installation and every function it calls.
+Storage readers exclude installations inside the brain. Missing or
+incompatible features retain their own unavailable or degraded behavior.
+The peer stays optional for installation and for typechecking the server.
+
+| Entry and operations | Manifest range |
+| --- | --- |
+| `./queries` graph and voice | `>=0.40.0 <1.0.0` |
+| `./module` protected scratch pruning for masks and markup | `>=0.42.0 <1.0.0` |
+| `./storage` inventory, attachment operations and facts, plus `./queries` storage references | `>=0.44.0 <1.0.0` |
+| `./host` operations above | `>=0.46.0 <1.0.0` **with the new entry**. The pre-versioning workspace and its test packs carry 0.46.0. Published 0.46.0 lacks the entry and fails this check. |
+
 <a id="ui-server-optional-core-peer-breaking-host-migration-697"></a>
 
 ### UI server optional core peer (breaking host migration, #697)
@@ -3564,13 +3608,11 @@ Existing direct-SQL guarantees remain binding until the explicit retirement.
 voice vocabulary through this entry, never through its own SQL. It declares
 `@schlessera/brain` in `peerDependencies` (`*`, the lockstep convention) with
 `peerDependenciesMeta` marking it optional, so **a host that wants the graph
-view or keyterms must now install `@schlessera/brain` itself**. Install the same
-lockstep version as the server; the server accepts `>=0.40.0 <1.0.0`, 0.40.0
-being the first release whose `./queries` entry ships all six operations it
-calls. The [package ruling](../decisions/index-query-api.md#package-access--lazy-optional-core-peer-2026-10-03)
+view or keyterms must now install `@schlessera/brain` itself**. Graph and
+voice accept `>=0.40.0 <1.0.0` with the six required query functions. The [package ruling](../decisions/index-query-api.md#package-access--lazy-optional-core-peer-2026-10-03)
 approved this as a pre-1.0 break.
 
-The peer is resolved lazily, once per app. Before use, the server checks that
+Graph and voice share one lazy resolution per app. Before use, the server checks that
 the resolved `@schlessera/brain/package.json` names that package, that its
 version is in range, that the loaded `./queries` entry belongs to the same
 installation, and that each feature's operations are functions — the five
@@ -3578,7 +3620,7 @@ installation, and that each feature's operations are functions — the five
 binary on `PATH`, handwritten SQL and a per-query subprocess are never
 substitutes. Published server declarations do not reference core.
 
-When the package check fails, every other server feature is unaffected:
+A failed graph or voice check affects only the feature that needs it.
 
 - All five `/api/graph/*` endpoints, `meta` included, answer 503
   `{ "error": "graph_unavailable", "reason": "core_unavailable" }` after their

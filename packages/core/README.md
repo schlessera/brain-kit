@@ -86,6 +86,13 @@ regions, the corpus walk, the index registry and completion-provider resolution
 write helpers. It has no compatibility guarantee and requires the same
 lockstep version; integrations should use the supported query results.
 
+### Host operations
+
+`@schlessera/brain/host` provides capture planning, index refresh, text edits,
+review ordering, hosted compute and a site-permission checker. Planning and
+indexing evaluate configuration. Keep them inside the appropriate worker and
+authorize document access at the host. See the [host operation contract](../../docs/integration-contract/package-api.md#host-operations).
+
 ### Host storage integration
 
 Host-shell authors can call `readStorageInventory` from

@@ -76,7 +76,7 @@ interface Entry {
   copySha256: null;
   keptOn: null;
 }
-/** The loaded `@schlessera/brain/internal` module, as far as this module reads it. */
+/** The loaded `@schlessera/brain/host` module, as far as this module reads it. */
 export interface ReferenceWorktreeHygieneCore {
   canonicalFindings(candidates: Candidate[]): Map<string, Finding>;
   selectHygieneNext(
@@ -86,9 +86,7 @@ export interface ReferenceWorktreeHygieneCore {
     now: Date,
     findingId?: string,
   ): { finding: Finding | null; counts: Next["counts"]; media: Next["media"] };
-  REVIEW_SEVERITY: Record<string, number>;
-  REVIEW_URGENCY: Record<string, number>;
-  reviewUrgency(value: string | null): string;
+  hygieneReviewRank(severity: string | null, urgency: string | null): [number, number];
 }
 type Core = ReferenceWorktreeHygieneCore;
 /** The CLI's `next` projection, as the review reads it. */
@@ -436,8 +434,7 @@ export function createReferenceWorktreeHygiene(options: {
     };
     const rank = (f: NextFinding) =>
       [
-        core.REVIEW_SEVERITY[f.severity ?? "unknown"] ?? core.REVIEW_SEVERITY.unknown!,
-        core.REVIEW_URGENCY[core.reviewUrgency(f.urgency ?? null)]!,
+        ...core.hygieneReviewRank(f.severity ?? null, f.urgency ?? null),
         f.firstSeen ? Date.parse(`${f.firstSeen}T00:00:00Z`) : Infinity,
       ] as const;
     const order = (a: NextFinding, b: NextFinding) => {

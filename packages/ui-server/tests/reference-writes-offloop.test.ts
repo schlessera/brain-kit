@@ -479,7 +479,7 @@ test("hygiene reconciliation, disposition and removal receipts commit on the ref
       "Penelope keeps her work.\n",
     );
     await f.worktrees.release({ worktreeId: tree.id, principalId: PRINCIPAL });
-    const core = await import("@schlessera/brain/internal");
+    const core = await import("@schlessera/brain/host");
     const hygiene = createReferenceWorktreeHygiene({
       db: f.db,
       worktrees: f.worktrees,

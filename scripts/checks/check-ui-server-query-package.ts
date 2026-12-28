@@ -7,6 +7,7 @@
  *   (identity, range and operation checks) and returns core's terms;
  * - the packed graph routes, both the shipped TypeScript source and the
  *   compiled default JavaScript, serve populated results through the peer;
+ * - capture and index run through the new host entry in both server builds;
  * - Storage removal reports unavailable without core, and available with it
  *   on an otherwise qualified Linux host, through both shipped entry paths;
  * - no published ui-server declaration names `@schlessera/brain`, so a
@@ -191,6 +192,12 @@ const brainPath = ${JSON.stringify(brainPath)};
 const cache = buildKeyterms({ brainPath, cacheDir: brainPath + "/.brain-ui", limit: 50 });
 if (cache.degraded || !cache.keyterms.includes("Ithaca")) throw new Error("Packed keyterms did not come from core: " + JSON.stringify(cache));
 for (const variant of ["src", "dist"]) {
+  const application = ${JSON.stringify(server)} + "/" + variant + "/brain/application" + (variant === "src" ? ".ts" : ".js");
+  const { inProcessPlanner } = await import(application);
+  const plan = await inProcessPlanner.planAdd(brainPath, { content: "Return to Ithaca", path: "notes/raft.md" }, () => null, new AbortController().signal);
+  if (plan.path !== "notes/raft.md" || !plan.content.includes("Return to Ithaca") || plan.baseContent !== null)
+    throw new Error(variant + " packed capture did not use the installed host entry");
+  await inProcessPlanner.index(brainPath, undefined, ["notes/ithaca.md"]);
   const { createGraphRoutes } = await import(variant === "src" ? ${JSON.stringify(routesFor("src"))} : ${JSON.stringify(routesFor("dist"))});
   const routes = createGraphRoutes({ brainRoot: brainPath });
   const meta = await (await routes.request("/graph/meta")).json();
@@ -201,7 +208,7 @@ for (const variant of ["src", "dist"]) {
   const broken = await (await routes.request("/graph/maintenance")).json();
   if (!broken.brokenLinks.some((l) => l.target === "Unknown Harbour")) throw new Error(variant + " packed maintenance: " + JSON.stringify(broken));
 }
-console.log("packed ui-server: keyterms and source/default graph routes read through the core peer");
+console.log("packed ui-server: keyterms and source/default capture, index and graph use the core peer");
 `,
     );
     await settled([presentCheck, run([probe])]);

@@ -39,6 +39,7 @@
  * docs/decisions/external-compute.md ("Settled by #3108").
  */
 import { hostedCleanup } from "@schlessera/brain-common/internal/compute-cleanup";
+import { requireCore } from "../core-peer.js";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import type { Database } from "bun:sqlite";
 import { lstatSync, readFileSync } from "node:fs";
@@ -85,19 +86,18 @@ import {
 } from "./compute-failure.js";
 import * as computeHostWrites from "./compute-host-writes.js";
 
-type CoreInternal = typeof import("@schlessera/brain/internal");
-type ComputeCaller = import("@schlessera/brain/internal").ComputeCaller;
-type ComputeOps = import("@schlessera/brain/internal").ComputeOps;
-type ComputeJobOutput = import("@schlessera/brain/internal").ComputeJobOutput;
-type ComputeServiceOptions = import("@schlessera/brain/internal").ComputeServiceOptions;
-type HostServiceOverrides = Partial<
-  Omit<
-    ComputeServiceOptions,
-    "root" | "config" | "env" | "stateDir" | "budget" | "approve" | "sourcePolicy" | "recheck"
-  >
->;
-type ComputePlan = import("@schlessera/brain/internal").ComputePlan;
-type ComputeBudget = import("@schlessera/brain/internal").ComputeBudget;
+type CoreHost = typeof import("@schlessera/brain/host");
+type ComputeCaller = import("@schlessera/brain/host").ComputeCaller;
+type ComputeOps = import("@schlessera/brain/host").HostedComputeOps;
+type ComputeJobOutput = import("@schlessera/brain/host").ComputeJobOutput;
+type HostServiceOverrides = {
+  registry?: Record<
+    string,
+    { load(): Promise<{ provider: { capabilities: { remoteExpiry?: boolean } }; keyEnv?: string }> }
+  >;
+};
+type ComputePlan = import("@schlessera/brain/host").ComputePlan;
+type ComputeBudget = import("@schlessera/brain/host").ComputeBudget;
 type HostedCaller = Extract<ComputeCaller, { kind: "hosted" }>;
 type RequestCall = { input: ComputeRequestToolInput };
 type JobCall = { input: ComputeJobToolInput };
@@ -210,7 +210,7 @@ export interface ComputeHostOptions {
   activity?: Pick<ActivityRuntime, "store" | "stream" | "governance">;
   log?: Logger;
   /**
-   * Core's internal entry; tests inject it, production imports the optional
+   * Core's host entry. Tests inject it and production resolves the optional
    * peer lazily. Typed opaquely so published declarations never reference the
    * optional core peer.
    */
@@ -321,10 +321,10 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     }
   }
   const loadCore =
-    (options.core as (() => Promise<CoreInternal>) | undefined) ??
-    (() => import("@schlessera/brain/internal"));
+    (options.core as (() => Promise<CoreHost>) | undefined) ??
+    (async () => requireCore<CoreHost>("host", ["computeBuiltinInfo", "createHostedComputeOps"]));
   const turnConfigs = new Map<string, Promise<ComputeConfigRead>>();
-  let core: CoreInternal | null | undefined;
+  let core: CoreHost | null | undefined;
   let lastInstances: (InstanceBinding & { id: string })[] | null = null;
   const builtins = new Map<
     string,
@@ -344,7 +344,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     return { errorClass, ...(errorCode ? { errorCode } : {}) };
   };
 
-  async function coreModule(): Promise<CoreInternal | null> {
+  async function coreModule(): Promise<CoreHost | null> {
     // A missing optional peer can return. Only a successful load is final.
     if (core) return core;
     try {
@@ -366,21 +366,27 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
   }> {
     const known = builtins.get(provider);
     if (known?.package === "present") return known;
-    const internal = await coreModule();
+    const host = await coreModule();
     let found: {
       package: "present" | "missing";
       remoteExpiry: boolean | null;
       defaultKeyEnv: string | null;
     } = { package: "missing", remoteExpiry: null, defaultKeyEnv: null };
-    const entry = internal ? (registry() ?? internal.COMPUTE_PROVIDERS)[provider] : undefined;
-    if (entry) {
+    if (host) {
       try {
-        const loaded = await entry.load();
-        found = {
-          package: "present",
-          remoteExpiry: loaded.provider.capabilities.remoteExpiry === true,
-          defaultKeyEnv: loaded.keyEnv ?? null,
-        };
+        const overrides = registry();
+        if (overrides) {
+          const loaded = await overrides[provider]?.load();
+          if (loaded)
+            found = {
+              package: "present",
+              remoteExpiry: loaded.provider.capabilities.remoteExpiry === true,
+              defaultKeyEnv: loaded.keyEnv ?? null,
+            };
+        } else {
+          const info = await host.computeBuiltinInfo(provider);
+          if (info) found = { package: "present", ...info };
+        }
       } catch {
         /* missing package: provider_unavailable */
       }
@@ -389,7 +395,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     // A concurrent load may already have discovered the default credential.
     const current = builtins.get(provider);
     if (current?.package === "present") return current;
-    if (internal) builtins.set(provider, found);
+    if (host) builtins.set(provider, found);
     return found;
   }
 
@@ -626,8 +632,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       recheck: () => boolean;
     },
   ): Promise<ComputeOps | null> {
-    const internal = await coreModule();
-    if (!internal) return null;
+    const host = await coreModule();
+    if (!host) return null;
     const config = {
       compute: {
         providers: Object.fromEntries(
@@ -635,7 +641,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         ),
       },
     };
-    return internal.createComputeOps({
+    return host.createHostedComputeOps({
       root: brainPath,
       config: config as never,
       caller,

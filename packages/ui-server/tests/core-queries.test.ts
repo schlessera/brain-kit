@@ -1,3 +1,7 @@
+import { requireCore } from "../src/core-peer";
+import { coreMetadata, storageReferences } from "../src/storage/process";
+import { tempDirs } from "../../../tests/helpers/temp";
+import { inProcessPlanner } from "../src/brain/application";
 import { afterEach, describe, expect, test } from "bun:test";
 import { createRequire } from "module";
 import { join } from "path";
@@ -196,5 +200,125 @@ describe("core query capability resolution", () => {
         CORE_QUERIES_RANGE,
       ),
     ).toBe(true);
+  });
+});
+
+const tempDir = tempDirs();
+async function brainRoot() {
+  const root = tempDir("ithaca-peer-");
+  await Bun.write(join(root, "brain.config.ts"), "export default {};");
+  return root;
+}
+
+describe("optional core operations", () => {
+  for (const operation of ["capture", "index"] as const) {
+    test(operation + " refuses a queries-only release before calling core", async () => {
+      const root = await brainRoot();
+      let ran = 0;
+      const { calls } = access({
+        manifest: OK_MANIFEST,
+        entry: { planCapture: () => ran++, indexBrain: () => ran++ },
+      });
+      const work =
+        operation === "capture"
+          ? inProcessPlanner.planAdd(
+              root,
+              { content: "Return to Ithaca" },
+              () => null,
+              new AbortController().signal,
+            )
+          : inProcessPlanner.index(root, undefined);
+      await expect(work).rejects.toThrow("version_unsupported");
+      expect(calls).not.toContain("load @schlessera/brain/host");
+      expect(ran).toBe(0);
+    });
+  }
+});
+
+const HOST_MANIFEST = { ...OK_MANIFEST, version: "0.47.0" };
+test("the index path checks identity, location, entry and operation before use", async () => {
+  const root = await brainRoot();
+  const cases: [Staged, string][] = [
+    [{}, "not_installed"],
+    [{ manifest: { ...HOST_MANIFEST, name: "@odysseus/brain" } }, "identity_mismatch"],
+    [{ manifest: HOST_MANIFEST, entryPath: "/opt/ithaca/host.ts" }, "identity_mismatch"],
+    [{ manifest: HOST_MANIFEST, entryPath: new Error("not exported") }, "not_installed"],
+    [{ manifest: HOST_MANIFEST, entry: { indexBrain: null } }, "operation_missing"],
+    [{ manifest: { ...HOST_MANIFEST, version: "1.0.0" } }, "version_unsupported"],
+  ];
+  for (const [stage, reason] of cases) {
+    let calls = 0;
+    access({ entry: { indexBrain: () => calls++ }, ...stage });
+    await expect(inProcessPlanner.index(root, undefined)).rejects.toThrow(reason);
+    expect(calls).toBe(0);
+  }
+});
+
+test("older graph support never grants scratch protection or storage access", () => {
+  const entry = { ...COMPLETE, pruneScratch: () => {}, readStorageInventory: () => {} };
+  for (const [version, scratch, storage] of [
+    ["0.41.0", false, false],
+    ["0.42.0", true, false],
+    ["0.43.1", true, false],
+    ["0.44.0", true, true],
+  ] as const) {
+    const { access: a, calls } = access({ manifest: { ...OK_MANIFEST, version }, entry });
+    expect(a.graph().ok).toBe(true);
+    expect(a.storage!().ok).toBe(storage);
+    expect(a.voice().ok).toBe(true);
+    const prune = () => requireCore<typeof entry>("scratch", ["pruneScratch"]);
+    const inventory = () => requireCore<typeof entry>("storage", ["readStorageInventory"]);
+    if (scratch) expect(prune().pruneScratch).toBe(entry.pruneScratch);
+    else expect(prune).toThrow("version_unsupported");
+    if (storage) expect(inventory().readStorageInventory).toBe(entry.readStorageInventory);
+    else expect(inventory).toThrow("version_unsupported");
+    expect(calls.includes("load @schlessera/brain/storage")).toBe(storage);
+    expect(calls.includes("load @schlessera/brain/module")).toBe(scratch);
+  }
+});
+
+test("storage rejects a peer inside content before loading even its manifest", async () => {
+  const root = await brainRoot();
+  const { calls } = access({
+    manifest: HOST_MANIFEST,
+    manifestPath: join(root, "package.json"),
+    entryPath: join(root, "storage.ts"),
+  });
+  expect(() =>
+    requireCore<{ readStorageInventory(): void }>("storage", ["readStorageInventory"], root),
+  ).toThrow("identity_mismatch");
+  expect(calls.some((call) => call.startsWith("load "))).toBe(false);
+});
+
+test("real peer plans without writing, refreshes the index and serves both isolated storage readers", async () => {
+  const root = await brainRoot();
+  const { signal } = new AbortController();
+  const plan = await inProcessPlanner.planAdd(
+    root,
+    {
+      content: "Return to Ithaca",
+      path: "notes/ithaca.md",
+    },
+    () => null,
+    signal,
+  );
+  expect(plan.path).toBe("notes/ithaca.md");
+  expect(plan.content).toContain("Return to Ithaca");
+  expect(plan.baseContent).toBeNull();
+  expect(await Bun.file(join(root, plan.path)).exists()).toBe(false);
+  await Bun.write(join(root, plan.path), plan.content);
+  await inProcessPlanner.index(root, signal, [plan.path]);
+  const graph = createCoreQueryAccess().graph();
+  expect(graph.ok && graph.queries.readGraphMeta({ brainPath: root })).toMatchObject({
+    ok: true,
+    value: { nodeCount: 1 },
+  });
+  expect(await coreMetadata(root, [], signal)).toMatchObject({
+    schema_version: 1,
+    status: "complete",
+  });
+  expect(await storageReferences(root, "notes/raft.pdf", signal)).toMatchObject({
+    ok: true,
+    value: { sources: [] },
   });
 });
