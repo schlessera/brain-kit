@@ -422,6 +422,69 @@ boundary, including an explicit absence if chosen, on
 [channels](https://github.com/schlessera/brain-kit/issues/3018).
 Neither proposal depends on the other shipping.
 
+## From a voyage note to a result
+
+[Workflow comparison](https://github.com/schlessera/brain-kit/issues/6652),
+including [the publishing question](https://github.com/schlessera/brain-kit/issues/60).
+On 2026-07-12 Odysseus wants to tell readers that the raft is ready
+and answer Penelope's question. A private launch note contains details
+that must stay private. The public text is a separate, deliberately short
+draft. He reviews both items together and disposes of each separately.
+
+| Step | What works today | Where the boundary falls |
+| --- | --- | --- |
+| Choose source | Link each draft to the raft note using [wiki links](../concepts.md). A release or decision can supply a reference too. | The owner and skill select public facts and tone. Never export the note, linked files or private itinerary by default. |
+| Draft | Use two ordinary notes marked `draft` or a [user-defined type](../concepts.md). The [speaking skill](../../packages/module-speaking/skills/conference-aftermath/SKILL.md) already hands highlights to a configured workflow and links its draft, falling back to a plain retrospective. | This is precedent for a handoff, without requiring a conference, a shared editorial taxonomy or a posting service. The skill writes suggestions. |
+| Review together | `brain list --type note --status draft --overview` groups the two notes. Follow the cursor for more and read the full text before deciding. | Listing is deterministic. A person reviews facts, audience and copy, edits one draft and defers the other. The status field carries no grant. |
+| Remember the date | A deadline reaches `brain briefing` in its upcoming window. `brain audit` reports drafts more than 90 whole days past their last update. | Both are reminders. Neither binds an exact instant, checks the recipient nor schedules an outward effect. |
+| Choose and act | Copy the reply to its GitHub thread. The owner checks the thread and presses the native submit control. For the launch note the owner could separately choose **Schedule** at Buttondown. | A confirmed destination, audience, text and time belong to [per-item review](#what-one-approval-buys). Approval for the reply cannot authorize the newsletter. No automatic catch-up. |
+| Reconcile | Record a permitted public reference and owner observation beside each draft. If the owner opened GitHub but came back without confirmation, record “outcome unknown”. | Keep the reply on hold until confirmed. A newsletter schedule is pending until publication evidence arrives. Never derive success from `active`, `archived` or silence. |
+| Learn | Link the confirmed item to its dated, permitted [measurements](#which-measures-would-help). | Code could align IDs and periods. Deciding what to write next belongs to the owner. Four unique clicks leave signups unknown. |
+
+**Check against the CLI.** In an isolated copy of the Odysseus corpus,
+add the two note drafts and an archived note with the same deadline of
+2026-07-12. With the clock on that day, a forced index and the draft
+list above returned just the two drafts. The briefing showed both dates
+and omitted the archived note. Only the corpus's old sleep draft raised
+a stale-draft finding. Filtering for active notes instead lost both
+drafts. The relevant operations are `listCommand`
+(`packages/core/src/cli/commands/list.ts`), `upcomingDeadlines`
+(`packages/core/src/lib/briefing-reads.ts`) and `DRAFT_MAX_AGE_DAYS`
+(`packages/core/src/lib/auditor.ts`). This check covers local organization
+only. No channel was connected.
+
+**Finding.** Notes and an owner skill suffice for the private content
+lifecycle demonstrated here. No separate content module is justified.
+[Channels](https://github.com/schlessera/brain-kit/issues/3018) owns the
+gaps between that workflow and managed publishing. These include verifying
+a destination, binding approval to one effect, reconciling its receipt,
+and collecting comparable measures lawfully. Automated discovery remains
+with the scout. A separate content proposal would need a demonstrated
+editorial operation that fails even with no external destination.
+
+### Build options
+
+- **O1. Defer automation.** Keep the existing private workflow and native
+  handoff. Learn whether reviewing two destinations together and matching
+  results to notes saves work in repeated owner use. Manual reconciliation
+  remains a cost.
+- **O2. Stop.** Record that existing workflows are sufficient for the value
+  sought. Avoid new custody and retention obligations. This leaves scheduled
+  metrics and integrated review unavailable.
+- **O3. Build a bounded slice.** Start with a supplied public GitHub release
+  reference, private drafts and manual handoff. Evaluate read-only public
+  metadata separately before any scheduled collection. This would test
+  attribution and review with little authority but still needs a decision on
+  scope and how much new UI is warranted.
+
+**Recommend O1.** A verified draft list and documented APIs establish
+feasibility for parts of the workflow. They do not measure recurring owner
+benefit or justify credential custody. Revisit with a repeated example
+where the manual workflow loses a target or cannot match an outcome, and
+identify which permitted measure would change a decision. A deferral
+leaves the exploration open. A go needs an implementation epic and scoped
+first tasks. A no-go needs the recorded reason.
+
 [xread]: https://docs.x.com/x-api/posts/lookup/introduction
 [xwrite]: https://docs.x.com/x-api/posts/create-post
 [xpost]: https://docs.x.com/x-api/posts/manage-tweets/introduction
