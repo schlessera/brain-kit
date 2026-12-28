@@ -3685,6 +3685,10 @@ specified in the [MCP contract](mcp.md#external-compute-bridge-tools-additive-04
 **Hosted compute settlement (additive, #3347).** The UI SDK adds optional
 `SystemStatus.computeRecovery` for the
 [host owner's recovery diagnostics](http.md#hosted-compute-abandonment).
+Core and the server use `hostedCleanup` from
+`@schlessera/brain-common/internal/compute-cleanup` to verify the same
+sandbox release evidence even when the host loads an earlier core peer.
+This helper is internal to the lockstep packages.
 
 **Hosted compute budget coverage (additive, #3349).** The UI SDK exports
 `BUDGET_COMPUTE_CAPABILITY` from `/protocol` and its re-exports. The shipped
