@@ -185,10 +185,11 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
     const wanted = normalized(query.place);
     let selected: ReturnType<typeof regionPage> | undefined;
     let bounds: Bounds[] = [];
-    const seenRegions = new Set<string>();
+    const seenRegions = new Set<string>(),
+      unchosen = new Set<string>();
     for (const entry of catalogue.regions) {
       const id = pageId(entry.url);
-      if (seenRegions.has(id) || (query.id && id !== query.id)) continue;
+      if (seenRegions.has(id)) continue;
       const names = entry.names.map(normalized);
       const matching = places.filter((p) =>
         names.includes(normalized(p.displayName.split(",")[0]!)),
@@ -196,6 +197,12 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
       const direct = names.includes(wanted);
       if (!direct && !matching.length) continue;
       seenRegions.add(id);
+      // An unchosen match was not checked against the bounds on this run.
+      // Remember it so it cannot reenter as a child of the chosen region.
+      if (query.id && id !== query.id) {
+        unchosen.add(id);
+        continue;
+      }
       const corresponding = matching.length ? matching : places;
       let candidateBounds = corresponding.flatMap((p) => (p.bounds ? [p.bounds] : []));
       // Name-only matching is a fallback for disabled geocoding. A missing
@@ -236,7 +243,7 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
         const html = await optionalPage(link);
         if (html === null) continue;
         counts.routes++;
-        const route = routeFacts(html, link);
+        const route = routeFacts(html, link, query.activity.slug);
         if (!route) {
           partial = true;
           continue;
@@ -251,6 +258,7 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
     for (const sub of area.subregions) {
       if (candidates.length >= MAX_RESULTS) break;
       const id = pageId(sub);
+      if (unchosen.has(id)) partial = true;
       if (seenRegions.has(id)) continue;
       seenRegions.add(id);
       if (counts.subregions === MAX_SUBREGIONS) {

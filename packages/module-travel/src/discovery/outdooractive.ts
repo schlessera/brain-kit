@@ -73,8 +73,16 @@ export function regionPage(html: string, activity: RegExp) {
   const $ = parseHtml(html);
   const routes = new Set<string>(),
     subregions = new Set<string>();
-  const regionId = html.match(/\bregionId\s*["']?\s*:\s*["']?(\d+)/)?.[1];
-
+  // The source maps a page to its guide in inline script. A related region
+  // can declare an ID too, and nothing marks which belongs to this page.
+  // Trust a single distinct ID only.
+  const regionIds = new Set<string>();
+  for (const script of $("script").toArray()) {
+    for (const [, id] of $(script)
+      .text()
+      .matchAll(/\bregionId\s*["']?\s*:\s*["']?(\d+)/g))
+      regionIds.add(id!.replace(/^0+(?=\d)/, ""));
+  }
   let guide: string | undefined;
   for (const anchor of $("a[href]").toArray()) {
     const href = $(anchor).attr("href")!;
@@ -84,7 +92,7 @@ export function regionPage(html: string, activity: RegExp) {
       continue;
     }
     const candidate = catalogueUrl(href, "guide");
-    if (candidate && regionId && candidate.pathname.endsWith("/" + regionId + "/"))
+    if (candidate && regionIds.size === 1 && regionIds.has(pageId(candidate.href)))
       guide = candidate.href;
     const sub = regionUrl(href, activity);
     if (!sub) continue;
@@ -127,16 +135,31 @@ function* entities(html: string) {
 
 // Only a single unlabelled location can stand for the whole page. A
 // declared URL takes priority over @id, which can include a fragment.
-function pageEntity(html: string, url: string, kind: "guide" | "route") {
+// The exact page wins. Otherwise accept one title alias of a compatible
+// category, since the numeric ID alone does not identify the entity.
+function pageEntity(
+  html: string,
+  url: string,
+  kind: "guide" | "route",
+  compatible: (category: string) => boolean,
+) {
   const locations = [...entities(html)];
+  const aliases = new Map<string, JsonLdNode>();
   for (const entity of locations) {
     const identity = entity.url ?? entity["@id"];
     if (identity === undefined && locations.length === 1) return entity;
     if (typeof identity !== "string") continue;
     const declared = catalogueUrl(identity.split("#", 1)[0]!, kind);
-    if (declared && pageId(declared.href) === pageId(url)) return entity;
+    if (declared?.href === url) return entity;
+    if (
+      declared &&
+      pageId(declared.href) === pageId(url) &&
+      compatible(declared.pathname.split("/")[3]!) &&
+      !aliases.has(declared.href)
+    )
+      aliases.set(declared.href, entity);
   }
-  return null;
+  return aliases.size === 1 ? [...aliases.values()][0]! : null;
 }
 
 function numeric(value: unknown): number | null {
@@ -147,6 +170,37 @@ function measure(value: unknown): number | null {
   const n = numeric(value);
   return n !== null && n >= 0 ? n : null;
 }
+
+// UN/CEFACT codes and their common names. An undeclared unit means the
+// source's observed default, metres or minutes.
+const units = new Map<string, { base: "m" | "min"; factor: number }>();
+for (const [base, factor, names] of [
+  ["m", 1, "mtr m metre metres meter meters"],
+  ["m", 1000, "kmt km kilometre kilometres kilometer kilometers"],
+  ["m", 0.3048, "fot ft foot feet"],
+  ["m", 1609.344, "smi mi mile miles"],
+  ["min", 1, "min minute minutes"],
+  ["min", 60, "hur h hour hours"],
+  ["min", 1 / 60, "sec s second seconds"],
+  ["min", 1440, "day d days"],
+] as const)
+  for (const name of names.split(" ")) units.set(name, { base, factor });
+
+// Unknown, conflicting or wrong-dimension units leave the fact unknown.
+function quantity(value: unknown, base: "m" | "min"): number | null {
+  const item = node(value);
+  const amount = measure(item ? item.value : value);
+  if (amount === null) return null;
+  let factor: number | undefined;
+  for (const declared of [item?.unitCode, item?.unitText]) {
+    if (declared === undefined || declared === null || declared === "") continue;
+    const unit =
+      typeof declared === "string" ? units.get(declared.trim().toLowerCase()) : undefined;
+    if (unit?.base !== base || (factor !== undefined && factor !== unit.factor)) return null;
+    factor = unit.factor;
+  }
+  return factor === undefined || factor === 1 ? amount : Math.round(amount * factor * 1000) / 1000;
+}
 function point(value: unknown) {
   const geo = node(value);
   const lat = numeric(geo?.latitude),
@@ -156,45 +210,42 @@ function point(value: unknown) {
     : null;
 }
 export function guideCentre(html: string, url: string) {
-  return point(pageEntity(html, url, "guide")?.geo);
+  const category = new URL(url).pathname.split("/")[3];
+  return point(pageEntity(html, url, "guide", (other) => other === category)?.geo);
 }
 
 function text(value: unknown) {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
-export function routeFacts(html: string, url: string) {
-  const entity = pageEntity(html, url, "route");
+export function routeFacts(html: string, url: string, activity: RegExp) {
+  const entity = pageEntity(html, url, "route", (category) => activity.test(category));
   if (!entity) return null;
   const action = node(entity.potentialAction);
-  const distance = node(action?.distance);
-  const metres =
-    distance?.unitCode && distance.unitCode !== "MTR"
-      ? null
-      : measure(distance?.value ?? action?.distance);
-  const fields = new Map<string, unknown>();
+  const metres = quantity(action?.distance, "m");
+  const fields = new Map<string, JsonLdNode>();
   for (const properties of [entity.additionalProperty, entity.amenityFeature]) {
     if (!Array.isArray(properties)) continue;
     for (const property of properties) {
       const item = node(property);
       const key = text(item?.name);
-      if (key) fields.set(key.toLowerCase(), item?.value);
+      if (item && key) fields.set(key.toLowerCase(), item);
     }
   }
-  const loop = fields.get("round trip");
+  const loop = fields.get("round trip")?.value;
   const shape =
     loop === true || loop === "true"
       ? "loop"
-      : loop === false || loop === "false" || fields.get("one way") === true
+      : loop === false || loop === "false" || fields.get("one way")?.value === true
         ? "one_way"
         : null;
   return {
     name: text(entity.name),
     distance_km: metres === null ? null : metres / 1000,
-    ascent_m: measure(fields.get("elevation_ascent")),
-    descent_m: measure(fields.get("elevation_descent")),
-    duration_min: measure(fields.get("duration")),
-    difficulty: text(fields.get("difficulty")),
+    ascent_m: quantity(fields.get("elevation_ascent"), "m"),
+    descent_m: quantity(fields.get("elevation_descent"), "m"),
+    duration_min: quantity(fields.get("duration"), "min"),
+    difficulty: text(fields.get("difficulty")?.value),
     shape,
     region: decodeURIComponent(new URL(url).pathname.split("/")[4]!).replaceAll("-", " "),
     start: point(node(action?.fromLocation)?.geo),

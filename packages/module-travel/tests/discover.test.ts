@@ -719,3 +719,154 @@ test("an error page served as robots.txt stops before any catalogue or geocoder 
     expect(result.stdout).toBe("");
   }
 });
+
+test("choosing a region keeps the other matches out of its child traversal", async () => {
+  const { run, replies } = setup(true);
+  const third = region.replace("/42/", "/44/");
+  const guideFor = (id: number) => guide.replace("/45/", `/${id}/`);
+  const centre = (lat: number) => ({
+    body: ld({ "@type": "SportsActivityLocation", geo: { latitude: lat, longitude: 0 } }),
+  });
+  replies[geocode] = { body: JSON.stringify([bounded]) };
+  replies[sitemap] = { body: list([region, second, third]) };
+  replies[region] = {
+    body: "<script>regionId: 45</script>" + link(guide) + link(route(1)) + children(second, sub(7)),
+  };
+  replies[second] = { body: "<script>regionId: 46</script>" + link(guideFor(46)) + link(route(2)) };
+  replies[third] = { body: "<script>regionId: 47</script>" + link(guideFor(47)) };
+  replies[guideFor(46)] = centre(7);
+  replies[guideFor(47)] = centre(0);
+  replies[sub(7)] = { body: link(route(3)) };
+  replies[route(3)] = { body: page() };
+  const choice = await run("Ithaca");
+  expect(choice.code, choice.stderr).toBe(0);
+  expect(choice.discovery.status).toBe("ambiguous");
+  expect(choice.discovery.regions.map((r: { url: string }) => r.url)).toEqual([region, third]);
+  const picked = await run("Ithaca", "--region-id", "42");
+  expect(picked.code, picked.stderr).toBe(0);
+  expect(picked.urls).toEqual([robots, region, guide, route(1), sub(7), route(3)]);
+  expect(picked.discovery.candidates.map((c: { url: string }) => c.url)).toEqual([
+    route(1),
+    route(3),
+  ]);
+  // The skipped child was never checked against the bounds on this run.
+  expect(picked.discovery.status).toBe("partial");
+});
+
+test("route facts need a compatible activity and prefer the exact URL over an alias", async () => {
+  const { run, replies } = setup();
+  const facts = (url: string, distance: number) => ({
+    "@type": "SportsActivityLocation",
+    url,
+    potentialAction: { distance },
+  });
+  const ride = route(1).replace("hiking-trail", "cycling-route");
+  const alias = route(1).replace("harbour-walk", "quay-walk");
+  replies[region] = { body: link(route(1)) };
+  for (const shorter of [ride, alias]) {
+    replies[route(1)] = { body: ld([facts(shorter, 4000), facts(route(1), 9500)]) };
+    const result = await run("Ithaca", "--max-km", "8");
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.discovery.candidates).toEqual([]);
+    expect(result.discovery.status).toBe("empty");
+  }
+  const other = route(1).replace("harbour-walk", "palace-walk");
+  for (const entities of [[facts(ride, 4000)], [facts(alias, 4000), facts(other, 9500)]]) {
+    replies[route(1)] = { body: ld(entities) };
+    const result = await run("Ithaca");
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.discovery.candidates).toEqual([]);
+    expect(result.discovery.status).toBe("partial");
+  }
+});
+
+test("a guide prefers its exact page over an alias and rejects another kind of place", async () => {
+  const { run, replies } = setup(true);
+  replies[geocode] = { body: JSON.stringify([bounded]) };
+  const at = (url: string, latitude: number) => ({
+    "@type": "SportsActivityLocation",
+    url,
+    geo: { latitude, longitude: 0 },
+  });
+  replies[guide] = { body: ld([at(guide.replace("ithaca", "troy"), 7), at(guide, 0)]) };
+  const exact = await run("Ithaca");
+  expect(exact.code, exact.stderr).toBe(0);
+  expect(exact.discovery.status).toBe("ok");
+  replies[guide] = { body: ld(at(guide.replace("islands", "cities"), 0)) };
+  const other = await run("Ithaca");
+  expect(other.code).toBe(1);
+  expect(other.stderr).toContain("Cannot verify");
+  expect(other.urls).toEqual([robots, region, guide]);
+});
+
+test("conflicting guide IDs are refused before either centre is requested", async () => {
+  const { run, replies } = setup(true);
+  replies[geocode] = { body: JSON.stringify([bounded]) };
+  const other = guide.replace("/45/", "/46/");
+  const routes = link(route(1));
+  for (const body of [
+    "<script>related = {regionId: 46}</script><script>regionId: 45</script>" +
+      link(guide) +
+      link(other),
+    "<script>regionId: 46, regionId: 45</script>" + link(other),
+  ]) {
+    replies[region] = { body: body + routes };
+    const result = await run("Ithaca");
+    expect(result.urls.at(-1)).toBe(region);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("Cannot verify");
+    expect(result.stdout).toBe("");
+  }
+  replies[region] = {
+    body: '<!-- regionId: 46 --><script>regionId: 45; x = {"regionId": "045"}</script>' +
+      link(guide) + routes,
+  };
+  const repeated = await run("Ithaca");
+  expect(repeated.code, repeated.stderr).toBe(0);
+  expect(repeated.discovery.candidates).toHaveLength(1);
+});
+
+test("explicit units are converted before filtering and unsupported units stay unknown", async () => {
+  const { run, replies } = setup();
+  const measured = (distance: object, duration: object, ascent: object) => ({
+    body: ld({
+      "@type": "SportsActivityLocation",
+      potentialAction: { distance },
+      additionalProperty: [
+        { name: "duration", ...duration },
+        { name: "elevation_ascent", ...ascent },
+      ],
+    }),
+  });
+  replies[region] = { body: link(route(1)) };
+  replies[route(1)] = measured(
+    { value: 9.5, unitCode: "KMT" },
+    { value: 2, unitCode: "HUR" },
+    { value: 1, unitCode: "KMT", unitText: "km" },
+  );
+  const filtered = await run("Ithaca", "--max-duration-min", "30", "--max-ascent-m", "250");
+  expect(filtered.code, filtered.stderr).toBe(0);
+  expect(filtered.discovery.candidates).toEqual([]);
+  expect((await run("Ithaca")).discovery.candidates).toMatchObject([
+    { distance_km: 9.5, duration_min: 120, ascent_m: 1000 },
+  ]);
+  replies[route(1)] = measured(
+    { value: 4500, unitText: "metres" },
+    { value: 5400, unitText: "seconds" },
+    { value: 100, unitCode: "FOT" },
+  );
+  expect((await run("Ithaca")).discovery.candidates).toMatchObject([
+    { distance_km: 4.5, duration_min: 90, ascent_m: 30.48 },
+  ]);
+  replies[route(1)] = measured(
+    { value: 4, unitCode: "MTR", unitText: "km" },
+    { value: 2, unitCode: "MTR" },
+    { value: 1, unitCode: "stadia" },
+  );
+  const unknown = await run("Ithaca");
+  expect(unknown.discovery.candidates).toMatchObject([
+    { distance_km: null, duration_min: null, ascent_m: null },
+  ]);
+  const unknownFiltered = await run("Ithaca", "--max-km", "8");
+  expect(unknownFiltered.discovery.candidates).toEqual([]);
+});

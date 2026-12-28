@@ -396,8 +396,15 @@ robots.txt and cache hits. `routes` counts unique route pages examined,
 including unsuccessful attempts. The command stops at 30 fetches or 20 results.
 It follows at most three explicitly identified subregions after filtering the
 main page. Only route links for the selected activity qualify. Numeric page
-IDs prevent repeated requests for aliases. Route and guide facts must match
-the requested page when the source declares a URL.
+IDs prevent repeated requests for aliases. With `--region-id`, other regions
+matching the place are not followed as subregions, and skipping one reports
+partial coverage.
+
+Route and guide facts must match the requested page when the source declares
+a URL. The exact URL wins. One alias with the same ID and a compatible category
+is accepted, several are not. A region page whose scripts declare more than one
+guide ID cannot be verified. Explicit units are converted to kilometres, metres
+and minutes. A conflicting or unsupported unit leaves the fact null.
 
 `partial` signals a cap or incomplete coverage, including unreadable region
 pages, incomplete geography maps and unavailable subregions. An ambiguous
