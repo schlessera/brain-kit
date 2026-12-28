@@ -435,7 +435,9 @@ describe.skipIf(!executablePath)("taking photos", () => {
       expect(await held()).toEqual({ urls: 0, pictures: 0 });
       const copies = await page.evaluate(() => photosPage.heldCopies());
       expect(copies, "a small copy of each").toHaveLength(60);
-      expect(Math.max(...copies), "at most the largest photo on a sheet").toBe(778);
+      const { photos } = await onHost(page, (await set(page))!.fileId);
+      const half = Math.max(photos[0]!.width, photos[0]!.height) / 2;
+      expect([...new Set(copies)], "half as large as the stored photo").toEqual([half]);
     });
   }, 120_000);
 

@@ -177,15 +177,16 @@ describe.skipIf(!executablePath)("reducePhoto", () => {
     ["the worker", false],
     ["the page", true],
   ])(
-    "a small copy comes from %s, upright and never larger than the photo",
+    "a small copy comes from %s, upright: half the photo, but as large as asked for if the photo is",
     async (_name, onPage) => {
       const copies = await withPage((page) =>
         page.evaluate(async (onPage) => {
           const large = await photos.photo(4032, 3024, { exif: { orientation: 6 } });
+          const middle = await photos.photo(1200, 900);
           const small = await photos.photo(640, 480);
           if (onPage) Reflect.deleteProperty(globalThis, "OffscreenCanvas");
           const copies: unknown[] = [];
-          for (const photo of [large, small]) {
+          for (const photo of [large, middle, small]) {
             const { copy } = await photos.reducePhoto(photo, photos.PHOTO_PRESET, 778);
             const { width, height } = await createImageBitmap(copy!);
             copies.push([copy!.type, width, height, ...(await photos.cornersOf(copy!))]);
@@ -194,7 +195,8 @@ describe.skipIf(!executablePath)("reducePhoto", () => {
         }, onPage),
       );
       expect(copies).toEqual([
-        ["image/jpeg", 584, 778, "blue", "red", "yellow", "green"],
+        ["image/jpeg", 966, 1288, "blue", "red", "yellow", "green"],
+        ["image/jpeg", 778, 584, "red", "green", "blue", "yellow"],
         ["image/jpeg", 640, 480, "red", "green", "blue", "yellow"],
         false,
       ]);

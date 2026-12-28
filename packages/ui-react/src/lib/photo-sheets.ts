@@ -33,7 +33,7 @@ const SHEET_MAX_COLUMNS = 5;
 const SHEET_MIN_COLUMNS = 2;
 /** Between two photos, in pixels. */
 const GAP = 6;
-/** The longest side a photo gets on any sheet. A copy of this size loses nothing there. */
+/** The longest side a photo gets on any sheet. A copy has to be at least that large. */
 export const SHEET_PHOTO_MAX_EDGE = Math.floor(PHOTO_SHEET_MAX_EDGE / SHEET_MIN_COLUMNS) - GAP;
 
 interface SheetPlan {
@@ -189,8 +189,8 @@ const REFUSED_FOR_SPACE = 507;
  * draws only what is missing.
  *
  * `copies` are small copies of photos of the set, by number, with a longest side
- * of {@link SHEET_PHOTO_MAX_EDGE}. The sheets are drawn from them, and the other
- * photos are read from the host. A copy is never sent as one of up to four
+ * of at least {@link SHEET_PHOTO_MAX_EDGE} unless the photo is smaller. The sheets
+ * are drawn from them, and the other photos are read from the host. A copy is never sent as one of up to four
  * photos: those go as the host stores them. A set whose sheets can't be drawn, or
  * for which the host has no room, is finished without them: the agent is then
  * told that there are none, and still opens photos by number.

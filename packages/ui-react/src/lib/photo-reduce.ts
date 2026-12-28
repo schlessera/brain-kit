@@ -64,7 +64,7 @@ type Rendered = { blob: Blob; width: number; height: number; copy?: Blob } | "un
 
 /**
  * Scales, sharpens and encodes `image`, and closes it. With a `copyEdge` the
- * result has a copy as well, with a longest side of at most that.
+ * result has a small copy as well, see {@link reducePhoto}.
  *
  * The worker gets this function as source text, so it may use nothing from
  * this module: only its arguments and what every worker has.
@@ -144,7 +144,10 @@ async function render(
   const blob = await encode(canvas, quality);
   if (!copyEdge) return { blob, width, height };
 
-  const smaller = Math.min(1, copyEdge / Math.max(width, height));
+  // Browsers halve a picture before they fit it to a smaller size. From an exact half they draw it as
+  // from the photo itself; from another size up to 2 of 100 letters more or less can be read (#6673).
+  const longest = Math.max(width, height);
+  const smaller = longest / 2 >= copyEdge ? 0.5 : Math.min(1, copyEdge / longest);
   const small = createCanvas(
     Math.max(1, Math.round(width * smaller)),
     Math.max(1, Math.round(height * smaller)),
@@ -194,9 +197,10 @@ let lastPhoto: Promise<unknown> = Promise.resolve();
 /**
  * Reduces a photo, or the frame a video shows at the moment of the call.
  *
- * With a `copyEdge`, the result has a small copy with a longest side of at most
- * that. It is made from the reduced picture before that is encoded, so the photo
- * is not decoded a second time.
+ * With a `copyEdge`, the result has a small copy, from which the photo can be
+ * drawn with a longest side of up to that: half the photo's width and height, or
+ * `copyEdge` itself where half is less. It is made from the reduced picture
+ * before that is encoded, so the photo is not decoded a second time.
  *
  * Rejects with a {@link PhotoReduceError}. A black or incomplete picture is
  * such an error, never a result. A missing copy is not one.

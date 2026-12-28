@@ -30,10 +30,10 @@ function crop(sheet: Picture, columns: number, index: number): Picture {
 }
 
 const measure = {
-  async load() {
+  async load(take: number) {
     scenes = await Promise.all(
       Array.from({ length: HEADING_SCENE_COUNT }, async (_, index) => {
-        const scene = await makeHeadingScene(index);
+        const scene = await makeHeadingScene(index, take);
         const { blob, copy } = await reducePhoto(scene.photo, PHOTO_PRESET, SHEET_PHOTO_MAX_EDGE);
         return { scene, stored: blob, copy: copy! };
       }),
