@@ -1,3 +1,4 @@
+import { sendReask } from "../../src/components/chat/reask-send.ts";
 import { SHARE_MAX_TOTAL_BYTES } from "@schlessera/brain-ui-sdk/protocol";
 import { watchMicrophone } from "../browser/offline/fake-microphone.ts";
 import { trackKey, tracksFor } from "../../src/lib/draft-tracks.ts";
@@ -29,8 +30,21 @@ const draft = () => {
 };
 const outcome = (p: Promise<unknown>) => p.then((value) => ({ ok: true as const, value }), (error: Error) => ({ ok: false as const, error: error.name }));
 
+const observed: string[] = [];
+root.stores.connection.subscribe((now, before) => {
+  if (now.lastError && now.lastError !== before.lastError) observed.push(now.lastError.code);
+});
 Object.assign(window, {
   __local: {
+    observed: () => observed,
+    acknowledged: () => Object.values(root.stores.drafts.getState().drafts).some(d => d.host?.snapshots?.some(s => s.state==="dispatched")),
+    opens: () => root.stores.connection.getState().socketOpens,
+    listed: () => root.stores.sessions.getState().sessions.length,
+    reask: () => sendReask(root.stores, null, "Ask about Ithaca", root.connection.send),
+    lock: () => root.authLock.state.setState({phase:"locked"}),
+    signingOut: () => root.localWorkFlow.state.setState({signingOut:true}),
+    switchAccount: () => root.stores.connection.getState().setAccountKey("other-ithaca"),
+    dispose: () => root.dispose(),
     phase:()=>root.authLock.state.getState().phase,
     snapshotFailed:()=>root.authLock.state.getState().snapshotFailed,
     hasSnapshot:()=>root.authLock.hasSnapshot(),
@@ -108,9 +122,15 @@ Object.assign(window, {
         const shell = node.classList.contains("py-4") ? node : node.querySelector<HTMLElement>(":scope > .py-4");
         return shell ? [shell] : [];
       });
-      for (const [i, node] of rows.entries()) {
+      for (const node of rows) {
         const box = node.getBoundingClientRect();
-        if (box.bottom > top) return { anchor: String(i), offset: box.top - top, scrollTop: el.scrollTop };
+        if (box.bottom <= top) continue;
+        // The restored window can start mid-history. Read the fixture's own
+        // numbered prose so the measurement stays independent of DOM anchors.
+        const match = /(Question|Answer) (\d+)[.:]/.exec(node.textContent ?? "");
+        if (!match) throw new Error("Missing numbered transcript row");
+        const ordinal = 2 * (Number(match[2]) - 1) + Number(match[1] === "Answer");
+        return { anchor: String(ordinal), offset: box.top - top, scrollTop: el.scrollTop };
       }
       return null;
     },

@@ -1596,6 +1596,15 @@ name, not a credential: holding it grants nothing on the host. A client must
 not parse it, and must not use `server_hello.principalKey` in its place,
 because that one changes at every sign-in.
 
+The same-origin client can opt in to a login comparison on the initial
+authenticated GETs of `/api/vpn-check` and `/api/sessions` with
+`X-Brain-Startup: 1`. These responses carry `Cache-Control: private, no-store`
+and `X-Brain-Principal`, the opaque login key from `server_hello`. It grants
+no access. The client matches each pending read and socket against the probe
+in the same root and authentication epoch. Only the probe's `accountKey`
+can open the partition. Missing or mismatched identity discards the pending
+work and leaves ordinary startup available. The response bodies are unchanged.
+
 | Auth mode | Who gets a key | Same key across sign-out and sign-in |
 | --- | --- | --- |
 | `password`, with a password or a passkey | every owner login, one key | yes: every owner login is the one owner |

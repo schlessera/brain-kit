@@ -16,6 +16,7 @@ export function sendReask(
   text: string,
   send: (msg: ClientMessage) => void | boolean,
 ): void {
+  if (stores.connection.getState().awaitingFirstFrame) return;
   const chat = stores.chat.getState();
   const requestId = stores.connection.getState().chatRequestAck ? crypto.randomUUID() : undefined;
   chat.addUserMessage(sessionId, text, "typed", undefined, requestId ? { requestId } : undefined);

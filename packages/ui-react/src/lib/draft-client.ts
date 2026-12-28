@@ -800,6 +800,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   function canDispatch(d: ComposerDraft): boolean {
     if (
       root.stores.connection.getState().wsStatus !== "connected" ||
+      root.stores.connection.getState().awaitingFirstFrame ||
       root.authLock.state.getState().phase !== "active"
     )
       return false;
@@ -1308,7 +1309,12 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   const unsubscribeConnection = root.stores.connection.subscribe((state, prev) => {
     if (prev.wsStatus === "connected" && state.wsStatus !== "connected")
       holdPending("disconnected");
-    if (prev.wsStatus !== "connected" && state.wsStatus === "connected") advanceAll();
+    if (
+      (prev.wsStatus !== "connected" || prev.awaitingFirstFrame) &&
+      state.wsStatus === "connected" &&
+      !state.awaitingFirstFrame
+    )
+      advanceAll();
   });
   // A new chat's snapshot sends only from its own view: it waits until shown.
   const unsubscribeView = chat.subscribe((state, prev) => {

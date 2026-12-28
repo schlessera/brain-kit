@@ -136,7 +136,8 @@ async function startHost(db: string): Promise<Host> {
         numTurns: 12,
       },
     ],
-    getHistory: async () => structuredClone(transcript),
+    getHistory: async () =>
+      structuredClone(db.includes("window") ? [...transcript.slice(8), ...transcript] : transcript),
     async startTurn({ bridge, sessionId }) {
       bridge.emit({ type: "session_info", sessionId: sessionId ?? SESSION, isNew: false });
       bridge.emit({
@@ -497,6 +498,8 @@ for (const kind of ["401", "1008"] as const)
       try {
         await boot(page);
         const key = (await fixture(page, (f) => f.accountKey()))!;
+        // Save a row outside the initial eight. Restoration must widen the window.
+        await page.getByRole("button", { name: /16 hidden/ }).click();
         await fixture(page, (f) => f.scrollTo(900));
         await field(page).fill(DRAFT);
         await page
@@ -522,6 +525,7 @@ for (const kind of ["401", "1008"] as const)
         expect(before.place, "the fixture measures an actual visible message shell").not.toBeNull();
         await expectReadingPositionSaved(page, before.place, SESSION, "root:odysseus-auth-expiry");
         expect(Number(before.place.anchor)).toBeGreaterThan(0);
+        expect(Number(before.place.anchor)).toBeLessThan(16);
         const protectedHtml = await page.evaluate(() => document.documentElement.outerHTML);
         for (const text of ["Winds of Aeolus", "winds were loosed", "shroud.png"])
           expect(protectedHtml, `fixture ${text} is present before expiry`).toContain(text);
@@ -1265,3 +1269,307 @@ test.skipIf(!executablePath)(
   },
   120_000,
 );
+
+// Hold events on a live Chromium socket. Only the test page sees this shim.
+// The host still authenticates, negotiates and emits the real hello.
+async function startupPage(name: string) {
+  const page = await browser!.newPage({ viewport: { width: 900, height: 700 } });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "onLine", { configurable: true, get: () => true });
+    const trace = {
+      opened: 0,
+      closed: 0,
+      hellos: 0,
+      sent: [] as Record<string, unknown>[],
+      hold: new URL(location.href).searchParams.has("hold"),
+      pending: [] as (() => void)[],
+      drop: () => {},
+      release: () => {
+        trace.hold = false;
+        for (const deliver of trace.pending.splice(0)) deliver();
+      },
+      legacy: false,
+      overflow: location.search.includes("overflow"),
+      mismatch: location.search.includes("mismatch"),
+    };
+    Object.assign(window, { __wire: trace });
+    window.WebSocket = class extends WebSocket {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        const first = trace.opened === 0;
+        this.addEventListener("open", () => {
+          trace.opened++;
+          trace.drop = () => this.close();
+        });
+        this.addEventListener("close", () => trace.closed++);
+        this.addEventListener("message", (event) => {
+          if (!event.isTrusted) return;
+          const frame = JSON.parse(event.data);
+          if (frame.type === "server_hello") trace.hellos++;
+          const inject = (data: string) =>
+            this.dispatchEvent(new MessageEvent("message", { data }));
+          const deliver = () => {
+            if (frame.type === "server_hello" && first && trace.mismatch)
+              frame.principalKey = "another-login";
+            if (frame.type !== "server_hello" || !trace.legacy) inject(JSON.stringify(frame));
+            if (frame.type === "server_hello" && first) {
+              for (const code of ["ITHACA_ONE", "ITHACA_TWO"])
+                inject(JSON.stringify({ type: "error", code, message: "Ithaca" }));
+              if (trace.overflow)
+                for (let i = 0; i < 130; i++)
+                  inject(JSON.stringify({ type: "error", code: "ITHACA_MORE", message: "Ithaca" }));
+            } else if (frame.type === "server_hello" && trace.legacy)
+              inject(JSON.stringify({ type: "error", code: "ITHACA_LEGACY", message: "Ithaca" }));
+          };
+          event.stopImmediatePropagation();
+          if (trace.hold) trace.pending.push(deliver);
+          else deliver();
+        });
+      }
+      override send(data: Parameters<WebSocket["send"]>[0]) {
+        if (typeof data === "string") trace.sent.push(JSON.parse(data));
+        super.send(data);
+      }
+    };
+  });
+  await stopHost(host);
+  host = await startHost(`ithaca-${name}-${++cell}.db`);
+  await signIn(page);
+  return page;
+}
+
+describe.skipIf(!executablePath)("authenticated parallel startup", () => {
+  for (const order of ["hello", "probe"] as const)
+    test(`holds the initial ${order} until both identities agree`, async () => {
+      const page = await startupPage("order");
+      let release!: () => void;
+      const barrier = new Promise<void>((r) => {
+        release = r;
+      });
+      let catalog = 0;
+      page.on("request", (r) => {
+        if (r.url().includes("/api/sessions?")) catalog++;
+      });
+      await page.route("**/api/vpn-check", async (route) => {
+        const response = await route.fetch();
+        await barrier;
+        await route.fulfill({ response });
+      });
+      await page.goto(order === "probe" ? origin + "/?hold" : origin);
+      try {
+        await until(page, "window.__wire.hellos===1", 2500);
+        expect(catalog).toBe(1);
+        expect(await page.locator("#fixture-record").count()).toBe(0);
+        expect(
+          await page.evaluate<unknown>(
+            "[__local.opens(),__local.accountKey(),__local.listed(),__local.observed(),__wire.sent]",
+          ),
+        ).toEqual([0, null, 0, [], []]);
+        release();
+        await until(page, "f.vpn()==='connected'");
+        if (order === "probe") await page.evaluate<unknown>("__wire.release()");
+        await until(page, "f.connected() && f.listed()===1 && f.observed().length>=2");
+        expect(
+          await page.evaluate<unknown>("[__wire.opened,__local.opens(),__local.observed()]"),
+        ).toEqual([1, 1, ["ITHACA_ONE", "ITHACA_TWO"]]);
+        expect(catalog).toBe(1);
+      } finally {
+        release();
+        await page.close();
+      }
+    });
+
+  test("local window retains forty, reveals thirty-two and keeps its anchor without another resume", async () => {
+    const page = await startupPage("window");
+    try {
+      await page.goto(origin);
+      await until(page, "f.connected()");
+      await fixture(page, (f) => f.resume("odysseus-ithaca"));
+      await until(page, "f.messages()===40");
+      const button = page.getByRole("button", { name: /32 hidden/ });
+      expect(await button.count()).toBe(1);
+      const rows = page.locator("[data-reading-column] [data-arrival-key]");
+      expect(await rows.count()).toBe(8);
+      await button.scrollIntoViewIfNeeded();
+      const last = rows.last(),
+        key = await last.getAttribute("data-arrival-key");
+      const top = await last.evaluate((e) => e.getBoundingClientRect().top);
+      await button.click();
+      await until(page, "!document.body.textContent.includes('32 hidden')");
+      expect(await rows.count()).toBe(40);
+      expect(await last.getAttribute("data-arrival-key")).toBe(key);
+      expect(
+        Math.abs((await last.evaluate((e) => e.getBoundingClientRect().top)) - top),
+      ).toBeLessThan(3);
+      expect(
+        await page.evaluate<unknown>("__wire.sent.filter(m=>m.type==='session_resume').length"),
+      ).toBe(1);
+    } finally {
+      await page.close();
+    }
+  });
+
+  for (const legacy of [false, true])
+    test(`Send and re-ask wait for a ${legacy ? "legacy frame" : "capable hello"} on reconnect`, async () => {
+      const page = await startupPage("first-frame");
+      try {
+        await page.goto(origin);
+        await until(page, "f.connected() && f.observed().length===2");
+        const field = page.locator("textarea[data-composer]");
+        await field.fill(DRAFT);
+        await page.evaluate<unknown>(`__wire.hold=true;__wire.legacy=${legacy};__wire.drop()`);
+        await until(page, "f.opens()===2 && window.__wire.pending.length>0");
+        const send = page.locator('[role="button"][aria-label^="Send"]');
+        expect(await send.getAttribute("aria-disabled")).toBe("true");
+        expect(await page.getByText(/waiting for the host to be ready/).count()).toBe(1);
+        await send.evaluate((e) => (e as HTMLElement).click());
+        await page.evaluate<unknown>("__local.reask()");
+        expect(await field.inputValue()).toBe(DRAFT);
+        expect(
+          await page.evaluate<unknown>("__wire.sent.filter(m=>m.type==='chat_message')"),
+        ).toEqual([]);
+        await page.evaluate<unknown>("__wire.release()");
+        await until(
+          page,
+          'document.querySelector(\'[aria-label="Send"]\')?.getAttribute("aria-disabled")!=="true"',
+        );
+        await field.press("Enter");
+        await until(page, "window.__wire.sent.some(m=>m.type==='chat_message')");
+        const sent = (await page.evaluate<unknown>(
+          "__wire.sent.find(m=>m.type==='chat_message')",
+        )) as Record<string, unknown>;
+        expect(sent.text).toBe(DRAFT);
+        expect(!!sent.requestId).toBe(!legacy);
+        expect(!!sent.draftRef).toBe(!legacy);
+      } finally {
+        await page.close();
+      }
+    });
+});
+
+describe.skipIf(!executablePath)("provisional startup isolation", () => {
+  for (const reason of [
+    "401",
+    "403",
+    "unreachable",
+    "offline",
+    "lock",
+    "signingOut",
+    "dispose",
+    "switchAccount",
+    "missing",
+    "mismatch",
+    "overflow",
+    "catalogue",
+  ] as const)
+    test(`drops unverified boot work on ${reason}`, async () => {
+      const page = await startupPage("reject");
+      const barrier = Promise.withResolvers<void>();
+      let catalog = 0;
+      await page.route("**/api/sessions?**", async (route) => {
+        catalog++;
+        if (reason !== "catalogue" || catalog > 1) return route.continue();
+        const response = await route.fetch();
+        await route.fulfill({
+          response,
+          headers: { ...response.headers(), "x-brain-principal": "another-login" },
+          json: { sessions: [{ id: "ithaca", title: "Unverified catalogue" }] },
+        });
+      });
+      await page.route("**/api/vpn-check", async (route) => {
+        const response = await route.fetch();
+        await barrier.promise;
+        if (reason === "unreachable") return route.abort();
+        if (reason === "401" || reason === "403") return route.fulfill({ status: Number(reason) });
+        if (reason === "missing") return route.fulfill({ response, json: { vpn: true } });
+        await route.fulfill({ response });
+      });
+      try {
+        await page.goto(origin + "/?" + reason);
+        await until(page, "window.__wire.hellos===1", 3000);
+        const disturbed = ["offline", "lock", "signingOut", "dispose", "switchAccount"].includes(
+          reason,
+        );
+        if (disturbed) {
+          await page.evaluate<unknown>(
+            reason === "offline"
+              ? 'window.dispatchEvent(new Event("offline"))'
+              : `__local.${reason}()`,
+          );
+          await until(page, "window.__wire.closed===1");
+        }
+        barrier.resolve();
+        if (["missing", "mismatch", "overflow", "catalogue"].includes(reason)) {
+          await until(page, "f.connected() && f.listed()===1");
+          expect(await page.locator("body").innerText()).not.toContain("Unverified catalogue");
+          expect(await page.evaluate<unknown>("__wire.opened")).toBe(
+            reason === "catalogue" ? 1 : 2,
+          );
+          expect(await page.evaluate<unknown>("__local.observed()")).toEqual(
+            reason === "catalogue" ? ["ITHACA_ONE", "ITHACA_TWO"] : [],
+          );
+          expect(catalog).toBe(2);
+          if (reason === "missing") expect(await fixture(page, (f) => f.accountKey())).toBeNull();
+        } else {
+          if (reason === "401") await until(page, "f.vpn()==='unauthorized'");
+          if (reason === "403") await page.getByText("VPN Required").waitFor();
+          if (reason === "unreachable" || reason === "offline")
+            await page.getByText("Unable to reach server").waitFor();
+          await until(page, "window.__wire.closed===1");
+          // Past both the fast retry and the first ordinary retry.
+          await page.waitForTimeout(1200);
+          expect(await page.locator("#fixture-record").count()).toBe(0);
+          expect(
+            await page.evaluate<unknown>(
+              "[__wire.opened,__local.opens(),__local.listed(),__local.observed(),__wire.sent]",
+            ),
+          ).toEqual([1, 0, 0, [], []]);
+          if (reason === "switchAccount")
+            expect(await fixture(page, (f) => f.accountKey())).toBe("other-ithaca");
+        }
+      } finally {
+        barrier.resolve();
+        await page.close();
+      }
+    });
+
+  test("a held snapshot cannot dispatch on the replacement before hello", async () => {
+    const page = await startupPage("held");
+    const release = Promise.withResolvers<void>(),
+      held = Promise.withResolvers<void>();
+    await page.route("**/api/drafts/*", async (route) => {
+      const req = route.request();
+      if (req.method() !== "PUT" || !req.postData()?.includes("snapshotId"))
+        return route.continue();
+      const response = await route.fetch();
+      held.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    try {
+      await page.goto(origin);
+      await until(page, "f.connected() && f.observed().length===2");
+      const field = page.locator("textarea[data-composer]");
+      await field.fill(DRAFT);
+      await field.press("Enter");
+      await held.promise;
+      await page.evaluate<unknown>("__wire.hold=true;__wire.drop()");
+      await until(page, "f.opens()===2 && window.__wire.pending.length>0");
+      release.resolve();
+      await until(page, "f.acknowledged()");
+      expect(
+        await page.evaluate<unknown>("__wire.sent.filter(m=>m.type==='chat_message')"),
+      ).toEqual([]);
+      await page.evaluate<unknown>("__wire.release()");
+      await until(page, "window.__wire.sent.some(m=>m.type==='chat_message')");
+      expect(
+        await page.evaluate<unknown>(
+          "__wire.sent.filter(m=>m.type==='chat_message'&&m.draftRef&&m.requestId).length",
+        ),
+      ).toBe(1);
+    } finally {
+      release.resolve();
+      await page.close();
+    }
+  });
+});

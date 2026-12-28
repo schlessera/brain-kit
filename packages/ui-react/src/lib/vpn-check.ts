@@ -10,6 +10,7 @@ import type { BrainUiServices } from "../root.js";
 interface VpnCheckReading {
   status: number;
   accountKey: unknown;
+  principalKey?: string | null;
 }
 
 /** The probe's path; the root's request exempts exactly this path. */
@@ -29,5 +30,9 @@ export async function readVpnCheck(
   const body = (await response.json().catch(() => null)) as { accountKey?: unknown } | null;
   if (typeof body !== "object" || body === null)
     return { status: response.status, accountKey: undefined };
-  return { status: response.status, accountKey: body.accountKey ?? null };
+  return {
+    status: response.status,
+    accountKey: body.accountKey ?? null,
+    principalKey: response.headers.get("X-Brain-Principal"),
+  };
 }

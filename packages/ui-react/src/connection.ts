@@ -21,6 +21,7 @@ import { answerLocationRequest } from "./ws-client/location.js";
 import { createOutbound } from "./ws-client/outbound.js";
 import { createReconnectHealing } from "./ws-client/reconnect.js";
 import { createRestorationDriver } from "./ws-client/restoration.js";
+import { initialSocket } from "./ws-client/startup.js";
 import { createSocketLease } from "./ws-client/socket-lease.js";
 import { createTurnRetries } from "./ws-client/turn-retry.js";
 import { pendingApprovals } from "./stores/chat-state.js";
@@ -45,12 +46,20 @@ export function createWebSocketClient(root: BrainUiServices) {
 
   const lease = createSocketLease({
     url: () => root.wsUrl(),
+    initialSocket: () => initialSocket(root),
     disposed: () => disposed,
     active: isActive,
     noteSocketCreated: () => root.stores.connection.getState().noteSocketCreated(),
     onMessage: (message) => {
       turnClock.frame(message);
       inbound.handleServerMessage(message);
+      // Publish readiness after the hello handlers install this generation's
+      // request, draft and upload capabilities. A legacy first frame works too.
+      if (
+        root.stores.connection.getState().awaitingFirstFrame &&
+        lease.client()?.hello !== "pending"
+      )
+        root.stores.connection.setState({ awaitingFirstFrame: false });
     },
     onStatusChange: (status) => handleStatusChange(status),
     onClose: (close) => handleSocketClose(root, close, services.trackers),
@@ -166,7 +175,10 @@ export function createWebSocketClient(root: BrainUiServices) {
   });
 
   function handleStatusChange(status: ConnectionStatus): void {
-    root.stores.connection.getState().setWsStatus(status);
+    root.stores.connection.setState({
+      wsStatus: status,
+      awaitingFirstFrame: status === "connected" && lease.client()?.hello === "pending",
+    });
     if (status !== "connected") {
       services.socketDown();
       turnClock.disconnected();

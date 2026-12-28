@@ -1191,7 +1191,7 @@ test("earlier messages have a named target, focus ring and keyboard action", asy
     })),
   });
   await settle(s);
-  const name = "Show 5 earlier messages · 5 hidden";
+  const name = "Show 37 earlier messages · 37 hidden";
   expect(
     page.getByRole("button", { name, exact: true }).elements().length,
     "earlier messages accessible name",

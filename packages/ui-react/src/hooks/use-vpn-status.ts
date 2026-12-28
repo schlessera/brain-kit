@@ -1,6 +1,7 @@
 import { useBrainUiRoot } from "../root-context.js";
 import type { BrainUiRoot } from "../root.js";
 import { useEffect, useRef, useState } from "react";
+import { beginStartup } from "../ws-client/startup.js";
 import { readVpnCheck } from "../lib/vpn-check.js";
 import { type VpnStatus } from "../stores/connection-store.js";
 
@@ -9,23 +10,24 @@ const POLL_INTERVAL = 15_000;
 const OFFLINE_POLL_INTERVAL = 3_000;
 const TIMEOUT_MS = 5_000;
 
-type VpnReading = { status: VpnStatus; accountKey?: string | null };
+type VpnReading = { status: VpnStatus; principalKey?: string | null; accountKey?: string | null };
 
 /** The host's account partition key (#1014): an opaque name, read defensively. */
 function validAccountKey(key: unknown): string | null {
   return typeof key === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(key) ? key : null;
 }
 
-async function fetchVpnStatus(root: BrainUiRoot): Promise<VpnReading> {
+async function fetchVpnStatus(root: BrainUiRoot, startup: boolean): Promise<VpnReading> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
-    const { status, accountKey } = await readVpnCheck(root, {
+    const { status, accountKey, principalKey } = await readVpnCheck(root, {
       signal: controller.signal,
+      ...(startup ? { headers: { "X-Brain-Startup": "1" }, cache: "no-store" as const } : {}),
     });
 
     if (status >= 200 && status < 300)
-      return { status: "connected", accountKey: validAccountKey(accountKey) };
+      return { status: "connected", accountKey: validAccountKey(accountKey), principalKey };
     if (status === 401) return { status: "unauthorized" };
     if (status === 403) return { status: "forbidden" };
     return { status: "unreachable" };
@@ -50,6 +52,13 @@ export function useVpnStatus(localOnly = false) {
     let inFlight = false;
     let recheckRequested = false;
     let disposed = false;
+    const startup = local.current ? undefined : beginStartup(root);
+    let initial = true;
+    let lostNetwork = false;
+    const offline = () => {
+      if (initial && startup) lostNetwork = true;
+    };
+    window.addEventListener("offline", offline);
 
     async function check() {
       if (disposed) return;
@@ -61,7 +70,31 @@ export function useVpnStatus(localOnly = false) {
       const epoch = root.authLock.epoch();
       const opensAtStart = root.stores.connection.getState().socketOpens;
       try {
-        const { status, accountKey } = await fetchVpnStatus(root);
+        const result = await fetchVpnStatus(root, initial && !!startup);
+        const { accountKey, principalKey } = result;
+        const status = initial && lostNetwork ? "unreachable" : result.status;
+        if (initial) {
+          initial = false;
+          const flow = root.localWorkFlow.state.getState();
+          if (
+            startup &&
+            (flow.signingIn ||
+              flow.signingOut ||
+              flow.reloadingAfterSignIn ||
+              root.stores.connection.getState().accountKey !== null)
+          ) {
+            startup.cancel();
+            return;
+          }
+          if (
+            disposed ||
+            local.current ||
+            status !== "connected" ||
+            epoch !== root.authLock.epoch()
+          )
+            startup?.cancel();
+          else startup?.validate(accountKey, principalKey);
+        }
         // A socket that reached `open` while this probe was in flight is newer
         // reachability evidence than a failure the probe was started for.
         // Counting opens rather than sampling wsStatus twice also catches a
@@ -122,6 +155,8 @@ export function useVpnStatus(localOnly = false) {
 
     return () => {
       disposed = true;
+      window.removeEventListener("offline", offline);
+      startup?.cancel();
       clearTimeout(timer);
       removeRecheck();
       window.removeEventListener("online", recheckNow);

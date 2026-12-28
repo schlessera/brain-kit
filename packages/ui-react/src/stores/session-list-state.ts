@@ -1,3 +1,4 @@
+import { initialSessions } from "../ws-client/startup.js";
 import { createStore } from "zustand/vanilla";
 import type { BrainApi } from "../lib/api-client.js";
 import type { StoreEnvironment } from "./store-environment.js";
@@ -48,7 +49,7 @@ export function createSessionListStore(
       const mine = ++latest;
       set({ loading: true });
       try {
-        const data = await env.api.sessions();
+        const data = await (initialSessions(env.api) ?? env.api.sessions());
         // Merged by id: each row's id is its React key, so a page that
         // repeats a conversation must not draw it twice.
         const retained = new Map((data.retainedConversations ?? []).map((h) => [h.id, h]));
