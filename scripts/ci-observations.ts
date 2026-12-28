@@ -14,7 +14,7 @@ const instant = (s: unknown) =>
   Number.isFinite(Date.parse(s));
 /** Archived rows are durable. An unnamed field could carry a person or a log. */
 const only = (row: object, fields: readonly string[]) =>
-  Object.keys(row).every((field) => fields.includes(field));
+  !!row && typeof row === "object" && Object.keys(row).every((field) => fields.includes(field));
 export interface CollisionCapture {
   version: 1;
   repository: string;

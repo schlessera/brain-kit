@@ -678,6 +678,77 @@ test.each(STORED)(
   },
 );
 
+const edited = (kind: ArchiveKind, change: (r: Row) => unknown): Row => {
+  const row = structuredClone(ROWS[kind]);
+  change(row);
+  return row;
+};
+/** Rows whose every field that is there has its own form, and that no report can read. */
+const BROKEN: [string, ArchiveKind, Row][] = [
+  ["a capture with a null head", "collision", edited("collision", (r) => (r.heads = [null]))],
+  ["a capture with a null pair", "collision", edited("collision", (r) => (r.pairs = [null]))],
+  ["a capture with a text pair", "collision", edited("collision", (r) => (r.pairs = [SECRET]))],
+];
+/** A valid row of the kind under its own identity. */
+const other = (kind: ArchiveKind, n: number): Row =>
+  kind === "run"
+    ? edited(kind, (r) => {
+        r.run.id = n;
+        r.jobs.forEach((j: Row, i: number) => (j.id = n * 10 + i));
+      })
+    : kind === "pull"
+      ? { ...ROWS.pull, number: n }
+      : kind === "collision" || kind === "collection"
+        ? { ...ROWS[kind], id: `hour-${n}` }
+        : { ...ROWS[kind], collectedAt: `2026-07-12T11:${n}:00.000Z` };
+
+test.each(BROKEN)("%s is refused alone, whether it arrives or is stored", async (_n, kind, bad) => {
+  const reason = screenRecord(kind, bad, repository);
+  expect(reason, "INTAKE_REFUSES").toEqual(expect.any(String));
+  expect(reason, "REFUSAL_REPEATS_NOTHING").not.toMatch(/Penelope|weaver|TypeError|RangeError/);
+  const good = other(kind, 20),
+    next = other(kind, 21);
+  const f = archive(),
+    file = {
+      collision: (n: number) => `collision-hour-${n}.json`,
+      run: (n: number) => `run-${n}-attempt-1.json`,
+      pull: (n: number) => `pull-${n}.json`,
+    }[kind as string];
+  // One directory per record: most kinds have a single file name.
+  const names = [good, bad].map((row, i) => {
+    const dir = join(f.root, "hour", String(i));
+    mkdirSync(dir, { recursive: true });
+    const name = file ? file(30 + i) : `${kind}.json`;
+    writeFileSync(join(dir, name), JSON.stringify(row));
+    return `${i}/${name}`;
+  });
+  const read = await directoryBatch(join(f.root, "hour"), repository);
+  expect(read.records, "DIRECTORY_KEEPS_THE_REST").toEqual([{ kind, row: good }]);
+  expect(read.refused).toEqual([{ kind, key: names[1]!, reason: reason! }]);
+
+  const path = kind === "run" ? "2026-07/run/12.json" : `2026-07/${kind}.json`;
+  await f.store.commit(null, new Map([[path, lines([good, bad])]]), "an earlier writer");
+  const until = "2026-07-13T00:00:00.000Z",
+    load = () => archiveInputs("origin", repository, at, until, f.clone);
+  const inputs = await load();
+  expect(inputs.refused, "STORED_ROW_NAMED").toEqual([
+    { kind, at: expect.stringMatching(/^2026-07-12T/), reason: reason! },
+  ]);
+  for (const cadence of ["daily", "weekly"] as const) {
+    const report = evidenceReport(inputs, { cadence, until, now: until });
+    expect(report.coverage.refusedRecords, "BOTH_REPORTS_RUN").toEqual(inputs.refused!);
+    evidenceMarkdown(report);
+  }
+  const published = await publishBatch(f.store, repository, batchOf([kind, next]));
+  expect(published, "NEXT_ROW_ARCHIVED").toMatchObject({ committed: true, refused: [] });
+  expect(
+    git(f.remote, "show", `${ref}:${path}`).replace(/,$/gm, "").split("\n"),
+    "BAD_ROW_KEPT_AS_STORED",
+  ).toContain(JSON.stringify(bad));
+  const after = await load();
+  expect(after.refused, "STILL_LEFT_OUT_ALONE").toEqual(inputs.refused!);
+});
+
 test("an observation the leakage screen now refuses is left out, not reported", async () => {
   const f = archive(),
     leak = "al" + "ain";
