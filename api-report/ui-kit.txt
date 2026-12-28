@@ -771,6 +771,7 @@ export "./internal" (./src/internal.ts)
   googleTrainingCardName
   googleTrainingSettledName
   guardApprovalActivation
+  lostNote
   mapViewBounds
   networkAllowKeyChoice
   printThemeCss
