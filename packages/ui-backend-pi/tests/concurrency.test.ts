@@ -17,6 +17,7 @@ import { join } from "path";
 
 import { until } from "../../../tests/helpers/until";
 import {
+  expectNoRunningTurn,
   scriptedWorkers,
   textDelta,
   workerTools,
@@ -171,9 +172,7 @@ describe("pi backend — parallel sessions", () => {
         "stop",
         `dispose new ${sessionId}`,
       ]);
-      await expect(backend.followUp!({ sessionId, prompt: "y" })).rejects.toBeInstanceOf(
-        BackendRequestError,
-      );
+      await expectNoRunningTurn(backend, sessionId, "CANCELLED_SESSION_NOT_RETAINED");
       await backend.startTurn(request);
       expect(next.emitted.filter((f) => f.type === "result")).toEqual([
         expect.objectContaining({ sessionId, outcome: "success" }),
@@ -185,6 +184,7 @@ describe("pi backend — parallel sessions", () => {
         "stop",
         `dispose resume ${sessionId}`,
       ]);
+      await expectNoRunningTurn(backend, sessionId, "RESUMED_SESSION_NOT_RETAINED");
     } finally {
       controller.abort();
       await active;

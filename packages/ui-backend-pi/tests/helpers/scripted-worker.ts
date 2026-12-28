@@ -1,11 +1,15 @@
 /** A pipe peer for openPiWorkerSession. Only process creation is replaced. */
-import { afterEach, spyOn } from "bun:test";
+import { afterEach, expect, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import * as host from "@schlessera/brain-host-runtime/internal";
-import { type PermissionDecision } from "@schlessera/brain-ui-sdk/server";
+import {
+  BackendRequestError,
+  type AgentBackend,
+  type PermissionDecision,
+} from "@schlessera/brain-ui-sdk/server";
 import { createBrainAccess } from "../../src/brain-access.js";
 import type { CreatePiBackendOptions, SessionEnv } from "../../src/backend-options.js";
 import { createSessionResources } from "../../src/session-resources.js";
@@ -241,6 +245,16 @@ export function scriptedWorkers() {
     scripts.set(brainPath, script);
     return { brainPath, sessionDir };
   };
+}
+
+/** A retained, disposed session would reject inside the worker instead of at the pool lookup. */
+export async function expectNoRunningTurn(backend: AgentBackend, sessionId: string, phase: string) {
+  expect(sessionId, phase).toBeTruthy();
+  const followUp = backend.followUp!({ sessionId, prompt: "Ithaca" });
+  await expect(followUp, phase).rejects.toThrow(
+    `No running turn for session ${sessionId} to deliver a follow-up to.`,
+  );
+  await expect(followUp, phase).rejects.toBeInstanceOf(BackendRequestError);
 }
 
 export function textDelta(delta: string) {

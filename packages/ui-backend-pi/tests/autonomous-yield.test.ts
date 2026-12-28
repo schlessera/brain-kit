@@ -8,7 +8,7 @@ import {
   type StartTurnRequest,
 } from "@schlessera/brain-ui-sdk/server";
 import { createPiBackend } from "../src/backend.js";
-import { scriptedWorkers, workerTools } from "./helpers/scripted-worker.js";
+import { expectNoRunningTurn, scriptedWorkers, workerTools } from "./helpers/scripted-worker.js";
 
 const worker = scriptedWorkers();
 
@@ -45,6 +45,7 @@ for (const yieldAfterMs of [undefined, 7_000]) {
     const events: string[] = [],
       results: ServerMessage[] = [];
     const prompted: string[] = [],
+      autonomousIds: string[] = [],
       disposed: string[] = [];
     let writer: Promise<void> | undefined, foregroundId: string | undefined;
     const autonomousInput = { path, content: "Odysseus 1" };
@@ -53,7 +54,8 @@ for (const yieldAfterMs of [undefined, 7_000]) {
         async prompt(turn) {
           prompted.push(turn.init.sessionId);
           const autonomous = Boolean(turn.init.env.autonomous);
-          if (!autonomous) foregroundId = turn.init.sessionId;
+          if (autonomous) autonomousIds.push(turn.init.sessionId);
+          else foregroundId = turn.init.sessionId;
           const first = autonomous && !writer;
           const aborted = Promise.withResolvers<void>(),
             refused = Promise.withResolvers<void>();
@@ -194,16 +196,18 @@ for (const yieldAfterMs of [undefined, 7_000]) {
       ]);
       expect(results).toHaveLength(2);
       expect(disposed.toSorted(), "BOTH_WORKER_SESSIONS_DISPOSED").toEqual(prompted.toSorted());
-      expect(results).toContainEqual(expect.objectContaining({ outcome: "cancelled" }));
+      expect(autonomousIds).toHaveLength(1);
+      expect(results).toContainEqual(
+        expect.objectContaining({ sessionId: autonomousIds[0], outcome: "cancelled" }),
+      );
       expect(results).toContainEqual(
         expect.objectContaining({ sessionId: foregroundId, outcome: "success" }),
       );
       expect(lock.locked).toBe(false);
       expect(callbacks.size).toBe(0);
       expect(readFileSync(target, "utf8")).toBe("Odysseus 2");
-      await expect(
-        backend.followUp!({ sessionId: foregroundId!, prompt: "Ithaca" }),
-      ).rejects.toThrow("No running turn");
+      await expectNoRunningTurn(backend, foregroundId!, "FOREGROUND_SESSION_NOT_RETAINED");
+      await expectNoRunningTurn(backend, autonomousIds[0]!, "YIELDED_SESSION_NOT_RETAINED");
       await backend.startTurn({
         ...background,
         autonomous: {
@@ -213,6 +217,8 @@ for (const yieldAfterMs of [undefined, 7_000]) {
       });
       expect(events.at(-1)).toContain("already completed before yielding");
       expect(readFileSync(target, "utf8")).toBe("Odysseus 2");
+      expect(autonomousIds).toHaveLength(2);
+      await expectNoRunningTurn(backend, autonomousIds[1]!, "SKIPPED_REPLAY_SESSION_NOT_RETAINED");
       await backend.startTurn({
         ...background,
         autonomous: { ...background.autonomous!, completedToolCalls: [] },
@@ -220,6 +226,9 @@ for (const yieldAfterMs of [undefined, 7_000]) {
       expect(events.slice(-2)).toEqual(["background lock", "recovered"]);
       expect(disposed.toSorted(), "REPLAY_SESSIONS_DISPOSED").toEqual(prompted.toSorted());
       expect(readFileSync(target, "utf8")).toBe("Odysseus 1");
+      expect(autonomousIds).toHaveLength(3);
+      expect(new Set(prompted).size).toBe(4);
+      await expectNoRunningTurn(backend, autonomousIds[2]!, "RECOVERED_SESSION_NOT_RETAINED");
     } finally {
       drain.resolve();
       hostAbort.abort();
