@@ -399,6 +399,39 @@ test("a verdict outage after proved publication is partial and resumes without r
   }
 });
 
+test("a later request's decision never completes a partial save, and its status includes that decision", async () => {
+  const f = await fixture();
+  try {
+    const a = await f.add(),
+      p = await f.combined.hostPrepare(f.principal, f.body(a.id, [a.id])),
+      { future: _future, ruleOccurrenceId: _rule, ...review } = f.body(a.id, [a.id]);
+    const original = f.reviews!.hostReview.bind(f.reviews!);
+    f.reviews!.hostReview = async () => {
+      throw new Error("simulated verdict outage");
+    };
+    const partial = await f.combined.hostCommit(f.principal, f.commitInput(p));
+    expect(partial.stage).toBe("partial");
+    f.reviews!.hostReview = original;
+    const target = { version: 1, session: p.session, host: "ithaca.invalid" };
+    const later = await f.reviews!.hostReview(f.principal, review, null);
+    const saved = await f.reviews!.hostReview(f.principal, review, later.receipt.requestId!);
+    expect(saved.receipt.stage).toBe("verdict_committed");
+    const { sequence } = f.db
+      .query("SELECT sequence FROM safety_decisions WHERE occurrence_id=?")
+      .get(a.id) as { sequence: string };
+    expect(BigInt(sequence)).toBeGreaterThan(BigInt(partial.currentProjection.evidenceRevision));
+    // The panel tells the two apart by this revision (#5119).
+    const status = (await f.restart().hostStatus(f.principal, target))!;
+    expect(status.stage, "ANOTHER_REQUEST_NEVER_COMPLETES_IT").toBe("partial");
+    expect(
+      BigInt(status.currentProjection.evidenceRevision) >= BigInt(sequence),
+      "THE_STATUS_COVERS_THE_DECISION",
+    ).toBe(true);
+  } finally {
+    await f.close();
+  }
+});
+
 test("neither generic Settings nor the single-input operation consumes a per-host binding", async () => {
   const f = await fixture();
   try {
