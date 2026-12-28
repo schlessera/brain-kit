@@ -1,7 +1,8 @@
 /**
  * Test-only subprocess and transport safeguards; never imported by a
  * published package. No test reaches the network: real fetches, sockets and
- * curl go only to loopback, and Google's Workspace MCP endpoints and its
+ * curl go only to loopback, a fetch over a Unix socket only to one its
+ * fixture registered ({@link registerFixtureSocket}), and Google's Workspace MCP endpoints and its
  * OAuth token endpoint are refused by name. No test process holds its host's
  * credentials: the host-only names are dropped and the XDG bases repointed
  * before any test code loads ({@link isolateHostEnvironment}).
@@ -12,7 +13,9 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -151,8 +154,10 @@ export function isolateHostEnvironment(
     chmodSync(dir, 0o700);
     for (const kind of Object.values(XDG_BASES))
       mkdirSync(join(dir, "xdg", kind), { recursive: true, mode: 0o700 });
-    mkdirSync(join(dir, CHOSEN_DIR), { mode: 0o700 });
-    chmodSync(join(dir, CHOSEN_DIR), 0o700);
+    for (const own of [CHOSEN_DIR, SOCKETS_DIR]) {
+      mkdirSync(join(dir, own), { mode: 0o700 });
+      chmodSync(join(dir, own), 0o700);
+    }
     writeFileSync(join(dir, "guard"), GUARD_MARKER, { mode: 0o600 });
     const made = dir;
     dispose = () => rmSync(made, { recursive: true, force: true });
@@ -244,6 +249,85 @@ export function readChosenEnv(path: string | undefined, dir: string): Record<str
   );
 }
 
+/** Where registrations are kept: one file per socket path, holding what the socket was, in the guard's own 0700 directory. */
+const SOCKETS_DIR = "sockets";
+/** The installed guard's directory; every guarded Bun child shares it, so it sees a registration and its end. */
+let guardDirectory: string | undefined;
+const registrationFile = (dir: string, path: string) =>
+  join(dir, SOCKETS_DIR, new Bun.CryptoHasher("sha256").update(path).digest("hex"));
+function registeredIdentity(file: string): string | null {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+/** Whether a fixture has the socket bound at `path` now registered. */
+function isFixtureSocket(path: string): boolean {
+  const identity = socketIdentity(path);
+  return (
+    guardDirectory !== undefined &&
+    identity !== null &&
+    registeredIdentity(registrationFile(guardDirectory, path)) === identity
+  );
+}
+
+/** Which file `path` names now; null when it is not a socket. The birth time tells a reused inode number apart. */
+function socketIdentity(path: string): string | null {
+  try {
+    const stats = lstatSync(path, { bigint: true });
+    return stats.isSocket() ? `${stats.dev}:${stats.ino}:${stats.birthtimeNs}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether this process holds the listener bound at `path`, as the kernel reports it. */
+function listensAt(path: string): boolean {
+  const inodes = readFileSync("/proc/net/unix", "utf8")
+    .split("\n")
+    // Num RefCount Protocol Flags Type St Inode Path; __SO_ACCEPTCON (0x10000) marks a listener.
+    .map((line) => /^\S+ \S+ \S+ (\S+) \S+ \S+ +(\d+) (.+)$/.exec(line))
+    .filter((row) => row?.[3] === path && (parseInt(row[1]!, 16) & 0x10000) !== 0)
+    .map((row) => `socket:[${row![2]}]`);
+  return (
+    inodes.length > 0 &&
+    readdirSync("/proc/self/fd").some((fd) => {
+      try {
+        return inodes.includes(readlinkSync(`/proc/self/fd/${fd}`));
+      } catch {
+        return false; // The descriptor that listed the directory is closed by now.
+      }
+    })
+  );
+}
+
+/**
+ * Lets a guarded `fetch` use the Unix socket at `path` (Bun's `unix` option),
+ * for the fixture that owns it. The guard refuses every other one: a socket on
+ * the host can be a service that reaches the network or acts for the user.
+ *
+ * This process must hold the listener, so no host service can be registered.
+ * The registration is for the socket bound there now: once the path is removed
+ * or another socket takes it, it counts for nothing. A guarded Bun child of
+ * this process may use the socket for as long. The fixture calls the returned
+ * function in its teardown, which ends the registration for all of them.
+ */
+export function registerFixtureSocket(path: string): () => void {
+  if (guardDirectory === undefined)
+    throw new Error("Offline test guard: not installed, so no fixture socket can be registered");
+  const identity = socketIdentity(path);
+  if (identity === null || !listensAt(path))
+    throw new Error(`Offline test guard: this process does not listen at ${path}`);
+  const file = registrationFile(guardDirectory, path);
+  if (registeredIdentity(file) === identity)
+    throw new Error(`Offline test guard: ${path} is already registered`);
+  writeFileSync(file, identity, { mode: 0o600 });
+  return () => {
+    if (registeredIdentity(file) === identity) rmSync(file);
+  };
+}
+
 const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const socketLoopback = (host: string) =>
@@ -324,6 +408,7 @@ export function installNetworkGuard(): { assertNoEscapes(): void; disposeGuardDi
     process.env,
     process.env.BRAIN_TEST_RESOURCE_ROOT ?? tmpdir(),
   );
+  guardDirectory = guardDir.dir;
   const escapes: string[] = [];
   let reported = 0;
   const message = () => `Offline test guard: attempted real network access\n${escapes.join("\n")}`;
@@ -396,19 +481,21 @@ export function installNetworkGuard(): { assertNoEscapes(): void; disposeGuardDi
     if ((init as (RequestInit & { proxy?: unknown }) | undefined)?.proxy)
       refuse(`fetch proxy for ${request.url}`);
     const mode = request.redirect;
-    // A Unix socket never leaves the host; `new Request` drops Bun's `unix`
-    // option, so every hop passes it on or a socket request becomes TCP.
-    const unix = (init as (RequestInit & { unix?: string }) | undefined)?.unix;
+    // `new Request` drops Bun's `unix` option, so every hop passes it on or a
+    // socket request becomes TCP. Only a fixture's own socket is reached.
+    const unix = (init as (RequestInit & { unix?: unknown }) | undefined)?.unix ?? undefined;
     // Bun's `tls` option (a fixture CA, a pinned server name) is dropped by
     // `new Request` too; it changes no destination, so every hop keeps it.
     const tls = (init as (RequestInit & { tls?: unknown }) | undefined)?.tls;
     for (let hop = 0; ; hop++) {
+      if (unix !== undefined && !(typeof unix === "string" && isFixtureSocket(unix)))
+        refuse(`fetch unix socket ${unix} (registerFixtureSocket: no fixture owns it now)`);
       const replay = request.clone();
       let replayBody = replay.body;
       try {
         const response = await nativeFetch(request, {
           redirect: "manual",
-          ...(unix ? { unix } : {}),
+          ...(unix === undefined ? {} : { unix }),
           ...(tls ? { tls } : {}),
         } as RequestInit);
         const location = REDIRECTS.has(response.status) ? response.headers.get("location") : null;

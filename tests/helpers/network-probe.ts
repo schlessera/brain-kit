@@ -559,23 +559,104 @@ export async function runProbe(scenario: string): Promise<void> {
       console.error(err);
       expect(code).not.toBe(0);
     }
-  } else if (scenario === "local-unix") {
+  } else if (scenario === "local-unix" || scenario === "unix-refused") {
     // A Unix-socket fetch keeps its socket under the guard; the URL's host is
-    // only the request's Host header (#3431).
-    const { mkdtempSync, rmSync } = await import("node:fs");
-    const { createServer } = await import("node:http");
+    // only the request's Host header (#3431), and names a second listener here
+    // that a fallback to TCP would reach (#1791).
+    const { registerFixtureSocket } = await import("../../scripts/test-network-guard");
+    const { mkdtempSync, renameSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const dir = mkdtempSync(`${tmpdir()}/probe-unix-`);
-    const server = createServer((request, response) => response.end(`UNIX:${request.url}`));
-    await new Promise<void>((resolve) => server.listen(`${dir}/probe.sock`, resolve));
+    const requests: Record<string, string[]> = { own: [], other: [], tcp: [] };
+    const answer = (name: string) => async (request: Request) => {
+      const { pathname } = new URL(request.url);
+      requests[name]!.push(pathname);
+      if (pathname === "/hop") return Response.redirect("/echo", 307);
+      if (pathname === "/outside") return Response.redirect(external);
+      return new Response(`${name}:${request.method}:${await request.text()}`);
+    };
+    const path = `${dir}/own.sock`;
+    const own = Bun.serve({ unix: path, fetch: answer("own") });
+    const other = Bun.serve({ unix: `${dir}/other.sock`, fetch: answer("other") });
+    const tcp = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: answer("tcp") });
+    const get = (unix: unknown, where = "/fixture", init: RequestInit = {}) =>
+      fetch(new URL(where, tcp.url), { ...init, unix } as RequestInit);
+    const outcome = (request: Promise<Response>) =>
+      request.then(
+        (response) => response.text(),
+        (error: Error) =>
+          // The message lists every attempt so far; the last line is this one's.
+          error.message.split("\n").at(-1)!.startsWith("fetch unix socket")
+            ? "refused"
+            : String(error),
+      );
+    const seen: Record<string, unknown> = {};
     try {
-      expect(
-        await (
-          await fetch("http://localhost/fixture", { unix: `${dir}/probe.sock` } as RequestInit)
-        ).text(),
-      ).toBe("UNIX:/fixture");
+      if (scenario === "unix-refused") {
+        seen.unregistered = await outcome(get(path));
+        seen.empty = await outcome(get(""));
+        const revoke = registerFixtureSocket(path);
+        seen.registered = await outcome(get(path));
+        seen.redirectedOut = await outcome(get(path, "/outside"));
+        seen.another = await outcome(get(`${dir}/other.sock`));
+        // The registered path now names a socket the fixture did not register.
+        renameSync(path, `${dir}/aside.sock`);
+        seen.removed = await outcome(get(path));
+        renameSync(`${dir}/other.sock`, path);
+        seen.replaced = await outcome(get(path));
+        renameSync(path, `${dir}/other.sock`);
+        renameSync(`${dir}/aside.sock`, path);
+        seen.restored = await outcome(get(path));
+        revoke();
+        seen.revoked = await outcome(get(path));
+      } else {
+        // A guarded Bun child uses the socket while it is registered, and no longer.
+        const child = async () => {
+          const code = `await fetch(${JSON.stringify(new URL("/child", tcp.url).href)}, { unix: ${JSON.stringify(path)} })`;
+          const running = Bun.spawn([process.execPath, "-e", code], { stderr: "pipe" });
+          const [exit, stderr] = await Promise.all([
+            running.exited,
+            new Response(running.stderr).text(),
+          ]);
+          return exit === 0 ? "sent" : /fetch unix socket/.test(stderr) ? "refused" : stderr;
+        };
+        const revoke = registerFixtureSocket(path);
+        seen.child = await child();
+        seen.get = await outcome(get(path));
+        seen.redirected = await outcome(get(path, "/hop", { method: "POST", body: "Ithaca" }));
+        revoke();
+        seen.childAfterRevoking = await child();
+        // A socket another process listens on, and a path holding none, are no fixture's.
+        const foreign = `${dir}/foreign.sock`;
+        const service = Bun.spawn(
+          [
+            process.execPath,
+            "-e",
+            `Bun.serve({ unix: ${JSON.stringify(foreign)}, fetch: () => new Response("foreign") }); console.log("up")`,
+          ],
+          { stdout: "pipe", stderr: "inherit" },
+        );
+        try {
+          await service.stdout.getReader().read();
+          for (const [name, where] of [
+            ["foreign", foreign],
+            ["absent", `${dir}/absent.sock`],
+            ["directory", dir],
+          ] as const)
+            try {
+              registerFixtureSocket(where);
+              seen[name] = "registered";
+            } catch (error) {
+              seen[name] = /does not listen/.test(String(error)) ? "refused" : String(error);
+            }
+        } finally {
+          service.kill();
+          await service.exited;
+        }
+      }
+      console.log(`UNIX_FETCH=${JSON.stringify({ seen, requests })}`);
     } finally {
-      server.close();
+      for (const server of [own, other, tcp]) await server.stop(true);
       rmSync(dir, { recursive: true, force: true });
     }
   } else if (["local", "redirect", "redirect-error", "manual"].includes(scenario)) {

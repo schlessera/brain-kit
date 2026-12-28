@@ -20,7 +20,11 @@ inspecting CI on a PR live in the `work-issue` skill's
   permit `localhost`, IPv4 loopback addresses in `127.0.0.0/8`, IPv6 `::1`,
   Unix sockets and adoption of existing sockets. Real HTTP(S) fetches permit
   only the parsed hosts `localhost`, `127.0.0.1` and `[::1]`; every followed
-  redirect is checked before dispatch, and explicit proxies are refused. A
+  redirect is checked before dispatch, and explicit proxies are refused. A fetch
+  over a Unix socket (Bun's `unix` option) reaches only a socket its fixture
+  listens on and has registered with `registerFixtureSocket`
+  (`scripts/test-network-guard.ts`), never TCP instead; teardown ends the
+  registration. A
   fetch to Google's Workspace MCP endpoints or its OAuth token endpoint is
   refused by name before that check. Real curl execution is refused, including absolute executable paths and both
   spawn argument forms. No test process holds its host's credentials: before

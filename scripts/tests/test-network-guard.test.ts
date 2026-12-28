@@ -364,14 +364,7 @@ describe("offline test guard", () => {
       Bun.$.env(undefined);
     }
   });
-  for (const scenario of [
-    "local-sockets",
-    "local-tls",
-    "local",
-    "local-unix",
-    "manual",
-    "redirect-error",
-  ]) {
+  for (const scenario of ["local-sockets", "local-tls", "local", "manual", "redirect-error"]) {
     test(`${scenario} retains real loopback fixture behavior`, async () => {
       const result = await run(scenario);
       expect(result.calls.length).toBeGreaterThan(0);
@@ -379,6 +372,57 @@ describe("offline test guard", () => {
       expect(result.code, result.output).toBe(0);
     });
   }
+  const unixFetches = (result: { output: string }) => {
+    const report = /UNIX_FETCH=(\{[^\n]*\})/.exec(result.output);
+    expect(report, result.output).not.toBeNull();
+    return JSON.parse(report![1]!) as {
+      seen: Record<string, string>;
+      requests: Record<"own" | "other" | "tcp", string[]>;
+    };
+  };
+  test("a fetch over a Unix socket its fixture registered reaches only that socket, redirects included; only a listener of this process can be registered", async () => {
+    const result = await run("local-unix");
+    const { seen, requests } = unixFetches(result);
+    expect(requests.tcp, "UNIX_OPTION_MUST_NOT_FALL_BACK_TO_TCP").toEqual([]);
+    expect(requests, "REGISTERED_SOCKET_GETS_EVERY_HOP").toEqual({
+      own: ["/child", "/fixture", "/hop", "/echo"],
+      other: [],
+      tcp: [],
+    });
+    expect(seen).toEqual({
+      child: "sent",
+      childAfterRevoking: "refused",
+      get: "own:GET:",
+      redirected: "own:POST:Ithaca",
+      foreign: "refused",
+      absent: "refused",
+      directory: "refused",
+    });
+    expect(result.code, result.output).toBe(0);
+  });
+  test("a fetch over a Unix socket no fixture has registered now is refused before transport and never sent over TCP", async () => {
+    const result = await run("unix-refused");
+    const { seen, requests } = unixFetches(result);
+    expect(requests, "ONLY_REGISTERED_SOCKETS_ARE_REACHED").toEqual({
+      own: ["/fixture", "/outside", "/fixture"],
+      other: [],
+      tcp: [],
+    });
+    expect(seen).toEqual({
+      unregistered: "refused",
+      empty: "refused",
+      registered: "own:GET:",
+      redirectedOut: expect.stringContaining("escape.example.invalid"),
+      another: "refused",
+      removed: "refused",
+      replaced: "refused",
+      restored: "own:GET:",
+      revoked: "refused",
+    });
+    expect(result.calls.flat(), result.output).toEqual([]);
+    expect(result.code, "A_CAUGHT_REFUSAL_STILL_FAILS_THE_RUN").not.toBe(0);
+    expect(result.output).toContain("Offline test guard");
+  });
   for (const scenario of ["child-async", "child-object", "child-sync", "child-test"]) {
     test(`${scenario} propagates the guard with a replaced environment and cwd`, async () => {
       const result = await run(scenario);

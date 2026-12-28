@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { registerFixtureSocket } from "../../../scripts/test-network-guard";
 import {
   startInferenceRelay,
   type InferenceRelayEvent,
@@ -149,11 +150,13 @@ for (const mode of ["sse", "websocket", "relay"] as const) {
         credentials: {},
         observe: (event) => besideEvents.push(event),
       });
+      const revoke = registerFixtureSocket(beside.socketPath);
       try {
         await fetch("http://localhost/backend-api/codex/responses", {
           unix: beside.socketPath,
         } as RequestInit);
       } finally {
+        revoke();
         beside.stop();
       }
       expect(besideEvents[0]?.refusal, "RELAY_REFUSALS_NAMED_APART_ACROSS_RELAYS").toMatch(
