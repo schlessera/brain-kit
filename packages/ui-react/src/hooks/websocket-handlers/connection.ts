@@ -143,9 +143,12 @@ export const connectionFrameHandlers = {
     // The same for a follow-up's deletion (#6568) and its move (#6569), which can
     // be asked for again, and for its edit (#6571), which asks the host what it got.
     if (msg.code === "RATE_LIMITED") {
-      const followUp = context.stores.followUp.getState();
-      followUp.refuseRemovals("Too many requests at once. Try again.");
-      followUp.refuseMoves("Too many requests at once. Try again.");
+      context.stores.followUp
+        .getState()
+        .refuseUnnamed(
+          "Too many requests at once. Try again.",
+          context.stores.chat.getState().activeSessionId,
+        );
       context.followUpEdits.limited();
     }
     // These socket-boundary refusals reject a frame, not the running turn.
