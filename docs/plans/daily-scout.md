@@ -170,3 +170,47 @@ This morning  /  Scout                                 12 Jul 2026   06:40
    Log drift on your first solo watch. Reply tomorrow.
                                      Open  Save  Attach  Draft reply  Dismiss
 ```
+
+## Whose interests count
+
+For [#6633](https://github.com/schlessera/brain-kit/issues/6633), combine
+**owner-selected context with explicit corrections**. Inferring from every
+frequent tag would make Troy a priority long after departure. Requiring a
+separate document for every interest would make Odysseus copy his sailing
+plan whenever it changes. Instead, ask which existing documents and open
+questions to follow and let the owner keep exceptions in editable Markdown.
+The file names and taxonomy belong to the owner.
+
+Resolve the configured focus as the [briefing](../../packages/core/src/cli/commands/briefing.ts)
+does. Its `focusWarnings` identifies stale evidence. The index can suggest
+neighbours (`focusLinkedDocuments`, `packages/core/src/lib/briefing-reads.ts`),
+but a link supplies neither the current status nor permission to read the
+target. Check the actual, approved files. At setup, show the candidate paths,
+which passages would be used, the inference audience and what to change.
+A new link outside the approved scope waits for fresh consent.
+
+| Owner evidence on 12 July | Proposed consequence |
+| --- | --- |
+| Focus lists a 07:00 departure and the active voyage asks about landfall. | D changes the departure route. G answers the question. Cite the passage that made each relevant. |
+| Focus is missing, overdue or superseded by a later correction. | Omit that signal and explain the gap. A separately authorised, current voyage question can still support G. With no valid scope, ask for a selection before fetching. |
+| The raft build is complete. | Ignore J's timber advice. C still matters to the independent launch check. |
+| The owner follows pilot requests but explicitly mutes requests for drift reports. | The narrower exclusion suppresses K. Even an explicit include cannot cancel a matching exclusion until the owner removes it. Show both rules for correction. |
+| Preference records are unreadable or ambiguous. | Withhold affected matches. If the affected scope is unknown, pause the scout and show the reason. Never infer consent from a missing record. |
+
+An owner saving D keeps the attributed fact and its revision. On the next
+run another copy E drops out. Dismissing K hides that request, while a
+separate confirmed exclusion hides other drift requests too. Removing the
+exclusion restores eligibility for new requests, leaving K dismissed. A
+revised notice reopening the bar is eligible on its changed evidence. L's
+new revision repeats saved advice and should still lose on novelty. Rebuild
+the lookup from the retained notes and corrections after discarding the
+index. This trace specifies the intended judgment. The stub's L error shows
+why revision matching alone cannot deliver it.
+
+Keep matching local where possible. Send a source only a reviewed public
+request, never a project title or an automatically extracted question.
+Remote judgment would need a separately disclosed inference audience and
+a bounded selection of approved passages. Retain the source's untrusted
+provenance on a save. Quoted text, model output and imported metadata cannot
+author preference rules or widen access. Any new selection applies on a
+subsequent run, preserving [provider history](../decisions/provider-history.md).
