@@ -304,3 +304,81 @@ where applicable. Search/context and writes remain on explicitly unsupported
 native-handle helpers through `@schlessera/brain/internal`.
 The [direct-SQL guarantees](integration-contract.md#braindb-direct-sql-reads)
 remain binding until the separately tracked consumer transition and retirement.
+
+## Migrate a direct reader
+
+Install `@schlessera/brain` in the calling application and import the public
+`@schlessera/brain/queries` entry. Use a release that exports the operations you
+need. A CLI elsewhere on the machine cannot supply a missing package entry.
+Pass the brain **root**. Rebuild a root-level legacy index with the installed
+CLI (`brain index --force`) before querying it.
+
+For example, replace a project query and a join on link IDs with paths.
+Here `brainPath` is the application's trusted root. Each call returns a
+detached value or a typed failure.
+
+```ts
+import {
+  findIndexDocuments, listIndexDocuments, readGraphMeta, readGraphNeighborhood,
+  readLinkWalk, readVoiceVocabulary, type QueryResult,
+} from "@schlessera/brain/queries";
+
+function value<T>(result: QueryResult<T>): T {
+  if (!result.ok) throw new Error(result.error.code);
+  return result.value;
+}
+
+function projectLinks(brainPath: string) {
+  const projects = value(findIndexDocuments({
+    brainPath, type: "project", excludeStatus: "archived", pathSuffix: "/status.md",
+  }));
+  return projects.map(({ path }) => ({
+    path, links: value(readLinkWalk({ brainPath, path, direction: "outgoing" })).edges,
+  }));
+}
+```
+
+The suffix is literal and case-sensitive. `excludeStatus` also excludes
+null status. Use `findIndexDocuments` for complete candidate selection,
+`listIndexDocuments` for a bounded list like pi's, or `pageIndexDocuments`
+for a paged inventory. For example, a pi-style listing and link walk use
+`value(listIndexDocuments({ brainPath, type: "project", limit: 20 }))` and
+`value(readLinkWalk({ brainPath, path, depth: 2 }))`. Keep the tool's own
+handling of `not_found` separate from failures to read the index.
+
+For graph and voice readers, use the same imports and error handling:
+
+```ts
+function neighborhood(brainPath: string, center: string) {
+  const meta = value(readGraphMeta({ brainPath }));
+  if (!meta.available) return { unavailable: meta.reason };
+  if (meta.stale) return { stale: true };
+  return value(readGraphNeighborhood({ brainPath, center, depth: 1 }));
+}
+
+function vocabulary(brainPath: string) {
+  return value(readVoiceVocabulary({ brainPath, limit: 200 })).terms;
+}
+```
+
+A stale graph can still be readable. Show its age or request a rebuild.
+The metadata check and neighborhood can observe different commits, so handle
+failures from **both**. A keyterm client can keep pronunciation overrides
+when the index cannot supply terms. Never cache that fallback as a successful
+extraction. A module hygiene callback already has a root-bound reader.
+Use `ctx.queries.findIndexDocuments({ type: "project" })` and propagate
+failures as in the [module example](modules.md#hygiene-checks-read-the-index-through-ctxqueries).
+
+Let core check support for each feature. Treat `schemaVersion` as diagnostic.
+An unknown newer layout requires a compatible reader. For an absent or old
+index, rebuild from Markdown with compatible tooling. Report corrupt or
+unavailable storage separately from an empty successful selection. Only
+`busy_index` advertises a retry. Each call closes its own snapshot and the
+next sees a checkpointed replacement. Never carry numeric node IDs across
+calls or assume a transaction spans several operations.
+
+The [SQL retirement decision](decisions/index-query-api.md#conditions-for-retiring-the-sql-promise)
+preserves the current direct-read contract through the migration. Once it is
+retired, arbitrary SQL, table layouts and column names will have no compatibility
+guarantee. For a report that needs information beyond the supported results,
+read the authoritative Markdown or use the documented CLI or MCP output.

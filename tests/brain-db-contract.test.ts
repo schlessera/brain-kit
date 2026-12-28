@@ -1,7 +1,7 @@
 /**
  * F5 — the brain.db read contract, asserted across the package boundary.
  *
- * Outside consumers may still read `$BRAIN_PATH/brain.db` with hand-written
+ * Outside consumers may still read `$BRAIN_PATH/.brain-index/brain.db` with hand-written
  * SQL under the documented direct-read contract, so the schema is a
  * documented contract rather than a shared type. Until this file existed,
  * nothing checked it: ui-server's graph tests then built their fixture with
@@ -15,9 +15,9 @@
  * failure here is a CONTRACT change: fix the drift, or update
  * docs/integration-contract.md and take the major-version discussion.
  *
- * Everything here is the INTERNAL schema side: table, column and version
+ * Retain the internal table, column and version
  * checks under the still-binding direct-SQL promise, kept until #701 retires
- * it. The supported results every consumer reads are asserted separately, in
+ * it. The external reader example covers public results. All consumer mappings run in
  * tests/index-query-consumers.test.ts.
  */
 
@@ -28,6 +28,7 @@ import { tmpdir } from "os";
 import { join, resolve } from "path";
 
 import { SCHEMA_VERSION } from "@schlessera/brain";
+import { findIndexDocuments, readLinkWalk } from "@schlessera/brain/queries";
 import { MIN_BRAIN_SCHEMA_VERSION } from "../packages/ui-server/src/db/brain-db.js";
 import { buildKeyterms } from "../packages/ui-server/src/voice/keyterm-builder.js";
 import {
@@ -206,6 +207,29 @@ describe("brain.db tables the contract promises", () => {
     } finally {
       db.close();
     }
+  });
+});
+
+test("an external reader selects status documents and follows a link by path without SQL", () => {
+  const projects = findIndexDocuments({
+    brainPath,
+    type: "project",
+    excludeStatus: "archived",
+    pathSuffix: "/status.md",
+  });
+  if (!projects.ok) throw new Error(projects.error.code);
+  expect(projects.value).toEqual([
+    { path: "projects/active/raft/status.md", updated: "2026-06-30" },
+    { path: "projects/active/sail-repairs/status.md", updated: "2026-06-10" },
+  ]);
+
+  const path = projects.value[1].path;
+  const walk = readLinkWalk({ brainPath, path, direction: "outgoing" });
+  if (!walk.ok) throw new Error(walk.error.code);
+  expect(walk.value.edges).toContainEqual({
+    source: path,
+    target: "projects/active/sail-repairs/materials.md",
+    resolved: true,
   });
 });
 

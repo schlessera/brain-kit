@@ -137,7 +137,8 @@ changes.
 
 ## brain.db (direct SQL reads)
 
-Prefer the CLI/MCP. If reading directly:
+Prefer the CLI, MCP or [supported query results](../content-index-queries.md#migrate-a-direct-reader).
+The following direct-read guarantees still apply during migration.
 
 - The database is `<brain>/.brain-index/brain.db` (breaking in 0.44.0, #1668;
   it was `<brain>/brain.db` before). Its SQLite sidecars sit beside it in the
