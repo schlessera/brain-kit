@@ -7,6 +7,7 @@ import {
   identical,
   main,
   messages,
+  newest,
   pairs,
   system,
   type Captures,
@@ -16,8 +17,13 @@ import {
   LONG_VOYAGE_LOG,
   PERMIT_FACT,
 } from "../../ui-server/tests/fixtures/attachment-host-fixture.js";
+import { imagesIn } from "../../ui-server/tests/fixtures/photo-set-host-fixture.js";
+import { imageSize } from "../../ui-server/tests/helpers/photo-set-fixture.js";
 
-let captures: Captures & { attachmentOutcome?: { calls: string[][]; ids: string[] } };
+let captures: Captures & {
+  attachmentOutcome?: { calls: string[][]; ids: string[] };
+  photoSetOutcome?: { prompt: string; frames: { data: string }[] };
+};
 beforeAll(async () => {
   captures = (await captureOffline(
     join(import.meta.dir, "fixtures/provider-history-attachment-probe.ts"),
@@ -98,4 +104,40 @@ test("Claude reads a PDF page and a text original on demand, with tools, system 
   expect(body(main(capture)[0]!).tools.map((tool: { name: string }) => tool.name)).toContain(
     "mcp__brain-ui__read_attachment",
   );
+});
+
+// #6584: a photo set's message brings its contact sheets as images. The model
+// opens a photo by its number at the path the message states, with the CLI's
+// own Read, and gets it as an image. What it was sent stays byte-identical in
+// the session's next turn, and a retry of the message sends it once more.
+test("Claude gets a photo set's contact sheets and opens a photo by its number, with history stable", () => {
+  const capture = captures.photoSet!,
+    { prompt, frames } = captures.photoSetOutcome!;
+  const requests = main(capture);
+  expect(new Set(capture.sessions).size).toBe(1);
+  expect(
+    requests.map((exchange) => exchange.turn),
+    "PHOTO_SET_CLAUDE_TURNS",
+  ).toEqual([0, 0, 1, 1, 2]);
+  const sheets = frames.map((frame) => frame.data);
+  // The message, then its retry.
+  for (const exchange of [requests[0]!, requests[4]!]) {
+    const sent = newest(exchange);
+    expect(JSON.stringify(sent), `PHOTO_SET_CLAUDE_MESSAGE_${exchange.turn}`).toContain(
+      JSON.stringify(prompt).slice(1, -1),
+    );
+    expect(imagesIn(sent), `PHOTO_SET_CLAUDE_SHEETS_UNCHANGED_${exchange.turn}`).toEqual(sheets);
+  }
+  const opened = [requests[1]!, requests[3]!].map((exchange) =>
+    imagesIn(newest(exchange)).map((data) => imageSize({ data })),
+  );
+  expect(opened, "PHOTO_SET_CLAUDE_OPENED_PHOTO").toEqual([
+    [{ width: 2000, height: 1500 }],
+    [{ width: 1500, height: 2000 }],
+  ]);
+  for (const [a, b] of pairs(capture)) {
+    identical(body(a).tools, body(b).tools, "PHOTO_SET_CLAUDE_TOOLS_STABLE");
+    identical(system(a), system(b), "PHOTO_SET_CLAUDE_SYSTEM_STABLE");
+    history(a, b);
+  }
 });

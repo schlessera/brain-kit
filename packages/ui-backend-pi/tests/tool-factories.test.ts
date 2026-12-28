@@ -36,6 +36,7 @@ import { makeMockBridge } from "./mock-bridge";
 import { staleAfterTicket } from "./stale-admission";
 import { rememberPiAdmission } from "../src/tool-admission";
 import { existsSync } from "node:fs";
+import { greyJpeg, imageSize } from "../../ui-server/tests/helpers/photo-set-fixture";
 
 const CTX = {} as never;
 let root: string;
@@ -113,6 +114,27 @@ test("readFileTool reads one contained file and returns its base on a routed tur
   await expect(run(readFileTool(kit()), { path: "../etc/passwd" })).rejects.toThrow(
     "escapes the brain repository",
   );
+});
+
+// #6584: a stored photo is a file the agent opens by its path. Its bytes as
+// UTF-8 text say nothing; Pi's own reader gives the model a picture.
+test("readFileTool answers with an image for a picture, no longer than 2,000 pixels", async () => {
+  writeFileSync(join(root, "notes/hull.JPG"), greyJpeg(200, 2576, 1932));
+  writeFileSync(join(root, "notes/mast.jpg"), greyJpeg(200, 640, 480));
+  writeFileSync(join(root, "notes/not-a-picture.jpg"), "Penelope's list");
+
+  const hull = await run(readFileTool(kit()), { path: "notes/hull.JPG" });
+  const image = hull.content.find((part) => part.type === "image");
+  expect(image, "PI_READ_FILE_IMAGE").toBeDefined();
+  expect(imageSize(image!)).toEqual({ width: 2000, height: 1500 });
+  expect(resultText(hull)).toContain("original 2576x1932, displayed at 2000x1500");
+
+  const mast = await run(readFileTool(kit()), { path: "notes/mast.jpg" });
+  const bytes = readFileSync(join(root, "notes/mast.jpg")).toString("base64");
+  expect(mast.content).toContainEqual({ type: "image", data: bytes, mimeType: "image/jpeg" });
+
+  const text = await run(readFileTool(kit()), { path: "notes/not-a-picture.jpg" });
+  expect(text.content).toEqual([{ type: "text", text: "Penelope's list" }]);
 });
 
 test("grepTool searches the repository and names each match", async () => {
