@@ -24,6 +24,7 @@ const hello = (socket: Socket, extra: Record<string, unknown> = {}) =>
 const queue = (socket: Socket, followUps: object[], change: object = {}) =>
   socket.deliver({ type: "session_queue", sessionId: S, followUps, ...change });
 const store = (root: BrainUiRoot) => root.stores.followUp.getState();
+const notice = (root: BrainUiRoot, session = S) => store(root).notices[session]?.text;
 const asked = (socket: Socket) =>
   socket.sent.map((raw) => JSON.parse(raw)).filter((f) => f.type === "follow_up_move");
 /** What the host calls this client's last move of `entry`. */
@@ -136,14 +137,14 @@ test("a refused move puts the list back in the host's order, and says why", () =
   );
   expect(order(root)).toEqual([winds.id, bag.id, oars.id]);
   const words = `“${oars.text}” was not moved. The follow-up it was to run before has already started.`;
-  expect(store(root).notice?.text).toBe(words);
+  expect(notice(root)).toBe(words);
   expect(said(root)).toBe(words);
   // The next one is a new try.
   move(root, oars, "first");
-  expect(store(root).notice).toBeNull();
+  expect(notice(root)).toBeUndefined();
   // A refusal nobody here waits for says nothing.
   refuse(socket, theirs(winds), "not_pending", "This follow-up is no longer pending.");
-  expect(store(root).notice).toBeNull();
+  expect(notice(root)).toBeUndefined();
   expect(order(root)).toEqual([oars.id, winds.id, bag.id]);
 });
 
@@ -157,10 +158,10 @@ test("another client's move of the same one does not answer this client's", () =
   refuse(socket, mine(socket, oars), "anchor_gone", "The follow-up it was to go before has gone.");
   expect(order(root)).toEqual([oars.id, winds.id]);
   const words = `“${oars.text}” was not moved. The follow-up it was to go before has gone.`;
-  expect(store(root).notice?.text).toBe(words);
+  expect(notice(root)).toBe(words);
   // Nor does it take the words of a refusal back.
   queue(socket, [winds, oars], { moved: theirs(oars) });
-  expect(store(root).notice?.text).toBe(words);
+  expect(notice(root)).toBe(words);
 });
 
 test("nothing is asked that the host could not do or would not change", () => {
@@ -188,7 +189,7 @@ test("without a connection the row goes back, and the reader is told at once", (
   move(root, oars, "first");
   expect(asked(socket)).toEqual([]);
   expect(order(root)).toEqual([winds.id, bag.id, oars.id]);
-  expect(store(root).notice?.text).toBe(`“${oars.text}” was not moved. The app is not connected.`);
+  expect(notice(root)).toBe(`“${oars.text}” was not moved. The app is not connected.`);
 });
 
 test("after a lost connection the next report says what became of a move", () => {
@@ -202,28 +203,28 @@ test("after a lost connection the next report says what became of a move", () =>
   const made = lost("first");
   queue(made.socket, [oars, winds, bag]);
   expect(order(made.root)).toEqual([oars.id, winds.id, bag.id]);
-  expect(store(made.root).notice).toBeNull();
+  expect(notice(made.root)).toBeUndefined();
 
   const undone = lost("first");
   queue(undone.socket, [winds, bag, oars]);
   expect(order(undone.root)).toEqual([winds.id, bag.id, oars.id]);
-  expect(store(undone.root).notice?.text).toBe(`“${oars.text}” may not have been moved. ${LOST}`);
+  expect(notice(undone.root)).toBe(`“${oars.text}” may not have been moved. ${LOST}`);
   expect(store(undone.root).moving).toEqual({});
 
   // What it was to run before has left since: whether it was moved cannot be read off the list.
   const adrift = lost({ before: bag.id });
   queue(adrift.socket, [winds, oars]);
-  expect(store(adrift.root).notice?.text).toBe(`“${oars.text}” may not have been moved. ${LOST}`);
+  expect(notice(adrift.root)).toBe(`“${oars.text}” may not have been moved. ${LOST}`);
 
   // The host made it, and another client's move came after: the list shows the same.
   const later = lost("first");
   queue(later.socket, [bag, oars, winds]);
   expect(order(later.root)).toEqual([bag.id, oars.id, winds.id]);
-  expect(store(later.root).notice?.text).toBe(`“${oars.text}” may not have been moved. ${LOST}`);
+  expect(notice(later.root)).toBe(`“${oars.text}” may not have been moved. ${LOST}`);
 
   const started = lost("first");
   queue(started.socket, [winds, bag]);
-  expect(store(started.root).notice, "it ran, wherever it was").toBeNull();
+  expect(notice(started.root), "it ran, wherever it was").toBeUndefined();
 });
 
 test("of several lost moves only the last is judged: it may hide the ones before it", () => {
@@ -232,7 +233,7 @@ test("of several lost moves only the last is judged: it may hide the ones before
   move(root, winds, "first");
   hello(socket);
   queue(socket, [winds, oars, bag]);
-  expect(store(root).notice).toBeNull();
+  expect(notice(root)).toBeUndefined();
   expect(store(root).moving).toEqual({});
   expect(order(root)).toEqual([winds.id, oars.id, bag.id]);
 });
@@ -243,11 +244,9 @@ test("a refused frame that names nothing takes the move back, and a later answer
   socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many messages" });
   expect(order(root)).toEqual([winds.id, bag.id, oars.id]);
   expect(store(root).moving).toEqual({});
-  expect(store(root).notice?.text).toBe(
-    `“${oars.text}” was not moved. Too many requests at once. Try again.`,
-  );
+  expect(notice(root)).toBe(`“${oars.text}” was not moved. Too many requests at once. Try again.`);
   queue(socket, [oars, winds, bag], { moved: mine(socket, oars) });
-  expect(store(root).notice, "the refused frame was another one").toBeNull();
+  expect(notice(root), "the refused frame was another one").toBeUndefined();
 });
 
 test("the host's own reason replaces the guess, unless the reader asked again meanwhile", () => {
@@ -258,7 +257,7 @@ test("the host's own reason replaces the guess, unless the reader asked again me
   move(root, oars, { before: winds.id });
   limited();
   refuse(socket, mine(socket, oars), "anchor_gone", because);
-  expect(store(root).notice?.text).toBe(`“${oars.text}” was not moved. ${because}`);
+  expect(notice(root)).toBe(`“${oars.text}” was not moved. ${because}`);
   expect(said(root)).toBe(`“${oars.text}” was not moved. ${because}`);
 
   // One of several, too.
@@ -267,18 +266,16 @@ test("the host's own reason replaces the guess, unless the reader asked again me
   limited();
   const early = mine(socket, bag);
   refuse(socket, early, "started", "The agent has started this follow-up.");
-  expect(store(root).notice?.text).toBe(
-    `“${bag.text}” was not moved. The agent has started this follow-up.`,
-  );
+  expect(notice(root)).toBe(`“${bag.text}” was not moved. The agent has started this follow-up.`);
   refuse(socket, early, "started", "It says so once.");
-  expect(store(root).notice?.text).not.toContain("once");
+  expect(notice(root)).not.toContain("once");
 
   move(root, oars, "first");
   limited();
   const first = mine(socket, oars);
   move(root, oars, "first");
   refuse(socket, first, "anchor_gone", because);
-  expect(store(root).notice, "the new try has no answer yet").toBeNull();
+  expect(notice(root), "the new try has no answer yet").toBeUndefined();
   expect(order(root)).toEqual([oars.id, winds.id, bag.id]);
 });
 
@@ -290,13 +287,99 @@ test("of several moves it blames none, and the ones that are made after all do n
   expect(order(root)).toEqual([winds.id, bag.id, oars.id]);
   expect(store(root).moving).toEqual({});
   const words = "Some follow-ups may not have been moved. Too many requests at once. Try again.";
-  expect(store(root).notice?.text).toBe(words);
+  expect(notice(root)).toBe(words);
   expect(said(root)).toBe(words);
   // The host got only the second one.
   queue(socket, [bag, winds, oars], { moved: mine(socket, bag) });
   expect(order(root)).toEqual([bag.id, winds.id, oars.id]);
   expect(said(root)).toBe("Follow-up moved");
-  expect(store(root).notice?.text, "the other one was not made").toBe(words);
+  expect(notice(root), "the other one was not made").toBe(words);
+});
+
+test("with one move in each of two chats it blames neither, and each chat keeps its own words", () => {
+  const { root, socket } = waiting();
+  const other = "sess-aeaea";
+  const [herbs, pigs] = [
+    { id: "fu-herbs", text: "Ask Circe about the herbs", queuedAt: 4 },
+    { id: "fu-pigs", text: "Count the crew again", queuedAt: 5 },
+  ];
+  socket.deliver({ type: "session_queue", sessionId: other, followUps: [herbs, pigs] });
+  const limited = () =>
+    socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many messages" });
+  move(root, oars, "first");
+  root.connection.moveFollowUp(other, pigs.id, "first", pigs.text);
+  limited();
+  const words = (entry: { text: string }) =>
+    `“${entry.text}” may not have been moved. Too many requests at once. Try again.`;
+  expect(store(root).moving).toEqual({});
+  expect(notice(root)).toBe(words(oars));
+  expect(notice(root, other)).toBe(words(pigs));
+  expect(store(root).announcement, "only the open chat's is heard").toMatchObject({
+    sessionId: S,
+    text: words(oars),
+  });
+
+  // The host made the other chat's move after all: this one's words stay.
+  socket.deliver({
+    type: "session_queue",
+    sessionId: other,
+    followUps: [pigs, herbs],
+    moved: mine(socket, pigs),
+  });
+  expect(notice(root, other)).toBeUndefined();
+  expect(notice(root)).toBe(words(oars));
+
+  // Moving on in one chat leaves the other's words and answers alone, too.
+  root.connection.moveFollowUp(other, herbs.id, "first", herbs.text);
+  expect(notice(root)).toBe(words(oars));
+  refuse(socket, mine(socket, oars), "started", "The agent has started this follow-up.");
+  expect(notice(root)).toBe(`“${oars.text}” was not moved. The agent has started this follow-up.`);
+});
+
+test("of a move and a deletion it blames neither, and the words go when both are answered", () => {
+  const { root, socket } = waiting();
+  move(root, oars, "first");
+  root.connection.withdrawFollowUp(S, bag.id, bag.text);
+  socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many messages" });
+  const words =
+    "Some follow-ups may not have been deleted or moved. Too many requests at once. Try again.";
+  expect(notice(root)).toBe(words);
+  expect(said(root)).toBe(words);
+  queue(socket, [oars, winds, bag], { moved: mine(socket, oars) });
+  expect(notice(root), "the deletion has no answer yet").toBe(words);
+  queue(socket, [oars, winds], {
+    dropped: [{ id: bag.id, requestId: bag.requestId, reason: "withdrawn" }],
+  });
+  expect(notice(root)).toBeUndefined();
+});
+
+test("a move is numbered as in the list, which leaves out a follow-up the agent took from its editor", () => {
+  const { root, socket } = busy();
+  hello(socket);
+  const editable = { ...winds, editable: true };
+  queue(socket, [editable, bag, oars]);
+  root.connection.followUpEdits.begin(S, winds.id, winds.text);
+  root.connection.followUpEdits.type(S, "Ask Aeolus twice");
+  const { editId } = store(root).edits[S]!;
+  socket.deliver({
+    type: "follow_up_refused",
+    sessionId: S,
+    followUpId: winds.id,
+    editId,
+    action: "hold",
+    code: "started",
+    message: "Its turn has already started.",
+  });
+  const before = said(root);
+  expect(before, "the draft is all that is left of it").toContain("Your change was not saved.");
+  move(root, oars, "first");
+  // The host has it until its turn starts, and nothing goes before it.
+  queue(socket, [editable, oars, bag], { moved: mine(socket, oars) });
+  expect(said(root), "it is the first row, as it was").toBe(before);
+  // Another client was faster with a move of its own.
+  move(root, bag, "first");
+  queue(socket, [editable, oars, bag], { moved: mine(socket, bag) });
+  expect(said(root), "the third entry is the second row").toBe("Follow-up moved to position 2");
 });
 
 test("a move does not take back why a deletion was refused", () => {
@@ -311,7 +394,7 @@ test("a move does not take back why a deletion was refused", () => {
     message: "This follow-up is no longer pending.",
   });
   queue(socket, [oars, winds, bag], { moved: theirs(oars) });
-  expect(store(root).notice?.text).toContain("was not deleted");
+  expect(notice(root)).toContain("was not deleted");
 });
 
 test("another account keeps none of it", () => {
@@ -323,5 +406,5 @@ test("another account keeps none of it", () => {
   expect(store(root).moving).toEqual({});
   queue(socket, [winds, bag, oars]);
   expect(order(root)).toEqual([winds.id, bag.id, oars.id]);
-  expect(store(root).notice).toBeNull();
+  expect(notice(root)).toBeUndefined();
 });

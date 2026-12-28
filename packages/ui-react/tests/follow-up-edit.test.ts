@@ -23,6 +23,7 @@ const hello = (socket: Socket, extra: Record<string, unknown> = {}) =>
 const queue = (socket: Socket, followUps: object[], change: object = {}) =>
   socket.deliver({ type: "session_queue", sessionId: S, followUps, ...change });
 const store = (root: BrainUiRoot) => root.stores.followUp.getState();
+const notice = (root: BrainUiRoot, session = S) => store(root).notices[session]?.text;
 const edit = (root: BrainUiRoot) => store(root).edits[S];
 const edits = (root: BrainUiRoot) => root.connection.followUpEdits;
 /** What was asked about an edit, without the ids every frame repeats. */
@@ -542,9 +543,7 @@ describe("a connection that closes or refuses", () => {
     edits(root).cancel(S);
     edits(root).begin(S, bag.id, bag.text);
     expect(edit(root)).toBeUndefined();
-    expect(store(root).notice?.text).toBe(
-      `“${bag.text}” was not changed. The app is not connected.`,
-    );
+    expect(notice(root)).toBe(`“${bag.text}” was not changed. The app is not connected.`);
   });
 
   test("a save whose frame may have been refused is asked about, and not offered again before", () => {

@@ -674,6 +674,7 @@ describe("deleting a pending follow-up (#6568)", () => {
       message,
     });
   const store = (root: BrainUiRoot) => root.stores.followUp.getState();
+  const notice = (root: BrainUiRoot, session = S) => store(root).notices[session]?.text;
   const asked = (socket: Socket) =>
     socket.sent.map((raw) => JSON.parse(raw)).filter((f) => f.type === "follow_up_withdraw");
   const del = (root: BrainUiRoot, entry: { id: string; text: string }) =>
@@ -719,10 +720,10 @@ describe("deleting a pending follow-up (#6568)", () => {
     queue(socket, [bag], {
       started: { ...winds, turnId: "turn-2" },
     });
-    expect(store(root).notice, "the host has not answered the deletion yet").toBeNull();
+    expect(notice(root), "the host has not answered the deletion yet").toBeUndefined();
     refuse(socket, winds.id, "started", "Its turn has already started.");
     const words = `“${winds.text}” was not deleted. Its turn has already started.`;
-    expect(store(root).notice).toEqual({ sessionId: S, id: winds.id, text: words });
+    expect(store(root).notices).toEqual({ [S]: { text: words, about: [{ id: winds.id }] } });
     expect(store(root).announcement?.text).toBe(words);
     expect(store(root).removing).toEqual({});
     expect(users(root)).toEqual(["Chart the way home", winds.text]);
@@ -735,7 +736,7 @@ describe("deleting a pending follow-up (#6568)", () => {
       dropped: [{ id: winds.id, requestId: winds.requestId, reason: "withdrawn" }],
     });
     refuse(socket, winds.id, "not_pending", "This follow-up is no longer pending.");
-    expect(store(root).notice).toBeNull();
+    expect(notice(root)).toBeUndefined();
     expect(store(root).announcement?.text).toBe("Follow-up deleted");
   });
 
@@ -766,9 +767,7 @@ describe("deleting a pending follow-up (#6568)", () => {
     socket.close();
     del(root, bag);
     expect(asked(socket)).toEqual([]);
-    expect(store(root).notice?.text).toBe(
-      `“${bag.text}” was not deleted. The app is not connected.`,
-    );
+    expect(notice(root)).toBe(`“${bag.text}” was not deleted. The app is not connected.`);
     expect(store(root).removing).toEqual({});
   });
 
@@ -781,9 +780,7 @@ describe("deleting a pending follow-up (#6568)", () => {
     expect(next, "a second socket").not.toBe(socket);
     del(root, bag);
     expect(asked(next)).toEqual([]);
-    expect(store(root).notice?.text).toBe(
-      `“${bag.text}” was not deleted. The app is not connected.`,
-    );
+    expect(notice(root)).toBe(`“${bag.text}” was not deleted. The app is not connected.`);
     hello(next);
     del(root, bag);
     expect(asked(next)).toHaveLength(1);
@@ -798,7 +795,7 @@ describe("deleting a pending follow-up (#6568)", () => {
     queue(socket, [bag]);
     expect(pending(root).map((f) => f.id)).toEqual([bag.id]);
     expect(store(root).removing).toEqual({});
-    expect(store(root).notice?.text).toBe(
+    expect(notice(root)).toBe(
       `“${bag.text}” was not deleted. The connection closed before the host answered.`,
     );
   });
@@ -808,13 +805,43 @@ describe("deleting a pending follow-up (#6568)", () => {
     del(root, winds);
     socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many messages" });
     expect(store(root).removing).toEqual({});
-    expect(store(root).notice?.text).toBe(
+    expect(notice(root)).toBe(
       `“${winds.text}” was not deleted. Too many requests at once. Try again.`,
     );
     queue(socket, [bag], {
       dropped: [{ id: winds.id, requestId: winds.requestId, reason: "withdrawn" }],
     });
-    expect(store(root).notice, "the refused frame was another one").toBeNull();
+    expect(notice(root), "the refused frame was another one").toBeUndefined();
+  });
+
+  test("with one deletion in each of two chats it blames neither, and each chat keeps its own words", () => {
+    const { root, socket } = waiting();
+    const other = "sess-aeaea";
+    const herbs = { id: "fu-herbs", text: "Ask Circe about the herbs", queuedAt: 4 };
+    socket.deliver({ type: "session_queue", sessionId: other, followUps: [herbs] });
+    // The open chat's first, so that its words are not the last ones by accident.
+    del(root, winds);
+    root.connection.withdrawFollowUp(other, herbs.id, herbs.text);
+    socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many messages" });
+    const words = (entry: { text: string }) =>
+      `“${entry.text}” may not have been deleted. Too many requests at once. Try again.`;
+    expect(store(root).removing).toEqual({});
+    expect(notice(root)).toBe(words(winds));
+    expect(notice(root, other)).toBe(words(herbs));
+    expect(store(root).announcement, "only the open chat's is heard").toMatchObject({
+      sessionId: S,
+      text: words(winds),
+    });
+    socket.deliver({
+      type: "session_queue",
+      sessionId: other,
+      followUps: [],
+      dropped: [{ id: herbs.id, reason: "withdrawn" }],
+    });
+    expect(notice(root, other), "it was deleted after all").toBeUndefined();
+    expect(notice(root)).toBe(words(winds));
+    store(root).dismissNotice(S);
+    expect(notice(root)).toBeUndefined();
   });
 
   test("after a refused frame that named nothing, the host's own refusal replaces the guess", () => {
@@ -825,10 +852,10 @@ describe("deleting a pending follow-up (#6568)", () => {
     queue(socket, [bag], { started: { ...winds, turnId: "turn-2" } });
     refuse(socket, winds.id, "started", "Its turn has already started.");
     const words = `“${winds.text}” was not deleted. Its turn has already started.`;
-    expect(store(root).notice?.text).toBe(words);
+    expect(notice(root)).toBe(words);
     expect(store(root).announcement?.text).toBe(words);
     refuse(socket, winds.id, "not_pending", "This follow-up is no longer pending.");
-    expect(store(root).notice?.text, "each is answered once").toBe(words);
+    expect(notice(root), "each is answered once").toBe(words);
   });
 
   test("a notice goes when it is dismissed, when another is deleted, and when a message is queued", () => {
@@ -836,14 +863,14 @@ describe("deleting a pending follow-up (#6568)", () => {
     const refused = () => {
       del(root, winds);
       refuse(socket, winds.id, "started", "Its turn has already started.");
-      expect(store(root).notice).not.toBeNull();
+      expect(notice(root)).toBeDefined();
     };
     refused();
-    store(root).dismissNotice();
-    expect(store(root).notice).toBeNull();
+    store(root).dismissNotice(S);
+    expect(notice(root)).toBeUndefined();
     refused();
     del(root, bag);
-    expect(store(root).notice).toBeNull();
+    expect(notice(root)).toBeUndefined();
     refused();
     store(root).addLocal(S, {
       requestId: "req-oars",
@@ -851,7 +878,7 @@ describe("deleting a pending follow-up (#6568)", () => {
       source: "typed",
       queuedAt: 3,
     });
-    expect(store(root).notice).toBeNull();
+    expect(notice(root)).toBeUndefined();
   });
 
   test("another account keeps none of it", () => {
@@ -863,6 +890,6 @@ describe("deleting a pending follow-up (#6568)", () => {
     del(root, bag);
     hello(socket, { principalKey: "penelope" });
     expect(store(root).removing).toEqual({});
-    expect(store(root).notice).toBeNull();
+    expect(notice(root)).toBeUndefined();
   });
 });
