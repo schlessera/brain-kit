@@ -1,3 +1,4 @@
+import { visibleInterval } from "../../lib/visible-interval.js";
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { Button } from "@schlessera/brain-ui-kit";
@@ -113,10 +114,14 @@ function LocalCaptureArea({
       }
     };
     void recover();
-    const retry = setInterval(() => {
-      if (recovered) update();
-      else void recover();
-    }, 3000);
+    const stopRetry = visibleInterval(
+      () => {
+        if (recovered) update();
+        else void recover();
+      },
+      3000,
+      true,
+    );
     const voice = root.stores.voice.subscribe((state, previous) => {
       if (
         state.local === "idle" &&
@@ -129,7 +134,7 @@ function LocalCaptureArea({
     });
     return () => {
       live = false;
-      clearInterval(retry);
+      stopRetry();
       unwatch();
       unwatchRoot?.();
       events();
