@@ -57,8 +57,12 @@ interface PhotoCaptureOptions {
   reduce: (source: Blob | HTMLVideoElement) => Promise<ReducedPhoto>;
   /** A small picture for the strip, or undefined when none can be made. */
   thumb: (photo: Blob) => Promise<string | undefined>;
-  /** Draws the contact sheets and finishes the set. */
-  finish: (setId: string, signal: AbortSignal) => Promise<DraftCallResult<PhotoSetResponse>>;
+  /** Draws the contact sheets and finishes the set. `copies`: the photos this page took, by number. */
+  finish: (
+    setId: string,
+    copies: ReadonlyMap<number, Blob>,
+    signal: AbortSignal,
+  ) => Promise<DraftCallResult<PhotoSetResponse>>;
   draft: PhotoDraft;
   link: PhotoLink;
   /** Where the host serves a stored photo. */
@@ -170,6 +174,8 @@ interface Photo {
   bytes: number;
   blob: Blob | null;
   url: string | null;
+  /** Kept when the photo is stored: the contact sheets are drawn from it, without a download. */
+  copy?: Blob;
   thumb?: string;
   /** Refusals that may pass, since it was last asked for. */
   refusals: number;
@@ -443,6 +449,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       photo.takenAt ??= reduced.capturedAt;
       photo.bytes = reduced.bytes;
       photo.blob = blob;
+      photo.copy = reduced.copy;
       photo.url = URL.createObjectURL(blob);
       photo.step = "waiting";
       void options.thumb(blob).then((thumb) => {
@@ -788,7 +795,9 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   async function finish() {
     const attempt = new AbortController();
     finishing = attempt;
-    const answer = await options.finish(setId!, AbortSignal.any([attempt.signal, ended.signal]));
+    const copies = new Map(photos.flatMap(({ number, copy }) => (copy ? [[number, copy]] : [])));
+    const signal = AbortSignal.any([attempt.signal, ended.signal]);
+    const answer = await options.finish(setId!, copies, signal);
     if (finishing === attempt) finishing = null;
     if (ended.signal.aborted) return;
     if (answer.ok) answered(answer.value, "set");
