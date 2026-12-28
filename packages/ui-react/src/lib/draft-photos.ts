@@ -1,0 +1,350 @@
+import type { BrainUiServices } from "../root.js";
+import { bindableFiles, draftFiles, type ComposerDraft } from "../stores/draft-state.js";
+import { createOutgoing, draftHold, queuedHold, type SendChoices } from "./composer-send.js";
+import type { PhotoCapture, PhotoCaptureState } from "./photo-capture.js";
+import { sendHold, type SendHoldFacts } from "./send-hold.js";
+
+/**
+ * One root's photo sets that are not sent yet (#6585), at most one per draft.
+ * The camera and the uploads are `photo-capture.ts`, which is loaded when the
+ * camera is opened or a draft with photos is on screen (`draft-photos.tsx`).
+ * What the composer, a reload, an account lock and a held send have to know
+ * is here, because they need it when no capture screen is mounted.
+ *
+ * Photos that are not on the host yet live in this page only, so leaving it
+ * then asks first, as for an upload that still runs.
+ */
+
+/** A Send that waits for the photos of its message. */
+interface HeldSend {
+  choices: SendChoices;
+  /** It went out, as this request and with this text. */
+  sent(message: ReturnType<typeof createOutgoing>): void;
+  /** It can't go out any more, and why. */
+  refused(sentence: string): void;
+}
+
+interface DraftPhotos {
+  /** Stays the same while the draft's id changes. */
+  readonly key: number;
+  /** The draft the photos were taken for. Its content may have another id by now. */
+  readonly draftId: string;
+  readonly sessionId: string | null;
+  /** Null until the code for it is loaded. */
+  capture: PhotoCapture | null;
+  /** The camera is wanted as soon as there is a `capture`. */
+  opening: boolean;
+  held: HeldSend | null;
+  /** The host does not keep the set any more. */
+  gone: boolean;
+  /** What the composer reads. A new object only when something in it changes. */
+  summary: PhotoSummary;
+}
+
+/** The photos of a message, as its composer needs them. */
+export interface PhotoSummary {
+  key: number;
+  count: number;
+  /** Photos the host has not confirmed. */
+  waiting: number;
+  send: PhotoCaptureState["send"];
+  /** Send was pressed and waits for them. */
+  held: boolean;
+}
+
+interface Registry {
+  entries: Set<DraftPhotos>;
+  listeners: Set<() => void>;
+  /** Sets that left their message here. The host may not have been told yet. */
+  left: Set<string>;
+  leaving: ((event: BeforeUnloadEvent) => void) | null;
+  unwatch: (() => void) | null;
+}
+
+const registries = new WeakMap<object, Registry>();
+let keys = 0;
+
+function registry(root: BrainUiServices): Registry {
+  let reg = registries.get(root.stores);
+  if (!reg) {
+    reg = {
+      entries: new Set(),
+      listeners: new Set(),
+      left: new Set(),
+      leaving: null,
+      unwatch: null,
+    };
+    registries.set(root.stores, reg);
+  }
+  return reg;
+}
+
+/** The photo set of a draft's message, as its record has it. One the draft can't bind is a file like any other. */
+export const photoSetOf = (d: Pick<ComposerDraft, "draftId" | "files"> | undefined) =>
+  d && bindableFiles(d).find((f) => f.file.photoSet)?.file;
+
+/** The photos of the message that `draftId` holds now. */
+export function photosFor(root: BrainUiServices, draftId: string): DraftPhotos | undefined {
+  const { resolveId } = root.stores.drafts.getState();
+  for (const entry of registry(root).entries)
+    if (resolveId(entry.draftId) === resolveId(draftId)) return entry;
+  return undefined;
+}
+
+export function subscribePhotos(root: BrainUiServices, fn: () => void): () => void {
+  const { listeners } = registry(root);
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+}
+
+const unstored = (entry: DraftPhotos): number[] => entry.capture?.unstored() ?? [];
+/** A reload would lose photos, or a send that was promised. */
+const atRisk = (reg: Registry) =>
+  [...reg.entries].some((entry) => entry.held || unstored(entry).length > 0);
+
+function summarize({ key, capture, held, summary }: DraftPhotos): PhotoSummary {
+  const state = capture?.state();
+  const next: PhotoSummary = {
+    key,
+    count: state?.count ?? 0,
+    waiting: capture?.unstored().length ?? 0,
+    send: state?.send ?? "waiting",
+    held: held !== null,
+  };
+  const same = (Object.keys(next) as (keyof PhotoSummary)[]).every((k) => next[k] === summary[k]);
+  return same ? summary : next;
+}
+
+function changed(root: BrainUiServices, reg: Registry) {
+  for (const entry of reg.entries) entry.summary = summarize(entry);
+  if (typeof window !== "undefined") {
+    const risk = atRisk(reg);
+    if (risk && !reg.leaving) {
+      reg.leaving = (event) => {
+        event.preventDefault();
+        event.returnValue = "";
+      };
+      window.addEventListener("beforeunload", reg.leaving);
+    } else if (!risk && reg.leaving) {
+      window.removeEventListener("beforeunload", reg.leaving);
+      reg.leaving = null;
+    }
+  }
+  if (reg.entries.size && !reg.unwatch) {
+    const { drafts, connection } = root.stores;
+    const stops = [drafts, connection].map((store) => store.subscribe(() => settle(root, reg)));
+    reg.unwatch = () => {
+      for (const stop of stops) stop();
+    };
+  } else if (!reg.entries.size) {
+    reg.unwatch?.();
+    reg.unwatch = null;
+  }
+  for (const listener of [...reg.listeners]) listener();
+}
+
+function forget(root: BrainUiServices, reg: Registry, entry: DraftPhotos) {
+  if (!reg.entries.delete(entry)) return;
+  const set = entry.capture?.state().set;
+  if (set) reg.left.add(set);
+  entry.capture?.dispose();
+  changed(root, reg);
+}
+
+/** Lets go of photos whose message has gone, and sends what waited for the last of them. */
+function settle(root: BrainUiServices, reg: Registry) {
+  for (const entry of [...reg.entries]) {
+    const { capture } = entry;
+    if (capture) {
+      const { open, count, set } = capture.state();
+      if (open) continue;
+      const drafts = root.stores.drafts.getState();
+      const d = drafts.drafts[drafts.resolveId(entry.draftId)];
+      // Sent, removed or deleted, here or on another device.
+      const left = set && !draftFiles(d).some((f) => f.file.fileId === set);
+      if (entry.gone || (left && (!d || !unstored(entry).length))) {
+        forget(root, reg, entry);
+        continue;
+      }
+      if (count === 0) {
+        removePhotos(root, entry.draftId);
+        continue;
+      }
+    }
+    if (entry.held) release(root, reg, entry, entry.held);
+  }
+}
+
+function release(root: BrainUiServices, reg: Registry, entry: DraftPhotos, held: HeldSend) {
+  const drafts = root.stores.drafts.getState();
+  const { draftId, sessionId } = drafts.resolveTarget(entry.draftId, entry.sessionId);
+  const hold = sendHold({
+    path: "snapshot",
+    tracks: { failed: false, pending: false },
+    queued: queuedHold(root, draftId, sessionId),
+    photos: photosHold(root, draftId),
+    draft: draftHold(root, drafts.drafts[draftId]),
+    answer: false,
+  });
+  if (hold.kind === "blocked") {
+    entry.held = null;
+    held.refused(hold.sentence);
+    changed(root, reg);
+  } else if (hold.kind === "send" && root.stores.connection.getState().wsStatus === "connected") {
+    entry.held = null;
+    held.sent(createOutgoing(root, draftId, sessionId, held.choices));
+  }
+}
+
+function entryOf(root: BrainUiServices, draftId: string, sessionId: string | null): DraftPhotos {
+  const reg = registry(root);
+  let entry = photosFor(root, draftId);
+  if (!entry) {
+    const key = ++keys;
+    entry = {
+      key,
+      draftId,
+      sessionId,
+      capture: null,
+      opening: false,
+      held: null,
+      gone: false,
+      summary: { key, count: 0, waiting: 0, send: "waiting", held: false },
+    };
+    reg.entries.add(entry);
+  }
+  return entry;
+}
+
+/** The draft on screen holds a photo set: its photos can be seen, continued and sent from here. */
+export function showPhotos(root: BrainUiServices, draftId: string, sessionId: string | null): void {
+  entryOf(root, draftId, sessionId);
+  changed(root, registry(root));
+}
+
+/** Take photos for this draft's message, or go on with the ones it has. */
+export function takePhotos(root: BrainUiServices, draftId: string, sessionId: string | null): void {
+  const entry = entryOf(root, draftId, sessionId);
+  // A message that is still being made does not go out by itself.
+  entry.held = null;
+  if (entry.capture) entry.capture.open();
+  else entry.opening = true;
+  changed(root, registry(root));
+}
+
+/** What the capture needs of its draft and what it does with the draft, but for the calls. */
+interface PhotoDraftLink {
+  removed(setId: string): boolean;
+  remove(setId: string): void;
+  gone(): void;
+}
+
+/** @internal The capture of this draft's photos, made once. */
+export function captureOf(
+  root: BrainUiServices,
+  draftId: string,
+  sessionId: string | null,
+  make: (entry: DraftPhotos, link: PhotoDraftLink) => PhotoCapture,
+): PhotoCapture {
+  const reg = registry(root);
+  const entry = entryOf(root, draftId, sessionId);
+  if (entry.capture) return entry.capture;
+  const files = () => {
+    const drafts = root.stores.drafts.getState();
+    const target = drafts.resolveId(entry.draftId);
+    return { drafts, target, files: draftFiles(drafts.drafts[target]) };
+  };
+  const capture = make(entry, {
+    removed: (setId) => reg.left.has(setId) && !files().files.some((f) => f.file.fileId === setId),
+    remove(setId) {
+      reg.left.add(setId);
+      const { drafts, target, files: all } = files();
+      if (all.some((f) => f.file.fileId === setId))
+        drafts.edit(target, drafts.drafts[target]!.sessionId, {
+          files: all.filter((f) => f.file.fileId !== setId),
+        });
+    },
+    gone() {
+      entry.gone = true;
+    },
+  });
+  entry.capture = capture;
+  capture.subscribe(() => {
+    settle(root, reg);
+    if (reg.entries.has(entry)) changed(root, reg);
+  });
+  if (entry.opening) capture.open();
+  entry.opening = false;
+  if (entry.held) capture.prepare();
+  changed(root, reg);
+  return capture;
+}
+
+/** The photos leave the message, the ones still on their way as well. */
+export function removePhotos(root: BrainUiServices, draftId: string): void {
+  const reg = registry(root);
+  const entry = photosFor(root, draftId);
+  if (!entry) return;
+  reg.entries.delete(entry);
+  entry.capture?.discard();
+  changed(root, reg);
+}
+
+/** Send was pressed: it goes out once the photos are stored and their overview is made. */
+export function holdSend(
+  root: BrainUiServices,
+  draftId: string,
+  sessionId: string | null,
+  held: HeldSend,
+): void {
+  const reg = registry(root);
+  const entry = entryOf(root, draftId, sessionId);
+  entry.held = held;
+  entry.capture?.prepare();
+  changed(root, reg);
+  settle(root, reg);
+}
+
+/** What the photos of a message mean for its Send. */
+export function photosHold(root: BrainUiServices, draftId: string): SendHoldFacts["photos"] {
+  const state = photosFor(root, draftId)?.capture?.state();
+  if (state?.count) return { blocking: state.send === "failed", pending: state.send === "waiting" };
+  const drafts = root.stores.drafts.getState();
+  const set = photoSetOf(drafts.drafts[drafts.resolveId(draftId)]);
+  return { blocking: false, pending: set?.photoSet?.state === "open" };
+}
+
+/** Photos that only this page has, and ones an earlier page lost, by the draft they are for. */
+export function unstoredPhotos(
+  root: BrainUiServices,
+): { draftId: string; sessionId: string | null; numbers: number[] }[] {
+  const { resolveTarget } = root.stores.drafts.getState();
+  return [...registry(root).entries].flatMap((entry) => {
+    const numbers = [...(entry.capture?.state().lost ?? []), ...unstored(entry)];
+    return numbers.length ? [{ ...resolveTarget(entry.draftId, entry.sessionId), numbers }] : [];
+  });
+}
+
+/** A reload waits while photos are taken, or are only in this page. */
+export function photosBusy(root: BrainUiServices): boolean {
+  const reg = registry(root);
+  return atRisk(reg) || [...reg.entries].some((entry) => entry.capture?.state().open);
+}
+
+/** Stops the camera at once. Photos already taken stay. */
+export function stopPhotoCameras(root: BrainUiServices): void {
+  for (const entry of registry(root).entries) entry.capture?.stopCamera();
+}
+
+/** The root is going, or its account is locked: no camera runs, and no photo stays in this page. */
+export function disposePhotos(root: BrainUiServices): void {
+  const reg = registries.get(root.stores);
+  if (!reg) return;
+  for (const entry of [...reg.entries]) {
+    reg.entries.delete(entry);
+    entry.capture?.dispose();
+  }
+  changed(root, reg);
+}

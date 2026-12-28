@@ -59,6 +59,15 @@ interface WorkContext {
    * names only, never bytes. A reload cannot finish them, so it names them.
    */
   uploading?: Array<{ draftId: string; sessionId: string | null; names: string[] }>;
+  /** Photos of a draft's photo set that only this page has (#6585): their numbers, never bytes. */
+  photos?: LostPhotos[];
+}
+
+/** Numbers of photos of a draft that no host confirmed. */
+interface LostPhotos {
+  draftId: string;
+  sessionId: string | null;
+  numbers: number[];
 }
 
 /** What a view reports at the moment a snapshot is taken. */
@@ -75,6 +84,38 @@ export interface WorkRestore {
    * until dismissed. Only after a cold restore; optional for older callers.
    */
   uploads?: Array<{ draftId: string; sessionId: string | null; names: string[] }>;
+  /**
+   * Photos that went with the page before the host had them (#6585), until the draft's photo set
+   * takes them over (`takeLostPhotos`). An account lock lets go of photos as well.
+   */
+  photos?: LostPhotos[];
+}
+
+const lostFor =
+  (draftId: string, sessionId: string | null) =>
+  (lost: LostPhotos): boolean =>
+    lost.draftId === draftId || (sessionId !== null && lost.sessionId === sessionId);
+
+/** The numbers of the photos that were lost for this draft, none when there are none. */
+export const lostPhotos = (
+  photos: WorkRestore["photos"],
+  draftId: string,
+  sessionId: string | null,
+): number[] | undefined => photos?.find(lostFor(draftId, sessionId))?.numbers;
+
+/** Reads what was lost for this draft, once. */
+export function takeLostPhotos(
+  work: Pick<LocalWork, "restore"> | null,
+  draftId: string,
+  sessionId: string | null,
+): number[] | undefined {
+  const photos = work?.restore.getState().photos;
+  const numbers = lostPhotos(photos, draftId, sessionId);
+  if (numbers)
+    work!.restore.setState({
+      photos: photos!.filter((lost) => !lostFor(draftId, sessionId)(lost)),
+    });
+  return numbers;
 }
 
 export interface LocalWorkStatus {
@@ -300,6 +341,17 @@ function parseContext(raw: unknown): WorkContext | null {
           )
           .filter((v) => v.names.length > 0)
       : undefined,
+    photos: Array.isArray(r.photos)
+      ? r.photos.flatMap((v) => {
+          const numbers =
+            v && isStr(v.draftId) && Array.isArray(v.numbers)
+              ? v.numbers.filter((n) => Number.isSafeInteger(n) && n > 0)
+              : [];
+          return numbers.length
+            ? [{ draftId: v.draftId, sessionId: isStr(v.sessionId) ? v.sessionId : null, numbers }]
+            : [];
+        })
+      : undefined,
   };
 }
 
@@ -368,7 +420,9 @@ interface LocalWorkOptions {
   restoreAllTracks?: (views: NonNullable<WorkContext["stagedTracks"]>) => void;
   /** Composer files still uploading, by draft (#3155): names only. */
   uploading?: () => NonNullable<WorkContext["uploading"]>;
-  /** Calls back on every change to the root's upload queues. */
+  /** Photos only this page has, by draft (#6585). */
+  photos?: () => LostPhotos[];
+  /** Calls back on every change to the root's upload queues or photos. */
   watchUploads?: (fn: () => void) => () => void;
   /**
    * The client holds another account than the one this page restored for:
@@ -538,6 +592,8 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     };
     const uploading = options.uploading?.();
     if (uploading?.length) ctx.uploading = uploading;
+    const photos = options.photos?.();
+    if (photos?.length) ctx.photos = photos;
     for (const probe of probes) Object.assign(ctx, probe());
     return ctx;
   }
@@ -1096,6 +1152,12 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
           })),
         });
       }
+      if (ctx.photos?.length) {
+        const ids = stores.drafts.getState();
+        restore.setState({
+          photos: ctx.photos.map((lost) => ({ ...lost, draftId: ids.resolveId(lost.draftId) })),
+        });
+      }
     }
     partition = handle;
     bound = key;
@@ -1368,7 +1430,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       versions.clear();
       retained.clear();
       writtenContext = "";
-      restore.setState({ selection: null, focusId: null, scroll: null, uploads: [] });
+      restore.setState({ selection: null, focusId: null, scroll: null, uploads: [], photos: [] });
       status.setState({ pending: false });
     },
     async quiesce() {

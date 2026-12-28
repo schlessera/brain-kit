@@ -5,6 +5,7 @@ import {
 import type { BrainUiRoot } from "../root.js";
 import { accountPartition } from "./local-partitions-types.js";
 import { hasContent } from "../stores/draft-state.js";
+import { disposePhotos } from "./draft-photos.js";
 import { disposeTracks, stagedTrackViews } from "./draft-tracks.js";
 import type { SignOutLoss } from "./local-work-flow.js";
 
@@ -199,7 +200,9 @@ export async function performSignOut(
   } catch {
     failed = true;
   }
-  disposeTracks(root); // Remove guardLeaving before the authorized reload.
+  // Remove their guards against leaving before the authorized reload.
+  disposeTracks(root);
+  disposePhotos(root);
   let count: number | null = null;
   try {
     count = root.partitions

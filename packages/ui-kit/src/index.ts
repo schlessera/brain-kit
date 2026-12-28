@@ -568,6 +568,7 @@ export {
   type PhotoSetItemStatus,
 } from "./photos/PhotoSetItem.js";
 export {
+  lostNote,
   photoCount,
   type PhotoFailure,
   type PhotoFailureReason,

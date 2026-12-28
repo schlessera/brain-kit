@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
-import { createLocalWork, type LocalWork } from "../src/lib/local-work.js";
+import { createLocalWork, takeLostPhotos, type LocalWork } from "../src/lib/local-work.js";
 import {
   PartitionRefusedError,
   type LocalPartitions,
@@ -117,7 +117,10 @@ function partitionsDouble(seed: Record<string, unknown> = {}) {
   };
 }
 
-async function harness(seed?: Record<string, unknown>) {
+async function harness(
+  seed?: Record<string, unknown>,
+  options: Partial<Parameters<typeof createLocalWork>[0]> = {},
+) {
   const r = createBrainUiRoot({
     storage: null,
     request: async () => Response.json({ error: "not found" }, { status: 404 }),
@@ -131,6 +134,7 @@ async function harness(seed?: Record<string, unknown>) {
     scope: SCOPE,
     tracks: () => [],
     watchTracks: () => () => {},
+    ...options,
   });
   works.push(work);
   await work.restoring();
@@ -537,5 +541,51 @@ describe("a warm resume after a sign-out", () => {
       if (prevRaf) Object.defineProperty(globalThis, "requestAnimationFrame", prevRaf);
       else Reflect.deleteProperty(globalThis, "requestAnimationFrame");
     }
+  });
+});
+
+describe("photos the page closed on (#6585)", () => {
+  const LOST = { draftId: "draft-harbour", sessionId: "odysseus-ithaca", numbers: [13, 14] };
+
+  test("their numbers are written while only this page has them, and not after", async () => {
+    let photos = [LOST];
+    const { work, data } = await harness({}, { photos: () => photos });
+    const context = () => data.get(`${SCOPE}/context`) as { photos?: unknown } | undefined;
+    await work.snapshotNow();
+    expect(context()!.photos).toEqual([LOST]);
+    photos = [];
+    await work.snapshotNow();
+    expect(context()!.photos).toBeUndefined();
+  });
+
+  test("the next page hands them to their draft, once", async () => {
+    const first = await harness({}, { photos: () => [LOST] });
+    await first.work.snapshotNow();
+    const { work } = await harness(Object.fromEntries(first.data));
+    expect(takeLostPhotos(work, "draft-aeaea", "odysseus-aeaea")).toBeUndefined();
+    expect(takeLostPhotos(work, "draft-harbour", "odysseus-ithaca")).toEqual([13, 14]);
+    expect(takeLostPhotos(work, "draft-harbour", "odysseus-ithaca")).toBeUndefined();
+  });
+
+  test("a sign-in after an account lock names them as well", async () => {
+    const { work } = await harness({}, { photos: () => [LOST] });
+    await work.snapshotNow();
+    work.lock();
+    expect(work.restore.getState().photos).toEqual([]);
+    expect(await work.resume()).toBe(true);
+    expect(takeLostPhotos(work, "draft-harbour", "odysseus-ithaca")).toEqual([13, 14]);
+  });
+
+  test("a record that is not of photo numbers is left out", async () => {
+    const first = await harness({}, { photos: () => [LOST] });
+    await first.work.snapshotNow();
+    const context = first.data.get(`${SCOPE}/context`) as object;
+    const { work } = await harness({
+      [`${SCOPE}/context`]: {
+        ...context,
+        photos: [null, { ...LOST, draftId: 7 }, { ...LOST, numbers: ["13", -1, 0.5, 15] }],
+      },
+    });
+    expect(work.restore.getState().photos).toEqual([{ ...LOST, numbers: [15] }]);
   });
 });

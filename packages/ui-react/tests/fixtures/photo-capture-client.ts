@@ -1,0 +1,124 @@
+/**
+ * The page side of `../photo-capture-runtime.test.ts`: the public ChatPage
+ * behind the public ConnectionGate, and counters of what the page holds, set
+ * up before the app runs. The camera, the pictures, the uploads and the host
+ * are the real ones.
+ */
+import { createElement, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { BrainUiProvider, ChatPage, ConnectionGate, createBrainUiRoot } from "../../src/index.ts";
+import { photoSetOf } from "../../src/lib/draft-photos.ts";
+
+const cameras: MediaStreamTrack[] = [];
+const urls = new Set<string>();
+/** Every full-size picture this page got, from the camera or from the processing, while it can still be read. */
+const pictures: WeakRef<Blob>[] = [];
+let mostUrls = 0;
+
+const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+/** What the camera was asked for, each time. */
+const asked: MediaStreamConstraints[] = [];
+/** The name of the error the browser answers with instead of a camera. */
+let refusal = "";
+navigator.mediaDevices.getUserMedia = async (constraints) => {
+  asked.push(structuredClone(constraints ?? {}));
+  if (refusal) throw new DOMException("The test has no camera to give.", refusal);
+  const stream = await open(constraints);
+  cameras.push(...stream.getTracks());
+  return stream;
+};
+const seen = (picture: Blob) => {
+  pictures.push(new WeakRef(picture));
+  return picture;
+};
+const createUrl = URL.createObjectURL.bind(URL);
+const revokeUrl = URL.revokeObjectURL.bind(URL);
+URL.createObjectURL = (source) => {
+  const url = createUrl(source);
+  if (source instanceof Blob && source.type.startsWith("image/")) {
+    seen(source);
+    urls.add(url);
+  }
+  mostUrls = Math.max(mostUrls, urls.size);
+  return url;
+};
+URL.revokeObjectURL = (url) => {
+  urls.delete(url);
+  revokeUrl(url);
+};
+const takePhoto = ImageCapture.prototype.takePhoto;
+ImageCapture.prototype.takePhoto = async function (...how) {
+  return seen(await takePhoto.apply(this, how));
+};
+// What the camera did when the page went: read by the next page.
+addEventListener("pagehide", () => {
+  sessionStorage.setItem("cameras-at-exit", JSON.stringify(cameras.map((t) => t.readyState)));
+});
+
+const root = createBrainUiRoot({
+  storagePrefix: "odysseus-photos",
+  config: { appName: "Odysseus’s notebook", assistantName: "Brain" },
+});
+let setMounted: (mounted: boolean) => void = () => {};
+function Page() {
+  const [mounted, set] = useState(true);
+  setMounted = set;
+  return mounted ? createElement(ChatPage) : createElement("p", null, "Actions");
+}
+const chat = createElement(ConnectionGate, { children: createElement(Page) });
+createRoot(document.getElementById("app")!).render(
+  createElement(BrainUiProvider, { root, children: chat }),
+);
+
+const photosPage = {
+  ready: () =>
+    root.stores.connection.getState().wsStatus === "connected" &&
+    root.stores.drafts.getState().fileLimits?.maxPhotoSetBytes !== undefined,
+  cameras: () => cameras.map((track) => track.readyState),
+  camerasAtExit: () => JSON.parse(sessionStorage.getItem("cameras-at-exit") ?? "[]") as string[],
+  asked: () => asked,
+  refuse: (name: string) => {
+    refusal = name;
+  },
+  urls: () => ({ now: urls.size, most: mostUrls }),
+  /** Full-size pictures that something on this page still holds. Needs `--expose-gc`. */
+  async heldPictures() {
+    for (let i = 0; i < 3; i++) {
+      (globalThis as unknown as { gc(): void }).gc();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    return pictures.filter((picture) => picture.deref()).length;
+  },
+  /** The work kept on this device is up to date. */
+  saved: () => !root.localWork!.status.getState().pending,
+  session: () => root.stores.chat.getState().activeSessionId,
+  /** What the session list's row does (`handleSessionResume`), and New chat. */
+  show(sessionId: string | null) {
+    const chat = root.stores.chat.getState();
+    chat.clearMessages();
+    if (!sessionId) return;
+    chat.setActiveSession(sessionId);
+    root.connection.send({ type: "session_resume", sessionId });
+  },
+  /** The photo set in a chat's draft, as the draft lists it; the chat on screen when left out. */
+  set(sessionId = root.stores.chat.getState().activeSessionId) {
+    const { drafts, idFor } = root.stores.drafts.getState();
+    const file = photoSetOf(drafts[idFor(sessionId)]);
+    return file ? { fileId: file.fileId, ...file.photoSet! } : null;
+  },
+  /** The host's limits, with another one for a photo set. */
+  limit(maxPhotoSetBytes: number | undefined) {
+    root.stores.drafts.setState(({ fileLimits }) => ({
+      fileLimits: { ...fileLimits!, maxPhotoSetBytes },
+    }));
+  },
+  /** Another page of the app takes the chat's place. */
+  leaveChat: () => setMounted(false),
+  dispose: () => root.dispose(),
+  async signOut() {
+    const loss = await root.localWorkFlow.loss();
+    await root.localWorkFlow.signOut(loss, false);
+  },
+};
+export type PhotosPage = typeof photosPage;
+Object.assign(window, { photosPage });

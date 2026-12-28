@@ -22,6 +22,12 @@ import {
 import { createBrowserTabCoordinator, type TabCoordinator } from "./lib/answer-delivery/tabs.js";
 import { disposeFiles, subscribeAllFiles, uploadingNames } from "./lib/draft-files.js";
 import {
+  disposePhotos,
+  stopPhotoCameras,
+  subscribePhotos,
+  unstoredPhotos,
+} from "./lib/draft-photos.js";
+import {
   disposeTracks,
   tracksFor,
   subscribeAllTracks,
@@ -423,7 +429,13 @@ export function createRoot(
         for (const { key, tracks } of views) tracksFor(services, key).uploads.restore(tracks);
       },
       uploading: () => uploadingNames(services),
-      watchUploads: (fn) => subscribeAllFiles(services, fn),
+      photos: () => unstoredPhotos(services),
+      watchUploads: (fn) => {
+        const stops = [subscribeAllFiles(services, fn), subscribePhotos(services, fn)];
+        return () => {
+          for (const stop of stops) stop();
+        };
+      },
     });
   }
   services.authLock = authLock = createAuthLock(services, {
@@ -433,6 +445,7 @@ export function createRoot(
       root.answers = connection.answers;
     },
   });
+  services.authLock.registerStop(async () => stopPhotoCameras(services));
   const connection = createWebSocketClient(services);
   const root = Object.assign(services, {
     connection,
@@ -452,6 +465,7 @@ export function createRoot(
       stores.drafts.getState().release();
       disposeTracks(services);
       disposeFiles(services);
+      disposePhotos(services);
       answerTabs?.dispose();
       stores.activity.dispose();
       stores.graph.dispose();

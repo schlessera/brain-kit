@@ -1,0 +1,714 @@
+import { afterEach, beforeEach, describe, expect, spyOn, test, vi } from "bun:test";
+import type { AttachmentFile, PhotoSetResponse } from "@schlessera/brain-ui-sdk/protocol";
+import type { PhotoCamera, PhotoCameraState } from "../src/lib/photo-camera.ts";
+import { createPhotoCapture, type PhotoCapture } from "../src/lib/photo-capture.ts";
+import type { PhotoSetApi } from "../src/lib/photo-set-api.ts";
+import { photoSetFile, SET_ID } from "./photo-set-fixtures.ts";
+
+// Capture mode without a screen (#6585): the labels of the ships at Ithaca,
+// photographed one after another against an in-memory host. Scripted camera,
+// clock and connection; no network.
+
+const PHOTO = 500_000;
+const DRAFT = "draft-harbour";
+
+/** A held call: the test answers it when it wants to. */
+type Gate = { open(): void; wait: Promise<void> };
+const gate = (): Gate => {
+  let open!: () => void;
+  const wait = new Promise<void>((resolve) => (open = resolve));
+  return { open, wait };
+};
+/** Every promise continuation queued before it has run. */
+const turn = async () => {
+  for (let i = 0; i < 6; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+};
+
+let created: ReturnType<typeof spyOn>;
+let revoked: ReturnType<typeof spyOn>;
+const captures: PhotoCapture[] = [];
+beforeEach(() => {
+  vi.useFakeTimers();
+  created = spyOn(URL, "createObjectURL");
+  revoked = spyOn(URL, "revokeObjectURL");
+});
+afterEach(() => {
+  for (const capture of captures.splice(0)) capture.dispose();
+  created.mockRestore();
+  revoked.mockRestore();
+  vi.useRealTimers();
+});
+const liveUrls = () => created.mock.calls.length - revoked.mock.calls.length;
+
+/** The host's photo-set routes as #6581 has them, for one draft. */
+function createHost(start: { stored?: number; finished?: boolean } = {}) {
+  const stored = new Map<number, { key: string; takenAt: number | null }>();
+  for (let n = 1; n <= (start.stored ?? 0); n++)
+    stored.set(n, { key: `before-${n}`, takenAt: null });
+  const host = {
+    stored,
+    deleted: new Set<number>(),
+    lastNumber: start.stored ?? 0,
+    finished: start.finished ?? false,
+    /** Every call, in order: `PUT 1`, `DELETE 7`, `reopen`. */
+    calls: [] as string[],
+    /** The answer to give instead of the route's own, by call. */
+    refuse: new Map<string, { status: number; body?: Record<string, unknown> }>(),
+    /** Calls that wait before the host sees them. */
+    hold: new Map<string, Gate>(),
+    /** Calls the host carries out, whose answer never arrives. */
+    lose: new Set<string>(),
+    space: 1_000_000_000,
+    file: (): AttachmentFile => ({
+      ...photoSetFile(stored.size, stored.size * PHOTO, host.lastNumber),
+      photoSet: {
+        state: host.finished ? "finished" : "open",
+        count: stored.size,
+        bytes: stored.size * PHOTO,
+        lastNumber: host.lastNumber,
+      },
+    }),
+  };
+  const answer = (): PhotoSetResponse => ({
+    file: host.file(),
+    draft: stored.size || host.lastNumber ? { draftId: DRAFT, revision: 1 } : null,
+    space: { bytes: host.space, bound: "pool" },
+  });
+  async function call<T>(name: string, route: () => T) {
+    host.calls.push(name);
+    await host.hold.get(name)?.wait;
+    const refusal = host.refuse.get(name);
+    if (refusal) return { ok: false as const, status: refusal.status, body: refusal.body ?? {} };
+    const value = route();
+    if (host.lose.delete(name)) return { ok: false as const, status: 0, body: {} };
+    return value && typeof value === "object" && "status" in value
+      ? (value as unknown as { ok: false; status: number; body: Record<string, unknown> })
+      : { ok: true as const, value };
+  }
+  const closed = () => ({
+    ok: false,
+    status: 409,
+    body: { error: "PHOTO_SET_CLOSED", reason: "finished" },
+  });
+  const api = {
+    create: (draftId, sessionId) => call(`create ${draftId} ${sessionId}`, answer),
+    put: (_set, number, { key, capturedAt }) =>
+      call(`PUT ${number}`, () => {
+        if (host.finished) return closed();
+        const had = stored.get(number);
+        if (had && had.key !== key)
+          return {
+            ok: false,
+            status: 409,
+            body: { error: "PHOTO_NUMBER_TAKEN", lastNumber: host.lastNumber },
+          };
+        stored.set(number, { key, takenAt: capturedAt });
+        host.lastNumber = Math.max(host.lastNumber, number);
+        return answer();
+      }),
+    remove: (_set, number) =>
+      call(`DELETE ${number}`, () => {
+        if (host.finished) return closed();
+        stored.delete(number);
+        host.deleted.add(number);
+        return answer();
+      }),
+    reopen: () =>
+      call("reopen", () => {
+        host.finished = false;
+        return answer();
+      }),
+    list: () =>
+      call("list", () => ({
+        ...answer(),
+        photos: [...stored.keys()]
+          .sort((a, b) => a - b)
+          .map((number) => ({
+            number,
+            name: "",
+            bytes: PHOTO,
+            sha256: "",
+            width: 1,
+            height: 1,
+            capturedAt: null,
+          })),
+        deleted: [...host.deleted],
+        sheets: [],
+      })),
+  } as PhotoSetApi;
+  const finish = () =>
+    call("finish", () => {
+      host.finished = true;
+      return answer();
+    });
+  return Object.assign(host, { api, finish });
+}
+
+interface SceneOptions {
+  host?: ReturnType<typeof createHost>;
+  /** Continue the set the host has. */
+  found?: boolean;
+  lost?: number[];
+  maxBytes?: number;
+  /** A photo the test takes and processes itself, instead of at once. */
+  manual?: { camera?: boolean; processing?: boolean };
+}
+
+function scene({
+  host = createHost(),
+  found,
+  lost,
+  maxBytes = 150_000_000,
+  manual,
+}: SceneOptions = {}) {
+  let online = true;
+  let relink = () => {};
+  let state: PhotoCameraState = "off";
+  let hooks!: { changed(): void; stopping(video: HTMLVideoElement | null): void };
+  const video = { video: true } as unknown as HTMLVideoElement;
+  const camera = {
+    takes: [] as ((photo: Blob) => void)[],
+    become(next: PhotoCameraState) {
+      state = next;
+      hooks.changed();
+    },
+  };
+  const reducing: { source: unknown; done(ok?: boolean): void }[] = [];
+  const draft = {
+    alone: 0,
+    answers: [] as { count: number; moved: boolean }[],
+    left: [] as string[],
+    gone: [] as string[],
+    target: { draftId: DRAFT, sessionId: null as string | null },
+  };
+  const live = new Set<Blob>();
+  let clock = 1_000;
+  const capture = createPhotoCapture({
+    api: {
+      ...host.api,
+      put: (setId, number, photo, signal) => {
+        live.add(photo.blob);
+        return host.api.put(setId, number, photo, signal);
+      },
+    },
+    camera: (options): PhotoCamera => {
+      hooks = options;
+      return {
+        get state() {
+          return state;
+        },
+        torch: undefined,
+        start: () => camera.become("ready"),
+        stop: (as = "off") => {
+          if (state === "ready") hooks.stopping(video);
+          camera.become(as);
+        },
+        setTorch() {},
+        show() {},
+        take: () =>
+          manual?.camera
+            ? new Promise((resolve) => camera.takes.push(resolve))
+            : Promise.resolve(new Blob(["full size"])),
+      };
+    },
+    reduce: (source) =>
+      new Promise((resolve, reject) => {
+        const done = (ok = true) => {
+          if (!ok) return reject(new Error("black"));
+          const blob = new Blob(["reduced"]);
+          resolve({ blob, width: 4, height: 3, bytes: PHOTO, capturedAt: null });
+        };
+        if (manual?.processing) reducing.push({ source, done });
+        else done();
+      }),
+    thumb: async () => "data:thumb",
+    finish: host.finish,
+    draft: {
+      async alone(run) {
+        draft.alone++;
+        await run(draft.target);
+        draft.alone--;
+      },
+      answered: ({ file }, moved) => draft.answers.push({ count: file.photoSet!.count, moved }),
+      remove: (setId) => draft.left.push(setId),
+      removed: () => false,
+      gone: (setId) => draft.gone.push(setId),
+    },
+    link: {
+      online: () => online,
+      subscribe: (changed) => {
+        relink = changed;
+        return () => {};
+      },
+    },
+    photoUrl: (setId, number) => `/photos/${setId}/${number}`,
+    maxBytes,
+    now: () => ++clock,
+    set: found ? host.file() : undefined,
+    lost,
+  });
+  captures.push(capture);
+  return {
+    host,
+    capture,
+    camera,
+    reducing,
+    draft,
+    video,
+    state: capture.state,
+    connect(next: boolean) {
+      online = next;
+      relink();
+    },
+    /** Presses the shutter, and lets everything that can happen at once happen. */
+    async press(times = 1) {
+      for (let i = 0; i < times; i++) {
+        capture.shutter();
+        await turn();
+      }
+    },
+  };
+}
+const puts = (host: { calls: string[] }) => host.calls.filter((call) => call.startsWith("PUT"));
+const range = (from: number, to: number) =>
+  Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+describe("taking photos", () => {
+  test("thirty photos, one deleted and Finish leave 29 on the host in the order they were taken", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press(30);
+    s.capture.remove(7);
+    s.capture.close();
+    await turn();
+
+    const taken = [...s.host.stored];
+    expect(taken.map(([number]) => number)).toEqual([...range(1, 6), ...range(8, 30)]);
+    const times = taken.map(([, photo]) => photo.takenAt!);
+    expect(times).toEqual(times.toSorted((a, b) => a - b));
+    expect(s.host.calls.at(-1)).toBe("finish");
+    expect(s.state()).toMatchObject({
+      open: false,
+      camera: "off",
+      count: 29,
+      added: 29,
+      send: "ready",
+    });
+  });
+
+  test("the shutter takes five more photos while an upload is still out", async () => {
+    const s = scene();
+    s.host.hold.set("PUT 1", gate());
+    s.capture.open();
+    await s.press();
+    await s.press(5);
+    expect(s.state()).toMatchObject({ count: 6, last: { number: 6 } });
+    expect(s.state().status).toEqual({ state: "uploading", photos: 6 });
+    expect(s.host.stored.size).toBe(0);
+
+    s.host.hold.get("PUT 1")!.open();
+    await turn();
+    expect([...s.host.stored.keys()].sort((a, b) => a - b)).toEqual(range(1, 6));
+    expect(s.state().status).toEqual({ state: "stored" });
+  });
+
+  test("presses while the camera still gives a photo are taken one after another", async () => {
+    const s = scene({ manual: { camera: true } });
+    s.capture.open();
+    await s.press(3);
+    expect({ asked: s.camera.takes.length, count: s.state().count }).toEqual({
+      asked: 1,
+      count: 0,
+    });
+    for (let i = 0; i < 3; i++) {
+      s.camera.takes[i]!(new Blob(["photo"]));
+      await turn();
+    }
+    expect({ asked: s.camera.takes.length, count: s.state().count }).toEqual({
+      asked: 3,
+      count: 3,
+    });
+  });
+
+  test("a press the camera still owes is served by its last picture when the screen closes", async () => {
+    const s = scene({ manual: { camera: true, processing: true } });
+    s.capture.open();
+    await s.press(2);
+    s.capture.close();
+    s.camera.takes[0]!(new Blob(["too late"]));
+    await turn();
+    expect(s.reducing.map((r) => r.source)).toEqual([s.video, s.video]);
+    expect(s.state()).toMatchObject({ camera: "off", count: 2, added: 2 });
+  });
+
+  test("with six photos in processing one more press waits, and the next ones are not taken", async () => {
+    const s = scene({ manual: { processing: true } });
+    s.capture.open();
+    await s.press(9);
+    expect(s.state()).toMatchObject({ count: 6, catchingUp: true });
+    s.reducing[0]!.done();
+    await turn();
+    expect(s.state()).toMatchObject({ count: 7, catchingUp: true });
+    s.reducing[1]!.done();
+    await turn();
+    expect(s.state()).toMatchObject({ count: 7, catchingUp: false });
+  });
+
+  test("a photo that cannot be processed is named, and its number is not used again", async () => {
+    const s = scene({ manual: { processing: true } });
+    s.capture.open();
+    await s.press(2);
+    s.reducing[0]!.done();
+    s.reducing[1]!.done(false);
+    await turn();
+    await s.press();
+    expect(s.state().failures).toEqual([{ number: 2, reason: "not-processed" }]);
+    expect(s.state()).toMatchObject({ count: 2, last: { number: 3 } });
+  });
+
+  test("the shutter stops before the set is over its limit, and keeps every photo it took", async () => {
+    // Room for four photos of this size, with the margin kept for a larger one.
+    const s = scene({ maxBytes: 4.3 * PHOTO });
+    s.capture.open();
+    await s.press(9);
+    expect(s.state()).toMatchObject({ count: 4, full: true, failures: [] });
+    expect([...s.host.stored.keys()]).toEqual(range(1, 4));
+  });
+
+  test("a photo of the phone's own camera app joins the set at the next number", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press(2);
+    s.camera.become("blocked");
+    s.capture.add([new Blob(["from the camera app"])]);
+    await turn();
+    expect([...s.host.stored.keys()]).toEqual([1, 2, 3]);
+    expect(s.state()).toMatchObject({ open: true, count: 3 });
+  });
+});
+
+describe("the way to the host", () => {
+  test("offline photos wait, are not called stored, and are sent once when the connection is back", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press(2);
+    s.connect(false);
+    await s.press(3);
+    expect(s.state().status).toEqual({ state: "offline", photos: 3 });
+    expect(s.state().photos.map((p) => p.state)).toEqual([
+      "stored",
+      "stored",
+      "offline",
+      "offline",
+      "offline",
+    ]);
+    expect(puts(s.host)).toEqual(["PUT 1", "PUT 2"]);
+
+    s.connect(true);
+    await turn();
+    expect(puts(s.host)).toEqual(["PUT 1", "PUT 2", "PUT 3", "PUT 4", "PUT 5"]);
+    expect(s.state().status).toEqual({ state: "stored" });
+  });
+
+  test("an upload without an answer is checked with the same photo, never taken for stored", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    s.host.lose.add("PUT 2");
+    await s.press();
+    expect(s.state().status).toEqual({ state: "checking", photos: 1 });
+    const { key } = s.host.stored.get(2)!;
+
+    vi.advanceTimersByTime(1_000);
+    await turn();
+    expect(puts(s.host)).toEqual(["PUT 1", "PUT 2", "PUT 2"]);
+    expect(s.host.stored.get(2)!.key).toBe(key);
+    expect(s.state().status).toEqual({ state: "stored" });
+  });
+
+  test("the draft is not saved between a first upload without an answer and its answer", async () => {
+    const s = scene();
+    s.host.lose.add("PUT 1");
+    s.capture.open();
+    await s.press();
+    expect(s.draft).toMatchObject({ alone: 1, answers: [] });
+    vi.advanceTimersByTime(1_000);
+    await turn();
+    expect(s.draft).toMatchObject({ alone: 0, answers: [{ count: 1, moved: true }] });
+  });
+
+  test("a host that fails four times leaves the photo not uploaded, and Retry sends it", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    s.host.refuse.set("PUT 2", { status: 503 });
+    await s.press();
+    for (const pause of [1_000, 2_000, 4_000]) {
+      expect(s.state().status).toEqual({ state: "uploading", photos: 1 });
+      vi.advanceTimersByTime(pause);
+      await turn();
+    }
+    expect(s.state().failures).toEqual([{ number: 2, reason: "not-uploaded" }]);
+    expect(s.state()).toMatchObject({ count: 2, send: "failed" });
+
+    s.host.refuse.clear();
+    s.capture.retry();
+    await turn();
+    expect(s.state()).toMatchObject({ failures: [], status: { state: "stored" } });
+  });
+
+  test("a full host turns the shutter off and keeps the photo until Retry", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    s.host.refuse.set("PUT 2", { status: 507, body: { error: "ATTACHMENT_CAPACITY" } });
+    await s.press(3);
+    expect(s.state()).toMatchObject({ count: 2, failures: [{ number: 2, reason: "host-full" }] });
+    s.host.refuse.clear();
+    s.capture.retry(2);
+    await turn();
+    expect([...s.host.stored.keys()]).toEqual([1, 2]);
+  });
+
+  test("a photo the full set refused goes out again once a deletion made room", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    s.host.refuse.set("PUT 2", { status: 413, body: { error: "PHOTO_SET_FULL" } });
+    await s.press();
+    expect(s.state()).toMatchObject({
+      full: true,
+      failures: [{ number: 2, reason: "not-stored" }],
+    });
+    s.host.refuse.clear();
+    s.capture.remove(1);
+    await turn();
+    expect([...s.host.stored.keys()]).toEqual([2]);
+    expect(s.state()).toMatchObject({ full: false, failures: [] });
+  });
+
+  test("photos whose numbers another device used take the next free ones", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    s.connect(false);
+    await s.press(3);
+    s.host.stored.set(4, { key: "another phone", takenAt: null });
+    s.host.lastNumber = 4;
+    s.connect(true);
+    await turn();
+    expect([...s.host.stored.keys()].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5]);
+    expect(s.host.stored.get(4)!.key).toBe("another phone");
+    expect(s.state()).toMatchObject({ count: 4, last: { number: 5 }, status: { state: "stored" } });
+  });
+
+  test("a draft that was sent before its first photo was stored hands the photo to its successor", async () => {
+    const s = scene();
+    s.host.refuse.set("PUT 1", { status: 410, body: { error: "DRAFT_GONE" } });
+    s.capture.open();
+    await s.press();
+    s.host.refuse.clear();
+    s.draft.target = { draftId: "draft-next", sessionId: "odysseus-ithaca" };
+    vi.advanceTimersByTime(1_000);
+    await turn();
+    expect(s.host.calls).toEqual([
+      "create draft-harbour null",
+      "PUT 1",
+      "create draft-next odysseus-ithaca",
+      "PUT 1",
+    ]);
+    expect(s.state().status).toEqual({ state: "stored" });
+  });
+
+  test("the draft hears the newest state of the set when two answers arrive in the wrong order", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    const second = gate();
+    s.host.hold.set("PUT 2", second);
+    await s.press(2);
+    const heard = s.draft.answers.length;
+    expect(s.draft.answers.at(-1)).toEqual({ count: 2, moved: false });
+    second.open();
+    await turn();
+    expect(s.draft.answers.slice(heard)).toEqual([{ count: 3, moved: false }]);
+  });
+
+  test("a set the host does not keep any more leaves its photos not stored", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    s.host.refuse.set("PUT 2", {
+      status: 409,
+      body: { error: "PHOTO_SET_CLOSED", reason: "removed" },
+    });
+    await s.press();
+    expect(s.draft.gone).toEqual([SET_ID]);
+    expect(s.state().failures).toEqual([{ number: 2, reason: "not-stored" }]);
+  });
+});
+
+describe("deleting", () => {
+  test("a photo deleted while it uploads is deleted on the host once it arrived", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    const upload = gate();
+    s.host.hold.set("PUT 2", upload);
+    await s.press();
+    s.capture.remove(2);
+    await turn();
+    expect(s.state()).toMatchObject({ count: 1, status: { state: "stored" }, send: "waiting" });
+    expect(s.host.calls).not.toContain("DELETE 2");
+    upload.open();
+    await turn();
+    expect([...s.host.stored.keys()]).toEqual([1]);
+    expect([...s.host.deleted]).toEqual([2]);
+  });
+
+  test("a photo deleted before it was sent never reaches the host", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    s.connect(false);
+    await s.press(2);
+    s.capture.remove(2);
+    s.connect(true);
+    await turn();
+    expect(s.host.calls.filter((call) => call.endsWith(" 2"))).toEqual([]);
+    expect([...s.host.stored.keys()]).toEqual([1, 3]);
+  });
+
+  test("a removed set leaves the draft only after its first upload was answered", async () => {
+    const s = scene();
+    s.host.lose.add("PUT 1");
+    s.capture.open();
+    await s.press();
+    s.capture.close();
+    s.capture.discard();
+    await turn();
+    expect(s.draft.left).toEqual([]);
+    vi.advanceTimersByTime(1_000);
+    await turn();
+    expect(s.draft.left).toEqual([SET_ID]);
+    expect(liveUrls()).toBe(0);
+  });
+
+  test("a set removed while it is reopened leaves the draft at once", async () => {
+    const s = scene({ host: createHost({ stored: 5, finished: true }), found: true });
+    await turn();
+    s.host.hold.set("reopen", gate());
+    s.capture.open();
+    await s.press();
+    s.capture.discard();
+    expect(s.draft.left).toEqual([SET_ID]);
+  });
+});
+
+describe("a set found in the draft", () => {
+  test("twelve stored photos stay unfinished until the camera continues at number 13 and Finish", async () => {
+    const s = scene({ host: createHost({ stored: 12 }), found: true });
+    await turn();
+    expect(s.state()).toMatchObject({ count: 12, status: { state: "stored" }, preparing: false });
+    expect(s.host.calls).toEqual(["list"]);
+
+    s.capture.open();
+    await s.press();
+    expect(s.host.stored.has(13)).toBe(true);
+    s.capture.close();
+    await turn();
+    expect(s.host.finished).toBe(true);
+    expect(s.state()).toMatchObject({ count: 13, added: 1, send: "ready" });
+  });
+
+  test("pressing Send finishes it without the camera", async () => {
+    const s = scene({ host: createHost({ stored: 12 }), found: true });
+    await turn();
+    s.capture.prepare();
+    await turn();
+    expect(s.host.calls).toEqual(["list", "finish"]);
+    expect(s.state().send).toBe("ready");
+  });
+
+  test("a finished set is opened again for another photo, with the draft held, and finished again", async () => {
+    const s = scene({ host: createHost({ stored: 5, finished: true }), found: true });
+    await turn();
+    expect(s.state().send).toBe("ready");
+    s.capture.open();
+    await s.press();
+    s.capture.close();
+    await turn();
+    expect(s.host.calls).toEqual(["list", "reopen", "PUT 6", "finish"]);
+    expect(s.draft.answers.filter((a) => a.moved)).toEqual([{ count: 5, moved: true }]);
+  });
+
+  test("photos another device added and deleted are listed again, and an unchanged set is not", async () => {
+    const s = scene({ host: createHost({ stored: 3 }), found: true });
+    await turn();
+    s.capture.seen(s.host.file());
+    await turn();
+    expect(s.host.calls).toEqual(["list"]);
+
+    s.host.stored.delete(2);
+    s.host.deleted.add(2);
+    s.host.stored.set(4, { key: "another-device", takenAt: null });
+    s.host.lastNumber = 4;
+    s.capture.seen(s.host.file());
+    await turn();
+    expect(s.host.calls).toEqual(["list", "list"]);
+    expect(s.state().photos.map((p) => p.number)).toEqual([1, 3, 4]);
+    s.capture.open();
+    await s.press();
+    expect([...s.host.stored.keys()]).toEqual([1, 3, 4, 5]);
+  });
+
+  test("closing from the review of a photo makes the overview", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    s.capture.review(true);
+    s.capture.close();
+    await turn();
+    expect(s.state().send).toBe("ready");
+  });
+
+  test("the photos the last page lost are named unless the host has them, until the set is opened", async () => {
+    const host = createHost({ stored: 13 });
+    host.deleted.add(14);
+    host.lastNumber = 14;
+    const s = scene({ host, found: true, lost: [13, 14, 15] });
+    await turn();
+    expect(s.state().lost).toEqual([15]);
+    s.capture.open();
+    expect(s.state().lost).toEqual([]);
+  });
+});
+
+test("across sixty photos the page holds full-size pictures only of those not stored yet", async () => {
+  const s = scene();
+  s.capture.open();
+  const most: number[] = [];
+  for (let n = 1; n <= 60; n++) {
+    // Every tenth photo takes its time, so photos wait behind it.
+    if (n % 10 === 0) s.host.hold.set(`PUT ${n}`, gate());
+    await s.press();
+    const waiting = 60 - (60 - n) - s.host.stored.size;
+    expect(liveUrls(), `after photo ${n}`).toBe(waiting);
+    most.push(waiting);
+    if (n % 10 === 5) {
+      s.host.hold.get(`PUT ${n - 5}`)?.open();
+      await turn();
+    }
+  }
+  expect(Math.max(...most)).toBeLessThanOrEqual(1);
+  s.host.hold.get("PUT 60")!.open();
+  await turn();
+  expect({ stored: s.host.stored.size, urls: liveUrls(), made: created.mock.calls.length }).toEqual(
+    {
+      stored: 60,
+      urls: 0,
+      made: 60,
+    },
+  );
+  expect(s.state().photos.every((p) => p.src.startsWith("/photos/"))).toBe(true);
+});
