@@ -512,6 +512,9 @@ export const Composer = memo(function Composer({
     if (photosOn && photoSet) showPhotos(root, draftId, sessionId);
   }, [root, photosOn, photoSet, draftId, sessionId]);
   const [captureOffered, setCaptureOffered] = useState(cameraOffered);
+  // A photo set is sent from the host's snapshot of its message, which can't hold an
+  // older draft's inline images or staged tracks. One picture goes with them.
+  const photosFit = photosOn && attachments.length === 0 && tracks.length === 0;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [, updateFileView] = useReducer((n: number) => n + 1, 0);
   const fileEntry = filesFor(root, trackKey(sessionId, trackOwner), sessionId);
@@ -1118,7 +1121,7 @@ export const Composer = memo(function Composer({
   /** Camera: many photos in a row, or the phone's camera app where that can't work. */
   function onCamera() {
     setAttachMenuOpen(false);
-    if (!photosOn || !cameraOffered()) {
+    if (!photosFit || !cameraOffered()) {
       cameraInputRef.current?.click();
       return;
     }
@@ -2120,7 +2123,7 @@ export const Composer = memo(function Composer({
             }
             onPickCamera={onCamera}
             cameraSubtitle={
-              !photosOn || !captureOffered
+              !photosFit || !captureOffered
                 ? undefined
                 : photosTaken
                   ? `Add to your ${photoCount(photosTaken)}`

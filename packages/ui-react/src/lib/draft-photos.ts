@@ -54,6 +54,8 @@ export interface PhotoSummary {
 
 interface Registry {
   entries: Set<DraftPhotos>;
+  /** Removed by the owner while a call was out, so not let go of yet. */
+  ending: Set<PhotoCapture>;
   listeners: Set<() => void>;
   /** Sets that left their message here. The host may not have been told yet. */
   left: Set<string>;
@@ -69,6 +71,7 @@ function registry(root: BrainUiServices): Registry {
   if (!reg) {
     reg = {
       entries: new Set(),
+      ending: new Set(),
       listeners: new Set(),
       left: new Set(),
       leaving: null,
@@ -159,7 +162,11 @@ function settle(root: BrainUiServices, reg: Registry) {
     const { capture } = entry;
     if (capture) {
       const { open, count, set } = capture.state();
-      if (open) continue;
+      if (open) {
+        // A message that is still being made does not go out by itself.
+        entry.held = null;
+        continue;
+      }
       const drafts = root.stores.drafts.getState();
       const d = drafts.drafts[drafts.resolveId(entry.draftId)];
       // Sent, removed or deleted, here or on another device.
@@ -227,7 +234,6 @@ export function showPhotos(root: BrainUiServices, draftId: string, sessionId: st
 /** Take photos for this draft's message, or go on with the ones it has. */
 export function takePhotos(root: BrainUiServices, draftId: string, sessionId: string | null): void {
   const entry = entryOf(root, draftId, sessionId);
-  // A message that is still being made does not go out by itself.
   entry.held = null;
   if (entry.capture) entry.capture.open();
   else entry.opening = true;
@@ -288,7 +294,11 @@ export function removePhotos(root: BrainUiServices, draftId: string): void {
   const entry = photosFor(root, draftId);
   if (!entry) return;
   reg.entries.delete(entry);
-  entry.capture?.discard();
+  const { capture } = entry;
+  if (capture) {
+    reg.ending.add(capture);
+    void capture.discard().then(() => reg.ending.delete(capture));
+  }
   changed(root, reg);
 }
 
@@ -327,6 +337,10 @@ export function unstoredPhotos(
   });
 }
 
+/** How many photos only this page has, whatever message they are for. */
+export const unstoredCount = (root: BrainUiServices): number =>
+  [...registry(root).entries].reduce((sum, entry) => sum + unstored(entry).length, 0);
+
 /** A reload waits while photos are taken, or are only in this page. */
 export function photosBusy(root: BrainUiServices): boolean {
   const reg = registry(root);
@@ -346,5 +360,6 @@ export function disposePhotos(root: BrainUiServices): void {
     reg.entries.delete(entry);
     entry.capture?.dispose();
   }
+  for (const capture of reg.ending) capture.dispose();
   changed(root, reg);
 }

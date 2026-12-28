@@ -22,7 +22,7 @@ import {
   unstoredPhotos,
 } from "../src/lib/draft-photos.ts";
 import type { PhotoCamera, PhotoCameraState } from "../src/lib/photo-camera.ts";
-import { createPhotoCapture } from "../src/lib/photo-capture.ts";
+import { createPhotoCapture, type PhotoCapture } from "../src/lib/photo-capture.ts";
 import type { PhotoSetApi } from "../src/lib/photo-set-api.ts";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.ts";
 import { draftSnapshots } from "../src/stores/draft-state.ts";
@@ -442,14 +442,17 @@ describe("Send while photos are on their way", () => {
     expect(photosFor(s.root, s.id(ITHACA))!.summary).toMatchObject({ count: 2, held: false });
   });
 
-  test("it does not go out any more once the camera is opened again", async () => {
+  test.each<[string, (s: Scene, photos: PhotoCapture) => void]>([
+    ["from the attach menu", (s) => takePhotos(s.root, s.id(ITHACA), ITHACA)],
+    ["from the photos' own screens", (_, photos) => photos.open()],
+  ])("it does not go out any more once the camera is opened again %s", async (_from, reopen) => {
     const s = scene();
     const last = gate();
     s.host.hold.set("PUT 1", last);
     const photos = await s.photograph(ITHACA, 1);
     photos.close();
     const outcome = send(s, ITHACA);
-    takePhotos(s.root, s.id(ITHACA), ITHACA);
+    reopen(s, photos);
     photos.close();
     last.open();
     await turn();
@@ -570,6 +573,17 @@ describe("photos that only this page has", () => {
   });
 });
 
+test("the sign-out warning counts the photos that only this page has", async () => {
+  const s = scene();
+  const second = gate();
+  s.host.hold.set("PUT 2", second);
+  await s.photograph(ITHACA, 2);
+  expect(await s.root.localWorkFlow.loss()).toMatchObject({ photos: 1 });
+  second.open();
+  await turn();
+  expect(await s.root.localWorkFlow.loss()).toMatchObject({ photos: 0 });
+});
+
 test("an ended sign-in stops every camera, and the lock lets go of every picture", async () => {
   const s = scene();
   s.host.hold.set("PUT 1", gate());
@@ -582,4 +596,15 @@ test("an ended sign-in stops every camera, and the lock lets go of every picture
   disposePhotos(s.root);
   expect(livePictures()).toBe(0);
   expect(photosFor(s.root, s.id(ITHACA))).toBeUndefined();
+});
+
+test("the lock lets go of a picture whose removed set still waits for the host", async () => {
+  const s = scene();
+  s.host.hold.set("PUT 1", gate());
+  await s.photograph(ITHACA, 1);
+  removePhotos(s.root, s.id(ITHACA));
+  await turn();
+  expect(livePictures(), "the host may have it, so it is asked first").toBe(1);
+  disposePhotos(s.root);
+  expect(livePictures()).toBe(0);
 });

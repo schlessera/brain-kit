@@ -119,7 +119,8 @@ export interface PhotoCapture {
   stopCamera(): void;
   setTorch(on: boolean): void;
   show(video: HTMLVideoElement | null): void;
-  shutter(): void;
+  /** One press. False when it takes no photo. */
+  shutter(): boolean;
   /** Photos of the phone's own camera app join the set. */
   add(photos: readonly Blob[]): void;
   /** The review is open: no overview is made of a set that may still change. */
@@ -128,8 +129,8 @@ export interface PhotoCapture {
   retry(number?: number): void;
   /** Send was pressed: finish the set as soon as it can be. */
   prepare(): void;
-  /** The set leaves the message, whatever is still on its way. */
-  discard(): void;
+  /** The set leaves the message, whatever is still on its way. Resolves when this page holds nothing of it any more. */
+  discard(): Promise<void>;
   /** What the draft says of the set. Another device may have changed it. */
   seen(set: AttachmentFile): void;
   /** Numbers of the photos that live only in this page. */
@@ -811,13 +812,14 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     setTorch: (on) => camera.setTorch(on),
     show: (video) => camera.show(video),
     shutter() {
-      if (!screen || camera.state !== "ready" || room().full || hostFull()) return;
+      if (!screen || camera.state !== "ready" || room().full || hostFull()) return false;
       // The phone is catching up: one press waits with it, not a series.
-      if (processing() >= MAX_PROCESSING && presses > 0) return;
+      if (processing() >= MAX_PROCESSING && presses > 0) return false;
       clearSpoiled();
       presses++;
       void take();
       changed();
+      return true;
     },
     add(files) {
       clearSpoiled();
@@ -874,6 +876,10 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       camera.stop();
       if (!moving) leave();
       else if (setId && bound) draft.remove(setId);
+      return new Promise((resolve) => {
+        if (ended.signal.aborted) resolve();
+        else ended.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
     },
     seen({ photoSet }) {
       if (!photoSet || listing) return;

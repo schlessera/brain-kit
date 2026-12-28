@@ -864,7 +864,8 @@ The approved wording is built in.
   shows, the first that applies: the set is full, the host's space is full, a
   photo failed, the phone is catching up, little room is left (`roomFor` from
   20 down). `full` or a `host-full` failure turns the shutter off. Callbacks:
-  `onShutter` (once per press), `onFinish`, `onClose(reason)`, `onReview`,
+  `onShutter` (once per press; false when the press took no photo, which then
+  gets no flash and no vibration), `onFinish`, `onClose(reason)`, `onReview`,
   `onRetry`, `onStartCamera`, `onOpenCameraApp` and `onTorch(on)`. The torch is
   offered only when `torch` is given.
 - `PhotoSetViewer` (`PhotoSetViewerProps`): one viewer for both sides of

@@ -69,7 +69,8 @@ export interface PhotoCaptureProps {
   torch?: boolean;
   onTorch?: (on: boolean) => void;
   /** One call per press. The caller queues a press the camera is not ready for. */
-  onShutter: () => void;
+  /** One press. False when it took no photo: the press then gives no sign of one. */
+  onShutter: () => boolean;
   onFinish: () => void;
   /** X, back or Escape. The caller keeps the photos and stops the camera. */
   onClose: (reason: OverlayCloseReason) => void;
@@ -269,10 +270,9 @@ export function PhotoCapture(p: PhotoCaptureProps) {
   useKeepFocusInside(p.open, rest);
 
   const press = () => {
-    if (off) return;
+    if (off || !p.onShutter()) return;
     startFlash(true);
     navigator.vibrate?.(15);
-    p.onShutter();
   };
   const actions = {
     app: p.onOpenCameraApp,

@@ -112,12 +112,32 @@ const photosPage = {
       fileLimits: { ...fileLimits!, maxPhotoSetBytes },
     }));
   },
+  /** An inline image, as a draft saved before the host took files has it. */
+  olderImage() {
+    const { drafts } = root.stores;
+    const { idFor, edit } = drafts.getState();
+    const session = root.stores.chat.getState().activeSessionId;
+    const data = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    edit(idFor(session), session, {
+      attachments: [
+        {
+          attachment: { mediaType: "image/gif", data },
+          previewUrl: `data:image/gif;base64,${data}`,
+          bytes: 43,
+          name: "older.gif",
+        },
+      ],
+    });
+  },
+  /** One call of the app to the host. */
+  call: () => void root.request("/api/status").catch(() => {}),
   /** Another page of the app takes the chat's place. */
   leaveChat: () => setMounted(false),
   dispose: () => root.dispose(),
+  /** What a sign-out would delete, as its warning says it. */
+  loss: () => root.localWorkFlow.loss(),
   async signOut() {
-    const loss = await root.localWorkFlow.loss();
-    await root.localWorkFlow.signOut(loss, false);
+    await root.localWorkFlow.signOut(await photosPage.loss(), false);
   },
 };
 export type PhotosPage = typeof photosPage;

@@ -429,23 +429,37 @@ describe.skipIf(!executablePath)("without a camera", () => {
     });
   }, 60_000);
 
-  test("a browser that already says no opens the phone's camera app at the tap", async () => {
-    await withPhone(async ({ page }) => {
-      await page.evaluate(() => {
-        const query = navigator.permissions.query.bind(navigator.permissions);
-        navigator.permissions.query = async (what) =>
-          (what.name as string) === "camera"
-            ? ({ state: "denied" } as PermissionStatus)
-            : query(what);
+  test.each<[string, (page: Page) => Promise<unknown>]>([
+    [
+      "a browser that already says no",
+      (page) =>
+        page.evaluate(() => {
+          const query = navigator.permissions.query.bind(navigator.permissions);
+          navigator.permissions.query = async (what) =>
+            (what.name as string) === "camera"
+              ? ({ state: "denied" } as PermissionStatus)
+              : query(what);
+        }),
+    ],
+    [
+      "a message with an older draft's inline image, which can't be sent with a photo set,",
+      (page) => page.evaluate(() => photosPage.olderImage()),
+    ],
+  ])(
+    "%s opens the phone's camera app at the tap",
+    async (_what, prepare) => {
+      await withPhone(async ({ page }) => {
+        await prepare(page);
+        await page.getByRole("button", { name: /^Attach/ }).click();
+        await page.getByText("Take a photo now").waitFor();
+        const chooser = page.waitForEvent("filechooser");
+        await page.getByText("Camera", { exact: true }).click();
+        await chooser;
+        expect(await page.evaluate(() => photosPage.asked())).toEqual([]);
       });
-      await page.getByRole("button", { name: /^Attach/ }).click();
-      await page.getByText("Take a photo now").waitFor();
-      const chooser = page.waitForEvent("filechooser");
-      await page.getByText("Camera", { exact: true }).click();
-      await chooser;
-      expect(await page.evaluate(() => photosPage.asked())).toEqual([]);
-    });
-  }, 60_000);
+    },
+    60_000,
+  );
 });
 
 describe.skipIf(!executablePath)("the camera", () => {
@@ -486,9 +500,9 @@ describe.skipIf(!executablePath)("the camera", () => {
     [
       "an ended sign-in",
       (page) => {
-        // The next call of the app finds out.
+        // The next call of the app finds out, whichever that is.
         current.signedOut = true;
-        return shutter(page).click();
+        return page.evaluate(() => photosPage.call());
       },
     ],
   ])(
@@ -518,6 +532,7 @@ describe.skipIf(!executablePath)("the camera", () => {
         void dialog.accept();
       });
       const reloaded = page.waitForEvent("load");
+      expect((await page.evaluate(() => photosPage.loss())).photos, "the warning names it").toBe(1);
       await page.evaluate(() => void photosPage.signOut());
       await reloaded;
       expect(await page.evaluate(() => photosPage.camerasAtExit())).toEqual(["ended"]);

@@ -260,12 +260,14 @@ function scene({
       online = next;
       relink();
     },
-    /** Presses the shutter, and lets everything that can happen at once happen. */
+    /** Presses the shutter, lets everything that can happen at once happen, and says which presses took a photo. */
     async press(times = 1) {
+      const took: boolean[] = [];
       for (let i = 0; i < times; i++) {
-        capture.shutter();
+        took.push(capture.shutter());
         await turn();
       }
+      return took;
     },
   };
 }
@@ -344,7 +346,7 @@ describe("taking photos", () => {
   test("with six photos in processing one more press waits, and the next ones are not taken", async () => {
     const s = scene({ manual: { processing: true } });
     s.capture.open();
-    await s.press(9);
+    expect(await s.press(9)).toEqual([...Array<boolean>(7).fill(true), false, false]);
     expect(s.state()).toMatchObject({ count: 6, catchingUp: true });
     s.reducing[0]!.done();
     await turn();
@@ -585,7 +587,7 @@ describe("deleting", () => {
     s.capture.open();
     await s.press();
     s.capture.close();
-    s.capture.discard();
+    void s.capture.discard();
     await turn();
     expect(s.draft.left).toEqual([]);
     vi.advanceTimersByTime(1_000);
@@ -600,7 +602,7 @@ describe("deleting", () => {
     s.host.hold.set("reopen", gate());
     s.capture.open();
     await s.press();
-    s.capture.discard();
+    void s.capture.discard();
     expect(s.draft.left).toEqual([SET_ID]);
   });
 });
