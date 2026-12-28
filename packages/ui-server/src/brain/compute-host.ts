@@ -115,6 +115,7 @@ const HostedComputeSummary = z.strictObject({
 });
 export type HostedComputeConfig = z.infer<typeof HostedComputeSummary>;
 type InstanceConfig = z.infer<typeof InstanceSummary>;
+type InstanceBinding = Pick<InstanceConfig, "provider" | "byValue" | "apiKeyEnv">;
 
 /** A configuration read: the summary, or why it could not be established. */
 type ComputeConfigRead = { ok: true; config: HostedComputeConfig } | { ok: false; reason: string };
@@ -316,7 +317,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     (() => import("@schlessera/brain/internal"));
   const turnConfigs = new Map<string, Promise<ComputeConfigRead>>();
   let core: CoreInternal | null | undefined;
-  let lastInstances: ComputeReadiness["instances"] = null;
+  let lastInstances: (InstanceBinding & { id: string })[] | null = null;
   const builtins = new Map<
     string,
     { package: "present" | "missing"; remoteExpiry: boolean | null; defaultKeyEnv: string | null }
@@ -350,7 +351,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     defaultKeyEnv: string | null;
   }> {
     const known = builtins.get(provider);
-    if (known) return known;
+    if (known?.package === "present") return known;
     const internal = await coreModule();
     let found: {
       package: "present" | "missing";
@@ -370,6 +371,10 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         /* missing package: provider_unavailable */
       }
     }
+    // Missing is a readiness observation, not a permanent cache entry.
+    // A concurrent load may already have discovered the default credential.
+    const current = builtins.get(provider);
+    if (current?.package === "present") return current;
     if (internal) builtins.set(provider, found);
     return found;
   }
@@ -398,7 +403,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     );
   }
 
-  /** The providers the operator listed; `recover` loads each at boot, so readiness does not change after a turn. */
+  /** Only the providers the operator listed, even after a later successful load. */
   const providersOfInterest = () => Object.keys(options.keys).sort();
 
   /** Why hosted compute refuses everything, or null. */
@@ -422,7 +427,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
   }
 
   /** The variable an instance reads its credential from, or null. */
-  function keyEnvOf(instance: InstanceConfig): string | null {
+  function keyEnvOf(instance: InstanceBinding): string | null {
     if (instance.byValue || instance.provider === null) return null;
     return instance.apiKeyEnv ?? builtins.get(instance.provider)?.defaultKeyEnv ?? null;
   }
@@ -439,7 +444,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     // abandonment must work even when the credential store is unavailable.
     return {
       get [name]() {
-        return credential(name);
+        // A retry can discover a forwarded default after the initial check.
+        return disabledReason() ? undefined : credential(name);
       },
     };
   }
@@ -496,6 +502,9 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       );
     }
     const known = await builtin(instance.provider);
+    const disabled = disabledReason();
+    if (disabled)
+      return refusal("compute_disabled", `Hosted external compute is off: ${disabled}.`);
     if (known.package === "missing") return null; // core reports the missing package as provider_unavailable
     const keyEnv = keyEnvOf(instance);
     if (keyEnv && !boundNames(instance.provider).has(keyEnv)) {
@@ -507,13 +516,14 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     return null;
   }
 
-  function recordInstances(config: HostedComputeConfig): void {
-    lastInstances = Object.entries(config.providers).map(([id, instance]) => {
+  function instanceReadiness(): ComputeReadiness["instances"] {
+    if (!lastInstances) return null;
+    return lastInstances.map((instance) => {
       const keyEnv = keyEnvOf(instance);
       const bound =
         instance.provider !== null && keyEnv !== null && boundNames(instance.provider).has(keyEnv);
       return {
-        id,
+        id: instance.id,
         provider: instance.provider,
         builtin: !instance.byValue && instance.provider !== null,
         credential: keyEnv,
@@ -539,7 +549,11 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
             };
           for (const instance of Object.values(parsed.data.providers))
             if (instance.provider && !instance.byValue) await builtin(instance.provider);
-          recordInstances(parsed.data);
+          // Retain names only. A later successful load can supply a default
+          // for a configuration this turn has already read.
+          lastInstances = Object.entries(parsed.data.providers).map(
+            ([id, { provider, byValue, apiKeyEnv }]) => ({ id, provider, byValue, apiKeyEnv }),
+          );
           return { ok: true as const, config: parsed.data };
         },
         (error) => {
@@ -1661,7 +1675,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       if (core === null) await coreModule();
       if (disabledReason() || !options.budgets) return "unavailable";
       const ops = await opsForJob(row);
-      if (!ops?.abandonHosted) return "unavailable";
+      if (!ops?.abandonHosted || disabledReason()) return "unavailable";
       const result = await ops.abandonHosted({ job: jobId }, authorize);
       if (!result.ok) {
         switch (result.error.code) {
@@ -1779,7 +1793,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
             })),
           };
         }),
-        instances: lastInstances,
+        instances: instanceReadiness(),
         openJobs: (
           db
             .query("SELECT COUNT(*) AS n FROM compute_hosted_jobs WHERE settled_at IS NULL")

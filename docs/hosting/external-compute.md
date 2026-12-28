@@ -28,6 +28,9 @@ job state, so hosted compute is off. `/api/status` reports the state under
 mask, each bound credential with whether it is set and whether it would reach a
 worker, the built-in package and whether it has remote expiry, and the
 instances the last turn read. No vendor is called to produce it.
+If a built-in package fails to load, later calls and job visits retry it.
+Once it loads, the host rechecks whether its default credential is bound
+and isolated from workers before passing it to the provider.
 
 ## Credentials
 

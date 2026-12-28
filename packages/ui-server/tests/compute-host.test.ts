@@ -916,6 +916,74 @@ describe("credential binding (R6)", () => {
     expect(code(await f.host.forTurn(f.turn("t-1"))(run())), "LISTED_DEFAULT_RUNS").toBe("ok");
   });
 
+  test("a delayed package failure cannot erase a concurrent successful load", async () => {
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let first = true;
+    const f = fixture({
+      keys: { boat: [] },
+      config: summary({ "boat-small": { apiKeyEnv: null } }),
+      credentials: { BRAIN_COMPUTE_BOAT_API_KEY: SENTINEL },
+      async beforeProviderLoad() {
+        if (!first) return;
+        first = false;
+        entered.resolve();
+        await resume.promise;
+        throw new Error("Boat unavailable");
+      },
+    });
+    const discovery = f.host.recover();
+    try {
+      await entered.promise;
+      const call = f.host.forTurn(f.turn("t-1"));
+      expect(code(await call({ ...run(), tool: "brain_compute_plan" }))).toBe("ok");
+    } finally {
+      resume.resolve();
+      await discovery;
+    }
+    expect(f.host.status().bindings[0], "KEEP_SUCCESSFUL_PROVIDER_LOAD").toMatchObject({
+      package: "present",
+      defaultKeyEnv: "BRAIN_COMPUTE_BOAT_API_KEY",
+    });
+    expect(f.fake.requests).toHaveLength(0);
+  });
+
+  for (const leaked of [false, true])
+    test(`reloading a provider rechecks its implicit credential on the same turn (forwarded=${leaked})`, async () => {
+      let missing = true;
+      const name = "BRAIN_COMPUTE_BOAT_API_KEY";
+      const f = fixture({
+        keys: { boat: [] },
+        config: summary({ "boat-small": { apiKeyEnv: null } }),
+        credentials: { [name]: SENTINEL },
+        workerEnvExtra: leaked ? [name] : [],
+        beforeProviderLoad() {
+          if (missing) throw new Error("Boat unavailable");
+        },
+      });
+      await f.host.recover();
+      await f.begin("t-1");
+      const call = f.host.forTurn(f.turn("t-1"));
+      expect(code(await call(run()))).toBe("provider_unavailable");
+      expect(f.host.status().bindings[0]?.package).toBe("missing");
+      missing = false;
+      const result = await call(run());
+      expect(code(result), "RETRY_IMPLICIT_RUN").toBe(leaked ? "compute_disabled" : "ok");
+      expect(f.host.status()).toMatchObject({
+        enabled: !leaked,
+        bindings: [
+          {
+            package: "present",
+            defaultKeyEnv: name,
+            credentials: [{ name, implicit: true, leakedToWorkers: leaked }],
+          },
+        ],
+        instances: [{ credential: name, bound: true, present: true }],
+      });
+      expect(f.fake.created()).toBe(leaked ? 0 : 1);
+      if (leaked) expect(f.fake.requests).toHaveLength(0);
+    });
+
   test("health sends each instance only its own bound credential and never calls a refused instance", async () => {
     const OTHER = "ithaca_other_provider_secret_77";
     const f = fixture({
@@ -1597,6 +1665,65 @@ describe("ledger settlement", () => {
       expect(second.host.recoveryStatus().unresolvedJobs).toBe(0);
       expect(reservation(f, id)).toEqual({ status: "settled", actual_usd: null });
       expect(f.store.runRollup!(`compute:${id}`)?.outcome).toBe("error");
+    });
+
+  for (const leaked of [false, true])
+    test(`reloading a provider restores implicit release credentials only if safe (forwarded=${leaked})`, async () => {
+      const name = "BRAIN_COMPUTE_BOAT_API_KEY";
+      const options = {
+        config: summary({ "boat-small": { apiKeyEnv: null, hourlyCeilingUsd: 0.6 } }),
+        keys: { boat: [] },
+        credentials: { [name]: SENTINEL },
+        host: { driver: { initialDelayMs: 60_000 } },
+      };
+      const f = fixture(options);
+      await f.begin("t-1");
+      f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+      const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+      f.fake.failNext("delete", { status: 403, code: "forbidden" });
+      expect(await f.host.abandon(id, async () => true)).toMatchObject({
+        cleanup: "release_failed",
+        settled: false,
+      });
+      await f.host.close();
+      let missing = true;
+      const second = computeFixture({
+        ...options,
+        db: f.db,
+        dirs: f,
+        vendor: { fake: f.fake, clock: f.vendorClock },
+        workerEnvExtra: leaked ? [name] : [],
+        beforeProviderLoad() {
+          if (missing) throw new Error("Boat unavailable");
+        },
+      });
+      fixtures.unshift(second);
+      const requests = f.fake.requests.length;
+      second.tick(60_000);
+      await second.host.recover();
+      expect(second.host.status()).toMatchObject({
+        core: "present",
+        openJobs: 1,
+        bindings: [{ package: "missing", defaultKeyEnv: null }],
+      });
+      expect(f.fake.requests).toHaveLength(requests);
+      missing = false;
+      await second.host.drive();
+      expect(f.fake.liveSandboxes(), "RECOVER_IMPLICIT_RELEASE").toBe(leaked ? 1 : 0);
+      expect(second.host.status(), "RESTORE_PROVIDER_METADATA").toMatchObject({
+        enabled: !leaked,
+        bindings: [{ package: "present", defaultKeyEnv: name }],
+      });
+      if (leaked) {
+        expect(f.fake.requests).toHaveLength(requests);
+        expect(reservation(f, id)).toMatchObject({ status: "active" });
+        expect(hostRow(f, id)).toBeNull();
+      } else {
+        expect(f.fake.routes().filter((r) => r === "delete")).toHaveLength(2);
+        expect(reservation(f, id)).toEqual({ status: "settled", actual_usd: null });
+        expect(hostRow(f, id)).toEqual(expect.any(Number));
+        expect(f.store.getSpan(`compute:${id}`)?.attrs["brain.compute.cleanup"]).toBe("released");
+      }
     });
 
   test("missing core during restart defers cleanup and retries the admitted sandbox when restored", async () => {

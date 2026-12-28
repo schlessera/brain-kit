@@ -1515,7 +1515,10 @@ package, remoteExpiry, defaultKeyEnv, credentials }`, with each credential `{
 name, implicit, present, leakedToWorkers }` (names only, never a value).
 `instances` is the last configuration a turn read, each `{ id, provider,
 builtin, credential, bound, present, refusal }`, or `null` before any read.
-No vendor is called to produce it.
+Later calls and job visits retry a missing built-in package. When it loads,
+readiness reflects the recovered default credential name. Only a listed
+provider can use that default, subject to the same worker isolation checks.
+No vendor is called to produce readiness.
 
 The host owner also receives `computeRecovery` on `GET /api/status` (#3347).
 It contains `{ unresolvedJobs, firstCause }` for open jobs and orphaned
