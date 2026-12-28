@@ -343,6 +343,7 @@ export function offlineArgv(
  * that `exists`, the masks the measurement isolation lays (#6117). With
  * `windowsSystem32` the probe sees that directory at `/mnt/c/Windows/System32`
  * on an otherwise empty `/mnt` in their place, whatever the host has.
+ * Like `OUTER_SANDBOX`, it lays no `--proc` over the inherited /proc (#1710).
  */
 export function offlineIsolation(
   scratch: string,
@@ -377,8 +378,6 @@ export function offlineIsolation(
       ? privateEtc(join(scratch, "managed-settings"), options.managedSettings)
       : []),
     ...windows,
-    "--proc",
-    "/proc",
     "--dev",
     "/dev",
   ];
