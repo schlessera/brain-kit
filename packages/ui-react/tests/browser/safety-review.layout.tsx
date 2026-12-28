@@ -12,7 +12,8 @@ import { commands, page, userEvent } from "vitest/browser";
 import { createRoot, type Root } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
-import { BrainUiProvider } from "../../src/root-context.js";
+import { SettingsPanel } from "../../src/components/settings/settings-panel.js";
+import { BrainUiProvider, useRootStore } from "../../src/root-context.js";
 import { MessageBubble } from "../../src/components/chat/message-bubble.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import {
@@ -60,6 +61,7 @@ async function disposeView() {
   host = undefined;
 }
 afterEach(async () => {
+  withSettings = false;
   readHosts = undefined;
   statusBarrier = undefined;
   prepareBarrier = undefined;
@@ -109,6 +111,16 @@ const defaultMessage: ChatMessage = {
     { kind: "text", text: "Voyage notes retained." },
   ],
 };
+let withSettings = false;
+function SecurityDestination() {
+  const open = useRootStore("ui", (s) => s.settingsPanelOpen);
+  return (
+    <SettingsPanel
+      open={open}
+      onClose={() => ui!.stores.ui.getState().setSettingsPanelOpen(false)}
+    />
+  );
+}
 let readHosts: string[] | undefined;
 let prepareBarrier: Promise<void> | undefined;
 let commitBarrier: ((result: { status: number; body: unknown }) => Promise<void>) | undefined;
@@ -158,6 +170,22 @@ async function view(independentSocket = false, message = defaultMessage) {
     storage: null,
     config: { backendUrl: f.url },
     request: async (url, init) => {
+      if (withSettings && String(url).endsWith("/auth/passkey/list"))
+        return Response.json({
+          credentials: Array.from({ length: 30 }, (_, i) => ({
+            id: `key_${i}`,
+            label: `Ship key ${i + 1}`,
+            rpId: "ithaca.example",
+            createdAt: message.timestamp,
+            lastUsedAt: null,
+            backedUp: false,
+            deviceType: null,
+            transports: null,
+            aaguid: null,
+          })),
+        });
+      if (withSettings && !String(url).includes("/safety/reviews/"))
+        return Response.json({ error: "Unavailable" }, { status: 404 });
       if (!String(url).includes("/safety/reviews/")) return Response.json({ providers: [] });
       if (readHosts && String(url).endsWith("/future/host/status")) {
         readHosts.push(JSON.parse(String(init?.body)).host);
@@ -229,6 +257,7 @@ async function view(independentSocket = false, message = defaultMessage) {
     renderer!.render(
       <BrainUiProvider root={current}>
         <Harness message={message} phone={innerWidth < 480} />
+        {withSettings && <SecurityDestination />}
       </BrainUiProvider>,
     ),
   );
@@ -1934,4 +1963,28 @@ for (const width of [390, 1024])
     await back();
     expect(rows().length).toBeLessThanOrEqual(20);
     expect(focusedRow()).toBe("ithaca.example");
+  });
+
+for (const width of [390, 1280])
+  test(`${width}: Trusted sources lands below the passkeys only from chat policy`, async () => {
+    withSettings = true;
+    await scene(width, "light");
+    await openPanel();
+    await openRow("Web fetch");
+    await userEvent.click(action("Trusted sources")!);
+    const heading = () => document.querySelector<HTMLElement>("[data-trust-settings] h3");
+    await expect.poll(() => document.body.textContent?.includes("Ship key 30")).toBe(true);
+    await expect
+      .poll(() => document.activeElement === heading(), { message: "FOCUS_ON_TRUST" })
+      .toBe(true);
+    const box = heading()!.getBoundingClientRect();
+    expect(box.top).toBeGreaterThanOrEqual(0);
+    expect(box.bottom).toBeLessThanOrEqual(innerHeight);
+    expect(heading()!.checkVisibility()).toBe(true);
+    flushSync(() => ui!.stores.ui.getState().setSettingsPanelOpen(false));
+    await expect.poll(heading).toBeNull();
+    flushSync(() => ui!.stores.ui.getState().openSettings("security"));
+    await expect.poll(heading).not.toBeNull();
+    expect(document.activeElement).not.toBe(heading());
+    expect(heading()!.getBoundingClientRect().top).toBeGreaterThan(innerHeight);
   });

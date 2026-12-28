@@ -15,6 +15,7 @@ import {
   TrustRuleSchema,
   TrustedSourcesSchema,
 } from "@schlessera/brain-ui-sdk/schemas";
+import { focusFirst } from "../../lib/destination-start.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { ApiRequestError } from "../../lib/api-client.js";
 import {
@@ -116,7 +117,13 @@ function capabilitiesAllow(
 }
 
 /** The transition table and its browser cases live in trust-settings.layout.tsx (T01–T03 reach cells in hit-reach.trust-settings.pointer.tsx). */
-export function TrustSettingsSection({ active }: { active: boolean }) {
+export function TrustSettingsSection({
+  active,
+  passkeysLoading,
+}: {
+  active: boolean;
+  passkeysLoading?: boolean;
+}) {
   const root = useBrainUiRoot(),
     api = root.api;
   const [readState, setReadState] = useState<{
@@ -165,6 +172,17 @@ export function TrustSettingsSection({ active }: { active: boolean }) {
       repositories: null,
     }),
     editButtons = useRef<Map<string, HTMLElement>>(new Map());
+  // The settings tab and its passkey rows load separately. Reveal the
+  // destination after both have mounted and the drawer has taken focus.
+  const target = useStore(root.stores.ui, (s) => s.settingsTarget);
+  useEffect(() => {
+    if (!active || passkeysLoading || target !== "trust") return;
+    const frame = requestAnimationFrame(() => {
+      if (root.stores.ui.getState().settingsTarget === "trust" && focusFirst([heading.current]))
+        root.stores.ui.setState({ settingsTarget: null });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [active, passkeysLoading, root, target]);
   const focusEditor = useRef(draft?.focused ?? false),
     restoreFocus = useRef<{ target: RestoreTarget; waitForReload: boolean } | null>(null),
     focusReview = useRef(false);

@@ -266,7 +266,7 @@ export function PasskeyTab({ active }: { active: boolean }) {
       <PasskeyList
         sections={
           <>
-            <TrustSettingsSection active={active} />
+            <TrustSettingsSection active={active} passkeysLoading={loading} />
             <ToolPermissionsSection active={active} />
           </>
         }

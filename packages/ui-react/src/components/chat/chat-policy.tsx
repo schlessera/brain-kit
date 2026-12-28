@@ -594,7 +594,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   };
   const trustedSources = () => {
     p.controller.close();
-    root.stores.ui.getState().openSettings("security");
+    root.stores.ui.getState().openSettings("security", "trust");
   };
   const newChat = () => {
     p.controller.close();
