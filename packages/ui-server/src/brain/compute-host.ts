@@ -329,11 +329,12 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
   ) => options.log?.emit({ severityText: severity, body, ...(attributes ? { attributes } : {}) });
 
   async function coreModule(): Promise<CoreInternal | null> {
-    if (core !== undefined) return core;
+    // A missing optional peer can return. Only a successful load is final.
+    if (core) return core;
     try {
       core = await loadCore();
     } catch {
-      core = null;
+      core ??= null;
     }
     return core;
   }
@@ -368,7 +369,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         /* missing package: provider_unavailable */
       }
     }
-    builtins.set(provider, found);
+    if (internal) builtins.set(provider, found);
     return found;
   }
 
@@ -807,6 +808,14 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
    * rewritten.
    */
   async function observe(row: JobRow, job: ComputeJobOutput): Promise<SettlementSite | undefined> {
+    // Older shell reconcilers can publish a provider reading even after
+    // abandonment. Normalize the host view, including subsequent tool reads,
+    // before either the ledger or Activity sees it. Leave the CLI record alone.
+    if (job.terminal?.state === "abandoned")
+      job.cost = {
+        estimate: job.cost.estimate,
+        actual: { usd: null, coverage: "unknown", source: "none" },
+      };
     if (row.settled_at !== null) return;
     const store = options.activity?.store;
     const key = `${job.state}/${job.cleanup.state}`;
@@ -940,6 +949,9 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
   async function visit(jobId: string): Promise<"keep" | "drop"> {
     const row = await jobRow(jobId);
     if (!row || row.settled_at !== null) return "drop";
+    // No evidence about the admission or cleanup is available while core
+    // cannot load. Keep the reservation and retry the same job.
+    if (!(await coreModule())) throw new ComputeSettlementError("visit");
     // Core records a failed budget attempt in its private receipts and still
     // returns a job view. Observe this visit's ledger directly: cleanup and
     // partial usage can also legitimately leave a terminal job unsettled.
@@ -1532,6 +1544,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       const row = await jobRow(jobId);
       if (!row) return "unknown";
       if (row.settled_at !== null) return "conflict";
+      if (core === null) await coreModule();
       if (disabledReason() || !options.budgets) return "unavailable";
       const ops = await opsForJob(row);
       if (!ops?.abandonHosted) return "unavailable";

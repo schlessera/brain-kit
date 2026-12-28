@@ -15,6 +15,7 @@ import {
   WorkerPrivateStateError,
 } from "@schlessera/brain-host-runtime/internal";
 
+import type { ComputeHostOptions } from "../src/brain/compute-host.js";
 import { createActivityStore } from "../src/activity/store.js";
 import { resolveComputeConfig } from "../src/config/env.js";
 import { computeFixture, SENTINEL, summary } from "./helpers/compute-host-fixture.js";
@@ -30,12 +31,12 @@ const fixture = (options: Parameters<typeof computeFixture>[0] = {}) => {
   return f;
 };
 
-function restart(f: Fixture) {
+function restart(f: Fixture, host: Partial<ComputeHostOptions> = {}) {
   const second = computeFixture({
     db: f.db,
     dirs: { base: f.base, brain: f.brain, state: f.state },
     vendor: { fake: f.fake, clock: f.vendorClock },
-    host: { driver: { initialDelayMs: 60_000 } },
+    host: { driver: { initialDelayMs: 60_000 }, ...host },
   });
   fixtures.unshift(second);
   return second;
@@ -1009,6 +1010,136 @@ describe("ledger settlement", () => {
       expect(f.store.runRollup!(`compute:${id}`)?.outcome).toBe("error");
       expect(f.fake.requests.length).toBe(requests);
     });
+
+  for (const [coverage, usd, swept] of [
+    ["complete", 0, false],
+    ["complete", 0.1, true],
+    ["partial", 0.2, false],
+  ] as const)
+    test(`replaying a legacy CLI abandonment keeps unknown spend (${coverage}, ${usd})`, async () => {
+      const f = fixture({
+        config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
+        host: { driver: { initialDelayMs: 60_000 } },
+      });
+      await f.begin("t-1", "sess-ogygia", 1);
+      f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+      const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+      f.db.exec(`CREATE TRIGGER refuse_ledger BEFORE UPDATE OF status ON compute_budget_reservations
+        BEGIN SELECT RAISE(ABORT, 'ledger unavailable'); END`);
+      expect(await f.host.abandon(id, async () => true)).toMatchObject({
+        state: "abandoned",
+        settled: false,
+      });
+      await f.host.close();
+      f.db.exec("DROP TRIGGER refuse_ledger");
+      // A shell sharing this pool can finish without a host ledger. Earlier
+      // reconcilers wrote a provider price even after the owner gave up.
+      const file = Bun.file(`${f.state}/jobs/${id}/job.json`);
+      const record = await file.json();
+      expect(record.terminal.state).toBe("abandoned");
+      record.cost.actual = { usd, coverage, source: "provider" };
+      delete record.reservation.settlementPending;
+      record.reservation.settled = true;
+      await Bun.write(file, JSON.stringify(record));
+      const requests = f.fake.requests.length;
+      const runId = `compute:${id}`;
+      if (swept)
+        expect(
+          createActivityStore(f.db, { writer: "after-restart" }).sweepStale(
+            60_000,
+            Date.now() + 120_000,
+          ),
+        ).toBe(1);
+      const second = restart(f);
+      await second.host.recover();
+      expect(reservation(f, id), "LEGACY_ABANDONMENT_UNPRICED").toEqual({
+        status: "settled",
+        actual_usd: null,
+      });
+      expect(second.host.status().openJobs).toBe(0);
+      await second.begin("t-2");
+      expect(second.budgets.receipt("t-2").scopes.map((o) => o.costUsd)).toEqual([null, 0.6, 0.6]);
+      expect(f.budgets.receipt("t-1").scopes.map((o) => o.costUsd)).toEqual([0.6, 0.6, 0.6]);
+      if (swept) {
+        expect(
+          second.store.snapshotRun(runId)?.events.find((e) => e.eventType === "compute_settlement")
+            ?.payload,
+        ).toMatchObject({ state: "abandoned", actualUsd: null });
+      } else {
+        expect(
+          second.store.getSpan(runId)?.attrs["brain.compute.cost_coverage"],
+          "LEGACY_ACTIVITY_UNKNOWN",
+        ).toBe("unknown");
+      }
+      expect(second.store.runRollup!(runId)?.costUsd).toBeNull();
+      const status = ok(
+        await second.host.forTurn(second.turn("t-2"))(job("brain_compute_status", id)),
+      );
+      expect(status.job.cost, "LEGACY_STATUS_UNKNOWN").toMatchObject({
+        actual: { usd: null, coverage: "unknown", source: "none" },
+      });
+      expect(f.fake.requests.length).toBe(requests);
+    });
+
+  test("missing core during restart defers cleanup and retries the admitted sandbox when restored", async () => {
+    const f = fixture({
+      config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
+      host: { driver: { initialDelayMs: 60_000 } },
+    });
+    await f.begin("t-1");
+    f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+    const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+    f.fake.failNext("delete", { status: 403, code: "forbidden" });
+    expect(await f.host.abandon(id, async () => true)).toMatchObject({
+      state: "abandoned",
+      cleanup: "release_failed",
+      settled: false,
+    });
+    await f.host.close();
+    const requests = f.fake.requests.length;
+    let available = false;
+    let now = Date.UTC(2026, 6, 12, 9);
+    const second = restart(f, {
+      driver: { initialDelayMs: 60_000, maxDelayMs: 120_000, maxFailures: 2 },
+      clock: () => now,
+      core: async () => {
+        if (!available) throw new Error("optional core unavailable");
+        return import("@schlessera/brain/internal");
+      },
+    });
+    second.tick(60_000);
+    await second.host.recover();
+    expect(second.host.status(), "WAIT_FOR_CORE_BEFORE_CLEANUP").toMatchObject({
+      core: "missing",
+      openJobs: 1,
+    });
+    await second.host.drive();
+    expect(second.host.recoveryStatus()).toMatchObject({
+      unresolvedJobs: 1,
+      firstCause: { site: "visit", jobId: id },
+    });
+    expect(f.fake.requests.length).toBe(requests);
+    expect(f.fake.liveSandboxes()).toBe(1);
+    expect(hostRow(f, id)).toBeNull();
+    expect(reservation(f, id)).toEqual({ status: "active", actual_usd: null });
+    expect(f.store.getSpan(`compute:${id}`)?.outcome).toBeNull();
+    available = true;
+    now += 120_000;
+    await second.host.drive();
+    expect(second.host.status(), "RELOAD_CORE_RETRY_CLEANUP").toMatchObject({
+      core: "present",
+      openJobs: 0,
+      bindings: [{ package: "present" }],
+    });
+    expect(second.host.recoveryStatus().unresolvedJobs).toBe(0);
+    expect(f.fake.liveSandboxes()).toBe(0);
+    expect(reservation(f, id)).toEqual({ status: "settled", actual_usd: null });
+    expect(f.store.getSpan(`compute:${id}`)).toMatchObject({
+      outcome: "error",
+      attrs: { "brain.compute.cleanup": "released" },
+    });
+    expect(f.fake.routes().filter((r) => r === "delete")).toHaveLength(2);
+  });
 
   test("a missing reservation still blocks overspend after restart but leaves unrelated scopes usable", async () => {
     const f = fixture({

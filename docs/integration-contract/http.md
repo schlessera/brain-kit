@@ -1461,7 +1461,11 @@ incomplete writes, including after restart. No further owner decision is needed.
 The admission records the charge once for the original turn, session and UTC
 day. A missing, reduced or moved reservation cannot free that allowance.
 Settlement verifies the original admission time and the UTC day it determines.
-Only a verified complete price replaces the admitted amount.
+Only a verified complete price replaces the admitted amount. Hosted
+abandonment always keeps the price unknown, including when an older CLI
+reconciles the shared pool and publishes a provider reading. If the optional
+core package cannot load during recovery, the host keeps the job open and
+retries cleanup when core becomes available.
 
 Abandonment ends the Activity run and its rollup with `error`. A retry
 checks the retained reason, cleanup, stuck flag, cost coverage and price
