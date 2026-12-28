@@ -3692,6 +3692,121 @@ async function focusPanel() {
   await flush();
 }
 
+function delayRuleReads() {
+  let release!: () => void;
+  const barrier = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const read = root.api.safetyHostFutureStatus;
+  root.api.safetyHostFutureStatus = async (...args) => {
+    const result = await read(...args);
+    await barrier;
+    return result;
+  };
+  return async () => {
+    root.api.safetyHostFutureStatus = read;
+    release();
+    await flush();
+  };
+}
+
+for (const move of [false, true]) {
+  test(`late saved rule replaces a marked control after focus ${move ? "moves elsewhere" : "lands"}`, async () => {
+    longPolicy(true, false, 45);
+    hostRuleStatus = (host: string) => ({ ...savedStatus([], "rule_saved"), host });
+    const finish = delayRuleReads();
+    const p = mount();
+    act(() => control.openAt(["island_0", "island_1"]));
+    await flush();
+    const initial = p.rowButton("island-1.example");
+    expect(document.activeElement === initial).toBe(true);
+    const elsewhere = p.q('[data-filter="cleared"]')!;
+    if (move) act(() => elsewhere.focus());
+    await finish();
+    expect(initial?.isConnected).toBe(false);
+    const receipt = p.row("island-1.example")!.querySelector("button");
+    expect(receipt?.textContent).toBe("Undo");
+    expect(document.activeElement === (move ? elsewhere : receipt), "KEEP_INTENDED_FOCUS").toBe(
+      true,
+    );
+    expect(statusHosts()).toHaveLength(20);
+  });
+}
+
+test("a delayed unconfirmed rule keeps focus on the next host through a verdict refresh", async () => {
+  const records = longPolicy(false, false, 45);
+  const p = mount();
+  act(() => control.openAt(["island_1"]));
+  await flush();
+  p.press(p.action("Accept"));
+  await flush();
+  const next = { ...records, v: verdict("island_1") };
+  evidence({ records: next, projection: { unresolvedCount: 44 }, hostFutureRules: true });
+  await flush();
+  expect(document.activeElement === p.rowButton("island-0.example")).toBe(true);
+  act(() => root.stores.safety.getState().begin("refresh"));
+  const finish = delayRuleReads();
+  hostRuleStatus = (host: string) => ({ ...savedStatus([], "unknown"), host });
+  evidence({ records: next, projection: { unresolvedCount: 44 }, hostFutureRules: true });
+  await flush();
+  const initial = p.rowButton("island-0.example");
+  expect(document.activeElement === initial).toBe(true);
+  await finish();
+  expect(initial?.isConnected).toBe(false);
+  const check = p.row("island-0.example")!.querySelector("button");
+  expect(check?.textContent).toBe("Check");
+  expect(document.activeElement === check, "KEEP_NEXT_HOST_FOCUS").toBe(true);
+});
+
+test("incomplete Rules counts never claim the chat is empty while a moved rule is unchecked", async () => {
+  longPolicy(true, false, 25);
+  let saved = "island-24.example";
+  hostRuleStatus = (host: string) =>
+    host === saved ? { ...savedStatus([], "rule_saved"), host } : null;
+  const p = mount();
+  p.open();
+  await flush();
+  const progress = () => p.q("[data-rule-progress]")?.textContent ?? "";
+  const note = () => p.q("[data-policy-list]")?.textContent ?? "";
+  expect(progress(), "INITIAL_COUNT_IS_PARTIAL").toContain("Rule count incomplete");
+  p.press(p.q("[data-check-rules]"));
+  await flush();
+  expect(progress()).toBe("");
+  p.press(p.q('[data-filter="rules"]'));
+  await flush();
+  saved = "island-0.example";
+  await focusPanel();
+  expect(statusHosts()).toEqual(["island-24.example"]);
+  expect(p.labels()).toEqual([]);
+  expect(note(), "NO_FALSE_EMPTY_STATE").not.toContain("in this chat");
+  expect(note()).toContain("No rules found yet");
+  expect(progress()).toContain("Rule count incomplete");
+  expect(p.q("[data-check-rules]")?.textContent).toContain("24 left");
+  requests = [];
+  p.press(p.q("[data-check-rules]"));
+  await flush();
+  expect(statusHosts()).toHaveLength(20);
+  expect(progress()).toContain("Rule count incomplete");
+  const finish = delayRuleReads();
+  requests = [];
+  p.press(p.q("[data-check-rules]"));
+  await flush();
+  expect(statusHosts()).toHaveLength(4);
+  expect(progress(), "PENDING_IS_NOT_COMPLETE").toContain("Rule count incomplete");
+  expect(note()).toContain("No rules found yet");
+  await finish();
+  expect(p.labels()).toEqual([saved]);
+  expect(progress()).toBe("");
+  expect(p.q('[data-filter="rules"]')?.getAttribute("aria-label")).toBe("1 rules");
+  saved = "";
+  await focusPanel();
+  for (let i = 0; i < 2; i++) {
+    p.press(p.q("[data-check-rules]"));
+    await flush();
+  }
+  expect(note(), "ALL_HOSTS_CHECKED").toContain("No rules in this chat");
+});
+
 test("a Rules refresh cannot read replacement pages as saved rules disappear", async () => {
   longPolicy(true, false, 80);
   hostRuleStatus = (host: string) => ({ ...savedStatus([], "rule_saved"), host });

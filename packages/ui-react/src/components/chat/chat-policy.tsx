@@ -421,6 +421,24 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   const ruleCount = groups.filter(hasRule).length;
 
   const rows = useRef(new Map<string, HTMLElement>());
+  // The kit replaces a row's main button with Check or Undo as a rule
+  // arrives. Only transfer focus lost in this commit, never a later press.
+  const replaced = useRef<{ key: string; requestKey: string } | null>(null);
+  useLayoutEffect(() => {
+    const lost = replaced.current;
+    replaced.current = null;
+    if (
+      !lost ||
+      lost.requestKey !== requestKey ||
+      !open ||
+      view ||
+      document.activeElement !== document.body
+    )
+      return;
+    const row = rows.current.get(lost.key) ?? (filter === "rules" ? heading.current : null);
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: "nearest" });
+  });
   const visibleGroups = groups.filter((g) =>
     filter === "rules" ? hasRule(g) : inFilter(g, filter),
   );
@@ -452,6 +470,9 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   const unchecked = enabled
     ? groups.flatMap((g) => (g.host && !checked.has(g.host) ? [g.host] : []))
     : [];
+  const checking =
+    enabled && groups.some((g) => g.host && checked.has(g.host) && hostRules.reading.has(g.host));
+  const incomplete = unchecked.length > 0 || checking;
   const checkMore = () => {
     const batch = unchecked.slice(0, 20);
     setChecked((previous) => new Set([...previous, ...batch]));
@@ -792,11 +813,20 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     return { state: g.state, meta };
   };
   const allHosts = visibleGroups.every((g) => g.host);
-  const word = filter === "review" ? "to review" : filter;
-  const note = filter
-    ? visibleGroups.length
+  const filteredNote = (active: PolicyFilter) => {
+    if (active === "rules") {
+      if (!enabled) return "Rule status unavailable.";
+      if (!visibleGroups.length)
+        return incomplete ? "No rules found yet." : "No rules in this chat.";
+    }
+    const word =
+      active === "review" ? "to review" : active === "rules" && incomplete ? "known rules" : active;
+    return visibleGroups.length
       ? `Showing ${word} only · ${plural(visibleGroups.length, allHosts ? "host" : "row")}`
-      : `Nothing ${word} in this chat.`
+      : `Nothing ${word} in this chat.`;
+  };
+  const note = filter
+    ? filteredNote(filter)
     : groups.length === 0 && unknown === "reading"
       ? "Reading…"
       : groups.length === 0 && (facts.state === "review" || facts.state === "recording")
@@ -825,7 +855,11 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
                   key={`${scope}:${g.key}`}
                   ref={(node) => {
                     if (node) rows.current.set(g.key, node);
-                    else rows.current.delete(g.key);
+                    else {
+                      if (rows.current.get(g.key) === document.activeElement)
+                        replaced.current = { key: g.key, requestKey };
+                      rows.current.delete(g.key);
+                    }
                     // Set while the panel commits: the phone sheet reads it in its own layout effect.
                     if (node && g === firstTargeted) initial.current = node;
                   }}
@@ -992,7 +1026,10 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         }}
         filters={
           total > 0 ? (
-            <>
+            <div
+              role="group"
+              aria-labelledby={incomplete ? `${p.panelId}-rule-progress` : undefined}
+            >
               <PolicyFilters
                 total={total}
                 counts={{ ...counts, rules: ruleCount }}
@@ -1004,6 +1041,18 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
                   setShown(20);
                 }}
               />
+              {incomplete && (
+                <p
+                  data-rule-progress=""
+                  id={`${p.panelId}-rule-progress`}
+                  className="m-0 px-3 text-xs text-muted-foreground"
+                >
+                  Rule count incomplete ·{" "}
+                  {checking
+                    ? "Checking hosts…"
+                    : plural(unchecked.length, "host") + " left to check"}
+                </p>
+              )}
               {unchecked.length > 0 && (
                 <TextButton
                   data-check-rules=""
@@ -1011,7 +1060,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
                   onClick={checkMore}
                 />
               )}
-            </>
+            </div>
           ) : undefined
         }
         list={list}

@@ -76,20 +76,29 @@ export function useHostRules(open: boolean, scope: string, announce: (text: stri
   const [rules, setRules] = useState<{
     key: string;
     byHost: Readonly<Record<string, HostRule | null>>;
+    reading: ReadonlySet<string>;
   }>({
     key: scope,
     byHost: {},
+    reading: new Set(),
   });
   // Keep the last statuses through begin(), which temporarily clears identity.
   // A different history or owner has its own scope, even for the same host.
-  if (rules.key !== scope) setRules({ key: scope, byHost: {} });
+  if (rules.key !== scope) setRules({ key: scope, byHost: {}, reading: new Set() });
   const byHost = rules.key === scope ? rules.byHost : NO_RULES;
   const set = useCallback(
-    (key: string, host: string, rule: HostRule | null) =>
+    (key: string, host: string, rule: HostRule | null | undefined) =>
       setRules((current) => {
         if (current.key !== key) return current;
-        // A null status is a completed read too.
-        return { key, byHost: { ...current.byHost, [host]: rule } };
+        // During revalidation keep the last status. A null result is a
+        // completed read too, distinct from a request still in flight.
+        const reading = new Set(current.reading);
+        if (rule === undefined) {
+          reading.add(host);
+          return { ...current, reading };
+        }
+        reading.delete(host);
+        return { key, reading, byHost: { ...current.byHost, [host]: rule } };
       }),
     [],
   );
@@ -119,6 +128,7 @@ export function useHostRules(open: boolean, scope: string, announce: (text: stri
       const key = JSON.stringify(identity),
         signal = live.current.signal,
         latest = turn(host);
+      set(scope, host, undefined);
       void root.api
         .safetyHostFutureStatus(true, { version: 1, session: identity, host }, signal)
         .then((result) => {
@@ -180,7 +190,14 @@ export function useHostRules(open: boolean, scope: string, announce: (text: stri
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- `turn` only reads and bumps a ref.
     [scope, set],
   );
-  return { enabled, rules: enabled ? byHost : NO_RULES, check: read, undo, mark };
+  return {
+    enabled,
+    rules: enabled ? byHost : NO_RULES,
+    reading: rules.reading,
+    check: read,
+    undo,
+    mark,
+  };
 }
 
 function inputRuleStatus(

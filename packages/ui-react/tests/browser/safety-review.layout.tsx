@@ -64,6 +64,7 @@ async function disposeView() {
 afterEach(async () => {
   withSettings = false;
   readHosts = undefined;
+  hostStatusReply = undefined;
   statusBarrier = undefined;
   prepareBarrier = undefined;
   commitBarrier = undefined;
@@ -123,6 +124,7 @@ function SecurityDestination() {
   );
 }
 let readHosts: string[] | undefined;
+let hostStatusReply: ((host: string) => Promise<Response>) | undefined;
 let prepareBarrier: Promise<void> | undefined;
 let commitBarrier: ((result: { status: number; body: unknown }) => Promise<void>) | undefined;
 let statusBarrier:
@@ -189,8 +191,9 @@ async function view(independentSocket = false, message = defaultMessage) {
         return Response.json({ error: "Unavailable" }, { status: 404 });
       if (!String(url).includes("/safety/reviews/")) return Response.json({ providers: [] });
       if (readHosts && String(url).endsWith("/future/host/status")) {
-        readHosts.push(JSON.parse(String(init?.body)).host);
-        return Response.json(null);
+        const host = JSON.parse(String(init?.body)).host;
+        readHosts.push(host);
+        return hostStatusReply ? hostStatusReply(host) : Response.json(null);
       }
       const result = (await patch({
         action: "request",
@@ -1918,6 +1921,84 @@ for (const width of [320, 1280])
       .poll(() => rowNamed("ithaca.invalid")?.textContent ?? "", { timeout: watchdogMs(5000) })
       .toContain("trusted from now on");
     expect((await patch()).commits, "RELOAD_STATUS_NEVER_REPLAYS").toBe(1);
+  });
+
+for (const width of [390, 1280])
+  test(`${width}: delayed rule status keeps the marked row focused unless focus moved`, async () => {
+    await scene(width, "light");
+    const state = ui!.stores.safety.getState();
+    const sample = Object.values(state.records).find((r) => r.kind === "occurrence");
+    if (sample?.kind !== "occurrence") throw new Error("Missing occurrence");
+    const records: Record<string, SafetyRecord> = {};
+    for (let i = 0; i < 25; i++) {
+      const id = `isle_${i}`;
+      records[id] = {
+        ...sample,
+        id,
+        occurrenceId: id,
+        observedAt: message.timestamp + i,
+        sequence: String(i + 1),
+        source: "web_fetch",
+        detector: "proxy_input",
+        entry: i < 2 ? { kind: "tool", toolUseId: "tool_a" } : undefined,
+        provenance: {
+          kind: "web_origin",
+          origin: { scheme: "https", host: `isle-${i}.example`, port: 443 },
+          verifiedBy: "host_transport",
+        },
+        turnId: i < 2 ? "voyage" : `turn_${i}`,
+      };
+    }
+    flushSync(() =>
+      ui!.stores.safety.setState({
+        records,
+        projection: { ...state.projection!, unresolvedCount: 25 },
+      }),
+    );
+    readHosts = [];
+    let release!: () => void;
+    const delayed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    hostStatusReply = async (host) => {
+      if (host !== "isle-1.example") return Response.json(null);
+      await delayed;
+      return Response.json({ error: "Unavailable" }, { status: 503 });
+    };
+    const mark = marks().find((b) =>
+      b.parentElement?.dataset.occurrences?.split(" ").includes("isle_0"),
+    )!;
+    await userEvent.click(mark);
+    await expect.poll(focusedRow).toBe("isle-1.example");
+    expect(readHosts).toHaveLength(20);
+    const row = () => rowNamed("isle-1.example")!;
+    release();
+    await expect.poll(() => row().dataset.policyRow).toBe("unconfirmed");
+    expect(
+      document.activeElement === row().querySelector("button"),
+      "FOLLOW_THE_REPLACED_CONTROL",
+    ).toBe(true);
+    const rect = document.activeElement!.getBoundingClientRect();
+    expect(rect.top).toBeGreaterThanOrEqual(panel()!.getBoundingClientRect().top - 1);
+    expect(rect.bottom).toBeLessThanOrEqual(panel()!.getBoundingClientRect().bottom + 1);
+    expect(panel()!.querySelector("[data-rule-progress]")?.textContent).toContain(
+      "Rule count incomplete",
+    );
+    // Focus is now on Check. Move it before that control is replaced again.
+    const recheck = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    hostStatusReply = async () => {
+      await recheck;
+      return Response.json(null);
+    };
+    await userEvent.click(row().querySelector("button")!);
+    const other = rowButton("isle-0.example")!;
+    other.focus();
+    release();
+    await expect.poll(() => rowButton("isle-1.example")).not.toBeNull();
+    expect(document.activeElement === other, "LEAVE_INTENTIONAL_FOCUS_ALONE").toBe(true);
+    expect(readHosts).toHaveLength(21);
   });
 
 for (const width of [390, 1024])
