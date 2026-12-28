@@ -6,6 +6,7 @@ import {
   type PhotoSetItemStatus,
 } from "@schlessera/brain-ui-kit";
 import { failureNotice } from "@schlessera/brain-ui-kit/internal";
+import { useMediaQuery } from "../../hooks/use-media-query.js";
 import { photoSetOf, removePhotos } from "../../lib/draft-photos.js";
 import { formatBytes } from "../../lib/format-bytes.js";
 import { captureFor } from "../../lib/photo-capture-root.js";
@@ -69,6 +70,9 @@ function Photos({
   const [review, setReview] = useState<{ from: "camera" | "message"; selected: number } | null>(
     null,
   );
+  // A wide screen has no Camera in the attach menu either: a set from the phone never opens its webcam.
+  const canTakeMore = !useMediaQuery("(min-width: 900px)");
+  const item = useRef<HTMLDivElement>(null);
   const cameraApp = useRef<HTMLInputElement>(null);
   /** Finish goes on with the message; any other way out goes back to where capture was opened. */
   const finished = useRef(false);
@@ -130,7 +134,7 @@ function Photos({
   return (
     <>
       {s.count > 0 ? (
-        <div className="mb-2">
+        <div ref={item} className="mb-2">
           <PhotoSetItem
             count={s.count}
             preview={s.photos[0]?.thumb}
@@ -145,7 +149,7 @@ function Photos({
               attach()?.focus();
             }}
             onRetry={() => capture.retry()}
-            onTakeMore={takeMore}
+            onTakeMore={canTakeMore ? takeMore : undefined}
           />
         </div>
       ) : null}
@@ -196,12 +200,17 @@ function Photos({
           selected={review.selected}
           onSelect={(selected) => setReview({ ...review, selected })}
           onClose={closeReview}
-          onCamera={review.from === "camera" ? closeReview : takeMore}
+          onCamera={review.from === "camera" ? closeReview : canTakeMore ? takeMore : undefined}
+          returnFocus={
+            review.from === "camera"
+              ? undefined
+              : () => item.current?.querySelector("button") ?? attach()
+          }
           onRetry={capture.retry}
           onDelete={(number) => {
             // Without its only photo the review has nothing to show: back to the camera.
             if (s.photos.length === 1) {
-              if (review.from === "camera") closeReview();
+              if (review.from === "camera" || !canTakeMore) closeReview();
               else takeMore();
             }
             capture.remove(number);

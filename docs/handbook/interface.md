@@ -63,10 +63,11 @@ The agent gets an overview of all photos and opens single ones by number, so
 you can both say "photo 12" and mean the same picture.
 
 - **Not sent yet.** Tap the item to look through the photos, or choose
-  **Take more** or **Camera** to continue at the next number. A message holds
-  one set of photos, which counts as one of its ten attachments and has room
-  for 150 MB, usually more than 150 photos. When a set is full, the shutter
-  stops and every photo you took is kept.
+  **Take more** or **Camera** to continue at the next number. On a wide screen
+  you can look through the photos and delete some, but not take more. A message
+  holds one set of photos, which counts as one of its ten attachments and has
+  room for 150 MB, usually more than 150 photos. When a set is full, the
+  shutter stops and every photo you took is kept.
 - **No connection.** Photos wait on the phone and are uploaded when the
   connection is back. Until then the count says `waiting for connection`.
   "Stored" always means that the host has the photo.

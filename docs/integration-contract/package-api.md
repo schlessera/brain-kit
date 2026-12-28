@@ -872,7 +872,7 @@ The approved wording is built in.
   sending, with `open`, `photos` in ascending number order, `selected`,
   `onSelect(number)` and `onClose(reason)`. `mode: "review"`
   (`PhotoSetReviewProps`, `ReviewPhoto`) adds `from` (`"camera" | "message"`),
-  `onCamera`, `onDelete(number)` and `onRetry(number)`; `mode: "sent"`
+  optional `onCamera`, `onDelete(number)` and `onRetry(number)`; `mode: "sent"`
   (`PhotoSetSentProps`, `SentPhoto`) adds `size`, `onReload(number)` and
   optional `onLoadError(number)`. When `selected` is not in `photos`, the next
   higher number is shown, or the last one. Only the shown photo and the two
@@ -883,7 +883,8 @@ The approved wording is built in.
   `failures` what did not upload, `lost` the numbers a reload lost, and `added`
   how many photos the capture screen that just closed took. Callbacks:
   `onOpen`, `onRemove` (after a question inside the item when the set has
-  several photos), `onRetry` and `onTakeMore`.
+  several photos), `onRetry` and optional `onTakeMore`. Without `onCamera` or
+  `onTakeMore` the way back to the camera is not offered.
 - Shared types: `PhotoSetStatus` (the capture screen's status line; `"stored"`
   only after the host confirmed every photo), `PhotoState` (one photo's own
   state), `PhotoFailure` and `PhotoFailureReason` (`"not-uploaded" |

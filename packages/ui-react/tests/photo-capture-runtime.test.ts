@@ -482,6 +482,43 @@ describe.skipIf(!executablePath)("after a reload", () => {
     });
   }, 60_000);
 
+  test("on a wide screen the set can be looked through and deleted, and nothing opens the webcam", async () => {
+    await withPhone(async ({ page, hold }) => {
+      page.on("dialog", (dialog) => void dialog.accept());
+      await openCamera(page);
+      await take(page, 1, 2);
+      await line(page).getByText("2 photos · all stored").waitFor();
+      hold(/PUT .*\/photos\/3$/);
+      await take(page, 3);
+      await line(page).getByText("3 photos · 1 uploading").waitFor();
+      await page.waitForFunction(() => photosPage.saved());
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.reload();
+      await item(page).getByText("The page closed before photo 3 was stored.").waitFor();
+      const more = page.getByRole("button", { name: "Take more" });
+      expect(await more.count(), "beside the note").toBe(0);
+
+      const open = item(page).getByRole("button", { name: /^Open/ });
+      await open.click();
+      const review = page.locator('[data-photo-set-viewer="review"]');
+      await review.getByRole("button", { name: "Delete photo 1" }).click();
+      await review.getByRole("button", { name: "Delete photo 2" }).waitFor();
+      expect(await more.count(), "in the review").toBe(0);
+      await page.keyboard.press("Escape");
+      await page.waitForFunction(() =>
+        document.activeElement?.getAttribute("aria-label")?.startsWith("Open"),
+      );
+      await open.click();
+      await review.getByRole("button", { name: "Delete photo 2" }).click();
+      await item(page).waitFor({ state: "detached" });
+      await page.waitForFunction(() =>
+        document.activeElement?.getAttribute("aria-label")?.startsWith("Attach"),
+      );
+      expect(await screen(page).count()).toBe(0);
+      expect(await cameras(page)).toEqual([]);
+    });
+  }, 60_000);
+
   test("a new chat names its first photo when that was on its way, in every page until it is dismissed", async () => {
     await withPhone(async ({ page, hold }) => {
       page.on("dialog", (dialog) => void dialog.accept());

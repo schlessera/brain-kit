@@ -42,8 +42,8 @@ export interface PhotoSetItemProps {
   /** The owner confirmed, or the set has one photo. The caller moves focus to the attach button. */
   onRemove: () => void;
   onRetry: () => void;
-  /** Continue the set in the camera; offered beside the note about lost photos. */
-  onTakeMore: () => void;
+  /** Continue the set in the camera; offered beside the note about lost photos. Leave it out where there is no camera to go to. */
+  onTakeMore?: () => void;
 }
 
 function waitingFor(status: PhotoSetItemStatus | undefined): string {
@@ -196,7 +196,7 @@ export function PhotoSetItem(p: PhotoSetItemProps) {
               </span>
             </span>
           </button>
-          {failure?.retry || lost ? (
+          {failure?.retry || (lost && p.onTakeMore) ? (
             <span className="bk-photo-set-action">
               <Button
                 label={failure?.retry ? "Retry" : "Take more"}

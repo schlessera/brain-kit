@@ -4174,7 +4174,7 @@ signatures (every public export and the types it is made of)
         onOpen: () => void;
         onRemove: () => void;
         onRetry: () => void;
-        onTakeMore: () => void;
+        onTakeMore?: () => void;
     }
   PhotoSetItemStatus (packages/ui-kit/src/photos/PhotoSetItem.tsx)
     export type PhotoSetItemStatus = {
@@ -4188,7 +4188,7 @@ signatures (every public export and the types it is made of)
         mode: "review";
         photos: readonly ReviewPhoto[];
         from: "camera" | "message";
-        onCamera: () => void;
+        onCamera?: () => void;
         onDelete: (number: number) => void;
         onRetry: (number: number) => void;
     }
