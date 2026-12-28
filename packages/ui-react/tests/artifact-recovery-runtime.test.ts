@@ -920,7 +920,15 @@ test("SVG Raw abandons a late source response when Preview replaces it", async (
   const { page, context } = await scene(320, "dark", svgPath);
   try {
     await activate(page);
-    const id = await page.evaluate(() => (window as any).__artifactFixture.watch("source"));
+    await page
+      .locator(`img[alt="${svgPath}"]`)
+      .evaluate((image: HTMLImageElement) => image.decode());
+    const failSource = async () => {
+      await page.getByRole("tab", { name: "Raw", exact: true }).click();
+      await page.getByRole("heading", { name: "Couldn't open this file.", exact: true }).waitFor();
+      return page.evaluate(() => (window as any).__artifactFixture.sourceFailures());
+    };
+    let id: number | undefined;
     let release: (() => Promise<void>) | undefined;
     let requested: () => void = () => {};
     const pending = new Promise<void>((resolve) => {
@@ -929,10 +937,12 @@ test("SVG Raw abandons a late source response when Preview replaces it", async (
     await page.route("**/api/files/content?*", (route) => {
       const url = new URL(route.request().url());
       if (
-        route.request().method() === "GET" &&
-        url.searchParams.has("raw") &&
-        route.request().headers()["x-artifact-load"] === String(id)
-      ) {
+        route.request().method() !== "GET" ||
+        route.request().resourceType() !== "fetch" ||
+        !url.searchParams.has("raw")
+      )
+        return route.fallback();
+      if (id !== undefined && route.request().headers()["x-artifact-load"] === String(id)) {
         return new Promise<void>((resolve) => {
           release = async () => {
             await route.fulfill({ contentType: "image/svg+xml", body: svg });
@@ -941,9 +951,13 @@ test("SVG Raw abandons a late source response when Preview replaces it", async (
           requested();
         });
       }
-      return route.fallback();
+      return route.fulfill({ status: 500, body: "unavailable" });
     });
-    await page.getByRole("tab", { name: "Raw", exact: true }).click();
+    // A real success clears the once-per-path report. A detached Raw view
+    // must not clear it when a superseded retry finishes decoding.
+    expect(await failSource(), "ARTIFACT_SOURCE_FAILURE_REPORTED").toBe(1);
+    id = await page.evaluate(() => (window as any).__artifactFixture.watch("source") as number);
+    await page.getByRole("button", { name: "Try again", exact: true }).click();
     await pending;
     await page.getByRole("tab", { name: "Preview", exact: true }).click();
     await release!();
@@ -958,6 +972,7 @@ test("SVG Raw abandons a late source response when Preview replaces it", async (
     });
     expect(await page.locator(`img[alt="${svgPath}"]`).count()).toBe(1);
     expect(await page.locator("pre").count()).toBe(0);
+    expect(await failSource(), "ARTIFACT_SOURCE_LATE_SUCCESS_IGNORED").toBe(1);
   } finally {
     await context.close();
   }

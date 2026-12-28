@@ -48,6 +48,11 @@ const root = createBrainUiRoot({
     return response;
   },
 });
+let sourceFailures = 0;
+root.stores.connection.subscribe((state, previous) => {
+  if (state.lastError !== previous.lastError && state.lastError?.code === "SVG_SOURCE_SERVER_ERROR")
+    sourceFailures++;
+});
 const initial = params.get("path") ?? ".brain/scratch/raft/overview.pdf";
 let rewrite: (path: string) => void = () => {};
 
@@ -72,6 +77,7 @@ createRoot(document.getElementById("app")!).render(<StrictMode><BrainUiProvider 
 Object.assign(window, { __artifactFixture: {
   watch: (load: Load) => { watching = load; return observed.started + 1; },
   observed,
+  sourceFailures: () => sourceFailures,
   state: () => ({ mode: root.stores.file.getState().viewMode, path: root.stores.file.getState().currentPath, kind: root.stores.file.getState().currentContent?.kind,
     failure: root.stores.file.getState().contentFailure?.kind, expired: root.stores.file.getState().contentExpired,
     loading: root.stores.file.getState().contentLoading, open: root.stores.ui.getState().filePanelOpen,
