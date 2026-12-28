@@ -14,6 +14,16 @@ const urls = new Set<string>();
 /** Every full-size picture this page got, from the camera or from the processing, while it can still be read. */
 const pictures: WeakRef<Blob>[] = [];
 let mostUrls = 0;
+/** The small copy of every photo this page processed, while something still holds it. */
+const copies: WeakRef<Blob>[] = [];
+globalThis.Worker = class extends Worker {
+  constructor(url: string | URL, options?: WorkerOptions) {
+    super(url, options);
+    this.addEventListener("message", ({ data }) => {
+      if (data?.copy) copies.push(new WeakRef(data.copy));
+    });
+  }
+};
 
 const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
 /** What the camera was asked for, each time. */
@@ -91,6 +101,14 @@ const photosOnScreen = () =>
   photosFor(root, root.stores.drafts.getState().idFor(root.stores.chat.getState().activeSessionId))
     ?.summary;
 
+/** Needs `--expose-gc`. */
+async function collectGarbage() {
+  for (let i = 0; i < 3; i++) {
+    (globalThis as unknown as { gc(): void }).gc();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
+
 const photosPage = {
   ready: () =>
     root.stores.connection.getState().wsStatus === "connected" &&
@@ -126,13 +144,20 @@ const photosPage = {
     spoiled = null;
   },
   urls: () => ({ now: urls.size, most: mostUrls }),
-  /** Full-size pictures that something on this page still holds. Needs `--expose-gc`. */
+  /** Full-size pictures that something on this page still holds. */
   async heldPictures() {
-    for (let i = 0; i < 3; i++) {
-      (globalThis as unknown as { gc(): void }).gc();
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    }
+    await collectGarbage();
     return pictures.filter((picture) => picture.deref()).length;
+  },
+  /** The longest side of each small copy that something on this page still holds. */
+  async heldCopies() {
+    await collectGarbage();
+    const sides: number[] = [];
+    for (const copy of copies.flatMap((held) => held.deref() ?? [])) {
+      const { width, height } = await createImageBitmap(copy);
+      sides.push(Math.max(width, height));
+    }
+    return sides;
   },
   /** The work kept on this device is up to date. */
   saved: () => !root.localWork!.status.getState().pending,
