@@ -18,9 +18,8 @@ export const MAX_READ_BYTES = 100_000;
 export const MAX_OUTPUT_BYTES = 30_000;
 
 /**
- * Name of the document update tool. Auto-allowed by DEFAULT_PI_ALLOWED_TOOLS, and gated on one
- * input shape (`status: "archived"`) by the permission gate — the two must
- * agree, so they read the same constant.
+ * The ordinary confirmation policy names the same update tool as the roster.
+ * Routed applications get their exact decision from the server instead.
  */
 export const PI_BRAIN_UPDATE_TOOL_NAME = "brain_update";
 

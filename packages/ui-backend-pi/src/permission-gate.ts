@@ -1,17 +1,13 @@
 /**
  * Host decisions for the worker permission RPC.
  *
- * It implements the same approval posture as the Claude backend:
+ * The dispatcher delegates routed applications to the server. These
+ * decisions concern ordinary grants, including governed native writes.
  *
- * - Tools on the allowlist run with no round-trip (DEFAULT_PI_ALLOWED_TOOLS
- *   mirrors Claude's DEFAULT_ALLOWED_TOOLS: all curated tools except
- *   `brain_archive`, plus the recommended web extension's tools).
+ * - Allowlisted tools skip the ordinary tool-grant card.
  * - A `bash` command matching a confirm pattern raises an approval card even
  *   though bash itself is allowlisted (destructive shapes: recursive delete,
  *   history rewrites, `brain archive`).
- * - A `brain_update` that sets `status: "archived"` raises one too, for the
- *   same reason `brain_archive` is off the allowlist: it is the same
- *   visibility change, through a tool that is on it.
  * - Any tool NOT on the allowlist raises an approval card — the safe
  *   direction for third-party extension/MCP tools, and exactly how a
  *   non-allowlisted MCP tool behaves on the Claude backend.

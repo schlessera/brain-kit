@@ -24,14 +24,10 @@ import {
  *   ask_user, get_current_location, query_activity, request_image_mask —
  *     bridge-backed interactive tools (registered per host capability)
  *
- * PERMISSIONS ARE NOT DECIDED HERE. The tool_call gate (permission-gate.ts)
- * fires before every tool execution — curated AND extension-registered — and
- * implements the same policy as the Claude backend: everything on the
- * allowlist runs without a round-trip, destructive bash shapes and
- * non-allowlisted tools raise an approval card. A denial surfaces as an
- * error tool result fed back to the model, so it never crashes the turn.
- * File tools use @schlessera/brain's safeResolve for repo containment; bash
- * is pinned to the repo cwd.
+ * The worker permission RPC runs before each call. The host checks
+ * ordinary grants and command confirmations. The server application
+ * route decides exact proposals, including per-use archive confirmation.
+ * A denial reaches the model as an error tool result.
  */
 
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -248,11 +244,9 @@ export const TOOL_RISK: Record<string, RiskClass> = {
 };
 
 /**
- * Tools that run WITHOUT an approval card, mirroring the Claude backend's
- * DEFAULT_ALLOWED_TOOLS posture: every curated tool is auto-allowed except
- * `brain_archive` (a visibility change — see the shared confirm-pattern
- * rationale), and destructive bash shapes still confirm via
- * DEFAULT_CONFIRM_BASH_PATTERNS inside the tool_call gate.
+ * Tools that skip the ordinary grant card. Command confirmations and
+ * host-owned approvals still apply. The server confirms both brain_archive
+ * and a brain_update that sets status to archived.
  *
  * The host-owned web tools run prompt-free like Claude's WebSearch /
  * WebFetch. `subagent` stays listed for an operator who turns extension
