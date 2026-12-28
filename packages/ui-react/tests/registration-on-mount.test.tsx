@@ -44,7 +44,7 @@ if (!childMode) {
   const { enterActEnvironment, restoreActEnvironment } = await import("./act-environment.js");
   enterActEnvironment();
 
-  const { cleanup } = await import("@testing-library/react");
+  const { cleanup, within } = await import("@testing-library/react");
   const { renderToStaticMarkup } = await import("react-dom/server");
   const harness = await import("./registration-on-mount-harness.js");
 
@@ -88,7 +88,10 @@ if (!childMode) {
       const markup = renderToStaticMarkup(
         <harness.ToolMessage toolCalls={[toolCall]} onApproval={() => {}} live />,
       );
-      expect(markup).toContain("lucide-file-plus");
+      const rendered = document.createElement("div");
+      rendered.innerHTML = markup;
+      const header = within(rendered).getByRole("button", { name: /^Write/ });
+      expect(header.innerHTML).toContain("lucide-file-plus");
       expect(markup).not.toContain("lucide-file-text");
 
       let client: AsrClient | undefined;
@@ -168,6 +171,7 @@ if (!childMode) {
         <harness.ToolMessage toolCalls={[toolCall]} onApproval={() => {}} live />
       </React.StrictMode>,
     );
+    expect(strictTimeline.getByRole("button", { name: /^Write/ })).toBeTruthy();
     const strictDictation = renderHook(() => harness.useDictation(), {
       wrapper: React.StrictMode,
     });

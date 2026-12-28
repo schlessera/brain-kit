@@ -24,6 +24,7 @@ import { RunDetail } from "../../src/components/activity/activity-run-detail.js"
 import { SpanEventBlock } from "../../src/components/activity/span-bits.js";
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { expectTimelineApproval } from "./timeline-approval.js";
+import { visibleElement } from "./timeline-row.js";
 import { ToolMessage } from "../tool-message.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { MessageBubble } from "../../src/components/chat/message-bubble.js";
@@ -1858,7 +1859,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
           expect(card.sent(), `TRAINING_FRAME ${location} ${name}`).toEqual([frame]);
           if (location === "main")
             expect(
-              card.view.container.querySelector("[data-google-training-line]")?.textContent,
+              visibleElement(card.view.container, "[data-google-training-line]").textContent,
               `TRAINING_ANSWERED_LINE ${name}`,
             ).toBe(line);
         } finally {
@@ -1962,7 +1963,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
           expect(card.sent(), `NOTE_FRAME ${location} ${name}`).toEqual([frame]);
           if (location === "main")
             expect(
-              card.view.container.querySelector("[data-google-note-line]")?.textContent,
+              visibleElement(card.view.container, "[data-google-note-line]").textContent,
               `NOTE_ANSWERED_LINE ${name}`,
             ).toBe(line);
         } finally {
@@ -2219,10 +2220,9 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
         ]);
         expect(tool().status).toBe(choice === "DENY_ONCE" ? "denied" : "approved");
         expect(tool().googleAnswer).toEqual({ choice });
-        expect(
-          view.container.querySelector("[data-google-answered-line]"),
-          "the card is one line once answered",
-        ).not.toBeNull();
+        expect(visibleElement(view.container, "[data-google-answered-line]").textContent).toContain(
+          "Read thread",
+        );
       } finally {
         view.unmount();
         root.dispose();
@@ -2244,7 +2244,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
         },
       ]);
       expect(tool().googleAnswer).toEqual({ choice: "ALLOW_ONCE", forSession: true });
-      expect(view.container.querySelector("[data-google-answered-line]")!.textContent).toMatch(
+      expect(visibleElement(view.container, "[data-google-answered-line]").textContent).toMatch(
         /^Allowed for this session · Read thread · /,
       );
     } finally {
@@ -2341,8 +2341,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
       activeChat(root.stores.chat.getState())
         .messages.at(-1)!
         .toolCalls.find((t) => t.id === ID)!;
-    const line = () =>
-      view.container.querySelector("[data-google-answered-line]")?.textContent ?? null;
+    const line = () => visibleElement(view.container, "[data-google-answered-line]").textContent;
     const resolve = (outcome: "granted" | "denied" | "expired" | "unknown") =>
       act(() =>
         root.stores.chat
@@ -2454,7 +2453,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
           root.stores.chat.getState().closeRestoredApprovals(null, [{ toolUseId: ID, closure }]),
         );
         expect(
-          view.container.querySelector("[data-google-answered-line]")?.textContent,
+          visibleElement(view.container, "[data-google-answered-line]").textContent,
           `RESTORED_CLOSURE: ${closure}`,
         ).toMatch(new RegExp(`^${words} · `));
       } finally {
@@ -2479,7 +2478,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
             .applyToolResolution({ type: "tool_resolution", toolUseId: ID, outcome }),
         );
         expect(
-          view.container.querySelector("[data-google-answered-line]")?.textContent,
+          visibleElement(view.container, "[data-google-answered-line]").textContent,
           `RESTORED_RESOLUTION: ${outcome}`,
         ).toMatch(new RegExp(`^${words} · `));
         expect(

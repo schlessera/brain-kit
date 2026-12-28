@@ -13,6 +13,7 @@ import type { ActivityRunDetail, ActivityRunRollup } from "@schlessera/brain-ui-
 import { RunDetail } from "../../src/components/activity/activity-run-detail.js";
 import { SpanEventBlock } from "../../src/components/activity/span-bits.js";
 import { ClampedPre, KeyValueView } from "../../src/components/chat/tool-views.js";
+import { openTimelineRow, visibleElement } from "./timeline-row.js";
 import { ToolMessage } from "../tool-message.js";
 import { COPY_OVERLAY_CLASS } from "../../src/components/chat/copy-button.js";
 import { BrainUiProvider } from "../../src/root-context.js";
@@ -222,7 +223,8 @@ describe("ClampedPre", () => {
         </BrainUiProvider>,
       );
       try {
-        fireEvent.click(view.getByText("ls"));
+        const row = openTimelineRow(view.container, tool.id, /^Bash.*ls/);
+        expect(visibleElement(row, "pre").textContent).toContain("row 0 of the output");
         const buttons = view.getAllByRole("button", { name: "Copy output" });
         expect(buttons).toHaveLength(1);
         fireEvent.click(buttons[0]!);

@@ -21,6 +21,7 @@ import { trackKey, tracksFor } from "../../src/lib/draft-tracks.js";
 import { describe, expect, test } from "bun:test";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { MarkdownContent } from "../../src/components/chat/markdown-content.js";
+import { timelineHeader, openTimelineRow, visibleElement } from "./timeline-row.js";
 import { ToolMessage } from "../tool-message.js";
 import { AskUserCard } from "../../src/components/chat/ask-user-card.js";
 import { ZoomViewer } from "../../src/components/viewer/zoom-viewer.js";
@@ -66,8 +67,11 @@ describe("assistant message tool runs", () => {
     const view = render(draw(false));
     fireEvent.click(view.getByRole("button", { name: /1 step/ }));
     const entry = view.getByText("Read");
-    expect(entry.closest("[hidden]")).toBeNull();
+    const { header } = timelineHeader(view.container, completedRead.id, /^Read/);
+    expect(header.contains(entry)).toBe(true);
     view.rerender(draw(true));
+    expect(timelineHeader(view.container, completedRead.id, /^Read/).header).toBe(header);
+    expect(view.queryByRole("button", { name: "Hide steps" })).toBeNull();
     expect(view.queryByRole("button", { name: /1 step/ })).toBeNull();
     expect(view.getByText("Read")).toBe(entry);
     view.rerender(draw(false));
@@ -88,11 +92,11 @@ describe("assistant message tool runs", () => {
   });
 
   test("expanding the summary row reveals the per-tool entries", () => {
-    const { getByRole, getByText } = render(
-      <ToolMessage toolCalls={[completedRead]} onApproval={() => {}} />,
+    const view = render(<ToolMessage toolCalls={[completedRead]} onApproval={() => {}} />);
+    fireEvent.click(view.getByRole("button", { name: /1 step/ }));
+    expect(timelineHeader(view.container, completedRead.id, /^Read/).header.textContent).toContain(
+      "Read",
     );
-    fireEvent.click(getByRole("button", { name: /1 step/ }));
-    expect(getByText("Read").closest("[hidden]")).toBeNull();
   });
 });
 
@@ -123,10 +127,7 @@ describe("contract-bound tool renderers", () => {
 
   function expandAll(result: ReturnType<typeof render>) {
     fireEvent.click(result.getByRole("button", { name: /1 step/ }));
-    const header = result
-      .getAllByRole("button")
-      .find((button) => button.textContent?.includes("Location"))!;
-    fireEvent.click(header);
+    return openTimelineRow(result.container, "tool-loc", /Location/);
   }
 
   const geometry = {
@@ -167,15 +168,16 @@ describe("contract-bound tool renderers", () => {
     const result = render(
       <ToolMessage toolCalls={[locationCall(JSON.stringify(fix))]} onApproval={() => {}} />,
     );
-    expandAll(result);
-    const text = result.baseElement.textContent ?? "";
+    const row = expandAll(result);
+    const text = row.textContent ?? "";
     expect(text).toContain("Vathy");
     expect(text).toContain("38.3653, 20.7169");
     expect(text).toContain("\u00b142 m");
     // The raw JSON is gone: the reader sees the card, not the wire format.
     expect(text).not.toContain('"accuracyMeters"');
     // The pin is drawn by the kit's MapView from the payload's coordinates.
-    expect(result.baseElement.querySelector("svg")).toBeTruthy();
+    visibleElement(row, "[data-map-dot]");
+    visibleElement(row, 'svg[preserveAspectRatio="none"]');
 
     // One request, for the envelope of every box the map can draw, with the
     // width scaled by the same 1.5 the box is (the server's tolerance and tier
@@ -215,10 +217,11 @@ describe("contract-bound tool renderers", () => {
     const result = render(
       <ToolMessage toolCalls={[locationCall(JSON.stringify(fix))]} onApproval={() => {}} />,
     );
-    expandAll(result);
+    const row = expandAll(result);
     await act(flushPromises);
     expect(result.baseElement.textContent).toContain("Vathy");
-    expect(result.baseElement.querySelector("svg")).toBeTruthy();
+    visibleElement(row, "[data-map-dot]");
+    visibleElement(row, 'svg[preserveAspectRatio="none"]');
     expect(result.baseElement.textContent).not.toContain("OpenStreetMap");
   });
 
@@ -229,8 +232,10 @@ describe("contract-bound tool renderers", () => {
         onApproval={() => {}}
       />,
     );
-    expandAll(result);
-    expect(result.baseElement.textContent).toContain("User denied the geolocation request.");
+    const row = expandAll(result);
+    expect(visibleElement(row, "pre").textContent).toContain(
+      "User denied the geolocation request.",
+    );
   });
 
   test("a payload the schema rejects falls back to the raw output", () => {
@@ -242,8 +247,8 @@ describe("contract-bound tool renderers", () => {
         onApproval={() => {}}
       />,
     );
-    expandAll(result);
-    expect(result.baseElement.textContent).toContain('"latitude"');
+    const row = expandAll(result);
+    expect(visibleElement(row, "pre").textContent).toContain('"latitude"');
   });
 });
 

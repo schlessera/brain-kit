@@ -1,10 +1,11 @@
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
-import { commands, userEvent } from "vitest/browser";
+import { commands, page, userEvent } from "vitest/browser";
 import type { ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
+import { timelineHeaders } from "./timeline-headers.js";
 import { ToolMessage } from "../tool-message.js";
 import { SubagentView } from "../../src/components/chat/subagent-view.js";
 import { activeChat, useChatStore, type ToolCall } from "../../src/stores/chat-store.js";
@@ -92,9 +93,7 @@ const reports = (spy: ReturnType<typeof vi.spyOn>) =>
   spy.mock.calls.filter((args: unknown[]) =>
     String(args[0]).includes("renderer for the odyssey_rigging tool failed"),
   );
-const headers = () => [
-  ...host!.querySelectorAll<HTMLElement>("[data-tool-call] > div > div > button"),
-];
+const headers = () => timelineHeaders(host!);
 
 test("a renderer that throws from its header falls back to the generic view and keeps the other rows", async () => {
   const errors = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -113,7 +112,7 @@ test("a renderer that throws from its header falls back to the generic view and 
   );
   expect(broken!.textContent).not.toContain("Rigging the mast");
   await userEvent.click(broken!);
-  await expect.poll(() => host!.textContent).toContain("broken output");
+  await expect.element(page.getByText("broken output")).toBeVisible();
   expect(reports(errors), "reported once to the console").toHaveLength(1);
   expect(root!.stores.connection.getState().lastError?.code).toBe("TOOL_RENDERER_FAILED");
 });
@@ -134,6 +133,8 @@ test("a detail view that throws on expand falls back for that row only", async (
   await expect
     .poll(() => host!.textContent, { message: "the opened row stays open in its generic view" })
     .toContain("broken output");
+  await expect.element(page.getByText("broken output")).toBeVisible();
+  await expect.element(host!.querySelector<HTMLElement>("[data-rigging-output]")).toBeVisible();
   expect(headers()).toHaveLength(2);
   expect(
     host!.querySelectorAll("[data-rigging-output]"),
@@ -155,6 +156,7 @@ test("the boundary resets when the tool call updates, and reports once per row",
       ),
     ],
   );
+  expect(headers()[0]!.textContent).toContain("odyssey_rigging");
   expect(headers()[0]!.textContent).not.toContain("Rigging the mast");
   render([call("rig", "odyssey_rigging", { mode: "fine" })]);
   expect(headers()[0]!.textContent, "an updated call gets its renderer back").toContain(
