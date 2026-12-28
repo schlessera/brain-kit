@@ -1,7 +1,7 @@
 /** Child-process transport replay. No fixture request reaches DNS or the network. */
 import { appendFileSync, readFileSync } from "node:fs";
 
-type Reply = { status?: number; body?: string; location?: string };
+type Reply = { status?: number; body?: string; location?: string; error?: string };
 const replay: { replies: Record<string, Reply>; privateHosts?: string[]; log: string } = JSON.parse(
   readFileSync(process.env.ROUTE_REPLAY!, "utf8"),
 );
@@ -34,6 +34,7 @@ globalThis.fetch = Object.assign(async (input: Parameters<typeof fetch>[0], init
   );
   const reply = replay.replies[url];
   if (!reply) throw new Error(`Unscripted offline route request: ${url}`);
+  if (reply.error) throw Object.assign(new TypeError("Offline failure"), { code: reply.error });
   return new Response(reply.body ?? "", {
     status: reply.status ?? 200,
     headers: reply.location ? { location: reply.location } : undefined,

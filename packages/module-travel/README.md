@@ -409,6 +409,14 @@ and minutes. A conflicting or unsupported unit leaves the fact null.
 `partial` signals a cap or incomplete coverage, including unreadable region
 pages, incomplete geography maps and unavailable subregions. An ambiguous
 run reports `status: "ambiguous"` even when capped. Check `partial` separately.
+
+With geocoding, a matching region is skipped when its page or travel guide is
+unavailable. One verified match left continues with its routes, several are
+`ambiguous`, both with `partial` set. If none is left, including a region chosen
+with `--region-id`, the result is `partial` with no regions or candidates.
+Without geocoding, an unavailable sole match stays in `regions` with no
+candidates. A region page or guide that was read but does not verify the centre
+is an error, even if another match was verified.
 The human output also marks incomplete region lists.
 See the [JSON contract](../../docs/integration-contract/cli.md).
 

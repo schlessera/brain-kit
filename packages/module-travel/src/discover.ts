@@ -213,8 +213,14 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
       }
       let page: ReturnType<typeof regionPage> | undefined;
       if (candidateBounds.length) {
-        page = regionPage(await get(entry.url), query.activity.slug);
-        const centre = page.guide && guideCentre(await get(page.guide), page.guide);
+        // An unavailable match is skipped as partial coverage and leaves
+        // verified matches usable. A page we did read must verify its centre.
+        const html = await optionalPage(entry.url);
+        if (html === null) continue;
+        page = regionPage(html, query.activity.slug);
+        const guide = page.guide && (await optionalPage(page.guide));
+        if (guide === null) continue;
+        const centre = page.guide && guide && guideCentre(guide, page.guide);
         if (!centre)
           throw new Error(
             "Cannot verify the Outdooractive region centre against the geocoded place.",
@@ -232,7 +238,9 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
     }
     if (regions.length !== 1) return finish();
     const url = regions[0]!.url;
-    const area = selected ?? regionPage(await get(url), query.activity.slug);
+    const html = selected ? undefined : await optionalPage(url);
+    if (html === null) return finish();
+    const area = selected ?? regionPage(html!, query.activity.slug);
     const seenRoutes = new Set<string>();
     async function collect(page: ReturnType<typeof regionPage>) {
       if (!page.routes.size && !page.subregions.size) partial = true;
