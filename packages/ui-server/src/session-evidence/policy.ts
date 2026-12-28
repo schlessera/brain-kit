@@ -22,3 +22,10 @@ export const DEFAULT_EVIDENCE_POLICY: EvidencePolicy = Object.freeze({
 /** The export file's format version, and the version of its exclusion rules. */
 export const EVIDENCE_FORMAT_VERSION = 1;
 export const EVIDENCE_EXCLUSIONS_VERSION = 1;
+
+/** Ledger rows, directory entries and rounding, charged for every stored export. */
+export const EXPORT_METADATA_BYTES: number = 64 * 1024;
+
+/** What one preparation reserves before it reads anything. */
+export const exportReservation = (policy: Pick<EvidencePolicy, "outputBytes">): number =>
+  policy.outputBytes + EXPORT_METADATA_BYTES;

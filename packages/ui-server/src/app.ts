@@ -1,7 +1,14 @@
 // First: SQLite loads once per process, with the library chosen here.
 import { sqliteLibraryRequest } from "./db/sqlite-bootstrap.js";
 import { probeSqlite } from "./db/evidence-activity.js";
-import { sqliteRequestLine, sqliteStartupLine } from "./session-evidence/capability.js";
+import { mayExport } from "./session-evidence/authorization.js";
+import {
+  sqliteRequestLine,
+  sqliteStartupLine,
+  sqliteStatus,
+} from "./session-evidence/capability.js";
+import { SessionExports } from "./session-evidence/exports.js";
+import { parseSessionExportSettings } from "./config/session-exports.js";
 import { createGoogleApprovalRoutes } from "./routes/google-approvals.js";
 import {
   googleBrainId,
@@ -992,7 +999,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     const dbLog = observability.logger("db");
     const db = createUiDb(config.dbPath, { log: dbLog });
     disposal.own("db", () => db.close());
-    const sqlite = probeSqlite(db);
+    const sqlite = probeSqlite(db),
+      sqliteCheckedAt = Date.now();
     const refusedLibrary = sqliteRequestLine(sqliteLibraryRequest);
     if (refusedLibrary) dbLog.emit({ severityText: "WARN", body: refusedLibrary });
     dbLog.emit({
@@ -2168,7 +2176,36 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         });
       }
     }
+    const exportLog = observability.logger("session-export");
+    const sessionExports = new SessionExports({
+      dbPath: config.dbPath,
+      settings: config.sessionExports ?? parseSessionExportSettings(undefined),
+      authorize: (requester) =>
+        mayExport(requester, {
+          principal: (id) => {
+            const current = resolvePrincipal(db, id);
+            return current && isUsablePrincipal(current, Date.now()) ? current : null;
+          },
+          retired: (sessionId) => host.catalog.chatRetired?.({ sessionId }) === true,
+          ownsHeldChat,
+          mayActOnSession: (sessionId, principalId) =>
+            mayActOnSession(host, sessionId, principalId),
+        }),
+      backend: async (sessionId) => {
+        // The turn that just ended may still be writing its transcript's last line.
+        await host.historySettled();
+        const stored = db
+          .query("SELECT backend_id AS backendId FROM sessions WHERE id = ?")
+          .get(sessionId) as { backendId: string | null } | null;
+        return registry.getBackendForSession(stored?.backendId ?? null);
+      },
+      sqlite: () => sqliteStatus(sqlite, sqliteCheckedAt),
+      settingsFiles: config.inbox?.pokeTokenFile ? [config.inbox.pokeTokenFile] : [],
+      log: (body) => exportLog.emit({ severityText: "WARN", body }),
+    });
+    disposal.own("session-exports", () => sessionExports.close());
     const host = new WsHost({
+      sessionExports,
       ...(webTools ? { webTools } : {}),
       safetyHistory,
       ownerSafetyReviews,
@@ -2326,13 +2363,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     });
     // Every unsettled hosted compute job is reattached before any turn can run (#3108).
     await computeHost.recover();
-    // A retired conversation's compute jobs are cancelled with it.
+    // A retired conversation's compute jobs are cancelled with it, and its exports are removed.
     const retireChat = catalog.retireChat?.bind(catalog);
     if (retireChat)
       catalog.retireChat = async (input, busy) => {
         const result = await retireChat(input, busy);
         if (result.status === "retired")
           for (const sessionId of result.identities.sessions) {
+            void sessionExports.discardSession(sessionId);
             void computeHost.cancelSession(sessionId).catch((error) =>
               brainLog.emit({
                 severityText: "WARN",

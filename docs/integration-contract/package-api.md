@@ -92,6 +92,27 @@ the request and is not evidence of what loaded. `createApp` logs the library
 its own database connection found. Migration 137 adds four Activity indexes and
 replaces `idx_activity_spans_run` with one that starts with the same column.
 
+## Stored session exports (additive, 0.47.0, #2777)
+
+The server prepares, stores and hands out evidence files under the
+[limits and refusals](../session-evidence.md#preparing-storing-and-fetching)
+its document states. `@schlessera/brain-ui-sdk/protocol` gains
+`SessionExportLimits`, `SessionExportState` (`preparing`, `ready`, `refused`,
+`cancelled` or `expired`; treat an unknown one as not fetchable) and
+`SessionExportStatus` (`{ id, sessionId, surface, state, createdAt, progress?,
+artifact?, outcome?, transfer? }`). `artifact` carries `bytes`, `sha256`,
+`filename`, `readyAt`, `expiresAt` and `coverage`. `SessionExportRefusalCode`
+gains `preparation-busy`, `transfer-busy`, `storage-full`, `store-unavailable`,
+`artifact-lost`, `expired`, `revoked`, `not-permitted` and `interrupted`;
+`SessionExportRefusal` gains `freesAt?`, and its `reason` also names why the
+store is unavailable.
+
+`BRAIN_UI_SESSION_EXPORT_LIMITS` is trusted host configuration, a JSON object
+whose keys the [hosting guide](../hosting/README.md#session-evidence-export)
+lists; `ServerConfig.sessionExports?` carries the parsed settings, and an
+absent one means the defaults. `<DB_PATH>.exports` is private, disposable
+server state with no format promise.
+
 <a id="deleting-a-pending-follow-up-additive-0470-6568"></a>
 
 ## Deleting a pending follow-up (additive, 0.47.0, #6568)

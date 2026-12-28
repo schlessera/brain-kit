@@ -104,7 +104,7 @@ gap was found. Otherwise it is `partial`, and the rest of the record says why:
 
 ## Limits
 
-An export runs under four limits, and exceeding one refuses the whole export.
+A preparation runs under four limits, and exceeding one refuses the whole export.
 Nothing is shortened to fit.
 
 | Limit | Default | Refusal |
@@ -122,6 +122,51 @@ transcript), `source-changed` (it changed while it was read; try again),
 These limits bound what the export keeps in memory by design: at most one
 transcript line, or one Activity value in 1 MiB pieces, at a time. They are not
 a promise about the process's resident memory.
+
+## Preparing, storing and fetching
+
+The server prepares the whole file, reads it back to check it, and only then
+offers it. What is offered never changes.
+
+- **One preparation at a time.** A second request is refused with
+  `preparation-busy` before anything is read. Nothing is queued.
+- **Storage.** Finished files and the one being prepared share 512 MiB in the
+  private directory `<DB_PATH>.exports`. A preparation first reserves the
+  largest file it may write (128 MiB and 64 KiB for bookkeeping), which leaves
+  room for **three** exports of that size, finished and preparing together. A
+  finished file then counts with the disk it really uses. The index of tool
+  calls a preparation needs is granted from the same 512 MiB while it runs.
+  Without room the request is refused with `artifact-capacity`; `freesAt` says
+  when the next stored export expires. An export that has not expired is never
+  removed to make room.
+- **Lifetime.** One hour from the end of the check. Fetching an export does not
+  extend it. A new request then gets `expired`.
+- **Fetches.** Two at a time, shared by every way of fetching; a third is
+  refused with `transfer-busy`. One that started before the export expired may
+  finish, within one hour of its start. `sent` means the server handed over
+  every byte. It does not show that the other side saved them. Any other end is
+  `incomplete`, with the bytes sent.
+- **Who.** Over HTTP, only the owner in person, for a chat of their own. An
+  agent can only export the session its bridge is bound to. This is checked at
+  the request, while preparing, before the file is offered and for every chunk
+  sent. When the right ends, so does the export.
+- **Deleting the chat** removes its exports.
+
+Every server process on one database shares the store and these limits.
+A process that dies leaves nothing behind that is offered: the next one marks
+its preparation `interrupted` and frees the disk. A process that is only slow
+or stopped keeps its work. A file that cannot be deleted stays counted and is
+tried again every minute. The store is disposable; with the server stopped, the
+directory can be deleted.
+
+Refusals here: `preparation-busy`, `artifact-capacity`, `transfer-busy`,
+`expired`, `cancelled`, `revoked`, `not-permitted`, `interrupted`,
+`storage-full` (the disk itself), `artifact-lost` (the stored file is gone or
+changed) and `store-unavailable`, whose `reason` is `closing`,
+`no-database-file`, `unsafe-directory`, `busy`, `damaged` or `io`.
+
+[Hosting](hosting/README.md#session-evidence-export) shows how to change the
+limits.
 
 ## The SQLite requirement
 

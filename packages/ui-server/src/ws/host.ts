@@ -1,3 +1,4 @@
+import type { SessionExports } from "../session-evidence/exports.js";
 import { StorageSettlementIndeterminate, withinStorageBudget } from "../db/settlement.js";
 import { DialogueJournal } from "./dialogue.js";
 import type { DialogueOwner } from "./dialogue-storage.js";
@@ -124,6 +125,8 @@ export interface WsHostOptions {
   safetyTrust?: import("../governance/effective-safety.js").LiveTrustRevision;
   /** @internal Concrete read-only host evidence reader. */
   safetyHistory?: import("../governance/safety-history.js").SafetyHistory;
+  /** Ends the exports of a principal that lost its authority. @internal Supplied by createApp (#2777). */
+  sessionExports?: Pick<SessionExports, "revoke">;
   /** @internal Live password-mode owner review capability; no model tool. */
   ownerSafetyReviews?: import("../governance/owner-safety-reviews.js").OwnerSafetyReviews;
   /** @internal Concrete user history service mounted by this host, not agent authority. */
@@ -533,6 +536,8 @@ export class WsHost {
   readonly dialogue: DialogueJournal;
   /** @internal Concrete read-only host evidence reader. */
   readonly safetyHistory?: import("../governance/safety-history.js").SafetyHistory;
+  /** @internal Host wiring (#2777). */
+  readonly sessionExports?: Pick<SessionExports, "revoke">;
   /** @internal Browser-only individual verdict service. */
   readonly ownerSafetyReviews?: import("../governance/owner-safety-reviews.js").OwnerSafetyReviews;
   private readonly historyReads = new Set<{
@@ -549,6 +554,7 @@ export class WsHost {
     this.originTrust = options.originTrust;
     this.networkRecipientRules = options.networkRecipientRules;
     this.safetyHistory = options.safetyHistory;
+    this.sessionExports = options.sessionExports;
     this.ownerSafetyReviews = options.ownerSafetyReviews;
     this.turnReverts = options.turnReverts;
     this.workerLock = options.workerLock ?? createKeyedLock();
@@ -1453,6 +1459,7 @@ export class WsHost {
     reason: string,
   ): void | Promise<void> {
     this.safetyHistory?.revoke(principalIds);
+    this.sessionExports?.revoke(principalIds);
     const revoked = new Set(principalIds);
     if (revoked.size === 0) return;
     const affectedRunning = this.coordinator.revokePrincipals(revoked);

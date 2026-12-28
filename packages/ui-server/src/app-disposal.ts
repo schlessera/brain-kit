@@ -20,6 +20,8 @@ const APP_DISPOSAL_ORDER = [
   "storage-removal",
   "storage-maintenance",
   "inbox",
+  // An export download is an open response; it ends before the drain waits for it.
+  "session-exports",
   "requests",
   "host",
   "dialogue",

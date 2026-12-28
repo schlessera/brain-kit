@@ -1,7 +1,5 @@
 import { EVIDENCE_CHUNK_BYTES } from "@schlessera/brain-ui-sdk/server";
-import { INLINE_BYTES, VALUE_CHUNK_BYTES } from "../db/evidence-activity.js";
-import { PiBranchIndex } from "./pi-index.js";
-import type { EvidencePolicy } from "./policy.js";
+import { INLINE_BYTES } from "../db/evidence-activity.js";
 import { WRITE_BUFFER_BYTES } from "./writer.js";
 
 /**

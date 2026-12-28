@@ -530,10 +530,13 @@ export "." (./src/index.ts)
   type SessionDraftLimits
   type SessionExportCoverage
   type SessionExportGap
+  type SessionExportLimits
   type SessionExportOmission
   type SessionExportRefusal
   type SessionExportRefusalCode
   type SessionExportSqlite
+  type SessionExportState
+  type SessionExportStatus
   type SessionHistoryMessage
   type SessionNetworkGrantsResponse
   type SessionRecovery
@@ -1625,10 +1628,13 @@ export "./client" (./src/client/index.ts)
   type SessionDraftLimits
   type SessionExportCoverage
   type SessionExportGap
+  type SessionExportLimits
   type SessionExportOmission
   type SessionExportRefusal
   type SessionExportRefusalCode
   type SessionExportSqlite
+  type SessionExportState
+  type SessionExportStatus
   type SessionHistoryMessage
   type SessionNetworkGrantsResponse
   type SessionRecovery
@@ -2672,10 +2678,13 @@ export "./protocol" (./src/protocol.ts)
   type SessionDraftLimits
   type SessionExportCoverage
   type SessionExportGap
+  type SessionExportLimits
   type SessionExportOmission
   type SessionExportRefusal
   type SessionExportRefusalCode
   type SessionExportSqlite
+  type SessionExportState
+  type SessionExportStatus
   type SessionHistoryMessage
   type SessionNetworkGrantsResponse
   type SessionRecovery
@@ -4132,10 +4141,13 @@ export "./server" (./src/server/index.ts)
   type SessionDraftLimits
   type SessionExportCoverage
   type SessionExportGap
+  type SessionExportLimits
   type SessionExportOmission
   type SessionExportRefusal
   type SessionExportRefusalCode
   type SessionExportSqlite
+  type SessionExportState
+  type SessionExportStatus
   type SessionHistoryMessage
   type SessionHistoryRemovalOutcome
   type SessionHistoryRemovalRequest
@@ -21443,6 +21455,16 @@ signatures (every public export and the types it is made of)
     }
   SessionExportGap (packages/ui-sdk/src/session-export.ts)
     export type SessionExportGap = "record-unsupported" | "broken-parent" | "activity-pruned";
+  SessionExportLimits (packages/ui-sdk/src/session-export.ts)
+    export interface SessionExportLimits {
+        readonly outputBytes: number;
+        readonly sourceBytes: number;
+        readonly recordBytes: number;
+        readonly ttlSeconds: number;
+        readonly transfers: number;
+        readonly effectiveMaxSizeAllowances: number;
+        readonly sqlite: SessionExportSqlite;
+    }
   SessionExportOmission (packages/ui-sdk/src/session-export.ts)
     export type SessionExportOmission = "reasoning" | "credential-field" | "config-path" | "unverifiable-call" | "attachment" | "runtime-config" | "unsupported" | "principal";
   SessionExportRefusal (packages/ui-sdk/src/session-export.ts)
@@ -21453,21 +21475,51 @@ signatures (every public export and the types it is made of)
         readonly observedBytes?: number;
         readonly source?: "transcript" | "activity";
         readonly column?: string;
-        readonly reason?: "sqlite-version" | "probe-mismatch" | "probe-error";
+        readonly reason?: "sqlite-version" | "probe-mismatch" | "probe-error" | "closing" | "no-database-file" | "unsafe-directory" | "busy" | "damaged" | "io";
         readonly sqlite?: {
             readonly version: string | null;
             readonly sourceId: string | null;
         };
         readonly required?: string;
+        readonly freesAt?: string;
     }
   SessionExportRefusalCode (packages/ui-sdk/src/session-export.ts)
-    export type SessionExportRefusalCode = "source-unsupported" | "source-changed" | "source-too-large" | "record-too-large" | "output-too-large" | "artifact-capacity" | "activity-size-unenforceable" | "activity-snapshot-unavailable" | "activity-changed" | "cancelled" | "preparation-failed";
+    export type SessionExportRefusalCode = "source-unsupported" | "source-changed" | "source-too-large" | "record-too-large" | "output-too-large" | "artifact-capacity" | "activity-size-unenforceable" | "activity-snapshot-unavailable" | "activity-changed" | "cancelled" | "revoked" | "not-permitted" | "interrupted" | "preparation-failed" | "preparation-busy" | "transfer-busy" | "storage-full" | "store-unavailable" | "artifact-lost" | "expired";
   SessionExportSqlite (packages/ui-sdk/src/session-export.ts)
     export interface SessionExportSqlite {
         readonly version: string | null;
         readonly sourceId: string | null;
         readonly octetLength: "supported" | "unsupported" | "unknown";
         readonly checkedAt: string;
+    }
+  SessionExportState (packages/ui-sdk/src/session-export.ts)
+    export type SessionExportState = "preparing" | "ready" | "refused" | "cancelled" | "expired";
+  SessionExportStatus (packages/ui-sdk/src/session-export.ts)
+    export interface SessionExportStatus {
+        readonly id: string;
+        readonly sessionId: string;
+        readonly surface: "api" | "bridge";
+        readonly state: SessionExportState;
+        readonly createdAt: string;
+        readonly progress?: {
+            readonly inspectedBytes: number;
+            readonly limitBytes: number;
+        };
+        readonly artifact?: {
+            readonly bytes: number;
+            readonly sha256: string;
+            readonly filename: string;
+            readonly readyAt: string;
+            readonly expiresAt: string;
+            readonly coverage: SessionExportCoverage;
+        };
+        readonly outcome?: SessionExportRefusal;
+        readonly transfer?: {
+            readonly state: "active" | "sent" | "incomplete";
+            readonly bytesSent: number;
+            readonly startedAt: string;
+            readonly endedAt?: string;
+        };
     }
   SessionHistoryMessage (packages/ui-sdk/src/protocol.ts)
     export interface SessionHistoryMessage {

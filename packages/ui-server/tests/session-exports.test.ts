@@ -1,0 +1,726 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import type { SessionExportRefusalCode } from "@schlessera/brain-ui-sdk/protocol";
+import { until } from "../../../tests/helpers/until";
+import { ExportLedger } from "../src/db/export-ledger.js";
+import { mayExport, type ExportAuthority } from "../src/session-evidence/authorization.js";
+import type { SessionExports } from "../src/session-evidence/exports.js";
+import { prepareEvidence } from "../src/session-evidence/prepare.js";
+import { EXPORT_METADATA_BYTES } from "../src/session-evidence/policy.js";
+import { parseSessionExportSettings } from "../src/config/session-exports.js";
+import type { Principal } from "../src/db/principals.js";
+import { claudeLine, EVIDENCE_SESSION, lines } from "./helpers/evidence-fixture.js";
+import {
+  admitted,
+  ExportsHost,
+  MIB,
+  opened,
+  refusedCode,
+  RESERVED,
+  SETTINGS,
+  TELEMACHUS,
+} from "./helpers/exports-fixture.js";
+
+const PENELOPE = { ...TELEMACHUS, principalId: "penelope" };
+const GUESSED = "0".repeat(32);
+let host: ExportsHost;
+beforeEach(() => {
+  host = new ExportsHost();
+});
+afterEach(() => host.close());
+
+const used = (service: SessionExports) =>
+  (service as unknown as { ledger: ExportLedger }).ledger.usedBytes();
+const read = async (stream: ReadableStream<Uint8Array>) => new Response(stream).text();
+
+describe("one preparation at a time", () => {
+  test("a second request is refused before it reads, reserves or creates anything", async () => {
+    const service = host.service();
+    host.source.hold();
+    const first = admitted(service.start(TELEMACHUS));
+    expect(first.state).toBe("preparing");
+    // Both surfaces share the slot.
+    const second = service.start({ ...PENELOPE, surface: "bridge" });
+    expect(second).toEqual({ refused: { code: "preparation-busy", retry: true } });
+    await Bun.sleep(0);
+    expect(host.source.opened).toBeLessThanOrEqual(1);
+    expect(host.files().every((name) => name.startsWith(first.id))).toBe(true);
+    expect(used(service)).toBe(RESERVED);
+    host.source.release();
+    expect((await host.settled(service, first.id)).state).toBe("ready");
+    expect(host.source.opened).toBe(1);
+    expect((await host.finish(service, PENELOPE)).state).toBe("ready");
+  });
+
+  test("a cancelled preparation keeps the slot until it has really stopped", async () => {
+    const service = host.service();
+    host.source.hold();
+    const { id } = admitted(service.start(TELEMACHUS));
+    const stopped = service.cancel(TELEMACHUS, id);
+    expect(service.status(TELEMACHUS, id)!.state).toBe("cancelled");
+    expect(refusedCode(service.start(TELEMACHUS))).toBe("preparation-busy");
+    await stopped;
+    host.source.release();
+    expect((await host.finish(service)).state).toBe("ready");
+  });
+
+  test("a second server process on the same database shares the slot", async () => {
+    const one = host.service(),
+      two = host.service();
+    host.source.hold();
+    const first = admitted(one.start(TELEMACHUS));
+    expect(refusedCode(two.start(PENELOPE))).toBe("preparation-busy");
+    host.source.release();
+    await host.settled(one, first.id);
+    expect((await host.finish(two, PENELOPE)).state).toBe("ready");
+  });
+
+  const ENDINGS: readonly [
+    string,
+    (service: SessionExports, id: string) => unknown,
+    { state: string; code: string },
+  ][] = [
+    [
+      "is cancelled",
+      (service, id) => service.cancel(TELEMACHUS, id),
+      { state: "cancelled", code: "cancelled" },
+    ],
+    [
+      "loses its caller",
+      (service) => service.revoke(["telemachus"]),
+      { state: "refused", code: "revoked" },
+    ],
+    [
+      "belongs to a deleted chat",
+      (service) => service.discardSession(EVIDENCE_SESSION),
+      { state: "cancelled", code: "cancelled" },
+    ],
+    [
+      "finds its caller's rights gone when it checks",
+      () => {
+        host.refused.add("telemachus");
+        host.source.release();
+      },
+      { state: "refused", code: "revoked" },
+    ],
+  ];
+  for (const [ending, act, outcome] of ENDINGS)
+    test(`the slot, the disk and the files are free after a preparation ${ending}`, async () => {
+      const service = host.service();
+      host.source.hold();
+      const { id } = admitted(service.start(TELEMACHUS));
+      await Bun.sleep(5);
+      expect(host.source.opened).toBe(1);
+      expect(host.files()).toEqual([`${id}.part`]);
+      await act(service, id);
+      const status = await host.settled(service, id, PENELOPE);
+      expect({ state: status.state, code: status.outcome?.code }).toEqual(outcome as never);
+      expect(status.artifact).toBeUndefined();
+      expect(host.files()).toEqual([]);
+      expect(used(service)).toBe(0);
+      host.source.release();
+      expect((await host.finish(service, PENELOPE)).state).toBe("ready");
+    });
+
+  const REFUSALS: readonly [string, () => SessionExports, SessionExportRefusalCode][] = [
+    [
+      "source",
+      () => {
+        host.source.text = `${"x".repeat(300 * 1024)}\n`;
+        return host.service();
+      },
+      "record-too-large",
+    ],
+    [
+      "output",
+      () => {
+        host.source.text = lines(
+          Array.from({ length: 8 }, (_, at) =>
+            claudeLine("user", `u${at}`, null, at, "oar".repeat(50 * 1024)),
+          ),
+        );
+        return host.service();
+      },
+      "output-too-large",
+    ],
+    [
+      "backend",
+      () => host.service({}, { backend: async () => ({ id: "none" }) }),
+      "source-unsupported",
+    ],
+    [
+      "unexpected",
+      () =>
+        host.service(
+          {},
+          {
+            backend: async () => {
+              throw new Error("the registry is gone");
+            },
+          },
+        ),
+      "preparation-failed",
+    ],
+  ];
+  for (const [name, setup, code] of REFUSALS)
+    test(`the slot, the disk and the files are free after a ${name} refusal`, async () => {
+      const service = setup();
+      const status = await host.finish(service);
+      expect([status.state, status.outcome?.code]).toEqual(["refused", code]);
+      expect(host.files()).toEqual([]);
+      expect(used(service)).toBe(0);
+      expect(refusedCode(service.start(TELEMACHUS))).toBeUndefined();
+    });
+
+  test("a file that does not validate is never published", async () => {
+    const service = host.service(
+      {},
+      {
+        prepare: async ({ sink }) => {
+          sink.write(new TextEncoder().encode("not evidence\n"));
+          return { bytes: 13, records: 0 } as never;
+        },
+      },
+    );
+    const status = await host.finish(service);
+    expect([status.state, status.outcome?.code]).toEqual(["refused", "preparation-failed"]);
+    expect(host.files()).toEqual([]);
+  });
+});
+
+describe("the disk pool", () => {
+  test("a finished export holds what its file uses, not what was reserved", async () => {
+    const service = host.service();
+    const { id, artifact } = await host.finish(service);
+    const file = join(host.store, `${id}.jsonl`);
+    expect(statSync(file).size).toBe(artifact!.bytes);
+    expect(new Bun.CryptoHasher("sha256").update(readFileSync(file)).digest("hex")).toBe(
+      artifact!.sha256,
+    );
+    expect(artifact!.filename).toBe(`session-11111111-${artifact!.sha256.slice(0, 8)}.jsonl`);
+    expect(used(service)).toBe(statSync(file).blocks * 512 + EXPORT_METADATA_BYTES);
+    expect(used(service)).toBeLessThan(RESERVED);
+    // Private to the server's own account.
+    expect(statSync(host.store).mode & 0o777).toBe(0o700);
+    for (const name of readdirSync(host.store))
+      expect([name, statSync(join(host.store, name)).mode & 0o077]).toEqual([name, 0]);
+  });
+
+  for (const outputBytes of [MIB, 2 * MIB])
+    test(`admits at the exact boundary and refuses one byte below it, with a ${outputBytes / MIB} MiB output cap`, async () => {
+      const policy = { ...SETTINGS.policy, outputBytes };
+      const first = host.service({ policy });
+      await host.finish(first);
+      const exact = used(first) + outputBytes + EXPORT_METADATA_BYTES;
+      const opened = host.source.opened;
+      expect(host.service({ policy, poolBytes: exact - 1 }).start(TELEMACHUS)).toMatchObject({
+        refused: { code: "artifact-capacity", limitBytes: exact - 1, observedBytes: used(first) },
+      });
+      expect(host.source.opened).toBe(opened);
+      // Exactly enough to be admitted. The lookup has no call to record, but its cursor needs a page.
+      const { id } = admitted(host.service({ policy, poolBytes: exact }).start(TELEMACHUS));
+      expect((await host.settled(first, id)).outcome?.code).toBe("artifact-capacity");
+      expect(host.files()).toHaveLength(1);
+    });
+
+  test("expired exports make room before a refusal; unexpired ones never do", async () => {
+    const service = host.service();
+    const first = await host.finish(service);
+    const tight = host.service({ poolBytes: used(service) + RESERVED - 1 });
+    expect(tight.start(TELEMACHUS)).toMatchObject({
+      refused: { code: "artifact-capacity", retry: true, freesAt: first.artifact!.expiresAt },
+    });
+    expect(service.status(TELEMACHUS, first.id)!.state).toBe("ready");
+    expect(host.files()).toEqual([`${first.id}.jsonl`]);
+    host.clock.advance(SETTINGS.ttlMs - 1);
+    expect(refusedCode(tight.start(TELEMACHUS))).toBe("artifact-capacity");
+    host.clock.advance(1);
+    const next = admitted(tight.start(TELEMACHUS));
+    expect(host.files()).not.toContain(`${first.id}.jsonl`);
+    expect(service.status(TELEMACHUS, first.id)!.state).toBe("expired");
+    await host.settled(service, next.id);
+  });
+
+  test("a file that cannot be removed stays counted, and is retried", async () => {
+    const service = host.service();
+    const { id } = await host.finish(service);
+    const held = used(service),
+      file = join(host.store, `${id}.jsonl`);
+    // A directory in the file's place: unlink fails, whoever runs the test.
+    rmSync(file);
+    mkdirSync(file);
+    await service.cancel(TELEMACHUS, id);
+    expect(service.status(TELEMACHUS, id)!.state).toBe("cancelled");
+    expect(used(service)).toBe(held);
+    expect(refusedCode(host.service({ poolBytes: held + RESERVED - 1 }).start(TELEMACHUS))).toBe(
+      "artifact-capacity",
+    );
+    rmSync(file, { recursive: true });
+    host.clock.advance(60_000);
+    expect(used(service)).toBe(0);
+  });
+
+  test("a file no export accounts for is removed, or counted while it cannot be", async () => {
+    const service = host.service();
+    await host.finish(service);
+    const before = used(service);
+    const stray = join(host.store, `${"ab".repeat(16)}.part`),
+      foreign = join(host.store, "a-note-by-mentor.txt");
+    writeFileSync(stray, new Uint8Array(3 * MIB));
+    writeFileSync(foreign, "not ours to delete");
+    expect(used(service)).toBeGreaterThanOrEqual(before + 3 * MIB);
+    host.clock.advance(60_000);
+    expect(existsSync(stray)).toBe(false);
+    // One that cannot be removed takes its room from the next export.
+    mkdirSync(stray);
+    writeFileSync(join(stray, "anchor"), "");
+    expect(
+      host.service({ poolBytes: used(service) + RESERVED - 1 }).start(TELEMACHUS),
+    ).toMatchObject({
+      refused: { code: "artifact-capacity", observedBytes: used(service) },
+    });
+    expect(existsSync(foreign)).toBe(true);
+  });
+
+  test("the lookup's disk is granted from the same pool", async () => {
+    const service = host.service();
+    host.source.text = lines([
+      claudeLine("assistant", "a1", null, 1, [
+        { type: "tool_use", id: "t1", name: "Read", input: { file_path: "/srv/ithaca/fleet.md" } },
+      ]),
+    ]);
+    let during = 0;
+    const watched = host.service(
+      {},
+      {
+        prepare: (job) =>
+          prepareEvidence(job, { onCheckpoint: () => (during = Math.max(during, used(service))) }),
+      },
+    );
+    expect((await host.finish(watched)).state).toBe("ready");
+    expect(during).toBe(RESERVED + MIB);
+    expect(used(service)).toBeLessThan(RESERVED);
+  });
+});
+
+describe("interruption and restart", () => {
+  const ledgerOf = (instance: string) =>
+    new ExportLedger(
+      host.store,
+      instance.repeat(32),
+      () => true,
+      () => host.clock.now(),
+    );
+  const input = {
+    sessionId: EVIDENCE_SESSION,
+    surface: "api",
+    principalId: "telemachus",
+    reservation: RESERVED,
+    poolBytes: SETTINGS.poolBytes,
+    ttlMs: SETTINGS.ttlMs,
+    sourceLimit: 1,
+  } as const;
+
+  for (const [step, kinds] of [
+    ["while the file is written", ["part", "work"]],
+    ["after the publishing commit", ["part"]],
+    ["after the rename", ["jsonl"]],
+  ] as const)
+    test(`a crash ${step} leaves nothing ready`, async () => {
+      const dead = ledgerOf("d"),
+        id = "e".repeat(32);
+      dead.admit({ ...input, id });
+      if (step !== "while the file is written")
+        dead.publishing(id, 1, { bytes: 5, sha256: "f".repeat(64) });
+      for (const kind of kinds) writeFileSync(dead.path(id, kind), "ship\n");
+      dead.close();
+      const service = host.service();
+      expect(service.status(TELEMACHUS, id)).toMatchObject({
+        state: "refused",
+        outcome: { code: "interrupted", retry: true },
+      });
+      expect(host.files()).toEqual([]);
+      expect(used(service)).toBe(0);
+      expect(refusedCode(await service.open(TELEMACHUS, id))).toBe("interrupted");
+    });
+
+  test("a finished export survives a restart with its lifetime unchanged", async () => {
+    const first = host.service();
+    const ready = await host.finish(first);
+    await first.close();
+    host.clock.advance(SETTINGS.ttlMs - 1);
+    const next = host.service();
+    expect(next.status(TELEMACHUS, ready.id)).toEqual(ready);
+    await read((await opened(next.open(TELEMACHUS, ready.id))).stream);
+    host.clock.advance(1);
+    expect(next.status(TELEMACHUS, ready.id)!.state).toBe("expired");
+  });
+
+  test("a stopped process keeps its export; only its death gives it up", async () => {
+    const child = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "helpers/exports-owner-child.ts"), host.host.dbPath],
+      { stdout: "pipe", stderr: "inherit" },
+    );
+    try {
+      const reader = child.stdout.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe("holding\n");
+      child.kill("SIGSTOP");
+      const service = host.service();
+      // However long it is stopped: a clock never decides that an owner is dead.
+      host.clock.advance(7 * 24 * 60 * 60 * 1_000);
+      expect(refusedCode(service.start(TELEMACHUS))).toBe("preparation-busy");
+      expect(used(service)).toBe(RESERVED);
+      child.kill("SIGKILL");
+      await child.exited;
+      expect((await host.finish(service)).state).toBe("ready");
+      expect(host.files()).toHaveLength(1);
+    } finally {
+      child.kill("SIGKILL");
+      await child.exited;
+    }
+  });
+
+  test("an owner whose row was taken over cannot publish", async () => {
+    const service = host.service();
+    host.source.hold();
+    const { id } = admitted(service.start(TELEMACHUS));
+    await Bun.sleep(5);
+    // What another process does once it has seen this one's lock free.
+    const other = ledgerOf("b");
+    other.end(id, "refused", { code: "interrupted", retry: true });
+    other.close();
+    host.source.release();
+    // The old owner cleans up after itself when it notices.
+    await until(() => host.files().length === 0 && used(service) === 0, "the old owner to stop");
+    const status = service.status(TELEMACHUS, id)!;
+    expect([status.state, status.outcome?.code]).toEqual(["refused", "interrupted"]);
+  });
+
+  test("a damaged ledger is replaced once no live process trusts it", async () => {
+    const first = host.service();
+    await host.finish(first);
+    await first.close();
+    for (const suffix of ["-wal", "-shm"])
+      rmSync(join(host.store, `ledger.sqlite${suffix}`), { force: true });
+    writeFileSync(join(host.store, "ledger.sqlite"), "the sirens wrote this".repeat(400));
+    const service = host.service();
+    expect(host.files()).toEqual([]);
+    expect((await host.finish(service)).state).toBe("ready");
+  });
+
+  test("shutdown ends a preparation and its downloads, and says so", async () => {
+    const service = host.service();
+    const ready = await host.finish(service);
+    const transfer = await opened(service.open(TELEMACHUS, ready.id));
+    host.source.hold();
+    const running = admitted(service.start(TELEMACHUS));
+    await Bun.sleep(5);
+    await service.close();
+    await expect(read(transfer.stream)).rejects.toThrow("interrupted");
+    expect(refusedCode(service.start(TELEMACHUS))).toBe("store-unavailable");
+    const next = host.service();
+    expect(next.status(TELEMACHUS, running.id)!.outcome?.code).toBe("interrupted");
+    expect(next.status(TELEMACHUS, ready.id)!.transfer?.state).toBe("incomplete");
+    expect(readdirSync(host.store).filter((name) => name.endsWith(".owner"))).toEqual([]);
+  });
+
+  test("a store that is not a private directory refuses, and an open one is closed", async () => {
+    const elsewhere = join(host.host.directory, "elsewhere");
+    mkdirSync(elsewhere);
+    symlinkSync(elsewhere, host.store);
+    const service = host.service();
+    expect(service.start(TELEMACHUS)).toEqual({
+      refused: { code: "store-unavailable", retry: true, reason: "unsafe-directory" },
+    });
+    expect(readdirSync(elsewhere)).toEqual([]);
+    rmSync(host.store);
+    mkdirSync(host.store);
+    chmodSync(host.store, 0o755);
+    expect((await host.finish(service)).state).toBe("ready");
+    expect(statSync(host.store).mode & 0o777).toBe(0o700);
+  });
+
+  test("a database that is not a file has no store", () => {
+    expect(host.service({}, { dbPath: ":memory:" }).start(TELEMACHUS)).toEqual({
+      refused: { code: "store-unavailable", retry: false, reason: "no-database-file" },
+    });
+  });
+});
+
+describe("downloads", () => {
+  test("sends the validated file and says that it did", async () => {
+    const service = host.service();
+    const { id, artifact } = await host.finish(service);
+    const transfer = await opened(service.open(TELEMACHUS, id));
+    expect(service.status(TELEMACHUS, id)!.transfer).toMatchObject({ state: "active" });
+    const text = await read(transfer.stream);
+    expect(text).toBe(readFileSync(join(host.store, `${id}.jsonl`), "utf8"));
+    expect(service.status(TELEMACHUS, id)!.transfer).toMatchObject({
+      state: "sent",
+      bytesSent: artifact!.bytes,
+    });
+  });
+
+  test("a third at once is refused, and two of one export take two slots", async () => {
+    const service = host.service();
+    const { id } = await host.finish(service);
+    const first = await opened(service.open(TELEMACHUS, id));
+    await opened(service.open(PENELOPE, id));
+    expect(await service.open(TELEMACHUS, id)).toEqual({
+      refused: { code: "transfer-busy", retry: true },
+    });
+    // Another process on this store has no slots of its own.
+    expect(refusedCode(await host.service().open(TELEMACHUS, id))).toBe("transfer-busy");
+    await first.stream.cancel();
+    await read((await opened(service.open(TELEMACHUS, id))).stream);
+  });
+
+  test("access ends at expiry, and does not move it", async () => {
+    const service = host.service();
+    const { id, artifact } = await host.finish(service);
+    host.clock.advance(SETTINGS.ttlMs - 1);
+    const before = await opened(service.open(TELEMACHUS, id));
+    host.clock.advance(1);
+    for (const _ of ["at", "after"]) {
+      expect(await service.open(TELEMACHUS, id)).toEqual({
+        refused: { code: "expired", retry: false },
+      });
+      host.clock.advance(1);
+    }
+    expect(service.status(TELEMACHUS, id)).toMatchObject({
+      state: "expired",
+      artifact: { expiresAt: artifact!.expiresAt },
+    });
+    // The download admitted in time still finishes; its file goes afterwards.
+    expect(used(service)).toBeGreaterThan(0);
+    expect(host.files()).toEqual([`${id}.jsonl`]);
+    expect((await read(before.stream)).length).toBe(artifact!.bytes);
+    expect(host.files()).toEqual([]);
+    expect(used(service)).toBe(0);
+  });
+
+  test("the deadline ends a download as incomplete", async () => {
+    const service = host.service({ transferMs: 10_000 });
+    host.source.text = lines(
+      Array.from({ length: 4 }, (_, at) =>
+        claudeLine("user", `u${at}`, null, at, "oar".repeat(20 * 1024)),
+      ),
+    );
+    const { id } = await host.finish(service);
+    const { stream } = await opened(service.open(TELEMACHUS, id));
+    const reader = stream.getReader();
+    expect((await reader.read()).value).toHaveLength(64 * 1024);
+    host.clock.advance(9_999);
+    expect((await reader.read()).value).toHaveLength(64 * 1024);
+    host.clock.advance(1);
+    await expect(reader.read()).rejects.toThrow("deadline");
+    await Bun.sleep(5);
+    expect(service.status(TELEMACHUS, id)).toMatchObject({
+      state: "ready",
+      transfer: { state: "incomplete", bytesSent: 128 * 1024 },
+    });
+    await opened(service.open(TELEMACHUS, id));
+    await opened(service.open(TELEMACHUS, id));
+  });
+
+  const STOPS: readonly [
+    string,
+    (service: SessionExports, id: string, abort: AbortController) => unknown,
+  ][] = [
+    ["a disconnect", (_service, _id, abort) => abort.abort()],
+    ["a discard", (service, id) => service.cancel(PENELOPE, id)],
+    ["a revocation", (service) => service.revoke(["telemachus"])],
+    ["rights that ended", () => void host.refused.add("telemachus")],
+  ];
+  for (const [name, act] of STOPS)
+    test(`${name} stops a download and frees its slot and file handle`, async () => {
+      const service = host.service({ transfers: 1 });
+      const { id } = await host.finish(service);
+      const abort = new AbortController();
+      const { stream } = await opened(service.open(TELEMACHUS, id, abort.signal));
+      const handles = () =>
+        readdirSync("/proc/self/fd").filter((fd) => {
+          try {
+            return readlinkSync(`/proc/self/fd/${fd}`).includes(id);
+          } catch {
+            return false;
+          }
+        }).length;
+      if (process.platform === "linux") expect(handles()).toBe(1);
+      await act(service, id, abort);
+      await expect(read(stream)).rejects.toThrow();
+      await Bun.sleep(10);
+      expect(service.status(PENELOPE, id)!.transfer).toMatchObject({
+        state: "incomplete",
+        bytesSent: 0,
+      });
+      if (process.platform === "linux") expect(handles()).toBe(0);
+      if (name !== "a discard") await opened(service.open(PENELOPE, id));
+      else expect(host.files()).toEqual([]);
+    });
+
+  test("a stored file that changed is never sent whole", async () => {
+    const service = host.service();
+    const { id } = await host.finish(service);
+    const file = join(host.store, `${id}.jsonl`);
+    const changed = readFileSync(file);
+    changed[changed.length - 10]! ^= 1;
+    writeFileSync(file, changed);
+    const { stream } = await opened(service.open(TELEMACHUS, id));
+    await expect(read(stream)).rejects.toThrow("artifact-lost");
+    await Bun.sleep(10);
+    expect(service.status(TELEMACHUS, id)!.outcome?.code).toBe("artifact-lost");
+    expect(host.files()).toEqual([]);
+    const next = await host.finish(service);
+    truncateSync(join(host.store, `${next.id}.jsonl`), 5);
+    expect(refusedCode(await service.open(TELEMACHUS, next.id))).toBe("artifact-lost");
+  });
+
+  test("a client that stops reading over HTTP holds one bounded chunk, and leaving frees the slot", async () => {
+    const service = host.service({
+      transfers: 1,
+      policy: { ...SETTINGS.policy, outputBytes: 12 * MIB, sourceBytes: 16 * MIB },
+      poolBytes: 64 * MIB,
+    });
+    host.source.text = lines(
+      Array.from({ length: 60 }, (_, at) =>
+        claudeLine("user", `u${at}`, null, at, "oar".repeat(60 * 1024)),
+      ),
+    );
+    const { id, artifact } = await host.finish(service);
+    expect(artifact!.bytes).toBeGreaterThan(10 * MIB);
+    using server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: async (request) =>
+        new Response((await opened(service.open(TELEMACHUS, id, request.signal))).stream),
+    });
+    let data = 0;
+    const socket = await Bun.connect({
+      hostname: "127.0.0.1",
+      port: server.port!,
+      socket: {
+        open: (socket) => void socket.write("GET / HTTP/1.1\r\nHost: ithaca\r\n\r\n"),
+        data(socket) {
+          data++;
+          socket.pause();
+        },
+      },
+    });
+    await until(() => data > 0, "the first bytes");
+    await Bun.sleep(100);
+    expect(service.status(TELEMACHUS, id)!.transfer?.state).toBe("active");
+    socket.terminate();
+    await until(
+      () => service.status(TELEMACHUS, id)!.transfer?.state === "incomplete",
+      "the disconnect",
+    );
+    expect(service.status(TELEMACHUS, id)!.transfer!.bytesSent).toBeLessThan(artifact!.bytes);
+    expect((await (await fetch(server.url)).arrayBuffer()).byteLength).toBe(artifact!.bytes);
+  });
+});
+
+describe("who may export", () => {
+  test("another session, a guessed id and a stranger get the answer for no export", async () => {
+    const service = host.service();
+    const { id } = await host.finish(service);
+    for (const [requester, candidate] of [
+      [{ ...TELEMACHUS, sessionId: "33333333-3333-4333-8333-333333333333" }, id],
+      [TELEMACHUS, GUESSED],
+      [TELEMACHUS, "../ledger"],
+    ] as const) {
+      expect(service.status(requester, candidate)).toBeNull();
+      expect(await service.open(requester, candidate)).toBeNull();
+      expect(await service.cancel(requester, candidate)).toBeNull();
+    }
+    host.refused.add("melanthius");
+    const stranger = { ...TELEMACHUS, principalId: "melanthius" };
+    expect(refusedCode(service.start(stranger))).toBe("not-permitted");
+    expect(service.status(stranger, id)).toBeNull();
+    expect(await service.open(stranger, id)).toBeNull();
+    expect(service.status(TELEMACHUS, id)!.state).toBe("ready");
+  });
+
+  test("HTTP admits the owner in person; the bridge, whoever its session is bound to", () => {
+    const people: Record<string, Partial<Principal>> = {
+      owner: { kind: "owner", authMethod: "passkey" },
+      ambient: { kind: "ambient", authMethod: "ambient" },
+      agent: { kind: "agent", authMethod: "delegated" },
+      delegatedOwner: { kind: "owner", authMethod: "delegated" },
+      system: { kind: "system", authMethod: "ambient" },
+    };
+    const authority: ExportAuthority = {
+      principal: (id) => (people[id] as Principal | undefined) ?? null,
+      retired: (sessionId) => sessionId === "retired",
+      ownsHeldChat: (sessionId) => sessionId !== "unknown",
+      mayActOnSession: (sessionId) => sessionId !== "unknown",
+    };
+    const allowed = (surface: "api" | "bridge", sessionId: string) =>
+      [...Object.keys(people), "revoked"].filter((principalId) =>
+        mayExport({ surface, principalId, sessionId }, authority),
+      );
+    expect(allowed("api", "held")).toEqual(["owner", "ambient"]);
+    expect(allowed("bridge", "held")).toEqual(Object.keys(people));
+    for (const sessionId of ["retired", "unknown"])
+      expect([allowed("api", sessionId), allowed("bridge", sessionId)]).toEqual([[], []]);
+  });
+});
+
+describe("the host's limits", () => {
+  test("defaults, and what they really hold", () => {
+    const settings = parseSessionExportSettings(undefined);
+    expect(settings).toEqual({
+      policy: {
+        outputBytes: 128 * MIB,
+        sourceBytes: 256 * MIB,
+        recordBytes: 16 * MIB,
+        indexEntries: 200_000,
+      },
+      poolBytes: 512 * MIB,
+      ttlMs: 3_600_000,
+      transfers: 2,
+      transferMs: 3_600_000,
+    });
+    expect(host.service(settings).limits()).toMatchObject({
+      effectiveMaxSizeAllowances: 3,
+      ttlSeconds: 3_600,
+      transfers: 2,
+    });
+  });
+
+  for (const [value, problem] of [
+    ["{", "must be a JSON object"],
+    ["[]", "the value"],
+    ['{"pool":1}', "pool"],
+    ['{"ttlSeconds":0}', "ttlSeconds"],
+    ['{"transfers":1.5}', "transfers"],
+    ['{"outputBytes":"128"}', "outputBytes"],
+    ['{"poolBytes":134217728}', "poolBytes: must hold one export"],
+  ] as const)
+    test(`refuses ${value}`, () => {
+      expect(() => parseSessionExportSettings(value)).toThrow(problem);
+    });
+
+  test("a lifetime is fixed when the export is admitted", async () => {
+    const ready = await host.finish(host.service({ ttlMs: 120_000 }));
+    const later = host.service({ ttlMs: 60_000 });
+    expect(Date.parse(ready.artifact!.expiresAt) - Date.parse(ready.artifact!.readyAt)).toBe(
+      120_000,
+    );
+    host.clock.advance(119_999);
+    expect(later.status(TELEMACHUS, ready.id)!.state).toBe("ready");
+  });
+});

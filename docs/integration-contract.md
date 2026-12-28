@@ -74,6 +74,14 @@ optional `AgentBackend.openEvidence`.
 See [the package API](integration-contract/package-api.md#session-evidence-additive-0470-2776).
 This ships in a minor.
 
+## Stored session exports (additive, 0.47.0, #2777)
+
+The server keeps finished evidence files for a limited time under
+[host-configured limits](session-evidence.md#preparing-storing-and-fetching),
+with named refusals and a status shape.
+See [the package API](integration-contract/package-api.md#stored-session-exports-additive-0470-2777).
+This ships in a minor.
+
 ## Changing a pending follow-up (additive, 0.47.0, #6568)
 
 A client that declares `followUpActions` can delete a follow-up the agent has

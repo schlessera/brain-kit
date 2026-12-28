@@ -669,6 +669,13 @@ signatures (every public export and the types it is made of)
         default: string | null;
         required: false | string;
     }
+  EvidencePolicy (packages/ui-server/src/session-evidence/policy.ts)
+    export interface EvidencePolicy {
+        readonly outputBytes: number;
+        readonly sourceBytes: number;
+        readonly recordBytes: number;
+        readonly indexEntries: number;
+    }
   FlatAttributes (packages/ui-server/src/observability/types.ts)
     export type FlatAttributes = Record<string, string | number | boolean>;
   GMAIL_OPERATIONS (packages/common/src/google/catalog.ts)
@@ -2713,6 +2720,7 @@ signatures (every public export and the types it is made of)
             stateDir: string | null;
             workerEnvExtra: readonly string[];
         };
+        sessionExports?: SessionExportSettings;
         storage?: {
             backupRoots: readonly string[];
             gitRoots: readonly string[];
@@ -2875,6 +2883,14 @@ signatures (every public export and the types it is made of)
         saveSessionLabel?(sessionId: string, label: string, source: string): void;
         bindGovernanceEvents?(turnId: string, sessionId: string): void;
         recordGovernanceEvent?(event: GovernanceEventInput): void;
+    }
+  SessionExportSettings (packages/ui-server/src/config/session-exports.ts)
+    export interface SessionExportSettings {
+        readonly policy: EvidencePolicy;
+        readonly poolBytes: number;
+        readonly ttlMs: number;
+        readonly transfers: number;
+        readonly transferMs: number;
     }
   Severity (packages/ui-server/src/observability/types.ts)
     export type Severity = (typeof SEVERITIES)[number];

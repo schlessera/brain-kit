@@ -1,10 +1,13 @@
 export type {
   SessionExportCoverage,
   SessionExportGap,
+  SessionExportLimits,
   SessionExportOmission,
   SessionExportRefusal,
   SessionExportRefusalCode,
   SessionExportSqlite,
+  SessionExportState,
+  SessionExportStatus,
 } from "./session-export.js";
 export type { SafetyFuturePrepare, SafetyFutureCommit, SafetyFuturePrepared } from "./safety.js";
 export {

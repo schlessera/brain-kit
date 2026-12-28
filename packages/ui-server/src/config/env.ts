@@ -1,4 +1,5 @@
 import { parseBuildRevision } from "./build-revision.js";
+import { parseSessionExportSettings, type SessionExportSettings } from "./session-exports.js";
 import type { InboxBudgetConfig } from "../inbox/budget.js";
 import { type AskUserFormLimits } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { resolveAskUserFormLimits } from "@schlessera/brain-ui-sdk/internal/client";
@@ -358,6 +359,15 @@ export const ENV_VARS: readonly EnvVarDescriptor[] = [
       "Read by @schlessera/brain-ui-server/sqlite-bootstrap, which must be the entry's first import (or a Bun preload). " +
       "The startup log line `session export: SQLite …` shows which library was loaded.",
     default: null,
+    required: false,
+  },
+  {
+    name: "BRAIN_UI_SESSION_EXPORT_LIMITS",
+    description:
+      "Limits of the session evidence export as a JSON object; each key is optional: outputBytes, sourceBytes, recordBytes, indexEntries, poolBytes, ttlSeconds, transfers, transferSeconds. " +
+      "poolBytes is the disk all exports together may use in DB_PATH.exports. An unknown key or an invalid value refuses startup.",
+    default:
+      '{"outputBytes":134217728,"sourceBytes":268435456,"recordBytes":16777216,"indexEntries":200000,"poolBytes":536870912,"ttlSeconds":3600,"transfers":2,"transferSeconds":3600}',
     required: false,
   },
   {
@@ -1121,6 +1131,8 @@ export interface ServerConfig {
     /** BRAIN_UI_SUBPROCESS_ENV_EXTRA's names: a bound credential among them would reach workers. */
     workerEnvExtra: readonly string[];
   };
+  /** Limits of the session evidence export (#2777); absent programmatic callers use the defaults. */
+  sessionExports?: SessionExportSettings;
   /** Trusted host roots only; never accepted from Storage HTTP requests. */
   storage?: { backupRoots: readonly string[]; gitRoots: readonly string[] };
   /** Host-only Unix service for managed native brain storage. */
@@ -1483,6 +1495,7 @@ export function resolveServerConfig(env: EnvRecord = process.env): ServerConfig 
 
   return {
     compute: resolveComputeConfig(env, dbPath),
+    sessionExports: parseSessionExportSettings(env.BRAIN_UI_SESSION_EXPORT_LIMITS),
     nativeBrain: resolveNativeBrainConfig(env),
     referenceSource: resolveReferenceSourceConfig(env),
     providerRecipientOrigins: parseProviderRecipientOrigins(

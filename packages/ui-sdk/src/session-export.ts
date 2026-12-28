@@ -12,7 +12,16 @@ export type SessionExportRefusalCode =
   | "activity-snapshot-unavailable"
   | "activity-changed"
   | "cancelled"
-  | "preparation-failed";
+  | "revoked"
+  | "not-permitted"
+  | "interrupted"
+  | "preparation-failed"
+  | "preparation-busy"
+  | "transfer-busy"
+  | "storage-full"
+  | "store-unavailable"
+  | "artifact-lost"
+  | "expired";
 
 /** A refusal of the whole export. Carries sizes and names, never a source value. */
 export interface SessionExportRefusal {
@@ -23,10 +32,24 @@ export interface SessionExportRefusal {
   readonly observedBytes?: number;
   readonly source?: "transcript" | "activity";
   readonly column?: string;
-  /** Only for `activity-size-unenforceable`: what the SQLite check found. */
-  readonly reason?: "sqlite-version" | "probe-mismatch" | "probe-error";
+  /**
+   * For `activity-size-unenforceable`: what the SQLite check found. For
+   * `store-unavailable`: why the server's export store cannot be used. Additive.
+   */
+  readonly reason?:
+    | "sqlite-version"
+    | "probe-mismatch"
+    | "probe-error"
+    | "closing"
+    | "no-database-file"
+    | "unsafe-directory"
+    | "busy"
+    | "damaged"
+    | "io";
   readonly sqlite?: { readonly version: string | null; readonly sourceId: string | null };
   readonly required?: string;
+  /** For `artifact-capacity`: when the next stored export expires. */
+  readonly freesAt?: string;
 }
 
 /**
@@ -84,4 +107,52 @@ export interface SessionExportCoverage {
     readonly typeAnomalies: readonly { readonly column: string; readonly count: number }[];
   };
   readonly lookup: { readonly keys: number };
+}
+
+/** The limits this server applies to a session export. */
+export interface SessionExportLimits {
+  readonly outputBytes: number;
+  readonly sourceBytes: number;
+  readonly recordBytes: number;
+  /** How long a finished export can be fetched. Fetching it does not extend this. */
+  readonly ttlSeconds: number;
+  /** Fetches that may run at the same time. */
+  readonly transfers: number;
+  /** How many exports of the largest size the server's storage holds, finished and preparing together. */
+  readonly effectiveMaxSizeAllowances: number;
+  readonly sqlite: SessionExportSqlite;
+}
+
+/** Additive: treat an unknown state as one that cannot be fetched. */
+export type SessionExportState = "preparing" | "ready" | "refused" | "cancelled" | "expired";
+
+export interface SessionExportStatus {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly surface: "api" | "bridge";
+  readonly state: SessionExportState;
+  readonly createdAt: string;
+  /** Only while preparing. A gauge against the source limit, not a share of the work done. */
+  readonly progress?: { readonly inspectedBytes: number; readonly limitBytes: number };
+  /** Once ready, and still there after it expired. */
+  readonly artifact?: {
+    readonly bytes: number;
+    readonly sha256: string;
+    readonly filename: string;
+    readonly readyAt: string;
+    readonly expiresAt: string;
+    readonly coverage: SessionExportCoverage;
+  };
+  /** Why it is `refused` or `cancelled`. */
+  readonly outcome?: SessionExportRefusal;
+  /**
+   * The latest fetch. `sent` means the server handed over every byte. It does
+   * not show that the other side saved them.
+   */
+  readonly transfer?: {
+    readonly state: "active" | "sent" | "incomplete";
+    readonly bytesSent: number;
+    readonly startedAt: string;
+    readonly endedAt?: string;
+  };
 }

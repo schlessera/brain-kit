@@ -540,6 +540,25 @@ nothing about the server.
   line reports what loaded, not what was asked for; a library Bun refused is
   logged as a warning, and the server continues with the one it has.
 
+Exports live in `<DB_PATH>.exports`, a directory only the server's account can
+read. They expire on their own, so leave it out of backups. Set
+`BRAIN_UI_SESSION_EXPORT_LIMITS` to a JSON object to change its limits, and
+restart; every key is optional:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `outputBytes` | 134217728 | The largest finished file. Each preparation reserves this much. |
+| `sourceBytes` | 268435456 | The most one export may read. |
+| `recordBytes` | 16777216 | The largest stored record. One is held in memory at a time. |
+| `indexEntries` | 200000 | Pi entries whose branch can be worked out. |
+| `poolBytes` | 536870912 | Disk for all exports together. It must hold one export of `outputBytes`. |
+| `ttlSeconds` | 3600 | How long a finished export can be fetched. |
+| `transfers` | 2 | Fetches at the same time. |
+| `transferSeconds` | 3600 | The longest one fetch may take. |
+
+An unknown key or a value out of range stops the server at startup and names
+the key. A change does not affect exports that are already prepared.
+
 ## See also
 
 - [quickstart.md](../quickstart.md) — the local-first starting point.
