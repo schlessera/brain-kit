@@ -389,14 +389,14 @@ async function runUnitQueueWorker(
         }
         return exitCode;
       }
-      completedChunks.push({ argv: ["--reporter-outfile", xmlPath, "--timings", timingsPath] });
+      completedChunks.push({ argv });
     }
     if (cancelled) return 128 + (osConstants.signals[cancelled] ?? 0);
     if (completedChunks.length > 0) {
       const reportXml = join(workerRoot, "tmp/unit-report.xml");
       const reportTimings = join(workerRoot, "tmp/unit-timings.json");
       await mergeBatchReports(
-        ["--reporter-outfile", reportXml, "--timings", reportTimings],
+        ["--reporter-outfile", reportXml, "--timings", reportTimings, "--update-timings"],
         completedChunks,
       );
     }
