@@ -27,12 +27,12 @@ export function scrollToStart(root: Element | null | undefined): void {
 /**
  * The modal open over the page, if any. Focus never leaves one: a chord
  * still reaches a destination behind it, but the press must not move focus
- * out from under the dialog. `except` is a selector for one to pass over.
+ * out from under the dialog.
  */
-export function openModal(except?: string): HTMLElement | null {
+export function openModal(): HTMLElement | null {
   return (
     [...document.querySelectorAll<HTMLElement>('[aria-modal="true"], dialog:modal')].find(
-      (el) => laidOut(el) && !(except && el.matches(except)),
+      laidOut,
     ) ?? null
   );
 }

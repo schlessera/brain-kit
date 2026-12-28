@@ -15,6 +15,9 @@ import { eagerLazyChunk, isStaleChunk, markReload } from "../../lib/lazy-chunk.j
 import type { HeldPalette } from "./desktop-palette-body.js";
 import { ErrorBoundary } from "./error-boundary.js";
 
+/** Whether the dialog that holds the keyboard has the focus: always, unless one opened over it. */
+const heldFocus = () => !!document.activeElement?.closest("[data-palette-held]");
+
 /**
  * Build a shell-level ⌘K palette listener that defers `CommandPalette` and its
  * route assembly until first open.
@@ -73,9 +76,9 @@ export function createLazyDesktopPalette(
       (loaded || loadFailed) &&
       // An unfinished IME composition would be cut off, its provisional text left in the query.
       !composing &&
-      // A dialog that opened in the meantime stays on top (D54). The query field gets the focus
-      // back when it closes, and that looks again.
-      !openModal("[data-palette-held]")
+      // Without the focus, another dialog has opened over the field and stays on top (D54). It
+      // gives the focus back when it closes, and that looks again.
+      heldFocus()
     ) {
       setWaiting(false);
     }
@@ -103,7 +106,7 @@ export function createLazyDesktopPalette(
           e.preventDefault();
           if (root.stores.ui.getState().paletteOpen) {
             // The dialog over the query field returns the focus to it.
-            if (waiting && openModal("[data-palette-held]")) return;
+            if (waiting && !heldFocus()) return;
             root.stores.ui.getState().setPaletteOpen(false);
           } else if (window.matchMedia("(min-width: 480px)").matches && !openModal()) {
             root.stores.ui.getState().setPaletteOpen(true);

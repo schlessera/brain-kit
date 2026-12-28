@@ -197,11 +197,27 @@ test("keys pressed before the palette's chunk arrives belong to the palette", as
     .toBe(true);
 });
 
+/** The palette with a chunk the test settles, and what settles it. */
+async function heldPalette(ctx: TestContext) {
+  // Only after the first test, which needs this module not to have been loaded.
+  await paletteChunk.ready();
+  const { DesktopPaletteBody } =
+    await import("../../src/components/layout/desktop-palette-body.js");
+  const chunk = Promise.withResolvers<{ default: typeof DesktopPaletteBody }>();
+  const load = () => chunk.resolve({ default: DesktopPaletteBody });
+  // `ready()` waits for every chunk built so far, so none may stay open after its test.
+  ctx.onTestFinished(load);
+  return {
+    Palette: createLazyDesktopPalette(() => chunk.promise),
+    load,
+    fail: () => chunk.reject(new Error("Failed to fetch dynamically imported module")),
+  };
+}
+
 test("a palette that cannot load gives the keyboard back with its error dialog", async (ctx) => {
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   ctx.onTestFinished(() => logged.mockRestore());
-  const chunk = Promise.withResolvers<never>();
-  const Palette = createLazyDesktopPalette(() => chunk.promise);
+  const { Palette, fail } = await heldPalette(ctx);
   const draft = "Ask Calypso for sailcloth";
   const s = await mount(
     ctx,
@@ -213,7 +229,7 @@ test("a palette that cannot load gives the keyboard back with its error dialog",
   );
   await userEvent.keyboard(`${PALETTE_KEY}Graph`);
   expect(s.box.value).toBe(draft);
-  chunk.reject(new Error("Failed to fetch dynamically imported module"));
+  fail();
   const close = page.getByRole("button", { name: "Close", exact: true });
   await expect.element(close, { message: "the error dialog" }).toBeVisible();
   await userEvent.click(close);
@@ -226,31 +242,35 @@ test("a palette that cannot load gives the keyboard back with its error dialog",
   expect(s.socket.chatMessages()).toEqual([]);
 });
 
-/** The palette with a chunk the test settles, and what settles it. */
-async function heldPalette() {
-  // Only after the first test, which needs this module not to have been loaded.
-  await paletteChunk.ready();
-  const { DesktopPaletteBody } =
-    await import("../../src/components/layout/desktop-palette-body.js");
-  const chunk = Promise.withResolvers<{ default: typeof DesktopPaletteBody }>();
-  return {
-    Palette: createLazyDesktopPalette(() => chunk.promise),
-    load: () => chunk.resolve({ default: DesktopPaletteBody }),
-    fail: () => chunk.reject(new Error("Failed to fetch dynamically imported module")),
-  };
-}
-
 /** Long enough for a settled chunk to be drawn. */
 async function drawn() {
   for (let i = 0; i < 2; i++)
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 }
 
+/** The dialog the app opens by itself, with the focus in it. */
+function showCredential(s: Scene) {
+  flushSync(() =>
+    s.ui.stores.principal.setState({
+      oneTimeCredential: {
+        id: "eumaeus",
+        label: "Eumaeus",
+        cookie: "odysseus-fixture-cookie",
+        expiresAt: Date.UTC(2026, 6, 19),
+      },
+    }),
+  );
+  const credential = s.host.querySelector<HTMLElement>('[role="alertdialog"]')!;
+  const copy = document.activeElement;
+  expect(credential.contains(copy), "the credential has the focus").toBe(true);
+  return { credential, copy };
+}
+
 for (const outcome of ["loads", "fails to load"] as const)
   test(`a dialog that opened meanwhile stays on top when the palette ${outcome}`, async (ctx) => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     ctx.onTestFinished(() => logged.mockRestore());
-    const { Palette, load, fail } = await heldPalette();
+    const { Palette, load, fail } = await heldPalette(ctx);
     const s = await mount(
       ctx,
       "Ask Calypso for sailcloth",
@@ -261,20 +281,7 @@ for (const outcome of ["loads", "fails to load"] as const)
       </>,
     );
     await userEvent.keyboard(`${PALETTE_KEY}Graph`);
-    const principals = s.ui.stores.principal;
-    flushSync(() =>
-      principals.setState({
-        oneTimeCredential: {
-          id: "eumaeus",
-          label: "Eumaeus",
-          cookie: "odysseus-fixture-cookie",
-          expiresAt: Date.UTC(2026, 6, 19),
-        },
-      }),
-    );
-    const credential = s.host.querySelector<HTMLElement>('[role="alertdialog"]')!;
-    const copy = document.activeElement;
-    expect(credential.contains(copy), "the credential has the focus").toBe(true);
+    const { credential, copy } = showCredential(s);
     const scene = () => ({
       dialogs: [...s.host.querySelectorAll("dialog:not([data-palette-held])")].map((el) =>
         el === credential ? "credential" : el.outerHTML,
@@ -291,7 +298,7 @@ for (const outcome of ["loads", "fails to load"] as const)
     await userEvent.keyboard(PALETTE_KEY);
     expect(scene(), "⌘K leaves the palette under the credential alone").toEqual(covered);
 
-    flushSync(() => principals.getState().acknowledgeAgentCredential());
+    flushSync(() => s.ui.stores.principal.getState().acknowledgeAgentCredential());
     if (outcome === "loads") {
       await expect.poll(() => query(s)?.value, { message: "the palette's turn" }).toBe("Graph");
       expect(document.activeElement, "the palette has the keyboard").toBe(query(s));
@@ -306,8 +313,31 @@ for (const outcome of ["loads", "fails to load"] as const)
       .toBe(true);
   });
 
+test("a palette opened over a dialog does not wait for that dialog", async (ctx) => {
+  const { Palette, load } = await heldPalette(ctx);
+  const s = await mount(
+    ctx,
+    "Ask Calypso for sailcloth",
+    <>
+      <ChatPage />
+      <Palette />
+      <OneTimeAgentCredentialDialog />
+    </>,
+  );
+  const { copy } = showCredential(s);
+  // ⌘K does nothing under a dialog; a host can still open the palette.
+  flushSync(() => s.ui.stores.ui.getState().setPaletteOpen(true));
+  await userEvent.keyboard("Graph");
+  load();
+  await expect.poll(() => query(s)?.value, { message: "the palette's query" }).toBe("Graph");
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .poll(() => document.activeElement === copy, { message: "the credential has the focus again" })
+    .toBe(true);
+});
+
 test("a composition in progress is finished before the palette takes over", async (ctx) => {
-  const { Palette, load } = await heldPalette();
+  const { Palette, load } = await heldPalette(ctx);
   const s = await mount(
     ctx,
     "Ask Calypso for sailcloth",
@@ -330,7 +360,7 @@ test("a composition in progress is finished before the palette takes over", asyn
 });
 
 test("a composition's text counts when its input event only follows its end", async (ctx) => {
-  const { Palette, load } = await heldPalette();
+  const { Palette, load } = await heldPalette(ctx);
   const s = await mount(
     ctx,
     "Ask Calypso for sailcloth",
@@ -351,7 +381,7 @@ test("a composition's text counts when its input event only follows its end", as
 });
 
 test("a composition ends with the opening it was typed in", async (ctx) => {
-  const { Palette, load } = await heldPalette();
+  const { Palette, load } = await heldPalette(ctx);
   const s = await mount(
     ctx,
     "Ask Calypso for sailcloth",
@@ -371,7 +401,7 @@ test("a composition ends with the opening it was typed in", async (ctx) => {
 });
 
 test("a click where the unpainted field is closes the palette like any other click", async (ctx) => {
-  const { Palette } = await heldPalette();
+  const { Palette } = await heldPalette(ctx);
   const s = await mount(
     ctx,
     "Ask Calypso for sailcloth",
