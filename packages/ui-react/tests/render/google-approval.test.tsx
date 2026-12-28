@@ -15,6 +15,7 @@ import { ApprovalCard, approvalOutcome } from "../../src/components/activity/app
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { SubagentView } from "../../src/components/chat/subagent-view.js";
 import { ToolPermissionCard } from "../../src/components/chat/tool-permission-card.js";
+import { expectTimelineApproval } from "./timeline-approval.js";
 import { ToolMessage } from "../tool-message.js";
 import { googleCalendarApprovalProps } from "../../src/components/chat/google-calendar-approval.js";
 import { calendarApprovalTime } from "../../src/components/chat/renderers/calendar-mapping.js";
@@ -72,12 +73,14 @@ afterEach(() => {
   for (const root of roots.splice(0)) root.dispose();
 });
 afterAll(unregisterGoogleApprovalDom);
+
 function scene(
   input: Record<string, unknown> = googleApproval(),
   timeline = false,
   sessionId: string | null = null,
   surface?: "actions" | "subagent" | "restored",
 ) {
+  const inTimeline = timeline && (surface === undefined || surface === "restored");
   const toolName =
     input.operation === "calendar.event.respond"
       ? "brain_google_calendar_respond"
@@ -175,7 +178,7 @@ function scene(
           }}
         />
       );
-    return timeline ? (
+    return inTimeline ? (
       <ToolMessage live toolCalls={calls} onApproval={reply} />
     ) : (
       <ToolPermissionCard toolCall={calls[0]!} onApproval={reply} />
@@ -187,6 +190,7 @@ function scene(
       <textarea data-composer />
     </BrainUiProvider>,
   );
+  if (inTimeline) expectTimelineApproval(view.container, "google-card");
   return {
     root,
     sent,
@@ -620,6 +624,7 @@ function socketScene(
       <textarea data-composer />
     </Provided>,
   );
+  if (surface === "timeline") expectTimelineApproval(view.container, "google-card");
   const answers = () =>
     socket.sent
       .map((frame) => JSON.parse(frame) as ClientMessage)

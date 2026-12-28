@@ -14,7 +14,7 @@
  */
 import { registerPolicyVoiceDom, unregisterPolicyVoiceDom } from "./policy-voice-receipt-dom.js";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
-import { act, cleanup, fireEvent, render as renderDom } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as renderDom, within } from "@testing-library/react";
 import type { ClientMessage, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { PolicyChangeReview } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { useStore } from "zustand";
@@ -139,10 +139,7 @@ async function proposed(withText: boolean) {
     </BrainUiProvider>,
   );
   await settle();
-  const decline = [
-    ...view.container.querySelectorAll<HTMLElement>('[data-kit-approval-actions] [role="button"]'),
-  ].find((b) => b.textContent?.includes("Decline"));
-  if (!decline) throw new Error(`No Decline on the policy card: ${view.container.textContent}`);
+  const decline = policyAction(view, "Decline");
   return { view, decline };
 }
 
@@ -151,8 +148,16 @@ const tool = () =>
     .getState()
     .buffers.s1!.messages.findLast((m) => m.role === "assistant")!
     .toolCalls.find((t) => t.id === REQUEST)!;
-const receiptText = (view: ReturnType<typeof renderDom>) =>
-  view.container.querySelector("[data-policy-receipt] [role=status]")?.textContent ?? "";
+function policyAction(view: ReturnType<typeof renderDom>, name: string) {
+  const card = view.getByRole("group", { name: "Policy change proposed" });
+  return within(card).getByRole("button", { name });
+}
+
+function receiptText(view: ReturnType<typeof renderDom>) {
+  const status = view.getByRole("status");
+  expect(status.closest("[data-policy-receipt]")).not.toBeNull();
+  return status.textContent;
+}
 
 /** Decline on the card; the host records it and the turn ends. */
 async function declineAndEnd(decline: HTMLElement, resolution: boolean) {
@@ -233,9 +238,7 @@ test("an unanswered proposal the host expired keeps the host's reason, not the d
 
 test("an answered proposal the host expired before admitting the answer keeps the host's reason", async () => {
   const { view } = await proposed(true);
-  const approve = [
-    ...view.container.querySelectorAll<HTMLElement>('[data-kit-approval-actions] [role="button"]'),
-  ].find((b) => b.textContent?.includes("Approve and write"))!;
+  const approve = policyAction(view, "Approve and write");
   act(() => {
     fireEvent.click(approve);
   });
@@ -272,9 +275,7 @@ test("an unanswered proposal is locked once its request expires, while its revie
 
 test("an approved write keeps its own receipt after the card is drawn again", async () => {
   const { view } = await proposed(false);
-  const approve = [
-    ...view.container.querySelectorAll<HTMLElement>('[data-kit-approval-actions] [role="button"]'),
-  ].find((b) => b.textContent?.includes("Approve and write"))!;
+  const approve = policyAction(view, "Approve and write");
   act(() => {
     fireEvent.click(approve);
   });
@@ -409,12 +410,7 @@ test("an answer on the policy card that lands after the host raised another prop
     </BrainUiProvider>,
   );
   await settle();
-  const approve = () =>
-    [
-      ...view.container.querySelectorAll<HTMLElement>(
-        '[data-kit-approval-actions] [role="button"]',
-      ),
-    ].find((b) => b.textContent?.includes("Approve and write"))!;
+  const approve = () => policyAction(view, "Approve and write");
   const drawn = approve();
   // Another proposal arrives under the same request, and the press lands on the card as it was drawn.
   act(() => {

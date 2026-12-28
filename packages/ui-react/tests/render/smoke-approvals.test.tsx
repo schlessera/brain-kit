@@ -23,6 +23,7 @@ import type { ActivityRunDetail } from "@schlessera/brain-ui-sdk/protocol";
 import { RunDetail } from "../../src/components/activity/activity-run-detail.js";
 import { SpanEventBlock } from "../../src/components/activity/span-bits.js";
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
+import { expectTimelineApproval } from "./timeline-approval.js";
 import { ToolMessage } from "../tool-message.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { MessageBubble } from "../../src/components/chat/message-bubble.js";
@@ -2190,6 +2191,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
         <Pending />
       </BrainUiProvider>,
     );
+    expectTimelineApproval(view.container, ID);
     const tool = () =>
       activeChat(root.stores.chat.getState())
         .messages.at(-1)!
@@ -2334,6 +2336,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
         <Pending />
       </BrainUiProvider>,
     );
+    expectTimelineApproval(view.container, ID);
     const tool = () =>
       activeChat(root.stores.chat.getState())
         .messages.at(-1)!
