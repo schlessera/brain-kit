@@ -140,6 +140,11 @@ async function scene(ctx: TestContext, width = 320, theme = "dark") {
   );
   await expect.poll(() => sceneHost.querySelector("[data-hygiene-id]")).not.toBeNull();
 }
+// Pause and Resume render their new strip only after the command returns.
+// Leave each UI poll its own deadline after that round trip (#6556).
+async function commandSettled() {
+  await Promise.all([...resume.requests]);
+}
 async function fill(longFinding = false) {
   const result = await set({ longFinding, fillActions: true });
   expect(
@@ -284,6 +289,7 @@ for (const theme of ["dark", "light"])
     test(`${theme} ${width}: Actions-limit P0 L1 L3`, async (ctx) => {
       await scene(ctx, width, theme);
       await page.getByRole("button", { name: "Pause", exact: true }).click();
+      await commandSettled();
       await expect
         .poll(
           () => host!.querySelector("[data-hygiene-strip], [data-hygiene-limit]")?.textContent,
@@ -292,6 +298,7 @@ for (const theme of ["dark", "light"])
         .toBe("Hygiene review pausedResume");
       expect(panel(), "P0 never renders the Actions-limit explanation").toBeNull();
       await page.getByRole("button", { name: "Resume hygiene review", exact: true }).click();
+      await commandSettled();
       await expect
         .poll(() => host!.querySelector("[data-hygiene-strip]")?.textContent)
         .toContain("1 of 2 open");
@@ -331,10 +338,12 @@ for (const theme of ["dark", "light"])
 
       resume.sameReceipt = true;
       await button.click();
+      await commandSettled();
       await expect.poll(() => (button.element() as HTMLButtonElement).disabled).toBe(false);
       expect(panel()!.dataset.hygieneLimit, "unchanged receipt must remain L1").toBe("L1");
       resume.sameReceipt = false;
       await button.click();
+      await commandSettled();
       await expect.poll(() => panel()?.dataset.hygieneLimit).toBe("L3");
       expect(panel()!.textContent).toContain("Still paused · Actions is still full");
       expect(panel()!.textContent).toContain(
@@ -374,6 +383,7 @@ for (const theme of ["dark", "light"])
       resume.holdResume = false;
       resume.release!();
       resume.release = undefined;
+      await commandSettled();
       await expect.poll(() => panel()).toBeNull();
       await expect
         .poll(() => document.activeElement?.hasAttribute("data-hygiene-title"), {
@@ -442,6 +452,7 @@ for (const width of [320, 1280])
     resume.holdResume = false;
     resume.release!();
     resume.release = undefined;
+    await commandSettled();
     await expect.poll(() => panel()).toBeNull();
     await expect.poll(() => host!.querySelector("[data-hygiene-id]")).not.toBeNull();
     const admitted = (await set({})).read.action!;
@@ -467,6 +478,7 @@ test("desktop Resume focus waits for the current Action stream", async (ctx) => 
   };
   try {
     await page.getByRole("button", { name: resumeName, exact: true }).click();
+    await commandSettled();
     await expect.poll(() => panel()).toBeNull();
     await expect.poll(() => held.length).toBeGreaterThan(0);
     expect(
