@@ -1,12 +1,17 @@
 import { PI_PIPE_MAX_BYTES } from "../src/worker-protocol";
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
 import * as crypto from "node:crypto";
 import { spyOn } from "bun:test";
-import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
+import { prepareWorkerSandbox } from "@schlessera/brain-host-runtime/internal";
+import {
+  createKeyedLock,
+  type AgentBackend,
+  type PermissionRequest,
+} from "@schlessera/brain-ui-sdk/server";
 import {
   emptyUsage,
   scriptedWorkers,
@@ -148,17 +153,20 @@ runBackendContract(harness, { describe, test, expect });
 function piPermissionProbe(scenario: PermissionScenario): PermissionProbe {
   const brainPath = tempBrain();
   const witness = join(brainPath, "tool-body-ran");
-  // The actual curated Bash body writes the witness. The destructive
-  // case is confined to this empty brain, behind the normal command card.
-  const toolName = "bash";
-  const input = {
-    command:
-      scenario === "command"
-        ? "rm -rf notes/old && touch tool-body-ran"
-        : scenario === "mutation"
-          ? "printf Ithaca > tool-body-ran"
-          : "touch tool-body-ran",
-  };
+  // The mutation exercises the governed native writer. Only the shortcut
+  // and the destructive-command cases execute Bash.
+  const toolName = scenario === "mutation" ? "write_file" : "bash";
+  const input =
+    scenario === "mutation"
+      ? { path: "tool-body-ran", content: "Ithaca" }
+      : {
+          command:
+            scenario === "command"
+              ? "rm -rf notes/old && touch tool-body-ran"
+              : "touch tool-body-ran",
+        };
+  const workerSandbox = prepareWorkerSandbox(brainPath, { profile: "governed" });
+  const workerLock = createKeyedLock();
   let starts = 0,
     attempts = 0;
   const backend = createPiBackend({
@@ -191,26 +199,51 @@ function piPermissionProbe(scenario: PermissionScenario): PermissionProbe {
     ],
   });
   return {
-    backend,
+    backend: {
+      ...backend,
+      startTurn: (request) => backend.startTurn({ ...request, workerSandbox, workerLock }),
+    },
     toolName,
     toolUseId: "probe-tool",
     starts: () => starts,
     attempts: () => attempts,
-    effects: () => (existsSync(witness) ? 1 : 0),
+    effects() {
+      if (!existsSync(witness)) return 0;
+      if (scenario === "mutation") expect(readFileSync(witness, "utf8")).toBe("Ithaca");
+      return 1;
+    },
   };
 }
 
-test("pi executes approved restricted turns instead of rejecting them", async () => {
-  const probe = piPermissionProbe("mutation");
-  await probe.backend.startTurn({
-    prompt: "write",
-    signal: new AbortController().signal,
-    enforceAllowedTools: true,
-    bridge: { emit: () => {}, requestPermission: async () => ({ behavior: "allow" }) },
+for (const behavior of ["deny", "allow"] as const) {
+  test(`governed off-list write_file observes the host's ${behavior} decision`, async () => {
+    const probe = piPermissionProbe("mutation");
+    const requests: PermissionRequest[] = [];
+    await probe.backend.startTurn({
+      prompt: "write",
+      signal: new AbortController().signal,
+      enforceAllowedTools: true,
+      bridge: {
+        emit() {},
+        async requestPermission(request) {
+          requests.push(request);
+          return behavior === "allow" ? { behavior } : { behavior, message: "Contract denial" };
+        },
+      },
+    });
+    expect(probe.starts()).toBe(1);
+    expect(probe.attempts()).toBe(1);
+    expect(probe.effects()).toBe(behavior === "allow" ? 1 : 0);
+    expect(requests, "GOVERNED_NATIVE_WRITE_CARD").toMatchObject([
+      {
+        toolName: "write_file",
+        toolUseId: "probe-tool",
+        input: { path: "tool-body-ran", content: "Ithaca" },
+        outsideEnforcedAllowlist: true,
+      },
+    ]);
   });
-  expect(probe.starts()).toBe(1);
-  expect(probe.effects()).toBe(1);
-});
+}
 
 runBackendModuleContract(
   {
