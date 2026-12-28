@@ -1584,7 +1584,7 @@ Version 1 is UTF-8 compact JSON followed by LF, with keys in the order shown.
   operations: Array<{
     id: string,        // UUID
     path: string,      // exact repository-relative path
-    hash: string,      // lowercase SHA-256 of indexed content
+    hash: string,      // lowercase SHA-256 of the indexed file's bytes
     kind: "accept" | "revoke",
     observed: string[] // revocation IDs observed by this accept, empty on revoke
   }>

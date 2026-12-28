@@ -206,7 +206,9 @@ Prefer the CLI/MCP. If reading directly:
   Schema 18 adds `mtime_operations` (id, path, hash, kind, observed) and
   an index on path, hash, kind and id. A reader that accepts 17 reads 18
   unchanged. Existing mtime-only baselines stay local. The migration does
-  not infer an accepted hash from a date.
+  not infer an accepted hash from a date. `documents.content_hash` of a
+  markdown document is the SHA-256 of the file's bytes. It is unchanged for
+  valid UTF-8. A file with invalid bytes is indexed again once.
 - Semi-stable tables: `documents` (path, title, type, status, relevance,
   content, deadline, next_review, …), `chunks`, `tags`/`document_tags`,
   `links`, and the derived graph tables `graph_metrics` (document_id,

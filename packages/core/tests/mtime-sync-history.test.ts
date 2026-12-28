@@ -1,8 +1,9 @@
 /** Operations survive real histories: replays, retries, standalone verbs,
  * misleading refs and refused commits. Private paths never enter them. */
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
 import { initContext } from "../src/lib/context";
 import { repairDetection } from "../src/lib/hygiene-repair";
 import { parseCheckpoint } from "../src/lib/mtime-checkpoint";
@@ -373,6 +374,29 @@ test("a refused integration commit reports the whole attempted union as unrecove
   expect(refused.body.report).toContain("Mechanical-edit checkpoint: none (2 operations)");
   rmSync(refusing);
   expect((await sync(root)).checkpoint).toEqual({ operations: 2, boundary: "remote" });
+});
+
+// ---- F26: identity is the bytes -------------------------------------------
+
+test("an invalid byte does not inherit the acknowledgement of U+FFFD", async () => {
+  const { root } = brainWithRemote();
+  const path = "me/identity.md";
+  const text = readFileSync(join(root, path), "utf8") + "\nMast \ufffd oak.\n";
+  write(root, path, text);
+  git(root, "commit", "-qam", "Describe the mast");
+  await index(root);
+  await cli(root, "accept-mtime", path);
+  await sync(root);
+  const bytes = Buffer.from(text);
+  const at = bytes.indexOf(Buffer.from("\ufffd"));
+  writeFileSync(
+    join(root, path),
+    Buffer.concat([bytes.subarray(0, at), Buffer.from([0xff]), bytes.subarray(at + 3)]),
+  );
+  rmSync(indexDbPath(root));
+  await index(root);
+  expect(state(root).flagged).toContain(path);
+  expect(existsSync(join(root, file))).toBe(true);
 });
 
 test("an ignored checkpoint file keeps acknowledgements local without failing the sync", async () => {
