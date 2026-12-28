@@ -97,13 +97,33 @@ export class GitEventStore {
     if (oid) await this.git(["fetch", "--no-tags", this.remote, oid]);
     return oid;
   }
+  /** Compaction can hold an event with no `events/` copy, in the month of its
+   * own time. IDs are unique across the archive, so every month is searched. */
+  private async compacted(parent: string, ids: ReadonlySet<string>): Promise<WorkEvent[]> {
+    const found: WorkEvent[] = [];
+    for (const path of (
+      await this.git(["ls-tree", "-r", "--full-tree", "--name-only", parent])
+    ).split("\n")) {
+      if (!/^\d{4}-\d{2}\/event\.json$/.test(path)) continue;
+      const rows = JSON.parse(await this.git(["show", `${parent}:${path}`]));
+      if (!Array.isArray(rows)) throw new Error("Invalid archived event file");
+      for (const row of rows) if (ids.has(row?.id)) found.push(validateWorkEvent(row));
+    }
+    return found;
+  }
   async publish(
     parent: string | null,
     events: WorkEvent[],
     repository: string,
   ): Promise<{ head: string; added: number } | null> {
     const pending: WorkEvent[] = [];
+    const compacted = parent
+      ? await this.compacted(parent, new Set(events.map((event) => event.id)))
+      : [];
     for (const event of events) {
+      const copies = compacted.filter((row) => row.id === event.id);
+      if (copies.some((row) => JSON.stringify(row) !== JSON.stringify(event)))
+        throw new Error("Event ID already exists with different content");
       const path = `events/${event.id}.json`;
       const entry = parent ? await this.git(["ls-tree", parent, "--", path]) : "";
       if (entry) {
@@ -115,7 +135,7 @@ export class GitEventStore {
         );
         if (JSON.stringify(previous) !== JSON.stringify(event))
           throw new Error("Event ID already exists with different content");
-      } else pending.push(event);
+      } else if (!copies.length) pending.push(event);
     }
     if (!pending.length && parent) return { head: parent, added: 0 };
     const temporary = await mkdtemp(join(tmpdir(), "brain-event-index-")),

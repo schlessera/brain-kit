@@ -397,3 +397,132 @@ test("merge inventory preserves unobserved reruns and joins later markers withou
     outcome: "merged",
   });
 });
+
+/** One merge outcome, and the same record with every property written in reverse order. */
+async function outcomes() {
+  const { mergeRecorder } = await import("../ci-merge-events");
+  let line = "";
+  const recorder = mergeRecorder({
+    env: {
+      GITHUB_REPOSITORY: repository,
+      PR: "7",
+      DRY_RUN: "false",
+      GITHUB_SHA: "b".repeat(40),
+      HEAD_SHA: "a".repeat(40),
+      GITHUB_RUN_ID: "9",
+      GITHUB_RUN_ATTEMPT: "1",
+    },
+    now: () => Date.parse("2026-07-12T10:00:00Z"),
+    out: (text) => (line = text),
+  });
+  recorder.finish(0);
+  const merged = JSON.parse(line.slice("BRAIN_MERGE_EVENT ".length));
+  const reverse = (row: object) => Object.fromEntries(Object.entries(row).reverse());
+  const reordered = reverse({ ...merged, merge: reverse(merged.merge) });
+  expect(JSON.stringify(reordered)).not.toBe(JSON.stringify(merged));
+  expect(reordered).toEqual(merged);
+  return {
+    merged,
+    reordered,
+    refused: { ...merged, merge: { ...merged.merge, reason: "refused" } },
+  };
+}
+const compaction = (...rows: object[]) => ({
+  records: rows.map((row) => ({ kind: "event" as const, row })),
+  refused: [],
+  sources: [],
+});
+async function reportable(root: string) {
+  const { GitArchiveStore, readArchive } = await import("../ci-archive");
+  const { mergeDemand } = await import("../ci-merge-events");
+  const { summarizeThroughput } = await import("../ci-throughput");
+  const { rows } = await readArchive(new GitArchiveStore(root), repository);
+  const events = rows.event as import("../ci-throughput").WorkEvent[];
+  // The scheduled report's own join: a contradictory pair of copies throws here.
+  summarizeThroughput(
+    [],
+    [],
+    events,
+    { since: "2026-07-12T00:00:00Z", until: "2026-07-13T00:00:00Z", source: "test" },
+    { runnerSeconds: null, elapsedSeconds: null, samples: 0 },
+    { failedPRFraction: 0, additionalPushes: 0, failedRunCostFraction: 0 },
+  );
+  return { events, demand: mergeDemand(events, 0, Infinity) };
+}
+
+test("a compacted event ID can neither be contradicted by publication nor stored twice", async () => {
+  const { one, remote } = setup();
+  const { GitArchiveStore, publishBatch } = await import("../ci-archive");
+  const { merged, reordered, refused } = await outcomes();
+  const store = new GitArchiveStore(one.root);
+  expect((await publishBatch(store, repository, compaction(merged))).refused).toEqual([]);
+  const head = git(remote, "rev-parse", ref);
+  // The archive holds only the monthly copy, as for every hosted merge event.
+  expect(git(remote, "ls-tree", "-r", "--name-only", ref)).toBe("2026-07/event.json");
+  for (const conflict of [refused, { ...refused, at: "2026-08-01T00:00:00.000Z" }]) {
+    record(one.dir, conflict);
+    await expect(publishEvents(one), "COMPACTED_CONFLICT_REFUSED").rejects.toThrow(
+      "different content",
+    );
+    expect(git(remote, "rev-parse", ref)).toBe(head);
+  }
+  for (const same of [merged, reordered]) {
+    record(one.dir, same);
+    expect(await publishEvents(one), "COMPACTED_COPY_EXISTS").toEqual({
+      added: 0,
+      existing: 1,
+      head,
+    });
+  }
+  const { events, demand } = await reportable(one.root);
+  expect(events).toHaveLength(1);
+  expect(demand![0]!.outcome).toBe("merged");
+});
+
+test("compaction refuses a contradiction of a published event in any month and keeps reports readable", async () => {
+  const { one, remote } = setup();
+  const { GitArchiveStore, publishBatch } = await import("../ci-archive");
+  const { merged, reordered, refused } = await outcomes();
+  const store = new GitArchiveStore(one.root);
+  record(one.dir, merged);
+  await publishEvents(one);
+  for (const conflict of [refused, { ...refused, at: "2026-08-01T00:00:00.000Z" }]) {
+    const result = await publishBatch(store, repository, compaction(conflict));
+    expect(result.refused, "PUBLISHED_COPY_WINS").toEqual([
+      { kind: "event", key: merged.id, reason: "conflicting immutable event identity" },
+    ]);
+    expect((await reportable(one.root)).demand).toMatchObject([{ outcome: "merged" }]);
+  }
+  const head = git(remote, "rev-parse", ref);
+  const again = await publishBatch(store, repository, compaction(reordered, merged));
+  expect(again, "REORDERED_COPY_IS_IDENTICAL").toMatchObject({ refused: [], committed: false });
+  expect(git(remote, "rev-parse", ref)).toBe(head);
+});
+
+test("property order never distinguishes merge events in publication, local reports or archive reads", async () => {
+  const { one, remote } = setup();
+  const { validateMergeEvent } = await import("../ci-merge-events");
+  const { merged, reordered } = await outcomes();
+  expect(JSON.stringify(validateMergeEvent(reordered))).toBe(JSON.stringify(merged));
+  for (const extra of [
+    { ...merged, author: "odysseus" },
+    { ...merged, merge: { ...merged.merge, rawLog: "text" } },
+  ])
+    expect(() => validateMergeEvent(extra)).toThrow("Invalid merge event");
+  record(one.dir, reordered);
+  const first = await publishEvents(one);
+  expect(git(remote, "show", `${ref}:events/${merged.id}.json`)).toBe(JSON.stringify(merged));
+  record(one.dir, merged);
+  expect(await publishEvents(one)).toEqual({ added: 0, existing: 1, head: first.head });
+  // A copy an earlier writer stored in another order still reads as the same event.
+  const { GitArchiveStore, MonthFile } = await import("../ci-archive");
+  const store = new GitArchiveStore(one.root),
+    file = new MonthFile("event");
+  file.add(reordered);
+  await store.commit(
+    await store.read(),
+    new Map([["2026-07/event.json", file.serialize()]]),
+    "reordered copy",
+  );
+  expect((await reportable(one.root)).events).toEqual([merged]);
+});

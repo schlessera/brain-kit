@@ -242,8 +242,12 @@ refresh can change both. The report never substitutes the dispatch pair for
 a missing candidate. Conflicting candidate pairs or out-of-order phases
 leave the outcome unknown.
 
-Both ordinary and expedited merges record `confirmationAt` after a successful
-ready request. A dry run, a failed write or reused proof emits no such marker.
+Every merge path records `confirmationAt` after a successful ready request.
+A dry run, a failed write or reused proof emits no such marker. On the fast
+lane, or after a proof, a PR that is still a draft is made ready just before
+its merge. That request also asks CI for confirmation and is `other`, since the
+draft state caused it. An attempt keeps the first reason if it needs a second
+ready request.
 A refresh gives `base-advanced` only when both bases belong to main and
 local Git verifies the previous tip is an ancestor. Missing history leaves
 the reason unknown and never causes a fetch or refusal. An expedited request
@@ -254,6 +258,8 @@ from before admission. Only a successful candidate validation step on an
 unambiguously attributed same-repository PR run identifies a prior confirmed
 head. Draft and push feedback with the step skipped do not replace it.
 A different head gives `head-changed`. An identical pair gives `other`.
+Neither applies when the queue's own refresh made the candidate head. Without
+verified ancestry that request stays `unknown`, with the prior run still shown.
 A different base in a receipt alone cannot establish advancement because
 the earlier confirmation might have targeted a different branch. The report
 includes the prior run, attempt and observed identities. Incomplete or
@@ -298,6 +304,9 @@ Compaction applies the report's own joins. Overlapping run snapshots keep the
 richer receipts and exact squash attribution; at equal collection times the
 PR-attributed copy wins. The newest PR observation wins. Events, sources and
 other immutable identities must agree; a contradiction refuses the newcomer.
+Property order is not content. An event ID is unique across the whole archive:
+the publisher checks `events/` and every month's `event.json`, and compaction
+merges the published events first and refuses a batch that contradicts one.
 Hourly collection manifests and reservation histories repeat a two-day window,
 so each identical expected attempt or lease observation is stored only in the
 month's earliest record carrying it. The report's joins are idempotent over

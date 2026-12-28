@@ -477,7 +477,7 @@ async function evaluateLand(
     // Read everything that can change once more, immediately before the merge.
     const squash = await mergeExactHead(
       io,
-      { ctx, api, store, repository, desired, clock, live, pass, gates },
+      { ctx, api, store, repository, desired, clock, live, pass, gates, recorder },
       tree!,
       request.issues,
       request.method,
@@ -518,11 +518,11 @@ type Landing = {
   live(): Promise<Candidate>;
   pass(gate: string): void;
   gates: string[];
+  recorder: ReturnType<typeof mergeRecorder>;
 };
 type ExpeditedLanding = Landing & {
   staleBase: boolean;
   recordedBase: string;
-  recorder: ReturnType<typeof mergeRecorder>;
   setHead(head: string): void;
   cleanTree(candidate: Candidate, message: string): string;
 };
@@ -902,8 +902,11 @@ async function mergeExactHead(
   };
   if (!sameCandidate(await live(), desired)) throw new Error("Candidate changed before merge");
   refuse(redMainRefusal(ctx, desired));
-  if ((await api.json(`pulls/${desired.pr}`)).draft)
+  if ((await api.json(`pulls/${desired.pr}`)).draft) {
     await io.ghWrite("pr", "ready", String(desired.pr), "--repo", repository);
+    // Ready also requests confirmation. The draft state is the reason here.
+    landing.recorder.confirmation("other");
+  }
   await io.ghWrite(
     "pr",
     "merge",

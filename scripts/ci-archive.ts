@@ -431,9 +431,34 @@ export async function publishBatch(
       }
       return target;
     };
+    // Event IDs are unique across the archive, so a copy in any month or under
+    // events/ (#2954) decides. Published events merge first: a batch that
+    // contradicts one is refused, never stored beside it.
+    const published = [...tree].filter(([path]) => /^events\/[\w-]+\.json$/.test(path));
+    const known = new MonthFile("event");
+    if (published.length || batch.records.some(({ kind }) => kind === "event"))
+      for (const [path, blob] of tree)
+        if (/^\d{4}-\d{2}\/event\.json$/.test(path))
+          for (const row of parseMonthFile(path, await store.blob(blob), repository).rows)
+            known.add(row);
+    const addEvent = async (row: Row) => {
+      const conflict = known.add(row) ?? (await file("event", partitionOf("event", row))).add(row);
+      if (conflict) refused.push({ kind: "event", key: row.id, reason: conflict });
+    };
+    // Compaction inputs too; they stay where they are.
+    for (const [path, blob] of published) {
+      const row = JSON.parse(await store.blob(blob)),
+        reason = screenRecord("event", row, repository);
+      if (reason) refused.push({ kind: "event", key: path, reason });
+      else await addEvent(row);
+    }
     for (const { kind, row } of batch.records) {
       if (row.__source !== undefined && skip.has(row.__source)) continue;
       const { __source, ...clean } = row;
+      if (kind === "event") {
+        await addEvent(clean);
+        continue;
+      }
       const target = await file(kind, partitionOf(kind, clean));
       let incoming = clean;
       if (kind === "run") {
@@ -472,18 +497,6 @@ export async function publishBatch(
     for (const source of batch.sources)
       if (!skip.has(source.artifact))
         (await file("source", partitionOf("source", source))).add(source);
-    // Coordination events published under events/ (#2954) are compaction inputs too; they stay where they are.
-    for (const [path, blob] of tree)
-      if (/^events\/[\w-]+\.json$/.test(path)) {
-        const row = JSON.parse(await store.blob(blob)),
-          reason = screenRecord("event", row, repository);
-        if (reason) {
-          refused.push({ kind: "event", key: path, reason });
-          continue;
-        }
-        const conflict = (await file("event", partitionOf("event", row))).add(row);
-        if (conflict) refused.push({ kind: "event", key: row.id, reason: conflict });
-      }
     const changes = new Map<string, string>();
     for (const [path, target] of months) {
       if (!target.rows.size) continue;
@@ -834,6 +847,14 @@ export async function readArchive(
     if (conflict) throw new Error(`Conflicting archived run: ${conflict}`);
   }
   rows.run = JSON.parse(runs.serialize());
-  rows.event = [...new Map(rows.event.map((e) => [JSON.stringify(e), e])).values()];
+  // Both copies of an event normalize to one row, whatever order each was written in.
+  rows.event = [
+    ...new Map(
+      rows.event.map((raw) => {
+        const e = validateWorkEvent(raw);
+        return [JSON.stringify(e), e as Row];
+      }),
+    ).values(),
+  ];
   return { head, rows };
 }

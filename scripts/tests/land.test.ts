@@ -1417,12 +1417,74 @@ test.each([false, true])(
       },
     });
     expect(await runLand(io)).toBe(0);
-    const demand = mergeDemand(await collected(outs, OLD_BASE), 0, Infinity);
-    expect(demand![0]).toMatchObject({
-      confirmation: "unknown",
-      candidateBase: BASE,
-      outcome: "merged",
-    });
+    const events = await collected(outs, OLD_BASE);
+    // The queue's own refresh made the new head. The dispatched head's earlier
+    // confirmation cannot turn missing base history into an author's push.
+    const prior = await previousCI(15, HEAD, 10, "success");
+    for (const snapshots of [[], [prior]])
+      expect(mergeDemand(events, 0, Infinity, snapshots)![0]).toMatchObject({
+        confirmation: "unknown",
+        head: HEAD,
+        candidateHead: REFRESHED,
+        candidateBase: BASE,
+        previousConfirmation: snapshots.length ? { head: HEAD, run: 15 } : null,
+        outcome: "merged",
+      });
     expect(checks).toBe(1);
   },
 );
+
+test.each([false, true])(
+  "a fast-lane draft made ready for its merge records that ready request, refresh=%j",
+  async (refresh) => {
+    const options: Options = refresh ? { recordedBase: OLD_BASE, refresh: "clean" } : {};
+    const base = refresh ? OLD_BASE : BASE;
+    const env = {
+      ...hosted,
+      DRY_RUN: "false",
+      BRAIN_MERGE_TOKEN: "ghs_odysseus",
+      GITHUB_SHA: base,
+    };
+    const { io, outs, writes } = fixture({ ...options, env });
+    expect(await runLand(io)).toBe(0);
+    expect(writes.filter((args) => args[1] === "ready")).toHaveLength(1);
+    const demand = mergeDemand(await collected(outs, base), 0, Infinity)![0]!;
+    // Readiness was needed because the PR was a draft, whatever the refresh did.
+    expect(demand, "DRAFT_READY_REQUEST_RECORDED").toMatchObject({
+      confirmation: "other",
+      confirmationAt: expect.any(String),
+      candidateHead: refresh ? REFRESHED : HEAD,
+      outcome: "merged",
+    });
+    const failed = fixture({ ...options, env });
+    const write = failed.io.ghWrite;
+    failed.io.ghWrite = async (...args) => {
+      if (args[1] === "ready") throw new Error("ready refused");
+      return write(...args);
+    };
+    expect(await runLand(failed.io)).toBe(1);
+    const dry = fixture({ ...options, env: { ...env, DRY_RUN: "true" } });
+    expect(await runLand(dry.io)).toBe(0);
+    const ready = fixture({ ...options, current: "passed", env });
+    if (!refresh) expect(await runLand(ready.io)).toBe(0);
+    for (const none of [failed, dry, ready])
+      expect(none.outs.some((s) => s.includes('"phase":"confirmation"'))).toBe(false);
+  },
+);
+
+test("a second ready request in one attempt keeps the first reason and a readable log", async () => {
+  // The fixture's PR stays a draft, as when someone converts it back during the proof.
+  const { io, outs, writes } = fixture({
+    recordedBase: OLD_BASE,
+    core: true,
+    refresh: "clean",
+    env: { ...confirmEnv, ...hosted, GITHUB_SHA: OLD_BASE },
+  });
+  expect(await runLand(io)).toBe(0);
+  expect(writes.filter((args) => args[1] === "ready")).toHaveLength(2);
+  expect(outs.filter((s) => s.includes('"phase":"confirmation"'))).toHaveLength(1);
+  expect(mergeDemand(await collected(outs, OLD_BASE), 0, Infinity)![0]).toMatchObject({
+    confirmation: "base-advanced",
+    outcome: "merged",
+  });
+});

@@ -35,7 +35,8 @@ const sha = (s: unknown): s is string => typeof s === "string" && /^[a-f0-9]{40}
 const positive = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) > 0;
 const identity = (m: MergeFields) => `${m.request}-${m.phase}${m.head === null ? "-unknown" : ""}`;
 
-/** Version 2 is the closed merge schema. No actor, host, free-form reason or log. */
+/** Version 2 is the closed merge schema. No actor, host, free-form reason or log.
+ * Returns a fresh row in one property order, so equal events compare equal. */
 export function validateMergeEvent(value: unknown): MergeEvent {
   const e = value as MergeEvent,
     m = e?.merge;
@@ -71,7 +72,24 @@ export function validateMergeEvent(value: unknown): MergeEvent {
     e.id !== identity(m)
   )
     throw new Error("Invalid merge event");
-  return e;
+  return {
+    version: 2,
+    id: e.id,
+    repository: e.repository,
+    kind: "merge",
+    at: e.at,
+    pr: e.pr,
+    merge: {
+      request: m.request,
+      phase: m.phase,
+      reason: m.reason,
+      dryRun: m.dryRun,
+      head: m.head,
+      base: m.base,
+      candidateHead: m.candidateHead,
+      candidateBase: m.candidateBase,
+    },
+  };
 }
 
 function event(repository: string, pr: number, at: string, merge: MergeFields): MergeEvent {
@@ -93,7 +111,8 @@ export function mergeRecorder(io: {
 }) {
   const env = io.env;
   let candidate: Candidate | undefined;
-  let moved = false;
+  let moved = false,
+    confirmed = false;
   function emit(phase: Phase, reason: Reason) {
     if (!env.GITHUB_RUN_ID) return;
     try {
@@ -120,7 +139,12 @@ export function mergeRecorder(io: {
     moved: () => {
       moved = true;
     },
-    confirmation: (reason: (typeof reasons.confirmation)[number]) => emit("confirmation", reason),
+    // One attempt has one confirmation identity. A PR that someone returned to
+    // draft can need a second ready request, which keeps the first reason.
+    confirmation: (reason: (typeof reasons.confirmation)[number]) => {
+      if (!confirmed) emit("confirmation", reason);
+      confirmed = true;
+    },
     finish: (code: number) =>
       emit(
         "outcome",
@@ -346,7 +370,9 @@ export function mergeDemand(
       reason === "unknown" && admitted && candidate?.candidateHead
         ? priorConfirmation(snapshots, admitted)
         : null;
-    if (previousConfirmation && candidate) {
+    // A candidate other than the dispatched head was made by the queue's own
+    // refresh. Its missing base history is not evidence of an author's push.
+    if (previousConfirmation && candidate?.candidateHead === head) {
       if (previousConfirmation.head !== candidate.candidateHead) reason = "head-changed";
       // Receipts identify commits, not the target branch. A different base
       // may be a stack retarget, with no change to main at all.
