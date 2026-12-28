@@ -427,6 +427,33 @@ describe.skipIf(!executablePath)("after a reload", () => {
       expect(await set(page)).toMatchObject({ count: 2 });
     });
   }, 60_000);
+
+  test("a new chat names its first photo when that was on its way, in every page until it is dismissed", async () => {
+    await withPhone(async ({ page, hold }) => {
+      page.on("dialog", (dialog) => void dialog.accept());
+      const note = page.getByText("The page closed before photo 1 was stored.");
+      hold(/PUT .*\/photos\/1$/);
+      await openCamera(page);
+      await take(page, 1);
+      await line(page).getByText("1 photo · 1 uploading").waitFor();
+      await page.waitForFunction(() => photosPage.saved());
+      for (let reload = 0; reload < 2; reload++) {
+        await page.reload();
+        await note.waitFor();
+        await page.waitForFunction(() => photosPage.saved());
+      }
+      // The view that names it is a new chat like any other: another one names it too.
+      await page.evaluate(() => photosPage.show(null));
+      await note.waitFor();
+      await page.getByRole("button", { name: "Dismiss upload notice" }).click();
+      await note.waitFor({ state: "detached" });
+      await page.waitForFunction(() => photosPage.saved());
+      await page.reload();
+      await page.waitForFunction(() => photosPage.ready());
+      await field(page).waitFor();
+      expect(await note.count()).toBe(0);
+    });
+  }, 60_000);
 });
 
 describe.skipIf(!executablePath)("without a camera", () => {

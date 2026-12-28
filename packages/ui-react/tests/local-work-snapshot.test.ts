@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
-import { createLocalWork, takeLostPhotos, type LocalWork } from "../src/lib/local-work.js";
+import { createOutgoing } from "../src/lib/composer-send.js";
+import {
+  createLocalWork,
+  lostPhotos,
+  takeLostPhotos,
+  type LocalWork,
+} from "../src/lib/local-work.js";
 import {
   PartitionRefusedError,
   type LocalPartitions,
@@ -120,6 +126,8 @@ function partitionsDouble(seed: Record<string, unknown> = {}) {
 async function harness(
   seed?: Record<string, unknown>,
   options: Partial<Parameters<typeof createLocalWork>[0]> = {},
+  /** What the owner did before the restore was through. */
+  early: (r: BrainUiRoot) => void = () => {},
 ) {
   const r = createBrainUiRoot({
     storage: null,
@@ -137,6 +145,7 @@ async function harness(
     ...options,
   });
   works.push(work);
+  early(r);
   await work.restoring();
   return { r, work, ...double };
 }
@@ -574,6 +583,117 @@ describe("photos the page closed on (#6585)", () => {
     expect(work.restore.getState().photos).toEqual([]);
     expect(await work.resume()).toBe(true);
     expect(takeLostPhotos(work, "draft-harbour", "odysseus-ithaca")).toEqual([13, 14]);
+  });
+
+  test("a chat nobody has opened since still names them after another reload, until they were read", async () => {
+    let page = await harness({}, { photos: () => [LOST] });
+    await page.work.snapshotNow();
+    for (let reload = 1; reload <= 2; reload++) {
+      page = await harness(Object.fromEntries(page.data));
+      page.r.stores.voice.getState().setReviewText(`Reload ${reload}`);
+      await page.work.snapshotNow();
+      expect(page.work.restore.getState().photos).toEqual([LOST]);
+    }
+    page = await harness(Object.fromEntries(page.data));
+    await page.work.snapshotNow();
+    expect(takeLostPhotos(page.work, "draft-harbour", "odysseus-ithaca")).toEqual([13, 14]);
+    expect(page.work.status.getState().pending, "that they were read is written").toBe(true);
+    await page.work.snapshotNow();
+    const { work } = await harness(Object.fromEntries(page.data));
+    expect(work.restore.getState().photos ?? []).toEqual([]);
+  });
+
+  test("the note goes with the message it was about, sent without them", async () => {
+    const first = await harness({}, { photos: () => [LOST] });
+    await first.work.snapshotNow();
+    const { r, work, data } = await harness(Object.fromEntries(first.data));
+    r.localWork = work;
+    const { drafts } = r.stores;
+    const send = (sessionId: string) => {
+      const draftId = drafts.getState().idFor(sessionId);
+      drafts.getState().edit(draftId, sessionId, { text: "The harbour is full." });
+      createOutgoing(r, draftId, sessionId, { at: 0, source: "typed" });
+    };
+    send("odysseus-aeaea");
+    expect(work.restore.getState().photos, "another chat's message").toEqual([LOST]);
+    send("odysseus-ithaca");
+    await work.snapshotNow();
+    expect((data.get(`${SCOPE}/context`) as { photos?: unknown }).photos).toBeUndefined();
+  });
+
+  describe("of a new chat that was never stored", () => {
+    const FIRST = { draftId: "draft-olive", sessionId: null, numbers: [1] };
+    /** The first page: a new chat with its first photo on its way, and the chat on screen when it closes. */
+    async function closed(onScreen: string | null = null) {
+      const first = await harness({}, { photos: () => [FIRST] });
+      first.r.stores.drafts.getState().openUnbound(FIRST.draftId);
+      first.r.stores.chat.getState().setActiveSession(onScreen);
+      await first.work.snapshotNow();
+      return Object.fromEntries(first.data);
+    }
+    /** What the new-chat view names. */
+    const named = ({ r, work }: Awaited<ReturnType<typeof harness>>) =>
+      lostPhotos(work.restore.getState().photos, r.stores.drafts.getState().idFor(null), null);
+
+    test("the next page's new chat goes on as that one and names them", async () => {
+      const page = await harness(await closed());
+      expect(page.r.stores.drafts.getState().idFor(null)).toBe(FIRST.draftId);
+      expect(named(page)).toEqual([1]);
+    });
+
+    test("New chat names them as well when the page closed on another chat", async () => {
+      const page = await harness(await closed("odysseus-ithaca"));
+      page.r.stores.chat.getState().clearMessages();
+      expect(page.r.stores.drafts.getState().idFor(null)).not.toBe(FIRST.draftId);
+      expect(named(page)).toEqual([1]);
+      await page.work.snapshotNow();
+      expect(named(await harness(Object.fromEntries(page.data)))).toEqual([1]);
+    });
+
+    test("they stay with the draft it became, and go when that is deleted", async () => {
+      const page = await harness(await closed());
+      const drafts = page.r.stores.drafts.getState();
+      drafts.edit(FIRST.draftId, null, { text: "Which jars are cracked?" });
+      drafts.newChat();
+      expect(named(page), "another new chat").toBeUndefined();
+      drafts.openUnbound(FIRST.draftId);
+      expect(named(page)).toEqual([1]);
+      drafts.newChat();
+      drafts.edit(FIRST.draftId, null, { text: "" });
+      expect(page.r.stores.drafts.getState().drafts[FIRST.draftId]).toBeUndefined();
+      expect(page.work.restore.getState().photos).toEqual([]);
+    });
+
+    test("a new chat that is being written keeps its own draft", async () => {
+      let written = "";
+      const page = await harness(await closed("odysseus-ithaca"), {}, (r) => {
+        const drafts = r.stores.drafts.getState();
+        written = drafts.idFor(null);
+        drafts.edit(written, null, { text: "The pigs are back." });
+      });
+      expect(page.r.stores.drafts.getState().idFor(null)).toBe(written);
+      expect(named(page)).toBeUndefined();
+      page.r.stores.drafts.getState().newChat();
+      expect(named(page)).toEqual([1]);
+    });
+
+    test("a stored draft names them itself, and New chat stays empty", async () => {
+      const page = await harness({
+        ...(await closed("odysseus-ithaca")),
+        [draftKey(FIRST.draftId)]: {
+          v: 1,
+          draftId: FIRST.draftId,
+          sessionId: null,
+          text: "Which jars are cracked?",
+          attachments: [],
+          editedAt: 1,
+        },
+      });
+      expect(page.r.stores.drafts.getState().idFor(null)).not.toBe(FIRST.draftId);
+      expect(named(page)).toBeUndefined();
+      page.r.stores.drafts.getState().openUnbound(FIRST.draftId);
+      expect(named(page)).toEqual([1]);
+    });
   });
 
   test("a record that is not of photo numbers is left out", async () => {

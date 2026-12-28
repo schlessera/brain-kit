@@ -85,8 +85,9 @@ export interface WorkRestore {
    */
   uploads?: Array<{ draftId: string; sessionId: string | null; names: string[] }>;
   /**
-   * Photos that went with the page before the host had them (#6585), until the draft's photo set
-   * takes them over (`takeLostPhotos`). An account lock lets go of photos as well.
+   * Photos that went with the page before the host had them (#6585). They stay in every snapshot
+   * until the draft's photo set takes them over, the message goes out or the note is dismissed
+   * (`takeLostPhotos`). An account lock lets go of photos as well.
    */
   photos?: LostPhotos[];
 }
@@ -592,8 +593,8 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     };
     const uploading = options.uploading?.();
     if (uploading?.length) ctx.uploading = uploading;
-    const photos = options.photos?.();
-    if (photos?.length) ctx.photos = photos;
+    const photos = [...(options.photos?.() ?? []), ...(restore.getState().photos ?? [])];
+    if (photos.length) ctx.photos = photos;
     for (const probe of probes) Object.assign(ctx, probe());
     return ctx;
   }
@@ -1000,6 +1001,26 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     return run;
   }
 
+  /**
+   * Lost photos are named in the chat they were taken in. A new chat is known by its draft only: they
+   * go when that is sent or deleted, and with none stored the new chat on screen names them.
+   */
+  function placeLostPhotos(before: Record<string, ComposerDraft>) {
+    const { photos } = restore.getState();
+    if (!photos?.length) return;
+    const { drafts, fresh, resolveId } = stores.drafts.getState();
+    const next = photos.flatMap((lost) => {
+      let draftId = resolveId(lost.draftId);
+      if (lost.sessionId === null && !drafts[draftId] && draftId !== fresh) {
+        if (before[draftId]) return [];
+        if (!drafts[fresh]) draftId = fresh;
+      }
+      return draftId === lost.draftId ? [lost] : [{ ...lost, draftId }];
+    });
+    if (next.length !== photos.length || next.some((lost, i) => lost !== photos[i]))
+      restore.setState({ photos: next });
+  }
+
   function changed() {
     if (disposed || locked || bound === null) return;
     revision++;
@@ -1049,6 +1070,13 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     }
     stores.drafts.getState().restoreLocal(kept);
     if (warm && ctx?.stagedTracks) options.restoreAllTracks?.(ctx.stagedTracks);
+    // A new chat whose first photo was still on its way has no draft here. The host may have
+    // stored that photo since, so the new-chat view goes on under the same id.
+    const unsaved = ctx?.photos?.find((lost) => lost.sessionId === null);
+    if (unsaved) {
+      const { drafts, fresh, openUnbound } = stores.drafts.getState();
+      if (!drafts[unsaved.draftId] && !hasContent(drafts[fresh])) openUnbound(unsaved.draftId);
+    }
     const drafts = stores.drafts.getState();
     // Track each stored baseline. A draft this root adopts may be replaced
     // or removed; a valid conflicting session draft remains untouched.
@@ -1153,10 +1181,8 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
         });
       }
       if (ctx.photos?.length) {
-        const ids = stores.drafts.getState();
-        restore.setState({
-          photos: ctx.photos.map((lost) => ({ ...lost, draftId: ids.resolveId(lost.draftId) })),
-        });
+        restore.setState({ photos: ctx.photos });
+        placeLostPhotos({});
       }
     }
     partition = handle;
@@ -1196,7 +1222,12 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       if (s.accountKey !== null && s.accountKey === bound && prev.accountKey !== bound) changed();
     }),
     stores.drafts.subscribe((s, prev) => {
-      if (s.drafts !== prev.drafts || s.fresh !== prev.fresh) changed();
+      if (s.drafts === prev.drafts && s.fresh === prev.fresh) return;
+      placeLostPhotos(prev.drafts);
+      changed();
+    }),
+    restore.subscribe((s, prev) => {
+      if (s.photos !== prev.photos) changed();
     }),
     stores.voice.subscribe((s, prev) => {
       if (s.reviewText !== prev.reviewText) changed();

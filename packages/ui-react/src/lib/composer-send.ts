@@ -13,6 +13,7 @@ import { detectClientEnvironment } from "./client-environment.js";
 import { filesFor } from "./draft-files.js";
 import { trackKey } from "./draft-tracks.js";
 import { framesFor } from "./image-frames.js";
+import { takeLostPhotos } from "./local-work.js";
 import type { SendHoldDraft, SendHoldFacts } from "./send-hold.js";
 
 /**
@@ -130,5 +131,7 @@ export function createOutgoing(
   };
   if (pending.length > 0) queue.assign(pending, snapshot.snapshotId);
   store.createSnapshot(draftId, sessionId, snapshot, written);
+  // What an earlier page lost of this message (#6585) is no longer missing from the next one.
+  takeLostPhotos(root.localWork, draftId, sessionId);
   return { requestId, text: message.text };
 }
