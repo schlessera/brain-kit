@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useReducer,
   useState,
   useSyncExternalStore,
   type ComponentType,
@@ -50,10 +51,13 @@ export function createLazyDesktopPalette(
     // Kept after the palette closes: the closing render still names the opener.
     const [held, setHeld] = useState<HeldPalette | null>(null);
     const [waiting, setWaiting] = useState(false);
+    const [composing, setComposing] = useState(false);
+    const [, lookAgain] = useReducer((n: number) => n + 1, 0);
     const [prevOpen, setPrevOpen] = useState(false);
     if (prevOpen !== open) {
       setPrevOpen(open);
       setWaiting(open && !loaded);
+      setComposing(false);
       if (open)
         setHeld(
           loaded
@@ -64,15 +68,17 @@ export function createLazyDesktopPalette(
                 opener: document.activeElement as HTMLElement | null,
               },
         );
-    } else if (waiting && (loaded || loadFailed) && !openModal("[data-palette-held]")) {
+    } else if (
+      waiting &&
+      (loaded || loadFailed) &&
+      // An unfinished IME composition would be cut off, its provisional text left in the query.
+      !composing &&
+      // A dialog that opened in the meantime stays on top (D54). The query field gets the focus
+      // back when it closes, and that looks again.
+      !openModal("[data-palette-held]")
+    ) {
       setWaiting(false);
     }
-    // Still waiting: another dialog opened in the meantime. It stays on top (D54), and the
-    // palette gives way instead of opening over it.
-    const displaced = waiting && (loaded || loadFailed);
-    useEffect(() => {
-      if (displaced) root.stores.ui.getState().setPaletteOpen(false);
-    }, [displaced, root]);
     // Below 480 there is no palette. The shell clears a programmatic open
     // itself instead of leaving it to the deferred body, whose chunk may not
     // have loaded yet (or cannot load offline): until then the store would
@@ -96,6 +102,8 @@ export function createLazyDesktopPalette(
         if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
           e.preventDefault();
           if (root.stores.ui.getState().paletteOpen) {
+            // The dialog over the query field returns the focus to it.
+            if (waiting && openModal("[data-palette-held]")) return;
             root.stores.ui.getState().setPaletteOpen(false);
           } else if (window.matchMedia("(min-width: 480px)").matches && !openModal()) {
             root.stores.ui.getState().setPaletteOpen(true);
@@ -104,7 +112,7 @@ export function createLazyDesktopPalette(
       }
       window.addEventListener("keydown", onKey);
       return () => window.removeEventListener("keydown", onKey);
-    }, [root]);
+    }, [root, waiting]);
 
     if (!everOpened) return null;
     const closePalette = () => root.stores.ui.getState().setPaletteOpen(false);
@@ -209,6 +217,12 @@ export function createLazyDesktopPalette(
             value={held?.query ?? ""}
             onChange={hold}
             onSelect={hold}
+            onFocus={lookAgain}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={(e) => {
+              hold(e);
+              setComposing(false);
+            }}
           />
         </Overlay>
         {errorBoundary}

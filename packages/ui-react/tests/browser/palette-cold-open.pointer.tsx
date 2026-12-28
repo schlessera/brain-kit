@@ -7,7 +7,7 @@
  * real key presses arrive in the meantime.
  */
 import { afterAll, afterEach, beforeAll, expect, test, vi, type TestContext } from "vitest";
-import { commands, page, userEvent } from "vitest/browser";
+import { cdp, commands, page, userEvent } from "vitest/browser";
 import type { ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -226,16 +226,31 @@ test("a palette that cannot load gives the keyboard back with its error dialog",
   expect(s.socket.chatMessages()).toEqual([]);
 });
 
+/** The palette with a chunk the test settles, and what settles it. */
+async function heldPalette() {
+  // Only after the first test, which needs this module not to have been loaded.
+  await paletteChunk.ready();
+  const { DesktopPaletteBody } =
+    await import("../../src/components/layout/desktop-palette-body.js");
+  const chunk = Promise.withResolvers<{ default: typeof DesktopPaletteBody }>();
+  return {
+    Palette: createLazyDesktopPalette(() => chunk.promise),
+    load: () => chunk.resolve({ default: DesktopPaletteBody }),
+    fail: () => chunk.reject(new Error("Failed to fetch dynamically imported module")),
+  };
+}
+
+/** Long enough for a settled chunk to be drawn. */
+async function drawn() {
+  for (let i = 0; i < 2; i++)
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+}
+
 for (const outcome of ["loads", "fails to load"] as const)
   test(`a dialog that opened meanwhile stays on top when the palette ${outcome}`, async (ctx) => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     ctx.onTestFinished(() => logged.mockRestore());
-    // Only after the first test, which needs this module not to have been loaded.
-    await paletteChunk.ready();
-    const { DesktopPaletteBody } =
-      await import("../../src/components/layout/desktop-palette-body.js");
-    const chunk = Promise.withResolvers<{ default: typeof DesktopPaletteBody }>();
-    const Palette = createLazyDesktopPalette(() => chunk.promise);
+    const { Palette, load, fail } = await heldPalette();
     const s = await mount(
       ctx,
       "Ask Calypso for sailcloth",
@@ -260,26 +275,97 @@ for (const outcome of ["loads", "fails to load"] as const)
     const credential = s.host.querySelector<HTMLElement>('[role="alertdialog"]')!;
     const copy = document.activeElement;
     expect(credential.contains(copy), "the credential has the focus").toBe(true);
+    const scene = () => ({
+      dialogs: [...s.host.querySelectorAll("dialog:not([data-palette-held])")].map((el) =>
+        el === credential ? "credential" : el.outerHTML,
+      ),
+      focusKept: document.activeElement === copy,
+      open: s.ui.stores.ui.getState().paletteOpen,
+    });
+    const covered = { dialogs: ["credential"], focusKept: true, open: true };
 
-    if (outcome === "loads") chunk.resolve({ default: DesktopPaletteBody });
-    else chunk.reject(new Error("Failed to fetch dynamically imported module"));
-    await expect
-      .poll(() => s.ui.stores.ui.getState().paletteOpen, { message: "the palette gives way" })
-      .toBe(false);
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-    expect([...s.host.querySelectorAll("dialog")], "no other dialog").toEqual([credential]);
-    expect(document.activeElement, "the credential keeps the focus").toBe(copy);
-
-    // The next ⌘K is an ordinary opening.
-    flushSync(() => principals.getState().acknowledgeAgentCredential());
-    await userEvent.click(s.box);
+    if (outcome === "loads") load();
+    else fail();
+    await drawn();
+    expect(scene(), "nothing opens over the credential").toEqual(covered);
     await userEvent.keyboard(PALETTE_KEY);
+    expect(scene(), "⌘K leaves the palette under the credential alone").toEqual(covered);
+
+    flushSync(() => principals.getState().acknowledgeAgentCredential());
     if (outcome === "loads") {
-      await expect.poll(() => query(s)?.value, { message: "a new opening" }).toBe("");
+      await expect.poll(() => query(s)?.value, { message: "the palette's turn" }).toBe("Graph");
+      expect(document.activeElement, "the palette has the keyboard").toBe(query(s));
       await userEvent.keyboard("{Escape}");
-      await expect.poll(() => document.activeElement === s.box).toBe(true);
     } else {
-      expect(s.ui.stores.ui.getState().paletteOpen, "it can be tried again").toBe(true);
-      expect(document.activeElement).not.toBe(s.box);
+      const close = page.getByRole("button", { name: "Close", exact: true });
+      await expect.element(close, { message: "the error dialog's turn" }).toBeVisible();
+      await userEvent.click(close);
     }
+    await expect
+      .poll(() => document.activeElement === s.box, { message: "the message box has the focus" })
+      .toBe(true);
   });
+
+test("a composition in progress is finished before the palette takes over", async (ctx) => {
+  const { Palette, load } = await heldPalette();
+  const s = await mount(
+    ctx,
+    "Ask Calypso for sailcloth",
+    <>
+      <ChatPage />
+      <Palette />
+    </>,
+  );
+  await userEvent.keyboard(PALETTE_KEY);
+  const field = document.activeElement as HTMLInputElement;
+  // Chromium's own IME path.
+  await cdp().send("Input.imeSetComposition", { text: "ιθ", selectionStart: 2, selectionEnd: 2 });
+  expect(field.value, "a composition is open").toBe("ιθ");
+  load();
+  await drawn();
+  expect(document.activeElement, "the field keeps the composition").toBe(field);
+  await cdp().send("Input.insertText", { text: "Ἰθάκη" });
+  await expect.poll(() => query(s)?.value, { message: "the palette's query" }).toBe("Ἰθάκη");
+  expect(document.activeElement, "the palette has the keyboard").toBe(query(s));
+});
+
+test("a composition's text counts when its input event only follows its end", async (ctx) => {
+  const { Palette, load } = await heldPalette();
+  const s = await mount(
+    ctx,
+    "Ask Calypso for sailcloth",
+    <>
+      <ChatPage />
+      <Palette />
+    </>,
+  );
+  await userEvent.keyboard(PALETTE_KEY);
+  const field = document.activeElement as HTMLInputElement;
+  // Firefox's order: the text is in the field, then compositionend, and only then input.
+  field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+  load();
+  await drawn();
+  field.setRangeText("Ἰθάκη", 0, 0, "end");
+  field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "Ἰθάκη" }));
+  await expect.poll(() => query(s)?.value, { message: "the palette's query" }).toBe("Ἰθάκη");
+});
+
+test("a composition ends with the opening it was typed in", async (ctx) => {
+  const { Palette, load } = await heldPalette();
+  const s = await mount(
+    ctx,
+    "Ask Calypso for sailcloth",
+    <>
+      <ChatPage />
+      <Palette />
+    </>,
+  );
+  await userEvent.keyboard(PALETTE_KEY);
+  await cdp().send("Input.imeSetComposition", { text: "ιθ", selectionStart: 2, selectionEnd: 2 });
+  await userEvent.keyboard(PALETTE_KEY);
+  await expect.poll(() => document.activeElement === s.box, { message: "closed" }).toBe(true);
+  expect(s.box.value).toBe("Ask Calypso for sailcloth");
+  await userEvent.keyboard(`${PALETTE_KEY}Graph`);
+  load();
+  await expect.poll(() => query(s)?.value, { message: "the palette's query" }).toBe("Graph");
+});
