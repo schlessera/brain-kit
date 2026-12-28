@@ -1,13 +1,5 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test";
-import {
-  chmodSync,
-  existsSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  utimesSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
 import { openDatabase } from "../src/lib/db";
@@ -15,10 +7,10 @@ import { initContext } from "../src/lib/context";
 import { repairDetection } from "../src/lib/hygiene-repair";
 import { silentEdits } from "../src/lib/hygiene";
 import { parseCheckpoint, unionOperations } from "../src/lib/mtime-checkpoint";
-import { readOperations } from "../src/lib/mtime-operations";
 import { runSync } from "../src/lib/sync/run";
 import { runCliInProcess } from "./cli-in-process-runner";
 import { withoutSigningForEach } from "./git-fixture";
+import { cli, clone, file, index, other, revokedHistory, state, sync } from "./mtime-sync-fixture";
 import {
   brainWithRemote,
   cleanupFixtures,
@@ -32,46 +24,10 @@ import {
   prePushHook,
   syncJson,
   write,
-  type Brain,
 } from "./sync-fixture";
 
 withoutSigningForEach();
 afterEach(cleanupFixtures);
-
-const file = ".mtime-acknowledgements.json";
-const other = "context/current-focus.md";
-
-function clone(brain: Brain, name: string) {
-  const root = otherClone(brain, name);
-  symlinkSync(join(brain.root, "node_modules"), join(root, "node_modules"));
-  return root;
-}
-
-async function cli(root: string, ...args: string[]) {
-  const result = await runCliInProcess(root, [...args, "--json"]);
-  expect(result.code, result.stderr).toBe(0);
-}
-
-async function index(root: string, date = "2026-07-12") {
-  const at = new Date(date + "T12:00:00Z");
-  for (const path of [FIELD_NOTE, other, "me/identity.md"]) utimesSync(join(root, path), at, at);
-  await cli(root, "index", "--force");
-}
-
-function state(root: string) {
-  const db = openDatabase(indexDbPath(root), { readonly: true });
-  try {
-    return { operations: readOperations(db), flagged: silentEdits(db).map((row) => row.path) };
-  } finally {
-    db.close();
-  }
-}
-
-async function sync(root: string) {
-  const run = await runSync(await envFor(root, judgeWith(null)));
-  expect(run.status, run.reason).toBe("complete");
-  return run;
-}
 
 test("sync commits a deterministic snapshot and leaves a concurrent acknowledgement pending", async () => {
   const { root, remote } = brainWithRemote();
@@ -180,7 +136,7 @@ test("checkpoint failures distinguish an uncommitted export from a rejected push
   // committed checkpoint remain intact.
   rmSync(join(root, file));
   write(root, ".git/saved", old);
-  symlinkSync(".git/saved", join(root, file));
+  symlinkSync("../.git/saved", join(root, file));
   const failed = await runSync(env);
   expect(failed.status).toBe("failed");
   expect(failed.checkpoint).toEqual({ boundary: "none", operations: 2 });
@@ -379,18 +335,6 @@ test("repair detection keeps local operations when the committed checkpoint reus
   expect(state(root).operations).toEqual(local);
 });
 
-async function revokedHistory() {
-  const brain = brainWithRemote();
-  await index(brain.root);
-  await cli(brain.root, "accept-mtime", FIELD_NOTE);
-  await sync(brain.root);
-  const stale = readFileSync(join(brain.root, file), "utf8");
-  await cli(brain.root, "accept-mtime", "--revoke", FIELD_NOTE);
-  await sync(brain.root);
-  const valid = readFileSync(join(brain.root, file), "utf8");
-  return { brain, stale, valid, peer: otherClone(brain) };
-}
-
 test("pull rejects bad incoming data before moving HEAD and can fetch a correction", async () => {
   const { brain, peer, valid } = await revokedHistory();
   const root = brain.root;
@@ -584,7 +528,8 @@ test("a refused merge can retry a restaged checkpoint absent from the incoming d
   const hook = ".git/hooks/pre-commit";
   write(root, hook, "#!/bin/sh\nexit 1\n");
   chmodSync(join(root, hook), 0o755);
-  const refused = await syncJson(root, "run");
+  // A full sync would repair HEAD before it pulls.
+  const refused = await syncJson(root, "pull");
   expect(refused.code).toBe(1);
   expect(git(root, "show", ":" + file)).toBe(valid.trim());
   rmSync(join(root, hook));

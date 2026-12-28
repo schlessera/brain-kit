@@ -1,11 +1,17 @@
 import type { Database } from "bun:sqlite";
-import { existsSync } from "node:fs";
+import { CACHE_DIR } from "@schlessera/brain-common/internal/cache-location";
+import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { mergeOperations, type MtimeOperation } from "./mtime-operations.js";
 import { git } from "./sync/git.js";
 
-export const MTIME_FILE = ".mtime-acknowledgements.json";
+/**
+ * Beside the derived caches, though it is not one: nothing regenerates it. It
+ * names documents of every folder, so a view that withholds a folder must
+ * withhold it too, and the masks already cover this directory.
+ */
+export const MTIME_FILE = `${CACHE_DIR}/mtime-acknowledgements.json`;
 
 const operation = z
   .object({
@@ -101,11 +107,20 @@ export function checkpointBlob(root: string, id: string): string {
   return result.stdout;
 }
 
+/** False without a repository, and in a restricted view that hides it: there
+ * `.git` is an empty directory or a device, which holds nothing to restore. */
+function hasRepository(root: string): boolean {
+  const entry = lstatSync(join(root, ".git"), { throwIfNoEntry: false });
+  if (!entry) return false;
+  if (entry.isDirectory()) return existsSync(join(root, ".git", "HEAD"));
+  return entry.isFile() || entry.isSymbolicLink();
+}
+
 /** An interrupted export may have published a complete file before the Git
  * commit failed. Only HEAD establishes recovery. Replaying into an existing
  * database is additive, including for the private hygiene projection. */
 export function restoreCheckpoint(db: Database, root: string): void {
-  if (!existsSync(join(root, ".git"))) return;
+  if (!hasRepository(root)) return;
   const text = checkpointAt(root, "HEAD");
   if (text !== null) mergeOperations(db, unionOperations(parseCheckpoint(text)));
 }

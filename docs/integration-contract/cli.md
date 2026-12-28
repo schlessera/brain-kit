@@ -1557,7 +1557,10 @@ publication reports `none`. A successful local publication followed by a
 failed outward push reports `local` for the worker's committed snapshot.
 The mirror push alone cannot establish `remote`.
 
-The tracked file at the repository root is `.mtime-acknowledgements.json`.
+The tracked file is `.brain-cache/mtime-acknowledgements.json`. It lists
+documents of every folder, so it is in the directory that
+[provider-restricted turns](../supported-inputs.md) read as empty. It is not a
+derived cache: nothing regenerates it, and Git must not merge it by line.
 Version 1 is UTF-8 compact JSON followed by LF, with keys in the order shown.
 
 ```ts

@@ -19,8 +19,9 @@ brain index --force   # rebuilds the derived index from the markdown
 
 The [one recovery exception](decisions/mechanical-edit-checkpoints.md) covers
 acknowledgements of mechanical edits. Sync commits them to
-`.mtime-acknowledgements.json`. Deleting the database loses any later local
-acknowledgements or revocations. This affects silent-edit warnings only.
+`.brain-cache/mtime-acknowledgements.json`. Deleting the database loses any
+later local acknowledgements or revocations. This
+affects silent-edit warnings only.
 
 - **Never write to `brain.db` directly.** Create or edit markdown (or call
   `brain add` / the MCP write tools) and let the indexer sync.
@@ -257,7 +258,11 @@ run moves every line into `.brain-cache/` and deletes them, so no paid
 enrichment is lost (#2725). A directory, unlike a loose file, can be masked
 whole from a provider-restricted hosted turn.
 
-Both are content-hash-keyed `{k, v}` JSONL, appended from `brain.db` after an
+The directory also holds `mtime-acknowledgements.json`, the
+[mechanical-edit checkpoint](integration-contract/cli.md#mechanical-edit-checkpoints).
+It is not a cache, and only sync writes it.
+
+Both caches are content-hash-keyed `{k, v}` JSONL, appended from `brain.db` after an
 embeddings run. They are **machine-managed**: never hand-edit them. They
 union-merge in any git merge, not only in `brain sync`: the template's
 `.gitattributes` gives both files git's built-in `merge=union` driver, and

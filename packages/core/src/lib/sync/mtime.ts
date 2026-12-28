@@ -2,6 +2,7 @@ import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { openDatabase } from "../db.js";
+import { ensureCacheDir, requireCacheDir } from "../indexer/caches.js";
 import {
   checkpointBlob,
   checkpointAt,
@@ -25,6 +26,7 @@ function encode(operations: MtimeOperation[]): string {
 }
 
 function workingFile(root: string): string | null {
+  requireCacheDir(root);
   const path = join(root, MTIME_FILE);
   const entry = lstatSync(path, { throwIfNoEntry: false });
   if (!entry) return null;
@@ -162,6 +164,7 @@ export function stageCheckpointUnion(
 }
 
 function stageCheckpoint(root: string, bytes: string): void {
+  ensureCacheDir(root);
   writeFileSafely(inCanonicalDir(join(root, MTIME_FILE)), bytes);
   const added = git(root, ["add", "--", MTIME_FILE]);
   if (added.code !== 0 || stagedFile(root) !== bytes)
@@ -254,6 +257,7 @@ export function commitCheckpoint(
     throw new Error(`Cannot replace a separately staged ${MTIME_FILE}`);
   if (!operations.length && head === null && old === null) return operations;
   if (head === bytes && old === bytes) return operations;
+  ensureCacheDir(root);
   const path = inCanonicalDir(join(root, MTIME_FILE));
   if (old !== bytes) writeFileSafely(path, bytes);
   if (head === bytes) return operations;

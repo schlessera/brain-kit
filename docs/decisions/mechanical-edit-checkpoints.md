@@ -12,10 +12,16 @@ another machine checked out, and two different edits can share a date.
 
 Keep accepts and revocations in `brain.db` during normal use. Sync takes a
 consistent snapshot and commits the operations in
-[`.mtime-acknowledgements.json`](../integration-contract/cli.md#mechanical-edit-checkpoints).
+[`.brain-cache/mtime-acknowledgements.json`](../integration-contract/cli.md#mechanical-edit-checkpoints).
 Writing the file on every acknowledgement would dirty the content tree on
 each local action. Backing up the whole index would couple recovery to a
 particular schema and copy data already recoverable from the documents.
+
+The checkpoint names paths and content hashes, which can be private. It
+is in `.brain-cache/`,
+because a hosted turn that may not see every folder already reads that
+directory as empty. A loose file at the root would need a mask of its own,
+which an atomic replacement of the file detaches.
 
 **This is the only exception to the disposable-index rule.** Erasing the
 database can lose accepts, revocations and causal information recorded after

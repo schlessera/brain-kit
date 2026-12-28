@@ -20,6 +20,7 @@ import {
   probeWorkerHost,
   runMaintenanceWorker,
 } from "@schlessera/brain-host-runtime/internal";
+import { MTIME_FILE } from "../../core/src/lib/mtime-checkpoint.js";
 import { workerCommand } from "../../host-runtime/src/server/worker-launcher";
 import { createHostBoundary } from "../src/brain/host-boundary";
 import { BrainSyncError, createBrainClient } from "../src/brain/client";
@@ -185,7 +186,7 @@ function fixtureRemote(root: string, remote: string, received?: string[], refuse
   });
 }
 
-const checkpointFile = ".mtime-acknowledgements.json";
+const checkpointFile = MTIME_FILE;
 function seedCheckpoint(brain: string) {
   const operation = {
     id: crypto.randomUUID(),
@@ -194,6 +195,7 @@ function seedCheckpoint(brain: string) {
     kind: "accept",
     observed: [],
   };
+  mkdirSync(join(brain, ".brain-cache"), { recursive: true });
   writeFileSync(
     join(brain, checkpointFile),
     JSON.stringify({ version: 1, operations: [operation] }) + "\n",

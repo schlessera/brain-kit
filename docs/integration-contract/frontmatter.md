@@ -290,6 +290,9 @@ exported from `@schlessera/brain` — and that test fails when this document, th
   `relevance: primary`.
 - The configured inbox dir (default `notes/`) with `status: active` =
   unprocessed inbox (capture targets this).
+- `.brain-cache/mtime-acknowledgements.json` is the
+  [mechanical-edit checkpoint](cli.md#mechanical-edit-checkpoints), not a
+  cache. Only sync writes it.
 - Committed sidecars `.brain-cache/contexts.jsonl` /
   `.brain-cache/assets.jsonl` (breaking in 0.44.0, #2725; before it, the
   root-level `.context-cache.jsonl` / `.asset-cache.jsonl`):

@@ -1,3 +1,4 @@
+import { MTIME_FILE } from "../../core/src/lib/mtime-checkpoint.js";
 import {
   createPrivateIndexDirectory,
   removePrivateIndexDirectory,
@@ -1072,6 +1073,7 @@ test("a masked tree leaves out the masked folders, the operational state and the
   writeFileSync(join(f.brain, ".context-cache.jsonl"), `{"text":"${SENTINEL}"}\n`);
   mkdirSync(join(f.brain, ".brain-cache"));
   writeFileSync(join(f.brain, ".brain-cache/contexts.jsonl"), `{"text":"${SENTINEL}"}\n`);
+  writeFileSync(join(f.brain, MTIME_FILE), `{"path":"me/${SENTINEL}.md"}\n`);
   writeFileSync(join(f.brain, ".env"), "ODYSSEUS_SECRET=Nobody\n");
   await hostedTurn(f, "strict", async ({ request }) => {
     const tree = request.workerSandbox!.dataTree!;
@@ -1083,6 +1085,7 @@ test("a masked tree leaves out the masked folders, the operational state and the
         ".brain",
         ".context-cache.jsonl",
         ".brain-cache",
+        MTIME_FILE,
         ".env",
         ".git",
         "node_modules",
