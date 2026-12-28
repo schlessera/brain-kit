@@ -5,10 +5,12 @@ import { chromium } from "playwright";
 import { createRenderer } from "@schlessera/brain-render-puppeteer";
 import { buildHtmlDocument } from "@schlessera/brain-render-template";
 import { binaryDocuments } from "../src/demo/odyssey.ts";
+import { demoDocuments } from "../src/demo/corpus.ts";
 import { canonicalExport, exportKey, type ExportCatalogue } from "../src/demo/export-key.ts";
 import type { RenderRequest } from "@schlessera/brain-ui-sdk/protocol";
 import { exportRecipeHash, repository } from "./export-recipe.ts";
 import { pngMetadata } from "./png-metadata.ts";
+import { demoFiles } from "./demo-files.ts";
 
 const website = resolve(repository, "website");
 const dist = resolve(website, "dist");
@@ -74,6 +76,20 @@ try {
   const requests: RenderRequest[] = await page.evaluate(() =>
     (window as any).__brainDemoCatalogue(),
   );
+  // The file view builds a diagram file's PNG and PDF itself (#6191), and no
+  // helper the package exports makes the same request. So a reader's own clicks
+  // make it here, and the demo records it instead of answering.
+  await page.goto(`${origin}${manifest.base}demo/rich/?catalogue=1&theme=light`, {
+    waitUntil: "domcontentloaded",
+  });
+  await page.getByRole("tab", { name: /^Files/ }).click();
+  const { openFile, download } = demoFiles(page);
+  for (const record of demoDocuments.filter(({ kind, featured }) => kind === "text" && featured)) {
+    await openFile(record.path);
+    await download("Share", "Image", ".png");
+    await download("Share", "PDF", ".pdf");
+  }
+  requests.push(...(await page.evaluate(() => (window as any).__brainDemoRecorded)));
   if (errors.length) throw Error(errors.join("\n"));
   const unique = new Map<string, RenderRequest>();
   for (const request of requests) {

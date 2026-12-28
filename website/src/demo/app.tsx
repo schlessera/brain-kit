@@ -152,6 +152,8 @@ if ("serviceWorker" in navigator) {
 }
 const params = new URLSearchParams(location.search);
 let scene = params.get("scene") || location.pathname.split("/").filter(Boolean).at(-1) || "rank";
+// The export requests made while the catalogue is written; undefined for readers.
+const recorded: RenderRequest[] | undefined = params.get("catalogue") === "1" ? [] : undefined;
 let turn = 0;
 let generation = 0;
 function announce(message: string) {
@@ -179,6 +181,10 @@ async function request(input: string | URL | Request, init?: RequestInit) {
       };
   if (path.endsWith("/render")) {
     const payload = JSON.parse(String(init?.body || "{}"));
+    if (recorded) {
+      recorded.push(payload);
+      return new Response(new Uint8Array(), { headers: { "Content-Type": "image/png" } });
+    }
     const key = await exportKey(payload);
     const asset = (await exportsIndex()).exports[key]?.[payload.format as "png" | "pdf"];
     if (!asset)
@@ -882,8 +888,9 @@ window.addEventListener("keydown", (event) => {
 
 // Offline authoring harness. The published demo never needs this catalogue
 // walk; it builds exact export inputs through the product's own share helpers.
-if (params.get("catalogue") === "1")
+if (recorded)
   Object.assign(window, {
+    __brainDemoRecorded: recorded,
     __brainDemoCatalogue: async () => {
       const {
         shareMarkdown,
@@ -963,6 +970,7 @@ if (params.get("catalogue") === "1")
       await messages();
       for (const record of (await import("./corpus.ts")).demoDocuments) {
         // Library records share as text formats; only featured records carry PNG/PDF.
+        // A diagram file's requests are recorded from the file view (`generate-shares.ts`).
         if (record.kind === "text" || !record.featured) continue;
         requests.push({
           content:
