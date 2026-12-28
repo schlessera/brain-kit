@@ -46,16 +46,17 @@ These diagnostic checks leave admission and accounting unchanged. The object has
 `cause: "changing"`, `phase: "final"`, the host's `turnId`, logical UUID
 `worktreeId`, closing `observedAt` in epoch milliseconds and boolean
 `multipleFailures`. The latter flags additional capture failures or missing
-observations, including retained checkout restrictions. The closing record
-retains that flag even if the separate evidence for an additional failure
-is later lost. Replay also checks any other evidence still present.
+observations, including checkout restrictions, unconfirmed memory saves
+and configuration inputs the journal could not identify. Closing and
+replay use the same test. The closing record retains that flag even if
+the separate evidence for an additional failure is later lost. Replay
+also checks any other evidence still present.
 The final checkpoint may also have a checkout failure record for its own
 worktree. Only an exact duplicate of the original refusal is counted once.
 A replacement cause, including quarantine on recovery, counts separately.
 Losing the record needed to confirm that duplicate makes the diagnostic
-unavailable, even when another failure is already known. The final update
-and history replay use the same rule. Earlier updates, legacy or expired
-records and unavailable or malformed detail may omit it.
+unavailable, even when another failure is already known. Earlier updates,
+legacy or expired records and unavailable or malformed detail may omit it.
 Absence gives no cause. The journal remains partial and keeps its broad
 failure class. These facts never enter provider history.
 

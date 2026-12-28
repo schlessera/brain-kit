@@ -8,6 +8,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { finalWorktreeObservation } from "../../../scripts/native-proof/reference-worktree-observation.js";
 import { createUiDb } from "../src/db/client.js";
 import { createTurnJournal } from "../src/brain/turn-journal.js";
 import {
@@ -751,6 +752,64 @@ test("a closing checkpoint retains independent missing observations after detail
       await f.journal.ready;
       verify();
     }
+  } finally {
+    await f.close();
+  }
+});
+
+test("a closing checkpoint retains incomplete configuration after detail loss and restart", async () => {
+  const f = await fixture(),
+    turn = "turn-18-read";
+  try {
+    const tree = await f.worktree();
+    await f.begin(turn);
+    await f.journal.attachWorktree(turn, tree.id);
+    writeFileSync(join(f.brain, "brain.config.ts"), 'import("./" + selectRoute() + ".json");\n');
+    f.pool.poolCheckpoint = async () => {
+      throw new NativeBrainManagerError("unavailable", "Ithaca", "changing");
+    };
+    await f.journal.finish(turn);
+    const before = f.journal.details("ithaca", turn)!;
+    const { ended_at, summary } = f.db
+      .query("SELECT ended_at,summary FROM turn_journal_turns WHERE turn_id=?")
+      .get(turn) as { ended_at: number; summary: string };
+    expect(before.summary.configurationCoverage).toBe("incomplete");
+    expect(before.missing).toContainEqual({
+      path: "brain.config.ts",
+      reason: "configuration_inputs_not_fully_identified",
+    });
+    const expected: NonNullable<TurnJournalSummary["checkpointFailure"]> = {
+      cause: "changing",
+      phase: "final",
+      turnId: turn,
+      worktreeId: tree.id,
+      observedAt: ended_at,
+      multipleFailures: true,
+    };
+    expect(before.summary.checkpointFailure, "CHECKPOINT_CONFIGURATION_AT_FINISH").toEqual(
+      expected,
+    );
+    expect(f.updates.at(-1)).toEqual(before.summary);
+
+    await f.journal.writeOperation([
+      {
+        sql: "UPDATE turn_journal_turns SET configuration_set=NULL WHERE turn_id=?",
+        params: [turn],
+      },
+    ]);
+    await f.restart();
+    await f.journal.ready;
+    const after = f.journal.details("ithaca", turn)!;
+    expect(after.summary.configurationCoverage).toBe("unknown");
+    expect(after.missing).toEqual([{ path: ".", reason: "journal_unavailable" }]);
+    expect(
+      () => finalWorktreeObservation(turn, tree.id, ended_at, after),
+      "CHECKPOINT_CONFIGURATION_MIXED_PARTIAL",
+    ).toThrow("REFERENCE_WORKTREE_FINAL_OBSERVATION_POLICY");
+    expect(after.summary.checkpointFailure, "CHECKPOINT_CONFIGURATION_LOST").toEqual(expected);
+    expect(JSON.parse(summary).multipleFailures, "CHECKPOINT_CONFIGURATION_RETAINED").toBe(true);
+    expect(f.journal.summary(turn)).toEqual(after.summary);
+    expect(f.journal.summaries([turn]).get(turn)).toEqual(after.summary);
   } finally {
     await f.close();
   }

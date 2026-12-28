@@ -1374,14 +1374,17 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       (failures.has(turnId) || Boolean(row.failure.trim()) || row.state === "partial");
     return partial ? "partial" : row.state;
   }
-  // A refused checkout can continue under a read-only mask without calling
-  // fail(). Include its durable evidence on replay, even after restart. A
-  // managed checkout also records the final checkpoint itself under its root.
-  function checkpointFailures(rows: Iterable<TurnRow>, hasCode: boolean) {
+  // Closing and replay must count the same missing observations, including
+  // configuration imports and read-only checkout restrictions outside fail().
+  // A managed checkout also records the final checkpoint itself under its root.
+  function checkpointFailures(
+    turns: Iterable<Pick<SummaryFacts, "row" | "configuration">>,
+    hasCode: boolean,
+  ) {
     const result = new Map<string, NonNullable<TurnJournalSummary["checkpointFailure"]>>();
     const candidates: { turnId: string; checkout: string }[] = [];
     const duplicates = new Map<string, string>();
-    for (const row of rows) {
+    for (const { row, configuration } of turns) {
       // Expiry replaces the diagnostic with retained counts.
       if (row.state !== "partial" || row.ended_at === null || !row.summary) continue;
       const marker = diagnostic(
@@ -1402,6 +1405,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         continue;
       const multipleFailures =
         marker.multipleFailures ||
+        configuration.paths.length > 0 ||
         row.missing !== "[]" ||
         row.failure.trim() !== "journal_unavailable";
       if (marker.checkoutFailureHash !== undefined) {
@@ -1482,14 +1486,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     const scope = db
       .query("SELECT summary FROM turn_scope WHERE turn_id=?")
       .get(turnId) as SummaryFacts["scope"];
+    const turn = { row, configuration: configurationOf(row) };
     return summarize({
-      row,
+      ...turn,
       counts,
       codeCount,
-      checkpoint: checkpointFailures([row], hasCode).get(turnId),
+      checkpoint: checkpointFailures([turn], hasCode).get(turnId),
       cost,
       scope,
-      configuration: configurationOf(row),
     });
   }
   /**
@@ -1509,9 +1513,9 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       listed = "IN (SELECT value FROM json_each(?))";
     const byTurn = <T extends { turn_id: string }>(rows: T[]) =>
       new Map(rows.map((row) => [row.turn_id, row]));
-    const rows = byTurn(
-      db.query(`SELECT * FROM turn_journal_turns WHERE turn_id ${listed}`).all(ids) as TurnRow[],
-    );
+    const rows = db
+      .query(`SELECT * FROM turn_journal_turns WHERE turn_id ${listed}`)
+      .all(ids) as TurnRow[];
     const counts = byTurn(
       db
         .query(
@@ -1522,7 +1526,6 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       })[],
     );
     const hasCode = codeReceiptTablesExist(db);
-    const checkpoints = checkpointFailures(rows.values(), hasCode);
     const codeCounts = byTurn(
       hasCode
         ? (db
@@ -1548,9 +1551,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       }[],
     );
     const hashes = [
-      ...new Set(
-        [...rows.values()].flatMap((row) => (row.configuration_set ? [row.configuration_set] : [])),
-      ),
+      ...new Set(rows.flatMap((row) => (row.configuration_set ? [row.configuration_set] : []))),
     ];
     const sets = new Map(
       hashes.length
@@ -1561,16 +1562,22 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           ).map((set) => [set.hash, JSON.parse(set.paths) as string[]])
         : [],
     );
+    const turns = new Map(
+      rows.map((row) => [
+        row.turn_id,
+        { row, configuration: recordedConfigurationSet(row, (hash) => sets.get(hash)) },
+      ]),
+    );
+    const checkpoints = checkpointFailures(turns.values(), hasCode);
     for (const turnId of ended) {
-      const row = rows.get(turnId),
+      const turn = turns.get(turnId),
         count = counts.get(turnId);
       result.set(
         turnId,
         summarize(
-          row
+          turn
             ? {
-                row,
-                configuration: recordedConfigurationSet(row, (hash) => sets.get(hash)),
+                ...turn,
                 counts: count
                   ? {
                       changedFiles: count.changedFiles,
@@ -1633,14 +1640,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         ? { configurationCoverageSet: configuration.hash }
         : {}),
       ...(scope ? { scope: JSON.parse(scope.summary) } : {}),
-      ...(checkpoint
-        ? {
-            checkpointFailure: {
-              ...checkpoint,
-              multipleFailures: checkpoint.multipleFailures || configuration.paths.length > 0,
-            },
-          }
-        : {}),
+      ...(checkpoint ? { checkpointFailure: checkpoint } : {}),
       state: partial ? "partial" : row.state,
       changedFiles:
         retained?.changedFiles ?? (partial && !counts.changedFiles ? null : counts.changedFiles),
@@ -2723,18 +2723,19 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             // Keep the preallocated partial/ended marker independent of any
             // extra storage. A failed diagnostic write leaves the cause unknown.
             if (checkpoint) {
-              // Count the same independent failures as replay, including
-              // read-only checkout restrictions that never called fail().
-              // Losing their detail later cannot make this a sole refusal.
+              // Losing independent detail later cannot make this a sole refusal.
               const retained = diagnostic(() => {
                 const row = db
                   .query("SELECT * FROM turn_journal_turns WHERE turn_id=?")
                   .get(turnId) as TurnRow | null;
                 if (!row) return;
-                const projected = checkpointFailures(
-                  [{ ...row, summary: JSON.stringify(checkpoint) }],
-                  codeReceiptTablesExist(db),
-                ).get(turnId);
+                const turn = {
+                  row: { ...row, summary: JSON.stringify(checkpoint) },
+                  configuration: configurationOf(row),
+                };
+                const projected = checkpointFailures([turn], codeReceiptTablesExist(db)).get(
+                  turnId,
+                );
                 if (projected)
                   return JSON.stringify({
                     ...checkpoint,

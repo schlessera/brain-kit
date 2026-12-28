@@ -7,7 +7,7 @@ export interface TurnJournalSummary {
     turnId: string;
     worktreeId: string;
     observedAt: number;
-    /** More than one capture failed. Also consult the details' missing entries. */
+    /** Another capture failed or an observation was missing, even if its detail was later lost. */
     multipleFailures: boolean;
   };
   /** Retained configuration-identification coverage; absent legacy data is not complete. */
