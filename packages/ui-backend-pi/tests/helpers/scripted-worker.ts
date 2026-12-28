@@ -9,6 +9,7 @@ import { type PermissionDecision } from "@schlessera/brain-ui-sdk/server";
 import { createBrainAccess } from "../../src/brain-access.js";
 import type { CreatePiBackendOptions, SessionEnv } from "../../src/backend-options.js";
 import { createSessionResources } from "../../src/session-resources.js";
+import * as workerSession from "../../src/worker-session.js";
 import { createWorkerToolBindings, type WorkerRequest } from "../../src/worker-tools.js";
 import { sendPipe, type PiWorkerMessage } from "../../src/worker-protocol.js";
 import { beforePiCall } from "./permission-rpc.js";
@@ -170,14 +171,42 @@ export function scriptedWorkerPeer(script: WorkerScript) {
 
 /** Register hooks in the calling test file. Multiple apps may run in a single test. */
 export function scriptedWorkers() {
-  const scripts = new Map<string, WorkerScript>();
+  type Script = WorkerScript & { onDispose?(sessionId: string, resume: boolean): void };
+  const scripts = new Map<string, Script>();
   let restore: (() => void) | undefined;
+  let restoreObserver: (() => void) | undefined;
   afterEach(() => {
+    restoreObserver?.();
+    restoreObserver = undefined;
     restore?.();
     restore = undefined;
     scripts.clear();
   });
-  return (brainPath: string, script: WorkerScript) => {
+  return (brainPath: string, script: Script) => {
+    // prompt() stops the child before the pool disposes the host session.
+    // Observe the real session returned by the handshake, keeping both calls intact.
+    if (script.onDispose && !restoreObserver) {
+      const open = workerSession.openPiWorkerSession;
+      const observer = spyOn(workerSession, "openPiWorkerSession").mockImplementation(
+        async (...args) => {
+          const entry = await open(...args);
+          const onDispose = scripts.get(args[0].brainPath)?.onDispose;
+          if (onDispose) {
+            const { session } = entry;
+            const dispose = session.dispose.bind(session);
+            session.dispose = () => {
+              try {
+                onDispose(session.sessionId, args[4] !== undefined);
+              } finally {
+                dispose();
+              }
+            };
+          }
+          return entry;
+        },
+      );
+      restoreObserver = () => observer.mockRestore();
+    }
     if (!restore) {
       const state = mkdtempSync(join(tmpdir(), "ithaca-worker-"));
       const previous = process.env.PI_CODING_AGENT_DIR;

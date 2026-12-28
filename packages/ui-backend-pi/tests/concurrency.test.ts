@@ -115,7 +115,7 @@ describe("pi backend — parallel sessions", () => {
     const followUps: unknown[] = [];
     const started = Promise.withResolvers<string>();
     const opened: boolean[] = [];
-    let disposed = 0;
+    const cleanup: string[] = [];
     const backend = createPiBackend(
       worker(brain.root, {
         async prompt({ init, signal, snapshot }) {
@@ -131,7 +131,10 @@ describe("pi backend — parallel sessions", () => {
           followUps.push([text, opts?.streamingBehavior]);
         },
         stop() {
-          disposed++;
+          cleanup.push("stop");
+        },
+        onDispose(id, resume) {
+          cleanup.push(`dispose ${resume ? "resume" : "new"} ${id}`);
         },
       }),
     );
@@ -158,18 +161,30 @@ describe("pi backend — parallel sessions", () => {
         BackendRequestError,
       );
       expect(followUps).toEqual([["more please", "followUp"]]);
+      expect(cleanup).toEqual([]);
       controller.abort();
       await active;
-      expect(disposed).toBe(1);
+      expect(first.emitted.filter((f) => f.type === "result")).toEqual([
+        expect.objectContaining({ sessionId, outcome: "cancelled" }),
+      ]);
+      expect(cleanup, "CANCELLED_TURN_DISPOSES_SESSION_AFTER_STOP").toEqual([
+        "stop",
+        `dispose new ${sessionId}`,
+      ]);
       await expect(backend.followUp!({ sessionId, prompt: "y" })).rejects.toBeInstanceOf(
         BackendRequestError,
       );
       await backend.startTurn(request);
-      expect(next.emitted.filter((f) => f.type === "result").map((f) => f.sessionId)).toEqual([
-        sessionId,
+      expect(next.emitted.filter((f) => f.type === "result")).toEqual([
+        expect.objectContaining({ sessionId, outcome: "success" }),
       ]);
       expect(opened).toEqual([false, true]);
-      expect(disposed).toBe(2);
+      expect(cleanup, "RESUMED_TURN_DISPOSES_ITS_OWN_SESSION_AFTER_STOP").toEqual([
+        "stop",
+        `dispose new ${sessionId}`,
+        "stop",
+        `dispose resume ${sessionId}`,
+      ]);
     } finally {
       controller.abort();
       await active;

@@ -31,7 +31,7 @@ for (const existingIdentity of [false, true]) {
       released = Promise.withResolvers<void>();
     const controller = new AbortController(),
       frames: ServerMessage[] = [];
-    let disposed = 0,
+    let stopped = 0,
       prompted = 0;
     const options = worker(brain, {
       async launch() {
@@ -42,7 +42,7 @@ for (const existingIdentity of [false, true]) {
         prompted++;
       },
       stop() {
-        disposed++;
+        stopped++;
       },
     });
     if (existingIdentity) saveSession(options.sessionDir, brain);
@@ -64,7 +64,7 @@ for (const existingIdentity of [false, true]) {
       released.resolve();
       await expect(turn, "CANCELLED_ACQUISITION_SETTLES_NORMALLY").resolves.toBeUndefined();
       expect(prompted, "CANCELLED_ACQUISITION_NEVER_PROMPTS").toBe(0);
-      expect(disposed, "CANCELLED_ACQUISITION_STOPS_LAUNCHING_WORKER").toBe(1);
+      expect(stopped, "CANCELLED_ACQUISITION_STOPS_LAUNCHING_WORKER").toBe(1);
       expect(frames, "CANCELLED_ACQUISITION_HAS_ONE_TERMINAL").toHaveLength(1);
       expect(frames[0]).toMatchObject(
         existingIdentity

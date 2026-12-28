@@ -238,10 +238,10 @@ test("a transcript is attributed by its header, and links stay untouched", async
   expect(existsSync(penelope)).toBe(true);
 });
 
-test("a running turn drains before removal and its worker is disposed", async () => {
+test("a running turn stops its worker and disposes its session before history removal", async () => {
   const { target } = seed();
-  let finish!: () => void,
-    disposed = false;
+  let finish!: () => void;
+  const cleanup: string[] = [];
   const backend = createPiBackend({
     ...worker(brain, {
       prompt: () =>
@@ -249,7 +249,11 @@ test("a running turn drains before removal and its worker is disposed", async ()
           finish = resolve;
         }),
       stop() {
-        disposed = true;
+        cleanup.push("stop");
+      },
+      onDispose(id) {
+        cleanup.push(`dispose ${id}`);
+        if (stored().includes(MARKER)) cleanup.push("history present");
       },
     }),
     sessionDir,
@@ -277,10 +281,15 @@ test("a running turn drains before removal and its worker is disposed", async ()
     backend.followUp!({ sessionId: target, prompt: "And the bow?" }),
   ).rejects.toBeInstanceOf(BackendRequestError);
   expect(stored(), "REMOVAL_WAITS_FOR_THE_TURN").toContain(MARKER);
+  expect(cleanup).toEqual([]);
   finish();
   await turn;
+  expect(cleanup, "TURN_DISPOSES_SESSION_BEFORE_HISTORY_REMOVAL").toEqual([
+    "stop",
+    `dispose ${target}`,
+    "history present",
+  ]);
   expect(await removal).toEqual({ outcome: "removed" });
-  expect(disposed, "WORKER_DISPOSED").toBe(true);
   expect(stored()).not.toContain(MARKER);
   await expect(resume(backend, target)).rejects.toBeInstanceOf(BackendRequestError);
 });

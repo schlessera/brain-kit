@@ -44,11 +44,14 @@ for (const yieldAfterMs of [undefined, 7_000]) {
     };
     const events: string[] = [],
       results: ServerMessage[] = [];
+    const prompted: string[] = [],
+      disposed: string[] = [];
     let writer: Promise<void> | undefined, foregroundId: string | undefined;
     const autonomousInput = { path, content: "Odysseus 1" };
     const backend = createPiBackend(
       worker(root, {
         async prompt(turn) {
+          prompted.push(turn.init.sessionId);
           const autonomous = Boolean(turn.init.env.autonomous);
           if (!autonomous) foregroundId = turn.init.sessionId;
           const first = autonomous && !writer;
@@ -109,6 +112,9 @@ for (const yieldAfterMs of [undefined, 7_000]) {
         stop() {
           stopped.resolve();
           return writer;
+        },
+        onDispose(id) {
+          disposed.push(id);
         },
       }),
     );
@@ -175,6 +181,7 @@ for (const yieldAfterMs of [undefined, 7_000]) {
         "abort",
       ]);
       expect(results).toEqual([]);
+      expect(disposed, "ACTIVE_WRITER_STILL_OWNS_SESSION").toEqual([]);
       expect(lock.heldKeys).toEqual(["path:" + target]);
       expect(readFileSync(target, "utf8")).toBe("Odysseus 1");
       drain.resolve();
@@ -186,6 +193,7 @@ for (const yieldAfterMs of [undefined, 7_000]) {
         "interactive",
       ]);
       expect(results).toHaveLength(2);
+      expect(disposed.toSorted(), "BOTH_WORKER_SESSIONS_DISPOSED").toEqual(prompted.toSorted());
       expect(results).toContainEqual(expect.objectContaining({ outcome: "cancelled" }));
       expect(results).toContainEqual(
         expect.objectContaining({ sessionId: foregroundId, outcome: "success" }),
@@ -210,6 +218,7 @@ for (const yieldAfterMs of [undefined, 7_000]) {
         autonomous: { ...background.autonomous!, completedToolCalls: [] },
       });
       expect(events.slice(-2)).toEqual(["background lock", "recovered"]);
+      expect(disposed.toSorted(), "REPLAY_SESSIONS_DISPOSED").toEqual(prompted.toSorted());
       expect(readFileSync(target, "utf8")).toBe("Odysseus 1");
     } finally {
       drain.resolve();
