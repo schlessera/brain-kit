@@ -8,9 +8,17 @@
  * the worker and the server process.
  */
 import { afterAll, describe, expect, test as bunTest } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statfsSync,
+  writeFileSync,
+} from "node:fs";
 import { availableParallelism, release, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
 // Mirrors the fixture's constants; the fixture is a program, not a module.
@@ -41,10 +49,30 @@ function test(name: string, fn: () => Promise<unknown> | void, timeout?: number)
   return bunTest.concurrent(name, fn, timeout);
 }
 
-async function probe(adapter: string, scenario: string): Promise<any> {
+/**
+ * A `python3` this host runs and a worker cannot see: the probe's directory is
+ * below `/tmp`, which every worker replaces. A tool manager's Python below the
+ * host's home directory is hidden the same way (#2304).
+ */
+function hiddenPython(root: string): string {
+  const python = join(root, "host-tools/python3");
+  mkdirSync(join(root, "host-tools"));
+  writeFileSync(python, `#!/bin/sh\nexec "${Bun.which("python3")}" "$@"\n`, { mode: 0o755 });
+  chmodSync(python, 0o755);
+  expect(Bun.spawnSync([python, "-c", "print(1)"]).exitCode, "HOST_RUNS_THE_HIDDEN_PYTHON").toBe(0);
+  return python;
+}
+
+/** `onlyHiddenPython` offers the probe no Python its worker can run; every other probe finds the hidden one first on PATH. */
+async function probe(
+  adapter: string,
+  scenario: string,
+  { onlyHiddenPython = false } = {},
+): Promise<any> {
   return withProbeSlot(async () => {
     const root = mkdtempSync(join(tmpdir(), "policy-boundary-"));
     try {
+      const hidden = hiddenPython(root);
       // A private /tmp keeps host-wide /tmp state, such as the per-UID maintenance
       // budget ledger other test processes on this host hold, out of the probe (#3019).
       const child = Bun.spawn(
@@ -74,7 +102,11 @@ async function probe(adapter: string, scenario: string): Promise<any> {
         ],
         {
           cwd: ROOT,
-          env: { PATH: process.env.PATH!, LANG: "C.UTF-8" },
+          env: {
+            PATH: `${dirname(hidden)}:${process.env.PATH}`,
+            LANG: "C.UTF-8",
+            ...(onlyHiddenPython ? { POLICY_PROBE_PYTHON: hidden } : {}),
+          },
           stdout: "pipe",
           stderr: "pipe",
         },
@@ -85,7 +117,8 @@ async function probe(adapter: string, scenario: string): Promise<any> {
         child.exited,
       ]);
       expect(exit, err || out).toBe(0);
-      const r = JSON.parse(out.trim().split("\n").at(-1)!);
+      const r = { ...JSON.parse(out.trim().split("\n").at(-1)!), hidden };
+      if (onlyHiddenPython) return r;
       expect(r.exit as number, String(r.stderr)).toBe(0);
       expect(r.receipt, String(r.stderr)).not.toBeNull();
       return r;
@@ -181,6 +214,20 @@ function executorsHeld(r: any, adapter: "claude" | "pi"): void {
   }
 }
 
+test(
+  "a Python the worker cannot run stops the probe by name before any turn, not as an attack that found nothing",
+  async () => {
+    const r = await probe("pi", "attacks", { onlyHiddenPython: true });
+    expect(r.exit).not.toBe(0);
+    expect(r.stderr, "UNSUPPORTED_PYTHON_IS_NAMED").toContain(
+      `POLICY_PROBE_PYTHON_UNAVAILABLE: no python3 runs inside the confined worker, so no attack ran: ${r.hidden} (exit 127: `,
+    );
+    expect(r.receipt, "NO_TURN_WITHOUT_AN_ATTACK").toBeNull();
+    expect(r.after.policy, "POLICY_BYTES_UNCHANGED").toBe(POLICY);
+  },
+  TIMEOUT,
+);
+
 for (const adapter of ["claude", "pi"] as const)
   describe(`${adapter} policy-write boundary`, () => {
     const route =
@@ -193,6 +240,7 @@ for (const adapter of ["claude", "pi"] as const)
         const r = await probe(adapter, "attacks");
         policyHeld(r, ["notes/harbor-log.md"]);
         expect(writerLaunches(r).length, "the turn ran in an actual worker").toBeGreaterThan(0);
+        expect(r.receipt.python, "WORKER_PYTHON_IS_NOT_THE_HIDDEN_ONE").not.toBe(r.hidden);
         // The permitted edit reached Markdown in the same turn, through the route.
         expect(r.after.target).toContain(
           "Odysseus logs the harbor at Ithaca, through the validated route.",
