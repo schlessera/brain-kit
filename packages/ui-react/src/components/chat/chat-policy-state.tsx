@@ -6,6 +6,7 @@ import {
   useMemo,
   useState,
   type CSSProperties,
+  type ReactNode,
 } from "react";
 import { useStore } from "zustand";
 import type { ChatPolicyState, ChatProfileFacts } from "@schlessera/brain-ui-kit";
@@ -197,7 +198,23 @@ interface ChatPolicyPanelController {
 }
 
 const ChatPolicyContext = createContext<ChatPolicyPanelController | null>(null);
-export const ChatPolicyProvider = ChatPolicyContext.Provider;
+const RetainedRead = createContext<PolicyRead | null>(null);
+
+/** A step revealed mid-refresh needs the same committed evidence as the disc. */
+export function ChatPolicyProvider({
+  value,
+  children,
+}: {
+  value: ChatPolicyPanelController;
+  children: ReactNode;
+}) {
+  const { read } = usePolicyRead();
+  return (
+    <ChatPolicyContext.Provider value={value}>
+      <RetainedRead.Provider value={read}>{children}</RetainedRead.Provider>
+    </ChatPolicyContext.Provider>
+  );
+}
 /** Null outside Chat: a step mark there opens nothing. */
 export function useChatPolicyPanel() {
   return useContext(ChatPolicyContext);
@@ -244,8 +261,21 @@ export function useChatProfileSlot() {
   return useContext(ProfileSlotContext);
 }
 
-/** The store-derived facts, retained through a refresh within one history scope. */
-export function useChatPolicyFacts() {
+interface PolicyRead {
+  scope: string;
+  records: SafetyState["records"];
+  source: SafetyState["records"];
+  status: SafetyState["status"];
+  projection: SafetyHistoryProjection | null;
+  complete: boolean;
+}
+
+const NO_RECORDS: SafetyState["records"] = {};
+
+/** A partial read can add evidence until the first complete read. After
+ * that, only a complete read replaces it: a verdict may be on a later page.
+ * Keep this in React state so discarded renders cannot publish evidence. */
+export function usePolicyRead() {
   const root = useBrainUiRoot(),
     state = useStore(root.stores.safety),
     sessionId = useChatStore((s) => s.activeSessionId),
@@ -255,65 +285,48 @@ export function useChatPolicyFacts() {
     auth === "active" &&
     state.supported &&
     (state.status !== "unavailable" || state.reason === "disconnected");
-  // A refresh clears records and projection until its first page: keep the
-  // last read for this scope, read-only, so rows and marks do not flicker.
-  type RetainedPolicy = {
-    scope: string;
-    entries: SafetyEvidence[];
-    projection: SafetyHistoryProjection | null;
-    complete: boolean;
-  };
-  const live = useMemo(() => [...safetyEvidence(state.records).values()], [state.records]);
-  const computeRetained = (prev: RetainedPolicy): RetainedPolicy => {
-    if (!allowed) {
-      if (
-        prev.scope === scope &&
-        prev.entries.length === 0 &&
-        prev.projection === null &&
-        !prev.complete
-      ) {
-        return prev;
-      }
-      return { scope, entries: [], projection: null, complete: false };
-    }
-    const base: RetainedPolicy =
-      prev.scope !== scope ? { scope, entries: [], projection: null, complete: false } : prev;
-    // Once a complete read is held, only another complete read replaces it: a
-    // refresh's first page can hold an input without the verdict that resolved
-    // it. Before then, each page is the best evidence there is.
-    const nextEntries =
-      state.status === "ready" ? live : !base.complete && live.length ? live : base.entries;
-    const nextComplete = state.status === "ready" ? true : base.complete;
-    const nextProjection = state.projection ?? base.projection;
-    if (
-      base === prev &&
-      nextEntries === prev.entries &&
-      nextComplete === prev.complete &&
-      nextProjection === prev.projection
-    ) {
-      return prev;
-    }
-    return {
+  const shared = useContext(RetainedRead);
+  const [held, setHeld] = useState<PolicyRead | null>(null);
+  const base = allowed && held?.scope === scope ? held : null;
+  const ready = state.status === "ready";
+  const source = allowed ? state.records : NO_RECORDS;
+  const projection = allowed ? (state.projection ?? base?.projection ?? null) : null;
+  let read = shared ?? held;
+  if (
+    !read ||
+    (!shared &&
+      (read.scope !== scope ||
+        read.source !== source ||
+        read.projection !== projection ||
+        read.status !== state.status ||
+        (!allowed && read.complete)))
+  ) {
+    const records =
+      !base || ready
+        ? source
+        : base.complete || state.status !== "partial"
+          ? base.records
+          : // A reconnect starts pagination over. A different page arriving first
+            // must not erase a step already shown. These rows remain read-only.
+            { ...base.records, ...source };
+    read = {
       scope,
-      entries: nextEntries,
-      projection: nextProjection,
-      complete: nextComplete,
+      records,
+      status: state.status,
+      source,
+      projection,
+      complete: allowed && (ready || !!base?.complete),
     };
-  };
-  const [retained, setRetained] = useState<RetainedPolicy>(() =>
-    computeRetained({
-      scope: "",
-      entries: [],
-      projection: null,
-      complete: false,
-    }),
-  );
-  const currentRetained = computeRetained(retained);
-  if (currentRetained !== retained) {
-    setRetained(currentRetained);
+    setHeld(read);
   }
-  const entries = allowed ? currentRetained.entries : [];
-  const projection = allowed ? (state.projection ?? currentRetained.projection) : null;
+  return { state, sessionId, auth, scope, allowed, read };
+}
+
+/** The store-derived facts, retained through a refresh within one history scope. */
+export function useChatPolicyFacts() {
+  const { state, sessionId, auth, scope, allowed, read } = usePolicyRead();
+  const { records, projection } = read;
+  const entries = useMemo(() => [...safetyEvidence(records).values()], [records]);
   // Any delivery still open is recording, including one trusted at admission,
   // which the host leaves out of the unresolved count.
   // An open exposure in an ended epoch has no delivery left to wait for; its
@@ -370,7 +383,7 @@ export function useChatPolicyFacts() {
     auth,
     scope,
     openEpochs,
-    complete: currentRetained.complete,
+    complete: read.complete,
   };
 }
 

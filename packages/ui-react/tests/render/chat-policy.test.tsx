@@ -3728,3 +3728,75 @@ test("two UI roots address only their own policy panel and heading", async () =>
     .flat();
   expect(new Set(ids).size, "ROOT_LOCAL_PANEL_AND_TITLE").toBe(4);
 });
+
+const fetchCall = {
+  id: "tool_a",
+  name: "WebFetch",
+  inputJson: "{}",
+  input: {},
+  output: "notice",
+  status: "complete" as const,
+};
+function MarkScene({ step }: { step: boolean }) {
+  const controller = useChatPolicyController();
+  return (
+    <BrainUiProvider root={root}>
+      <ChatPolicyProvider value={controller}>
+        <ChatPolicyControl
+          controller={controller}
+          phone={false}
+          onNewChat={() => {}}
+          canShow={() => true}
+          onShow={() => {}}
+        />
+        {step && <ToolSafetyIndicator turnId="voyage" toolCalls={[fetchCall]} />}
+      </ChatPolicyProvider>
+    </BrainUiProvider>
+  );
+}
+const stepInput = () => occurrence("occ_fetch", { entry: { kind: "tool", toolUseId: "tool_a" } });
+
+test("a first-page step survives reconnect until its own page returns", () => {
+  evidence({ records: { occ_fetch: stepInput() } });
+  act(() => root.stores.safety.setState({ status: "partial" }));
+  const view = render(<MarkScene step />);
+  const mark = () => view.container.querySelector("[data-safety-indicator]");
+  const original = mark();
+  expect(original).not.toBeNull();
+  act(() => root.stores.safety.getState().disconnected());
+  act(() => root.stores.safety.getState().begin("return"));
+  expect(mark() === original, "RECONNECT_KEEPS_FIRST_PAGE_MARK").toBe(true);
+  act(() =>
+    root.stores.safety.setState({
+      status: "partial",
+      projection: projection(),
+      records: { second: occurrence("second") },
+    }),
+  );
+  expect(mark() === original, "OTHER_PAGE_KEEPS_FIRST_PAGE_MARK").toBe(true);
+  evidence({ records: { occ_fetch: stepInput(), decided: verdict("occ_fetch") } });
+  expect(mark()?.getAttribute("data-unresolved")).toBe("false");
+});
+
+test("a step first revealed mid-refresh uses the same accepted evidence as its panel", async () => {
+  evidence({ records: { occ_fetch: stepInput(), decided: verdict("occ_fetch") } });
+  const view = render(<MarkScene step={false} />);
+  act(() => root.stores.safety.getState().begin("refresh"));
+  act(() =>
+    root.stores.safety.setState({
+      status: "partial",
+      projection: projection(),
+      records: { occ_fetch: stepInput() },
+    }),
+  );
+  view.rerender(<MarkScene step />);
+  const mark = view.container.querySelector("[data-safety-indicator] button")!;
+  expect(mark?.getAttribute("aria-label"), "NEW_MARK_KEEPS_VERDICT").toBe(
+    "Input accepted by you · Opens chat policy",
+  );
+  fireEvent.click(mark);
+  await flush();
+  expect(view.container.querySelector("[data-occurrence]")?.textContent).toContain(
+    "accepted by you",
+  );
+});
