@@ -1286,9 +1286,20 @@ export function ChatPage() {
     [networkRows],
   );
   const lastMessage = messages.at(-1);
+  // Resume replays receipts for the whole chat. Until the prefix arrives
+  // a missing turn is not proof that its receipt has no transcript row.
+  const historyPending = restoring || !!earlierCursor || !!historyPage || historySettling;
+  const earlierReceipts = useChatStore((s) => {
+    if (!historyPage) return false;
+    const chat = activeChat(s);
+    return !!(
+      chat.googleReadAnswers?.some((a) => !networkRows.has(a.turnId)) ||
+      chat.calendarReceipts?.some((a) => !networkRows.has(a.turnId)) ||
+      unplacedNetworkTurns(chat.networkTurns, networkRows, false).some(Boolean)
+    );
+  });
   const rowsPending =
-    restoring ||
-    !!earlierCursor ||
+    historyPending ||
     (isStreaming &&
       !(
         lastMessage?.role === "assistant" &&
@@ -2185,7 +2196,24 @@ export function ChatPage() {
                           loading={rowsPending}
                           scroll={networkTurnScroll}
                         />
-                        <GoogleReadAnsweredOrphansGate />
+                        {!historyPending && <GoogleReadAnsweredOrphansGate />}
+                        {earlierReceipts && (
+                          <Button
+                            tone="ghost"
+                            size="sm"
+                            reach
+                            disabled={!connected || historyLoading || historySettling}
+                            label={
+                              historyPage?.status === "failed"
+                                ? "Retry loading earlier receipts"
+                                : "Show all messages and receipts"
+                            }
+                            onClick={() => {
+                              setFindSession(sessionId);
+                              loadHistory();
+                            }}
+                          />
+                        )}
                         {unlinked && <MarkAsSeen onMark={markSeen} />}
                         {/* Live frames drawn before the history arrived (#1328). */}
                         {restoring && <RestorationState onNewChat={clearMessages} />}
