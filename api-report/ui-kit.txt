@@ -764,6 +764,7 @@ export "./internal" (./src/internal.ts)
   TranscriptReadingScope
   TranscriptSymbols
   canvas
+  failureNotice
   googleNoteCardName
   googleNoteSettledName
   googleReadCardName
@@ -771,6 +772,7 @@ export "./internal" (./src/internal.ts)
   googleTrainingCardName
   googleTrainingSettledName
   guardApprovalActivation
+  lostNote
   mapViewBounds
   networkAllowKeyChoice
   printThemeCss
@@ -4142,7 +4144,7 @@ signatures (every public export and the types it is made of)
         roomFor?: number;
         torch?: boolean;
         onTorch?: (on: boolean) => void;
-        onShutter: () => void;
+        onShutter: () => boolean;
         onFinish: () => void;
         onClose: (reason: OverlayCloseReason) => void;
         onReview: () => void;
@@ -4172,7 +4174,7 @@ signatures (every public export and the types it is made of)
         onOpen: () => void;
         onRemove: () => void;
         onRetry: () => void;
-        onTakeMore: () => void;
+        onTakeMore?: () => void;
     }
   PhotoSetItemStatus (packages/ui-kit/src/photos/PhotoSetItem.tsx)
     export type PhotoSetItemStatus = {
@@ -4186,7 +4188,7 @@ signatures (every public export and the types it is made of)
         mode: "review";
         photos: readonly ReviewPhoto[];
         from: "camera" | "message";
-        onCamera: () => void;
+        onCamera?: () => void;
         onDelete: (number: number) => void;
         onRetry: (number: number) => void;
     }

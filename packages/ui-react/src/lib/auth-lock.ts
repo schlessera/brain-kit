@@ -2,6 +2,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import type { BrainUiServices } from "../root.js";
 import { disposeTracks } from "./draft-tracks.js";
 import { disposeFiles } from "./draft-files.js";
+import { disposePhotos } from "./draft-photos.js";
 import { registerUpdateHold } from "./update-holds.js";
 import { verifiedLogin } from "../ws-client/startup.js";
 
@@ -55,6 +56,7 @@ export function createAuthLock(
     root.stores.drafts.getState().release();
     disposeTracks(root);
     disposeFiles(root);
+    disposePhotos(root);
     root.stores.file.getState().reset();
     root.stores.graph.getState().reset();
     root.stores.graph.clearSceneCache();
