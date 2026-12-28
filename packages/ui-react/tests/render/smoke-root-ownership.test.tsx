@@ -1880,6 +1880,39 @@ describe("push root ownership", () => {
     }
   });
 
+  test("permission revoked during native subscription creation wins over the late result", async () => {
+    const platform = browser("default");
+    const owner = transport("ithaca");
+    platform.install(document, "visibilityState", "visible");
+    const view = render(panel(owner.root));
+    try {
+      fireEvent.click(view.getByRole("switch", { name: "Push notifications" }));
+      // A visibility event can precede the answer from the permission dialog.
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await act(async () => {
+        platform.notifications.permission = "granted";
+        platform.permissions[0].resolve("granted");
+        await flushPromises();
+      });
+      await reply(owner.requests[0], { publicKey: "AQ" });
+      expect(platform.creations).toHaveLength(1);
+      await act(async () => {
+        platform.notifications.permission = "denied";
+        document.dispatchEvent(new Event("visibilitychange"));
+        platform.creations[0].response.resolve(platform.subscription);
+        await flushPromises();
+      });
+      expect(owner.matching("/push/subscribe")).toHaveLength(0);
+      expect(view.getByText("Blocked in browser settings")).toBeTruthy();
+    } finally {
+      view.unmount();
+      platform.restore();
+      owner.root.dispose();
+    }
+  });
+
   test("late native subscription creation cannot bind to a superseded UI", async () => {
     const platform = browser("default");
     const a = transport("alpha");

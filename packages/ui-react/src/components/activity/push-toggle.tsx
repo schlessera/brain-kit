@@ -22,7 +22,7 @@ export function PushToggle() {
   const api = root.api;
   const lifetime = useRef(new AbortController());
   const checking = useRef<AbortController | null>(null);
-  const acting = useRef(false);
+  const acting = useRef<{ controller: AbortController; prompting: boolean } | null>(null);
   const [state, setState] = useState<PushState>("unsupported");
   const [busy, setBusy] = useState(false);
   const [prevKey, setPrevKey] = useState({ root, api });
@@ -35,13 +35,12 @@ export function PushToggle() {
   useEffect(() => {
     const controller = new AbortController();
     lifetime.current = controller;
-    acting.current = false;
+    acting.current = null;
     if (
       !("Notification" in window) ||
       !("serviceWorker" in navigator) ||
       !("PushManager" in window)
     ) {
-      setState("unsupported");
       return;
     }
     const refresh = async (permission = Notification.permission) => {
@@ -49,6 +48,10 @@ export function PushToggle() {
       const check = new AbortController();
       checking.current = check;
       if (permission !== "granted") {
+        // A pending browser subscription may still resolve after revocation.
+        // Its result must not rebind the revoked endpoint or change the switch.
+        if (permission === "default" && acting.current?.prompting) return;
+        acting.current?.controller.abort();
         setState(permission === "denied" ? "blocked" : "not-asked");
         return;
       }
@@ -92,13 +95,29 @@ export function PushToggle() {
     };
   }, [root, api]);
 
-  async function enable() {
-    const signal = lifetime.current.signal;
+  function beginAction(prompting: boolean) {
+    const owner = lifetime.current.signal;
     checking.current?.abort();
-    acting.current = true;
+    const action = { controller: new AbortController(), prompting };
+    acting.current = action;
     setBusy(true);
+    return {
+      signal: AbortSignal.any([owner, action.controller.signal]),
+      action,
+      finish() {
+        if (!owner.aborted && acting.current === action) {
+          acting.current = null;
+          setBusy(false);
+        }
+      },
+    };
+  }
+
+  async function enable() {
+    const { signal, action, finish } = beginAction(true);
     try {
       const permission = await Notification.requestPermission();
+      action.prompting = false;
       if (signal.aborted) return;
       if (permission === "denied") {
         setState("blocked");
@@ -133,18 +152,12 @@ export function PushToggle() {
     } catch {
       if (!signal.aborted) setState("unsubscribed");
     } finally {
-      if (!signal.aborted) {
-        acting.current = false;
-        setBusy(false);
-      }
+      finish();
     }
   }
 
   async function disable() {
-    const signal = lifetime.current.signal;
-    checking.current?.abort();
-    acting.current = true;
-    setBusy(true);
+    const { signal, finish } = beginAction(false);
     try {
       const registration = await navigator.serviceWorker.ready;
       if (signal.aborted) return;
@@ -159,10 +172,7 @@ export function PushToggle() {
     } catch {
       // Preserve the current state when the browser rejects an unsubscribe.
     } finally {
-      if (!signal.aborted) {
-        acting.current = false;
-        setBusy(false);
-      }
+      finish();
     }
   }
 
