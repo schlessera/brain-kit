@@ -15,7 +15,7 @@ type Resource = { name: string; startTime: number };
  * functions run here, against the fake document's own fetch and resource
  * timeline.
  */
-function fakePage(late: number) {
+function fakePage(late: number, env: Record<string, string> = {}) {
   let handler: Handler | null = null;
   const asked: string[] = [];
   const continued: string[] = [];
@@ -80,6 +80,7 @@ function fakePage(late: number) {
         if (handler === last) handler = null;
       },
     },
+    project: { config: { env } },
     frame: async () => {
       if (gone) throw new Error("the document has gone");
       return { evaluate };
@@ -124,7 +125,7 @@ describe("the import gate (#5921)", () => {
 
   test("a hold that never takes effect fails and leaves no route behind", async () => {
     const page = fakePage(Infinity);
-    await expect(holdImport(page.ctx, page.gates, "raft", "models-tab")).rejects.toThrow(
+    await expect(holdImport(page.ctx, page.gates, "raft", "models-tab", 20)).rejects.toThrow(
       "The import gate never took effect: models-tab would not be held",
     );
     expect(page.routed()).toBe(false);
@@ -196,12 +197,21 @@ describe("the import gate (#5921)", () => {
     await stopImport(page.ctx, page.gates, gate);
   });
 
-  test("a module nobody asks for ends the wait at its limit", async () => {
+  test("the wait for a module nobody asks for ends with the hold's own limit", async () => {
     const page = fakePage(0);
-    const gate = await holdImport(page.ctx, page.gates, "raft", "models-tab");
-    await expect(importArrived(page.ctx, gate, 20)).rejects.toThrow(
-      "until: timed out after 20 ms waiting for a request for models-tab",
+    const gate = await holdImport(page.ctx, page.gates, "raft", "models-tab", 20);
+    await Bun.sleep(25);
+    await expect(importArrived(page.ctx, gate)).rejects.toThrow(
+      "until: timed out after 1 ms waiting for a request for models-tab",
     );
+    await stopImport(page.ctx, page.gates, gate);
+  });
+
+  test("the limit grows with the test's own under deliberate load", async () => {
+    const page = fakePage(0, { BRAIN_TEST_DEADLINE_FACTOR: "3" });
+    const from = performance.now();
+    const gate = await holdImport(page.ctx, page.gates, "raft", "models-tab", 10_000);
+    expect(gate.deadline - from).toBeGreaterThanOrEqual(30_000);
     await stopImport(page.ctx, page.gates, gate);
   });
 });

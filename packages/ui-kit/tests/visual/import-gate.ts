@@ -1,5 +1,6 @@
 /// <reference types="@vitest/browser-playwright" />
 import type { BrowserCommandContext } from "vitest/node";
+import { watchdogMs } from "../../../../scripts/test-deadlines.ts";
 import { until } from "../../../../tests/helpers/until.ts";
 
 /** One held module: the browser commands that prove a cold lazy load each install one. */
@@ -11,17 +12,20 @@ export interface ImportGate {
   requests: number;
   /** The test document's own clock when the hold took effect. */
   since: number;
+  /** When the hold and the wait for the request end together, on this process's clock. */
+  readonly deadline: number;
   release(): void;
   finished: Promise<void>;
   route: Parameters<GateContext["page"]["route"]>[1];
   timer?: ReturnType<typeof setTimeout>;
 }
 
-type GateContext = Pick<BrowserCommandContext, "page" | "frame">;
+type GateContext = Pick<BrowserCommandContext, "page" | "frame" | "project">;
 /** The one gate a page may have, by page. Each command keeps its own. */
 export type ImportGates = WeakMap<object, ImportGate>;
 
 const pattern = (module: string) => `**/${module}.*`;
+const timeLeft = (gate: ImportGate) => Math.max(1, Math.ceil(gate.deadline - performance.now()));
 
 /**
  * Holds every request for `module` until the gate is released.
@@ -33,14 +37,18 @@ const pattern = (module: string) => `**/${module}.*`;
  *
  * The page has its gate from the first step on, so a second hold is refused
  * and a `stop` ends one that is still being confirmed. Register the `stop`
- * before the hold: a test can time out in here. `ms` limits one request.
+ * before the hold: a test can time out in here.
+ *
+ * `ms` is one watchdog for the hold and `importArrived` together, so that both
+ * say what went wrong before the test's own 15 s are over. It grows with those
+ * in a run under deliberate load.
  */
 export async function holdImport(
   ctx: GateContext,
   gates: ImportGates,
   owner: string,
   module: string,
-  ms = 5_000,
+  ms = 10_000,
 ): Promise<ImportGate> {
   const other = gates.get(ctx.page);
   if (other) throw new Error(`An import gate is already installed by ${other.owner}`);
@@ -55,6 +63,7 @@ export async function holdImport(
     module,
     requests: 0,
     since: 0,
+    deadline: performance.now() + watchdogMs(ms, ctx.project.config.env),
     release: () => release(),
     finished: new Promise<void>((resolve) => {
       finished = resolve;
@@ -77,7 +86,7 @@ export async function holdImport(
   try {
     await ctx.page.route(pattern(module), gate.route);
     const frame = await ctx.frame();
-    for (let tries = 0; tries < 100; tries++) {
+    do {
       const routed = await frame.evaluate(
         async ([path, limit]) => {
           const answer = await fetch(path, {
@@ -86,14 +95,15 @@ export async function holdImport(
           });
           return answer.headers.has("x-import-gate") ? performance.now() : null;
         },
-        [check, ms] as const,
+        [check, timeLeft(gate)] as const,
       );
       if (gates.get(ctx.page) !== gate)
         throw new Error(`The import gate for ${module} was stopped before it took effect`);
-      if (routed === null) continue;
-      gate.since = routed;
-      return gate;
-    }
+      if (routed !== null) {
+        gate.since = routed;
+        return gate;
+      }
+    } while (performance.now() < gate.deadline);
     throw new Error(`The import gate never took effect: ${module} would not be held`);
   } catch (error) {
     await stopImport(ctx, gates, gate);
@@ -104,13 +114,10 @@ export async function holdImport(
 /**
  * Waits until the held request is there. A document asks for a module once, so
  * a module that loaded without the gate can never reach it: that fails at once
- * and says when it was asked for. `ms` stops the wait for one nobody asks for.
+ * and says when it was asked for. One nobody asks for ends the wait at the
+ * gate's deadline.
  */
-export async function importArrived(
-  ctx: GateContext,
-  gate: ImportGate,
-  ms = 10_000,
-): Promise<void> {
+export async function importArrived(ctx: GateContext, gate: ImportGate): Promise<void> {
   let loaded: number | undefined;
   // It stays pending while the module is held, and ends with the document.
   void (await ctx.frame())
@@ -133,7 +140,12 @@ export async function importArrived(
       },
       () => {},
     );
-  await until(() => gate.requests > 0 || loaded !== undefined, `a request for ${gate.module}`, ms);
+  await until(
+    () => gate.requests > 0 || loaded !== undefined,
+    `a request for ${gate.module}`,
+    timeLeft(gate),
+    { env: {} }, // The deadline is scaled already.
+  );
   if (gate.requests > 0) return;
   const after = Math.round(loaded! - gate.since);
   throw new Error(
