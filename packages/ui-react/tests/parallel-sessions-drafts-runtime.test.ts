@@ -633,10 +633,17 @@ describe.skipIf(!executablePath)(
           try {
             const id = await stageInA(run, a, tag);
             const before = await loads(a.page);
-            await a.page.evaluate(() =>
-              (window as unknown as { __worker: { takeover(): void } }).__worker.takeover(),
+            const errors: string[] = [];
+            a.page.on("pageerror", (error) => errors.push(error.message));
+            const check = await a.page.evaluate(() =>
+              (window as unknown as { __worker: { takeover(): unknown } }).__worker.takeover(),
             );
             await a.page.waitForTimeout(500);
+            expect(errors, "worker installation raised no page error").toEqual([]);
+            expect(check, "the page requested a readiness check").toEqual({
+              type: "CHECK_UPDATE",
+              changed: false,
+            });
             expect(await loads(a.page), "the update waits for the staged track").toBe(before);
 
             await end(run, a, id, ending, tag);

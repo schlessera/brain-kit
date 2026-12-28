@@ -1,12 +1,12 @@
 /**
- * The read operations behind the core MCP tools (`brain_search`,
+ * The read operations behind the CLI and core MCP tools (`brain_search`,
  * `brain_context`, `brain_read`, `brain_list`, and `brain_list`'s paged form). Each takes resolved
  * dependencies and already-validated input and returns the result object;
  * the MCP server keeps the schemas, the caps, the shared warnings and the
  * mapping to MCP content (#1349).
  */
 import type { Database } from "bun:sqlite";
-import { readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 
 import type { BrainContext } from "../context.js";
 import {
@@ -29,9 +29,9 @@ import {
   type LineSearchMode,
   type Passage,
 } from "../line-search.js";
-import { rerankSetup } from "../registry.js";
+import { rerankSetup, type RerankSetup } from "../registry.js";
 import { safeResolve } from "../safe-path.js";
-import { filterSearch, hybridSearch } from "../search-engine.js";
+import { filterSearch, hybridSearch, type SearchDeps } from "../search-engine.js";
 import type { EmbeddingProvider } from "../seams.js";
 import type { SearchOptions, SearchResult, SearchSort } from "../types.js";
 
@@ -45,12 +45,17 @@ export interface ReadDeps {
 }
 
 interface SearchInput {
-  query: string;
+  /** Optional for a validated filter-only CLI search. */
+  query?: string;
+  /** Return complete rows instead of the tool projection. */
+  full?: boolean;
+  status?: string;
+  chunks?: boolean;
   mode: NonNullable<SearchOptions["mode"]> | LineSearchMode;
   /** `grep` only: the query is a regular expression. */
   regex?: boolean;
-  /** A reranker name; omitted selects the configured one, as `rerankSetup` decides. */
-  rerank?: string;
+  /** The CLI resolves this before opening the index so bad names remain usage errors. */
+  rerank?: string | RerankSetup;
   type?: string;
   tag?: string;
   relevance?: string;
@@ -90,54 +95,19 @@ export type SearchedDocument = Pick<
  * (`rerank`, `sort`) do not apply to them.
  */
 export async function searchDocuments(
-  deps: ReadDeps,
+  deps: ReadDeps & Pick<SearchDeps, "rerankPreview">,
   input: SearchInput,
 ): Promise<{
-  results: SearchedDocument[];
+  results: SearchResult[];
   warnings: string[];
   matches?: GrepMatch[];
   passages?: Passage[];
 }> {
-  if (isLineSearchMode(input.mode)) {
-    const found = await lineSearch(
-      deps.db,
-      {
-        query: input.query,
-        mode: input.mode,
-        regex: input.regex,
-        type: input.type,
-        tag: input.tag,
-        relevance: input.relevance,
-        includeArchived: input.includeArchived,
-        assetsOnly: input.assetsOnly,
-        limit: input.limit,
-        updatedSince: input.updatedSince,
-        updatedBefore: input.updatedBefore,
-        deadlineFrom:
-          input.deadlineFrom ??
-          (input.upcoming ? new Date().toISOString().slice(0, 10) : undefined),
-        deadlineTo: input.deadlineTo,
-      },
-      {
-        root: deps.brain.root,
-        embeddings: deps.embeddings,
-        ...(deps.withheldEmbeddings ? { withheldEmbeddings: deps.withheldEmbeddings } : {}),
-      },
-    );
-    return found.mode === "grep"
-      ? { results: [], matches: found.matches, warnings: found.warnings }
-      : { results: [], passages: found.passages, warnings: found.warnings };
-  }
-  if (input.regex) throw new Error("regex applies to mode grep only");
-  const mode = input.mode;
-  const setup = rerankSetup(deps.brain.config?.reranker, input.rerank);
-  const opts: SearchOptions = {
-    query: input.query,
-    mode,
-    rerank: setup.rerank,
+  const filters = {
     type: input.type,
     tag: input.tag,
     relevance: input.relevance,
+    status: input.status,
     includeArchived: input.includeArchived,
     assetsOnly: input.assetsOnly,
     limit: input.limit,
@@ -146,19 +116,48 @@ export async function searchDocuments(
     deadlineFrom:
       input.deadlineFrom ?? (input.upcoming ? new Date().toISOString().slice(0, 10) : undefined),
     deadlineTo: input.deadlineTo,
-    sort: input.sort ?? (input.upcoming ? "deadline" : undefined),
   };
-
-  const { results, warnings } = await hybridSearch(deps.db, opts, {
+  const embeddings = {
     embeddings: deps.embeddings,
-    ...(deps.withheldEmbeddings ? { withheldEmbeddings: deps.withheldEmbeddings } : {}),
-    taxonomy: deps.brain.taxonomy,
-    ...setup.deps,
-  });
+    withheldEmbeddings: deps.withheldEmbeddings,
+  };
+  if (isLineSearchMode(input.mode)) {
+    const found = await lineSearch(
+      deps.db,
+      { ...filters, query: input.query ?? "", mode: input.mode, regex: input.regex },
+      { ...embeddings, root: deps.brain.root },
+    );
+    return found.mode === "grep"
+      ? { results: [], matches: found.matches, warnings: found.warnings }
+      : { results: [], passages: found.passages, warnings: found.warnings };
+  }
+  if (input.regex) throw new Error("regex applies to mode grep only");
+  const setup =
+    typeof input.rerank === "object"
+      ? input.rerank
+      : rerankSetup(deps.brain.config?.reranker, input.rerank);
+  const { results, warnings } = await hybridSearch(
+    deps.db,
+    {
+      ...filters,
+      query: input.query,
+      mode: input.mode,
+      rerank: setup.rerank,
+      chunks: input.chunks,
+      sort: input.sort ?? (input.upcoming ? "deadline" : undefined),
+    },
+    {
+      ...embeddings,
+      taxonomy: deps.brain.taxonomy,
+      ...setup.deps,
+      rerankPreview: deps.rerankPreview,
+    },
+  );
   if (setup.warning) warnings.unshift(setup.warning);
+  if (input.full) return { results, warnings };
 
   return {
-    results: results.map((r) => ({
+    results: results.map((r): SearchedDocument => ({
       path: r.path,
       title: r.title,
       type: r.type,
@@ -180,9 +179,9 @@ export { DEFAULT_LIST_LIMIT, listLimitSchema, MAX_LIST_LIMIT };
 
 interface ContextInput {
   query: string;
-  maxTokens: number;
-  includeIdentity: boolean;
-  includeCurrentFocus: boolean;
+  maxTokens?: number;
+  includeIdentity?: boolean;
+  includeCurrentFocus?: boolean;
   /** Paths the briefing may draw on (#3644); absent or empty, every path not excluded. */
   include?: readonly string[];
   /** Paths the briefing never draws on; an exclusion wins over an inclusion. */
@@ -218,16 +217,20 @@ interface ReadInput {
   path: string;
   section?: string;
   maxTokens?: number;
+  sectionHint?: string;
+  /** The CLI reports a refused or absent path as one usage error. MCP keeps the original errors. */
+  notFound?: () => Error;
 }
 
 /** One document, one of its sections, or its outline. Throws when the path leaves the root. */
 export function readDocument(root: string, input: ReadInput): string {
   const fullPath = safeResolve(root, input.path);
+  if (input.notFound && (!fullPath || !existsSync(fullPath))) throw input.notFound();
   if (!fullPath) throw new Error("path escapes the brain root directory");
   return readDocumentPart(readFileSync(fullPath, "utf-8"), {
     section: input.section,
     maxTokens: input.maxTokens,
-    sectionHint: 'section: "<heading>"',
+    sectionHint: input.sectionHint ?? 'section: "<heading>"',
   });
 }
 
@@ -236,6 +239,9 @@ interface ListInput {
   tag?: string;
   status?: string;
   relevance?: string;
+  includeArchived?: boolean;
+  /** Return complete rows instead of the tool projection. */
+  full?: boolean;
   /** Already validated against {@link listLimitSchema} by the caller; applied as given. */
   limit: number;
 }
@@ -246,16 +252,22 @@ type ListedDocument = Pick<
   "path" | "title" | "type" | "relevance" | "status" | "tags"
 >;
 
-/** Documents matching the filters, newest first. Archived ones only when `status` asks for them. */
+/** Newest first. Both callers can select archived status, only the CLI can mix archives in. */
+export function listDocuments(
+  db: Database,
+  input: ListInput & { full: true },
+): { documents: SearchResult[] };
+export function listDocuments(db: Database, input: ListInput): { documents: ListedDocument[] };
 export function listDocuments(db: Database, input: ListInput): { documents: ListedDocument[] } {
   const results = filterSearch(db, {
     type: input.type,
     tag: input.tag,
     status: input.status,
     relevance: input.relevance,
-    includeArchived: input.status === "archived",
+    includeArchived: input.status === "archived" || input.includeArchived === true,
     limit: input.limit,
   });
+  if (input.full) return { documents: results };
   return {
     documents: results.map((r) => ({
       path: r.path,

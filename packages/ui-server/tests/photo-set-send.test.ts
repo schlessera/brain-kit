@@ -6,6 +6,7 @@ import {
   ATTACHMENT_DIR,
   ATTACHMENT_GRACE_MS,
   type AttachmentFile,
+  type ChatImageAttachment,
   type Draft,
   type PhotoSetResponse,
   type ServerMessage,
@@ -20,7 +21,7 @@ import { createDraftStore } from "../src/drafts/store";
 import { draft0460, draftList0460, transcriptMessage0460 } from "./helpers/attachment-wire-0-46-0";
 import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { httpContractApp } from "./helpers/http-contract-app";
-import { addPhoto, digestOf, jpeg } from "./helpers/photo-set-fixture";
+import { addPhoto, digestOf, jpeg, sheetJpeg, sheetsOf } from "./helpers/photo-set-fixture";
 import { seedServingDb, writableTestConnection } from "./helpers/serving-seed.js";
 import { until } from "../../../tests/helpers/until";
 
@@ -51,10 +52,10 @@ async function harness() {
     running: async () => {},
   };
   let sessions = 0;
-  const backend = {
+  const backend = (id: "claude" | "pi") => ({
     ...makeFakeBackend({
-      id: "claude",
-      capabilities: { historyRemoval: true },
+      id,
+      capabilities: { historyRemoval: true, attachments: true },
       getHistory: async () =>
         starts.map((req) => ({ role: "user" as const, content: req.prompt, toolCalls: [] })),
       async startTurn(req) {
@@ -77,9 +78,10 @@ async function harness() {
       },
     }),
     removeSessionHistory: async () => ({ outcome: "removed" as const }),
-  };
+  });
   const t = await httpContractApp({
-    registry: createStaticBackendRegistry([backend]),
+    // The second is where a failed message can be retried on another profile.
+    registry: createStaticBackendRegistry([backend("claude"), backend("pi")]),
     env: {
       AUTH_MODE: "password",
       BRAIN_UI_PASSWORD_HASH: "unused-fixture-hash",
@@ -138,9 +140,20 @@ async function harness() {
     }
     return file;
   }
-  /** Capture photos `numbers` and finish the set. */
-  async function finishedSet(numbers: number[], draftId = DRAFT): Promise<AttachmentFile> {
+  /** Capture photos `numbers` and finish the set, with contact sheets of `perSheet` photos when given. */
+  async function finishedSet(
+    numbers: number[],
+    draftId = DRAFT,
+    perSheet?: number,
+  ): Promise<AttachmentFile> {
     const { fileId } = await capture(numbers, draftId);
+    for (const [index, photos] of (perSheet ? sheetsOf(numbers, perSheet) : []).entries()) {
+      const stored = await call(`/attachments/${fileId}/sheets/${index + 1}?photos=${photos}`, {
+        method: "PUT",
+        body: sheetJpeg(photos),
+      });
+      expect(stored.status).toBe(201);
+    }
     const finished = await call(`/attachments/${fileId}/finish`, { method: "POST" });
     expect(finished.status).toBe(200);
     return ((await finished.json()) as PhotoSetResponse).file;
@@ -188,16 +201,26 @@ async function harness() {
       },
       draftId,
     );
-  const message = (revision: number, fileIds: string[], draftId = DRAFT) => ({
+  const message = (
+    revision: number,
+    fileIds: string[],
+    draftId = DRAFT,
+    attachments: ChatImageAttachment[] = [],
+  ) => ({
     type: "chat_message",
+    ...(attachments.length ? { attachments } : {}),
     text: TEXT,
     requestId: `${draftId}-send`,
     draftId,
     draftRef: { draftId, revision },
     attachmentRefs: fileIds.map((fileId) => ({ kind: "attachment", fileId })),
   });
-  const send = (revision: number, fileIds: string[], draftId = DRAFT) =>
-    answer(message(revision, fileIds, draftId), `${draftId}-send`);
+  const send = (
+    revision: number,
+    fileIds: string[],
+    draftId = DRAFT,
+    frames: ChatImageAttachment[] = [],
+  ) => answer(message(revision, fileIds, draftId, frames), `${draftId}-send`);
   /** Send one frame; its refusal, or the result of the session it named. */
   async function answer(frame: Record<string, unknown>, requestId: string) {
     const seen = frames.length;
@@ -217,18 +240,19 @@ async function harness() {
     });
     return reply!;
   }
-  /** Capture, finish, hold and send a set as the one attachment of a new chat. */
-  async function sentSet(numbers: number[], draftId = DRAFT) {
-    const file = await finishedSet(numbers, draftId);
+  /** Capture, finish, hold and send a set as the one attachment of a new chat, with its contact sheets inline. */
+  async function sentSet(numbers: number[], draftId = DRAFT, perSheet?: number) {
+    const file = await finishedSet(numbers, draftId, perSheet);
     expect((await hold(1, [file.fileId], draftId)).status).toBe(200);
-    const result = await send(2, [file.fileId], draftId);
+    const sheets = perSheet ? sheetFrames(file, sheetsOf(numbers, perSheet)) : [];
+    const result = await send(2, [file.fileId], draftId, sheets);
     const { sessionId } = result as { sessionId: string };
     // Catalog rows commit off the event loop.
     await until(() => row("SELECT 1 FROM sessions WHERE id = ?", sessionId) !== null);
     return { file, sessionId, result };
   }
   /** Send the held set to a chat whose agent is still at work, and let that turn end once the message was decided. */
-  async function sendWhileRunning(fileId: string) {
+  async function sendWhileRunning(fileId: string, sheets: ChatImageAttachment[] = []) {
     const turn = Promise.withResolvers<void>();
     cleanups.push(() => turn.resolve());
     script.running = () => turn.promise;
@@ -248,7 +272,8 @@ async function harness() {
       }),
     );
     await until(() => frames.some((f) => f.type === "session_info" && f.requestId === "oars"));
-    ws.send(JSON.stringify({ ...message(2, [fileId]), sessionId: "voyage-1" }));
+    const followUp = message(2, [fileId], DRAFT, sheets);
+    ws.send(JSON.stringify({ ...followUp, sessionId: "voyage-1" }));
     await until(() => frames.some((f) => f.type === "status" && f.status === "queued"));
     const { queue } = t.app.wsHost.coordinator.bySession.get("voyage-1")!;
     // Until the host decided about the message; a test asserts what it decided.
@@ -365,10 +390,24 @@ async function harness() {
 
 /** The entries of the `<brain-attachments>` block a prompt carries. */
 function attachmentBlock(prompt: string): Array<Record<string, unknown>> {
-  const match = /<brain-attachments>\n[^\n]*\n[^\n]*\n(.*)\n<\/brain-attachments>$/s.exec(prompt);
+  const match = /<brain-attachments>\n.*\n(.*)\n<\/brain-attachments>$/s.exec(prompt);
   if (!match) throw new Error("no attachment block");
   return JSON.parse(match[1]!);
 }
+
+/** The frame a client sends of one photo or one contact sheet of a set. */
+const setFrame = (
+  { fileId }: AttachmentFile,
+  part: { photo?: number; sheet?: number },
+  body: Uint8Array,
+): ChatImageAttachment => ({
+  mediaType: "image/jpeg",
+  data: Buffer.from(body).toString("base64"),
+  fileId,
+  ...part,
+});
+const sheetFrames = (file: AttachmentFile, sheets: readonly number[][]) =>
+  sheets.map((photos, index) => setFrame(file, { sheet: index + 1 }, sheetJpeg(photos)));
 
 test("server_hello advertises photo sets with their own limit", async () => {
   const { frames } = await harness();
@@ -403,6 +442,9 @@ test("a draft of sixty photos and nine files is saved, reloaded and sent as ten 
     kind: "photo-set",
     bytes: numbers.reduce((sum, n) => sum + jpeg(`${DRAFT} ${n}`).length, 0),
     sha256: set.sha256,
+    photos: 60,
+    missing: "none",
+    inline: "none",
   });
   for (const number of numbers)
     expect(digestOf(readFileSync(h.photo(set, number)))).toBe(digestOf(jpeg(`${DRAFT} ${number}`)));
@@ -629,6 +671,176 @@ test("a 0.46.0 client loads a draft list, a draft and a transcript that hold a f
   expect(message!.content).toBe(TEXT);
   expect(message!.attachmentFiles!.map((f) => f.fileId)).toEqual(ids);
   expect(transcriptMessage0460.parse(message)).toEqual(message as never);
+});
+
+// What of a set travels with its message (#6584).
+
+/** The user messages of a chat as a client that opens it now reads them. */
+async function replayed(h: Awaited<ReturnType<typeof harness>>, sessionId: string) {
+  const history = () =>
+    h.frames.findLast((f) => f.type === "session_history" && f.sessionId === sessionId) as
+      | Extract<ServerMessage, { type: "session_history" }>
+      | undefined;
+  h.frames.length = 0;
+  h.resume(sessionId);
+  await until(() => history() !== undefined);
+  return history()!.messages;
+}
+
+test("a set's contact sheets travel inline, and the message records that they are no pictures of the user's", async () => {
+  const h = await harness();
+  const numbers = [1, 2, 4, 5, 6, 9];
+  const { file, sessionId } = await h.sentSet(numbers, DRAFT, 3);
+  const [turn] = h.starts;
+  expect(turn!.attachments).toEqual(
+    sheetFrames(file, [
+      [1, 2, 4],
+      [5, 6, 9],
+    ]),
+  );
+  expect(attachmentBlock(turn!.prompt)).toMatchObject([
+    {
+      photos: 6,
+      missing: "3, 7-8",
+      contact_sheets: { files: "sheet-001.jpg to sheet-002.jpg", photos_per_sheet: 3 },
+      inline: "contact sheets 1-2",
+    },
+  ]);
+  const [message] = await replayed(h, sessionId);
+  // The recorded files reproduce the prompt, so the reader sees only what was typed.
+  expect(message).toMatchObject({
+    content: TEXT,
+    attachmentFiles: [
+      {
+        fileId: file.fileId,
+        photoSet: {
+          count: 6,
+          missing: "3, 7-8",
+          sheets: { count: 2, photosPerSheet: 3 },
+          inline: { photos: [], sheets: [1, 2] },
+        },
+      },
+    ],
+  });
+});
+
+test("a small set travels as its photos, each by its number", async () => {
+  const h = await harness();
+  const file = await h.finishedSet([1, 3, 4]);
+  expect((await h.hold(1, [file.fileId])).status).toBe(200);
+  const frames = [1, 3, 4].map((photo) => setFrame(file, { photo }, jpeg(`frame ${photo}`)));
+  expect(await h.send(2, [file.fileId], DRAFT, frames)).toMatchObject({ isError: false });
+  expect(h.starts[0]!.attachments).toEqual(frames);
+  expect(attachmentBlock(h.starts[0]!.prompt)).toMatchObject([
+    { photos: 3, missing: "2", inline: "photos 1, 3-4" },
+  ]);
+});
+
+test("a frame that is no part of its set refuses the message before the agent starts", async () => {
+  const h = await harness();
+  const file = await h.finishedSet([1, 2, 4, 5, 6], DRAFT, 5);
+  expect((await h.hold(1, [file.fileId])).status).toBe(200);
+  const sheet = sheetJpeg([1, 2, 4, 5, 6]);
+  const refusals: [string, ChatImageAttachment[]][] = [
+    ["ALTERED_SHEET", [setFrame(file, { sheet: 1 }, sheetJpeg([1, 2, 3, 4, 5]))]],
+    ["UNKNOWN_SHEET", [setFrame(file, { sheet: 2 }, sheet)]],
+    ["DELETED_PHOTO", [setFrame(file, { photo: 3 }, jpeg("frame 3"))]],
+    ["NEITHER", [setFrame(file, {}, sheet)]],
+    ["BOTH", [setFrame(file, { photo: 1, sheet: 1 }, sheet)]],
+    ["TWICE", [setFrame(file, { sheet: 1 }, sheet), setFrame(file, { sheet: 1 }, sheet)]],
+  ];
+  for (const [label, frames] of refusals)
+    expect(await h.send(2, [file.fileId], DRAFT, frames), label).toMatchObject({
+      type: "error",
+      code: "ATTACHMENT_REJECTED",
+      message: "An image isn't part of the photo set it names. Open the set and finish it again.",
+    });
+  expect(h.starts).toEqual([]);
+  // The same set with its own sheet is sent.
+  const own = [setFrame(file, { sheet: 1 }, sheet)];
+  expect(await h.send(2, [file.fileId], DRAFT, own)).toMatchObject({ isError: false });
+});
+
+test("an altered contact sheet refuses the send, though no frame of it travels", async () => {
+  const h = await harness();
+  const file = await h.finishedSet([1, 2, 3, 4, 5], DRAFT, 5);
+  expect((await h.hold(1, [file.fileId])).status).toBe(200);
+  const path = join(h.t.brainPath, ATTACHMENT_DIR, file.fileId, "sheet-001.jpg");
+  chmodSync(path, 0o644);
+  writeFileSync(path, sheetJpeg([1, 2, 3, 4, 6]));
+  expect(await h.send(2, [file.fileId])).toMatchObject({
+    type: "error",
+    message:
+      "The photo set can't be sent: its overview is missing or changed since stored. Open the set and finish it again.",
+  });
+  expect(h.starts).toEqual([]);
+});
+
+test("a retried set travels with the same contact sheets, and its receipt counts no picture", async () => {
+  const h = await harness();
+  h.script.failNext = true;
+  const { sessionId, result } = await h.sentSet([1, 2, 3, 4, 5, 6], DRAFT, 3);
+  const { retryOfTurnId: failedTurnId } = result as { retryOfTurnId?: string };
+  await h.turnClosed(sessionId);
+  const seen = h.frames.length;
+  await h.answer({ type: "retry_turn", sessionId, failedTurnId, requestId: "again" }, "again");
+  expect(h.frames.slice(seen).find((f) => f.type === "retry_receipt")).toMatchObject({
+    state: "accepted",
+    attachmentCount: 0,
+  });
+  const [first, second] = h.starts;
+  expect(first!.attachments).toHaveLength(2);
+  expect(second!.attachments).toEqual(first!.attachments);
+  expect(second!.prompt).toBe(first!.prompt);
+});
+
+test("a handoff names a set's contact sheets and says that none was sent", async () => {
+  const h = await harness();
+  const { file, sessionId } = await h.sentSet([1, 2, 3, 4, 5, 6], DRAFT, 3);
+  expect(await h.answer(handoffOf(file, sessionId), "handoff-send")).toMatchObject({
+    isError: false,
+  });
+  const [sent, carried] = h.starts;
+  expect(carried!.attachments ?? []).toEqual([]);
+  expect(attachmentBlock(carried!.prompt)).toEqual([
+    { ...attachmentBlock(sent!.prompt)[0]!, inline: "none" },
+  ]);
+});
+
+test("a set retried on another profile travels there with the contact sheets it was sent with", async () => {
+  const h = await harness();
+  h.script.failNext = true;
+  const { file, sessionId, result } = await h.sentSet([1, 2, 3, 4, 5, 6], DRAFT, 3);
+  const { retryOfTurnId } = result as { retryOfTurnId?: string };
+  await h.turnClosed(sessionId);
+  const { handoff, ...frame } = handoffOf(file, sessionId);
+  const { attachmentRefs: _none, ...retry } = handoff;
+  const reply = await h.answer(
+    { ...frame, text: "", providerId: "pi", handoff: { ...retry, retryOfTurnId } },
+    "handoff-send",
+  );
+  expect(reply).toMatchObject({ type: "result", isError: false });
+  const [first, again] = h.starts;
+  expect(first!.attachments).toHaveLength(2);
+  expect(again!.attachments).toEqual(first!.attachments);
+  expect(again!.prompt).toBe(first!.prompt);
+});
+
+test("a queued message with a set counts it as a file and none of its sheets as a picture", async () => {
+  const h = await harness();
+  const file = await h.finishedSet([1, 2, 3, 4, 5, 6], DRAFT, 3);
+  expect((await h.hold(1, [file.fileId])).status).toBe(200);
+  await h.sendWhileRunning(
+    file.fileId,
+    sheetFrames(file, [
+      [1, 2, 3],
+      [4, 5, 6],
+    ]),
+  );
+  const queued = h.frames.flatMap((f) => (f.type === "session_queue" ? f.followUps : []));
+  expect(queued[0]).toMatchObject({ text: TEXT, fileCount: 1 });
+  expect(queued[0]).not.toHaveProperty("attachmentCount");
+  expect(h.starts[1]!.attachments).toHaveLength(2);
 });
 
 function handoffOf(file: AttachmentFile, sourceSessionId: string) {

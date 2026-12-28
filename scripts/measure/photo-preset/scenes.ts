@@ -1,5 +1,6 @@
 /**
- * The five test photos of `../measure-photo-preset.ts` (#6582), drawn by code.
+ * The five test photos of `../measure-photo-preset.ts` (#6582), and the four of
+ * `../measure-contact-sheet.ts` (#6584), drawn by code.
  *
  * Runs in the browser. Each scene is a 4032×3024 (12-megapixel) picture with
  * details at known places, from comfortable sizes down to ones no setting can
@@ -618,15 +619,59 @@ function drawings(): SceneDrawing[] {
   ];
 }
 
-export const SCENE_COUNT = 5;
+/**
+ * Headings, not body text: a contact sheet shows a photo at a few hundred
+ * pixels. The same kinds of writing, 176 px down to 42.
+ */
+function headings(): SceneDrawing[] {
+  const page = (
+    name: string,
+    camera: Camera,
+    paper: string,
+    ink: string,
+    lettering: Lettering,
+    capitals = false,
+  ): SceneDrawing => ({
+    name,
+    camera,
+    paper,
+    draw(context, marks, random) {
+      context.fillStyle = context.strokeStyle = ink;
+      writeLines({
+        context,
+        marks,
+        random,
+        camera,
+        lettering,
+        sizes: [176, 144, 118, 96, 78, 64, 52, 42],
+        linesPerSize: 2,
+        box: { x: 80, y: 40, width: SCENE_WIDTH - 160 },
+        spell: (word) => (capitals ? word.toUpperCase() : word),
+      });
+    },
+  });
+  return [
+    page("printed", DAYLIGHT, "#e9e6dc", "#26231f", printed(500, LETTERS)),
+    page("handwriting", DAYLIGHT, "#f0ead8", "#3b4468", handwritten),
+    page("label", DAYLIGHT, "#1f3a4a", "#e8edf0", printed(500, CAPITALS), true),
+    page("low light", LAMPLIGHT, "#2c2620", "rgba(214,190,150,0.5)", printed(500, LETTERS)),
+  ];
+}
 
-export async function makeScene(index: number): Promise<Scene> {
-  const scene = drawings()[index]!;
-  const random = seeded(20_260_712 + index);
+export const SCENE_COUNT = 5;
+export const HEADING_SCENE_COUNT = 4;
+
+export const makeScene = (index: number) => paint(drawings()[index]!, 20_260_712 + index);
+export const makeHeadingScene = (index: number) => paint(headings()[index]!, 20_260_812 + index);
+
+async function paint(scene: SceneDrawing, seed: number): Promise<Scene> {
+  const random = seeded(seed);
   const [drawing, context] = sheet(SCENE_WIDTH, SCENE_HEIGHT);
   context.fillStyle = scene.paper;
   context.fillRect(0, 0, SCENE_WIDTH, SCENE_HEIGHT);
   const marks: Mark[] = [];
   scene.draw(context, marks, random);
+  if (marks.some(({ y, candidates }) => y + candidates[0]!.height > SCENE_HEIGHT))
+    throw new Error(`"${scene.name}" has writing below its edge`);
   return { name: scene.name, marks, photo: await photograph(drawing, scene.camera, random) };
 }

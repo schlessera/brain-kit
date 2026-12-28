@@ -4,14 +4,25 @@ import { join } from "node:path";
 import { Hono, type Context } from "hono";
 import {
   PHOTO_SET_MAX_NUMBER,
+  PHOTO_SHEET_MAX_BYTES,
+  PHOTO_SHEET_MAX_EDGE,
   SHARE_MAX_CONCURRENT_INTAKE,
   type PhotoSetPhotosResponse,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 import type { AppEnv } from "../app-env.js";
+import type { DraftError } from "../drafts/errors.js";
 import type { AwaitableDraftStore } from "../drafts/store.js";
 import { readBodyBytes } from "../middleware/body-limit.js";
-import { attachmentRoot, jpegSize, publishPhoto, readVerified, unlinkPhoto } from "./files.js";
+import {
+  attachmentRoot,
+  jpegSize,
+  pruneSheets,
+  publishInSet,
+  readVerified,
+  unlinkInSet,
+  verifyAttachmentFile,
+} from "./files.js";
 import {
   attachmentNotFound,
   declaredLength,
@@ -24,12 +35,20 @@ import {
   receiveBody,
   receiveFile,
 } from "./http.js";
-import { photoName, photoNotFound, toPhoto } from "./photo-sets.js";
+import {
+  photoName,
+  photoNotFound,
+  sheetName,
+  sheetNotFound,
+  toPhoto,
+  toSheet,
+} from "./photo-sets.js";
 import { FILE_ID, type AttachmentRow } from "./store.js";
 
 /**
  * Photo-set routes (#6581, docs/decisions/photo-capture.md): a set for a
- * draft, one photo at a time, finish and reopen, and the photos read back.
+ * draft, one photo at a time, its contact sheets (#6584), finish and reopen,
+ * and the photos and sheets read back.
  * Mounted with the composer-upload route, sharing its intake limit.
  */
 
@@ -67,6 +86,15 @@ function numberOf(c: Context): number {
   return number;
 }
 
+/** The photos a contact sheet says it shows: `?photos=1,2,4`, in number order. */
+function photosOf(c: Context): number[] {
+  const raw = c.req.query("photos") ?? "";
+  const photos = /^[1-9]\d{0,3}(,[1-9]\d{0,3})*$/.test(raw) ? raw.split(",").map(Number) : [];
+  if (!photos.length || photos.some((number, index) => index > 0 && number <= photos[index - 1]!))
+    throw invalid("Send ?photos= with the numbers the contact sheet shows, in order.");
+  return photos;
+}
+
 function capturedAtOf(c: Context): number | null {
   const raw = c.req.query("capturedAt");
   if (raw === undefined) return null;
@@ -96,8 +124,37 @@ async function sessionIdOf(c: Context): Promise<string | null> {
 export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
   const { brainRoot, store, intake, run } = deps;
   const app = new Hono<AppEnv>();
-  // A set's directory and its record change together: one photo of a set at a time.
+  // A set's directory and its record change together: one change of a set at a time.
   const locks = createKeyedLock();
+
+  /** Remove the files of sheets a change took out of the record. The next boot removes what this can't. */
+  async function dropOldSheets(setId: string): Promise<void> {
+    try {
+      await store.settled?.();
+      await pruneSheets(await attachmentRoot(brainRoot), setId, store.sheets(setId));
+    } catch (error) {
+      deps.log?.emit({
+        severityText: "WARN",
+        body: "a photo set's old contact sheets could not be removed",
+        attributes: {
+          "attachment.id": setId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  /** The recorded sheets of a set whose files no longer match their record. */
+  async function brokenSheets(setId: string): Promise<number[]> {
+    const root = await attachmentRoot(brainRoot);
+    const broken: number[] = [];
+    for (const sheet of store.sheets(setId)) {
+      const stored_name = sheetName(sheet.number);
+      const file = { ...sheet, file_id: setId, stored_name };
+      if (!(await verifyAttachmentFile(root, file)).ok) broken.push(sheet.number);
+    }
+    return broken;
+  }
 
   app.post(
     "/drafts/:draftId/photo-set",
@@ -161,11 +218,12 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
           // A number that is recorded has its file, or had one: only the store answers for it.
           if (await recorded()) return store.commitPhoto(principalId, setId, photo);
           try {
-            await publishPhoto(root, setId, number, received);
+            await publishInSet(root, setId, photoName(number), received);
             return await store.commitPhoto(principalId, setId, photo);
           } catch (error) {
             // Unknown outcomes keep the file: boot gives one without a record its own place.
-            if (!(await recorded().catch(() => true))) await unlinkPhoto(root, setId, number);
+            if (!(await recorded().catch(() => true)))
+              await unlinkInSet(root, setId, photoName(number));
             throw error;
           }
         });
@@ -188,8 +246,9 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
       await deps.waitForBoot();
       return locks.withLock(setId, async () => {
         const set = await store.deletePhoto(principalId, setId, number);
+        await dropOldSheets(setId);
         try {
-          await unlinkPhoto(await attachmentRoot(brainRoot), setId, number);
+          await unlinkInSet(await attachmentRoot(brainRoot), setId, photoName(number));
         } catch (error) {
           // The record says deleted: the next boot removes the file.
           deps.log?.emit({
@@ -207,14 +266,73 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
     }),
   );
 
+  app.put(
+    "/attachments/:setId/sheets/:number",
+    run(async (c, principalId) => {
+      const setId = setIdOf(c);
+      const number = numberOf(c);
+      const photos = photosOf(c);
+      const declared = declaredLength(c, PHOTO_SHEET_MAX_BYTES);
+      if (intake.inFlight >= SHARE_MAX_CONCURRENT_INTAKE) return c.json({ error: "busy" }, 503);
+      intake.inFlight += 1;
+      let partial: string | undefined;
+      try {
+        await deps.waitForBoot();
+        await deps.readableRow(setId, principalId);
+        const root = await attachmentRoot(brainRoot);
+        partial = join(root, `.${crypto.randomUUID()}.partial`);
+        await mkdir(partial, { mode: 0o755 });
+        const received = join(partial, "upload");
+        const { bytes, sha256 } = await receiveFile(c, declared, received, PHOTO_SHEET_MAX_BYTES);
+        const pixels = jpegSize(await readFile(received));
+        if (!pixels || Math.max(pixels.width, pixels.height) > PHOTO_SHEET_MAX_EDGE)
+          throw invalid(
+            `A contact sheet is a JPEG image of up to ${PHOTO_SHEET_MAX_EDGE} pixels a side.`,
+          );
+        const sheet = { number, photos, bytes, sha256, ...pixels };
+        return await locks.withLock(setId, async () => {
+          await store.replaceSheet(principalId, setId, sheet);
+          try {
+            await publishInSet(root, setId, sheetName(number), received);
+            return c.json(await store.commitSheet(principalId, setId, sheet), 201);
+          } finally {
+            // What this sheet replaced, and its own file when it was not recorded.
+            await dropOldSheets(setId);
+          }
+        });
+      } finally {
+        intake.inFlight -= 1;
+        if (partial) await rm(partial, { recursive: true, force: true }).catch(() => {});
+      }
+    }),
+  );
+
   app.post(
     "/attachments/:setId/finish",
-    run(async (c, principalId) => c.json(await store.finishPhotoSet(principalId, setIdOf(c)))),
+    run(async (c, principalId) => {
+      const setId = setIdOf(c);
+      return locks.withLock(setId, async () => {
+        const set = await store.finishPhotoSet(principalId, setId);
+        await dropOldSheets(setId);
+        return c.json(set);
+      });
+    }),
   );
 
   app.post(
     "/attachments/:setId/reopen",
-    run(async (c, principalId) => c.json(await store.reopenPhotoSet(principalId, setIdOf(c)))),
+    run(async (c, principalId) => {
+      const setId = setIdOf(c);
+      return locks.withLock(setId, async () => {
+        await store.settled?.();
+        // Reading the sheets costs more than the answer: only a set that reopens for this caller is read.
+        const reopens = store.photoSetReopens(principalId, setId);
+        const broken = reopens ? await brokenSheets(setId).catch(() => []) : [];
+        const set = await store.reopenPhotoSet(principalId, setId, broken);
+        await dropOldSheets(setId);
+        return c.json(set);
+      });
+    }),
   );
 
   app.get(
@@ -229,6 +347,7 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
         ...set,
         photos: photos.filter((photo) => !photo.deleted).map(toPhoto),
         deleted: photos.filter((photo) => photo.deleted).map((photo) => photo.number),
+        sheets: store.sheets(setId).map(toSheet),
       } satisfies PhotoSetPhotosResponse);
     }),
   );
@@ -241,19 +360,42 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
       const row = await deps.readableRow(setId, principalId);
       if (!row.photo_set) throw attachmentNotFound();
       const photo = store.photos(setId).find((each) => each.number === number && !each.deleted);
-      if (!photo) throw photoNotFound(number);
-      const name = photoName(number);
-      const read = await readVerified(brainRoot, {
-        file_id: setId,
-        stored_name: name,
-        bytes: photo.bytes,
-        sha256: photo.sha256,
-      });
-      if (read.ok) return originalResponse(read.bytes, name, "image/jpeg");
-      if (read.reason === "missing") throw photoNotFound(number);
-      return originalChanged(c);
+      return servePart(c, setId, photoName(number), photo, photoNotFound(number));
     }),
   );
+
+  app.get(
+    "/attachments/:setId/sheets/:number",
+    run(async (c, principalId) => {
+      const setId = setIdOf(c);
+      const number = numberOf(c);
+      const row = await deps.readableRow(setId, principalId);
+      if (!row.photo_set) throw attachmentNotFound();
+      const sheet = store.sheets(setId).find((each) => each.number === number);
+      return servePart(c, setId, sheetName(number), sheet, sheetNotFound(number));
+    }),
+  );
+
+  /** One file of a set as it was stored, or the refusal for one it doesn't have. */
+  async function servePart(
+    c: Context,
+    setId: string,
+    name: string,
+    file: { bytes: number; sha256: string } | undefined,
+    notFound: DraftError,
+  ): Promise<Response> {
+    if (!file) throw notFound;
+    const { bytes, sha256 } = file;
+    const read = await readVerified(brainRoot, {
+      file_id: setId,
+      stored_name: name,
+      bytes,
+      sha256,
+    });
+    if (read.ok) return originalResponse(read.bytes, name, "image/jpeg");
+    if (read.reason === "missing") throw notFound;
+    return originalChanged(c);
+  }
 
   return app;
 }

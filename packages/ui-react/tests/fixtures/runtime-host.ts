@@ -68,6 +68,10 @@ export interface RuntimeHostOptions {
   packages: readonly string[];
   /** The browser entry, bundled to `/client.js`. */
   client: string;
+  /** Bundle it as an app ships it, for code that depends on its own source text. */
+  minify?: boolean;
+  /** Leave its dynamic imports in files of their own, as an app ships them, so a test can see when each is fetched. */
+  splitting?: boolean;
   /** `/index.html`; a function is called once the app is up, for a page that embeds what the app seeded. */
   page: string | ((app: FixtureApp | undefined, paths: RuntimePaths) => Promise<string>);
   scratchPrefix: string;
@@ -115,7 +119,7 @@ export async function startRuntimeHost(options: RuntimeHostOptions): Promise<Run
       if (options.app) await hook.phase("fixture-brain", () => createFixtureBrain(repo, paths.brain));
       await mkdir(paths.assets);
       if (options.seed) await hook.phase("fixture-seed", () => options.seed!(paths));
-      const bundle = Bun.spawn([process.execPath, "-e", 'const result = await Bun.build({entrypoints:[process.argv[1]],target:"browser",outdir:process.argv[2],naming:"client.js"}); if(!result.success){console.error(result.logs);process.exit(1);}', options.client, paths.assets],
+      const bundle = Bun.spawn([process.execPath, "-e", 'const result = await Bun.build({entrypoints:[process.argv[1]],target:"browser",outdir:process.argv[2],naming:{entry:"client.js",chunk:"[name]-[hash].js"},minify:process.argv[3]==="true",splitting:process.argv[4]==="true"}); if(!result.success){console.error(result.logs);process.exit(1);}', options.client, paths.assets, String(options.minify ?? false), String(options.splitting ?? false)],
         { cwd: repo, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
       const [bundleOut, bundleErr, bundleCode] = await hook.child("client-build", bundle);
       if (bundleCode !== 0) throw new Error(`Runtime client build failed (${bundleCode}): ${bundleOut}\n${bundleErr}`);

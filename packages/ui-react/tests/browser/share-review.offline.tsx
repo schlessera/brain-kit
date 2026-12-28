@@ -9,6 +9,8 @@ for (const scenario of [
   "reload",
   "auth",
   "race",
+  "idle-and-handover",
+  "safety",
   "unmount",
   "shared-consumers",
   "multiple-confirmed",

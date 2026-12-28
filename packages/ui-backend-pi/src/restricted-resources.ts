@@ -3,13 +3,9 @@
  * or user settings, extensions, skills, prompt templates, themes, context
  * files or SYSTEM.md. The only instructions are the server's immutable
  * snapshot. Managed workers use the outer Agent hooks and host RPC for
- * permission enforcement; construction-only doubles retain the inline gate.
+ * permission enforcement.
  */
-import type {
-  DefaultResourceLoader,
-  InlineExtension,
-  SettingsManager,
-} from "@earendil-works/pi-coding-agent";
+import type { DefaultResourceLoader, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { AutonomousTurnOptions } from "@schlessera/brain-ui-sdk/server";
 import { loadPiCore } from "./pi-core.js";
 
@@ -18,8 +14,6 @@ export async function restrictedResources(
   agentDir: string,
   autonomous: AutonomousTurnOptions,
   sandboxNote: string | undefined,
-  permissionGate: InlineExtension | undefined,
-  managedToolSafety = false,
 ): Promise<{ loader: DefaultResourceLoader; settingsManager: SettingsManager }> {
   const { DefaultResourceLoader, SettingsManager } = await loadPiCore();
   const settingsManager = SettingsManager.inMemory({});
@@ -34,7 +28,7 @@ export async function restrictedResources(
     noPromptTemplates: true,
     noThemes: true,
     noContextFiles: true,
-    extensionFactories: managedToolSafety || !permissionGate ? [] : [permissionGate],
+    extensionFactories: [],
     systemPromptOverride: () => undefined,
     appendSystemPromptOverride: () => (append ? [append] : []),
   });

@@ -356,6 +356,31 @@ prove travel. Drawing retains every usable point and separate gaps; unsupported
 projections retain the full text, waypoints and original. PNG/PDF sharing resolves
 the original and background before producing scriptless markup.
 
+## Photos from the camera
+
+On a phone, **Camera** in the attach menu opens capture mode: a live picture
+with a shutter, for one photo or many. It needs a host that advertises
+`photoSets`, a secure context and a browser with camera access. Without one of
+them, the row opens the phone's camera app for one ordinary image, as before. A
+host page that sends a `Permissions-Policy` header must allow `camera`.
+
+- The camera is asked for only after the tap: video only, the rear camera if
+  there is one. Every way out stops it: Finish, close, sign-out, an account
+  lock, another chat or page, `root.dispose()`, and the page being hidden.
+  It starts again only when the owner continues.
+- Each photo is reduced on the device and uploaded with its own number while the
+  next one is taken. The page keeps a photo's bytes until the host has stored
+  it. Offline, photos wait in memory and are uploaded once each afterwards.
+- The photos are one item in the draft they were taken for, whichever chat is
+  open when an upload ends. The item is there after a reload and can be
+  continued at the next number. Photos the page closed on are named.
+- The contact sheets for the model are made when the camera closes. **Send**
+  waits for uploads and sheets and then sends by itself. A photo that did not
+  upload stops it until the photo is retried or deleted.
+
+The code of the camera, the review and the contact sheets loads when the camera
+is opened or when a draft that has photos is on screen.
+
 ## React compatibility
 
 The `react` and `react-dom` peer range remains `>=18`: React 18 and the current

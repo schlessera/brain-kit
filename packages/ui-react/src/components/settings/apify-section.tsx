@@ -1,3 +1,4 @@
+import { visibleInterval } from "../../lib/visible-interval.js";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Callout, ListRow, Placeholder } from "@schlessera/brain-ui-kit";
 import type {
@@ -168,7 +169,7 @@ export function ApifySection({
     const refresh = () => {
       if (document.visibilityState === "visible") void load({ quiet: true });
     };
-    const timer = setInterval(refresh, APIFY_SETTINGS_REFRESH_MS);
+    const stopTimer = visibleInterval(refresh, APIFY_SETTINGS_REFRESH_MS);
     window.addEventListener("focus", refresh);
     // Sign-out or an owner change: drop the old owner's account, grants and spend at once, and every late reply with them.
     const unwatch = root.authLock.state.subscribe((state) => {
@@ -188,7 +189,7 @@ export function ApifySection({
     });
     const invalidate = () => {
       generation.current++;
-      clearInterval(timer);
+      stopTimer();
       window.removeEventListener("focus", refresh);
       unwatch();
     };

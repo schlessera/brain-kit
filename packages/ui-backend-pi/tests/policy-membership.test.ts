@@ -15,7 +15,7 @@ for (const mode of ["interactive", "voice", "autonomous"] as const)
         turnContext: createTurnContext(),
       };
     };
-    const pool = createSessionPool({ newSession: make, openSession: make } as never, false);
+    const pool = createSessionPool({ newSession: make, openSession: make } as never);
     const bridge = {
       emit() {},
       requestPermission: async () => ({ behavior: "deny" as const, message: "Refused" }),

@@ -84,6 +84,20 @@ test("three transcribing rows share one poll, which stops with the last of them"
   );
   const running = () => [...polls.values()].filter((poll) => poll.every === POLL_MS);
   expect(running(), "one poll for three rows").toHaveLength(1);
+  const previous = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  try {
+    for (const visibilityState of ["hidden", "visible"]) {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: visibilityState,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(running(), visibilityState).toHaveLength(visibilityState === "hidden" ? 0 : 1);
+    }
+  } finally {
+    if (previous) Object.defineProperty(document, "visibilityState", previous);
+    else Reflect.deleteProperty(document, "visibilityState");
+  }
   // The one poll reads this store's transcriptions once a beat, for all three rows.
   const before = syncs;
   running()[0]!.run();

@@ -10,6 +10,7 @@
  *
  * Capture mode imports this module on demand. Nothing in the initial bundle may.
  */
+import { askWorker } from "./canvas-worker.js";
 
 export interface PhotoPreset {
   /** Longest side of the result in pixels. A smaller photo keeps its size. */
@@ -27,7 +28,7 @@ export interface PhotoPreset {
  */
 export const PHOTO_PRESET: Readonly<PhotoPreset> = { maxEdge: 2576, quality: 0.75, sharpen: 1 };
 
-interface ReducedPhoto {
+export interface ReducedPhoto {
   /** The JPEG. It carries no EXIF data: no position, no camera, no time. */
   blob: Blob;
   width: number;
@@ -146,39 +147,6 @@ onmessage = async ({ data: { image, preset } }) => {
   }
 };`;
 
-/** Only stops a worker that hangs: a 48-megapixel photo on a slow phone takes far less. */
-const WORKER_DEADLINE_MS = 60_000;
-
-/** The worker's answer, or `null` when it could not give one. */
-async function renderInWorker(
-  image: Blob | ImageBitmap,
-  preset: PhotoPreset,
-): Promise<Rendered | null> {
-  if (typeof OffscreenCanvas === "undefined") return null;
-  const url = URL.createObjectURL(new Blob([workerSource()], { type: "text/javascript" }));
-  let worker: Worker | undefined;
-  let deadline: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const running = (worker = new Worker(url));
-    return await new Promise((resolve) => {
-      deadline = setTimeout(() => resolve(null), WORKER_DEADLINE_MS);
-      running.onmessage = ({ data }: MessageEvent<Rendered | null>) => resolve(data);
-      running.onerror = (event) => {
-        event.preventDefault();
-        resolve(null);
-      };
-      running.postMessage({ image, preset });
-    });
-  } catch {
-    // A content security policy can refuse the worker. The page does the work.
-    return null;
-  } finally {
-    clearTimeout(deadline);
-    worker?.terminate();
-    URL.revokeObjectURL(url);
-  }
-}
-
 async function renderOnPage(image: Blob | ImageBitmap, preset: PhotoPreset): Promise<Rendered> {
   let bitmap: ImageBitmap;
   try {
@@ -219,7 +187,7 @@ export async function reducePhoto(
 
   const photo = lastPhoto.then(async () => {
     try {
-      const inWorker = await renderInWorker(image, preset);
+      const inWorker = await askWorker<Rendered>(workerSource(), { image, preset });
       // The page also gets the last word on a photo the worker could not read.
       if (inWorker && typeof inWorker === "object") return inWorker;
       return await renderOnPage(image, preset);
@@ -229,7 +197,11 @@ export async function reducePhoto(
       if (!(image instanceof Blob)) image.close();
     }
   });
-  lastPhoto = photo.catch(() => {});
+  // Only the turn is kept for the next photo. The result is the caller's alone to hold.
+  lastPhoto = photo.then(
+    () => {},
+    () => {},
+  );
   const result = await photo;
   if (typeof result === "string") throw new PhotoReduceError(result);
   return { ...result, bytes: result.blob.size, capturedAt };

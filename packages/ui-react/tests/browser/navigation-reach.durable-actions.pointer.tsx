@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { OWNED, describeHit, edgeOwners } from "./hit-reach.js";
+import { OWNED, describeHit, edgeOwners, scrollForReach } from "./hit-reach.js";
 import {
   BUTTON_ROWS,
   button,
@@ -28,7 +28,7 @@ for (const theme of ["dark", "light"] as const) {
         // #3252: a reaching Button keeps its kit paint; under a coarse pointer
         // its 44px target, probed 1px inside each edge, is its own.
         expect(el.style.minHeight, `row ${row} does not draw a 44px box`).not.toBe("44px");
-        el.scrollIntoView({ block: "center" });
+        scrollForReach(el);
         expect(
           edgeOwners(el, isCoarse ? 44 : 0),
           `row ${row} owns each edge of its target`,

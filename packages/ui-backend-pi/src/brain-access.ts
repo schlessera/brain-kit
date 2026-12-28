@@ -1,19 +1,11 @@
 /**
- * In-process bridge to @schlessera/brain: the pi backend calls hybridSearch /
- * ingest directly against the brain repo rather than shelling out to the
- * `brain` CLI or going over MCP. One BrainAccess is created per backend
- * instance (bound to a single brain repo at `brainPath`).
- *
- * Read paths (search, context) open the database read-only per call, mirroring
- * the CLI's read commands. The write path (add) opens it read-write and lets
- * ingest() reindex internally. Embeddings are resolved from the brain's config
- * when an API key is present; absent, search degrades to FTS-only (the same
- * keyless behaviour the CLI has with no configured key).
+ * Pi's read-only bridge to the brain index. Native search and context open a
+ * read-only database per call. Search falls back to FTS without a configured
+ * embedding key. Application writes belong to the server.
  */
 
 import type { Database } from "bun:sqlite";
-import { existsSync, readFileSync, realpathSync, writeFileSync } from "fs";
-import { relative, sep } from "path";
+import { existsSync } from "fs";
 
 import { readEnvVar } from "./config/env.js";
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
@@ -22,18 +14,14 @@ import {
   type ContainmentPolicy,
 } from "@schlessera/brain-common/internal/safe-path";
 
-// Native-handle search/context and writes remain first-party internals (#534).
+// Native-handle search/context remain first-party internals (#534).
 // Loaded lazily on first brain tool execution so worker boot does not pay for
 // @schlessera/brain until a brain tool actually runs (#6081).
 import type { EmbeddingProvider } from "@schlessera/brain";
 import type {
-  ArchiveResult,
   BrainContext,
   ContextCoverage,
   ContextScopeInput,
-  FrontmatterValue,
-  IngestInput,
-  IngestOutcome,
   LineSearchOptions,
   LineSearchResponse,
   SearchOptions,
@@ -101,17 +89,12 @@ export interface BrainAccess {
    * `coverage` record, the record is filled with what the block covers.
    */
   context(query: string, maxTokens?: number, options?: ContextOptions): Promise<string>;
-  add(input: IngestInput): Promise<IngestOutcome>;
   /** Metadata-filtered listing (no query) — mirrors the brain_list MCP tool. */
   list(opts: ListOptions): Promise<ListedDocument[]>;
   /** One bounded page of the paged inventory — mirrors brain_list's path_prefix/overview/cursor (#3643). */
   page(opts: PageOptions): Promise<DocumentPage>;
   /** Wiki-link graph traversal from a document, with the documents it touches — mirrors brain_graph. */
   graph(opts: GraphOptions): Promise<GraphResult>;
-  /** Frontmatter/body update on an existing document — mirrors brain_update. */
-  update(input: UpdateInput): Promise<UpdateOutcome>;
-  /** Archive a document (status + move + reindex) — mirrors brain_archive. */
-  archive(relPath: string, dryRun?: boolean): Promise<ArchiveResult>;
 }
 
 export interface ContextOptions extends ContextScopeInput {
@@ -167,27 +150,6 @@ export interface GraphResult {
   edges: GraphEdge[];
   /** Sorted by path. An unresolved target is link text, never a node. */
   nodes: GraphNode[];
-}
-
-export interface UpdateInput {
-  path: string;
-  summary?: string;
-  status?: "active" | "archived" | "draft";
-  relevance?: "primary" | "secondary" | "historical";
-  /** Replaces the existing tag list. */
-  tags?: string[];
-  /** Empty string removes the field. */
-  deadline?: string;
-  /** Empty string removes the field. */
-  nextReview?: string;
-  /** Markdown appended to the end of the document body. */
-  appendContent?: string;
-}
-
-export interface UpdateOutcome {
-  path: string;
-  updated: string;
-  changes: string[];
 }
 
 /** Only core's typed codes cross this boundary; no native diagnostics escape. */
@@ -341,18 +303,6 @@ export function createBrainAccess(brainPath: string): BrainAccess {
       }
     },
 
-    async add(input: IngestInput): Promise<IngestOutcome> {
-      const [c, brainInternal] = await Promise.all([ensureContext(), loadBrainInternal()]);
-      // Writable handle; ingest() reindexes internally (incremental, no
-      // embeddings) via its injected reindex → indexAll hook.
-      const db = brainInternal.openDatabase(c.dbPath);
-      try {
-        return await brainInternal.ingest(input, db, { root: c.root, taxonomy: c.taxonomy });
-      } finally {
-        db.close();
-      }
-    },
-
     async list(opts: ListOptions): Promise<ListedDocument[]> {
       const { listIndexDocuments } = await loadBrainQueries();
       return queryValue(listIndexDocuments({ ...opts, brainPath }));
@@ -377,103 +327,6 @@ export function createBrainAccess(brainPath: string): BrainAccess {
       // brain_graph has always returned an empty walk for an absent path.
       if (!result.ok && result.error.code === "not_found") return { edges: [], nodes: [] };
       return queryValue(result);
-    },
-
-    async update(input: UpdateInput): Promise<UpdateOutcome> {
-      const [c, brainInternal] = await Promise.all([ensureContext(), loadBrainInternal()]);
-      const fullPath = brainInternal.safeResolve(c.root, input.path);
-      if (!fullPath) throw new Error("Path escapes the brain root directory.");
-      if (!existsSync(fullPath) || !fullPath.endsWith(".md")) {
-        throw new Error(`Not an existing markdown document: ${input.path}`);
-      }
-
-      const raw = readFileSync(fullPath, "utf-8");
-      const updates: Record<string, FrontmatterValue> = {};
-      const changes: string[] = [];
-
-      if (input.summary !== undefined) {
-        updates.summary = input.summary;
-        changes.push("summary");
-      }
-      if (input.status !== undefined) {
-        updates.status = input.status;
-        changes.push("status");
-      }
-      if (input.relevance !== undefined) {
-        updates.relevance = input.relevance;
-        changes.push("relevance");
-      }
-      if (input.tags !== undefined) {
-        updates.tags = input.tags;
-        changes.push("tags");
-      }
-      if (input.deadline !== undefined) {
-        updates.deadline = input.deadline === "" ? null : input.deadline;
-        changes.push("deadline");
-      }
-      if (input.nextReview !== undefined) {
-        updates.next_review = input.nextReview === "" ? null : input.nextReview;
-        changes.push("next_review");
-      }
-      if (input.appendContent) changes.push("content");
-      // Archiving by a status edit applies brain_archive's relevance rule
-      // (#450) to the effective relevance, including one set in this call.
-      if (input.status === "archived") {
-        const relevance = brainInternal.relevanceOnArchive(raw, input.relevance);
-        if (relevance) {
-          updates.relevance = relevance;
-          if (!changes.includes("relevance")) changes.push("relevance");
-        }
-      }
-
-      if (changes.length === 0) throw new Error("No changes specified.");
-
-      const updated = new Date().toISOString().split("T")[0];
-      updates.updated = updated;
-      // Only these keys change; the rest of the frontmatter keeps its bytes (#449).
-      writeFileSync(
-        fullPath,
-        brainInternal.updateDocument(raw, updates, input.appendContent || undefined),
-        "utf-8",
-      );
-
-      const db = brainInternal.openDatabase(c.dbPath);
-      try {
-        const canonicalRel = relative(realpathSync(c.root), fullPath).split(sep).join("/");
-        await brainInternal.indexAll(db, {
-          root: c.root,
-          taxonomy: c.taxonomy,
-          force: false,
-          quiet: true,
-          paths: [canonicalRel],
-        });
-      } finally {
-        db.close();
-      }
-      return { path: input.path, updated, changes };
-    },
-
-    async archive(relPath: string, dryRun = false): Promise<ArchiveResult> {
-      const [c, brainInternal] = await Promise.all([ensureContext(), loadBrainInternal()]);
-      const db = brainInternal.openDatabase(c.dbPath);
-      try {
-        return await brainInternal.archiveDocument(c.root, relPath, {
-          dryRun,
-          db,
-          reindex: dryRun
-            ? undefined
-            : (d, paths) =>
-                brainInternal.indexAll(d, {
-                  root: c.root,
-                  taxonomy: c.taxonomy,
-                  force: false,
-                  quiet: true,
-                  ...(paths ? { paths } : {}),
-                }),
-        });
-      } finally {
-        db.close();
-      }
     },
   };
 }

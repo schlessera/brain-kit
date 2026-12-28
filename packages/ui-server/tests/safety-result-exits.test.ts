@@ -1,3 +1,4 @@
+import { permissionRpc } from "../../ui-backend-pi/tests/helpers/permission-rpc.js";
 import {
   createTestUiDb as createUiDb,
   openTestSqliteWriter as openSqliteWriter,
@@ -37,7 +38,6 @@ import {
   type PiWorkerRpcContext,
 } from "../../ui-backend-pi/src/worker-rpc";
 import { installPiToolSafety } from "../../ui-backend-pi/src/tool-safety";
-import { createPermissionGate } from "../../ui-backend-pi/src/permission-gate";
 import { createBrainTools } from "../../ui-backend-pi/src/tools";
 import { createBrainAccess } from "../../ui-backend-pi/src/brain-access";
 import { createTurnContext } from "../../ui-backend-pi/src/turn-context";
@@ -725,23 +725,11 @@ test("a Pi call the in-process gate let through stays owed when a later admissio
       requestPermission: async () => ({ behavior: "allow" }),
     } as never;
     turn.signal = f.controller.signal;
-    let admit:
-      | ((event: {
-          toolName: string;
-          toolCallId: string;
-          input: unknown;
-        }) => Promise<{ block: boolean; reason?: string } | undefined>)
-      | undefined;
-    const gate = createPermissionGate({
+    const admit = permissionRpc({
       turn,
       allowedTools: new Set(["grep"]),
       confirmPatterns: [],
     });
-    (typeof gate === "function" ? gate : gate.factory)({
-      on: (event: string, handler: unknown) => {
-        if (event === "tool_call") admit = handler as typeof admit;
-      },
-    } as never);
     const call = { toolName: "grep", toolCallId: "call_raft", input: { pattern: "sirens" } };
     expect(await admit!(call), "SAFETY_PI_GATE_LETS_THE_CALL_RUN").toBeUndefined();
     expect(await searchRuns(f, call.toolCallId, call.input), "SAFETY_PI_GATE_SEARCH_RAN").toContain(
@@ -1116,19 +1104,13 @@ for (const binding of ["pi", "claude"] as const)
           requestPermission: async () => ({ behavior: "allow" }),
         } as never;
         turn.signal = f.controller.signal;
-        let handler: ((event: unknown) => Promise<unknown>) | undefined;
-        const gate = createPermissionGate({
+        const handler = permissionRpc({
           turn,
           allowedTools: new Set(["grep"]),
           confirmPatterns: [],
         });
-        (typeof gate === "function" ? gate : gate.factory)({
-          on: (name: string, callback: unknown) => {
-            if (name === "tool_call") handler = callback as typeof handler;
-          },
-        } as never);
         admit = async () => {
-          const result = await handler!({ toolName: "grep", toolCallId: id, input });
+          const result = await handler({ toolName: "grep", toolCallId: id, input });
           expect(result, "PI_REUSED_ID_CALL_REACHES_EXECUTION").toBeUndefined();
         };
         run = () => searchResult(f, id, input);

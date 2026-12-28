@@ -22,6 +22,7 @@ import {
   HANDOFF_RETRY_NOT_FIRST,
   PROTOCOL_REV,
   type AttachmentFile,
+  type SessionHistoryMessage,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
@@ -35,7 +36,7 @@ import { clockTime } from "../../src/lib/format-time.js";
 import { MessageBubble } from "../../src/components/chat/message-bubble.js";
 import type { ChatMessage } from "../../src/stores/chat-state.js";
 import { useChatStore } from "../../src/stores/chat-store.js";
-import { permitImage, photoSetFile, SET_ID } from "../photo-set-fixtures.js";
+import { permitImage, photoSetFile, recorded, SET_ID } from "../photo-set-fixtures.js";
 
 afterEach(cleanup);
 afterAll(unregisterHandoffDom);
@@ -1429,7 +1430,8 @@ describe("retry on another profile (#5692)", () => {
       supported?: boolean;
       askImages?: number;
       askTracks?: boolean;
-      askFiles?: AttachmentFile[];
+      /** The chat is as the host replays it after a reload, with this as the failed message. */
+      replayed?: SessionHistoryMessage;
       /** The request the failure names, and the one the row before it was sent as. */
       requestIds?: { failure?: string; ask: string };
       /** The failure arrived live in this tab. */
@@ -1470,7 +1472,6 @@ describe("retry on another profile (#5692)", () => {
     const ask: ChatMessage = {
       ...message("user", "Draft a pre-call brief from this council transcript."),
       ...(opts.askImages ? { attachmentCount: opts.askImages } : {}),
-      ...(opts.askFiles ? { attachmentFiles: opts.askFiles } : {}),
       ...(opts.requestIds ? { requestId: opts.requestIds.ask } : {}),
       ...(opts.askHandoff
         ? {
@@ -1494,11 +1495,14 @@ describe("retry on another profile (#5692)", () => {
           }
         : {}),
     };
-    const failed: ChatMessage = {
-      ...message("assistant", ""),
+    const failure = {
       failure: LIMIT,
       retryOfTurnId: "turn-failed",
       retrySentAt: Date.parse("2026-07-12T09:14:00Z"),
+    };
+    let failed: ChatMessage = {
+      ...message("assistant", ""),
+      ...failure,
       ...(opts.requestIds?.failure ? { requestId: opts.requestIds.failure } : {}),
       ...(opts.live ? { failureLive: true } : {}),
       ...(opts.retryText ? { retryText: opts.retryText } : {}),
@@ -1517,6 +1521,16 @@ describe("retry on another profile (#5692)", () => {
           failed,
         ]),
     );
+    if (opts.replayed) {
+      const answer = (content: string) => ({ role: "assistant" as const, content, toolCalls: [] });
+      const messages = [
+        ...(opts.earlier ? [recorded([], 0), answer("Telemachus called it.")] : []),
+        opts.replayed,
+        { ...answer(""), ...failure },
+      ];
+      act(() => socket.deliver({ type: "session_history", sessionId: "src", messages }));
+      failed = root.stores.chat.getState().buffers.src!.messages.at(-1)!;
+    }
     if (opts.profile !== null)
       act(() => root.stores.chat.getState().setSessionProfile("src", opts.profile ?? "claude"));
     render(
@@ -1713,14 +1727,21 @@ describe("retry on another profile (#5692)", () => {
 
   test("a retried photo set is named by its photos and stays one attachment, its contact sheets not counted as images (#6586)", async () => {
     const set = photoSetFile(37);
-    failedChat({ earlier: true, askImages: 4, askFiles: [set] });
+    failedChat({ earlier: true, replayed: recorded([set], 2) });
     fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
     await flush();
-    expect(screen.q.getByRole("list", { name: "Sent with it" }).textContent).toBe("37 photos");
+    const sentWithIt = () => screen.q.getByRole("list", { name: "Sent with it" });
+    expect(sentWithIt().textContent).toBe("37 photos");
     cleanup();
-    // Four contact sheets and one image of the user's own were in the message.
-    const files = [permitImage, set];
-    const { root, socket } = failedChat({ askImages: 5, askFiles: files });
+    // The set took all four pictures of this message, so the image went without one (#6584).
+    failedChat({ earlier: true, replayed: recorded([permitImage, set], 4) });
+    fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
+    await flush();
+    expect(sentWithIt().parentElement!.textContent).toMatch(/2 attached files · sent as it was$/);
+    cleanup();
+    // Two contact sheets and one image of the user's own were in the message.
+    const replayed = recorded([permitImage, set], 2, 1);
+    const { root, socket } = failedChat({ replayed });
     fireEvent.click(screen.q.getByRole("button", { name: "Retry on Codex" }));
     await flush();
     const sent = socket.frames().filter((f) => f.type === "chat_message")[0]!;
@@ -1735,7 +1756,7 @@ describe("retry on another profile (#5692)", () => {
     );
     await flush();
     const first = root.stores.chat.getState().buffers.dst!.messages[0]!;
-    expect(first.attachmentFiles).toEqual(files);
+    expect(first.attachmentFiles).toEqual(replayed.attachmentFiles);
     expect(first.attachmentCount).toBe(1);
   });
 

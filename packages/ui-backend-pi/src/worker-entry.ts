@@ -8,9 +8,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { AsyncLocalStorage } from "node:async_hooks";
 import type { AgentSession, SessionManager, FileEntry } from "@earendil-works/pi-coding-agent";
-import { createKeyedLock, promptPrefixFingerprint } from "@schlessera/brain-ui-sdk/server";
+import { promptPrefixFingerprint } from "@schlessera/brain-ui-sdk/server";
 import { TURN_TEMP_ROOT } from "@schlessera/brain-ui-sdk/internal";
 import {
   createTurnTempPressure,
@@ -24,8 +23,7 @@ import { createBrainAccess } from "./brain-access.js";
 import { createSessionResources } from "./session-resources.js";
 import { createSessionRuntime } from "./native-session-runtime.js";
 import { loadPiCore } from "./pi-core.js";
-import { toolLockFromKeyed } from "./tools.js";
-import { piBridgeToolNames } from "./bridge-tools.js";
+import { createWorkerToolBindings } from "./worker-tools.js";
 import {
   PI_PIPE_MAX_BYTES,
   PI_WORKER_STATE,
@@ -38,12 +36,7 @@ import {
   snapshotFrameBytes,
   type PiWorkerMessage,
 } from "./worker-protocol.js";
-import type {
-  CreatePiBackendOptions,
-  PiSessionLike,
-  SessionEnv,
-  SessionToolkit,
-} from "./backend-options.js";
+import type { CreatePiBackendOptions, PiSessionLike, SessionEnv } from "./backend-options.js";
 import { discoversPiExtensions } from "./extension-policy.js";
 
 interface Init {
@@ -82,9 +75,7 @@ void loadPiCore().catch(() => {});
 let session: PiSessionLike | undefined;
 let initialized = false;
 let manager: SessionManager | undefined;
-let turn: SessionToolkit;
 const controller = new AbortController();
-const toolScope = new AsyncLocalStorage<{ id: string; name: string }>();
 let nextId = 0;
 let authPath: string;
 let originalAuth: string | undefined;
@@ -255,54 +246,24 @@ async function initialize(init: Init): Promise<void> {
       }),
     );
   }
+  const bindings = createWorkerToolBindings(rpc, init);
   const resources = createSessionResources({
     backend: init.backend,
     // A strict turn's brain tools read its data tree (#2848); configuration
     // still loads from the frozen view at the brain path.
     brain: createBrainAccess(init.dataTree ? WORKER_DATA_ROOT : init.backend.brainPath),
-    lock: init.sharedLock
-      ? {
-          async withKey(key, fn) {
-            if (key === null) return fn();
-            const scope = toolScope.getStore();
-            if (!scope) throw new Error("A shared lock needs the active tool call");
-            const { lockId } = await rpc("lock", scope.name, scope.id, { key });
-            try {
-              return await fn();
-            } finally {
-              await rpc("unlock", scope.name, scope.id, { lockId });
-            }
-          },
-        }
-      : toolLockFromKeyed(createKeyedLock()),
-    allowedTools: new Set(),
-    confirmPatterns: [],
+    ...bindings.resources,
     loadExtensions: discoversPiExtensions(init.backend),
     // pi settings changes stay in scratch; source settings/extensions remain read-only.
     settingsSnapshot: init.agentFiles["settings.json"] ?? "{}",
     ...(init.relayed?.transport ? { pinnedSettings: { transport: init.relayed.transport } } : {}),
     requireInstalledPackages: true,
-    ...(init.governed
-      ? {
-          directWrites: true,
-          ...(init.env.autonomous
-            ? {}
-            : {
-                nativeFileObservation: async (phase: string, path: string, id: string) => {
-                  const scope = toolScope.getStore();
-                  if (!scope || scope.id !== id)
-                    throw new Error("A file observation needs the active native tool call");
-                  await rpc("fileObservation", scope.name, id, { phase, path });
-                },
-              }),
-        }
-      : { shellCwd: init.dataTree ? WORKER_DATA_ROOT : WORKER_SCRATCH }),
+    ...(!init.governed && { shellCwd: init.dataTree ? WORKER_DATA_ROOT : WORKER_SCRATCH }),
     ...(init.sandboxNote ? { sandboxNote: init.sandboxNote } : {}),
     fixedAppend: init.fixedAppend,
     observeAppend: (append) => {
       renderedAppend = append;
     },
-    managedToolSafety: true,
   });
   const buildResources = resources.build;
   resources.build = async (...args) => {
@@ -314,67 +275,8 @@ async function initialize(init: Init): Promise<void> {
     }
   };
   const buildToolkit = resources.buildToolkit;
-  resources.buildToolkit = (caps) => {
-    turn = buildToolkit(caps);
-    const bridgeNames = piBridgeToolNames(caps);
-    turn.tools = turn.tools.map((tool) =>
-      bridgeNames.has(tool.name)
-        ? {
-            ...tool,
-            execute: (id, input) => rpc("bridge", tool.name, id, input as Record<string, unknown>),
-          }
-        : tool,
-    );
-    const pressure = turnTempPressure(init.env);
-    turn.tools = turn.tools.map((tool) => ({
-      ...tool,
-      execute: async (id, input, signal, update, context) => {
-        let result: Awaited<ReturnType<typeof tool.execute>>;
-        try {
-          result = await toolScope.run({ id, name: tool.name }, () =>
-            tool.execute(id, input, signal, update, context),
-          );
-        } catch (error) {
-          const message = pressure?.();
-          if (message)
-            throw new Error(
-              `${error instanceof Error ? error.message : String(error)}\n\n${message}`,
-            );
-          throw error;
-        }
-        const message = pressure?.();
-        return message
-          ? {
-              ...result,
-              content: [...(result.content ?? []), { type: "text" as const, text: message }],
-            }
-          : result;
-      },
-    }));
-    turn.turnContext.signal = controller.signal;
-    // No missing-route fallback may execute a legacy brain writer.
-    turn.turnContext.bridge = {
-      emit() {
-        throw new Error("Workers cannot emit privileged bridge frames");
-      },
-      requestPermission() {
-        throw new Error("Use the server permission RPC");
-      },
-      commitToolAdmission: async (id, name, input) => {
-        await rpc("admission", name, id, input);
-      },
-      applyBrain: (input) =>
-        rpc(
-          "apply",
-          toolScope.getStore()?.name ?? "",
-          toolScope.getStore()?.id ?? "",
-          input as unknown as Record<string, unknown>,
-        ),
-      readBrainBase: (path) =>
-        rpc("readBase", "brain_read_base", toolScope.getStore()?.id ?? "", { path }),
-    };
-    return turn;
-  };
+  resources.buildToolkit = (caps) =>
+    bindings.attach(buildToolkit(caps), caps, controller.signal, turnTempPressure(init.env));
   // Capture before SessionManager.inMemory runs so v1/v2 migrations (which
   // mutate header.version to 3 in place) still emit a full snapshot (#6081).
   const initialHeader = init.entries?.[0] as { type?: unknown; version?: unknown } | undefined;

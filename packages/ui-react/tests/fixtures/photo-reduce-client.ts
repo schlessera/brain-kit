@@ -1,6 +1,7 @@
 /** The page side of `../photo-reduce-runtime.test.ts`: test photos, and a count of what stays open. */
 import { PHOTO_PRESET, type PhotoPreset, PhotoReduceError, reducePhoto } from "../../src/lib/photo-reduce.js";
 import { type ExifFields, metadataSegments, withExif } from "./exif.js";
+import { startWorkersWith, watch } from "./page-watch.js";
 
 /** Top left, top right, bottom left, bottom right. */
 type Corners = [string, string, string, string];
@@ -82,82 +83,6 @@ async function video(width: number, height: number) {
   element.srcObject = canvas.captureStream(30);
   await element.play();
   return { element, show };
-}
-
-/** Runs `code` in every later worker before the worker's own script. */
-function startWorkersWith(code: string) {
-  const createUrl = URL.createObjectURL.bind(URL);
-  URL.createObjectURL = (source) =>
-    createUrl(new Blob([code, "\n", source as Blob], { type: "text/javascript" }));
-}
-
-/** Counts what `reducePhoto` opens on this page. Call it after the test photos exist. */
-function watch() {
-  const bitmaps = new Set<ImageBitmap>();
-  const urls = new Set<string>();
-  const workers = new Set<Worker>();
-  const total = { bitmaps: 0, urls: 0, workers: 0, canvases: 0 };
-  let mostWorkers = 0;
-
-  const decode = globalThis.createImageBitmap.bind(globalThis) as (
-    ...request: unknown[]
-  ) => Promise<ImageBitmap>;
-  globalThis.createImageBitmap = (async (...request: unknown[]) => {
-    const bitmap = await decode(...request);
-    total.bitmaps++;
-    bitmaps.add(bitmap);
-    const close = bitmap.close.bind(bitmap);
-    bitmap.close = () => {
-      bitmaps.delete(bitmap);
-      close();
-    };
-    return bitmap;
-  }) as typeof createImageBitmap;
-
-  const createUrl = URL.createObjectURL.bind(URL);
-  const revokeUrl = URL.revokeObjectURL.bind(URL);
-  URL.createObjectURL = (source) => {
-    const url = createUrl(source);
-    total.urls++;
-    urls.add(url);
-    return url;
-  };
-  URL.revokeObjectURL = (url) => {
-    urls.delete(url);
-    revokeUrl(url);
-  };
-
-  globalThis.Worker = class extends Worker {
-    constructor(url: string | URL, options?: WorkerOptions) {
-      super(url, options);
-      total.workers++;
-      workers.add(this);
-      mostWorkers = Math.max(mostWorkers, workers.size);
-    }
-    override terminate() {
-      workers.delete(this);
-      super.terminate();
-    }
-  };
-
-  const createElement = document.createElement.bind(document);
-  document.createElement = ((name: string) => {
-    if (name === "canvas") total.canvases++;
-    return createElement(name);
-  }) as typeof document.createElement;
-  if (globalThis.OffscreenCanvas)
-    globalThis.OffscreenCanvas = class extends OffscreenCanvas {
-      constructor(width: number, height: number) {
-        super(width, height);
-        total.canvases++;
-      }
-    };
-
-  return () => ({
-    open: { bitmaps: bitmaps.size, urls: urls.size, workers: workers.size },
-    total: { ...total },
-    mostWorkers,
-  });
 }
 
 /** The result in a form a test can read back. */

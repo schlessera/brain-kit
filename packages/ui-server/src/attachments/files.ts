@@ -7,7 +7,7 @@ import { ATTACHMENT_DIR, ATTACHMENT_MAX_FILE_BYTES } from "@schlessera/brain-ui-
 import { imageHeader } from "@schlessera/brain-common/internal/image-header";
 import { safeResolve } from "../files/walker.js";
 import { detectKind } from "./detect.js";
-import { photoName, photoNumber, type FoundPhoto } from "./photo-sets.js";
+import { photoNumber, sheetNumber, type FoundPhoto } from "./photo-sets.js";
 import { FILE_ID, PHOTO_SET_NAME, type AttachmentRow, type NewAttachment } from "./store.js";
 
 /**
@@ -195,23 +195,23 @@ async function photoSetDir(root: string, setId: string): Promise<string> {
   return dir;
 }
 
-/** Move one received photo to its place in the set, whole and read-only, in one operation. */
-export async function publishPhoto(
+/** Move one received photo or contact sheet to its place in the set, whole and read-only, in one operation. */
+export async function publishInSet(
   root: string,
   setId: string,
-  number: number,
+  name: string,
   received: string,
 ): Promise<void> {
   await mkdir(join(root, setId), { recursive: true, mode: 0o755 });
   await chmod(received, 0o444);
-  await rename(received, join(await photoSetDir(root, setId), photoName(number)));
+  await rename(received, join(await photoSetDir(root, setId), name));
 }
 
-/** Remove one photo's file, and the set's directory with its last one. A file that is already gone is fine. */
-export async function unlinkPhoto(root: string, setId: string, number: number): Promise<void> {
+/** Remove one of a set's files, and the set's directory with its last one. A file that is already gone is fine. */
+export async function unlinkInSet(root: string, setId: string, name: string): Promise<void> {
   try {
     const dir = await photoSetDir(root, setId);
-    await rm(join(dir, photoName(number)), { force: true });
+    await rm(join(dir, name), { force: true });
     await rmdir(dir);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
@@ -224,6 +224,23 @@ export async function photoSetFiles(root: string, setId: string): Promise<string
   return (await readdir(await photoSetDir(root, setId), { withFileTypes: true }))
     .filter((entry) => entry.isFile())
     .map((entry) => entry.name);
+}
+
+/** Remove the files of contact sheets that have no record: a sheet that was replaced, or never recorded (#6584). */
+export async function pruneSheets(
+  root: string,
+  setId: string,
+  recorded: readonly { number: number }[],
+): Promise<void> {
+  const names = await photoSetFiles(root, setId).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  for (const name of names) {
+    const number = sheetNumber(name);
+    if (number !== null && !recorded.some((sheet) => sheet.number === number))
+      await unlinkInSet(root, setId, name);
+  }
 }
 
 /**
@@ -244,10 +261,14 @@ export async function separateStray(
   return describeOrphan(brainRoot, fileId);
 }
 
-/** The photos of a directory that holds nothing but a photo set's files, or null for any other. */
+/**
+ * The photos of a directory that holds nothing but a photo set's files, or null for any other. Its contact sheets
+ * are left out: which photos they show is lost with the record, and they can be made again.
+ */
 async function describePhotos(dir: string, names: readonly string[]): Promise<FoundPhoto[] | null> {
   const found: FoundPhoto[] = [];
   for (const name of names) {
+    if (sheetNumber(name) !== null) continue;
     const number = photoNumber(name);
     if (number === null) return null;
     const file = await open(join(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW);
@@ -282,7 +303,7 @@ export async function describeOrphan(
       dir,
       entries.map((entry) => entry.name),
     );
-    if (!foundPhotos) return null;
+    if (!foundPhotos?.length) return null;
     return {
       fileId,
       storedName: PHOTO_SET_NAME,

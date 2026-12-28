@@ -1,7 +1,10 @@
+import { scriptedWorkers } from "./helpers/scripted-worker.js";
 import { describe, expect, test } from "bun:test";
 import type { ConfirmPatternSource, ServerMessage } from "@schlessera/brain-ui-sdk/server";
-import { createPiBackend, type PiSessionLike } from "../src/backend";
+import { createPiBackend } from "../src/backend";
 import { makeEmptyBrain } from "./helpers";
+
+const worker = scriptedWorkers();
 
 async function constructAndRun(confirmBashPatterns?: readonly ConfirmPatternSource[]) {
   const brain = makeEmptyBrain();
@@ -9,24 +12,20 @@ async function constructAndRun(confirmBashPatterns?: readonly ConfirmPatternSour
   let prompts = 0;
   const frames: ServerMessage[] = [];
   const diagnostics: Array<{ pattern?: unknown; error?: unknown }> = [];
-  const session = (): PiSessionLike => ({
-    sessionId: `confirm-${++sessions}`,
-    subscribe: () => () => {},
-    prompt: async () => {
-      prompts++;
-    },
-    abort: async () => {},
-    getSessionStats: () => ({ cost: 0 }),
-    dispose() {},
-  });
   let backend: ReturnType<typeof createPiBackend> | undefined;
   let constructionError: unknown;
   try {
     try {
       backend = createPiBackend({
-        brainPath: brain.root,
+        ...worker(brain.root, {
+          ready() {
+            sessions++;
+          },
+          prompt() {
+            prompts++;
+          },
+        }),
         ...(confirmBashPatterns === undefined ? {} : { confirmBashPatterns }),
-        sessionFactory: { newSession: async () => session(), openSession: async () => session() },
         log: (_level, _message, attrs) => diagnostics.push(attrs ?? {}),
       });
     } catch (error) {

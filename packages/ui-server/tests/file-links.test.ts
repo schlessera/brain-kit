@@ -380,7 +380,7 @@ for (const [name, origin, password] of [
         expect(await preview.text()).toBe(HTML);
         const cause = getSetting(t.app.db, "fileLinks.lastConfigurationFailure", null);
         if (origin) {
-          expect(cause).toMatchObject({
+          expect(structuredClone(cause)).toMatchObject({
             errorClass: "sharing_configuration",
             reason: password ? "invalid_origin" : "unsupported_auth",
             at: expect.any(Number),
