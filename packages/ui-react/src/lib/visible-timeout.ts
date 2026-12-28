@@ -1,11 +1,20 @@
-/** One step of a chained poll. Hold the deadline while hidden so a return
- * cannot shorten a provider's backoff or replay missed ticks. */
-export function visibleTimeout(run: () => void, ms: number): () => void {
+function scheduleTimeout(run: () => void, ms: number) {
+  const timer = setTimeout(run, ms);
+  return () => clearTimeout(timer);
+}
+
+/** One step of a chained poll. Keep a monotonic deadline while hidden so a
+ * clock correction cannot shorten a provider's backoff or replay missed ticks. */
+export function visibleTimeout(
+  run: () => void,
+  ms: number,
+  schedule = scheduleTimeout,
+): () => void {
   const page = typeof document === "undefined" ? undefined : document;
-  const due = Date.now() + ms;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const due = performance.now() + ms;
+  let cancel: (() => void) | undefined;
   const stop = () => {
-    clearTimeout(timer);
+    cancel?.();
     page?.removeEventListener("visibilitychange", changed);
   };
   const fire = () => {
@@ -14,11 +23,12 @@ export function visibleTimeout(run: () => void, ms: number): () => void {
     run();
   };
   const changed = () => {
-    clearTimeout(timer);
+    cancel?.();
+    cancel = undefined;
     if (page?.visibilityState !== "hidden")
-      timer = setTimeout(fire, Math.max(0, Math.min(ms, due - Date.now())));
+      cancel = schedule(fire, Math.max(0, due - performance.now()));
   };
   page?.addEventListener("visibilitychange", changed);
-  if (page?.visibilityState !== "hidden") timer = setTimeout(fire, ms);
+  if (page?.visibilityState !== "hidden") cancel = schedule(fire, ms);
   return stop;
 }

@@ -11,6 +11,9 @@ import { act, cleanup, render, renderHook } from "@testing-library/react";
 
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
+import { handleSocketClose } from "../../src/ws-client/account.js";
+import { useGoogleUndo } from "../../src/lib/google-undo.js";
+import { DigestCardGate } from "../../src/components/activity/digest-card-gate.js";
 import { useVpnStatus } from "../../src/hooks/use-vpn-status.js";
 import { useStorageGuidance } from "../../src/components/settings/storage/use-storage-guidance.js";
 import { TurnStatus } from "../../src/components/chat/turn-status.js";
@@ -26,11 +29,14 @@ afterAll(unregisterDom);
 const saved = (["setTimeout", "clearTimeout", "setInterval", "clearInterval"] as const).map(
   (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)!] as const,
 );
+const savedMonotonic = Object.getOwnPropertyDescriptor(performance, "now");
 const savedNow = Object.getOwnPropertyDescriptor(Date, "now")!;
 afterEach(() => {
   cleanup();
   for (const [key, descriptor] of saved) Object.defineProperty(globalThis, key, descriptor);
   Object.defineProperty(Date, "now", savedNow);
+  if (savedMonotonic) Object.defineProperty(performance, "now", savedMonotonic);
+  else Reflect.deleteProperty(performance, "now");
 });
 
 // A whole multiple of every cadence used here: beats fall on each cadence's multiples.
@@ -69,6 +75,7 @@ function controlledClock() {
     },
   });
   Object.defineProperty(Date, "now", { ...savedNow, value: () => now + wall });
+  Object.defineProperty(performance, "now", { configurable: true, value: () => now });
   const fireDue = () => {
     for (;;) {
       const due = [...timers.entries()]
@@ -498,6 +505,7 @@ test("chained polls pause without replaying missed attempts or shortening a back
     stop = visibleTimeout(poll, 500);
     expect(clock.pending()).toBe(0);
     clock.advance(100);
+    clock.stepWall(60_000);
     page.visible(true);
     clock.advance(399);
     expect(calls).toBe(0);
@@ -516,5 +524,126 @@ test("chained polls pause without replaying missed attempts or shortening a back
   } finally {
     stop();
     page.restore();
+  }
+});
+
+test("failed handshakes pause automatic probes while explicit retries still work", async () => {
+  let reads = 0;
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async () => {
+      reads++;
+      return Response.json({});
+    },
+  });
+  const page = pageState();
+  const clock = controlledClock();
+  const view = renderHook(() => useVpnStatus(), {
+    wrapper: ({ children }) => <BrainUiProvider root={root}>{children}</BrainUiProvider>,
+  });
+  const refused = async () => {
+    handleSocketClose(root, { opened: false, code: 1006, reason: "" }, { revoked() {} });
+    await settle();
+  };
+  try {
+    await settle();
+    page.visible(false);
+    for (let i = 0; i < 5; i++) await refused();
+    expect(reads).toBe(1);
+    page.online(false);
+    page.visible(true);
+    await refused();
+    expect(reads).toBe(1);
+    root.recheckVpn();
+    await settle();
+    expect(reads).toBe(2);
+    expect(clock.pending()).toBe(0);
+    page.online(true);
+    await settle();
+    expect(reads).toBe(3);
+    await refused();
+    expect(reads).toBe(4);
+  } finally {
+    view.unmount();
+    page.restore();
+    root.dispose();
+  }
+});
+
+test("a failed undo listing resumes one overdue read and retains its backoff", async () => {
+  let reads = 0;
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async () => {
+      reads++;
+      return new Response(null, { status: 503 });
+    },
+  });
+  const page = pageState();
+  const clock = controlledClock();
+  const view = renderHook(() => useGoogleUndo("odysseus-ithaca", true), {
+    wrapper: ({ children }) => <BrainUiProvider root={root}>{children}</BrainUiProvider>,
+  });
+  try {
+    await settle();
+    expect(reads).toBe(1);
+    page.visible(false);
+    clock.advance(60_000);
+    await settle();
+    expect(reads).toBe(1);
+    expect(clock.pending()).toBe(0);
+    page.visible(true);
+    clock.advance(0);
+    await settle();
+    expect(reads).toBe(2);
+    clock.advance(1_999);
+    expect(reads).toBe(2);
+    clock.advance(1);
+    await settle();
+    expect(reads).toBe(3);
+    view.unmount();
+    expect(clock.pending()).toBe(0);
+  } finally {
+    view.unmount();
+    page.restore();
+    root.dispose();
+  }
+});
+
+test("digest slots missed while hidden produce one read on return", async () => {
+  let reads = 0;
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async () => {
+      reads++;
+      return Response.json({ digest: null, dismissedAt: 0 });
+    },
+  });
+  const page = pageState();
+  const clock = controlledClock();
+  const view = render(
+    <BrainUiProvider root={root}>
+      <DigestCardGate Body={() => null} />
+    </BrainUiProvider>,
+  );
+  try {
+    await settle();
+    expect(reads).toBe(1);
+    page.visible(false);
+    clock.advance(24 * 60 * 60 * 1000);
+    await settle();
+    expect(reads).toBe(1);
+    expect(clock.pending()).toBe(0);
+    page.visible(true);
+    clock.advance(0);
+    await settle();
+    expect(reads).toBe(2);
+    expect(clock.pending()).toBe(1);
+    view.unmount();
+    expect(clock.pending()).toBe(0);
+  } finally {
+    view.unmount();
+    page.restore();
+    root.dispose();
   }
 });

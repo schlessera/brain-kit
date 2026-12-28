@@ -986,7 +986,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       if (disposed) return;
       orphanRetries.delete(orphan.draftId);
       if (result.ok || !transient(result.status)) deleting.delete(orphan.draftId);
-      // No answer: try again later, backing off as saves do. A conflict means
+      // An outstanding deletion must reach the host even if the tab hides,
+      // or the removed draft could reappear on another device. A conflict means
       // another device changed it since: it is theirs, and the next list shows it.
       if (!result.ok && transient(result.status)) {
         const timer = setTimeout(
@@ -1008,7 +1009,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   let refreshRetry: { timer: ReturnType<typeof setTimeout>; tries: number } | null = null;
   /** A list or a read that got no answer, or a transient refusal: ask again, backing off. */
   function retryRefresh() {
-    if (disposed) return;
+    if (disposed || !visible()) return;
     const tries = refreshRetry?.tries ?? 0;
     if (refreshRetry) clearTimeout(refreshRetry.timer);
     refreshRetry = {
@@ -1026,7 +1027,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
 
   /** The host's drafts, applied: newer versions restored or raised as conflicts. */
   async function refresh(): Promise<void> {
-    if (!live() || listing) return;
+    if (!live() || listing || !visible()) return;
     listing = true;
     try {
       // What this device kept goes back first (#1014), so the host's
@@ -1035,14 +1036,14 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     } catch {
       /* restoring never rejects; nothing to wait for */
     }
-    if (disposed) {
+    if (disposed || !visible()) {
       listing = false;
       return;
     }
     const before = new Map(hostSeq);
     try {
       const result = await api.list();
-      if (disposed) return;
+      if (disposed || !visible()) return;
       if (!result.ok) {
         if (transient(result.status)) retryRefresh();
         return;
@@ -1086,7 +1087,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         if (!out) continue;
         const { draftId, seq } = out;
         const full = await out.full;
-        if (disposed) return;
+        if (disposed || !visible()) return;
         // Something here changed what the host holds while the read was out
         // (a save, a delete, a send that consumed it): the read is stale.
         if (
@@ -1361,7 +1362,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     fullChecking = true;
     try {
       const listed = await api.list();
-      if (disposed || drafts.getState().outgoingFull !== full) return;
+      if (disposed || !visible() || drafts.getState().outgoingFull !== full) return;
       if (!listed.ok) return;
       const ids = listed.value.drafts
         .filter(
@@ -1373,7 +1374,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       let count = 0;
       for (const id of ids) {
         const read = await api.get(id);
-        if (disposed || drafts.getState().outgoingFull !== full) return;
+        if (disposed || !visible() || drafts.getState().outgoingFull !== full) return;
         // A draft gone since the list holds nothing; any other failure proves nothing.
         if (!read.ok) {
           if (read.status === 404 || read.status === 410) continue;
@@ -1399,7 +1400,12 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     if (document.visibilityState === "visible") {
       void refresh();
       if (drafts.getState().outgoingFull) void recheckFull();
-    } else scheduleFullCheck();
+    } else {
+      // Foreground return starts one fresh list, superseding any read retry.
+      if (refreshRetry) clearTimeout(refreshRetry.timer);
+      refreshRetry = null;
+      scheduleFullCheck();
+    }
   };
   const onOnline = () => {
     void refresh();

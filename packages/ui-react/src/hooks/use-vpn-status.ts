@@ -1,7 +1,7 @@
 import { useBrainUiRoot } from "../root-context.js";
 import type { BrainUiRoot } from "../root.js";
 import { useEffect, useRef, useState } from "react";
-import { readVpnCheck } from "../lib/vpn-check.js";
+import { canPollVpn, readVpnCheck } from "../lib/vpn-check.js";
 import { type VpnStatus } from "../stores/connection-store.js";
 
 const POLL_INTERVAL = 15_000;
@@ -47,9 +47,8 @@ export function useVpnStatus(localOnly = false) {
     let recheckRequested = false;
     let disposed = false;
 
-    const canPoll = () => document.visibilityState !== "hidden" && navigator.onLine !== false;
     const poll = () => {
-      if (canPoll()) void check();
+      if (canPollVpn()) void check();
     };
     const pause = () => {
       clearTimeout(timer);
@@ -102,7 +101,7 @@ export function useVpnStatus(localOnly = false) {
           if (recheckRequested) {
             recheckRequested = false;
             void check();
-          } else if (canPoll()) {
+          } else if (canPollVpn()) {
             const status = root.stores.connection.getState().vpnStatus;
             // Auth required but no valid session is still a reachable server.
             const reachable = status === "connected" || status === "unauthorized";
@@ -117,7 +116,7 @@ export function useVpnStatus(localOnly = false) {
     const recheckNow = () => void check();
     const removeRecheck = root.registerVpnRecheck(recheckNow);
     const onVisible = () => {
-      if (canPoll()) void check();
+      if (canPollVpn()) void check();
       else pause();
     };
     window.addEventListener("online", poll);
