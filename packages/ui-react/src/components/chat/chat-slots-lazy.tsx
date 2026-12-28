@@ -24,9 +24,7 @@ import { TurnErrorView } from "./turn-error-view.js";
 const loadToolCallEntry = () =>
   import("./tool-call-entry.js").then((m) => ({ default: m.ToolCallEntry }));
 const LazyToolCallEntryInner = eagerLazyChunk(loadToolCallEntry);
-const preloadToolCallEntry = () => {
-  LazyToolCallEntryInner.preload();
-};
+export const preloadToolCallEntry = () => LazyToolCallEntryInner.preload();
 const LazyToolCallEntry: ChatSlots["ToolCallEntry"] = (props) => {
   const { policyChange, approvalKind } = props.toolCall;
   const pendingDecision = awaitsDecision(props.toolCall);

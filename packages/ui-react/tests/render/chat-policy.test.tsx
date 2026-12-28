@@ -26,7 +26,10 @@ import {
   type SafetyRecord,
   type TurnBudgetReceipt,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { ChatPolicyDisc } from "../../src/components/chat/chat-policy-disc.js";
+import { eagerLazyChunk } from "../../src/lib/lazy-chunk.js";
 import {
+  ChatPolicySheet,
   ChatPolicyControl,
   ChatPolicyProvider,
   ChatProfileSlotProvider,
@@ -158,12 +161,15 @@ let requests: { path: string; body: unknown }[];
 /** Holds the prepare response until released; makes the commit fail in transit. */
 let holdPrepare: Promise<void> | undefined;
 let commitLost = false;
+let repositoryPartial = false;
 let holdCommit: Promise<void> | undefined;
 let newChats = 0;
 /** One host's retained "Save rule", as `/future/host/status` reads it (#5987). */
 let hostRuleStatus: unknown = null as unknown;
+let inputRuleStatus: unknown = null;
 /** What a "Save rule" commit answers: its stage, or a lost response. */
-let hostRuleCommit: "verdict_committed" | "rule_saved" | "unknown" | "lost" = "verdict_committed";
+let hostRuleCommit: "verdict_committed" | "rule_saved" | "partial" | "unknown" | "lost" =
+  "verdict_committed";
 /** What the trust-settings removal answers. */
 let removal: "committed" | "unknown" = "committed";
 /** What `/future/host/scope` reports for the input (#5976): a domain, or why there is none. */
@@ -176,12 +182,15 @@ afterAll(unregisterChatPolicyDom);
 afterEach(cleanup);
 afterEach(() => root.dispose());
 beforeEach(() => {
+  shownInChat.length = 0;
   requests = [];
   holdPrepare = undefined;
   commitLost = false;
+  repositoryPartial = false;
   holdCommit = undefined;
   newChats = 0;
   hostRuleStatus = null;
+  inputRuleStatus = null;
   hostRuleCommit = "verdict_committed";
   removal = "committed";
   domainReply = { domain: "ithaca.example", reason: null };
@@ -268,17 +277,19 @@ beforeEach(() => {
           rule: { ...ruleReceipt("prepared", "not_published", "unknown"), requestId: "req_repo" },
           currentProjection: null,
         });
-      if (path.endsWith("/safety/reviews/future/commit"))
+      if (path.endsWith("/safety/reviews/future/commit")) {
+        if (holdCommit) await holdCommit;
         return Response.json({
           version: 1,
           requestId: "req_repo",
           session,
           occurrenceId: "occ_read",
-          stage: "verdict_committed",
+          stage: repositoryPartial ? "partial" : "verdict_committed",
           rule: { ...ruleReceipt("committed", "proved", "present"), requestId: "req_repo" },
           verdict: null,
           currentProjection: projection(),
         });
+      }
       if (path.endsWith("/safety/reviews/future/host/status"))
         return Response.json(
           typeof hostRuleStatus === "function" ? hostRuleStatus(body.host) : hostRuleStatus,
@@ -292,6 +303,7 @@ beforeEach(() => {
           ...domainReply,
         });
       if (path.endsWith("/safety/reviews/future/host/prepare")) {
+        if (holdPrepare) await holdPrepare;
         lastRulePrepare = body;
         return Response.json({
           version: 1,
@@ -317,6 +329,7 @@ beforeEach(() => {
         });
       }
       if (path.endsWith("/safety/reviews/future/host/commit")) {
+        if (holdCommit) await holdCommit;
         if (hostRuleCommit === "lost") throw new TypeError("Network connection lost");
         const p = lastRulePrepare as { host: string; occurrenceIds: string[] };
         const stage = hostRuleCommit;
@@ -382,7 +395,7 @@ beforeEach(() => {
       if (path.endsWith("/commit") && commitLost) throw new TypeError("Network connection lost");
       if (path.endsWith("/safety/reviews/host/req_harbor/commit"))
         return hostReceipt("verdict_committed");
-      if (path.endsWith("/safety/reviews/future/status")) return Response.json(null);
+      if (path.endsWith("/safety/reviews/future/status")) return Response.json(inputRuleStatus);
       if (path.endsWith("/safety/reviews/prepare"))
         return Response.json({
           version: 1,
@@ -531,7 +544,7 @@ function mount(profile?: ChatProfileSlot) {
   );
   const q = <T extends Element = HTMLElement>(s: string) => view.container.querySelector<T>(s);
   const qa = (s: string) => [...view.container.querySelectorAll<HTMLElement>(s)];
-  const disc = () => q<HTMLButtonElement>('button[aria-controls="chat-policy-panel"]')!;
+  const disc = () => q<HTMLButtonElement>('button[aria-label^="Chat policy:"]')!;
   const open = () =>
     act(() => {
       fireEvent.click(disc());
@@ -2479,6 +2492,18 @@ test("an unconfirmed publication shows Rule not confirmed · Check, accepts noth
   hostRuleStatus = savedStatus(["har_new", "har_old"], "verdict_committed");
   p.press(p.row(HARBOR)!.querySelector("button"));
   await flush();
+  // The host recorded the decision. The row says so once the evidence does.
+  const { records } = root.stores.safety.getState();
+  reread({
+    records: {
+      ...records,
+      v1: verdict("har_new", "req_rule"),
+      v2: verdict("har_old", "req_rule"),
+    },
+    projection: { unresolvedCount: 1 },
+    revision: "8",
+  });
+  await flush();
   expect(p.row(HARBOR)!.textContent, "A_CONFIRMED_RULE_AFTER_CHECK").toContain(
     "trusted from now on",
   );
@@ -2765,20 +2790,24 @@ test("review: a rule read that started before Undo never brings the removed rule
   const p = mount();
   p.open();
   await flush();
-  // A focus read is held until after Undo has finished.
+  // A focus read is answered before Undo and delivered after it. Every later
+  // read finds the rule gone.
   let release!: () => void;
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
   const read = root.api.safetyHostFutureStatus;
   root.api.safetyHostFutureStatus = async (...args) => {
+    const result = await read(...args);
     await held;
-    return read(...args);
+    return result;
   };
   try {
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
+    await flush();
+    hostRuleStatus = savedStatus(["har_new"], "verdict_committed", "removed");
     p.press(p.row(HARBOR)!.querySelector("button"));
     await flush();
     await flush();
@@ -2819,6 +2848,10 @@ test("review: the rules count and filter cover a host beyond the first page", as
   p.open();
   await flush();
   expect(p.labels()).not.toContain("isle-00.example");
+  expect(p.q("[data-check-rules]")?.textContent).toContain("5 more hosts");
+  p.press(p.q("[data-check-rules]"));
+  await flush();
+  expect(p.q("[data-check-rules]")).toBeNull();
   expect(p.q('[data-filter="rules"]')?.getAttribute("aria-label"), "COUNTED_BEYOND_THE_PAGE").toBe(
     "1 rules",
   );
@@ -3194,7 +3227,6 @@ const WORKSPACE_SEARCH = "Search result · files in a workspace";
 
 test("the drill-in shows each input with its step label, as untrusted text, and Show in chat, and accepts one input on its own", async () => {
   searches();
-  shownInChat.length = 0;
   const p = mount();
   p.open();
   p.openRow(WORKSPACE_SEARCH);
@@ -3616,4 +3648,2654 @@ test("Trust this repository stays on a verified read grouped with another read o
   await flush();
   const prepares = requests.filter((r) => r.path.endsWith("/safety/reviews/future/prepare"));
   expect(prepares.at(-1)?.body).toMatchObject({ occurrenceId: "occ_read" });
+});
+
+function longPolicy(accepted: boolean, sameHost = false, size = 1000) {
+  const records: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < size; i++) {
+    const id = `island_${i}`;
+    records[id] = fromHost(id, sameHost ? HARBOR : `island-${i}.example`, { observedAt: at + i });
+    if (accepted) records[`v_${i}`] = verdict(id);
+  }
+  evidence({
+    records,
+    projection: { unresolvedCount: accepted ? 0 : size },
+    hostFutureRules: true,
+  });
+  return records;
+}
+
+for (const accepted of [true, false]) {
+  const state = accepted ? "accepted" : "to review";
+  test(`late ${state} marks keep a bounded page on Back and across several targets`, async () => {
+    longPolicy(accepted);
+    const p = mount();
+    act(() => control.openAt(["island_1"]));
+    await flush();
+    expect(p.q("[data-policy-total]")?.textContent).toBe("1000total");
+    p.back();
+    expect(document.activeElement).toBe(p.rowButton("island-1.example"));
+    expect(p.rows().length, "BOUNDED_BACK").toBeLessThanOrEqual(20);
+    act(() => control.openAt(["island_0", "island_480", "island_999"]));
+    await flush();
+    expect(document.activeElement).toBe(p.rowButton("island-999.example"));
+    expect(p.labels()).toContain("island-0.example");
+    expect(p.labels()).toContain("island-480.example");
+    expect(p.rows().length, "BOUNDED_OVERVIEW").toBeLessThanOrEqual(20);
+    p.press(p.q("[data-policy-more]"));
+    expect(new Set(p.labels()).size).toBe(40);
+    expect(p.q("[data-policy-more]")?.textContent).toContain("960 left");
+    await flush();
+  });
+
+  test(`a late ${state} input inside one large host is focused without mounting its prefix`, async () => {
+    longPolicy(accepted, true);
+    const p = mount();
+    act(() => control.openAt(["island_0"]));
+    await flush();
+    expect(document.activeElement).toBe(p.q("[data-occurrence][data-highlighted]"));
+    expect(p.occurrences().length, "BOUNDED_DETAIL").toBeLessThanOrEqual(100);
+    expect(p.action("Accept 100")).toBeNull();
+    p.press(p.q("[data-more-inputs]"));
+    expect(p.occurrences().length).toBeGreaterThan(100);
+  });
+}
+
+const statusHosts = () =>
+  requests
+    .filter((r) => r.path.endsWith("/future/host/status"))
+    .map((r) => (r.body as { host: string }).host);
+
+async function focusPanel() {
+  requests = [];
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await flush();
+}
+
+function delayRuleReads() {
+  let release!: () => void;
+  const barrier = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const read = root.api.safetyHostFutureStatus;
+  root.api.safetyHostFutureStatus = async (...args) => {
+    const result = await read(...args);
+    await barrier;
+    return result;
+  };
+  return async () => {
+    root.api.safetyHostFutureStatus = read;
+    release();
+    await flush();
+  };
+}
+
+for (const move of [false, true]) {
+  test(`late saved rule replaces a marked control after focus ${move ? "moves elsewhere" : "lands"}`, async () => {
+    longPolicy(true, false, 45);
+    hostRuleStatus = (host: string) => ({ ...savedStatus([], "rule_saved"), host });
+    const finish = delayRuleReads();
+    const p = mount();
+    act(() => control.openAt(["island_0", "island_1"]));
+    await flush();
+    const initial = p.rowButton("island-1.example");
+    expect(document.activeElement === initial).toBe(true);
+    const elsewhere = p.q('[data-filter="cleared"]')!;
+    if (move) act(() => elsewhere.focus());
+    await finish();
+    expect(initial?.isConnected).toBe(false);
+    const receipt = p.row("island-1.example")!.querySelector("button");
+    expect(receipt?.textContent).toBe("Undo");
+    expect(document.activeElement === (move ? elsewhere : receipt), "KEEP_INTENDED_FOCUS").toBe(
+      true,
+    );
+    expect(statusHosts()).toHaveLength(20);
+  });
+}
+
+test("a delayed unconfirmed rule keeps focus on the next host through a verdict refresh", async () => {
+  const records = longPolicy(false, false, 45);
+  const p = mount();
+  act(() => control.openAt(["island_1"]));
+  await flush();
+  p.press(p.action("Accept"));
+  await flush();
+  const next = { ...records, v: verdict("island_1") };
+  evidence({ records: next, projection: { unresolvedCount: 44 }, hostFutureRules: true });
+  await flush();
+  expect(document.activeElement === p.rowButton("island-0.example")).toBe(true);
+  act(() => root.stores.safety.getState().begin("refresh"));
+  const finish = delayRuleReads();
+  hostRuleStatus = (host: string) => ({ ...savedStatus([], "unknown"), host });
+  evidence({ records: next, projection: { unresolvedCount: 44 }, hostFutureRules: true });
+  await flush();
+  const initial = p.rowButton("island-0.example");
+  expect(document.activeElement === initial).toBe(true);
+  await finish();
+  expect(initial?.isConnected).toBe(false);
+  const check = p.row("island-0.example")!.querySelector("button");
+  expect(check?.textContent).toBe("Check");
+  expect(document.activeElement === check, "KEEP_NEXT_HOST_FOCUS").toBe(true);
+});
+
+test("incomplete Rules counts never claim the chat is empty while a moved rule is unchecked", async () => {
+  longPolicy(true, false, 25);
+  let saved = "island-24.example";
+  hostRuleStatus = (host: string) =>
+    host === saved ? { ...savedStatus([], "rule_saved"), host } : null;
+  const p = mount();
+  p.open();
+  await flush();
+  const progress = () => p.q("[data-rule-progress]")?.textContent ?? "";
+  const note = () => p.q("[data-policy-list]")?.textContent ?? "";
+  expect(progress(), "INITIAL_COUNT_IS_PARTIAL").toContain("Rule count incomplete");
+  p.press(p.q("[data-check-rules]"));
+  await flush();
+  expect(progress()).toBe("");
+  p.press(p.q('[data-filter="rules"]'));
+  await flush();
+  saved = "island-0.example";
+  await focusPanel();
+  expect(statusHosts()).toEqual(["island-24.example"]);
+  expect(p.labels()).toEqual([]);
+  expect(note(), "NO_FALSE_EMPTY_STATE").not.toContain("in this chat");
+  expect(note()).toContain("No rules found yet");
+  expect(progress()).toContain("Rule count incomplete");
+  expect(p.q("[data-check-rules]")?.textContent).toContain("24 left");
+  requests = [];
+  p.press(p.q("[data-check-rules]"));
+  await flush();
+  expect(statusHosts()).toHaveLength(20);
+  expect(progress()).toContain("Rule count incomplete");
+  const finish = delayRuleReads();
+  requests = [];
+  p.press(p.q("[data-check-rules]"));
+  await flush();
+  expect(statusHosts()).toHaveLength(4);
+  expect(progress(), "PENDING_IS_NOT_COMPLETE").toContain("Rule count incomplete");
+  expect(note()).toContain("No rules found yet");
+  await finish();
+  expect(p.labels()).toEqual([saved]);
+  expect(progress()).toBe("");
+  expect(p.q('[data-filter="rules"]')?.getAttribute("aria-label")).toBe("1 rules");
+  saved = "";
+  await focusPanel();
+  for (let i = 0; i < 2; i++) {
+    p.press(p.q("[data-check-rules]"));
+    await flush();
+  }
+  expect(note(), "ALL_HOSTS_CHECKED").toContain("No rules in this chat");
+});
+
+test("a Rules refresh cannot read replacement pages as saved rules disappear", async () => {
+  longPolicy(true, false, 80);
+  hostRuleStatus = (host: string) => ({ ...savedStatus([], "rule_saved"), host });
+  const p = mount();
+  p.open();
+  await flush();
+  for (let i = 0; i < 3; i++) {
+    requests = [];
+    p.press(p.q("[data-check-rules]"));
+    await flush();
+    expect(statusHosts()).toHaveLength(20);
+  }
+  expect(p.q('[data-filter="rules"]')?.getAttribute("aria-label")).toBe("80 rules");
+  p.press(p.q('[data-filter="rules"]'));
+  await flush();
+  hostRuleStatus = null;
+  for (let remaining = 60; remaining >= 0; remaining -= 20) {
+    const drawn = p.labels();
+    await focusPanel();
+    expect(statusHosts().length, "ONE_DRAWN_PAGE_PER_FOCUS").toBe(20);
+    expect(statusHosts().sort()).toEqual(drawn.sort());
+    expect(p.labels()).toHaveLength(Math.min(20, remaining));
+  }
+  // With no visible rules, every host is still reachable without leaving Rules.
+  hostRuleStatus = (host: string) => ({ ...savedStatus([], "rule_saved"), host });
+  await focusPanel();
+  expect(statusHosts()).toHaveLength(0);
+  p.press(p.q("[data-check-rules]"));
+  await flush();
+  expect(statusHosts().length, "NO_AUTOMATIC_REPLAY_OF_THE_EXPLICIT_BATCH").toBe(20);
+  expect(p.labels().length).toBe(20);
+});
+
+test("a Rules refresh of the same history recovers the drawn host after begin", async () => {
+  const records = longPolicy(true, false, 25);
+  hostRuleStatus = (host: string) =>
+    host === "island-24.example" ? { ...savedStatus([], "rule_saved"), host } : null;
+  const p = mount();
+  p.open();
+  await flush();
+  p.press(p.q('[data-filter="rules"]'));
+  await flush();
+  requests = [];
+  act(() => root.stores.safety.getState().begin("refresh"));
+  expect(statusHosts()).toHaveLength(0);
+  evidence({ records, projection: { unresolvedCount: 0 }, hostFutureRules: true });
+  await flush();
+  expect(statusHosts(), "RECHECK_THE_HELD_RULES_PAGE").toEqual(["island-24.example"]);
+  expect(p.labels()).toEqual(["island-24.example"]);
+});
+
+for (const trigger of ["reopen", "focus", "refresh"]) {
+  test(`a Rules ${trigger} lets the owner recheck every off-page status in bounded batches`, async () => {
+    const records = longPolicy(true, false, 25);
+    const offPage = Array.from({ length: 5 }, (_, i) => `island-${i}.example`);
+    hostRuleStatus = (host: string) => {
+      const index = offPage.indexOf(host);
+      if (index < 1) return null;
+      return {
+        ...savedStatus(
+          [],
+          index === 2 ? "unknown" : "rule_saved",
+          index === 1 ? "removed" : "present",
+        ),
+        host,
+      };
+    };
+    const p = mount();
+    p.open();
+    await flush();
+    p.press(p.q("[data-check-rules]"));
+    await flush();
+    expect(p.q("[data-check-rules]")).toBeNull();
+    expect(p.q('[data-filter="rules"]')?.getAttribute("aria-label")).toBe("3 rules");
+    hostRuleStatus = (host: string) =>
+      offPage.includes(host) ? { ...savedStatus([], "rule_saved"), host } : null;
+    requests = [];
+    if (trigger === "focus") await focusPanel();
+    if (trigger === "reopen") {
+      act(() => control.close());
+      p.open();
+    }
+    if (trigger === "refresh") {
+      act(() => root.stores.safety.getState().begin("refresh"));
+      evidence({ records, projection: { unresolvedCount: 0 }, hostFutureRules: true });
+    }
+    await flush();
+    expect(statusHosts().length).toBe(20);
+    expect(p.q("[data-check-rules]")?.textContent ?? "", "RECHECK_ALL_OFF_PAGE_STATES").toContain(
+      "5 more hosts",
+    );
+    requests = [];
+    p.press(p.q("[data-check-rules]"));
+    await flush();
+    expect(statusHosts().sort()).toEqual(offPage.sort());
+    expect(p.q('[data-filter="rules"]')?.getAttribute("aria-label")).toBe("5 rules");
+    p.press(p.q('[data-filter="rules"]'));
+    await flush();
+    expect(p.labels().sort()).toEqual(offPage);
+  });
+}
+
+test("a repeated multi-group mark takes focus away from an unrelated open detail", async () => {
+  longPolicy(false, false, 45);
+  const p = mount();
+  const ids = ["island_0", "island_1"];
+  act(() => control.openAt(ids));
+  await flush();
+  p.openRow("island-44.example");
+  act(() => control.openAt(ids));
+  expect(p.detail()).toBeNull();
+  expect(document.activeElement === p.rowButton("island-1.example"), "MARK_SUPERSEDES_BACK").toBe(
+    true,
+  );
+  await flush();
+});
+
+test("a late input's Accept mounts the next unresolved input outside the detail page", async () => {
+  const records: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 120; i++) {
+    const id = `sail_${i}`;
+    records[id] = occurrence(id, { observedAt: at + i * 1000 });
+  }
+  evidence({ records, projection: { unresolvedCount: 120 } });
+  const p = mount();
+  act(() => control.openAt(["sail_1"]));
+  p.press(p.q("[data-highlighted] [data-occurrence-accept]"));
+  await flush();
+  await flush();
+  expect(p.occurrences()).toHaveLength(100);
+  expect(document.activeElement?.hasAttribute("data-occurrence-accept")).toBe(true);
+  p.press(
+    document
+      .activeElement!.closest("[data-occurrence]")!
+      .querySelector('button[aria-label^="Show"]'),
+  );
+  expect(shownInChat, "FOLLOW_LOGICAL_INPUT_ORDER").toEqual(["sail_0"]);
+});
+
+test("rule reads on open and focus are limited to mounted hosts, including the late target", async () => {
+  longPolicy(false);
+  const p = mount();
+  act(() => control.openAt(["island_1"]));
+  await flush();
+  expect(statusHosts().length, "BOUNDED_READS_ON_OPEN").toBeLessThanOrEqual(20);
+  expect(statusHosts().sort()).toEqual(p.labels().sort());
+  expect(statusHosts()).toContain("island-1.example");
+  await focusPanel();
+  expect(statusHosts().sort(), "ONLY_DRAWN_ON_FOCUS").toEqual(p.labels().sort());
+});
+
+test("accepting a late target reveals the following unresolved row beyond the page", async () => {
+  const records = longPolicy(false);
+  const p = mount();
+  act(() => control.openAt(["island_1"]));
+  await flush();
+  p.press(p.action("Accept"));
+  await flush();
+  evidence({
+    records: { ...records, v: verdict("island_1") },
+    projection: { unresolvedCount: 999 },
+  });
+  expect(p.detail()).toBeNull();
+  expect(document.activeElement, "NEXT_LATE_ROW").toBe(p.rowButton("island-0.example"));
+  await flush();
+  expect(p.rows().length).toBeLessThanOrEqual(20);
+});
+
+test("two UI roots address only their own policy panel and heading", async () => {
+  evidence();
+  const first = mount();
+  const second = mount();
+  first.open();
+  second.open();
+  await flush();
+  const ids = [first, second]
+    .map((p) => {
+      const panel = p.q("[data-policy-panel]")!;
+      const heading = p.q("[data-policy-band] h2")!;
+      expect(p.disc().getAttribute("aria-controls")).toBe(panel.id);
+      expect(panel.getAttribute("aria-labelledby")).toBe(heading.id);
+      return [panel.id, heading.id];
+    })
+    .flat();
+  expect(new Set(ids).size, "ROOT_LOCAL_PANEL_AND_TITLE").toBe(4);
+});
+
+const fetchCall = {
+  id: "tool_a",
+  name: "WebFetch",
+  inputJson: "{}",
+  input: {},
+  output: "notice",
+  status: "complete" as const,
+};
+function MarkScene({
+  step,
+  Sheet = ChatPolicySheet,
+}: {
+  step: boolean;
+  Sheet?: typeof ChatPolicySheet;
+}) {
+  const controller = useChatPolicyController();
+  return (
+    <BrainUiProvider root={root}>
+      <ChatPolicyProvider value={controller}>
+        <ChatPolicyDisc
+          Sheet={Sheet}
+          controller={controller}
+          phone={false}
+          onNewChat={() => {}}
+          canShow={() => true}
+          onShow={() => {}}
+        />
+        {step && <ToolSafetyIndicator turnId="voyage" toolCalls={[fetchCall]} />}
+      </ChatPolicyProvider>
+    </BrainUiProvider>
+  );
+}
+const stepInput = () => occurrence("occ_fetch", { entry: { kind: "tool", toolUseId: "tool_a" } });
+
+test("a first-page step survives reconnect until its own page returns", () => {
+  evidence({ records: { occ_fetch: stepInput() } });
+  act(() => root.stores.safety.setState({ status: "partial" }));
+  const view = render(<MarkScene step />);
+  const mark = () => view.container.querySelector("[data-safety-indicator]");
+  const original = mark();
+  expect(original).not.toBeNull();
+  act(() => root.stores.safety.getState().disconnected());
+  act(() => root.stores.safety.getState().begin("return"));
+  expect(mark() === original, "RECONNECT_KEEPS_FIRST_PAGE_MARK").toBe(true);
+  act(() =>
+    root.stores.safety.setState({
+      status: "partial",
+      projection: projection(),
+      records: { second: occurrence("second") },
+    }),
+  );
+  expect(mark() === original, "OTHER_PAGE_KEEPS_FIRST_PAGE_MARK").toBe(true);
+  evidence({ records: { occ_fetch: stepInput(), decided: verdict("occ_fetch") } });
+  expect(mark()?.getAttribute("data-unresolved")).toBe("false");
+});
+
+test("a step first revealed mid-refresh uses the same accepted evidence as its panel", async () => {
+  evidence({ records: { occ_fetch: stepInput(), decided: verdict("occ_fetch") } });
+  const view = render(<MarkScene step={false} />);
+  act(() => root.stores.safety.getState().begin("refresh"));
+  act(() =>
+    root.stores.safety.setState({
+      status: "partial",
+      projection: projection(),
+      records: { occ_fetch: stepInput() },
+    }),
+  );
+  view.rerender(<MarkScene step />);
+  const mark = view.container.querySelector("[data-safety-indicator] button")!;
+  expect(mark?.getAttribute("aria-label"), "NEW_MARK_KEEPS_VERDICT").toBe(
+    "Input accepted by you · Opens chat policy",
+  );
+  fireEvent.click(mark);
+  await flush();
+  expect(view.container.querySelector("[data-occurrence]")?.textContent).toContain(
+    "accepted by you",
+  );
+});
+
+test("a pruned input reads only its own rule status and verifies the returned identity", async () => {
+  const options = {
+    originRules: true,
+    hostFutureRules: true,
+    records: { expired: occurrence("expired", { detailPruned: true }), other: occurrence("other") },
+  };
+  evidence(options);
+  const prepared = {
+    version: 1,
+    requestId: "req_rule",
+    session,
+    occurrenceId: "expired",
+    stage: "prepared",
+    rule: ruleReceipt("prepared", "not_published", "unknown"),
+    verdict: null,
+    currentProjection: projection(),
+  };
+  inputRuleStatus = prepared;
+  const p = mount();
+  p.open();
+  p.openRow("Web fetch");
+  await flush();
+  expect(requests, "READ_BY_OCCURRENCE_ONLY").toEqual([
+    {
+      path: "/api/sessions/ithaca/safety/reviews/future/status",
+      body: { version: 1, session, occurrenceId: "expired" },
+    },
+  ]);
+  const statuses = () =>
+    p.qa("[data-occurrence]").filter((o) => o.textContent?.includes("Future rule"));
+  expect(statuses()).toHaveLength(1);
+  expect(statuses()[0]?.textContent).toContain("Future rule prepared");
+  inputRuleStatus = {
+    ...prepared,
+    stage: "verdict_committed",
+    rule: ruleReceipt("committed", "proved", "removed"),
+  };
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await flush();
+  expect(statuses()[0]?.textContent).toContain("Future rule removed");
+  inputRuleStatus = { ...prepared, session: { ...session, historyGeneration: "2" } };
+  evidence({ ...options, revision: "9" });
+  await flush();
+  expect(statuses()[0]?.textContent).toContain("Future rule status unavailable");
+  evidence({ ...options, review: false });
+  expect(statuses()).toHaveLength(0);
+});
+
+for (const replacement of [{ historyOwnerId: "penelope" }, { historyGeneration: "2" }]) {
+  test(`a different ${Object.keys(replacement)[0]} discards a rule selection on the same host`, async () => {
+    harborRules();
+    const p = mount();
+    await openRule(p);
+    expect(rulePrepares().at(-1)?.occurrenceIds).toEqual(["har_new", "har_old"]);
+    const identity = { ...session, ...replacement };
+    requests = [];
+    act(() =>
+      root.stores.safety.setState({
+        identity,
+        projection: projection({ session: identity, unresolvedCount: 1 }),
+        records: { fresh: fromHost("fresh", HARBOR) },
+      }),
+    );
+    await flush();
+    await flush();
+    expect(rulePrepares(), "NO_PREPARE_FROM_A_PREVIOUS_SELECTION").toEqual([]);
+    expect(ruleScreen(p) === null, "DISCARD_THE_PREVIOUS_RULE_SCREEN").toBe(true);
+    expect(p.labels()).toEqual([HARBOR]);
+    p.openRow(HARBOR);
+    p.press(p.action("Always allow…"));
+    await flush();
+    await flush();
+    expect(rulePrepares().at(-1)).toMatchObject({
+      session: identity,
+      ruleOccurrenceId: "fresh",
+      occurrenceIds: ["fresh"],
+    });
+  });
+
+  test(
+    "retained rows drop at the first page with a different " + Object.keys(replacement)[0],
+    async () => {
+      evidence({ records: { occ_fetch: stepInput() } });
+      const view = render(<MarkScene step />);
+      const mark = () => view.container.querySelector("[data-safety-indicator]");
+      fireEvent.click(view.container.querySelector('button[aria-label^="Chat policy:"]')!);
+      await flush();
+      const rows = () =>
+        [...view.container.querySelectorAll("[data-policy-row-label]")].map((e) => e.textContent);
+      expect(rows()).toEqual(["Web fetch"]);
+      act(() => root.stores.safety.getState().begin("return"));
+      expect(mark()).not.toBeNull();
+      const identity = { ...session, ...replacement };
+      act(() =>
+        root.stores.safety.setState({
+          identity,
+          status: "partial",
+          projection: projection({ session: identity }),
+          records: { new_input: fromHost("new_input", "ithaca.example") },
+        }),
+      );
+      expect(rows(), "ONLY_REPLACEMENT_ROWS").toEqual(["ithaca.example"]);
+      expect(mark()).toBeNull();
+      act(() => root.stores.safety.getState().disconnected());
+      expect(rows()).toEqual(["ithaca.example"]);
+      expect(mark()).toBeNull();
+    },
+  );
+}
+
+test("a replacement history reusing an occurrence ID requires a fresh mark request", async () => {
+  harborRules();
+  const p = mount();
+  act(() => control.openAt(["har_old"]));
+  await flush();
+  expect(p.detail()).not.toBeNull();
+  act(() => root.stores.safety.getState().begin("return"));
+  expect(p.detail()).not.toBeNull();
+  const identity = { ...session, historyGeneration: "2" };
+  act(() =>
+    root.stores.safety.setState({
+      identity,
+      status: "ready",
+      projection: projection({ session: identity, unresolvedCount: 1 }),
+      records: { har_old: fromHost("har_old", HARBOR) },
+    }),
+  );
+  expect(p.detail() === null, "NO_INHERITED_MARK").toBe(true);
+  expect(p.qa("[data-highlighted]")).toHaveLength(0);
+  act(() => control.openAt(["har_old"]));
+  expect(p.detail()).not.toBeNull();
+  expect(p.q("[data-occurrence][data-highlighted]")).not.toBeNull();
+  await flush();
+});
+
+test("an occurrence ID matching a prototype name has no inherited review", async () => {
+  evidence({ records: { toString: occurrence("toString") } });
+  const p = mount();
+  p.open();
+  p.openRow("Web fetch");
+  expect(p.enabled(p.action("Accept"))).toBe(true);
+  expect(p.q('[data-occurrence] button[aria-label^="Show"]')).not.toBeNull();
+  p.press(p.action("Accept"));
+  await flush();
+  expect(requests[0]?.body).toMatchObject({ occurrenceId: "toString" });
+});
+
+for (const [status, receipt] of [
+  ["present", "Undo"],
+  ["removed", "Rule removed"],
+  ["unknown", "Check"],
+] as const) {
+  test(`an unknown review stays recoverable with host rule status ${status}`, async () => {
+    harborRules({
+      hostReview: false,
+      records: { har_new: fromHost("har_new", HARBOR) },
+      projection: { unresolvedCount: 1 },
+    });
+    let release!: () => void;
+    holdCommit = new Promise((resolve) => {
+      release = resolve;
+    });
+    commitLost = true;
+    const p = mount();
+    p.open();
+    await flush();
+    p.acceptRow(HARBOR);
+    await flush();
+    expect(requests.at(-1)?.path).toEndWith("/req_ogygia/commit");
+    // A live decision and a rule status both arrive before the lost reply.
+    const { records } = root.stores.safety.getState();
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records, decision: verdict("har_new", "req_other") },
+        projection: projection({ unresolvedCount: 0, earliestUnresolvedId: null }),
+        revision: "9",
+      }),
+    );
+    hostRuleStatus = savedStatus([], status === "unknown" ? "unknown" : "rule_saved", status);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await flush();
+    expect(p.row(HARBOR)?.textContent).toContain(receipt);
+    release();
+    await flush();
+    await flush();
+    expect(p.row(HARBOR)?.textContent, "UNSETTLED_RESULT_BEFORE_RECEIPT").toContain(
+      "result unknown",
+    );
+    expect(p.rowButton(HARBOR) !== null, "ROW_STILL_OPENS_RECOVERY").toBe(true);
+    p.openRow(HARBOR);
+    expect(p.occurrences()).toEqual(["unknown"]);
+    expect(p.enabled(p.action("Refresh"))).toBe(true);
+    const tick = root.stores.safety.getState().refreshTick;
+    p.press(p.action("Refresh"));
+    expect(root.stores.safety.getState().refreshTick).toBe(tick + 1);
+    p.back();
+    expect(p.row(HARBOR)?.textContent).not.toContain("result unknown");
+    expect(p.row(HARBOR)?.textContent, "RECEIPT_AFTER_RECOVERY").toContain(receipt);
+    expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
+  });
+}
+
+test("a partial repository result follows its input to the cleared row after a live verdict", async () => {
+  repositoryRead(true);
+  repositoryPartial = true;
+  let release!: () => void;
+  holdCommit = new Promise((resolve) => {
+    release = resolve;
+  });
+  const p = mount();
+  p.open();
+  p.openRow("Workspace read");
+  p.press(p.action("Always allow…"));
+  await flush();
+  await flush();
+  p.press(save(p));
+  await flush();
+  expect(requests.at(-1)?.path).toEndWith("/future/commit");
+  const { records } = root.stores.safety.getState();
+  act(() =>
+    root.stores.safety.setState({
+      records: { ...records, decision: verdict("occ_read", "req_other") },
+      projection: projection({ unresolvedCount: 0, earliestUnresolvedId: null }),
+      revision: "9",
+    }),
+  );
+  release();
+  await flush();
+  await flush();
+  expect(p.q("[data-policy-rule-unconfirmed]")?.textContent).toContain(
+    "did not complete its verdict",
+  );
+  p.back();
+  p.back();
+  const row = p.row("Workspace read")!;
+  expect(row.dataset.policyRow).toBe("cleared");
+  expect(row.textContent, "PARTIAL_ON_CLEARED_ROW").toContain("result incomplete");
+  p.openRow("Workspace read");
+  expect(p.detail()?.textContent).toContain("did not complete its verdict");
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+  const tick = root.stores.safety.getState().refreshTick;
+  p.press(p.action("Refresh"));
+  expect(root.stores.safety.getState().refreshTick).toBe(tick + 1);
+  expect(p.action("Refresh")).toBeNull();
+  p.back();
+  expect(p.row("Workspace read")!.textContent).not.toContain("result incomplete");
+  expect(requests.filter(({ path }) => path.endsWith("/future/commit"))).toHaveLength(1);
+});
+
+for (const operation of ["Accept", "partial", "lost"] as const) {
+  test(`regrouped inputs keep their ${operation} result and Refresh after a live verdict`, async () => {
+    if (operation === "Accept") {
+      harbor();
+      commitLost = true;
+    } else {
+      harborRules({
+        records: { har_old: fromHost("har_old", HARBOR), har_new: fromHost("har_new", HARBOR) },
+        projection: { unresolvedCount: 2 },
+      });
+      hostRuleCommit = operation;
+    }
+    let release!: () => void;
+    holdCommit = new Promise((resolve) => {
+      release = resolve;
+    });
+    const p = mount();
+    if (operation === "Accept") {
+      p.open();
+      p.openRow(HARBOR);
+      p.press(p.action("Accept 2"));
+    } else {
+      await openRule(p);
+      p.press(save(p));
+    }
+    await flush();
+    await flush();
+    expect(requests.at(-1)?.path).toEndWith(
+      operation === "Accept" ? "/host/req_harbor/commit" : "/future/host/commit",
+    );
+    const { records } = root.stores.safety.getState();
+    const decisions = {
+      old: verdict("har_old", "req_other"),
+      recent: verdict("har_new", "req_other"),
+    };
+    const cleared = projection({ unresolvedCount: 0, earliestUnresolvedId: null });
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records, ...decisions },
+        projection: cleared,
+        revision: "9",
+      }),
+    );
+    // The host removes provenance. Both named inputs now share a source row
+    // with an unrelated accepted input from the same turn.
+    const pruned = (id: string) =>
+      occurrence(id, { source: "egress_connection", detailPruned: true });
+    act(() =>
+      root.stores.safety.setState({
+        records: {
+          har_old: pruned("har_old"),
+          har_new: pruned("har_new"),
+          ...decisions,
+          earlier: pruned("earlier"),
+          other: verdict("earlier", "req_earlier"),
+        },
+        revision: "10",
+      }),
+    );
+    release();
+    await flush();
+    await flush();
+    const label = operation === "partial" ? "result incomplete" : "result unknown";
+    const source = "Network input";
+    expect(p.row(source)?.textContent, "REGROUPED_ROW").toContain(label);
+    for (const replacement of [{ historyOwnerId: "penelope" }, { historyGeneration: "2" }]) {
+      const identity = { ...session, ...replacement };
+      act(() =>
+        root.stores.safety.setState({ identity, projection: { ...cleared, session: identity } }),
+      );
+      expect(p.row(source)?.textContent, "NO_RESULT_IN_ANOTHER_HISTORY").not.toContain(label);
+    }
+    act(() => root.stores.safety.setState({ identity: session, projection: cleared }));
+    p.openRow(source);
+    expect(p.occurrences().sort(), "ONLY_THE_NAMED_INPUTS").toEqual([
+      "accepted",
+      "unknown",
+      "unknown",
+    ]);
+    expect(p.detail()?.textContent).toContain(label);
+    expect(p.enabled(p.action("Refresh"))).toBe(true);
+    const tick = root.stores.safety.getState().refreshTick;
+    p.press(p.action("Refresh"));
+    expect(root.stores.safety.getState().refreshTick).toBe(tick + 1);
+    expect(p.occurrences()).toEqual(["accepted", "accepted", "accepted"]);
+    p.back();
+    expect(p.row(source)?.textContent).not.toContain(label);
+    expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
+  });
+}
+
+test("regrouped inputs from two reviews at the same host recover independently", async () => {
+  harbor();
+  commitLost = true;
+  const p = mount();
+  p.open();
+  const records: Record<string, SafetyRecord> = {};
+  for (const ids of [
+    ["har_new", "har_old"],
+    ["sail", "rope"],
+  ]) {
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records, ...Object.fromEntries(ids.map((id) => [id, fromHost(id, HARBOR)])) },
+        projection: projection({ unresolvedCount: 2 }),
+      }),
+    );
+    p.openRow(HARBOR);
+    p.press(p.action("Accept 2"));
+    await flush();
+    await flush();
+    expect(p.enabled(p.action("Refresh"))).toBe(true);
+    for (const id of ids) {
+      records[id] = occurrence(id, { source: "egress_connection", detailPruned: true });
+      records["verdict_" + id] = verdict(id, "req_" + ids[0]);
+    }
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records },
+        projection: projection({ unresolvedCount: 0, earliestUnresolvedId: null }),
+      }),
+    );
+  }
+  p.openRow("Network input");
+  expect(
+    p.occurrences().filter((state) => state === "unknown"),
+    "BOTH_HOST_DECISIONS",
+  ).toHaveLength(4);
+  p.press(p.action("Refresh"));
+  expect(p.occurrences().filter((state) => state === "unknown")).toHaveLength(2);
+  p.press(p.action("Refresh"));
+  expect(p.occurrences()).toEqual(["accepted", "accepted", "accepted", "accepted"]);
+  expect(p.action("Refresh")).toBeNull();
+  expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(2);
+});
+
+for (const action of ["host", "group", "rule"] as const) {
+  test(`a marked input counts once at the 100-input ${action} review boundary`, async () => {
+    const ids = Array.from({ length: 100 }, (_, i) => `island_${99 - i}`);
+    const records: Record<string, SafetyRecord> = {};
+    for (const [i, id] of ["accepted", ...ids].entries()) {
+      const observedAt = at + 100 - i;
+      records[id] =
+        action === "group" ? occurrence(id, { observedAt }) : fromHost(id, HARBOR, { observedAt });
+    }
+    records.done = verdict("accepted");
+    evidence({
+      records,
+      projection: { unresolvedCount: 100 },
+      hostReview: true,
+      hostFutureRules: true,
+      groupKinds: ["source_turn"],
+    });
+    const p = mount();
+    act(() => control.openAt(["island_1"]));
+    expect(p.occurrences()).toHaveLength(100);
+    expect(
+      p.occurrences().filter((state) => state === "review"),
+      "ALL_NAMED_REVIEWS_DRAWN",
+    ).toHaveLength(100);
+    expect(p.enabled(p.action("Accept 100"))).toBe(true);
+    p.press(p.action(action === "rule" ? "Always allow…" : "Accept 100"));
+    await flush();
+    await flush();
+    const path = action === "rule" ? "/future/host/prepare" : `/${action}/prepare`;
+    const prepared = requests.filter((request) => request.path.endsWith(path));
+    expect(prepared).toHaveLength(1);
+    expect(prepared[0]!.body).toMatchObject({ occurrenceIds: ids });
+  });
+}
+
+/** One host's or turn's newest inputs, already cleared, ahead of `waiting` to review. */
+function clearedAndWaiting(
+  action: "host" | "group" | "rule",
+  cleared: number,
+  waiting: number,
+  rest: Record<string, SafetyRecord> = {},
+) {
+  const one = (id: string, observedAt: number) =>
+    action === "group" ? occurrence(id, { observedAt }) : fromHost(id, HARBOR, { observedAt });
+  const done = Array.from({ length: cleared }, (_, i) => `sail_${i}`);
+  const ids = Array.from({ length: waiting }, (_, i) => `island_${i}`);
+  const records: Record<string, SafetyRecord> = { ...rest };
+  done.forEach((id, i) => {
+    records[id] = one(id, at + 10_000 - i);
+    records[`v_${id}`] = verdict(id);
+  });
+  ids.forEach((id, i) => {
+    records[id] = one(id, at + 5000 - i);
+  });
+  evidence({
+    records,
+    projection: { unresolvedCount: waiting },
+    hostReview: true,
+    hostFutureRules: true,
+    groupKinds: ["source_turn"],
+  });
+  return { records, done, ids };
+}
+const drawnAs = (p: ReturnType<typeof mount>, state: string) =>
+  p.occurrences().filter((s) => s === state).length;
+
+for (const action of ["host", "group", "rule"] as const) {
+  for (const marked of [1, 3]) {
+    test(`${marked} cleared marked inputs leave the whole 100-input ${action} review drawn`, async () => {
+      // Two more cleared inputs, unmarked, stay behind "Show more".
+      const { done, ids } = clearedAndWaiting(action, marked + 2, 100);
+      const p = mount();
+      act(() => control.openAt(done.slice(2)));
+      expect(drawnAs(p, "review"), "ALL_NAMED_REVIEWS_DRAWN").toBe(100);
+      expect(p.occurrences(), "ONLY_THE_MARKS_ON_TOP").toHaveLength(100 + marked);
+      expect(p.qa("[data-occurrence][data-highlighted]").length).toBe(marked);
+      expect(document.activeElement === p.q("[data-occurrence][data-highlighted]")).toBe(true);
+      expect(p.q("[data-more-inputs]")?.textContent).toContain("2 left");
+      p.press(p.action(action === "rule" ? "Always allow…" : "Accept 100"));
+      await flush();
+      await flush();
+      const path = action === "rule" ? "/future/host/prepare" : `/${action}/prepare`;
+      const prepared = requests.filter((request) => request.path.endsWith(path));
+      expect(prepared).toHaveLength(1);
+      expect(prepared[0]!.body).toMatchObject({ occurrenceIds: ids });
+    });
+  }
+
+  test(`a cleared mark never widens a ${action} review past the 100-input ceiling`, async () => {
+    const { done } = clearedAndWaiting(action, 1, 101);
+    const p = mount();
+    act(() => control.openAt(done));
+    await flush();
+    expect(p.occurrences(), "STILL_ONE_PAGE").toHaveLength(100);
+    expect(p.qa("[data-occurrence][data-highlighted]").length).toBe(1);
+    expect(p.action("Accept 99") === null).toBe(true);
+    expect(p.action("Accept 100") === null).toBe(true);
+    p.press(p.q("[data-more-inputs]"));
+    expect(drawnAs(p, "review")).toBe(101);
+    expect(p.action("Accept 101") === null, "THE_HOST_CEILING_HOLDS").toBe(true);
+    if (action !== "rule") return;
+    p.press(p.action("Always allow…"));
+    await flush();
+    await flush();
+    const prepared = requests.filter(({ path }) => path.endsWith("/future/host/prepare"));
+    expect(prepared[0]!.body).toMatchObject({ occurrenceIds: [] });
+  });
+}
+
+test("a page of cleared marks does not hide the one input left to review", async () => {
+  const { done, ids } = clearedAndWaiting("host", 150, 1);
+  const p = mount();
+  act(() => control.openAt(done));
+  expect(drawnAs(p, "review"), "THE_REVIEW_IS_DRAWN").toBe(1);
+  expect(p.occurrences()).toHaveLength(101);
+  p.press(p.action("Accept"));
+  await flush();
+  await flush();
+  const prepared = requests.filter(({ path }) => path.endsWith("/host/prepare"));
+  expect(prepared[0]!.body).toMatchObject({ occurrenceIds: ids });
+});
+
+test("marks still arriving or never delivered leave the whole review drawn", async () => {
+  const rest = {
+    late: fromHost("late", HARBOR, { observedAt: at + 1, exposure: "open" }),
+    lost: fromHost("lost", HARBOR, { observedAt: at, exposure: "interrupted_unknown" }),
+  };
+  const { done, ids } = clearedAndWaiting("host", 1, 100, rest);
+  const p = mount();
+  act(() => control.openAt(["late", "lost", ...done]));
+  expect(p.occurrences()).toHaveLength(103);
+  expect(p.qa("[data-occurrence][data-highlighted]").length).toBe(3);
+  expect(drawnAs(p, "arriving")).toBe(1);
+  p.press(p.action("Accept 100"));
+  await flush();
+  await flush();
+  const prepared = requests.filter(({ path }) => path.endsWith("/host/prepare"));
+  expect(prepared[0]!.body, "ONLY_THE_REVIEWS_NAMED").toMatchObject({ occurrenceIds: ids });
+});
+
+test("the drawn page holds still while a marked review of 100 is accepted", async () => {
+  const { records, done, ids } = clearedAndWaiting("host", 2, 100);
+  let release!: () => void;
+  holdCommit = new Promise((resolve) => {
+    release = resolve;
+  });
+  commitLost = true;
+  const p = mount();
+  act(() => control.openAt(done.slice(1)));
+  expect(p.occurrences()).toHaveLength(101);
+  p.press(p.action("Accept 100"));
+  await flush();
+  await flush();
+  expect(p.occurrences(), "PENDING").toHaveLength(101);
+  release();
+  await flush();
+  await flush();
+  expect(drawnAs(p, "unknown"), "REPLY_LOST").toBe(100);
+  expect(p.occurrences()).toHaveLength(101);
+  // The live verdicts settle every input, and the result is still unknown here.
+  const decided = Object.fromEntries(ids.map((id) => [`v_${id}`, verdict(id, "req_harbor")]));
+  act(() =>
+    root.stores.safety.setState({
+      records: { ...records, ...decided },
+      projection: projection({ unresolvedCount: 0, earliestUnresolvedId: null }),
+    }),
+  );
+  act(() => control.openAt(done.slice(1)));
+  await flush();
+  expect(drawnAs(p, "unknown"), "EVERY_UNKNOWN_RESULT_DRAWN").toBe(100);
+  expect(p.occurrences()).toHaveLength(101);
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+});
+
+test("marks add no rows to an overview page full of unsettled results", async () => {
+  const { records } = clearedAndWaiting("host", 0, 20);
+  commitLost = true;
+  const p = mount();
+  p.open();
+  p.openRow(HARBOR);
+  p.press(p.action("Accept 20"));
+  await flush();
+  await flush();
+  // Each unsettled input moves to its own row, beside two marked ones.
+  Object.keys(records).forEach((id, i) => {
+    records[id] = fromHost(id, `${id.replace("_", "-")}.example`, { observedAt: at + i });
+  });
+  for (const id of ["sail_a", "sail_b"]) {
+    records[id] = fromHost(id, `${id.replace("_", "-")}.example`, { observedAt: at - 1 });
+    records[`v_${id}`] = verdict(id);
+  }
+  act(() =>
+    root.stores.safety.setState({
+      records: { ...records },
+      projection: projection({ unresolvedCount: 20 }),
+    }),
+  );
+  act(() => control.openAt(["sail_a", "sail_b"]));
+  await flush();
+  expect(p.detail() === null).toBe(true);
+  expect(p.rows().length, "THE_OVERVIEW_KEEPS_ITS_PAGE").toBe(20);
+  expect(p.rows().filter((r) => r.textContent?.includes("result unknown")).length).toBe(19);
+  expect(document.activeElement === p.q("[data-policy-row][data-highlighted] button")).toBe(true);
+});
+
+test("a cleared input the focus was moved to leaves the whole group review drawn", async () => {
+  const { records, ids } = clearedAndWaiting("group", 0, 102);
+  const p = mount();
+  act(() => control.openAt([ids[100]!]));
+  const settle = (left: number, ...accepted: string[]) => {
+    for (const id of accepted) records[`v_${id}`] = verdict(id);
+    act(() =>
+      root.stores.safety.setState({
+        status: "ready",
+        records: { ...records },
+        projection: projection({ unresolvedCount: left }),
+      }),
+    );
+  };
+  p.press(p.q("[data-highlighted] [data-occurrence-accept]"));
+  await flush();
+  await flush();
+  settle(101, ids[100]!);
+  // The next input was outside the page, and is drawn for the focus.
+  const next = document.activeElement?.closest("[data-occurrence]");
+  expect(next?.getAttribute("data-occurrence"), "THE_NEXT_REVIEW_HAS_FOCUS").toBe("review");
+  expect(p.action("Accept 101") === null).toBe(true);
+  settle(100, ids[101]!);
+  expect(drawnAs(p, "review"), "THE_PIN_TAKES_NO_REVIEW_SLOT").toBe(100);
+  expect(p.occurrences()).toHaveLength(102);
+  expect(p.enabled(p.action("Accept 100"))).toBe(true);
+});
+
+test("Back reserves a pinned and marked overview row only once at the 20-row boundary", async () => {
+  longPolicy(false, false, 21);
+  const p = mount();
+  act(() => control.openAt(Array.from({ length: 20 }, (_, i) => `island_${i}`)));
+  await flush();
+  const drawn = p.labels();
+  expect(drawn).toHaveLength(20);
+  expect(drawn).not.toContain("island-20.example");
+  p.openRow("island-19.example");
+  p.back();
+  expect(p.labels(), "DISTINCT_TARGETS_ON_BACK").toEqual(drawn);
+  await flush();
+});
+
+for (const mode of ["open", "repeat", "move", "replace"] as const) {
+  test(`a retained multi-group request waits for the buttons after refresh: ${mode}`, async () => {
+    const records = longPolicy(false);
+    const p = mount();
+    if (mode === "repeat") {
+      act(() => control.openAt(["island_0", "island_1"]));
+      await flush();
+    }
+    requests = [];
+    act(() => root.stores.safety.getState().begin("return"));
+    act(() => control.openAt(["island_0", "island_1"]));
+    await flush();
+    expect(p.rows()).toHaveLength(20);
+    expect(p.rowButton("island-1.example")).toBeNull();
+    expect(p.qa("[data-policy-row][data-highlighted]")).toHaveLength(2);
+    const close = p.q('button[aria-label="Close chat policy"]')!;
+    if (mode === "move") close.focus();
+    if (mode === "replace") {
+      const identity = { ...session, historyGeneration: "2" };
+      act(() =>
+        root.stores.safety.setState({
+          identity,
+          status: "ready",
+          projection: projection({ session: identity, unresolvedCount: 1000 }),
+          records,
+        }),
+      );
+      expect(p.qa("[data-highlighted]")).toHaveLength(0);
+      expect(p.row("island-1.example")).toBeNull();
+      await flush();
+      return;
+    }
+    evidence({ records, projection: { unresolvedCount: 1000 }, hostFutureRules: true });
+    await flush();
+    expect(p.rows()).toHaveLength(20);
+    expect(statusHosts()).toHaveLength(20);
+    const button = p.rowButton("island-1.example");
+    expect(button).not.toBeNull();
+    expect(
+      document.activeElement === (mode === "move" ? close : button),
+      "REVEAL_THE_RETAINED_MARK_ONCE",
+    ).toBe(true);
+    close.focus();
+    await focusPanel();
+    expect(document.activeElement === close, "DO_NOT_REPLAY_THE_REQUEST").toBe(true);
+  });
+}
+
+for (const stage of ["partial", "lost"] as const) {
+  test(`a live verdict before the ${stage} host rule reply keeps recovery on that host`, async () => {
+    harborRules({
+      records: { har_new: fromHost("har_new", HARBOR) },
+      projection: { unresolvedCount: 1 },
+    });
+    hostRuleCommit = stage;
+    let release!: () => void;
+    holdCommit = new Promise((resolve) => {
+      release = resolve;
+    });
+    const p = mount();
+    await openRule(p);
+    p.press(save(p));
+    await flush();
+    expect(requests.at(-1)?.path).toEndWith("/future/host/commit");
+    act(() =>
+      root.stores.safety.setState({
+        records: {
+          har_new: fromHost("har_new", HARBOR),
+          decision: verdict("har_new", "req_other"),
+        },
+        projection: projection({ unresolvedCount: 0, earliestUnresolvedId: null }),
+        revision: "9",
+      }),
+    );
+    if (stage === "partial") hostRuleStatus = savedStatus(["har_new"], "partial");
+    release();
+    await flush();
+    await flush();
+    const label = stage === "partial" ? "result incomplete" : "result unknown";
+    const note = p.q("[data-policy-rule-unconfirmed]")?.textContent;
+    p.back();
+    expect(p.occurrences(), "HOST_DETAIL_KEEPS_THE_UNSETTLED_VERDICT").toEqual(["unknown"]);
+    expect(p.enabled(p.action("Refresh"))).toBe(true);
+    p.back();
+    expect(p.row(HARBOR)?.textContent).toContain(label);
+    if (stage === "partial") {
+      expect(note).toContain("The rule was saved");
+      expect(note).not.toContain("Nothing was accepted");
+      expect(p.row(HARBOR)?.textContent).not.toContain("Rule not confirmed");
+    }
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await flush();
+    expect(p.row(HARBOR)?.textContent).toContain(label);
+    p.openRow(HARBOR);
+    expect(p.detail()?.textContent).toContain(label);
+    const tick = root.stores.safety.getState().refreshTick;
+    p.press(p.action("Refresh"));
+    expect(root.stores.safety.getState().refreshTick).toBe(tick + 1);
+    expect(p.action("Refresh")).toBeNull();
+    p.back();
+    if (stage === "partial")
+      expect(p.row(HARBOR)?.textContent, "PROVED_PUBLICATION_AFTER_RECOVERY").toContain("Undo");
+    expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
+  });
+
+  test(`a later prepare for the same host preserves a regrouped ${stage} rule result`, async () => {
+    harborRules({
+      records: { har_new: fromHost("har_new", HARBOR), har_old: fromHost("har_old", HARBOR) },
+      projection: { unresolvedCount: 2 },
+    });
+    hostRuleCommit = stage;
+    const p = mount();
+    await openRule(p);
+    p.press(save(p));
+    await flush();
+    await flush();
+    const records: Record<string, SafetyRecord> = {};
+    for (const id of ["har_old", "har_new"]) {
+      records[id] = occurrence(id, { source: "egress_connection", detailPruned: true });
+      records["verdict_" + id] = verdict(id, "req_other");
+    }
+    act(() =>
+      root.stores.safety.setState({
+        records,
+        projection: projection({ unresolvedCount: 0, earliestUnresolvedId: null }),
+        revision: "9",
+      }),
+    );
+    const label = stage === "partial" ? "result incomplete" : "result unknown";
+    expect(p.row("Network input")?.textContent).toContain(label);
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records, fresh: fromHost("fresh", HARBOR) },
+        projection: projection({ unresolvedCount: 1 }),
+        revision: "10",
+      }),
+    );
+    await flush();
+    p.openRow(HARBOR);
+    p.press(p.action("Always allow…"));
+    await flush();
+    await flush();
+    expect(rulePrepares().at(-1)?.occurrenceIds).toEqual(["fresh"]);
+    p.back();
+    p.back();
+    expect(p.row("Network input")?.textContent, "NEW_PREPARE_KEEPS_OLDER_RESULT").toContain(label);
+    p.openRow("Network input");
+    await flush();
+    expect(p.occurrences()).toEqual(["unknown", "unknown"]);
+    expect(p.enabled(p.action("Refresh"))).toBe(true);
+    p.press(p.action("Refresh"));
+    expect(p.occurrences()).toEqual(["accepted", "accepted"]);
+    expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
+  });
+}
+
+test("Check distinguishes a proved partial publication from an unconfirmed save", async () => {
+  harborRules({
+    records: { har_new: fromHost("har_new", HARBOR) },
+    projection: { unresolvedCount: 1 },
+  });
+  hostRuleCommit = "lost";
+  const p = mount();
+  await openRule(p);
+  p.press(save(p));
+  await flush();
+  await flush();
+  p.back();
+  p.back();
+  const check = p.row(HARBOR)?.querySelector("button");
+  expect(check?.textContent).toBe("Check");
+  hostRuleStatus = savedStatus(["har_new"], "partial");
+  const reads = statusHosts().length;
+  p.press(check!);
+  await flush();
+  expect(statusHosts().length, "ONE_READ_FOR_CHECK").toBe(reads + 1);
+  expect(p.row(HARBOR)?.textContent, "CHECK_FOUND_PROVED_PUBLICATION").toContain(
+    "result incomplete",
+  );
+  p.openRow(HARBOR);
+  expect(p.detail()?.textContent).toContain("The rule was saved");
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+  expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
+});
+
+test("a retained partial receipt identifies its named input once and preserves Undo after Refresh", async () => {
+  harborRules({
+    records: {
+      har_new: fromHost("har_new", HARBOR),
+      har_old: fromHost("har_old", HARBOR),
+      first: verdict("har_new"),
+      second: verdict("har_old"),
+    },
+    projection: { unresolvedCount: 0, earliestUnresolvedId: null },
+  });
+  hostRuleStatus = savedStatus(["har_new"], "partial");
+  const p = mount();
+  p.open();
+  await flush();
+  expect(p.row(HARBOR)?.textContent).toContain("result incomplete");
+  p.openRow(HARBOR);
+  expect(p.occurrences().sort()).toEqual(["accepted", "unknown"]);
+  p.press(p.action("Refresh"));
+  p.back();
+  await focusPanel();
+  expect(p.row(HARBOR)?.textContent).toContain("Undo");
+  expect(p.row(HARBOR)?.textContent).not.toContain("result incomplete");
+  expect(statusHosts()).toHaveLength(1);
+});
+
+test("a later receipt for the same host and input cannot confirm a different operation", async () => {
+  harborRules({
+    records: { har_new: fromHost("har_new", HARBOR) },
+    projection: { unresolvedCount: 1 },
+  });
+  hostRuleCommit = "lost";
+  const p = mount();
+  await openRule(p);
+  p.press(save(p));
+  await flush();
+  await flush();
+  p.back();
+  p.back();
+  const status = savedStatus(["har_new"], "verdict_committed");
+  hostRuleStatus = {
+    ...status,
+    requestId: "req_other",
+    rule: { ...status.rule, requestId: "req_other" },
+  };
+  act(() =>
+    root.stores.safety.setState({
+      records: { har_new: fromHost("har_new", HARBOR), decision: verdict("har_new", "req_other") },
+      projection: projection({ unresolvedCount: 0, earliestUnresolvedId: null }),
+      revision: "9",
+    }),
+  );
+  await focusPanel();
+  expect(p.row(HARBOR)?.textContent, "RECEIPT_MUST_MATCH_THE_SAVE").toContain("result unknown");
+  p.openRow(HARBOR);
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+});
+
+for (const mode of ["move", "vanish", "split", "manual", "back"] as const) {
+  test(`a retained mark follows its input after pruning: ${mode}`, async () => {
+    const records = longPolicy(false, true, 150);
+    const p = mount();
+    act(() => root.stores.safety.getState().begin("return"));
+    act(() => control.openAt(mode === "split" ? ["island_0", "island_1"] : ["island_0"]));
+    await flush();
+    expect(p.occurrences()).toHaveLength(100);
+    expect(document.activeElement === p.q("[data-occurrence][data-highlighted]")).toBe(true);
+    const close = p.q('button[aria-label="Close chat policy"]')!;
+    if (mode === "manual") close.focus();
+    if (mode === "back") p.back();
+    records.island_0 = occurrence("island_0", { source: "egress_connection", detailPruned: true });
+    const visible = mode === "vanish" ? { island_0: records.island_0 } : { ...records };
+    evidence({
+      records: visible,
+      projection: { unresolvedCount: Object.keys(visible).length },
+      hostFutureRules: true,
+    });
+    await flush();
+    expect(statusHosts()).toEqual(mode === "vanish" ? [] : [HARBOR]);
+    if (mode === "back" || mode === "split") {
+      expect(!p.detail(), "SPLIT_RETURNS_TO_MARKED_ROWS").toBe(true);
+      expect(p.qa("[data-policy-row][data-highlighted]")).toHaveLength(mode === "split" ? 2 : 1);
+      if (mode === "split") expect(document.activeElement === p.rowButton(HARBOR)).toBe(true);
+      return;
+    }
+    const moved = p.q("[data-occurrence][data-highlighted]");
+    expect(!!moved, "FOLLOW_THE_INPUT_OUT_OF_THE_HOST").toBe(true);
+    expect(p.occurrences()).toHaveLength(1);
+    expect(document.activeElement === (mode === "manual" ? close : moved)).toBe(true);
+    p.back();
+    expect(document.activeElement === p.rowButton("Network input")).toBe(true);
+  });
+}
+
+for (const interruption of ["refresh", "reopen", "replacement"] as const) {
+  test(`a cancelled Undo cannot block the next rule read after ${interruption}`, async () => {
+    const records = { har_new: fromHost("har_new", HARBOR), v1: verdict("har_new", "req_rule") };
+    harborRules({ records, projection: { unresolvedCount: 0 } });
+    hostRuleStatus = savedStatus(["har_new"], "verdict_committed");
+    const p = mount();
+    p.open();
+    await flush();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let signal: AbortSignal | undefined;
+    const commit = root.api.trustCommit;
+    root.api.trustCommit = async (...args) => {
+      const result = await commit(...args);
+      signal = args[1];
+      await held;
+      return result;
+    };
+    try {
+      p.press(p.row(HARBOR)!.querySelector("button"));
+      await flush();
+      await flush();
+      expect(signal?.aborted).toBe(false);
+      expect(p.row(HARBOR)?.textContent).toContain("removing the rule");
+      if (interruption === "reopen") {
+        act(() => control.close());
+        p.open();
+      } else {
+        const ready = root.stores.safety.getState();
+        act(() => ready.begin("return"));
+        const identity =
+          interruption === "replacement" ? { ...session, historyGeneration: "2" } : session;
+        const currentProjection = projection({ unresolvedCount: 0, session: identity });
+        hostRuleStatus = {
+          ...savedStatus(["har_new"], "verdict_committed"),
+          session: identity,
+          currentProjection,
+        };
+        act(() =>
+          root.stores.safety.setState({ ...ready, identity, projection: currentProjection }),
+        );
+      }
+      await flush();
+      expect(signal?.aborted).toBe(true);
+      expect(statusHosts(), "READ_AFTER_INTERRUPTED_UNDO").toEqual([HARBOR, HARBOR]);
+      expect(p.row(HARBOR)?.textContent).toContain("Undo");
+      release();
+      await flush();
+      expect(p.row(HARBOR)?.textContent).toContain("Undo");
+      expect(requests.filter(({ path }) => path.endsWith("/trust-settings/commit"))).toHaveLength(
+        1,
+      );
+    } finally {
+      release();
+      root.api.trustCommit = commit;
+      await flush();
+    }
+  });
+}
+
+for (const mode of [
+  "after",
+  "before",
+  "during",
+  "filtered",
+  "removed",
+  "rule only",
+  "different",
+  "other detail",
+] as const) {
+  test(`focus reads a completed rule after a lost Save reply: ${mode}`, async () => {
+    const blocked = mode === "rule only";
+    const records = {
+      har_new: fromHost("har_new", HARBOR, blocked ? { exposure: "interrupted_unknown" } : {}),
+    };
+    harborRules({ records, projection: { unresolvedCount: 1 } });
+    hostRuleCommit = "lost";
+    let release!: () => void;
+    holdCommit = new Promise((resolve) => {
+      release = resolve;
+    });
+    const p = mount();
+    if (mode === "filtered") {
+      p.open();
+      p.press(p.q('[data-filter="review"]'));
+      p.openRow(HARBOR);
+      p.press(p.action("Always allow…"));
+      await flush();
+      await flush();
+    } else await openRule(p);
+    p.press(save(p));
+    await flush();
+    expect(requests.at(-1)?.path).toEndWith("/future/host/commit");
+    if (!blocked)
+      act(() =>
+        root.stores.safety.setState({
+          records: { ...records, decision: verdict("har_new", "req_rule") },
+          projection: projection({ unresolvedCount: 0, earliestUnresolvedId: null }),
+          revision: "9",
+        }),
+      );
+    hostRuleStatus = savedStatus(
+      blocked ? [] : [mode === "different" ? "another" : "har_new"],
+      blocked ? "rule_saved" : "verdict_committed",
+      mode === "removed" ? "removed" : "present",
+    );
+    const focus = () =>
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+    const finish = mode === "during" ? delayRuleReads() : null;
+    if (mode === "before" || finish) {
+      focus();
+      await flush();
+    }
+    release();
+    await flush();
+    await flush();
+    if (finish) await finish();
+    else if (mode !== "before") {
+      expect(!!p.q("[data-policy-rule-unconfirmed]")).toBe(true);
+      if (mode === "other detail") {
+        p.back();
+        p.back();
+        act(() =>
+          root.stores.safety.setState({
+            records: {
+              ...records,
+              decision: verdict("har_new", "req_rule"),
+              other: fromHost("other", SIGNALS),
+            },
+            projection: projection({ unresolvedCount: 1 }),
+            revision: "10",
+          }),
+        );
+        p.openRow(SIGNALS);
+      }
+      focus();
+      await flush();
+    }
+    expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
+    expect(rulePrepares()).toHaveLength(1);
+    if (mode === "different") {
+      expect(!!p.q("[data-policy-rule-unconfirmed]"), "DO_NOT_CLOSE_A_DIFFERENT_DECISION").toBe(
+        true,
+      );
+      return;
+    }
+    expect(!ruleScreen(p), "CONFIRMED_SAVE_RETURNS_TO_THE_RECEIPT").toBe(true);
+    if (mode === "other detail") {
+      expect(p.detail()?.textContent).toContain(SIGNALS);
+      return;
+    }
+    expect(!p.detail()).toBe(true);
+    expect(p.row(HARBOR)?.textContent).toContain(mode === "removed" ? "Rule removed" : "Undo");
+    expect(document.activeElement === p.row(HARBOR)?.querySelector("button")).toBe(true);
+  });
+}
+
+for (const mode of [
+  "lost",
+  "filtered",
+  "regrouped",
+  "partial",
+  "filtered partial",
+  "filtered rule lost",
+  "marked",
+  "marked regrouped",
+] as const) {
+  test(`row 20 keeps its recovery after the verdict moves it off the page: ${mode}`, async () => {
+    const rule = mode.includes("partial") || mode === "filtered rule lost";
+    const records = longPolicy(false, false, 25);
+    records.island_5 = fromHost("island_5", HARBOR, { observedAt: at + 5 });
+    harborRules({
+      records: { ...records },
+      projection: { unresolvedCount: 25 },
+      hostReview: rule,
+    });
+    let release!: () => void;
+    holdCommit = new Promise((resolve) => {
+      release = resolve;
+    });
+    const p = mount();
+    if (mode.startsWith("marked"))
+      act(() => control.openAt(Array.from({ length: 20 }, (_, i) => `island_${24 - i}`)));
+    else p.open();
+    await flush();
+    if (mode.startsWith("filtered")) p.press(p.q('[data-filter="review"]'));
+    expect(p.labels().at(-1)).toBe(HARBOR);
+    p.openRow(HARBOR);
+    if (rule) {
+      hostRuleCommit = mode.includes("partial") ? "partial" : "lost";
+      p.press(p.action("Always allow…"));
+      await flush();
+      await flush();
+      p.press(save(p));
+      await flush();
+      p.back();
+      p.back();
+      // The next detail can be opened before the save settles.
+      p.openRow("island-24.example");
+      p.back();
+    } else {
+      commitLost = true;
+      p.press(p.action("Accept"));
+      await flush();
+      await flush();
+    }
+    expect(requests.at(-1)?.path).toEndWith("/commit");
+    if (mode.includes("regrouped"))
+      records.island_5 = occurrence("island_5", {
+        source: "egress_connection",
+        detailPruned: true,
+      });
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records, decision: verdict("island_5", "req_other") },
+        projection: projection({ unresolvedCount: 24 }),
+        revision: "9",
+      }),
+    );
+    release();
+    await flush();
+    await flush();
+    const name = mode.includes("regrouped") ? "Network input" : HARBOR;
+    expect(p.rows()).toHaveLength(20);
+    const warning = mode.includes("partial") ? "result incomplete" : "result unknown";
+    expect(p.row(name)?.textContent ?? "", "RECOVERY_ON_THE_DRAWN_PAGE").toContain(warning);
+    if (!rule) {
+      expect(
+        document.activeElement === p.rowButton("island-4.example"),
+        "KEEP_THE_NEXT_FOCUS",
+      ).toBe(true);
+      expect(!!p.rowButton("island-4.example")).toBe(true);
+    }
+    expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
+    await focusPanel();
+    expect(statusHosts().length).toBeLessThanOrEqual(20);
+    expect(p.row(name)?.textContent ?? "").toContain(warning);
+    p.openRow(name);
+    expect(p.enabled(p.action("Refresh"))).toBe(true);
+    p.press(p.action("Refresh"));
+    p.back();
+    expect(p.row(name)?.textContent ?? "").not.toContain(warning);
+    expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(0);
+    await flush();
+  });
+}
+
+test("local results survive new marks, explicit filters and resolving one of several decisions", async () => {
+  const records = longPolicy(false, false, 45);
+  commitLost = true;
+  const p = mount();
+  p.open();
+  await flush();
+  const host = (i: number) => `island-${i}.example`;
+  for (const i of [43, 44]) {
+    p.acceptRow(host(i));
+    await flush();
+    await flush();
+    expect(p.enabled(p.action("Refresh"))).toBe(true);
+    records[`decision_${i}`] = verdict(`island_${i}`);
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records },
+        projection: projection({ unresolvedCount: 45 - (i - 42) }),
+      }),
+    );
+  }
+  expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(2);
+  for (const size of [19, 20, 21]) {
+    act(() => control.openAt(Array.from({ length: size }, (_, i) => `island_${i}`)));
+    await flush();
+    expect(document.activeElement === p.rowButton(host(size - 1))).toBe(true);
+    expect(p.rows()).toHaveLength(20);
+    for (const i of [43, 44])
+      expect(p.row(host(i))?.textContent ?? "", "ALL_LOCAL_WARNINGS_BEFORE_EXTRA_MARKS").toContain(
+        "result unknown",
+      );
+  }
+  p.press(p.q('[data-filter="review"]'));
+  expect(p.q("[data-policy-note]")?.textContent).toContain("Showing to review only");
+  expect(p.labels()).not.toContain(host(43));
+  await focusPanel();
+  expect(p.labels("review")).toHaveLength(20);
+  expect(statusHosts()).toHaveLength(20);
+  p.press(p.q('[data-filter="review"]'));
+  p.openRow(host(43));
+  p.press(p.action("Refresh"));
+  p.back();
+  act(() => control.openAt(Array.from({ length: 21 }, (_, i) => `island_${i}`)));
+  await flush();
+  expect(p.labels()).not.toContain(host(43));
+  expect(p.row(host(44))?.textContent).toContain("result unknown");
+  p.press(p.q("[data-policy-more]"));
+  expect(new Set(p.labels()).size).toBe(40);
+  p.press(p.q("[data-policy-more]"));
+  expect(new Set(p.labels()).size).toBe(45);
+  expect(p.row(host(43))?.textContent).not.toContain("result unknown");
+  expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(0);
+  await flush();
+});
+
+test("Back during Accept gives the next detail ownership of focus and its return row", async () => {
+  const records = longPolicy(false, false, 25);
+  commitLost = true;
+  let release!: () => void;
+  holdCommit = new Promise((resolve) => {
+    release = resolve;
+  });
+  const p = mount();
+  p.open();
+  await flush();
+  p.press(p.q('[data-filter="review"]'));
+  p.acceptRow("island-5.example");
+  await flush();
+  await flush();
+  expect(requests.at(-1)?.path).toEndWith("/commit");
+  p.back();
+  p.openRow("island-24.example");
+  const back = p.q("[data-policy-back]");
+  expect(document.activeElement === back).toBe(true);
+  act(() =>
+    root.stores.safety.setState({
+      records: { ...records, decision: verdict("island_5") },
+      projection: projection({ unresolvedCount: 24 }),
+    }),
+  );
+  release();
+  await flush();
+  await flush();
+  expect(document.activeElement === back, "NO_LATE_FOCUS_TRANSFER").toBe(true);
+  expect(p.detail()?.textContent).toContain("island-24.example");
+  p.back();
+  expect(document.activeElement === p.rowButton("island-24.example")).toBe(true);
+  expect(p.row("island-5.example")?.textContent).toContain("result unknown");
+  await flush();
+});
+
+test("a full page of local results prioritizes the new mark and most recent decisions", async () => {
+  const records = longPolicy(false, false, 45);
+  commitLost = true;
+  const p = mount();
+  // Each new press opens a distinct input, including those outside page one.
+  for (let i = 44; i >= 24; i--) {
+    act(() => control.openAt([`island_${i}`]));
+    p.press(p.action("Accept"));
+    await flush();
+    await flush();
+    expect(p.enabled(p.action("Refresh"))).toBe(true);
+    records[`decision_${i}`] = verdict(`island_${i}`);
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records },
+        projection: projection({ unresolvedCount: i }),
+      }),
+    );
+  }
+  expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(21);
+  act(() => control.openAt(Array.from({ length: 20 }, (_, i) => `island_${i}`)));
+  await flush();
+  expect(document.activeElement === p.rowButton("island-19.example")).toBe(true);
+  const warnings = () => p.rows().filter((r) => r.textContent?.includes("result unknown"));
+  expect(p.rows()).toHaveLength(20);
+  expect(warnings(), "FIRST_MARK_AND_NINETEEN_LOCAL_RESULTS").toHaveLength(19);
+  expect(p.row("island-24.example")?.textContent).toContain("result unknown");
+  expect(p.labels()).not.toContain("island-44.example");
+  await focusPanel();
+  expect(statusHosts()).toHaveLength(20);
+  p.press(p.q("[data-policy-more]"));
+  expect(new Set(p.labels()).size).toBe(40);
+  expect(warnings()).toHaveLength(21);
+  p.openRow("island-44.example");
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+  await flush();
+});
+
+test("a late verdict reveals the lost rule after Back and a stale read cannot restore a resolved warning", async () => {
+  const records = { har_new: fromHost("har_new", HARBOR), signals: fromHost("signals", SIGNALS) };
+  harborRules({ records, projection: { unresolvedCount: 2 } });
+  hostRuleCommit = "lost";
+  const p = mount();
+  p.open();
+  p.press(p.q('[data-filter="review"]'));
+  p.openRow(HARBOR);
+  p.press(p.action("Always allow…"));
+  await flush();
+  await flush();
+  p.press(save(p));
+  await flush();
+  await flush();
+  p.back();
+  p.back();
+  expect(p.row(HARBOR)?.textContent).toContain("Check");
+  expect(p.q('[data-filter="review"]')?.getAttribute("aria-pressed")).toBe("true");
+  act(() =>
+    root.stores.safety.setState({
+      records: { ...records, decision: verdict("har_new", "req_rule") },
+      projection: projection({ unresolvedCount: 1 }),
+    }),
+  );
+  await flush();
+  expect(p.row(HARBOR)?.textContent ?? "", "REVEAL_ON_LATER_VERDICT").toContain("result unknown");
+  hostRuleStatus = (host: string) => (host === HARBOR ? savedStatus(["har_new"], "partial") : null);
+  const finish = delayRuleReads();
+  await focusPanel();
+  expect(statusHosts()).toContain(HARBOR);
+  hostRuleStatus = (host: string) =>
+    host === HARBOR ? savedStatus(["har_new"], "verdict_committed") : null;
+  await focusPanel();
+  expect(statusHosts()).toContain(HARBOR);
+  await finish();
+  expect(p.row(HARBOR)?.textContent).toContain("Undo");
+  expect(p.row(HARBOR)?.textContent).not.toContain("result incomplete");
+  p.press(p.q('[data-filter="review"]'));
+  await focusPanel();
+  expect(p.labels()).toEqual([SIGNALS]);
+  expect(statusHosts()).toEqual([SIGNALS]);
+});
+
+test("a full detail keeps the unsettled input visible alongside the requested mark", async () => {
+  const records = longPolicy(false, true, 101);
+  commitLost = true;
+  const p = mount();
+  act(() => control.openAt(["island_0"]));
+  p.press(p.action("Accept"));
+  await flush();
+  await flush();
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+  act(() =>
+    root.stores.safety.setState({
+      records: { ...records, decision: verdict("island_0") },
+      projection: projection({ unresolvedCount: 100 }),
+    }),
+  );
+  act(() => control.openAt(Array.from({ length: 100 }, (_, i) => `island_${i + 1}`)));
+  await flush();
+  expect(p.occurrences()).toHaveLength(100);
+  expect(document.activeElement === p.q("[data-occurrence][data-highlighted]")).toBe(true);
+  expect(p.occurrences(), "THE_UNSETTLED_INPUT_REMAINS_VISIBLE").toContain("unknown");
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+  p.press(p.action("Refresh"));
+  expect(p.occurrences().filter((state) => state === "review")).toHaveLength(100);
+  expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
+  await flush();
+});
+
+for (const trigger of ["reopen", "focus", "refresh"] as const) {
+  test(`resolving a lost save on ${trigger} reads only the original drawn page`, async () => {
+    const records = longPolicy(false, false, 25);
+    records.island_5 = fromHost("island_5", HARBOR, { observedAt: at + 5 });
+    harborRules({ records: { ...records }, projection: { unresolvedCount: 25 } });
+    hostRuleCommit = "lost";
+    const p = mount();
+    await openRule(p);
+    p.press(save(p));
+    await flush();
+    await flush();
+    records.decision = verdict("island_5", "req_rule");
+    const show = () =>
+      harborRules({ records: { ...records }, projection: { unresolvedCount: 24 } });
+    show();
+    p.back();
+    p.back();
+    p.openRow("island-24.example");
+    p.back();
+    await flush();
+    const drawn = p.labels();
+    expect(drawn).toHaveLength(20);
+    expect(p.row(HARBOR)?.textContent).toContain("result unknown");
+    hostRuleStatus = (name: string) =>
+      name === HARBOR ? savedStatus(["island_5"], "verdict_committed") : null;
+    requests = [];
+    if (trigger === "focus") await focusPanel();
+    else if (trigger === "reopen") {
+      act(() => control.close());
+      p.open();
+    } else {
+      act(() => root.stores.safety.getState().begin("refresh"));
+      show();
+    }
+    await flush();
+    await flush();
+    expect(p.labels()).not.toContain(HARBOR);
+    expect(statusHosts().sort(), "ONE_STATUS_SNAPSHOT").toEqual(drawn.sort());
+    expect(p.q("[data-check-rules]")?.textContent).toContain("5 more hosts");
+    const next = p.labels();
+    await focusPanel();
+    expect(statusHosts().sort()).toEqual(next.sort());
+    requests = [];
+    p.press(p.q("[data-policy-more]"));
+    await flush();
+    expect(p.row(HARBOR)?.textContent).toContain("Undo");
+    expect(statusHosts().sort()).toEqual(p.labels().sort());
+  });
+}
+
+for (const mode of ["together", "before", "last", "another mark", "back"] as const) {
+  test(`Accept on a marked input finishes navigation across a host change: ${mode}`, async () => {
+    const records = longPolicy(false, false, mode === "last" ? 1 : 25);
+    const id = mode === "last" ? "island_0" : "island_1";
+    const p = mount();
+    act(() => control.openAt([id]));
+    await flush();
+    p.press(p.action("Accept"));
+    await flush();
+    await flush();
+    expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
+    if (mode === "another mark") act(() => control.openAt(["island_12"]));
+    if (mode === "back") {
+      p.back();
+      p.openRow("island-24.example");
+    }
+    records[id] = occurrence(id, { source: "egress_connection", detailPruned: true });
+    if (mode === "before") {
+      evidence({ records: { ...records }, projection: { unresolvedCount: 25 } });
+      expect(p.detail()?.textContent).toContain("Network input");
+    }
+    evidence({
+      records: { ...records, decision: verdict(id) },
+      projection: { unresolvedCount: mode === "last" ? 0 : 24 },
+    });
+    await flush();
+    if (mode === "another mark" || mode === "back") {
+      expect(p.detail()?.textContent).toContain(
+        mode === "back" ? "island-24.example" : "island-12.example",
+      );
+      expect(
+        p.detail()?.contains(document.activeElement) ||
+          document.activeElement === p.q("[data-policy-back]"),
+      ).toBe(true);
+      return;
+    }
+    expect(!p.detail(), "CLOSE_THE_ACCEPTED_MARK_AFTER_REGROUPING").toBe(true);
+    const destination =
+      mode === "last" ? p.q("[data-policy-band] h2") : p.rowButton("island-0.example");
+    expect(!!destination && document.activeElement === destination).toBe(true);
+    expect(p.rows().length).toBeLessThanOrEqual(20);
+  });
+}
+
+for (const mode of ["generation", "owner", "return", "same", "pressed again", "batched"] as const) {
+  test(`a cold policy sheet binds a mark before its chunk loads: ${mode}`, async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const Sheet = eagerLazyChunk(async () => {
+      await held;
+      return { default: ChatPolicySheet };
+    });
+    const marked = (host: string) =>
+      fromHost("har_new", host, { entry: { kind: "tool", toolUseId: "tool_a" } });
+    harborRules({ records: { har_new: marked(HARBOR) }, projection: { unresolvedCount: 1 } });
+    const scene = render(<MarkScene step Sheet={Sheet} />);
+    const mark = () =>
+      scene.container.querySelector<HTMLButtonElement>("[data-safety-indicator] button")!;
+    const detail = () => scene.container.querySelector("[data-policy-detail]");
+    const highlighted = () => scene.container.querySelector("[data-occurrence][data-highlighted]");
+    const replace = (identity: typeof session, host: string) =>
+      root.stores.safety.setState({
+        identity,
+        status: "ready",
+        projection: projection({ session: identity, unresolvedCount: 1 }),
+        records: { har_new: marked(host) },
+      });
+    const identity =
+      mode === "owner"
+        ? { ...session, historyOwnerId: "penelope" }
+        : { ...session, historyGeneration: "2" };
+    if (mode === "batched")
+      act(() => {
+        mark().click();
+        replace(identity, SIGNALS);
+      });
+    else {
+      act(() => root.stores.safety.getState().begin("return"));
+      fireEvent.click(mark());
+      act(() => replace(mode === "same" ? session : identity, SIGNALS));
+    }
+    if (mode === "return") act(() => replace(session, HARBOR));
+    if (mode === "pressed again") fireEvent.click(mark());
+    expect(Sheet.isLoaded()).toBe(false);
+    expect(scene.container.querySelector("[data-policy-panel]")).toBeNull();
+    await act(async () => {
+      release();
+      await Sheet.preload();
+    });
+    await flush();
+    expect(!!scene.container.querySelector("[data-policy-panel]")).toBe(true);
+    if (mode !== "same" && mode !== "pressed again") {
+      expect(!detail(), "NO_MARK_INHERITED_DURING_LAZY_LOAD").toBe(true);
+      expect(scene.container.querySelector("[data-highlighted]")).toBeNull();
+      fireEvent.click(mark());
+      await flush();
+    }
+    expect(detail()?.textContent).toContain(mode === "return" ? HARBOR : SIGNALS);
+    expect(!!highlighted() && highlighted() === document.activeElement).toBe(true);
+  });
+}
+
+test("a submitted rule protects its inputs after Back and preserves recovery beside an independent commit", async () => {
+  const records = {
+    har_new: fromHost("har_new", HARBOR),
+    signals: fromHost("signals", SIGNALS),
+  };
+  harborRules({ records, projection: { unresolvedCount: 2 } });
+  hostRuleCommit = "lost";
+  let release!: () => void, finish!: () => void;
+  holdCommit = new Promise((resolve) => {
+    release = resolve;
+  });
+  const p = mount();
+  await openRule(p);
+  p.press(save(p));
+  await flush();
+  expect(requests.at(-1)?.path).toEndWith("/future/host/commit");
+  holdCommit = new Promise((resolve) => {
+    finish = resolve;
+  });
+  try {
+    p.back();
+    // Try the competing action if offered. Keep all later replies in flight.
+    if (p.enabled(p.action("Accept"))) p.press(p.action("Accept"));
+    await flush();
+    await flush();
+    const competing = requests.filter(({ path }) => path.endsWith("/commit"));
+    if (p.detail()) p.back();
+    p.openRow(SIGNALS);
+    expect(p.enabled(p.action("Accept")), "UNRELATED_ACTION_STILL_AVAILABLE").toBe(true);
+    p.press(p.action("Accept"));
+    await flush();
+    await flush();
+    expect(requests.at(-1)?.body).toMatchObject({ occurrenceIds: ["signals"] });
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records, decision: verdict("har_new", "req_rule") },
+        projection: projection({ unresolvedCount: 1 }),
+        revision: "9",
+      }),
+    );
+    release();
+    await flush();
+    await flush();
+    expect([competing.length, p.row(HARBOR)?.textContent], "ONE_SAVE_AND_VISIBLE_RECOVERY").toEqual(
+      [1, expect.stringContaining("result unknown")],
+    );
+    p.openRow(HARBOR);
+    expect(p.enabled(p.action("Refresh"))).toBe(true);
+    p.press(p.action("Refresh"));
+    p.back();
+    p.openRow(SIGNALS);
+    expect(p.occurrences()).toEqual(["accepting"]);
+    expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(2);
+  } finally {
+    release();
+    finish();
+    await flush();
+    await flush();
+  }
+});
+
+test("a submitted rule follows each input through reopen and regrouping in its own history", async () => {
+  harborRules();
+  let release!: () => void;
+  holdCommit = new Promise((resolve) => {
+    release = resolve;
+  });
+  const p = mount();
+  await openRule(p);
+  p.press(save(p));
+  await flush();
+  try {
+    p.open();
+    p.open();
+    p.openRow(HARBOR);
+    expect(p.enabled(p.action("Accept 2")), "NO_SECOND_HOST_DECISION").toBe(false);
+    expect(p.enabled(p.action("Always allow…"))).toBe(false);
+    expect(p.occurrences().filter((state) => state === "accepting")).toHaveLength(2);
+    p.back();
+    act(() =>
+      root.stores.safety.setState({
+        projection: projection({ unresolvedCount: 3 }),
+        records: {
+          har_old: occurrence("har_old", { source: "egress_connection", detailPruned: true }),
+          har_new: occurrence("har_new", { source: "egress_connection", detailPruned: true }),
+          fresh: fromHost("fresh", HARBOR),
+        },
+        revision: "9",
+      }),
+    );
+    p.openRow("Network input");
+    expect(p.occurrences()).toEqual(["accepting", "accepting"]);
+    expect(p.qa("[data-occurrence-accept]:not([disabled])")).toHaveLength(0);
+    p.back();
+    p.openRow(HARBOR);
+    expect(p.enabled(p.action("Accept")), "UNRELATED_INPUT_AT_ORIGINAL_HOST").toBe(true);
+    expect(p.enabled(p.action("Always allow…")), "ONE_PUBLICATION_PER_HOST").toBe(false);
+    p.back();
+    // A replacement history cancels the submitted operation. Its unknown
+    // result belongs to the original history, even with reused IDs.
+    const identity = { ...session, historyGeneration: "2" };
+    act(() =>
+      root.stores.safety.setState({ identity, projection: projection({ session: identity }) }),
+    );
+    p.openRow("Network input");
+    expect(p.qa("[data-occurrence-accept]:not([disabled])")).toHaveLength(2);
+    p.back();
+    p.openRow(HARBOR);
+    expect(p.enabled(p.action("Always allow…"))).toBe(true);
+    p.back();
+    act(() => root.stores.safety.setState({ identity: session, projection: projection() }));
+    p.openRow("Network input");
+  } finally {
+    release();
+    await flush();
+    await flush();
+  }
+  expect(p.occurrences()).toEqual(["unknown", "unknown"]);
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+});
+
+test("a submitted rule without inputs cannot be saved again or undone before its own reply", async () => {
+  harborRules({
+    records: { har_lost: fromHost("har_lost", HARBOR, { exposure: "interrupted_unknown" }) },
+    projection: { unresolvedCount: 1 },
+  });
+  hostRuleCommit = "rule_saved";
+  let release!: () => void;
+  holdCommit = new Promise((resolve) => {
+    release = resolve;
+  });
+  const p = mount();
+  await openRule(p);
+  p.press(save(p));
+  await flush();
+  try {
+    p.back();
+    expect(p.enabled(p.action("Always allow…")), "NO_DUPLICATE_PUBLICATION").toBe(false);
+    expect(p.enabled(p.action("New chat"))).toBe(true);
+    p.back();
+    hostRuleStatus = savedStatus([], "rule_saved");
+    await focusPanel();
+    expect(p.row(HARBOR)?.textContent, "NO_EARLY_UNDO").not.toContain("Undo");
+    p.openRow(HARBOR);
+    expect(p.action("Saving rule…")?.getAttribute("aria-disabled")).toBe("true");
+    p.back();
+  } finally {
+    release();
+    await flush();
+    await flush();
+  }
+  expect(p.row(HARBOR)?.textContent).toContain("Undo");
+});
+
+test("a submitted repository rule reserves only the named read and keeps its partial result", async () => {
+  repositoryRead(true, 2);
+  repositoryPartial = true;
+  let release!: () => void;
+  holdCommit = new Promise((resolve) => {
+    release = resolve;
+  });
+  const p = mount();
+  p.open();
+  p.openRow("Workspace read");
+  p.press(p.action("Always allow…"));
+  await flush();
+  await flush();
+  p.press(save(p));
+  await flush();
+  expect(requests.at(-1)?.path).toEndWith("/future/commit");
+  try {
+    p.back();
+    expect(p.occurrences(), "ONLY_REVIEWED_READ_PENDING").toEqual(["accepting", "review"]);
+    expect(p.qa("[data-occurrence-accept]:not([disabled])")).toHaveLength(0);
+    expect(p.enabled(p.action("Always allow…"))).toBe(false);
+    const { records } = root.stores.safety.getState();
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records, decision: verdict("occ_read", "req_repo") },
+        projection: projection({ unresolvedCount: 1 }),
+        revision: "9",
+      }),
+    );
+  } finally {
+    release();
+    await flush();
+    await flush();
+  }
+  expect(p.occurrences()).toEqual(["unknown", "review"]);
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+  p.press(p.action("Refresh"));
+  expect(p.qa("[data-occurrence-accept]:not([disabled])")).toHaveLength(1);
+});
+
+test("leaving a rule prepare before Save keeps ordinary Accept available", async () => {
+  harborRules();
+  let finish!: () => void;
+  holdPrepare = new Promise((resolve) => {
+    finish = resolve;
+  });
+  const p = mount();
+  try {
+    await openRule(p);
+    expect(save(p).textContent).toBe("Preparing…");
+    p.back();
+    expect(p.enabled(p.action("Accept 2")), "PREPARATION_IS_NOT_A_SAVE").toBe(true);
+    p.press(p.action("Accept 2"));
+    await flush();
+    await flush();
+    expect(requests.at(-1)?.path).toEndWith("/host/req_harbor/commit");
+  } finally {
+    finish();
+    await flush();
+    await flush();
+  }
+});
+
+/** A complete read of the same history, as the client begins and finishes it. */
+function reread(patch: Parameters<typeof harborRules>[0]) {
+  act(() => root.stores.safety.getState().begin("reread"));
+  harborRules(patch);
+}
+const reviewCommits = () => requests.filter(({ path }) => path.endsWith("/commit"));
+const removals = () =>
+  requests
+    .filter(({ path }) => path.endsWith("/trust-settings/prepare"))
+    .map(({ body }) => (body as { change: { ruleId: string } }).change.ruleId);
+/** The host's receipt of another save, for its own rule. */
+function otherRule(ruleId: string, ids: string[] = []) {
+  const status = savedStatus(ids, "verdict_committed"),
+    requestId = `req_${ruleId}`;
+  return { ...status, requestId, rule: { ...status.rule, requestId, ruleId } };
+}
+
+for (const mode of ["refresh", "reopen", "failed read", "read during the save"] as const) {
+  test(`a second save at the same host withdraws the earlier Undo until its own receipt is read: ${mode}`, async () => {
+    const before = { old: fromHost("old", HARBOR), decided: verdict("old", "req_rule_old") };
+    const records = { ...before, fresh: fromHost("fresh", HARBOR, { observedAt: at + 1 }) };
+    harborRules({ records: before, projection: { unresolvedCount: 0 } });
+    hostRuleStatus = otherRule("rule_old", ["old"]);
+    const p = mount();
+    p.open();
+    await flush();
+    expect(p.row(HARBOR)?.textContent).toContain("Undo");
+    harborRules({ records, projection: { unresolvedCount: 1 }, revision: "8" });
+    p.openRow(HARBOR);
+    p.press(p.action("Always allow…"));
+    await flush();
+    await flush();
+    let release!: () => void;
+    holdCommit = new Promise((resolve) => {
+      release = resolve;
+    });
+    p.press(save(p));
+    await flush();
+    // This read still finds the earlier rule: the save has not reached the host.
+    if (mode === "read during the save") await focusPanel();
+    const read = root.api.safetyHostFutureStatus;
+    const finish = delayRuleReads();
+    hostRuleStatus = savedStatus(["fresh"], "verdict_committed");
+    release();
+    await flush();
+    const settled = {
+      records: { ...records, second: verdict("fresh", "req_rule") },
+      projection: { unresolvedCount: 0 },
+      revision: "9",
+    };
+    if (mode === "reopen") act(() => control.close());
+    reread(settled);
+    if (mode === "reopen") p.open();
+    await flush();
+    // Press whatever the row still offers for the earlier rule.
+    const early = p.row(HARBOR)!.querySelector("button");
+    if (early?.textContent === "Undo") p.press(early);
+    await flush();
+    await flush();
+    expect(removals(), "NO_UNDO_OF_THE_EARLIER_RULE").toEqual([]);
+    expect(p.row(HARBOR)?.textContent).toContain("checking the rule");
+    if (mode === "failed read") {
+      root.api.safetyHostFutureStatus = async () => {
+        throw new TypeError("Network connection lost");
+      };
+      await focusPanel();
+      expect(p.row(HARBOR)?.textContent).toContain("Rule not confirmed");
+      root.api.safetyHostFutureStatus = read;
+      p.press(p.row(HARBOR)!.querySelector("button"));
+      await flush();
+    }
+    await finish();
+    expect(p.row(HARBOR)?.textContent, "ITS_OWN_RECEIPT").toContain("Undo");
+    p.press(p.row(HARBOR)!.querySelector("button"));
+    await flush();
+    await flush();
+    expect(removals(), "UNDO_THE_RULE_ON_THE_ROW").toEqual(["rule_harbor"]);
+    expect(p.row(HARBOR)?.textContent).toContain("Rule removed");
+  });
+}
+
+test("Undo during a status read removes the rule it named and then shows the newer one", async () => {
+  harborRules({
+    records: { old: fromHost("old", HARBOR), decided: verdict("old", "req_rule_old") },
+    projection: { unresolvedCount: 0 },
+  });
+  hostRuleStatus = otherRule("rule_old", ["old"]);
+  const p = mount();
+  p.open();
+  await flush();
+  // Another client saved a rule for this host. The read that says so is held.
+  hostRuleStatus = savedStatus([], "rule_saved");
+  const finish = delayRuleReads();
+  await focusPanel();
+  p.press(p.row(HARBOR)!.querySelector("button"));
+  await flush();
+  await flush();
+  await finish();
+  await flush();
+  expect(removals()).toEqual(["rule_old"]);
+  expect(p.row(HARBOR)?.textContent, "THE_NEWER_RULE_IS_STILL_ACTIVE").toContain("Undo");
+  p.press(p.row(HARBOR)!.querySelector("button"));
+  await flush();
+  await flush();
+  expect(removals()).toEqual(["rule_old", "rule_harbor"]);
+  expect(p.row(HARBOR)?.textContent).toContain("Rule removed");
+});
+
+/** 120 inputs of one turn whose source detail has expired, and six settled hosts. */
+function expiredInputs() {
+  const records: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 120; i++) {
+    const id = `old_${i}`;
+    records[id] = occurrence(id, {
+      source: "egress_connection",
+      detailPruned: true,
+      observedAt: at + i,
+    });
+    records[`v_${i}`] = verdict(id);
+  }
+  for (let i = 0; i < 6; i++) {
+    records[`isle_${i}`] = fromHost(`isle_${i}`, `isle-${i}.example`, { observedAt: at + 200 + i });
+    records[`isle_v_${i}`] = verdict(`isle_${i}`);
+  }
+  return records;
+}
+const inputReads = () =>
+  requests
+    .filter(({ path }) => path.endsWith("/safety/reviews/future/status"))
+    .map(({ body }) => (body as { occurrenceId: string }).occurrenceId);
+
+test("one focus reads each drawn expired input once while partial receipts arrive one by one", async () => {
+  harborRules({ records: expiredInputs(), projection: { unresolvedCount: 0 } });
+  const p = mount();
+  p.open();
+  await flush();
+  p.openRow("Network input");
+  await flush();
+  expect(p.occurrences()).toHaveLength(100);
+  expect(inputReads()).toHaveLength(100);
+  hostRuleStatus = (host: string) => {
+    const i = Number(/isle-(\d)/.exec(host)![1]);
+    return { ...savedStatus([`old_${i}`], "partial"), host };
+  };
+  const waiting: (() => void)[] = [];
+  const read = root.api.safetyHostFutureStatus;
+  root.api.safetyHostFutureStatus = async (...args) => {
+    const result = await read(...args);
+    await new Promise<void>((resolve) => waiting.push(resolve));
+    return result;
+  };
+  await focusPanel();
+  expect(waiting).toHaveLength(6);
+  for (const release of waiting) {
+    release();
+    await flush();
+    await flush();
+  }
+  root.api.safetyHostFutureStatus = read;
+  expect(p.detail()?.textContent).toContain("The rule was saved");
+  expect(p.occurrences()).toHaveLength(100);
+  expect(inputReads().length, "ONE_READ_PER_DRAWN_INPUT").toBe(100);
+  expect(new Set(inputReads()).size).toBe(100);
+  // More rows read only what they add. The next focus reads what is drawn.
+  requests = [];
+  p.press(p.q("[data-more-inputs]"));
+  await flush();
+  expect(inputReads().sort(), "ONLY_THE_ADDED_INPUTS").toEqual(
+    Array.from({ length: 20 }, (_, i) => `old_${i}`).sort(),
+  );
+  await focusPanel();
+  await flush();
+  expect(new Set(inputReads()).size).toBe(120);
+  expect(inputReads()).toHaveLength(120);
+});
+
+for (const mode of ["check", "focus", "other review pending"] as const) {
+  test(`a confirmed save holds its inputs until fresh evidence shows the decision: ${mode}`, async () => {
+    const records = {
+      har_new: fromHost("har_new", HARBOR),
+      signals: fromHost("signals", SIGNALS),
+    };
+    harborRules({ records, projection: { unresolvedCount: 2 } });
+    hostRuleCommit = "lost";
+    const p = mount();
+    await openRule(p);
+    p.press(save(p));
+    await flush();
+    await flush();
+    p.back();
+    p.back();
+    let finish = () => {};
+    if (mode === "other review pending") {
+      // Its own reply is lost too, so only this recovery reads the evidence.
+      commitLost = true;
+      holdCommit = new Promise((resolve) => {
+        finish = resolve;
+      });
+      p.openRow(SIGNALS);
+      p.press(p.action("Accept"));
+      await flush();
+      await flush();
+      p.back();
+    }
+    const tick = () => root.stores.safety.getState().refreshTick;
+    const start = tick();
+    hostRuleStatus = savedStatus(["har_new"], "verdict_committed");
+    // The host says the decision is recorded; its live verdict has not arrived.
+    if (mode === "check") p.press(p.row(HARBOR)!.querySelector("button"));
+    else
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+    await flush();
+    await flush();
+    if (mode === "other review pending") {
+      expect(tick(), "DO_NOT_CANCEL_ANOTHER_REVIEW").toBe(start);
+    } else expect(tick(), "REFRESH_AFTER_CONFIRMATION").toBe(start + 1);
+    p.openRow(HARBOR);
+    expect(p.enabled(p.action("Accept")), "NO_ACCEPT_AT_THE_OLD_REVISION").toBe(false);
+    expect(p.enabled(p.action("Always allow…"))).toBe(false);
+    p.back();
+    finish();
+    await flush();
+    await flush();
+    expect(tick(), "ONE_REFRESH").toBe(start + 1);
+    await focusPanel();
+    expect(tick(), "ONE_REFRESH").toBe(start + 1);
+    reread({
+      records: { ...records, decision: verdict("har_new", "req_rule") },
+      projection: { unresolvedCount: 1 },
+      revision: "8",
+    });
+    await flush();
+    await flush();
+    expect(p.row(HARBOR)?.textContent, "THE_RECEIPT_AFTER_THE_READ").toContain("Undo");
+    expect(rulePrepares()).toHaveLength(0);
+    expect(tick()).toBe(start + 1);
+  });
+}
+
+for (const mode of ["one input", "rule only", "a newer input"] as const) {
+  test(`Back once during a save keeps its lost result on the open detail: ${mode}`, async () => {
+    const blocked = mode === "rule only";
+    const records: Record<string, SafetyRecord> = {
+      har_new: fromHost("har_new", HARBOR, blocked ? { exposure: "interrupted_unknown" } : {}),
+    };
+    harborRules({ records, projection: { unresolvedCount: 1 } });
+    hostRuleCommit = "lost";
+    let release!: () => void;
+    holdCommit = new Promise((resolve) => {
+      release = resolve;
+    });
+    const p = mount();
+    await openRule(p);
+    p.press(save(p));
+    await flush();
+    p.back();
+    if (mode === "a newer input") {
+      records.later = fromHost("later", HARBOR, { observedAt: at + 5 });
+      act(() => root.stores.safety.setState({ records, projection: projection(), revision: "8" }));
+    }
+    release();
+    await flush();
+    await flush();
+    const accept = () =>
+      p.qa("[role=button], button").filter((b) => /^Accept( \d+)?$/.test(b.textContent ?? ""));
+    expect(
+      accept().filter((b) => p.enabled(b)),
+      "NO_COMPETING_ACCEPT",
+    ).toHaveLength(0);
+    expect(p.enabled(p.action("Always allow…")), "NO_COMPETING_RULE").toBe(false);
+    expect(p.detail()?.textContent).toContain("Couldn't confirm the rule was saved");
+    expect(p.enabled(p.action("Refresh")), "RECOVERY_IN_THE_DETAIL").toBe(true);
+    p.back();
+    expect(p.row(HARBOR)?.querySelector("button")?.textContent).toBe("Check");
+    if (blocked) return;
+    // The band opens the same detail without passing the row's Check.
+    p.press(p.q("[data-policy-action]"));
+    expect(
+      accept().filter((b) => p.enabled(b)),
+      "THE_BAND_IS_NO_BYPASS",
+    ).toHaveLength(0);
+    const finish = delayRuleReads();
+    p.press(p.action("Refresh"));
+    hostRuleStatus = null;
+    reread({ records, projection: { unresolvedCount: 1 }, revision: "8" });
+    await flush();
+    expect(
+      accept().filter((b) => p.enabled(b)),
+      "WAIT_FOR_THE_FIRST_OPERATION",
+    ).toHaveLength(0);
+    await finish();
+    expect(
+      accept().filter((b) => p.enabled(b)),
+      "ACCEPT_ON_CURRENT_EVIDENCE",
+    ).toHaveLength(1);
+    expect(reviewCommits()).toHaveLength(1);
+  });
+}
+
+test("changing filters, pages and marks keeps the hosts already checked in this pass", async () => {
+  longPolicy(true, false, 25);
+  hostRuleStatus = (host: string) =>
+    host === "island-0.example" ? { ...savedStatus([], "rule_saved"), host } : null;
+  const p = mount();
+  p.open();
+  await flush();
+  p.press(p.q("[data-check-rules]"));
+  await flush();
+  const complete = async (step: string, reads: number) => {
+    await flush();
+    expect(p.q("[data-rule-progress]")?.textContent ?? "", `${step}_KEEPS_CHECKED`).toBe("");
+    expect(p.q("[data-check-rules]"), `${step}_ASKS_NOTHING_AGAIN`).toBeNull();
+    expect(p.q('[data-filter="rules"]')?.getAttribute("aria-label")).toBe("1 rules");
+    expect(statusHosts().length, `${step}_READS_ONLY_ITS_PAGE`).toBe(reads);
+    requests = [];
+  };
+  requests = [];
+  p.press(p.q('[data-filter="rules"]'));
+  await complete("RULES", 1);
+  expect(p.labels()).toEqual(["island-0.example"]);
+  p.press(p.q('[data-filter="cleared"]'));
+  await complete("CLEARED", 20);
+  p.press(p.q("[data-policy-more]"));
+  await complete("SHOW_MORE", 25);
+  p.press(p.q('[data-filter="cleared"]'));
+  await complete("ALL", 20);
+  act(() => control.openAt(["island_1", "island_2"]));
+  await complete("MARK", 20);
+  // Focus is a new pass: only the drawn page counts as checked again.
+  await focusPanel();
+  expect(p.q("[data-check-rules]")?.textContent).toContain("5 more hosts");
+  p.press(p.q("[data-check-rules]"));
+  await flush();
+  // So is new evidence, even with a filter open.
+  p.press(p.q('[data-filter="rules"]'));
+  await flush();
+  longPolicy(true, false, 26);
+  await flush();
+  expect(p.q("[data-check-rules]")?.textContent, "NEW_EVIDENCE_IS_A_NEW_PASS").toContain("25 left");
+});
+
+test("one page of checked hosts stays complete when Rules draws fewer rows", async () => {
+  longPolicy(true, false, 5);
+  hostRuleStatus = (host: string) =>
+    host === "island-0.example" ? { ...savedStatus([], "rule_saved"), host } : null;
+  const p = mount();
+  p.open();
+  await flush();
+  expect(p.q("[data-rule-progress]")).toBeNull();
+  const finish = delayRuleReads();
+  p.press(p.q('[data-filter="rules"]'));
+  await flush();
+  // The drawn row is read again. The other four are not asked for.
+  expect(p.q("[data-rule-progress]")?.textContent).toContain("Checking hosts");
+  expect(p.q("[data-check-rules]"), "NOTHING_LEFT_TO_CHECK").toBeNull();
+  await finish();
+  expect(p.q("[data-rule-progress]")).toBeNull();
+});
+
+/** A partial save as the host reports it once its evidence reached `revision`. */
+const partialAt = (ids: string[], revision: string) => ({
+  ...savedStatus(ids, "partial"),
+  currentProjection: projection({ evidenceRevision: revision }),
+});
+
+test("an input accepted by a later request is not marked incomplete on any page load", async () => {
+  // The verdict is sequence 9, and the host still says partial at revision 9:
+  // another request accepted the input.
+  harborRules({
+    records: { har_new: fromHost("har_new", HARBOR), later: verdict("har_new", "req_later") },
+    projection: { unresolvedCount: 0, earliestUnresolvedId: null },
+  });
+  hostRuleStatus = partialAt(["har_new"], "9");
+  for (const load of ["FIRST", "SECOND"]) {
+    const p = mount();
+    p.open();
+    await flush();
+    expect(p.row(HARBOR)?.textContent, `${load}_LOAD_SHOWS_THE_ACCEPTED_INPUT`).not.toContain(
+      "result incomplete",
+    );
+    expect(p.row(HARBOR)?.querySelector("button")?.textContent).toBe("Undo");
+    expect(p.row(HARBOR)?.dataset.policyRow).toBe("cleared");
+    act(() => control.close());
+    p.view.unmount();
+  }
+  expect(reviewCommits()).toHaveLength(0);
+});
+
+test("a verdict newer than the partial status keeps the warning until a later read settles it", async () => {
+  harborRules({
+    records: { har_new: fromHost("har_new", HARBOR), decided: verdict("har_new", "req_any") },
+    projection: { unresolvedCount: 0, earliestUnresolvedId: null },
+  });
+  hostRuleStatus = partialAt(["har_new"], "8");
+  const p = mount();
+  p.open();
+  await flush();
+  // Sequence 9 can still be the save's own decision.
+  expect(p.row(HARBOR)?.textContent, "AMBIGUOUS_VERDICT_WARNS").toContain("result incomplete");
+  hostRuleStatus = partialAt(["har_new"], "9");
+  await focusPanel();
+  expect(p.row(HARBOR)?.textContent, "PROVEN_BY_A_LATER_READ").not.toContain("result incomplete");
+  expect(p.row(HARBOR)?.querySelector("button")?.textContent).toBe("Undo");
+  // A read that comes back with the older status cannot prove the reverse.
+  hostRuleStatus = partialAt(["har_new"], "8");
+  await focusPanel();
+  expect(p.row(HARBOR)?.textContent, "OLDER_STATUS_ADDS_NOTHING").not.toContain(
+    "result incomplete",
+  );
+});
+
+test("a partial save warns only for the inputs no other request accepted", async () => {
+  const records = {
+    har_new: fromHost("har_new", HARBOR),
+    har_old: fromHost("har_old", HARBOR),
+    later: verdict("har_new", "req_later"),
+  };
+  harborRules({ records, projection: { unresolvedCount: 1 } });
+  hostRuleStatus = partialAt(["har_new", "har_old"], "9");
+  const p = mount();
+  p.open();
+  await flush();
+  expect(p.row(HARBOR)?.textContent).toContain("result incomplete");
+  p.openRow(HARBOR);
+  expect(p.occurrences().sort(), "ONLY_THE_OPEN_INPUT").toEqual(["accepted", "unknown"]);
+  p.back();
+  // Its own late decision still completes the whole save.
+  hostRuleStatus = savedStatus(["har_new", "har_old"], "verdict_committed");
+  harborRules({
+    records: { ...records, own: { ...verdict("har_old", "req_rule"), sequence: "10" } },
+    projection: { unresolvedCount: 0, earliestUnresolvedId: null, evidenceRevision: "10" },
+  });
+  await focusPanel();
+  expect(p.row(HARBOR)?.textContent, "COMPLETED_BY_ITS_OWN_DECISION").toContain("Undo");
+});
+
+test("a partial save made here stays visible after a verdict arrives first, until Refresh", async () => {
+  harborRules({
+    records: { har_new: fromHost("har_new", HARBOR) },
+    projection: { unresolvedCount: 1 },
+  });
+  hostRuleCommit = "partial";
+  const p = mount();
+  await openRule(p);
+  hostRuleStatus = partialAt(["har_new"], "9");
+  act(() =>
+    root.stores.safety.setState({
+      records: { har_new: fromHost("har_new", HARBOR), live: verdict("har_new", "req_other") },
+      projection: projection({ unresolvedCount: 1 }),
+    }),
+  );
+  p.press(save(p));
+  await flush();
+  await flush();
+  p.back();
+  p.back();
+  await focusPanel();
+  expect(p.row(HARBOR)?.textContent, "THE_OWNERS_SAVE_KEEPS_ITS_RESULT").toContain(
+    "result incomplete",
+  );
+  p.openRow(HARBOR);
+  p.press(p.action("Refresh"));
+  p.back();
+  await focusPanel();
+  expect(p.row(HARBOR)?.textContent).toContain("Undo");
 });
