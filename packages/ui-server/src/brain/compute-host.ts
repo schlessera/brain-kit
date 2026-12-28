@@ -721,9 +721,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
           log("WARN", `compute Activity notification failed: ${String(error)}`);
         }
       }
-      const at = now();
-      await writes.call("settled", row.job_id, at);
-      row.settled_at = at;
+      row.settled_at = await writes.call("settled", row, now(), end.usage?.costUsd ?? null);
       return true;
     } catch (error) {
       log(

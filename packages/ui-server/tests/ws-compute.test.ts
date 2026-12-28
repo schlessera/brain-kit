@@ -601,6 +601,7 @@ for (const [step, on] of [
   ["end", "UPDATE OF outcome ON activity_spans"],
   ["rollup", "INSERT ON activity_run_rollups"],
   ["reservation", "UPDATE OF status ON compute_budget_reservations"],
+  ["host", "UPDATE OF settled_at ON compute_hosted_jobs"],
 ] as const)
   test(`owner abandonment waits for the ${step} write and retries without another decision`, async () => {
     const h = await longJobs(1, true);
@@ -616,7 +617,7 @@ for (const [step, on] of [
       await h.until(() => h.span(jobId)?.attrs["brain.compute.stuck"] === true, "stuck job");
       seedServingDb(h.app.db, (db) =>
         db.exec(
-          step === "reservation"
+          step === "reservation" || step === "host"
             ? `CREATE TRIGGER refuse_terminal BEFORE ${on} BEGIN SELECT RAISE(IGNORE); END`
             : `CREATE TRIGGER refuse_terminal BEFORE ${on} WHEN NEW.origin = 'compute' BEGIN SELECT RAISE(ABORT, 'Activity unavailable'); END`,
         ),
@@ -625,7 +626,10 @@ for (const [step, on] of [
         reason: "The ship has left the island",
       });
       expect(response.status).toBe(200);
-      expect(await response.json(), "ACTIVITY_PENDING_BEFORE_SETTLEMENT").toEqual({
+      expect(
+        await response.json(),
+        step === "host" ? "HOST_WRITE_PENDING" : "ACTIVITY_PENDING_BEFORE_SETTLEMENT",
+      ).toEqual({
         jobId,
         state: "abandoned",
         cleanup: "released",
@@ -633,8 +637,8 @@ for (const [step, on] of [
       });
       await host.drive();
       expect(row()).toEqual({ settled_at: null });
-      expect(h.span(jobId)?.outcome).toBeNull();
-      expect(rollup()).toBeNull();
+      expect(h.span(jobId)?.outcome).toBe(step === "host" ? "error" : null);
+      expect(rollup()).toEqual(step === "host" ? { outcome: "error", cost_usd: null } : null);
       expect(h.reservation(jobId)).toEqual({
         status: step === "reservation" ? "active" : "settled",
         actual_usd: null,

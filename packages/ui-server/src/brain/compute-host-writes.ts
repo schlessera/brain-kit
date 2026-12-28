@@ -1,9 +1,8 @@
 /**
  * The compute host's `compute_hosted_jobs` writes, on the shared FULL write
  * connection (#5262): the record of a job core admitted, the last state a
- * visit observed, and the one settlement. Each is the statement that ran on
- * the app connection before; without a writer they run inline, in the same
- * order.
+ * visit observed, and the one settlement. Without a writer they run inline,
+ * in the same order.
  */
 import type { Database } from "bun:sqlite";
 
@@ -54,17 +53,48 @@ export function setup(db: Database) {
       );
     },
     observed(jobId: string, key: string): void {
-      db.query("UPDATE compute_hosted_jobs SET observed = ? WHERE job_id = ?").run(key, jobId);
+      db.query(
+        "UPDATE compute_hosted_jobs SET observed = ? WHERE job_id = ? AND settled_at IS NULL",
+      ).run(key, jobId);
     },
-    /** Marks the job settled once; false when another path already did. */
-    settled(jobId: string, at: number): boolean {
-      return (
-        db
-          .query(
-            "UPDATE compute_hosted_jobs SET settled_at = ? WHERE job_id = ? AND settled_at IS NULL",
+    /** Return the durable stamp, including when another visit settled first. */
+    settled(row: ComputeJobRecord, at: number, actualUsd: number | null): number {
+      return db
+        .transaction(() => {
+          const { changes } = db
+            .query(
+              "UPDATE compute_hosted_jobs SET settled_at = ? WHERE job_id = ? AND settled_at IS NULL",
+            )
+            .run(at, row.job_id);
+          // Check the final state in the same transaction so a partial write
+          // cannot remove the only retry signal. The job id alone is not proof.
+          const saved = db
+            .query(`SELECT settled_at FROM compute_hosted_jobs
+          WHERE job_id = ? AND run_id = ? AND principal_id = ? AND session_id = ? AND turn_id = ?
+            AND tool_use_id IS ? AND instance = ? AND instance_config = ? AND created_at = ?`)
+            .get(
+              row.job_id,
+              row.run_id,
+              row.principal_id,
+              row.session_id,
+              row.turn_id,
+              row.tool_use_id,
+              row.instance,
+              row.instance_config,
+              row.created_at,
+            ) as { settled_at: number | null } | null;
+          const stamp = saved?.settled_at;
+          if (
+            stamp == null ||
+            !Number.isSafeInteger(stamp) ||
+            stamp < 0 ||
+            (changes && stamp !== at)
           )
-          .run(at, jobId).changes > 0
-      );
+            throw new Error("Missing or inconsistent hosted compute settlement");
+          requireSettledReservation(db, row.job_id, actualUsd);
+          return stamp;
+        })
+        .immediate();
     },
   };
 }

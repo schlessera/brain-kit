@@ -29,6 +29,17 @@ const fixture = (options: Parameters<typeof computeFixture>[0] = {}) => {
   return f;
 };
 
+function restart(f: Fixture) {
+  const second = computeFixture({
+    db: f.db,
+    dirs: { base: f.base, brain: f.brain, state: f.state },
+    vendor: { fake: f.fake, clock: f.vendorClock },
+    host: { driver: { initialDelayMs: 60_000 } },
+  });
+  fixtures.unshift(second);
+  return second;
+}
+
 const ok = <T extends ComputeToolResult>(result: T) => {
   if (!result.ok) throw new Error(`refused: ${JSON.stringify(result)}`);
   return result as Extract<T, { ok: true }> & {
@@ -1031,6 +1042,62 @@ describe("ledger settlement", () => {
     expect(f.store.runRollup!(`compute:${id}`)?.outcome).toBe("error");
   });
 
+  for (const [failure, write] of [
+    ["disappearing", "DELETE FROM compute_hosted_jobs WHERE job_id = NEW.job_id"],
+    ["mismatched", "UPDATE compute_hosted_jobs SET turn_id = 't-2' WHERE job_id = NEW.job_id"],
+    ["uncommitted", "UPDATE compute_hosted_jobs SET settled_at = NULL WHERE job_id = NEW.job_id"],
+    [
+      "inconsistent ledger",
+      "UPDATE compute_budget_reservations SET actual_usd = 0 WHERE job_id = NEW.job_id",
+    ],
+  ] as const)
+    test(`host settlement rolls back and recovers after restart (${failure})`, async () => {
+      const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
+      await f.begin("t-1");
+      f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+      const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+      f.db.exec(`CREATE TRIGGER damage_host AFTER UPDATE OF settled_at ON compute_hosted_jobs
+        WHEN NEW.settled_at IS NOT NULL BEGIN ${write}; END`);
+      expect(await f.host.abandon(id, async () => true), "DURABLE_HOST_SETTLEMENT").toMatchObject({
+        state: "abandoned",
+        cleanup: "released",
+        settled: false,
+      });
+      const before = f.store.getSpan(`compute:${id}`);
+      expect(before?.outcome).toBe("error");
+      const requests = f.fake.requests.length;
+      await f.host.drive();
+      expect(hostRow(f, id)).toBeNull();
+      expect(reservation(f, id)).toEqual({ status: "settled", actual_usd: null });
+      await f.host.close();
+      f.db.exec("DROP TRIGGER damage_host");
+      const second = restart(f);
+      await second.host.recover();
+      expect(hostRow(f, id)).toEqual(expect.any(Number));
+      expect(second.store.getSpan(`compute:${id}`)).toEqual(before);
+      expect(f.fake.requests.length).toBe(requests);
+    });
+
+  test("a concurrent host settlement preserves the original stamp and needs no retry", async () => {
+    const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
+    await f.begin("t-1");
+    f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+    const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+    f.db.exec(`CREATE TRIGGER concurrent_host BEFORE UPDATE OF settled_at ON compute_hosted_jobs
+      WHEN NEW.settled_at <> NEW.created_at BEGIN
+        UPDATE compute_hosted_jobs SET settled_at = NEW.created_at WHERE job_id = NEW.job_id;
+        SELECT RAISE(IGNORE);
+      END`);
+    expect(await f.host.abandon(id, async () => true), "CONCURRENT_HOST_SETTLED").toMatchObject({
+      settled: true,
+    });
+    const { created_at } = f.db
+      .query("SELECT created_at FROM compute_hosted_jobs WHERE job_id = ?")
+      .get(id) as { created_at: number };
+    expect(hostRow(f, id)).toBe(created_at);
+    expect(f.host.status().openJobs).toBe(0);
+  });
+
   test("a ledger settle that fails keeps the job open and is retried until it commits", async () => {
     let f!: Fixture;
     let failing = true;
@@ -1427,12 +1494,7 @@ test("recovery finishes a missing job's Activity after a failed rollup", async (
   expect(f.store.getSpan(runId)?.outcome).toBeNull();
   await f.host.close();
   f.db.exec("DROP TRIGGER refuse_rollup");
-  const restarted = computeFixture({
-    db: f.db,
-    dirs: { base: f.base, brain: f.brain, state: f.state },
-    vendor: { fake: f.fake, clock: f.vendorClock },
-  });
-  fixtures.unshift(restarted);
+  const restarted = restart(f);
   await restarted.host.recover();
   expect(restarted.host.status().openJobs).toBe(0);
   expect(restarted.store.getSpan(runId)?.outcome).toBe("error");
