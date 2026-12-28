@@ -250,6 +250,38 @@ test("a refused frame that names nothing takes the move back, and a later answer
   expect(store(root).notice, "the refused frame was another one").toBeNull();
 });
 
+test("the host's own reason replaces the guess, unless the reader asked again meanwhile", () => {
+  const { root, socket } = waiting();
+  const limited = () =>
+    socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many messages" });
+  const because = "The follow-up it was to run before has already started.";
+  move(root, oars, { before: winds.id });
+  limited();
+  refuse(socket, mine(socket, oars), "anchor_gone", because);
+  expect(store(root).notice?.text).toBe(`“${oars.text}” was not moved. ${because}`);
+  expect(said(root)).toBe(`“${oars.text}” was not moved. ${because}`);
+
+  // One of several, too.
+  move(root, oars, "first");
+  move(root, bag, "first");
+  limited();
+  const early = mine(socket, bag);
+  refuse(socket, early, "started", "The agent has started this follow-up.");
+  expect(store(root).notice?.text).toBe(
+    `“${bag.text}” was not moved. The agent has started this follow-up.`,
+  );
+  refuse(socket, early, "started", "It says so once.");
+  expect(store(root).notice?.text).not.toContain("once");
+
+  move(root, oars, "first");
+  limited();
+  const first = mine(socket, oars);
+  move(root, oars, "first");
+  refuse(socket, first, "anchor_gone", because);
+  expect(store(root).notice, "the new try has no answer yet").toBeNull();
+  expect(order(root)).toEqual([oars.id, winds.id, bag.id]);
+});
+
 test("of several moves it blames none, and the ones that are made after all do not hide it", () => {
   const { root, socket } = waiting();
   move(root, oars, "first");

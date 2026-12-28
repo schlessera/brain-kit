@@ -274,6 +274,8 @@ export function createFollowUpStore() {
      * frame may have been another one, so the host can still answer these.
      */
     let doubted: Record<string, Removal> = {};
+    /** The moves given up on the same way, until the reader asks for another. */
+    let doubtedMoves: FollowUpMove[] = [];
     const announce = (sessionId: string, text: string): FollowUpAnnouncement => ({
       sessionId,
       text,
@@ -604,14 +606,17 @@ export function createFollowUpStore() {
         const queue = inOrder(reported[sessionId] ?? [], asked);
         if (!deletable || removing[id] || !moves(queue, { id, to })) return null;
         const moveId = crypto.randomUUID();
+        doubtedMoves = [];
         putMoves(sessionId, [...asked, { id, moveId, to, label }], { notice: null });
         return moveId;
       },
 
       refuseMove(sessionId, moveId, reason) {
         const asked = get().moving[sessionId] ?? [];
-        const move = asked.find((entry) => entry.moveId === moveId);
+        const named = (entry: FollowUpMove) => entry.moveId === moveId;
+        const move = asked.find(named) ?? doubtedMoves.find(named);
         if (!move) return;
+        doubtedMoves = doubtedMoves.filter((entry) => entry !== move);
         putMoves(
           sessionId,
           asked.filter((entry) => entry !== move),
@@ -628,6 +633,7 @@ export function createFollowUpStore() {
             const announcement = announce(sessionId, text);
             putMoves(sessionId, [], { notice: { sessionId, text }, announcement });
           }
+          doubtedMoves = [...doubtedMoves, ...asked];
         }
       },
 
@@ -726,6 +732,7 @@ export function createFollowUpStore() {
         refreshing = new Set(Object.keys(get().pending));
         // Their answers went with the connection they were asked on.
         doubted = {};
+        doubtedMoves = [];
         set((state) => ({
           deletable,
           removing: Object.fromEntries(
@@ -749,6 +756,7 @@ export function createFollowUpStore() {
       reset() {
         refreshing.clear();
         doubted = {};
+        doubtedMoves = [];
         // An entry the host had reported was accepted, so its previews are the
         // entry's alone. One it never reported is still the composer's draft.
         const state = get();
