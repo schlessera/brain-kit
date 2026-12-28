@@ -63,6 +63,9 @@ function versionsIn(root: string, range: string): (string | null)[] {
     "log.showRoot=true",
     "-c",
     "log.follow=false",
+    // `-m` alone follows the owner's format, which can hide a merge's changes.
+    "-c",
+    "log.diffMerges=separate",
     "log",
     "--no-show-signature",
     "--format=",
