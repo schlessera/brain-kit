@@ -9,8 +9,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright";
-import type { PhotoSetPhotosResponse } from "@schlessera/brain-ui-sdk/protocol";
+import { DOWNSCALE_MAX_EDGE, type PhotoSetPhotosResponse } from "@schlessera/brain-ui-sdk/protocol";
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { until } from "../../../tests/helpers/until.js";
 import { makeFakeBackend, resultFrame } from "../../ui-server/tests/helpers/fake-backend.js";
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
@@ -167,6 +168,15 @@ const stored = (scene: Scene) =>
   scene.calls
     .filter((call) => /^PUT .*\/photos\/\d+$/.test(call))
     .map((call) => Number(call.split("/").at(-1)));
+/** Numbers of the photos the page read back from the host, from the call at `since` on. */
+const readBack = (scene: Scene, since = 0) => [
+  ...new Set(
+    scene.calls
+      .slice(since)
+      .filter((call) => /^GET .*\/photos\/\d+$/.test(call))
+      .map((call) => Number(call.split("/").at(-1))),
+  ),
+];
 /** What the host has of a set, from the host itself. */
 const onHost = async (page: Page, setId: string) =>
   (await (
@@ -236,6 +246,35 @@ describe.skipIf(!executablePath)("a message with photos", () => {
       expect(await item(page).count(), "the composer is empty again").toBe(0);
     });
   }, 120_000);
+
+  test("four photos reach the agent from what the host has, not from the page's small copies", async () => {
+    await withPhone(async ({ page }) => {
+      await openCamera(page);
+      await take(page, 1, 4);
+      await finish(page).click();
+      await page.waitForFunction(() => photosPage.set()?.state === "finished");
+      const { photos } = await onHost(page, (await set(page))!.fileId);
+      const { attachments } = await send(page, "Which jars are cracked?");
+      const sizes = await page.evaluate(
+        (images) =>
+          Promise.all(
+            images.map(async (data) => {
+              const blob = await (await fetch(`data:image/jpeg;base64,${data}`)).blob();
+              const { width, height } = await createImageBitmap(blob);
+              return { width, height };
+            }),
+          ),
+        attachments!.map(({ data }) => data),
+      );
+      // As any picture is sent: scaled down from the stored photo, which is far larger than a copy.
+      const scaled = photos.map(({ width, height }) => {
+        const scale = Math.min(1, DOWNSCALE_MAX_EDGE / Math.max(width, height));
+        return { width: Math.round(width * scale), height: Math.round(height * scale) };
+      });
+      expect(scaled[0]!.width).toBe(DOWNSCALE_MAX_EDGE);
+      expect(sizes).toEqual(scaled);
+    });
+  }, 60_000);
 
   test("Send waits for a photo that is still uploading, then goes out by itself with the text of that moment", async () => {
     await withPhone(async ({ page, hold, release }) => {
@@ -348,26 +387,63 @@ describe.skipIf(!executablePath)("taking photos", () => {
   }, 60_000);
 
   test("the shutter stops at the set's size limit, and every photo it took is stored", async () => {
-    await withPhone(async (scene) => {
-      const { page } = scene;
-      // The first photo's size is a guess of 1.5 MB, so no set is smaller than that.
-      await page.evaluate(() => photosPage.limit(1_500_000));
-      await openCamera(page);
-      let taken = 1;
-      await take(page, 1);
-      await line(page).getByText("1 photo · all stored").waitFor();
-      while (taken < 150 && (await shutter(page).getAttribute("aria-disabled")) !== "true")
-        await take(page, ++taken);
-      await screen(page)
-        .getByText("These photos have reached 150 MB, the most one set can hold.")
-        .first()
-        .waitFor();
-      await shutter(page).click({ force: true });
-      await line(page).getByText(`${taken} photos · all stored`).waitFor();
-      const { fileId, bytes } = (await set(page))!;
-      expect((await onHost(page, fileId)).photos.map((p) => p.number)).toEqual(upTo(taken));
-      expect(bytes).toBeLessThanOrEqual(1_500_000);
-    });
+    // Two stored photos and two reservations of 1.25 need 4.5 photos'
+    // worth of space. After measuring the third, one more needs only 4.25.
+    for (const [capacity, taken] of [
+      [4.375, 4],
+      [4.125, 3],
+    ] as const) {
+      await withPhone(async (scene) => {
+        const { page } = scene;
+        const size = await page.evaluate(() => photosPage.fixedPhotos());
+        const limit = Math.floor(size * capacity);
+        expect(limit).toBeGreaterThanOrEqual(1_500_000);
+        await page.evaluate((bytes) => photosPage.limit(bytes), limit);
+        await openCamera(page);
+        await take(page, 1);
+        await line(page).getByText("1 photo · all stored").waitFor();
+        await take(page, 2);
+        await line(page).getByText("2 photos · all stored").waitFor();
+        await take(page, 3);
+        const full = screen(page)
+          .getByText("These photos have reached 150 MB, the most one set can hold.")
+          .first();
+        await full.waitFor();
+        expect(await shutter(page).isDisabled(), "third photo still processing").toBe(true);
+        await page.evaluate(() => photosPage.releaseRead());
+        await line(page).getByText("3 photos · all stored").waitFor();
+        if (taken === 4) {
+          expect(await shutter(page).isEnabled(), "measurement freed space").toBe(true);
+          await take(page, 4);
+          await line(page).getByText("4 photos · all stored").waitFor();
+        }
+
+        await full.waitFor();
+        expect(await shutter(page).isDisabled(), "settled size limit").toBe(true);
+        await shutter(page).evaluate((button) =>
+          button.addEventListener("click", () => button.setAttribute("data-pressed", ""), {
+            once: true,
+          }),
+        );
+        await shutter(page).click({ force: true });
+        expect(
+          await shutter(page).getAttribute("data-pressed"),
+          "forced press reached the shutter",
+        ).toBe("");
+        // A press starts the camera synchronously. A stale "all stored" label
+        // or a host read could miss an extra photo still in the camera.
+        expect(
+          await page.evaluate(() => photosPage.exposures()),
+          "no extra exposure at the settled limit",
+        ).toBe(taken);
+        expect(stored(scene), "one upload per press, in order").toEqual(upTo(taken));
+        const { fileId, bytes } = (await set(page))!;
+        const { photos } = await onHost(page, fileId);
+        expect(photos.map((p) => p.number)).toEqual(upTo(taken));
+        expect(photos.reduce((sum, p) => sum + p.bytes, 0)).toBe(bytes);
+        expect(bytes).toBeLessThanOrEqual(limit);
+      });
+    }
   }, 120_000);
 
   test("across sixty photos the page holds full-size pictures only of those that are not stored", async () => {
@@ -394,8 +470,75 @@ describe.skipIf(!executablePath)("taking photos", () => {
       }
       await line(page).getByText("60 photos · all stored").waitFor();
       expect(await held()).toEqual({ urls: 0, pictures: 0 });
+      const copies = await page.evaluate(() => photosPage.heldCopies());
+      expect(copies, "a small copy of each").toHaveLength(60);
+      const { photos } = await onHost(page, (await set(page))!.fileId);
+      const half = Math.max(photos[0]!.width, photos[0]!.height) / 2;
+      expect([...new Set(copies)], "half as large as the stored photo").toEqual([half]);
     });
   }, 120_000);
+
+  test("Finish draws the overview of thirty photos without a download, and again after one more", async () => {
+    await withPhone(async (scene) => {
+      const { page } = scene;
+      await openCamera(page);
+      await take(page, 1, 30);
+      await line(page).getByText("30 photos · all stored").waitFor();
+      const before = scene.calls.length;
+      await finish(page).click();
+      await page.waitForFunction(() => photosPage.set()?.state === "finished");
+      const { fileId } = (await set(page))!;
+      expect((await onHost(page, fileId)).sheets.flatMap((s) => s.photos)).toEqual(upTo(30));
+
+      await page.getByRole("button", { name: /^Attach/ }).click();
+      await page.getByText("Add to your 30 photos").click();
+      await take(page, 31);
+      await finish(page).click();
+      // Until the new photo reopens the set on the host, it still reads as finished.
+      await page.waitForFunction(() => {
+        const set = photosPage.set();
+        return set?.state === "finished" && set.count === 31;
+      });
+      expect((await onHost(page, fileId)).sheets.flatMap((s) => s.photos)).toEqual(upTo(31));
+      expect(readBack(scene, before)).toEqual([]);
+    });
+  }, 120_000);
+
+  test.each<[string, (page: Page) => Promise<unknown>]>([
+    [
+      "removes the set",
+      async (page) => {
+        await item(page).getByRole("button", { name: "Remove 5 photos" }).click();
+        await item(page).getByRole("button", { name: "Remove", exact: true }).click();
+      },
+    ],
+    ["sends the message", (page) => send(page, "Which jar is this?")],
+    [
+      "is signed out elsewhere",
+      (page) => {
+        current.signedOut = true;
+        return page.evaluate(() => photosPage.call());
+      },
+    ],
+    ["ends the app", (page) => page.evaluate(() => photosPage.dispose())],
+  ])(
+    "no copy of a photo is held once the owner %s",
+    async (_way, leave) => {
+      await withPhone(async ({ page }) => {
+        await openCamera(page);
+        await take(page, 1, 5);
+        await finish(page).click();
+        await page.waitForFunction(() => photosPage.set()?.state === "finished");
+        expect(await page.evaluate(() => photosPage.heldCopies())).toHaveLength(5);
+        await leave(page);
+        let held = 5;
+        for (const end = performance.now() + watchdogMs(5_000); held && performance.now() < end;)
+          held = (await page.evaluate(() => photosPage.heldCopies())).length;
+        expect(held).toBe(0);
+      });
+    },
+    60_000,
+  );
 
   test("photos stay in the chat they were taken in when another one is opened", async () => {
     await withPhone(async ({ page, hold, release }) => {
@@ -475,7 +618,8 @@ describe.skipIf(!executablePath)("taking photos", () => {
 
 describe.skipIf(!executablePath)("after a reload", () => {
   test("twelve stored photos are an unfinished set that goes on at number 13 and can be finished", async () => {
-    await withPhone(async ({ page }) => {
+    await withPhone(async (scene) => {
+      const { page } = scene;
       await openCamera(page);
       await take(page, 1, 12);
       await line(page).getByText("12 photos · all stored").waitFor();
@@ -491,6 +635,12 @@ describe.skipIf(!executablePath)("after a reload", () => {
       await item(page).getByText("13 photos", { exact: true }).waitFor();
       await page.waitForFunction(() => photosPage.set()?.state === "finished");
       expect(await set(page)).toMatchObject({ count: 13, lastNumber: 13 });
+      const { sheets } = await onHost(page, (await set(page))!.fileId);
+      expect(sheets.flatMap((s) => s.photos)).toEqual(upTo(13));
+      expect(
+        readBack(scene).sort((a, b) => a - b),
+        "only what this page did not take",
+      ).toEqual(upTo(12));
     });
   }, 60_000);
 

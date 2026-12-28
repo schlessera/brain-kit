@@ -4,10 +4,10 @@ import { captureOf, photoSetOf } from "./draft-photos.js";
 import { takeLostPhotos } from "./local-work.js";
 import { createPhotoCamera } from "./photo-camera.js";
 import { createPhotoCapture, type PhotoCapture, type PhotoLink } from "./photo-capture.js";
-import { reducePhoto } from "./photo-reduce.js";
+import { PHOTO_PRESET, reducePhoto } from "./photo-reduce.js";
 import { createPhotoSetApi } from "./photo-set-api.js";
 import { photosUrl } from "./photo-set.js";
-import { finishPhotoSet } from "./photo-sheets.js";
+import { finishPhotoSet, SHEET_PHOTO_MAX_EDGE } from "./photo-sheets.js";
 
 /**
  * The capture of one draft's photos with the real camera, host and draft
@@ -67,9 +67,9 @@ export function captureFor(
     return createPhotoCapture({
       api: createPhotoSetApi(root.apiBase, root.request),
       camera: createPhotoCamera,
-      reduce: reducePhoto,
+      reduce: (source) => reducePhoto(source, PHOTO_PRESET, SHEET_PHOTO_MAX_EDGE),
       thumb: photoThumb,
-      finish: (setId, signal) => finishPhotoSet(root, setId, { signal }),
+      finish: (setId, copies, signal) => finishPhotoSet(root, setId, { copies, signal }),
       draft: {
         ...link,
         alone: (run) => draftGate(root)(entry.draftId, entry.sessionId, run),
