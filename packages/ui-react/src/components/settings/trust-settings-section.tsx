@@ -16,6 +16,7 @@ import {
   TrustRuleSchema,
   TrustedSourcesSchema,
 } from "@schlessera/brain-ui-sdk/schemas";
+import { focusFirst } from "../../lib/destination-start.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { ApiRequestError } from "../../lib/api-client.js";
 import {
@@ -26,6 +27,7 @@ import {
   type TrustRule,
   type TrustSettingsRead,
 } from "../../lib/trust-settings.js";
+import { settingsCacheScope } from "./settings-cache.js";
 import { AgentPolicyGroup } from "./agent-policy-group.js";
 
 type Draft = {
@@ -166,9 +168,57 @@ export function TrustSettingsSection({ active }: { active: boolean }) {
       repositories: null,
     }),
     editButtons = useRef<Map<string, HTMLElement>>(new Map());
+  // The list above Trust can be shown from cache and change height later.
+  // Follow the requested heading while it keeps focus, without changing how
+  // the list loads or moving focus back after the owner has moved on.
+  const target = useStore(root.stores.ui, (s) => s.settingsTarget);
+  const landing = useRef<{ top: number; scope: string } | null>(null);
+  useEffect(() => {
+    if (!active || target !== "trust") return;
+    const scope = settingsCacheScope(root);
+    const frame = requestAnimationFrame(() => {
+      if (
+        root.stores.ui.getState().settingsTarget !== "trust" ||
+        scope !== settingsCacheScope(root)
+      )
+        return;
+      const node = focusFirst([heading.current]);
+      if (!node) return;
+      landing.current = { top: node.offsetTop, scope };
+      root.stores.ui.setState({ settingsTarget: null });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [active, root, target]);
+  useLayoutEffect(() => {
+    const node = heading.current;
+    const last = landing.current;
+    if (!last) return;
+    if (
+      !active ||
+      !node ||
+      node !== document.activeElement ||
+      last.scope !== settingsCacheScope(root)
+    ) {
+      landing.current = null;
+      return;
+    }
+    if (node.offsetTop !== last.top) {
+      last.top = node.offsetTop;
+      node.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    }
+  });
   const focusEditor = useRef(draft?.focused ?? false),
     restoreFocus = useRef<{ target: RestoreTarget; waitForReload: boolean } | null>(null),
     focusReview = useRef(false);
+  useLayoutEffect(() => {
+    if (!active || target !== "trust") return;
+    // Explicit navigation supersedes a retained field, even if the draft
+    // renders after the heading request has been consumed or we remount.
+    focusEditor.current = false;
+    const { edit } = session.getState();
+    if (edit?.draft.focused)
+      session.setState({ edit: { ...edit, draft: { ...edit.draft, focused: false } } });
+  }, [active, session, target]);
   const current = useCallback(
     (token: number) =>
       token === generation.current &&

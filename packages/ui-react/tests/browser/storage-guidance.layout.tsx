@@ -474,6 +474,13 @@ test("Refreshing guidance and measurement preserves selection, review and focus 
 
 test("Browser-blocked push is labelled and the existing opt-in switch keeps its touch target", async () => {
   const permission = vi.spyOn(Notification, "permission", "get").mockReturnValue("default");
+  // Both browser APIs report one setting. Chromium's own query would keep
+  // answering "prompt" and correct the switch back to it (#6701).
+  const query = vi.spyOn(navigator.permissions, "query").mockImplementation(async ({ name }) => {
+    const answer = Notification.permission;
+    const state: PermissionState = answer === "default" ? "prompt" : answer;
+    return Object.assign(new EventTarget(), { name, state, onchange: null });
+  });
   await scene();
   await settled();
   await alerts();
@@ -508,6 +515,12 @@ test("Browser-blocked push is labelled and the existing opt-in switch keeps its 
   await expect.poll(() => host.querySelector("[data-storage-alerts]")).not.toBeNull();
   await alerts();
   await expect.poll(() => host.textContent).toContain("Blocked in browser settings");
+  expect(toggle.elements()).toHaveLength(0);
+  // The label must outlive the query's answer, not only precede it.
+  expect(query).toHaveBeenCalledTimes(2);
+  expect((await query.mock.results[1]!.value).state).toBe("denied");
+  await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  expect(host.textContent, "STORAGE_PUSH_BLOCKED_SETTLED").toContain("Blocked in browser settings");
   expect(toggle.elements()).toHaveLength(0);
 });
 test("A replaced root cannot publish its late operational response", async () => {
