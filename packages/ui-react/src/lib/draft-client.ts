@@ -1,3 +1,4 @@
+import { visibleTimeout } from "./visible-timeout.js";
 import {
   COMPOSER_FILES_CAPABILITY,
   type ChatImageAttachment,
@@ -183,7 +184,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   /** Drafts whose refused snapshot list is being read again: no save goes out meanwhile. */
   /** The edit each re-read belongs to: a newer edit is saved as itself, and ends the re-read. */
   const reconciling = new Map<string, number>();
-  const reconcileTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const reconcileTimers = new Map<string, () => void>();
   /** Idempotency keys per draft for the save in flight: a retry of the same body reuses it. */
   const saveKeys = new Map<string, { body: string; key: string }>();
   /**
@@ -276,6 +277,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   const key = () => crypto.randomUUID();
   const live = () => !disposed && drafts.getState().supported === true;
 
+  // A pending save can be the only copy of an edit outside memory. Let
+  // writes and their retries finish even if the user switches away.
   function schedule(draftId: string, delay = SAVE_DELAY_MS) {
     if (!live()) return;
     clearTimeout(timers.get(draftId));
@@ -960,7 +963,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       if (again && !disposed && drafts.getState().drafts[draftId]?.edit === edit) {
         reconcileTimers.set(
           draftId,
-          setTimeout(
+          visibleTimeout(
             () => {
               reconcileTimers.delete(draftId);
               if (reconciling.get(draftId) === edit) reconcile(draftId, edit, tries + 1);
@@ -1004,7 +1007,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
 
   function endReconcile(draftId: string) {
     reconciling.delete(draftId);
-    clearTimeout(reconcileTimers.get(draftId));
+    reconcileTimers.get(draftId)?.();
     reconcileTimers.delete(draftId);
   }
 
@@ -1242,7 +1245,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       bumpHost(orphan.draftId);
       orphanRetries.delete(orphan.draftId);
       if (result.ok || !transient(result.status)) deleting.delete(orphan.draftId);
-      // No answer: try again later, backing off as saves do. A conflict means
+      // An outstanding deletion must reach the host even if the tab hides,
+      // or the removed draft could reappear on another device. A conflict means
       // another device changed it since: it is theirs, and the next list shows it.
       if (!result.ok && transient(result.status)) {
         const timer = setTimeout(
@@ -1264,7 +1268,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   let refreshRetry: { timer: ReturnType<typeof setTimeout>; tries: number } | null = null;
   /** A list or a read that got no answer, or a transient refusal: ask again, backing off. */
   function retryRefresh() {
-    if (disposed) return;
+    if (disposed || !visible()) return;
     const tries = refreshRetry?.tries ?? 0;
     if (refreshRetry) clearTimeout(refreshRetry.timer);
     refreshRetry = {
@@ -1282,7 +1286,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
 
   /** The host's drafts, applied: newer versions restored or raised as conflicts. */
   async function refresh(): Promise<void> {
-    if (!live() || listing) return;
+    if (!live() || listing || !visible()) return;
     const active = watchLogin();
     listing = true;
     try {
@@ -1293,10 +1297,14 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       /* restoring never rejects; nothing to wait for */
     }
     if (!active()) return;
+    if (!visible()) {
+      listing = false;
+      return;
+    }
     const before = new Map(hostSeq);
     try {
       const result = await api.list();
-      if (!active()) return;
+      if (!active() || !visible()) return;
       if (!result.ok) {
         if (transient(result.status)) retryRefresh();
         return;
@@ -1349,7 +1357,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         // Only a replacement for the same chat needs to wait for the missing draft.
         if (full.ok && full.value.sessionId && absent.has(full.value.sessionId))
           await absent.get(full.value.sessionId);
-        if (!active()) return;
+        if (!active() || !visible()) return;
         // Something here changed what the host holds while the read was out
         // (a save, a delete, a send that consumed it): the read is stale.
         if (
@@ -1644,7 +1652,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     fullChecking = true;
     try {
       const listed = await api.list();
-      if (!active() || gated(full.sessionId) || drafts.getState().outgoingFull !== full) return;
+      if (!active() || !visible() || gated(full.sessionId)) return;
+      if (drafts.getState().outgoingFull !== full) return;
       if (!listed.ok) return;
       const ids = listed.value.drafts
         .filter(
@@ -1656,7 +1665,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       let count = 0;
       for (const id of ids) {
         const read = await api.get(id);
-        if (!active() || gated(full.sessionId) || drafts.getState().outgoingFull !== full) return;
+        if (!active() || !visible() || gated(full.sessionId)) return;
+        if (drafts.getState().outgoingFull !== full) return;
         // A draft gone since the list holds nothing; any other failure proves nothing.
         if (!read.ok) {
           if (retiredResponse(id, read, full.sessionId)) return;
@@ -1688,7 +1698,12 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     if (document.visibilityState === "visible") {
       void refresh();
       if (drafts.getState().outgoingFull) void recheckFull();
-    } else scheduleFullCheck();
+    } else {
+      // Foreground return starts one fresh list, superseding any read retry.
+      if (refreshRetry) clearTimeout(refreshRetry.timer);
+      refreshRetry = null;
+      scheduleFullCheck();
+    }
   };
   const onOnline = () => {
     void refresh();
@@ -1717,7 +1732,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     saveKeys.clear();
     unanswered.clear();
     refusals.clear();
-    for (const timer of reconcileTimers.values()) clearTimeout(timer);
+    for (const stop of reconcileTimers.values()) stop();
     reconcileTimers.clear();
     recoveries.clear();
     for (const timer of timers.values()) clearTimeout(timer);
@@ -1799,6 +1814,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     const key = await probeAccount();
     if (!active()) return;
     if (key === undefined) {
+      // Also while hidden: this login's saves and sends wait for the answer.
       verifyTimer = setTimeout(
         () => void verifyAccount(tries + 1),
         RETRY_MS[Math.min(tries, RETRY_MS.length - 1)],

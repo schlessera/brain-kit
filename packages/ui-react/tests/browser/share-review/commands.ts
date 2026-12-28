@@ -14,6 +14,10 @@ type Scenario =
   | "reload"
   | "auth"
   | "race"
+  | "idle-and-handover"
+  | "safety"
+  | "another-login"
+  | "same-person-again"
   | "unmount"
   | "shared-consumers"
   | "multiple-confirmed"
@@ -37,23 +41,56 @@ async function action<T>(page: Page, method: string): Promise<T> {
 async function ready(page: Page) {
   await page.waitForFunction(() => "shareProof" in window);
 }
-type Admission = { requested: number; settled: number };
+type Admission = { requested: number; settled: number; opens: number; lists: number };
 const admission = (page: Page) => action<Admission>(page, "admission");
-/**
- * Wait for this page's review admission to decide, instead of a fixed window.
- * Decided means a review was admitted, or at least one share-review lock
- * request was made after `since` and every request has settled: each attempt
- * ended without holding review (see `admission` in app.tsx).
- */
+// Wait for durable recovery (or failure), or for the native queue to
+// acknowledge this tab's request behind the live owner.
 async function decided(page: Page, since = 0) {
-  await page.waitForFunction((since) => {
+  await page.waitForFunction(async (since) => {
     const proof = (
       window as unknown as { shareProof: { queue(): string[]; admission(): Admission } }
     ).shareProof;
     const { requested, settled } = proof.admission();
-    return proof.queue().length > 0 || (requested > since && settled === requested);
+    return (
+      proof.queue().length > 0 ||
+      (requested > since &&
+        (settled === requested ||
+          (await navigator.locks.query()).pending?.some((lock) =>
+            lock.name?.startsWith("brain-ui:share-review:"),
+          )))
+    );
   }, since);
 }
+
+async function pendingReviews(page: Page, count: number) {
+  await page.waitForFunction(
+    async (expected) =>
+      (await navigator.locks.query()).pending?.filter((lock) =>
+        lock.name?.startsWith("brain-ui:share-review:"),
+      ).length === expected,
+    count,
+  );
+}
+
+async function scanned(page: Page, count: number) {
+  await page.waitForFunction(
+    (count) =>
+      (window as unknown as { shareProof: { admission(): Admission } }).shareProof.admission()
+        .lists >= count,
+    count,
+  );
+  assert.equal((await admission(page)).lists, count);
+}
+
+async function visibility(page: Page, hidden: boolean) {
+  await page.evaluate((hidden) => {
+    if (hidden)
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    else Reflect.deleteProperty(document, "visibilityState");
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+}
+
 async function queue(page: Page) {
   await page.waitForFunction(
     () =>
@@ -90,6 +127,8 @@ export const shareReview: BrowserCommand<[Scenario], string> = async (ctx, scena
   }).then((result) => result.outputFiles[0]!.text);
   const script = await bundle;
   let uploads = 0;
+  const signsInAgain = scenario === "another-login" || scenario === "same-person-again";
+  const probes: import("node:http").ServerResponse[] = [];
   const contents: string[] = [];
   const server = createServer((req, res) => {
     const url = new URL(req.url!, "http://localhost");
@@ -138,6 +177,10 @@ export const shareReview: BrowserCommand<[Scenario], string> = async (ctx, scena
       });
       return;
     }
+    if (signsInAgain && url.pathname === "/api/vpn-check") {
+      probes.push(res);
+      return;
+    }
     if (url.pathname.startsWith("/api")) {
       res.setHeader("content-type", "application/json");
       res.end("{}");
@@ -163,6 +206,84 @@ export const shareReview: BrowserCommand<[Scenario], string> = async (ctx, scena
   );
   try {
     const page = await context.newPage();
+    if (scenario === "idle-and-handover") {
+      const peer = await context.newPage();
+      await page.clock.install();
+      for (const tab of [page, peer]) {
+        await tab.goto(origin);
+        await ready(tab);
+        await scanned(tab, 2);
+      }
+      const baseline = await Promise.all([admission(page), admission(peer)]);
+      await page.clock.runFor(10_000);
+      assert.deepEqual(
+        await Promise.all([admission(page), admission(peer)]),
+        baseline,
+        "idle tabs do not open IndexedDB for ten seconds",
+      );
+      await page.goto(await action<string>(page, "stash"));
+      await ready(page);
+      await queue(page);
+      await pendingReviews(peer, 1);
+      await scanned(peer, 4);
+      await peer.clock.runFor(60_000);
+      await scanned(peer, 6);
+      assert.equal((await admission(peer)).requested, 1, "the safety pass skips a queued lock");
+      await action(peer, "unmount");
+      await pendingReviews(page, 0);
+      await action(peer, "remount");
+      await pendingReviews(peer, 1);
+      await page.close();
+      await queue(peer);
+      await original(peer);
+      assert.equal(uploads, 0);
+      assert.deepEqual(egress, []);
+      return "passed";
+    }
+    if (signsInAgain) {
+      await page.goto(origin);
+      await ready(page);
+      await scanned(page, 2);
+      for (const login of ["odysseus", "penelope"])
+        await page.evaluate(
+          (login) =>
+            (
+              window as unknown as { shareProof: { nameLogin(login: string): void } }
+            ).shareProof.nameLogin(login),
+          login,
+        );
+      // The page still names the earlier login's account when the share arrives.
+      await action(page, "stash");
+      await visibility(page, true);
+      await visibility(page, false);
+      await page.waitForFunction(async () =>
+        (await navigator.locks.query()).held?.some((lock) =>
+          lock.name?.startsWith("brain-ui:share-review:"),
+        ),
+      );
+      assert.equal(await action(page, "account"), "odysseus-ithaca");
+      // Reads of the same database: a claim begun with the lock is in by now.
+      for (let i = 0; i < 5; i++) await original(page);
+      assert.equal(await action(page, "owned"), 0, "NOT_THE_EARLIER_LOGINS_SHARE");
+      assert.equal(probes.length > 0, true, "the new login's account is asked for");
+      const next = scenario === "another-login" ? "odysseus-sparta" : "odysseus-ithaca";
+      // Another account reloads the page: it comes back as that account.
+      await page.evaluate((next) => history.replaceState(null, "", `/?account=${next}`), next);
+      const reloaded = scenario === "another-login" ? page.waitForEvent("load") : undefined;
+      for (const res of probes) {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ vpn: true, accountKey: next }));
+      }
+      await reloaded;
+      await ready(page);
+      // Well before the next minute's pass over the stash.
+      await queue(page);
+      assert.equal(await action(page, "owned"), 1, "kept under the account it arrived in");
+      await original(page);
+      assert.equal(uploads, 0);
+      assert.deepEqual(egress, []);
+      return "passed";
+    }
     await page.goto(origin);
     await ready(page);
     const landing = await action<string>(page, "stash");
@@ -318,6 +439,37 @@ export const shareReview: BrowserCommand<[Scenario], string> = async (ctx, scena
       await queue(page);
       await original(page);
       assert.equal(uploads, 0);
+    } else if (scenario === "safety") {
+      const peer = await context.newPage();
+      await peer.clock.install();
+      await peer.goto(origin + "/?loseQueue");
+      await ready(peer);
+      await decided(peer);
+      await scanned(peer, 2);
+      await visibility(peer, true);
+      await peer.clock.runFor(120_000);
+      assert.equal((await admission(peer)).lists, 2, "no hidden safety pass");
+      await visibility(peer, false);
+      await decided(peer, 1);
+      await scanned(peer, 4);
+      await page.close();
+      await action(peer, "abandon");
+      await peer.clock.runFor(59_000);
+      assert.equal((await admission(peer)).requested, 2, "no early retry");
+      await peer.clock.runFor(1000);
+      await queue(peer).catch(async (err) => {
+        throw new Error(
+          `queue: ${err} ${JSON.stringify(await admission(peer))} ${JSON.stringify(await action(peer, "status"))}`,
+        );
+      });
+      await scanned(peer, 6);
+      assert.equal(
+        (await admission(peer)).requested,
+        3,
+        "one safety pass recovers a dropped queue",
+      );
+      await original(peer);
+      assert.equal(uploads, 0);
     } else if (scenario === "unmount") {
       await action(page, "unmount");
       assert.deepEqual(
@@ -371,7 +523,8 @@ export const shareReview: BrowserCommand<[Scenario], string> = async (ctx, scena
       assert.deepEqual(await action(page, "inventory"), []);
       await peer.close();
     } else if (scenario === "multiple-confirmed") {
-      await action(page, "stash");
+      await page.goto(await action<string>(page, "stash"));
+      await ready(page);
       await page.waitForFunction(
         () =>
           (window as unknown as { shareProof: { queue(): string[] } }).shareProof.queue().length ===
@@ -409,13 +562,11 @@ export const shareReview: BrowserCommand<[Scenario], string> = async (ctx, scena
       const [first, second] = await Promise.all([context.newPage(), context.newPage()]);
       await Promise.all([first.goto(landing), second.goto(landing)]);
       await Promise.all([ready(first), ready(second)]);
-      // Wait for one tab to admit. The other's first attempt may have run while
-      // the closed owner still held the lock, so wait for one of its attempts
-      // that starts after the admission: that one meets the winner's lock.
+      // Once one tab admits the share, its peer can only be queued.
       const admitted = [first, second].map((tab) => queue(tab).then(() => tab));
       admitted.forEach((wait) => wait.catch(() => {}));
       const loser = (await Promise.race(admitted)) === first ? second : first;
-      await decided(loser, (await admission(loser)).requested);
+      await decided(loser);
       const counts = [
         (await action<string[]>(first, "queue")).length,
         (await action<string[]>(second, "queue")).length,

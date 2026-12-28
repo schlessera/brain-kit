@@ -787,7 +787,13 @@ export const phone = (run: Run) => (run.options.viewport?.width ?? 0) < 480;
 function waitingWorker() {
   const loads = Number(sessionStorage.getItem("odysseus-loads") ?? 0) + 1;
   sessionStorage.setItem("odysseus-loads", String(loads));
-  const worker = Object.assign(new EventTarget(), { state: "installing" });
+  let check: unknown;
+  const worker = Object.assign(new EventTarget(), {
+    state: "installing",
+    postMessage(message: unknown) {
+      check = message;
+    },
+  });
   const registration = Object.assign(new EventTarget(), { installing: worker });
   const container = Object.assign(new EventTarget(), {
     controller: {} as object | null,
@@ -795,8 +801,12 @@ function waitingWorker() {
     takeover() {
       worker.state = "installed";
       worker.dispatchEvent(new Event("statechange"));
+      // Exercise the reload guard even if control changes while busy, but
+      // only after observing the page's actual readiness request.
+      if (!check) throw new Error("Missing worker readiness request");
       container.controller = worker;
       container.dispatchEvent(new Event("controllerchange"));
+      return check;
     },
   });
   Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: container });

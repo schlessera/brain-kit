@@ -67,16 +67,27 @@ export async function rebindPushSubscriptionAfterLogin(
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
-  const subscription = await existingSubscription(signal);
-  if (!subscription) return;
+  await reassertPushSubscription(api, await existingSubscription(signal), signal);
+}
+
+/** Check the server key before binding an existing subscription. Callers
+ * decide whether to retry a server failure or display the browser's answer. */
+export async function reassertPushSubscription(
+  api: BrainApi,
+  subscription: PushSubscription | null,
+  signal?: AbortSignal,
+): Promise<"none" | "other-key" | "bound"> {
+  signal?.throwIfAborted();
+  if (!subscription) return "none";
   const label =
     typeof navigator.userAgent === "string" ? navigator.userAgent.slice(0, 100) : undefined;
   if (subscription.options.applicationServerKey) {
     const { publicKey } = await api.pushPublicKey();
     signal?.throwIfAborted();
-    if (!subscriptionMatchesKey(subscription, publicKey)) return;
+    if (!subscriptionMatchesKey(subscription, publicKey)) return "other-key";
   }
   await api.pushSubscribe(subscription.toJSON(), label, currentTimeZone() ?? "");
+  return "bound";
 }
 
 /**
@@ -141,7 +152,7 @@ export function createZoneRefresher(
   };
 }
 
-async function existingSubscription(
+export async function existingSubscription(
   signal?: AbortSignal,
   waitForWorker = true,
 ): Promise<PushSubscription | null> {
@@ -170,10 +181,11 @@ async function existingSubscription(
 export function subscriptionMatchesKey(subscription: PushSubscription, publicKey: string): boolean {
   const key = subscription.options.applicationServerKey;
   if (!key) return true;
+  const bytes = new Uint8Array(key);
+  if (typeof bytes.toBase64 === "function") {
+    return bytes.toBase64({ alphabet: "base64url", omitPadding: true }) === publicKey;
+  }
   return (
-    bytesToBase64(new Uint8Array(key))
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "") === publicKey
+    bytesToBase64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") === publicKey
   );
 }

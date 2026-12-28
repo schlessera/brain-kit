@@ -77,7 +77,7 @@ test("build selection shares Bun positional parsing without changing test argv",
     expect(testArgv(args)).toEqual(args);
     expect(runtimeBuildSelection(root, root, testPaths(testArgv(args)))).toEqual([]);
   }
-  expect(runtimeBuildSelection(root, root, ["share-draft-runtime"])).toEqual(["ui-sdk"]);
+  expect(runtimeBuildSelection(root, root, ["share-draft-runtime"])).toEqual(["ui-sdk", "ui-kit"]);
   expect(runtimeBuildSelection(root, root, ["haiku-model-runtime"])).toEqual(["ui-react"]);
 });
 

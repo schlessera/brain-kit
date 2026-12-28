@@ -1,3 +1,4 @@
+import { visibleTimeout } from "./visible-timeout.js";
 import type { RecordingTranscription } from "@schlessera/brain-ui-sdk/protocol";
 import { followDraftTarget } from "./draft-target.js";
 import type { BrainUiServices } from "../root.js";
@@ -203,7 +204,7 @@ export function createRecordingStore(options: RecordingStoreOptions): RecordingS
   // Whether the last sync left work only a later pass finishes (a status to
   // read, a tombstone to retry); unknown until one completes.
   let syncLeftWork = true;
-  let pacing: ReturnType<typeof setTimeout> | undefined;
+  let pacing: (() => void) | undefined;
   const listeners = new Set<() => void>();
   const events = new Set<(event: RecordingEvent) => void>();
   let running: Session | null = null;
@@ -1640,7 +1641,7 @@ export function createRecordingStore(options: RecordingStoreOptions): RecordingS
     },
     dispose() {
       disposed = true;
-      clearTimeout(pacing);
+      pacing?.();
       cancelledUploads.clear();
       unwatchSignOut();
       unwatchAccount();
@@ -1690,7 +1691,7 @@ export function createRecordingStore(options: RecordingStoreOptions): RecordingS
   // poll's pace here, with or without the tray (#4744).
   function keepPace() {
     if (disposed || !syncLeftWork || pacing !== undefined || !online()) return;
-    pacing = setTimeout(() => {
+    pacing = visibleTimeout(() => {
       pacing = undefined;
       if (!disposed && syncLeftWork) recoverTranscriptions();
     }, RECOVERY_PACE_MS);

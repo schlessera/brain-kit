@@ -2,6 +2,7 @@ import { createSafetyClient } from "../lib/safety-client.js";
 import type { BrainUiClient, WebSocketClose } from "@schlessera/brain-ui-sdk/client";
 import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiServices } from "../root.js";
+import { canPollVpn } from "../lib/vpn-check.js";
 import { REFUSAL_ATTEMPTS } from "../lib/connection-issue.js";
 import { createAnswerDelivery } from "../lib/answer-delivery/manager.js";
 import { createTrackerClient } from "../lib/tracker-client.js";
@@ -153,7 +154,18 @@ export function handleSocketClose(
     trackers.revoked();
     void root.authLock.expire(close.reason);
   }
-  if (!close.opened && root.stores.connection.getState().handshakeFailures >= REFUSAL_ATTEMPTS) {
+  const current = root.stores.connection.getState();
+  if (close.opened || current.handshakeFailures < REFUSAL_ATTEMPTS) return;
+  if (canPollVpn()) {
     root.recheckVpn?.();
+  } else if (
+    typeof navigator !== "undefined" &&
+    navigator.onLine === false &&
+    current.vpnStatus === "connected"
+  ) {
+    // Offline plus repeated failed handshakes is a lost connection, not
+    // evidence of server refusal. Keep the last authenticated account and
+    // never replace an authorization failure with a connectivity diagnosis.
+    current.setVpnStatus("unreachable");
   }
 }

@@ -235,6 +235,43 @@ describe("a message due when the socket comes back", () => {
     expect(socket.messages()).toMatchObject([{ text: WORDS, requestId: "r-sirens" }]);
   });
 
+  test("an unsaved draft of the same person is saved while the page is hidden", async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const tab = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    Object.defineProperty(globalThis, "document", { configurable: true, value: tab });
+    try {
+      const page = boot();
+      const first = FixtureSocket.last!;
+      first.open();
+      first.deliver(page.hello("odysseus"));
+      await settle();
+      const id = page.drafts().fresh;
+      first.close();
+      page.signInElsewhere("penelope");
+      page.drafts().edit(id, null, { text: WORDS });
+      tab.visibilityState = "hidden";
+      tab.dispatchEvent(new Event("visibilitychange"));
+      page.calls.length = 0;
+      const socket = await page.reconnect("odysseus-again");
+      socket.deliver(page.hello("odysseus-again"));
+      await until(
+        () => page.calls.some((c) => c.call === `PUT /api/drafts/${id}`),
+        "the save, with the page still hidden",
+      );
+      expect(page.calls.filter((c) => c.call === "GET /api/drafts")).toEqual([]);
+      tab.visibilityState = "visible";
+      tab.dispatchEvent(new Event("visibilitychange"));
+      await until(
+        () => page.calls.some((c) => c.call === "GET /api/drafts"),
+        "the list, once the page is shown",
+      );
+    } finally {
+      for (const r of roots.splice(0)) r.dispose();
+      if (descriptor) Object.defineProperty(globalThis, "document", descriptor);
+      else Reflect.deleteProperty(globalThis, "document");
+    }
+  });
+
   test("stays with its login when an account poll answers before the new socket does", async () => {
     const page = boot();
     const id = await dueAtReconnect(page);

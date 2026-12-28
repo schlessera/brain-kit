@@ -1,6 +1,7 @@
 import { bindStoredShare, pruneStoredShares } from "@schlessera/brain-ui-sdk/internal/client";
 import { getShareStore, type StoredShare } from "@schlessera/brain-ui-sdk/share-target";
 import { SHARE_STASH_TTL_MS } from "@schlessera/brain-ui-sdk/protocol";
+import type { watchShareChanges } from "./share-changes.js";
 import type { BrainUiRoot } from "../root.js";
 import { accountPartition, type PartitionHandle } from "./local-partitions.js";
 
@@ -12,6 +13,7 @@ export type ShareReviewSession = {
   account: string;
   consumers: number;
   controller: AbortController;
+  announce?: ReturnType<typeof watchShareChanges>;
   owners: Map<string, () => void>;
   waiting: StoredShare | null;
   pending: Set<string>;
@@ -76,14 +78,10 @@ export function holdShareReview(
         "This browser cannot safely recover shared content. The original is kept on this device.",
       ),
     );
-  return navigator.locks.request(
-    `brain-ui:share-review:${id}`,
-    { ifAvailable: true },
-    async (lock) => {
-      if (!lock || signal.aborted) return;
-      await run();
-    },
-  );
+  return navigator.locks.request(`brain-ui:share-review:${id}`, { signal }, async (lock) => {
+    if (!lock || signal.aborted) return;
+    await run();
+  });
 }
 
 export function shareReviewPartition(root: BrainUiRoot): PartitionHandle {
@@ -92,24 +90,47 @@ export function shareReviewPartition(root: BrainUiRoot): PartitionHandle {
   return root.partitions.openAccount();
 }
 
+/**
+ * Resolves once the host has said whose account this login is. Until then
+ * `accountKey` is the earlier login's, and a new share is not theirs.
+ */
+export function accountSettled(root: BrainUiRoot, signal: AbortSignal): Promise<void> {
+  const { drafts } = root.stores;
+  return new Promise((resolve) => {
+    const settle = () => {
+      if (drafts.getState().unverified && !signal.aborted) return;
+      unsubscribe();
+      signal.removeEventListener("abort", settle);
+      resolve();
+    };
+    const unsubscribe = drafts.subscribe(settle);
+    signal.addEventListener("abort", settle);
+    settle();
+  });
+}
+
 /** Copy/commit before removing the worker original; the journal fences crashes. */
 export async function recoverShareReview(
   root: BrainUiRoot,
   id: string,
-): Promise<ShareReview | undefined> {
+): Promise<(ShareReview & { claimed: boolean }) | undefined> {
   const partition = shareReviewPartition(root);
   const account = root.stores.connection.getState().accountKey!;
   const generation = root.partitions!.writerGeneration(accountPartition(account));
   const epoch = root.authLock.epoch();
   const key = `${SHARE_REVIEW_PREFIX}${id}`;
   let review = (await partition.get(key)) as ShareReview | undefined;
+  const claimed = !review;
   if (!review) {
-    if (root.stores.connection.getState().accountKey !== account) return;
+    const current = () =>
+      root.stores.connection.getState().accountKey === account &&
+      !root.stores.drafts.getState().unverified;
+    if (!current()) return;
     const record = await bindStoredShare(
       id,
       { account, generation },
       () =>
-        root.stores.connection.getState().accountKey === account &&
+        current() &&
         root.authLock.epoch() === epoch &&
         root.partitions!.writerGeneration(accountPartition(account)) === generation,
     );
@@ -123,13 +144,16 @@ export async function recoverShareReview(
     await partition.write([{ delete: key }]);
     return;
   }
-  return review;
+  return { ...review, claimed };
 }
 
 export async function shareReviewIds(root: BrainUiRoot): Promise<string[]> {
-  const rows = await shareReviewPartition(root).list(SHARE_REVIEW_PREFIX);
+  const partition = shareReviewPartition(root);
   await pruneStoredShares(getShareStore(), SHARE_STASH_TTL_MS);
+  // A transfer writes its review before deleting the stash. Read the stash
+  // first so a racing transfer cannot fall into a gap between the lists.
   const originals = await getShareStore().list();
+  const rows = await partition.list(SHARE_REVIEW_PREFIX);
   return [
     ...new Set([
       ...rows.map((row) => row.key.slice(SHARE_REVIEW_PREFIX.length)),

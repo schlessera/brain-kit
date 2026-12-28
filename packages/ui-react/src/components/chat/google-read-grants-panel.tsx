@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { GoogleReadGrant } from "@schlessera/brain-ui-kit";
 import { GOOGLE_READ_OPERATIONS } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { useBrainUiRoot, useRootStore } from "../../root-context.js";
+import { visibleTimeout } from "../../lib/visible-timeout.js";
 import { watchSignIn } from "../../lib/auth-lock.js";
 import { eagerLazyChunk } from "../../lib/lazy-chunk.js";
 import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
@@ -377,11 +378,10 @@ export const GoogleReadGrantsPanel = memo(function GoogleReadGrantsPanel() {
   useEffect(() => {
     if (!sessionId || lapse === null) return;
     const wait = lapse - Date.now();
-    const timer = setTimeout(
+    return visibleTimeout(
       () => refreshGoogleReadGrants(root, sessionId),
       Math.min(wait > 0 ? wait + 250 : LAPSED_RECHECK_MS, MAX_TIMER_MS),
     );
-    return () => clearTimeout(timer);
   }, [root, sessionId, lapse, view]);
 
   const rows = useMemo(() => {
