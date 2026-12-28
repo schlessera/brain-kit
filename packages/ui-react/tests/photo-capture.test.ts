@@ -1133,6 +1133,111 @@ describe("a set found in the draft", () => {
     },
   );
 
+  test("a finished set that is being opened again cannot be sent, not even without the photo it was opened for", async () => {
+    const s = scene({ host: createHost({ stored: 3, finished: true }), found: true });
+    await turn();
+    expect(s.state().send).toBe("ready");
+    const reopen = gate();
+    s.host.hold.set("reopen", reopen);
+    s.capture.open();
+    await s.press();
+    s.capture.remove(4);
+    s.capture.close();
+    expect(s.state()).toMatchObject({ count: 3, send: "waiting" });
+    reopen.open();
+    await turn();
+    expect(s.host.calls).toEqual(["list", "reopen", "finish"]);
+    expect(s.state()).toMatchObject({ count: 3, send: "ready" });
+  });
+
+  test("a set that left the page while it was opened again is not put back into the draft", async () => {
+    const s = scene({ host: createHost({ stored: 3, finished: true }), found: true });
+    await turn();
+    const heard = s.draft.answers.length;
+    const reopen = gate();
+    s.host.late.set("reopen", reopen);
+    s.capture.open();
+    await s.press();
+    s.capture.dispose();
+    reopen.open();
+    await turn();
+    expect(s.draft.answers.slice(heard)).toEqual([]);
+  });
+
+  test("a deletion ends with the set when its message was sent from another page", async () => {
+    const s = scene({ host: createHost({ stored: 3, finished: true }), found: true });
+    s.capture.open();
+    await turn();
+    s.host.out = "sent";
+    const reopen = gate();
+    s.host.late.set("reopen", reopen);
+    s.capture.remove(2);
+    await turn();
+    // A second one would stay out.
+    s.host.hold.set("reopen", gate());
+    reopen.open();
+    await turn();
+    expect(s.host.calls).toEqual(["list", "reopen"]);
+    expect(s.draft.gone).toEqual([SET_ID]);
+  });
+
+  test("a first photo that finds its new set finished by another device opens it again", async () => {
+    const s = scene();
+    const first = gate();
+    s.host.hold.set("PUT 1", first);
+    s.capture.open();
+    await s.press();
+    s.host.stored.set(1, { key: "other", takenAt: null });
+    s.host.lastNumber = 1;
+    s.host.finished = true;
+    const again = gate();
+    s.host.hold.set("PUT 1", again);
+    first.open();
+    await turn();
+    const { draftId } = s.draft.target;
+    expect(s.host.calls).toEqual([`create ${draftId} null`, "PUT 1", "reopen", "PUT 1", "list"]);
+    again.open();
+    s.capture.close();
+    await turn();
+    expect([...s.host.stored.keys()]).toEqual([1, 2]);
+    expect(s.state()).toMatchObject({ count: 2, send: "ready" });
+  });
+
+  test("a photo of another device is found where this page gave up a number, also when as many photos are left", async () => {
+    const s = scene({ host: createHost({ stored: 3 }), found: true });
+    await turn();
+    s.connect(false);
+    s.capture.open();
+    await s.press();
+    s.capture.remove(4);
+    s.host.drop(1);
+    s.host.stored.set(4, { key: "other", takenAt: null });
+    s.host.lastNumber = 4;
+    s.connect(true);
+    await s.press();
+    expect(s.state().photos.map((p) => p.number)).toEqual([2, 3, 4, 5]);
+    // Once: the next photo is not followed by a list.
+    await s.press();
+    expect(s.host.calls).toEqual(["list", "PUT 5", "list", "PUT 6"]);
+  });
+
+  test("a change of the next message's set is listed while a list of the sent one is still out", async () => {
+    const host = createHost({ stored: 1 });
+    host.hold.set("list", gate());
+    const s = scene({ host, found: true });
+    s.capture.open();
+    await turn();
+    host.hold.delete("list");
+    host.out = "sent";
+    await s.press();
+    expect(s.state().photos.map((p) => p.number)).toEqual([1]);
+    host.stored.set(2, { key: "other", takenAt: null });
+    host.lastNumber = 2;
+    s.capture.seen(host.file());
+    await turn();
+    expect(s.state().photos.map((p) => p.number)).toEqual([1, 2]);
+  });
+
   test("photos another device added and deleted are listed again, and an unchanged set is not", async () => {
     const host = createHost({ stored: 3 });
     const list = gate();

@@ -247,14 +247,16 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   /** A call that moves the draft's revision is out. */
   let moving = false;
   let deleting = false;
-  /** The photos the host has are being read. */
-  let listing = false;
+  /** The set whose photos are being read from the host. */
+  let listing: string | null = null;
   /** Goes up with each change of the set this page hears of: a list asked for before is asked for again. */
   let heard = 0;
   /** The host told of a change: once no call is out, the page compares how many photos there are. */
   let recount = false;
-  /** The host named a number this page never gave: another device added a photo. */
+  /** Another device added a photo, or may have: the host is past a number that was not a photo of this page. */
   let others = false;
+  /** The lowest number this page gave up without the host having it. */
+  let givenUp = Infinity;
   /** Another device used the numbers up to this one, and photos that are only here have some of them. */
   let taken = 0;
   /** The set's deleted numbers as the host last listed them. */
@@ -353,7 +355,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     const { full, photos: roomFor } = room();
     const latest = all.at(-1);
     const src = (p: Photo) => p.url ?? photoUrl(setId!, p.number);
-    const settled = status.state === "stored" && !photos.some((p) => p.deleted);
+    const settled = status.state === "stored" && !moving && !photos.some((p) => p.deleted);
     const failed = status.state === "not-uploaded" || status.state === "not-stored";
     return {
       set: bound ? setId! : undefined,
@@ -433,7 +435,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     }
     if (ended.signal.aborted) return;
     if (!reduced || photo.deleted) {
-      photos = photos.filter((p) => p !== photo);
+      drop(photo);
       if (!photo.deleted) spoiled.push({ number: photo.number, at: now() });
     } else {
       const { blob } = reduced;
@@ -505,7 +507,10 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     if (answer.space) space = answer.space.bytes;
     if (answer.draft) bound = true;
     const { state, count: held, lastNumber } = answer.file.photoSet!;
-    others ||= lastNumber >= next;
+    if (lastNumber >= Math.min(next, givenUp)) {
+      others = true;
+      givenUp = Infinity;
+    }
     next = Math.max(next, lastNumber + 1);
     // Two photos go out at once, and the older answer may come last. It is not older if another
     // device deleted photos: `recount` finds out.
@@ -522,6 +527,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     photo.blob = null;
   };
   const drop = (photo: Photo) => {
+    if (photo.step !== "stored") givenUp = Math.min(givenUp, photo.number);
     release(photo);
     photos = photos.filter((p) => p !== photo);
   };
@@ -589,7 +595,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       return "settled";
     }
     if (body.error === "PHOTO_SET_CLOSED" && body.reason === "finished") {
-      finished = true;
+      // Another device was first with a photo, or it could not be finished: the draft lists it.
+      finished = bound = true;
       return "settled";
     }
     if (body.error === "PHOTO_SET_FULL") photo.step = "set-full";
@@ -633,6 +640,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       while (!ended.signal.aborted && (unknown || !discarded)) {
         if (setId && bound) {
           const opened = await api.reopen(setId);
+          if (ended.signal.aborted) return;
           if (opened.ok) return answered(opened.value, "set", true);
           if (opened.status !== 0 && !passes(opened.status)) return lose(opened.body.reason);
           wait();
@@ -662,6 +670,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
 
   async function create(target: { draftId: string; sessionId: string | null }): Promise<boolean> {
     const made = await api.create(target.draftId, target.sessionId);
+    if (ended.signal.aborted) return false;
     if (made.ok) {
       // The host was not told yet that this set left the message.
       if (draft.removed(made.value.file.fileId)) {
@@ -673,7 +682,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       if (!made.value.draft) return true;
       // The draft has this set already, from another device or tab: its photos stay, and these join them.
       answered(made.value, "set");
-      void list();
+      relist();
       return false;
     }
     const { status } = made;
@@ -704,6 +713,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       return;
     }
     refuse("not-stored");
+    // The host deletes nothing of it any more either.
+    for (const photo of [...photos]) if (photo.deleted && !photo.busy) drop(photo);
     wanted = false;
     draft.gone(setId);
   }
@@ -721,10 +732,11 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     unlisted = null;
     lost = [];
     newest = { lastNumber: 0, held: 0 };
-    recount = others = false;
-    taken = 0;
     openedAt = 1;
     for (const photo of [...photos]) if (photo.deleted || photo.step === "stored") drop(photo);
+    recount = others = false;
+    givenUp = Infinity;
+    taken = 0;
     for (const photo of photos) {
       if (photo.blob) photo.step = "waiting";
       photo.refusals = 0;
@@ -804,9 +816,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         const here = photos.filter((p) => p.step === "stored").length;
         const differs = others || here !== newest.held;
         recount = others = false;
-        // Another device changed the set too, or the last answer was not the newest. A list that is
-        // out is asked for again anyway.
-        if (differs && !listing) relist();
+        // Another device changed the set too, or the last answer was not the newest.
+        if (differs) relist();
       }
     }
     const deletion = toDelete();
@@ -836,23 +847,21 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   /** The set changed elsewhere. */
   function relist() {
     heard++;
-    if (!listing) void list();
+    // One that is out for the photos' last set does not count: its answer is not used.
+    if (setId && listing !== setId) void list();
   }
 
   async function list() {
-    listing = true;
-    const of = setId;
-    while (!ended.signal.aborted) {
+    const of = setId!;
+    listing = of;
+    // The photos may have a new set by the time the host can be asked, or has answered.
+    const over = () => ended.signal.aborted || setId !== of;
+    for (;;) {
       await reached();
-      if (ended.signal.aborted) return;
+      if (over()) return;
       const since = heard;
-      const answer = await api.list(of!);
-      if (ended.signal.aborted) return;
-      // The photos have a new set since, and it lists only what this page put there.
-      if (setId !== of) {
-        listing = false;
-        return;
-      }
+      const answer = await api.list(of);
+      if (over()) return;
       if (answer.ok && since !== heard) continue;
       if (answer.ok) {
         const { photos: onHost, deleted } = answer.value;
@@ -877,7 +886,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
           ),
         ].sort((a, b) => a.number - b.number);
         unlisted = null;
-        listing = false;
+        listing = null;
         lost = lost.filter((n) => !named.has(n) && !deleted.includes(n));
         answered(answer.value, "set");
         // The list is what the host has. Asking again would not make a failed photo a stored one.
@@ -886,7 +895,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         return changed();
       }
       if (answer.status !== 0 && !passes(answer.status)) {
-        listing = false;
+        listing = null;
         lose();
         return changed();
       }
