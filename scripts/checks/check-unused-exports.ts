@@ -457,15 +457,6 @@ export const ALLOWLIST: AllowlistEntry[] = [
     reason: "test seam resetting the module-level heavy tool-renderer loader state between tests",
   },
 
-  // #5227 removes the unused Pi config-dir helper unmasked when #5161 deleted scripts/measure-real-provider-dispatch.ts.
-  {
-    file: "packages/ui-server/src/config/env.ts",
-    name: "resolvePiConfigDir",
-    kind: "test-only",
-    owner: "#5227",
-    reason: "no production caller; #5227 removes it",
-  },
-
   // Staged for the in-process schedule runner (#915), which wires them.
   {
     file: "packages/ui-server/src/schedules/admission.ts",
