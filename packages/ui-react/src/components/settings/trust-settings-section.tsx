@@ -1,3 +1,4 @@
+import { visibleInterval } from "../../lib/visible-interval.js";
 import { createStore, useStore, type StoreApi } from "zustand";
 import {
   useCallback,
@@ -339,7 +340,7 @@ export function TrustSettingsSection({ active }: { active: boolean }) {
     const refresh = () => {
       if (document.visibilityState === "visible") void load();
     };
-    const timer = setInterval(refresh, 30_000);
+    const stopTimer = visibleInterval(refresh, 30_000);
     window.addEventListener("focus", refresh);
     const stop = root.authLock.state.subscribe((state) => {
       if (state.phase !== "active") {
@@ -356,7 +357,7 @@ export function TrustSettingsSection({ active }: { active: boolean }) {
       generation.current++;
       lifetime.abort();
       restoreFocus.current = null;
-      clearInterval(timer);
+      stopTimer();
       window.removeEventListener("focus", refresh);
       stop();
       session.setState((state) => ({

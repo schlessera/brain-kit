@@ -30,3 +30,4 @@ export {
 } from "./google/GoogleTrainingWarningCard.js";
 export { googleNoteCardName, googleNoteSettledName } from "./google/GoogleNoteBodyCard.js";
 export { networkAllowKeyChoice } from "./decisions/NetworkApprovalCard.js";
+export { failureNotice, lostNote } from "./photos/photo-set.js";

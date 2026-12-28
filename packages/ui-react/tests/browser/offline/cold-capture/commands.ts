@@ -13,6 +13,12 @@ import type { Page } from "playwright";
 
 interface Cell {
   scenario:
+    | "update"
+    | "update-held"
+    | "update-tabs"
+    | "update-close"
+    | "update-late-hold"
+    | "update-uncontrolled"
     | "cold"
     | "reauth"
     | "unsupported"
@@ -28,7 +34,8 @@ interface Cell {
     | "initial-continue"
     | "request-full"
     | "discard-failure"
-    | "restore-race";
+    | "restore-race"
+    | "probe-body";
   width: number;
   theme: "dark" | "light";
   pointer: "fine" | "coarse";
@@ -51,8 +58,9 @@ function bundles() {
           logLevel: "silent",
         })
       ).outputFiles[0]!.text;
-    const [app, worker, css] = await Promise.all([
+    const [app, updates, worker, css] = await Promise.all([
       bundle("app.tsx"),
+      bundle("updates.tsx"),
       bundle("worker.ts"),
       readFile(resolve("../ui-react/dist/styles.css"), "utf8"),
     ]);
@@ -64,6 +72,7 @@ function bundles() {
           body: '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/styles.css"></head><body><div id="app"></div><script src="/app.js"></script></body></html>',
         },
       ],
+      ["/updates.js", { type: "text/javascript", body: updates }],
       ["/app.js", { type: "text/javascript", body: app }],
       ["/worker.js", { type: "text/javascript", body: worker }],
       ["/styles.css", { type: "text/css", body: css }],
@@ -114,6 +123,10 @@ async function noApiCaches(page: Page) {
 export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => {
   const files = await bundles();
   let online = true;
+  let version = 1;
+  /** How the host answers a probe: in full, or after its headers and part of its body. */
+  let probe: "whole" | "stalled" | "broken" | "truncated" | "anonymous" = "whole";
+  const updating = cell.scenario.startsWith("update");
   const server: Server = createServer((req, res) => {
     const path = new URL(req.url!, "http://localhost").pathname;
     if (!online && path === "/api/vpn-check") {
@@ -122,7 +135,11 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
     }
     if (path === "/api/vpn-check") {
       res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify({ accountKey: "odysseus-ithaca" }));
+      const cut = '{"vpn":true,"accountKey":"odys';
+      if (probe === "whole") res.end(JSON.stringify({ accountKey: "odysseus-ithaca" }));
+      else if (probe === "anonymous") res.end(JSON.stringify({ vpn: true }));
+      else if (probe === "truncated") res.end(cut);
+      else res.write(cut, () => probe === "broken" && res.destroy());
       return;
     }
     if (path === "/api/files/content") {
@@ -143,6 +160,23 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
         ),
       );
       return;
+    }
+    if (updating) {
+      if (path === "/service-worker.js") {
+        res.setHeader("Content-Type", "text/javascript");
+        res.end("self.voyage = " + (version === 1) + ";\n" + files.get("/worker.js")!.body);
+        return;
+      }
+      if (path === "/voyage-v1.js" && version === 1) {
+        res.setHeader("Content-Type", "text/javascript");
+        res.end('export default "Ithaca"');
+        return;
+      }
+      if (path === "/app.js") {
+        res.setHeader("Content-Type", "text/javascript");
+        res.end(files.get("/updates.js")!.body);
+        return;
+      }
     }
     const file = files.get(path === "/" ? "/index.html" : path);
     res.statusCode = file ? 200 : 404;
@@ -186,6 +220,144 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
         Object.defineProperty(window, "MediaRecorder", { value: undefined });
       });
     let page = await context.newPage();
+    if (updating) {
+      const open = async (tab: Page, silent = false) => {
+        await tab.addInitScript((silent) => {
+          navigator.serviceWorker.addEventListener("message", (event) => {
+            if (event.data?.type !== "CHECK_UPDATE") return;
+            sessionStorage.checked = "yes";
+            if (silent) event.stopImmediatePropagation();
+          });
+        }, silent);
+        await tab.goto(origin);
+        await tab.waitForFunction(() => !!navigator.serviceWorker.controller);
+        await tab.locator("textarea").waitFor();
+        await tab.evaluate(async () => {
+          const registration = await navigator.serviceWorker.ready;
+          registration.addEventListener("updatefound", () => (sessionStorage.found = "yes"));
+          navigator.serviceWorker.addEventListener("controllerchange", () => {
+            sessionStorage.changes = String(Number(sessionStorage.changes ?? 0) + 1);
+          });
+        });
+      };
+      await open(page);
+      const closing = cell.scenario === "update-close";
+      const late = cell.scenario === "update-late-hold";
+      const uncontrolled = cell.scenario === "update-uncontrolled";
+      const other =
+        cell.scenario === "update-tabs" || closing || late || uncontrolled
+          ? await context.newPage()
+          : undefined;
+      if (other && late)
+        // Hold this tab's confirmation until the first tab, which has already
+        // confirmed, opens busy work. A tenth of a second later is well inside
+        // the worker's two-second wait, so only that work can stop the update.
+        await other.addInitScript(() => {
+          const voyage = new BroadcastChannel("voyage");
+          navigator.serviceWorker.addEventListener("message", (event) => {
+            if (event.data?.type !== "CHECK_UPDATE" || !event.data.confirm) return;
+            if (sessionStorage.released) return;
+            event.stopImmediatePropagation();
+            const port = event.ports[0]!;
+            voyage.onmessage = () => {
+              sessionStorage.released = "yes";
+              setTimeout(() => port.postMessage({ type: "SKIP_WAITING" }), 100);
+            };
+            voyage.postMessage("asked");
+          });
+        });
+      if (other) await open(other, closing);
+      if (late)
+        await page.evaluate(() => {
+          const voyage = new BroadcastChannel("voyage");
+          let confirmed = false;
+          let asked = false;
+          const begin = () => {
+            if (!confirmed || !asked || sessionStorage.working) return;
+            sessionStorage.working = "yes";
+            const scope = globalThis as unknown as { beginWork(): () => void; endWork(): void };
+            scope.endWork = scope.beginWork();
+            voyage.postMessage("working");
+          };
+          voyage.onmessage = () => {
+            asked = true;
+            begin();
+          };
+          // The guard's own listener was added first, so it has voted by now.
+          navigator.serviceWorker.addEventListener("message", (event) => {
+            if (event.data?.type !== "CHECK_UPDATE" || !event.data.confirm) return;
+            confirmed = true;
+            begin();
+          });
+        });
+      if (other && uncontrolled) {
+        const session = await context.newCDPSession(other);
+        await Promise.all([
+          other.waitForEvent("load"),
+          session.send("Page.reload", { ignoreCache: true }),
+        ]);
+        await other.locator("textarea").waitFor();
+        assert.equal(
+          await other.evaluate(() => navigator.serviceWorker.controller),
+          null,
+          "a forced reload leaves the tab uncontrolled",
+        );
+        await other.evaluate(() => {
+          sessionStorage.loads = "1";
+          navigator.serviceWorker.addEventListener("controllerchange", () => {
+            sessionStorage.changes = String(Number(sessionStorage.changes ?? 0) + 1);
+          });
+        });
+      }
+      const held = late ? page : (other ?? page);
+      if (cell.scenario !== "update" && !closing && !late)
+        await held.locator("textarea").fill("Ithaca");
+      version++;
+      await page.evaluate(() => {
+        const now = Date.now();
+        Date.now = () => now + 30 * 60_000;
+        window.dispatchEvent(new Event("online"));
+      });
+      await page
+        .waitForFunction(() => sessionStorage.found === "yes")
+        .catch(() => assert.fail("online did not trigger updatefound"));
+      if (cell.scenario !== "update") {
+        if (late) {
+          await other!.waitForFunction(() => sessionStorage.released);
+          await other!.waitForTimeout(500);
+        }
+        await held.waitForFunction(() => sessionStorage.checked || sessionStorage.changes);
+        assert.equal(
+          await held.evaluate(async () => (await navigator.serviceWorker.ready).waiting?.state),
+          "installed",
+          "a busy or silent tab must keep v2 waiting",
+        );
+        // An uncontrolled tab reads no worker cache, so its neighbour is asked.
+        assert.equal(
+          await (uncontrolled ? page : held).evaluate(
+            async (path) => (await import(/* @vite-ignore */ path)).default,
+            "/voyage-v1.js",
+          ),
+          "Ithaca",
+        );
+        if (closing) await held.close();
+        else if (late)
+          await held.evaluate(() => (globalThis as unknown as { endWork(): void }).endWork());
+        else await held.locator("textarea").fill("");
+      }
+      for (const tab of context.pages()) {
+        await tab.waitForFunction(() => Number(sessionStorage.loads) >= 2, undefined, {
+          timeout: 15000,
+        });
+        await tab.locator("textarea").waitFor();
+        assert.deepEqual(await tab.evaluate(() => [sessionStorage.changes, sessionStorage.loads]), [
+          "1",
+          "2",
+        ]);
+      }
+      assert.deepEqual(egress, []);
+      return "online update passed";
+    }
     if (cell.scenario === "uncached") {
       await context.setOffline(true);
       await page.goto(origin).catch(() => {});
@@ -224,6 +396,38 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
       image.complete && image.width === 1,
       "a real authenticated API image decoded through the controlled worker",
     );
+    if (cell.scenario === "probe-body") {
+      const connection = () => action(page, "connection");
+      const known = "odysseus-ithaca";
+      assert.deepEqual(await connection(), ["connected", known]);
+      const recheck = async (next: typeof probe, status: string, key: string | null) => {
+        probe = next;
+        // An explicit retry: the browser may report no network here, which only
+        // pauses automatic checks.
+        await action(page, "recheck");
+        await page
+          .waitForFunction(
+            ([status, key]) =>
+              JSON.stringify(
+                (
+                  globalThis as unknown as { __offlineScene: { connection(): unknown } }
+                ).__offlineScene.connection(),
+              ) === JSON.stringify([status, key]),
+            [status, key] as const,
+            { timeout: 15_000 },
+          )
+          .catch(async () =>
+            assert.fail(`${next} probe: expected ${status}, got ${await connection()}`),
+          );
+      };
+      // The stalled answer runs into the app's own five-second native deadline.
+      for (const failure of ["stalled", "broken", "truncated"] as const) {
+        await recheck(failure, "unreachable", known);
+        await recheck("whole", "connected", known);
+      }
+      await recheck("anonymous", "connected", null);
+      return "incomplete probe bodies passed";
+    }
     await noApiCaches(page);
     assert(
       apiRequests.includes("/api/sessions") && apiRequests.includes("/api/files/content"),
