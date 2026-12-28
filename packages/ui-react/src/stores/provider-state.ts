@@ -1,4 +1,4 @@
-import type { StoreEnvironment } from "./store-environment.js";
+import { readPreference, writePreference, type StoreEnvironment } from "./store-environment.js";
 import { createStore } from "zustand/vanilla";
 import type { ProviderInfo, UnavailableProfileInfo } from "@schlessera/brain-ui-sdk/protocol";
 import type { BackendInfo } from "../lib/api-client.js";
@@ -32,9 +32,7 @@ export function createProviderStore(env: StoreEnvironment) {
   const PROVIDER_ID_KEY = env.storageKey("brain-ui:provider-id");
 
   function readSelectedId(): string {
-    const storage = env.storage();
-    if (!storage) return "";
-    return env.storage()?.getItem(PROVIDER_ID_KEY) ?? "";
+    return readPreference(env, PROVIDER_ID_KEY) ?? "";
   }
 
   return createStore<ProviderState>((set, get) => ({
@@ -58,9 +56,7 @@ export function createProviderStore(env: StoreEnvironment) {
           const selectedId = stillValid && s.selectedId ? s.selectedId : (providers[0]?.id ?? "");
           // Persist the fallback too — otherwise the stale id sits in
           // localStorage and has to be re-resolved on every boot.
-          if (selectedId !== s.selectedId && env.storage() !== null) {
-            env.storage()?.setItem(PROVIDER_ID_KEY, selectedId);
-          }
+          if (selectedId !== s.selectedId) writePreference(env, PROVIDER_ID_KEY, selectedId);
           return {
             available: providers,
             unavailable: unavailable ?? [],
@@ -77,9 +73,7 @@ export function createProviderStore(env: StoreEnvironment) {
     },
 
     setSelected: (id) => {
-      if (env.storage() !== null) {
-        env.storage()?.setItem(PROVIDER_ID_KEY, id);
-      }
+      writePreference(env, PROVIDER_ID_KEY, id);
       set({ selectedId: id });
     },
 

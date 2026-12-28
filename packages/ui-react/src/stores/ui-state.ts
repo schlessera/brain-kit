@@ -1,5 +1,5 @@
 import { createStore } from "zustand/vanilla";
-import type { StoreEnvironment } from "./store-environment.js";
+import { readPreference, writePreference, type StoreEnvironment } from "./store-environment.js";
 
 /**
  * The design's three-way theme toggle (system / paper / dark). `system` is
@@ -218,9 +218,9 @@ function isShown(s: UIState, destination: Destination): boolean {
 
 export function createUIStore(env?: Pick<StoreEnvironment, "storage" | "storageKey">) {
   const themeKey = env?.storageKey(THEME_KEY) ?? THEME_KEY;
-  const stored = env?.storage()?.getItem(themeKey);
+  const stored = readPreference(env, themeKey);
   const singleKeyKey = env?.storageKey(SINGLE_KEY_KEY) ?? SINGLE_KEY_KEY;
-  const storedSingleKey = env?.storage()?.getItem(singleKeyKey);
+  const storedSingleKey = readPreference(env, singleKeyKey);
   let navigationGuard: ((leave: () => void) => void) | null = null;
   const leaveSettings = (change: () => void) =>
     navigationGuard ? navigationGuard(change) : change();
@@ -241,12 +241,12 @@ export function createUIStore(env?: Pick<StoreEnvironment, "storage" | "storageK
     },
     theme: isThemePreference(stored) ? stored : "dark",
     setTheme: (theme) => {
-      env?.storage()?.setItem(themeKey, theme);
+      writePreference(env, themeKey, theme);
       set({ theme });
     },
     singleKeyShortcuts: storedSingleKey !== "off",
     setSingleKeyShortcuts: (on) => {
-      env?.storage()?.setItem(singleKeyKey, on ? "on" : "off");
+      writePreference(env, singleKeyKey, on ? "on" : "off");
       set({ singleKeyShortcuts: on });
     },
     subagentStack: [],

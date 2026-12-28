@@ -6,7 +6,7 @@ import {
   type FileResolveResponse,
   type WikilinkMapResponse,
 } from "@schlessera/brain-ui-sdk/protocol";
-import type { StoreEnvironment } from "./store-environment.js";
+import { readPreference, writePreference, type StoreEnvironment } from "./store-environment.js";
 import { fileHasRenderer, type FileRendererDeclarations } from "../lib/file-renderers.js";
 import { ApiRequestError, requestJson } from "../lib/api-client.js";
 
@@ -147,9 +147,7 @@ export function createFileStore(
   const FRONTMATTER_COLLAPSED_KEY = env.storageKey("brain-ui:frontmatter-collapsed");
 
   function readFrontmatterCollapsed(): boolean {
-    const storage = env.storage();
-    if (!storage) return false;
-    return env.storage()?.getItem(FRONTMATTER_COLLAPSED_KEY) === "1";
+    return readPreference(env, FRONTMATTER_COLLAPSED_KEY) === "1";
   }
 
   async function fetchTree(path: string): Promise<FileEntry[]> {
@@ -570,10 +568,7 @@ export function createFileStore(
     toggleFrontmatter: () =>
       set((s) => {
         const next = !s.frontmatterCollapsed;
-        if (env.storage() !== null) {
-          if (next) env.storage()?.setItem(FRONTMATTER_COLLAPSED_KEY, "1");
-          else env.storage()?.removeItem(FRONTMATTER_COLLAPSED_KEY);
-        }
+        writePreference(env, FRONTMATTER_COLLAPSED_KEY, next ? "1" : null);
         return { frontmatterCollapsed: next };
       }),
 

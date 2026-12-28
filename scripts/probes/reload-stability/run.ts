@@ -236,6 +236,11 @@ async function pair(
       }
       if (mode === "verify") {
         assert(record.body.length > 0 && focused, "no usable control after startup");
+        assert.deepEqual(trace.errors, [], "uncaught startup exception");
+        assert(
+          usable !== null && usable <= (fault.startsWith("delay-") ? 1600 : 1000),
+          "late hit target",
+        );
       }
       if (filter === "320-empty-dark-normal") {
         assert(changes.main, "missing main");

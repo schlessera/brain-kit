@@ -5,7 +5,7 @@
  * reader tolerates a missing, corrupt or foreign value.
  */
 import type { ChatState, PendingTurnRetry } from "../chat-state.js";
-import type { StoreEnvironment } from "../store-environment.js";
+import { readPreference, type StoreEnvironment } from "../store-environment.js";
 
 export type ChatPersistence = ReturnType<typeof createChatPersistence>;
 
@@ -112,22 +112,24 @@ export function createChatPersistence(env: StoreEnvironment) {
    * never throws on a missing `localStorage`.
    */
   function persistSessionId(id: string | null, ownerId?: string) {
-    const storage = env.storage();
-    if (!storage) return;
-    if (id && ownerId) {
-      storage.setItem(HISTORY_SELECTION_KEY, JSON.stringify({ key: id, ownerId }));
-      storage.removeItem(SESSION_ID_KEY);
-    } else {
-      if (id) storage.setItem(SESSION_ID_KEY, id);
-      else storage.removeItem(SESSION_ID_KEY);
-      storage.removeItem(HISTORY_SELECTION_KEY);
+    try {
+      const storage = env.storage();
+      if (!storage) return;
+      if (id && ownerId) {
+        storage.setItem(HISTORY_SELECTION_KEY, JSON.stringify({ key: id, ownerId }));
+        storage.removeItem(SESSION_ID_KEY);
+      } else {
+        if (id) storage.setItem(SESSION_ID_KEY, id);
+        else storage.removeItem(SESSION_ID_KEY);
+        storage.removeItem(HISTORY_SELECTION_KEY);
+      }
+    } catch {
+      // Keep the in-memory selection. A failed write must not clear the other key.
     }
   }
 
   function readPersistedSessionId(): string | null {
-    const storage = env.storage();
-    if (!storage) return null;
-    return readHistorySelection()?.key ?? storage.getItem(SESSION_ID_KEY);
+    return readHistorySelection()?.key ?? readPreference(env, SESSION_ID_KEY);
   }
 
   const RETRIES_KEY = env.storageKey("brain-turn-retries");
