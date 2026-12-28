@@ -500,20 +500,23 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
     if (!held) return { job, blocked: null };
     try {
       const fresh = jobStore.read(job.id) ?? job;
-      // After owner abandonment, only the host ledger remains if there is
-      // no sandbox or cleanup already completed. Do this under the same lock
-      // on later visits too. Any pending release still needs the pinned target.
+      // Neither owner abandonment nor a published settlement intent needs
+      // another usage read. Any pending release still needs the pinned target.
       if (
         options.budget &&
         fresh.caller.kind === "hosted" &&
-        fresh.state === "abandoned" &&
-        fresh.terminal?.state === "abandoned" &&
+        isTerminal(fresh.state) &&
+        fresh.terminal?.state === fresh.state &&
+        (fresh.state === "abandoned" ||
+          fresh.reservation.settlementPending ||
+          fresh.reservation.settled) &&
         fresh.cleanup.state !== "pending" &&
         fresh.cleanup.state !== "release_failed"
       ) {
         if (!fresh.reservation.settled) {
-          fresh.cost.actual = { usd: null, coverage: "unknown", source: "none" };
-          await settleReservation(fresh, options.budget, clock);
+          if (fresh.state === "abandoned")
+            fresh.cost.actual = { usd: null, coverage: "unknown", source: "none" };
+          await settleReservation(fresh, options.budget, clock, jobStore);
           fresh.updatedAt = clock.now();
           jobStore.write(fresh);
         }

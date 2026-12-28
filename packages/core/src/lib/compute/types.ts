@@ -143,7 +143,13 @@ export interface ComputeJobRecord {
     nextAttemptAt: number | null;
   };
   cost: JobCost;
-  reservation: { usd: number | null; enforced: boolean; settled: boolean };
+  reservation: {
+    usd: number | null;
+    enforced: boolean;
+    settled: boolean;
+    /** cost.actual is frozen for ledger replay, even after old receipts rotate out. */
+    settlementPending?: true;
+  };
   cancelRequested: boolean;
   uncertain: { step: "allocate" | "exec"; reason: string } | null;
   terminal: { state: ComputeTerminalState; at: number; reason: string } | null;

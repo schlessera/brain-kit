@@ -769,6 +769,14 @@ export class JobDriver {
       return cleanup.state !== "release_failed";
     }
     if (job.reservation.settled) return false;
+    if (!job.reservation.settlementPending && (await this.needsAnotherUsageRead())) return false;
+    await settleReservation(job, this.deps.budget, this.deps.clock, this.deps.store);
+    return false;
+  }
+
+  /** A partial price can need another visit, but a published ledger intent is final. */
+  private async needsAnotherUsageRead(): Promise<boolean> {
+    const job = this.job;
     const sandbox = job.allocation.sandbox;
     // An owner accepting uncertainty cannot certify spend (#3347). Apply this
     // on every settlement attempt, even after restart or a delayed release.
@@ -791,12 +799,11 @@ export class JobDriver {
           job.cleanup.state !== "released" &&
           reads + 1 < MAX_USAGE_READS
         )
-          return false;
+          return true;
       }
     } else {
       job.cost.actual = { usd: null, coverage: "unknown", source: "none" };
     }
-    await settleReservation(job, this.deps.budget, this.deps.clock);
     return false;
   }
 }
@@ -806,8 +813,17 @@ export async function settleReservation(
   job: ComputeJobRecord,
   budget: ComputeBudget | undefined,
   clock: ComputeClock,
+  store: ComputeJobStore,
 ): Promise<void> {
   if (budget) {
+    // The ledger and job record cannot commit together. Publish the exact
+    // price (including unknown) before the first call, under the owner lock.
+    if (!job.reservation.settlementPending) {
+      job.reservation.settlementPending = true;
+      job.updatedAt = clock.now();
+      receipt(job, job.updatedAt, { step: "settle", phase: "intent" });
+      store.write(job);
+    }
     try {
       // The ledger takes one amount: a partial lower bound settled as the
       // actual cost would release the rest of the reservation, so anything
@@ -827,5 +843,6 @@ export async function settleReservation(
       return;
     }
   }
+  delete job.reservation.settlementPending;
   job.reservation.settled = true;
 }

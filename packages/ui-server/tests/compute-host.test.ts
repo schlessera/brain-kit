@@ -1123,6 +1123,51 @@ describe("ledger settlement", () => {
     ).toEqual({ actual_usd: 0.35, delta: 1 });
   });
 
+  for (const priced of [false, true])
+    test(`restart replays the ${priced ? "known" : "unknown"} price after the ledger commits but the job save fails`, async () => {
+      let failed = false;
+      const f = fixture({
+        config: summary({ "boat-small": { retainOnRelease: true, hourlyCeilingUsd: 0.6 } }),
+        host: { driver: { initialDelayMs: 60_000 } },
+        beforePublish() {
+          if (
+            !failed &&
+            f.db.query("SELECT 1 FROM compute_budget_reservations WHERE status = 'settled'").get()
+          ) {
+            failed = true;
+            throw new Error("interrupted after the budget commit");
+          }
+        },
+      });
+      await f.begin("t-1");
+      const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run({ argv: ["sleep", "30"] }))).job;
+      if (!priced) f.fake.failNext("usage", { status: 403, code: "forbidden" });
+      f.tick(60_000);
+      await f.host.drive();
+      expect(failed, "INTERRUPTED_AFTER_LEDGER_COMMIT").toBe(true);
+      const original = reservation(f, id) as { status: string; actual_usd: number | null };
+      expect(original.status).toBe("settled");
+      if (priced) expect(original.actual_usd).toBeGreaterThan(0);
+      else expect(original.actual_usd).toBeNull();
+      expect(hostRow(f, id)).toBeNull();
+      expect(f.fake.routes().filter((r) => r === "usage")).toHaveLength(1);
+      const requests = f.fake.requests.length;
+      await f.host.close();
+      // A fresh read could now return a price for the unknown charge, or lose a real one.
+      if (priced) f.fake.failNext("usage", { status: 403, code: "forbidden" });
+      const second = restart(f);
+      await second.host.recover();
+      for (let i = 0; i < 10; i++) await second.host.drive();
+      expect(second.host.status().openJobs, "REPLAY_ORIGINAL_SETTLEMENT").toBe(0);
+      expect(reservation(f, id)).toEqual(original);
+      expect(f.fake.requests.length, "NO_USAGE_AFTER_SETTLEMENT_INTENT").toBe(requests);
+      expect(second.store.runRollup!(`compute:${id}`)).toMatchObject({
+        outcome: "success",
+        costUsd: original.actual_usd,
+      });
+      expect(f.budgets.receipt("t-1").scopes[0]!.costUsd).toBeCloseTo(original.actual_usd ?? 0.6);
+    });
+
   test("a ledger settle that fails keeps the job open and is retried until it commits", async () => {
     let f!: Fixture;
     let failing = true;
