@@ -2,6 +2,7 @@ import { registerComposerDom, unregisterComposerDom } from "./composer-dom.js";
 registerComposerDom();
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
 import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { Composer } from "../../src/components/chat/composer.js";
 import { BrainUiProvider } from "../../src/root-context.js";
@@ -106,6 +107,15 @@ for (const ack of [true, false]) {
     expect(messages.find((message) => message.role === "user")?.content).toBe(TEXT);
   });
 }
+
+test("the composer renders on a server", () => {
+  const html = renderToStaticMarkup(
+    <BrainUiProvider root={fixture()}>
+      <Composer send={() => true} />
+    </BrainUiProvider>,
+  );
+  expect(html).toContain("<textarea");
+});
 
 test("failed transport restores text and images, withdraws the optimistic turn, and reports CHAT_NOT_SENT", async () => {
   const root = fixture();

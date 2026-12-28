@@ -1,6 +1,7 @@
 import { createStore } from "zustand/vanilla";
 import type { BrainUiRoot } from "../root.js";
 import { hasContent } from "../stores/draft-state.js";
+import { unstoredCount } from "./draft-photos.js";
 import { stagedTrackViews } from "./draft-tracks.js";
 import { registerUpdateHold } from "./update-holds.js";
 import { computeSignOutLoss, performSignOut, type PeerWork } from "./local-work-flow-signout.js";
@@ -14,6 +15,8 @@ export interface SignOutLoss {
   accepted: number;
   drafts: number;
   tracks: number;
+  /** Photos of a photo set that the host does not have yet. */
+  photos: number;
   shares: number;
   review: boolean;
   unassigned: number;
@@ -133,6 +136,7 @@ export function createLocalWorkFlow(root: BrainUiRoot, prefix: string) {
               .filter(hasContent)
               .map((draft) => draft.draftId),
             tracks: stagedTrackViews(root).reduce((count, view) => count + view.count, 0),
+            photos: unstoredCount(root),
             review: [
               root.stores.voice.getState().reviewText,
               root.stores.voice.getState().finalText,
@@ -158,6 +162,8 @@ export function createLocalWorkFlow(root: BrainUiRoot, prefix: string) {
         !work.drafts.every((id) => typeof id === "string") ||
         !Number.isSafeInteger(work.tracks) ||
         work.tracks < 0 ||
+        !Number.isSafeInteger(work.photos) ||
+        work.photos < 0 ||
         typeof work.review !== "boolean"
       )
         return;
