@@ -323,6 +323,33 @@ describe.each(HOWS)("opening a missed job by its %s (#6408)", (how) => {
   });
 });
 
+// A browser fires `popstate` and then `hashchange` for a link to a new address.
+// tests/browser/missed-job.layout.tsx covers a link to the address already shown.
+test("both events of one navigation look once, and leaving does not look again (#6408)", async () => {
+  const calls = host({
+    inbox: [],
+    loaded: runs([loomRun]),
+    lookup: () => Response.json({ error: "adrift" }, { status: 503 }),
+  });
+  const page = render(<ActivityPage />);
+  await settle();
+  const navigate = async (hash: string) => {
+    history.replaceState(null, "", hash);
+    for (const type of ["popstate", "hashchange"]) {
+      act(() => void window.dispatchEvent(new Event(type)));
+      await settle();
+    }
+  };
+
+  await navigate(LINK);
+  expect(paneHeadings(page)).toEqual([JOB, "Run could not be checked"]);
+  expect(calls.lookups()).toEqual(ONE_LOOKUP);
+
+  await navigate("#/activity/run-loom");
+  expect(paneHeadings(page)).toEqual(["record of run-loom"]);
+  expect(calls.lookups()).toEqual(ONE_LOOKUP);
+});
+
 describe("where a missed job's latest run is found (#6408)", () => {
   test("a run streamed as live is newer than the listed ones", async () => {
     useActivityStore.setState({

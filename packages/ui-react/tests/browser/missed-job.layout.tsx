@@ -182,3 +182,31 @@ for (const theme of ["light", "dark"] as const) {
       });
   }
 }
+
+// A push tap can go to the address that the page already shows. A browser then
+// fires `popstate` and no `hashchange`, which happy-dom does not imitate.
+test("opening the same address again looks again after a failure and after no run, once each", async () => {
+  const answers = [
+    () => Response.json({ error: "adrift" }, { status: 503 }),
+    () => Response.json({ live: [], history: [] }),
+    () => Response.json({ live: [], history: [run] }),
+  ];
+  let lookups = 0;
+  const { host, detail } = await openPage(1280, 800, "light", () => answers[lookups++]!());
+  const push = document.createElement("a");
+  push.href = `#/activity/${encodeURIComponent(`missed:${JOB}`)}`;
+  push.textContent = "The push notification";
+  host.append(push);
+
+  await userEvent.click(push);
+  await until(() => detail.textContent.includes("Run could not be checked"), "the failed lookup");
+  expect(lookups).toBe(1);
+
+  await userEvent.click(push);
+  await until(() => detail.textContent.includes("No run to show"), "the empty state");
+  expect(lookups).toBe(2);
+
+  await userEvent.click(push);
+  await until(() => detail.querySelector("[data-run-detail-heading]") !== null, "the run");
+  expect(lookups).toBe(3);
+});

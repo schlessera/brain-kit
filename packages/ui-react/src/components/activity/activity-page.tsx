@@ -447,16 +447,36 @@ export function ActivityPage() {
   // run's detail. Opening/closing detail writes the hash back via
   // history.replaceState so the link stays shareable without history spam.
   useEffect(() => {
-    const applyHash = () => {
+    const linkedRunId = () => {
       const match = /^#\/activity\/(.+)$/.exec(window.location.hash);
-      if (match) selectDetail(decodeURIComponent(match[1]!));
+      return match ? decodeURIComponent(match[1]!) : null;
+    };
+    const applyHash = () => {
+      const runId = linkedRunId();
+      if (runId !== null) selectDetail(runId);
       // The address no longer names the missed job, so a late answer to its
       // search must not take the page back to it.
       else setMissed(null);
     };
+    // A link to the address the page is already at, such as another push for
+    // the same missed job, fires `popstate` and no `hashchange`. It starts a
+    // finished search over; a new address is left to `applyHash`.
+    const reopenMissed = () => {
+      const runId = linkedRunId();
+      const job = runId === null ? null : missedJob(runId);
+      setMissed((shown) =>
+        shown && shown.job === job && (shown.step === "none" || shown.step === "failed")
+          ? { job: shown.job, step: "loading" }
+          : shown,
+      );
+    };
     applyHash();
     window.addEventListener("hashchange", applyHash);
-    return () => window.removeEventListener("hashchange", applyHash);
+    window.addEventListener("popstate", reopenMissed);
+    return () => {
+      window.removeEventListener("hashchange", applyHash);
+      window.removeEventListener("popstate", reopenMissed);
+    };
   }, [selectDetail]);
 
   const showDetail = useCallback(
