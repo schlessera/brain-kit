@@ -19,6 +19,7 @@ import {
 } from "node:fs";
 import { availableParallelism, release, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { offlineClaudeSandbox } from "./helpers/provider-history.ts";
 
 const ROOT = join(import.meta.dir, "..");
 // Mirrors the fixture's constants; the fixture is a program, not a module.
@@ -77,15 +78,7 @@ async function probe(
       // budget ledger other test processes on this host hold, out of the probe (#3019).
       const child = Bun.spawn(
         [
-          "bwrap",
-          "--unshare-net",
-          "--bind",
-          "/",
-          "/",
-          "--proc",
-          "/proc",
-          "--dev",
-          "/dev",
+          ...offlineClaudeSandbox(root),
           "--tmpfs",
           "/tmp",
           "--bind",

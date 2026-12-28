@@ -2,10 +2,29 @@
  * #6476: a test file that starts the Claude Code CLI runs its tests only once
  * the process has checked the isolation it was promised is real, from its own
  * network namespace and /etc, not from the flag that started it. Proved on
- * stand-in readings, so no namespace is needed.
+ * stand-in readings, then in the sandbox the other tests lay around their own
+ * probes (#6479).
  */
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { isolationGap } from "./helpers/offline-claude-suite";
+import {
+  offlineClaudeSandbox,
+  offlineIsolation,
+  UNREACHABLE_MANAGED_SETTINGS,
+} from "./helpers/provider-history";
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+function scratch(): string {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-sandbox-"));
+  roots.push(root);
+  return root;
+}
 
 const DEV_HEADER =
   "Inter-|   Receive                            |  Transmit\n" +
@@ -43,3 +62,35 @@ test("a WSL host's Windows-side policy left visible is a gap", () => {
     `the Windows-side policy path ${PROGRAM_FILES} is visible`,
   );
 });
+
+/** What a process started behind `prefix` reports as its own gap. */
+async function gapBehind(prefix: string[]) {
+  const program = `import { isolationGap } from ${JSON.stringify(join(import.meta.dir, "helpers/offline-claude-suite.ts"))};
+console.log(JSON.stringify(isolationGap()));`;
+  const child = Bun.spawn([...prefix, process.execPath, "--eval", program], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [out, err, exit] = await Promise.all([
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+    child.exited,
+  ]);
+  expect(exit, err || out).toBe(0);
+  return JSON.parse(out) as string | null;
+}
+
+test("the sandbox a test lays around its own probe hides the managed settings of the host it runs on", async () => {
+  expect(
+    await gapBehind(
+      offlineIsolation(scratch(), { hostManagedSettings: UNREACHABLE_MANAGED_SETTINGS }),
+    ),
+    "THE_STAND_IN_HOST_SHOWS_ITS_SETTINGS",
+  ).toBe("the host's /etc/claude-code is visible");
+  const root = scratch();
+  expect(await gapBehind(offlineClaudeSandbox(root)), "NO_GAP_IN_THE_SANDBOX").toBeNull();
+  expect(
+    await gapBehind([...offlineClaudeSandbox(root), "--tmpfs", "/tmp"]),
+    "FURTHER_MOUNTS_KEEP_IT_CLOSED",
+  ).toBeNull();
+}, 60_000);

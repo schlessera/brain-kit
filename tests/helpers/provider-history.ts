@@ -385,6 +385,21 @@ export function offlineIsolation(
 }
 
 /**
+ * The bwrap prefix for a test that builds its own sandbox around a probe that
+ * starts the Claude Code CLI: loopback only, and none of a host's managed
+ * settings. It runs on a stand-in host whose managed settings point at an
+ * unreachable model, so the test itself proves that they are hidden (#6479).
+ * Further bwrap options, then the command, follow it; `scratch` holds the files
+ * it binds.
+ */
+export function offlineClaudeSandbox(scratch: string): string[] {
+  return offlineIsolation(scratch, {
+    isolateManagedSettings: true,
+    hostManagedSettings: UNREACHABLE_MANAGED_SETTINGS,
+  });
+}
+
+/**
  * Runs a probe file with `bun`, passing it a scratch directory, inside a network
  * namespace with only loopback, and returns the JSON it wrote to
  * `<scratch>/requests.json`.
