@@ -2819,6 +2819,10 @@ test("review: the rules count and filter cover a host beyond the first page", as
   p.open();
   await flush();
   expect(p.labels()).not.toContain("isle-00.example");
+  expect(p.q("[data-check-rules]")?.textContent).toContain("5 more hosts");
+  p.press(p.q("[data-check-rules]"));
+  await flush();
+  expect(p.q("[data-check-rules]")).toBeNull();
   expect(p.q('[data-filter="rules"]')?.getAttribute("aria-label"), "COUNTED_BEYOND_THE_PAGE").toBe(
     "1 rules",
   );
@@ -3616,4 +3620,92 @@ test("Trust this repository stays on a verified read grouped with another read o
   await flush();
   const prepares = requests.filter((r) => r.path.endsWith("/safety/reviews/future/prepare"));
   expect(prepares.at(-1)?.body).toMatchObject({ occurrenceId: "occ_read" });
+});
+
+function longPolicy(accepted: boolean, sameHost = false) {
+  const records: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 1000; i++) {
+    const id = `island_${i}`;
+    records[id] = fromHost(id, sameHost ? HARBOR : `island-${i}.example`, { observedAt: at + i });
+    if (accepted) records[`v_${i}`] = verdict(id);
+  }
+  evidence({
+    records,
+    projection: { unresolvedCount: accepted ? 0 : 1000 },
+    hostFutureRules: true,
+  });
+  return records;
+}
+
+for (const accepted of [true, false]) {
+  const state = accepted ? "accepted" : "to review";
+  test(`late ${state} marks keep a bounded page on Back and across several targets`, async () => {
+    longPolicy(accepted);
+    const p = mount();
+    act(() => control.openAt(["island_1"]));
+    await flush();
+    expect(p.q("[data-policy-total]")?.textContent).toBe("1000total");
+    p.back();
+    expect(document.activeElement).toBe(p.rowButton("island-1.example"));
+    expect(p.rows().length, "BOUNDED_BACK").toBeLessThanOrEqual(20);
+    act(() => control.openAt(["island_0", "island_480", "island_999"]));
+    await flush();
+    expect(document.activeElement).toBe(p.rowButton("island-999.example"));
+    expect(p.labels()).toContain("island-0.example");
+    expect(p.labels()).toContain("island-480.example");
+    expect(p.rows().length, "BOUNDED_OVERVIEW").toBeLessThanOrEqual(20);
+    p.press(p.q("[data-policy-more]"));
+    expect(new Set(p.labels()).size).toBe(40);
+    expect(p.q("[data-policy-more]")?.textContent).toContain("960 left");
+    await flush();
+  });
+
+  test(`a late ${state} input inside one large host is focused without mounting its prefix`, async () => {
+    longPolicy(accepted, true);
+    const p = mount();
+    act(() => control.openAt(["island_0"]));
+    await flush();
+    expect(document.activeElement).toBe(p.q("[data-occurrence][data-highlighted]"));
+    expect(p.occurrences().length, "BOUNDED_DETAIL").toBeLessThanOrEqual(100);
+    expect(p.action("Accept 100")).toBeNull();
+    p.press(p.q("[data-more-inputs]"));
+    expect(p.occurrences().length).toBeGreaterThan(100);
+  });
+}
+
+test("rule reads on open and focus are limited to mounted hosts, including the late target", async () => {
+  longPolicy(false);
+  const p = mount();
+  act(() => control.openAt(["island_1"]));
+  await flush();
+  const hosts = () =>
+    requests
+      .filter((r) => r.path.endsWith("/future/host/status"))
+      .map((r) => (r.body as { host: string }).host);
+  expect(hosts().length, "BOUNDED_READS_ON_OPEN").toBeLessThanOrEqual(20);
+  expect(hosts().sort()).toEqual(p.labels().sort());
+  expect(hosts()).toContain("island-1.example");
+  requests = [];
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await flush();
+  expect(hosts().sort(), "ONLY_DRAWN_ON_FOCUS").toEqual(p.labels().sort());
+});
+
+test("accepting a late target reveals the following unresolved row beyond the page", async () => {
+  const records = longPolicy(false);
+  const p = mount();
+  act(() => control.openAt(["island_1"]));
+  await flush();
+  p.press(p.action("Accept"));
+  await flush();
+  evidence({
+    records: { ...records, v: verdict("island_1") },
+    projection: { unresolvedCount: 999 },
+  });
+  expect(p.detail()).toBeNull();
+  expect(document.activeElement, "NEXT_LATE_ROW").toBe(p.rowButton("island-0.example"));
+  await flush();
+  expect(p.rows().length).toBeLessThanOrEqual(20);
 });

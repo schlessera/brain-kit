@@ -19,6 +19,7 @@ import {
   PolicyInnerView,
   PolicyPlaceholderRow,
   PolicySpend,
+  TextButton,
   type ChatPolicyUnknown,
   type PolicyDetailAction,
   type PolicyDetailReason,
@@ -36,12 +37,7 @@ import { turnToolIndex } from "./turn-tool-index.js";
 import { getToolLabel } from "./tool-views.js";
 import { registerBuiltinRenderers } from "./renderers/index.js";
 import type { ToolCall } from "../../stores/chat-store.js";
-import {
-  RepositoryRuleScreen,
-  RuleScreen,
-  useHostRules,
-  type HostRule,
-} from "./chat-policy-rules.js";
+import { RepositoryRuleScreen, RuleScreen, useHostRules } from "./chat-policy-rules.js";
 import {
   dayAndTime,
   groupMeta,
@@ -209,6 +205,18 @@ type PolicyView =
   | { kind: "exact" }
   | { kind: "limits" };
 
+// Keep the review order, reserving places on this page for the requested
+// inputs. "Show more" fills the gaps without repeating any row.
+function policyPage<T>(items: readonly T[], size: number, priority: readonly T[]) {
+  if (items.length <= size) return items;
+  const included = new Set(priority.slice(0, size));
+  for (const item of items) {
+    if (included.size >= size) break;
+    included.add(item);
+  }
+  return items.filter((item) => included.has(item));
+}
+
 /** The disc, its panel and the one live region that announces a state change. */
 export function ChatPolicyControl(p: ChatPolicyControlProps) {
   return <ChatPolicyDisc {...p} Sheet={ChatPolicySheet} />;
@@ -346,6 +354,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   const [view, setView] = useState<PolicyView | null>(null);
   const [filter, setFilter] = useState<PolicyFilter | null>(null);
   const [shown, setShown] = useState(20);
+  const [pinned, setPinned] = useState<string | null>(null);
   const [handled, setHandled] = useState<string | null>(null);
   const targetKey = target?.join(" ") ?? "";
   // Each request is handled once, the same mark pressed again included.
@@ -355,6 +364,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     setFilter(null);
     setShown(20);
     setHandled(null);
+    setPinned(null);
   }
   const targets = useMemo(() => new Set(targetKey ? targetKey.split(" ") : []), [targetKey]);
   const targeted = groups.filter((g) => g.inputs.some((i) => targets.has(i.entry.occurrence.id)));
@@ -364,9 +374,8 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     setHandled(requestKey);
     setFilter(null);
     setView(targeted.length === 1 ? { kind: "detail", key: targeted[0]!.key } : null);
-    // The targeted rows are drawn, so Back from a detail finds its row.
-    const last = Math.max(-1, ...targeted.map((g) => groups.indexOf(g)));
-    if (last >= 0) setShown((n) => Math.max(n, Math.ceil((last + 1) / 20) * 20));
+    setShown(20);
+    setPinned(null);
   }
   const viewGroup =
     view?.kind === "detail" || view?.kind === "rule"
@@ -380,15 +389,9 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   // A row that no longer exists (another chat, a sign-out) has no detail.
   if ((view?.kind === "detail" || view?.kind === "rule") && !viewGroup) setView(null);
 
-  // Rules saved from the panel (#5987), read for every host, so the rules
-  // count and filter cover them all, not only the drawn page.
-  const hostRules = useHostRules(
-    groups.flatMap((g) => (g.host ? [g.host] : [])),
-    open,
-    say,
-  );
-  const ruleOf = (g: PolicyGroup): HostRule | undefined =>
-    g.host ? hostRules.rules[g.host] : undefined;
+  const hostRules = useHostRules(open, say);
+  const ruleOf = (g: PolicyGroup) =>
+    g.host && Object.hasOwn(hostRules.rules, g.host) ? hostRules.rules[g.host] : undefined;
   const hasRule = (g: PolicyGroup) => {
     const rule = ruleOf(g);
     return rule?.state === "saved" || rule?.state === "removing" || rule?.state === "unconfirmed";
@@ -399,7 +402,26 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   const visibleGroups = groups.filter((g) =>
     filter === "rules" ? hasRule(g) : inFilter(g, filter),
   );
-  const page = visibleGroups.slice(0, shown);
+  const priority = visibleGroups.filter((g) => g.key === pinned || g === viewGroup);
+  const page = policyPage(visibleGroups, shown, [...priority, ...(filter ? [] : targeted)]);
+  // Automatic reads follow the page. A rules filter uses everything checked
+  // in this session, even if a different filter or page is now drawn.
+  const hostsKey = page.flatMap((g) => (g.host ? [g.host] : [])).join("\0");
+  const { enabled, sessionKey, check } = hostRules;
+  useEffect(() => {
+    if (!enabled || !hostsKey) return;
+    const readPage = () => {
+      for (const host of hostsKey.split("\0")) check(host);
+    };
+    readPage();
+    window.addEventListener("focus", readPage);
+    return () => window.removeEventListener("focus", readPage);
+  }, [enabled, sessionKey, hostsKey, check]);
+  const unchecked = enabled
+    ? groups.flatMap((g) =>
+        g.host && !page.includes(g) && ruleOf(g) === undefined ? [g.host] : [],
+      )
+    : [];
   const firstTargeted = targeted.length > 1 ? page.find((g) => targeted.includes(g)) : undefined;
   const highlightNode = useRef<HTMLElement | null>(null);
   // A new callback for each target, so the kit attaches it afresh: the first
@@ -459,7 +481,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   useLayoutEffect(() => {
     const was = detailOf.current;
     detailOf.current = view?.kind === "detail" || view?.kind === "rule" ? view.key : null;
-    if (was && !view) rows.current.get(was)?.focus({ preventScroll: true });
+    if (was && !view) rows.current.get(was)?.focus();
   }, [view]);
 
   // A save settles on the rule screen: a saved rule returns to its row, now a
@@ -539,6 +561,11 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         pending.order.slice(pending.order.indexOf(pending.key) + 1).find((k) => toReview.has(k)) ??
         groups.find((g) => toReview.has(g.key))?.key;
       const row = next ? rows.current.get(next) : undefined;
+      if (next && !row) {
+        setFilter(null);
+        setPinned(next);
+        return;
+      }
       (row ?? heading.current)?.focus({ preventScroll: false });
       pending.focused = true;
     }
@@ -549,7 +576,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       (settled && settled.stage !== "pending" && settled.stage !== "committed")
     )
       after.current = null;
-  }, [groups, reviewIds, state.status, state.refreshTick, view, outcomeMap]);
+  }, [groups, reviewIds, state.status, state.refreshTick, view, outcomeMap, pinned, filter]);
   useEffect(() => {
     if (!open) after.current = null;
   }, [open]);
@@ -634,7 +661,11 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
                 : facts.reason;
   const bandAction =
     facts.state === "review" && firstToReview
-      ? () => setView({ kind: "detail", key: firstToReview.key })
+      ? () => {
+          setFilter(null);
+          setPinned(firstToReview.key);
+          setView({ kind: "detail", key: firstToReview.key });
+        }
       : facts.state === "restricted" && facts.newChatGuidance
         ? newChat
         : unknown === "unavailable" && facts.canRefresh
@@ -744,7 +775,10 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
                   label={g.host ?? sourceOf(g.inputs[0]!.entry)}
                   highlighted={targets.size > 0 && targeted.includes(g)}
                   dimmed={dimmed}
-                  onOpen={() => setView({ kind: "detail", key: g.key })}
+                  onOpen={() => {
+                    setPinned(g.key);
+                    setView({ kind: "detail", key: g.key });
+                  }}
                 />
               ))
             : !groups.length && unknown === "reading"
@@ -898,16 +932,26 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         }}
         filters={
           total > 0 ? (
-            <PolicyFilters
-              total={total}
-              counts={{ ...counts, rules: ruleCount }}
-              active={filter}
-              dimmed={dimmed}
-              onFilter={(next) => {
-                setFilter(next);
-                setShown(20);
-              }}
-            />
+            <>
+              <PolicyFilters
+                total={total}
+                counts={{ ...counts, rules: ruleCount }}
+                active={filter}
+                dimmed={dimmed}
+                onFilter={(next) => {
+                  setFilter(next);
+                  setPinned(null);
+                  setShown(20);
+                }}
+              />
+              {unchecked.length > 0 && (
+                <TextButton
+                  data-check-rules=""
+                  label={`Check rules for ${plural(Math.min(20, unchecked.length), "more host")} (${unchecked.length} left)`}
+                  onClick={() => unchecked.slice(0, 20).forEach(check)}
+                />
+              )}
+            </>
           ) : undefined
         }
         list={list}
@@ -1122,6 +1166,13 @@ function HostDetail(p: {
   const reviewer = useDetailReviewer(p.scope, group.key, p.reportForScope);
   const kept = group.inputs.filter((i) => drawn.has(i.entry.occurrence.id));
   const inputs = kept.length ? kept : group.inputs;
+  // Bound even a single very large group. Keep the whole named decision
+  // visible up to the host ceiling, and never commit an input off the page.
+  const [limit, setLimit] = useState(100);
+  const visible = policyPage(inputs, limit, [
+    ...inputs.filter((i) => p.targets.has(i.entry.occurrence.id)),
+    ...inputs.filter((i) => i.state === "review"),
+  ]);
   const session = state.identity && "sessionId" in state.identity ? state.identity : null;
   const readable = state.status === "ready" && !!session,
     owner = state.capabilities?.review === true && auth === "active";
@@ -1142,16 +1193,20 @@ function HostDetail(p: {
     current &&
     (current.stage === "unknown" || current.stage === "refused" || current.stage === "partial");
 
-  const review = inputs.filter((i) => i.state === "review");
+  const review = visible.filter((i) => i.state === "review");
+  const reviewCount = inputs.filter((i) => i.state === "review").length;
+  const wholeReview = review.length === reviewCount;
   const arriving = inputs.filter((i) => i.state === "arriving");
   const blocked = inputs.filter((i) => i.state === "blocked");
   const reviewIds = review.map((i) => i.entry.occurrence.id);
-  const perHost = !!group.host && !!offer && review.length > 0 && review.length <= offer.maxInputs;
+  const perHost =
+    wholeReview && !!group.host && !!offer && review.length > 0 && review.length <= offer.maxInputs;
   // A turn's inputs of one source: each is accepted on its own, from its own row,
   // and, where the host takes them as one decision, together (#6023).
   const perInput = !group.host && inputs.length > 1;
   const perGroup =
     perInput &&
+    wholeReview &&
     !!offer?.groupKinds?.includes("source_turn") &&
     review.length > 1 &&
     review.length <= offer.maxInputs;
@@ -1176,7 +1231,8 @@ function HostDetail(p: {
   // are left to review; the last one closes it, as an accept of the row does.
   const refocus = useRef<string | null>(null);
   const acceptOne = (id: string) => {
-    if (review.every((i) => i.entry.occurrence.id === id)) p.onCommit(group.key, id, [id]);
+    if (wholeReview && review.every((i) => i.entry.occurrence.id === id))
+      p.onCommit(group.key, id, [id]);
     else refocus.current = id;
     reviewer.current?.accept(id, [id], null);
   };
@@ -1189,7 +1245,7 @@ function HostDetail(p: {
     refocus.current = null;
     const view = detailNode.current?.closest("[data-policy-view]");
     if (!view) return;
-    const index = inputs.findIndex((i) => i.entry.occurrence.id === id);
+    const index = visible.findIndex((i) => i.entry.occurrence.id === id);
     const rows = [...view.querySelectorAll("[data-occurrence]")];
     const buttons = rows.map((row) =>
       row.querySelector<HTMLButtonElement>("[data-occurrence-accept]:not([disabled])"),
@@ -1223,7 +1279,11 @@ function HostDetail(p: {
   const repositoryRule =
     !!repository && state.capabilities?.repositoryFutureRules === true && owner && readable;
   const acceptable =
-    review.length && !recording && !recordingFailed && review.length <= (offer?.maxInputs ?? 0)
+    wholeReview &&
+    review.length &&
+    !recording &&
+    !recordingFailed &&
+    review.length <= (offer?.maxInputs ?? 0)
       ? reviewIds
       : [];
   const always: PolicyDetailAction = {
@@ -1338,7 +1398,7 @@ function HostDetail(p: {
     secondary = undefined;
   }
 
-  const occurrences: PolicyOccurrence[] = inputs.map(({ entry, state: s }) => {
+  const occurrences: PolicyOccurrence[] = visible.map(({ entry, state: s }) => {
     const r = entry.occurrence,
       o = named(r.id);
     // An input of a group accepted on its own is accepted once its decision is
@@ -1442,7 +1502,7 @@ function HostDetail(p: {
     });
 
   const counted = [
-    ...(review.length ? [`${review.length} to review`] : []),
+    ...(reviewCount ? [`${reviewCount} to review`] : []),
     ...(arriving.length ? ["Arriving"] : []),
     ...(blocked.length ? [`${blocked.length} blocked`] : []),
   ];
@@ -1482,6 +1542,13 @@ function HostDetail(p: {
         secondary={secondary}
         highlightRef={p.highlightRef}
       />
+      {visible.length < inputs.length && (
+        <TextButton
+          data-more-inputs=""
+          label={`Show ${plural(Math.min(100, inputs.length - visible.length), "more input")} (${inputs.length - visible.length} left)`}
+          onClick={() => setLimit(limit + 100)}
+        />
+      )}
     </PolicyInnerView>
   );
 }

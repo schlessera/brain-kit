@@ -60,6 +60,7 @@ async function disposeView() {
   host = undefined;
 }
 afterEach(async () => {
+  readHosts = undefined;
   statusBarrier = undefined;
   prepareBarrier = undefined;
   commitBarrier = undefined;
@@ -108,6 +109,7 @@ const defaultMessage: ChatMessage = {
     { kind: "text", text: "Voyage notes retained." },
   ],
 };
+let readHosts: string[] | undefined;
 let prepareBarrier: Promise<void> | undefined;
 let commitBarrier: ((result: { status: number; body: unknown }) => Promise<void>) | undefined;
 let statusBarrier:
@@ -157,6 +159,10 @@ async function view(independentSocket = false, message = defaultMessage) {
     config: { backendUrl: f.url },
     request: async (url, init) => {
       if (!String(url).includes("/safety/reviews/")) return Response.json({ providers: [] });
+      if (readHosts && String(url).endsWith("/future/host/status")) {
+        readHosts.push(JSON.parse(String(init?.body)).host);
+        return Response.json(null);
+      }
       const result = (await patch({
         action: "request",
         path: new URL(url).pathname,
@@ -1833,4 +1839,70 @@ for (const width of [320, 1280])
       .poll(() => rowNamed("ithaca.invalid")?.textContent ?? "", { timeout: watchdogMs(5000) })
       .toContain("trusted from now on");
     expect((await patch()).commits, "RELOAD_STATUS_NEVER_REPLAYS").toBe(1);
+  });
+
+for (const width of [390, 1024])
+  test(`${width}: a late step opens scrolled to its input, including a repeated desktop press`, async () => {
+    await scene(width, "light");
+    const state = ui!.stores.safety.getState();
+    const sample = Object.values(state.records).find((r) => r.kind === "occurrence");
+    if (sample?.kind !== "occurrence") throw new Error("Missing occurrence");
+    const records: Record<string, SafetyRecord> = {};
+    readHosts = [];
+    for (let i = 0; i < 1000; i++) {
+      const id = `sail_${i}`;
+      records[id] = {
+        ...sample,
+        id,
+        occurrenceId: id,
+        observedAt: message.timestamp + i,
+        sequence: String(i + 1),
+        source: "web_fetch",
+        detector: "proxy_input",
+        entry: i === 0 ? { kind: "tool", toolUseId: "tool_a" } : undefined,
+        provenance: {
+          kind: "web_origin",
+          origin: {
+            scheme: "https",
+            host: i < 150 ? "ithaca.example" : `sail-${i}.example`,
+            port: 443,
+          },
+          verifiedBy: "host_transport",
+        },
+        turnId: i < 150 ? "voyage" : `turn_${i}`,
+      };
+    }
+    flushSync(() =>
+      ui!.stores.safety.setState({
+        records,
+        projection: { ...state.projection!, unresolvedCount: 1000 },
+      }),
+    );
+    const mark = marks().find((b) => b.parentElement?.dataset.occurrences === "sail_0")!;
+    await userEvent.click(mark);
+    const focused = () => {
+      const row = detail()?.querySelector<HTMLElement>("[data-occurrence][data-highlighted]");
+      if (!row || row !== document.activeElement) return false;
+      const rect = row.getBoundingClientRect();
+      const bounds = panel()!.getBoundingClientRect();
+      return (
+        rect.top >= Math.max(0, bounds.top) - 1 &&
+        rect.bottom <= Math.min(innerHeight, bounds.bottom) + 1
+      );
+    };
+    await expect.poll(focused, { message: "SCROLLED_TO_LATE_MARK" }).toBe(true);
+    expect(readHosts).toHaveLength(20);
+    expect(readHosts).toContain("ithaca.example");
+    readHosts.length = 0;
+    window.dispatchEvent(new Event("focus"));
+    expect(readHosts).toHaveLength(20);
+    if (width >= 480) {
+      mark.focus();
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(focused, { message: "REPEATED_MARK_REFOCUSES" }).toBe(true);
+    }
+    expect(detail()!.querySelectorAll("[data-occurrence]").length).toBeLessThanOrEqual(100);
+    await back();
+    expect(rows().length).toBeLessThanOrEqual(20);
+    expect(focusedRow()).toBe("ithaca.example");
   });

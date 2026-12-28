@@ -23,10 +23,10 @@ import { createSafetyReviewer, type SafetyReviewProgress } from "../../lib/safet
  * rule only; the inputs it accepted stay accepted.
  */
 
-const NO_RULES: Readonly<Record<string, HostRule>> = {};
+const NO_RULES: Readonly<Record<string, HostRule | null>> = {};
 
 /** What a host's row says about a rule saved from the panel. */
-export type HostRule =
+type HostRule =
   /** `accepted`: the inputs the save's own decision accepted. */
   | { state: "saved"; ruleId: string; accepted: readonly string[] }
   | { state: "removed"; ruleId: string; accepted: readonly string[] }
@@ -59,11 +59,7 @@ function hostRuleOf(result: SafetyHostFutureResult | null): HostRule | null {
  * window focus, after a save, and on Check. Undo prepares and commits the
  * rule's removal, and reads the host's rule again.
  */
-export function useHostRules(
-  hosts: readonly string[],
-  open: boolean,
-  announce: (text: string) => void,
-) {
+export function useHostRules(open: boolean, announce: (text: string) => void) {
   const root = useBrainUiRoot(),
     state = useStore(root.stores.safety),
     auth = useStore(root.authLock.state, (s) => s.phase);
@@ -76,7 +72,10 @@ export function useHostRules(
     !!session &&
     state.capabilities?.review === true &&
     state.capabilities.hostFutureRules === true;
-  const [rules, setRules] = useState<{ key: string; byHost: Readonly<Record<string, HostRule>> }>({
+  const [rules, setRules] = useState<{
+    key: string;
+    byHost: Readonly<Record<string, HostRule | null>>;
+  }>({
     key: sessionKey,
     byHost: {},
   });
@@ -87,10 +86,8 @@ export function useHostRules(
     (key: string, host: string, rule: HostRule | null) =>
       setRules((current) => {
         if (current.key !== key) return current;
-        const next = { ...current.byHost };
-        if (rule) next[host] = rule;
-        else delete next[host];
-        return { key, byHost: next };
+        // A null status is a completed read too.
+        return { key, byHost: { ...current.byHost, [host]: rule } };
       }),
     [],
   );
@@ -134,17 +131,6 @@ export function useHostRules(
     },
     [root, set],
   );
-  const hostsKey = hosts.join("\0");
-  useEffect(() => {
-    if (!enabled) return;
-    const all = () => {
-      for (const host of hostsKey ? hostsKey.split("\0") : []) read(host);
-    };
-    all();
-    window.addEventListener("focus", all);
-    return () => window.removeEventListener("focus", all);
-  }, [enabled, hostsKey, read]);
-
   const undo = useCallback(
     async (host: string) => {
       const rule = byHost[host];
@@ -192,7 +178,7 @@ export function useHostRules(
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- `turn` only reads and bumps a ref.
     [sessionKey, set],
   );
-  return { rules: enabled ? byHost : {}, check: read, undo, mark };
+  return { enabled, sessionKey, rules: enabled ? byHost : NO_RULES, check: read, undo, mark };
 }
 
 /** What the host scope covers, in words: both transports, plain http included. */
