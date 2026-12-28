@@ -132,7 +132,7 @@ describe("browser isolation commands (#5169)", () => {
 });
 
 describe("browser-isolation-setup.ts executed by Vitest 4 (#5169)", () => {
-  test("real aroundEach/aroundAll hooks pass clean tests and fail loudly while auto-restoring viewport, storage, and motion leaks", async () => {
+  test("real aroundEach/aroundAll hooks pass clean tests and fail loudly while auto-restoring viewport, storage, and motion leaks, and park the mouse between files", async () => {
     const scratch = tempDir("brain-browser-isolation-");
     const setupPath = path.resolve(import.meta.dir, "visual/browser-isolation-setup.ts");
     const commandPath = path.resolve(import.meta.dir, "visual/browser-isolation-command.ts");
@@ -155,6 +155,7 @@ class MemStorage {
 const state = (globalThis.__BRAIN_ISO__ = globalThis.__BRAIN_ISO__ ?? {
   viewport: { width: 1280, height: 720 },
   reducedMotion: "reduce",
+  pointer: null,
 });
 globalThis.localStorage = globalThis.localStorage ?? new MemStorage();
 globalThis.sessionStorage = globalThis.sessionStorage ?? new MemStorage();
@@ -172,9 +173,14 @@ import {
   browserIsolationSnapshot,
   browserIsolationCheckViewport,
   browserIsolationRestoreMotion,
+  parkPointer,
 } from ${JSON.stringify(commandPath)};
+// The test frame, scaled into the page as Vitest draws it.
+const frame = { x: 0, y: 0, width: 960, height: 600 };
 const ctx = {
+  frame: async () => ({ frameElement: async () => ({ boundingBox: async () => frame }) }),
   page: {
+    mouse: { move: async (x, y) => { globalThis.__BRAIN_ISO__.pointer = { x, y }; } },
     viewportSize: () => ({ ...globalThis.__BRAIN_ISO__.viewport }),
     setViewportSize: async (size) => { globalThis.__BRAIN_ISO__.viewport = { width: size.width, height: size.height }; },
     emulateMedia: async ({ reducedMotion }) => { globalThis.__BRAIN_ISO__.reducedMotion = reducedMotion; },
@@ -184,6 +190,12 @@ export const commands = {
   browserIsolationSnapshot: () => browserIsolationSnapshot(ctx),
   browserIsolationCheckViewport: (expected) => browserIsolationCheckViewport(ctx, expected),
   browserIsolationRestoreMotion: (motion) => browserIsolationRestoreMotion(ctx, motion),
+  parkPointer: () => parkPointer(ctx),
+  movePointer: (x, y) => ctx.page.mouse.move(x, y),
+  pointerOverFrame: () => {
+    const { pointer } = globalThis.__BRAIN_ISO__;
+    return pointer !== null && pointer.x < frame.width && pointer.y < frame.height;
+  },
   setViewport: (w, h) => { globalThis.__BRAIN_ISO__.viewport = { width: w, height: h }; },
   setMotion: (m) => { globalThis.__BRAIN_ISO__.reducedMotion = m; },
 };
@@ -255,6 +267,27 @@ test("later file observes auto-restored baseline viewport", async () => {
 });
 `,
     );
+    writeFileSync(
+      path.join(scratch, "pointer-left.spec.ts"),
+      `
+import { expect, test } from "vitest";
+import { commands } from "vitest/browser";
+test("leaves the mouse over the test frame", async () => {
+  await commands.movePointer(105, 128);
+  expect(commands.pointerOverFrame()).toBe(true);
+});
+`,
+    );
+    writeFileSync(
+      path.join(scratch, "after-pointer-left.spec.ts"),
+      `
+import { expect, test } from "vitest";
+import { commands } from "vitest/browser";
+test("later file starts with the mouse outside the test frame", () => {
+  expect(commands.pointerOverFrame()).toBe(false);
+});
+`,
+    );
 
     const previousExitCode = process.exitCode;
     const vitest = await startVitest(
@@ -265,6 +298,8 @@ test("later file observes auto-restored baseline viewport", async () => {
         "motion-leak.spec.ts",
         "viewport-leak.spec.ts",
         "after-viewport-leak.spec.ts",
+        "pointer-left.spec.ts",
+        "after-pointer-left.spec.ts",
       ],
       {
         config: false,
@@ -290,6 +325,8 @@ test("later file observes auto-restored baseline viewport", async () => {
                 "motion-leak.spec.ts",
                 "viewport-leak.spec.ts",
                 "after-viewport-leak.spec.ts",
+                "pointer-left.spec.ts",
+                "after-pointer-left.spec.ts",
               ];
               return [...files].sort(
                 (a, b) =>
@@ -355,6 +392,13 @@ test("later file observes auto-restored baseline viewport", async () => {
         afterViewportFile.result?.state,
         "next file in same worker sees auto-restored 1280x720 viewport",
       ).toBe("pass");
+
+      // 5. The mouse belongs to the page. A file may leave it anywhere; the next one starts without it (#6622).
+      expect(byName.get("pointer-left.spec.ts")!.result?.state).toBe("pass");
+      expect(
+        byName.get("after-pointer-left.spec.ts")!.result?.state,
+        "the mouse an earlier file left over the frame is parked before the next file",
+      ).toBe("pass");
     } finally {
       await vitest!.close();
       process.exitCode = previousExitCode ?? 0;
@@ -400,6 +444,7 @@ describe("vitest browser project isolation configuration (#5169)", () => {
               commands.browserIsolationRestoreMotion,
               `${project.name} registers browserIsolationRestoreMotion`,
             ).toBeDefined();
+            expect(commands.parkPointer, `${project.name} registers parkPointer`).toBeDefined();
 
             // Subject files share one browser; a failure screenshot in one would
             // move the others' pixels (#879).
