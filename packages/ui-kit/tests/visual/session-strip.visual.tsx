@@ -46,13 +46,24 @@ afterEach(async () => {
   host = undefined;
   if (originalTheme === undefined) delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = originalTheme;
+  await restoreViewport();
 });
-afterAll(async () => {
+afterAll(restoreViewport);
+
+async function restoreViewport() {
   if (outerViewport) {
     await commands.formViewport(outerViewport.width - 100, outerViewport.height - 120);
     outerViewport = undefined;
   }
-});
+}
+
+// Vitest scales the iframe to the outer window when page.viewport runs.
+// Size that window first so a wider scene starts at full scale (#5199).
+async function resizeViewport(width: number, height: number) {
+  const previous = await commands.formViewport(width, height);
+  outerViewport ??= previous;
+  await page.viewport(width, height);
+}
 
 function pointerScene() {
   const mode = inject("railPointer");
@@ -87,9 +98,7 @@ async function mount(opts: {
   keyboardOpen?: boolean;
 }): Promise<Mounted> {
   const height = opts.height ?? 700;
-  await page.viewport(opts.width, height);
-  const previous = await commands.formViewport(opts.width, height);
-  outerViewport ??= previous;
+  await resizeViewport(opts.width, height);
   document.documentElement.dataset.theme = opts.theme;
   host = document.createElement("div");
   host.style.cssText = `display:flex;width:${opts.width}px;height:${height}px;background:var(--bk-color-canvas)`;
@@ -345,39 +354,39 @@ for (const theme of ["dark", "light"]) {
     });
 
   for (const width of [320, 900]) {
-    // Both themes: the overflow sheet's first touch after a width change fails without this case before it (#3880).
-    test(`roving group, one tab stop: ${theme}, ${width}`, async () => {
-      pointerScene();
-      const m = await mount({ width, theme, sessions: five.slice(0, 2) });
-      const [a, b] = items();
-      m.disc.focus();
-      await userEvent.tab();
-      expect(document.activeElement, "Tab enters on the most urgent pill").toBe(a);
-      await userEvent.keyboard("{ArrowRight}");
-      expect(document.activeElement).toBe(b);
-      await userEvent.keyboard("{ArrowRight}");
-      expect(document.activeElement, "arrows wrap inside the group").toBe(a);
-      await userEvent.keyboard("{ArrowUp}");
-      expect(document.activeElement).toBe(b);
-      await userEvent.keyboard("{Home}");
-      expect(document.activeElement).toBe(a);
-      await userEvent.keyboard("{End}");
-      expect(document.activeElement).toBe(b);
-      expect(
-        m.left.querySelectorAll('[tabindex="0"]'),
-        "still one tab stop after roving",
-      ).toHaveLength(1);
-      expect(b!.tabIndex, "the stop follows the caret").toBe(0);
-      for (const open of m.opens) expect(open, "arrows never open").not.toHaveBeenCalled();
-      await userEvent.keyboard("{Enter}");
-      await userEvent.keyboard(" ");
-      // `five[0]` is done and `five[1]` running: running sorts first, so b is done.
-      expect(m.opens[0], "Enter and Space open the focused session").toHaveBeenCalledTimes(2);
-      await userEvent.tab();
-      expect(document.activeElement, "Tab leaves the group in one step").toBe(m.composer);
-      await userEvent.tab({ shift: true });
-      expect(document.activeElement, "Shift+Tab returns to where the caret was").toBe(b);
-    });
+    if (oneTheme(width) === theme)
+      test(`roving group, one tab stop: ${theme}, ${width}`, async () => {
+        pointerScene();
+        const m = await mount({ width, theme, sessions: five.slice(0, 2) });
+        const [a, b] = items();
+        m.disc.focus();
+        await userEvent.tab();
+        expect(document.activeElement, "Tab enters on the most urgent pill").toBe(a);
+        await userEvent.keyboard("{ArrowRight}");
+        expect(document.activeElement).toBe(b);
+        await userEvent.keyboard("{ArrowRight}");
+        expect(document.activeElement, "arrows wrap inside the group").toBe(a);
+        await userEvent.keyboard("{ArrowUp}");
+        expect(document.activeElement).toBe(b);
+        await userEvent.keyboard("{Home}");
+        expect(document.activeElement).toBe(a);
+        await userEvent.keyboard("{End}");
+        expect(document.activeElement).toBe(b);
+        expect(
+          m.left.querySelectorAll('[tabindex="0"]'),
+          "still one tab stop after roving",
+        ).toHaveLength(1);
+        expect(b!.tabIndex, "the stop follows the caret").toBe(0);
+        for (const open of m.opens) expect(open, "arrows never open").not.toHaveBeenCalled();
+        await userEvent.keyboard("{Enter}");
+        await userEvent.keyboard(" ");
+        // `five[0]` is done and `five[1]` running: running sorts first, so b is done.
+        expect(m.opens[0], "Enter and Space open the focused session").toHaveBeenCalledTimes(2);
+        await userEvent.tab();
+        expect(document.activeElement, "Tab leaves the group in one step").toBe(m.composer);
+        await userEvent.tab({ shift: true });
+        expect(document.activeElement, "Shift+Tab returns to where the caret was").toBe(b);
+      });
 
     test(`overflow sheet: focus moves, is trapped and returns: ${theme}, ${width}`, async () => {
       const mode = pointerScene();
@@ -565,9 +574,7 @@ function FocusDriven(props: { sessions: WorkingSession[]; theme?: string }) {
 }
 
 async function mountDriven(sessions: WorkingFixture[], theme: string, subtree?: string) {
-  await page.viewport(320, 640);
-  const previous = await commands.formViewport(320, 640);
-  outerViewport ??= previous;
+  await resizeViewport(320, 640);
   document.documentElement.dataset.theme = theme;
   host = document.createElement("div");
   document.body.append(host);
