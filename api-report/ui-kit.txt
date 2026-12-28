@@ -4143,7 +4143,7 @@ signatures (every public export and the types it is made of)
         roomFor?: number;
         torch?: boolean;
         onTorch?: (on: boolean) => void;
-        onShutter: () => void;
+        onShutter: () => boolean;
         onFinish: () => void;
         onClose: (reason: OverlayCloseReason) => void;
         onReview: () => void;
