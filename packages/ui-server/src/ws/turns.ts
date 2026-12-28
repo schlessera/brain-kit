@@ -1274,18 +1274,26 @@ export class TurnCoordinator {
   }
 
   /**
-   * Open an ask unless its id is already pending, and say whether it opened.
-   *
-   * The rule differs by kind today, and is preserved here until #2773 rules
-   * on one: `ask_user` and `ask_user_list` replace their own kind's entry
-   * from the same turn and refuse (and log) one from another turn, while any
-   * other pending id refuses every kind without a log.
+   * All four kinds share one ID space. Reject before emitting a card or
+   * recording a drained turn's outcome against another question's ID.
+   * Deferred questions still answer status checks with "pending".
    */
   openAsk<K extends AskKind>(kind: K, entry: PendingAskEntry<K>): boolean {
-    const existing = this.#asks.get(entry.requestId);
-    if (existing) {
-      if (existing.kind !== kind || (kind !== "ask_user" && kind !== "ask_user_list")) return false;
-      if (this.collides(existing.entry, entry.requestId, entry.turn)) return false;
+    const { requestId } = entry;
+    if (this.#asks.has(requestId) || this.awaitingAsk(requestId)) {
+      this.#log?.emit({
+        severityText: "ERROR",
+        body: "ask-user id collision: already pending",
+        attributes: { "request.id": requestId },
+      });
+      entry.reject(new Error("Duplicate ask-user request id"));
+      return false;
+    }
+    const drained = this.drainedReason(entry.turn, entry.turnId);
+    if (drained !== undefined) {
+      this.closeAsk(entry, "ended");
+      entry.reject(new Error(drained));
+      return false;
     }
     this.#asks.set(entry.requestId, { kind, entry } as PendingAsk);
     return true;
@@ -2038,21 +2046,6 @@ export class TurnCoordinator {
     return drained?.turnId === turnId ? drained.reason : undefined;
   }
 
-  /**
-   * Refuse an ask raised after its turn's drain: record it closed as ended,
-   * as the drain would have, and return the drain's reason. Undefined when
-   * the turn's requests were not drained and the ask may open.
-   */
-  refuseDrainedAsk(p: {
-    turn: RunningTurn;
-    turnId: string;
-    requestId: string;
-  }): string | undefined {
-    const reason = this.drainedReason(p.turn, p.turnId);
-    if (reason !== undefined) this.closeAsk(p, "ended");
-    return reason;
-  }
-
   /** Resolve/reject every pending interactive request belonging to one turn. */
   drainPendingForTurn(turn: RunningTurn, reason: string, options?: { terminal?: boolean }): void {
     // Timeout and budget stops drain cards before abort listeners run, so the
@@ -2117,7 +2110,7 @@ export class TurnCoordinator {
   }
 
   /**
-   * Interactive-request ids (tool-approval / ask-user / location) must be
+   * Interactive-request ids (tool-approval / location / mask) must be
    * globally unique so an inbound response resolves the correct turn's
    * promise. The current backends mint unique ids (SDK tool-use ids,
    * crypto.randomUUID, a host counter), so a collision across live turns means

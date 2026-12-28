@@ -201,12 +201,13 @@ describe("interactive admission before emission", () => {
   });
 
   for (const originalKind of ASK_KINDS) {
-    for (const duplicateKind of ASK_KINDS) {
-      // Same-kind ordinary/list admission intentionally only rejects another
-      // turn. Cross-kind admission rejects even in the same turn (#724).
-      const twoTurns = originalKind === duplicateKind;
+    // Retain cross-turn coverage alongside every same-turn retry (#2773).
+    for (const { duplicateKind, twoTurns } of [
+      ...ASK_KINDS.map((duplicateKind) => ({ duplicateKind, twoTurns: false })),
+      { duplicateKind: originalKind, twoTurns: true },
+    ]) {
       for (const settlement of ["answer", "cancel"] as const) {
-        test(`${duplicateKind} refuses a pending ${originalKind} id without frames; original can ${settlement}`, async () => {
+        test(`${duplicateKind} refuses a pending ${originalKind} id ${twoTurns ? "across turns" : "in one turn"} without frames; original can ${settlement}`, async () => {
           const { host, send, sent, bridges } = await setup(twoTurns);
           let settled = false;
           const original = ask(bridges[0], originalKind);

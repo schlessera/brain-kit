@@ -1,10 +1,4 @@
-/**
- * Characterization of today's ask-user id collision rules (#2515). Every cell
- * of four kinds × same/other turn × same/other kind records whether a second
- * request with a pending id is accepted or refused, and whether the host logs
- * an ERROR for it. Unifying these rules is a separate ruling (#2773); this
- * test pins the current behaviour so the coordinator refactor cannot move it.
- */
+/** A pending request owns its ID across all four kinds and every turn (#2773). */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend, BackendBridge } from "@schlessera/brain-ui-sdk/server";
@@ -63,21 +57,6 @@ function ask(bridge: BackendBridge, kind: Kind): Promise<unknown> {
   }
 }
 
-/**
- * Today's rule, per cell. `ask_user` and `ask_user_list` accept a repeat of
- * their own id from the same turn and refuse (with an ERROR log) one from
- * another turn; any other combination is refused without a log.
- */
-function expected(
-  original: Kind,
-  duplicate: Kind,
-  sameTurn: boolean,
-): { accepted: boolean; logged: boolean } {
-  const lenient = duplicate === "ask_user" || duplicate === "ask_user_list";
-  if (original !== duplicate || !lenient) return { accepted: false, logged: false };
-  return sameTurn ? { accepted: true, logged: false } : { accepted: false, logged: true };
-}
-
 /** Two concurrent turns on the real host/connection/dispatch, each held until teardown. */
 async function setup() {
   const bridges: BackendBridge[] = [];
@@ -125,10 +104,24 @@ async function setup() {
     await Bun.sleep(0);
   }
   await until(() => bridges.length === 2);
-  return { host, sent, bridges };
+  return {
+    host,
+    sent,
+    bridges,
+    cancel(turnId: string) {
+      const data = JSON.stringify({
+        type: "ask_user_cancel",
+        requestId: "ithaca",
+        turnId,
+        reason: "Dismissed original",
+      });
+      expect(parseClientMessage(data).ok).toBe(true);
+      handlers.onMessage({ data } as MessageEvent, ws);
+    },
+  };
 }
 
-describe("ask-user id collisions (today's per-kind rules)", () => {
+describe("ask-user id collisions (#2773)", () => {
   beforeEach(() => {
     resetForTests();
     closeDb();
@@ -141,47 +134,74 @@ describe("ask-user id collisions (today's per-kind rules)", () => {
   for (const original of KINDS) {
     for (const duplicate of KINDS) {
       for (const sameTurn of [true, false]) {
-        const want = expected(original, duplicate, sameTurn);
         const cell = `${duplicate} after a pending ${original} from ${sameTurn ? "the same" : "another"} turn`;
-        test(`${cell}: ${want.accepted ? "accepted" : "refused"}${want.logged ? ", logged" : ""}`, async () => {
-          const { host, sent, bridges } = await setup();
+        test(`${cell}: refused and logged once`, async () => {
+          const { host, sent, bridges, cancel } = await setup();
           const first = ask(bridges[0]!, original);
           first.catch(() => {});
-          await Bun.sleep(0);
+          const pending = host.coordinator.pendingAsk("ithaca")!;
+          expect(pending.kind).toBe(original);
           const frames = sent.length;
           const emit = spyOn(host.log, "emit");
           try {
             let refused: unknown;
-            const second = ask(bridges[sameTurn ? 0 : 1]!, duplicate);
-            second.catch((error: unknown) => {
+            // An overwrite leaves the duplicate pending. Observe rejection
+            // after a microtask so that regression fails without a timeout.
+            void ask(bridges[sameTurn ? 0 : 1]!, duplicate).catch((error: unknown) => {
               refused = error;
             });
-            await Bun.sleep(0);
-            const collisions = emit.mock.calls.filter(
-              ([record]) =>
-                record.body === "interactive id collision: already pending for another turn",
-            );
-            expect(collisions.length, "ERROR collision log").toBe(want.logged ? 1 : 0);
-            if (want.logged)
-              expect(collisions[0]![0]).toMatchObject({
-                severityText: "ERROR",
-                attributes: { "request.id": "ithaca" },
-              });
-            if (want.accepted) {
-              expect(refused).toBeUndefined();
-              expect(sent.slice(frames).map((frame) => frame.type)).toContain(
-                `${duplicate}_request` as never,
-              );
-            } else {
-              expect(refused).toBeInstanceOf(Error);
-              expect((refused as Error).message).toBe("Duplicate ask-user request id");
-              expect(sent.slice(frames), "a refused request sends nothing").toEqual([]);
-            }
+            await Promise.resolve();
+            expect(refused, "duplicate must reject").toBeInstanceOf(Error);
+            expect((refused as Error).message).toBe("Duplicate ask-user request id");
+            expect(sent.slice(frames), "a refused request sends nothing").toEqual([]);
+            expect(host.coordinator.pendingAsk("ithaca")).toBe(pending);
+            expect(emit.mock.calls.filter(([record]) => record.severityText === "ERROR")).toEqual([
+              [
+                {
+                  severityText: "ERROR",
+                  body: "ask-user id collision: already pending",
+                  attributes: { "request.id": "ithaca" },
+                },
+              ],
+            ]);
           } finally {
             emit.mockRestore();
           }
+          cancel(pending.entry.turnId);
+          await expect(first).rejects.toThrow("Dismissed original");
+          expect(host.coordinator.pendingAsk("ithaca")).toBeUndefined();
         });
       }
     }
   }
+
+  test("a deferred card still awaiting its answer owns its ID", async () => {
+    const { host, sent, bridges } = await setup();
+    host.askGraceMs = 0;
+    const deferred = bridges[0]!.askUser!(
+      "ithaca",
+      [
+        {
+          question: "Which road?",
+          header: "Road",
+          multiSelect: false,
+          options: [
+            { label: "Sea", description: "By ship" },
+            { label: "Land", description: "On foot" },
+          ],
+        },
+      ],
+      { deferrable: true },
+    );
+    expect(await deferred).toEqual({ deferred: true });
+    const awaiting = host.coordinator.awaitingAsk("ithaca");
+    expect(awaiting).toBeDefined();
+    const before = sent.length;
+    const duplicate = ask(bridges[1]!, "ask_user_form");
+    duplicate.catch(() => {});
+    expect(sent.slice(before)).toEqual([]);
+    await expect(duplicate).rejects.toThrow("Duplicate ask-user request id");
+    expect(host.coordinator.awaitingAsk("ithaca")).toBe(awaiting);
+    expect(host.coordinator.pendingAsk("ithaca")).toBeUndefined();
+  });
 });
