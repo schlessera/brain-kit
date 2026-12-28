@@ -600,8 +600,9 @@ test("budgetCompute gates usage, journal and history per connection even for two
 for (const [step, on] of [
   ["end", "UPDATE OF outcome ON activity_spans"],
   ["rollup", "INSERT ON activity_run_rollups"],
+  ["reservation", "UPDATE OF status ON compute_budget_reservations"],
 ] as const)
-  test(`owner abandonment waits for Activity ${step} and retries without another decision`, async () => {
+  test(`owner abandonment waits for the ${step} write and retries without another decision`, async () => {
     const h = await longJobs(1, true);
     try {
       const jobId = h.jobs[0]!;
@@ -615,7 +616,9 @@ for (const [step, on] of [
       await h.until(() => h.span(jobId)?.attrs["brain.compute.stuck"] === true, "stuck job");
       seedServingDb(h.app.db, (db) =>
         db.exec(
-          `CREATE TRIGGER refuse_terminal BEFORE ${on} WHEN NEW.origin = 'compute' BEGIN SELECT RAISE(ABORT, 'Activity unavailable'); END`,
+          step === "reservation"
+            ? `CREATE TRIGGER refuse_terminal BEFORE ${on} BEGIN SELECT RAISE(IGNORE); END`
+            : `CREATE TRIGGER refuse_terminal BEFORE ${on} WHEN NEW.origin = 'compute' BEGIN SELECT RAISE(ABORT, 'Activity unavailable'); END`,
         ),
       );
       const response = await h.post(`/api/compute/jobs/${jobId}/abandon`, {
@@ -632,12 +635,16 @@ for (const [step, on] of [
       expect(row()).toEqual({ settled_at: null });
       expect(h.span(jobId)?.outcome).toBeNull();
       expect(rollup()).toBeNull();
-      expect(h.reservation(jobId)).toEqual({ status: "settled", actual_usd: null });
+      expect(h.reservation(jobId)).toEqual({
+        status: step === "reservation" ? "active" : "settled",
+        actual_usd: null,
+      });
       expect(h.fake.liveSandboxes()).toBe(0);
       const requests = h.fake.requests.length;
       seedServingDb(h.app.db, (db) => db.exec("DROP TRIGGER refuse_terminal"));
-      await h.until(() => host.status().openJobs === 0, "automatic Activity retry");
+      await h.until(() => host.status().openJobs === 0, "automatic settlement retry");
       expect(row()).toEqual({ settled_at: expect.any(Number) });
+      expect(h.reservation(jobId)).toEqual({ status: "settled", actual_usd: null });
       expect(h.span(jobId)).toMatchObject({
         outcome: "error",
         attrs: {

@@ -609,7 +609,10 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     },
     async settle(jobId, actualUsd) {
       if (!options.budgets) throw new Error("this host has no budget ledger");
-      await options.budgets.compute.settle(jobId, actualUsd);
+      // Zero changes can mean a replay, a missing reservation or a suppressed write.
+      if (!(await options.budgets.compute.settle(jobId, actualUsd))) {
+        computeHostWrites.requireSettledReservation(db, jobId, actualUsd);
+      }
     },
   });
   const ledger = ledgerFor();

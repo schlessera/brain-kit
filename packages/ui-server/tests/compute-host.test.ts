@@ -939,6 +939,98 @@ describe("ledger settlement", () => {
       }
     ).settled_at;
 
+  for (const [failure, damage] of [
+    ["missing", "DELETE FROM compute_budget_reservations"],
+    [
+      "priced",
+      "UPDATE compute_budget_reservations SET status = 'settled', settled_at = reserved_at, actual_usd = 0",
+    ],
+    ["incomplete", "UPDATE compute_budget_reservations SET status = 'settled'"],
+    ["wrong session", "UPDATE compute_budget_reservations SET session_id = 'sess-aeaea'"],
+    ["wrong turn", "UPDATE compute_budget_reservations SET turn_id = 't-2'"],
+  ] as const)
+    test(`abandonment waits for the original reservation when the record is ${failure}`, async () => {
+      const f = fixture({
+        config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
+        host: { driver: { initialDelayMs: 60_000 } },
+      });
+      await f.begin("t-1");
+      f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+      const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+      f.db.exec("CREATE TEMP TABLE saved AS SELECT * FROM compute_budget_reservations");
+      f.db.exec(damage);
+      const damaged = f.db.query("SELECT * FROM compute_budget_reservations").get();
+      expect(
+        await f.host.abandon(id, async () => true),
+        "REQUIRE_MATCHING_RESERVATION",
+      ).toMatchObject({
+        state: "abandoned",
+        cleanup: "released",
+        settled: false,
+      });
+      expect(f.fake.liveSandboxes()).toBe(0);
+      const requests = f.fake.requests.length;
+      await f.host.drive();
+      expect(hostRow(f, id)).toBeNull();
+      expect(f.store.getSpan(`compute:${id}`)?.outcome).toBeNull();
+      expect(f.db.query("SELECT * FROM compute_budget_reservations").get()).toEqual(damaged);
+      f.db.exec(
+        "DELETE FROM compute_budget_reservations; INSERT INTO compute_budget_reservations SELECT * FROM saved",
+      );
+      await f.host.drive();
+      expect(hostRow(f, id)).toEqual(expect.any(Number));
+      expect(reservation(f, id)).toEqual({ status: "settled", actual_usd: null });
+      expect(f.budgets.receipt("t-1").scopes[0]!.costUsd).toBeCloseTo(0.6);
+      expect(f.store.runRollup!(`compute:${id}`)?.outcome).toBe("error");
+      expect(f.fake.requests.length).toBe(requests);
+    });
+
+  test("a ledger write that persisted the wrong price rolls back for retry without blocking another job", async () => {
+    const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
+    await f.begin("t-1");
+    f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+    const call = f.host.forTurn(f.turn("t-1"));
+    const { id } = ok(await call(run())).job;
+    f.db.exec(`CREATE TRIGGER wrong_price AFTER UPDATE OF status ON compute_budget_reservations
+      WHEN NEW.turn_id = 't-1' BEGIN
+        UPDATE compute_budget_reservations SET actual_usd = 0 WHERE job_id = NEW.job_id;
+      END`);
+    expect(await f.host.abandon(id, async () => true), "WRONG_PRICE_ROLLED_BACK").toMatchObject({
+      settled: false,
+    });
+    expect(reservation(f, id), "PRESERVE_ACTIVE_RESERVATION").toEqual({
+      status: "active",
+      actual_usd: null,
+    });
+    await f.begin("t-2");
+    const other = ok(await f.host.forTurn(f.turn("t-2"))(run())).job;
+    for (let i = 0; i < 5; i++) await f.host.drive();
+    expect(hostRow(f, other.id)).toEqual(expect.any(Number));
+    expect(f.store.runRollup!(`compute:${other.id}`)?.outcome).toBe("success");
+    expect(hostRow(f, id)).toBeNull();
+    f.db.exec("DROP TRIGGER wrong_price");
+    await f.host.drive();
+    expect(hostRow(f, id)).toEqual(expect.any(Number));
+    expect(reservation(f, id)).toEqual({ status: "settled", actual_usd: null });
+  });
+
+  test("recovery accepts the existing unknown settlement and preserves its first timestamp", async () => {
+    const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
+    await f.begin("t-1");
+    f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+    const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+    expect(await f.budgets.compute.settle(id, null)).toBe(true);
+    const record = () =>
+      f.db.query("SELECT * FROM compute_budget_reservations WHERE job_id = ?").get(id);
+    const first = record();
+    f.tick(60_000);
+    expect(await f.host.abandon(id, async () => true), "MATCHING_RESERVATION_REPLAY").toMatchObject(
+      { settled: true },
+    );
+    expect(record()).toEqual(first);
+    expect(f.store.runRollup!(`compute:${id}`)?.outcome).toBe("error");
+  });
+
   test("a ledger settle that fails keeps the job open and is retried until it commits", async () => {
     let f!: Fixture;
     let failing = true;

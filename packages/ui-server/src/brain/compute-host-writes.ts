@@ -20,6 +20,22 @@ export interface ComputeJobRecord {
   created_at: number;
 }
 
+/**
+ * A replay is safe only for the same charge, including NULL for unknown.
+ * The reservation precedes the host record, so admission failure and orphan
+ * recovery can legitimately settle one without a corresponding hosted job.
+ */
+export function requireSettledReservation(db: Database, jobId: string, actualUsd: number | null) {
+  const settled = db
+    .query(`SELECT 1 FROM compute_budget_reservations r
+      LEFT JOIN compute_hosted_jobs j ON j.job_id = r.job_id
+      WHERE r.job_id = ? AND r.status = 'settled' AND r.actual_usd IS ?
+        AND typeof(r.settled_at) = 'integer' AND r.settled_at >= 0
+        AND (j.job_id IS NULL OR (j.turn_id = r.turn_id AND j.session_id = r.session_id))`)
+    .get(jobId, actualUsd);
+  if (!settled) throw new Error("Missing or inconsistent compute reservation settlement");
+}
+
 export const url = import.meta.url;
 export function setup(db: Database) {
   return {

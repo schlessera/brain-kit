@@ -9,6 +9,7 @@ import type { ProviderRelayReceipt } from "@schlessera/brain-host-runtime/intern
 import type { BudgetObservation, TurnBudgetReceipt } from "@schlessera/brain-ui-sdk/protocol";
 import { procedureCaller, trackedCaller, type SqliteWriter } from "../db/write-worker.js";
 import type { ApifyInferenceSpend } from "@schlessera/brain-apify/internal";
+import { requireSettledReservation } from "./compute-host-writes.js";
 import {
   computeCoverage,
   legacyBudget,
@@ -604,13 +605,17 @@ export function budgetLedger(db: Database) {
     },
     /** Settle a hosted compute reservation once; a second settle changes nothing. No active turn is needed. */
     settleCompute(jobId: string, actualUsd: number | null, now: number): boolean {
-      return (
-        db
-          .query(
-            "UPDATE compute_budget_reservations SET status = 'settled', actual_usd = ?, settled_at = ? WHERE job_id = ? AND status = 'active'",
-          )
-          .run(actualUsd, now, jobId).changes > 0
-      );
+      return db
+        .transaction(() => {
+          const { changes } = db
+            .query(`UPDATE compute_budget_reservations SET status = 'settled', actual_usd = ?, settled_at = ?
+            WHERE job_id = ? AND status = 'active' AND actual_usd IS NULL AND settled_at IS NULL`)
+            .run(actualUsd, now, jobId);
+          // Roll back a mismatched write while the original reservation is intact.
+          if (changes) requireSettledReservation(db, jobId, actualUsd);
+          return changes > 0;
+        })
+        .immediate();
     },
   };
 }
