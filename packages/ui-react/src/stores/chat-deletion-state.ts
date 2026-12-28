@@ -644,7 +644,9 @@ export function createChatDeletions(env: StoreEnvironment) {
     awaiting.clear();
     if (changed) {
       const notice = switched ? beforeLock() : null;
-      if (switched) resetChecks();
+      // The first capable hello also supersedes any authenticated HTTP
+      // checks started before the socket could establish this login.
+      resetChecks();
       verified.clear();
       epoch++;
       pending.clear();
@@ -779,8 +781,9 @@ export function createChatDeletions(env: StoreEnvironment) {
       hooks?.resume(key);
     },
     socketDown() {
-      // A late list from the former connection cannot settle a new socket's gate.
-      resetChecks();
+      // Until a first handshake, failed socket attempts have no authority
+      // over an offline restore checking the host independently over HTTP.
+      if (handshake) resetChecks();
     },
     beforeLock,
     drop() {

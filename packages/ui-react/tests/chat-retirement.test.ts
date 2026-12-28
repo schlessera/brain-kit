@@ -767,3 +767,48 @@ test("release refreshes Working before a delayed old recovery can settle it", as
     root.dispose();
   }
 });
+
+for (const timing of ["refused", "replaced", "disconnected"] as const)
+  test("a socket that closes during an offline answer read – " + timing, async () => {
+    const storage = deviceStorage();
+    storage.setItem("harbour:chat-deletion-supported", "1");
+    const answers = await storedAnswer();
+    const held = Promise.withResolvers<Response>();
+    let reads = 0;
+    const root = createBrainUiRoot({
+      storage,
+      storagePrefix: "harbour",
+      answerStorage: answers,
+      request: async (url) => {
+        if (url.includes("/sessions?") && ++reads === 1) return held.promise;
+        return Response.json({ sessions: [], messages: [] });
+      },
+    });
+    try {
+      const { deletions, chat } = root.stores;
+      if (timing === "disconnected") root.connection.handleServerMessage(capable);
+      const starting = root.connection.answers.start();
+      await settle();
+      expect(reads).toBe(1);
+      expect(deletions.getState().validating.has(target)).toBe(true);
+      deletions.socketDown();
+      if (timing === "replaced") root.connection.handleServerMessage(capable);
+      held.resolve(Response.json({ sessions: [reviewed.session] }));
+      await starting;
+      await settle();
+      if (timing === "refused") {
+        expect(
+          chat.getState().deliveries.sail?.state,
+          "a failed connection attempt must not cancel the authenticated restore",
+        ).toBe("queued");
+        expect(root.connection.answers.held()).toHaveLength(1);
+      } else {
+        expect(chat.getState().deliveries.sail, "a superseded read cannot publish").toBeUndefined();
+        expect(deletions.getState().validating.has(target)).toBe(true);
+      }
+      expect(answers.records.size).toBe(1);
+    } finally {
+      held.resolve(Response.json({ sessions: [] }));
+      root.dispose();
+    }
+  });
