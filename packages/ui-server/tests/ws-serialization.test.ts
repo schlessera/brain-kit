@@ -170,3 +170,97 @@ test("resumed network tallies include both brackets in the same history budget",
   expect(frames.map((frame) => frame.turns.length)).toEqual([999, 1]);
   expect(frames.flatMap((frame) => frame.turns)).toEqual(rows.map((row) => row.tally));
 });
+
+for (const key of ["x".repeat(410_000), "x".repeat(525_000), 'π"'.repeat(140_000)]) {
+  test(`an oversized ${Buffer.byteLength(JSON.stringify(key))}-byte input key cannot break replay limits`, async () => {
+    const { parseServerMessage } = await import("@schlessera/brain-ui-sdk/schemas");
+    const ws = peer();
+    const row = {
+      role: "assistant" as const,
+      content: "Ithaca",
+      toolCalls: [
+        {
+          id: "ship",
+          name: "Read",
+          input: { nested: [{ [key]: true }] },
+          output: JSON.stringify({ title: "Odysseus".repeat(100) }),
+        },
+      ],
+    };
+    const source = JSON.stringify(row);
+    sendSessionHistory(ws, "ithaca", [row], { usedBytes: 2, allowanceBytes: 7, observedAt: 1 });
+    expect(ws.frames).toHaveLength(1);
+    const frame = ws.frames[0]!;
+    expect(Buffer.byteLength(frame)).toBeLessThanOrEqual(512_000);
+    const { messages } = JSON.parse(frame);
+    expect(Buffer.byteLength(JSON.stringify(messages))).toBeLessThanOrEqual(400_000);
+    expect(parseServerMessage(frame).ok).toBe(true);
+    expect(messages[0].toolCalls).toEqual([
+      { id: "ship", name: "Read", input: {}, outputCut: true },
+    ]);
+    expect(JSON.stringify(row)).toBe(source);
+  });
+}
+
+test("unrepresentable identifiers fail locally without sending or corrupting identities", async () => {
+  const { sendTo } = await import("../src/ws/clients");
+  const ws = peer();
+  const id = "x".repeat(410_000);
+  const row = {
+    role: "assistant" as const,
+    content: "",
+    toolCalls: [{ id, name: "Read", input: {} }],
+  };
+  expect(() => sendSessionHistory(ws, "ithaca", [row])).toThrow(RangeError);
+  const sessionId = "π".repeat(260_000);
+  expect(() => sendSessionHistory(ws, sessionId, [])).toThrow(RangeError);
+  const frame = { type: "session_info" as const, sessionId, isNew: false };
+  expect(() => sendTo(ws, frame)).toThrow(RangeError);
+  const clients = new ClientSet();
+  clients.add(ws, "odysseus");
+  clients.add({ send: ws.send, raw: { send: ws.send } }, "odysseus");
+  const errors: unknown[] = [];
+  clients.broadcast(frame, "odysseus", { onSendError: (error) => errors.push(error) });
+  expect(errors).toHaveLength(2);
+  expect(errors.every((error) => error instanceof RangeError)).toBe(true);
+  expect(ws.frames).toHaveLength(0);
+  expect(row.toolCalls[0]!.id).toBe(id);
+});
+
+test("resumed network tallies that cannot fit mark the gap and preserve subsequent rows", async () => {
+  const { NetworkTurns } = await import("../src/ws/network-turns");
+  const rows = ["π".repeat(205_000), "ithaca"].map((turnId) => ({
+    tally: { turnId, sites: [], exceptions: [] },
+    settled: true,
+  }));
+  const network = new NetworkTurns(
+    { readNetworkTurns: () => rows, recordNetworkTurn: async () => true },
+    () => {},
+  );
+  const frames = network.frames("ithaca");
+  for (const frame of frames)
+    expect(Buffer.byteLength(JSON.stringify(frame.turns))).toBeLessThanOrEqual(400_000);
+  expect(frames.flatMap((frame) => frame.turns)).toEqual([
+    { turnId: "", sites: [], exceptions: [], incomplete: true },
+    rows[1]!.tally,
+  ]);
+});
+
+test("the complete frame budget includes metadata and append without dropping rows", () => {
+  const ws = peer();
+  const stateRoom = { usedBytes: 2, allowanceBytes: 7, observedAt: 1 };
+  const row = { role: "user" as const, content: "π".repeat(90_000), toolCalls: [] };
+  const base = { type: "session_history", sessionId: "", messages: [row], stateRoom };
+  const sessionId = "x".repeat(512_000 - Buffer.byteLength(JSON.stringify(base)));
+  sendSessionHistory(ws, sessionId, [row, row, row], stateRoom);
+  expect(ws.frames).toHaveLength(3);
+  expect(Buffer.byteLength(ws.frames[0]!)).toBe(512_000);
+  for (const [i, json] of ws.frames.entries()) {
+    expect(Buffer.byteLength(json)).toBeLessThanOrEqual(512_000);
+    const frame = JSON.parse(json);
+    expect(frame.sessionId === sessionId).toBe(true);
+    expect(frame.append).toBe(i ? true : undefined);
+    expect(frame.stateRoom).toEqual(i ? undefined : stateRoom);
+    expect(frame.messages).toEqual([row]);
+  }
+});

@@ -7,13 +7,14 @@
  * socket's per-frame limit, drop the connection, and (because the client
  * reconnects and re-requests the same history) wedge into a reconnect loop.
  *
- * This helper bounds any JSON-serializable payload below
+ * This helper shrinks JSON-serializable payloads towards
  * {@link MAX_WS_MESSAGE_BYTES} by head-truncating long strings AND
  * head-clipping long arrays, leaving small metadata (ids, types, statuses)
  * untouched. Both axes matter: string truncation alone leaves the cap
  * unenforced for a payload built of many short strings. The model already
  * received the full tool output server-side — this only bounds what the
- * browser renders.
+ * browser renders. A protocol identity alone can still exceed the budget.
+ * Senders must check the final byte count before writing.
  *
  * A history tool call whose output a pass cuts says so (#4652): the shadow
  * copy carries `outputCut: true`. An output that parsed as JSON before the
@@ -35,6 +36,7 @@ export const HISTORY_CHUNK_BYTES = 400_000;
 interface ShrinkPass {
   stringCap: number;
   arrayLimit: number;
+  omitInputFields?: boolean;
 }
 
 /** One pass as the walk applies it, with the typed-output test shared across passes. */
@@ -56,6 +58,9 @@ const SHRINK_PASSES: readonly ShrinkPass[] = [
   { stringCap: 256, arrayLimit: 16 },
   { stringCap: 256, arrayLimit: 4 },
   { stringCap: 64, arrayLimit: 1 },
+  // Even a single opaque key can exceed the budget. Only after all normal
+  // passes fail, withhold input fields rather than forging shortened names.
+  { stringCap: 64, arrayLimit: 1, omitInputFields: true },
 ];
 
 const STRING_ELISION_RESERVE = 80;
@@ -139,6 +144,7 @@ function shrinkWalk(value: unknown, pass: WalkPass, opaque = false): unknown {
     return out;
   }
   if (value && typeof value === "object") {
+    if (opaque && pass.omitInputFields) return {};
     const src = value as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     // Arbitrary tool input can exceed the cap through key count alone. Clip

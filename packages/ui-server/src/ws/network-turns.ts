@@ -127,7 +127,8 @@ export class NetworkTurns {
     const turns = new Map<string, NetworkTurnTally>();
     const stored = this.store.readNetworkTurns(sessionId);
     // Counts that cannot be read are not the same as none, though no turn can be named for them.
-    if (!stored) turns.set("", { turnId: "", sites: [], exceptions: [], incomplete: true });
+    const missing: NetworkTurnTally = { turnId: "", sites: [], exceptions: [], incomplete: true };
+    if (!stored) turns.set("", missing);
     for (const { tally, settled } of stored ?? [])
       turns.set(tally.turnId, settled ? tally : { ...tally, incomplete: true });
     for (const state of this.#turns.values()) {
@@ -142,8 +143,17 @@ export class NetworkTurns {
     }
     const frames: ServerNetworkTurns[] = [];
     let bytes = Infinity;
-    for (const tally of turns.values()) {
-      const size = jsonBytes(tally) + 1;
+    let reportedGap = false;
+    for (let tally of turns.values()) {
+      let size = jsonBytes(tally) + 1;
+      // A single unreadable tally cannot justify an oversized first batch.
+      // Report the same one gap as a failed read and retain other turns.
+      if (size + 1 > HISTORY_CHUNK_BYTES || tally === missing) {
+        if (reportedGap) continue;
+        reportedGap = true;
+        tally = missing;
+        size = jsonBytes(tally) + 1;
+      }
       if (bytes + size > HISTORY_CHUNK_BYTES) {
         frames.push({ type: "network_turns", sessionId, turns: [] });
         bytes = 1; // Each size includes a comma, so one bracket remains to count.

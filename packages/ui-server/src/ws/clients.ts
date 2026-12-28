@@ -1,5 +1,5 @@
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
-import { shrinkAndSerialize } from "./shrink.js";
+import { MAX_WS_MESSAGE_BYTES, shrinkAndSerialize } from "./shrink.js";
 
 /**
  * Minimal structural view of a live socket — all we need to write to it.
@@ -27,11 +27,17 @@ function canSendRaw(raw: unknown): raw is { send: (data: string, compress: boole
 // Hono forwards options.compress to Bun. One-argument structural sockets
 // ignore the options. Small frames skip stateless codec work and overhead.
 const MIN_DEFLATE_BYTES = 256;
+function checkedCompression(bytes: number) {
+  // A protocol identifier cannot be shortened safely. Surface the same
+  // per-send failure as an adapter refusal, including on the raw Bun path.
+  if (bytes > MAX_WS_MESSAGE_BYTES) throw new RangeError("WebSocket frame exceeds byte limit");
+  return bytes >= MIN_DEFLATE_BYTES;
+}
 export function sendSerialized(
   ws: { send(data: string, options?: { compress: boolean }): void },
   { json, bytes }: { json: string; bytes: number },
 ) {
-  ws.send(json, { compress: bytes >= MIN_DEFLATE_BYTES });
+  ws.send(json, { compress: checkedCompression(bytes) });
 }
 
 /** Serialize + size-bound a frame, then send it to one specific socket. */
@@ -218,7 +224,7 @@ export class ClientSet {
         // that status — so write through the raw socket where one exists. -1
         // is backpressure: the frame is queued, not lost.
         if (canSendRaw(ws.raw)) {
-          if (ws.raw.send(payload.json, payload.bytes >= MIN_DEFLATE_BYTES) === 0) {
+          if (ws.raw.send(payload.json, checkedCompression(payload.bytes)) === 0) {
             onSendError?.(new Error("send dropped: connection closed"));
           }
         } else {

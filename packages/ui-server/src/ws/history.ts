@@ -3,7 +3,7 @@ import type {
   SessionHistoryMessage,
   StateRoomObservation,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { type WSContext, sendTo, sendSerialized } from "./clients.js";
+import { type WSContext, sendSerialized } from "./clients.js";
 import { HISTORY_CHUNK_BYTES, MAX_WS_MESSAGE_BYTES, shrinkAndSerialize } from "./shrink.js";
 
 /**
@@ -34,40 +34,41 @@ export function sendSessionHistory(
     contextSize = { ...contextSize, ageMs: Math.max(0, Date.now() - contextSize.observedAt) };
   let batch: ReturnType<typeof shrinkAndSerialize<SessionHistoryMessage>>[] = [];
   let batchBytes = 2; // The empty messages array, including its brackets.
-  let isFirst = true;
-  const flush = () => {
-    const frame = {
+  // Reserve the entire envelope first. Exceptional metadata leaves a
+  // smaller per-message shrink budget, without clipping a whole batch of
+  // otherwise representable messages or losing the first frame's metadata.
+  const envelope = (first: boolean) =>
+    shrinkAndSerialize({
       type: "session_history" as const,
       sessionId,
       messages: [] as SessionHistoryMessage[],
-      ...(isFirst && stateRoom ? { stateRoom } : {}),
-      ...(isFirst && contextSize ? { contextSize } : {}),
-      ...(isFirst ? {} : { append: true }),
-    };
-    // Only the envelope still needs encoding. A quoted property delimiter
-    // cannot occur unescaped inside a JSON string. Use a function replacement
-    // so dollar sequences in message text stay literal.
-    const envelope = JSON.stringify(frame);
-    const bytes = Buffer.byteLength(envelope) - 2 + batchBytes;
-    if (bytes <= MAX_WS_MESSAGE_BYTES) {
-      const json = envelope.replace(
-        ',"messages":[]',
-        () => ',"messages":[' + batch.map((m) => m.json).join(",") + "]",
-      );
-      sendSerialized(ws, { json, bytes });
-    } else {
-      // Exceptional metadata can still push the complete frame over its cap.
-      frame.messages = batch.map((m) => m.value);
-      sendTo(ws, frame);
-    }
-    isFirst = false;
+      ...(first && stateRoom ? { stateRoom } : {}),
+      ...(first && contextSize ? { contextSize } : {}),
+      ...(first ? {} : { append: true }),
+    });
+  let frame = envelope(true);
+  const limit = () => Math.min(HISTORY_CHUNK_BYTES, MAX_WS_MESSAGE_BYTES - frame.bytes + 2);
+  const flush = () => {
+    // A quoted property delimiter cannot occur unescaped inside a JSON
+    // string. Use a function replacement so dollar sequences stay literal.
+    const json = frame.json.replace(
+      ',"messages":[]',
+      () => ',"messages":[' + batch.map((m) => m.json).join(",") + "]",
+    );
+    sendSerialized(ws, { json, bytes: frame.bytes - 2 + batchBytes });
     batch = [];
     batchBytes = 2;
   };
 
   for (const original of messages) {
-    const message = shrinkAndSerialize(original, HISTORY_CHUNK_BYTES - 2);
-    if (batch.length && batchBytes + 1 + message.bytes > HISTORY_CHUNK_BYTES) flush();
+    let message = shrinkAndSerialize(original, HISTORY_CHUNK_BYTES - 2);
+    if (batch.length && batchBytes + 1 + message.bytes > limit()) {
+      flush();
+      frame = envelope(false);
+    }
+    if (message.bytes + 2 > limit() && limit() < HISTORY_CHUNK_BYTES)
+      message = shrinkAndSerialize(original, limit() - 2);
+    if (message.bytes + 2 > limit()) throw new RangeError("History message exceeds byte limit");
     batchBytes += message.bytes + (batch.length ? 1 : 0);
     batch.push(message);
   }
