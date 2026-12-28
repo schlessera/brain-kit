@@ -731,6 +731,18 @@ describe("deleting a pending follow-up (#6568)", () => {
     expect(users(root)).toEqual(["Chart the way home", winds.text]);
   });
 
+  test("two refused deletions are both named, also when the reason is the same", () => {
+    const { root, socket } = waiting();
+    const because = "Its turn has already started.";
+    del(root, winds);
+    del(root, bag);
+    refuse(socket, winds.id, "started", because);
+    refuse(socket, bag.id, "started", because);
+    expect(notice(root)).toBe(
+      `“${winds.text}” was not deleted. ${because} “${bag.text}” was not deleted. ${because}`,
+    );
+  });
+
   test("a refusal nobody here is waiting for says nothing", () => {
     const { root, socket } = waiting();
     del(root, winds);

@@ -12,18 +12,21 @@ export interface RefusedChange {
   reason: string;
 }
 
-/** What one chat's list says about its refused changes, those with one reason together. */
+/**
+ * What one chat's list says about its refused changes. Each one that was refused
+ * for certain is named. Those that only may have been, for one reason, are one
+ * sentence, which names a follow-up when it is about that one alone.
+ */
 export function noticeText(changes: readonly RefusedChange[] = []): string | undefined {
   const alike = (a: RefusedChange, b: RefusedChange) =>
-    a.certain === b.certain && a.reason === b.reason;
+    a.certain === b.certain && a.reason === b.reason && (!a.certain || a.id === b.id);
   const firsts = changes.filter((change, i) => changes.findIndex((c) => alike(c, change)) === i);
   const said = firsts.map((first) => {
-    const { certain, label, reason } = first;
+    const { certain, id, label, reason } = first;
     const group = changes.filter((change) => alike(change, first));
-    const one = group.every((change) => change.id === first.id);
+    const one = group.every((change) => change.id === id);
     const what = [...new Set(group.map((change) => change.what))].sort().join(" or ");
-    const verb = certain ? (one ? "was not" : "were not") : "may not have been";
-    return `${one ? `“${label}”` : "Some follow-ups"} ${verb} ${what}. ${reason}`;
+    return `${one ? `“${label}”` : "Some follow-ups"} ${certain ? "was not" : "may not have been"} ${what}. ${reason}`;
   });
   return said.length ? said.join(" ") : undefined;
 }

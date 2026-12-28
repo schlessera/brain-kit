@@ -433,6 +433,32 @@ test("an opening that was refused while the reader types is asked again, and its
   expect(notice(root)).toBe(`“${oars.text}” was not moved. Too many requests at once. Try again.`);
 });
 
+test("an opening that was refused and then saved over is no longer waited for once the save is answered", () => {
+  vi.useFakeTimers();
+  const { root, socket } = busy();
+  hello(socket);
+  queue(socket, [{ ...winds, editable: true }, bag, oars]);
+  const limited = () =>
+    socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many messages" });
+  root.connection.followUpEdits.begin(S, winds.id, winds.text);
+  root.connection.followUpEdits.type(S, "Ask Aeolus twice");
+  limited();
+  root.connection.followUpEdits.save(S);
+  socket.deliver({
+    type: "follow_up_refused",
+    sessionId: S,
+    followUpId: winds.id,
+    action: "replace",
+    editId: store(root).edits[S]!.editId,
+    code: "queue_full",
+    message: "The queue has no room for a text this long.",
+  });
+  expect(store(root).edits[S]).toMatchObject({ state: "editing", draft: "Ask Aeolus twice" });
+  move(root, oars, "first");
+  limited();
+  expect(notice(root)).toBe(`“${oars.text}” was not moved. Too many requests at once. Try again.`);
+});
+
 test("a follow-up that was moved and then deleted is named: both requests are about that one", () => {
   const { root, socket } = waiting();
   move(root, oars, "first");

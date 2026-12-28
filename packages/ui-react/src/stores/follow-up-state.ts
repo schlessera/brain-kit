@@ -728,7 +728,8 @@ export function createFollowUpStore() {
       savingEdit(sessionId) {
         const edit = get().edits[sessionId];
         if (!edit || edit.state !== "editing" || edit.left) return;
-        const { problem: _answered, ...rest } = edit;
+        // The host answers in order: once it has answered the save, no text is due.
+        const { problem: _answered, asking: _before, ...rest } = edit;
         putEdit(sessionId, { ...rest, state: "saving", sent: edit.draft });
       },
 
