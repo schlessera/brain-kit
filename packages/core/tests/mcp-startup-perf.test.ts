@@ -14,6 +14,7 @@ import { join, resolve } from "node:path";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
+import { watchdogMs } from "../../../scripts/test-deadlines";
 import { openDatabase, SCHEMA_VERSION } from "../src/lib/db";
 import { registerModuleTools } from "../src/lib/module-mcp-tools";
 import type { LoadedModule } from "../src/lib/module-types";
@@ -163,13 +164,21 @@ test("registerModuleTools loads independent modules concurrently in deterministi
         name: "ithaca",
         tools: {
           first: async () => {
-            // If modules load serially, the second module never starts and this times out.
-            await Promise.race([
-              secondGate,
-              new Promise<never>((_, reject) =>
-                setTimeout(() => reject(new Error("serial module load detected")), 250),
-              ),
-            ]);
+            // Serial loading cannot start the second loader while this one waits.
+            let watchdog: ReturnType<typeof setTimeout> | undefined;
+            try {
+              await Promise.race([
+                secondGate,
+                new Promise<never>((_, reject) => {
+                  watchdog = setTimeout(
+                    () => reject(new Error("serial module load detected")),
+                    watchdogMs(5_000),
+                  );
+                }),
+              ]);
+            } finally {
+              clearTimeout(watchdog);
+            }
             return makeTool();
           },
         },
