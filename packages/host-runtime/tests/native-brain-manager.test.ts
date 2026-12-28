@@ -1,3 +1,4 @@
+import { poolCheckpointError } from "../src/server/native-reference-pool";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { closeSync, existsSync, mkdtempSync, openSync, rmSync } from "node:fs";
@@ -18,7 +19,7 @@ import {
   nativeManagerFrame,
   nativeManagerRequest,
   NATIVE_REQUEST_BYTES,
-  type NativeBrainManagerError,
+  NativeBrainManagerError,
   type NativeManagerRequest,
 } from "../src/server/native-brain-manager-protocol";
 
@@ -651,3 +652,37 @@ for (const step of ["chownSync", "chmodSync"] as const)
     cleanups.push(() => server.stop(true));
     expect(existsSync(socketPath), "NEXT_BOOT_BINDS_AFTER_A_FAILED_ONE").toBe(true);
   });
+
+test("only an unavailable changing pool checkpoint carries the Unix refusal discriminator", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ithaca-checkpoint-")),
+    socketPath = join(root, "manager.sock");
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  let error = poolCheckpointError({ code: "changing", message: "Ithaca" });
+  const service = serveNativeBrainRequests(socketPath, {
+    async run() {
+      throw error;
+    },
+  });
+  cleanups.push(() => service.stop(true));
+  const client = createNativeBrainManagerClient({ socketPath });
+  const refusal = (result: Promise<unknown>) =>
+    result.then(
+      () => {
+        throw Error("expected refusal");
+      },
+      (failure: NativeBrainManagerError) => failure.checkpointRefusal,
+    );
+  expect(
+    await refusal(client.poolCheckpoint(ID, SECOND)),
+    "POOL_CHECKPOINT_CHANGING_TRANSPORT",
+  ).toBe("changing");
+  expect(await refusal(client.release(ID))).toBeUndefined();
+  for (const code of ["capacity", "unknown", "unavailable"] as const) {
+    error = new NativeBrainManagerError(
+      code,
+      "Ithaca",
+      code === "unavailable" ? undefined : "changing",
+    );
+    expect(await refusal(client.poolCheckpoint(ID, SECOND))).toBeUndefined();
+  }
+});

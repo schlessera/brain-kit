@@ -249,3 +249,15 @@ improves elapsed time or resource use.
 
 For cadence, identity validation and required evidence, see
 [the CI decision](../decisions/ci-utility.md) and [testing](testing.md#required-proof-for-a-pr).
+
+## Reference-pool case 18
+
+After each edit, read, swap and tools turn finishes,
+(`finalWorktreeObservation`, `scripts/native-proof/reference-worktree-observation.ts`)
+requires the ended turn and its closing timestamp. The receipt reports
+complete or explicitly qualified partial. Only a sole structured changing
+checkpoint refusal for that turn, worktree and final observation can qualify.
+Missing attribution, another failure or an unrelated missing entry fails the
+case. The read has a successful covered observation of its own. Preserve the
+independent worker, row, scope and release assertions and the native guards.
+See the [ruling](../decisions/final-worktree-observation.md).

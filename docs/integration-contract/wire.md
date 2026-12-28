@@ -31,6 +31,18 @@ Undo; it does not revive the original turn.
 The optional budget and scope receipts below supply enforced inference facts.
 Missing facts remain unknown; neither receipt implies network enforcement.
 
+**Final worktree checkpoint (additive, #3208).** A retained partial summary
+may carry `checkpointFailure` when the pool refused a final worktree
+checkpoint because allocation changed during observation. The object has
+`cause: "changing"`, `phase: "final"`, the host's `turnId`, logical UUID
+`worktreeId`, closing `observedAt` in epoch milliseconds and boolean
+`multipleFailures`. The latter flags additional capture failures or missing
+observations. Check the details for other missing evidence too. The same
+facts appear on the final update and history replay. Earlier updates,
+legacy or expired records and unavailable or malformed detail may omit it.
+Absence gives no cause. The journal remains partial and keeps its broad
+failure class. These facts never enter provider history.
+
 **Configuration coverage (additive, #1846).** The optional
 `configurationCoverage` is `incomplete` when the retained configuration-input
 inventory is nonempty, regardless of journal state; it is `complete` only for

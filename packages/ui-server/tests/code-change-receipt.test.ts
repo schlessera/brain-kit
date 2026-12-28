@@ -1,3 +1,4 @@
+import { NativeBrainManagerError } from "@schlessera/brain-host-runtime/internal";
 import {
   createTestUiDb as createUiDb,
   openTestSqliteWriter as openSqliteWriter,
@@ -772,7 +773,7 @@ for (const boundary of ["release", "finish"] as const)
       writeFileSync(join(tree.path!, "chart.md"), "Scheria\n");
       writeFileSync(join(brain, "note.md"), "Return to Ithaca\n");
       pool.poolCheckpoint = async () => {
-        throw Error("Checkout checkpoint refused");
+        throw new NativeBrainManagerError("unavailable", "Checkout checkpoint refused", "changing");
       };
       const error = await (
         boundary === "finish" ? journal.finish("sail") : journal.releaseWorktree("sail", tree.id)
@@ -793,6 +794,10 @@ for (const boundary of ["release", "finish"] as const)
         "CHECKOUT_FAILURE_IMMEDIATELY_MARKS_RECEIPT_PARTIAL",
       ).toBe("partial");
       if (boundary === "release") await journal.finish("sail");
+      expect(
+        journal.summary("sail").checkpointFailure,
+        "CHECKOUT_FINAL_REFUSAL_ATTRIBUTION",
+      ).toMatchObject({ worktreeId: tree.id, multipleFailures: boundary === "release" });
       const details = journal.details("ithaca", "sail")!;
       expect(
         details.changes.map((item) => item.path),

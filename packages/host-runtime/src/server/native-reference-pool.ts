@@ -86,6 +86,13 @@ const PURPOSES = ["source", "worktree", "staging", "checkpoint"] as const;
 /** Recently forgotten checkpoint identities kept across restarts; each still reads as reclaimed and is never recreated. */
 const REFERENCE_POOL_FORGOTTEN = 512;
 
+/** Only checkpoint refusals preserve a changing observation on the control channel. */
+export function poolCheckpointError({ code, message }: NonNullable<NativePoolStatus["refusal"]>) {
+  return code === "changing"
+    ? new NativeBrainManagerError("unavailable", message, code)
+    : new NativeBrainManagerError(code, message);
+}
+
 export interface NativeReferencePoolConfig {
   /** Root-owned mount of the pool volume's top-level tree, separate from the brain store. */
   storePath: string;
@@ -2334,17 +2341,7 @@ export async function createNativeReferencePool(context: ReferencePoolContext) {
     const measured = await measure(signal),
       refreshed = intents.get(request.id);
     if (refreshed?.state === "sealed") return checkpointRecord(refreshed, signal);
-    if (measured.refusal)
-      throw new NativeBrainManagerError(
-        measured.refusal.code === "changing"
-          ? "unavailable"
-          : measured.refusal.code === "capacity"
-            ? "capacity"
-            : measured.refusal.code === "unsupported"
-              ? "unsupported"
-              : "unknown",
-        measured.refusal.message,
-      );
+    if (measured.refusal) throw poolCheckpointError(measured.refusal);
     if (!refreshed) {
       if (emergencyConsumed)
         throw new NativeBrainManagerError(

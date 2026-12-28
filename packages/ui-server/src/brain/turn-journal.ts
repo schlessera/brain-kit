@@ -69,6 +69,7 @@ import type { PhaseTimer } from "../activity/turn-lifecycle.js";
 import { processAlive, SELF } from "./process-identity.js";
 import { toolObservation, type ToolExecutionPath } from "./tool-observation.js";
 import {
+  ChangingWorktreeCheckpoint,
   referenceWorktreeJournalManager,
   referenceWorktreeJournalPath,
   REFERENCE_WORKTREE_JOURNAL_SCOPE,
@@ -618,6 +619,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       sequence: number;
       sessionId: string | null;
       ordinaryWorkspaces: boolean;
+      finalCheckpoint?: { changing: string; multipleFailures: boolean };
     }
   >();
   // The reservation durably pins actual owners before publication: shared
@@ -1264,7 +1266,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     );
   }
   /** The turn is partial at once; its durable marker commits after. */
-  async function fail(turnId: string, error: unknown) {
+  async function fail(turnId: string, error: unknown, final = false) {
+    const turn = active.get(turnId);
+    if (turn?.finalCheckpoint) turn.finalCheckpoint.multipleFailures = true;
+    else if (turn && final && error instanceof ChangingWorktreeCheckpoint)
+      turn.finalCheckpoint = {
+        changing: error.worktreeId,
+        multipleFailures: failures.has(turnId),
+      };
     const reason =
       error instanceof JournalCapacityError ? "journal_capacity" : "journal_unavailable";
     failures.set(turnId, reason);
@@ -1486,14 +1495,23 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         observedAt: null,
       };
     const { row, counts, codeCount, cost, scope, configuration } = facts;
-    const retained = row.summary
-      ? (JSON.parse(row.summary) as {
-          changedFiles: number;
-          steeringFiles: number;
-          keptFiles?: number | null;
-          sharedAttribution: boolean;
-        })
-      : undefined;
+    // Before expiry the summary slot can contain one bounded checkpoint
+    // diagnostic. Expiry replaces it with counts, dropping the attribution.
+    const checkpoint =
+      row.state === "partial" && row.summary
+        ? diagnostic(
+            () => JSON.parse(row.summary!) as { changing?: unknown; multipleFailures?: unknown },
+          )
+        : undefined;
+    const retained =
+      row.state === "expired" && row.summary
+        ? (JSON.parse(row.summary) as {
+            changedFiles: number;
+            steeringFiles: number;
+            keptFiles?: number | null;
+            sharedAttribution: boolean;
+          })
+        : undefined;
     counts.changedFiles += codeCount;
     counts.keptFiles += codeCount;
     const partial =
@@ -1511,6 +1529,23 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         ? { configurationCoverageSet: configuration.hash }
         : {}),
       ...(scope ? { scope: JSON.parse(scope.summary) } : {}),
+      ...(row.ended_at !== null &&
+      typeof checkpoint?.changing === "string" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+        checkpoint.changing,
+      ) &&
+      typeof checkpoint.multipleFailures === "boolean"
+        ? {
+            checkpointFailure: {
+              cause: "changing",
+              phase: "final",
+              turnId: row.turn_id,
+              worktreeId: checkpoint.changing,
+              observedAt: row.ended_at,
+              multipleFailures: checkpoint.multipleFailures || row.missing !== "[]",
+            },
+          }
+        : {}),
       state: partial ? "partial" : row.state,
       changedFiles:
         retained?.changedFiles ?? (partial && !counts.changedFiles ? null : counts.changedFiles),
@@ -1769,6 +1804,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     userPolicy: boolean = false,
     timing?: PhaseTimer,
     signal?: AbortSignal,
+    finishingTurn?: string,
   ): Promise<void> {
     const released = pendingReadReleases.size ? timing?.("observe_release_reads") : undefined;
     await releaseReads();
@@ -1823,7 +1859,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         worktrees.delete(worktreeId);
         void tracked(retireWorktree(root.capture));
         const failure = storageError(error);
-        const recorded = fail(root.turnId, failure).catch(() => {
+        const recorded = fail(root.turnId, error, root.turnId === finishingTurn).catch(() => {
           /* The partial slot remains authoritative. */
         });
         try {
@@ -2522,19 +2558,20 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
                   true,
                 );
               } catch (error) {
-                await fail(turnId, error);
+                await fail(turnId, error, true);
               }
             }
             // A checkout-local capture failure must not discard final note versions
             // or another checkout's independently recoverable endpoint. A successful
             // shared observation must resume other turns' held workers.
-            await observe(false, timing);
+            await observe(false, timing, undefined, turnId);
             end?.();
           } catch (error) {
             await fail(turnId, error);
             throw error;
           } finally {
             for (const [key, root] of checkouts) if (root.turnId === turnId) checkouts.delete(key);
+            const checkpoint = active.get(turnId)?.finalCheckpoint;
             active.delete(turnId);
             counters.delete(turnId);
             codeScopeFacts.delete(turnId);
@@ -2588,6 +2625,16 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
               await fail(turnId, error);
               throw error;
             });
+            // Keep the preallocated partial/ended marker independent of any
+            // extra storage. A failed diagnostic write leaves the cause unknown.
+            if (checkpoint)
+              await write([
+                statement(
+                  "UPDATE turn_journal_turns SET summary=? WHERE turn_id=? AND state='partial' AND ended_at IS NOT NULL",
+                  JSON.stringify(checkpoint),
+                  turnId,
+                ),
+              ]).catch(() => {});
             step?.();
             step = timing?.("finish_collect");
             await collectObjects();

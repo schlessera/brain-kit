@@ -1,5 +1,15 @@
 /** Host-recorded facts for one turn; absent counts and prices are never zero. */
 export interface TurnJournalSummary {
+  /** A retained refusal at the closing observation. Absence is unknown. */
+  checkpointFailure?: {
+    cause: "changing";
+    phase: "final";
+    turnId: string;
+    worktreeId: string;
+    observedAt: number;
+    /** More than one capture failed. Also consult the details' missing entries. */
+    multipleFailures: boolean;
+  };
   /** Retained configuration-identification coverage; absent legacy data is not complete. */
   configurationCoverage?: "incomplete" | "complete" | "unknown";
   /**
