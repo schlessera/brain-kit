@@ -35,7 +35,8 @@ function mountFramedDiagram(ctx: TestContext, theme: "dark" | "light", name: str
     flushSync(() => renderer.unmount());
     ui.dispose();
     host.remove();
-    document.documentElement.dataset.theme = beforeTheme;
+    if (beforeTheme === undefined) delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = beforeTheme;
   });
   document.documentElement.dataset.theme = theme;
   flushSync(() =>

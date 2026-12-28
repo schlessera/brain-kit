@@ -20,7 +20,8 @@ afterEach(async () => {
   host?.remove();
   styles?.remove();
   await commands.codeHighlightFailure(false);
-  document.documentElement.dataset.theme = themeBefore;
+  if (themeBefore === undefined) delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = themeBefore;
   if (clipboardBefore) Object.defineProperty(navigator, "clipboard", clipboardBefore);
   else Reflect.deleteProperty(navigator, "clipboard");
   await page.viewport(viewport.width, viewport.height);

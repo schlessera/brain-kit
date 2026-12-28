@@ -31,7 +31,8 @@ afterEach(async () => {
   root?.dispose();
   host?.remove();
   defaultContentRendererRegistry.reset();
-  document.documentElement.dataset.theme = originalTheme;
+  if (originalTheme === undefined) delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = originalTheme;
 });
 
 test("standalone Mermaid is drawn by the built-in content pack in the actual file viewer", async () => {

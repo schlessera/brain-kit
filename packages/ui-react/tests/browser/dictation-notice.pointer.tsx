@@ -179,7 +179,8 @@ async function viewport(ctx: TestContext, width: number, theme: string) {
   await page.viewport(width, 800);
   document.documentElement.dataset.theme = theme;
   ctx.onTestFinished(async () => {
-    document.documentElement.dataset.theme = before.theme;
+    if (before.theme === undefined) delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = before.theme;
     await page.viewport(before.width, before.height);
     await commands.formViewport(outer.width - 100, outer.height - 120);
   });

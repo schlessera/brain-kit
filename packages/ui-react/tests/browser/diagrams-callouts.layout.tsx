@@ -52,7 +52,8 @@ async function teardownCase() {
       () => root?.dispose(),
       () => host?.remove(),
       () => {
-        document.documentElement.dataset.theme = originalTheme;
+        if (originalTheme === undefined) delete document.documentElement.dataset.theme;
+        else document.documentElement.dataset.theme = originalTheme;
       },
     ]) {
       try {

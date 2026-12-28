@@ -95,7 +95,8 @@ afterEach(async () => {
   }
   vi.unstubAllGlobals();
   restoreOnline();
-  document.documentElement.dataset.theme = themeBefore;
+  if (themeBefore === undefined) delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = themeBefore;
   // Put back the preference this file found, not a fixed one: the pinned runner
   // starts with reduced motion, and later files measure layouts with it.
   await commands.dictationMotion(motionBefore);

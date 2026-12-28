@@ -113,7 +113,8 @@ for (const { theme, width } of [
       net.restore();
       host.remove();
       style.remove();
-      document.documentElement.dataset.theme = before.theme;
+      if (before.theme === undefined) delete document.documentElement.dataset.theme;
+      else document.documentElement.dataset.theme = before.theme;
       await page.viewport(before.width, before.height);
       await commands.formViewport(outer.width - 100, outer.height - 120);
     });

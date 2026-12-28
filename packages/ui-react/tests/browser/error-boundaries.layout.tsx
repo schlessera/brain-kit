@@ -387,7 +387,8 @@ for (const [label, kit, theme] of [
         expect(document.querySelector("pre")!.textContent).toContain("error: TypeError");
         expect(document.querySelector("pre")!.textContent).not.toMatch(/\bat\s/);
       } finally {
-        document.documentElement.dataset.theme = before;
+        if (before === undefined) delete document.documentElement.dataset.theme;
+        else document.documentElement.dataset.theme = before;
       }
     });
   }

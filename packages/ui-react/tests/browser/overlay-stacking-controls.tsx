@@ -220,7 +220,8 @@ export async function mountBatch3Control(ctx: TestContext, theme: string, contro
     flushSync(() => renderer.unmount());
     ui.dispose();
     host.remove();
-    document.documentElement.dataset.theme = beforeTheme;
+    if (beforeTheme === undefined) delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = beforeTheme;
   });
   document.documentElement.dataset.theme = theme;
   flushSync(() => renderer.render(<BrainUiProvider root={ui}>{control.view}</BrainUiProvider>));

@@ -26,7 +26,8 @@ afterEach(() => {
   if (render) flushSync(() => render.unmount());
   root?.dispose();
   host?.remove();
-  document.documentElement.dataset.theme = originalTheme;
+  if (originalTheme === undefined) delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = originalTheme;
 });
 afterAll(async () => {
   styles.remove();

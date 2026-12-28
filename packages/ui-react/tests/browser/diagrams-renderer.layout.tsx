@@ -30,7 +30,8 @@ afterEach(async () => {
   root?.dispose();
   host?.remove();
   defaultContentRendererRegistry.reset();
-  document.documentElement.dataset.theme = originalTheme;
+  if (originalTheme === undefined) delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = originalTheme;
 });
 function setup(width = 1000) {
   root = createBrainUiRoot({

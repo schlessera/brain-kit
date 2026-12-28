@@ -31,7 +31,8 @@ afterEach(async () => {
   renderer = undefined;
   root = undefined;
   host = undefined;
-  document.documentElement.dataset.theme = themeBefore;
+  if (themeBefore === undefined) delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = themeBefore;
   await page.viewport(viewport.width, viewport.height);
   if (outer) await commands.formViewport(outer.width - 100, outer.height - 120);
 });
