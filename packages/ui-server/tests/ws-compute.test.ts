@@ -27,8 +27,9 @@ import { testServerConfig } from "./helpers/test-config.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import { createWsHandlers } from "../src/ws/connection.js";
+import type { AuthMode } from "../src/middleware/auth.js";
 import type { WSContext } from "../src/ws/clients.js";
-import { createPrincipal } from "../src/db/principals.js";
+import { createPrincipal, resolveAmbientPrincipal } from "../src/db/principals.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { SENTINEL, summary } from "./helpers/compute-host-fixture.js";
 import { until } from "../../../tests/helpers/until";
@@ -43,7 +44,9 @@ type Script = (
   turn: number,
 ) => Promise<void>;
 
-async function hosted(backendId: "claude" | "pi", scripts: Script[]) {
+async function hosted(backendId: "claude" | "pi", scripts: Script[], mode: AuthMode = "password") {
+  const identity =
+    mode === "tailscale" ? "100.101.102.103" : mode === "proxy" ? "Penelope" : "No authentication";
   const root = await mkdtemp(resolve(tmpdir(), `odysseus-hosted-compute-${backendId}-`)),
     brain = resolve(root, "brain");
   // Governed needs a brain with no dependency link (#6216); these turns run no brain CLI.
@@ -90,7 +93,9 @@ async function hosted(backendId: "claude" | "pi", scripts: Script[]) {
       { brain, db: resolve(root, "ui.db") },
       {
         BRAIN_UI_NATIVE_BRAIN_SOCKET: broker.socketPath,
-        AUTH_MODE: "password",
+        AUTH_MODE: mode,
+        TRUST_PROXY: mode === "proxy" || mode === "tailscale" ? "1" : undefined,
+        PROXY_AUTH_HEADER: "x-fixture-user",
         BRAIN_UI_PASSWORD_HASH: await Bun.password.hash("the bow only Odysseus can string"),
         COOKIE_SECRET: SECRET,
         BRAIN_UI_ALLOW_LOOPBACK_ORIGIN: "1",
@@ -115,11 +120,13 @@ async function hosted(backendId: "claude" | "pi", scripts: Script[]) {
     },
   });
   const principal = seedServingDb(app.db, (seeding) =>
-    createPrincipal(seeding, {
-      authMethod: "password",
-      label: `Odysseus compute ${backendId}`,
-      ttlSeconds: 60,
-    }),
+    mode !== "password"
+      ? resolveAmbientPrincipal(seeding, mode, identity, identity)
+      : createPrincipal(seeding, {
+          authMethod: "password",
+          label: `Odysseus compute ${backendId}`,
+          ttlSeconds: 60,
+        }),
   );
   const handlers = createWsHandlers(app.wsHost, principal),
     sent: string[] = [];
@@ -137,14 +144,17 @@ async function hosted(backendId: "claude" | "pi", scripts: Script[]) {
     principal,
     history,
     async post(path: string, body: unknown, as: string | null = principal.id) {
-      const cookie = as
-        ? (await generateSignedCookie("brain_ui_session", as, SECRET)).split(";")[0]!
-        : "";
+      const cookie =
+        mode === "password" && as
+          ? (await generateSignedCookie("brain_ui_session", as, SECRET)).split(";")[0]!
+          : "";
       return app.fetch(
         new Request("http://localhost" + path, {
           method: "POST",
           headers: {
             cookie,
+            ...(mode === "tailscale" && as ? { "x-forwarded-for": identity } : {}),
+            ...(mode === "proxy" && as ? { "x-fixture-user": identity } : {}),
             origin: "http://localhost",
             host: "localhost",
             "content-type": "application/json",
@@ -351,23 +361,27 @@ test("readiness reports hosted compute on /api/status runtime", async () => {
 }, 60_000);
 
 /** One normal turn leaves these jobs to the host driver. */
-async function longJobs(count: number, uncertain = false) {
+async function longJobs(count: number, uncertain = false, mode: AuthMode = "password") {
   const jobs: string[] = [];
-  const h = await hosted("pi", [
-    async (bridge) => {
-      for (let i = 0; i < count; i++) {
-        const result = await bridge.compute!({
-          tool: "brain_compute_run",
-          input: { provider: "boat-small", argv: ["sleep", "600"] },
-          toolUseId: `toolu_ithaca_${i}`,
-        });
-        if (!result.ok) throw new Error(JSON.stringify(result));
-        const { job } = result as unknown as { job: { id: string; state: string } };
-        expect(job.state).toBe(uncertain ? "uncertain" : "running");
-        jobs.push(job.id);
-      }
-    },
-  ]);
+  const h = await hosted(
+    "pi",
+    [
+      async (bridge) => {
+        for (let i = 0; i < count; i++) {
+          const result = await bridge.compute!({
+            tool: "brain_compute_run",
+            input: { provider: "boat-small", argv: ["sleep", "600"] },
+            toolUseId: `toolu_ithaca_${i}`,
+          });
+          if (!result.ok) throw new Error(JSON.stringify(result));
+          const { job } = result as unknown as { job: { id: string; state: string } };
+          expect(job.state).toBe(uncertain ? "uncertain" : "running");
+          jobs.push(job.id);
+        }
+      },
+    ],
+    mode,
+  );
   try {
     if (uncertain) h.fake.failNext("exec", { status: 502, code: "bad_gateway" });
     h.send({ type: "chat_message", text: "Survey the coast", requestId: "survey" });
@@ -490,6 +504,48 @@ test("only an authenticated owner can abandon an uncertain hosted job, with a du
     await h.close();
   }
 }, 60_000);
+
+for (const mode of ["tailscale", "none", "proxy"] as const)
+  test(`abandonment requires an authenticated host owner in ${mode} mode`, async () => {
+    const h = await longJobs(1, true, mode);
+    try {
+      const id = h.jobs[0]!;
+      const path = `/api/compute/jobs/${id}/abandon`;
+      const reason = "The ship has left the island";
+      const decisions = () =>
+        h.app.db
+          .query<{ actor: string; payload: string }, []>(
+            "SELECT actor, payload FROM governance_events WHERE kind = 'compute_abandon'",
+          )
+          .all()
+          .map(({ actor, payload }) => ({ actor, ...JSON.parse(payload) }));
+      if (mode === "tailscale") {
+        expect((await h.post(path, { reason }, null)).status).toBe(403);
+        expect(decisions()).toEqual([]);
+      }
+      const result = await h.post(path, { reason });
+      if (mode === "tailscale") {
+        expect(result.status, "AUTHENTICATED_TAILSCALE_OWNER").toBe(200);
+        expect(await result.json()).toMatchObject({
+          jobId: id,
+          cleanup: "released",
+          settled: true,
+        });
+        expect(decisions()).toEqual([
+          { actor: "user", principalId: h.principal.id, jobId: id, reason },
+        ]);
+        expect(h.reservation(id)).toEqual({ status: "settled", actual_usd: null });
+        expect(h.fake.liveSandboxes()).toBe(0);
+      } else {
+        expect(result.status, "REFUSE_UNAUTHENTICATED_OR_PROXY").toBe(403);
+        expect(decisions()).toEqual([]);
+        expect(h.reservation(id)).toEqual({ status: "active", actual_usd: null });
+        expect(h.fake.liveSandboxes()).toBe(1);
+      }
+    } finally {
+      await h.close();
+    }
+  }, 60_000);
 
 test("owner abandonment refuses a running job and a job from another brain", async () => {
   const h = await longJobs(1);

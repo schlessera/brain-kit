@@ -122,10 +122,11 @@ linked to its turn and tool call. It ends `success`, `error`, `cancelled` or
 and is flagged stuck until reconciliation resolves it; `brain compute
 reconcile` from a shell on the same state directory visits it too.
 
-If reconciliation cannot resolve a hosted job, the signed-in owner can
+If reconciliation cannot resolve a hosted job, the authenticated host owner
+(an owner login or the operator admitted by Tailscale) can
 [accept the uncertain outcome](../integration-contract/http.md#hosted-compute-abandonment)
 with `POST /api/compute/jobs/:id/abandon` and a JSON `reason`. Keep secrets
-out of the reason. Governance records it with the owner login. The host
+out of the reason. Governance records it with the owner's identity. The host
 continues cleanup, records the actual cost as unknown and keeps counting
 any reserved amount. When an allocation left no known sandbox, the host
 can settle locally without a provider credential. Cleanup remains unknown.

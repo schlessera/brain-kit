@@ -2889,6 +2889,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       createComputeRoutes({
         compute: computeHost,
         governance: activity.governanceWrites,
+        // The host owner in none mode has no authentication for this decision.
+        authenticatedOwner: (principal) => authMode !== "none" && googleOwner(principal),
+        log: authLog,
         principalValid: (principal) => host.isPrincipalValid(principal),
       }),
     );

@@ -1,12 +1,14 @@
+import type { Logger } from "@opentelemetry/api-logs";
 import { Hono } from "hono";
 import { z } from "zod";
+import type { HostOwner } from "../activity/audience.js";
 import type { AppEnv } from "../app-env.js";
 import type { ComputeHost } from "../brain/compute-host.js";
 import type { Principal } from "../db/principals.js";
 import type { GovernanceWrites } from "../governance/event-writes.js";
 import { readJsonBody } from "../middleware/body-limit.js";
 import { requireJson } from "../middleware/origin.js";
-import { requireOwner } from "../middleware/require-owner.js";
+import { requireHostOwner } from "../middleware/require-owner.js";
 
 const decision = z.strictObject({ reason: z.string().trim().min(1).max(500) });
 
@@ -14,11 +16,13 @@ const decision = z.strictObject({ reason: z.string().trim().min(1).max(500) });
 export function createComputeRoutes(deps: {
   compute: Pick<ComputeHost, "abandon">;
   governance: Pick<GovernanceWrites, "record">;
+  authenticatedOwner: HostOwner;
+  log: Logger;
   principalValid(principal: Principal): boolean;
 }): Hono<AppEnv> {
   return new Hono<AppEnv>().post(
     "/compute/jobs/:id/abandon",
-    requireOwner(),
+    requireHostOwner(deps.authenticatedOwner, deps.log),
     requireJson(),
     async (c) => {
       c.header("Cache-Control", "no-store");

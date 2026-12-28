@@ -1436,8 +1436,11 @@ collected job's output. Version 1 is unchanged otherwise.
 
 <a id="hosted-compute-abandonment"></a>
 
-**Hosted compute abandonment.** Only a current owner login can
-`POST /api/compute/jobs/:id/abandon` (#3347). Use the host origin policy and
+**Hosted compute abandonment.** Only an authenticated host owner can
+`POST /api/compute/jobs/:id/abandon` (#3347). This includes a current owner
+login and the operator admitted by Tailscale authentication. The host
+refuses unauthenticated `none` mode, proxy users and delegated agents.
+Use the host origin policy and
 `application/json` with exactly `{ reason: string }` (trimmed, 1–500 characters,
 4096 bytes for the body). The host supplies the original job identity.
 Under the job lock it records the owner's decision in governance as
