@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { createUiDb } from "../src/db/client.js";
+import { legacyBudget } from "../src/brain/budget-coverage.js";
 import { budgetLedger } from "../src/brain/turn-budgets.js";
 import {
   budgetPolicy,
@@ -42,10 +43,30 @@ function seedUnrelated(db: Database, turns: number) {
   })();
 }
 
-test("every receipt and day observation matches the receipts captured before the indexed reads (#4799)", () => {
+test("compute coverage preserves every original receipt and day observation for legacy clients (#4799, #3349)", () => {
   const db = createUiDb(":memory:");
   try {
-    expect(readBudgetHistory(db, seedBudgetHistory(db))).toEqual(GOLDEN);
+    // Every receipt is read on a day with both active and settled compute.
+    // Keep the original golden intact, including every price and scope.
+    const { receipts, apify, day } = readBudgetHistory(db, seedBudgetHistory(db));
+    for (const receipt of Object.values(receipts)) {
+      expect(receipt.coverage, "COMPUTE_DAY_COVERAGE").toBe(
+        "Built-in inference, relayed brain CLI providers and hosted compute jobs; other provider and tool spend is not metered",
+      );
+    }
+    expect(apify.coverage, "COMPUTE_APIFY_COVERAGE").toBe(
+      "Built-in inference, relayed brain CLI providers, hosted compute jobs and Apify runs this host admitted; other provider and tool spend is not metered",
+    );
+    expect(
+      {
+        receipts: Object.fromEntries(
+          Object.entries(receipts).map(([id, receipt]) => [id, legacyBudget(receipt)]),
+        ),
+        apify: legacyBudget(apify),
+        day,
+      },
+      "LEGACY_COMPUTE_HISTORY",
+    ).toEqual(GOLDEN);
   } finally {
     db.close();
   }
