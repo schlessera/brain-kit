@@ -5933,3 +5933,63 @@ for (const mode of ["one input", "rule only", "a newer input"] as const) {
     expect(reviewCommits()).toHaveLength(1);
   });
 }
+
+test("changing filters, pages and marks keeps the hosts already checked in this pass", async () => {
+  longPolicy(true, false, 25);
+  hostRuleStatus = (host: string) =>
+    host === "island-0.example" ? { ...savedStatus([], "rule_saved"), host } : null;
+  const p = mount();
+  p.open();
+  await flush();
+  p.press(p.q("[data-check-rules]"));
+  await flush();
+  const complete = async (step: string, reads: number) => {
+    await flush();
+    expect(p.q("[data-rule-progress]")?.textContent ?? "", `${step}_KEEPS_CHECKED`).toBe("");
+    expect(p.q("[data-check-rules]"), `${step}_ASKS_NOTHING_AGAIN`).toBeNull();
+    expect(p.q('[data-filter="rules"]')?.getAttribute("aria-label")).toBe("1 rules");
+    expect(statusHosts().length, `${step}_READS_ONLY_ITS_PAGE`).toBe(reads);
+    requests = [];
+  };
+  requests = [];
+  p.press(p.q('[data-filter="rules"]'));
+  await complete("RULES", 1);
+  expect(p.labels()).toEqual(["island-0.example"]);
+  p.press(p.q('[data-filter="cleared"]'));
+  await complete("CLEARED", 20);
+  p.press(p.q("[data-policy-more]"));
+  await complete("SHOW_MORE", 25);
+  p.press(p.q('[data-filter="cleared"]'));
+  await complete("ALL", 20);
+  act(() => control.openAt(["island_1", "island_2"]));
+  await complete("MARK", 20);
+  // Focus is a new pass: only the drawn page counts as checked again.
+  await focusPanel();
+  expect(p.q("[data-check-rules]")?.textContent).toContain("5 more hosts");
+  p.press(p.q("[data-check-rules]"));
+  await flush();
+  // So is new evidence, even with a filter open.
+  p.press(p.q('[data-filter="rules"]'));
+  await flush();
+  longPolicy(true, false, 26);
+  await flush();
+  expect(p.q("[data-check-rules]")?.textContent, "NEW_EVIDENCE_IS_A_NEW_PASS").toContain("25 left");
+});
+
+test("one page of checked hosts stays complete when Rules draws fewer rows", async () => {
+  longPolicy(true, false, 5);
+  hostRuleStatus = (host: string) =>
+    host === "island-0.example" ? { ...savedStatus([], "rule_saved"), host } : null;
+  const p = mount();
+  p.open();
+  await flush();
+  expect(p.q("[data-rule-progress]")).toBeNull();
+  const finish = delayRuleReads();
+  p.press(p.q('[data-filter="rules"]'));
+  await flush();
+  // The drawn row is read again. The other four are not asked for.
+  expect(p.q("[data-rule-progress]")?.textContent).toContain("Checking hosts");
+  expect(p.q("[data-check-rules]"), "NOTHING_LEFT_TO_CHECK").toBeNull();
+  await finish();
+  expect(p.q("[data-rule-progress]")).toBeNull();
+});

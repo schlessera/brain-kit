@@ -3047,3 +3047,59 @@ for (const width of [390, 1280]) {
     },
   );
 }
+
+for (const width of [390, 1280]) {
+  test(
+    `${width}: filters keep the rule totals of 25 checked hosts`,
+    { timeout: watchdogMs(20000) },
+    async () => {
+      await boundaryReview(width, null);
+      const ruled = "isle-0.example";
+      hostStatusReply = async (name) =>
+        Response.json(
+          name === ruled
+            ? {
+                version: 1,
+                requestId: "req_rule",
+                session: ui!.stores.safety.getState().identity,
+                host: name,
+                occurrenceIds: [],
+                stage: "rule_saved",
+                rule: {
+                  version: 1,
+                  requestId: "req_rule",
+                  operationId: "op_rule",
+                  stage: "committed",
+                  publication: "proved",
+                  ruleId: "rule_isle",
+                  publishedTrustRevision: "1",
+                  currentRule: "present",
+                  enforcement: "enforced",
+                  reason: null,
+                },
+                verdict: null,
+                currentProjection: ui!.stores.safety.getState().projection,
+              }
+            : null,
+        );
+      await openPanel();
+      const more = () => panel()!.querySelector<HTMLElement>("[data-check-rules]");
+      const progress = () => panel()!.querySelector("[data-rule-progress]")?.textContent ?? "";
+      const filter = (name: string) =>
+        panel()!.querySelector<HTMLElement>(`[data-filter="${name}"]`)!;
+      await expect.poll(() => more()?.textContent).toContain("5 more hosts");
+      await userEvent.click(more()!);
+      await expect.poll(progress).toBe("");
+      expect(new Set(readHosts).size).toBe(25);
+      for (const name of ["rules", "review", "rules"]) {
+        readHosts = [];
+        await userEvent.click(filter(name));
+        await expect.poll(progress).toBe("");
+        expect(more(), "NOTHING_IS_LEFT_TO_CHECK").toBeNull();
+        expect(readHosts.length, "ONLY_THE_DRAWN_PAGE").toBeLessThanOrEqual(20);
+        expect(filter("rules").getAttribute("aria-label")).toBe("1 rules");
+      }
+      expect(rows().map(labelOf)).toEqual([ruled]);
+    },
+  );
+}

@@ -548,17 +548,24 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   // Counts retain earlier results. Which hosts have been checked this pass
   // is separate, so even a previously empty status can be checked again.
   const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
+  // Opening, focus and new evidence start a pass. A filter, "Show more" or a
+  // mark reads the rows it draws, but keeps what this pass already checked.
+  const pass = useRef<string | null>(null);
   useEffect(() => {
-    if (!enabled) return;
-    const readPage = () => {
+    const evidence = enabled ? `${scope}\0${hostOrder}` : null;
+    const readPage = (fresh: boolean) => {
       const batch = drawnHosts.current;
-      setChecked(new Set(batch));
+      setChecked((previous) => new Set([...(fresh ? [] : previous), ...batch]));
       batch.forEach(check);
     };
-    readPage();
-    window.addEventListener("focus", readPage);
-    return () => window.removeEventListener("focus", readPage);
-  }, [enabled, requestKey, pageRequest, shown, hostOrder, check]);
+    const fresh = pass.current !== evidence;
+    pass.current = evidence;
+    if (evidence === null) return;
+    readPage(fresh);
+    const focused = () => readPage(true);
+    window.addEventListener("focus", focused);
+    return () => window.removeEventListener("focus", focused);
+  }, [enabled, scope, requestKey, pageRequest, shown, hostOrder, check]);
   const unchecked = enabled
     ? groups.flatMap((g) => (g.host && !checked.has(g.host) ? [g.host] : []))
     : [];
