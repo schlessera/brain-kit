@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { until } from "../../../tests/helpers/until.ts";
 import { holdImport, importArrived, stopImport, type ImportGates } from "./visual/import-gate.ts";
 
 type Handler = (route: {
@@ -21,15 +22,22 @@ function fakePage(late: number) {
   const loaded: Resource[] = [];
   let observed = () => {};
   let gone = false;
+  let stalled = false;
+  let answered = Promise.resolve();
 
-  const request = async (path: string) => {
+  const request = async (path: string, init?: { signal: AbortSignal }) => {
     const headers = new Headers();
     asked.push(path);
+    if (stalled)
+      await new Promise((_, reject) => {
+        init!.signal.addEventListener("abort", () => reject(init!.signal.reason));
+      });
     if (handler && asked.length > late)
       await handler({
         request: () => ({ url: () => `http://localhost${path}` }),
         fulfill: async (answer) => {
           for (const [name, value] of Object.entries(answer.headers)) headers.set(name, value);
+          await answered;
         },
         continue: async () => {
           continued.push(path);
@@ -47,7 +55,7 @@ function fakePage(late: number) {
       observed = () => {};
     }
   }
-  const evaluate = (run: (argument: string) => unknown, argument: string) => {
+  const evaluate = (run: (argument: unknown) => unknown, argument: unknown) => {
     const fakes = { fetch: request, PerformanceObserver: Observer };
     const real = Object.keys(fakes).map(
       (name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const,
@@ -85,6 +93,8 @@ function fakePage(late: number) {
     request,
     routed: () => handler !== null,
     close: () => (gone = true),
+    stall: () => (stalled = true),
+    answerAfter: (moment: Promise<void>) => (answered = moment),
     load: (name: string, startTime: number) => {
       loaded.push({ name: `http://localhost${name}`, startTime });
       observed();
@@ -129,6 +139,33 @@ describe("the import gate (#5921)", () => {
     await loading;
     expect(page.routed()).toBe(false);
     expect(page.gates.has(page.key)).toBe(false);
+  });
+
+  test("a hold whose request gets no answer fails at its limit and leaves no route behind", async () => {
+    const page = fakePage(0);
+    page.stall();
+    let failure: unknown;
+    void holdImport(page.ctx, page.gates, "raft", "models-tab", 20).catch((error: unknown) => {
+      failure = error;
+    });
+    await until(() => failure !== undefined, "the hold to give up", 1_000);
+    expect(failure).toMatchObject({ name: "TimeoutError" });
+    expect(page.routed()).toBe(false);
+    expect(page.gates.has(page.key)).toBe(false);
+  });
+
+  test("a hold that is stopped while its request is answered does not succeed", async () => {
+    const page = fakePage(0);
+    const stopped = Promise.withResolvers<void>();
+    page.answerAfter(stopped.promise);
+    const holding = holdImport(page.ctx, page.gates, "raft", "models-tab");
+    await until(() => page.asked.length === 1, "the request that confirms the hold", 1_000);
+    await stopImport(page.ctx, page.gates, page.gates.get(page.key)!);
+    stopped.resolve();
+    await expect(holding).rejects.toThrow(
+      "The import gate for models-tab was stopped before it took effect",
+    );
+    expect(page.routed()).toBe(false);
   });
 
   test("a page has one gate, and it is there while the hold is still being confirmed", async () => {

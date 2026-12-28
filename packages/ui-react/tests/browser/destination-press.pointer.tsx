@@ -679,10 +679,10 @@ for (const theme of ["dark", "light"] as const)
               ? start
               : null;
           if (cold) {
-            await commands.destinationImportGate(ctx.task.id, cold, "hold");
             ctx.onTestFinished(async () => {
               await commands.destinationImportGate(ctx.task.id, cold, "stop");
             });
+            await commands.destinationImportGate(ctx.task.id, cold, "hold");
           }
           // The Settings pane's sections are short at 1440, so its viewport is too.
           const s = await mount(
@@ -886,10 +886,10 @@ for (const width of [320, 900] as const) {
 if (inject("railPointer") === "fine") {
   test("a chunk that loaded before its hold fails the wait and says so", async (ctx) => {
     await modelsTab.ready();
-    await commands.destinationImportGate(ctx.task.id, "settings", "hold");
     ctx.onTestFinished(async () => {
       await commands.destinationImportGate(ctx.task.id, "settings", "stop");
     });
+    await commands.destinationImportGate(ctx.task.id, "settings", "hold");
     await expect(
       commands.destinationImportGate(ctx.task.id, "settings", "arrived"),
     ).rejects.toThrow(

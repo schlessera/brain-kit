@@ -32,13 +32,15 @@ const pattern = (module: string) => `**/${module}.*`;
  * is confirmed first: it returns once a request of that document was routed.
  *
  * The page has its gate from the first step on, so a second hold is refused
- * and a `stop` finds it while the hold is still being confirmed.
+ * and a `stop` ends one that is still being confirmed. Register the `stop`
+ * before the hold: a test can time out in here. `ms` limits one request.
  */
 export async function holdImport(
   ctx: GateContext,
   gates: ImportGates,
   owner: string,
   module: string,
+  ms = 5_000,
 ): Promise<ImportGate> {
   const other = gates.get(ctx.page);
   if (other) throw new Error(`An import gate is already installed by ${other.owner}`);
@@ -76,10 +78,18 @@ export async function holdImport(
     await ctx.page.route(pattern(module), gate.route);
     const frame = await ctx.frame();
     for (let tries = 0; tries < 100; tries++) {
-      const routed = await frame.evaluate(async (path) => {
-        const answer = await fetch(path, { cache: "no-store" });
-        return answer.headers.has("x-import-gate") ? performance.now() : null;
-      }, check);
+      const routed = await frame.evaluate(
+        async ([path, limit]) => {
+          const answer = await fetch(path, {
+            cache: "no-store",
+            signal: AbortSignal.timeout(limit),
+          });
+          return answer.headers.has("x-import-gate") ? performance.now() : null;
+        },
+        [check, ms] as const,
+      );
+      if (gates.get(ctx.page) !== gate)
+        throw new Error(`The import gate for ${module} was stopped before it took effect`);
       if (routed === null) continue;
       gate.since = routed;
       return gate;
