@@ -1073,13 +1073,12 @@ export const Composer = memo(function Composer({
     const rawInput = readInput();
     const text = rawInput.trim();
     const currentTracks = trackUploads.files;
-    const currentQueued = fileQueue.files;
     const currentDraft = root.stores.drafts.getState().drafts[draftId];
     const currentFiles = currentDraft ? bindableFiles(currentDraft) : [];
     const hasAttachments =
       attachments.length > 0 ||
       currentTracks.length > 0 ||
-      currentQueued.length > 0 ||
+      fileQueue.files.some((item) => !item.snapshotId) ||
       draftFilesOf(currentDraft).length > 0;
     if (
       (!text && !hasAttachments) ||

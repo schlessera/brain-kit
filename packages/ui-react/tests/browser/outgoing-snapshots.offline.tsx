@@ -87,7 +87,9 @@ afterAll(async () => {
 const HELLO = {
   type: "server_hello",
   protocolRev: 5,
+  principalKey: "odysseus-principal",
   capabilities: {
+    askReceipts: true,
     sessionDrafts: true,
     chatRequestAck: true,
     composerFiles: true,
@@ -291,14 +293,7 @@ test("case 22: at ten snapshots Send is refused with nothing sent and the text k
   expect(s.sendButton().getAttribute("aria-disabled")).toBeNull();
 });
 
-test("a typed answer to an open question goes while a Send's snapshot is unacknowledged (#4567)", async () => {
-  const fixture = snapshotHost();
-  const s = await mount(fixture);
-  await typed(s, "Muster the crew at dawn.");
-  await expect.poll(() => saved(s), { timeout: watchdogMs(5_000) }).toBe(true);
-  const release = fixture.holdSaves();
-  s.sendButton().click();
-  await expect.poll(() => s.field().value).toBe("");
+function askHarbour(s: Scene) {
   s.socket.deliver({
     type: "ask_user_request",
     requestId: "ask-harbour",
@@ -316,6 +311,74 @@ test("a typed answer to an open question goes while a Send's snapshot is unackno
       },
     ],
   });
+}
+
+async function holdSentUpload() {
+  const fixture = snapshotHost();
+  const s = await mount(fixture);
+  const release = fixture.holdUploads();
+  await typed(s, "Chart the strait.");
+  pickFiles(s, [chart()]);
+  await expect.poll(() => fixture.uploads.length).toBe(1);
+  s.sendButton().click();
+  await acknowledged(fixture, s, "Chart the strait.");
+  expect(s.draft()!.snapshots?.[0]?.state).toBe("held");
+  expect(s.field().value).toBe("");
+  return { s, release };
+}
+
+test("a sent message's upload leaves a typed answer bound to the live question (#4609)", async () => {
+  const { s, release } = await holdSentUpload();
+  askHarbour(s);
+  await typed(s, "Ithaca");
+  s.sendButton().click();
+  const answers = () =>
+    s.socket.sent
+      .map((raw) => JSON.parse(raw) as ClientMessage)
+      .filter((msg) => msg.type === "ask_user_response");
+  await expect.poll(answers, { timeout: watchdogMs(5_000) }).toEqual([
+    {
+      type: "ask_user_response",
+      requestId: "ask-harbour",
+      turnId: "turn-harbour",
+      sessionId: SESSION,
+      submissionId: expect.any(String),
+      answers: { "Which harbour first?": "Ithaca" },
+    },
+  ]);
+  expect(s.messages()).toEqual([]);
+  expect(s.draft()!.snapshots).toHaveLength(1);
+  release();
+  await expect.poll(() => s.messages().map((m) => m.text)).toEqual(["Chart the strait."]);
+  expect(answers()).toHaveLength(1);
+});
+
+test("Send with only a sent message's upload creates no empty snapshot (#4609)", async () => {
+  const { s, release } = await holdSentUpload();
+  // Clear the draft between rendering an enabled button and handling its click.
+  // This reaches the submit-time guard even though the next render disables Send.
+  await typed(s, "Ithaca");
+  const button = s.sendButton();
+  expect(button.getAttribute("aria-disabled")).toBeNull();
+  flushSync(() => {
+    s.root.stores.drafts.getState().edit(s.draft()!.draftId, SESSION, { text: "" });
+    button.click();
+  });
+  expect(s.draft()!.snapshots).toHaveLength(1);
+  expect(s.messages()).toEqual([]);
+  release();
+  await expect.poll(() => s.messages().map((m) => m.text)).toEqual(["Chart the strait."]);
+});
+
+test("a typed answer to an open question goes while a Send's snapshot is unacknowledged (#4567)", async () => {
+  const fixture = snapshotHost();
+  const s = await mount(fixture);
+  await typed(s, "Muster the crew at dawn.");
+  await expect.poll(() => saved(s), { timeout: watchdogMs(5_000) }).toBe(true);
+  const release = fixture.holdSaves();
+  s.sendButton().click();
+  await expect.poll(() => s.field().value).toBe("");
+  askHarbour(s);
   await typed(s, "Ithaca");
   s.sendButton().click();
   // An answer goes on its own queue: no draft save holds it.
