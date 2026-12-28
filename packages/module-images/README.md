@@ -21,10 +21,11 @@ Set `OPENAI_API_KEY`, `GEMINI_API_KEY`, or both. Each unlocks its own models;
 neither is bundled, and the command reports what is reachable rather than
 failing at the call.
 
-## Why routing, not a default model
+## How the command chooses a model
 
-The two families are not interchangeable. Some requests only one of them can
-serve at all:
+With a Gemini key, **Nano Banana 3** (`gemini-nano-banana-3`) is the default.
+The command checks each request against the available models before making
+a paid call. A model you pin must support the request.
 
 | Request | Routes to | Reason |
 |---|---|---|
@@ -157,10 +158,10 @@ OpenAI charges nothing extra for it.
 `--model`, `preferredModels` or `disabledModels` fails with an error naming the
 replacements, and nothing falls back to them. To migrate:
 
-- `gpt-image-2` → `gpt-image-2.6-sunburst` (the default), or
+- `gpt-image-2` → `gpt-image-2.6-sunburst` (the OpenAI default), or
   `gpt-image-2.6-flare` for speed.
-- `gpt-image-1.5` (kept only for transparency) → drop the pin. Transparent
-  requests now stay on Sunburst, or on Flare if you pick it.
+- `gpt-image-1.5` (kept only for transparency) → drop the pin. Nano Banana 3
+  and all supported GPT Image models can return transparent PNGs.
 - A retired ID in `disabledModels` no longer hides anything. Replace it with
   the model you mean to hide, or remove it.
 
@@ -189,6 +190,33 @@ ratios and 512px/1K/2K/4K directly. Nano Banana 3 adds 1:4, 4:1, 1:8, 8:1 and
 anything else. OpenAI has no aspect parameter, so a ratio
 is converted to exact pixels on its 16-pixel grid inside the 0.65-8.3MP band, up to 3:1.
 `--size WxH` is OpenAI-only and routes accordingly.
+
+## Nano Banana 3 prompt recipes
+
+Use a prompt and `--ref` to describe what you want to extract from an image.
+The [image-gen skill](skills/image-gen/SKILL.md#nano-banana-3-recipes) has
+complete prompts for each task.
+
+```sh
+brain image "Split the scene into three full-canvas raster layers in order: the harbour without the ship or bell tower, the ship alone, then the bell tower alone. Keep each subject in place." \
+  --ref photos/ithaca-harbour.png --thinking high --out photos/layers.png
+```
+
+Ask for 3 to 6 **raster layers**. Leave out `--transparent` so the first PNG
+keeps the repainted background. It can differ slightly from the original.
+Each additional image gets a suffix in answer order, so the ship goes to
+`layers-2.png` and the tower to `layers-3.png` if returned as requested.
+Check `outputs` in `--json` for the actual files. For editable text and
+groups, use `--format svg`.
+
+- For **cutouts**, add `--transparent` and ask for one PNG per subject at its
+  original position. For **instance segmentation**, use `--thinking high`
+  and ask for a different flat colour per object on a black background.
+- For **depth** and **normal maps**, give the depth scale or the camera-space
+  RGB encoding in the prompt. The model estimates geometry from one image.
+- Hex colours and named fonts are approximations. A raster prompt can mimic a
+  typeface without loading its font file. For translation, specify the target
+  language and check every label and its placement against the original.
 
 ## Iterating on a Gemini answer
 

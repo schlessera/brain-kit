@@ -155,6 +155,20 @@ Editing:
                           --ref, excludes --mask. Nano Banana 3 reads it as a second
                           image; GPT Image 2.6 and 2.5 take it as markup (no fee)
 
+Nano Banana 3 prompts (see the image-gen skill for full recipes):
+  Raster layers           Name 3-6 layers in the prompt with --ref and --thinking high.
+                          Omit --transparent to keep the repainted background first.
+                          For editable text and groups, use --format svg instead.
+  Cutouts                 Ask for one PNG per subject with --ref and --transparent.
+                          Multiple images are written in answer order, with -2, -3,
+                          etc. before each additional file's extension.
+  Instance segmentation   Ask for a distinct flat colour per object on black. Use
+                          --ref and --thinking high.
+  Depth and normal maps   Specify the depth scale or camera-space RGB encoding
+                          alongside --ref. Treat the results as estimates.
+  Colour and text         Hex colours and named fonts are approximate. Check each
+                          translation and the layout against the original.
+
 Iterating (Gemini):
   --keep                  Store this answer at Google (up to 55 days on the paid tier, 1 on
                           the free one) so it can be continued; reports its interactionId.
