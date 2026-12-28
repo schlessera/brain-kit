@@ -62,6 +62,14 @@ Tests must stay keyless and deterministic: integration tests run against
 `packages/core/fixtures/corpus/` with FTS-only search. Never add a test that
 needs an API key or external network access.
 
+For a PR, run `bun run check:pr --base origin/main` and record focused
+failing-first and mutation results. For longer checks, request
+[hosted heavy feedback](https://github.com/schlessera/brain-kit/issues/3272)
+on the draft with `bun scripts/merge/request-heavy-feedback.ts <pr>`.
+Reserve long local runs, including `check:pr --full` and `--all`, for debugging
+a specific failure or preparing a release. They use
+[host admission](https://github.com/schlessera/brain-kit/issues/2943).
+
 Other suites:
 
 - `bun run test:browser`, `bun run test:layout`, `bun run test:endurance` —

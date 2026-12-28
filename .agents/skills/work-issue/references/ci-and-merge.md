@@ -36,22 +36,24 @@ local wall times remain comparison evidence.
 Record actual behavioral failing-first/restored mutation
 receipts and visual judgment. Complete repeatable proof runs in selected hosted
 jobs under #1326, including full affected discovery, pinned browser/layout/
-endurance/editorial and native runtime categories. Optional `--full` and `--all`
-retain complete local commands. Every selected hosted job must pass; missing
+endurance/editorial and native runtime categories. Reserve `--full` and `--all`
+for debugging a specific failure or preparing a release. Both use
+[host admission](https://github.com/schlessera/brain-kit/issues/2943).
+Every selected hosted job must pass. Missing
 runtimes, failures/cancellations and unexpected skips leave proof unfinished.
 Keep drafts cheap and batch pushes. Ready synchronize runs fast feedback and
 leaves `proof` nonpassing. For a core PR, record independent review after
 the final push and before marking ready to request confirmation. Opening
 or reopening a ready PR also requests confirmation.
-For heavy iteration on a draft, run `bun scripts/merge/request-heavy-feedback.ts
+For [hosted heavy feedback](https://github.com/schlessera/brain-kit/issues/3272)
+on a draft, run `bun scripts/merge/request-heavy-feedback.ts
 <pr>` (`--json` prints the run identity). It dispatches the PR's affected heavy
 categories at its live head, and refuses a ready, closed, foreign or moved
 head. A newer request or push cancels the earlier run, and admission waits
 while a real merge workflow run is queued or in progress (dry runs do not block
 admission). Its
 aggregate, `draft heavy feedback`, is feedback only: the merge gate never reads
-it, and exact-head ready confirmation remains the only `proof`. Use long local
-suites only to debug a specific failure.
+it, and exact-head ready confirmation remains the only `proof`.
 Draft runs report `draft gates`. For the fast lane, dispatch from draft once
 those gates, contract, local proof and any required qualification pass.
 For a core PR, a ready head without a passing
@@ -248,7 +250,8 @@ therefore did not prove the final combined tree. The [outcome](https://github.co
 records the separate post-merge reconstruction and scoped checks without
 calling them the older full CI run.
 
-Optional local full verification uses `bun run check:pr --base origin/main --full`; its
+For debugging a specific failure or preparing a release, local full verification
+uses `bun run check:pr --base origin/main --full`. Its
 packaging command reads the authoritative GitHub workflow. Local runs and
 manual workflow dispatch do not establish automatic PR or main-push behavior.
 For a cancelled GitHub run, inspect its original event, SHA and attempts before

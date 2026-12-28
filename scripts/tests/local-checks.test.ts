@@ -372,6 +372,7 @@ test("focused and full local CLI refuse setup before downstream proof while plan
     ["--all"],
     ["--plan"],
     ["--plan", "--import-graph"],
+    ["--plan", "--full"],
     ["--plan", "--full", "--import-graph"],
     ["--plan", "--all", "--import-graph"],
   ]) {
@@ -442,6 +443,11 @@ test("focused and full local CLI refuse setup before downstream proof while plan
       endurance: false,
     });
     expect(plan.packedConsumerChecks).toBe(full);
+    if (full)
+      expect(plan.longSuiteNotice, mode.join(" ")).toContain(
+        "debugging a specific failure or preparing a release",
+      );
+    else expect(plan.longSuiteNotice).toBeUndefined();
     expect(plan.commands).toContain("all lint and leakage gates");
     expect(plan.commands).toContain("contribution changeset");
     expect(plan.commandDetails.map((command: { name: string }) => command.name)).toEqual(

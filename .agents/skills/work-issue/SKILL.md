@@ -295,13 +295,16 @@ selected commands and the feedback skip/enabling flag. Record behavioral failing
 receipts and visual review where relevant. Complete repeatable proof runs in
 hosted CI on ready PRs under #1326: types, packaging, full affected discovery,
 pinned browser/layout/offline/endurance/editorial and native runtime categories.
-`check:pr --full` and `--all` retain opt-in full local/release execution.
+Use long local suites (`check:pr --full` or `--all`) only to debug a specific
+failure or prepare a release. Both use
+[host admission](https://github.com/schlessera/brain-kit/issues/2943).
 
 Missing tools, skipped runtimes, failures/cancellations and unexpected job skips
 leave selected hosted proof incomplete. Never delete tests, weaken offline
 harnesses or rerun a real failure to obtain green. Keep drafts cheap and batch
 pushes. For heavy iteration on a draft (native, runtime, browser, layout,
-endurance or complete unit categories), request hosted feedback with
+endurance or complete unit categories), request
+[hosted heavy feedback](https://github.com/schlessera/brain-kit/issues/3272) with
 `bun scripts/merge/request-heavy-feedback.ts <pr>` instead of running long suites
 locally. A newer push or request cancels it, and its
 `draft heavy feedback` result is never `proof`. A ready PR synchronize event runs fast feedback with a deliberately

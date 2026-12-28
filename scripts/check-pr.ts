@@ -593,6 +593,12 @@ if (import.meta.main) {
           commands: plannedCommands.map((command) => command.name),
           commandDetails: plannedCommands,
           importGraphFeedback,
+          ...(full
+            ? {
+                longSuiteNotice:
+                  "Use local long suites only for debugging a specific failure or preparing a release. For PRs, run focused check:pr and request hosted heavy feedback on a draft.",
+              }
+            : {}),
           packedConsumerChecks: full && plan.pack,
           hostedProofRequired: plan.local,
           ...(determinismCommand(plan, base)
@@ -665,7 +671,7 @@ if (import.meta.main) {
       throw error;
     }
     if (full) {
-      // Full local suites are for debugging only and run through host admission
+      // Full local suites for debugging and releases run through host admission
       // (#2939, #2943), after the cheap prerequisite refusals above.
       const admitted = await ensureHostAdmission(all ? "check:pr --all" : "check:pr --full");
       if (admitted !== undefined) {
