@@ -2305,24 +2305,31 @@ for (const width of [390, 1280]) {
       const held = new Promise<void>((resolve) => {
         release = resolve;
       });
-      // Exercise the real live update. Model the combined operation's partial
-      // response and matching status at the HTTP boundary.
+      // The real live verdict can trigger a read before the commit reply.
+      // Model the partial operation consistently from the first such read.
       let partial: unknown;
+      readHosts = [];
+      hostStatusReply = async (name) => Response.json(name === host ? (partial ?? null) : null);
       commitBarrier = async (result) => {
         partial = { ...(result.body as Record<string, unknown>), stage: "partial", verdict: null };
         result.body = partial;
         await held;
       };
-      await userEvent.click(save()!);
-      await expect
-        .poll(() => safety.getState().projection?.unresolvedCount, { timeout: watchdogMs(5000) })
-        .toBe(3);
-      await expect
-        .poll(() => partial, { timeout: watchdogMs(5000) })
-        .toMatchObject({ host, rule: { publication: "proved", currentRule: "present" } });
-      readHosts = [];
-      hostStatusReply = async (name) => Response.json(name === host ? partial : null);
-      release();
+      try {
+        await userEvent.click(save()!);
+        await expect
+          .poll(() => safety.getState().projection?.unresolvedCount, { timeout: watchdogMs(5000) })
+          .toBe(3);
+        await expect
+          .poll(() => partial, { timeout: watchdogMs(5000) })
+          .toMatchObject({ host, rule: { publication: "proved", currentRule: "present" } });
+        readHosts.length = 0;
+        window.dispatchEvent(new Event("focus"));
+        await expect.poll(() => readHosts?.includes(host)).toBe(true);
+        expect(save()?.textContent).toBe("Saving rule…");
+      } finally {
+        release();
+      }
       await expect
         .poll(() => panel()?.querySelector("[data-policy-rule-unconfirmed]")?.textContent ?? "", {
           message: "PROVED_RULE_AND_INCOMPLETE_DECISION",
@@ -2396,6 +2403,9 @@ for (const width of [390, 1280])
       const save = () =>
         [...(screen()?.querySelectorAll<HTMLElement>("[role=button]") ?? [])].at(-1);
       await expect.poll(() => save()?.textContent, { timeout: watchdogMs(5000) }).toBe("Save rule");
+      // The receipt becomes readable on focus, never on a read triggered
+      // by the earlier live verdict.
+      readHosts = [];
       let receipt: unknown;
       commitBarrier = async (result) => {
         receipt = result.body;
@@ -2409,6 +2419,7 @@ for (const width of [390, 1280])
         .poll(() => !!panel()?.querySelector("[data-policy-rule-unconfirmed]"))
         .toBe(true);
       expect(receipt).toMatchObject({ stage: "verdict_committed", host });
+      readHosts = undefined;
       window.dispatchEvent(new Event("focus"));
       await expect
         .poll(() => rowNamed(host)?.textContent ?? "", { timeout: watchdogMs(5000) })
