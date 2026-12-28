@@ -26,6 +26,7 @@ import { testServerConfig } from "../helpers/test-config";
 import { createStaticBackendRegistry } from "../../src/agent/backend";
 import { makeFakeBackend } from "../helpers/fake-backend";
 import { until } from "../../../../tests/helpers/until";
+import { rawWebSocketPeer } from "../helpers/raw-websocket-peer";
 
 interface Running {
   server: ReturnType<typeof Bun.serve>;
@@ -238,77 +239,19 @@ describe("rev-3 negotiation end to end", () => {
 // Observe the RFC 6455 header and actual payload, before any client transparently
 // inflates it. Both peers are admitted through the app's normal upgrade.
 test("stateless deflate negotiates per peer, by UTF-8 bytes, for direct sends and broadcasts", async () => {
-  const { connect } = await import("node:net");
-  const { inflateRawSync, constants } = await import("node:zlib");
-  const { parseServerMessage } = await import("@schlessera/brain-ui-sdk/schemas");
   const { server, app } = await start();
   const clients = app.wsHost.clients;
   const admitted = spyOn(clients, "add");
-  function peer(offer: boolean) {
-    const socket = connect(server.port!, "127.0.0.1");
-    let received = Buffer.alloc(0);
-    socket.on("data", (chunk) => {
-      received = Buffer.concat([received, Buffer.from(chunk)]);
-    });
-    socket.write(
-      [
-        "GET /ws HTTP/1.1",
-        "Host: 127.0.0.1:" + server.port,
-        "Upgrade: websocket",
-        "Connection: Upgrade",
-        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
-        "Sec-WebSocket-Version: 13",
-        ...(offer ? ["Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits"] : []),
-        "",
-        "",
-      ].join("\r\n"),
-    );
-    return {
-      socket,
-      async upgrade() {
-        await until(() => received.includes("\r\n\r\n"), "upgrade reply", 3000);
-        const end = received.indexOf("\r\n\r\n");
-        const headers = received.subarray(0, end).toString().toLowerCase();
-        received = received.subarray(end + 4);
-        expect(headers).toStartWith("http/1.1 101");
-        if (offer)
-          expect(headers).toMatch(
-            /sec-websocket-extensions: permessage-deflate;[^\r]*server_no_context_takeover/,
-          );
-        else expect(headers).not.toContain("permessage-deflate");
-      },
-      async take() {
-        await until(() => received.length >= 2, "frame header", 3000);
-        const compressed = Boolean(received[0]! & 64);
-        expect(received[0]! & ~64).toBe(129);
-        const short = received[1]!;
-        const offset = short === 127 ? 10 : short === 126 ? 4 : 2;
-        await until(() => received.length >= offset, "payload length", 3000);
-        const bytes =
-          short === 127
-            ? Number(received.readBigUInt64BE(2))
-            : short === 126
-              ? received.readUInt16BE(2)
-              : short;
-        await until(() => received.length >= offset + bytes, "payload", 3000);
-        const payload = received.subarray(offset, offset + bytes);
-        received = received.subarray(offset + bytes);
-        const json = (
-          compressed
-            ? inflateRawSync(Buffer.concat([payload, Buffer.from([0, 0, 255, 255])]), {
-                finishFlush: constants.Z_SYNC_FLUSH,
-              })
-            : payload
-        ).toString();
-        expect(parseServerMessage(json).ok).toBe(true);
-        return { json, compressed, bytes };
-      },
-    };
-  }
-  const peers = [peer(true), peer(false)];
+  const peers = [rawWebSocketPeer(server.port!, true), rawWebSocketPeer(server.port!, false)];
   try {
-    for (const p of peers) {
-      await p.upgrade();
+    for (const [index, p] of peers.entries()) {
+      const headers = await p.upgrade();
+      expect(headers).toStartWith("http/1.1 101");
+      if (index === 0)
+        expect(headers).toMatch(
+          /sec-websocket-extensions: permessage-deflate;[^\r]*server_no_context_takeover/,
+        );
+      else expect(headers).not.toContain("permessage-deflate");
       expect(JSON.parse((await p.take()).json).type).toBe("server_hello");
       expect(JSON.parse((await p.take()).json).type).toBe("status");
     }
