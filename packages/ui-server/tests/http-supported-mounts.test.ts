@@ -32,6 +32,16 @@ type Check = {
   body?: object;
   verify?: (response: Response, t: HttpContractApp) => Promise<void>;
 };
+/** A photo-set route asked about an id no host has stored. */
+const unknownPhotoSet = (rest: string, init?: RequestInit): Check => ({
+  path: `/api/attachments/00000000-0000-4000-8000-000000000000${rest}`,
+  init,
+  status: 404,
+  body: { error: "ATTACHMENT_NOT_FOUND" },
+  verify: async (r) => {
+    expect(r.headers.get("cache-control")).toBe("no-store");
+  },
+});
 const safetyReviewBody = {
   version: 1,
   session: {
@@ -555,6 +565,28 @@ const checks: Record<string, Check> = {
       expect(r.headers.get("cache-control")).toBe("no-store");
     },
   },
+  "POST /api/drafts/:draftId/photo-set": {
+    path: "/api/drafts/draft-ithaca/photo-set",
+    init: json("POST", { sessionId: null }),
+    status: 201,
+    body: { file: { kind: "photo-set", photoSet: { state: "open", count: 0 } }, draft: null },
+    verify: async (r) => {
+      expect(r.headers.get("cache-control")).toBe("no-store");
+    },
+  },
+  // No photo set is stored on a fresh mount: each reaches its handler and finds none (#6581).
+  "GET /api/attachments/:setId/photos": unknownPhotoSet("/photos"),
+  "GET /api/attachments/:setId/photos/:number": unknownPhotoSet("/photos/1"),
+  "PUT /api/attachments/:setId/photos/:number": unknownPhotoSet("/photos/1", {
+    method: "PUT",
+    headers: { "idempotency-key": "fixture-photo", "content-length": "28" },
+    body: "Odysseus reaches the harbor.",
+  }),
+  "DELETE /api/attachments/:setId/photos/:number": unknownPhotoSet("/photos/1", {
+    method: "DELETE",
+  }),
+  "POST /api/attachments/:setId/finish": unknownPhotoSet("/finish", { method: "POST" }),
+  "POST /api/attachments/:setId/reopen": unknownPhotoSet("/reopen", { method: "POST" }),
   "POST /api/drafts/:draftId/bind": {
     path: "/api/drafts/draft-missing/bind",
     init: json("POST", { sessionId: "fixture-session", requestId: "fixture-request" }),

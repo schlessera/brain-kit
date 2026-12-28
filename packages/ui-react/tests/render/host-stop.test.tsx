@@ -164,6 +164,17 @@ test("the tool a host stop cut short shows the host's stop, never the runtime's 
   );
 });
 
+test("a turn stopped over its changed photo set says to finish the set and send again", () => {
+  const { view } = stopped({
+    detail: "Stopped by the host",
+    outcomeDetail: hostStopOutcomeDetail("photo_set"),
+    hostStop: "photo_set",
+  });
+  expect(view.container.querySelector('[data-turn-notice="host_stop"]')!.textContent).toContain(
+    "The host stopped this turn because the message's photo set was changed while it was being sent. Finish the set, then send the message again.",
+  );
+});
+
 test("a host stop whose cause this client does not know still says the host stopped it", () => {
   const { view, tool } = stopped({
     detail: "Stopped by the host",

@@ -73,6 +73,19 @@ export const sharedFileMetaSchema: z.ZodType<SharedFileMeta> = /* @__PURE__ */ l
   }),
 );
 
+const setBytes = /* @__PURE__ */ lazySchema(() => z.number().int().nonnegative());
+
+/** What a photo set holds (#6581). */
+export const photoSetSummarySchema: z.ZodType<import("./protocol.js").PhotoSetSummary> =
+  /* @__PURE__ */ lazySchema(() =>
+    z.looseObject({
+      state: z.enum(["open", "finished"]),
+      count: setBytes,
+      bytes: setBytes,
+      lastNumber: setBytes,
+    }),
+  );
+
 /** A stored composer original as the host reports it (#3153). Stored is not read. */
 export const attachmentFileSchema: z.ZodType<import("./protocol.js").AttachmentFile> =
   /* @__PURE__ */ lazySchema(() => {
@@ -92,5 +105,7 @@ export const attachmentFileSchema: z.ZodType<import("./protocol.js").AttachmentF
       reader: openEnumValue as z.ZodType<import("./protocol.js").AttachmentReader>,
       trackRejected: z.literal(true).optional(),
       track: sharedFileMetaSchema.optional(),
+      // A summary this client cannot read costs the summary, never the file or its list.
+      photoSet: photoSetSummarySchema.optional().catch(undefined),
     });
   });

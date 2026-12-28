@@ -1195,7 +1195,7 @@ describe("per-turn members at each boundary", () => {
     "shareId",
     "requestId",
     "draftRef",
-    "attachmentFileIds",
+    "attachmentFiles",
     "work",
     "revision",
     "startedAt",
@@ -1238,7 +1238,7 @@ describe("per-turn members at each boundary", () => {
       shareId: "share-ithaca",
       requestId: "req-ithaca",
       draftRef: { draftId: "draft-ithaca", revision: 1 },
-      attachmentFileIds: ["file-ithaca"],
+      attachmentFiles: [{ fileId: "file-ithaca" }],
       work: recordingWork(),
       revision: 9,
       startedAt: 111,
@@ -1293,7 +1293,7 @@ describe("per-turn members at each boundary", () => {
       shareId: KEPT,
       requestId: KEPT,
       draftRef: KEPT,
-      attachmentFileIds: KEPT,
+      attachmentFiles: KEPT,
       work: KEPT,
       revision: KEPT,
       startedAt: KEPT,
@@ -1332,19 +1332,19 @@ describe("per-turn members at each boundary", () => {
       expect(bindRequest(slot, entry, undefined)).toBe(valid ? "bound" : "revoked");
       const bound: Pick<
         Record<Member, Expected>,
-        "requestId" | "draftRef" | "attachmentFileIds" | "work" | "revision"
+        "requestId" | "draftRef" | "attachmentFiles" | "work" | "revision"
       > = valid
         ? {
             requestId: "req-next",
             draftRef: same(() => entry.draftRef),
-            attachmentFileIds: equal(["file-next"]),
+            attachmentFiles: same(() => entry.attachmentFiles),
             work: same(() => work),
             revision: 5,
           }
         : {
             requestId: KEPT,
             draftRef: KEPT,
-            attachmentFileIds: KEPT,
+            attachmentFiles: KEPT,
             work: KEPT,
             revision: undefined,
           };
@@ -1386,7 +1386,7 @@ describe("per-turn members at each boundary", () => {
       shareId: KEPT,
       requestId: "req-next",
       draftRef: undefined,
-      attachmentFileIds: undefined,
+      attachmentFiles: undefined,
       work: undefined,
       revision: undefined,
       startedAt: undefined,
@@ -1419,7 +1419,7 @@ describe("per-turn members at each boundary", () => {
       shareId: undefined,
       requestId: "req-next",
       draftRef: undefined,
-      attachmentFileIds: undefined,
+      attachmentFiles: undefined,
       work: undefined,
       revision: undefined,
       startedAt: undefined,

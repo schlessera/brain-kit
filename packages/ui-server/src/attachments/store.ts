@@ -2,10 +2,12 @@ import type { Database } from "bun:sqlite";
 import {
   ATTACHMENT_DIR,
   ATTACHMENT_GRACE_MS,
+  ATTACHMENT_MAX_FILE_BYTES,
   ATTACHMENT_UNBOUND_TTL_MS,
   type AttachmentFile,
   type AttachmentKind,
   type AttachmentReader,
+  type PhotoSetState,
   type SharedFileMeta,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type {
@@ -43,6 +45,18 @@ export interface AttachmentRow {
   created_at: number;
   ever_referenced: 0 | 1;
   unreferenced_since: number | null;
+  /** The set's own record, when `kind` is `photo-set` (#6581). */
+  photo_set?: PhotoSetRow;
+}
+
+/** What `photo_sets` and `photo_set_photos` say about one set. */
+interface PhotoSetRow {
+  state: PhotoSetState;
+  session_id: string | null;
+  /** Photos stored now. */
+  count: number;
+  /** The highest number ever used, a deleted photo's included. */
+  last_number: number;
 }
 
 /** What the upload route hands over once the bytes are published. */
@@ -57,6 +71,8 @@ export interface NewAttachment {
   reader: AttachmentReader;
   trackRejected: boolean;
   track: SharedFileMeta | null;
+  /** Boot only: the photos a set directory without a record holds (#6581). */
+  foundPhotos?: import("./photo-sets.js").FoundPhoto[];
 }
 
 export const FILE_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -64,11 +80,33 @@ export const FILE_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9
 const COLUMNS =
   "file_id, draft_id, sha256, bytes, stored_name, incoming_name, media_type, kind, reader, track_rejected, track_json, state, created_at, ever_referenced, unreferenced_since";
 
+/** What a photo set is called; its photos have their own names inside its directory. */
+export const PHOTO_SET_NAME = "Photo set";
+
 export function attachmentPath(fileId: string, name: string): string {
   return `${ATTACHMENT_DIR}/${fileId}/${name}`;
 }
 
 export function toAttachmentFile(row: AttachmentRow): AttachmentFile {
+  if (row.photo_set) {
+    return {
+      fileId: row.file_id,
+      name: row.stored_name,
+      path: `${ATTACHMENT_DIR}/${row.file_id}`,
+      mediaType: row.media_type,
+      // The range a client before #6581 accepts; one outside it would cost that client the whole draft or message.
+      bytes: Math.min(Math.max(row.bytes, 1), ATTACHMENT_MAX_FILE_BYTES),
+      sha256: row.sha256,
+      kind: row.kind,
+      reader: row.reader,
+      photoSet: {
+        state: row.photo_set.state,
+        count: row.photo_set.count,
+        bytes: row.bytes,
+        lastNumber: row.photo_set.last_number,
+      },
+    };
+  }
   let track: SharedFileMeta | undefined;
   if (row.track_json) {
     try {
@@ -93,9 +131,19 @@ export function toAttachmentFile(row: AttachmentRow): AttachmentFile {
 }
 
 export function readAttachment(db: Database, fileId: string): AttachmentRow | null {
-  return db
+  const row = db
     .query(`SELECT ${COLUMNS} FROM attachment_files WHERE file_id = ?`)
     .get(fileId) as AttachmentRow | null;
+  if (row?.kind === "photo-set")
+    row.photo_set = db
+      .query(
+        `SELECT state, session_id,
+          (SELECT COUNT(*) FROM photo_set_photos p WHERE p.file_id = s.file_id AND p.deleted = 0) AS count,
+          (SELECT COALESCE(MAX(number), 0) FROM photo_set_photos p WHERE p.file_id = s.file_id) AS last_number
+         FROM photo_sets s WHERE file_id = ?`,
+      )
+      .get(fileId) as PhotoSetRow;
+  return row;
 }
 
 export function readAttachments(
@@ -206,7 +254,8 @@ export function addRef(
  * cannot exceed the envelope before a save names them. Files its outgoing
  * snapshots own are not counted: each snapshot is its own message, checked
  * against the envelope when a save lists it, and the newer composer revision
- * keeps a whole envelope of its own (#3588).
+ * keeps a whole envelope of its own (#3588). A photo set counts as one file
+ * from its first photo, and its bytes against its own limit only (#6581).
  */
 export function draftEnvelope(
   db: Database,
@@ -215,10 +264,10 @@ export function draftEnvelope(
 ): { count: number; bytes: number } {
   const row = db
     .query(
-      `SELECT COUNT(*) AS n, COALESCE(SUM(bytes), 0) AS b FROM attachment_files f
+      `SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN kind = 'photo-set' THEN 0 ELSE bytes END), 0) AS b FROM attachment_files f
      WHERE f.draft_id = ?1 AND f.state = 'stored' AND (
        EXISTS (SELECT 1 FROM attachment_refs r WHERE r.file_id = f.file_id AND r.owner = 'draft' AND r.owner_id = ?1)
-       OR (f.ever_referenced = 0 AND f.created_at >= ?2
+       OR (f.ever_referenced = 0 AND f.created_at >= ?2 AND f.kind <> 'photo-set'
            AND NOT EXISTS (SELECT 1 FROM attachment_refs r WHERE r.file_id = f.file_id)))`,
     )
     .get(draftId, at - ATTACHMENT_UNBOUND_TTL_MS) as { n: number; b: number };
@@ -334,8 +383,19 @@ export function forgetDeleted(db: Database, fileIds: readonly string[]): void {
         )
         .run(id).changes > 0;
     db.query("DELETE FROM attachment_receipts WHERE file_id = ?").run(id);
-    if (gone) db.query("DELETE FROM attachment_reads WHERE file_id = ?").run(id);
+    if (gone)
+      for (const table of ["attachment_reads", "photo_sets", "photo_set_photos"])
+        db.query(`DELETE FROM ${table} WHERE file_id = ?`).run(id);
   }
+}
+
+/**
+ * Remove a deleted chat's `message` references, starting the seven-day clock
+ * of each original nothing else references, and its read records.
+ */
+export function releaseMessageRefs(db: Database, sessionId: string, at: number): void {
+  setRefs(db, "message", sessionId, [], at);
+  db.query("DELETE FROM attachment_reads WHERE session_id = ?").run(sessionId);
 }
 
 /** One recorded `read_attachment` call (#3154). Internal and UI data only; never provider context. */

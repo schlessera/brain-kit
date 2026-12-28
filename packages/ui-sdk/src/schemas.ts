@@ -82,6 +82,10 @@ import type {
   DraftListResponse,
   DraftRef,
   DraftSaveResponse,
+  PhotoSetPhoto,
+  PhotoSetPhotoResponse,
+  PhotoSetPhotosResponse,
+  PhotoSetResponse,
   DraftSummary,
   HandoffRequest,
   HygieneAction,
@@ -346,6 +350,10 @@ import {
   draftAttachmentSchema as raw_draftAttachmentSchema,
   draftSchema as raw_draftSchema,
   draftSaveResponseSchema as raw_draftSaveResponseSchema,
+  photoSetPhotoSchema as raw_photoSetPhotoSchema,
+  photoSetPhotoResponseSchema as raw_photoSetPhotoResponseSchema,
+  photoSetPhotosResponseSchema as raw_photoSetPhotosResponseSchema,
+  photoSetResponseSchema as raw_photoSetResponseSchema,
   sessionRecoverySchema as raw_sessionRecoverySchema,
   serverTextDeltaSchema as raw_serverTextDeltaSchema,
   serverThinkingDeltaSchema as raw_serverThinkingDeltaSchema,
@@ -465,7 +473,11 @@ export {
   type ParseFrameResult,
 } from "./schemas-definitions.js";
 
-export { attachmentFileSchema, sharedFileMetaSchema } from "./track-schemas.js";
+export {
+  attachmentFileSchema,
+  photoSetSummarySchema,
+  sharedFileMetaSchema,
+} from "./track-schemas.js";
 export {
   parseTrustOrigin,
   parseTrustTunnel,
@@ -642,6 +654,12 @@ export const draftListResponseSchema: z.ZodType<DraftListResponse> = raw_draftLi
 export const draftAttachmentSchema: z.ZodType<DraftAttachment> = raw_draftAttachmentSchema;
 export const draftSchema: z.ZodType<Draft> = raw_draftSchema;
 export const draftSaveResponseSchema: z.ZodType<DraftSaveResponse> = raw_draftSaveResponseSchema;
+export const photoSetPhotoSchema: z.ZodType<PhotoSetPhoto> = raw_photoSetPhotoSchema;
+export const photoSetResponseSchema: z.ZodType<PhotoSetResponse> = raw_photoSetResponseSchema;
+export const photoSetPhotoResponseSchema: z.ZodType<PhotoSetPhotoResponse> =
+  raw_photoSetPhotoResponseSchema;
+export const photoSetPhotosResponseSchema: z.ZodType<PhotoSetPhotosResponse> =
+  raw_photoSetPhotosResponseSchema;
 export const sessionRecoverySchema: z.ZodType<SessionRecovery> = raw_sessionRecoverySchema;
 export const serverTextDeltaSchema: z.ZodType<ServerTextDelta> = raw_serverTextDeltaSchema;
 export const serverThinkingDeltaSchema: z.ZodType<ServerThinkingDelta> =

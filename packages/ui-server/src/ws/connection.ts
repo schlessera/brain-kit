@@ -12,6 +12,7 @@ import {
   ATTACHMENT_READS_CAPABILITY,
   CHAT_DELETION_CAPABILITY,
   COMPOSER_FILES_CAPABILITY,
+  PHOTO_SETS_CAPABILITY,
   FOLLOW_UP_ACTIONS_CAPABILITY,
   HANDOFF_ATTACHMENTS_CAPABILITY,
   HANDOFF_RETRY_CAPABILITY,
@@ -195,6 +196,7 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
           // POST /api/drafts/:draftId/files stores originals and
           // chat_message.attachmentRefs is accepted (#3153).
           ...(host.attachmentLimits ? { [COMPOSER_FILES_CAPABILITY]: true } : {}),
+          ...(host.attachmentLimits?.maxPhotoSetBytes ? { [PHOTO_SETS_CAPABILITY]: true } : {}),
           // GET /api/sessions/:id/attachment-reads answers, and `attachment_read`
           // reaches connections that declare the flag (#3589).
           ...(host.attachmentLimits ? { [ATTACHMENT_READS_CAPABILITY]: true } : {}),

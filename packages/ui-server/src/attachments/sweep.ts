@@ -1,7 +1,18 @@
 import type { Logger } from "@opentelemetry/api-logs";
 import { ATTACHMENT_DIR } from "@schlessera/brain-ui-sdk/protocol";
 import type { AwaitableDraftStore } from "../drafts/store.js";
-import { describeOrphan, listAttachmentDirs, removePartial, unlinkAttachment } from "./files.js";
+import {
+  attachmentRoot,
+  describeOrphan,
+  listAttachmentDirs,
+  photoSetFiles,
+  removePartial,
+  separateStray,
+  unlinkAttachment,
+  unlinkPhoto,
+} from "./files.js";
+import { photoNumber } from "./photo-sets.js";
+import type { NewAttachment } from "./store.js";
 
 /** How often the sweep runs while the server is up (§6.7). */
 export const ATTACHMENT_SWEEP_INTERVAL_MS = 10 * 60 * 1000;
@@ -46,7 +57,7 @@ export async function sweepAttachments(
 
 type ReconcileStore = Pick<
   AwaitableDraftStore,
-  "attachmentInventory" | "markMissing" | "adoptOrphan" | "discardReservations"
+  "attachmentInventory" | "markMissing" | "adoptOrphan" | "discardReservations" | "photos"
 >;
 
 /**
@@ -54,6 +65,10 @@ type ReconcileStore = Pick<
  * of earlier instances, record a row whose directory is gone as `missing`,
  * and adopt a directory with no row as formerly referenced, charged, with a
  * fresh seven-day clock. Neither drift is deleted outright.
+ *
+ * A photo set (#6581) has a directory only while it holds photos. A file in
+ * it that no photo accounts for leaves the set for a directory of its own and
+ * is adopted; one whose photo was deleted is what that deletion left behind.
  */
 export async function reconcileAttachments(
   brainRoot: string,
@@ -64,26 +79,50 @@ export async function reconcileAttachments(
   await store.discardReservations(instanceId);
   const { published, partials } = await listAttachmentDirs(brainRoot);
   for (const name of partials) await removePartial(brainRoot, name);
-  const inventory = new Map(store.attachmentInventory().map((r) => [r.fileId, r.state]));
+  const inventory = new Map(store.attachmentInventory().map((r) => [r.fileId, r]));
   const present = new Set(published);
-  const missing = [...inventory]
-    .filter(([id, state]) => state === "stored" && !present.has(id))
-    .map(([id]) => id);
+  const isSet = (id: string) => inventory.get(id)?.kind === "photo-set";
+  const missing = [...inventory.values()]
+    .filter(({ fileId, state }) => state === "stored" && !present.has(fileId))
+    .map(({ fileId }) => fileId)
+    .filter((id) => !isSet(id) || store.photos(id).some((photo) => !photo.deleted));
   if (missing.length) await store.markMissing(missing);
   const adopted: string[] = [];
-  for (const id of published) {
-    if (inventory.has(id)) continue;
-    const orphan = await describeOrphan(brainRoot, id).catch(() => null);
+  const adopt = async (id: string, orphan: NewAttachment | null) => {
     if (!orphan) {
       log?.emit({
         severityText: "WARN",
         body: `an unrecognized directory under ${ATTACHMENT_DIR} was left in place`,
         attributes: { "attachment.id": id },
       });
-      continue;
+      return;
     }
     await store.adoptOrphan(orphan);
-    adopted.push(id);
+    adopted.push(orphan.fileId);
+  };
+  for (const id of published) {
+    if (!inventory.has(id)) await adopt(id, await describeOrphan(brainRoot, id).catch(() => null));
+    else if (isSet(id) && inventory.get(id)!.state === "stored")
+      await reconcilePhotoSet(id).catch((error) =>
+        log?.emit({
+          severityText: "WARN",
+          body: "a photo set's directory could not be reconciled; it was left as it is",
+          attributes: {
+            "attachment.id": id,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        }),
+      );
   }
   return { adopted, missing };
+
+  async function reconcilePhotoSet(id: string): Promise<void> {
+    const recorded = new Map(store.photos(id).map((photo) => [photo.number, photo]));
+    const root = await attachmentRoot(brainRoot);
+    for (const name of await photoSetFiles(root, id)) {
+      const photo = recorded.get(photoNumber(name) ?? 0);
+      if (photo?.deleted) await unlinkPhoto(root, id, photo.number);
+      else if (!photo) await adopt(id, await separateStray(brainRoot, id, name).catch(() => null));
+    }
+  }
 }

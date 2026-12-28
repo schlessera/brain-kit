@@ -42,7 +42,7 @@ function withAttachments(
     name: f.name,
     path: f.path,
     kind: f.kind,
-    bytes: f.bytes,
+    bytes: f.photoSet?.bytes ?? f.bytes,
     sha256: f.sha256,
     ...(f.kind === "image" ? { inline: f.inline === true } : {}),
   }));

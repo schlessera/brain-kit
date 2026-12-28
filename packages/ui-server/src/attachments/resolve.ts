@@ -4,8 +4,9 @@ import type {
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AwaitableDraftStore } from "../drafts/store.js";
 import type { MessageAttachment } from "./context.js";
-import { attachmentRoot, verifyAttachmentFile } from "./files.js";
+import { attachmentRoot } from "./files.js";
 import { FILE_ID, toAttachmentFile } from "./store.js";
+import { photoNumbers, verifyOriginals } from "./verify.js";
 
 /**
  * Resolve a chat message's composer-original references against the host's
@@ -17,12 +18,23 @@ import { FILE_ID, toAttachmentFile } from "./store.js";
  * retry, which has no draft, may name only files a message of its own session
  * already references. Anything else is refused; attaching a file grants no
  * path, ownership or execution authority.
+ *
+ * A draft's photo set (#6581) is sent only from the outgoing snapshot of its
+ * own request, which keeps the set finished. A save can take that snapshot
+ * back while the message waits, so the set's digest travels with the message
+ * and is decided again before the agent reads it and where the message is
+ * accepted (`photoSetsUnchanged`, `packages/ui-server/src/drafts/store.ts`).
  */
 export async function resolveAttachmentRefs(
   brainRoot: string | undefined,
-  store: Pick<AwaitableDraftStore, "attachments" | "attachmentRef" | "settled"> | undefined,
+  store:
+    | Pick<
+        AwaitableDraftStore,
+        "attachments" | "attachmentRef" | "photos" | "photoSetsUnchanged" | "settled"
+      >
+    | undefined,
   refs: readonly ChatAttachmentReference[] | undefined,
-  scope: { draftId?: string; sessionId?: string },
+  scope: { draftId?: string; requestId?: string; sessionId?: string },
   images: readonly ChatImageAttachment[] = [],
 ): Promise<MessageAttachment[]> {
   const frameIds = images.flatMap((i) => (i.fileId ? [i.fileId] : []));
@@ -48,6 +60,21 @@ export async function resolveAttachmentRefs(
           store.attachmentRef(id, "outgoing", scope.draftId))
       : scope.sessionId !== undefined && store.attachmentRef(id, "message", scope.sessionId);
     if (!bound) throw Error("An attached file does not belong to this draft. Attach it again.");
+    if (
+      row.photo_set &&
+      scope.draftId &&
+      !store.photoSetsUnchanged({
+        draftId: scope.draftId,
+        requestId: scope.requestId,
+        fileIds: [id],
+        photoSets: { [id]: row.sha256 },
+      })
+    )
+      throw Error(
+        row.photo_set.state === "open"
+          ? "The photo set isn't finished. Finish it, then send the message."
+          : "Save the message with its photo set before sending it.",
+      );
     validated.push({ id, row });
   }
   let root: string;
@@ -56,10 +83,18 @@ export async function resolveAttachmentRefs(
   } catch {
     throw Error("An attached original is missing. Attach it again.");
   }
-  const checks = await Promise.all(validated.map(({ row }) => verifyAttachmentFile(root, row)));
+  const checks = await verifyOriginals(
+    root,
+    store,
+    validated.map(({ row }) => row),
+  );
   const result: MessageAttachment[] = [];
   for (let i = 0; i < validated.length; i++) {
     const check = checks[i]!;
+    if (!check.ok && check.photos)
+      throw Error(
+        `The photo set can't be sent: ${photoNumbers(check.photos)} ${check.photos.length === 1 ? "is" : "are"} missing or changed since stored.`,
+      );
     if (!check.ok)
       throw Error(
         check.reason === "changed"

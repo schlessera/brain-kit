@@ -393,6 +393,34 @@ export const mountLifetimes: Record<string, { shared: boolean; effects: string }
     shared: true,
     effects: "Unknown attachment read only; no upload, sweep, reference change or file read.",
   },
+  "POST /api/drafts/:draftId/photo-set": {
+    shared: false,
+    effects: "Photo-set creation: one unbound attachment record; fresh database.",
+  },
+  "GET /api/attachments/:setId/photos": {
+    shared: true,
+    effects: "Unknown photo set read only; no file read.",
+  },
+  "GET /api/attachments/:setId/photos/:number": {
+    shared: true,
+    effects: "Unknown photo set read only; no file read.",
+  },
+  "PUT /api/attachments/:setId/photos/:number": {
+    shared: false,
+    effects: "Photo admission on the write channel, refused for an unknown set; fresh database.",
+  },
+  "DELETE /api/attachments/:setId/photos/:number": {
+    shared: false,
+    effects: "Photo deletion on the write channel, refused for an unknown set; fresh database.",
+  },
+  "POST /api/attachments/:setId/finish": {
+    shared: false,
+    effects: "Photo-set state change, refused for an unknown set; fresh database.",
+  },
+  "POST /api/attachments/:setId/reopen": {
+    shared: false,
+    effects: "Photo-set state change, refused for an unknown set; fresh database.",
+  },
   "POST /api/drafts/:draftId/bind": {
     shared: false,
     effects:

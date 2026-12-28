@@ -15,6 +15,7 @@ export const HOST_STOP_REASONS: Readonly<Record<HostStopCause, string>> = {
   approval_record: "Stopped by the host: an approval's outcome could not be kept",
   inbox_share: "Stopped by the host: the chat's inbox shares could not be bound",
   egress_record: "Stopped by the host: the turn's network requests could not be recorded",
+  photo_set: "Stopped by the host: the message's photo set was changed while it was being sent",
 };
 
 /** The reason of an aborted turn whose stopping owner did not say why. */

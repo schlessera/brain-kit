@@ -6,8 +6,10 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AwaitableDraftStore } from "../drafts/store.js";
 import type { MessageAttachment } from "./context.js";
-import { attachmentRoot, verifyAttachmentFile } from "./files.js";
+import { attachmentRoot } from "./files.js";
+import { envelopeBytes } from "./photo-sets.js";
 import { FILE_ID, toAttachmentFile, type AttachmentRow } from "./store.js";
+import { photoNumbers, verifyOriginals } from "./verify.js";
 
 /**
  * Whether a turn on `backendId` is offered the host's `read_attachment` (#3154): the two first-party backends, as
@@ -61,7 +63,7 @@ export async function resolveCarriedAttachments(input: {
   store:
     | Pick<
         AwaitableDraftStore,
-        "attachments" | "attachmentRef" | "attachmentUploadedBy" | "settled"
+        "attachments" | "attachmentRef" | "attachmentUploadedBy" | "photos" | "settled"
       >
     | undefined;
   refs: readonly ChatAttachmentReference[] | undefined;
@@ -117,13 +119,17 @@ export async function resolveCarriedAttachments(input: {
   } catch {
     throw Error(`${listed(rows.map(shown))} can't be read on this server.`);
   }
-  const checks = await Promise.all(rows.map((row) => verifyAttachmentFile(root, row)));
-  const broken = rows.filter((_, index) => !checks[index]!.ok);
+  const checks = await verifyOriginals(root, store, rows);
+  const broken = rows.flatMap((row, index) => {
+    const check = checks[index]!;
+    if (check.ok) return [];
+    return [check.photos ? `${shown(row)} (${photoNumbers(check.photos)})` : shown(row)];
+  });
   if (broken.length)
     throw Error(
-      `${listed(broken.map(shown))} ${broken.length === 1 ? "is" : "are"} missing or changed since ${broken.length === 1 ? "it was" : "they were"} attached. Uncheck ${broken.length === 1 ? "it" : "them"} and try again.`,
+      `${listed(broken)} ${broken.length === 1 ? "is" : "are"} missing or changed since ${broken.length === 1 ? "it was" : "they were"} attached. Uncheck ${broken.length === 1 ? "it" : "them"} and try again.`,
     );
-  if (rows.reduce((sum, row) => sum + row.bytes, 0) > ATTACHMENT_MAX_TOTAL_BYTES)
+  if (envelopeBytes(rows) > ATTACHMENT_MAX_TOTAL_BYTES)
     throw Error("The attached files are larger than one message takes. Uncheck some.");
   const refused = carriedAdmissionRefusal(
     destinationBackendId,

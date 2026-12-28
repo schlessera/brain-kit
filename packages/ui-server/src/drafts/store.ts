@@ -43,10 +43,18 @@ import {
   poolCharged,
   readAttachment,
   readAttachments,
+  releaseMessageRefs,
   setRefs,
   toAttachmentFile,
+  type AttachmentOwner,
   type NewAttachment,
 } from "../attachments/store.js";
+import {
+  createPhotoSetStore,
+  envelopeBytes,
+  insertFoundSet,
+  type PhotoSetStore,
+} from "../attachments/photo-sets.js";
 
 import { isUsablePrincipal, resolvePrincipal } from "../db/principals.js";
 import { isRetired } from "../ws/chat-lifecycle.js";
@@ -139,12 +147,24 @@ interface AcceptDraftInput {
    * the draft revision is consumed.
    */
   fileIds?: string[];
+  /** The digest each photo set among `fileIds` was checked at (#6581). */
+  photoSets?: Readonly<Record<string, string>>;
 }
 
-/** What an accepted chat message did to the draft it named. */
-type DraftAcceptOutcome = "consumed" | "kept" | "unauthorized";
+/** A message from a draft, by the photo sets it names (#6581). */
+interface PhotoSetMessage extends Pick<AcceptDraftInput, "requestId" | "fileIds" | "photoSets"> {
+  draftId: string;
+  /** The session it runs in, once it has one. */
+  sessionId?: string;
+}
 
-export interface DraftStore {
+/**
+ * What an accepted chat message did to the draft it named. `changed`: nothing was recorded, because a photo set it
+ * names is no longer the one that was checked (#6581).
+ */
+type DraftAcceptOutcome = "consumed" | "kept" | "unauthorized" | "changed";
+
+export interface DraftStore extends PhotoSetStore {
   readonly limits: Readonly<SessionDraftLimits>;
   list(principalId: string): DraftListResponse;
   get(principalId: string, draftId: string): Draft;
@@ -168,6 +188,11 @@ export interface DraftStore {
    * also recorded, so `bind` can later attach newer edits to that session.
    */
   accept(input: AcceptDraftInput): DraftAcceptOutcome;
+  /**
+   * Read side: whether every photo set a message names has the content it was checked at and can't change (#6581).
+   * The snapshot of the message's own request holds it, or its session has the message already.
+   */
+  photoSetsUnchanged(message: PhotoSetMessage): boolean;
 
   // --- Composer originals (#3153) ---
   /** Reserve pool room for one upload before its bytes are streamed. */
@@ -217,17 +242,13 @@ export interface DraftStore {
     fileIds: readonly string[],
   ): Map<string, import("../attachments/store.js").AttachmentRow>;
   /** Read side: whether `fileId` has a reference of this owner. */
-  attachmentRef(
-    fileId: string,
-    owner: import("../attachments/store.js").AttachmentOwner,
-    ownerId: string,
-  ): boolean;
+  attachmentRef(fileId: string, owner: AttachmentOwner, ownerId: string): boolean;
   /** Read side: whether `principalId`'s account uploaded `fileId` (`attachmentUploadedBy`). */
   attachmentUploadedBy(fileId: string, principalId: string): boolean;
   /** Read side: whether any reference protects `fileId`. */
   attachmentReferenced(fileId: string): boolean;
-  /** Read side: every recorded file id and state, for boot reconciliation. */
-  attachmentInventory(): Array<{ fileId: string; state: string }>;
+  /** Read side: every recorded file id, state and kind, for boot reconciliation. */
+  attachmentInventory(): Array<{ fileId: string; state: string; kind: string }>;
   /** The configured attachment pool, in bytes. */
   readonly attachmentPoolBytes: number;
 }
@@ -334,6 +355,12 @@ export const DRAFT_WRITE_METHODS = [
   "releaseSession",
   "carryAttachments",
   "recordAttachmentRead",
+  "createPhotoSet",
+  "reservePhoto",
+  "commitPhoto",
+  "deletePhoto",
+  "finishPhotoSet",
+  "reopenPhotoSet",
 ] as const;
 export type DraftWrite = (typeof DRAFT_WRITE_METHODS)[number];
 export type AwaitableDraftStore = Omit<DraftStore, DraftWrite> & {
@@ -418,6 +445,28 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
       )
       .get(sessionId, draftId) as { n: number };
     return row.n;
+  }
+
+  function photoSetsUnchanged(message: PhotoSetMessage): boolean {
+    const draft = readDraft(message.draftId);
+    const held = (draft ? snapshotsOf(draft) : [])
+      .filter((snapshot) => snapshot.requestId === message.requestId)
+      .flatMap((snapshot) => snapshot.fileIds);
+    return [...readAttachments(db, [...new Set(message.fileIds ?? [])])].every(
+      ([id, file]) =>
+        !file.photo_set ||
+        (file.sha256 === message.photoSets?.[id] &&
+          (held.includes(id) ||
+            (message.sessionId !== undefined && attachmentRef(id, "message", message.sessionId)))),
+    );
+  }
+
+  function attachmentRef(fileId: string, owner: AttachmentOwner, ownerId: string): boolean {
+    return (
+      db
+        .query("SELECT 1 FROM attachment_refs WHERE file_id = ? AND owner = ? AND owner_id = ?")
+        .get(fileId, owner, ownerId) !== null
+    );
   }
 
   function toDraft(row: DraftRow): Draft {
@@ -517,14 +566,15 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
    * Check a list of file ids a save names: each exists, is `stored`, was
    * minted for this draft (its lineage) and is listed once; the list fits the
    * per-draft envelope together with `imageCount` legacy images of
-   * `imageBytes`. Returns the files' original bytes.
+   * `imageBytes`. One photo set at most: it counts as one file, and its bytes
+   * against its own limit only (#6581).
    */
   function checkFiles(
     draftId: string,
     fileIds: readonly string[],
     imageCount: number,
     imageBytes: number,
-  ): number {
+  ): void {
     if (new Set(fileIds).size !== fileIds.length)
       throw attachmentInvalid("A file is listed twice.");
     if (fileIds.length + imageCount > maxFiles) {
@@ -536,16 +586,17 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
       });
     }
     const rows = readAttachments(db, fileIds);
-    let bytes = 0;
     for (const id of fileIds) {
       const file = rows.get(id);
       if (!file || file.draft_id !== draftId)
         throw attachmentInvalid("A file is not stored for this draft; upload it again.");
       if (file.state !== "stored")
         throw attachmentInvalid("A file is no longer available; upload it again.");
-      bytes += file.bytes;
     }
-    if (bytes + imageBytes > maxFilesBytes) {
+    const files = [...rows.values()];
+    if (files.filter((file) => file.kind === "photo-set").length > 1)
+      throw attachmentInvalid("A message takes one photo set.");
+    if (envelopeBytes(files) + imageBytes > maxFilesBytes) {
       throw new DraftError(413, {
         error: "DRAFT_TOO_LARGE",
         message: "These attachments are too large together.",
@@ -553,7 +604,16 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
         bound: "draftFiles",
       });
     }
-    return bytes;
+  }
+
+  /** A snapshot is a message as it will be sent, so a photo set in it is finished (#6581). */
+  function checkPhotoSetsFinished(fileIds: readonly string[]): void {
+    for (const file of readAttachments(db, fileIds).values())
+      if (file.photo_set?.state === "open")
+        throw new DraftError(409, {
+          error: "PHOTO_SET_OPEN",
+          message: "The photo set isn't finished. Finish it, then send the message.",
+        });
   }
 
   /** Bytes of distinct files that would newly count against the draft sub-limit. */
@@ -642,6 +702,26 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
   return {
     limits,
     attachmentPoolBytes: poolBytes,
+    ...createPhotoSetStore({
+      db,
+      now,
+      limits: {
+        maxFiles,
+        maxDrafts: limits.maxDrafts,
+        maxTotalBytes: limits.maxTotalBytes,
+        poolBytes,
+      },
+      authorize,
+      liveDraft(draftId) {
+        const row = readDraft(draftId);
+        if (row?.deleted_at != null) throw deleted(row);
+        refuseRetired(row?.session_id);
+        return row;
+      },
+      refuseRetired,
+      draftStorageBytes: totalBytes,
+      poolFull,
+    }),
 
     list(principalId) {
       return readSnapshot(db, () => {
@@ -803,6 +883,7 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
               });
             }
             checkFiles(draftId, snapshot.fileIds, 0, 0);
+            checkPhotoSetsFinished(snapshot.fileIds);
           }
           // The save that creates a snapshot is its reservation: it counts every
           // live snapshot of the chat, across drafts, tabs and devices, inside
@@ -1093,6 +1174,9 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
             throw error;
           }
           const { draftId, revision } = input.draftRef;
+          // A photo set could be taken back and changed since the host checked it (#6581). It is decided here, in
+          // the transaction that writes the reference which keeps the set as it is from now on.
+          if (!photoSetsUnchanged({ ...input, draftId })) return "changed";
           // The message reference is written before anything of the draft goes,
           // so an accepted send never leaves its originals unprotected. Lineage
           // limits it to files minted for this draft.
@@ -1325,7 +1409,8 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
       db.transaction(() => {
         const at = now();
         if (readAttachment(db, file.fileId)) return;
-        insertAttachment(db, "", file, "host", at);
+        if (file.foundPhotos) insertFoundSet(db, file.fileId, file.foundPhotos, at);
+        else insertAttachment(db, "", file, "host", at);
         db.query(
           "UPDATE attachment_files SET ever_referenced = 1, unreferenced_since = ? WHERE file_id = ?",
         ).run(at, file.fileId);
@@ -1333,25 +1418,7 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
     },
 
     releaseSession(sessionId) {
-      db.transaction(() => {
-        const at = now();
-        const ids = (
-          db
-            .query("SELECT file_id FROM attachment_refs WHERE owner = 'message' AND owner_id = ?")
-            .all(sessionId) as { file_id: string }[]
-        ).map((r) => r.file_id);
-        for (const id of ids) {
-          db.query(
-            "DELETE FROM attachment_refs WHERE file_id = ? AND owner = 'message' AND owner_id = ?",
-          ).run(id, sessionId);
-          if (!hasAnyRef(db, id))
-            db.query("UPDATE attachment_files SET unreferenced_since = ? WHERE file_id = ?").run(
-              at,
-              id,
-            );
-        }
-        db.query("DELETE FROM attachment_reads WHERE session_id = ?").run(sessionId);
-      }).immediate();
+      db.transaction(() => releaseMessageRefs(db, sessionId, now())).immediate();
     },
 
     carryAttachments({ sourceSessionId, sessionId, fileIds }) {
@@ -1392,13 +1459,8 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
       return readAttachments(db, fileIds);
     },
 
-    attachmentRef(fileId, owner, ownerId) {
-      return (
-        db
-          .query("SELECT 1 FROM attachment_refs WHERE file_id = ? AND owner = ? AND owner_id = ?")
-          .get(fileId, owner, ownerId) !== null
-      );
-    },
+    attachmentRef,
+    photoSetsUnchanged,
 
     attachmentUploadedBy(fileId, principalId) {
       return attachmentUploadedBy(db, fileId, principalId);
@@ -1409,9 +1471,12 @@ export function createDraftStore(db: Database, options: DraftStoreOptions = {}):
     },
 
     attachmentInventory() {
-      return db.query("SELECT file_id AS fileId, state FROM attachment_files").all() as Array<{
+      return db
+        .query("SELECT file_id AS fileId, state, kind FROM attachment_files")
+        .all() as Array<{
         fileId: string;
         state: string;
+        kind: string;
       }>;
     },
   };

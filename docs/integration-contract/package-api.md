@@ -707,6 +707,14 @@ and `SessionCatalog.recordMessageSource`'s optional effort argument gains
 `attachmentFiles?: MessageAttachment[]` (an `AttachmentFile` with an optional
 `inline` flag), which the host records so replay can reproduce the block.
 
+## Photo sets (additive, 0.47.0, #6581)
+
+`@schlessera/brain-ui-sdk/protocol` exports the photo-set constants and types
+and `@schlessera/brain-ui-sdk/schemas` the five validators listed in
+[the wire component](wire.md#photo-sets-additive-0470-6581). `AttachmentKind`
+gains `"photo-set"`; `AttachmentFile` gains optional `photoSet` and
+`AttachmentLimits` optional `maxPhotoSetBytes`.
+
 ## Outgoing snapshot bubbles (additive, 0.45.0, #3155)
 
 `BrainUiConnection.drafts` (the `connection` of a `createBrainUiRoot` root)
