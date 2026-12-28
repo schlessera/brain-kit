@@ -111,9 +111,10 @@ settled. When that record, the job file or Activity evidence survives, the
 host preserves the charge, reports a persistent failure under `visit` and
 retries without making a provider call. Restore the original admission to
 let the host reattach and finish any remaining writes without a restart.
-A temporary failure to read a job or confirm an outstanding release also
-keeps it open. Recovery resumes automatically once the record is readable
-and the host can verify its binding.
+A missing or unreadable job file keeps that job open. A damaged configuration
+cannot hide a release that began before the host saved its observation.
+Recovery resumes automatically once the record is readable and the host can
+verify its binding.
 
 Each job is its own Activity run, `compute:<job id>` with origin `compute`,
 linked to its turn and tool call. It ends `success`, `error`, `cancelled` or

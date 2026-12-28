@@ -1365,6 +1365,83 @@ describe("ledger settlement", () => {
     expect(hostRow(f, id)).toEqual(expect.any(Number));
   });
 
+  for (const action of ["abandon", "cancel"] as const)
+    for (const fault of ["missing file", "damaged binding"] as const)
+      for (const reboot of [false, true])
+        test(`unobserved ${action} release survives ${fault} (restart=${reboot})`, async () => {
+          let now = Date.UTC(2026, 6, 12, 9);
+          const host = {
+            clock: () => now,
+            driver: { initialDelayMs: 60_000, maxDelayMs: 120_000, maxFailures: 2 },
+          };
+          const f = fixture({
+            config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
+            host,
+          });
+          await f.begin("t-1");
+          if (action === "abandon") f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+          const call = f.host.forTurn(f.turn("t-1"));
+          const { id } = ok(await call(run({ argv: ["sleep", "600"] }))).job;
+          const observed = () => f.db.query("SELECT observed FROM compute_hosted_jobs").get();
+          const before = observed();
+          if (action === "abandon") expect(before).toEqual({ observed: "uncertain/pending" });
+          f.db.exec(`CREATE TRIGGER blocked BEFORE UPDATE OF observed ON compute_hosted_jobs
+            BEGIN SELECT RAISE(IGNORE); END`);
+          f.fake.failNext("delete", { status: 403, code: "forbidden" });
+          if (action === "abandon")
+            expect(await f.host.abandon(id, async () => true)).toMatchObject({
+              cleanup: "release_failed",
+              settled: false,
+            });
+          else
+            expect(ok(await call(job("brain_compute_cancel", id))).job.cleanup.state).toBe(
+              "release_failed",
+            );
+          expect(observed()).toEqual(before);
+          f.db.exec("DROP TRIGGER blocked");
+          const path = `${f.state}/jobs/${id}/job.json`;
+          if (fault === "missing file") renameSync(path, path + ".saved");
+          else
+            f.db.exec(`CREATE TEMP TABLE saved AS SELECT * FROM compute_hosted_jobs;
+            UPDATE compute_hosted_jobs SET instance_config = '{'`);
+          if (reboot) await f.host.close();
+          const next = reboot ? restart(f, host) : f;
+          next.tick(60_000);
+          const requests = f.fake.requests.length;
+          if (reboot) await next.host.recover();
+          else await next.host.drive();
+          await next.host.drive();
+          expect(hostRow(f, id), "UNOBSERVED_RELEASE_STAYS_OPEN").toBeNull();
+          expect(reservation(f, id)).toEqual({ status: "active", actual_usd: null });
+          expect(f.store.getSpan(`compute:${id}`)?.outcome).toBeNull();
+          expect(f.fake.liveSandboxes()).toBe(1);
+          expect(f.fake.requests).toHaveLength(requests);
+          expect(next.host.recoveryStatus(), "UNOBSERVED_RELEASE_VISIBLE").toMatchObject({
+            unresolvedJobs: 1,
+            firstCause: { jobId: id, site: "visit" },
+          });
+          if (fault === "missing file") renameSync(path + ".saved", path);
+          else
+            f.db.exec(
+              "UPDATE compute_hosted_jobs SET instance_config = (SELECT instance_config FROM saved)",
+            );
+          now += 120_000;
+          await next.host.drive();
+          expect(hostRow(f, id), "RETRY_UNOBSERVED_RELEASE").toBe(now);
+          expect(next.host.recoveryStatus().unresolvedJobs).toBe(0);
+          expect(f.fake.liveSandboxes()).toBe(0);
+          expect(f.fake.routes().filter((r) => r === "delete")).toHaveLength(2);
+          expect(reservation(f, id)).toMatchObject({ status: "settled" });
+          if (action === "abandon") {
+            expect(reservation(f, id)).toEqual({ status: "settled", actual_usd: null });
+            expect(f.budgets.receipt("t-1").scopes.map((o) => o.costUsd)).toEqual([0.6, 0.6, 0.6]);
+          }
+          expect(f.store.getSpan(`compute:${id}`)).toMatchObject({
+            outcome: action === "abandon" ? "error" : "cancelled",
+            attrs: { "brain.compute.cleanup": "released" },
+          });
+        });
+
   test("a temporary job_unknown before the first abandonment observation retries in place", async () => {
     const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
     await f.begin("t-1");

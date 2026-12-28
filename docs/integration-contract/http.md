@@ -1470,9 +1470,12 @@ price, the host verifies the retry against the charge recorded at admission,
 including a null reservation. Hosted run, status, cancel and collect results keep
 `settled: false` until the host commits its own settlement. If the optional
 core package cannot load during recovery, the host keeps the job open and
-retries cleanup when core becomes available. A failed read of an existing
-job or a missing record during an outstanding release keeps the host job
-open. After waiting for the job lock, hosted operations verify the current
+retries cleanup when core becomes available. A missing or unreadable job
+record keeps the hosted job open. If the admission configuration is damaged,
+the host can end a run at unknown cost only when the current record confirms
+the same unfinished job and state with no decision, release or settlement
+underway. A stale observation cannot hide an outstanding release.
+After waiting for the job lock, hosted operations verify the current
 record before acting. A failed read cannot authorize a provider action
 from an earlier snapshot.
 

@@ -617,6 +617,18 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     }
   }
 
+  function hostedRecord(jobId: string) {
+    const record = JSON.parse(readFileSync(jobFile(jobId), "utf8"));
+    if (
+      record?.schema !== 1 ||
+      record.id !== jobId ||
+      record.caller?.kind !== "hosted" ||
+      !(record.reservation?.usd === null || Number.isFinite(record.reservation?.usd))
+    )
+      throw new Error("Cannot verify hosted compute record");
+    return record;
+  }
+
   /**
    * The host ledger behind core's `ComputeBudget`. Without one, or without
    * the turn's frozen admission, accounting is unavailable and nothing
@@ -670,15 +682,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         reservedUsd = charge.reserved_usd;
       } else if (reservedUsd === undefined) {
         try {
-          const record = JSON.parse(readFileSync(jobFile(jobId), "utf8"));
-          if (
-            record?.schema !== 1 ||
-            record.id !== jobId ||
-            record.caller?.kind !== "hosted" ||
-            !record.terminal ||
-            record.state !== record.terminal.state ||
-            !(record.reservation?.usd === null || Number.isFinite(record.reservation?.usd))
-          )
+          const record = hostedRecord(jobId);
+          if (!record.terminal || record.state !== record.terminal.state)
             throw new ComputeSettlementError("budget");
           reservedUsd = record.reservation.usd;
           if (record.terminal.state === "abandoned") actualUsd = null;
@@ -957,21 +962,35 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
   }
 
   /**
-   * Stop following a job the host can no longer read: its reservation settles
-   * as unknown (it keeps counting at its reserved amount, never zero) before
-   * the run ends. Failed ledger and Activity writes retry on the next visit.
+   * A lost admission for an otherwise unchanged, unfinished job ends the
+   * run at unknown cost. The last observation alone can predate a release,
+   * cancellation or settlement. Require the current job to corroborate it
+   * before taking this fallback, even when the observation write failed.
    */
-  async function abandonRun(row: JobRow, reason: string): Promise<SettlementSite | undefined> {
-    // With no readable job the ledger is the only surviving amount.
+  async function abandonRun(row: JobRow): Promise<SettlementSite | undefined> {
     let reservedUsd: number | null;
     try {
-      const reservation = db
-        .query<{ reserved_usd: number | null }, [string]>(
-          "SELECT reserved_usd FROM compute_budget_reservations WHERE job_id = ?",
-        )
-        .get(row.job_id);
-      if (!reservation) return "budget";
-      reservedUsd = reservation.reserved_usd;
+      const job = hostedRecord(row.job_id);
+      if (
+        job.caller.principal !== row.principal_id ||
+        job.caller.session !== row.session_id ||
+        job.caller.turn !== row.turn_id ||
+        job.instance !== row.instance ||
+        job.cancelRequested !== false ||
+        job.outcome !== null ||
+        job.terminal !== null ||
+        job.reservation.settled !== false ||
+        job.reservation.settlementPending ||
+        job.state === "releasing" ||
+        job.cleanup.state === "release_failed" ||
+        row.observed !== `${job.state}/${job.cleanup.state}`
+      )
+        return "visit";
+      reservedUsd = job.reservation.usd;
+    } catch {
+      return "visit";
+    }
+    try {
       await ledger.settle(row.job_id, null, reservedUsd);
     } catch {
       return "budget";
@@ -981,7 +1000,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       {
         outcome: "error",
         endedAt: now(),
-        reason,
+        reason:
+          "the job's admission record cannot be read; reconcile it with brain compute reconcile",
         attrs: { "brain.compute.stuck": false, "brain.compute.cost_coverage": "unknown" },
       },
       reservedUsd,
@@ -1059,18 +1079,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         }
       },
     });
-    // A prior owner decision or failed release outlives a damaged binding
-    // or a missing file. Neither permits the host to infer cleanup.
-    const pendingCleanup =
-      row.observed?.startsWith("abandoned/") ||
-      row.observed?.startsWith("releasing/") ||
-      row.observed?.endsWith("/release_failed");
     if (!ops) {
-      if (pendingCleanup) throw new ComputeSettlementError("visit");
-      failed = await abandonRun(
-        row,
-        "the job's admission record cannot be read; reconcile it with brain compute reconcile",
-      );
+      failed = await abandonRun(row);
     } else {
       const result = await ops.status({ job: jobId }).catch((error: unknown) => {
         // The job store publishes core's outcome after the ledger has committed.
@@ -1083,8 +1093,9 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         const observed = await observe(row, result.job);
         failed ??= observed;
       } else if (result.error.code === "job_unknown") {
-        if (pendingCleanup || hasJobFile(jobId)) throw new ComputeSettlementError("visit");
-        failed = await abandonRun(row, "the job record is gone from the compute state directory");
+        // Even a truly absent file can be temporary. An admitted job may
+        // already be releasing a sandbox that the host never observed.
+        throw new ComputeSettlementError("visit");
       }
     }
     if (failed) throw new ComputeSettlementError(failed);
