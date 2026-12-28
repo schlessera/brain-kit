@@ -190,12 +190,18 @@ describe("pi backend — shared working-tree safety", () => {
       const turnA = createTurnContext();
       turnA.bridge = makeMockBridge().bridge; // allow
       const toolsA = Object.fromEntries(
-        createBrainTools({ brain: access, turn: turnA, lock }).map((t) => [t.name, t]),
+        createBrainTools({ brain: access, turn: turnA, lock, directWrites: true }).map((t) => [
+          t.name,
+          t,
+        ]),
       );
       const turnB = createTurnContext();
       turnB.bridge = makeMockBridge().bridge; // allow
       const toolsB = Object.fromEntries(
-        createBrainTools({ brain: access, turn: turnB, lock }).map((t) => [t.name, t]),
+        createBrainTools({ brain: access, turn: turnB, lock, directWrites: true }).map((t) => [
+          t.name,
+          t,
+        ]),
       );
 
       // Hold the CONTESTED file's key so writes targeting it park.

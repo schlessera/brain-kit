@@ -1,3 +1,4 @@
+import { applications } from "./helpers/applications.js";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -142,29 +143,13 @@ describe("brain_context wrapper", () => {
 });
 
 describe("brain_add wrapper", () => {
-  // Approval denial is the tool_call gate's job now (see
-  // tools-permission.test.ts); the wrapper itself just captures.
   test("adds a note and reports the written path", async () => {
-    const turn = createTurnContext();
-    const list = createBrainTools({
-      brain: createBrainAccess(brain.root),
-      turn,
-      lock: toolLockFromKeyed(createKeyedLock()),
-    });
-    const brainAdd = list.find((t) => t.name === "brain_add")!;
-    const res = await brainAdd.execute(
-      "a1",
-      { content: "A captured pi-backend test note about retrieval" },
-      undefined,
-      undefined,
-      CTX,
-    );
-    const { path } = res.details as { path: string };
-    expect(resultText(res)).toContain(path);
+    const content = "Odysseus captures a note about retrieval";
+    const result = await applications(brain.root)("brain_add", "a1", { content });
+    const path = result.outcome!.path as string;
+    expect(result.changes[0]?.path).toBe(path);
     expect(path).toEndWith(".md");
     expect(existsSync(join(brain.root, path))).toBe(true);
-    expect(readFileSync(join(brain.root, path), "utf8")).toContain(
-      "A captured pi-backend test note about retrieval",
-    );
+    expect(readFileSync(join(brain.root, path), "utf8")).toContain(content);
   });
 });

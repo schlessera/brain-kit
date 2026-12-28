@@ -1,10 +1,10 @@
+import { applications } from "./helpers/applications.js";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 
 import { parseFrontmatter } from "@schlessera/brain-common/internal/frontmatter";
 
-import { createBrainAccess } from "../src/brain-access";
 import { makeIndexedBrain, type TempBrain } from "./helpers";
 
 // pi's brain_update archives the way brain_archive does (#450): a primary or
@@ -38,12 +38,12 @@ async function updateWithChanges(
   },
 ) {
   writeFileSync(join(brain.root, "notes/demo.md"), doc(relevance));
-  const { changes } = await createBrainAccess(brain.root).update({
+  const { outcome } = await applications(brain.root)("brain_update", "update", {
     path: "notes/demo.md",
     ...input,
   });
   return {
-    changes,
+    changes: outcome!.changes,
     relevance: parseFrontmatter(readFileSync(join(brain.root, "notes/demo.md"), "utf8")).data
       .relevance,
   };

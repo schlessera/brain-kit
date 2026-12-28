@@ -1,3 +1,4 @@
+import { applications } from "./helpers/applications.js";
 import { scriptedWorkers, type WorkerScript } from "./helpers/scripted-worker.js";
 import { openPiWorkerSession } from "../src/worker-session.js";
 import { INTERACTIVE_SESSION_CAPS } from "../src/backend-options.js";
@@ -604,6 +605,7 @@ describe("curated tools execute without in-tool gating", () => {
       const turn = createTurnContext();
       const tools = toolMap(
         createBrainTools({
+          directWrites: true,
           brain: createBrainAccess(brain.root),
           turn,
           lock: toolLockFromKeyed(createKeyedLock()),
@@ -880,24 +882,14 @@ describe("brain document tools", () => {
   test("brain_update sets frontmatter and appends content", async () => {
     const brain = await makeIndexedBrain(LINKED_DOCS);
     try {
-      const turn = createTurnContext();
-      const tools = toolMap(
-        createBrainTools({
-          brain: createBrainAccess(brain.root),
-          turn,
-          lock: toolLockFromKeyed(createKeyedLock()),
-        }),
-      );
-      const res = await tools.brain_update.execute(
-        "u1",
-        { path: "notes/beta.md", summary: "Updated summary", append_content: "New section." },
-        undefined,
-        undefined,
-        CTX,
-      );
-      const outcome = JSON.parse(resultText(res)) as { changes: string[] };
-      expect(outcome.changes).toContain("summary");
-      expect(outcome.changes).toContain("content");
+      const run = applications(brain.root);
+      const { outcome } = await run("brain_update", "u1", {
+        path: "notes/beta.md",
+        summary: "Updated summary",
+        append_content: "New section.",
+      });
+      expect(outcome!.changes).toContain("summary");
+      expect(outcome!.changes).toContain("content");
       const raw = readFileSync(join(brain.root, "notes/beta.md"), "utf-8");
       expect(raw).toContain("Updated summary");
       expect(raw).toContain("New section.");
@@ -909,32 +901,13 @@ describe("brain document tools", () => {
   test("brain_archive archives a document (dry run first)", async () => {
     const brain = await makeIndexedBrain(LINKED_DOCS);
     try {
-      const turn = createTurnContext();
-      const tools = toolMap(
-        createBrainTools({
-          brain: createBrainAccess(brain.root),
-          turn,
-          lock: toolLockFromKeyed(createKeyedLock()),
-        }),
-      );
-      const dry = await tools.brain_archive.execute(
-        "a1",
-        { path: "notes/beta.md", dry_run: true },
-        undefined,
-        undefined,
-        CTX,
-      );
-      expect(JSON.parse(resultText(dry)).dryRun).toBe(true);
+      const run = applications(brain.root);
+      const dry = await run("brain_archive", "a1", { path: "notes/beta.md", dry_run: true });
+      expect(dry.outcome?.dryRun).toBe(true);
       expect(readFileSync(join(brain.root, "notes/beta.md"), "utf-8")).toContain("status: active");
 
-      const real = await tools.brain_archive.execute(
-        "a2",
-        { path: "notes/beta.md" },
-        undefined,
-        undefined,
-        CTX,
-      );
-      expect(JSON.parse(resultText(real)).status).toBe("archived");
+      const real = await run("brain_archive", "a2", { path: "notes/beta.md" });
+      expect(real.outcome?.status).toBe("archived");
       expect(readFileSync(join(brain.root, "notes/beta.md"), "utf-8")).toContain(
         "status: archived",
       );
@@ -1274,6 +1247,7 @@ describe("path containment", () => {
       const turn = createTurnContext();
       const tools = toolMap(
         createBrainTools({
+          directWrites: true,
           brain: createBrainAccess(brain.root),
           turn,
           lock: toolLockFromKeyed(createKeyedLock()),
@@ -1360,7 +1334,7 @@ describe("archiving through brain_update", () => {
 
     const gate = await handler({ toolName: "brain_update", toolCallId: "u1", input });
     if (!gate?.block) {
-      await tools.brain_update.execute("u1", input as never, undefined, undefined, CTX);
+      await applications(brain.root)("brain_update", "u1", input);
     }
     const search = await tools.brain_search.execute(
       "s1",
@@ -1556,6 +1530,44 @@ test("governed native writes keep the approved never-read behavior for existing 
       readFileSync(join(brain.root, "voyage.md"), "utf8"),
       "PI_NEVER_READ_EXISTING_WRITE_ALLOWED",
     ).toBe("Odysseus returns.");
+  } finally {
+    brain.cleanup();
+  }
+});
+
+test("brain_update without an application route refuses and leaves the document intact", async () => {
+  const path = "notes/ithaca.md";
+  const original = "---\ntitle: Ithaca\ntype: note\nstatus: active\n---\nOdysseus sails home.\n";
+  const brain = await makeIndexedBrain({ [path]: original });
+  try {
+    const turn = createTurnContext();
+    turn.bridge = makeMockBridge().bridge;
+    const tools = toolMap(
+      createBrainTools({
+        brain: createBrainAccess(brain.root),
+        turn,
+        lock: toolLockFromKeyed(createKeyedLock()),
+      }),
+    );
+    const result = await tools.brain_update
+      .execute("no-route", { path, status: "draft" }, undefined, undefined, CTX)
+      .catch((error: Error) => error.message);
+    expect(readFileSync(join(brain.root, path), "utf8")).toBe(original);
+    expect(result).toBe("No authoritative server application route is available for this turn.");
+  } finally {
+    brain.cleanup();
+  }
+});
+
+test("the server route rejects an unknown brain_update status without changing the note", async () => {
+  const path = "notes/ithaca.md";
+  const original = "---\ntitle: Ithaca\ntype: note\nstatus: active\n---\nOdysseus sails home.\n";
+  const brain = await makeIndexedBrain({ [path]: original });
+  try {
+    await expect(
+      applications(brain.root)("brain_update", "lost", { path, status: "lost" }),
+    ).rejects.toThrow("invalid_request");
+    expect(readFileSync(join(brain.root, path), "utf8")).toBe(original);
   } finally {
     brain.cleanup();
   }

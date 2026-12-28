@@ -349,7 +349,6 @@ async function initialize(init: Init): Promise<void> {
       },
     }));
     turn.turnContext.signal = controller.signal;
-    // No missing-route fallback may execute a legacy brain writer.
     turn.turnContext.bridge = {
       emit() {
         throw new Error("Workers cannot emit privileged bridge frames");

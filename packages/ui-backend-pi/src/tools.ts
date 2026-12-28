@@ -45,15 +45,12 @@ import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { createPiBridgeTools } from "./bridge-tools.js";
 import { brainReadBaseTool, routedApplicationTools } from "./application-tools.js";
 import {
-  brainAddTool,
-  brainArchiveTool,
   brainContextTool,
   brainGraphTool,
   brainListTool,
   brainReadManyTool,
   brainReadTool,
   brainSearchTool,
-  brainUpdateTool,
 } from "./brain-tools.js";
 import { bashTool, editFileTool, grepTool, readFileTool, writeFileTool } from "./file-tools.js";
 import { createBrainToolKit } from "./tool-kit.js";
@@ -320,7 +317,7 @@ export const PI_ASK_USER_TOOL_NAME = ASK_USER_TOOL_NAME;
 /**
  * The curated roster in its provider-facing order: the file and brain tools,
  * the host's bridge tools, then each application operation routed to the
- * server (replacing the legacy tool of the same name) and `brain_read_base`.
+ * server and `brain_read_base`.
  */
 export function createBrainTools(deps: BrainToolDeps): ToolDefinition[] {
   const kit = createBrainToolKit(deps);
@@ -341,15 +338,7 @@ export function createBrainTools(deps: BrainToolDeps): ToolDefinition[] {
       capabilities: deps.capabilities,
     }),
   ];
-  // Construct replaced legacy mutating tools only if an execution actually falls
-  // back without a server application route (#6301).
-  const routed = routedApplicationTools(kit, {
-    write_file: { label: "Write file", create: () => writeFileTool(kit) },
-    edit_file: { label: "Edit file", create: () => editFileTool(kit) },
-    brain_add: { label: "Add to brain", create: () => brainAddTool(kit) },
-    brain_update: { label: "Update brain document", create: () => brainUpdateTool(kit) },
-    brain_archive: { label: "Archive brain document", create: () => brainArchiveTool(kit) },
-  });
+  const routed = routedApplicationTools(kit);
   const readBase = brainReadBaseTool(kit);
   return [...tools, ...routed, readBase];
 }
