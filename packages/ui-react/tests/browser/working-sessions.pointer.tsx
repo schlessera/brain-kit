@@ -644,10 +644,10 @@ for (const width of [320, 480, 1279, 1440] as const) {
     // still be drawn and still take focus (#6534).
     const cold = width === 320;
     if (cold) {
-      await commands.destinationImportGate(ctx.task.id, "approval", "hold");
       ctx.onTestFinished(async () => {
         await commands.destinationImportGate(ctx.task.id, "approval", "stop");
       });
+      await commands.destinationImportGate(ctx.task.id, "approval", "hold");
     }
     const s = await mount(ctx, width, 640, "dark");
     work.raft(s);
