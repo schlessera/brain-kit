@@ -3102,4 +3102,77 @@ for (const width of [390, 1280]) {
       expect(rows().map(labelOf)).toEqual([ruled]);
     },
   );
+
+  test(
+    `${width}: a partial save another request finished stays quiet after a page load`,
+    { timeout: watchdogMs(30000) },
+    async () => {
+      await scene(width, "light");
+      await patch({ action: "add_verified" });
+      const projected = () => ui!.stores.safety.getState().projection!;
+      await expect.poll(() => projected()?.unresolvedCount).toBe(4);
+      const host = "ithaca.invalid";
+      const input = Object.values(ui!.stores.safety.getState().records).find(
+        (r) => r.kind === "occurrence" && labelFor(r.id) === host,
+      )!;
+      let reported = projected();
+      readHosts = [];
+      hostStatusReply = async (name) =>
+        Response.json(
+          name === host
+            ? {
+                version: 1,
+                requestId: "req_partial",
+                session: ui!.stores.safety.getState().identity,
+                host,
+                occurrenceIds: [input.id],
+                stage: "partial",
+                rule: {
+                  version: 1,
+                  requestId: "req_partial",
+                  operationId: "op_partial",
+                  stage: "committed",
+                  publication: "proved",
+                  ruleId: "rule_partial",
+                  publishedTrustRevision: "1",
+                  currentRule: "present",
+                  enforcement: "enforced",
+                  reason: null,
+                },
+                verdict: null,
+                currentProjection: reported,
+              }
+            : null,
+        );
+      const reload = async () => {
+        await disposeView();
+        await view();
+        await openPanel();
+      };
+      await openPanel();
+      await expect.poll(() => rowNamed(host)?.textContent).toContain("result incomplete");
+      await openRow(host);
+      await userEvent.click(action("Refresh")!);
+      await expect.poll(() => enabled(action("Accept"))).toBe(true);
+      // A separate request accepts the input on the real server.
+      await userEvent.click(action("Accept")!);
+      await expect.poll(() => projected()?.unresolvedCount, { timeout: watchdogMs(5000) }).toBe(3);
+      // The older status cannot tell whose decision that was.
+      await reload();
+      await expect
+        .poll(() => rowNamed(host)?.textContent, { message: "AMBIGUOUS_VERDICT_WARNS" })
+        .toContain("result incomplete");
+      // At a revision that includes the decision, the save is still partial.
+      reported = projected();
+      await reload();
+      await expect
+        .poll(() => rowNamed(host)?.querySelector("button")?.textContent, {
+          message: "UNDO_AFTER_A_PAGE_LOAD",
+        })
+        .toBe("Undo");
+      expect(rowNamed(host)?.textContent).not.toContain("result incomplete");
+      const server = await patch();
+      expect([server.commits, server.decisions.length], "ONE_DECISION").toEqual([1, 1]);
+    },
+  );
 }

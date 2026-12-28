@@ -695,6 +695,15 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       ),
     [groups],
   );
+  const decisions = useMemo(
+    () =>
+      new Map(
+        entries.flatMap(({ occurrence, decision }) =>
+          decision ? [[occurrence.id, BigInt(decision.sequence)] as const] : [],
+        ),
+      ),
+    [entries],
+  );
   const confirmed = useRef(new Set<string>());
   const { refresh: refreshEvidence } = state;
   // Check or a fresh panel can be the first to learn that publication
@@ -708,12 +717,13 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     }
     for (const [host, receipt] of Object.entries(hostRules.rules)) {
       if (!receipt?.decision) continue;
-      const { requestId, stage, ids } = receipt.decision;
+      const { requestId, stage, ids, revision } = receipt.decision;
       const request = `${host}\0${requestId}`;
       const prior = byRequest.get(request);
       if (
         prior &&
-        (prior.outcome.stage === "pending" || prior.outcome.ids.join(" ") !== ids.join(" "))
+        (prior.outcome.stage === "pending" ||
+          (isLocal(prior.key) && prior.outcome.ids.join(" ") !== ids.join(" ")))
       )
         continue;
       // A verdict for the same input under another request does not
@@ -739,19 +749,37 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         }
         continue;
       }
+      // The host keeps "partial" for good: no later request completes this one.
+      // A verdict it had already recorded when it said so came from another
+      // request, so that input is accepted and nothing about it is open. A
+      // verdict newer than this status proves nothing: it can be this save's
+      // own. A save made here keeps its result until the owner refreshes.
+      const local = !!prior && isLocal(prior.key);
+      const open = local
+        ? ids
+        : ids.filter((id) => {
+            const decided = decisions.get(id);
+            return decided === undefined || decided > BigInt(revision);
+          });
+      const key = prior?.key ?? `partial:${request}`;
+      if (!open.length) {
+        if (prior) reportForScope(scope, key, null);
+        continue;
+      }
       const token = `${scope}\0${request}`;
-      if (seenPartial.current.has(token)) continue;
+      const narrowed = prior && !local && prior.outcome.ids.join(" ") !== open.join(" ");
+      if (seenPartial.current.has(token) && !narrowed) continue;
       seenPartial.current.add(token);
-      reportForScope(scope, prior?.key ?? `partial:${request}`, {
+      reportForScope(scope, key, {
         stage: "partial",
         message: PARTIAL_RULE,
         host: null,
         ruleHost: host,
         ruleRequest: requestId,
-        ids,
+        ids: open,
       });
     }
-  }, [scope, hostRules.rules, outcomeMap, reportForScope, reviewIds, refreshEvidence]);
+  }, [scope, hostRules.rules, outcomeMap, reportForScope, reviewIds, decisions, refreshEvidence]);
 
   // Focus after a committed accept: the detail closes, and focus moves to the
   // next row with inputs to review, or to the heading when none is left. A

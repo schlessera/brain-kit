@@ -36,6 +36,8 @@ type HostRule = (
     requestId: string;
     stage: "partial" | "rule_saved" | "verdict_committed";
     ids: readonly string[];
+    /** The evidence the host had recorded when it reported this stage. */
+    revision: string;
   };
 };
 
@@ -60,6 +62,7 @@ function hostRuleOf(result: SafetyHostFutureResult | null): HostRule | null {
       requestId: result.requestId,
       stage: result.stage,
       ids: result.occurrenceIds,
+      revision: result.currentProjection.evidenceRevision,
     };
     if (rule.currentRule === "present")
       return { state: "saved", ruleId: rule.ruleId, accepted, decision };

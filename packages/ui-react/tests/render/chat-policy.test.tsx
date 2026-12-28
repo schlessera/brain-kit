@@ -5993,3 +5993,111 @@ test("one page of checked hosts stays complete when Rules draws fewer rows", asy
   await finish();
   expect(p.q("[data-rule-progress]")).toBeNull();
 });
+
+/** A partial save as the host reports it once its evidence reached `revision`. */
+const partialAt = (ids: string[], revision: string) => ({
+  ...savedStatus(ids, "partial"),
+  currentProjection: projection({ evidenceRevision: revision }),
+});
+
+test("an input accepted by a later request is not marked incomplete on any page load", async () => {
+  // The verdict is sequence 9, and the host still says partial at revision 9:
+  // another request accepted the input.
+  harborRules({
+    records: { har_new: fromHost("har_new", HARBOR), later: verdict("har_new", "req_later") },
+    projection: { unresolvedCount: 0, earliestUnresolvedId: null },
+  });
+  hostRuleStatus = partialAt(["har_new"], "9");
+  for (const load of ["FIRST", "SECOND"]) {
+    const p = mount();
+    p.open();
+    await flush();
+    expect(p.row(HARBOR)?.textContent, `${load}_LOAD_SHOWS_THE_ACCEPTED_INPUT`).not.toContain(
+      "result incomplete",
+    );
+    expect(p.row(HARBOR)?.querySelector("button")?.textContent).toBe("Undo");
+    expect(p.row(HARBOR)?.dataset.policyRow).toBe("cleared");
+    act(() => control.close());
+    p.view.unmount();
+  }
+  expect(reviewCommits()).toHaveLength(0);
+});
+
+test("a verdict newer than the partial status keeps the warning until a later read settles it", async () => {
+  harborRules({
+    records: { har_new: fromHost("har_new", HARBOR), decided: verdict("har_new", "req_any") },
+    projection: { unresolvedCount: 0, earliestUnresolvedId: null },
+  });
+  hostRuleStatus = partialAt(["har_new"], "8");
+  const p = mount();
+  p.open();
+  await flush();
+  // Sequence 9 can still be the save's own decision.
+  expect(p.row(HARBOR)?.textContent, "AMBIGUOUS_VERDICT_WARNS").toContain("result incomplete");
+  hostRuleStatus = partialAt(["har_new"], "9");
+  await focusPanel();
+  expect(p.row(HARBOR)?.textContent, "PROVEN_BY_A_LATER_READ").not.toContain("result incomplete");
+  expect(p.row(HARBOR)?.querySelector("button")?.textContent).toBe("Undo");
+  // A read that comes back with the older status cannot prove the reverse.
+  hostRuleStatus = partialAt(["har_new"], "8");
+  await focusPanel();
+  expect(p.row(HARBOR)?.textContent, "OLDER_STATUS_ADDS_NOTHING").not.toContain(
+    "result incomplete",
+  );
+});
+
+test("a partial save warns only for the inputs no other request accepted", async () => {
+  const records = {
+    har_new: fromHost("har_new", HARBOR),
+    har_old: fromHost("har_old", HARBOR),
+    later: verdict("har_new", "req_later"),
+  };
+  harborRules({ records, projection: { unresolvedCount: 1 } });
+  hostRuleStatus = partialAt(["har_new", "har_old"], "9");
+  const p = mount();
+  p.open();
+  await flush();
+  expect(p.row(HARBOR)?.textContent).toContain("result incomplete");
+  p.openRow(HARBOR);
+  expect(p.occurrences().sort(), "ONLY_THE_OPEN_INPUT").toEqual(["accepted", "unknown"]);
+  p.back();
+  // Its own late decision still completes the whole save.
+  hostRuleStatus = savedStatus(["har_new", "har_old"], "verdict_committed");
+  harborRules({
+    records: { ...records, own: { ...verdict("har_old", "req_rule"), sequence: "10" } },
+    projection: { unresolvedCount: 0, earliestUnresolvedId: null, evidenceRevision: "10" },
+  });
+  await focusPanel();
+  expect(p.row(HARBOR)?.textContent, "COMPLETED_BY_ITS_OWN_DECISION").toContain("Undo");
+});
+
+test("a partial save made here stays visible after a verdict arrives first, until Refresh", async () => {
+  harborRules({
+    records: { har_new: fromHost("har_new", HARBOR) },
+    projection: { unresolvedCount: 1 },
+  });
+  hostRuleCommit = "partial";
+  const p = mount();
+  await openRule(p);
+  hostRuleStatus = partialAt(["har_new"], "9");
+  act(() =>
+    root.stores.safety.setState({
+      records: { har_new: fromHost("har_new", HARBOR), live: verdict("har_new", "req_other") },
+      projection: projection({ unresolvedCount: 1 }),
+    }),
+  );
+  p.press(save(p));
+  await flush();
+  await flush();
+  p.back();
+  p.back();
+  await focusPanel();
+  expect(p.row(HARBOR)?.textContent, "THE_OWNERS_SAVE_KEEPS_ITS_RESULT").toContain(
+    "result incomplete",
+  );
+  p.openRow(HARBOR);
+  p.press(p.action("Refresh"));
+  p.back();
+  await focusPanel();
+  expect(p.row(HARBOR)?.textContent).toContain("Undo");
+});
