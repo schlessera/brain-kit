@@ -526,9 +526,20 @@ test("the open list keeps the caller's order, and only what the host has moves i
   expect(texts()).toEqual([winds!.text, timber!.text, water!.text]);
   draw(() => {});
   expect(texts()).toEqual([winds!.text, timber!.text, water!.text]);
+  // What is said of a place is the number its row has.
+  const said = () => document.body.querySelector("[data-pending-move-live]")!.textContent;
   rows()[2]!.querySelector<HTMLElement>("[data-pending-handle]")!.focus();
-  await userEvent.keyboard("{Enter}{ArrowUp}");
+  await userEvent.keyboard("{Enter}");
+  expect(said()).toContain("picked up, position 3 of 3.");
+  await userEvent.keyboard("{ArrowUp}");
   expect(texts()).toEqual([winds!.text, water!.text, timber!.text]);
+  expect(said()).toBe("Position 2 of 3.");
+  await userEvent.keyboard("{Enter}");
+  expect(said()).toMatch(/ moved to 2 of 3\.$/);
+  await userEvent.keyboard("{Alt>}{ArrowUp}{/Alt}");
+  expect(said()).toMatch(/ moved to 2 of 3\.$/);
+  await userEvent.keyboard("{Enter}{Escape}");
+  expect(said()).toMatch(/ stays at 3 of 3\.$/);
 });
 
 // #6569: a tap that means a place never means anything else.

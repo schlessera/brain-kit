@@ -262,6 +262,7 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
       id: f.id,
       label: labelOf(f),
       fixed: f.busy !== undefined || f.id === edit?.id,
+      place: followUps.indexOf(f) + 1,
     })),
     total,
     opening: sheet,

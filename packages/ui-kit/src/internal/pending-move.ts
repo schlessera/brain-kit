@@ -15,6 +15,8 @@ interface Movable {
   label: string;
   /** It stays where it is, and others move around it. */
   fixed: boolean;
+  /** The number its row has in the list, which can also hold rows that are not here. */
+  place: number;
 }
 
 interface Move {
@@ -128,7 +130,8 @@ export function usePendingMove(p: PendingMoveOptions) {
       ?.focus({ preventScroll: true });
   }
   const label = (id: string) => p.rows.find((row) => row.id === id)?.label ?? "";
-  const at = (id: string, among: readonly string[]) => `${among.indexOf(id) + 1} of ${p.total}`;
+  const spot = (index: number) => `${p.rows[index]?.place} of ${p.total}`;
+  const at = (id: string, among: readonly string[]) => spot(among.indexOf(id));
 
   /** Show the row at `index`. */
   function show(id: string, index: number) {
@@ -197,7 +200,7 @@ export function usePendingMove(p: PendingMoveOptions) {
       if (to === index) return;
       keyed.current = true;
       show(m.id, to);
-      say(`Position ${to + 1} of ${p.total}.`);
+      say(`Position ${spot(to)}.`);
       return;
     }
     const id = from.closest(`[${PLACE}]`)?.getAttribute(PLACE);
@@ -210,7 +213,7 @@ export function usePendingMove(p: PendingMoveOptions) {
     show(id, index);
     const { to } = latest.current!;
     change(null);
-    say(`${label(id)} moved to ${index + 1} of ${p.total}.`);
+    say(`${label(id)} moved to ${spot(index)}.`);
     p.onMove?.(id, to!);
   }
 
