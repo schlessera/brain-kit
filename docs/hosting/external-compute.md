@@ -118,13 +118,17 @@ can settle locally without a provider credential. Cleanup remains unknown.
 A known sandbox still needs its provider for release. If a budget or terminal
 Activity write fails, the host retries it, including after restart. A missing
 or conflicting reservation keeps that job open until the ledger is consistent.
+The charge recorded at admission still counts once against its original
+turn, session and UTC day, even if the reservation goes missing.
 Check the Activity run for the cleanup result. If Activity already marked
 the previous writer as `interrupted`, the run keeps that outcome. Its
 `compute_settlement` event records the later job result and cleanup while
-the run's detail is retained.
+the run's detail is retained. A conflicting result keeps the job open.
+Recovery preserves the original Activity history.
 
-Repeated failures to commit or verify a reservation, Activity outcome or
-host settlement slow retries for that job. Other jobs continue. The host
+Repeated failures to save the job or its observed state, or to commit or
+verify a reservation, Activity outcome or host settlement, slow retries
+for that job. Other jobs continue. The host
 owner can check `computeRecovery` on `GET /api/status` for the number of
 affected jobs and the first recorded cause, even after restart or Activity
 pruning. When detail is available, the run also records the failure in a

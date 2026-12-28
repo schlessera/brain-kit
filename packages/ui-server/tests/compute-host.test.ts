@@ -1406,6 +1406,29 @@ describe("ledger settlement", () => {
       "shifted day",
       "UPDATE compute_budget_reservations SET day_start = 0 WHERE job_id = NEW.job_id",
     ],
+    [
+      "span reason",
+      "UPDATE activity_spans SET outcome_reason = 'release_failed' WHERE span_id = NEW.run_id",
+    ],
+    ["span cost", "UPDATE activity_spans SET cost_usd = 0 WHERE span_id = NEW.run_id"],
+    [
+      "rollup reason",
+      "UPDATE activity_run_rollups SET failure_reason = 'release_failed' WHERE run_id = NEW.run_id",
+    ],
+    ["rollup price", "UPDATE activity_run_rollups SET cost_usd = 0 WHERE run_id = NEW.run_id"],
+    ...[
+      ["cleanup", "'release_failed'"],
+      ["stuck", "json('true')"],
+      ["cost_coverage", "'complete'"],
+      ["retained_until", "1"],
+      ["job", "'another-job'"],
+    ].map(
+      ([attr, value]) =>
+        [
+          `span ${attr}`,
+          `UPDATE activity_spans SET attrs = json_set(attrs, '$."brain.compute.${attr}"', ${value}) WHERE span_id = NEW.run_id`,
+        ] as const,
+    ),
     ["disappearing", "DELETE FROM compute_hosted_jobs WHERE job_id = NEW.job_id"],
     ["mismatched", "UPDATE compute_hosted_jobs SET turn_id = 't-2' WHERE job_id = NEW.job_id"],
     ["uncommitted", "UPDATE compute_hosted_jobs SET settled_at = NULL WHERE job_id = NEW.job_id"],
@@ -2002,6 +2025,74 @@ describe("compute recovery after an Activity sweep", () => {
     expect(f.fake.requests.length).toBe(requests);
   });
 
+  const abandonment = {
+    state: "abandoned",
+    outcome: "error",
+    cleanup: "released",
+    actualUsd: null,
+  };
+  for (const [damage, expression] of [
+    [
+      "success",
+      "json_set(NEW.payload, '$.v.state', 'succeeded', '$.v.outcome', 'success', '$.v.actualUsd', 0)",
+    ],
+    ["state", "json_set(NEW.payload, '$.v.state', 'succeeded')"],
+    ["outcome", "json_set(NEW.payload, '$.v.outcome', 'success')"],
+    ["cleanup", "json_set(NEW.payload, '$.v.cleanup', 'release_failed')"],
+    ["free", "json_set(NEW.payload, '$.v.actualUsd', 0)"],
+    ["missing price", "json_remove(NEW.payload, '$.v.actualUsd')"],
+    ["truncated", "json_set(NEW.payload, '$.truncated', json('true'))"],
+    ["malformed", "'{'"],
+  ] as const)
+    test(`interrupted recovery rolls back a changed event (${damage}) and retries once`, async () => {
+      const { f, id, runId, span, rollup, settlements } = await sweptJob();
+      const second = restart(f);
+      f.db.exec(`CREATE TRIGGER damage_result AFTER INSERT ON activity_events
+        WHEN NEW.event_type = 'compute_settlement' BEGIN
+          UPDATE activity_events SET payload = ${expression}
+          WHERE span_id = NEW.span_id AND event_index = NEW.event_index;
+        END`);
+      expect(
+        await second.host.abandon(id, async () => true),
+        "VERIFY_INTERRUPTED_JOB_RESULT",
+      ).toMatchObject({ settled: false });
+      const requests = f.fake.requests.length;
+      await second.host.drive();
+      expect(second.host.status().openJobs).toBe(1);
+      expect(settlements()).toEqual([]);
+      await second.host.close();
+      f.db.exec("DROP TRIGGER damage_result");
+      const third = restart(f);
+      await third.host.recover();
+      expect(third.host.status().openJobs).toBe(0);
+      expect(third.store.getSpan(runId)).toEqual(span);
+      expect(third.store.runRollup!(runId)).toEqual(rollup);
+      expect(settlements()?.map((e) => e.payload)).toEqual([abandonment]);
+      expect(f.fake.requests.length).toBe(requests);
+    });
+
+  for (const prior of [
+    [abandonment],
+    [{ ...abandonment, actualUsd: 0 }],
+    [abandonment, abandonment],
+  ])
+    test(`interrupted recovery requires exactly one consistent prior result (${prior.length}, price=${prior[0]!.actualUsd})`, async () => {
+      const { f, id, runId, sweep, settlements } = await sweptJob();
+      for (const result of prior) sweep.appendEvent(runId, "compute_settlement", result);
+      const second = restart(f);
+      const valid = prior.length === 1 && prior[0]!.actualUsd === null;
+      expect(
+        await second.host.abandon(id, async () => true),
+        "CHECK_EXISTING_SETTLEMENT",
+      ).toMatchObject({ settled: valid });
+      await second.host.drive();
+      expect(
+        settlements()?.map((e) => e.payload),
+        "PRESERVE_EXISTING_SETTLEMENT",
+      ).toEqual(prior);
+      expect(second.host.status().openJobs).toBe(valid ? 0 : 1);
+    });
+
   test("a pruned interrupted run settles from its retained rollup without recreating detail", async () => {
     const { f, id, runId, sweep, rollup } = await sweptJob();
     const now = Date.now() + 120_000;
@@ -2065,6 +2156,62 @@ describe("compute recovery after an Activity sweep", () => {
     expect(await second.budgets.compute.settle(id, null)).toBe(false);
     expect(record()).toEqual(price);
   });
+
+  test("a suppressed Activity end can finish the incomplete rollup on retry", async () => {
+    const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
+    await f.begin("t-1");
+    f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+    const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+    const runId = `compute:${id}`;
+    f.db.exec(`CREATE TRIGGER suppress_end BEFORE UPDATE OF outcome ON activity_spans
+      WHEN NEW.outcome = 'error' BEGIN SELECT RAISE(IGNORE); END`);
+    expect(await f.host.abandon(id, async () => true)).toMatchObject({ settled: false });
+    expect(f.store.getSpan(runId)?.outcome).toBeNull();
+    expect(f.store.runRollup!(runId)?.outcome).toBeNull();
+    const requests = f.fake.requests.length;
+    f.db.exec("DROP TRIGGER suppress_end");
+    await f.host.drive();
+    expect(f.host.status().openJobs, "RETRY_INCOMPLETE_ROLLUP").toBe(0);
+    expect(f.store.getSpan(runId)?.outcome).toBe("error");
+    expect(f.store.runRollup!(runId)?.outcome).toBe("error");
+    expect(f.fake.requests.length).toBe(requests);
+  });
+
+  for (const rolledUp of [false, true])
+    test(`an earlier error with conflicting cleanup cannot prove abandonment (rollup=${rolledUp})`, async () => {
+      const f = fixture({
+        config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
+        host: { driver: { initialDelayMs: 60_000, maxFailures: 1 } },
+      });
+      await f.begin("t-1");
+      f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+      const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+      const runId = `compute:${id}`;
+      f.store.endSpan(runId, {
+        outcome: "error",
+        reason: "abandoned: cleanup release_failed",
+        attrs: { "brain.compute.stuck": true, "brain.compute.cleanup": "release_failed" },
+      });
+      if (rolledUp) f.store.rollupRun(runId);
+      const span = f.store.getSpan(runId);
+      const rollup = f.store.runRollup!(runId);
+      expect(await f.host.abandon(id, async () => true), "REJECT_STALE_ABANDONMENT").toMatchObject({
+        state: "abandoned",
+        cleanup: "released",
+        settled: false,
+      });
+      const requests = f.fake.requests.length;
+      await f.host.drive();
+      expect(f.host.status().openJobs).toBe(1);
+      expect(f.host.recoveryStatus()).toMatchObject({
+        unresolvedJobs: 1,
+        firstCause: { site: "activity" },
+      });
+      expect(f.store.getSpan(runId)).toEqual(span);
+      expect(f.store.runRollup!(runId)).toEqual(rollup);
+      expect(f.budgets.receipt("t-1").scopes.map((o) => o.costUsd)).toEqual([0.6, 0.6, 0.6]);
+      expect(f.fake.requests.length).toBe(requests);
+    });
 
   test("a contradictory success cannot prove abandonment", async () => {
     const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });

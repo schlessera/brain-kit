@@ -142,7 +142,9 @@ appends a `compute_settlement` event to retained detail (#3347). It carries
 result the run would have recorded, `state` and `cleanup` are null for a
 missing job, and `actualUsd` is null without a complete price. An
 [owner abandonment](http.md#hosted-compute-abandonment) always records
-`error` and unknown cost. The same Activity capability gates the event.
+`error` and unknown cost. Recovery reuses an existing matching event and
+refuses conflicting or duplicate results. The same Activity capability gates
+the event.
 
 When settlement enters slow reconciliation, Activity can also append a
 `compute_settlement_failed` event to retained run detail. The payload is

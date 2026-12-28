@@ -1460,11 +1460,15 @@ day. A missing, reduced or moved reservation cannot free that allowance.
 Settlement verifies the original admission time and the UTC day it determines.
 Only a verified complete price replaces the admitted amount.
 
-Abandonment ends the Activity run and its rollup with `error`. If a stale
-writer sweep already closed the run as `interrupted`, that historical outcome
-stands. While detail is retained, Activity appends a `compute_settlement`
-event with `{ outcome: "error", state: "abandoned", cleanup, actualUsd: null }`
-in the same transaction as the host's settlement record. After detail pruning
+Abandonment ends the Activity run and its rollup with `error`. A retry
+checks the retained reason, cleanup, stuck flag, cost coverage and price
+against the terminal job. Conflicting history stays intact and keeps the
+job open. If a stale writer sweep already closed the run as `interrupted`,
+that historical outcome stands. While detail is retained, Activity appends
+a `compute_settlement` event with
+`{ outcome: "error", state: "abandoned", cleanup, actualUsd: null }`
+in the same transaction as the host's settlement record. The host verifies
+that exactly one complete, matching event is stored. After detail pruning
 the interrupted rollup stands alone. The host never recreates pruned detail.
 
 The usual authentication, origin and body guards apply (401, 403, 413, 415).

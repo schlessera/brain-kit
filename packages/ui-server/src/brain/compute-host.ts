@@ -65,13 +65,7 @@ import type { Logger } from "@opentelemetry/api-logs";
 
 import type { ActivityRuntime } from "../activity/runtime.js";
 import { COMPUTE_RUN_PREFIX } from "../activity/stream.js";
-import type {
-  EndSpanInput,
-  RunRollupRow,
-  SpanOutcome,
-  SpanRow,
-  StartSpanInput,
-} from "../activity/store.js";
+import type { EndSpanInput, SpanOutcome, StartSpanInput } from "../activity/store.js";
 import { getActivityBatchOps } from "../activity/store-capabilities.js";
 import type { GovernanceEventInput } from "../governance/events.js";
 import { sessionTaint } from "../governance/session-taint.js";
@@ -276,7 +270,6 @@ const refusal = (code: ComputeToolRefusalCode, message: string): ComputeToolResu
   error: { code, message },
 });
 const MAX_RECORDED_INPUT = 8192;
-const SPAN_NAME = "compute_job";
 
 /** Outcome of a settled job's Activity run. Unknown is never success. */
 function spanOutcome(job: ComputeJobOutput): SpanOutcome {
@@ -699,7 +692,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     return {
       spanId: row.run_id,
       runId: row.run_id,
-      name: SPAN_NAME,
+      name: computeHostWrites.COMPUTE_SPAN_NAME,
       kind: "tool",
       origin: "compute",
       sessionId: row.session_id,
@@ -731,23 +724,15 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     end: EndSpanInput,
   ): Promise<boolean> {
     const id = row.run_id;
-    let span = store.getSpan(id);
-    let rollup = store.runRollup?.(id);
-    const belongs = (run: SpanRow | RunRollupRow) =>
-      id === `${COMPUTE_RUN_PREFIX}${row.job_id}` &&
-      run.origin === "compute" &&
-      run.runId === id &&
-      run.sessionId === row.session_id &&
-      run.principalId === row.principal_id &&
-      run.jobName === row.instance;
-    if ((span && !belongs(span)) || (rollup && !belongs(rollup)))
+    if (id !== COMPUTE_RUN_PREFIX + row.job_id)
       throw new Error("Inconsistent compute run identity");
+    let { span, rollup } = computeHostWrites.readComputeActivity(store, row, end, "resume");
 
     // A failed start must not turn a no-op finish into success. Never
     // recreate pruned detail when the durable rollup already exists.
     if (!span && !rollup) {
       await store.startSpan(rootSpan(row, {}));
-      span = store.getSpan(id);
+      ({ span, rollup } = computeHostWrites.readComputeActivity(store, row, end, "resume"));
     }
     if (span && span.outcome === null) {
       const batch = getActivityBatchOps(store);
@@ -765,23 +750,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       await store.rollupRun(id);
     }
 
-    span = store.getSpan(id);
-    rollup = store.runRollup?.(id);
-    const proof = store.runRollup ? rollup : span;
-    if (
-      !proof ||
-      !belongs(proof) ||
-      proof.endedAt === null ||
-      (proof.outcome !== end.outcome && proof.outcome !== "interrupted") ||
-      (rollup &&
-        proof.outcome !== "interrupted" &&
-        rollup.costUsd !== (end.usage?.costUsd ?? null)) ||
-      (span
-        ? !belongs(span) || span.outcome !== proof.outcome || span.endedAt !== proof.endedAt
-        : !rollup?.detailPruned)
-    )
-      throw new Error("Missing or inconsistent compute run outcome");
-    return proof.outcome === "interrupted" && span !== null;
+    const finished = computeHostWrites.readComputeActivity(store, row, end, "finished");
+    return finished.span?.outcome === "interrupted";
   }
 
   /**
@@ -809,9 +779,10 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         now(),
         end.usage?.costUsd ?? null,
         reservedUsd,
-        interrupted
+        activity
           ? {
-              outcome: end.outcome,
+              end,
+              interrupted,
               state: job?.state ?? null,
               cleanup: job?.cleanup.state ?? null,
             }

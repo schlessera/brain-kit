@@ -5,7 +5,14 @@
  * in the same order.
  */
 import type { Database } from "bun:sqlite";
-import { createActivityStore, type SpanOutcome } from "../activity/store.js";
+import { isDeepStrictEqual } from "node:util";
+import {
+  createActivityStore,
+  type ActivityStore,
+  type EndSpanInput,
+  type SpanRow,
+  type RunRollupRow,
+} from "../activity/store.js";
 
 /** One `compute_hosted_jobs` row as the host records it. */
 export interface ComputeJobRecord {
@@ -43,6 +50,130 @@ export function requireSettledReservation(
         AND (j.job_id IS NULL OR (j.turn_id = r.turn_id AND j.session_id = r.session_id))`)
     .get(jobId, actualUsd, reservedUsd);
   if (!settled) throw new Error("Missing or inconsistent compute reservation settlement");
+}
+
+export const COMPUTE_SPAN_NAME = "compute_job";
+
+/**
+ * Validate retained evidence before a retry fills any gap, then again at
+ * the host commit. A matching outcome alone cannot prove cleanup or cost.
+ * A sweep records the lost writer, so only its later event describes the job.
+ */
+export function readComputeActivity(
+  store: Pick<ActivityStore, "getSpan" | "runRollup">,
+  row: ComputeJobRecord,
+  end: EndSpanInput,
+  phase: "resume" | "finished",
+) {
+  const span = store.getSpan(row.run_id);
+  const rollup = store.runRollup?.(row.run_id);
+  const belongs = (run: SpanRow | RunRollupRow) =>
+    run.origin === "compute" &&
+    run.runId === row.run_id &&
+    run.name === COMPUTE_SPAN_NAME &&
+    run.startedAt === row.created_at &&
+    run.sessionId === row.session_id &&
+    run.principalId === row.principal_id &&
+    run.jobName === row.instance;
+  if (
+    span &&
+    (!belongs(span) ||
+      span.parentSpanId !== null ||
+      span.kind !== "tool" ||
+      span.attrs["brain.compute.job"] !== row.job_id ||
+      span.attrs["brain.compute.turn"] !== row.turn_id ||
+      span.attrs["brain.compute.tool_use"] !== (row.tool_use_id || undefined))
+  )
+    throw new Error("Inconsistent compute span identity");
+
+  const price = end.usage?.costUsd ?? null;
+  if (span && span.outcome !== null && span.outcome !== "interrupted") {
+    const matches = ["cleanup", "stuck", "cost_coverage", "retained_until"].every((key) => {
+      const attr = "brain.compute." + key;
+      return span.attrs[attr] === end.attrs?.[attr];
+    });
+    if (
+      !matches ||
+      span.outcome !== end.outcome ||
+      span.outcomeReason !== (end.reason ?? null) ||
+      (span.usage.costUsd ?? null) !== price
+    )
+      throw new Error("Inconsistent compute span result");
+  }
+  if (rollup) {
+    // An ignored span end can still have produced an empty rollup. Only
+    // this unfinished record can be filled on a subsequent visit.
+    if (
+      phase === "resume" &&
+      span &&
+      belongs(rollup) &&
+      !rollup.detailPruned &&
+      rollup.endedAt === null &&
+      rollup.outcome === null &&
+      rollup.failureReason === null &&
+      rollup.costUsd === null
+    )
+      return { span, rollup: null };
+    const interrupted = rollup.outcome === "interrupted";
+    const failure =
+      end.outcome === "error" || end.outcome === "timeout" ? (end.reason ?? null) : null;
+    if (
+      !belongs(rollup) ||
+      rollup.endedAt === null ||
+      rollup.detailPruned !== (span === null) ||
+      (span && (span.outcome !== rollup.outcome || span.endedAt !== rollup.endedAt)) ||
+      (!interrupted && rollup.outcome !== end.outcome) ||
+      rollup.failureReason !== (interrupted ? "interrupted" : failure) ||
+      rollup.costUsd !== (interrupted ? null : price)
+    )
+      throw new Error("Inconsistent compute rollup");
+  }
+  if (
+    phase === "finished" &&
+    ((store.runRollup ? !rollup : !span) ||
+      (span && (span.endedAt === null || span.outcome === null)))
+  )
+    throw new Error("Incomplete compute run");
+  return { span, rollup };
+}
+
+interface ActivityResult {
+  end: EndSpanInput;
+  state: string | null;
+  cleanup: string | null;
+  interrupted: boolean;
+}
+
+function verifyActivity(
+  db: Database,
+  row: ComputeJobRecord,
+  result: ActivityResult,
+  updated: boolean,
+  at: number,
+) {
+  const store = createActivityStore(db);
+  const { end, state, cleanup, interrupted } = result;
+  const events = () =>
+    db
+      .query<{ payload: string }, [string]>(`SELECT payload FROM activity_events
+      WHERE span_id = ? AND event_type = 'compute_settlement' LIMIT 2`)
+      .all(row.run_id);
+  const expected = { outcome: end.outcome, state, cleanup, actualUsd: end.usage?.costUsd ?? null };
+  let saved = events();
+  if (interrupted && updated && saved.length === 0) {
+    store.appendEvent(row.run_id, "compute_settlement", expected, at);
+    saved = events();
+  }
+  // appendEvent returns its inputs. Only the stored, complete event proves
+  // what an owner will see, including an explicit null for an unknown price.
+  if (
+    saved.length !== (interrupted ? 1 : 0) ||
+    (interrupted && !isDeepStrictEqual(JSON.parse(saved[0]!.payload), { v: expected }))
+  )
+    throw new Error("Missing or inconsistent compute settlement event");
+  const { span } = readComputeActivity(store, row, end, "finished");
+  if (interrupted !== (span?.outcome === "interrupted"))
+    throw new Error("Compute interruption changed during settlement");
 }
 
 export const url = import.meta.url;
@@ -106,7 +237,7 @@ export function setup(db: Database) {
       at: number,
       actualUsd: number | null,
       reservedUsd: number | null,
-      interrupted?: { outcome: SpanOutcome; state: string | null; cleanup: string | null },
+      activity?: ActivityResult,
     ): number {
       return db
         .transaction(() => {
@@ -117,24 +248,7 @@ export function setup(db: Database) {
                 "UPDATE compute_hosted_jobs SET settled_at = ? WHERE job_id = ? AND settled_at IS NULL RETURNING job_id",
               )
               .all(at, row.job_id).length > 0;
-          // A sweep's historical outcome is immutable. Append the actual job
-          // result exactly once, in the same commit as the retry marker.
-          if (interrupted) {
-            if (updated)
-              createActivityStore(db).appendEvent(
-                row.run_id,
-                "compute_settlement",
-                { ...interrupted, actualUsd },
-                at,
-              );
-            if (
-              !db
-                .query(`SELECT 1 FROM activity_events
-              WHERE span_id = ? AND event_type = 'compute_settlement'`)
-                .get(row.run_id)
-            )
-              throw new Error("Missing compute settlement event");
-          }
+          if (activity) verifyActivity(db, row, activity, updated, at);
           // Check the final state in the same transaction so a partial write
           // cannot remove the only retry signal. The job id alone is not proof.
           const saved = db
