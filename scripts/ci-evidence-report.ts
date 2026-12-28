@@ -401,7 +401,7 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
   // Runner-slot wait and local contention, over what the window itself observed.
   const windowSnapshots = all.filter((s) => inWindow(s.run.createdAt));
   const wait = windowSnapshots.length ? summarize(windowSnapshots).runnerSlotWait : null;
-  const contention = op.events.filter((e) => /^(work|wait)-/.test(e.kind) && inWindow(e.at));
+  const { localEvents, preemptions } = throughput.parallelism;
 
   // Coverage: missing hours, expired sources, failed acquisitions and unknowns.
   const hours = collectionHours(collections, window);
@@ -560,10 +560,10 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
       field: "firstMainOutcomes",
       reason: `${throughput.coverage.firstMainUnknown} merged PRs have no known first-main outcome`,
     });
-  if (!contention.length)
+  if (!localEvents)
     unknowns.push({
       field: "localContention",
-      reason: "no work or wait events were published in the window",
+      reason: "no work, wait or preemption events were published in the window",
     });
   if (!wait)
     unknowns.push({
@@ -672,9 +672,10 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
       : null,
     mergeDemand: throughput.mergeDemand,
     runnerSlotWait: wait,
-    localContention: contention.length
+    localContention: localEvents
       ? {
-          events: contention.length,
+          events: localEvents,
+          preemptions,
           recordedWorkers: throughput.coverage.recordedWorkers,
           completedWorkIntervals: throughput.parallelism.completedWorkIntervals,
           waits: throughput.parallelism.waits,
@@ -885,13 +886,14 @@ export function evidenceMarkdown(r: EvidenceReport): string {
     "",
     ...(r.localContention
       ? [
-          `Events ${r.localContention.events}; workers ${r.localContention.recordedWorkers}; completed work intervals ${r.localContention.completedWorkIntervals}; unmatched ${r.localContention.unmatchedEvents}.`,
+          `Published events ${r.localContention.events}, workers with completed intervals ${r.localContention.recordedWorkers}, completed work intervals ${r.localContention.completedWorkIntervals}, unmatched boundaries ${r.localContention.unmatchedEvents}.`,
+          `Published preemptions ${r.localContention.preemptions ?? "unknown"}. Publication is optional and its coverage is unknown.`,
           ...Object.entries(r.localContention.waits).map(
             ([k, v]) =>
               `- wait ${k}: n=${v.n}, median ${minutes(v.median)} min, p90 ${minutes(v.p90)} min`,
           ),
         ]
-      : ["Unknown: no work or wait events were published in the window."]),
+      : ["Unknown: no work, wait or preemption events were published in the window."]),
     "",
     "## Activity by day",
     "",

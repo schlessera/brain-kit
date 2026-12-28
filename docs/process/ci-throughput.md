@@ -139,7 +139,13 @@ bun scripts/ci-timings.ts record --event tmp/work-event.json --out tmp/ci-timing
 The command supplies version, UUID, current timestamp and repository. Explicit
 ID/time permit attributed historical observations. Optional `orchestrator` IDs
 use the same opaque syntax as worker/task IDs. `preempted` records a preemption
-without claiming a pass or failure; it requires worker/task IDs. Explicit
+without claiming a pass or failure. It requires worker/task IDs. Each published
+preemption ID counts once in the half-open analysis window, independently
+of work and wait boundaries. `parallelism.preemptions` and the report’s
+`localContention.preemptions` give a lower bound. Without an observation
+they remain unknown. Published events cannot establish host ledger coverage.
+Completed waits contribute their full duration in the window containing the
+finish. Worker concurrency includes the part of each interval in the window. Explicit
 [publication](ci-timings.md#publish-local-coordination-events) appends these
 local events to the durable measurement ref. IDs cannot be overwritten
 with different content. Pairs are `work-started`/`work-finished` and

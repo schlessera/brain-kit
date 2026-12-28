@@ -501,30 +501,44 @@ export function summarizeThroughput(
     workByWorker = new Map<string, Interval[]>();
   const waits: Record<string, number[]> = {},
     open = new Map<string, WorkEvent>();
-  let unmatched = 0;
-  for (const e of events)
-    if (/^(work|wait)-/.test(e.kind)) {
-      const key = `${e.worker}/${e.task}/${e.kind.split("-")[0]}/${e.reason ?? ""}`;
-      if (e.kind.endsWith("started")) {
-        if (open.has(key)) unmatched++;
-        open.set(key, e);
-      } else {
-        const start = open.get(key);
-        open.delete(key);
-        if (!start) {
-          unmatched++;
-          continue;
-        }
-        const interval = { start: Date.parse(start.at), end: Date.parse(e.at) };
-        if (e.kind === "work-finished") {
-          work.push(interval);
-          const list = workByWorker.get(e.worker!) ?? [];
-          list.push(interval);
-          workByWorker.set(e.worker!, list);
-        } else (waits[e.reason!] ??= []).push((interval.end - interval.start) / 1000);
+  let unmatched = 0,
+    localEvents = 0,
+    preemptions = 0;
+  const observed = (e: WorkEvent) => inWindow(Date.parse(e.at));
+  for (const e of events) {
+    // Preemption is a point observation. It neither ends an interval nor
+    // establishes that the command failed, passed or finished cleanup.
+    if (e.kind === "preempted") {
+      if (observed(e)) {
+        localEvents++;
+        preemptions++;
       }
+      continue;
     }
-  unmatched += open.size;
+    if (!/^(work|wait)-/.test(e.kind)) continue;
+    if (observed(e)) localEvents++;
+    const key = `${e.worker}/${e.task}/${e.kind.split("-")[0]}/${e.reason ?? ""}`;
+    const start = open.get(key);
+    if (e.kind.endsWith("started")) {
+      if (start && observed(start)) unmatched++;
+      open.set(key, e);
+      continue;
+    }
+    open.delete(key);
+    if (!start) {
+      if (observed(e)) unmatched++;
+      continue;
+    }
+    const interval = { start: Date.parse(start.at), end: Date.parse(e.at) };
+    if (e.kind === "work-finished") {
+      if (interval.start >= until || interval.end <= since) continue;
+      work.push(interval);
+      const list = workByWorker.get(e.worker!) ?? [];
+      list.push(interval);
+      workByWorker.set(e.worker!, list);
+    } else if (observed(e)) (waits[e.reason!] ??= []).push((interval.end - interval.start) / 1000);
+  }
+  unmatched += [...open.values()].filter(observed).length;
   const delays: number[] = [],
     categories = new Set([
       "verify",
@@ -677,6 +691,8 @@ export function summarizeThroughput(
       recordedWorkers: workByWorker.size
         ? concurrency([...workByWorker.values()].flatMap(mergeIntervals), window)
         : null,
+      localEvents,
+      preemptions: preemptions || null,
       completedWorkIntervals: work.length,
       dependencyToJobStartSeconds: stats(delays),
       waits: Object.fromEntries(Object.entries(waits).map(([k, v]) => [k, stats(v)])),
@@ -787,6 +803,7 @@ export function throughputMarkdown(r: ReturnType<typeof summarizeThroughput>): s
     }),
     "",
     `Peak observed CI jobs: ${r.parallelism.ciJobs.peak}; peak distinct PR verification intervals: ${r.parallelism.distinctPRVerification.peak}. Worker concurrency: ${r.parallelism.recordedWorkers ? r.parallelism.recordedWorkers.peak : "unknown (no complete worker records)"}.`,
+    `Published preemptions ${r.parallelism.preemptions ?? "unknown"}. Publication is optional and its coverage is unknown.`,
     `Reservation occupied wall-seconds: ${r.reservation ? format(r.reservation.activeWallSeconds) : "unknown"}; caller reservation wait remains unknown without wait records.`,
     `Merge paths: ${JSON.stringify(r.reliability.mergePaths)}; expedited red-main fixes: ${r.reliability.expeditedFixRecords.length}. Unrecorded merges bypassed the merge workflow and integrate.ts; unknown means neither the merging app nor reservation history was collected.`,
     `Final candidate receipt / immutable squash comparisons: ${JSON.stringify(r.evidence.squashComparedToRecordedReceipt)}. Differences require contextual review; unknown is not equivalent.`,

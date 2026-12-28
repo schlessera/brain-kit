@@ -958,3 +958,54 @@ test("two valid escape ledgers preserve contradictory evidence for the same atte
   ]);
   expect(evidenceMarkdown(report)).toContain("unknown (conflicting audits)");
 });
+
+test("weekly reports count published preemptions once in their window, never as interval ends", async () => {
+  const { publishEvents } = await import("../ci-event-publish");
+  const { throughputMarkdown } = await import("../ci-throughput");
+  const at = "2026-07-12T10:00:00Z";
+  const preemption = {
+    ...wait("preempted-1", "preempted", at),
+    reason: "other",
+    orchestrator: "fleet-1",
+  };
+  const ended = { ...preemption, at: UNTIL, id: "after" };
+  const { clone, root } = await archived(world({ events: [ended] }));
+  const options = { cadence: "weekly" as const, until: UNTIL, now: NOW, epochSource: history(PRS) };
+  const read = () => archiveInputs("origin", repository, archiveSince(UNTIL), UNTIL, clone);
+  const empty = evidenceReport(await read(), options);
+  expect(empty.localContention).toBeNull();
+  const dir = join(root, "events");
+  mkdirSync(dir);
+  await Bun.write(join(dir, "event-preempted-1.json"), JSON.stringify(preemption));
+  const publish = () => publishEvents({ root: clone, repository, dir });
+  expect((await publish()).added).toBe(1);
+  expect((await publish()).added).toBe(0);
+  const data = await read();
+  const observed = evidenceReport(data, options);
+  expect(observed.localContention).toMatchObject({
+    events: 1,
+    preemptions: 1,
+    unmatchedEvents: 0,
+    completedWorkIntervals: 0,
+    waits: {},
+  });
+  expect(observed.detail!.throughput.parallelism.preemptions).toBe(1);
+  expect(observed.detail!.throughput.parallelism.recordedWorkers).toBeNull();
+  expect(evidenceMarkdown(observed)).toContain("Published preemptions 1");
+  expect(throughputMarkdown(observed.detail!.throughput)).toContain("Published preemptions 1");
+  const start = wait("work", "work-started", "2026-07-12T09:00:00Z");
+  const priorWait = wait("before", "wait-started", "2026-07-01T10:00:00Z");
+  const mixed = report("weekly", UNTIL, {
+    events: [preemption, preemption, start, ended, priorWait],
+  });
+  expect(mixed.localContention).toMatchObject({
+    events: 2,
+    preemptions: 1,
+    completedWorkIntervals: 0,
+    unmatchedEvents: 1,
+  });
+  const absent = report("weekly", UNTIL, { events: [start, ended] });
+  expect(absent.localContention!.preemptions).toBeNull();
+  expect(absent.detail!.throughput.parallelism.preemptions).toBeNull();
+  expect(evidenceMarkdown(absent)).toContain("Published preemptions unknown");
+});
