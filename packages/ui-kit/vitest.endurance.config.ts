@@ -13,6 +13,7 @@ import {
   browserIsolationSnapshot,
   browserIsolationCheckViewport,
   browserIsolationRestoreMotion,
+  parkPointer,
 } from "./tests/visual/browser-isolation-command.ts";
 import { chromiumTextArgs } from "./tests/visual/chromium-text-args.ts";
 import { createViteBaseConfig } from "./vite.config.ts";
@@ -41,6 +42,7 @@ const enduranceProject = mergeConfig(createViteBaseConfig(), {
         browserIsolationSnapshot,
         browserIsolationCheckViewport,
         browserIsolationRestoreMotion,
+        parkPointer,
       },
       provider: playwright({
         launchOptions: {
