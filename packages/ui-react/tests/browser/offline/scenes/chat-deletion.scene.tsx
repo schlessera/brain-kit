@@ -199,8 +199,23 @@ defineScene({
   },
   holdPost() {
     held = Promise.withResolvers<Response>();
+    // The refusal must arrive before the POST deadline, even when loading
+    // a second page takes longer than ten seconds. Freeze only that clock.
+    // The separate request and body tests drive it through 9,999 and 10,000 ms.
+    const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, "timeout")!;
+    const timeout = AbortSignal.timeout;
+    const restore = () => Object.defineProperty(AbortSignal, "timeout", descriptor);
+    window.addEventListener("pagehide", restore, { once: true });
+    AbortSignal.timeout = (ms) => {
+      if (!deletions.getState().operations.length) return timeout(ms);
+      restore();
+      window.removeEventListener("pagehide", restore);
+      if (ms !== 10_000) throw new Error("Unexpected POST deadline");
+      return new AbortController().signal;
+    };
   },
   refusePost() {
+    if (!deletions.getState().operations[0]?.asking) throw new Error("POST no longer pending");
     localStorage.setItem("oar-busy", "1");
     held!.resolve(
       Response.json({ error: "CHAT_DELETION_REFUSED", reason: "busy" }, { status: 409 }),
