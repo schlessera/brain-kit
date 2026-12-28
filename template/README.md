@@ -74,6 +74,34 @@ one below it:
 Tier 0 means the CLI is useful the moment you clone. Add a `GEMINI_API_KEY` when
 you want the "search by meaning" experience — see [`.env.example`](.env.example).
 
+## Optional Google policy
+
+Google starts off. To prepare for Gmail, put this frontmatter in a new
+`context/policies/governance.md`. If you already have a policy, add only the
+`google` block alongside its other top-level keys.
+
+```yaml
+---
+schema_version: 1
+google:
+  enabled: false
+  account: odysseus@example.com
+  services: [gmail]
+  standalone:
+    reversible: deny
+  gmail:
+    send_to: []
+    hidden_labels: []
+  calendar:
+    invite: []
+---
+```
+
+Follow the [Workspace MCP setup and security guide](https://github.com/schlessera/brain-kit/blob/main/docs/hosting/google.md)
+before opting in. Replace the example address with the account you connect,
+review the access rules, then set `enabled: true` and run
+`brain policy check --json`. Keep OAuth credentials outside this repository.
+
 ## Measuring search
 
 `bun run eval` scores a set of your own questions against your brain: for each
