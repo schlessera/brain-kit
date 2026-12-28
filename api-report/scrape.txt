@@ -133,6 +133,7 @@ signatures (every public export and the types it is made of)
     export interface FetchOptions {
         proxy?: string;
         timeoutMs?: number;
+        followRedirects?: boolean;
         retries?: number;
         retryDelayMs?: number;
         headers?: Record<string, string>;

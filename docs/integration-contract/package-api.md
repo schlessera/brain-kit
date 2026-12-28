@@ -2614,6 +2614,11 @@ Module configuration reads use this view while content reads use the data
 root. Jobs scoring reads both `settings/jobs.json` and relative criteria
 Markdown from this frozen view. This addition ships in a minor.
 
+Module commands can call the optional `CommandContext.geoConfig()` to
+resolve the canonical `GeoConfig` on demand. Core supplies this method and
+applies the same defaults and cache path checks as `brain geo`. An unconfigured
+brain has no enabled geocoder.
+
 <a id="module-state-area"></a>
 
 **Additive module state area (0.45.0, #3380).** `CommandContext` gains an
@@ -3286,6 +3291,10 @@ into the cache they construct. Every HTTP redirect to a URL with embedded
 credentials is now refused. All of this is additive and ships in a minor.
 Browser navigation had no address policy until
 [#5252](#browser-session-address-policy-5252).
+
+`FetchOptions.followRedirects` defaults to true. With false, `ScrapeClient.get`
+returns the redirect response without contacting its target. The text, page
+and JSON helpers report that response as a non-success status.
 
 The rules from `await cache.forUrl(url)` expose
 `contentSignals?.(url, userAgent)`. The method is optional on `RobotsRules`

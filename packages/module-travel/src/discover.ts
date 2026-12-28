@@ -1,0 +1,281 @@
+import type { CommandContext } from "@schlessera/brain";
+import { GeoClient, type GeocodeCandidate } from "@schlessera/brain-geo/server";
+import { RobotsCache, ScrapeClient } from "@schlessera/brain-scrape";
+import { attribution, guideCentre, regionPage, routeFacts } from "./discovery/outdooractive.js";
+import { indexUrl, regionsFor, UnavailablePage } from "./discovery/sitemaps.js";
+
+const activities = new Map([
+  ["hiking", 5130],
+  ["cycling", 5090],
+  ["walking", 5160],
+  ["mtb", 5101],
+  ["trail-running", 5171],
+  ["via-ferrata", 5190],
+]);
+const MAX_FETCHES = 30,
+  MAX_RESULTS = 20,
+  MAX_SUBREGIONS = 3;
+type Candidate = NonNullable<ReturnType<typeof routeFacts>>;
+type Bounds = NonNullable<GeocodeCandidate["bounds"]>;
+
+function options(args: string[]) {
+  const flags = new Map<string, string>();
+  let place = "";
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--json" || arg === "--human") continue;
+    if (!arg.startsWith("-") && !place) {
+      place = arg.trim();
+      continue;
+    }
+    if (
+      ![
+        "--activity",
+        "--min-km",
+        "--max-km",
+        "--max-ascent-m",
+        "--max-duration-min",
+        "--difficulty",
+        "--shape",
+        "--region-id",
+      ].includes(arg)
+    )
+      throw new Error("Unknown discovery argument: " + arg);
+    const value = args[++i]?.trim();
+    if (!value || value.startsWith("--") || flags.has(arg))
+      throw new Error("Supply one value for " + arg);
+    flags.set(arg, value);
+  }
+  const category = activities.get(flags.get("--activity") ?? "");
+  if (!place || place.length > 500 || !category)
+    throw new Error(
+      "Usage: brain travel discover <place> --activity <" +
+        [...activities.keys()].join("|") +
+        "> [--json]",
+    );
+  const limit = (flag: string) => {
+    const value = flags.get(flag);
+    if (value === undefined) return undefined;
+    if (!/^\d+(?:\.\d+)?$/.test(value) || !Number.isFinite(Number(value)))
+      throw new Error(flag + " requires a nonnegative number.");
+    return Number(value);
+  };
+  const min = limit("--min-km"),
+    max = limit("--max-km"),
+    ascent = limit("--max-ascent-m"),
+    duration = limit("--max-duration-min");
+  if (min !== undefined && max !== undefined && min > max)
+    throw new Error("--min-km exceeds --max-km.");
+  const shape = flags.get("--shape"),
+    difficulty = flags.get("--difficulty")?.toLowerCase(),
+    id = flags.get("--region-id");
+  if (shape && !["loop", "one_way"].includes(shape))
+    throw new Error("--shape must be loop or one_way.");
+  if (id && !/^\d+$/.test(id))
+    throw new Error("--region-id requires the numeric ID from a matching region URL.");
+  return {
+    place,
+    category,
+    id,
+    matches: (route: Candidate) =>
+      (min === undefined || (route.distance_km !== null && route.distance_km >= min)) &&
+      (max === undefined || (route.distance_km !== null && route.distance_km <= max)) &&
+      (ascent === undefined || (route.ascent_m !== null && route.ascent_m <= ascent)) &&
+      (duration === undefined || (route.duration_min !== null && route.duration_min <= duration)) &&
+      (!shape || route.shape === shape) &&
+      (!difficulty || route.difficulty?.toLowerCase() === difficulty),
+  };
+}
+
+function normalized(name: string) {
+  return name
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/\p{M}/gu, "")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+function inside(p: { lat: number; lon: number }, [west, south, east, north]: Bounds) {
+  return p.lat >= south && p.lat <= north && p.lon >= west && p.lon <= east;
+}
+
+async function discover(query: ReturnType<typeof options>, ctx: CommandContext) {
+  const userAgent = "brain-scrape/travel (+https://github.com/schlessera/brain-kit)";
+  const robots = new RobotsCache({ addressPolicy: "public-only", userAgent, maxRedirects: 0 });
+  const client = new ScrapeClient({
+    addressPolicy: "public-only",
+    robots,
+    userAgent,
+    defaultDelayMs: 2000,
+  });
+  // Include robots.txt in host pacing even though it costs no discovery slot.
+  await client.rateLimiter.acquire(new URL(indexUrl).hostname);
+  const rules = await robots.forUrl(indexUrl);
+  const check = (url: string) => {
+    if (!rules.loaded || !rules.contentSignals)
+      throw new Error("Outdooractive robots.txt could not be verified.");
+    if (!rules.isAllowed(url, userAgent))
+      throw new Error("Outdooractive robots.txt disallows this discovery request.");
+    const signals = rules.contentSignals(url, userAgent);
+    if (signals["ai-input"] === "no" || signals.search === "no")
+      throw new Error("Outdooractive Content-Signal refuses discovery.");
+  };
+  check(indexUrl);
+  const counts = { fetches: 0, routes: 0, results: 0, subregions: 0 };
+  const candidates: Candidate[] = [];
+  const regions: { name: string; url: string }[] = [];
+  let partial = false;
+  const capped = Symbol("fetch budget");
+  const get = async (url: string) => {
+    if (counts.fetches >= MAX_FETCHES) throw capped;
+    check(url);
+    counts.fetches++;
+    // One slot is exactly one GET. Do not follow a link to a different
+    // policy or expose a failed page's contents in an error message.
+    try {
+      return await client.getText(url, {
+        retries: 0,
+        followRedirects: false,
+        maxBytes: 16 * 1024 * 1024,
+      });
+    } catch (error) {
+      const status = (error as Error).message.match(/^HTTP (\d+)/)?.[1];
+      const message =
+        "Outdooractive request failed" + (status ? " (HTTP " + status + ")" : "") + ".";
+      if (
+        status === "404" ||
+        status?.startsWith("5") ||
+        (error instanceof Error &&
+          (["TimeoutError", "AbortError"].includes(error.name) ||
+            error.message.startsWith("response body not read within")))
+      )
+        throw new UnavailablePage(message);
+      throw new Error(message);
+    }
+  };
+  const finish = () => {
+    counts.results = candidates.length;
+    partial ||= counts.fetches >= MAX_FETCHES || counts.results >= MAX_RESULTS;
+    const status =
+      regions.length > 1 ? "ambiguous" : partial ? "partial" : counts.results ? "ok" : "empty";
+    return { status, partial, attribution, regions, counts, candidates };
+  };
+  try {
+    const catalogue = await regionsFor(ctx.root, query.category, get, check);
+    partial = catalogue.partial;
+    if (counts.fetches >= MAX_FETCHES) return finish();
+    const geocoded = await new GeoClient(ctx.geoConfig?.()).geocode(query.place);
+    if (geocoded.source?.requestSent) counts.fetches++;
+    if (geocoded.status === "error")
+      throw new Error("Geocoding failed: " + geocoded.error?.message);
+    if (geocoded.status === "no_match") return finish();
+    partial ||= geocoded.status === "partial";
+    const places = geocoded.value ?? [];
+    const wanted = normalized(query.place);
+    let selected: ReturnType<typeof regionPage> | undefined;
+    let bounds: Bounds[] = [];
+    const seen = new Set<string>();
+    for (const entry of catalogue.regions) {
+      if (seen.has(entry.url) || (query.id && !entry.url.endsWith("/" + query.id + "/"))) continue;
+      const names = entry.names.map(normalized);
+      const matching = places.filter((p) =>
+        names.includes(normalized(p.displayName.split(",")[0]!)),
+      );
+      const direct = names.includes(wanted);
+      if (!direct && !matching.length) continue;
+      seen.add(entry.url);
+      let candidateBounds = (matching.length ? matching : places).flatMap((p) =>
+        p.bounds ? [p.bounds] : [],
+      );
+      let page: ReturnType<typeof regionPage> | undefined;
+      if (candidateBounds.length) {
+        page = regionPage(await get(entry.url), entry.url);
+        const centre = page.guide && guideCentre(await get(page.guide));
+        if (!centre)
+          throw new Error(
+            "Cannot verify the Outdooractive region centre against the geocoded place.",
+          );
+        candidateBounds = candidateBounds.filter((b) => inside(centre, b));
+        if (!candidateBounds.length) continue;
+      }
+      bounds = candidateBounds;
+      selected = page;
+      regions.push({ name: entry.names[0]!, url: entry.url });
+      if (regions.length === MAX_RESULTS) {
+        partial = true;
+        return finish();
+      }
+    }
+    if (regions.length !== 1) return finish();
+    const url = regions[0]!.url;
+    const area = selected ?? regionPage(await get(url), url);
+    const visited = new Set<string>();
+    async function collect(page: ReturnType<typeof regionPage>) {
+      for (const link of page.routes) {
+        if (visited.has(link)) continue;
+        visited.add(link);
+        let html: string;
+        try {
+          html = await get(link);
+        } catch (error) {
+          if (!(error instanceof UnavailablePage)) throw error;
+          partial = true;
+          continue;
+        }
+        counts.routes++;
+        const route = routeFacts(html, link);
+        if (!route) {
+          partial = true;
+          continue;
+        }
+        if (bounds.length && route.start && !bounds.some((box) => inside(route.start!, box)))
+          continue;
+        if (query.matches(route)) candidates.push(route);
+        if (candidates.length >= MAX_RESULTS) break;
+      }
+    }
+    await collect(area);
+    for (const sub of area.subregions) {
+      if (candidates.length >= MAX_RESULTS) break;
+      if (counts.subregions === MAX_SUBREGIONS) {
+        partial = true;
+        break;
+      }
+      const page = regionPage(await get(sub), sub);
+      counts.subregions++;
+      await collect(page);
+    }
+  } catch (error) {
+    if (error !== capped) throw error;
+    partial = true;
+  }
+  return finish();
+}
+
+export async function runDiscovery(args: string[], ctx: CommandContext): Promise<number> {
+  try {
+    const discovery = await discover(options(args), ctx);
+    if (ctx.json) console.log(JSON.stringify({ discovery }));
+    else {
+      console.log(
+        attribution + " — " + discovery.status + " (" + discovery.counts.results + " routes)",
+      );
+      for (const region of discovery.regions) console.log(region.name + " " + region.url);
+      for (const route of discovery.candidates) {
+        const facts = [
+          route.distance_km === null ? null : route.distance_km + " km",
+          route.ascent_m === null ? null : route.ascent_m + " m ascent",
+          route.duration_min === null ? null : route.duration_min + " min",
+          route.difficulty,
+          route.shape,
+        ].filter(Boolean);
+        console.log([route.name ?? "Unknown", ...facts, route.url].join(" · "));
+      }
+    }
+    return 0;
+  } catch (error) {
+    console.error("Route discovery failed: " + (error as Error).message);
+    return 1;
+  }
+}

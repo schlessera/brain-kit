@@ -601,6 +601,20 @@ describe("retries are paced", () => {
 });
 
 describe("redirects", () => {
+  test("followRedirects false returns the first response without touching the target", async () => {
+    const source = "https://ithaca.example/harbour";
+    const calls = routeFetch((url) =>
+      url === source ? redirect("/palace") : new Response("arrived"),
+    );
+    const client = new ScrapeClient({ robots: robotsFor("User-agent: *\nAllow: /") });
+    const response = await client.get(source, { followRedirects: false });
+    expect(response.status).toBe(301);
+    expect(response.headers.get("location")).toBe("/palace");
+    expect(await response.text()).toBe("moved");
+    expect(calls.map((c) => c.url)).toEqual([source]);
+    expect(await client.getText(source)).toBe("arrived");
+  });
+
   test("a redirect to a disallowed path throws before the target is requested", async () => {
     const calls = routeFetch((url) =>
       url.endsWith("/jobs") ? redirect("https://example.com/private") : new Response("secret"),

@@ -74,6 +74,8 @@ export interface FetchOptions {
    * `Response` before the body is read, and that body has no deadline.
    */
   timeoutMs?: number;
+  /** Set false to return the first redirect response without contacting its target. */
+  followRedirects?: boolean;
   retries?: number;
   retryDelayMs?: number;
   headers?: Record<string, string>;
@@ -439,7 +441,7 @@ export class ScrapeClient {
       const location = REDIRECT_STATUSES.has(response.status)
         ? response.headers.get("location")
         : null;
-      if (!location) return servedFrom(response, current);
+      if (!location || opts.followRedirects === false) return servedFrom(response, current);
 
       await response.body?.cancel().catch(() => {});
       if (hops === MAX_REDIRECTS) {

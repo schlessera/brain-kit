@@ -364,6 +364,45 @@ choosing rules, which it adds only with the user's agreement; `places` records
 visited places; `plan-travel` records a completed journey's visit. All three
 leave photo, route and registry work to these commands.
 
+## Route discovery
+
+For a private trip, request public Outdooractive facts and links. For example,
+to plan a walk on Ithaca on 2026-07-12, Penelope can run
+
+```sh
+brain travel discover Ithaca --activity hiking --max-km 8 --max-ascent-m 250 --json
+```
+
+Choose `hiking`, `walking`, `cycling`, `mtb`, `trail-running` or `via-ferrata`.
+Optional inclusive decimal limits are `--min-km`, `--max-km`, `--max-ascent-m`
+and `--max-duration-min`. Use `--difficulty` for an exact case-insensitive
+level and `--shape loop` or `--shape one_way` for an explicitly marked shape.
+A missing fact is null and cannot satisfy its filter. No round-trip flag
+means unknown. Region names come from the source URL slugs.
+
+With configured geocoding the place goes to the same service as `brain geo
+geocode`. Its candidate names and bounds narrow the activity's geography
+sitemaps by travel-guide centre and exclude starts outside the matched bounds.
+Without geocoding, the place must match a region name in one of the sitemap's
+languages. On `ambiguous`, ask which region and repeat with the numeric ID
+at the end of its URL as `--region-id`. An unmatched place or filter produces
+`empty` when coverage is complete.
+
+`counts.fetches` includes geocoder requests and sitemap misses, excluding
+robots.txt and cache hits. `routes` counts unique route pages examined,
+`results` counts matches and `subregions` counts additional region pages.
+The command stops at 30 fetches or 20 results. It follows at most three
+subregions after filtering the main page. `partial` signals a cap or incomplete
+source data. An ambiguous run reports `status: "ambiguous"` even when capped.
+See the [JSON contract](../../docs/integration-contract/cli.md).
+
+Only geography sitemap URLs, region page URLs and names are cached for seven
+days under `~/.cache/brain-kit/travel`, outside the brain. Each sitemap expires
+independently. A timeout on one leaves partial coverage and the next run
+can retry that page while reusing the others. Keep candidates in
+the conversation. Save only the chosen facts, link and Outdooractive credit.
+For geometry, export the chosen GPX yourself and use the local file below.
+
 ## Route import
 
 ```sh
