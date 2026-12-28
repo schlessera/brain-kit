@@ -60,6 +60,7 @@ import { ApifyActivity } from "./apify-activity.js";
 import { LiveRow, RunRow } from "./activity-run-list.js";
 import { RunDetail, RunTraceSteps } from "./activity-run-detail.js";
 import { IntentCard, intentWhen } from "./activity-views.js";
+import { MissedRunPane, missedJob, newestCronRun, type MissedLookup } from "./missed-run.js";
 import { focusAfterDecision, isEditableTarget, singleKey } from "../../lib/single-key.js";
 import { useFinePointer } from "../../hooks/use-fine-pointer.js";
 import { PushToggle } from "./push-toggle.js";
@@ -122,6 +123,8 @@ export function ActivityPage() {
   const [rollups, setRollups] = useState<ActivityRollups | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [detailRunId, setDetailRunId] = useState<string | null>(null);
+  /** Shown in the detail in place of a run, never together with `detailRunId`. */
+  const [missed, setMissed] = useState<MissedLookup | null>(null);
   const [pricingStale, setPricingStale] = useState(false);
   /** `/api/status`'s software identity for bug reports; null until loaded or when refused. */
   const [software, setSoftware] = useState<SystemStatus["software"] | null>(null);
@@ -413,6 +416,7 @@ export function ActivityPage() {
     seenLive.current.clear();
     promoted.current.clear();
     setDetailRunId(null);
+    setMissed(null);
   }, [root]);
 
   // Reconnects heal the REST snapshot and establish a new subscription.
@@ -429,6 +433,15 @@ export function ActivityPage() {
     };
   }, [supported, connectionEpoch, root, refresh]);
 
+  // The one place a run id reaches the detail, from a link or a tap alike.
+  // `missed:<job>` names a job, not a run: it starts the search for the job's
+  // latest run and is never loaded as a run itself (#6408).
+  const selectDetail = useCallback((runId: string | null) => {
+    const job = runId === null ? null : missedJob(runId);
+    setDetailRunId(job === null ? runId : null);
+    setMissed(job === null ? null : { job, step: "loading" });
+  }, []);
+
   // Deep-link consumer: `#/activity/<runId>` (the push notification landing
   // spot — the shell routes it here but leaves the hash intact) opens that
   // run's detail. Opening/closing detail writes the hash back via
@@ -436,21 +449,27 @@ export function ActivityPage() {
   useEffect(() => {
     const applyHash = () => {
       const match = /^#\/activity\/(.+)$/.exec(window.location.hash);
-      if (match) setDetailRunId(decodeURIComponent(match[1]!));
+      if (match) selectDetail(decodeURIComponent(match[1]!));
+      // The address no longer names the missed job, so a late answer to its
+      // search must not take the page back to it.
+      else setMissed(null);
     };
     applyHash();
     window.addEventListener("hashchange", applyHash);
     return () => window.removeEventListener("hashchange", applyHash);
-  }, []);
+  }, [selectDetail]);
 
-  const showDetail = useCallback((runId: string | null) => {
-    setDetailRunId(runId);
-    const target = runId ? `#/activity/${encodeURIComponent(runId)}` : "#/activity";
-    if (window.location.hash !== target) {
-      // window-qualified: `history` is the run list in this scope.
-      window.history.replaceState(null, "", target);
-    }
-  }, []);
+  const showDetail = useCallback(
+    (runId: string | null) => {
+      selectDetail(runId);
+      const target = runId ? `#/activity/${encodeURIComponent(runId)}` : "#/activity";
+      if (window.location.hash !== target) {
+        // window-qualified: `history` is the run list in this scope.
+        window.history.replaceState(null, "", target);
+      }
+    },
+    [selectDetail],
+  );
 
   // Live open roots from the stream override/extend the REST snapshot.
   const liveRoots = useMemo(() => {
@@ -527,13 +546,47 @@ export function ActivityPage() {
     [setActiveSession, setActiveView, showDetail],
   );
 
+  // A missed job opens its newest loaded run, once the list has settled either
+  // way; the host is asked, once, only when none is loaded: the list holds the
+  // newest 100 runs of every kind, and a missed job's last one can be older.
+  const listSettled = runs !== null || error !== null;
+  const loadedRun =
+    missed?.step === "loading" && listSettled
+      ? newestCronRun(missed.job, [...liveRoots, ...restLive, ...history])
+      : undefined;
+  useEffect(() => {
+    if (missed?.step !== "loading" || !listSettled) return;
+    if (loadedRun) openRun(loadedRun);
+    else setMissed({ job: missed.job, step: "asking" });
+  }, [missed, listSettled, loadedRun, openRun]);
+  useEffect(() => {
+    if (missed?.step !== "asking") return;
+    const { job } = missed;
+    let active = true;
+    api.activityRuns({ job, origin: "cron", limit: 1 }).then(
+      (found) => {
+        if (!active) return;
+        const run = newestCronRun(job, found.live) ?? newestCronRun(job, found.history);
+        if (run) openRun(run);
+        else setMissed({ job, step: "none" });
+      },
+      () => {
+        if (active) setMissed({ job, step: "failed" });
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [missed, api, openRun]);
+
   const reportRunRow = useCallback((row: ActivityRunSummary) => {
     setReport({ runId: row.runId, run: row, from: "row" });
   }, []);
 
   /**
    * An inbox tap routes like any run row: chat for session runs, detail
-   * otherwise. A waiting question opens the chat that asked (#6495).
+   * otherwise. A waiting question opens the chat that asked (#6495), and a
+   * missed job, whose run id is its tag, its latest run (`selectDetail`).
    */
   function openIntent(intent: ActivityIntent) {
     if (intent.kind === "question" && intent.sessionId) {
@@ -823,7 +876,8 @@ export function ActivityPage() {
     event.preventDefault();
     cards[(here + (key === "j" ? 1 : -1) + cards.length) % cards.length]?.focus();
   }
-  const openDetail = detailRunId !== null || detailActionId !== null || queueReceiptId !== null;
+  const openDetail =
+    detailRunId !== null || missed !== null || detailActionId !== null || queueReceiptId !== null;
 
   // Pressing Actions while it is shown (D52 N3). Every column it draws goes
   // to its top: the list, the detail, and the evidence rail. Nothing closes.
@@ -1401,6 +1455,8 @@ export function ActivityPage() {
             embedded
             onReport={setReport}
           />
+        ) : missed ? (
+          <MissedRunPane lookup={missed} onBack={() => showDetail(null)} />
         ) : detailActionId && detailAction?.queue === "actions" && detailAction.hygiene ? (
           <div data-hygiene-detail="" className="overflow-y-auto p-4">
             <TextButton label="Back to Actions" onClick={closeAction} />

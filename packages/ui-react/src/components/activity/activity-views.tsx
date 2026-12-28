@@ -6,6 +6,7 @@ import {
   type ActivityIntent,
   type ActivitySpanOutcome,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { missedJob } from "./missed-run.js";
 
 /**
  * The Activity surface's rows, rendered from props (S7, the `activity`
@@ -118,20 +119,27 @@ const INTENT_LABEL: Record<ActivityIntent["kind"], string> = {
  * A thing that needs attention: failure, stuck, a question waiting for its
  * answer (#6495), or a completion to note. A failing scheduled job's card
  * also shows its latest error tail (#5699), which the push never carries.
+ * A missed job's item is a `failure` on the wire, but nothing ran and failed,
+ * so its tag gives it its own label, icon and dot, and no error (#6408).
  */
 export const IntentCard = memo(function IntentCard(p: IntentCardProps) {
   const kind = p.intent.kind;
-  const lastError = kind === "failure" ? p.intent.lastError : undefined;
+  const missed = missedJob(p.intent.tag) !== null;
+  const lastError = kind === "failure" && !missed ? p.intent.lastError : undefined;
   return (
     <ActionCard
       kind={kind === "failure" ? "dead-letter" : "fyi"}
-      icon={kind === "stuck" ? "deadline" : kind === "question" ? "ask" : undefined}
-      kindLabel={INTENT_LABEL[kind] ?? "Completed"}
+      icon={missed || kind === "stuck" ? "deadline" : kind === "question" ? "ask" : undefined}
+      kindLabel={missed ? "Missed" : (INTENT_LABEL[kind] ?? "Completed")}
       title={p.intent.title}
       body={p.intent.body || undefined}
       footMeta={p.when}
       footDot={
-        kind === "failure" ? "red" : kind === "stuck" || kind === "question" ? "amber" : "teal"
+        missed || kind === "stuck" || kind === "question"
+          ? "amber"
+          : kind === "failure"
+            ? "red"
+            : "teal"
       }
       footPulse={kind === "stuck"}
       chevron={false}
