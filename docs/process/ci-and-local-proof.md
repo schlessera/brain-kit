@@ -265,7 +265,8 @@ tests named `.offline.tsx`. Their harness lives in
 - `fake-microphone.ts` injects the 10-second WAV and can interrupt the
   microphone or hide the page.
 - `fault-network.ts` provides transport drops, auth expiry (`401` and `1008`
-  close) and a request/frame spy.
+  close), a request/frame spy and the browser's `navigator.onLine`, because the
+  pinned container's own value is false.
 - `indexeddb-faults.ts` simulates a full quota.
 - `scene.ts` reloads or terminates a whole page.
 
