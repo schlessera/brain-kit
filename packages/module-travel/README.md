@@ -384,16 +384,18 @@ With configured geocoding the place goes to the same service as `brain geo
 geocode`. Its candidate names and bounds narrow the activity's geography
 sitemaps by travel-guide centre and exclude starts outside the matched bounds.
 A geocoder match without bounds leaves coverage partial. Only matches with
-usable bounds can verify a region when geocoding is enabled. If the geocoder
-finds no such place but a region has that name, the region is left out and
-coverage is partial. Without geocoding, the place must match a region name in
-one of the sitemap's languages. Names are compared whole, ignoring case and accents. ä, ö and ü also match ae, oe and ue,
-and ß, ł and ø match ss, l and o. Regions under different spellings are separate
+usable bounds can verify a region when geocoding is enabled. When the typed
+place is the region's own name, every match is checked, including one the
+geocoder names in another language. Otherwise only matches with the region's
+name count. If the geocoder finds no such place but a region has that name, the
+region is left out and coverage is partial. Without geocoding, the place must
+match a region name in one of the sitemap's languages. Names are compared
+whole, ignoring case and accents. ä, ö and ü also match ae, oe and ue, and ß, ł
+and ø match ss, l and o. Regions under different spellings are separate
 matches. Plain ASCII input is taken as typed, so `Phaaken` does not match
-`phaeaken`. On
-`ambiguous`, ask which region and repeat with the numeric ID at the end of
-its URL as `--region-id`. An unmatched place or filter produces `empty` when
-coverage is complete.
+`phaeaken`. On `ambiguous`, ask which region and repeat with the numeric ID at
+the end of its URL as `--region-id`. An unmatched place or filter produces
+`empty` when coverage is complete.
 
 `counts.fetches` includes geocoder requests and sitemap misses, excluding
 robots.txt and cache hits. `routes` counts unique route pages examined,

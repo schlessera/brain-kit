@@ -1524,3 +1524,69 @@ test("a name that no longer resolves keeps earlier results, a private answer sto
   expect(none.code, none.stderr).toBe(0);
   expect(none.discovery).toMatchObject({ status: "partial", candidates: [] });
 });
+
+/** A geocoder answer: a name, and the southern edge of its box if it has one. */
+const placed = (name: string, south?: number) => ({
+  ...ithaca,
+  display_name: name + ", islands",
+  ...(south === undefined ? {} : { boundingbox: [String(south), String(south + 2), "-2", "2"] }),
+});
+
+test("a homonym elsewhere does not hide the region the geocoder names in another language", async () => {
+  const { run, replies } = setup(true);
+  // The second route starts outside the island's box, but inside the archipelago's.
+  replies[route(2)] = { body: page(2) };
+  // The third starts inside the homonym's box, which does not hold the centre.
+  replies[route(3)] = { body: page(41) };
+  replies[region]!.body += link(route(3));
+  const cases: [string, ReturnType<typeof placed>[], object, number[]?][] = [
+    ["island first", [placed("Ιθάκη", -1), placed("Ithaca", 40)], { status: "ok" }, [1]],
+    ["homonym first", [placed("Ithaca", 40), placed("Ιθάκη", -1)], { status: "ok" }, [1]],
+    // Both boxes hold the centre, so a start in either one is kept.
+    ["wider box", [placed("Ιόνια", 0), placed("Ithaca", -1)], { status: "ok" }, [1, 2]],
+    // Every box is elsewhere, so the region was checked and is another place.
+    ["all elsewhere", [placed("Ιθάκη", 60), placed("Ithaca", 40)], { status: "empty" }],
+    // The candidate without a box may be this region.
+    ["no box", [placed("Ιθάκη"), placed("Ithaca", 40)], { status: "partial" }],
+    ["homonym without a box", [placed("Ithaca"), placed("Ιθάκη", -1)], { status: "partial" }, [1]],
+    ["no boxes", [placed("Ithaca"), placed("Ιθάκη")], { status: "partial" }],
+  ];
+  // A fresh name per case avoids the geocoder's cache. All spell the same place.
+  const spellings = ["Ithaca", "ithaca", "ITHACA", "Ítháca", "Ithäca", "ìthaca", "íthaca"];
+  for (const [i, [label, answer, expected, kept]] of cases.entries()) {
+    const at = new URL(geocode);
+    at.searchParams.set("q", spellings[i]!);
+    replies[at.href] = { body: JSON.stringify(answer) };
+    for (const extra of [[], ["--region-id", "42"]]) {
+      const result = await run(spellings[i]!, ...extra);
+      expect(result.code, label + result.stderr).toBe(0);
+      expect(result.discovery, label).toMatchObject({
+        ...expected,
+        regions: kept ? [{ name: "ithaca", url: region }] : [],
+      });
+      expect(found(result.discovery), label).toEqual((kept ?? []).map(route));
+    }
+  }
+});
+
+test("a region named only like a homonym is not admitted from another candidate's box", async () => {
+  const at = new URL(geocode);
+  at.searchParams.set("q", "Home of Odysseus");
+  for (const answer of [
+    [placed("Ιθάκη", -1), placed("Ithaca", 40)],
+    [placed("Ithaca", 40), placed("Ιθάκη", -1)],
+    [placed("Ιθάκη"), placed("Ithaca", 40)],
+  ]) {
+    const { run, replies } = setup(true);
+    replies[at.href] = { body: JSON.stringify(answer) };
+    const result = await run("Home of Odysseus");
+    expect(result.code, result.stderr).toBe(0);
+    // The island may be this region, but no name says so.
+    expect(result.discovery).toMatchObject({ status: "partial", regions: [], candidates: [] });
+    expect(result.urls).not.toContain(route(1));
+  }
+  const { run, replies } = setup(true);
+  replies[at.href] = { body: JSON.stringify([placed("Ithaca", 40)]) };
+  const elsewhere = await run("Home of Odysseus");
+  expect(elsewhere.discovery).toMatchObject({ status: "empty", partial: false, regions: [] });
+});

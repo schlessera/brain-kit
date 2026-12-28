@@ -238,7 +238,10 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
         unchosen.add(id);
         continue;
       }
-      const corresponding = matching.length ? matching : places;
+      // The typed place names this region, so any candidate may be it, also
+      // one the geocoder names in another language. Otherwise only the
+      // candidates that carry the region's name can be.
+      const corresponding = direct ? places : matching;
       let candidateBounds = corresponding.flatMap((p) => (p.bounds ? [p.bounds] : []));
       // Name-only matching is a fallback for disabled geocoding. An enabled
       // service that found no place, or no box for one, cannot verify a
@@ -263,7 +266,11 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
           continue;
         }
         candidateBounds = candidateBounds.filter((b) => inside(centre, b));
-        if (!candidateBounds.length) continue;
+        if (!candidateBounds.length) {
+          // A candidate under another name may still be this region.
+          partial ||= places.some((p) => !p.bounds || inside(centre, p.bounds));
+          continue;
+        }
       }
       bounds = candidateBounds;
       selected = page;
