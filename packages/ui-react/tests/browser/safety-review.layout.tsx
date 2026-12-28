@@ -2757,12 +2757,14 @@ for (const width of [390, 1280]) {
     const state = safety.getState();
     const input = state.records.isle_0;
     if (input?.kind !== "occurrence") throw new Error("Missing marked input");
-    const identity = { ...state.projection!.session, historyGeneration: "2" };
-    expect(identity.historyGeneration).not.toBe(state.projection!.session.historyGeneration);
+    const projection = state.projection;
+    if (!projection?.session) throw new Error("Missing marked history");
+    const identity = { ...projection.session, historyGeneration: "2" };
+    expect(identity.historyGeneration).not.toBe(projection.session.historyGeneration);
     flushSync(() =>
       safety.setState({
         identity,
-        projection: { ...state.projection!, session: identity, unresolvedCount: 1 },
+        projection: { ...projection, session: identity, unresolvedCount: 1 },
         records: {
           isle_0: {
             ...input,
