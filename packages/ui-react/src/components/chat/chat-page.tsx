@@ -1897,11 +1897,12 @@ export function ChatPage() {
                   ) : (
                     // The top padding keeps the resting first message's text below the
                     // New chat target (54px down; a message pads its own 16px). From
-                    // 888px the 768px column is centred clear of the target's 60px, so
-                    // the padding goes. It scrolls away with the content either way.
+                    // 888px the column fits between the two 60px insets. Centre it
+                    // within the scroller but keep its left edge clear of Chat policy
+                    // even when a classic scrollbar takes space on the right.
                     <div
                       ref={scrollRef}
-                      className="h-full overflow-y-auto px-4 pt-10 md:px-6 @min-[888px]:pt-0"
+                      className="h-full overflow-y-auto px-4 pt-10 md:px-6 @min-[888px]:px-0 @min-[888px]:pt-0"
                     >
                       {/* Tagged so the client-environment probe reports the width text
                     actually renders into, not the whole window. */}
@@ -1913,7 +1914,7 @@ export function ChatPage() {
                         // discs' band, not under the chat policy disc at the top-left
                         // (D59). Only these: a margin on every control would move
                         // the destination press's scroll off the latest turn.
-                        className="mx-auto max-w-3xl [&_[data-transcript-trigger]]:scroll-mt-14"
+                        className="mx-auto max-w-3xl @min-[888px]:ml-[max(60px,(100%_-_var(--container-3xl))/2)] [&_[data-transcript-trigger]]:scroll-mt-14"
                       >
                         {dialogueNotice && (
                           <p role="status" className="py-3 text-sm">

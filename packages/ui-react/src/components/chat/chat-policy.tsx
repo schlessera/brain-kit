@@ -282,8 +282,16 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     [say],
   );
   const reportRule = useCallback(
-    (targetScope: string, key: string, value: SafetyReviewProgress | null) =>
-      reportForScope(targetScope, key, value ? { ...value, ids: [], host: null } : null),
+    (targetScope: string, key: string, value: SafetyReviewProgress | null) => {
+      // A repository rule includes an individual verdict. If that did not
+      // settle, keep it with its input even after a live verdict moves it.
+      const ids =
+        key.startsWith(REPOSITORY_RULE) &&
+        (value?.stage === "partial" || value?.stage === "unknown")
+          ? [key.slice(REPOSITORY_RULE.length)]
+          : [];
+      reportForScope(targetScope, key, value ? { ...value, ids, host: null } : null);
+    },
     [reportForScope],
   );
   const strict = profile?.chat.profile === "strict";
@@ -680,7 +688,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
 
   // A row whose accept has an unknown result says so, even once its inputs moved on.
   const unsettled = (g: PolicyGroup) =>
-    [...outcomeMap.values()].some(
+    [...outcomeMap.values()].find(
       (o) =>
         (o.stage === "unknown" || o.stage === "partial") &&
         g.inputs.some((i) => o.ids.includes(i.entry.occurrence.id)),
@@ -690,9 +698,10 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   const rowOf = (
     g: PolicyGroup,
   ): Pick<Parameters<typeof PolicyHostRow>[0], "state" | "meta" | "action"> => {
-    const meta = unsettled(g)
-      ? `${groupMeta(g, turnOf(g))} · result unknown`
-      : groupMeta(g, turnOf(g));
+    const result = unsettled(g);
+    const meta =
+      groupMeta(g, turnOf(g)) +
+      (result ? (result.stage === "partial" ? " · result incomplete" : " · result unknown") : "");
     const rule = ruleOf(g);
     const settledRow = g.counts.review === 0 && g.counts.arriving === 0;
     if (rule?.state === "unconfirmed")
@@ -1199,11 +1208,15 @@ function HostDetail(p: {
 
   // The review in flight or unsettled for these inputs: the group's, or one
   // input's. A committed one is done, so it never hides another in flight.
+  const inputKey = (id: string) => {
+    const ruleKey = REPOSITORY_RULE + id;
+    return p.outcomes.get(ruleKey)?.ids.includes(id) ? ruleKey : id;
+  };
   const named = (id: string) =>
-    [p.outcomes.get(group.key), p.outcomes.get(id)].find((o) => o && o.ids.includes(id));
+    [p.outcomes.get(group.key), p.outcomes.get(inputKey(id))].find((o) => o && o.ids.includes(id));
   const current = [
     p.outcomes.get(group.key),
-    ...inputs.map((i) => p.outcomes.get(i.entry.occurrence.id)),
+    ...inputs.map((i) => p.outcomes.get(inputKey(i.entry.occurrence.id))),
   ].find((o) => o && o.stage !== "committed");
   const busy = current?.stage === "pending";
   const unsettled =
@@ -1276,7 +1289,7 @@ function HostDetail(p: {
   });
   const refresh = () => {
     if (current) {
-      const key = p.outcomes.get(group.key) === current ? group.key : current.ids[0]!;
+      const key = p.outcomes.get(group.key) === current ? group.key : inputKey(current.ids[0]!);
       p.reportForScope(p.scope, key, null);
     }
     state.refresh();
@@ -1450,7 +1463,9 @@ function HostDetail(p: {
       shown === "accepting"
         ? "accepting"
         : shown === "unknown"
-          ? "result unknown"
+          ? o?.stage === "partial"
+            ? "result incomplete"
+            : "result unknown"
           : s === "arriving"
             ? "arriving"
             : s === "blocked"
@@ -1525,8 +1540,8 @@ function HostDetail(p: {
   ];
   const status = busy
     ? `Accepting ${current!.ids.length}`
-    : current?.stage === "unknown"
-      ? `${current.ids.length} unknown`
+    : current?.stage === "unknown" || current?.stage === "partial"
+      ? `${current.ids.length} ${current.stage === "partial" ? "incomplete" : "unknown"}`
       : counted.length
         ? counted.join(" · ")
         : "Cleared";

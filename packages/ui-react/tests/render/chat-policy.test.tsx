@@ -158,6 +158,7 @@ let requests: { path: string; body: unknown }[];
 /** Holds the prepare response until released; makes the commit fail in transit. */
 let holdPrepare: Promise<void> | undefined;
 let commitLost = false;
+let repositoryPartial = false;
 let holdCommit: Promise<void> | undefined;
 let newChats = 0;
 /** One host's retained "Save rule", as `/future/host/status` reads it (#5987). */
@@ -180,6 +181,7 @@ beforeEach(() => {
   requests = [];
   holdPrepare = undefined;
   commitLost = false;
+  repositoryPartial = false;
   holdCommit = undefined;
   newChats = 0;
   hostRuleStatus = null;
@@ -270,17 +272,19 @@ beforeEach(() => {
           rule: { ...ruleReceipt("prepared", "not_published", "unknown"), requestId: "req_repo" },
           currentProjection: null,
         });
-      if (path.endsWith("/safety/reviews/future/commit"))
+      if (path.endsWith("/safety/reviews/future/commit")) {
+        if (holdCommit) await holdCommit;
         return Response.json({
           version: 1,
           requestId: "req_repo",
           session,
           occurrenceId: "occ_read",
-          stage: "verdict_committed",
+          stage: repositoryPartial ? "partial" : "verdict_committed",
           rule: { ...ruleReceipt("committed", "proved", "present"), requestId: "req_repo" },
           verdict: null,
           currentProjection: projection(),
         });
+      }
       if (path.endsWith("/safety/reviews/future/host/status"))
         return Response.json(
           typeof hostRuleStatus === "function" ? hostRuleStatus(body.host) : hostRuleStatus,
@@ -3895,4 +3899,51 @@ test("an occurrence ID matching a prototype name has no inherited review", async
   p.press(p.action("Accept"));
   await flush();
   expect(requests[0]?.body).toMatchObject({ occurrenceId: "toString" });
+});
+
+test("a partial repository result follows its input to the cleared row after a live verdict", async () => {
+  repositoryRead(true);
+  repositoryPartial = true;
+  let release!: () => void;
+  holdCommit = new Promise((resolve) => {
+    release = resolve;
+  });
+  const p = mount();
+  p.open();
+  p.openRow("Workspace read");
+  p.press(p.action("Always allow…"));
+  await flush();
+  await flush();
+  p.press(save(p));
+  await flush();
+  expect(requests.at(-1)?.path).toEndWith("/future/commit");
+  const { records } = root.stores.safety.getState();
+  act(() =>
+    root.stores.safety.setState({
+      records: { ...records, decision: verdict("occ_read", "req_other") },
+      projection: projection({ unresolvedCount: 0, earliestUnresolvedId: null }),
+      revision: "9",
+    }),
+  );
+  release();
+  await flush();
+  await flush();
+  expect(p.q("[data-policy-rule-unconfirmed]")?.textContent).toContain(
+    "did not complete its verdict",
+  );
+  p.back();
+  p.back();
+  const row = p.row("Workspace read")!;
+  expect(row.dataset.policyRow).toBe("cleared");
+  expect(row.textContent, "PARTIAL_ON_CLEARED_ROW").toContain("result incomplete");
+  p.openRow("Workspace read");
+  expect(p.detail()?.textContent).toContain("did not complete its verdict");
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+  const tick = root.stores.safety.getState().refreshTick;
+  p.press(p.action("Refresh"));
+  expect(root.stores.safety.getState().refreshTick).toBe(tick + 1);
+  expect(p.action("Refresh")).toBeNull();
+  p.back();
+  expect(p.row("Workspace read")!.textContent).not.toContain("result incomplete");
+  expect(requests.filter(({ path }) => path.endsWith("/future/commit"))).toHaveLength(1);
 });
