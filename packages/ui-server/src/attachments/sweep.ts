@@ -6,12 +6,13 @@ import {
   describeOrphan,
   listAttachmentDirs,
   photoSetFiles,
+  pruneSheets,
   removePartial,
   separateStray,
   unlinkAttachment,
-  unlinkPhoto,
+  unlinkInSet,
 } from "./files.js";
-import { photoNumber } from "./photo-sets.js";
+import { photoNumber, sheetNumber } from "./photo-sets.js";
 import type { NewAttachment } from "./store.js";
 
 /** How often the sweep runs while the server is up (§6.7). */
@@ -57,7 +58,12 @@ export async function sweepAttachments(
 
 type ReconcileStore = Pick<
   AwaitableDraftStore,
-  "attachmentInventory" | "markMissing" | "adoptOrphan" | "discardReservations" | "photos"
+  | "attachmentInventory"
+  | "markMissing"
+  | "adoptOrphan"
+  | "discardReservations"
+  | "photos"
+  | "sheets"
 >;
 
 /**
@@ -69,6 +75,8 @@ type ReconcileStore = Pick<
  * A photo set (#6581) has a directory only while it holds photos. A file in
  * it that no photo accounts for leaves the set for a directory of its own and
  * is adopted; one whose photo was deleted is what that deletion left behind.
+ * A contact sheet without a record is a leftover too (#6584): it holds nothing
+ * the photos don't, so it is removed.
  */
 export async function reconcileAttachments(
   brainRoot: string,
@@ -101,8 +109,9 @@ export async function reconcileAttachments(
     adopted.push(orphan.fileId);
   };
   for (const id of published) {
-    if (!inventory.has(id)) await adopt(id, await describeOrphan(brainRoot, id).catch(() => null));
-    else if (isSet(id) && inventory.get(id)!.state === "stored")
+    const orphan = inventory.has(id) ? null : await describeOrphan(brainRoot, id).catch(() => null);
+    if (!inventory.has(id)) await adopt(id, orphan);
+    if (orphan ? orphan.foundPhotos : isSet(id) && inventory.get(id)!.state === "stored")
       await reconcilePhotoSet(id).catch((error) =>
         log?.emit({
           severityText: "WARN",
@@ -119,9 +128,11 @@ export async function reconcileAttachments(
   async function reconcilePhotoSet(id: string): Promise<void> {
     const recorded = new Map(store.photos(id).map((photo) => [photo.number, photo]));
     const root = await attachmentRoot(brainRoot);
+    await pruneSheets(root, id, store.sheets(id));
     for (const name of await photoSetFiles(root, id)) {
+      if (sheetNumber(name) !== null) continue;
       const photo = recorded.get(photoNumber(name) ?? 0);
-      if (photo?.deleted) await unlinkPhoto(root, id, photo.number);
+      if (photo?.deleted) await unlinkInSet(root, id, name);
       else if (!photo) await adopt(id, await separateStray(brainRoot, id, name).catch(() => null));
     }
   }

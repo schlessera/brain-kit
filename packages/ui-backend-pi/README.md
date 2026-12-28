@@ -273,7 +273,7 @@ output reads `(no output)`; a nonzero exit retains its trailing `[exit N]` marke
 
 | Tool | Risk | Gate | Containment |
 |---|---|---|---|
-| `read_file` | read | auto-allow | `safeResolve` inside repo |
+| `read_file` | read | auto-allow | `safeResolve` inside repo; a JPEG, PNG, GIF or WebP file reaches the model as an image of at most 2,000 px a side |
 | `grep` | read | auto-allow | search path `safeResolve`d; `cwd` = repo |
 | `brain_search` | read | auto-allow | in-process `hybridSearch` (read-only db) |
 | `brain_context` | read | auto-allow | in-process retrieval block (read-only db) |

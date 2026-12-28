@@ -13,7 +13,6 @@ import { useConnectionStore } from "../../stores/connection-store.js";
 import { useHandoffStore } from "../../stores/handoff-store.js";
 import { useProviderStore } from "../../stores/provider-store.js";
 import { failedAsk, mintHandoffId, retryOnProfiles } from "../../lib/handoff.js";
-import { ownImageCount } from "../../lib/photo-set.js";
 import {
   failurePresentation,
   redactProviderMessage,
@@ -153,7 +152,9 @@ export function TurnErrorView({
                 : (message.retryText ?? asked.ask.content).length,
             }
           : {}),
-        ...(ownImageCount(asked.ask) > 0 ? { attachmentCount: ownImageCount(asked.ask) } : {}),
+        ...(asked.ask.attachmentCount || asked.ask.attachments?.length
+          ? { attachmentCount: asked.ask.attachmentCount ?? asked.ask.attachments?.length }
+          : {}),
         ...(message.retrySentAt !== undefined ? { sentAt: message.retrySentAt } : {}),
       },
     });

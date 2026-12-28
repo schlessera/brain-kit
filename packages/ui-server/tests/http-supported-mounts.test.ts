@@ -585,6 +585,12 @@ const checks: Record<string, Check> = {
   "DELETE /api/attachments/:setId/photos/:number": unknownPhotoSet("/photos/1", {
     method: "DELETE",
   }),
+  "GET /api/attachments/:setId/sheets/:number": unknownPhotoSet("/sheets/1"),
+  "PUT /api/attachments/:setId/sheets/:number": unknownPhotoSet("/sheets/1?photos=1", {
+    method: "PUT",
+    headers: { "content-length": "28" },
+    body: "Odysseus reaches the harbor.",
+  }),
   "POST /api/attachments/:setId/finish": unknownPhotoSet("/finish", { method: "POST" }),
   "POST /api/attachments/:setId/reopen": unknownPhotoSet("/reopen", { method: "POST" }),
   "POST /api/drafts/:draftId/bind": {

@@ -413,6 +413,14 @@ export const mountLifetimes: Record<string, { shared: boolean; effects: string }
     shared: false,
     effects: "Photo deletion on the write channel, refused for an unknown set; fresh database.",
   },
+  "GET /api/attachments/:setId/sheets/:number": {
+    shared: true,
+    effects: "Unknown photo set read only; no file read.",
+  },
+  "PUT /api/attachments/:setId/sheets/:number": {
+    shared: false,
+    effects: "Refused for an unknown set before any file is written; fresh database.",
+  },
   "POST /api/attachments/:setId/finish": {
     shared: false,
     effects: "Photo-set state change, refused for an unknown set; fresh database.",

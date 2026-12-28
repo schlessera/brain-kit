@@ -215,6 +215,14 @@ export const ALLOWLIST: AllowlistEntry[] = [
   // Only tests (or evals) import these (`kind: "test-only"`). Entries are
   // grouped by owner, so each owning issue deletes one contiguous block.
 
+  // Photo capture (#6585): the composer loads it once a set can be taken.
+  {
+    file: "packages/ui-react/src/lib/photo-sheets.ts",
+    name: "finishPhotoSet",
+    kind: "test-only",
+    reason: "nothing on screen finishes a photo set before the capture flow of #6585",
+  },
+
   // Deliberate test seams and requalification inputs: no owner.
   {
     file: "packages/ui-react/src/lib/lazy-chunk.ts",

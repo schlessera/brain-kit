@@ -53,7 +53,7 @@ import {
 import type { BackendBridge, ServerMessage } from "@schlessera/brain-ui-sdk/server";
 import { isBrowseablePath, safeResolve } from "../files/walker.js";
 import { resolveCarriedAttachments, restoreCarriedReferences } from "../attachments/carry.js";
-import type { MessageAttachment } from "../attachments/context.js";
+import { withFrames, type MessageAttachment } from "../attachments/context.js";
 import { envelopeBytes } from "../attachments/photo-sets.js";
 import { createTurnRecorder, type TurnRecorder } from "../activity/recorder.js";
 import { GOOGLE_CHAT_RUN_ERROR_REASON } from "../activity/google-spans.js";
@@ -446,15 +446,8 @@ export async function startHandoff(
     }
     // A retained request's image originals went with their frames: they keep doing so (#5692), and only the rest
     // travel frameless as carried originals do.
-    const framed = new Set(
-      (retained?.request.attachments ?? []).flatMap((image) =>
-        image.fileId ? [image.fileId] : [],
-      ),
-    );
-    if (framed.size)
-      attachmentFiles = attachmentFiles.map((file) =>
-        framed.has(file.fileId) ? { ...file, inline: true } : file,
-      );
+    const frames = retained?.request.attachments ?? [];
+    if (frames.length) attachmentFiles = attachmentFiles.map((file) => withFrames(file, frames));
     // Image frames go only to a backend that takes them: it would drop them after the request was consumed.
     if (retained?.request.attachments?.length && !backend.capabilities.attachments)
       return refuse(
@@ -466,13 +459,13 @@ export async function startHandoff(
     // One message envelope, as a composer message has (#5692): the checked originals, the retained request's own,
     // its track files and its frames that no original charges.
     if (retained) {
-      const frames = (retained.request.attachments ?? []).filter((image) => !image.fileId);
+      const uncharged = frames.filter((image) => !image.fileId);
       const bytes =
         (trackFiles ?? []).reduce((n, f) => n + f.bytes, 0) +
         envelopeBytes(attachmentFiles) +
-        frames.reduce((n, f) => n + estimateDecodedBase64Bytes(f.data), 0);
+        uncharged.reduce((n, f) => n + estimateDecodedBase64Bytes(f.data), 0);
       if (
-        (trackFiles?.length ?? 0) + attachmentFiles.length + frames.length > SHARE_MAX_FILES ||
+        (trackFiles?.length ?? 0) + attachmentFiles.length + uncharged.length > SHARE_MAX_FILES ||
         bytes > SHARE_MAX_TOTAL_BYTES
       )
         return refuse(

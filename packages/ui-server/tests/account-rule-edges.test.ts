@@ -42,7 +42,7 @@ import { mayActOnSession } from "../src/ws/session-recovery";
 import { createRecordingLoggerProvider } from "../src/observability";
 import { httpContractApp, type HttpContractApp } from "./helpers/http-contract-app";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture";
-import { jpeg } from "./helpers/photo-set-fixture";
+import { jpeg, sheetJpeg } from "./helpers/photo-set-fixture";
 import { seedServingDb } from "./helpers/serving-seed.js";
 import {
   ownershipFixture,
@@ -218,12 +218,16 @@ test("a photo set and its photos answer only its uploader's account and one that
       body: jpeg(`hull ${number}`),
     });
   expect((await put(odysseus, fileId, 1)).status, "PHOTO_STORED").toBe(201);
+  const putSheet = (user: typeof odysseus, id: string) =>
+    user(`/api/attachments/${id}/sheets/1?photos=1`, { method: "PUT", body: sheetJpeg([1]) });
+  expect((await putSheet(odysseus, fileId)).status, "SHEET_STORED").toBe(201);
   // The finished set reached Penelope's chat, as a handoff carries it.
   reference(t, fileId, "message", LOOM);
 
   const reads = {
     LIST: (id: string) => `/api/attachments/${id}/photos`,
     PHOTO: (id: string) => `/api/attachments/${id}/photos/1`,
+    SHEET: (id: string) => `/api/attachments/${id}/sheets/1`,
     PATH: (id: string) => FILE_READS.RAW(`.brain-ui/attachments/${id}/photo-001.jpg`),
   };
   for (const [read, url] of Object.entries(reads)) {
@@ -240,6 +244,7 @@ test("a photo set and its photos answer only its uploader's account and one that
 
   const writes = {
     PUT: (user: typeof odysseus, id: string) => put(user, id, 2),
+    PUT_SHEET: putSheet,
     DELETE: (user: typeof odysseus, id: string) =>
       user(`/api/attachments/${id}/photos/1`, { method: "DELETE" }),
     FINISH: (user: typeof odysseus, id: string) =>

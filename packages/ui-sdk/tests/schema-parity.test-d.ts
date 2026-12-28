@@ -128,6 +128,8 @@ interface SchemaProtocol {
   photoSetPhotoResponseSchema: P.PhotoSetPhotoResponse;
   photoSetPhotosResponseSchema: P.PhotoSetPhotosResponse;
   photoSetResponseSchema: P.PhotoSetResponse;
+  photoSetSheetSchema: P.PhotoSetSheet;
+  photoSetSheetResponseSchema: P.PhotoSetSheetResponse;
   sessionRecoverySchema: P.SessionRecovery;
   serverTextDeltaSchema: P.ServerTextDelta;
   serverThinkingDeltaSchema: P.ServerThinkingDelta;

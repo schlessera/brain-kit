@@ -86,6 +86,8 @@ import type {
   PhotoSetPhotoResponse,
   PhotoSetPhotosResponse,
   PhotoSetResponse,
+  PhotoSetSheet,
+  PhotoSetSheetResponse,
   DraftSummary,
   HandoffRequest,
   HygieneAction,
@@ -354,6 +356,8 @@ import {
   photoSetPhotoResponseSchema as raw_photoSetPhotoResponseSchema,
   photoSetPhotosResponseSchema as raw_photoSetPhotosResponseSchema,
   photoSetResponseSchema as raw_photoSetResponseSchema,
+  photoSetSheetSchema as raw_photoSetSheetSchema,
+  photoSetSheetResponseSchema as raw_photoSetSheetResponseSchema,
   sessionRecoverySchema as raw_sessionRecoverySchema,
   serverTextDeltaSchema as raw_serverTextDeltaSchema,
   serverThinkingDeltaSchema as raw_serverThinkingDeltaSchema,
@@ -660,6 +664,9 @@ export const photoSetPhotoResponseSchema: z.ZodType<PhotoSetPhotoResponse> =
   raw_photoSetPhotoResponseSchema;
 export const photoSetPhotosResponseSchema: z.ZodType<PhotoSetPhotosResponse> =
   raw_photoSetPhotosResponseSchema;
+export const photoSetSheetSchema: z.ZodType<PhotoSetSheet> = raw_photoSetSheetSchema;
+export const photoSetSheetResponseSchema: z.ZodType<PhotoSetSheetResponse> =
+  raw_photoSetSheetResponseSchema;
 export const sessionRecoverySchema: z.ZodType<SessionRecovery> = raw_sessionRecoverySchema;
 export const serverTextDeltaSchema: z.ZodType<ServerTextDelta> = raw_serverTextDeltaSchema;
 export const serverThinkingDeltaSchema: z.ZodType<ServerThinkingDelta> =

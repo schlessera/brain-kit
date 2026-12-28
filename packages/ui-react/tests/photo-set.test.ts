@@ -18,7 +18,7 @@ test("the fixtures are what a host sends", () => {
   const history = {
     type: "session_history",
     sessionId: "odysseus-ithaca",
-    messages: [recorded([permitImage, set], 5)],
+    messages: [recorded([permitImage, set], 3, 1)],
   };
   expect(serverMessageSchema.parse(history)).toEqual(history as never);
   const list = photoList(set, [1, 2, 12], [3]);
@@ -26,18 +26,19 @@ test("the fixtures are what a host sends", () => {
 });
 
 test("the pictures a set was shown to the model as are not counted as the user's images", () => {
-  // A host counts every picture of the message, so the originals say how many are the user's.
-  expect(ownImageCount({ attachmentCount: 4, attachmentFiles: [set] })).toBe(0);
-  expect(ownImageCount({ attachmentCount: 5, attachmentFiles: [permitImage, set] })).toBe(1);
-  // An image original too large for a picture has none.
-  expect(ownImageCount({ attachmentCount: 0, attachmentFiles: [permitImage, set] })).toBe(0);
+  // A host counts every picture of the message, and the set's record names its own.
+  expect(ownImageCount(recorded([set], 4))).toBe(0);
+  expect(ownImageCount(recorded([permitImage, set], 3, 1))).toBe(1);
+  // The set took all four pictures of the message, so the image went without one (#6584).
+  expect(ownImageCount(recorded([permitImage, set], 4))).toBe(0);
+  // A small set was shown as its photos.
+  const small = photoSetFile(3);
+  const inline = { photos: [1, 2, 3], sheets: [] };
+  const attachmentFiles = [permitImage, { ...small, photoSet: { ...small.photoSet, inline } }];
+  expect(ownImageCount({ attachmentCount: 4, attachmentFiles })).toBe(1);
 });
 
 test("a message without a set keeps its count as it is", () => {
-  const picture = { previewUrl: "data:,", mediaType: "image/jpeg" };
-  expect(ownImageCount({ attachments: [picture, picture], attachmentFiles: [permitImage] })).toBe(
-    2,
-  );
   expect(ownImageCount({ attachmentCount: 3, attachmentFiles: [permitImage] })).toBe(3);
   expect(ownImageCount({ attachmentCount: 3 })).toBe(3);
   expect(ownImageCount({})).toBe(0);

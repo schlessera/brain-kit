@@ -4,6 +4,7 @@ import {
   hostStopFromOutcomeDetail,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { hostRefusalToolOutput, hostStopToolOutput } from "../../lib/host-stop.js";
+import { ownImageCount } from "../../lib/photo-set.js";
 import { unownedReplyIndex } from "../../stores/chat-slices/turn-reply.js";
 import {
   ASK_USER_FORM_INPUT_SCHEMA,
@@ -70,6 +71,7 @@ function convertHistoryMessage(msg: SessionHistoryMessage): ChatMessage {
     ...(msg.content ? [{ kind: "text", text: msg.content } as const] : []),
   ];
   const askUserExchanges = reconstructAskUserExchanges(msg.toolCalls);
+  const images = ownImageCount(msg);
   return {
     id: historyId(),
     fromHistory: true,
@@ -94,7 +96,7 @@ function convertHistoryMessage(msg: SessionHistoryMessage): ChatMessage {
     ...(askUserExchanges ? { askUserExchanges } : {}),
     ...(msg.files?.length ? { files: msg.files } : {}),
     ...(msg.attachmentFiles?.length ? { attachmentFiles: msg.attachmentFiles } : {}),
-    ...(msg.attachmentCount ? { attachmentCount: msg.attachmentCount } : {}),
+    ...(images > 0 ? { attachmentCount: images } : {}),
     ...(msg.blocks && msg.blocks.length > 0 ? { blocks: msg.blocks } : {}),
     // Absent means typed: an older host never sends it, and a newer one
     // leaves it off typed messages.
