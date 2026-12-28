@@ -942,6 +942,7 @@ test("the host's older draft cannot overtake the device read released by validat
   });
   try {
     await r.localWork.restoring();
+    r.stores.connection.setState({ wsStatus: "connected" });
     r.connection.handleServerMessage({
       type: "server_hello",
       protocolRev: 5,
