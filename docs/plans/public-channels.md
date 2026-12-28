@@ -293,6 +293,89 @@ of new host UI. The [module renderer](../decisions/module-renderers.md)
 covers content only. Start with a table. Consider a chart only after there
 are comparable periods and a reason to see more than the last change.
 
+## Where a channel would live
+
+[Boundary study](https://github.com/schlessera/brain-kit/issues/6650).
+**Recommend starting without a new package.** Test the private workflow
+against an existing public GitHub release. The owner can supply its public
+link, review a draft discussion comment and open GitHub without granting
+a write token. This tests review and handoff, leaving automated collection
+unproven. If collection earns a separate go, start with public release
+metadata and star counts for one named repository. Avoid Administration
+access just for traffic, list sends, paid X reads and partner-only data.
+A second candidate is a Buttondown draft handed to its own editor, with
+no subscriber data in the brain.
+
+| Option | Useful when | Cost or limitation |
+| --- | --- | --- |
+| Notes and an owner skill | Reviewing original words and handing them off | The owner reconciles results. No automated snapshots or verified send state. |
+| One optional module with concrete provider code | More than one source needs the same reconciliation and report | Share period comparison and receipt presentation. Keep each operation's rights, retention and failures specific to that source. A common generic publish operation could hide a list send or new tag. |
+| Separate modules | Distinct audiences need independent installation, dependencies or workflows | Easier to omit whole domains, but duplicates review and correlation logic. Installation boundaries alone do not isolate credentials. |
+
+For a build, prefer the middle option once shared deterministic work
+exists. Use [module contributions](../modules.md) through `defineModule`
+(`packages/core/src/lib/module-types.ts`), one CLI namespace, explicit
+per-provider operations and no public adapter interface. Skills ask about
+audience and tone. CLI operations calculate reports and validate permitted
+inputs. The host owns authentication, Actions, dispatch and receipts.
+`ModuleCronEntry` in the same file is advisory. It supplies neither a
+daemon nor an exception to the scheduler. New CLI JSON, MCP tools,
+canonical settings or supported fields would require their own
+[contract assessment](../integration-contract.md) and release work.
+
+### Connection lifecycle
+
+1. **Connect one owner.** Each installation uses its own app. Start
+   read-only and restrict the repository or channel. Bind a one-use OAuth
+   callback to the authenticated owner, provider, redirect and requested
+   scopes. Match state and use PKCE where supported. Verify the granted
+   subject and resources before enabling that capability. Keep a separate
+   write grant where possible. If read and write cannot be separated,
+   disclose that and prefer manual handoff.
+2. **Hold secrets on the host.** Use sealed, worker-inaccessible storage,
+   following the [Google custody precedent](../decisions/google-workspace.md).
+   Never put token values in settings, Markdown, model history, logs or
+   command arguments. A scoped static Buttondown key can use the interactive
+   [secret relay](../decisions/host-secret-relay.md) with its exact origin
+   and Token header. It asks for every request. It cannot perform OAuth
+   refresh or confine a key to one API path. A future host operation must
+   enforce its own method, route, target, payload and redirect limits.
+3. **Renew safely.** Serialize renewal per connection. For [GitHub][gref]
+   replace the pair together, then recheck account and permissions. If a
+   refresh response is lost, require reconnection when the old token is
+   invalid. Respect [LinkedIn's fixed refresh window][lrefresh] and
+   prompt for reauthorization if ineligible. Replace an expired or leaked
+   static key out of band. Never silently transfer a grant on rotation.
+4. **Disconnect.** Stop admission immediately, invalidate pending decisions
+   and attempt remote revocation. Erase local credentials and restricted
+   data even when revocation fails. Report any remaining provider-side
+   revocation or scheduled post requiring separate cancellation. Recover
+   only the affected connection and retain no replayable send instruction.
+
+**Proposed diagnostics.** A local `brain doctor` check could report missing
+configuration or “host connection unverified”. Only an authenticated
+host view can attest to live grants. For example, after a revoked member
+grant show “LinkedIn · authorization expired · reconnect to read metrics”.
+If the replacement lacks analytics scope, keep reads unavailable and
+show “analytics permission missing”. A 429 instead shows the reset time
+and allows a bounded read retry when due. Drafting stays available.
+Emit sanitized reason codes before reaching `guarded`
+(`packages/core/src/cli/commands/doctor.ts`), which otherwise includes
+the thrown message. No raw responses, automatic login or hidden paid
+probe. This would require new integration.
+
+**Spend and recovery.** Show model cost, platform charges, subscriptions
+and quota units separately. Reserve a conservative upper bound for
+authorized calls including pagination before starting. Two separately
+billable ordinary [X reads][xprice] cost USD 0.010 and one URL post costs
+USD 0.200. Show a potential USD 0.210 across the two operations, without
+authorizing the post. Reconcile against observed usage and keep uncertain
+charges reserved. A quota unit is no dollar estimate. On an ambiguous
+newsletter send, preserve the attempt, check that exact email's status
+only with permission and distinguish scheduled, partial and sent. If the
+result remains unknown, follow [lost response](#a-lost-response).
+Other platforms keep working.
+
 [xread]: https://docs.x.com/x-api/posts/lookup/introduction
 [xwrite]: https://docs.x.com/x-api/posts/create-post
 [xpost]: https://docs.x.com/x-api/posts/manage-tweets/introduction
