@@ -165,7 +165,8 @@ let newChats = 0;
 let hostRuleStatus: unknown = null as unknown;
 let inputRuleStatus: unknown = null;
 /** What a "Save rule" commit answers: its stage, or a lost response. */
-let hostRuleCommit: "verdict_committed" | "rule_saved" | "unknown" | "lost" = "verdict_committed";
+let hostRuleCommit: "verdict_committed" | "rule_saved" | "partial" | "unknown" | "lost" =
+  "verdict_committed";
 /** What the trust-settings removal answers. */
 let removal: "committed" | "unknown" = "committed";
 /** What `/future/host/scope` reports for the input (#5976): a domain, or why there is none. */
@@ -324,6 +325,7 @@ beforeEach(() => {
         });
       }
       if (path.endsWith("/safety/reviews/future/host/commit")) {
+        if (holdCommit) await holdCommit;
         if (hostRuleCommit === "lost") throw new TypeError("Network connection lost");
         const p = lastRulePrepare as { host: string; occurrenceIds: string[] };
         const stage = hostRuleCommit;
@@ -4317,4 +4319,140 @@ test("a partial repository result follows its input to the cleared row after a l
   p.back();
   expect(p.row("Workspace read")!.textContent).not.toContain("result incomplete");
   expect(requests.filter(({ path }) => path.endsWith("/future/commit"))).toHaveLength(1);
+});
+
+for (const operation of ["Accept", "partial", "lost"] as const) {
+  test(`regrouped inputs keep their ${operation} result and Refresh after a live verdict`, async () => {
+    if (operation === "Accept") {
+      harbor();
+      commitLost = true;
+    } else {
+      harborRules({
+        records: { har_old: fromHost("har_old", HARBOR), har_new: fromHost("har_new", HARBOR) },
+        projection: { unresolvedCount: 2 },
+      });
+      hostRuleCommit = operation;
+    }
+    let release!: () => void;
+    holdCommit = new Promise((resolve) => {
+      release = resolve;
+    });
+    const p = mount();
+    if (operation === "Accept") {
+      p.open();
+      p.openRow(HARBOR);
+      p.press(p.action("Accept 2"));
+    } else {
+      await openRule(p);
+      p.press(save(p));
+    }
+    await flush();
+    await flush();
+    expect(requests.at(-1)?.path).toEndWith(
+      operation === "Accept" ? "/host/req_harbor/commit" : "/future/host/commit",
+    );
+    const { records } = root.stores.safety.getState();
+    const decisions = {
+      old: verdict("har_old", "req_other"),
+      recent: verdict("har_new", "req_other"),
+    };
+    const cleared = projection({ unresolvedCount: 0, earliestUnresolvedId: null });
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records, ...decisions },
+        projection: cleared,
+        revision: "9",
+      }),
+    );
+    // The host removes provenance. Both named inputs now share a source row
+    // with an unrelated accepted input from the same turn.
+    const pruned = (id: string) =>
+      occurrence(id, { source: "egress_connection", detailPruned: true });
+    act(() =>
+      root.stores.safety.setState({
+        records: {
+          har_old: pruned("har_old"),
+          har_new: pruned("har_new"),
+          ...decisions,
+          earlier: pruned("earlier"),
+          other: verdict("earlier", "req_earlier"),
+        },
+        revision: "10",
+      }),
+    );
+    release();
+    await flush();
+    await flush();
+    const label = operation === "partial" ? "result incomplete" : "result unknown";
+    const source = "Network input";
+    expect(p.row(source)?.textContent, "REGROUPED_ROW").toContain(label);
+    for (const replacement of [{ historyOwnerId: "penelope" }, { historyGeneration: "2" }]) {
+      const identity = { ...session, ...replacement };
+      act(() =>
+        root.stores.safety.setState({ identity, projection: { ...cleared, session: identity } }),
+      );
+      expect(p.row(source)?.textContent, "NO_RESULT_IN_ANOTHER_HISTORY").not.toContain(label);
+    }
+    act(() => root.stores.safety.setState({ identity: session, projection: cleared }));
+    p.openRow(source);
+    expect(p.occurrences().sort(), "ONLY_THE_NAMED_INPUTS").toEqual([
+      "accepted",
+      "unknown",
+      "unknown",
+    ]);
+    expect(p.detail()?.textContent).toContain(label);
+    expect(p.enabled(p.action("Refresh"))).toBe(true);
+    const tick = root.stores.safety.getState().refreshTick;
+    p.press(p.action("Refresh"));
+    expect(root.stores.safety.getState().refreshTick).toBe(tick + 1);
+    expect(p.occurrences()).toEqual(["accepted", "accepted", "accepted"]);
+    p.back();
+    expect(p.row(source)?.textContent).not.toContain(label);
+    expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
+  });
+}
+
+test("regrouped inputs from two reviews at the same host recover independently", async () => {
+  harbor();
+  commitLost = true;
+  const p = mount();
+  p.open();
+  const records: Record<string, SafetyRecord> = {};
+  for (const ids of [
+    ["har_new", "har_old"],
+    ["sail", "rope"],
+  ]) {
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records, ...Object.fromEntries(ids.map((id) => [id, fromHost(id, HARBOR)])) },
+        projection: projection({ unresolvedCount: 2 }),
+      }),
+    );
+    p.openRow(HARBOR);
+    p.press(p.action("Accept 2"));
+    await flush();
+    await flush();
+    expect(p.enabled(p.action("Refresh"))).toBe(true);
+    for (const id of ids) {
+      records[id] = occurrence(id, { source: "egress_connection", detailPruned: true });
+      records["verdict_" + id] = verdict(id, "req_" + ids[0]);
+    }
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records },
+        projection: projection({ unresolvedCount: 0, earliestUnresolvedId: null }),
+      }),
+    );
+  }
+  p.openRow("Network input");
+  expect(
+    p.occurrences().filter((state) => state === "unknown"),
+    "BOTH_HOST_DECISIONS",
+  ).toHaveLength(4);
+  p.press(p.action("Refresh"));
+  expect(p.occurrences().filter((state) => state === "unknown")).toHaveLength(2);
+  p.press(p.action("Refresh"));
+  expect(p.occurrences()).toEqual(["accepted", "accepted", "accepted", "accepted"]);
+  expect(p.action("Refresh")).toBeNull();
+  expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(2);
 });

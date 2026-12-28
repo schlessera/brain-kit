@@ -196,6 +196,9 @@ type ReviewOutcome = SafetyReviewProgress & {
   group?: string;
 };
 type Outcomes = ReadonlyMap<string, ReviewOutcome>;
+type NamedOutcome = { key: string; outcome: ReviewOutcome };
+const outcomePriority = { pending: 4, unknown: 3, partial: 3, refused: 2, committed: 1, review: 0 };
+
 type Report = (targetScope: string, key: string, value: ReviewOutcome | null) => void;
 
 const EMPTY_OUTCOMES: Outcomes = new Map();
@@ -281,19 +284,6 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     },
     [say],
   );
-  const reportRule = useCallback(
-    (targetScope: string, key: string, value: SafetyReviewProgress | null) => {
-      // A repository rule includes an individual verdict. If that did not
-      // settle, keep it with its input even after a live verdict moves it.
-      const ids =
-        key.startsWith(REPOSITORY_RULE) &&
-        (value?.stage === "partial" || value?.stage === "unknown")
-          ? [key.slice(REPOSITORY_RULE.length)]
-          : [];
-      reportForScope(targetScope, key, value ? { ...value, ids, host: null } : null);
-    },
-    [reportForScope],
-  );
   const strict = profile?.chat.profile === "strict";
   const heading = useRef<HTMLHeadingElement>(null),
     initial = useRef<HTMLElement | null>(null);
@@ -363,6 +353,16 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   // Which view is open, the one filter, and how many rows are drawn. All
   // three start afresh each time the panel opens.
   const [view, setView] = useState<PolicyView | null>(null);
+  // The reviewer retains this screen's exact selection even if a verdict
+  // or a change of provenance removes the screen before the reply arrives.
+  const ruleIds = view?.kind === "rule" ? view.ids : undefined;
+  const reportRule = useCallback(
+    (targetScope: string, key: string, value: SafetyReviewProgress | null) => {
+      const ids = value?.stage === "partial" || value?.stage === "unknown" ? (ruleIds ?? []) : [];
+      reportForScope(targetScope, key, value ? { ...value, ids, host: null } : null);
+    },
+    [reportForScope, ruleIds],
+  );
   const [filter, setFilter] = useState<PolicyFilter | null>(null);
   const [shown, setShown] = useState(20);
   const [pinned, setPinned] = useState<string | null>(null);
@@ -747,13 +747,36 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
           ? state.refresh
           : undefined;
 
-  // A row whose accept has an unknown result says so, even once its inputs moved on.
-  const unsettled = (g: PolicyGroup) =>
-    [...outcomeMap.values()].find(
-      (o) =>
-        (o.stage === "unknown" || o.stage === "partial") &&
-        g.inputs.some((i) => o.ids.includes(i.entry.occurrence.id)),
-    );
+  // An occurrence can move from a host to a source row as provenance
+  // expires. Both views resolve the same named inputs within this history,
+  // keeping the original review key so Refresh clears exactly that result.
+  const byInput = useMemo(() => {
+    const index = new Map<string, NamedOutcome>();
+    for (const [key, outcome] of outcomeMap) {
+      if (!outcome.ids.length) continue;
+      const host = key.startsWith("rule:") ? key.slice("rule:".length) : null;
+      // A host rule has its own Check action while the host still names
+      // these inputs. A later receipt can also confirm them individually.
+      const receipt = host && Object.hasOwn(hostRules.rules, host) ? hostRules.rules[host] : null;
+      const onHost = host
+        ? new Set(groups.find((g) => g.host === host)?.inputs.map((i) => i.entry.occurrence.id))
+        : null;
+      for (const id of outcome.ids) {
+        if (onHost?.has(id) || (receipt && "accepted" in receipt && receipt.accepted.includes(id)))
+          continue;
+        const prior = index.get(id);
+        if (!prior || outcomePriority[outcome.stage] > outcomePriority[prior.outcome.stage])
+          index.set(id, { key, outcome });
+      }
+    }
+    return index;
+  }, [outcomeMap, groups, hostRules.rules]);
+  const unsettled = (g: PolicyGroup) => {
+    for (const input of g.inputs) {
+      const result = byInput.get(input.entry.occurrence.id)?.outcome;
+      if (result?.stage === "unknown" || result?.stage === "partial") return result;
+    }
+  };
   // A settled host with a rule saved from the panel is a receipt: Undo, or
   // Check while the rule is not confirmed (#5987).
   const rowOf = (
@@ -921,7 +944,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         attribution={(entry) => unknownAttribution(attribution, entry)}
         canShow={p.canShow}
         onShow={show}
-        outcomes={outcomeMap}
+        byInput={byInput}
         reportForScope={reportForScope}
         onBack={() => setView(null)}
         onNewChat={newChat}
@@ -1243,7 +1266,7 @@ function HostDetail(p: {
   attribution(entry: SafetyEvidence): "id" | "turn" | undefined;
   canShow(turnId: string): boolean;
   onShow(entry: SafetyEvidence): void;
-  outcomes: Outcomes;
+  byInput: ReadonlyMap<string, NamedOutcome>;
   reportForScope: Report;
   onBack(): void;
   onNewChat(): void;
@@ -1303,26 +1326,19 @@ function HostDetail(p: {
   const recording = Boolean(state.projection?.pendingCount);
   const offer = state.capabilities?.hostReview;
 
-  // The review in flight or unsettled for these inputs: the group's, or one
-  // input's. A committed one is done, so it never hides another in flight.
-  const inputKey = useCallback(
-    (id: string) => {
-      const ruleKey = REPOSITORY_RULE + id;
-      return p.outcomes.get(ruleKey)?.ids.includes(id) ? ruleKey : id;
-    },
-    [p.outcomes],
-  );
-  const named = useCallback(
-    (id: string) =>
-      [p.outcomes.get(group.key), p.outcomes.get(inputKey(id))].find(
-        (o) => o && o.ids.includes(id),
-      ),
-    [group.key, inputKey, p.outcomes],
-  );
-  const current = [
-    p.outcomes.get(group.key),
-    ...inputs.map((i) => p.outcomes.get(inputKey(i.entry.occurrence.id))),
-  ].find((o) => o && o.stage !== "committed");
+  const named = useCallback((id: string) => p.byInput.get(id)?.outcome, [p.byInput]);
+  // Several formerly separate decisions may now share a detail. Show
+  // pending work first and leave each unsettled result recoverable in turn.
+  let active: NamedOutcome | undefined;
+  for (const i of inputs) {
+    const item = p.byInput.get(i.entry.occurrence.id);
+    if (
+      item &&
+      (!active || outcomePriority[item.outcome.stage] > outcomePriority[active.outcome.stage])
+    )
+      active = item;
+  }
+  const current = active?.outcome;
   const busy = current?.stage === "pending";
   const unsettled =
     current &&
@@ -1350,12 +1366,11 @@ function HostDetail(p: {
   const single = review.find((i) => p.targets.has(i.entry.occurrence.id)) ?? review[0];
   const first = inputs[0]!.entry;
   const accept = () => {
-    if (perHost) {
-      p.onCommit(group.key, group.key, reviewIds);
-      reviewer.current?.accept(group.key, reviewIds, group.host);
-    } else if (perGroup) {
-      p.onCommit(group.key, group.key, reviewIds);
-      reviewer.current?.accept(group.key, reviewIds, null, groupWords);
+    if (perHost || perGroup) {
+      // A later review at the same host may name entirely new inputs.
+      const key = `${group.key}\0${reviewIds.join(" ")}`;
+      p.onCommit(group.key, key, reviewIds);
+      reviewer.current?.accept(key, reviewIds, group.host, perGroup ? groupWords : undefined);
     } else if (single) {
       const id = single.entry.occurrence.id;
       p.onCommit(group.key, id, [id]);
@@ -1407,10 +1422,7 @@ function HostDetail(p: {
     if (target?.matches(":focus-visible")) target.scrollIntoView({ block: "nearest" });
   }, [acceptsOne, busy, inputs, named, p.requestKey, readable, visible]);
   const refresh = () => {
-    if (current) {
-      const key = p.outcomes.get(group.key) === current ? group.key : inputKey(current.ids[0]!);
-      p.reportForScope(p.scope, key, null);
-    }
+    if (active) p.reportForScope(p.scope, active.key, null);
     state.refresh();
   };
   const trusted: PolicyDetailAction = {

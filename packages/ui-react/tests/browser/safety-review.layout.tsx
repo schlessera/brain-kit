@@ -2168,3 +2168,65 @@ for (const width of [390, 1280])
     expect(document.activeElement).not.toBe(heading());
     expect(heading()!.getBoundingClientRect().top).toBeGreaterThan(innerHeight);
   });
+
+for (const width of [390, 1280]) {
+  test(
+    `${width}: a lost host reply after a live verdict keeps Refresh on a regrouped input`,
+    { timeout: watchdogMs(20000) },
+    async () => {
+      await scene(width, "light");
+      await patch({ action: "add_verified" });
+      const safety = ui!.stores.safety;
+      await expect.poll(() => safety.getState().projection?.unresolvedCount).toBe(4);
+      await openPanel();
+      const host = "ithaca.invalid";
+      await openRow(host);
+      const input = Object.values(safety.getState().records).find(
+        (r) => r.kind === "occurrence" && labelFor(r.id) === host,
+      );
+      if (input?.kind !== "occurrence") throw new Error("Missing verified input");
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let receipt: unknown;
+      commitBarrier = async (result) => {
+        receipt = result.body;
+        await held;
+        throw new TypeError("Network connection lost");
+      };
+      await userEvent.click(action("Accept")!);
+      await expect
+        .poll(() => rowNamed(host)?.dataset.policyRow, { timeout: watchdogMs(5000) })
+        .toBe("cleared");
+      await expect
+        .poll(() => receipt, { timeout: watchdogMs(5000) })
+        .toMatchObject({
+          receipt: { stage: "verdict_committed", occurrenceIds: [input.id] },
+        });
+      release();
+      await expect.poll(() => rowNamed(host)?.textContent).toContain("result unknown");
+      flushSync(() =>
+        safety.setState({
+          records: {
+            ...safety.getState().records,
+            [input.id]: { ...input, detailPruned: true, provenance: null },
+          },
+        }),
+      );
+      const source = labelFor(input.id);
+      expect(source).not.toBe(host);
+      expect(rowNamed(source)?.textContent).toContain("result unknown");
+      const opened = await openRow(source);
+      expect(
+        opened.querySelector("[data-occurrence=unknown]")?.textContent ?? "",
+        "REGROUPED_OUTCOME_IN_DETAIL",
+      ).toContain("result unknown");
+      expect(enabled(action("Refresh"))).toBe(true);
+      const tick = safety.getState().refreshTick;
+      await userEvent.click(action("Refresh")!);
+      await expect.poll(() => safety.getState().refreshTick).toBe(tick + 1);
+      expect((await patch()).decisions).toHaveLength(1);
+    },
+  );
+}
