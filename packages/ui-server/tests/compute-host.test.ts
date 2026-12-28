@@ -1726,6 +1726,138 @@ describe("ledger settlement", () => {
       }
     });
 
+  for (const blocked of ["credential", "package", "release"] as const)
+    test(`persistent ${blocked} failure during cleanup enters slow recovery and heals in place`, async () => {
+      let now = Date.UTC(2026, 6, 12, 9);
+      let unavailable = false;
+      const host = {
+        clock: () => now,
+        driver: { initialDelayMs: 60_000, maxDelayMs: 120_000, maxFailures: 2 },
+        credential: () => (unavailable && blocked === "credential" ? undefined : SENTINEL),
+      };
+      const f = fixture({
+        config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
+        host,
+        beforeProviderLoad() {
+          if (unavailable && blocked === "package") throw new Error(SENTINEL);
+        },
+      });
+      await f.begin("t-1");
+      f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+      const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+      const runId = `compute:${id}`;
+      const errors = () =>
+        f.store
+          .snapshotRun(runId)
+          ?.events.filter((e) => e.eventType === "compute_settlement_failed");
+      const refuse = () => {
+        if (blocked === "release") f.fake.failNext("delete", { status: 403, code: "forbidden" });
+      };
+      let decisions = 0;
+      unavailable = true;
+      refuse();
+      expect(await f.host.abandon(id, async () => ++decisions === 1)).toMatchObject({
+        state: blocked === "release" ? "abandoned" : "releasing",
+        settled: false,
+      });
+      for (let i = 0; i < 2; i++) {
+        expect(f.host.recoveryStatus().unresolvedJobs).toBe(0);
+        f.tick(60_000);
+        refuse();
+        await f.host.drive();
+      }
+      const cause = f.host.recoveryStatus();
+      expect(cause, "BLOCKED_CLEANUP_VISIBLE").toMatchObject({
+        unresolvedJobs: 1,
+        firstCause: { jobId: id, site: "visit", at: now },
+      });
+      expect(errors()).toEqual([expect.objectContaining({ payload: cause.firstCause })]);
+      expect(f.store.getSpan(runId)).toMatchObject({
+        outcome: null,
+        attrs: { "brain.compute.stuck": true },
+      });
+      expect(
+        JSON.stringify([cause, f.store.snapshotRun(runId)]),
+        "BLOCKED_DETAIL_PRIVATE",
+      ).not.toContain(SENTINEL);
+      expect(reservation(f, id)).toEqual({ status: "active", actual_usd: null });
+      expect(f.budgets.receipt("t-1").scopes.map((o) => o.costUsd)).toEqual([0.6, 0.6, 0.6]);
+      expect(f.fake.liveSandboxes()).toBe(1);
+      const requests = f.fake.requests.length;
+      unavailable = false;
+      f.tick(120_000);
+      now += 119_999;
+      await f.host.drive();
+      expect(hostRow(f, id), "BLOCKED_CLEANUP_BACKOFF").toBeNull();
+      expect(f.fake.requests).toHaveLength(requests);
+      expect(f.host.recoveryStatus()).toEqual(cause);
+      now++;
+      await f.host.drive();
+      expect(hostRow(f, id), "BLOCKED_CLEANUP_RESUMES").toBe(now);
+      expect(f.host.recoveryStatus()).toEqual({ unresolvedJobs: 0, firstCause: null });
+      expect(f.fake.liveSandboxes()).toBe(0);
+      expect(reservation(f, id)).toEqual({ status: "settled", actual_usd: null });
+      expect(f.store.getSpan(runId)).toMatchObject({
+        outcome: "error",
+        attrs: { "brain.compute.stuck": false, "brain.compute.cleanup": "released" },
+      });
+      expect(errors()).toHaveLength(1);
+      expect(decisions).toBe(1);
+    });
+
+  test("normal running and uncertain jobs stay on the fast path while a sibling is blocked", async () => {
+    let now = Date.UTC(2026, 6, 12, 9);
+    let available = true;
+    const host = {
+      driver: { initialDelayMs: 60_000, maxDelayMs: 120_000, maxFailures: 2 },
+      clock: () => now,
+      credential(name: string) {
+        return name === "BOAT_HEAVY_KEY" || available ? SENTINEL : undefined;
+      },
+    };
+    const f = fixture({
+      config: summary({ "boat-small": {}, "boat-heavy": { apiKeyEnv: "BOAT_HEAVY_KEY" } }),
+      keys: { boat: ["BOAT_CI_KEY", "BOAT_HEAVY_KEY"] },
+      host,
+    });
+    await f.begin("t-1");
+    const call = f.host.forTurn(f.turn("t-1"));
+    f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+    const stuck = ok(await call(run())).job;
+    available = false;
+    expect(await f.host.abandon(stuck.id, async () => true)).toMatchObject({ state: "releasing" });
+    const running = ok(await call(run({ provider: "boat-heavy", argv: ["sleep", "30"] }))).job;
+    f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+    const uncertain = ok(await call(run({ provider: "boat-heavy" }))).job;
+    expect(uncertain.state).toBe("uncertain");
+    for (let i = 0; i < 4; i++) await f.host.drive();
+    const cause = f.host.recoveryStatus();
+    expect(cause, "ONLY_BLOCKED_VISITS_BACK_OFF").toMatchObject({
+      unresolvedJobs: 1,
+      firstCause: { jobId: stuck.id, site: "visit" },
+    });
+    f.tick(60_000);
+    await f.host.drive();
+    expect(hostRow(f, running.id)).toBe(now);
+    expect(hostRow(f, uncertain.id)).toBeNull();
+    expect(await f.host.abandon(uncertain.id, async () => true)).toMatchObject({ settled: true });
+    await f.host.close();
+    const second = restart(f, host);
+    await second.host.recover();
+    await second.host.drive();
+    expect(second.host.recoveryStatus(), "BLOCKED_CAUSE_SURVIVES_BOOT").toEqual(cause);
+    available = true;
+    now += 120_000;
+    await second.host.drive();
+    expect(second.host.recoveryStatus().unresolvedJobs).toBe(0);
+    expect(f.fake.liveSandboxes()).toBe(0);
+    expect(
+      f.store
+        .snapshotRun(`compute:${stuck.id}`)
+        ?.events.filter((e) => e.eventType === "compute_settlement_failed"),
+    ).toHaveLength(1);
+  });
+
   test("missing core during restart defers cleanup and retries the admitted sandbox when restored", async () => {
     const f = fixture({
       config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),

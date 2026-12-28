@@ -1541,7 +1541,10 @@ null. Otherwise the earliest recorded cause
 is `{ jobId, at, site, errorClass, message }`. The timestamp is epoch
 milliseconds. The site identifies the failed step. It is `budget`, `activity`, `host`,
 `publication` (saving the job after ledger commit), `observation` (saving the
-state seen by the host) or `visit` for other failed visits. The class is
+state seen by the host) or `visit` for other failed visits. A blocked
+provider or an unconfirmed failed release counts as a failed visit even
+when the host can read the job. A running command or an uncertain outcome
+awaiting a decision alone does not. The class is
 `ComputeSettlementError` and the message names the failed operation.
 Raw exception text is excluded. The field is absent if the
 owner check or diagnostic read fails. A job leaves the count when its

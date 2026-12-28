@@ -145,9 +145,11 @@ the previous writer as `interrupted`, the run keeps that outcome. Its
 the run's detail is retained. A conflicting result keeps the job open.
 Recovery preserves the original Activity history.
 
-Repeated failures to save the job or its observed state, or to commit or
-verify a reservation, Activity outcome or host settlement, slow retries
-for that job. Other jobs continue. The host owner can check
+Repeated failures to reach the admitted provider, release a sandbox, save
+the job or its observed state, or commit or verify a reservation, Activity
+outcome or host settlement slow retries for that job. Healthy jobs and
+jobs simply waiting for an owner decision continue at their usual cadence.
+The host owner can check
 `computeRecovery` on `GET /api/status` for the number of affected jobs
 and orphan reservations and the first recorded cause, even after restart
 or Activity pruning. When detail is available, the run also records the failure in a

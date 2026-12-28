@@ -919,7 +919,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
               cleanup: job.cleanup.state,
               ...(job.exit ? { exit: job.exit } : {}),
               ...(job.uncertain ? { uncertain: job.uncertain } : {}),
-              ...(job.blocked ? { blocked: job.blocked } : {}),
+              // A package loader's exception can include credential values.
+              ...(job.blocked ? { blocked: failureMessages.visit } : {}),
             },
             now(),
           ),
@@ -1110,9 +1111,17 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       if (result.ok) {
         const observed = await observe(row, result.job);
         failed ??= observed;
-      } else if (result.error.code === "job_unknown") {
-        // Even a truly absent file can be temporary. An admitted job may
-        // already be releasing a sandbox that the host never observed.
+        // A readable record can still report a failed visit. A running
+        // command, an owner decision or a partial usage read can wait
+        // normally when neither the target nor cleanup has failed.
+        if (
+          row.settled_at === null &&
+          (result.job.blocked != null || result.job.cleanup.state === "release_failed")
+        )
+          failed ??= "visit";
+      } else {
+        // A refusal (including a temporarily missing file) gives no
+        // evidence of progress or cleanup. Keep the existing obligation.
         throw new ComputeSettlementError("visit");
       }
     }
