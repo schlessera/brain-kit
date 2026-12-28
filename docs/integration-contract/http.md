@@ -1434,6 +1434,32 @@ kind's `source` gains `compute_output` (both additive, #3108): a hosted
 external compute run's approval decision, its target the instance id, and a
 collected job's output. Version 1 is unchanged otherwise.
 
+<a id="hosted-compute-abandonment"></a>
+
+**Hosted compute abandonment.** Only a current owner login can
+`POST /api/compute/jobs/:id/abandon` (#3347). Use the host origin policy and
+`application/json` with exactly `{ reason: string }` (trimmed, 1–500 characters,
+4096 bytes for the body). The host supplies the original job identity.
+Under the job lock it records the owner's decision in governance as
+`compute_abandon` v1, actor `user`, payload `{ jobId, principalId, reason }`.
+Credential-shaped text in the reason is redacted. This is a host decision
+outside any session or turn. Activity reports the subsequent outcome.
+
+A 200 response is `{ jobId, state, cleanup, settled }`. State and cleanup are
+the [compute job](cli.md#external-compute-additive-0450-3107) state and cleanup
+state. Only an uncertain job can be abandoned. The host still releases a
+known sandbox and retries unfinished cleanup. Until settlement, the run stays
+open and the reservation active. Settlement records unknown actual cost,
+preserves any reserved amount for budgeting and closes Activity as `error`.
+
+The usual authentication, origin and body guards apply (401, 403, 413, 415).
+The route answers `{ error }` with 400 `INVALID_COMPUTE_ABANDON` for invalid
+input, 404 `COMPUTE_JOB_UNKNOWN` for an unknown or foreign job, 409
+`COMPUTE_JOB_CONFLICT` for a busy or ineligible job and 503
+`COMPUTE_ABANDON_UNAVAILABLE` when the service or recording is unavailable.
+After an interruption check Activity before retrying. No agent tool can
+perform this operation.
+
 Authenticated `GET /api/status` gains `runtime.compute` (additive, #3108):
 `{ enabled, reason, core, stateDir, stateMasked, bindings, instances,
 openJobs }`. `reason` says why hosted compute refuses every run, or is `null`.

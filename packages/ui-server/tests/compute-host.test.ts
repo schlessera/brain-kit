@@ -1274,3 +1274,49 @@ describe("a private-state refusal (#4973 r4 F47)", () => {
     expect(reads).toBe(2);
   });
 });
+
+test("the turn bridge refuses an invented abandon tool even for the job's session", async () => {
+  const f = fixture();
+  await f.begin("t-1");
+  f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+  const call = f.host.forTurn(f.turn("t-1"));
+  const started = ok(await call(run()));
+  expect(started.job.state).toBe("uncertain");
+  expect(
+    code(await call({ tool: "brain_compute_abandon", input: { job: started.job.id } } as never)),
+  ).toBe("policy_denied");
+  expect(ok(await call(job("brain_compute_status", started.job.id))).job.state).toBe("uncertain");
+});
+
+test("failed abandonment cleanup stays tracked, keeps its reservation and leaves other jobs usable", async () => {
+  const f = fixture({ config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }) });
+  await f.begin("t-1");
+  f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+  const call = f.host.forTurn(f.turn("t-1"));
+  const { id } = ok(await call(run())).job;
+  f.fake.failNext("delete", { status: 403, code: "forbidden" });
+  expect(await f.host.abandon(id, async () => true)).toEqual({
+    jobId: id,
+    state: "abandoned",
+    cleanup: "release_failed",
+    settled: false,
+  });
+  expect(f.store.getSpan(`compute:${id}`)?.outcome).toBeNull();
+  const reservation = () =>
+    f.db
+      .query(
+        "SELECT status, reserved_usd, actual_usd FROM compute_budget_reservations WHERE job_id = ?",
+      )
+      .get(id);
+  expect(reservation()).toEqual({ status: "active", reserved_usd: 0.6, actual_usd: null });
+  const other = ok(await call(run({ argv: ["sleep", "600"] })));
+  expect(other.job.state).toBe("running");
+  f.tick(60_000);
+  await f.host.drive();
+  expect(f.store.getSpan(`compute:${id}`)).toMatchObject({
+    outcome: "error",
+    attrs: { "brain.compute.cleanup": "released" },
+  });
+  expect(reservation()).toEqual({ status: "settled", reserved_usd: 0.6, actual_usd: null });
+  expect(ok(await call(job("brain_compute_status", other.job.id))).job.state).toBe("running");
+});

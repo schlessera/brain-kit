@@ -735,6 +735,15 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
       fatal: z.boolean(),
     }),
   ),
+  /** Owner decision outside a turn. Cleanup is reported separately in Activity. */
+  compute_abandon: kind(
+    1,
+    z.strictObject({
+      jobId: z.string().min(1).max(128),
+      principalId: z.string().min(1).max(200),
+      reason: z.string().trim().min(1).max(500).transform(redactCredentials),
+    }),
+  ),
   /** One classified roadblock episode in a turn (#1671). */
   roadblock: kind(
     1,

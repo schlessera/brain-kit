@@ -106,6 +106,7 @@ somebody already learn the hard way?*
 | [calendar-write-approval.md](calendar-write-approval.md) | Why each Calendar change needs its own approval, how full event comparisons limit stale edits and why compensation requires a new card. |
 | [google-workspace.md](google-workspace.md) | Why Gmail and Google Calendar reach hosted turns only through governed host tools over Google's Workspace MCP servers: per-call effect classes, structured reads that do not taint, session allowances, the G5/G6 amendment, standalone limits, integration-branch delivery, Google's data rules and its read approvals. |
 | [google-standing-approvals.md](google-standing-approvals.md) | Private shared Google approval storage and session-allowance continuity through safety changes. |
+| [hosted-compute-abandonment.md](hosted-compute-abandonment.md) | Why only the authenticated owner can abandon an uncertain hosted job over HTTP. |
 | [external-compute.md](external-compute.md) | Why external compute is a public `ComputeProvider` seam with explicit provider instances, host-owned job lifecycle, finite leases, unknown-cost admission and Boat as a separate first package. |
 | [design-feedback.md](design-feedback.md) | The design defects building the kit found, the measurement behind each, and the ruling that settled it. Cited by section number from `packages/ui-kit` source. |
 | [geo-operations.md](geo-operations.md) | Why one independent concrete geo library owns shared operations, with strict travel compatibility and explicit recovered-track evidence. |

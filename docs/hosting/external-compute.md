@@ -107,3 +107,10 @@ linked to its turn and tool call. It ends `success`, `error`, `cancelled` or
 `timeout` with the cleanup fact; a job whose outcome is `uncertain` stays open
 and is flagged stuck until reconciliation resolves it; `brain compute
 reconcile` from a shell on the same state directory visits it too.
+
+If reconciliation cannot resolve a hosted job, the signed-in owner can
+[accept the uncertain outcome](../integration-contract/http.md#hosted-compute-abandonment)
+with `POST /api/compute/jobs/:id/abandon` and a JSON `reason`. Keep secrets
+out of the reason. Governance records it with the owner login. The host
+continues cleanup, records the actual cost as unknown and keeps counting
+any reserved amount. Check the Activity run for the cleanup result.

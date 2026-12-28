@@ -107,7 +107,11 @@ export interface ComputeService {
   cancel(caller: ComputeCaller, jobId: string): Promise<ComputeJobResult>;
   collect(caller: ComputeCaller, jobId: string): Promise<ComputeCollection | ComputeRefusal>;
   /** Accept an unresolved `uncertain` outcome; a known sandbox is still released. */
-  abandon(caller: ComputeCaller, jobId: string): Promise<ComputeJobResult>;
+  abandon(
+    caller: ComputeCaller,
+    jobId: string,
+    authorize?: () => Promise<boolean>,
+  ): Promise<ComputeJobResult>;
   /** Visit every unfinished job of this brain not held by a live process. */
   reconcile(): Promise<ComputeReconcileReport | ComputeRefusal>;
 }
@@ -673,7 +677,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
       };
     },
 
-    async abandon(caller, jobId) {
+    async abandon(caller, jobId, authorize) {
       if (!providers) return disabled();
       const found = own(caller, jobId);
       if (!found) return unknownJob(jobId);
@@ -687,6 +691,12 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
             "policy_denied",
             `only an uncertain job can be abandoned; ${jobId} is ${job.state}`,
           );
+        }
+        // The host commits the owner's decision under this job's lock, after
+        // the brain, caller and state checks and before any irreversible action.
+        if (job.caller.kind === "hosted" && !(await authorize?.())) {
+          lock.release();
+          return refuse("policy_denied", "hosted abandonment requires owner authorization");
         }
         const now = clock.now();
         receipt(job, now, { step: "abandon", phase: "outcome", outcome: "accepted" });

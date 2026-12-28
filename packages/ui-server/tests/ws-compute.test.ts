@@ -10,6 +10,7 @@ import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js"
  * conversation; a cancelled turn cancels it. Fake Boat transport, keyless.
  */
 import { expect, test } from "bun:test";
+import { generateSignedCookie } from "hono/cookie";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -32,6 +33,8 @@ import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { SENTINEL, summary } from "./helpers/compute-host-fixture.js";
 import { until } from "../../../tests/helpers/until";
 import { seedServingDb } from "./helpers/serving-seed.js";
+
+const SECRET = "odysseus-compute-cookie-secret-0123456789";
 
 type Script = (
   bridge: Parameters<AgentBackend["startTurn"]>[0]["bridge"],
@@ -84,7 +87,8 @@ async function hosted(backendId: "claude" | "pi", scripts: Script[]) {
         BRAIN_UI_NATIVE_BRAIN_SOCKET: broker.socketPath,
         AUTH_MODE: "password",
         BRAIN_UI_PASSWORD_HASH: await Bun.password.hash("the bow only Odysseus can string"),
-        COOKIE_SECRET: "odysseus-compute-cookie-secret-0123456789",
+        COOKIE_SECRET: SECRET,
+        BRAIN_UI_ALLOW_LOOPBACK_ORIGIN: "1",
         BRAIN_UI_COMPUTE_KEYS: "boat=BOAT_CI_KEY",
       },
     ),
@@ -125,6 +129,24 @@ async function hosted(backendId: "claude" | "pi", scripts: Script[]) {
     handlers.onMessage({ data: JSON.stringify(message) } as MessageEvent, ws);
   return {
     app,
+    principal,
+    async post(path: string, body: unknown, as: string | null = principal.id) {
+      const cookie = as
+        ? (await generateSignedCookie("brain_ui_session", as, SECRET)).split(";")[0]!
+        : "";
+      return app.fetch(
+        new Request("http://localhost" + path, {
+          method: "POST",
+          headers: {
+            cookie,
+            origin: "http://localhost",
+            host: "localhost",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(body),
+        }),
+      );
+    },
     fake,
     /** Every turn so far ran governed, as this file's turns claim. */
     expectGoverned: () => {
@@ -318,6 +340,143 @@ test("readiness reports hosted compute on /api/status runtime", async () => {
     });
     expect(status.stateDir).toEndWith("ui.db.compute");
   } finally {
+    await h.close();
+  }
+}, 60_000);
+
+/** One normal turn leaves these jobs to the host driver. */
+async function longJobs(count: number, uncertain = false) {
+  const jobs: string[] = [];
+  const h = await hosted("pi", [
+    async (bridge) => {
+      for (let i = 0; i < count; i++) {
+        const result = await bridge.compute!({
+          tool: "brain_compute_run",
+          input: { provider: "boat-small", argv: ["sleep", "600"] },
+          toolUseId: `toolu_ithaca_${i}`,
+        });
+        if (!result.ok) throw new Error(JSON.stringify(result));
+        const { job } = result as unknown as { job: { id: string; state: string } };
+        expect(job.state).toBe(uncertain ? "uncertain" : "running");
+        jobs.push(job.id);
+      }
+    },
+  ]);
+  try {
+    if (uncertain) h.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+    h.send({ type: "chat_message", text: "Survey the coast", requestId: "survey" });
+    for (let i = 0; i < count; i++) {
+      const toolUseId = `toolu_ithaca_${i}`;
+      await h.until(
+        () =>
+          h.frames().some((f) => f.type === "tool_approval_request" && f.toolUseId === toolUseId),
+        "the survey card",
+      );
+      h.send({ type: "tool_approval", toolUseId });
+    }
+    await h.until(
+      () => jobs.length === count && !h.app.wsHost.coordinator.isTurnActive(),
+      "the survey turn to end",
+    );
+    h.expectGoverned();
+    expect(h.fake.liveSandboxes()).toBe(count);
+    const reservation = (id: string) =>
+      h.app.db
+        .query("SELECT status, actual_usd FROM compute_budget_reservations WHERE job_id = ?")
+        .get(id);
+    const span = (id: string) => h.app.wsHost.activity!.store.getSpan(`compute:${id}`);
+    await h.until(() => jobs.every((id) => !!span(id)), "the open survey runs");
+    for (const id of jobs) {
+      expect(reservation(id)).toEqual({ status: "active", actual_usd: null });
+      expect(span(id)?.outcome).toBeNull();
+    }
+    return { ...h, jobs, reservation, span };
+  } catch (error) {
+    await h.close();
+    throw error;
+  }
+}
+
+test("only an authenticated owner can abandon an uncertain hosted job, with a durable decision and unknown cost", async () => {
+  const h = await longJobs(1, true);
+  try {
+    const id = h.jobs[0]!;
+    const path = `/api/compute/jobs/${id}/abandon`;
+    const reason = "The ship has left the island";
+    const agent = seedServingDb(h.app.db, (db) =>
+      createPrincipal(db, {
+        authMethod: "delegated",
+        createdBy: h.principal.id,
+        label: "Mentor",
+        ttlSeconds: 60,
+      }),
+    );
+    const events = () =>
+      h.app.db
+        .query("SELECT actor, payload FROM governance_events WHERE kind = 'compute_abandon'")
+        .all() as { actor: string; payload: string }[];
+    await h.until(() => h.span(id)?.attrs["brain.compute.stuck"] === true, "stuck flag");
+    expect((await h.post(path, { reason }, null)).status).toBe(401);
+    expect((await h.post(path, { reason }, agent.id)).status, "DELEGATED_OWNER_REFUSED").toBe(403);
+    expect((await h.post(path, { reason: "  " })).status).toBe(400);
+    expect((await h.post(path, { reason, principalId: agent.id })).status).toBe(400);
+    expect(events()).toEqual([]);
+    expect(h.fake.liveSandboxes()).toBe(1);
+
+    // Refuse the decision if governance cannot commit it, then retry in place.
+    seedServingDb(h.app.db, (db) =>
+      db.exec(
+        "CREATE TRIGGER refuse_abandon BEFORE INSERT ON governance_events WHEN NEW.kind = 'compute_abandon' BEGIN SELECT RAISE(ABORT, 'ledger unavailable'); END",
+      ),
+    );
+    expect((await h.post(path, { reason })).status).toBe(503);
+    expect(h.reservation(id)).toEqual({ status: "active", actual_usd: null });
+    expect(h.fake.liveSandboxes()).toBe(1);
+    seedServingDb(h.app.db, (db) => db.exec("DROP TRIGGER refuse_abandon"));
+
+    const accepted = await h.post(path, { reason });
+    expect([accepted.status, await accepted.json()]).toEqual([
+      200,
+      { jobId: id, state: "abandoned", cleanup: "released", settled: true },
+    ]);
+    await h.until(() => h.span(id)?.outcome != null, "abandoned run to close");
+    expect(h.span(id)).toMatchObject({
+      outcome: "error",
+      attrs: {
+        "brain.compute.cleanup": "released",
+        "brain.compute.stuck": false,
+        "brain.compute.cost_coverage": "unknown",
+      },
+    });
+    expect(h.reservation(id), "ABANDONMENT_COST_UNKNOWN").toEqual({
+      status: "settled",
+      actual_usd: null,
+    });
+    expect(h.fake.liveSandboxes()).toBe(0);
+    expect((await h.post(path, { reason })).status).toBe(409);
+    expect(events().map((e) => ({ actor: e.actor, ...JSON.parse(e.payload) }))).toEqual([
+      { actor: "user", jobId: id, principalId: h.principal.id, reason },
+    ]);
+  } finally {
+    await h.close();
+  }
+}, 60_000);
+
+test("owner abandonment refuses a running job and a job from another brain", async () => {
+  const h = await longJobs(1);
+  const other = await hosted("claude", []);
+  try {
+    const id = h.jobs[0]!;
+    const path = `/api/compute/jobs/${id}/abandon`;
+    expect((await h.post(path, { reason: "No reply" })).status, "ONLY_UNCERTAIN").toBe(409);
+    expect((await other.post(path, { reason: "No reply" })).status).toBe(404);
+    expect(h.reservation(id)).toEqual({ status: "active", actual_usd: null });
+    expect(h.fake.liveSandboxes()).toBe(1);
+    expect(
+      h.app.db.query("SELECT 1 FROM governance_events WHERE kind = 'compute_abandon'").get(),
+    ).toBeNull();
+  } finally {
+    await other.close();
     await h.close();
   }
 }, 60_000);

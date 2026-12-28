@@ -770,7 +770,10 @@ export class JobDriver {
     }
     if (job.reservation.settled) return false;
     const sandbox = job.allocation.sandbox;
-    if (sandbox && this.caps.usage === "actual" && this.provider.usage) {
+    // An owner accepting uncertainty cannot certify spend (#3347). Apply this
+    // on every settlement attempt, even after restart or a delayed release.
+    const hostedAbandon = job.caller.kind === "hosted" && job.terminal?.state === "abandoned";
+    if (!hostedAbandon && sandbox && this.caps.usage === "actual" && this.provider.usage) {
       const reads = job.receipts.filter((r) => r.step === "usage" && r.phase === "intent").length;
       if (reads < MAX_USAGE_READS) {
         const usage = await this.effect("usage", this.cleanupDeadline(), (ctx) =>

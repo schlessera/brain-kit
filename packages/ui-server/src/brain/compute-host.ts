@@ -226,6 +226,16 @@ export interface ComputeHost {
   cancelTurn(turnId: string, reason: string): Promise<void>;
   /** A turn that ended normally: its jobs keep running under the host driver (R7). */
   endTurn(turnId: string): void;
+  /** Host HTTP only. The callback commits the current owner's decision. */
+  abandon(
+    jobId: string,
+    authorize: () => Promise<boolean>,
+  ): Promise<
+    | { jobId: string; state: string; cleanup: string; settled: boolean }
+    | "unknown"
+    | "conflict"
+    | "unavailable"
+  >;
   /** A deleted conversation: cancel its jobs. */
   cancelSession(sessionId: string): Promise<void>;
   /** Boot: reattach every unsettled hosted job before any turn starts. No vendor call unless a job needs one. */
@@ -1103,6 +1113,13 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         }
       }
 
+      // Runtime input from a backend must never select an operator operation.
+      if (
+        call.tool !== "brain_compute_health" &&
+        call.tool !== "brain_compute_plan" &&
+        call.tool !== "brain_compute_run"
+      )
+        return refusal("policy_denied", "Unknown compute tool.");
       const read = await turnConfig(ctx);
       if (!read.ok)
         return refusal(
@@ -1335,6 +1352,35 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
 
     endTurn(turnId) {
       turnConfigs.delete(turnId);
+    },
+
+    async abandon(jobId, authorize) {
+      const row = await jobRow(jobId);
+      if (!row) return "unknown";
+      if (row.settled_at !== null) return "conflict";
+      if (disabledReason() || !options.budgets) return "unavailable";
+      const ops = await opsForJob(row);
+      if (!ops?.abandonHosted) return "unavailable";
+      const result = await ops.abandonHosted({ job: jobId }, authorize);
+      if (!result.ok) {
+        switch (result.error.code) {
+          case "job_unknown":
+            return "unknown";
+          case "policy_denied":
+          case "concurrency_exhausted":
+            return "conflict";
+          default:
+            return "unavailable";
+        }
+      }
+      await observe(row, result.job);
+      if (row.settled_at === null) track(jobId);
+      return {
+        jobId,
+        state: result.job.state,
+        cleanup: result.job.cleanup.state,
+        settled: row.settled_at !== null,
+      };
     },
 
     async cancelSession(sessionId) {

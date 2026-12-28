@@ -615,6 +615,12 @@ const checks: Record<string, Check> = {
     status: 404,
     body: { error: "Original operation receipt unavailable; no effect was retried." },
   },
+  "POST /api/compute/jobs/:id/abandon": {
+    path: "/api/compute/jobs/missing/abandon",
+    init: json("POST", { reason: "The voyage ended" }),
+    status: 404,
+    body: { error: "COMPUTE_JOB_UNKNOWN" },
+  },
   "POST /api/chat-deletions": {
     init: json("POST", {
       operationId: "fixture-deletion",

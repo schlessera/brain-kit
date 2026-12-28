@@ -173,6 +173,7 @@ import { createOwnerPolicyReviews, OwnerPolicyReviewError } from "./brain/owner-
 import { createSessionProfiles } from "./ws/session-profiles.js";
 import { createSessionProfileRoutes } from "./routes/session-profiles.js";
 import { createSessionRoutes } from "./routes/sessions.js";
+import { createComputeRoutes } from "./routes/compute.js";
 import { createChatDeletionRoutes } from "./routes/chat-deletions.js";
 import { createChatDeletion } from "./ws/chat-deletion.js";
 import { createDraftRoutes } from "./routes/drafts.js";
@@ -2880,6 +2881,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             policy: () => governancePolicyReaderFor(config.brainPath).load().policy.google,
             policyHash: googlePolicyHash,
           }),
+      }),
+    );
+    app.route(
+      "/api",
+      createComputeRoutes({
+        compute: computeHost,
+        governance: activity.governanceWrites,
+        principalValid: (principal) => host.isPrincipalValid(principal),
       }),
     );
     // Explicit local chat deletion (#3230), on a catalog that can retire chats.
