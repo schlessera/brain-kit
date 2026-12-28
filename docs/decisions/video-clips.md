@@ -126,7 +126,7 @@ through the module today, and neither was tested.
 | --- | --- | --- |
 | V1, V2, overview | The sheets, and each frame the agent opens | Nothing |
 | V3 | The answer text | Google gets the whole clip with its sound and the question, uploaded again for every question and deleted after it. Google may use free-tier data to improve its products. |
-| V4 | As V1 or V2, and the transcript | The speech provider gets the sound: Deepgram or Google, whichever is configured |
+| V4 | As V1 or V2, and the transcript | The speech provider gets the sound. Of the built-in ones, only Deepgram transcribes a stored recording today |
 
 In V1 and V2 the clip or the stored frames stay on the host.
 
@@ -166,8 +166,10 @@ what follows from it.
 - **R3. Sound is part of the first version, as a transcript with times.** The
   host takes the sound out of the clip, so the speech provider gets no picture.
   `SavedAudioTranscription` (`packages/ui-sdk/src/server/speech.ts`) returns text
-  only and has to return times first. Where no provider can do that, the clip
-  counts as silent, and the owner and the agent are both told.
+  only and has to return times first. Deepgram sends them already
+  ([API reference](https://developers.deepgram.com/reference/speech-to-text/listen-pre-recorded),
+  read 2026-12-28). Where no provider can do that, the clip counts as silent, and
+  the owner and the agent are both told.
 - **R4. A clip is at most 60 seconds, at 2.5 Mbps.** With sound that is about
   20 MB, under the existing 25,000,000-byte limit. Two real phones confirm the
   bit rate before release.
