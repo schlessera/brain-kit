@@ -384,9 +384,10 @@ With configured geocoding the place goes to the same service as `brain geo
 geocode`. Its candidate names and bounds narrow the activity's geography
 sitemaps by travel-guide centre and exclude starts outside the matched bounds.
 A geocoder match without bounds leaves coverage partial. Only matches with
-usable bounds can verify a region when geocoding is enabled. Without geocoding,
-the place must match a region name in one of the sitemap's languages. Names are
-compared whole, ignoring case and accents. ä, ö and ü also match ae, oe and ue,
+usable bounds can verify a region when geocoding is enabled. If the geocoder
+finds no such place but a region has that name, the region is left out and
+coverage is partial. Without geocoding, the place must match a region name in
+one of the sitemap's languages. Names are compared whole, ignoring case and accents. ä, ö and ü also match ae, oe and ue,
 and ß, ł and ø match ss, l and o. Regions under different spellings are separate
 matches. Plain ASCII input is taken as typed, so `Phaaken` does not match
 `phaeaken`. On

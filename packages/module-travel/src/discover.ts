@@ -192,7 +192,6 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
     if (geocoded.source?.requestSent) counts.fetches++;
     if (geocoded.status === "error")
       throw new Error("Geocoding failed: " + geocoded.error?.message);
-    if (geocoded.status === "no_match") return finish();
     partial ||= geocoded.status === "partial";
     const places = (geocoded.value ?? []).map((p) => ({
       bounds: p.bounds,
@@ -220,10 +219,11 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
       }
       const corresponding = matching.length ? matching : places;
       let candidateBounds = corresponding.flatMap((p) => (p.bounds ? [p.bounds] : []));
-      // Name-only matching is a fallback for disabled geocoding. A missing
-      // box from an enabled service cannot verify a region or route start.
-      if (candidateBounds.length < corresponding.length) {
-        partial = true;
+      // Name-only matching is a fallback for disabled geocoding. An enabled
+      // service that found no place, or no box for one, cannot verify a
+      // region or route start.
+      if (geocoded.status !== "disabled") {
+        partial ||= candidateBounds.length < corresponding.length || !candidateBounds.length;
         if (!candidateBounds.length) continue;
       }
       let page: ReturnType<typeof regionPage> | undefined;

@@ -1400,3 +1400,43 @@ test("a geocoded spelling matches both ASCII forms and still needs a verified ce
     expect(none.discovery).toMatchObject({ status: "partial", regions: [], candidates: [] });
   }
 });
+
+test("a region the geocoder cannot place is partial coverage, an absent name is empty", async () => {
+  const { run, replies } = setup(true);
+  const german = region.replace("/en/hiking-trails/ithaca/", "/de/wanderungen/phaeakeninsel/");
+  replies[sitemap] = {
+    body: `<urlset><url><loc>${region}</loc><link rel="alternate" href="${german}"/></url></urlset>`,
+  };
+  const asked = (query: string) => {
+    const at = new URL(geocode);
+    at.searchParams.set("q", query);
+    replies[at.href] = { body: "[]" };
+    return at.href;
+  };
+  for (const query of ["Ithaca", "Phäakeninsel"]) {
+    asked(query);
+    for (const extra of [[], ["--region-id", "42"]]) {
+      const label = [query, ...extra].join(" ");
+      const result = await run(query, ...extra);
+      expect(result.code, label + result.stderr).toBe(0);
+      expect(result.discovery, label).toMatchObject({
+        status: "partial",
+        partial: true,
+        regions: [],
+        candidates: [],
+      });
+      // Without bounds nothing can verify a centre, so no page is requested.
+      expect(result.urls, label).not.toContain(region);
+    }
+  }
+  const url = asked("Ogygia");
+  for (const [extra, urls] of [
+    [[], [robots, url]],
+    [["--region-id", "42"], [robots]],
+  ] as const) {
+    const absent = await run("Ogygia", ...extra);
+    expect(absent.code, absent.stderr).toBe(0);
+    expect(absent.urls).toEqual([...urls]);
+    expect(absent.discovery).toMatchObject({ status: "empty", partial: false, regions: [] });
+  }
+});
