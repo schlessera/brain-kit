@@ -58,8 +58,8 @@ function createHost(start: { stored?: number; finished?: boolean } = {}) {
     refuse: new Map<string, { status: number; body?: Record<string, unknown> }>(),
     /** Calls that wait before the host sees them. */
     hold: new Map<string, Gate>(),
-    /** Calls the host carries out, whose answer never arrives. */
-    lose: new Set<string>(),
+    /** Calls the host carries out, whose answer never arrives (0), or a proxy gives up on (502), each once. */
+    lose: new Map<string, number>(),
     /** Calls the host carries out at once, and answers when the test says so. */
     late: new Map<string, Gate>(),
     /** Another device deletes a photo. */
@@ -95,7 +95,9 @@ function createHost(start: { stored?: number; finished?: boolean } = {}) {
     if (refusal) return { ok: false as const, status: refusal.status, body: refusal.body ?? {} };
     const value = route();
     await host.late.get(name)?.wait;
-    if (host.lose.delete(name)) return { ok: false as const, status: 0, body: {} };
+    const lost = host.lose.get(name);
+    host.lose.delete(name);
+    if (lost !== undefined) return { ok: false as const, status: lost, body: {} };
     return value && typeof value === "object" && "status" in value
       ? (value as unknown as { ok: false; status: number; body: Record<string, unknown> })
       : { ok: true as const, value };
@@ -471,7 +473,7 @@ describe("the way to the host", () => {
     const s = scene();
     s.capture.open();
     await s.press();
-    s.host.lose.add("PUT 2");
+    s.host.lose.set("PUT 2", 0);
     await s.press();
     expect(s.state().status).toEqual({ state: "checking", photos: 1 });
     const { key } = s.host.stored.get(2)!;
@@ -485,7 +487,7 @@ describe("the way to the host", () => {
 
   test("the draft is not saved between a first upload without an answer and its answer", async () => {
     const s = scene();
-    s.host.lose.add("PUT 1");
+    s.host.lose.set("PUT 1", 0);
     s.capture.open();
     await s.press();
     expect(s.draft).toMatchObject({ alone: 1, answers: [] });
@@ -561,6 +563,59 @@ describe("the way to the host", () => {
       s.state().photos.map((p) => p.number),
       "the other phone's photo is shown as well",
     ).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  test("a photo the host may have keeps its number when another one's is taken", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    const [second, third] = [gate(), gate()];
+    s.host.late.set("PUT 2", second);
+    s.host.lose.set("PUT 2", 502);
+    s.host.hold.set("PUT 3", third);
+    await s.press(2);
+    s.host.stored.set(3, { key: "another phone", takenAt: null });
+    s.host.lastNumber = 3;
+    second.open();
+    await turn();
+    third.open();
+    await turn();
+    vi.advanceTimersByTime(1_000);
+    await turn();
+    expect(
+      [...s.host.stored.keys()].sort((a, b) => a - b),
+      "stored once",
+    ).toEqual([1, 2, 3, 4]);
+    expect(s.state()).toMatchObject({ count: 4, status: { state: "stored" } });
+  });
+
+  test("a photo the host turned out not to have moves on when its number is taken", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    s.host.refuse.set("PUT 2", { status: 502 });
+    await s.press();
+    s.host.stored.set(2, { key: "another phone", takenAt: null });
+    s.host.lastNumber = 2;
+    s.host.refuse.clear();
+    vi.advanceTimersByTime(1_000);
+    await turn();
+    expect([...s.host.stored.keys()]).toEqual([1, 2, 3]);
+    expect(s.state()).toMatchObject({ count: 3, status: { state: "stored" } });
+  });
+
+  test("a photo without an answer is the first of the next set when its message was sent", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    s.host.refuse.set("PUT 2", { status: 502 });
+    await s.press();
+    s.host.out = "sent";
+    s.host.refuse.clear();
+    vi.advanceTimersByTime(1_000);
+    await turn();
+    expect(s.host.calls.slice(-3)).toEqual(["PUT 2", `create ${DRAFT} null`, "PUT 1"]);
+    expect(s.state()).toMatchObject({ count: 1, status: { state: "stored" } });
   });
 
   test("a draft that was sent before its first photo was stored hands the photo to its successor", async () => {
@@ -691,6 +746,28 @@ describe("deleting", () => {
     expect([...s.host.deleted]).toEqual([2]);
   });
 
+  test("a photo the host may have is deleted there as well, after Retry too", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    s.host.lose.set("PUT 2", 502);
+    await s.press();
+    s.host.refuse.set("PUT 2", { status: 503 });
+    for (const pause of [1_000, 2_000, 4_000]) {
+      vi.advanceTimersByTime(pause);
+      await turn();
+    }
+    expect(s.state().failures).toEqual([{ number: 2, reason: "not-uploaded" }]);
+    s.host.refuse.clear();
+    s.connect(false);
+    s.capture.retry(2);
+    s.capture.remove(2);
+    s.connect(true);
+    await turn();
+    expect([...s.host.stored.keys()]).toEqual([1]);
+    expect(s.state()).toMatchObject({ count: 1, status: { state: "stored" } });
+  });
+
   test("a photo deleted before it was sent never reaches the host", async () => {
     const s = scene();
     s.capture.open();
@@ -714,7 +791,7 @@ describe("deleting", () => {
       await s.press();
       const upload = gate();
       s.host.late.set("PUT 2", upload);
-      if (lost) s.host.lose.add("PUT 2");
+      if (lost) s.host.lose.set("PUT 2", 0);
       await s.press();
       s.host.drop(2);
       s.capture.seen(s.host.file());
@@ -753,7 +830,7 @@ describe("deleting", () => {
 
   test("a removed set leaves the draft only after its first upload was answered", async () => {
     const s = scene();
-    s.host.lose.add("PUT 1");
+    s.host.lose.set("PUT 1", 0);
     s.capture.open();
     await s.press();
     s.capture.close();

@@ -173,6 +173,8 @@ interface Photo {
   thumb?: string;
   /** Refusals that may pass, since it was last asked for. */
   refusals: number;
+  /** An upload of it had no answer from the host, which may have stored it. */
+  unsure: boolean;
   /** A deletion is out, or an upload. */
   busy: boolean;
   /** The owner deleted it; it goes once the host knows. */
@@ -268,6 +270,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     blob: null,
     url: null,
     refusals: 0,
+    unsure: false,
     busy: false,
     deleted: false,
   });
@@ -508,7 +511,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
 
   /** Another device used these numbers: photos the host never had move on, in their order. */
   function renumber(lastNumber: number) {
-    const unsent = photos.filter((p) => !p.busy && p.step !== "stored" && p.step !== "checking");
+    const unsent = photos.filter((p) => !p.busy && p.step !== "stored" && !p.unsure);
     next = Math.max(lastNumber, ...photos.filter((p) => !unsent.includes(p)).map((p) => p.number));
     for (const photo of unsent) {
       photo.number = ++next;
@@ -545,12 +548,16 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     }
     const { status, body } = answer;
     photo.step = "waiting";
+    // A proxy that gave up says nothing about the host.
+    const unknown = status === 0 || (status >= 500 && status !== 503 && status !== 507);
+    if (unknown) photo.unsure = true;
     if (status === 0) {
       photo.step = "checking";
       wait();
       return "unknown";
     }
     if (body.error === "PHOTO_NUMBER_TAKEN" && body.lastNumber !== undefined) {
+      photo.unsure = false;
       renumber(body.lastNumber);
       // The photo that has the number is not shown here yet.
       if (!listing) void list();
@@ -575,8 +582,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       if (++photo.refusals >= MAX_REFUSALS) photo.step = "not-uploaded";
       else {
         wait();
-        // A proxy that gave up says nothing about the host.
-        if (status !== 503 && status >= 500) return "unknown";
+        if (unknown) return "unknown";
       }
     } else {
       if (wentOut(body.reason)) return "sent";
@@ -691,6 +697,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     for (const photo of photos) {
       if (photo.blob) photo.step = "waiting";
       photo.refusals = 0;
+      photo.unsure = false;
     }
     renumber(0);
   }
@@ -920,7 +927,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       const sent = photo.busy || photo.step === "stored" || photo.step === "checking";
       if (!sent && photo.step !== "processing") {
         // After a failure the host may have it all the same: ask once more, then delete it there.
-        if (photo.step === "not-uploaded" || photo.refusals > 0) {
+        if (photo.unsure) {
           photo.step = "checking";
           photo.refusals = MAX_REFUSALS - 1;
         } else drop(photo);
