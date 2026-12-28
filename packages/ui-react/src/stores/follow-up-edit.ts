@@ -24,6 +24,8 @@ export interface FollowUpEdit {
   draft: string;
   /** `opening` until the host sends the whole text, `saving` until it answers. */
   state: "opening" | "editing" | "saving";
+  /** Its text was asked for on this connection, which also holds it, and has not come yet. */
+  asking?: true;
   /** It carries images or files, so it may be saved without words. */
   carries: boolean;
   /** What was last asked to be saved. The host can still answer it after it was given up on. */
@@ -40,6 +42,10 @@ export interface FollowUpEdit {
 
 /** There is something in it that is saved nowhere. */
 export const editDirty = (edit: FollowUpEdit): boolean => edit.draft !== edit.base;
+
+/** The host has yet to answer something about it that was asked on this connection. */
+export const editWaits = (edit: FollowUpEdit): boolean =>
+  edit.lost !== "ask" && (edit.asking === true || edit.state === "saving");
 
 /** The composer's own rule: a message has words, or carries something. */
 export const editSendable = (edit: FollowUpEdit): boolean =>
@@ -131,7 +137,7 @@ export function editReported(
 
 /** The follow-up is gone and its unsaved text is not: only the words are kept. */
 export function leftBehind(edit: FollowUpEdit, reason: string): FollowUpEdit {
-  const { problem: _old, changed: _known, lost, ...rest } = edit;
+  const { problem: _old, changed: _known, asking: _over, lost, ...rest } = edit;
   // A save whose answer was lost may have been made.
   const unknown = edit.state === "saving" && lost !== undefined;
   return {
