@@ -5,6 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { Hono } from "hono";
+import type { ActivitySpanEvent } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createActivityNotifier } from "../src/activity/notify";
 import { runActivityQuery } from "../src/activity/query";
@@ -121,15 +122,23 @@ describe("activity routes", () => {
       origin: "session",
       sessionId: "sess-2",
     });
-    store.appendEvent("tool-x", "tool_input", { file_path: "notes/a.md" });
-    store.appendEvent("tool-x", "tool_output", "file contents");
-    store.appendEvent("tool-x", "transcript_assistant", "reading the file");
+    // Tied timestamps can interleave spans by their own event indices.
+    // Group by span only, keeping the response order within each span.
+    const bySpan = (events: ActivitySpanEvent[]) =>
+      events
+        .toSorted((a, b) => a.spanId.localeCompare(b.spanId))
+        .map(({ spanId, eventType, payload }) => [spanId, eventType, payload]);
+    const at = Date.now();
+    store.appendEvent("tool-x", "tool_input", { file_path: "notes/a.md" }, at);
+    store.appendEvent("tool-x", "tool_output", "file contents", at);
+    store.appendEvent("tool-x", "transcript_assistant", "reading the file", at);
     const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
 
     // Default: the multi-KB payload events stay server-side; everything else
     // (transcripts included) still rides along.
     const slim = await (await request(app, "/activity/runs/turn-2")).json();
-    expect(slim.events.map((e: any) => e.eventType)).toEqual(["transcript_assistant"]);
+    const transcript = ["tool-x", "transcript_assistant", "reading the file"];
+    expect(bySpan(slim.events)).toEqual([transcript]);
     expect(slim.spans.map((s: any) => s.spanId)).toContain("tool-x");
 
     store.startSpan({
@@ -141,18 +150,23 @@ describe("activity routes", () => {
       origin: "session",
       sessionId: "sess-2",
     });
-    store.appendEvent("tool-y", "tool_input", "mast");
+    store.appendEvent("tool-y", "tool_input", "mast", at);
+    store.appendEvent("tool-y", "tool_output", "cedar", at);
     const scoped = await (
       await request(app, "/activity/runs/turn-2?include=payloads&payloadSpanId=tool-y")
     ).json();
-    expect(scoped.events.map((e: any) => e.payload)).toEqual(["reading the file", "mast"]);
+    const selected = [
+      ["tool-y", "tool_input", "mast"],
+      ["tool-y", "tool_output", "cedar"],
+    ];
+    expect(bySpan(scoped.events)).toEqual([transcript, ...selected]);
     // The drill-in opts in explicitly.
     const full = await (await request(app, "/activity/runs/turn-2?include=payloads")).json();
-    expect(full.events.map((e: any) => e.eventType)).toEqual([
-      "tool_input",
-      "tool_output",
-      "transcript_assistant",
-      "tool_input",
+    expect(bySpan(full.events)).toEqual([
+      ["tool-x", "tool_input", { file_path: "notes/a.md" }],
+      ["tool-x", "tool_output", "file contents"],
+      transcript,
+      ...selected,
     ]);
     db.close();
   });
