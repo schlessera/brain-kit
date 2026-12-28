@@ -585,6 +585,49 @@ export function createChatDeletions(env: StoreEnvironment) {
       hooks?.resume(key);
     }
   }
+  function readOperation(store: Storage, principal: string, key: string) {
+    if (!key.startsWith(scope(principal))) return;
+    try {
+      const op = record.parse(JSON.parse(store.getItem(key) ?? "null"));
+      if (
+        key === keyOf(principal, op.operationId) &&
+        op.receipt?.status !== "removed" &&
+        (!op.receipt || op.receipt.operationId === op.operationId)
+      )
+        return op;
+    } catch {
+      // A damaged record never authorizes a write.
+    }
+  }
+
+  function peerOperation(key: string) {
+    const { principal } = state.getState();
+    const store = storage();
+    if (!store || !principal || !key.startsWith(scope(principal))) return;
+    // Storage events can be delayed, reordered or superseded. Consult the
+    // current record. Never adopt another login's handle or replace our
+    // own in-flight submission with a peer's copy.
+    const held = current(key.slice(scope(principal).length));
+    if (held) {
+      if (held.asking || held.closed || completed(targetKey(held.target))) return;
+      try {
+        // A removal could be a refusal, a forgotten operation or a storage
+        // clear. Only a read of this operation can release its fence.
+        if (store.getItem(key) === null) void ask(held, "check");
+      } catch {
+        // Keep the operation available for an explicit check.
+      }
+      return;
+    }
+    const op = readOperation(store, principal, key);
+    if (!op) return;
+    const target = targetKey(op.target);
+    if (completed(target)) return;
+    pending.set(target, op.operationId);
+    close(target, known(target), true);
+    state.setState((s) => ({ operations: [...s.operations, op] }));
+  }
+
   function hello(msg: ServerHello) {
     const principal =
       msg.principalKey && msg.capabilities?.[CHAT_DELETION_CAPABILITY] ? msg.principalKey : null;
@@ -631,20 +674,10 @@ export function createChatDeletions(env: StoreEnvironment) {
         }
         for (let i = 0; i < store.length; i++) {
           const key = store.key(i);
-          if (!key?.startsWith(scope(principal))) continue;
-          try {
-            const op = record.parse(JSON.parse(store.getItem(key)!));
-            if (
-              key !== keyOf(principal, op.operationId) ||
-              op.receipt?.status === "removed" ||
-              (op.receipt && op.receipt.operationId !== op.operationId)
-            )
-              continue;
-            const held = current(op.operationId);
-            operations.push(held?.asking ? held : op);
-          } catch {
-            /* a damaged record never authorizes a write */
-          }
+          const op = key && readOperation(store, principal, key);
+          if (!op) continue;
+          const held = current(op.operationId);
+          operations.push(held?.asking ? held : op);
         }
       } catch {
         /* storage unavailable: sending a new request will refuse */
@@ -786,6 +819,7 @@ export function createChatDeletions(env: StoreEnvironment) {
     attach(callbacks: Hooks) {
       hooks = callbacks;
       const onStorage = (event: StorageEvent) => {
+        if (event.key?.startsWith(prefix)) peerOperation(event.key);
         if (fenced(event.newValue) && event.key?.startsWith(fence)) {
           const key = event.key.slice(fence.length);
           if (!completed(key) && !retired.has(key)) close(key, true, false);

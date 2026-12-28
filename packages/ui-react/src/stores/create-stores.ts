@@ -55,7 +55,7 @@ export function createBrainStores(env: StoreEnvironment) {
     /** What the agent read of each sent composer original (#3155, #3589). */
     attachmentReads: createAttachmentReadStore() satisfies StoreApi<AttachmentReadState>,
     voice: createVoiceStore(env),
-    trackers: createTrackerStore(env, deletions.blocked),
+    trackers: createTrackerStore(env, deletions.blocked, deletions.known),
     // The list is where handoff links live (#61): every answer indexes them.
     sessions: createSessionListStore(
       env,

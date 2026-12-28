@@ -610,3 +610,160 @@ test("the first hello overtaking another login's unresolved restore still checks
     root.dispose();
   }
 });
+
+for (const active of [false, true])
+  test("a released deletion must reload the transcript, active " + active, async () => {
+    let posts = 0;
+    const root = createBrainUiRoot({
+      storage: deviceStorage(),
+      request: async (url, init) => {
+        if (init?.method === "POST") posts++;
+        if (url.includes("/chat-deletions/"))
+          return Response.json(
+            { error: "CHAT_DELETION_NOT_ADMITTED", reason: "not_admitted" },
+            { status: 404 },
+          );
+        if (url.includes("/sessions?")) return Response.json({ sessions: [reviewed.session] });
+        return new Response(null, { status: 503 });
+      },
+    });
+    try {
+      root.connection.handleServerMessage(capable);
+      const { chat, deletions } = root.stores;
+      const history = (content: string) =>
+        root.connection.handleServerMessage({
+          type: "session_history",
+          sessionId: target,
+          messages: [{ role: "user", content, toolCalls: [] }],
+        });
+      chat.getState().setActiveSession(target);
+      history(marker);
+      expect(chat.getState().buffers[target]?.historyConfirmed).toBe(true);
+      if (!active) chat.getState().setActiveSession(control);
+      const before = chat.getState().buffers[control];
+      await deletions.submit(reviewed);
+      expect(deletions.blocked(target)).toBe(true);
+      history("Discarded during closure");
+      await deletions.check(deletions.getState().operations[0]!);
+      await settle();
+      expect(deletions.getState().validating.has(target)).toBe(false);
+      chat.getState().setActiveSession(target);
+      expect(
+        chat.getState().buffers[target]?.messages,
+        "old history cannot return after not_admitted",
+      ).toEqual([]);
+      expect(chat.getState().buffers[target]?.historyConfirmed).toBeFalsy();
+      history("Penelope sees the sail");
+      expect(chat.getState().buffers[target]?.messages.map((m) => m.content)).toEqual([
+        "Penelope sees the sail",
+      ]);
+      expect(chat.getState().buffers[control]).toBe(before);
+      expect(posts).toBe(1);
+    } finally {
+      root.dispose();
+    }
+  });
+
+test("Working survives unrelated writes and peer adoption while deletion is unconfirmed", async () => {
+  const storage = deviceStorage();
+  const options = {
+    storage,
+    storagePrefix: "odyssey",
+    request: async (url: string) => {
+      if (url.includes("/chat-deletions/"))
+        return Response.json(
+          { error: "CHAT_DELETION_NOT_ADMITTED", reason: "not_admitted" },
+          { status: 404 },
+        );
+      if (url.includes("/sessions?")) return Response.json({ sessions: [reviewed.session] });
+      return new Response(null, { status: 503 });
+    },
+  };
+  const root = createBrainUiRoot(options);
+  const peer = createBrainUiRoot(options);
+  try {
+    root.connection.handleServerMessage(capable);
+    peer.connection.handleServerMessage(capable);
+    const { deletions, trackers } = root.stores;
+    trackers.getState().track(target);
+    const record = trackers.getState().records[target];
+    expect(record).toBeDefined();
+    const before = trackers.getState().evidence[target];
+    expect(trackers.getState().beginRead(target)).toBe(true);
+    await deletions.submit(reviewed);
+    expect(deletions.blocked(target)).toBe(true);
+    trackers.getState().track(control);
+    const saved = () => storage.getItem("odyssey:trackers:v1");
+    expect(saved(), "temporary fences must not delete Working on disk").toContain(target);
+    peer.stores.trackers.getState().track("sparta");
+    trackers.getState().syncFromStorage("odyssey:trackers:v1");
+    trackers
+      .getState()
+      .endRead(target, { ok: false, reason: "session_not_found" }, trackers.getState().epoch);
+    expect(trackers.getState().evidence[target], "ignore stale Working reads while closed").toEqual(
+      before,
+    );
+    trackers.getState().acknowledge(target);
+    expect(saved(), "a late acknowledgment cannot erase hidden work").toContain(target);
+    await deletions.check(deletions.getState().operations[0]!);
+    await settle();
+    expect(deletions.blocked(target)).toBe(false);
+    expect(trackers.getState().records[target], "recover the original Working identity").toEqual(
+      record,
+    );
+    expect(Object.keys(trackers.getState().records).sort()).toEqual([target, control, "sparta"]);
+    root.connection.handleServerMessage({ ...retired, historyOwnerIds: [] });
+    expect(trackers.getState().records[target]).toBeUndefined();
+    expect(saved()).not.toContain(target);
+    expect(saved()).toContain(control);
+  } finally {
+    peer.dispose();
+    root.dispose();
+  }
+});
+
+test("release refreshes Working before a delayed old recovery can settle it", async () => {
+  let reads = 0;
+  const old = Promise.withResolvers<Response>();
+  const root = createBrainUiRoot({
+    storage: deviceStorage(),
+    request: async (url) => {
+      if (url.includes("/chat-deletions/"))
+        return Response.json(
+          { error: "CHAT_DELETION_NOT_ADMITTED", reason: "not_admitted" },
+          { status: 404 },
+        );
+      if (url.includes("/sessions?")) return Response.json({ sessions: [reviewed.session] });
+      if (url.endsWith("/recovery")) {
+        if (++reads === 1) return old.promise;
+        return new Response(null, { status: 503 });
+      }
+      return new Response(null, { status: 503 });
+    },
+  });
+  try {
+    const { deletions, trackers, connection } = root.stores;
+    connection.getState().setWsStatus("connected");
+    trackers.getState().track(target);
+    root.connection.handleServerMessage({
+      ...capable,
+      capabilities: { ...capable.capabilities, sessionRecovery: true },
+    });
+    await settle();
+    expect(reads).toBe(1);
+    await deletions.submit(reviewed);
+    expect(deletions.blocked(target)).toBe(true);
+    await deletions.check(deletions.getState().operations[0]!);
+    await settle();
+    expect(reads, "request current Working evidence on release").toBe(2);
+    const fresh = trackers.getState().evidence[target];
+    expect(fresh?.unavailable).toBe("host_unreachable");
+    old.resolve(Response.json({ error: "SESSION_NOT_FOUND" }, { status: 404 }));
+    await settle();
+    expect(trackers.getState().evidence[target]).toEqual(fresh);
+    expect(trackers.getState().records[target]).toBeDefined();
+  } finally {
+    old.resolve(new Response(null, { status: 503 }));
+    root.dispose();
+  }
+});

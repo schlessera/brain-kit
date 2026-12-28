@@ -21,6 +21,18 @@ export function purgeChat(root: BrainUiServices, key: string, local: boolean, co
   const rows = deletions.visible(sessions.getState().sessions);
   sessions.setState({ sessions: rows });
   handoff.getState().setLinks(rows);
+  // Frames are discarded while the operation is unresolved. Even a
+  // positive listing cannot make this transcript current again. Evict it
+  // like an inactive buffer, retaining the owner needed for the next read.
+  const messages = chat.getState().buffers[key]?.messages;
+  if (messages) revokeAttachmentUrls(messages);
+  const transcript = (s: ReturnType<typeof chat.getState>) => ({
+    buffers: without(s.buffers),
+    historyLoads: without(s.historyLoads),
+    historySettles: without(s.historySettles),
+    historyReplaying: without(s.historyReplaying),
+    restoreFailures: without(s.restoreFailures),
+  });
   if (!confirmed) {
     // Leave the bound work in place until the host settles the request.
     // Detach its view and remove every navigation path to the content.
@@ -30,20 +42,15 @@ export function purgeChat(root: BrainUiServices, key: string, local: boolean, co
       voice.getState().setReviewText("");
       deletions.setState({ closedKey: key, closedView: "unconfirmed" });
     }
+    chat.setState(transcript);
     return;
   }
   if (key.startsWith("dialogue:")) root.stores.safety.getState().retire(undefined, [key.slice(9)]);
   else root.stores.safety.getState().retire(key);
-  const messages = chat.getState().buffers[key]?.messages;
-  if (messages) revokeAttachmentUrls(messages);
   if (chat.getState().turnRetries[key]) chat.getState().setTurnRetry(key, null);
   chat.setState((s) => ({
-    buffers: without(s.buffers),
+    ...transcript(s),
     historyOwners: without(s.historyOwners),
-    historyLoads: without(s.historyLoads),
-    historySettles: without(s.historySettles),
-    historyReplaying: without(s.historyReplaying),
-    restoreFailures: without(s.restoreFailures),
     backendIds: without(s.backendIds),
     profileIds: without(s.profileIds),
     runStates: without(s.runStates),

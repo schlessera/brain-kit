@@ -762,3 +762,109 @@ test("cold restore reports an unrelated interrupted upload beside an unverified 
   ).toEqual([{ draftId: "d-sail", sessionId: null, names: ["sail.txt"] }]);
   expect(r.stores.voice.getState().reviewText).toBe("");
 });
+
+for (const outcome of ["live", "navigated", "edited", "retired", "login change"] as const)
+  test("context waits for validation after an early restore – " + outcome, async () => {
+    const sessionId = "ithaca";
+    const draftId = "d-oar";
+    const reviewText = "Tie the mast";
+    const scroll = { anchor: "oar", offset: 14 };
+    const stored = {
+      v: 1,
+      sessionId,
+      draftId,
+      selectionStart: 2,
+      selectionEnd: 5,
+      focusId: "composer",
+      scroll,
+      reviewText,
+      tracks: [],
+      uploading: [
+        { sessionId, draftId, names: ["oar.txt"] },
+        { sessionId: null, draftId: "sail", names: ["sail.txt"] },
+      ],
+    };
+    const list = Promise.withResolvers<Response>();
+    const r = createBrainUiRoot({ storage: null, request: async () => list.promise });
+    roots.push(r);
+    const { deletions, voice, chat, connection } = r.stores;
+    connection.setState({ accountKey: "odysseus" });
+    chat.getState().setActiveSession(sessionId);
+    const { data, partitions } = partitionsDouble({
+      [draftKey(draftId)]: {
+        v: 1,
+        sessionId,
+        draftId,
+        text: "The mast",
+        attachments: [],
+        editedAt: 1,
+        host: null,
+        deviceRevision: 1,
+      },
+      [SCOPE + "/context"]: stored,
+    });
+    const work = createLocalWork({
+      stores: r.stores,
+      partitions,
+      scope: SCOPE,
+      tracks: () => [],
+      watchTracks: () => () => {},
+    });
+    works.push(work);
+    await work.restoring();
+    expect(deletions.getState().validating.has(sessionId)).toBe(true);
+    expect(voice.getState().reviewText).toBe("");
+    expect(work.restore.getState().uploads?.map((u) => u.draftId)).toEqual(["sail"]);
+    await work.snapshotNow();
+    const snapshot = data.get(SCOPE + "/context");
+    const hello = (principalKey: string) =>
+      deletions.hello({
+        type: "server_hello",
+        protocolRev: 5,
+        principalKey,
+        capabilities: { chatDeletion: true },
+      });
+    hello("odysseus");
+    if (outcome === "edited") {
+      const drafts = r.stores.drafts.getState();
+      drafts.edit(drafts.idFor(sessionId), sessionId, { text: "Penelope waits" });
+    }
+    if (outcome === "navigated") {
+      chat.getState().setActiveSession("pylos");
+      voice.getState().setReviewText("A different course");
+    }
+    if (outcome === "retired") {
+      deletions.retire({ sessionId, historyOwnerIds: [] });
+      work.retire!(sessionId);
+    }
+    if (outcome === "login change") hello("telemachus");
+    expect(voice.getState().reviewText).not.toBe(reviewText);
+    list.resolve(Response.json({ sessions: [{ id: sessionId }] }));
+    await new Promise((resolve) => setImmediate(resolve));
+    await work.snapshotNow();
+    if (outcome === "live") {
+      expect(voice.getState().reviewText, "recover pending voice review after hello").toBe(
+        reviewText,
+      );
+      expect(snapshot, "a snapshot must preserve the deferred context").toMatchObject(stored);
+      expect(work.restore.getState()).toMatchObject({
+        selection: { draftId, start: 2, end: 5 },
+        focusId: "composer",
+        scroll: { sessionId, ...scroll },
+      });
+      expect(
+        work.restore
+          .getState()
+          .uploads?.map((u) => u.draftId)
+          .sort(),
+      ).toEqual([draftId, "sail"]);
+      expect(data.get(SCOPE + "/context")).toMatchObject({ reviewText });
+    } else {
+      expect(voice.getState().reviewText).toBe(outcome === "navigated" ? "A different course" : "");
+      expect(work.restore.getState().selection).toBeNull();
+      expect(work.restore.getState().scroll).toBeNull();
+      expect(work.restore.getState().focusId).toBeNull();
+      if (outcome === "retired")
+        expect(JSON.stringify(data.get(SCOPE + "/context"))).not.toContain(reviewText);
+    }
+  });

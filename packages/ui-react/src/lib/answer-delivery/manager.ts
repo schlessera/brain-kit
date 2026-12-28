@@ -125,6 +125,17 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   const refused = new Map<string, SubmitAnswer>();
   /** Requests with a Submit in flight, so a second tap is not a second answer. */
   const saving = new Map<string, SubmitAnswer>();
+  // A failed admission has no queue row to recover. Keep its existing
+  // saving card until a positive check can return the refusal to the
+  // original caller, or retirement or a login change ends the attempt.
+  const waiting = new Map<string, () => void>();
+  function releaseAdmissions(sessionId?: string) {
+    for (const [id, resume] of waiting)
+      if (!sessionId || saving.get(id)?.sessionId === sessionId) {
+        waiting.delete(id);
+        resume();
+      }
+  }
   // An admission can span a principal change and even a return to the
   // original login. Storage restoration has a separate logout boundary.
   let admissionLogin = 0;
@@ -640,11 +651,20 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       }
       return "saved" as const;
     });
+    if (outcome !== "saved" && outcome !== "changed") {
+      const session = input.sessionId;
+      while (current() && session && blocked(session) && !options.deletions?.known(session))
+        await new Promise<void>((resume) => waiting.set(requestId, resume));
+    }
     if (admissionLogin === admittedIn) saving.delete(requestId);
     if (outcome === "changed" || !current()) {
       if (outcome === "saved")
         await exclusive(() => store.remove(item!.submissionId)).catch(() => {});
       return "refused";
+    }
+    if (outcome !== "saved") {
+      const card = chat.getState().deliveries[requestId];
+      if (card?.state !== "saving" || card.payload !== input.payload) return "ignored";
     }
     if (outcome === "notSaved") return view("notSaved");
     if (outcome === "count" || outcome === "bytes") return view("full", outcome);
@@ -798,7 +818,12 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   /** `Try again` after Full or Not saved. */
   async function retry(requestId: string): Promise<void> {
     const input = refused.get(requestId);
-    if (!input) return;
+    if (
+      !input ||
+      blocked(input.sessionId) ||
+      chat.getState().deliveries[requestId]?.payload !== input.payload
+    )
+      return;
     chat.getState().setDelivery(requestId, null);
     await submit(input);
   }
@@ -811,6 +836,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
    * their own visible cards and remove the old login's permission to retry. */
   function endAdmissions() {
     admissionLogin++;
+    releaseAdmissions();
     const pending = [...saving, ...refused];
     saving.clear();
     refused.clear();
@@ -1089,12 +1115,14 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     connected,
     disconnected,
     validated(key: string) {
+      releaseAdmissions(key);
       void resumeDeferred(key);
       if (transport.ready())
         for (const entry of entries.values()) if (entry.item.sessionId === key) replay(entry);
     },
     /** @internal Drop only answers and cancellations bound to this chat. */
     retire(sessionId: string) {
+      releaseAdmissions(sessionId);
       for (const [id, item] of deferred)
         if (item.sessionId === sessionId) {
           deferred.delete(id);
@@ -1113,6 +1141,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     held: () => [...entries.values()].map((e) => ({ ...e.item, owned: e.owned })),
     dispose() {
       disposed = true;
+      releaseAdmissions();
       epoch++;
       deferred.clear();
       saving.clear();

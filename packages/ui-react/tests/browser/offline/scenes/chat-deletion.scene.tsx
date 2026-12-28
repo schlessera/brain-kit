@@ -21,6 +21,10 @@ const row = {
   numTurns: 1,
   totalCostUsd: 0,
 };
+const login = sessionStorage.getItem("oar-login") ?? "odysseus";
+let listing: ReturnType<typeof Promise.withResolvers<Response>> | undefined;
+let validation: Promise<void> | undefined;
+let stale: (() => void) | undefined;
 const removed = () => localStorage.getItem("odysseus-removed") === "1";
 const uncertain = () => sessionStorage.getItem("oar-missing") === "1";
 let held: ReturnType<typeof Promise.withResolvers<Response>> | undefined;
@@ -29,7 +33,7 @@ const net = installFaultNetwork({
     socket.deliver({
       type: "server_hello",
       protocolRev: 5,
-      principalKey: "odysseus",
+      principalKey: login,
       capabilities: { chatDeletion: true, askReceipts: true },
     });
     if (!removed() && !uncertain())
@@ -44,6 +48,11 @@ const net = installFaultNetwork({
       return Response.json({
         principals: [{ kind: "owner", label: "Odysseus", is_own: true, id: "odysseus" }],
       });
+    if (url.pathname.endsWith("/sessions") && listing) {
+      const read = listing;
+      listing = undefined;
+      return read.promise;
+    }
     if (url.pathname.endsWith("/sessions"))
       return Response.json({ sessions: removed() || uncertain() ? [] : [row] });
     if (url.pathname.endsWith("/sessions/" + id))
@@ -96,7 +105,7 @@ chat.subscribe((next, previous) => {
   observe(next.deliveries, previous.deliveries);
 });
 drafts.subscribe((next, previous) => observe(next.drafts, previous.drafts));
-connection.getState().setVpnStatus("connected", "odysseus");
+connection.getState().setVpnStatus("connected", login);
 if (!removed()) chat.getState().setActiveSession(id);
 const app = createRoot(document.getElementById("scene")!);
 flushSync(() =>
@@ -107,14 +116,81 @@ flushSync(() =>
   ),
 );
 const text = () => document.body.textContent ?? "";
+let observed: StorageEvent | undefined;
+window.addEventListener("storage", (event) => {
+  if (event.key?.includes(":chat-deletions:v1:") && event.newValue) observed = event;
+});
+const late = "Penelope sees the sail";
 defineScene({
+  otherAccount() {
+    sessionStorage.setItem("oar-login", "telemachus");
+  },
+  async preparePeer() {
+    await root.localWork!.restoring();
+    drafts.getState().edit(drafts.getState().idFor(id), id, { text: marker });
+    await root.localWork!.snapshotNow();
+  },
+  holdValidation() {
+    const read = Promise.withResolvers<Response>();
+    listing = read;
+    validation = deletions.validate([id]);
+    stale = () => read.resolve(Response.json({ sessions: [row] }));
+  },
+  async releaseValidation() {
+    stale?.();
+    await validation;
+  },
+  check() {
+    return deletions.check(deletions.getState().operations[0]!);
+  },
+  async snapshot() {
+    await root.localWork!.snapshotNow();
+  },
+  lateOperation() {
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: observed!.key,
+        newValue: observed!.newValue,
+        storageArea: localStorage,
+      }),
+    );
+  },
+  editWhileClosed() {
+    drafts.getState().edit(drafts.getState().idFor(id), id, { text: "Late change" });
+    return root.connection.send({ type: "chat_message", sessionId: id, text: "Late change" });
+  },
+  lateFrame() {
+    net.socket()!.deliver({
+      type: "session_history",
+      sessionId: id,
+      messages: [{ role: "user", content: late, toolCalls: [] }],
+    });
+  },
+  reopen() {
+    chat.getState().setActiveSession(id);
+  },
+
   ready: () =>
     connection.getState().wsStatus === "connected" &&
-    deletions.getState().principal === "odysseus" &&
+    deletions.getState().principal === login &&
     root.stores.sessions.getState().loaded,
+  async holdReview() {
+    await root.localWork!.restoring();
+    drafts.getState().edit(drafts.getState().idFor(id), id, { text: marker });
+    // A take can finish while the composer is unmounted. A mounted
+    // composer immediately consumes the review and appends it to the draft.
+    flushSync(() => app.render(null));
+    root.stores.voice.getState().setReviewText("Wait for the sail");
+    await root.localWork!.snapshotNow();
+    sessionStorage.setItem("oar-missing", "1");
+  },
   async holdDraft() {
     await root.localWork!.restoring();
     drafts.getState().edit(drafts.getState().idFor(id), id, { text: marker });
+    const field = document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")!;
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    field.focus();
+    field.setSelectionRange(2, 7);
     await root.localWork!.snapshotNow();
     sessionStorage.setItem("oar-missing", "1");
   },
@@ -129,9 +205,6 @@ defineScene({
     held!.resolve(
       Response.json({ error: "CHAT_DELETION_REFUSED", reason: "busy" }, { status: 409 }),
     );
-  },
-  check() {
-    return deletions.check(deletions.getState().operations[0]!);
   },
   async stage(unclear = false) {
     if (unclear) sessionStorage.setItem("oar-missing", "1");
@@ -164,6 +237,16 @@ defineScene({
     return {
       marker: text().includes(marker) || JSON.stringify(drafts.getState().drafts).includes(marker),
       draft: drafts.getState().drafts[drafts.getState().idFor(id)]?.text ?? "",
+      account: connection.getState().accountKey,
+      observed: !!observed,
+      review: root.stores.voice.getState().reviewText,
+      selection:
+        document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.selectionStart,
+      resumes: socket?.frames("session_resume").length,
+      late: chat.getState().buffers[id]?.messages.some((m) => m.content === late) ?? false,
+      old: chat.getState().buffers[id]?.messages.some((m) => m.content === marker) ?? false,
+      handles: deletions.getState().operations.length,
+      reads: net.requests.filter((r) => r.url.includes("/chat-deletions/")).length,
       validating: deletions.getState().validating.has(id),
       blocked: deletions.blocked(id),
       listed: root.stores.sessions.getState().sessions.some((row) => row.id === id),
@@ -175,7 +258,7 @@ defineScene({
       answer: !!chat.getState().deliveries.sail,
       statuses: socket?.frames("ask_answer_status").length,
       answers: socket?.frames("ask_user_response").length,
-      editor: document.querySelector<HTMLTextAreaElement>("[data-composer] textarea")?.value,
+      editor: document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.value,
       republished: seen,
       closed: text().includes("This chat was deleted"),
       local: text().includes("Chat deleted from this brain"),

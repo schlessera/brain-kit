@@ -528,7 +528,10 @@ test("Check again brings a saved IndexedDB draft back into the composer without 
   await expect.poll(() => page.call("evidence")).toMatchObject({ draft: marker });
   await page.reload();
   await expect.poll(() => page.call("ready")).toBe(true);
-  await expect.poll(() => page.call("evidence")).toMatchObject({ draft: "", validating: true });
+  await expect
+    .poll(() => page.call("evidence"))
+    .toMatchObject({ draft: "", validating: true, review: "" });
+  await page.call("snapshot");
   await page.call("allow");
   await expect.poll(() => page.call("click", "Check again")).toBe(true);
   await expect
@@ -536,8 +539,42 @@ test("Check again brings a saved IndexedDB draft back into the composer without 
     .toMatchObject({
       draft: marker,
       editor: marker,
+      selection: 2,
       validating: false,
       sent: 0,
+    });
+});
+
+test("a deferred IndexedDB voice review reaches only the validated composer", async (ctx) => {
+  const page = await openScene(
+    new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
+  );
+  ctx.onTestFinished(() => page.close());
+  await expect.poll(() => page.call("ready")).toBe(true);
+  await page.call("holdReview");
+  expect(await page.call("evidence")).toMatchObject({
+    review: "Wait for the sail",
+    draft: marker,
+    composer: false,
+  });
+  await page.reload();
+  await expect.poll(() => page.call("ready")).toBe(true);
+  await expect
+    .poll(() => page.call("evidence"))
+    .toMatchObject({ validating: true, draft: "", review: "" });
+  await page.call("snapshot");
+  await page.call("allow");
+  await expect.poll(() => page.call("click", "Check again")).toBe(true);
+  const recovered = marker + " Wait for the sail";
+  await expect
+    .poll(() => page.call("evidence"))
+    .toMatchObject({
+      validating: false,
+      draft: recovered,
+      editor: recovered,
+      review: "",
+      sent: 0,
+      started: 0,
     });
 });
 
@@ -607,13 +644,13 @@ test("a second tab keeps unsaved device work through reconnect, reload and a ref
       statuses: 0,
     });
   await first.call("refusePost");
-  expect(await peer.call("check")).toBe("settled");
   await expect
     .poll(() => peer.call("evidence"))
     .toMatchObject({
       blocked: false,
       validating: false,
       draft: marker,
+      reads: 2,
       queued: true,
       answer: true,
       listed: true,
@@ -2049,3 +2086,158 @@ test("a closing recovery tab cannot overwrite the next view's device identity", 
   await navigator.locks.request(key + ":" + tab, () => {});
   expect(sessionStorage.getItem(key), "a disposed tab cannot reclaim the new view").toBe("pylos");
 });
+
+for (const end of ["live", "retired", "login", "background"] as const)
+  test("a refused typed answer during validation waits for its own chat – " + end, async (ctx) => {
+    const s = await scene(ctx);
+    const { chat, drafts, deletions } = s.ui.stores;
+    const store = s.ui.answerStorage!;
+    const write = store.put;
+    const hold = Promise.withResolvers<void>();
+    const check = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    const failed = Promise.withResolvers<void>();
+    store.put = async () => {
+      started.resolve();
+      await hold.promise;
+      failed.resolve();
+      throw new Error("storage full");
+    };
+    try {
+      await sendText(s, true);
+      await started.promise;
+      const original = drafts.getState().idFor(target);
+      s.model.list = () => check.promise;
+      const checking = deletions.validate([target]);
+      expect(deletions.getState().validating.has(target)).toBe(true);
+      hold.resolve();
+      await failed.promise;
+      await frame();
+      await frame();
+      expect(drafts.getState().drafts[original]?.text ?? "", "no insertion before validation").toBe(
+        "",
+      );
+      expect(chat.getState().deliveries.sail?.state).toBe("saving");
+      if (end === "retired") s.socket.deliver(gone);
+      if (end === "background") chat.getState().setActiveSession(control);
+      s.model.list = null;
+      if (end === "login") {
+        switchLogin(s, "telemachus");
+        switchLogin(s, owner);
+      }
+      if (end === "live") await deletions.recheck();
+      check.resolve(Response.json({ sessions: s.model.rows }));
+      await checking;
+      await expect.poll(() => deletions.getState().validating.has(target)).toBe(false);
+      await frame();
+      await frame();
+      store.put = write;
+      if (end === "live" || end === "background") {
+        expect(
+          chat.getState().deliveries.sail?.state,
+          "recover a refusal hidden by validation",
+        ).toBe("notSaved");
+        expect(drafts.getState().drafts[original]?.text).toBe(marker);
+        expect(field()?.value).toBe(end === "live" ? marker : "");
+        await s.ui.answers.retry("sail");
+        await expect.poll(() => s.socket.frames("ask_user_response").length).toBe(1);
+      } else {
+        expect(chat.getState().deliveries.sail?.state).toBe(
+          end === "login" ? "signedOut" : undefined,
+        );
+        expect(JSON.stringify(drafts.getState().drafts)).not.toContain(marker);
+        await s.ui.answers.retry("sail");
+        expect(s.socket.frames("ask_user_response")).toEqual([]);
+      }
+    } finally {
+      hold.resolve();
+      check.resolve(Response.json({ sessions: [] }));
+      store.put = write;
+    }
+  });
+
+for (const otherLogin of [false, true])
+  test(
+    "a connected peer honors only its own login's unanswered deletion, other login = " + otherLogin,
+    async (ctx) => {
+      const first = await openScene(
+        new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
+      );
+      ctx.onTestFinished(() => first.close());
+      await expect.poll(() => first.call("ready")).toBe(true);
+      const peer = await first.sibling();
+      ctx.onTestFinished(() => peer.close());
+      await expect.poll(() => peer.call("ready")).toBe(true);
+      if (otherLogin) {
+        await peer.call("otherAccount");
+        await peer.reload();
+        await expect.poll(() => peer.call("ready")).toBe(true);
+      }
+      await peer.call("preparePeer");
+      await expect
+        .poll(() => peer.call("evidence"))
+        .toMatchObject({
+          account: otherLogin ? "telemachus" : "odysseus",
+          validating: false,
+          composer: true,
+          draft: marker,
+        });
+      if (!otherLogin) await peer.call("holdValidation");
+      await first.call("holdPost");
+      for (const name of ["More for " + marker, "Delete chat…", "Delete chat"])
+        await expect.poll(() => first.call("click", name)).toBe(true);
+      await expect.poll(() => first.call("evidence")).toMatchObject({ submitted: 1 });
+      await expect.poll(() => peer.call("evidence")).toMatchObject({ observed: true });
+      if (!otherLogin) {
+        await peer.call("releaseValidation");
+        expect(await peer.call("editWhileClosed")).toBe(false);
+      }
+      await peer.call("lateFrame");
+      const whilePending = await peer.call("evidence");
+      expect(whilePending, "connected peer fences before another hello").toMatchObject({
+        blocked: !otherLogin,
+        composer: otherLogin,
+        listed: otherLogin,
+        submitted: 0,
+        draft: marker,
+        late: otherLogin,
+        handles: Number(!otherLogin),
+        started: 0,
+      });
+      expect(await peer.call("click", "Retry removal")).toBe(false);
+      if (!otherLogin) {
+        expect(await peer.call("check")).toBe("settled");
+        expect(
+          await peer.call("evidence"),
+          "a failed read cannot lift the connected peer's fence",
+        ).toMatchObject({ blocked: true, submitted: 0, handles: 1, reads: 1 });
+      }
+      await first.call("refusePost");
+      await expect
+        .poll(() => peer.call("evidence"))
+        .toMatchObject({
+          blocked: false,
+          validating: false,
+          listed: true,
+          submitted: 0,
+          draft: marker,
+          handles: 0,
+          reads: otherLogin ? 0 : 2,
+          late: otherLogin,
+        });
+      await peer.call("lateOperation");
+      expect(
+        await peer.call("evidence"),
+        "a superseded storage event cannot close the live chat",
+      ).toMatchObject({ blocked: false, handles: 0, submitted: 0 });
+      if (!otherLogin) {
+        await peer.call("reopen");
+        await expect
+          .poll(() => peer.call("evidence"))
+          .toMatchObject({ composer: true, editor: marker, late: false, old: false });
+        await peer.call("lateFrame");
+        await expect.poll(() => peer.call("evidence")).toMatchObject({ late: true, old: false });
+      }
+      expect(await first.call("evidence")).toMatchObject({ submitted: 1 });
+    },
+  );
