@@ -67,7 +67,8 @@ import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 // This module is the proof's harness and registers no test (#5808): every
 // case lives in the test file that runs it, grouped by call site so the unit
 // queue runs them side by side. parallel-sessions-summary-runtime.test.ts holds
-// the trackers, the summary and the Actor approvals;
+// the summary and recovery, parallel-sessions-trackers-runtime.test.ts
+// the trackers and Actor approvals;
 // parallel-sessions-approval-recovery-runtime.test.ts the refused approval
 // sends; parallel-sessions-drafts-runtime.test.ts the drafts, the staged
 // tracks and the leave guard. Each file registers its own hooks around
