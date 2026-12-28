@@ -163,7 +163,7 @@ signatures (every public export and the types it is made of)
     export type JsonLdNode = Record<string, unknown>;
   NonPublicAddressError (packages/scrape/src/politeness/address.ts)
     export class NonPublicAddressError extends Error {
-        constructor(readonly url: string, reason?: string);
+        constructor(readonly url: string, reason?: string, options?: ErrorOptions);
     }
   PageRequest (packages/scrape/src/browser/session.ts)
     export interface PageRequest<T> {

@@ -415,11 +415,12 @@ metres and minutes. A conflicting or unsupported unit leaves the fact null.
 pages, incomplete geography maps and unavailable subregions. An ambiguous
 run reports `status: "ambiguous"` even when capped. Check `partial` separately.
 
-A page is unavailable on a timeout, connection failure, oversized body or HTTP
-404, 408, 410 or 5xx. So is a permanently moved page (301 or 308), which is never
-followed. Any other failed request, such as 302, 401, 403 or 429, may be a refusal
+A page is unavailable on a timeout, connection failure, unresolved host name,
+unreachable network, oversized body or HTTP 404, 408, 410 or 5xx. So is a
+permanently moved page (301 or 308), which is never followed. Any other failed request, such as 302, 401, 403 or 429, may be a refusal
 and stops the run without results, even when the response body breaks off or is
-oversized. So does an unavailable sitemap index.
+oversized. So does a host name that resolves to a non-public address, a failed
+certificate check or an unavailable sitemap index.
 
 With geocoding, a matching region and its subregions are skipped when its page or
 travel guide is unavailable or does not establish the region's centre. One

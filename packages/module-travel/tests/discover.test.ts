@@ -51,7 +51,14 @@ function page(lat = 0) {
 }
 type Replies = Record<
   string,
-  { body?: string; status?: number; location?: string; error?: string; bodyError?: string }
+  {
+    body?: string;
+    status?: number;
+    location?: string;
+    error?: string;
+    bodyError?: string;
+    nextLookup?: "unresolved" | "private";
+  }
 >;
 const roots: string[] = [];
 afterEach(() => {
@@ -1439,4 +1446,81 @@ test("a region the geocoder cannot place is partial coverage, an absent name is 
     expect(absent.urls).toEqual([...urls]);
     expect(absent.discovery).toMatchObject({ status: "empty", partial: false, regions: [] });
   }
+});
+
+test("a page that cannot be reached keeps earlier results on every kind of page", async () => {
+  const { run, replies, urls, guides } = matchingRegions([42, 43]);
+  const extra = sitemap.replace("tourismarea", "district");
+  replies[index] = {
+    body: `<sitemapindex><sitemap><loc>${sitemap}</loc></sitemap><sitemap><loc>${extra}</loc></sitemap></sitemapindex>`,
+  };
+  replies[extra] = { status: 410 };
+  replies[urls[0]!]!.body += link(route(2)) + children(sub(7));
+  replies[route(2)] = { body: page() };
+  replies[sub(7)] = { body: link(route(42)) };
+  const good = { ...replies };
+  const both = await run("Ithaca");
+  expect(both.discovery.status, both.stderr).toBe("ambiguous");
+  for (const error of [
+    "ENETUNREACH",
+    "EHOSTUNREACH",
+    "ENETDOWN",
+    "EHOSTDOWN",
+    "EADDRNOTAVAIL",
+    "ECONNABORTED",
+    "EPIPE",
+    // Bun's own name for a socket that cannot be opened, as without a network.
+    "FailedToOpenSocket",
+  ]) {
+    Object.assign(replies, good);
+    for (const url of [extra, urls[1]!, route(2), sub(7)]) replies[url] = { error };
+    const result = await run("Ithaca");
+    expect(result.code, error + result.stderr).toBe(0);
+    expect(result.discovery.status, error).toBe("partial");
+    expect(found(result.discovery), error).toEqual([route(42)]);
+    expect(result.urls, error).toEqual(expect.arrayContaining([extra, urls[1], route(2), sub(7)]));
+  }
+  Object.assign(replies, good);
+  replies[guides[1]!] = { error: "ENETUNREACH" };
+  expect(found((await run("Ithaca")).discovery)).toEqual([route(42), route(2)]);
+  // Without the policy nothing is permitted, however it failed to load.
+  const policy = replies[robots]!;
+  replies[robots] = { error: "ENETUNREACH" };
+  const unknown = await run("Ithaca");
+  expect(unknown.code).toBe(1);
+  expect(unknown.stderr).toContain("could not be verified");
+  expect(unknown.urls).toEqual([robots]);
+  replies[robots] = policy;
+  // A certificate that fails or a connection the host forbids may be a refusal.
+  for (const error of ["CERT_HAS_EXPIRED", "EACCES", "EPERM"]) {
+    replies[route(2)] = { error };
+    const result = await run("Ithaca");
+    expect(result.code, error).toBe(1);
+    expect(result.stdout, error).toBe("");
+    expect(result.urls.at(-1), error).toBe(route(2));
+  }
+});
+
+test("a name that no longer resolves keeps earlier results, a private answer stops", async () => {
+  const { run, replies } = setup();
+  replies[region] = { body: link(route(1)) + link(route(2)) + link(route(3)) };
+  replies[route(3)] = { body: page() };
+  await run("Ithaca");
+  replies[route(1)] = { body: page(), nextLookup: "unresolved" };
+  const result = await run("Ithaca");
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.discovery.status).toBe("partial");
+  expect(found(result.discovery)).toEqual([route(1), route(3)]);
+  expect(result.urls).toEqual([robots, region, route(1), route(3)]);
+  replies[route(1)] = { body: page(), nextLookup: "private" };
+  const stopped = await run("Ithaca");
+  expect(stopped.code).toBe(1);
+  expect(stopped.stdout).toBe("");
+  expect(stopped.stderr.trim()).toBe("Route discovery failed: Outdooractive request failed.");
+  expect(stopped.urls).toEqual([robots, region, route(1)]);
+  // The sole matching region can be the page that does not resolve.
+  replies[robots]!.nextLookup = "unresolved";
+  const none = await run("Ithaca");
+  expect(none.code, none.stderr).toBe(0);
+  expect(none.discovery).toMatchObject({ status: "partial", candidates: [] });
 });

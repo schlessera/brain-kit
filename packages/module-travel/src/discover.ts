@@ -1,6 +1,6 @@
 import type { CommandContext } from "@schlessera/brain";
 import { GeoClient, type GeocodeCandidate } from "@schlessera/brain-geo/server";
-import { RobotsCache, ScrapeClient } from "@schlessera/brain-scrape";
+import { NonPublicAddressError, RobotsCache, ScrapeClient } from "@schlessera/brain-scrape";
 import {
   activities,
   attribution,
@@ -106,16 +106,37 @@ function inside(p: { lat: number; lon: number }, [west, south, east, north]: Bou
   return p.lat >= south && p.lat <= north && p.lon >= west && p.lon <= east;
 }
 
+// No connection was made, or it was lost. FailedToOpenSocket is Bun's name for
+// a socket that cannot be opened. A failed certificate check or a connection
+// the host forbids (EACCES, EPERM) is not listed: it may be a refusal.
+const unreachable = new Set<unknown>([
+  "ConnectionRefused",
+  "EADDRNOTAVAIL",
+  "ECONNABORTED",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EHOSTDOWN",
+  "EHOSTUNREACH",
+  "ENETDOWN",
+  "ENETUNREACH",
+  "EPIPE",
+  "ETIMEDOUT",
+  "FailedToOpenSocket",
+]);
+
 // The page cannot be read at this URL, which says nothing about permission.
 // A permanent move counts as missing, since its target is never contacted.
 // Every other status, including a temporary redirect that may lead to a
 // login, can be a refusal.
 function isUnavailable(error: Error & { code?: unknown }, status: string | undefined) {
   if (status) return /^(?:301|308|404|408|410|5\d\d)$/.test(status);
+  // A cause means the name did not resolve. An address that was found and
+  // refused has none, and stays fatal.
+  if (error instanceof NonPublicAddressError) return error.cause !== undefined;
   return (
     ["TimeoutError", "AbortError", "BodyTooLargeError"].includes(error.name) ||
     error.message.startsWith("response body not read within") ||
-    ["ECONNRESET", "ECONNREFUSED", "ConnectionRefused", "ETIMEDOUT"].includes(String(error.code))
+    unreachable.has(error.code)
   );
 }
 

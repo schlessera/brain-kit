@@ -3327,6 +3327,11 @@ pin the address and documents its remaining window in the package README. A
 supplied `robots` cache must carry the same policy, or the constructor
 throws a `TypeError`.
 
+A name that cannot be resolved is refused with the same `NonPublicAddressError`.
+Its `cause` is then the resolver's error (additive, #1103; ships in a minor). An
+address that was found and refused leaves `cause` unset. The class constructor
+takes optional `ErrorOptions` for this.
+
 `RobotsCacheOptions` gains `userAgent`, `maxBytes` (default 1 MiB),
 `maxRedirects` (default 5), `addressPolicy` and `lookup`, and `RobotsCache`
 exposes a readonly `addressPolicy`. The network robots.txt fetch now sends
