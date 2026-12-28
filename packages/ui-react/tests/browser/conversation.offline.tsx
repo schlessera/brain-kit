@@ -1330,7 +1330,9 @@ test("scheduled audible output stays pending during leading silence and becomes 
   expect(playback.pending()).toBe(true);
   expect(playback.playingIds()).toEqual([]);
   await expect.poll(() => playback.playingIds()).toEqual(["ithaca-future-tone"]);
-  expect(reports).toEqual(["ithaca-leading-silence"]);
+  // The audio clock advances independently of delivery of the preceding
+  // source's ended event. Wait for its report before cutting the tone.
+  await expect.poll(() => reports).toEqual(["ithaca-leading-silence"]);
   playback.cut();
   expect(playback.pending()).toBe(false);
   expect(playback.playingIds()).toEqual([]);
