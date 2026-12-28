@@ -63,6 +63,8 @@ async function disposeView() {
 }
 afterEach(async () => {
   withSettings = false;
+  passkeyCount = 30;
+  passkeyRead = undefined;
   readHosts = undefined;
   hostStatusReply = undefined;
   statusBarrier = undefined;
@@ -114,6 +116,8 @@ const defaultMessage: ChatMessage = {
   ],
 };
 let withSettings = false;
+let passkeyCount = 30;
+let passkeyRead: Promise<void> | undefined;
 function SecurityDestination() {
   const open = useRootStore("ui", (s) => s.settingsPanelOpen);
   return (
@@ -173,9 +177,10 @@ async function view(independentSocket = false, message = defaultMessage) {
     storage: null,
     config: { backendUrl: f.url },
     request: async (url, init) => {
-      if (withSettings && String(url).endsWith("/auth/passkey/list"))
+      if (withSettings && String(url).endsWith("/auth/passkey/list")) {
+        if (passkeyRead) await passkeyRead;
         return Response.json({
-          credentials: Array.from({ length: 30 }, (_, i) => ({
+          credentials: Array.from({ length: passkeyCount }, (_, i) => ({
             id: `key_${i}`,
             label: `Ship key ${i + 1}`,
             rpId: "ithaca.example",
@@ -187,6 +192,7 @@ async function view(independentSocket = false, message = defaultMessage) {
             aaguid: null,
           })),
         });
+      }
       if (withSettings && !String(url).includes("/safety/reviews/"))
         return Response.json({ error: "Unavailable" }, { status: 404 });
       if (!String(url).includes("/safety/reviews/")) return Response.json({ providers: [] });
@@ -2093,6 +2099,51 @@ for (const width of [390, 1024])
       expect(rows().length).toBeLessThanOrEqual(20);
     }
   });
+
+for (const width of [390, 1280])
+  for (const move of [false, true])
+    test(`${width}: cached Security rows revalidate after Trust navigation${move ? " and a focus change" : ""}`, async () => {
+      withSettings = true;
+      passkeyCount = 1;
+      await scene(width, "light");
+      await page.viewport(width, 800);
+      const heading = () => document.querySelector<HTMLElement>("[data-trust-settings] h3");
+      const firstKey = () =>
+        document.querySelector<HTMLButtonElement>('[aria-label="Rename Ship key 1"]');
+      flushSync(() => ui!.stores.ui.getState().openSettings("security"));
+      await expect.poll(firstKey).not.toBeNull();
+      expect(document.activeElement).not.toBe(heading());
+      flushSync(() => ui!.stores.ui.getState().setSettingsPanelOpen(false));
+      await expect.poll(heading).toBeNull();
+
+      // Reopen against the one cached row. Delay the real list response
+      // until after the drawer and its destination have taken focus.
+      let release!: () => void;
+      passkeyRead = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      passkeyCount = 30;
+      await openPanel();
+      await openRow("Web fetch");
+      await userEvent.click(action("Trusted sources")!);
+      await expect.poll(() => document.activeElement === heading()).toBe(true);
+      expect(firstKey(), "THE_CACHED_ROW_IS_MOUNTED").not.toBeNull();
+      expect(document.body.textContent).not.toContain("Ship key 30");
+      if (move) firstKey()!.focus();
+      release();
+      await expect.poll(() => document.body.textContent?.includes("Ship key 30")).toBe(true);
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      );
+      const intended = move ? firstKey() : heading();
+      expect(document.activeElement === intended, "TRUST_DOES_NOT_RETARGET_FOCUS").toBe(true);
+      const rect = intended!.getBoundingClientRect();
+      expect(rect.top).toBeGreaterThanOrEqual(0);
+      expect(rect.bottom, "FOCUSED_DESTINATION_AFTER_REVALIDATION").toBeLessThanOrEqual(
+        innerHeight,
+      );
+      expect(ui!.stores.ui.getState().settingsTarget).toBeNull();
+    });
 
 for (const width of [390, 1280])
   test(`${width}: Trusted sources lands below the passkeys only from chat policy`, async () => {

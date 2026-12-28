@@ -26,6 +26,7 @@ import {
   type TrustRule,
   type TrustSettingsRead,
 } from "../../lib/trust-settings.js";
+import { settingsCacheScope } from "./settings-cache.js";
 import { AgentPolicyGroup } from "./agent-policy-group.js";
 
 type Draft = {
@@ -117,13 +118,7 @@ function capabilitiesAllow(
 }
 
 /** The transition table and its browser cases live in trust-settings.layout.tsx (T01–T03 reach cells in hit-reach.trust-settings.pointer.tsx). */
-export function TrustSettingsSection({
-  active,
-  passkeysLoading,
-}: {
-  active: boolean;
-  passkeysLoading?: boolean;
-}) {
+export function TrustSettingsSection({ active }: { active: boolean }) {
   const root = useBrainUiRoot(),
     api = root.api;
   const [readState, setReadState] = useState<{
@@ -172,17 +167,45 @@ export function TrustSettingsSection({
       repositories: null,
     }),
     editButtons = useRef<Map<string, HTMLElement>>(new Map());
-  // The settings tab and its passkey rows load separately. Reveal the
-  // destination after both have mounted and the drawer has taken focus.
+  // The list above Trust can be shown from cache and change height later.
+  // Follow the requested heading while it keeps focus, without changing how
+  // the list loads or moving focus back after the owner has moved on.
   const target = useStore(root.stores.ui, (s) => s.settingsTarget);
+  const landing = useRef<{ top: number; scope: string } | null>(null);
   useEffect(() => {
-    if (!active || passkeysLoading || target !== "trust") return;
+    if (!active || target !== "trust") return;
+    const scope = settingsCacheScope(root);
     const frame = requestAnimationFrame(() => {
-      if (root.stores.ui.getState().settingsTarget === "trust" && focusFirst([heading.current]))
-        root.stores.ui.setState({ settingsTarget: null });
+      if (
+        root.stores.ui.getState().settingsTarget !== "trust" ||
+        scope !== settingsCacheScope(root)
+      )
+        return;
+      const node = focusFirst([heading.current]);
+      if (!node) return;
+      landing.current = { top: node.offsetTop, scope };
+      root.stores.ui.setState({ settingsTarget: null });
     });
     return () => cancelAnimationFrame(frame);
-  }, [active, passkeysLoading, root, target]);
+  }, [active, root, target]);
+  useLayoutEffect(() => {
+    const node = heading.current;
+    const last = landing.current;
+    if (!last) return;
+    if (
+      !active ||
+      !node ||
+      node !== document.activeElement ||
+      last.scope !== settingsCacheScope(root)
+    ) {
+      landing.current = null;
+      return;
+    }
+    if (node.offsetTop !== last.top) {
+      last.top = node.offsetTop;
+      node.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    }
+  });
   const focusEditor = useRef(draft?.focused ?? false),
     restoreFocus = useRef<{ target: RestoreTarget; waitForReload: boolean } | null>(null),
     focusReview = useRef(false);
