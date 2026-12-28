@@ -562,7 +562,7 @@ export const Composer = memo(function Composer({
     if (draftFiles.length === 0 && attachments.length === 0) return EMPTY_FRAME_PLACEMENT;
     return placeFrames(
       draftFiles.filter((f) => f.lineage === draftId).map((f) => f.file),
-      (id) => frameOf(root, id),
+      (file) => frameOf(root, file),
       attachments,
     );
   }, [draftFiles, draftId, root, attachments, frameVersion]);
@@ -1959,7 +1959,7 @@ export const Composer = memo(function Composer({
                 ? {
                     queued: queuedFiles,
                     stored: draftFiles.map((f) => {
-                      const frame = frameOf(root, f.file.fileId);
+                      const frame = frameOf(root, f.file);
                       const placement =
                         f.lineage === draftId && isFramedImage(f.file)
                           ? framePlacement.get(f.file.fileId)

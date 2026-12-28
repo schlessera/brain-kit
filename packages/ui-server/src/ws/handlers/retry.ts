@@ -1,6 +1,10 @@
 import type { SharedFileMeta } from "@schlessera/brain-ui-sdk/protocol";
 import { resolveChatFiles, withTrackFiles } from "../../tracks/read.js";
-import { includesAttachments, type MessageAttachment } from "../../attachments/context.js";
+import {
+  includesAttachments,
+  pictureCount,
+  type MessageAttachment,
+} from "../../attachments/context.js";
 import { resolveAttachmentRefs } from "../../attachments/resolve.js";
 import { asCarried, restoreCarriedReferences } from "../../attachments/carry.js";
 import { handleChatMessage } from "../run-session.js";
@@ -181,7 +185,7 @@ export const handleRetryTurn: ClientMessageHandler<"retry_turn"> = async (
             ...(retried ? { retried } : {}),
             ...(files?.length ? { files } : {}),
             text: reserved.request.text,
-            attachmentCount: reserved.request.attachments?.length ?? 0,
+            attachmentCount: pictureCount(reserved.request.attachments),
             source: reserved.request.source ?? "typed",
             ...(reserved.request.thinkingLevel !== undefined
               ? { thinkingLevel: reserved.request.thinkingLevel }

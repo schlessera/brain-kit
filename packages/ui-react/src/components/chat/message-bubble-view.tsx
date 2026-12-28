@@ -32,7 +32,6 @@ import { AttachmentCount, ThinkingBlock, TurnHeader, UserTurn } from "./transcri
 import { TurnNotice } from "./turn-notice.js";
 import { TurnJournal } from "./turn-journal.js";
 import { clockTime } from "../../lib/format-time.js";
-import { ownImageCount } from "../../lib/photo-set.js";
 import type { ChatSlots } from "./chat-slots.js";
 import type { NetworkTurnScroll } from "./network-turns.js";
 
@@ -374,8 +373,9 @@ function UserAttachments({ message }: { message: ChatMessage }) {
     );
   }
 
-  const count = ownImageCount(message);
-  if (count > 0) return <AttachmentCount count={count} />;
+  if (message.attachmentCount && message.attachmentCount > 0) {
+    return <AttachmentCount count={message.attachmentCount} />;
+  }
 
   return null;
 }

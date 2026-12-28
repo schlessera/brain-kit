@@ -77,21 +77,53 @@ function countOccurrences(haystack: string, needle: string): number {
   }
 }
 
-/** `read_file`: one repo-contained UTF-8 file, remembered as a same-turn base. */
+/** File names whose content may be a picture. Pi decides from the bytes. */
+const PICTURE_NAME = /\.(?:jpe?g|png|gif|webp)$/i;
+
+/**
+ * Pi's own `read` tool over bytes already read (#6584). For a picture it
+ * answers with a note and the image, reduced to what a model's API takes.
+ * Null for a file that is no picture.
+ */
+async function pictureReader(root: string, path: string, bytes: Buffer) {
+  const pi = await import("@earendil-works/pi-coding-agent");
+  const type = await pi.detectSupportedImageMimeTypeFromFile(path);
+  if (!type) return null;
+  const operations = {
+    access: async () => {},
+    readFile: async () => bytes,
+    detectImageMimeType: async () => type,
+  };
+  return pi.createReadToolDefinition(root, { operations });
+}
+
+/**
+ * `read_file`: one repo-contained UTF-8 file, remembered as a same-turn base,
+ * or a picture, which the agent gets as an image. The description doesn't
+ * mention pictures: it is part of every request of every earlier session, and
+ * must stay as it is (docs/decisions/provider-history.md).
+ */
 export function readFileTool(kit: BrainToolKit): ToolDefinition {
-  const { deps, turn, resolveOrThrow, rememberHash } = kit;
+  const { deps, brain, turn, resolveOrThrow, rememberHash } = kit;
   return {
     name: "read_file",
     label: "Read file",
     description:
       "Read a UTF-8 text file from the brain repository. Path is relative to the repo root.",
     parameters: READ_FILE_PARAMETERS,
-    async execute(_id: string, params: { path: string }) {
+    async execute(_id, params: { path: string }, signal, _onUpdate, context) {
       const abs = resolveOrThrow(params.path);
       await deps.nativeFileObservation?.("read_start", params.path, _id);
       const bytes = readFileSync(abs);
       await deps.nativeFileObservation?.("read_end", params.path, _id);
       const hash = rememberHash(params.path, createHash("sha256").update(bytes).digest("hex"));
+      const picture = PICTURE_NAME.test(params.path)
+        ? await pictureReader(brain.root, abs, bytes)
+        : null;
+      if (picture) {
+        const { content } = await picture.execute(_id, { path: abs }, signal, undefined, context);
+        return { content, details: { path: params.path } };
+      }
       return textResult(clip(bytes.toString("utf-8"), MAX_READ_BYTES), {
         path: params.path,
         ...(turn.bridge?.applyBrain ? { expectedBaseHash: hash } : {}),

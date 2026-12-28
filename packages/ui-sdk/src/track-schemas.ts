@@ -83,6 +83,16 @@ export const photoSetSummarySchema: z.ZodType<import("./protocol.js").PhotoSetSu
       count: setBytes,
       bytes: setBytes,
       lastNumber: setBytes,
+      // #6584. One this client cannot read costs only itself.
+      sheets: z
+        .looseObject({ count: setBytes, photosPerSheet: setBytes })
+        .optional()
+        .catch(undefined),
+      missing: z.string().optional().catch(undefined),
+      inline: z
+        .looseObject({ photos: z.array(setBytes), sheets: z.array(setBytes) })
+        .optional()
+        .catch(undefined),
     }),
   );
 

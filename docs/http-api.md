@@ -10,7 +10,7 @@ compatibility guarantee. Authentication requirements are a separate property.
 A public liveness probe can be supported; an authenticated settings route can
 be internal.
 
-The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, photo-set, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review, storage-events and keep-in-brain routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 253 unique declared
+The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, photo-set, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review, storage-events and keep-in-brain routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 255 unique declared
 method/path pairs, plus the conditional SPA fallback. It describes the current
 implementation, including limitations, rather than a proposed redesign.
 Unknown response fields must be tolerated. There is no HTTP API revision
@@ -96,10 +96,12 @@ client code has a gap. Source owners are listed after the table.
 | POST | `/api/drafts/:draftId/files` | S | Store one composer file as a durable, read-only original | Composer file attachments (#3153); preserve streaming admission, idempotency receipts, draft and pool bounds and the no-execution boundary. |
 | GET | `/api/attachments/:fileId` | S | Read back one referenced composer original after checking its digest | Composer file attachments (#3153); preserve the account rule over its uploader and the chats naming it (#5948), digest checking and the download headers. |
 | POST | `/api/drafts/:draftId/photo-set` | S | Create the draft's photo set, or answer the one it has | Photo sets (#6581); preserve one set per draft and that a set without a photo changes no draft. |
-| GET | `/api/attachments/:setId/photos` | S | List a photo set's stored photos and deleted numbers | Photo sets (#6581); preserve the account rule of the set's attachment. |
+| GET | `/api/attachments/:setId/photos` | S | List a photo set's stored photos, contact sheets and deleted numbers | Photo sets (#6581); preserve the account rule of the set's attachment. |
 | GET | `/api/attachments/:setId/photos/:number` | S | Read back one photo after checking its digest | Photo sets (#6581); preserve the account rule, digest checking and the download headers. |
 | PUT | `/api/attachments/:setId/photos/:number` | S | Store one JPEG photo in an open set | Photo sets (#6581); preserve streaming admission, the upload key's receipt, the set, draft and pool bounds and numbers that are never used again. |
 | DELETE | `/api/attachments/:setId/photos/:number` | S | Delete one photo of an open set | Photo sets (#6581); preserve that its number stays used. |
+| GET | `/api/attachments/:setId/sheets/:number` | S | Read back one contact sheet after checking its digest | Photo sets (#6584); preserve the account rule, digest checking and the download headers. |
+| PUT | `/api/attachments/:setId/sheets/:number` | S | Store one contact sheet of an open set, in place of those that show a photo of it | Photo sets (#6584); preserve that a finished set has a sheet for every photo or none, and never one that shows a deleted photo. |
 | POST | `/api/attachments/:setId/finish` | S | Close a set that holds photos, so it can be sent | Photo sets (#6581); preserve that only a finished set is sent. |
 | POST | `/api/attachments/:setId/reopen` | S | Open a finished set for more photos | Photo sets (#6581); preserve that a held or sent set stays closed and that the draft moves to a new revision. |
 | GET | `/api/files/content` | S | Read content metadata/text or raw bytes | Independent content clients and SDK service-worker policy; raw API media remains network-only. |
@@ -286,7 +288,7 @@ Authentication factories live in [auth.ts](../packages/ui-server/src/middleware/
 [passkeys.ts](../packages/ui-server/src/middleware/passkeys.ts) and
 [principals.ts](../packages/ui-server/src/middleware/principals.ts).
 [app.ts](../packages/ui-server/src/app.ts) owns prefixing and middleware order.
-All 253 declared endpoints are mounted regardless of backend, renderer or
+All 255 declared endpoints are mounted regardless of backend, renderer or
 speech-provider availability: unavailable capabilities return the responses
 below rather than removing their handlers. Only static serving is conditional.
 
@@ -1456,11 +1458,11 @@ Advertised by `server_hello.capabilities.photoSets`, with
 attachment of the draft that holds many photos, taken one after another. The
 frame rules are in the
 [integration contract](integration-contract/wire.md#photo-sets-additive-0470-6581).
-All seven routes follow the authentication, same-origin and `no-store` rules of
+All nine routes follow the authentication, same-origin and `no-store` rules of
 the draft routes. `:setId` is the set's `fileId`, a UUID. `:number` is 1 to
 9,999, without leading zeros.
 
-Every answer but a photo's bytes holds `PhotoSetResponse`: `{ file, draft,
+Every answer but the bytes of a photo or a contact sheet holds `PhotoSetResponse`: `{ file, draft,
 space }`. `file` is the set as `Draft.files` lists it. `draft` is `{ draftId,
 revision }` of the live draft that lists it, or `null`. `space` is `{ bytes,
 bound }`: what is left for more photos and the limit reached first (`photoSet`,
@@ -1473,8 +1475,10 @@ bound }`: what is left for more photos and the limit reached first (`photoSet`,
 | `DELETE /api/attachments/:setId/photos/:number` | none | 200; again 200 when it was deleted before |
 | `POST /api/attachments/:setId/finish` | none | 200; again 200 when it is finished |
 | `POST /api/attachments/:setId/reopen` | none | 200; again 200 when it is open |
-| `GET /api/attachments/:setId/photos` | none | 200 with `photos` in number order and the `deleted` numbers |
+| `PUT /api/attachments/:setId/sheets/:number?photos=1,2,4` | A JPEG contact sheet as the raw body, streamed: at most 2,000,000 bytes and 1,568 pixels a side. `photos` names the photos it shows, in number order | 201 with `sheet` once it is stored |
+| `GET /api/attachments/:setId/photos` | none | 200 with `photos` in number order, the `deleted` numbers and the stored `sheets` |
 | `GET /api/attachments/:setId/photos/:number` | none | 200 with the JPEG, inline, under the headers of `GET /api/attachments/:fileId` |
+| `GET /api/attachments/:setId/sheets/:number` | none | 200 with the JPEG, as for a photo |
 
 - **The first photo creates or changes the draft.** It binds the set to the
   draft in the transaction that stores it, and `draft.revision` is one higher.
@@ -1487,7 +1491,17 @@ bound }`: what is left for more photos and the limit reached first (`photoSet`,
 - **A lost answer.** Send the same photo with the same key again: it is stored
   once. `GET .../photos` also tells: a number in `photos` is stored, one in
   `deleted` was, and any other up to `photoSet.lastNumber` never was.
-- **Who.** The two `GET` routes read where `GET /api/attachments/:fileId`
+- **Contact sheets (additive, #6584).** A sheet is a picture of many photos,
+  each with its number, drawn by the client. Storing sheet 2 takes out the old
+  sheet 2 and every other sheet that shows one of its photos. Deleting a photo
+  takes out the sheets that show it, in the same transaction. `POST .../finish`
+  keeps the sheets only when there are more than 4 photos and sheets 1 to N
+  show every photo once, in number order and with the same number of photos on
+  each but the last; otherwise it takes them all out and still finishes. So a
+  finished set has a sheet for every photo, or none. Sheets count against the
+  draft storage and the pool, and not against `PHOTO_SET_FULL`. `POST
+  .../reopen` also takes out a sheet whose file no longer matches its record.
+- **Who.** The three `GET` routes read where `GET /api/attachments/:fileId`
   would; the set itself has no bytes there and answers 404. The routes that
   change a set answer only the account that created it. Anyone else gets the
   404 of an unknown id.
@@ -1506,9 +1520,11 @@ bound }`: what is left for more photos and the limit reached first (`photoSet`,
 | 410 | `DRAFT_DELETED` | the draft was deleted or sent |
 | 410 | `DRAFT_CHAT_RETIRED` | the draft's chat was deleted, or the chat the first photo would create a draft for |
 | 404 | `PHOTO_NOT_FOUND` | no stored photo has this number |
+| 404 | `PHOTO_SHEET_NOT_FOUND` | no stored contact sheet has this number |
+| 409 | `PHOTO_SHEET_STALE` | the contact sheet shows photo `number`, which is not stored (any more) |
 | 404 | `ATTACHMENT_NOT_FOUND` | no such set for this caller |
-| 409 | `ATTACHMENT_CHANGED` | the photo's bytes no longer match its record; none of them is served |
-| 400 | `ATTACHMENT_INVALID` | a malformed header, number, body or `capturedAt`, or bytes that are not a JPEG |
+| 409 | `ATTACHMENT_CHANGED` | the bytes of the photo or contact sheet no longer match its record; none of them is served |
+| 400 | `ATTACHMENT_INVALID` | a malformed header, number, body, `capturedAt` or `photos`, bytes that are not a JPEG, or a contact sheet with too many pixels |
 | 503 | `busy` | three uploads are already running; retry |
 
 `PUT /api/drafts/:draftId` refuses a snapshot that lists an open set with 409
@@ -1555,7 +1571,8 @@ loses the race is refused rather than binding a deleted file. At boot,
 reservations and partial uploads of an earlier process are discarded, a record
 whose directory is gone becomes `missing`, and a directory with no record is
 adopted, charged, with a fresh seven days. A photo without a record, from an
-upload cut off by a stop, is adopted on its own in the same way. Clocks are the
+upload cut off by a stop, is adopted on its own in the same way; a contact
+sheet without a record is removed. Clocks are the
 server's stored wall clock, never file times.
 
 <a id="markup-layer-upload-additive-0450-3975"></a>

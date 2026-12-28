@@ -3,10 +3,11 @@ import type {
   ChatImageAttachment,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AwaitableDraftStore } from "../drafts/store.js";
-import type { MessageAttachment } from "./context.js";
+import { createHash } from "node:crypto";
+import { toMessageFile, withFrames, type MessageAttachment } from "./context.js";
 import { attachmentRoot } from "./files.js";
-import { FILE_ID, toAttachmentFile } from "./store.js";
-import { photoNumbers, verifyOriginals } from "./verify.js";
+import { FILE_ID } from "./store.js";
+import { brokenParts, verifyOriginals } from "./verify.js";
 
 /**
  * Resolve a chat message's composer-original references against the host's
@@ -30,7 +31,7 @@ export async function resolveAttachmentRefs(
   store:
     | Pick<
         AwaitableDraftStore,
-        "attachments" | "attachmentRef" | "photos" | "photoSetsUnchanged" | "settled"
+        "attachments" | "attachmentRef" | "photos" | "sheets" | "photoSetsUnchanged" | "settled"
       >
     | undefined,
   refs: readonly ChatAttachmentReference[] | undefined,
@@ -91,25 +92,44 @@ export async function resolveAttachmentRefs(
   const result: MessageAttachment[] = [];
   for (let i = 0; i < validated.length; i++) {
     const check = checks[i]!;
-    if (!check.ok && check.photos)
+    if (!check.ok && check.photos) {
+      const { what, verb } = brokenParts(check.photos);
       throw Error(
-        `The photo set can't be sent: ${photoNumbers(check.photos)} ${check.photos.length === 1 ? "is" : "are"} missing or changed since stored.`,
+        `The photo set can't be sent: ${what} ${verb} missing or changed since stored.${check.photos.length ? "" : " Open the set and finish it again."}`,
       );
+    }
     if (!check.ok)
       throw Error(
         check.reason === "changed"
           ? "An attached original changed since it was stored. Attach it again."
           : "An attached original is missing. Attach it again.",
       );
-    const { id, row } = validated[i]!;
-    result.push({
-      ...toAttachmentFile(row),
-      ...(row.kind === "image" ? { inline: frameIds.includes(id) } : {}),
-    });
+    const { row } = validated[i]!;
+    result.push(withFrames(toMessageFile(row, store), images));
   }
-  for (const id of frameIds) {
-    if (!result.some((f) => f.fileId === id && f.kind === "image"))
-      throw Error("An image names an original the message does not attach.");
-  }
+  for (const image of images) checkFrame(image, result, store);
   return result;
+}
+
+/** Refuse a frame that is no part of what the message attaches. A contact sheet must be the stored one (#6584). */
+function checkFrame(
+  { fileId, photo, sheet, data }: ChatImageAttachment,
+  files: readonly MessageAttachment[],
+  store: Pick<AwaitableDraftStore, "photos" | "sheets">,
+): void {
+  const file = files.find((each) => each.fileId === fileId);
+  if (fileId && !file?.photoSet && file?.kind !== "image")
+    throw Error("An image names an original the message does not attach.");
+  if (!file?.photoSet) return;
+  const once = (sent: readonly number[] = [], number: number) =>
+    sent.filter((each) => each === number).length === 1;
+  const { inline } = file.photoSet;
+  if (photo !== undefined && sheet === undefined && once(inline?.photos, photo)) {
+    if (store.photos(file.fileId).some((each) => each.number === photo && !each.deleted)) return;
+  } else if (sheet !== undefined && photo === undefined && once(inline?.sheets, sheet)) {
+    const sha256 = createHash("sha256").update(Buffer.from(data, "base64")).digest("hex");
+    if (store.sheets(file.fileId).some((each) => each.number === sheet && each.sha256 === sha256))
+      return;
+  }
+  throw Error("An image isn't part of the photo set it names. Open the set and finish it again.");
 }
