@@ -121,9 +121,9 @@ For example, a warm scheduled run with two discovery pages, one PR-index
 page, 20 new attempts, five changed merged PRs and one new completed merge
 job costs **48 calls**. The quota probe, collision sample, two audits, seed,
 merge listing, merge jobs inventory and log take ten calls. Discovery, the PR
-index, attempts and enrichment take `2 + 1 + 20 + 15` more. This is an explicit workload estimate, not a traffic guarantee. The
-offline CLI saturation control measures **200 calls** as the worst case per
-invocation; the quota probe is free of primary-quota consumption, so at most
+index, attempts and enrichment take `2 + 1 + 20 + 15` more. Actual demand varies.
+The offline CLI saturation control measures **200 calls** as the worst case
+per invocation. The quota probe consumes no primary quota, so at most
 199 charged API requests are admitted. A separate control starts at 503
 remaining and measures four total calls, stopping with 500 remaining. Concurrent
 CI can reduce the observed allowance further; the reserve is not a lock on
@@ -194,7 +194,8 @@ and the [25-attempt extension](https://github.com/schlessera/brain-kit/issues/29
 Both review first automatic main attempts. Each normalized row records the
 publication time and source comment. The filename and archive key distinguish
 audit sources for the same attempt. Repeated copies of one audit count once.
-Disagreements and acquisition problems appear in the collection manifest. Publication dates do not date the underlying runs.
+Disagreements and acquisition problems appear in the collection manifest.
+Publication dates do not date the underlying runs.
 The reader includes all escape partitions even when the audit was published
 months after the report window. The report joins by exact run and attempt,
 keeping unavailable or conflicting evidence unknown.
@@ -208,10 +209,10 @@ invocation, within the same hourly budget. Merge acquisition follows
 the bounded observations and seed, before run discovery and PR enrichment.
 This leaves room for the listing and up to 24 job and log calls even on a
 busy hour, subject to the same 200-request ceiling and 500-request reserve.
-The collector reuses completed observations from the previous artifact. The collection manifest records
-truncation and acquisition failures. Only the main branch's merge job supplies
-structured log events. Neither free-form logs nor dispatcher identities are
-retained.
+The collector reuses completed observations from the previous artifact.
+The collection manifest records truncation and acquisition failures.
+Only the main branch's merge job supplies structured log events. The
+collector discards free-form logs and dispatcher identities.
 
 `event` v2 uses `kind: merge` and groups immutable phase IDs by workflow run
 and attempt. The original request time comes from dispatch creation. A rerun
@@ -219,9 +220,9 @@ has no separate known dispatch time. An `inventory` row preserves the
 rerun even without job markers. Its `workflowCreatedAt` is the original
 workflow creation time, used only to group unobserved reruns into a window.
 A later admission or outcome places the rerun in its observed window.
-Request, wait and missing phase times stay unknown. The first marker from `runLand`
-(`scripts/merge/land.ts`) observes admission after runner setup, so the elapsed
-time includes setup and runner delay. It cannot isolate queue wait. Dry runs
+Request, wait and missing phase times stay unknown. The first marker from
+`runLand` (`scripts/merge/land.ts`) observes admission after runner setup.
+Elapsed time includes setup and runner delay as well as queue wait. Dry runs
 are identified separately and contribute no real merge wait. An interrupted
 run can have a request and no admission, or an admission and no outcome.
 The `mergeDemand` report preserves these unknowns. Refusal describes the
@@ -247,10 +248,11 @@ unambiguously attributed same-repository PR run identifies a prior confirmed
 head. Draft and push feedback with the step skipped do not replace it.
 A different head gives `head-changed`. An identical pair gives `other`.
 A different base in a receipt alone cannot establish advancement because
-the earlier confirmation might have targeted a different branch. The report includes the prior run,
-attempt and observed identities. Incomplete or contradictory evidence
-leaves the reason unknown. New evidence can refine a report without rewriting
-any marker, adding API calls or changing merge decisions.
+the earlier confirmation might have targeted a different branch. The report
+includes the prior run, attempt and observed identities. Incomplete or
+contradictory evidence leaves the reason unknown. New evidence can refine
+a report without rewriting markers, adding API calls or changing merge
+decisions.
 
 ## Durable archive
 
@@ -375,7 +377,7 @@ Each report has these sections, all computed from the archive for its window:
 | `escapeClasses` | First-main failures joined to the exact audited run and attempt. Missing, unsupported or conflicting attribution stays unknown. |
 | `collisions` | Captures, partial acquisitions and pair observations including repeats. No captures means unknown. |
 | `runnerSlotWait` | [Runner-slot wait](ci-throughput.md#runner-slot-wait) over the attempts created in the window. |
-| `localContention` | Published work and wait events in the window; `null` when none were published. |
+| `localContention` | Published work, wait and preemption events in the window. The section is `null` without any events. The preemption count is `null` without a published preemption. |
 | `activity` | Run attempts and merges per UTC day. A day with a missing collection hour reports `null` counts and the observed numbers as `observedRunAttempts` and `observedMerges`. |
 | `coverage` | Missing collection hours, expired sources, failed acquisitions, missing run attempts and named unknowns. |
 
