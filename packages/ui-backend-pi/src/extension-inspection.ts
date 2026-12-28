@@ -6,21 +6,9 @@ import {
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import { BackendRequestError, type AgentBackend } from "@schlessera/brain-ui-sdk/server";
-import {
-  discoversPiExtensions as discoversPiExtensionsRule,
-  PI_EXTENSIONS_ENV,
-} from "./extension-policy.js";
+import { PI_EXTENSIONS_ENV } from "./extension-policy.js";
 
 export { PI_EXTENSIONS_ENV };
-
-/**
- * Whether a backend option set loads Pi extensions (#3658): only an explicit
- * `true`. Every path that decides it (backend, worker entry, execution proof)
- * reads this one rule.
- */
-export function discoversPiExtensions(options: { loadExtensions?: boolean }): boolean {
-  return discoversPiExtensionsRule(options);
-}
 
 /**
  * One extension resource Pi's loader would load with discovery on (#3658).

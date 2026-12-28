@@ -66,7 +66,7 @@ export function createPiTurnRunner(
     const startedAt = Date.now();
     // pi has none of the runtime shortcuts the pairing guards against, but the
     // declaration is refused here too so it means the same on both backends.
-    assertTurnPosture(req, !options.sessionFactory, !options.sessionFactory);
+    assertTurnPosture(req, true, true);
     // pi declares no voice tool posture. Running a voice turn on its ordinary
     // allowlist would be the silent widening the posture exists to prevent.
     if (req.posture === "voice") {
@@ -88,7 +88,7 @@ export function createPiTurnRunner(
       // caller and cancellation refusals preserve their existing outcomes.
       // Startup carries this signal one-way: its worker cannot await an RPC
       // answer while the input loop is awaiting initialization.
-      if (!options.sessionFactory && error instanceof PiInputSafetyUnavailableError)
+      if (error instanceof PiInputSafetyUnavailableError)
         await req.bridge.inputSafety?.unavailable?.();
       refuseAcquisition(req, startedAt, error);
       return;
@@ -96,7 +96,7 @@ export function createPiTurnRunner(
     const { entry, isNew } = acquired;
     // Only a successfully initialized worker can acknowledge this epoch.
     try {
-      if (!options.sessionFactory) await req.bridge.inputSafety?.ready("pi", 1);
+      await req.bridge.inputSafety?.ready("pi", 1);
     } catch (error) {
       try {
         await entry.session.abort();
@@ -164,8 +164,8 @@ export function createPiTurnRunner(
         }
       : undefined;
     // Everything from here on runs inside the try: a throw from subscribe() or
-    // the first emit() would otherwise leave entry.running stuck true, bricking
-    // this session id (later turns reject busy and eviction skips it).
+    // the first emit() would otherwise leave the entry registered, blocking
+    // this session id (later turns reject busy).
     let unsubscribe: () => void = () => {};
     // Latch cancellation when it happens. A post-hoc signal.aborted check would
     // mislabel a completed turn aborted afterward and discard a paid answer.

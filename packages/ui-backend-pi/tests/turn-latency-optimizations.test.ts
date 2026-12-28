@@ -219,15 +219,11 @@ test("session-resources runs DefaultPackageManager.resolve once per build while 
     backend: { brainPath: brain, loadExtensions: false },
     brain: createBrainAccess(brain),
     lock: toolLockFromKeyed(createKeyedLock()),
-    allowedTools: new Set(),
-    confirmPatterns: [],
     loadExtensions: false,
     settingsSnapshot: "{}",
     requireInstalledPackages: true,
-    managedToolSafety: true,
   });
-  const toolkit = resources.buildToolkit(INTERACTIVE_SESSION_CAPS);
-  const { loader } = await resources.build(toolkit, { caps: INTERACTIVE_SESSION_CAPS });
+  const { loader } = await resources.build({ caps: INTERACTIVE_SESSION_CAPS });
   expect(resolveSpy.mock.calls.length, "SESSION_RESOURCES_SINGLE_PACKAGE_RESOLVE").toBe(1);
   expect(loader.getAgentsFiles().agentsFiles.some((f) => f.content.includes("Odysseus"))).toBe(
     true,
@@ -239,15 +235,12 @@ test("session-resources runs DefaultPackageManager.resolve once per build while 
     backend: { brainPath: brain, loadExtensions: false },
     brain: createBrainAccess(brain),
     lock: toolLockFromKeyed(createKeyedLock()),
-    allowedTools: new Set(),
-    confirmPatterns: [],
     loadExtensions: false,
     settingsSnapshot: JSON.stringify({ packages: ["npm:odysseus-nonexistent-package-6081"] }),
     requireInstalledPackages: true,
-    managedToolSafety: true,
   });
   await expect(
-    missingResources.build(toolkit, { caps: INTERACTIVE_SESSION_CAPS }),
+    missingResources.build({ caps: INTERACTIVE_SESSION_CAPS }),
     "SESSION_RESOURCES_STILL_REFUSES_MISSING_PACKAGE",
   ).rejects.toThrow("Pi worker requires prepared package resources:");
   expect(resolveSpy.mock.calls.length).toBe(1);
@@ -735,12 +728,9 @@ test("createSessionRuntime preserves resumed model pinning and refuses missing s
     backend,
     brain: createBrainAccess(brain),
     lock: toolLockFromKeyed(createKeyedLock()),
-    allowedTools: new Set(),
-    confirmPatterns: [],
     loadExtensions: false,
     settingsSnapshot: "{}",
     requireInstalledPackages: true,
-    managedToolSafety: true,
   });
   const savedEntries = [
     {

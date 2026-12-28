@@ -1,19 +1,13 @@
 /**
- * The pi backend's permission gate: one `tool_call` handler, registered as an
- * inline extension on each session's resource loader, that fires before EVERY
- * tool execution — curated tools and extension-registered tools alike.
+ * Host decisions for the worker permission RPC.
  *
- * It implements the same approval posture as the Claude backend:
+ * The dispatcher delegates routed applications to the server. These
+ * decisions concern ordinary grants, including governed native writes.
  *
- * - Tools on the allowlist run with no round-trip (DEFAULT_PI_ALLOWED_TOOLS
- *   mirrors Claude's DEFAULT_ALLOWED_TOOLS: all curated tools except
- *   `brain_archive`, plus the recommended web extension's tools).
+ * - Allowlisted tools skip the ordinary tool-grant card.
  * - A `bash` command matching a confirm pattern raises an approval card even
  *   though bash itself is allowlisted (destructive shapes: recursive delete,
  *   history rewrites, `brain archive`).
- * - A `brain_update` that sets `status: "archived"` raises one too, for the
- *   same reason `brain_archive` is off the allowlist: it is the same
- *   visibility change, through a tool that is on it.
  * - Any tool NOT on the allowlist raises an approval card — the safe
  *   direction for third-party extension/MCP tools, and exactly how a
  *   non-allowlisted MCP tool behaves on the Claude backend.
@@ -24,20 +18,10 @@
  *   is nothing that could answer one, so the shared gate refuses the request
  *   and the model is told why.
  *
- * A denial returns `{ block: true, reason }`, which pi feeds back to the
- * model as an error tool result — the turn survives. An approval with
- * `updatedInput` is re-checked against the shared policy first
- * (`checkEditedApproval`) and refused if it needs a confirmation the card did
- * not show; otherwise it mutates `event.input` in place (pi's documented
- * mechanism for patching tool arguments), so the edited input is what
- * executes.
+ * The worker's outer Agent hook blocks denied calls and applies approved
+ * edits after the host has checked the edited input.
  */
 
-import type {
-  InlineExtension,
-  ToolCallEvent,
-  ToolCallEventResult,
-} from "@earendil-works/pi-coding-agent";
 import {
   APIFY_TOOL_NAMES,
   DEPLOYMENT_CAPABILITIES,
@@ -45,11 +29,9 @@ import {
   GITHUB_TOOL_NAME_LIST,
   GOOGLE_TOOL_NAMES,
   WEB_TOOL_NAME_LIST,
-  admitToolDispatch,
   checkEditedApproval,
   createToolPermissionRequest,
   decideToolPermission,
-  isCompletedAutonomousToolCall,
 } from "@schlessera/brain-ui-sdk/server";
 
 import {
@@ -57,10 +39,8 @@ import {
   denyWorkerCommand,
   requestPolicyPermission,
 } from "@schlessera/brain-host-runtime";
-import { classifyOutwardCall } from "@schlessera/brain-ui-sdk/internal";
 import {
   readAdmissionSafety,
-  reportSafetyRefusal,
   safetyAdmissionRefusal,
   toolAdmissionSafety,
 } from "@schlessera/brain-ui-sdk/server";
@@ -72,12 +52,7 @@ import {
 import type { PermissionDecision } from "@schlessera/brain-ui-sdk/server";
 import type { TurnContext } from "./turn-context.js";
 import { PI_BRAIN_UPDATE_TOOL_NAME } from "./tools.js";
-import {
-  pendingPiAdmission,
-  preparePiOutwardPlan,
-  rememberPiAdmission,
-  revalidatePiAdmission,
-} from "./tool-admission.js";
+import { preparePiOutwardPlan, rememberPiAdmission } from "./tool-admission.js";
 
 interface PermissionGateOptions {
   /** The session's turn holder — the gate reads the CURRENT turn's bridge. */
@@ -142,15 +117,6 @@ const PI_TOOL_BRIDGE_HANDLERS: Readonly<Record<string, string>> = {
   request_secret: "requestSecret",
 };
 
-const ROUTED_APPLICATION_TOOL_NAMES: ReadonlySet<string> = new Set([
-  "brain_add",
-  "brain_update",
-  "brain_archive",
-  "write_file",
-  "edit_file",
-  "apply_staged_changes",
-]);
-
 const EMPTY_COMPILED_COMMAND_POLICY = compileWorkerCommandPolicy(undefined);
 const compiledCommandPolicies = new WeakMap<
   NonNullable<TurnContext["commandPolicy"]>,
@@ -190,145 +156,6 @@ export function piToolAvailabilityRefusal(turn: TurnContext, name: string): stri
     return `Tool "${name}" has no available host handler in this turn.`;
 }
 
-/** Why a tool call needs approval, or null when it can run immediately. */
-export function approvalReason(
-  toolName: string,
-  input: unknown,
-  allowedTools: ReadonlySet<string>,
-  confirmPatterns: readonly RegExp[],
-): string | null {
-  return (
-    decideToolPermission({
-      toolName,
-      shellToolName: "bash",
-      updateToolName: PI_BRAIN_UPDATE_TOOL_NAME,
-      input,
-      allowedTools,
-      confirmPatterns,
-    })?.reason ?? null
-  );
-}
-
-export function createPermissionGate(options: PermissionGateOptions): InlineExtension {
-  const { turn } = options;
-  return {
-    name: "brain-permission-gate",
-    factory: (pi) => {
-      pi.on("tool_call", async (event) => {
-        // Each tool_call event is one admission of its id, counted before
-        // anything is decided (#3812).
-        const safety = turn.bridge?.inputSafety;
-        const done = safety?.trackHook?.(event.toolCallId);
-        try {
-          safety?.admitting?.(event.toolCallId, event.toolName);
-          let answer: ToolCallEventResult | undefined;
-          try {
-            answer = await admit(event);
-          } catch (error) {
-            const reason =
-              error instanceof Error ? error.message : "Host tool admission is unavailable.";
-            reportSafetyRefusal(turn.bridge, event.toolCallId, reason);
-            await safety?.refused?.(event.toolCallId, true);
-            return { block: true, reason };
-          }
-          // A block is this host's denial before the call runs. It refuses the
-          // id at the collector, so nothing later under it is admitted or let
-          // through, and for the id's only admission, never let through, it
-          // discharges the call's result obligation.
-          if (answer?.block) {
-            reportSafetyRefusal(turn.bridge, event.toolCallId, answer.reason);
-            await safety?.refused?.(event.toolCallId, true);
-            return answer;
-          }
-          const validate = () => {
-            turn.signal?.throwIfAborted();
-            const visible =
-              !turn.autonomous &&
-              classifyOutwardCall(event.toolName, "bash", event.input).actions.length > 0;
-            return (
-              safetyAdmissionRefusal(turn.bridge?.admissionSafety) ??
-              (visible
-                ? revalidatePiAdmission(turn, event.toolName, event.toolCallId, event.input ?? {})
-                : null)
-            );
-          };
-          try {
-            // Bash does not dispatch here: its tool takes the ticket after its rewrite and lock waits.
-            await admitToolDispatch({
-              inputSafety: safety,
-              toolUseId: event.toolCallId,
-              validate,
-              pending: () => pendingPiAdmission(turn, event.toolName, event.toolCallId),
-              dispatchesNow: event.toolName !== "bash",
-            });
-          } catch (error) {
-            const reason =
-              error instanceof Error ? error.message : "Safety recording refused this call.";
-            reportSafetyRefusal(turn.bridge, event.toolCallId, reason);
-            await safety?.refused?.(event.toolCallId, true);
-            return { block: true, reason };
-          }
-          return answer;
-        } finally {
-          done?.();
-        }
-      });
-      async function admit(event: ToolCallEvent): Promise<ToolCallEventResult | undefined> {
-        if (turn.signal?.aborted)
-          return { block: true, reason: "Turn cancelled before tool admission." };
-        // A question of this turn deferred its answer: nothing more runs, and
-        // a batch of such refusals ends the turn (#5691).
-        const deferred = turn.askDeferral?.refusal(event.toolCallId);
-        if (deferred) return deferred;
-        if (isCompletedAutonomousToolCall(turn.autonomous, event.toolName, event.input))
-          return {
-            block: true,
-            reason:
-              "This call already completed before yielding; inspect its retained result instead of replaying it.",
-          };
-        const unavailable = piToolAvailabilityRefusal(turn, event.toolName);
-        if (unavailable) return { block: true, reason: unavailable };
-        // The server route rechecks the exact operation, live principal,
-        // membership and approval. Avoid a second runtime approval card.
-        if (turn.bridge?.applyBrain && ROUTED_APPLICATION_TOOL_NAMES.has(event.toolName)) {
-          const safety = turn.bridge.admissionSafety,
-            before = readAdmissionSafety(safety);
-          await turn.bridge.inputSafety?.begin(event.toolCallId, event.toolName, event.input ?? {});
-          for (const pending of safety?.pendingRecording?.(before, turn.signal ?? undefined) ?? [])
-            await pending;
-          const unavailable = safetyAdmissionRefusal(safety, before);
-          return unavailable ? { block: true, reason: unavailable } : undefined;
-        }
-        const decision = await decidePiToolPermission(
-          options,
-          event.toolName,
-          (event.input ?? {}) as Record<string, unknown>,
-          event.toolCallId,
-        );
-        if (decision.behavior === "deny")
-          return {
-            block: true,
-            reason: decision.message || `Permission denied for ${event.toolName}.`,
-          };
-        if (decision.updatedInput && event.input && typeof event.input === "object") {
-          // In-place mutation is pi's runtime contract for patching tool
-          // arguments. Claude must instead return a structural updatedInput;
-          // this runtime-specific difference deliberately stays in the binding.
-          // The tool then executes with the patched arguments, so its lock key
-          // is taken from the edited input.
-          const target = event.input as Record<string, unknown>;
-          for (const key of Object.keys(target)) {
-            if (!(key in decision.updatedInput)) delete target[key];
-          }
-          Object.assign(target, decision.updatedInput);
-        }
-        return undefined;
-      }
-    },
-  };
-}
-
-/** Host admission shared by the native worker RPC and the in-process binding. */
 export async function decidePiToolPermission(
   options: PermissionGateOptions,
   toolName: string,

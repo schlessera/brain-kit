@@ -10,8 +10,7 @@ import { cn } from "../../lib/utils.js";
  * neighbourhood drawing for a chat answer, not a scene.
  *
  * A segmented choice is the kit `FilterRow`: one tab stop, ←→ and Home/End
- * inside, activation following focus — which is what a mode switch is. A
- * switch is the kit `Toggle`, named by the visible text beside it.
+ * inside, activation following focus — which is what a mode switch is.
  *
  * D6 draws the depth and the switches as a `Surface pad={0}` of group
  * `ListRow`s (`Rows`, `ToggleRow`, `ValueRow`): the row carries the handler
@@ -47,24 +46,6 @@ export function Segmented({
       active={active}
       mono={false}
     />
-  );
-}
-
-export function SwitchRow({
-  checked,
-  onChange,
-  label,
-}: {
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-  label: string;
-}) {
-  const id = useId();
-  return (
-    <div className="flex min-h-11 w-full items-center justify-between gap-3 text-xs text-foreground">
-      <span id={id}>{label}</span>
-      <Toggle on={checked} tone="amber" labelledBy={id} onClick={() => onChange(!checked)} />
-    </div>
   );
 }
 
