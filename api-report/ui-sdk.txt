@@ -18649,6 +18649,8 @@ signatures (every public export and the types it is made of)
     export interface PushHandlerOptions {
         subscribeUrl?: string;
         defaultUrl?: string;
+        icon?: string | null;
+        badge?: string | null;
     }
   QUERY_ACTIVITY_CONTRACT (packages/ui-sdk/src/tool-contracts/bridge.ts)
     const QUERY_ACTIVITY_CONTRACT: import("./contract.js").ToolContract<"query_activity", z.ZodObject<{

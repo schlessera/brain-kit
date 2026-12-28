@@ -252,8 +252,11 @@ the payload locally, and redirects to the app. That payload is untrusted input:
 the share flow must show it to the user for confirmation and must never act on
 it automatically. Its optional argument sets `path` and `landingPath`.
 `registerPushHandlers` wires push notifications, notification clicks, and
-subscription renewal; its optional second argument sets `subscribeUrl` and
-`defaultUrl`.
+subscription renewal. Its optional second argument sets `subscribeUrl`,
+`defaultUrl`, `icon` (default `/icon-192.png`) and `badge` (default
+`/badge-96.png`). Serve those brand assets at the root, override their paths
+or set either option to `null` to omit it. Browsers without badge support
+ignore that option.
 `registerDefaultRoutes` owns the lifecycle and route policy while keeping
 Workbox in the deployment shell: the shell injects its registrars, strategies,
 expiration classes and precache manifest. It purges legacy API bodies and

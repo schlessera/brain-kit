@@ -3075,6 +3075,10 @@ focused controlled window, then a visible one, then the first controlled
 window. The handler opens the deep link separately if no such window exists
 or navigation is unavailable, fails or returns null.
 
+`PushHandlerOptions` also accepts `icon?: string | null` and
+`badge?: string | null` (#2570). The defaults are `/icon-192.png` and
+`/badge-96.png`. A host can supply other URLs or omit either with `null`.
+
 <a id="logo-assets-additive-1424-1425"></a>
 
 ## Logo assets (additive, #1424, #1425)
@@ -3094,6 +3098,7 @@ presence are the promise; its bytes change only with a newly accepted design.
 
 The entry also exports `BRAND_RASTERS`, the raster files: `favicon.ico` (16,
 32 and 48px PNG images), `apple-touch-icon.png` (180px, opaque),
+`badge-96.png` (96px, the single-colour mark on transparency, #2570),
 `icon-192.png`, `icon-512.png` and `icon-maskable-512.png` (512px, the mark
 inside the central 80% circle), rendered from those masters, and
 `social-card.png` (1200x630) and `social-card@2x.png` (2400x1260), reviewed

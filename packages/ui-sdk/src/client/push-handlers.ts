@@ -28,6 +28,8 @@ export interface PushHandlerOptions {
   subscribeUrl?: string;
   /** Fallback deep link when the payload carries none. */
   defaultUrl?: string;
+  icon?: string | null;
+  badge?: string | null;
 }
 
 interface PushPayload {
@@ -75,10 +77,13 @@ function reportedTimeZone(): { timeZone?: string } {
   }
 }
 
+/** Show the host's notification icon and monochrome badge. The defaults are
+ * /icon-192.png and /badge-96.png. Pass null for either to omit it. */
 export function registerPushHandlers(
   scope: PushCapableScope,
   options: PushHandlerOptions = {},
 ): void {
+  const { icon = "/icon-192.png", badge = "/badge-96.png" } = options;
   const subscribeUrl = options.subscribeUrl ?? "/api/push/subscribe";
   const defaultUrl = options.defaultUrl ?? "/#/activity";
 
@@ -92,6 +97,8 @@ export function registerPushHandlers(
     }
     event.waitUntil(
       scope.registration.showNotification(payload.title ?? "Brain activity", {
+        ...(icon === null ? {} : { icon }),
+        ...(badge === null ? {} : { badge }),
         body: payload.body ?? "",
         tag: payload.tag ?? "brain-activity",
         data: { url: payload.url ?? defaultUrl },

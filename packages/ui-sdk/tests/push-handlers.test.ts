@@ -1,8 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
-import { registerPushHandlers, type PushCapableScope } from "../src/client/push-handlers.js";
+import {
+  registerPushHandlers,
+  type PushHandlerOptions,
+  type PushCapableScope,
+} from "../src/client/push-handlers.js";
 
 const url = "/#/activity";
-function worker(clients: PushCapableScope["clients"]) {
+function worker(clients: PushCapableScope["clients"], options?: PushHandlerOptions) {
   const handlers = new Map<string, (event: unknown) => void>();
   const registration: PushCapableScope["registration"] = {
     showNotification: async () => {},
@@ -15,7 +19,7 @@ function worker(clients: PushCapableScope["clients"]) {
       handlers.set(name, handler);
     },
   };
-  registerPushHandlers(scope);
+  registerPushHandlers(scope, options);
   return {
     registration,
     dispatch(name: string, event: object) {
@@ -142,5 +146,28 @@ test("renewal prefers the browser endpoint, falls back to the old key and tolera
   } finally {
     post.mockRestore();
     subscribe.mockRestore();
+  }
+});
+
+test("push shows the packaged icon and badge, a host override or neither", async () => {
+  for (const [options, images] of [
+    [{}, { icon: "/icon-192.png", badge: "/badge-96.png" }],
+    [
+      { icon: "/ship.png", badge: "/sail.png" },
+      { icon: "/ship.png", badge: "/sail.png" },
+    ],
+    [{ icon: null, badge: null }, {}],
+  ] as const) {
+    const { registration, dispatch } = worker(
+      { matchAll: async () => [], openWindow: async () => {} },
+      options,
+    );
+    const show = spyOn(registration, "showNotification");
+    await dispatch("push", {
+      data: { json: () => ({ title: "Ithaca", body: "Return", tag: "voyage", url }) },
+    });
+    expect(show.mock.calls).toStrictEqual([
+      ["Ithaca", { body: "Return", tag: "voyage", data: { url }, ...images }],
+    ]);
   }
 });

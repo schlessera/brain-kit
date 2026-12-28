@@ -39,7 +39,8 @@ export type BrandMaster = (typeof BRAND_MASTERS)[number];
 
 /**
  * The raster brand files, for clients that need one: a 16/32/48px
- * `favicon.ico`, an opaque 180px `apple-touch-icon.png` and the web app
+ * `favicon.ico`, an opaque 180px `apple-touch-icon.png`, a transparent 96px
+ * notification badge and the web app
  * manifest icons, rendered from the masters by `tools/brand/generate.ts`
  * (`bun run brand:generate`), and the 1200x630 `social-card.png` for Open
  * Graph and repository previews, with `social-card@2x.png` (2400x1260) where
@@ -51,6 +52,7 @@ export type BrandMaster = (typeof BRAND_MASTERS)[number];
 export const BRAND_RASTERS = [
   "favicon.ico",
   "apple-touch-icon.png",
+  "badge-96.png",
   "icon-192.png",
   "icon-512.png",
   "icon-maskable-512.png",
