@@ -372,9 +372,17 @@ export function photosBusy(root: BrainUiServices): boolean {
   return atRisk(reg) || [...reg.entries].some((entry) => entry.capture?.state().open);
 }
 
-/** Stops the camera at once. Photos already taken stay. */
+/** The chat or the page was left: a camera that still waits for its code does not start on the way back. */
+export function cancelOpening(root: BrainUiServices, key: number): void {
+  for (const entry of registry(root).entries) if (entry.key === key) entry.opening = false;
+}
+
+/** Stops the camera at once, and one that still waits for its code. Photos already taken stay. */
 export function stopPhotoCameras(root: BrainUiServices): void {
-  for (const entry of registry(root).entries) entry.capture?.stopCamera();
+  for (const entry of registry(root).entries) {
+    entry.opening = false;
+    entry.capture?.stopCamera();
+  }
 }
 
 /** The root is going, or its account is locked: no camera runs, and no photo stays in this page. */

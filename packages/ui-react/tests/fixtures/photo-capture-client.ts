@@ -159,6 +159,7 @@ const photosPage = {
   call: () => void root.request("/api/status").catch(() => {}),
   /** Another page of the app takes the chat's place. */
   leaveChat: () => setMounted(false),
+  openChat: () => setMounted(true),
   dispose: () => root.dispose(),
   /** What a sign-out would delete, as its warning says it. */
   loss: () => root.localWorkFlow.loss(),

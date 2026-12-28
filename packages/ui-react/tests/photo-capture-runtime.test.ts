@@ -32,8 +32,10 @@ interface Scene {
   page: Page;
   /** `METHOD path` of every call to the photo routes, in order. */
   calls: string[];
-  /** Holds these calls before the host sees them, until `release`. */
+  /** Holds these calls before the host sees them, until `release`. Files of the app as well. */
   hold(call: RegExp): void;
+  /** How many are held now. */
+  waiting(): number;
   release(): void;
 }
 /** The scene whose requests come in now: the tests of this file run one after another. */
@@ -72,10 +74,12 @@ beforeAll(async () => {
         const { pathname } = new URL(request.url);
         const { calls, held, waiting, signedOut } = current;
         const call = `${request.method} ${pathname}`;
-        if (/\/photo-set$|^\/api\/attachments\/[^/]+\/(photos|finish|reopen)/.test(pathname)) {
-          calls.push(call);
-          if (held?.test(call)) await new Promise<void>((resolve) => waiting.push(resolve));
-        }
+        const photos = /\/photo-set$|^\/api\/attachments\/[^/]+\/(photos|finish|reopen)/.test(
+          pathname,
+        );
+        if (photos) calls.push(call);
+        if ((photos || pathname.endsWith(".js")) && held?.test(call))
+          await new Promise<void>((resolve) => waiting.push(resolve));
         if (signedOut && pathname.startsWith("/api/"))
           return Response.json({ error: "UNAUTHENTICATED" }, { status: 401 });
         return app.fetch(request, server);
@@ -109,6 +113,7 @@ async function withPhone(run: (scene: Scene) => Promise<void>): Promise<void> {
       hold: (call) => {
         own.held = call;
       },
+      waiting: () => own.waiting.length,
       release: () => {
         own.held = null;
         for (const go of own.waiting.splice(0)) go();
@@ -130,6 +135,16 @@ const field = (page: Page) => page.locator("textarea");
 async function openCamera(page: Page) {
   await page.getByRole("button", { name: /^Attach/ }).click();
   await page.getByText("Camera", { exact: true }).click();
+}
+/** The path of the file with capture mode: only the uploads read this answer of the host. */
+async function captureCode(): Promise<string> {
+  const files = await Array.fromAsync(new Bun.Glob("*.js").scan(host.assets));
+  const found: string[] = [];
+  for (const file of files)
+    if ((await Bun.file(join(host.assets, file)).text()).includes("PHOTO_NUMBER_TAKEN"))
+      found.push(`/${file}`);
+  expect(found).toHaveLength(1);
+  return found[0]!;
 }
 /** Takes photos one after another; each is accepted before the next press. */
 async function take(page: Page, from: number, to = from) {
@@ -695,6 +710,55 @@ describe.skipIf(!executablePath)("the camera", () => {
     60_000,
   );
 
+  const show = (page: Page) =>
+    page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+  test.each<[string, (page: Page) => Promise<unknown>, (page: Page, chat: string) => unknown]>([
+    [
+      "another chat",
+      (page) => page.evaluate(() => photosPage.show(null)),
+      (page, chat) => page.evaluate((id) => photosPage.show(id), chat),
+    ],
+    [
+      "another page of the app",
+      (page) => page.evaluate(() => photosPage.leaveChat()),
+      (page) => page.evaluate(() => photosPage.openChat()),
+    ],
+    ["another tab in front", (page) => hide(page, "tab"), show],
+    ["the page being put away", (page) => hide(page, "page"), () => {}],
+  ])(
+    "does not start on the way back from %s, when that came before its code",
+    async (_way, leave, back) => {
+      await withPhone(async ({ page, hold, waiting, release }) => {
+        await send(page, "The ships are in.");
+        await page.waitForFunction(() => photosPage.session() !== null);
+        const ithaca = (await page.evaluate(() => photosPage.session()))!;
+        const code = await captureCode();
+        hold(new RegExp(`^GET ${code}$`));
+        await openCamera(page);
+        await until(() => waiting() === 1, "the request for the code");
+        await leave(page);
+        const loaded = page.waitForResponse((answer) => new URL(answer.url()).pathname === code);
+        release();
+        await (await loaded).finished();
+        await back(page, ithaca);
+        // Asks for the same code, so it is answered once that has run.
+        await page.evaluate((path) => import(path), code);
+        await page.evaluate(
+          () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+        );
+        expect(await page.evaluate(() => photosPage.asked().length)).toBe(0);
+        expect(await screen(page).count()).toBe(0);
+        await openCamera(page);
+        await shutter(page).waitFor();
+        expect(await cameras(page)).toEqual(["live"]);
+      });
+    },
+    60_000,
+  );
+
   test("is off before a sign-out reloads the page, which asks nothing about a photo that is still uploading", async () => {
     await withPhone(async ({ page, hold }) => {
       await openCamera(page);
@@ -752,13 +816,7 @@ describe.skipIf(!executablePath)("the camera", () => {
 test.skipIf(!executablePath)(
   "the code of capture mode is fetched when Camera is tapped, and not before",
   async () => {
-    // Its files are known by an answer of the host that only the uploads read.
-    const files = await Array.fromAsync(new Bun.Glob("*.js").scan(host.assets));
-    const capture: string[] = [];
-    for (const file of files)
-      if ((await Bun.file(join(host.assets, file)).text()).includes("PHOTO_NUMBER_TAKEN"))
-        capture.push(`/${file}`);
-    expect(capture).toHaveLength(1);
+    const capture = await captureCode();
     await withPhone(async ({ page }) => {
       await field(page).fill("List every label.");
       await page.getByRole("button", { name: /^Attach/ }).click();
@@ -768,10 +826,10 @@ test.skipIf(!executablePath)(
           performance.getEntriesByType("resource").map(({ name }) => new URL(name).pathname),
         );
       expect(await fetched()).toContain("/client.js");
-      expect(await fetched()).not.toContain(capture[0]!);
+      expect(await fetched()).not.toContain(capture);
       await page.getByText("Camera", { exact: true }).click();
       await shutter(page).waitFor();
-      expect(await fetched()).toContain(capture[0]!);
+      expect(await fetched()).toContain(capture);
     });
   },
   60_000,

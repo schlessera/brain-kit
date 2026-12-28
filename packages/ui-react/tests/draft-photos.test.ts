@@ -876,6 +876,13 @@ test("an ended sign-in stops every camera, and the lock lets go of every picture
   expect(photosFor(s.root, s.id(ITHACA))).toBeUndefined();
 });
 
+test("a camera that waits for its code does not start after an ended sign-in", () => {
+  const s = scene();
+  takePhotos(s.root, s.id(ITHACA), ITHACA);
+  stopPhotoCameras(s.root);
+  expect(s.capture(ITHACA).state()).toMatchObject({ open: false, camera: "off" });
+});
+
 test("the lock lets go of a picture whose removed set still waits for the host", async () => {
   const s = scene();
   s.host.hold.set("PUT 1", gate());

@@ -166,6 +166,7 @@ import { trackPending, trackReady } from "../../lib/track-uploads.js";
 import { trackKey, tracksFor } from "../../lib/draft-tracks.js";
 import { filesFor } from "../../lib/draft-files.js";
 import {
+  cancelOpening,
   holdSend,
   photoSetOf,
   photosFor,
@@ -254,11 +255,28 @@ const LazyDraftPhotos = eagerLazyChunk(() =>
 function usePhotos(draftId: string): PhotoSummary | undefined {
   const root = useBrainUiRoot();
   const read = () => photosFor(root, draftId)?.summary;
-  return useSyncExternalStore(
+  const photos = useSyncExternalStore(
     useCallback((changed) => subscribePhotos(root, changed), [root]),
     read,
     read,
   );
+  const key = photos?.key;
+  // Once its code is loaded, `DraftPhotos` stops the camera. Until then a tap on Camera waits here.
+  useEffect(() => {
+    if (key === undefined) return;
+    const left = () => cancelOpening(root, key);
+    const hidden = () => {
+      if (document.visibilityState === "hidden") left();
+    };
+    document.addEventListener("visibilitychange", hidden);
+    window.addEventListener("pagehide", left);
+    return () => {
+      document.removeEventListener("visibilitychange", hidden);
+      window.removeEventListener("pagehide", left);
+      left();
+    };
+  }, [root, key]);
+  return photos;
 }
 
 function ConversationUnassignedGate({ onReview }: { onReview: () => void }) {
