@@ -444,7 +444,7 @@ test("a move that has ended does not come back with the next follow-up", async (
   document.body.append(host);
   root = createRoot(host);
   const moved: [string, PendingFollowUpPlace][] = [];
-  const [winds, timber, water] = pendingFollowUps;
+  const [winds, timber, water, note] = pendingFollowUps;
   const draw = (...followUps: PendingFollowUp[]) =>
     flushSync(() =>
       root!.render(
@@ -483,11 +483,52 @@ test("a move that has ended does not come back with the next follow-up", async (
   expect(picked(), "it is not picked up now").toBe(0);
   await userEvent.click(rows()[1]!.querySelector(".bk-pending-full")!);
   expect(moved, "a tap on a row places nothing").toEqual([]);
+  // A message the host does not have yet is no place to go, so it keeps no move alive.
+  handle(1).focus();
+  await userEvent.keyboard("{Enter}");
+  expect(picked()).toBe(1);
+  draw(timber!, { ...note!, busy: "sending" });
+  expect(picked(), "nothing is left to pass").toBe(0);
+  draw(timber!, note!);
+  await userEvent.click(rows()[1]!.querySelector(".bk-pending-full")!);
+  expect(moved, "nor does a tap once the host has it").toEqual([]);
   handle(1).focus();
   await userEvent.keyboard("{Enter}");
   expect([picked(), said()]).toEqual([1, expect.stringMatching(/picked up, position 1 of 2\./)]);
   await userEvent.keyboard("{Escape}");
   expect(moved).toEqual([]);
+});
+
+// The caller's order is the order they run (#6569), whatever is still being sent.
+test("the open list keeps the caller's order, and only what the host has moves in it", async () => {
+  await page.viewport(390, 700);
+  outerViewport = await commands.formViewport(390, 700);
+  await commands.parkPointer();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  const [winds, timber, water] = pendingFollowUps;
+  const followUps = [{ ...winds!, busy: "sending" as const }, timber!, water!];
+  const draw = (onMove?: () => void) =>
+    flushSync(() =>
+      root!.render(
+        <ComposerRow
+          right={<PendingFollowUps followUps={followUps} {...(onMove ? { onMove } : {})} />}
+        />,
+      ),
+    );
+  const rows = () => [...document.body.querySelectorAll<HTMLElement>("[data-pending-row]")];
+  const texts = () => rows().map((row) => row.querySelector(".bk-pending-full")!.textContent);
+  draw();
+  pendingItems().at(-1)!.focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(rows).toHaveLength(3);
+  expect(texts()).toEqual([winds!.text, timber!.text, water!.text]);
+  draw(() => {});
+  expect(texts()).toEqual([winds!.text, timber!.text, water!.text]);
+  rows()[2]!.querySelector<HTMLElement>("[data-pending-handle]")!.focus();
+  await userEvent.keyboard("{Enter}{ArrowUp}");
+  expect(texts()).toEqual([winds!.text, water!.text, timber!.text]);
 });
 
 // #6569: a tap that means a place never means anything else.

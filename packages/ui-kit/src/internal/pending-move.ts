@@ -68,10 +68,7 @@ export function usePendingMove(p: PendingMoveOptions) {
   const enabled = p.onMove !== undefined && p.total > 1;
   const canMove = (id: string) =>
     enabled && ids.length > 1 && p.rows.some((row) => row.id === id && !row.fixed);
-  const live = (m: Move | null) =>
-    m && m.opening === p.opening && enabled && p.rows.some((row) => row.id === m.id && !row.fixed)
-      ? m
-      : null;
+  const live = (m: Move | null) => (m && m.opening === p.opening && canMove(m.id) ? m : null);
   const orderOf = (m: Move | null) => (m?.to ? placed(ids, m.id, m.to) : ids);
   const active = live(move);
   // Over for good: a row that comes later must not take up a move that ended.

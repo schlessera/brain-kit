@@ -254,7 +254,7 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
   const said = sheet !== null && announced !== opened.announced;
 
   const list = useRef<HTMLOListElement>(null);
-  // What the host does not have yet cannot move, and stays behind what it has.
+  // What the host does not have yet cannot move: the others move around it.
   const queued = followUps.filter((f) => f.busy !== "sending");
   const move = usePendingMove({
     list,
@@ -269,8 +269,10 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
   });
   const listed = [
     ...entries.slice(0, entries.length - total),
-    ...move.order.map((id) => queued.find((f) => f.id === id)!),
-    ...followUps.filter((f) => f.busy === "sending"),
+    ...followUps.map((f) => {
+      const at = queued.indexOf(f);
+      return at === -1 ? f : queued.find((other) => other.id === move.order[at])!;
+    }),
   ];
 
   const drawnCount = entries.length;
