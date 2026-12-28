@@ -229,11 +229,25 @@ export interface Registration {
  * identity however the formatter wraps it, and a timer nested in its body
  * (`setTimeout(resolve, 0)`) is never read as its deadline.
  */
-export function registrationDeadlines(source: string, file: string): Registration[] {
+export function registrationDeadlines(
+  source: string,
+  file: string,
   // Loaded on demand: most callers classify diffs without a test file.
-  const ts: typeof TypeScript = require("typescript");
+  ts: typeof TypeScript = require("typescript"),
+): Registration[] {
   const kind = file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
+  return deadlinesInTree(tree, ts);
+}
+
+/** Shared by the installed compiler and the no-install report's runner compiler. */
+export function deadlinesInTree(
+  tree: TypeScript.SourceFile,
+  ts: Pick<
+    typeof TypeScript,
+    "isCallExpression" | "isPropertyAccessExpression" | "isIdentifier" | "isStringLiteralLike"
+  >,
+): Registration[] {
   const duration = new RegExp(`^${DURATION}$`);
   const compact = (node: TypeScript.Node) => node.getText(tree).replace(/\s/g, "");
   const registrations: Registration[] = [];
@@ -528,18 +542,45 @@ function registrationsOf(
   head: string,
   change: Change,
   patch: string,
+  report: boolean,
 ): { base: Registration[]; head: Registration[] } | undefined {
   if (!SCRIPT.test(change.base) || !SCRIPT.test(change.head)) return undefined;
   // Every deadline change adds or removes a line holding a digit.
   if (!changedLines(patch).some((line) => /\d/.test(line.text))) return undefined;
   const read = (rev: string, file: string) =>
-    registrationDeadlines(git(cwd, ["show", `${rev}:${file}`], { quotePath: false }), file);
-  return { base: read(base, change.base), head: read(head, change.head) };
+    git(cwd, ["show", `${rev}:${file}`], { quotePath: false });
+  const before = read(base, change.base),
+    after = read(head, change.head);
+  if (report) {
+    try {
+      require.resolve("typescript");
+    } catch {
+      // Only a no-install report may use the hosted runner's compiler. Feed it
+      // both blobs as data. A failed parse must still open an unknown epoch.
+      const child = Bun.spawnSync(
+        [process.execPath, "--no-install", join(import.meta.dir, "ci-epoch-deadlines.ts")],
+        {
+          stdin: Buffer.from(JSON.stringify({ before, after, change })),
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      if (child.exitCode !== 0)
+        throw new Error("Runner TypeScript could not classify test deadlines");
+      return JSON.parse(child.stdout.toString());
+    }
+  }
+  return {
+    base: registrationDeadlines(before, change.base),
+    head: registrationDeadlines(after, change.head),
+  };
 }
 
 export interface ClassifyOptions {
   cwd?: string;
   pathSet?: PathSet;
+  /** Epoch reports run on a trusted runner without installing workspace dependencies. */
+  report?: boolean;
 }
 
 /** Whether `base..head` is a proof-system change, and why. Throws whenever the
@@ -592,7 +633,9 @@ export function classify(
         patch,
         change,
         change.existing,
-        change.existing ? registrationsOf(cwd, baseSha, headSha, change, patch) : undefined,
+        change.existing
+          ? registrationsOf(cwd, baseSha, headSha, change, patch, options.report === true)
+          : undefined,
       ),
     );
   }
