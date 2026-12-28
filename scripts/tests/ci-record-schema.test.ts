@@ -650,7 +650,11 @@ test.each(STORED)(
     const before = await readArchive(f.store, repository);
     expect(before.rows[kind], "GOOD_ROW_READ").toEqual([good]);
     expect(before.refused, "BAD_ROW_NAMED").toEqual([
-      { kind, at: new Date(at).toISOString(), reason: expect.any(String) },
+      expect.objectContaining({
+        kind,
+        at: new Date(at).toISOString(),
+        reason: expect.any(String),
+      }),
     ]);
     expect(JSON.stringify(before), "READER_REPEATS_NOTHING").not.toMatch(/Penelope|weaver/);
     expect(screenRecord(kind, next, repository)).toBeNull();

@@ -842,11 +842,16 @@ async function archivedSources(
   return archived;
 }
 
-/** An archived record the reader left out, by kind and record time. */
+/**
+ * An archived record the reader left out, by kind and record time. An escape
+ * row also gives the run it names, if that is a run ID, so that the report can
+ * tell which audits it may have revised. No report prints it.
+ */
 export interface RefusedRow {
   kind: ArchiveKind;
   at: string | null;
   reason: string;
+  run?: number;
 }
 
 /**
@@ -864,7 +869,12 @@ export async function readArchive(
     const { row, fault } = fitStored(kind, stored, repository);
     if (fault) {
       const at = SPECS[kind].at(row);
-      refused.push({ kind, at: stamp(at) ? new Date(at).toISOString() : null, reason: fault });
+      refused.push({
+        kind,
+        at: stamp(at) ? new Date(at).toISOString() : null,
+        reason: fault,
+        ...(kind === "escape" && positive(row?.run) ? { run: row.run } : {}),
+      });
     } else rows[kind].push(row);
   };
   const head = await store.read(),

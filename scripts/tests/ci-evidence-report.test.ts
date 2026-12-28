@@ -1225,3 +1225,266 @@ test("an audited class revised in place is appended and supersedes the old one i
   expect((await cycle()).refused).toEqual([]);
   expect((await read()).classes).toMatchObject([{ escape: "harness-change" }]);
 });
+
+const PRIVATE = "Penelope wove this by night";
+/** The same record as an earlier writer could have stored it: outside its closed schema. */
+const outside = <T extends object>(row: T) => ({ ...row, note: PRIVATE });
+/**
+ * Reports from an archive whose stored rows are exactly the world's, plus
+ * `extra` rows. Only the intake screen is bypassed: reading is the real path.
+ */
+async function stored(f: Fixture, extra: [ArchiveKind, object][] = [], without: object[] = []) {
+  const w = world(f),
+    { clone } = await archived({ ...w, runs: [], pulls: [], red: [], events: [] }),
+    store = new GitArchiveStore(clone);
+  const kept = (rows: object[]) =>
+    rows.filter((r) => !without.some((x) => JSON.stringify(x) === JSON.stringify(r)));
+  const files = new Map<string, object[]>();
+  const put = (kind: ArchiveKind, row: any) => {
+    const at: string | undefined = {
+      run: row.run?.createdAt,
+      pull: row.closedAt,
+      event: row.at,
+      escape: row.at,
+      "red-main": row.collectedAt,
+      reservations: row.collectedAt,
+    }[kind as string];
+    const [month, day] = [at!.slice(0, 7), at!.slice(8, 10)];
+    const path = kind === "run" ? `${month}/run/${day}.json` : `${month}/${kind}.json`;
+    files.set(path, [...(files.get(path) ?? []), row]);
+  };
+  for (const r of kept(w.runs)) put("run", r);
+  for (const r of kept(w.pulls)) put("pull", r);
+  for (const r of kept(w.red)) put("red-main", r);
+  for (const r of kept(w.events)) put("event", r);
+  for (const [kind, row] of extra) put(kind, row);
+  const lines = (rows: object[]) => `[\n${rows.map((r) => JSON.stringify(r)).join(",\n")}\n]\n`;
+  await store.commit(
+    await store.read(),
+    new Map([...files].map(([path, rows]) => [path, lines(rows)])),
+    "an earlier writer",
+  );
+  return async (cadence: Cadence = "weekly", until = UNTIL) => {
+    const data = await archiveInputs("origin", repository, archiveSince(until), until, clone);
+    return evidenceReport(data, {
+      cadence,
+      until,
+      now: NOW,
+      epochSource: history(f.prs ?? PRS, f.boundary),
+    });
+  };
+}
+const EARLY = redMain("2026-07-08T12:00:00.000Z", []),
+  OPEN = redMain("2026-07-12T12:00:00.000Z", [incident(null)]);
+const conditions = (r: Awaited<ReturnType<Awaited<ReturnType<typeof stored>>>>) =>
+  r.gate.conditions;
+
+test("a refused red-main record cannot turn an unmet gate met, today or yesterday", async () => {
+  const f = { events: [], red: [EARLY, OPEN] };
+  const before = await (await stored(f))("daily");
+  expect(before.gate.status).toBe("not met");
+
+  const read = await stored(f, [["red-main", outside(OPEN)]], [OPEN]);
+  const after = await read("daily");
+  expect(after.gate, "LOST_INCIDENT_IS_NOT_MET").toMatchObject({
+    status: "not met",
+    failing: ["incidentsAttributed"],
+  });
+  expect(conditions(after).incidentsAttributed).toMatchObject({
+    status: "unknown",
+    reason: "1 refused red-main records may hold or change an incident",
+  });
+  // The day after, the same record belongs to the previous gate too, so no false change is posted.
+  const next = await read("daily", "2026-07-14T00:00:00.000Z");
+  expect(next.triggers.gateChanged, "PREVIOUS_GATE_READS_IT_TOO").toBeNull();
+  for (const text of [JSON.stringify(after), evidenceMarkdown(after)])
+    expect(text, "NO_CONTENT_IN_A_REPORT").not.toMatch(/Penelope|wove/);
+  expect(after.coverage.refusedRecords).toEqual([
+    { kind: "red-main", at: OPEN.collectedAt, reason: "red-main has an unlisted field" },
+  ]);
+});
+
+test("a refused red-main record from outside the window counts only while no history spans it", async () => {
+  const old = outside(redMain("2026-07-04T12:00:00.000Z", [incident(null)]));
+  const spanned = [
+    { ...EARLY, since: "2026-07-04T00:00:00.000Z" },
+    { ...redMain("2026-07-13T00:00:00.000Z", []), since: EARLY.collectedAt },
+  ];
+  const whole = await (await stored({ red: spanned }, [["red-main", old]]))();
+  expect(conditions(whole).incidentsAttributed.status, "SPANNED_WINDOW_IS_KNOWN").toBe("met");
+  expect(whole.coverage.refusedRecords).toHaveLength(1);
+
+  const broken = await (
+    await stored({ red: [spanned[0]!, { ...spanned[1]!, since: "2026-07-09T00:00:00.000Z" }] }, [
+      ["red-main", old],
+    ])
+  )();
+  expect(conditions(broken).incidentsAttributed.status, "BREAK_IS_UNKNOWN").toBe("unknown");
+  // The failed read ends after the window, so only its missing span can count.
+  const unread = {
+    ...redMain("2026-07-13T01:00:00.000Z", []),
+    since: EARLY.collectedAt,
+    sourceHead: null,
+    error: "read failed",
+  };
+  const failed = await (await stored({ red: [spanned[0]!, unread] }, [["red-main", old]]))();
+  expect(conditions(failed).incidentsAttributed.status, "FAILED_READ_SPANS_NOTHING").toBe(
+    "unknown",
+  );
+});
+
+test("refused main runs leave first-main green unknown, never greener", async () => {
+  const prs = PRS.map((p, n) => (n < 3 ? { ...p, outcome: "failure" as const } : p)).map((p, n) =>
+    n === 4 ? { ...p, outcome: "success" as const } : p,
+  );
+  const failed = world({ prs }).runs.filter((r) => r.run.conclusion === "failure");
+  expect(conditions(await (await stored({ prs }))()).firstMainGreen).toMatchObject({
+    status: "not met",
+    numerator: 2,
+    denominator: 5,
+  });
+  const bad = failed.map((r) => ["run", outside(r)] as [ArchiveKind, object]);
+  const lost = conditions(await (await stored({ prs }, bad, failed))()).firstMainGreen;
+  expect(lost, "TWO_OF_TWO_IS_NOT_GREEN").toMatchObject({
+    status: "unknown",
+    numerator: 2,
+    denominator: 2,
+    reason: "3 refused archive records may hold a delivery or its first main run",
+  });
+  // The hourly collection archived each run again, so the bad copies hide nothing.
+  const replaced = conditions(await (await stored({ prs }, bad))()).firstMainGreen;
+  expect(replaced, "GOOD_COPY_RESTORES_THE_GATE").toMatchObject({
+    status: "not met",
+    denominator: 5,
+  });
+  // A bad run far from the window cannot be a first main run of one of its deliveries.
+  const missing = failed.slice(0, 1),
+    distant = outside(run(777, "push", sha(77), 7, "2026-07-01T09:00:00.000Z", "failure"));
+  const far = conditions(await (await stored({ prs }, [["run", distant]], missing))());
+  expect(far.firstMainGreen, "DISTANT_RUN_IS_IRRELEVANT").toMatchObject({
+    status: "not met",
+    numerator: 2,
+    denominator: 4,
+  });
+});
+
+test("a refused pull counts while a squash on main has no archived delivery", async () => {
+  const [lost] = world().pulls.slice(-1);
+  const hidden = conditions(await (await stored({}, [["pull", outside(lost!)]], [lost!]))());
+  expect(hidden.firstMainGreen, "HIDDEN_DELIVERY_IS_UNKNOWN").toMatchObject({
+    status: "unknown",
+    numerator: 4,
+    denominator: 4,
+  });
+  const replaced = conditions(await (await stored({}, [["pull", outside(lost!)]]))());
+  expect(replaced.firstMainGreen, "GOOD_PULL_RESTORES_THE_GATE").toMatchObject({
+    status: "met",
+    denominator: 5,
+  });
+});
+
+test("a refused event counts only while an incident lacks its classification", async () => {
+  const bad: [ArchiveKind, object] = ["event", outside({ ...classified, id: "classified-again" })];
+  const unknown = conditions(await (await stored({ events: [] }, [bad]))()).incidentsAttributed;
+  expect(unknown, "LOST_CLASSIFICATION_IS_UNKNOWN").toMatchObject({
+    status: "unknown",
+    unattributed: [INCIDENT],
+  });
+  expect(unknown.reason).toContain("1 refused event records may hold one");
+  const attributed = conditions(await (await stored({}, [bad]))()).incidentsAttributed;
+  expect(attributed.status, "ATTRIBUTED_STAYS_MET").toBe("met");
+  const before = outside({ ...classified, id: "too-early", at: "2026-07-09T12:00:00.000Z" });
+  const early = conditions(await (await stored({ events: [] }, [["event", before]]))());
+  expect(early.incidentsAttributed.status, "EARLIER_EVENT_CANNOT_CLASSIFY").toBe("not met");
+});
+
+test("a refused reservation history leaves an unmatched merge path unknown", async () => {
+  const leases = {
+    version: 1,
+    repository,
+    collectedAt: "2026-07-11T12:00:00.000Z",
+    sourceRef: "refs/heads/brain-integration-reservation",
+    sourceHead: sha(7),
+    leases: [],
+  };
+  const paths = async (extra: [ArchiveKind, object][]) =>
+    (await (await stored({}, extra))()).throughput.mergePaths;
+  expect(await paths([["reservations", leases]])).toMatchObject({ unrecorded: 5, unknown: 0 });
+  const bad = outside({ ...leases, collectedAt: "2026-07-11T13:00:00.000Z" });
+  expect(
+    await paths([
+      ["reservations", leases],
+      ["reservations", bad],
+    ]),
+    "REFUSED_LEASES_ARE_UNKNOWN",
+  ).toMatchObject({ unrecorded: 0, unknown: 5 });
+});
+
+test("a refused escape audit leaves that attempt's class unknown and no other", async () => {
+  const audit = {
+    version: 1,
+    repository,
+    at: "2026-07-11T10:00:00Z",
+    run: 452,
+    attempt: 1,
+    escape: "bypassed-confirmation",
+    unknown: null,
+    evidence: `https://github.com/${repository}/issues/2934#issuecomment-42`,
+  };
+  const classes = async (bad: object) =>
+    await (
+      await stored({}, [
+        ["escape", audit],
+        ["escape", outside(bad)],
+      ])
+    )();
+  const revised = await classes({ ...audit, at: "2026-07-11T11:00:00Z" });
+  expect(revised.escapeClasses, "REFUSED_REVISION_IS_UNKNOWN").toEqual([
+    { run: 452, attempt: 1, escape: "unknown", unknown: "refused audit", evidence: null },
+  ]);
+  expect(Object.keys(revised.coverage.refusedRecords[0]!), "RUN_STAYS_INTERNAL").toEqual([
+    "kind",
+    "at",
+    "reason",
+  ]);
+  const other = await classes({ ...audit, run: 999, at: "2026-07-11T11:00:00Z" });
+  expect(other.escapeClasses, "ANOTHER_RUN_STAYS_KNOWN").toEqual([audit] as never);
+  const unnamed = await classes({ ...audit, run: PRIVATE, at: "2026-07-11T11:00:00Z" });
+  expect(unnamed.escapeClasses![0], "UNNAMED_RUN_IS_UNKNOWN").toMatchObject({ escape: "unknown" });
+});
+
+test("two accepted records that contradict each other still stop the report", async () => {
+  const moved = { ...incident(null), opened: ms(INCIDENT_OPENED) + 1 };
+  const red = await stored({
+    red: [OPEN, { ...redMain("2026-07-12T13:00:00.000Z", [moved]) }],
+  });
+  await expect(red(), "RED_MAIN_CONTRADICTION_STOPS").rejects.toThrow(
+    "Conflicting red-main history",
+  );
+  const lease = (pr: number, hour: number) => ({
+    version: 1,
+    repository,
+    collectedAt: `2026-07-11T${hour}:00:00.000Z`,
+    sourceRef: "refs/heads/brain-integration-reservation",
+    sourceHead: sha(7),
+    leases: [
+      {
+        id: "b".repeat(32),
+        pr,
+        head: sha(10),
+        base: sha(11),
+        acquired: ms("2026-07-11T11:00:00.000Z"),
+        expires: ms("2026-07-11T11:05:00.000Z"),
+        cap: ms("2026-07-11T11:30:00.000Z"),
+        endedAt: null,
+        ending: "expiry-inferred",
+        sources: [sha(7)],
+      },
+    ],
+  });
+  const leases = await stored({}, [
+    ["reservations", lease(42, 12)],
+    ["reservations", lease(43, 13)],
+  ]);
+  await expect(leases(), "LEASE_CONTRADICTION_STOPS").rejects.toThrow("Conflicting lease history");
+});

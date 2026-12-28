@@ -1092,7 +1092,8 @@ export function lifecycleCoverage(input: LifecycleAcquisition[], pulls: PullObse
   };
 }
 
-export function reservationCoverage(input: ReservationArchive[]) {
+/** A refused reservation record may hold any lease, so the history around it is incomplete. */
+export function reservationCoverage(input: ReservationArchive[], refused: RefusedRow[] = []) {
   if (!input.length) return null;
   const archives = [...new Map(input.map((s) => [JSON.stringify(s), s])).values()].sort(
     (a, b) => Date.parse(a.collectedAt) - Date.parse(b.collectedAt),
@@ -1106,7 +1107,9 @@ export function reservationCoverage(input: ReservationArchive[]) {
       sourceHead,
       error,
     })),
-    complete: archives.every((a) => a.error === undefined),
+    complete:
+      archives.every((a) => a.error === undefined) &&
+      !refused.some((r) => r.kind === "reservations"),
     observed: archives.some((a) => a.error === undefined),
     leases: mergeLeaseObservations(archives.flatMap((a) => a.leases)),
   };
@@ -1176,7 +1179,7 @@ async function writeReport(
     ? await Bun.file(scenarioPath).json()
     : { failedPRFraction: 0.3, additionalPushes: 2, failedRunCostFraction: 1 };
   const lifecycleAcquisition = lifecycleCoverage(operational.acquisitions, operational.pulls);
-  const reservationAcquisition = reservationCoverage(operational.reservations);
+  const reservationAcquisition = reservationCoverage(operational.reservations, inputs?.refused);
   const redMain = summarizeRedMain({
     archives: operational.redMain,
     coordinator: operational.coordinator,
@@ -1208,7 +1211,11 @@ async function writeReport(
         : null,
     collectionCoverage: {
       missingAttempts: [...missing],
-      refusedRecords: inputs?.refused ?? [],
+      refusedRecords: (inputs?.refused ?? []).map(({ kind, at, reason }) => ({
+        kind,
+        at,
+        reason,
+      })),
       scopes: collections.map((c) => ({
         repository: c.repository,
         since: c.since,

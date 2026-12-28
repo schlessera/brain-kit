@@ -336,7 +336,6 @@ A field that reports read without asking must be present. The rules between
 fields of one record, such as a lease that ends before it starts, are the same
 ones the report applies (`RULES`), so a record that passes can be reported.
 A new collector field needs its schema entry in the same change.
-A new collector field needs its schema entry in the same change.
 
 A failure message is the only text a collector relays. It keeps its stage, API
 path and HTTP status, or the collector's own cause; anything else becomes
@@ -355,7 +354,9 @@ The collector writes and seeds only records that fit. A seeded record that does
 not is left out and collected again, and `seed.error` says so. Reports from a
 directory refuse such a file. Reports from the archive leave the row out, list
 it under `refusedRecords` with its kind, time and reason, and treat their
-coverage as incomplete. The row itself stays in the archive unchanged, and an
+coverage as incomplete. A value it could change becomes unknown: a Phase B
+condition (see below), an unmatched merge path or an escape class. Two accepted
+rows that contradict each other still stop the report. The row itself stays in the archive unchanged, and an
 archive update keeps it as stored while it adds new records to the same file. It
 is never merged with another copy. For escape, collision, event and source rows
 its identity stays taken, so different content under it is refused.
@@ -461,10 +462,16 @@ each condition that is not met or is unknown:
   unbounded epoch or an unknown boundary leaves it unknown.
 - `firstMainGreen`: at least 80% of the epoch's known first-main outcomes in
   those days are green. No known outcome, or any missing collection hour in
-  those days, leaves it unknown.
+  those days, leaves it unknown. So does a refused pull while a squash in the
+  epoch has no archived delivery, and a refused run from within two days of
+  those days while a delivery's first main outcome is unknown.
 - `incidentsAttributed`: every red-main incident open in those days has a
   `failure-classified` event naming its opening run. No red-main history
   collected in those days, or a failed red-main acquisition, leaves it unknown.
+  So does a refused red-main record from those days. One from another time does
+  so only while accepted histories do not span all seven days without a break.
+  While an incident has no classification, a refused event from its opening or
+  later also leaves the condition unknown.
 
 **Delivery trigger.** `changed` is true when a red-main incident is first
 observed in the window (its earliest archived red-main record falls in it), the
@@ -472,7 +479,8 @@ gate's status differs from `previousGate`, or the window has a missing
 collection hour. `triggers` names which. An incident observed again unchanged
 does not trigger, and no duration threshold applies
 ([decision](../decisions/ci-evidence.md#reports-cadence-and-delivery)). The
-weekly report is delivered whatever its flag. Only the separate delivery job on the original repository's default
+weekly report is delivered whatever its flag. A refused record is not a trigger
+of its own: it changes the flag only when it changes the gate's status. Only the separate delivery job on the original repository's default
 branch has issue write permission. It screens both files and posts the summary
 with a link to the full artifact on [the pinned tracking issue](https://github.com/schlessera/brain-kit/issues/6643).
 A rerun skips windows already posted by the workflow bot for that cadence.

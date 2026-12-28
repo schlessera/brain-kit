@@ -32,6 +32,7 @@ import {
   type TimingSnapshot,
 } from "./ci-timings";
 import { currentAudits } from "./ci-observations";
+import type { ArchiveKind, RefusedRow } from "./ci-archive";
 import { resolveRepository } from "./lib/gh";
 
 const EVIDENCE_REPORT_VERSION = 1;
@@ -200,6 +201,8 @@ interface Loaded {
   redMain: RedMainArchive[];
   coordinator: CoordinatorObservation[];
   leases: ReturnType<typeof reservationCoverage>;
+  /** Archived records the reader left out of every list above. */
+  refused: RefusedRow[];
   fullRun: { runnerSeconds: number | null; elapsedSeconds: number | null; samples: number };
 }
 
@@ -230,12 +233,65 @@ function incidentsIn(
   return redMain.incidents.filter((i) => i.opened < until && (!i.cleared || i.cleared.at >= since));
 }
 
+/** Refused records of one kind whose time lies in a range, or is unknown. */
+const refusedIn = (refused: RefusedRow[], kind: ArchiveKind, from: number, to = Infinity) =>
+  refused.filter(
+    (r) =>
+      r.kind === kind && (r.at === null || (Date.parse(r.at) >= from && Date.parse(r.at) < to)),
+  ).length;
+/** Each collection re-reads two days, and a delivery's main run starts within minutes. */
+const REREAD = 2 * DAY;
+
+/**
+ * How many refused records could change first-main green for these deliveries.
+ * A refused pull matters only while a squash on main has no archived delivery,
+ * and a refused run only while a delivery's first main outcome is unknown. So a
+ * bad record that a good copy replaces stops mattering, whatever its age.
+ */
+function refusedDeliveries(
+  data: Loaded,
+  window: { since: string; until: string },
+  epochStart: string | null,
+  unknownOutcome: boolean,
+  source: EpochSource,
+) {
+  const since = Date.parse(window.since),
+    until = Date.parse(window.until),
+    from = Math.max(since, epochStart ? Date.parse(epochStart) : since);
+  const squashes = new Set(data.pulls.map((p) => p.merge));
+  const unmatched =
+    "error" in source ||
+    source.history.some(
+      (c) => Date.parse(c.at) >= from && Date.parse(c.at) < until && !squashes.has(c.sha),
+    );
+  return (
+    (unmatched ? refusedIn(data.refused, "pull", -Infinity, until) : 0) +
+    (unknownOutcome ? refusedIn(data.refused, "run", since - REREAD, until + REREAD) : 0)
+  );
+}
+
+/**
+ * How many refused records could hide or change a red-main incident open in the
+ * window. One from inside it counts like a failed acquisition. One from outside
+ * counts unless accepted histories read the whole window without a break.
+ */
+function refusedHistories(data: Loaded, since: number, until: number) {
+  const inside = refusedIn(data.refused, "red-main", since, until);
+  const read = mergeIntervals(
+    data.redMain
+      .filter((a) => a.error === undefined)
+      .map((a) => ({ start: Date.parse(a.since), end: Date.parse(a.collectedAt) })),
+  ).some((i) => i.start <= since && i.end >= until);
+  return read ? inside : refusedIn(data.refused, "red-main", -Infinity);
+}
+
 /**
  * The #2934 Phase B gate over the trailing seven days ending at `until`: one
  * proof-policy epoch for all seven, first-main green at or above 80% of known
  * outcomes, and every red-main incident open in those days attributed. An
  * incident is attributed when a `failure-classified` event records its opening
- * run. Missing evidence makes a condition unknown, and unknown is not met.
+ * run. Missing evidence makes a condition unknown, and unknown is not met. A
+ * refused archive record is missing evidence for each condition it could change.
  */
 function phaseBGate(data: Loaded, until: string, epochSource: EpochSource | undefined): GateResult {
   const window = { since: iso(Date.parse(until) - GATE.days * DAY), until };
@@ -270,6 +326,16 @@ function phaseBGate(data: Loaded, until: string, epochSource: EpochSource | unde
 
   const green = current?.firstMainGreen ?? percentage(0, 0),
     hours = collectionHours(data.collections, window);
+  const lost =
+    current && epochSource
+      ? refusedDeliveries(
+          data,
+          window,
+          current.since,
+          throughput.prs.some((p) => p.epoch === current.id && p.firstMainOutcome === "unknown"),
+          epochSource,
+        )
+      : 0;
   const firstMainGreen: GateResult["conditions"]["firstMainGreen"] = {
     ...green,
     status: "unknown",
@@ -278,6 +344,8 @@ function phaseBGate(data: Loaded, until: string, epochSource: EpochSource | unde
   if (!current) firstMainGreen.reason = "no current epoch";
   else if (hours.missing.length)
     firstMainGreen.reason = `${hours.missing.length} collection hours are missing, so deliveries may be uncounted`;
+  else if (lost)
+    firstMainGreen.reason = `${lost} refused archive records may hold a delivery or its first main run`;
   else if (!green.denominator) firstMainGreen.reason = "no known first-main outcome in the epoch";
   else
     Object.assign(firstMainGreen, {
@@ -307,7 +375,17 @@ function phaseBGate(data: Loaded, until: string, epochSource: EpochSource | unde
     incidents: open,
     unattributed,
   };
-  if (!scopes.some((a) => a.error === undefined))
+  const histories = refusedHistories(data, since, end);
+  // A classification can only attribute an incident, so losing one matters only while one is missing.
+  const firstOpened = Math.min(
+    ...(red?.incidents ?? []).filter((i) => unattributed.includes(i.run)).map((i) => i.opened),
+  );
+  const classifications = refusedIn(data.refused, "event", firstOpened);
+  if (histories)
+    incidentsAttributed.reason = `${histories} refused red-main records may hold or change an incident`;
+  else if (unattributed.length && classifications)
+    incidentsAttributed.reason = `${unattributed.length} of ${open.length} red-main incidents have no accepted failure classification, and ${classifications} refused event records may hold one`;
+  else if (!scopes.some((a) => a.error === undefined))
     incidentsAttributed.reason = "no red-main history was collected in the window";
   else if (scopes.some((a) => a.error !== undefined))
     incidentsAttributed.reason = `${scopes.filter((a) => a.error !== undefined).length} red-main acquisitions failed in the window`;
@@ -339,7 +417,11 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
   if (!Number.isFinite(now)) throw new Error("Invalid report generation time");
   const all = deduplicate(inputs.snapshots),
     op = inputs.operational,
-    leases = reservationCoverage(op.reservations);
+    refused = inputs.refused ?? [],
+    leases = reservationCoverage(
+      op.reservations,
+      refused.filter((r) => refusedIn([r], "reservations", since - REREAD, until + REREAD)),
+    );
   const collections = [
     ...new Map(inputs.collections.map((c) => [c.id ?? JSON.stringify(c), c])).values(),
   ];
@@ -352,6 +434,7 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
     redMain: op.redMain,
     coordinator: op.coordinator,
     leases,
+    refused,
     fullRun: {
       runnerSeconds: baseline.runnerSeconds.median,
       elapsedSeconds: baseline.elapsedSeconds.median,
@@ -559,14 +642,18 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
     const { run, attempt } = p.firstMain;
     const matches = audited.filter((a) => a.run === run && a.attempt === attempt);
     const row = matches[0];
+    // A refused row may be the newest revision of this audit, or contradict it.
+    const revised = refused.some(
+      (r) => r.kind === "escape" && (r.run === undefined || r.run === run),
+    );
     return [
-      row && matches.every((a) => a.escape === row.escape)
+      row && !revised && matches.every((a) => a.escape === row.escape)
         ? row
         : {
             run,
             attempt,
             escape: "unknown",
-            unknown: row ? "conflicting audits" : "no matching audit",
+            unknown: revised ? "refused audit" : row ? "conflicting audits" : "no matching audit",
             evidence: null,
           },
     ];
@@ -611,7 +698,6 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
       reason:
         "a fresh confirmation lacks an observed reason or sufficient prior candidate evidence",
     });
-  const refused = inputs.refused ?? [];
   if (refused.length)
     unknowns.push({
       field: "refusedRecords",
@@ -765,7 +851,7 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
       },
       failedAcquisitions: failed,
       missingAttempts,
-      refusedRecords: refused,
+      refusedRecords: refused.map(({ kind, at, reason }) => ({ kind, at, reason })),
       unknowns,
     },
     /** The weekly report also carries the full throughput summary it was computed from. */
