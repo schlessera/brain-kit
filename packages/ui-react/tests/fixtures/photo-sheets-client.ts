@@ -99,11 +99,11 @@ async function attachImage(draftId: string, name: string): Promise<AttachmentFil
   return file;
 }
 
-/** Finishes the set, with photos `held` still on this page. */
+/** Finishes the set, with copies of the photos `held` on this page. */
 async function finish(setId: string, held: number[] = []) {
-  const photos = new Map<number, Blob>();
-  for (const number of held) photos.set(number, await numberedPhoto(number));
-  return finishPhotoSet(root, setId, { photos });
+  const copies = new Map<number, Blob>();
+  for (const number of held) copies.set(number, await numberedPhoto(number));
+  return finishPhotoSet(root, setId, { copies });
 }
 
 /** The frames a message with these originals carries, once they are made. */

@@ -176,6 +176,65 @@ describe.skipIf(!executablePath)("reducePhoto", () => {
   test.each([
     ["the worker", false],
     ["the page", true],
+  ])(
+    "a small copy comes from %s, upright: half the photo, but as large as asked for if the photo is",
+    async (_name, onPage) => {
+      const copies = await withPage((page) =>
+        page.evaluate(async (onPage) => {
+          const large = await photos.photo(4032, 3024, { exif: { orientation: 6 } });
+          const middle = await photos.photo(1200, 900);
+          const small = await photos.photo(640, 480);
+          if (onPage) Reflect.deleteProperty(globalThis, "OffscreenCanvas");
+          const copies: unknown[] = [];
+          for (const photo of [large, middle, small]) {
+            const { copy } = await photos.reducePhoto(photo, photos.PHOTO_PRESET, 778);
+            const { width, height } = await createImageBitmap(copy!);
+            copies.push([copy!.type, width, height, ...(await photos.cornersOf(copy!))]);
+          }
+          return [...copies, "copy" in (await photos.reducePhoto(small))];
+        }, onPage),
+      );
+      expect(copies).toEqual([
+        ["image/jpeg", 966, 1288, "blue", "red", "yellow", "green"],
+        ["image/jpeg", 778, 584, "red", "green", "blue", "yellow"],
+        ["image/jpeg", 640, 480, "red", "green", "blue", "yellow"],
+        false,
+      ]);
+    },
+  );
+
+  test.each([
+    ["is refused", "getContext = () => null"],
+    [
+      "stays empty",
+      "getContext = (...how) => { const c = own(...how); c.drawImage = () => {}; return c; }",
+    ],
+  ])("when the canvas of the copy %s, the photo comes without one", async (_name, broken) => {
+    const reduced = await withPage((page) =>
+      page.evaluate(async (broken) => {
+        photos.startWorkersWith(`OffscreenCanvas = class extends OffscreenCanvas {
+          constructor(width, height) {
+            super(width, height);
+            const own = super.getContext.bind(this);
+            if (width === 778) this.${broken};
+          }
+        };`);
+        const seen = photos.watch();
+        const { width, copy } = await photos.reducePhoto(
+          await photos.photo(1200, 900),
+          photos.PHOTO_PRESET,
+          778,
+        );
+        return { width, copy: copy?.size, onPage: seen().total.canvases };
+      }, broken),
+    );
+    // The canvas on the page is the test photo's own.
+    expect(reduced).toEqual({ width: 1200, copy: undefined, onPage: 1 });
+  });
+
+  test.each([
+    ["the worker", false],
+    ["the page", true],
   ])("position, camera and time do not reach the file %s writes", async (_name, onPage) => {
     const { before, after, capturedAt } = await withPage((page) =>
       page.evaluate(async (onPage) => {
