@@ -1256,6 +1256,41 @@ describe("maxBytes bounds the bodies the helpers read (#4768)", () => {
       });
   });
 
+  test.each([
+    ["Content-Encoding: gzip\r\nConnection: close", "ZlibError"],
+    ["Content-Encoding: br\r\nConnection: close", "BrotliDecompressionError"],
+    ["Content-Encoding: zstd\r\nConnection: close", "ZstdDecompressionError"],
+    ["Transfer-Encoding: chunked", "InvalidHTTPResponse"],
+  ])("a 200 whose body cannot be decoded (%s) fails with %s", async (coding, code) => {
+    await cutOff("200 OK", coding, "part of the logbook", async (url) => {
+      const outcome = await client()
+        .getText(url, { retries: 0, maxBytes: MAX })
+        .then(
+          () => "read",
+          (error: Error & { code?: string }) => error.code,
+        );
+      expect(outcome).toBe(code);
+    });
+  });
+
+  // Bun reports no status here, so a caller cannot rule out a refusal.
+  test.each([
+    ["Content-Length: many", "InvalidContentLength"],
+    ["not a header", "Malformed_HTTP_Response"],
+    ["Transfer-Encoding: papyrus", "UnsupportedTransferEncoding"],
+  ])("a 403 with an unreadable header (%s) fails by its code alone", async (header, code) => {
+    await cutOff("403 Forbidden", header, "no entry", async (url) => {
+      const outcome = await client()
+        .getText(url, { retries: 0, maxBytes: MAX })
+        .then(
+          () => ({ message: "resolved", code: undefined }),
+          (error: Error & { code?: string }) => error,
+        );
+      expect(outcome.code).toBe(code);
+      expect(outcome.message).not.toContain("HTTP 403");
+    });
+  });
+
   test("a 200 whose body is cut off keeps the transport error", async () => {
     await cutOff("200 OK", "Content-Length: 100", "part", async (url) => {
       const outcome = await client()

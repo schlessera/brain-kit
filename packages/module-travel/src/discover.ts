@@ -124,6 +124,16 @@ const unreachable = new Set<unknown>([
   "FailedToOpenSocket",
 ]);
 
+// A body that Bun cannot decode or whose chunks it cannot parse. These follow a
+// successful status, since the client reports any other status by its number.
+// An unreadable header is not listed, because it can hide a refusal.
+const undecodable = new Set<unknown>([
+  "BrotliDecompressionError",
+  "InvalidHTTPResponse",
+  "ZlibError",
+  "ZstdDecompressionError",
+]);
+
 // The page cannot be read at this URL, which says nothing about permission.
 // A permanent move counts as missing, since its target is never contacted.
 // Every other status, including a temporary redirect that may lead to a
@@ -136,7 +146,8 @@ function isUnavailable(error: Error & { code?: unknown }, status: string | undef
   return (
     ["TimeoutError", "AbortError", "BodyTooLargeError"].includes(error.name) ||
     error.message.startsWith("response body not read within") ||
-    unreachable.has(error.code)
+    unreachable.has(error.code) ||
+    undecodable.has(error.code)
   );
 }
 

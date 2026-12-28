@@ -1590,3 +1590,49 @@ test("a region named only like a homonym is not admitted from another candidate'
   const elsewhere = await run("Home of Odysseus");
   expect(elsewhere.discovery).toMatchObject({ status: "empty", partial: false, regions: [] });
 });
+
+test("a successful page whose body cannot be read is unavailable, whatever the failure", async () => {
+  const { run, replies, urls, guides } = matchingRegions([42, 43]);
+  const extra = sitemap.replace("tourismarea", "district");
+  replies[index] = {
+    body: `<sitemapindex><sitemap><loc>${sitemap}</loc></sitemap><sitemap><loc>${extra}</loc></sitemap></sitemapindex>`,
+  };
+  replies[extra] = { status: 410 };
+  replies[urls[0]!]!.body += link(route(2)) + children(sub(7));
+  replies[route(2)] = { body: page() };
+  replies[sub(7)] = { body: link(route(42)) };
+  const good = { ...replies };
+  // Bun's codes for a gzip, br or zstd body and for chunk framing it cannot decode.
+  for (const code of [
+    "ZlibError",
+    "BrotliDecompressionError",
+    "ZstdDecompressionError",
+    "InvalidHTTPResponse",
+  ]) {
+    Object.assign(replies, good);
+    for (const url of [extra, urls[1]!, route(2), sub(7)]) replies[url] = { bodyError: code };
+    const result = await run("Ithaca");
+    expect(result.code, code + result.stderr).toBe(0);
+    expect(result.discovery.status, code).toBe("partial");
+    expect(found(result.discovery), code).toEqual([route(42)]);
+    expect(result.urls, code).toEqual(expect.arrayContaining([extra, urls[1], route(2), sub(7)]));
+    Object.assign(replies, good, { [guides[1]!]: { bodyError: code } });
+    expect(found((await run("Ithaca")).discovery), code).toEqual([route(42), route(2)]);
+  }
+  // A refusing status comes first. A header that Bun cannot parse hides the
+  // status, so it can be a refusal too.
+  for (const reply of [
+    { status: 403, bodyError: "ZlibError" },
+    { status: 429, bodyError: "InvalidHTTPResponse" },
+    { status: 302, bodyError: "BrotliDecompressionError" },
+    { error: "InvalidContentLength" },
+    { error: "Malformed_HTTP_Response" },
+    { error: "UnsupportedTransferEncoding" },
+  ]) {
+    Object.assign(replies, good, { [route(2)]: reply });
+    const refused = await run("Ithaca", "--region-id", "42");
+    expect(refused.code, JSON.stringify(reply)).toBe(1);
+    expect(refused.stdout, JSON.stringify(reply)).toBe("");
+    expect(refused.urls.at(-1), JSON.stringify(reply)).toBe(route(2));
+  }
+}, 60_000);
