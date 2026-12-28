@@ -1,17 +1,16 @@
 import { SEARCH_SORTS, type SearchOptions } from "../../lib/types.js";
-import { hybridSearch, isIsoDate } from "../../lib/search-engine.js";
+import { isIsoDate } from "../../lib/search-engine.js";
 import { loadVecSupport } from "../../lib/db.js";
 import {
   isLineSearchMode,
   LINE_SEARCH_MODES,
-  lineSearch,
   LineSearchInputError,
-  type LineSearchMode,
 } from "../../lib/line-search.js";
 import { rerankSetup } from "../../lib/registry.js";
-import type { CliContext, CoreCommand } from "../types.js";
+import { searchDocuments } from "../../lib/ops/read.js";
+import type { CoreCommand } from "../types.js";
 import { enumFlag, positiveIntegerFlag, stringFlag } from "../flags.js";
-import { emit, openReadonlyDb, parseArgs, today, UsageError } from "../io.js";
+import { emit, openReadonlyDb, parseArgs, UsageError } from "../io.js";
 
 const SEARCH_MODES = [
   ...(["fts", "vector", "hybrid"] as const satisfies ReadonlyArray<SearchOptions["mode"]>),
@@ -97,32 +96,35 @@ export const searchCommand: CoreCommand = {
     if (flags.regex === true && mode !== "grep") {
       throw new UsageError("--regex applies to --mode grep only");
     }
+    const preview = flags["rerank-dry-run"] === true;
+    let rerank;
     if (isLineSearchMode(mode)) {
-      return runLineSearch(cli, mode, query, flags, {
-        type,
-        tag,
-        relevance,
-        status,
-        limit,
-      });
+      if (!query) throw new UsageError(`--mode ${mode} needs a query`);
+    } else {
+      try {
+        rerank = rerankSetup(
+          cli.brain.config?.reranker,
+          typeof flags.rerank === "string" ? flags.rerank : undefined,
+          { preview },
+        );
+      } catch (e) {
+        throw new UsageError((e as Error).message);
+      }
     }
 
-    let setup;
-    try {
-      setup = rerankSetup(
-        cli.brain.config?.reranker,
-        typeof flags.rerank === "string" ? flags.rerank : undefined,
-        {
-          preview: flags["rerank-dry-run"] === true,
-        },
+    const upcoming = flags.upcoming === true;
+    const dated = upcoming || DATE_FLAGS.some((flag) => flags[flag] !== undefined);
+    if (!query && !type && !tag && !relevance && !status && !dated) {
+      throw new UsageError(
+        "Provide a search query or at least one filter (--type, --tag, --relevance, a date filter).",
       );
-    } catch (e) {
-      throw new UsageError((e as Error).message);
     }
-    const opts: SearchOptions = {
+    const input = {
+      full: true,
       query,
       mode,
-      rerank: setup.rerank,
+      regex: flags.regex === true,
+      rerank,
       type,
       tag,
       relevance,
@@ -131,141 +133,84 @@ export const searchCommand: CoreCommand = {
       assetsOnly: flags["assets-only"] === true,
       chunks: flags.chunks === true,
       limit,
-      // The date flags are checked above; these reads only narrow the type.
       updatedSince: stringFlag(flags, "updated-since"),
       updatedBefore: stringFlag(flags, "updated-before"),
-      // --upcoming is sugar; an explicit --deadline-from or --sort wins.
-      deadlineFrom: stringFlag(flags, "deadline-from") ?? (flags.upcoming ? today() : undefined),
+      deadlineFrom: stringFlag(flags, "deadline-from"),
       deadlineTo: stringFlag(flags, "deadline-to"),
-      sort: sort ?? (flags.upcoming ? "deadline" : undefined),
+      sort,
+      upcoming,
     };
-
-    const dated = opts.updatedSince || opts.updatedBefore || opts.deadlineFrom || opts.deadlineTo;
-    if (!query && !opts.type && !opts.tag && !opts.relevance && !opts.status && !dated) {
-      throw new UsageError(
-        "Provide a search query or at least one filter (--type, --tag, --relevance, a date filter).",
-      );
-    }
 
     const db = openReadonlyDb(cli.brain);
     try {
-      if (opts.mode !== "fts") {
-        // Read path: load the extension only. hybridSearch reports why vector
-        // search is unavailable in `warnings`, so the result is not re-warned.
-        await loadVecSupport(db);
-      }
-
-      const response = await hybridSearch(db, opts, {
-        embeddings: cli.embeddings,
-        ...(cli.withheld?.embeddings ? { withheldEmbeddings: cli.withheld.embeddings } : {}),
-        taxonomy: cli.brain.taxonomy,
-        ...setup.deps,
-        ...(flags["rerank-dry-run"] === true
-          ? { rerankPreview: (request: unknown) => console.error(JSON.stringify(request, null, 2)) }
-          : {}),
-      });
-      const results = response.results;
-      const warnings = setup.warning ? [setup.warning, ...response.warnings] : response.warnings;
-
-      emit(cli.json, { results, warnings }, () => {
-        for (const warning of warnings) console.log(`Warning: ${warning}`);
-        if (warnings.length > 0) console.log();
-        if (results.length === 0) {
-          console.log("No results found.");
-          return;
-        }
-        console.log(`Found ${results.length} result(s):\n`);
-        for (const r of results) {
-          console.log(`  ${r.path}`);
-          console.log(`    Title: ${r.title}`);
-          console.log(
-            `    Type: ${r.type} | Relevance: ${r.relevance} | Status: ${r.status || "active"}`,
-          );
-          if (r.tags) console.log(`    Tags: ${r.tags}`);
-          if (r.summary) console.log(`    Summary: ${r.summary}`);
-          if (r.snippet) console.log(`    Snippet: ${r.snippet}`);
-          if (r.score) console.log(`    Score: ${r.score.toFixed(4)}`);
-          console.log();
-        }
-      });
+      if (mode !== "fts" && mode !== "grep") await loadVecSupport(db);
+      const response = await searchDocuments(
+        {
+          db,
+          brain: cli.brain,
+          embeddings: cli.embeddings,
+          withheldEmbeddings: cli.withheld?.embeddings,
+          rerankPreview: preview
+            ? (request) => console.error(JSON.stringify(request, null, 2))
+            : undefined,
+        },
+        input,
+      );
+      emit(cli.json, response, () => printSearch(response));
+    } catch (e) {
+      if (e instanceof LineSearchInputError) throw new UsageError(e.message);
+      throw e;
     } finally {
       db.close();
     }
   },
 };
 
-/**
- * `--mode grep|semantic-grep` (#6026): lines or passages from the documents
- * the index covers. The ranking flags (`--rerank`, `--sort`, `--chunks`) do
- * not apply; the filters do.
- */
-async function runLineSearch(
-  cli: CliContext,
-  mode: LineSearchMode,
-  query: string | undefined,
-  flags: Record<string, string | boolean>,
-  filters: { type?: string; tag?: string; relevance?: string; status?: string; limit: number },
-): Promise<void> {
-  if (!query) throw new UsageError(`--mode ${mode} needs a query`);
-  const db = openReadonlyDb(cli.brain);
-  try {
-    if (mode === "semantic-grep") await loadVecSupport(db);
-    let response;
-    try {
-      response = await lineSearch(
-        db,
-        {
-          query,
-          mode,
-          regex: flags.regex === true,
-          ...filters,
-          includeArchived: filters.status === "archived" || flags["include-archived"] === true,
-          assetsOnly: flags["assets-only"] === true,
-          updatedSince: stringFlag(flags, "updated-since"),
-          updatedBefore: stringFlag(flags, "updated-before"),
-          deadlineFrom:
-            stringFlag(flags, "deadline-from") ?? (flags.upcoming ? today() : undefined),
-          deadlineTo: stringFlag(flags, "deadline-to"),
-        },
-        {
-          root: cli.brain.root,
-          embeddings: cli.embeddings,
-          ...(cli.withheld?.embeddings ? { withheldEmbeddings: cli.withheld.embeddings } : {}),
-        },
+function printSearch({
+  results,
+  warnings,
+  matches,
+  passages,
+}: Awaited<ReturnType<typeof searchDocuments>>): void {
+  for (const warning of warnings) console.log(`Warning: ${warning}`);
+  if (matches) {
+    if (matches.length === 0) console.log("No matches found.");
+    matches.forEach((m, i) => {
+      if (i > 0) console.log("--");
+      m.before.forEach((text, j) =>
+        console.log(`${m.path}-${m.line - m.before.length + j}-${text}`),
       );
-    } catch (e) {
-      if (e instanceof LineSearchInputError) throw new UsageError(e.message);
-      throw e;
-    }
-    const { warnings } = response;
-    if (response.mode === "grep") {
-      const { matches } = response;
-      emit(cli.json, { results: [], matches, warnings }, () => {
-        for (const warning of warnings) console.log(`Warning: ${warning}`);
-        if (matches.length === 0) console.log("No matches found.");
-        matches.forEach((m, i) => {
-          if (i > 0) console.log("--");
-          m.before.forEach((text, j) =>
-            console.log(`${m.path}-${m.line - m.before.length + j}-${text}`),
-          );
-          console.log(`${m.path}:${m.line}:${m.text}`);
-          m.after.forEach((text, j) => console.log(`${m.path}-${m.line + 1 + j}-${text}`));
-        });
-      });
-      return;
-    }
-    const { passages } = response;
-    emit(cli.json, { results: [], passages, warnings }, () => {
-      for (const warning of warnings) console.log(`Warning: ${warning}`);
-      if (passages.length === 0) console.log("No passages found.");
-      for (const p of passages) {
-        const lines = p.start_line === null ? "" : `:${p.start_line}-${p.end_line}`;
-        console.log(`  ${p.path}${lines} [${p.heading}] score ${p.score.toFixed(4)}`);
-        console.log(`    ${p.content.replace(/\s+/g, " ").slice(0, 200)}`);
-        console.log();
-      }
+      console.log(`${m.path}:${m.line}:${m.text}`);
+      m.after.forEach((text, j) => console.log(`${m.path}-${m.line + 1 + j}-${text}`));
     });
-  } finally {
-    db.close();
+    return;
+  }
+  if (passages) {
+    if (passages.length === 0) console.log("No passages found.");
+    for (const p of passages) {
+      const lines = p.start_line === null ? "" : `:${p.start_line}-${p.end_line}`;
+      console.log(`  ${p.path}${lines} [${p.heading}] score ${p.score.toFixed(4)}`);
+      console.log(`    ${p.content.replace(/\s+/g, " ").slice(0, 200)}`);
+      console.log();
+    }
+    return;
+  }
+  if (warnings.length > 0) console.log();
+  if (results.length === 0) {
+    console.log("No results found.");
+    return;
+  }
+  console.log(`Found ${results.length} result(s):\n`);
+  for (const r of results) {
+    console.log(`  ${r.path}`);
+    console.log(`    Title: ${r.title}`);
+    console.log(
+      `    Type: ${r.type} | Relevance: ${r.relevance} | Status: ${r.status || "active"}`,
+    );
+    if (r.tags) console.log(`    Tags: ${r.tags}`);
+    if (r.summary) console.log(`    Summary: ${r.summary}`);
+    if (r.snippet) console.log(`    Snippet: ${r.snippet}`);
+    if (r.score) console.log(`    Score: ${r.score.toFixed(4)}`);
+    console.log();
   }
 }
