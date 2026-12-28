@@ -332,7 +332,10 @@ Hono's 404. Wildcard middleware is not an additional independent resource API.
 Eligible GET responses vary on `Accept-Encoding`. For bounded JSON, text,
 JavaScript and SVG responses of 512 bytes through 4 MiB, the host may use
 zstd, gzip or deflate in that tie order, subject to the offered qualities,
-wildcards and exclusions. It only uses a coding that reduces the byte count.
+wildcards and exclusions. The host tries acceptable codings in order until one
+reduces the byte count. An explicit higher quality for identity takes priority
+over lower-quality codings. Compression also applies to buffered reads such
+as `/api/brain/stats/history` that do not support conditional requests.
 Without an offer the host sends the original bytes. If the client rules out
 identity and the host cannot supply an acceptable encoding for a negotiated
 response, it returns an empty 406 with `Cache-Control: no-store`. This check

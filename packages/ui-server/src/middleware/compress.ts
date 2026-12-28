@@ -32,16 +32,11 @@ function negotiate(header = "") {
   }
   const wildcard = qualities.get("*");
   const identity = qualities.get("identity");
-  let best = 0;
-  let coding: Coding | undefined;
-  for (const candidate of codings) {
-    const q = qualities.get(candidate) ?? wildcard ?? 0;
-    if (q > best && q >= (identity ?? 0)) {
-      coding = candidate;
-      best = q;
-    }
-  }
-  return { coding, identity: identity !== undefined ? identity > 0 : wildcard !== 0 };
+  const quality = (coding: Coding) => qualities.get(coding) ?? wildcard ?? 0;
+  const candidates = codings
+    .filter((coding) => quality(coding) > 0 && quality(coding) >= (identity ?? 0))
+    .sort((a, b) => quality(b) - quality(a));
+  return { candidates, identity: identity !== undefined ? identity > 0 : wildcard !== 0 };
 }
 
 // New API routes opt in. In particular auth, passkeys, tokens, secrets,
@@ -58,6 +53,21 @@ const reads = new Set([
   "/api/activity/stats",
   "/api/activity/turn-timings/summary",
 ]);
+
+// These buffered reads also negotiate encodings, without gaining validators.
+// Keep raw transfers, login and credential settings out of both lists.
+const compressionOnly = [
+  /^\/api\/(?:status|models(?:\/pricing)?|brain\/(?:briefing|list|search|stats(?:\/history)?)|graph\/[^/]+)$/,
+  /^\/api\/(?:activity\/digest|geo\/coastline|governance\/(?:roadblocks|events)|hygiene\/review(?:\/details\/[^/]+)?)$/,
+  /^\/api\/(?:modules|skills(?:\/[^/]+)?|schedules(?:\/due)?|tracks|files\/(?:html|resolve|untrusted(?:\/list)?))$/,
+  /^\/api\/(?:drafts|sessions)(?:\/[^/]+(?:\/(?:code-changes|profile))?)?$/,
+  /^\/api\/sessions\/[^/]+\/(?:safety|network-grants|attachment-reads|recovery|github\/[^/]+\/[^/]+\/[^/]+\/[^/]+)$/,
+  /^\/api\/sessions\/[^/]+\/turns\/[^/]+\/(?:revert(?:\/[^/]+)?|journal(?:\/[^/]+\/preview|\/code\/revert\/[^/]+)?)$/,
+  /^\/api\/(?:chat-deletions\/[^/]+|journal\/configuration-coverage|markup\/[^/]+\/source|attachments\/[^/]+\/photos)$/,
+  /^\/api\/(?:agent-policy|policy-proposals\/[^/]+\/[^/]+|trust-settings(?:\/[^/]+)?|tool-permissions)$/,
+  /^\/api\/storage(?:\/(?:history|guidance|events|(?:removals|maintenance)(?:\/[^/]+)?|scans\/[^/]+\/(?:entries(?:\/[^/]+\/references)?|tree)))?$/,
+  /^\/api\/(?:settings\/voice|voice\/(?:personas(?:\/[^/]+)?|providers|dictation\/settings|capabilities|keyterms|overrides|recordings\/[^/]+\/transcription))$/,
+];
 
 function matches(header: string | undefined, opaque: string) {
   if (!header) return false;
@@ -114,16 +124,18 @@ function concatChunks(chunks: Uint8Array[], total: number): Uint8Array<ArrayBuff
   return merged;
 }
 
-function compress(raw: Uint8Array<ArrayBuffer>, coding: Coding | undefined) {
-  if (!coding || raw.byteLength < MIN_COMPRESS_BYTES) return;
-  // HTTP deflate uses a zlib wrapper, unlike WebSocket deflate.
-  const encoded =
-    coding === "zstd"
-      ? new Uint8Array(Bun.zstdCompressSync(raw))
-      : coding === "gzip"
-        ? Bun.gzipSync(raw)
-        : new Uint8Array(deflateSync(raw));
-  if (encoded.byteLength < raw.byteLength) return encoded;
+function compress(raw: Uint8Array<ArrayBuffer>, candidates: Coding[]) {
+  if (raw.byteLength < MIN_COMPRESS_BYTES) return;
+  for (const coding of candidates) {
+    // HTTP deflate uses a zlib wrapper, unlike WebSocket deflate.
+    const encoded =
+      coding === "zstd"
+        ? new Uint8Array(Bun.zstdCompressSync(raw))
+        : coding === "gzip"
+          ? Bun.gzipSync(raw)
+          : new Uint8Array(deflateSync(raw));
+    if (encoded.byteLength < raw.byteLength) return { coding, bytes: encoded };
+  }
 }
 
 /** Authorize and generate the complete representation before evaluating any condition. */
@@ -137,11 +149,7 @@ export function compressMiddleware(): MiddlewareHandler {
       c.req.header("upgrade") ||
       c.req.header("range") !== undefined ||
       (path === "/api/files/content" && c.req.query("raw") === "1") ||
-      (api &&
-        !selected &&
-        !/^\/api\/(?:status|models(?:\/pricing)?|brain\/[^/]+|graph\/[^/]+|sessions\/[^/]+)$/.test(
-          path,
-        ))
+      (api && !selected && !compressionOnly.some((route) => route.test(path)))
     )
       return next();
     await next();
@@ -174,10 +182,10 @@ export function compressMiddleware(): MiddlewareHandler {
     if (!isCompressibleContentType(res.headers.get("content-type"))) return;
 
     const revalidate = selected && !/\bno-store\b/i.test(cacheControl ?? "");
-    const { coding, identity } = negotiate(c.req.header("accept-encoding"));
+    const { candidates, identity } = negotiate(c.req.header("accept-encoding"));
     appendVary(headers, "Accept-Encoding");
     if (Number(headers.get("content-length")) > MAX_COMPRESS_BYTES) return;
-    if (!revalidate && !coding && identity) return;
+    if (!revalidate && !candidates.length && identity) return;
 
     // Bun makes buffered response chunks available by the next microtask.
     // Forward a pending read without waiting on a live producer. Keep the
@@ -237,7 +245,7 @@ export function compressMiddleware(): MiddlewareHandler {
     const raw = concatChunks(chunks, total);
     // A precondition can only replace an otherwise successful response.
     // If identity is available, a match can still avoid compression work.
-    let encoded = identity ? undefined : compress(raw, coding);
+    let encoded = identity ? undefined : compress(raw, candidates);
     if (!identity && !encoded) {
       headers.delete("Content-Length");
       headers.delete("Content-Type");
@@ -258,12 +266,12 @@ export function compressMiddleware(): MiddlewareHandler {
       }
     }
 
-    if (identity) encoded = compress(raw, coding);
-    if (encoded && coding) {
+    if (identity) encoded = compress(raw, candidates);
+    if (encoded) {
       // Hono merges the previous headers on assignment.
-      headers.set("Content-Encoding", coding);
-      headers.set("Content-Length", String(encoded.byteLength));
+      headers.set("Content-Encoding", encoded.coding);
+      headers.set("Content-Length", String(encoded.bytes.byteLength));
     }
-    c.res = new Response(encoded ?? raw, { headers });
+    c.res = new Response(encoded?.bytes ?? raw, { headers });
   };
 }

@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { Hono } from "hono";
+import { createBrainClient } from "../src/brain/client.js";
+import { createBrainRoutes } from "../src/routes/brain.js";
 import { compressMiddleware } from "../src/middleware/compress.js";
 
 function buildApp() {
@@ -306,6 +308,91 @@ describe("bounded API representations", () => {
     expect((await response.bytes()).length).toBe(512);
   });
 
+  test("tries the next acceptable coding when the preferred encoding expands", async () => {
+    const raw = Uint8Array.from(
+      { length: 512 },
+      (_, i) => Bun.hash.crc32(String(i * 7919 + 45)) % 113,
+    );
+    expect(Bun.zstdCompressSync(raw).byteLength).toBeGreaterThanOrEqual(raw.length);
+    expect(Bun.gzipSync(raw).length).toBeLessThan(raw.length);
+    const app = new Hono()
+      .use("*", compressMiddleware())
+      .get("/api/sessions", () => new Response(raw, { headers: { "Content-Type": "text/plain" } }));
+    for (const offer of ["zstd, gzip;q=0.5, identity;q=0", "zstd, gzip;q=0.5", "zstd, *;q=0.5"]) {
+      const headers = { "Accept-Encoding": offer };
+      const res = await app.request("/api/sessions", { headers });
+      expect(res.status, offer).toBe(200);
+      expect(res.headers.get("Content-Encoding")).toBe("gzip");
+      const bytes = await res.bytes();
+      expect(Number(res.headers.get("Content-Length"))).toBe(bytes.length);
+      expect(Bun.gunzipSync(bytes)).toEqual(raw);
+      const conditional = await app.request("/api/sessions", {
+        headers: { ...headers, "If-None-Match": res.headers.get("ETag")! },
+      });
+      expect(conditional.status).toBe(304);
+    }
+    for (const offer of ["zstd, gzip;q=0", "zstd, identity;q=0.8, gzip;q=0.5"]) {
+      const res = await app.request("/api/sessions", { headers: { "Accept-Encoding": offer } });
+      expect(res.headers.get("Content-Encoding")).toBeNull();
+      expect(await res.bytes()).toEqual(raw);
+    }
+  });
+
+  test("compresses the stats history route without opting it into revalidation", async () => {
+    const brainPath = process.cwd();
+    const brain = createBrainClient({ brainPath });
+    const data = {
+      dates: Array.from({ length: 128 }, () => "2026-07-12"),
+      documents: Array.from({ length: 128 }, (_, i) => i),
+      health: {},
+    };
+    brain.statsHistory = async () => data;
+    const app = new Hono().use("*", compressMiddleware()).route(
+      "/api",
+      createBrainRoutes({
+        brain,
+        brainPath,
+        keyterms: { brainPath, cacheDir: brainPath, limit: 10 },
+        exec: {},
+      }),
+    );
+    const res = await app.request("/api/brain/stats/history", {
+      headers: { "Accept-Encoding": "gzip", "If-None-Match": "*" },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Encoding")).toBe("gzip");
+    expect(res.headers.get("Vary")).toBe("Accept-Encoding");
+    expect(res.headers.has("ETag")).toBe(false);
+    expect(new TextDecoder().decode(Bun.gunzipSync(await res.bytes()))).toBe(JSON.stringify(data));
+  });
+
+  test("compresses other buffered reads independently of their cache policies", async () => {
+    const app = fixture();
+    for (const path of [
+      "/api/geo/coastline",
+      "/api/skills/ithaca",
+      "/api/schedules/due",
+      "/api/files/resolve",
+      "/api/activity/digest",
+      "/api/storage/guidance",
+      "/api/drafts/ithaca",
+      "/api/sessions/ithaca/profile",
+      "/api/voice/personas",
+      "/api/governance/events",
+      "/api/modules",
+    ]) {
+      const res = await app.request(path, {
+        headers: { "Accept-Encoding": "gzip", "If-None-Match": "*", "X-Draft": "1" },
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("Content-Encoding"), path).toBe("gzip");
+      expect(res.headers.get("Vary")).toBe("Origin, Accept-Encoding");
+      expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+      expect(res.headers.has("ETag")).toBe(false);
+      expect(new TextDecoder().decode(Bun.gunzipSync(await res.bytes()))).toBe(title);
+    }
+  });
+
   test("rejects unacceptable representations before comparing validators", async () => {
     const app = fixture();
     for (const [url, offer] of [
@@ -375,6 +462,14 @@ describe("bounded API representations", () => {
       "/api/auth/principals",
       "/api/secrets",
       "/api/pi-auth/login/ithaca",
+      "/api/health",
+      "/api/push/subscriptions",
+      "/api/files/links",
+      "/api/voice/token",
+      "/api/voice/session",
+      "/api/google/status",
+      "/api/sessions/ithaca/google/allowances",
+      "/api/modules/ithaca/settings",
       "/api/files/content?raw=1",
       "/api/sessions",
     ]) {
