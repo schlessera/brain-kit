@@ -1,3 +1,4 @@
+import { visibleInterval } from "../lib/visible-interval.js";
 import { createEncodedDurationMeter } from "./encoded-duration.js";
 
 /**
@@ -122,10 +123,10 @@ export async function startLocalCapture(options: StartLocalCaptureOptions): Prom
   options.signal?.throwIfAborted();
   const stream = await mediaDevices.getUserMedia({ audio: true });
   let meter: AudioContext | null = null;
-  let meterTimer: ReturnType<typeof setInterval> | null = null;
+  let stopMeter: (() => void) | null = null;
   const release = () => {
-    if (meterTimer !== null) clearInterval(meterTimer);
-    meterTimer = null;
+    stopMeter?.();
+    stopMeter = null;
     void meter?.close().catch(() => {});
     meter = null;
     options.onAudioLevel?.(0);
@@ -256,7 +257,7 @@ export async function startLocalCapture(options: StartLocalCaptureOptions): Prom
       analyser.fftSize = 256;
       meter.createMediaStreamSource(stream).connect(analyser);
       const values = new Uint8Array(analyser.fftSize);
-      meterTimer = setInterval(() => {
+      stopMeter = visibleInterval(() => {
         analyser.getByteTimeDomainData(values);
         const rms = Math.sqrt(
           values.reduce((sum, value) => sum + ((value - 128) / 128) ** 2, 0) / values.length,

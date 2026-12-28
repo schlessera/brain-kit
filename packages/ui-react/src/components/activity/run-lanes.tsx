@@ -1,4 +1,5 @@
-import { useMemo, useSyncExternalStore } from "react";
+import { useMemo } from "react";
+import { useNow } from "../../hooks/use-now.js";
 import { HATCH_GLYPH, LaneChart, type Lane, type LaneLegendItem } from "@schlessera/brain-ui-kit";
 import { isFailureOutcome, type ActivitySpan } from "@schlessera/brain-ui-sdk/protocol";
 import { formatDuration } from "../../lib/duration.js";
@@ -107,39 +108,6 @@ export function recordedLanes(spans: ActivitySpan[], now: number, liveRun: boole
     legend.push({ label: "waiting on you", tone: "neutral", glyph: HATCH_GLYPH });
   return { rows, lanes, ticks, legend, start, duration };
 }
-let liveClockNow = Date.now();
-const liveClockListeners = new Set<() => void>();
-let liveClockTimer: ReturnType<typeof setInterval> | null = null;
-
-function subscribeLiveClock(listener: () => void): () => void {
-  if (liveClockListeners.size === 0) {
-    liveClockNow = Date.now();
-    liveClockTimer = setInterval(() => {
-      liveClockNow = Date.now();
-      for (const notify of liveClockListeners) notify();
-    }, 1000);
-  }
-  liveClockListeners.add(listener);
-  return () => {
-    liveClockListeners.delete(listener);
-    if (liveClockListeners.size === 0 && liveClockTimer !== null) {
-      clearInterval(liveClockTimer);
-      liveClockTimer = null;
-    }
-  };
-}
-
-function subscribeIdleClock(): () => void {
-  return () => {};
-}
-
-function getLiveClockNow(): number {
-  return liveClockNow;
-}
-
-function getIdleClockNow(): number {
-  return 0;
-}
 
 export function RunLanes({ spans, liveRun }: { spans: ActivitySpan[]; liveRun: boolean }) {
   const running =
@@ -147,11 +115,7 @@ export function RunLanes({ spans, liveRun }: { spans: ActivitySpan[]; liveRun: b
     spans.some(
       (span) => span.parentSpanId && span.outcome === undefined && span.endedAt === undefined,
     );
-  const now = useSyncExternalStore(
-    running ? subscribeLiveClock : subscribeIdleClock,
-    running ? getLiveClockNow : getIdleClockNow,
-    getIdleClockNow,
-  );
+  const now = useNow(running ? 1000 : 0);
   const chart = useMemo(() => recordedLanes(spans, now, liveRun), [spans, now, liveRun]);
   if (!chart.rows.length) return null;
   const elapsed = (time: number) => formatDuration(time - chart.start!);

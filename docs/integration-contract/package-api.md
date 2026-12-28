@@ -3051,6 +3051,42 @@ two apps in one process keep separate wrappers. A configuration without
 Neither ever spawns unwrapped because the field is absent. A relative wrapper
 path now refuses at `resolveServerConfig()` instead of failing each spawn.
 
+## Service worker handover (breaking, #2569)
+
+`registerDefaultRoutes` in `@schlessera/brain-ui-sdk/sw-policy` no longer
+calls `skipWaiting()` at install. A waiting worker coordinates with
+`useServiceWorkerUpdates` and activates early only after every open app tab
+confirms it is idle. A missing reply defers takeover. The browser can still
+activate normally when all old clients close. Existing reload holds remain.
+
+Pass the real worker global as before. Custom `ServiceWorkerPolicyScope`
+implementations and test doubles must provide the `message` listener
+overload with `waitUntil` and `clients.matchAll` for window clients. Include
+uncontrolled windows on request because the waiting worker has no controlled
+tabs yet. Forward each client's stable id and `postMessage` transfer list.
+Remove any separate install-time activation and pair with the matching page
+hook. Older pages without a responder may need to close before updating.
+
+## Service worker notifications
+
+The `@schlessera/brain-ui-sdk/push-handlers` entry exports
+`registerPushHandlers(scope, options?)`. The clients returned by
+`PushCapableScope.clients.matchAll` may also supply `id?: string`,
+`focused?: boolean` and `visibilityState?: string` (#2567). Taps prefer a
+focused controlled window, then a visible one, then the first controlled
+window. The handler opens the deep link separately if no such window exists
+or navigation is unavailable, fails or returns null.
+
+The handler navigates the chosen window first and focuses it second. Chromium
+lets one tap focus or open a window once, and navigation does not use that up,
+so a failed navigation can still open the link. A navigation that takes longer
+than two seconds is focused while it finishes. If that one then fails, Chromium
+may refuse the separate window.
+
+`PushHandlerOptions` also accepts `icon?: string | null` and
+`badge?: string | null` (#2570). The defaults are `/icon-192.png` and
+`/badge-96.png`. A host can supply other URLs or omit either with `null`.
+
 <a id="logo-assets-additive-1424-1425"></a>
 
 ## Logo assets (additive, #1424, #1425)
@@ -3070,6 +3106,7 @@ presence are the promise; its bytes change only with a newly accepted design.
 
 The entry also exports `BRAND_RASTERS`, the raster files: `favicon.ico` (16,
 32 and 48px PNG images), `apple-touch-icon.png` (180px, opaque),
+`badge-96.png` (96px, the single-colour mark on transparency, #2570),
 `icon-192.png`, `icon-512.png` and `icon-maskable-512.png` (512px, the mark
 inside the central 80% circle), rendered from those masters, and
 `social-card.png` (1200x630) and `social-card@2x.png` (2400x1260), reviewed
@@ -3081,6 +3118,14 @@ before any release shipped it.
 `WEB_APP_COLORS` its `theme_color` and `background_color` (`#0c1417`), and
 `HTML_ICON_LINKS` the head `<link>`s (`rel`, `href`, optional `type` and
 `sizes`). Every `src` and `href` is a bare brand file name.
+
+The same brand entry exports `THEME_COLORS` with the light and dark canvas
+colours and `HTML_THEME_COLOR_META` with `name: "theme-color"` and
+`content: THEME_COLORS.dark` (#2574). A host can include that tag beside its
+icon links for first paint. The mounted React shell creates or updates the
+first theme-colour tag to match Paper, Dark or the current system scheme.
+It clears that tag's media condition and leaves any later tags alone.
+The manifest colours still match the install icons.
 
 <a id="logo-in-the-empty-state-additive-1426"></a>
 

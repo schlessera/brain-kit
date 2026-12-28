@@ -15,6 +15,7 @@ import {
   shareReviewIds,
   shareReviewPartition,
 } from "../lib/share-review.js";
+import { watchShareChanges } from "../lib/share-changes.js";
 import { detectClientEnvironment } from "../lib/client-environment.js";
 import {
   buildSharePrompt,
@@ -92,64 +93,65 @@ export function useShareIntake(): {
   const setNotes = useShareStore((s) => s.setNotes);
 
   useEffect(() => {
-    const controller = new AbortController();
     const { error } = claimFromLocation();
     if (error) setError(error);
     if (!account) return;
-    let scanning = false;
     const session = acquireShareReviewSession(root, account);
     const owner = lifetime.current.signal;
     reviewSession.current = session;
-    const held = session.owners;
     const lease = session.controller.signal;
-    const scan = async () => {
-      if (scanning || controller.signal.aborted || lease.aborted) return;
-      scanning = true;
-      try {
-        for (const id of await shareReviewIds(root)) {
-          if (controller.signal.aborted) return;
-          if (held.has(id)) continue;
-          // The callback retains the native lock while this tab owns review.
-          void holdShareReview(id, lease, async () => {
-            const review = await recoverShareReview(root, id);
-            if (!review || lease.aborted) return;
-            await new Promise<void>((release) => {
-              const stop = () => {
-                lease.removeEventListener("abort", stop);
-                release();
-              };
-              held.set(id, stop);
-              lease.addEventListener("abort", stop, { once: true });
-              enqueue(review.record);
-              if (review.confirmed) {
-                session.pending.add(review.record.id);
-                if (!root.stores.share.getState().busy)
-                  root.stores.share.getState().setPhase("paused");
-              }
-            });
-          }).catch((err) => {
-            if (!controller.signal.aborted)
-              setError(err instanceof Error ? err.message : "Could not recover shared content");
+    const current = () =>
+      !lease.aborted && root.stores.connection.getState().accountKey === account;
+    // One watcher per root. Queue behind live owners without expiring a slow
+    // review or upload. Account announcements discover new shares, and a
+    // visible-only minute scan covers missed announcements or dropped requests.
+    if (session.consumers === 1) {
+      const queued = new Map<string, AbortController>();
+      const queueReview = (id: string) => {
+        if (session.owners.has(id) || queued.has(id)) return;
+        const request = new AbortController();
+        queued.set(id, request);
+        const signal = AbortSignal.any([lease, request.signal]);
+        void holdShareReview(id, signal, async () => {
+          if (!current()) return;
+          const review = await recoverShareReview(root, id);
+          if (!review || !current()) return;
+          if (review.claimed) session.announce?.({ type: "share-stashed", id });
+          await new Promise<void>((release) => {
+            session.owners.set(id, release);
+            enqueue(review.record);
+            if (review.confirmed) {
+              session.pending.add(review.record.id);
+              if (!root.stores.share.getState().busy)
+                root.stores.share.getState().setPhase("paused");
+            }
           });
+        })
+          .catch((err) => {
+            if (current() && !signal.aborted)
+              setError(err instanceof Error ? err.message : "Could not recover shared content");
+          })
+          .finally(() => queued.delete(id));
+      };
+      session.announce = watchShareChanges(account, lease, async () => {
+        try {
+          const ids = new Set(await shareReviewIds(root));
+          if (!current()) return;
+          for (const [id, request] of queued) {
+            if (!ids.has(id) && !session.owners.has(id)) request.abort();
+          }
+          for (const id of ids) queueReview(id);
+        } catch (err) {
+          if (current())
+            setError(err instanceof Error ? err.message : "Could not read stashed shares");
         }
-      } catch (err) {
-        if (!controller.signal.aborted)
-          setError(err instanceof Error ? err.message : "Could not read stashed shares");
-      } finally {
-        scanning = false;
-      }
-    };
-    void scan();
-    // A survivor recovers an owner abandoned by a terminated tab. Locks never
-    // expire under a slow upload or background suspension.
-    const timer = window.setInterval(() => void scan(), 1000);
+      });
+    }
     return () => {
-      controller.abort();
-      window.clearInterval(timer);
       releaseShareReviewSession(root, session, owner);
       if (reviewSession.current === session) reviewSession.current = null;
     };
-  }, [root, account, enqueue, remove, setError]);
+  }, [root, account, enqueue, setError]);
 
   const confirm = useCallback(
     async (record: StoredShare) => {
@@ -188,6 +190,7 @@ export function useShareIntake(): {
           record,
           confirmed: true,
         });
+        session.announce?.({ type: "share-stashed", id: record.id });
       } catch (err) {
         detach();
         if (!session.controller.signal.aborted) {
@@ -278,6 +281,7 @@ export function useShareIntake(): {
           if (signal.aborted) return;
           remove(record.id);
           dropShareClaim(record.id);
+          session.announce?.({ type: "share-settled", id: record.id });
           session.owners.get(record.id)?.();
           session.owners.delete(record.id);
         };
@@ -445,6 +449,7 @@ export function useShareIntake(): {
           ]);
           remove(record.id);
           dropShareClaim(record.id);
+          session.announce?.({ type: "share-settled", id: record.id });
           session.owners.get(record.id)?.();
           session.owners.delete(record.id);
           setError(null);

@@ -131,6 +131,11 @@ afterEach(() => {
 // ── The update reload guard, as in update-holds.test.tsx ───────────────────
 
 class FakeServiceWorker extends EventTarget {
+  readonly messages: unknown[] = [];
+  postMessage(message: unknown) {
+    this.messages.push(message);
+  }
+
   state: ServiceWorkerState = "installing";
   install(): void {
     this.state = "installed";
@@ -159,6 +164,7 @@ let serviceWorker: FakeServiceWorkerContainer;
 function takeOver() {
   act(() => {
     serviceWorker.worker.install();
+    expect(serviceWorker.worker.messages).toContainEqual({ type: "CHECK_UPDATE", changed: false });
     serviceWorker.takeControl();
   });
 }
