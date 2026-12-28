@@ -471,6 +471,21 @@ describe("viewer: touch", () => {
     await swipe(120);
     await expect.poll(title, { message: "only the new swipe counted" }).toBe("Photo 12");
   });
+
+  test("two fingers that are down while the photo changes do nothing until they come down again", async () => {
+    await atSize("390");
+    draw(<Sent />);
+    await touch("touchStart", [195, 300], [295, 300]);
+    named("Next photo").click();
+    await expect.poll(title).toBe("Photo 13");
+    // The second finger is lifted alone; the one that is left moves and is lifted.
+    await commands.rankTouch("touchEnd", [{ x: 295, y: 300, id: 1 }]);
+    await touch("touchMove", [135, 300]);
+    await touch("touchMove", [75, 300]);
+    await touch("touchEnd");
+    await swipe(120);
+    await expect.poll(title, { message: "only the new swipe counted" }).toBe("Photo 12");
+  });
 });
 
 describe("the set in the message", () => {

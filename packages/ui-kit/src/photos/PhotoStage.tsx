@@ -101,8 +101,9 @@ export function PhotoStage(p: {
 
   useLayoutEffect(() => {
     current.current = REST;
-    // A finger that is still down belongs to the photo before.
-    from.current = null;
+    // The fingers that are still down belong to the photo before: forgotten,
+    // they do nothing until they come down again.
+    pointers.current.clear();
   }, [number]);
 
   useEffect(() => {
