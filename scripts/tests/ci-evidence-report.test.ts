@@ -678,3 +678,20 @@ test("only trusted read-only scheduled execution generates the reports", () => {
     "ci-evidence-report.yml: report scripts must not interpolate events or install dependencies",
   );
 });
+
+test("only the subscriber delivery job can write issue comments", () => {
+  const workflow = readFileSync(
+    resolve(import.meta.dir, "../../.github/workflows/ci-evidence-report.yml"),
+    "utf8",
+  );
+  const { jobs } = Bun.YAML.parse(workflow) as {
+    jobs: Record<string, { permissions: Record<string, string> }>;
+  };
+  expect(Object.keys(jobs).filter((name) => jobs[name]!.permissions.issues === "write")).toEqual([
+    "deliver",
+  ]);
+  expect(reportWorkflowProblems(workflow.replace("issues: write", "issues: read"))).toContain(
+    "ci-evidence-report.yml: only delivery may write issue comments after report generation",
+  );
+  expect(reportWorkflowProblems(workflow.replace("needs: report", "needs: other"))).not.toEqual([]);
+});

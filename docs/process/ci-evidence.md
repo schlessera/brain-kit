@@ -129,7 +129,7 @@ classifications, incident, revert or expedited-fix annotations.
 | Every red incident attributed | Every red-main incident open in the gate's seven days has a `failure-classified` event naming its opening run; missing red-main history is unknown. `incidentAttribution` separately counts failed first-main attempts with any annotation. | M + E → report `gate.conditions.incidentsAttributed` | collected, evaluated; annotation is not complete causal attribution |
 | Phase B gate state/change | All three requirements qualified together; no mixed epoch or incomplete attribution promoted to met. Measurement only, no rollout authorization. | Report `gate`, `previousGate`, `triggers.gateChanged` | evaluated daily |
 | Daily digest / weekly report | Archive-derived cohorts, first-main per epoch, red incidents/recovery, failing/flaky families, escape classes, runner wait, local contention and coverage. | `evidence report` v1 | generated daily and weekly |
-| Delivery/change triggers | Weekly always; daily newly observed incident (no duration threshold), gate change or collection gap; unchanged incident is not new. Artifacts daily, comments on one pinned issue. | Report `changed` and `triggers`; #2957 owns delivery state | triggers computed; delivery planned #2957 |
+| Delivery/change triggers | Weekly always; daily newly observed incident (no duration threshold), gate change or collection gap; unchanged incident is not new. Artifacts daily, comments on one pinned issue. | Report `changed` and `triggers` | delivery checks prior bot comments on [#6643](https://github.com/schlessera/brain-kit/issues/6643) |
 
 ## Trace a reported value
 

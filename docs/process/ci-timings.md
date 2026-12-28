@@ -312,9 +312,10 @@ gate's status differs from `previousGate`, or the window has a missing
 collection hour. `triggers` names which. An incident observed again unchanged
 does not trigger, and no duration threshold applies
 ([decision](../decisions/ci-evidence.md#reports-cadence-and-delivery)). The
-weekly report is delivered whatever its flag. Posting the reports is
-[#2957](https://github.com/schlessera/brain-kit/issues/2957)'s; this workflow
-holds no write permission.
+weekly report is delivered whatever its flag. Only the separate delivery job on the original repository's default
+branch has issue write permission. It screens both files and posts the summary
+with a link to the full artifact on [the pinned tracking issue](https://github.com/schlessera/brain-kit/issues/6643).
+A rerun skips windows already posted by the workflow bot for that cadence.
 
 ## Refresh reviewed unit weights
 
