@@ -2362,3 +2362,118 @@ describe("retired chat draft recovery", () => {
     expect(host.calls.filter((call) => call.startsWith("PUT"))).toEqual([]);
   });
 });
+
+test("a held GET cannot publish through a principal switch or suppress the next listing", async () => {
+  const host = fakeHost();
+  const { socket, drafts, ui } = boot(host, {});
+  const login = (principalKey: string) =>
+    socket.deliver({
+      type: "server_hello",
+      protocolRev: 5,
+      principalKey,
+      capabilities: { sessionDrafts: true, chatDeletion: true },
+    });
+  const draft = (draftId: string, text: string) => ({
+    draftId,
+    sessionId: null,
+    revision: 1,
+    updatedAt: 2,
+    text,
+    attachments: [],
+  });
+  const old = draft("d-oar", "Odysseus ties the mast");
+  host.rows.set(old.draftId, old);
+  const release = host.holdGets();
+  login("odysseus");
+  await until(() => host.calls.includes("GET /drafts/d-oar"), 5000, true);
+  host.rows.clear();
+  const fresh = draft("d-sail", "Penelope waits");
+  host.rows.set(fresh.draftId, fresh);
+  const seen: string[] = [];
+  const off = ui.stores.drafts.subscribe((s) => {
+    if (s.drafts[old.draftId]) seen.push(s.drafts[old.draftId]!.text);
+  });
+  login("penelope");
+  await settle(true);
+  const refreshed = host.calls.includes("GET /drafts/d-sail");
+  await release();
+  off();
+  expect(seen, "a held host read belongs to its original login").toEqual([]);
+  expect(refreshed, "new login lists before the old read finishes").toBe(true);
+  expect(drafts().drafts[fresh.draftId]?.text).toBe(fresh.text);
+});
+
+test("a draft read during uncertain validation is discarded and reread after positive proof", async () => {
+  const host = fakeHost();
+  let listed = false;
+  const request = host.request;
+  host.request = async (url, init) =>
+    new URL(url, "http://localhost").pathname === "/api/sessions"
+      ? Response.json({ sessions: listed ? [{ id: ITHACA }] : [] })
+      : request(url, init);
+  const { socket, drafts, ui } = boot(host, {});
+  const hello = {
+    type: "server_hello",
+    protocolRev: 5,
+    principalKey: "odysseus",
+    capabilities: { sessionDrafts: true, chatDeletion: true },
+  };
+  socket.deliver(hello);
+  await settle();
+  const old = {
+    draftId: "d-oar",
+    sessionId: ITHACA,
+    revision: 1,
+    updatedAt: 2,
+    text: "Check the sails",
+    attachments: [],
+  };
+  host.rows.set(old.draftId, old);
+  const release = host.holdGets();
+  socket.deliver(hello);
+  await until(() => host.calls.includes("GET /drafts/d-oar"), 5000, true);
+  await ui.stores.deletions.validate([ITHACA]);
+  expect(ui.stores.deletions.getState().validating.has(ITHACA)).toBe(true);
+  const seen: string[] = [];
+  const off = ui.stores.drafts.subscribe((s) => {
+    if (s.drafts[old.draftId]) seen.push(s.drafts[old.draftId]!.text);
+  });
+  await release();
+  expect(seen, "no host draft during an inconclusive lifetime").toEqual([]);
+  host.rows.set(old.draftId, { ...old, text: "Row to Ithaca", revision: 2 });
+  listed = true;
+  await ui.stores.deletions.recheck();
+  await settle();
+  off();
+  expect(drafts().drafts[old.draftId]?.text, "live validation rereads the host draft").toBe(
+    "Row to Ithaca",
+  );
+  expect(seen).not.toContain(old.text);
+});
+
+test("a delayed save cannot acknowledge an edit after the login changes", async () => {
+  const host = fakeHost();
+  const { socket, drafts } = boot(host, {});
+  const login = (principalKey: string) =>
+    socket.deliver({
+      type: "server_hello",
+      protocolRev: 5,
+      principalKey,
+      capabilities: { sessionDrafts: true, chatDeletion: true },
+    });
+  login("odysseus");
+  await settle();
+  const id = drafts().idFor(ITHACA);
+  const release = host.hold();
+  drafts().edit(id, ITHACA, { text: "Check the sails" });
+  await clock.advance(SAVE_PAUSE, true);
+  expect(host.calls.filter((c) => c.startsWith("PUT "))).toHaveLength(1);
+  login("penelope");
+  await settle(true);
+  await release();
+  expect(
+    drafts().drafts[id]?.host,
+    "the previous login's save did not settle in the next login",
+  ).toBeNull();
+  expect(host.calls.filter((c) => c.startsWith("PUT "))).toHaveLength(1);
+});

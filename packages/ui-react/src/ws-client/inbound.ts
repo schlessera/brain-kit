@@ -35,7 +35,7 @@ interface InboundDeps {
   adoption: ReturnType<typeof createConversationClient>["adoption"];
   deltas: DeltaBuffer;
   healing: ReconnectHealing;
-  restoration: Pick<RestorationDriver, "restoreIfNeeded">;
+  restoration: Pick<RestorationDriver, "restoreIfNeeded" | "onDiscard">;
   retries: Pick<TurnRetries, "receipt">;
   followUps: FollowUpPlacement;
   services: AccountServices;
@@ -315,9 +315,15 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       const key = deletions.validatingFrame(scope);
       if (key && key !== adopted) {
         const opens = root.stores.connection.getState().socketOpens;
-        deletions.defer(key, () => {
-          if (opens === root.stores.connection.getState().socketOpens) handleServerMessage(msg);
-        });
+        const history =
+          msg.type === "session_history" || (msg.type === "status" && msg.status === "idle");
+        deletions.defer(
+          key,
+          () => {
+            if (opens === root.stores.connection.getState().socketOpens) handleServerMessage(msg);
+          },
+          history ? deps.restoration.onDiscard(key) : undefined,
+        );
         return;
       }
     }

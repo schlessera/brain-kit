@@ -391,10 +391,32 @@ export const Composer = memo(function Composer({
       ? (s.drafts[draftId]?.text ?? "")
       : null,
   );
+  const validating = useRootStore("deletions", (s) => !!sessionId && s.validating.has(sessionId));
+  // Capture before the browser blurs the inert subtree. Restore only in
+  // this same view, and only if focus has not moved to another control.
+  const heldFocus = useRef<HTMLTextAreaElement | null>(null);
+  useLayoutEffect(() => {
+    heldFocus.current = null;
+    if (!sessionId) return;
+    return root.stores.deletions.subscribe((s, prev) => {
+      if (s.validating.has(sessionId) && !prev.validating.has(sessionId)) {
+        const field = frameRef.current?.querySelector("textarea");
+        if (field && field === document.activeElement) heldFocus.current = field;
+      }
+    });
+  }, [root, sessionId, draftId]);
+  useLayoutEffect(() => {
+    if (validating) return;
+    const field = heldFocus.current;
+    heldFocus.current = null;
+    if (field?.isConnected && document.activeElement === document.body)
+      field.focus({ preventScroll: true });
+  }, [validating]);
   useLayoutEffect(() => {
     const work = root.localWork;
     if (
       !work ||
+      validating ||
       !restoreSelection ||
       restoreSelection.draftId !== draftId ||
       restoreSelectionText === null
@@ -404,14 +426,15 @@ export const Composer = memo(function Composer({
     if (!field || field.value !== restoreSelectionText) return;
     const { start, end } = restoreSelection;
     if (end <= restoreSelectionText.length && start <= end) {
-      if (restoreFocus === "composer") field.focus({ preventScroll: true });
+      if (restoreFocus === "composer" && document.activeElement === document.body)
+        field.focus({ preventScroll: true });
       field.setSelectionRange(start, end);
     }
     work.restore.setState({
       selection: null,
       ...(restoreFocus === "composer" ? { focusId: null } : {}),
     });
-  }, [root, restoreSelection, restoreFocus, draftId, restoreSelectionText]);
+  }, [root, validating, restoreSelection, restoreFocus, draftId, restoreSelectionText]);
   const [lastPrompt, setLastPrompt] = useState("");
   const [effort, setEffort] = useState<DraftEffort>({ key: null });
   const [pendingSend, setPendingSend] = useState<PendingSend | null>(null);

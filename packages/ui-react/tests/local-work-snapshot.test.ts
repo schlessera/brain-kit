@@ -608,3 +608,157 @@ for (const edited of [false, true])
       expect((data.get(draftKey(id)) as { text: string }).text).toBe("Home at last");
     },
   );
+
+test("retirement during a divergent device commit publishes neither version", async () => {
+  const { r, work, data, holdNextMutate } = await harness();
+  const { drafts } = r.stores;
+  const session = "ithaca";
+  const id = drafts.getState().idFor(session);
+  const control = drafts.getState().idFor("pylos");
+  drafts.getState().edit(id, session, { text: "Odysseus ties the mast" });
+  drafts.getState().edit(control, "pylos", { text: "Penelope waits" });
+  await work.snapshotNow();
+  const row = data.get(draftKey(id)) as { deviceRevision: number };
+  data.set(draftKey(id), {
+    ...row,
+    text: "Check the sails",
+    deviceRevision: row.deviceRevision + 1,
+  });
+  drafts.getState().edit(id, session, { text: "Inspect the oars" });
+  const release = holdNextMutate();
+  const committing = work.snapshotNow();
+  await new Promise((resolve) => setImmediate(resolve));
+  r.connection.handleServerMessage({
+    type: "chat_retired",
+    sessionId: session,
+    historyOwnerIds: [],
+    generation: 2,
+  });
+  work.retire!(session);
+  const seen: string[] = [];
+  const off = drafts.subscribe((s) => {
+    for (const d of Object.values(s.drafts)) if (d.draftId !== control) seen.push(d.text);
+  });
+  release();
+  await committing;
+  await work.snapshotNow();
+  off();
+  expect(seen, "no device branch or original after retirement").toEqual([]);
+  expect(Object.values(drafts.getState().drafts).map((d) => d.text)).toEqual(["Penelope waits"]);
+  expect([...data.keys()].filter((k) => k.startsWith(SCOPE + "/draft/"))).toEqual([
+    draftKey(control),
+  ]);
+});
+
+for (const purge of [false, true])
+  test(
+    "warm resume preserves unrelated staged tracks after selected retirement, device purge " +
+      purge,
+    async () => {
+      const r = createBrainUiRoot({ storage: null });
+      roots.push(r);
+      r.stores.connection.setState({ accountKey: "odysseus" });
+      r.stores.deletions.legacy();
+      const { partitions, data } = partitionsDouble();
+      const restored: string[] = [];
+      const work = createLocalWork({
+        stores: r.stores,
+        partitions,
+        scope: SCOPE,
+        tracks: () => [],
+        watchTracks: () => () => {},
+        restoreAllTracks: (views) => restored.push(...views.map((v) => v.key)),
+      });
+      works.push(work);
+      await work.restoring();
+      work.lock();
+      data.set(SCOPE + "/context", {
+        v: 1,
+        sessionId: "ithaca",
+        draftId: "d-oar",
+        reviewText: "Tie the mast",
+        tracks: [],
+        selectionStart: 1,
+        selectionEnd: 1,
+        focusId: "composer",
+        scroll: { anchor: "oars", offset: 1 },
+        stagedTracks: [
+          { key: "session:ithaca", tracks: [] },
+          { key: "session:pylos", tracks: [] },
+        ],
+        uploading: [
+          { draftId: "d-oar", sessionId: "ithaca", names: ["oar.txt"] },
+          { draftId: "d-sail", sessionId: "pylos", names: ["sail.txt"] },
+        ],
+      });
+      r.connection.handleServerMessage({
+        type: "chat_retired",
+        sessionId: "ithaca",
+        historyOwnerIds: [],
+        generation: 2,
+      });
+      if (purge) {
+        work.retire!("ithaca");
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(await work.resume(), "a retired selection must not prevent same-account resume").toBe(
+        true,
+      );
+      expect(restored).toEqual(["session:pylos"]);
+      expect(r.stores.voice.getState().reviewText).toBe("");
+      expect(work.restore.getState()).toMatchObject({
+        selection: null,
+        focusId: null,
+        scroll: null,
+      });
+      if (purge) {
+        const saved = data.get(SCOPE + "/context");
+        expect(JSON.stringify(saved)).not.toContain("ithaca");
+        expect(JSON.stringify(saved)).toContain("sail.txt");
+        expect(JSON.stringify(saved)).not.toContain("oar.txt");
+      }
+    },
+  );
+
+test("a recording accepted while its chat retires cannot republish its transcript", async () => {
+  const { r, work, data, holdNextMutate } = await harness();
+  const id = r.stores.drafts.getState().idFor("ithaca");
+  const release = holdNextMutate();
+  const accepting = work.addTranscript("sail", "Check the sails", id, "ithaca");
+  await new Promise((resolve) => setImmediate(resolve));
+  r.connection.handleServerMessage({
+    type: "chat_retired",
+    sessionId: "ithaca",
+    historyOwnerIds: [],
+    generation: 2,
+  });
+  work.retire!("ithaca");
+  release();
+  await expect(accepting).rejects.toBeInstanceOf(PartitionRefusedError);
+  await work.snapshotNow();
+  expect(r.stores.drafts.getState().drafts[id]).toBeUndefined();
+  expect(data.has(draftKey(id))).toBe(false);
+  expect(data.get("recording:accepted:sail")).not.toMatchObject({ finalized: true });
+});
+
+test("cold restore reports an unrelated interrupted upload beside an unverified selection", async () => {
+  const { r, work } = await harness({
+    [SCOPE + "/context"]: {
+      v: 1,
+      sessionId: "ithaca",
+      draftId: "d-oar",
+      reviewText: "Tie the mast",
+      tracks: [],
+      uploading: [
+        { draftId: "d-oar", sessionId: "ithaca", names: ["oar.txt"] },
+        { draftId: "d-sail", sessionId: null, names: ["sail.txt"] },
+      ],
+    },
+  });
+  expect(r.stores.deletions.getState().validating.has("ithaca")).toBe(true);
+  expect(
+    work.restore.getState().uploads,
+    "an uncertain selection does not hide another upload notice",
+  ).toEqual([{ draftId: "d-sail", sessionId: null, names: ["sail.txt"] }]);
+  expect(r.stores.voice.getState().reviewText).toBe("");
+});

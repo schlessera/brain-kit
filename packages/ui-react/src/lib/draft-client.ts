@@ -158,6 +158,16 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   /** A device fork replaces an entry with another writer's retained version. */
   const deviceSeq = new Map<string, number>();
   let listing = false;
+  let refreshAgain = false;
+  const deferredReads = new Map<string, string>();
+  let principal: string | null = null;
+  let generation = 0;
+  // HTTP and the socket can outlive each other. Compare the generation,
+  // including when the login changes twice before an earlier call returns.
+  function watchLogin() {
+    const own = generation;
+    return () => !disposed && own === generation;
+  }
 
   const key = () => crypto.randomUUID();
   const live = () => !disposed && drafts.getState().supported === true;
@@ -184,8 +194,9 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     if (!live()) return;
     clearTimeout(timers.get(draftId));
     timers.delete(draftId);
+    const current = watchLogin();
     queueMicrotask(() => {
-      void sync(draftId);
+      if (current()) void sync(draftId);
     });
   }
 
@@ -306,12 +317,19 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   // dirty draft may rotate to an unbound id only after a fresh lifecycle
   // check. Keep its binding while that check is outstanding or inconclusive.
   const { deletions } = root.stores;
+  const gated = (key?: string | null) =>
+    !!key && (deletions.hidden(key) || deletions.getState().validating.has(key));
   const waiting = (d: ComposerDraft) =>
-    draftSessionIds(d).some(
-      (key) =>
-        deletions.blocked(key) || deletions.known(key) || deletions.getState().validating.has(key),
-    );
+    deferredReads.has(d.draftId) || draftSessionIds(d).some(gated);
+  function heldRead(draftId: string, key?: string | null) {
+    if (!key || !gated(key)) return false;
+    // Keep an id, never the text from an inconclusive lifetime. Ask
+    // again after validation, including a refusal of a pending deletion.
+    if (!deletions.known(key) || drafts.getState().drafts[draftId]) deferredReads.set(draftId, key);
+    return true;
+  }
   async function missing(draftId: string) {
+    const active = watchLogin();
     const d = drafts.getState().drafts[draftId];
     if (!d) return;
     const seq = hostSeq.get(draftId);
@@ -320,7 +338,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       await deletions.validate(keys);
     const current = drafts.getState().drafts[draftId];
     if (
-      disposed ||
+      !active() ||
       !current ||
       hostSeq.get(draftId) !== seq ||
       waiting(current) ||
@@ -384,7 +402,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         schedule(draftId, 0);
         return;
       }
-      store.conflictWith(draftId, body.current as Draft, true);
+      if (!heldRead(draftId, body.current.sessionId))
+        store.conflictWith(draftId, body.current as Draft, true);
       return;
     }
     if (result.status === 409 && body.error === "DRAFT_OUTGOING_FULL") {
@@ -463,25 +482,33 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     }
     const d = drafts.getState().drafts[draftId];
     if (!d || !owed(d) || waiting(d)) return;
+    const active = watchLogin();
     busy.add(draftId);
     try {
-      await step(d);
+      await step(d, active);
     } finally {
-      busy.delete(draftId);
-      drafts.getState().saving(draftId, null);
+      if (active()) {
+        busy.delete(draftId);
+        drafts.getState().saving(draftId, null);
+      }
     }
+    if (!active()) return;
     const after = drafts.getState().drafts[draftId];
     if (after && owed(after) && !timers.has(draftId)) schedule(draftId, 0);
     flushOrphans();
   }
 
-  async function step(d: ComposerDraft): Promise<void> {
+  async function step(d: ComposerDraft, active: () => boolean): Promise<void> {
     const store = drafts.getState();
     const deviceGeneration = deviceSeq.get(d.draftId) ?? 0;
-    const current = () => !disposed && deviceGeneration === (deviceSeq.get(d.draftId) ?? 0);
+    const current = (result?: DraftCallResult<unknown>, sessionId?: string | null) =>
+      active() &&
+      deviceGeneration === (deviceSeq.get(d.draftId) ?? 0) &&
+      (!result || !retiredResponse(d.draftId, result, sessionId)) &&
+      !waiting(d);
     if (d.bind && d.host) {
       const result = await api.bind(d.draftId, d.bind);
-      if (!current() || retiredResponse(d.draftId, result, d.bind.sessionId)) return;
+      if (!current(result, d.bind.sessionId)) return;
       if (result.ok) {
         bumpHost(d.draftId);
         drafts.getState().bound(d.draftId, result.value.revision);
@@ -498,7 +525,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       // Emptied after a save that got no answer: ask what the host holds,
       // and delete what it stored, rather than let a refresh bring it back.
       const read = await api.get(d.draftId);
-      if (!current() || retiredResponse(d.draftId, read)) return;
+      if (!current(read) || (read.ok && heldRead(d.draftId, read.value.sessionId))) return;
       // The lost save created revision 1. A later one is another device's
       // edit since: never deleted unseen, it is a conflict on the empty draft.
       if (read.ok && read.value.revision > 1) {
@@ -509,10 +536,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       if (read.ok) {
         // Send waits while this is out, as for any delete of a draft (#4567).
         drafts.getState().deleting(d.draftId, true);
-        const result = await api
-          .remove(d.draftId, read.value.revision)
-          .finally(() => drafts.getState().deleting(d.draftId, false));
-        if (!current() || retiredResponse(d.draftId, result)) return;
+        const result = await api.remove(d.draftId, read.value.revision).finally(() => {
+          if (active()) drafts.getState().deleting(d.draftId, false);
+        });
+        if (!current(result)) return;
         if (!result.ok && pendingOnHost(d, result)) return;
         if (!result.ok && result.status !== 404 && result.status !== 410) {
           failed(d.draftId, result, d.edit);
@@ -530,10 +557,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       if (!d.host) return;
       // Send waits while this is out: a message made now would be one of a draft the host is deleting (#4567).
       drafts.getState().deleting(d.draftId, true);
-      const result = await api
-        .remove(d.draftId, d.host.revision)
-        .finally(() => drafts.getState().deleting(d.draftId, false));
-      if (!current() || retiredResponse(d.draftId, result)) return;
+      const result = await api.remove(d.draftId, d.host.revision).finally(() => {
+        if (active()) drafts.getState().deleting(d.draftId, false);
+      });
+      if (!current(result)) return;
       if (result.ok) {
         bumpHost(d.draftId);
         failures.delete(d.draftId);
@@ -580,7 +607,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         base64: attachment.attachment.data,
         name: attachment.name || null,
       });
-      if (!current() || retiredResponse(d.draftId, result) || waiting(d)) return;
+      if (!current(result)) return;
       if (!result.ok) {
         failed(d.draftId, result, d.edit);
         return;
@@ -628,7 +655,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     const idempotencyKey = previous?.body === fingerprint ? previous.key : key();
     saveKeys.set(d.draftId, { body: fingerprint, key: idempotencyKey });
     const result = await api.save(d.draftId, ifMatch, idempotencyKey, body);
-    if (!current() || retiredResponse(d.draftId, result, body.sessionId)) return;
+    if (!current(result, body.sessionId)) return;
     if (!result.ok && result.status === 0)
       unanswered.set(d.draftId, {
         ifMatch,
@@ -711,8 +738,15 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
    * not list is. Null: the read got no answer, so nothing is proven.
    */
   async function goneFiles(d: ComposerDraft, fileIds: readonly string[]): Promise<string[] | null> {
+    const active = watchLogin();
     const read = await api.get(d.draftId);
-    if (!disposed && retiredResponse(d.draftId, read)) return null;
+    if (
+      !active() ||
+      retiredResponse(d.draftId, read) ||
+      waiting(d) ||
+      (read.ok && heldRead(d.draftId, read.value.sessionId))
+    )
+      return null;
     // No answer is no evidence; any other refusal of the read proves nothing gone either.
     if (!read.ok && transient(read.status)) return null;
     if (!read.ok && read.status !== 404 && read.status !== 410) return [];
@@ -753,9 +787,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       schedule(draftId, 0);
       return;
     }
+    const active = watchLogin();
     reconciling.set(draftId, edit);
     void reconcileSnapshots(draftId, edit).then((again) => {
-      if (reconciling.get(draftId) !== edit) return;
+      if (!active() || reconciling.get(draftId) !== edit) return;
       if (again && !disposed && drafts.getState().drafts[draftId]?.edit === edit) {
         reconcileTimers.set(
           draftId,
@@ -786,9 +821,11 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   ): boolean {
     if (result.status !== 409 || result.body.error !== "DRAFT_OUTGOING_PENDING") return false;
     bumpHost(d.draftId);
-    if (result.body.current)
-      drafts.getState().adoptHostSnapshots(d.draftId, result.body.current as Draft);
-    else refuse(d.draftId, d.edit, result.body);
+    if (result.body.current) {
+      const current = result.body.current as Draft;
+      if (!heldRead(d.draftId, current.sessionId))
+        drafts.getState().adoptHostSnapshots(d.draftId, current);
+    } else refuse(d.draftId, d.edit, result.body);
     return true;
   }
 
@@ -808,13 +845,14 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   /** True when the read got no answer and is owed again. */
   async function reconcileSnapshots(draftId: string, edit: number): Promise<boolean> {
     const seq = hostSeq.get(draftId) ?? 0;
+    const active = watchLogin();
     const read = await api.get(draftId);
-    if (disposed) return false;
+    if (!active() || (read.ok && heldRead(draftId, read.value.sessionId))) return false;
     // A newer edit took over, or the host's copy changed here meanwhile: this read is stale.
     if (reconciling.get(draftId) !== edit || (hostSeq.get(draftId) ?? 0) !== seq) return false;
     const store = drafts.getState();
     const d = store.drafts[draftId];
-    if (!d) return false;
+    if (!d || waiting(d)) return false;
     if (!read.ok) {
       if (read.status === 404 || read.status === 410) {
         if (!retiredResponse(draftId, read)) await missing(draftId);
@@ -1032,9 +1070,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     // A read of it begun before this delete is stale whatever the delete's answer.
     bumpHost(orphan.draftId);
     deleting.add(orphan.draftId);
+    const active = watchLogin();
     void api.remove(orphan.draftId, orphan.revision).then((result) => {
+      if (!active()) return;
       bumpHost(orphan.draftId);
-      if (disposed) return;
       orphanRetries.delete(orphan.draftId);
       if (result.ok || !transient(result.status)) deleting.delete(orphan.draftId);
       // No answer: try again later, backing off as saves do. A conflict means
@@ -1078,6 +1117,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   /** The host's drafts, applied: newer versions restored or raised as conflicts. */
   async function refresh(): Promise<void> {
     if (!live() || listing) return;
+    const active = watchLogin();
     listing = true;
     try {
       // What this device kept goes back first (#1014), so the host's
@@ -1086,14 +1126,11 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     } catch {
       /* restoring never rejects; nothing to wait for */
     }
-    if (disposed) {
-      listing = false;
-      return;
-    }
+    if (!active()) return;
     const before = new Map(hostSeq);
     try {
       const result = await api.list();
-      if (disposed) return;
+      if (!active()) return;
       if (!result.ok) {
         if (transient(result.status)) retryRefresh();
         return;
@@ -1139,10 +1176,11 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         if (!out) continue;
         const { draftId, seq } = out;
         const full = await out.full;
+        if (!active()) return;
         // Only a replacement for the same chat needs to wait for the missing draft.
         if (full.ok && full.value.sessionId && absent.has(full.value.sessionId))
           await absent.get(full.value.sessionId);
-        if (disposed) return;
+        if (!active()) return;
         // Something here changed what the host holds while the read was out
         // (a save, a delete, a send that consumed it): the read is stale.
         if (
@@ -1153,8 +1191,14 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         )
           continue;
         if (full.ok) {
-          if (!root.stores.deletions.blocked(full.value.sessionId))
-            drafts.getState().restore(full.value);
+          const local = drafts.getState().drafts[draftId];
+          if (
+            heldRead(draftId, summaries[i]?.sessionId) ||
+            heldRead(draftId, full.value.sessionId) ||
+            (local && draftSessionIds(local).some((key) => heldRead(draftId, key)))
+          )
+            continue;
+          drafts.getState().restore(full.value);
         } else if (
           !retiredResponse(draftId, full, summaries[i]?.sessionId) &&
           transient(full.status)
@@ -1169,7 +1213,13 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         refreshRetry = null;
       }
     } finally {
-      listing = false;
+      if (active()) {
+        listing = false;
+        if (refreshAgain) {
+          refreshAgain = false;
+          void refresh();
+        }
+      }
     }
     for (const d of Object.values(drafts.getState().drafts)) if (owed(d)) schedule(d.draftId, 0);
   }
@@ -1420,10 +1470,11 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       scheduleFullCheck();
       return;
     }
+    const active = watchLogin();
     fullChecking = true;
     try {
       const listed = await api.list();
-      if (disposed || drafts.getState().outgoingFull !== full) return;
+      if (!active() || gated(full.sessionId) || drafts.getState().outgoingFull !== full) return;
       if (!listed.ok) return;
       const ids = listed.value.drafts
         .filter(
@@ -1435,19 +1486,22 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       let count = 0;
       for (const id of ids) {
         const read = await api.get(id);
-        if (disposed || drafts.getState().outgoingFull !== full) return;
+        if (!active() || gated(full.sessionId) || drafts.getState().outgoingFull !== full) return;
         // A draft gone since the list holds nothing; any other failure proves nothing.
         if (!read.ok) {
           if (retiredResponse(id, read, full.sessionId)) return;
           if (read.status === 404 || read.status === 410) continue;
           return;
         }
+        if (gated(read.value.sessionId)) return;
         count += read.value.snapshots?.length ?? 0;
       }
       if (count < full.limit) drafts.getState().clearOutgoingFull();
     } finally {
-      fullChecking = false;
-      scheduleFullCheck();
+      if (active()) {
+        fullChecking = false;
+        scheduleFullCheck();
+      }
     }
   }
   const unsubscribeFull = drafts.subscribe((state, prev) => {
@@ -1472,8 +1526,47 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisible);
   if (typeof window !== "undefined") window.addEventListener("online", onOnline);
 
+  function resetCalls() {
+    generation++;
+    listing = false;
+    refreshAgain = false;
+    deferredReads.clear();
+    fullChecking = false;
+    if (fullTimer) clearTimeout(fullTimer);
+    if (!disposed)
+      for (const id of busy) {
+        drafts.getState().saving(id, null);
+        drafts.getState().deleting(id, false);
+      }
+    busy.clear();
+    deleting.clear();
+    reconciling.clear();
+    saveKeys.clear();
+    unanswered.clear();
+    refusals.clear();
+    for (const timer of reconcileTimers.values()) clearTimeout(timer);
+    reconcileTimers.clear();
+    recoveries.clear();
+    for (const timer of timers.values()) clearTimeout(timer);
+    timers.clear();
+    for (const retry of orphanRetries.values()) clearTimeout(retry.timer);
+    if (refreshRetry) clearTimeout(refreshRetry.timer);
+    orphanRetries.clear();
+    refreshRetry = null;
+  }
+
   return {
     validated(key: string) {
+      let refreshHeld = false;
+      for (const [id, session] of deferredReads)
+        if (session === key) {
+          deferredReads.delete(id);
+          refreshHeld = true;
+        }
+      if (refreshHeld) {
+        if (listing) refreshAgain = true;
+        else void refresh();
+      }
       for (const d of Object.values(drafts.getState().drafts))
         if (draftSessionIds(d).includes(key)) {
           if (owed(d)) schedule(d.draftId, 0);
@@ -1482,6 +1575,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     },
     retire(key: string) {
       for (const id of drafts.getState().retire(key)) {
+        deferredReads.delete(id);
         bumpHost(id);
         deviceSeq.set(id, (deviceSeq.get(id) ?? 0) + 1);
         clearTimeout(timers.get(id));
@@ -1493,6 +1587,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     /** The host's hello: whether it keeps drafts, and its limits. */
     hello(msg: Extract<ServerMessage, { type: "server_hello" }>): void {
       if (disposed) return;
+      if (principal !== (msg.principalKey ?? null)) {
+        principal = msg.principalKey ?? null;
+        resetCalls();
+      }
       const supported = msg.capabilities?.sessionDrafts === true;
       // Composer originals need durable drafts to bind them (#3155, design §9).
       const files =
@@ -1640,10 +1738,11 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         return;
       }
       drafts.getState().setChecked(requestId, "checking");
+      const active = watchLogin();
       const result = await root.api.sessionRecovery(sessionId, {
         signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
       });
-      if (disposed) return;
+      if (!active() || gated(sessionId)) return;
       const current = drafts.getState().sends[requestId];
       if (!current || current.state !== "unconfirmed") return;
       if (!result.ok) {
@@ -1726,8 +1825,14 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       const attempt = unanswered.get(draftId);
       if (!attempt || disposed) return "none";
       const seq = hostSeq.get(draftId) ?? 0;
+      const active = watchLogin();
       const read = await api.get(draftId);
-      if (disposed) return "none";
+      if (
+        !active() ||
+        gated(attempt.body.sessionId) ||
+        (read.ok && heldRead(draftId, read.value.sessionId))
+      )
+        return "none";
       // Another answer arrived while the read was out: it is the newer evidence.
       if (unanswered.get(draftId) !== attempt || (hostSeq.get(draftId) ?? 0) !== seq)
         return "changed";
@@ -1801,15 +1906,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
 
     dispose(): void {
       disposed = true;
-      refusals.clear();
-      for (const timer of reconcileTimers.values()) clearTimeout(timer);
-      reconcileTimers.clear();
-      recoveries.clear();
-      for (const timer of timers.values()) clearTimeout(timer);
-      timers.clear();
-      for (const retry of orphanRetries.values()) clearTimeout(retry.timer);
-      if (refreshRetry) clearTimeout(refreshRetry.timer);
-      orphanRetries.clear();
+      resetCalls();
       unsubscribeDrafts();
       unsubscribeFrames();
       unsubscribeConnection();
@@ -1818,7 +1915,6 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         document.removeEventListener("visibilitychange", onVisible);
       if (typeof window !== "undefined") window.removeEventListener("online", onOnline);
       if (typeof window !== "undefined") window.removeEventListener("focus", onFocus);
-      if (fullTimer) clearTimeout(fullTimer);
       unsubscribeFull();
     },
   };

@@ -217,6 +217,7 @@ export function createWebSocketClient(root: BrainUiServices) {
     },
     resume(key) {
       if (!isActive()) return;
+      restoration.validated(key);
       services.drafts.validated(key);
       services.answers.validated(key);
       retries.checkDelivery(key);

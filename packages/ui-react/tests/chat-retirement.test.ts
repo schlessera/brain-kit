@@ -366,3 +366,104 @@ test("reconnecting during another tab's POST preserves the device draft until a 
     peer.dispose();
   }
 });
+
+test("Keep both cannot turn another device's retired host conflict into fresh text", () => {
+  const root = createBrainUiRoot({ storage: null });
+  const { drafts } = root.stores;
+  try {
+    const id = drafts.getState().idFor(null);
+    const live = drafts.getState().idFor(control);
+    drafts.getState().edit(id, null, { text: "Pack the oars" });
+    drafts.getState().edit(live, control, { text: "Penelope waits" });
+    const other = {
+      draftId: id,
+      sessionId: target,
+      revision: 2,
+      updatedAt: 2,
+      text: marker,
+      attachments: [],
+    };
+    drafts.getState().restore(other);
+    expect(drafts.getState().drafts[id]?.conflict?.other.text).toBe(marker);
+    root.connection.handleServerMessage({ ...retired, historyOwnerIds: [] });
+    drafts.getState().resolve(id, "both");
+    expect(
+      Object.values(drafts.getState().drafts).map((d) => d.text),
+      "the conflicting host copy cannot become a fresh draft",
+    ).not.toContain(marker);
+    expect(drafts.getState().drafts[live]?.text).toBe("Penelope waits");
+    drafts.getState().conflictWith(live, other, false);
+    expect(
+      drafts.getState().drafts[live]?.conflict,
+      "late conflict cannot attach the retired copy",
+    ).toBeNull();
+  } finally {
+    root.dispose();
+  }
+});
+
+test("expired records from a prior login cannot exhaust admission for another chat", async () => {
+  const answers = createMemoryAnswerStorage();
+  await answers.setPrincipalKey("odysseus");
+  for (let i = 0; i < 16; i++)
+    await answers.put({
+      v: 1,
+      submissionId: crypto.randomUUID(),
+      sessionId: target,
+      turnId: "voyage",
+      principalKey: "penelope",
+      requestId: "sail-" + i,
+      payload: { kind: "ask_user", answers: { course: marker } },
+      sent: false,
+      submittedAt: Date.now() - 24 * 60 * 60 * 1000,
+    });
+  const root = createBrainUiRoot({ storage: null, answerStorage: answers });
+  const seen: string[] = [];
+  const off = root.stores.chat.subscribe((s) => {
+    if (JSON.stringify(s.deliveries).includes(marker)) seen.push("prior login");
+  });
+  try {
+    root.connection.handleServerMessage(capable);
+    const queue = root.connection.answers;
+    await queue.start();
+    expect(queue.held()).toEqual([]);
+    const outcome = await queue.submit({
+      sessionId: control,
+      requestId: "harbour",
+      turnId: "return",
+      payload: { kind: "ask_user", answers: { course: "Pylos" } },
+    });
+    expect(seen).toEqual([]);
+    expect(outcome, "expired foreign records cannot consume the admission budget").toBe("admitted");
+    expect([...answers.records.values()]).toEqual([
+      expect.objectContaining({ requestId: "harbour" }),
+    ]);
+  } finally {
+    off();
+    root.dispose();
+  }
+});
+
+test("offline admission leaves another login's unexpired queue untouched", async () => {
+  const answers = await storedAnswer();
+  const prior = [...answers.records];
+  await answers.setPrincipalKey("penelope");
+  const root = createBrainUiRoot({ storage: null, answerStorage: answers });
+  try {
+    await root.connection.answers.start();
+    expect(root.stores.chat.getState().deliveries.sail).toBeUndefined();
+    expect(
+      await root.connection.answers.submit({
+        sessionId: control,
+        requestId: "return",
+        payload: { kind: "ask_user", answers: { course: "Pylos" } },
+      }),
+    ).toBe("admitted");
+    expect([...answers.records]).toEqual([
+      ...prior,
+      [expect.any(String), expect.objectContaining({ principalKey: "penelope" })],
+    ]);
+  } finally {
+    root.dispose();
+  }
+});

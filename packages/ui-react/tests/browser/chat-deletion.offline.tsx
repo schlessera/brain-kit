@@ -1467,3 +1467,230 @@ test("another tab's retirement advances O2 even if a not-admitted read arrives a
   await expect.poll(() => deletions.getState().operations[0]?.asking).toBe(false);
   expect(s.posts, "a peer fence alone cannot authorize a POST").toHaveLength(1);
 });
+
+test("a peer's early not-admitted read cannot lose a later partial POST on reload", async (ctx) => {
+  const s = await scene(ctx);
+  const post = Promise.withResolvers<Response>();
+  s.model.post = () => post.promise;
+  s.model.read = missing;
+  await review();
+  await press("Delete chat");
+  await expect.poll(() => s.posts.length).toBe(1);
+  const id = s.posts[0]!.operationId;
+  const peer = await s.tab();
+  await expect.poll(() => peer.ui.stores.deletions.getState().operations.length).toBe(0);
+  expect(s.reads).toEqual([id]);
+  peer.dispose();
+  post.resolve(receipt(id, "partial"));
+  await expect
+    .poll(() => s.ui.stores.deletions.getState().operations[0]?.receipt?.status)
+    .toBe("partial");
+  s.dispose();
+  s.model.read = () => new Response(null, { status: 503 });
+  const restored = await s.tab();
+  expect(
+    restored.ui.stores.deletions.getState().operations[0]?.receipt?.status,
+    "unfinished admission survives the earlier peer read",
+  ).toBe("partial");
+  await details();
+  await expect.poll(() => !!byText("Retry removal")).toBe(true);
+  expect(s.posts).toHaveLength(1);
+});
+
+test("a restored retained owner closed elsewhere settles an absent request without a POST", async (ctx) => {
+  const s = await scene(ctx);
+  s.model.list = () =>
+    Response.json({
+      sessions: s.model.rows,
+      retainedConversations: [{ id: target, created_at: Date.UTC(2026, 6, 12), generation: 3 }],
+    });
+  await s.ui.stores.sessions.getState().refresh();
+  const key = "dialogue:" + target;
+  await review(key);
+  await press("Delete chat");
+  await waitForChecking();
+  s.socket.deliver({ type: "chat_retired", historyOwnerIds: [target], generation: 4 });
+  await expect.poll(() => s.ui.stores.deletions.known(key)).toBe(true);
+  s.dispose();
+  s.model.read = () => new Response(null, { status: 503 });
+  const restored = await s.tab();
+  const { deletions } = restored.ui.stores;
+  await expect.poll(() => deletions.getState().operations[0]?.asking).toBe(false);
+  s.model.read = missing;
+  await details();
+  await press("Retry removal");
+  await expect.poll(() => s.reads.length).toBe(2);
+  await expect.poll(() => deletions.getState().operations[0]?.asking !== true).toBe(true);
+  expect(
+    deletions.getState().operations,
+    "the absent owner request has no cleanup to retry",
+  ).toEqual([]);
+  expect(deletions.known(key)).toBe(true);
+  expect(s.posts).toHaveLength(1);
+  restored.dispose();
+  const again = await s.tab();
+  expect(again.ui.stores.deletions.getState().operations).toEqual([]);
+  expect(again.ui.stores.deletions.blocked(key)).toBe(true);
+  expect(s.reads).toEqual([s.posts[0]!.operationId, s.posts[0]!.operationId]);
+});
+
+test("Check again replaces a discarded history once on the same socket", async (ctx) => {
+  const s = await scene(ctx);
+  const { chat, deletions } = s.ui.stores;
+  const resumes = () => s.socket.frames("session_resume").filter((m) => m.sessionId === target);
+  chat.getState().setActiveSession(target);
+  await expect.poll(() => resumes().length).toBe(1);
+  const held = Promise.withResolvers<Response>();
+  s.model.list = () => held.promise;
+  const check = deletions.validate([target]);
+  const history = (content: string) =>
+    s.socket.deliver({
+      type: "session_history",
+      sessionId: target,
+      messages: [{ role: "user", content, toolCalls: [] }],
+    });
+  history(marker);
+  s.socket.deliver({ type: "status", sessionId: target, status: "idle" });
+  held.resolve(Response.json({ sessions: [] }));
+  await check;
+  expect(deletions.getState().validating.has(target)).toBe(true);
+  expect(resumes()).toHaveLength(1);
+  s.model.list = null;
+  await press("Check again");
+  await expect.poll(() => deletions.getState().validating.has(target)).toBe(false);
+  expect(resumes(), "a discarded transcript needs one replacement read").toHaveLength(2);
+  expect(JSON.stringify(chat.getState().buffers[target] ?? {})).not.toContain(marker);
+  history("Penelope checks the sails");
+  s.socket.deliver({ type: "status", sessionId: target, status: "idle" });
+  await expect.poll(() => document.body.textContent).toContain("Penelope checks the sails");
+  await deletions.validate([target]);
+  expect(resumes()).toHaveLength(2);
+  expect(s.socket.frames("chat_message")).toHaveLength(0);
+});
+
+test("late replies cannot reopen a removal completed by another tab", async (ctx) => {
+  const s = await scene(ctx);
+  const post = Promise.withResolvers<Response>();
+  s.model.post = () => post.promise;
+  await review();
+  await press("Delete chat");
+  await expect.poll(() => s.posts.length).toBe(1);
+  const id = s.posts[0]!.operationId;
+  s.model.read = () => receipt(id, "removed");
+  const peer = await s.tab();
+  await expect
+    .poll(() => peer.ui.stores.deletions.getState().operations[0]?.receipt?.status)
+    .toBe("removed");
+  peer.dispose();
+  post.resolve(receipt(id, "partial"));
+  await expect
+    .poll(() => s.ui.stores.deletions.getState().operations[0]?.asking !== true)
+    .toBe(true);
+  s.dispose();
+  s.model.read = () => new Response(null, { status: 503 });
+  const again = await s.tab();
+  expect(
+    again.ui.stores.deletions.getState().operations,
+    "a stale partial POST does not reopen a peer's finished removal",
+  ).toEqual([]);
+  expect(again.ui.stores.deletions.blocked(target)).toBe(true);
+  expect(s.posts).toHaveLength(1);
+});
+
+test("an older not-admitted read cannot forget a peer's newly stored receipt", async (ctx) => {
+  const s = await scene(ctx);
+  const post = Promise.withResolvers<Response>();
+  const check = Promise.withResolvers<Response>();
+  s.model.post = () => post.promise;
+  s.model.read = () => check.promise;
+  await review();
+  await press("Delete chat");
+  await expect.poll(() => s.posts.length).toBe(1);
+  const id = s.posts[0]!.operationId;
+  const peer = await s.tab();
+  await expect.poll(() => s.reads.length).toBe(1);
+  post.resolve(receipt(id, "partial"));
+  await expect
+    .poll(() => s.ui.stores.deletions.getState().operations[0]?.receipt?.status)
+    .toBe("partial");
+  check.resolve(missing());
+  await expect
+    .poll(() => peer.ui.stores.deletions.getState().operations[0]?.asking !== true)
+    .toBe(true);
+  expect(
+    peer.ui.stores.deletions.getState().operations[0]?.receipt?.status,
+    "the late peer read keeps the newer receipt",
+  ).toBe("partial");
+  peer.dispose();
+  s.dispose();
+  s.model.read = () => new Response(null, { status: 503 });
+  const again = await s.tab();
+  expect(again.ui.stores.deletions.getState().operations[0]?.receipt?.status).toBe("partial");
+  expect(s.posts).toHaveLength(1);
+});
+
+test("a live view recovers the saved composer focus after validation ends", async (ctx) => {
+  const s = await scene(ctx);
+  const { chat, drafts, deletions } = s.ui.stores;
+  chat.getState().setActiveSession(target);
+  s.socket.deliver({
+    type: "session_history",
+    sessionId: target,
+    messages: [{ role: "user", content: marker, toolCalls: [] }],
+  });
+  const draftId = drafts.getState().idFor(target);
+  drafts.getState().edit(draftId, target, { text: marker });
+  await frame();
+  const field = find("textarea[data-composer]") as HTMLTextAreaElement;
+  const gate = Promise.withResolvers<Response>();
+  s.model.list = () => gate.promise;
+  const check = deletions.validate([target]);
+  await expect.poll(() => field.closest("[inert]") !== null).toBe(true);
+  s.ui.localWork!.restore.setState({
+    selection: { draftId, start: 2, end: 6 },
+    focusId: "composer",
+  });
+  await frame();
+  expect(document.activeElement).not.toBe(field);
+  gate.resolve(Response.json({ sessions: s.model.rows }));
+  await check;
+  await frame();
+  expect(document.activeElement === field, "an inert field cannot consume the saved focus").toBe(
+    true,
+  );
+  expect([field.selectionStart, field.selectionEnd]).toEqual([2, 6]);
+});
+
+test("validating an already restored composer does not steal focus or undo later navigation", async (ctx) => {
+  const s = await scene(ctx);
+  const { chat, drafts, deletions } = s.ui.stores;
+  chat.getState().setActiveSession(target);
+  s.socket.deliver({
+    type: "session_history",
+    sessionId: target,
+    messages: [{ role: "user", content: marker, toolCalls: [] }],
+  });
+  const draftId = drafts.getState().idFor(target);
+  drafts.getState().edit(draftId, target, { text: marker });
+  await frame();
+  const field = find("textarea[data-composer]") as HTMLTextAreaElement;
+  field.focus();
+  field.setSelectionRange(2, 6);
+  for (const move of [false, true]) {
+    expect(document.activeElement === field).toBe(true);
+    const gate = Promise.withResolvers<Response>();
+    s.model.list = () => gate.promise;
+    const check = deletions.validate([target]);
+    await expect.poll(() => document.activeElement !== field).toBe(true);
+    const other = find('[data-session="pylos"] button')!;
+    if (move) other.focus();
+    gate.resolve(Response.json({ sessions: s.model.rows }));
+    await check;
+    await frame();
+    expect(
+      document.activeElement === (move ? other : field),
+      "the live validation respects the last focus choice",
+    ).toBe(true);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([2, 6]);
+  }
+});

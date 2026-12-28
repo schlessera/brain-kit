@@ -510,6 +510,35 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
 
   // ---------------------------------------------------------------- inputs
 
+  /** Under the admission lock, remove expired or signed-out records without
+   * ever adopting another login's payload. Only a live hello can sign out
+   * an unexpired answer. A remembered offline principal is not evidence. */
+  async function loadQueue(store: AnswerStorage, admitting = false) {
+    const readIn = epoch;
+    const rows = await store.load();
+    if (!options.deletions) return rows;
+    const held: unknown[] = [];
+    for (const raw of rows) {
+      if (disposed || epoch !== readIn) break;
+      const item = parseQueuedAnswer(raw);
+      const login = transport.ready() ? transport.principalKey() : null;
+      if (
+        item &&
+        ((login && item.principalKey !== login) ||
+          ((admitting || item.principalKey !== principal) &&
+            now() - item.submittedAt >= MAX_REPLAY_AGE_MS))
+      ) {
+        await store.remove(item.submissionId);
+        deferred.delete(item.submissionId);
+        continue;
+      }
+      // Queue A is per principal. A valid row for another offline login
+      // occupies only that login's budget. Unreadable records still count.
+      if (!admitting || !item || item.principalKey === (login ?? principal)) held.push(raw);
+    }
+    return held;
+  }
+
   /**
    * Admit one explicitly submitted answer. Resolves `admitted` once it is
    * stored and on its way, `refused` when it was not (Full, Not saved, or a
@@ -573,14 +602,14 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     // against what the device actually holds, so two Submits at once (here
     // or in another tab) cannot both take the last place.
     const outcome = await exclusive(async () => {
-      // Every stored record counts, valid or not: a budget is about what the
-      // device holds, and an unreadable record is still held until removed.
       let held: unknown[];
       try {
-        held = await store.load();
+        held = await loadQueue(store, true);
       } catch {
         return "notSaved" as const;
       }
+      if (disposed || epoch !== admittedIn || (transport.principalKey() ?? principal) !== key)
+        return "changed" as const;
       if (held.length >= MAX_QUEUED_ANSWERS) return "count" as const;
       item = {
         v: 1,
@@ -603,10 +632,14 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       return "saved" as const;
     });
     saving.delete(requestId);
+    if (outcome === "changed") return "ignored";
     if (outcome === "notSaved") return view("notSaved");
     if (outcome === "count" || outcome === "bytes") return view("full", outcome);
     const saved = item!;
-    if (saved.sessionId && options.deletions?.known(saved.sessionId)) {
+    if (
+      (saved.sessionId && options.deletions?.known(saved.sessionId)) ||
+      (principal && principal !== key)
+    ) {
       await exclusive(() => store.remove(saved.submissionId)).catch(() => {});
       return "ignored";
     }
@@ -816,6 +849,11 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       if (principal !== key) {
         for (const [id, item] of deferred) if (item.principalKey !== key) deferred.delete(id);
         principal = key;
+        const store = storage;
+        if (store && options.deletions && loaded)
+          void exclusive(() => loadQueue(store)).catch(() => {
+            restoreFailed = true;
+          });
         void storage?.setPrincipalKey(key).catch(() => {});
       }
     }
@@ -942,7 +980,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         // that principal, including with an empty first-visit value.
         principal ??= storedPrincipal;
       }
-      raws = await exclusive(() => store.load());
+      raws = await exclusive(() => loadQueue(store));
     } catch {
       // Unreadable for now. Nothing is restored, a Submit still tries the
       // store itself (and says Not saved if it fails), and the next
@@ -962,8 +1000,8 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         if (typeof id === "string") void storage.remove(id).catch(() => {});
         continue;
       }
+      if (options.deletions && item.principalKey !== principal) continue;
       if (options.deletions && item.sessionId) {
-        if (item.principalKey !== principal) continue;
         if (options.deletions.known(item.sessionId)) {
           void store.remove(item.submissionId).catch(() => {});
           continue;

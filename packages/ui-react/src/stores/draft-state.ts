@@ -615,10 +615,14 @@ export const hasContent = (
   Boolean(d && (d.text.length > 0 || d.attachments.length > 0 || (d.files?.length ?? 0) > 0));
 
 /** Every binding that can give a draft content from a particular chat. */
-export function draftSessionIds(d: ComposerDraft): string[] {
-  return [d.sessionId, d.host?.sessionId, d.bind?.sessionId, d.deviceConflict?.sessionId].filter(
-    (id): id is string => !!id,
-  );
+export function draftSessionIds(d: ComposerDraft | LocalDraft): string[] {
+  return [
+    d.sessionId,
+    d.host?.sessionId,
+    d.bind?.sessionId,
+    d.deviceConflict?.sessionId,
+    "conflict" in d ? d.conflict?.other.sessionId : null,
+  ].filter((id): id is string => !!id);
 }
 
 /** The draft's content is the revision the host acknowledged. */
@@ -749,6 +753,8 @@ export function createDraftStore(
     revoke?: (url: string) => void;
   } = {},
 ) {
+  const blocked = (d: ComposerDraft | LocalDraft) =>
+    !!options.blocked && draftSessionIds(d).some(options.blocked);
   const now = options.now ?? Date.now;
   const revoke =
     options.revoke ??
@@ -838,7 +844,7 @@ export function createDraftStore(
 
     /** Store a draft; `change` changes the links in the same step. */
     function put(draft: ComposerDraft, change?: (l: DraftLinks) => Partial<DraftLinks>) {
-      if (options.blocked?.(draft.sessionId)) return;
+      if (blocked(draft)) return;
       let patch: Partial<DraftLinks> = {};
       if (draft.sessionId !== null) {
         // A draft that belongs to a session is no session's branch view: a
@@ -1229,7 +1235,7 @@ export function createDraftStore(
 
       restoreLocal(kept) {
         for (const k of kept) {
-          if (options.blocked?.(k.sessionId)) continue;
+          if (blocked(k)) continue;
           const state = get();
           if (
             state.drafts[k.draftId] ||
@@ -1309,6 +1315,8 @@ export function createDraftStore(
         // another branch. Its direct content is a separate incoming version.
         const liveId = state.drafts[sourceId] ? sourceId : followed;
         const live = state.drafts[liveId] ?? blank(sourceId, sessionId, now());
+        if (options.blocked?.(sessionId) || blocked(live)) return;
+        if (other && blocked(other)) other = null;
         const viewSession = live.sessionId ?? sessionId;
         const viewed =
           viewSession !== null &&
@@ -1377,6 +1385,7 @@ export function createDraftStore(
         });
       },
       adoptDeviceRecord(kept) {
+        if (blocked(kept)) return;
         const current = get().drafts[kept.draftId];
         if (current) release(current.attachments, []);
         const edit = 1;
@@ -2164,7 +2173,7 @@ export function createDraftStore(
 
       resolve(draftId, choice) {
         const d = get().drafts[draftId];
-        if (!d?.conflict) return;
+        if (!d?.conflict || blocked(d)) return;
         const { other, sameId } = d.conflict;
         const otherHost = hostCopy(other, -1);
         const orphan = (draftId: string, revision: number) =>

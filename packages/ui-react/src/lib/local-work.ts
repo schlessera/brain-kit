@@ -4,6 +4,7 @@ import type { AttachmentFile, SharedFileMeta } from "@schlessera/brain-ui-sdk/pr
 import { attachmentFileSchema } from "@schlessera/brain-ui-sdk/schemas";
 import type { BrainStores } from "../stores/create-stores.js";
 import {
+  draftSessionIds,
   hasContent,
   holdsSnapshots,
   type ComposerDraft,
@@ -411,15 +412,40 @@ async function lockWork(name: string, work: () => Promise<void>): Promise<void> 
 export function createLocalWork(options: LocalWorkOptions): LocalWork {
   const { stores, partitions, scope } = options;
   const closed = (key: string | null | undefined) => !!key && stores.deletions.known(key);
-  const retiredDraft = (d: LocalDraft) =>
-    closed(d.sessionId) ||
-    closed(d.host?.sessionId) ||
-    closed(d.bind?.sessionId) ||
-    closed(d.deviceConflict?.sessionId);
-  const boundKeys = (d: LocalDraft) =>
-    [d.sessionId, d.host?.sessionId, d.bind?.sessionId, d.deviceConflict?.sessionId].filter(
-      (id): id is string => !!id,
+  const retiredDraft = (d: LocalDraft | ComposerDraft) => draftSessionIds(d).some(closed);
+  const unavailable = (key: string) =>
+    stores.deletions.hidden(key) || stores.deletions.getState().validating.has(key);
+  // A context combines the selected view and independent work in other
+  // views. An empty draft id keeps the latter without reopening a selection.
+  function filterContext(ctx: WorkContext, exclude: (key: string) => boolean): WorkContext {
+    const clear = ctx.sessionId && exclude(ctx.sessionId);
+    const uploading = ctx.uploading?.filter((u) => !u.sessionId || !exclude(u.sessionId));
+    const stagedTracks = ctx.stagedTracks?.filter(
+      (t) => !t.key.startsWith("session:") || !exclude(t.key.slice(8)),
     );
+    if (
+      !clear &&
+      uploading?.length === ctx.uploading?.length &&
+      stagedTracks?.length === ctx.stagedTracks?.length
+    )
+      return ctx;
+    return {
+      ...(clear
+        ? {
+            sessionId: null,
+            draftId: "",
+            selectionStart: null,
+            selectionEnd: null,
+            focusId: null,
+            scroll: null,
+            reviewText: "",
+            tracks: [],
+          }
+        : ctx),
+      uploading,
+      stagedTracks,
+    };
+  }
   // Keep only identifiers while ownership is uncertain. A late successful
   // check must read the device's current record, never replay the old view.
   const deferredDrafts = new Map<string, string[]>();
@@ -450,19 +476,8 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
           } else if (key === sharedContextKey || key.startsWith(`${scope}/context/`)) {
             const ctx = parseContext(value);
             if (!ctx) continue;
-            if (closed(ctx.sessionId)) changes.push({ delete: key });
-            else if (
-              ctx.uploading?.some((u) => closed(u.sessionId)) ||
-              ctx.stagedTracks?.some((t) => t.key === "session:" + sessionId)
-            )
-              changes.push({
-                put: key,
-                value: {
-                  ...ctx,
-                  uploading: ctx.uploading?.filter((u) => !closed(u.sessionId)),
-                  stagedTracks: ctx.stagedTracks?.filter((t) => t.key !== "session:" + sessionId),
-                },
-              });
+            const filtered = filterContext(ctx, closed);
+            if (filtered !== ctx) changes.push({ put: key, value: { v: 1, ...filtered } });
           }
         }
         return { changes, result: undefined };
@@ -600,7 +615,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     const uploading = options.uploading?.();
     if (uploading?.length) ctx.uploading = uploading;
     for (const probe of probes) Object.assign(ctx, probe());
-    return ctx;
+    return filterContext(ctx, closed);
   }
 
   /** One write of everything that changed since the last commit. */
@@ -636,7 +651,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
         throw new PartitionRefusedError(accountPartition(writingAccount));
     };
     const drafts = { ...stores.drafts.getState().drafts };
-    if (acceptance && closed(acceptance.draft.sessionId))
+    if (acceptance && retiredDraft(acceptance.draft))
       throw new PartitionRefusedError(accountPartition(writingAccount));
     if (acceptance) drafts[acceptance.draft.draftId] = acceptance.draft;
     const changes: PartitionWrite[] = acceptance
@@ -655,13 +670,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     const next = new Map<string, ComposerDraft | null>();
     const nextCommitted = new Map<string, string>();
     for (const d of Object.values(drafts)) {
-      if (
-        closed(d.sessionId) ||
-        closed(d.host?.sessionId) ||
-        closed(d.bind?.sessionId) ||
-        closed(d.deviceConflict?.sessionId)
-      )
-        continue;
+      if (retiredDraft(d)) continue;
       // An emptied draft the host still holds is kept too: its deletion is still owed.
       // So is one whose first save got no answer: the host may hold it (#1214).
       if (!hasContent(d) && d.host === null && !d.deviceConflict && !d.uncertain) continue;
@@ -943,6 +952,10 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       throw error;
     }
     checkGeneration();
+    // Retirement queues a purge under this same lock. Do not publish a
+    // branch or its retained original in the interval before that purge.
+    if (acceptance && retiredDraft(acceptance.draft))
+      throw new PartitionRefusedError(accountPartition(writingAccount));
     committedRevision = writingRevision;
     const previousCommitted = committed;
     const previousVersions = versions;
@@ -976,7 +989,9 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     }
     // Protect every pending source before applying any fork. Another fork's
     // notice must not restore over content that a later fork still needs.
-    for (const fork of forks)
+    for (const fork of forks) {
+      const source = drafts[fork.source];
+      if (closed(fork.sessionId) || (source && retiredDraft(source))) continue;
       stores.drafts
         .getState()
         .keepDeviceBranch(
@@ -986,10 +1001,12 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
           fork.sessionId,
           protectedOwners.has(fork.other?.draftId ?? ""),
         );
+    }
     for (const [id, saved] of kept) {
       const d = parseDraft(saved);
       if (
         !d ||
+        retiredDraft(d) ||
         (!d.text && !d.attachments.length && !(d.host && !d.host.clean) && !d.deviceConflict)
       )
         continue;
@@ -1051,7 +1068,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     if (!ctx) ctx = parseContext(records.find((r) => r.key === sharedContextKey)?.value);
     await stores.deletions.validate(
       [
-        ...kept.flatMap(boundKeys),
+        ...kept.flatMap(draftSessionIds),
         ...(ctx?.sessionId ? [ctx.sessionId] : []),
         ...(ctx?.uploading ?? []).flatMap((u) => (u.sessionId ? [u.sessionId] : [])),
         ...(ctx?.stagedTracks ?? []).flatMap((t) =>
@@ -1062,24 +1079,14 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     );
     if (disposed || held() !== key || binding !== generation) return false;
     const pending = stores.deletions.getState().validating;
-    for (const d of kept) for (const id of boundKeys(d)) if (closed(id)) retire(id);
-    if (ctx && (closed(ctx.sessionId) || (ctx.sessionId && pending.has(ctx.sessionId)))) ctx = null;
-    if (ctx) {
-      ctx.uploading = ctx.uploading?.filter(
-        (u) => !u.sessionId || (!closed(u.sessionId) && !pending.has(u.sessionId)),
-      );
-      ctx.stagedTracks = ctx.stagedTracks?.filter(
-        (t) =>
-          !t.key.startsWith("session:") ||
-          (!closed(t.key.slice(8)) && !pending.has(t.key.slice(8))),
-      );
-    }
+    for (const d of kept) for (const id of draftSessionIds(d)) if (closed(id)) retire(id);
+    if (ctx) ctx = filterContext(ctx, unavailable);
     const canRestoreView = warm || !Object.values(stores.drafts.getState().drafts).some(hasContent);
     // Shared navigation is only a fallback. A cold tab resumes its own
     // committed view unless the reader already navigated or started typing.
     let restoredSession = false;
     if (
-      ctx &&
+      ctx?.draftId &&
       (warm ||
         (ownContext && stores.chat.getState().activeSessionId === initialSession && canRestoreView))
     ) {
@@ -1087,7 +1094,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       stores.chat.getState().setActiveSession(ctx.sessionId);
     }
     for (const d of kept) {
-      const keys = boundKeys(d);
+      const keys = draftSessionIds(d);
       if (!retiredDraft(d) && keys.some((id) => pending.has(id)))
         deferredDrafts.set(d.draftId, keys);
     }
@@ -1117,7 +1124,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       }
     if (ctx) {
       const activeSession = stores.chat.getState().activeSessionId;
-      if (ctx.sessionId === activeSession && canRestoreView) {
+      if (ctx.draftId && ctx.sessionId === activeSession && canRestoreView) {
         // A new chat's own draft goes back into the new-chat view.
         // Not over a new chat the reader has already started typing in.
         if (
@@ -1248,7 +1255,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
           )
             return;
           const d = parseDraft(raw);
-          const currentKeys = d ? boundKeys(d) : [];
+          const currentKeys = d ? draftSessionIds(d) : [];
           if (
             !d ||
             d.draftId !== id ||
@@ -1346,7 +1353,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
         if (signal?.aborted) return;
         const unchanged = sameEditableSnapshot(stores.drafts.getState().drafts[draftId], before);
         const saved = unchanged ? parseDraft(raw) : null;
-        if (saved && retiredDraft(saved)) return;
+        if (saved && draftSessionIds(saved).some(unavailable)) return;
         if (saved) {
           written.set(draftId, null);
           committed.set(draftId, serializedDraft(raw)!);
@@ -1435,7 +1442,12 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
             deviceOnly: true,
           };
           await flush({ id, draft, textHash });
-          if (locked || acceptanceGeneration !== generation)
+          if (
+            locked ||
+            acceptanceGeneration !== generation ||
+            retiredDraft(draft) ||
+            closed(target.current().sessionId)
+          )
             throw new PartitionRefusedError(accountPartition(account));
           activation = { ...target.current() };
           pendingAcceptances.set(id, activation);

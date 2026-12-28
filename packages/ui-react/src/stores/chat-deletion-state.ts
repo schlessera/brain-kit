@@ -132,10 +132,14 @@ export function createChatDeletions(env: StoreEnvironment) {
   const scope = (principal: string) => prefix + encodeURIComponent(principal) + ":";
   const keyOf = (principal: string, operation: string) => scope(principal) + operation;
   const current = (op: string) => state.getState().operations.find((d) => d.operationId === op);
+  // The lifetime fence survives dismissal. Its second value prevents
+  // an older response in a peer tab from recreating a finished handle.
+  // Neither value authorizes a POST or renders a success receipt.
+  const fenced = (value: string | null | undefined) => value === "1" || value === "removed";
   const known = (key: string) => {
     if (retired.has(key)) return true;
     try {
-      return storage()?.getItem(fence + key) === "1";
+      return fenced(storage()?.getItem(fence + key));
     } catch {
       return false;
     }
@@ -154,7 +158,7 @@ export function createChatDeletions(env: StoreEnvironment) {
             /* An unreadable handle must not hide another retirement. */
           }
         }
-        if (key?.startsWith(fence) && store.getItem(key) === "1")
+        if (key?.startsWith(fence) && fenced(store.getItem(key)))
           retired.add(key.slice(fence.length));
       }
   } catch {
@@ -190,24 +194,46 @@ export function createChatDeletions(env: StoreEnvironment) {
         return source && hidden(source) ? { ...s, handoffFrom: undefined } : s;
       });
   }
+  function peerReceipt(principal: string, op: DeletionOperation) {
+    try {
+      const raw = storage()?.getItem(keyOf(principal, op.operationId));
+      if (!raw) return;
+      const stored = record.parse(JSON.parse(raw));
+      if (
+        stored.operationId === op.operationId &&
+        stored.receipt?.operationId === op.operationId &&
+        targetKey(stored.target) === targetKey(op.target)
+      )
+        return stored;
+    } catch {
+      /* Missing or unreadable records prove nothing. */
+    }
+    return undefined;
+  }
   function write(principal: string, op: DeletionOperation, create = false) {
     try {
       const key = keyOf(principal, op.operationId);
       const store = storage();
       if (!store) return false;
-      if (op.receipt?.status === "removed") store.removeItem(key);
-      // A late read in another tab must not recreate a dismissed handle.
-      else if (create || store.getItem(key) !== null)
-        store.setItem(key, JSON.stringify(record.parse(op)));
+      const marker = fence + targetKey(op.target);
+      if (op.receipt?.status === "removed") {
+        store.removeItem(key);
+        store.setItem(marker, "removed");
+      } else if (store.getItem(key) !== null || (create && store.getItem(marker) !== "removed")) {
+        // A metadata-only update, including a failed lookup, cannot
+        // overwrite a receipt committed by another tab while it waited.
+        if (op.receipt || !peerReceipt(principal, op))
+          store.setItem(key, JSON.stringify(record.parse(op)));
+      }
       return true;
     } catch {
       return false;
     }
   }
-  function change(op: DeletionOperation) {
+  function change(op: DeletionOperation, create = false) {
     const { principal, operations } = state.getState();
     if (!principal) return;
-    write(principal, op);
+    write(principal, op, create);
     state.setState({
       operations: operations.map((old) => (old.operationId === op.operationId ? op : old)),
     });
@@ -225,7 +251,8 @@ export function createChatDeletions(env: StoreEnvironment) {
     if (confirmed) {
       retired.add(key);
       try {
-        storage()?.setItem(fence + key, "1");
+        const store = storage();
+        if (store && store.getItem(fence + key) !== "removed") store.setItem(fence + key, "1");
       } catch {
         /* keep this lifetime fenced */
       }
@@ -390,12 +417,17 @@ export function createChatDeletions(env: StoreEnvironment) {
         close(key, true, true);
         if (parsed.data.status === "removed" && state.getState().closedKey === key)
           state.setState({ closedView: "removed" });
-        change({
-          ...latest,
-          asking: false,
-          closed: latest.closed ?? Date.now(),
-          receipt: parsed.data,
-        });
+        // A peer may have observed not_admitted before this first POST
+        // reached the host. Its later admission must survive a reload.
+        change(
+          {
+            ...latest,
+            asking: false,
+            closed: latest.closed ?? Date.now(),
+            receipt: parsed.data,
+          },
+          action === "submit",
+        );
         return "settled";
       }
       if (
@@ -404,8 +436,24 @@ export function createChatDeletions(env: StoreEnvironment) {
         body?.error === "CHAT_DELETION_NOT_ADMITTED" &&
         body.reason === "not_admitted"
       ) {
+        // An older read can race a peer's admission in either direction.
+        // Never remove a receipt the other tab has already recorded.
+        const stored = peerReceipt(principal, latest);
+        if (stored && !latest.receipt) {
+          change({
+            ...latest,
+            closed: stored.closed,
+            receipt: stored.receipt,
+            asking: false,
+          });
+          return "settled";
+        }
         if (known(key)) close(key, true, false);
-        else if (!latest.closed) forget(latest, true);
+        // A retained owner has no session history endpoint to verify an
+        // absent operation. End just this request. A peer's retirement
+        // fence remains in force and never authorizes a new deletion.
+        if ("historyOwnerId" in target && !verified.has(operationId)) forget(latest, !known(key));
+        else if (!known(key) && !latest.closed) forget(latest, true);
         return "settled";
       }
       if (!reading) {
@@ -428,7 +476,7 @@ export function createChatDeletions(env: StoreEnvironment) {
     } finally {
       inFlight.delete(operationId);
       if (active() && current(operationId)?.asking)
-        change({ ...current(operationId)!, asking: false });
+        change({ ...current(operationId)!, asking: false }, action === "submit");
     }
     if (!active()) return "signed-out";
     if (action === "submit") {
@@ -454,7 +502,7 @@ export function createChatDeletions(env: StoreEnvironment) {
     };
     if (
       state.getState().principal !== principal ||
-      blocked(session.id) ||
+      hidden(session.id) ||
       state.getState().operations.some((o) => targetKey(o.target) === session.id) ||
       !write(principal, op, true)
     )
@@ -683,7 +731,9 @@ export function createChatDeletions(env: StoreEnvironment) {
         const own = epoch;
         await ask(op, "check");
         const checked = current(op.operationId);
-        if (own !== epoch || !checked || !verified.has(op.operationId)) return "offline";
+        if (own !== epoch) return "offline";
+        if (!checked) return "settled";
+        if (!verified.has(op.operationId)) return "offline";
         if (checked.receipt?.status === "removed") return "settled";
         return ask(checked, "retry");
       }
@@ -695,7 +745,7 @@ export function createChatDeletions(env: StoreEnvironment) {
     attach(callbacks: Hooks) {
       hooks = callbacks;
       const onStorage = (event: StorageEvent) => {
-        if (event.newValue === "1" && event.key?.startsWith(fence)) {
+        if (fenced(event.newValue) && event.key?.startsWith(fence)) {
           const key = event.key.slice(fence.length);
           if (!retired.has(key)) close(key, true, false);
         }
@@ -708,21 +758,24 @@ export function createChatDeletions(env: StoreEnvironment) {
         if (typeof window !== "undefined") window.removeEventListener("storage", onStorage);
       };
     },
-    defer(key: string, work: () => void) {
+    defer(key: string, work: () => void, discard?: () => void) {
       if (!state.getState().validating.has(key)) return false;
       const call = checks.get(key);
       const own = epoch;
-      if (call)
-        void call.then((live) => {
-          if (
-            live &&
-            own === epoch &&
-            hooks &&
-            !blocked(key) &&
-            !state.getState().validating.has(key)
-          )
-            work();
-        });
+      if (!call) {
+        discard?.();
+        return true;
+      }
+      // A replacement check can finish before the first read even
+      // returns. Release its discarded restoration request immediately.
+      const signal = listings.signal;
+      if (discard) signal.addEventListener("abort", discard, { once: true });
+      void call.then((live) => {
+        if (discard) signal.removeEventListener("abort", discard);
+        if (signal.aborted || own !== epoch || !hooks || blocked(key)) return;
+        if (live && !state.getState().validating.has(key)) work();
+        else discard?.();
+      });
       return true;
     },
     recheck() {
