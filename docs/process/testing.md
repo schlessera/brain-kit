@@ -67,9 +67,12 @@ inspecting CI on a PR live in the `work-issue` skill's
   isolated: a network interface besides loopback, or a visible managed Claude
   settings directory, either of which could send a fixture turn to a real model
   (`claudeLaunchRefusal`, `scripts/claude-launch.ts`). It covers a direct spawn,
-  the Agent SDK and a worker launch; `--version` alone is allowed. Run a probe
-  with `captureOffline` (`tests/helpers/provider-history.ts`), or a whole test
-  file with `offlineClaudeSuite` (`tests/helpers/offline-claude-suite.ts`).
+  the Agent SDK, a worker launch, and either of these behind a wrapper such as
+  `env` or `timeout` or in a shell's `-c` string, by path or by name. It does not
+  see a Bun Shell command, or a script file or other program that starts the CLI
+  itself. `--version` alone is allowed. Run a probe with `captureOffline`
+  (`tests/helpers/provider-history.ts`), or a whole test file with
+  `offlineClaudeSuite` (`tests/helpers/offline-claude-suite.ts`).
 - The shared preload disables fixture Git auto-maintenance with command-scope
   `maintenance.auto=false` and `gc.auto=0`. Guarded spawns carry those settings
   even when callers replace the environment, preserving their other Git

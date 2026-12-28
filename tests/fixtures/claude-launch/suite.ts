@@ -5,7 +5,7 @@ import { launch } from "./launch";
 
 const { test } = offlineClaudeSuite(import.meta.path);
 
-for (const how of ["spawn", "sdk"] as const)
+for (const how of ["spawn", "shell", "sdk"] as const)
   test(`a turn started by ${how}`, async () => {
     expect(await launch(how)).toBeGreaterThan(0);
   });

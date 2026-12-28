@@ -56,6 +56,42 @@ describe("what counts as a launch of the CLI", () => {
     );
   });
 
+  test("the same behind any wrapper or in a shell's command string, by path or by name", () => {
+    const { root, native, stub } = programs();
+    const PATH = `${root}:/usr/bin:/bin`;
+    const found = (cmd: string[], label: string, env: Record<string, string> = { PATH }) =>
+      expect(starts(cmd, env), label).toBe(native);
+    found(["env", "claude", "-p", "hi"], "ENV");
+    found(["env", "-u", "HOME", "AGENT=odysseus", "claude", "-p", "hi"], "ENV_WITH_OPTIONS");
+    found(["env", `PATH=${root}`, "claude", "-p", "hi"], "ENV_THAT_SETS_THE_PATH", { PATH: stub });
+    found(["timeout", "10", "claude", "-p", "hi"], "TIMEOUT");
+    found(["/usr/bin/nice", "-n", "5", "timeout", "-k", "1", "10", "claude", "-p"], "NESTED");
+    found(["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "claude", "-p"], "BWRAP_BY_NAME");
+    found(["bwrap", "--setenv", "PATH", root, "claude"], "BWRAP_THAT_SETS_THE_PATH", {});
+    found(["env", "sh", "-c", "claude -p hi"], "WRAPPED_SHELL");
+    for (const [label, script] of Object.entries({
+      BY_NAME: "claude -p hi",
+      BY_PATH: `${native} -p hi`,
+      QUOTED_PATH: `"${native}" -p 'hi; there'`,
+      LATER: "cd /srv && true; claude -p hi | tail -1",
+      AFTER_ASSIGNMENTS: "AGENT='of ithaca' MODE=1 claude -p hi",
+      PATH_ASSIGNED: `PATH=${root} claude -p hi`,
+      EXEC: "exec claude -p hi 2>/dev/null",
+      CONDITION: "if ! claude -p hi; then exit 1; fi",
+      SUBSTITUTED: 'answer="$(claude -p hi)"',
+      WRAPPED: "timeout 10 claude -p hi",
+      NESTED_SHELL: "bash -c 'claude -p hi'",
+    }))
+      found(["sh", "-c", script], `SHELL_${label}`);
+    found(["bash", "-o", "pipefail", "-lc", "claude -p hi"], "SHELL_OPTIONS");
+    found(["sh", "-c", 'exec "$@"', "sh", "claude", "-p", "hi"], "SHELL_ARGUMENTS");
+    found(["sh", "-c", '"$CLI" -p hi'], "SHELL_VARIABLE", { PATH, CLI: native });
+    expect(
+      starts([process.execPath, "entry.ts"], { PATH, ...worker(["sh", "-c", "claude -p hi"]) }),
+      "WORKER_SHELL",
+    ).toBe(native);
+  });
+
   test("not a stand-in script, --version, a mention, or a sandbox that isolates it", () => {
     const { root, native, script, stub } = programs();
     const none = (cmd: string[], label: string, env: Record<string, string> = {}) =>
@@ -69,6 +105,22 @@ describe("what counts as a launch of the CLI", () => {
     none(["bwrap", "--bind", "/", "/", process.execPath, "probe.ts", native], "THE_SAME_IN_BWRAP");
     none([...offlineClaudeSandbox(scratch()), native, "auth", "status"], "THE_OFFLINE_SANDBOX");
     none([process.execPath, "entry.ts"], "ANOTHER_WORKER", worker(["/bin/true"]));
+
+    const onPath = { PATH: `${root}:/usr/bin:/bin` };
+    none(["env", "claude", "-p"], "WRAPPED_STAND_IN", { PATH: `${stub}:${root}` });
+    none(["timeout", "10", "claude", "--version"], "WRAPPED_VERSION", onPath);
+    none(["timeout", "10", "grep", "-r", "claude", "/srv"], "WRAPPED_WORD", onPath);
+    none(["bwrap", "--setenv", "AGENT", "claude", "true"], "A_VARIABLE", onPath);
+    none([...offlineClaudeSandbox(scratch()), "sh", "-c", "claude -p"], "SHELL_INSIDE_IT", onPath);
+    none(["sh", "-c", 'echo "$1"', "sh", "claude"], "SHELL_ARGUMENT_ONLY_PRINTED", onPath);
+    for (const [label, script] of Object.entries({
+      VERSION: "claude --version 2>&1",
+      WORD: "echo claude; grep claude notes.md > claude",
+      QUOTED: "echo 'x; claude -p hi'",
+      LOOKUP: "command -v claude",
+      COMMENT: "true # then claude -p hi",
+    }))
+      none(["sh", "-c", script], `SHELL_${label}`, onPath);
   });
 });
 
@@ -115,20 +167,21 @@ test("a test that starts the CLI outside the isolation fails before any request;
   const { bare, suite, probe } = JSON.parse(readFileSync(out, "utf8")) as {
     bare: Run;
     suite: Run;
-    probe: { requests: { spawn: number; sdk: number }; received: string[] };
+    probe: { requests: { spawn: number; shell: number; sdk: number }; received: string[] };
   };
   expect(bare.received, `MANAGED_ENDPOINT_RECEIVES_NOTHING\n${bare.output}`).toEqual([]);
   expect(bare.exit, bare.output).toBe(1);
-  expect(bare.output, "BOTH_LAUNCHES_REFUSED").toMatch(/^\s*2 fail$/m);
+  expect(bare.output, "EVERY_LAUNCH_REFUSED").toMatch(/^\s*3 fail$/m);
   expect(bare.output).toContain("CLAUDE_LAUNCH_OUTSIDE_ISOLATION");
   expect(bare.output, "THE_REFUSAL_NAMES_THE_WAY_IN").toMatch(
     /the host's \/etc\/claude-code is visible.*captureOffline.*offlineClaudeSuite/,
   );
 
   expect(suite.exit, `SUITE_STILL_RUNS_THE_CLI\n${suite.output}`).toBe(0);
-  expect(suite.output).toContain("2 pass inside the offline isolation");
+  expect(suite.output).toContain("3 pass inside the offline isolation");
   expect(suite.received).toEqual([]);
   expect(probe.requests.spawn, "PROBE_STILL_RUNS_THE_CLI").toBeGreaterThan(0);
+  expect(probe.requests.shell, "PROBE_STILL_RUNS_THE_CLI_IN_A_SHELL").toBeGreaterThan(0);
   expect(probe.requests.sdk, "PROBE_STILL_RUNS_THE_SDK").toBeGreaterThan(0);
   expect(probe.received).toEqual([]);
 }, 180_000);
