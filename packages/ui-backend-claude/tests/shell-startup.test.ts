@@ -4,6 +4,7 @@ import { mkdtempSync, readlinkSync, rmSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { MEASURED_RUNTIME } from "../src/measured-runtime.js";
+import { checkoutOverPrivateTmp } from "../../../tests/helpers/checkout-mount.js";
 
 const native = process.platform === "linux" && Boolean(Bun.which("bwrap"));
 // zsh is optional on hosts (CI runners ship without it); its cases need it installed.
@@ -83,6 +84,7 @@ for (const shell of ["bash", "zsh"] as const)
                   "/opt/odysseus-shell-fixture",
                   "--tmpfs",
                   "/tmp",
+                  ...checkoutOverPrivateTmp(),
                   "--tmpfs",
                   "/etc",
                   "--proc",

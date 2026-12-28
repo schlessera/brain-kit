@@ -45,6 +45,7 @@ import {
   WorkerPrivateHomeError,
 } from "../src/server/worker-private-homes.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
+import { checkoutOverPrivateTmp } from "../../../tests/helpers/checkout-mount.js";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 const CONFIGURED = "the Google home BRAIN_UI_GOOGLE_HOME names";
@@ -1171,6 +1172,7 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
         "/opt",
         "--tmpfs",
         "/tmp",
+        ...checkoutOverPrivateTmp(),
         "--proc",
         "/proc",
         "--dev",

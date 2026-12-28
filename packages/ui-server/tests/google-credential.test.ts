@@ -118,6 +118,11 @@ import { createWsHandlers } from "../src/ws/connection.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { workerCommand } from "../../host-runtime/src/server/worker-launcher.js";
 import { seedServingDb } from "./helpers/serving-seed.js";
+import {
+  checkoutOverPrivateTmp,
+  testOutsideTempAreas,
+} from "../../../tests/helpers/checkout-mount.js";
+import { hostFixtureDir } from "../../../tests/helpers/host-fixture-dir.js";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 const KEY = "penelope-weaves-by-day-unweaves-by-night-0123";
@@ -222,13 +227,12 @@ const failureOf = (pending: Promise<unknown>) =>
   );
 
 /**
- * A layout under the repository's own tmp directory, outside every temp area:
- * a brain, a database directory, a server home bound into workers, a temp
+ * A layout on the host outside `/tmp`, and outside every temp area unless the
+ * checkout is itself below `/tmp` ({@link testOutsideTempAreas}): a brain, a database directory, a server home bound into workers, a temp
  * area and a good Google home beside them.
  */
 function layout() {
-  mkdirSync(join(ROOT, "tmp"), { recursive: true });
-  const root = realpathSync(mkdtempSync(join(ROOT, "tmp/odysseus-google-home-")));
+  const root = hostFixtureDir("odysseus-google-home-");
   cleanups.push(() => {
     try {
       chmodSync(join(root, "google-home"), 0o700);
@@ -386,6 +390,8 @@ describe("google host environment", () => {
 });
 
 describe("google home validation", () => {
+  // The `it` cases need a home outside every temp area; the rest of the block does not.
+  const it = testOutsideTempAreas(import.meta.path, "google home validation");
   // Every row: where the configured home points → the reason it is refused.
   type Row = [
     name: string,
@@ -895,7 +901,7 @@ describe("google home validation", () => {
     });
   });
 
-  test("google: a home inside or holding what the SSH sync transport binds, through any link, is refused and not masked", () => {
+  it("google: a home inside or holding what the SSH sync transport binds, through any link, is refused and not masked", () => {
     const f = layout();
     // The server's `.ssh` is a link, through another link, to the directory that holds the home.
     const credentials = join(f.root, "ithaca-credentials"),
@@ -2105,6 +2111,8 @@ describe("google availability probe", () => {
 });
 
 describe("google and the host", () => {
+  // The `it` cases need a home outside every temp area; the rest of the block does not.
+  const it = testOutsideTempAreas(import.meta.path, "google and the host");
   /** A real app on the fixture native manager, with a fake backend whose one turn runs `script`. */
   /**
    * `registries`, when given, receives what boot hands the host's own backend
@@ -2274,7 +2282,7 @@ describe("google and the host", () => {
     expect(outcome.maskPaths, "NO_MASK_INSIDE_THE_BRAIN").not.toContain(home);
   });
 
-  test("google: a host keeps each change into and out of a home check refusal as a governance event, once per change, and still logs the WARN (#5612 item 60)", async () => {
+  it("google: a host keeps each change into and out of a home check refusal as a governance event, once per change, and still logs the WARN (#5612 item 60)", async () => {
     const f = layout();
     // A home whose mode a worker could read through: the check refuses it, and a repaired mode clears without a restart.
     chmodSync(f.home, 0o755);
@@ -2346,7 +2354,7 @@ describe("google and the host", () => {
     expect(secretsIn(outcome.logs), "LOG_HOLDS_NO_SECRET").toEqual([]);
   });
 
-  test("google: a host with no key, or a short one, boots, serves a chat, and answers unavailable with the reason", async () => {
+  it("google: a host with no key, or a short one, boots, serves a chat, and answers unavailable with the reason", async () => {
     for (const [key, reason] of [
       [undefined, "token_key_unset"],
       ["odysseus-short-key", "token_key_short"],
@@ -2398,7 +2406,7 @@ describe("google and the host", () => {
     ],
   ];
   for (const [name, home, reason] of unsafe)
-    test(`google: a host whose Google home is ${name} masks nothing, boots, serves a chat, and answers unavailable with the reason`, async () => {
+    it(`google: a host whose Google home is ${name} masks nothing, boots, serves a chat, and answers unavailable with the reason`, async () => {
       let status: GoogleAvailabilityStatus | undefined;
       const configured = home();
       const outcome = await hostedApp(
@@ -2479,7 +2487,7 @@ describe("google and the host", () => {
     ).toBe(sealed);
   });
 
-  test("google: a host with a good home masks it, serves a chat, refreshes and revokes through its credential, and no secret reaches a file of the home or the host's log", async () => {
+  it("google: a host with a good home masks it, serves a chat, refreshes and revokes through its credential, and no secret reaches a file of the home or the host's log", async () => {
     const journal = spyOn(turnJournal, "createTurnJournal"),
       history = spyOn(codeChangeHistory, "createCodeChangeHistory");
     const execution = spyOn(hostExecution, "createHostExecution");
@@ -3491,8 +3499,7 @@ describe("google homes and operator-configured read paths", () => {
 
 describe("google homes in a qualified credentialed maintenance launch", () => {
   function identityFixture(layout: "closed" | "open" | "sync" | "parent") {
-    mkdirSync(join(ROOT, "tmp"), { recursive: true });
-    const root = realpathSync(mkdtempSync(join(ROOT, "tmp/odysseus-google-identity-")));
+    const root = hostFixtureDir("odysseus-google-identity-");
     cleanups.push(() => rmSync(root, { recursive: true, force: true }));
     // The helper the launcher qualifies: root-owned inside the namespace, where this user is root. Nothing runs it.
     const helper = join(root, "identity-helper");
@@ -3519,6 +3526,7 @@ describe("google homes in a qualified credentialed maintenance launch", () => {
         "/opt",
         "--tmpfs",
         "/tmp",
+        ...checkoutOverPrivateTmp(),
         ...(layout === "parent" ? ["--tmpfs", "/root"] : []),
         "--proc",
         "/proc",
@@ -3678,8 +3686,7 @@ describe("google homes in a qualified credentialed maintenance launch", () => {
 
 describe("google masks under a separate worker identity", () => {
   test("google: with a separate worker identity, a home no worker can reach gets no mask and every launch plan stands, and a reachable one is masked", () => {
-    mkdirSync(join(ROOT, "tmp"), { recursive: true });
-    const root = realpathSync(mkdtempSync(join(ROOT, "tmp/odysseus-google-identity-")));
+    const root = hostFixtureDir("odysseus-google-identity-");
     cleanups.push(() => rmSync(root, { recursive: true, force: true }));
     // The helper the launcher qualifies: root-owned inside the namespace, where this user is root. Nothing runs it.
     const helper = join(root, "identity-helper");
@@ -3702,6 +3709,7 @@ describe("google masks under a separate worker identity", () => {
         "/opt",
         "--tmpfs",
         "/tmp",
+        ...checkoutOverPrivateTmp(),
         "--proc",
         "/proc",
         "--dev",
@@ -3828,8 +3836,7 @@ describe("google masks under a separate worker identity", () => {
   });
 
   test("google: boot leaves a home unmasked behind a directory the worker identity cannot search only where the launcher credits that directory too, and the home's check agrees with the launches (#5589 review F2)", () => {
-    mkdirSync(join(ROOT, "tmp"), { recursive: true });
-    const root = realpathSync(mkdtempSync(join(ROOT, "tmp/odysseus-google-identity-")));
+    const root = hostFixtureDir("odysseus-google-identity-");
     cleanups.push(() => rmSync(root, { recursive: true, force: true }));
     // The helper the launcher qualifies: root-owned inside the namespace, where this user is root. Nothing runs it.
     const helper = join(root, "identity-helper");
@@ -3852,6 +3859,7 @@ describe("google masks under a separate worker identity", () => {
         "/opt",
         "--tmpfs",
         "/tmp",
+        ...checkoutOverPrivateTmp(),
         "--proc",
         "/proc",
         "--dev",
@@ -4145,8 +4153,7 @@ describe("google masks under a separate worker identity", () => {
   }, 90_000);
 
   test("google: a live worker view built while a directory kept the worker identity out of the home holds the home's check refused once an access ACL opens that directory, until that worker ends (#5612 item 59)", () => {
-    mkdirSync(join(ROOT, "tmp"), { recursive: true });
-    const root = realpathSync(mkdtempSync(join(ROOT, "tmp/odysseus-google-lapse-")));
+    const root = hostFixtureDir("odysseus-google-lapse-");
     cleanups.push(() => rmSync(root, { recursive: true, force: true }));
     // The helper the launcher qualifies, so an agent launch runs as the separate identity. Nothing runs it.
     const helper = join(root, "identity-helper");
@@ -4169,6 +4176,7 @@ describe("google masks under a separate worker identity", () => {
         "/opt",
         "--tmpfs",
         "/tmp",
+        ...checkoutOverPrivateTmp(),
         "--proc",
         "/proc",
         "--dev",
