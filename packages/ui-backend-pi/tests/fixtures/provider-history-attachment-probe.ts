@@ -6,6 +6,10 @@ import { watchdogMs } from "../../../../scripts/test-deadlines.js";
  * the host half is the production reader and PDF extractor over real stored
  * originals. Turn 1 reads the text original, and turn 2 rereads the PDF page.
  * Tools, instructions and earlier input items must stay byte-identical.
+ *
+ * A second chat sends a photo set (#6584): its first message brings the contact
+ * sheets, the model opens one photo by number at its path in that turn and
+ * another in the next, and the last turn retries the first message.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,13 +18,15 @@ import { prepareFixtureWorkerSandbox } from "../../../host-runtime/tests/helpers
 import { startFixtureTurn } from "../../../../tests/fixtures/worker-input-fixture.js";
 import { fixtureBrain } from "../../../../tests/fixtures/provider-history-brain.js";
 import { fixtureAttachmentHost } from "../../../ui-server/tests/fixtures/attachment-host-fixture.js";
+import { fixturePhotoSetHost, LANDSCAPE, PORTRAIT } from "../../../ui-server/tests/fixtures/photo-set-host-fixture.js";
 import type { Captures, HistoryCapture } from "../../../../tests/helpers/provider-history.js";
-import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import type { ServerMessage, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import type { ReadAttachmentInput } from "@schlessera/brain-ui-sdk/tool-contracts";
 
 const scratch = process.argv[2]!;
 const captures: Captures = {};
-const capture: HistoryCapture = captures.attachment = { sessions: [], exchanges: [], appends: [], calls: [] };
+const capturing = (): HistoryCapture => ({ sessions: [], exchanges: [], appends: [], calls: [] });
+let capture = capturing();
 let turnIndex = 0, sequence = 0;
 let queue: Array<{ name: string; input: Record<string, unknown> }> = [];
 
@@ -49,42 +55,62 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
 } });
 mkdirSync(process.env.PI_CODING_AGENT_DIR!, { recursive: true });
 writeFileSync(join(process.env.PI_CODING_AGENT_DIR!, "models.json"), JSON.stringify({ providers: { openai: { baseUrl: `${server.url.origin}/v1`, apiKey: "offline-odysseus" } } }));
+type Turn = Pick<StartTurnRequest, "prompt" | "attachments"> & { steps: typeof queue };
+/** Runs one chat's turns in one session, each in a worker of its own, and records what the provider got. */
+async function chat(name: string, brain: string, turns: Turn[], read?: ReturnType<typeof fixtureAttachmentHost>["read"]) {
+  capture = captures[name] = capturing();
+  const backend = createPiBackend({ brainPath: brain, sessionDir: join(scratch, `sessions-${name}`), loadExtensions: false,
+    profiles: [{ id: "fixture", label: "Fixture", vendor: "openai", model: "gpt-4o-mini", thinkingLevel: "off" }], confirmBashPatterns: [] });
+  let sessionId: string | undefined;
+  for (turnIndex = 0; turnIndex < turns.length; turnIndex++) {
+    const { steps, ...message } = turns[turnIndex]!;
+    queue = [...steps];
+    const controller = new AbortController();
+    const sandbox = prepareFixtureWorkerSandbox(brain, { profile: "strict", areas: [] });
+    const frames: ServerMessage[] = [];
+    const turnId = `odysseus-${name}-${turnIndex}`;
+    const budget = { used: 0 };
+    const timer = setTimeout(() => controller.abort(), watchdogMs(30_000));
+    try {
+      await startFixtureTurn(backend, brain, { ...message, profileId: "fixture", sessionId,
+        signal: controller.signal, turnId, workerSandbox: sandbox,
+        client: { formFactor: "tablet", viewportWidth: 800, camera: true }, turnBudgetMs: 60_000,
+        bridge: { emit(frame) { frames.push(frame); }, async requestPermission() { return { behavior: "allow" as const }; },
+          // The ws bridge's adapter: the context is this turn's, never the call's.
+          async readAttachment(input: ReadAttachmentInput) {
+            capture.calls!.push(input);
+            if (!read) throw new Error("This chat has no attachment reader");
+            return read(turnId, controller.signal, budget, input);
+          } },
+      });
+      const result = frames.findLast(f => f.type === "result");
+      if (!result || result.outcome !== "success") throw new Error(JSON.stringify(frames));
+      sessionId = result.sessionId;
+      capture.sessions.push(sessionId);
+    } finally { clearTimeout(timer); }
+  }
+}
+
 try {
   const brain = fixtureBrain(scratch, "attachment");
   const host = fixtureAttachmentHost(brain, scratch);
-  const script = [[{ name: "read_attachment", input: { id: host.permit.fileId, pages: "2" } }],
-    [{ name: "read_attachment", input: { id: host.log.fileId } }],
-    [{ name: "read_attachment", input: { id: host.permit.fileId, pages: "2" } }]];
-  const backend = createPiBackend({ brainPath: brain, sessionDir: join(scratch, "sessions-attachment"), loadExtensions: false,
-    profiles: [{ id: "fixture", label: "Fixture", vendor: "openai", model: "gpt-4o-mini", thinkingLevel: "off" }], confirmBashPatterns: [] });
-  let sessionId: string | undefined;
+  const read = (input: ReadAttachmentInput) => [{ name: "read_attachment", input: { ...input } }];
   try {
-    for (turnIndex = 0; turnIndex < 3; turnIndex++) {
-      queue = [...script[turnIndex]!];
-      const controller = new AbortController();
-      const sandbox = prepareFixtureWorkerSandbox(brain, { profile: "strict", areas: [] });
-      const frames: ServerMessage[] = [];
-      const turnId = `odysseus-attachment-${turnIndex}`;
-      const budget = { used: 0 };
-      const timer = setTimeout(() => controller.abort(), watchdogMs(30_000));
-      try {
-        await startFixtureTurn(backend, brain, { prompt: turnIndex === 0 ? host.prompt : `Odysseus reads on, step ${turnIndex}.`, profileId: "fixture", sessionId,
-          signal: controller.signal, turnId, workerSandbox: sandbox,
-          client: { formFactor: "tablet", viewportWidth: 800, camera: true }, turnBudgetMs: 60_000,
-          bridge: { emit(frame) { frames.push(frame); }, async requestPermission() { return { behavior: "allow" as const }; },
-            // The ws bridge's adapter: the context is this turn's, never the call's.
-            async readAttachment(input: ReadAttachmentInput) {
-              capture.calls!.push(input);
-              return host.read(turnId, controller.signal, budget, input);
-            } },
-        });
-        const result = frames.findLast(f => f.type === "result");
-        if (!result || result.outcome !== "success") throw new Error(JSON.stringify(frames));
-        sessionId = result.sessionId;
-        capture.sessions.push(sessionId);
-      } finally { clearTimeout(timer); }
-    }
-    writeFileSync(join(scratch, "requests.json"), JSON.stringify({ ...captures, attachmentOutcome: { sessions: [], exchanges: [], appends: [],
-      calls: host.reads(), ids: [host.permit.fileId, host.log.fileId] } }));
+    await chat("attachment", brain, [
+      { prompt: host.prompt, steps: read({ id: host.permit.fileId, pages: "2" }) },
+      { prompt: "Odysseus reads on, step 1.", steps: read({ id: host.log.fileId }) },
+      { prompt: "Odysseus reads on, step 2.", steps: read({ id: host.permit.fileId, pages: "2" }) },
+    ], host.read);
+    const attachmentOutcome = { ...capturing(), calls: host.reads(), ids: [host.permit.fileId, host.log.fileId] };
+
+    const photos = await fixturePhotoSetHost(brain, scratch);
+    const open = (number: number) => [{ name: "read_file", input: { path: photos.photo(number) } }];
+    const sent = { prompt: photos.prompt, attachments: photos.frames };
+    await chat("photoSet", brain, [
+      { ...sent, steps: open(LANDSCAPE) },
+      { prompt: `Odysseus asks about photo ${PORTRAIT}.`, steps: open(PORTRAIT) },
+      { ...sent, steps: [] },
+    ]);
+    writeFileSync(join(scratch, "requests.json"), JSON.stringify({ ...captures, attachmentOutcome, photoSetOutcome: photos }));
   } finally { host.close(); }
 } finally { server.stop(true); }
