@@ -1253,12 +1253,20 @@ function HostDetail(p: {
 
   // The review in flight or unsettled for these inputs: the group's, or one
   // input's. A committed one is done, so it never hides another in flight.
-  const inputKey = (id: string) => {
-    const ruleKey = REPOSITORY_RULE + id;
-    return p.outcomes.get(ruleKey)?.ids.includes(id) ? ruleKey : id;
-  };
-  const named = (id: string) =>
-    [p.outcomes.get(group.key), p.outcomes.get(inputKey(id))].find((o) => o && o.ids.includes(id));
+  const inputKey = useCallback(
+    (id: string) => {
+      const ruleKey = REPOSITORY_RULE + id;
+      return p.outcomes.get(ruleKey)?.ids.includes(id) ? ruleKey : id;
+    },
+    [p.outcomes],
+  );
+  const named = useCallback(
+    (id: string) =>
+      [p.outcomes.get(group.key), p.outcomes.get(inputKey(id))].find(
+        (o) => o && o.ids.includes(id),
+      ),
+    [group.key, inputKey, p.outcomes],
+  );
   const current = [
     p.outcomes.get(group.key),
     ...inputs.map((i) => p.outcomes.get(inputKey(i.entry.occurrence.id))),
@@ -1311,6 +1319,10 @@ function HostDetail(p: {
     else refocus.current = { id, requestKey: p.requestKey };
     reviewer.current?.accept(id, [id], null);
   };
+  // An input of a group can be accepted from its row exactly when the
+  // detail would offer an Accept that is not disabled.
+  const acceptsOne =
+    perInput && !busy && !unsettled && readable && owner && !recordingFailed && !recording;
   const detailNode = useRef<HTMLDivElement>(null);
   // Continue from the accepted input after the read. At the end of the list,
   // prefer the nearest earlier Accept. A pointer press must never scroll the panel.
@@ -1341,7 +1353,7 @@ function HostDetail(p: {
         : null) ?? view.querySelector<HTMLElement>("[data-policy-back]");
     target?.focus({ preventScroll: true });
     if (target?.matches(":focus-visible")) target.scrollIntoView({ block: "nearest" });
-  });
+  }, [acceptsOne, busy, inputs, named, p.requestKey, readable, visible]);
   const refresh = () => {
     if (current) {
       const key = p.outcomes.get(group.key) === current ? group.key : inputKey(current.ids[0]!);
@@ -1382,10 +1394,6 @@ function HostDetail(p: {
   let reason: PolicyDetailReason | undefined,
     primary: PolicyDetailAction | undefined,
     secondary: PolicyDetailAction | undefined;
-  // An input of a group can be accepted from its row exactly when the
-  // detail would offer an Accept that is not disabled.
-  const acceptsOne =
-    perInput && !busy && !unsettled && readable && owner && !recordingFailed && !recording;
   // Keep the action column through the decision and its follow-up read.
   // The read clears the session temporarily, so only acceptsOne can enable it.
   const refreshing = fixed && owner && (state.status === "loading" || state.status === "partial");
