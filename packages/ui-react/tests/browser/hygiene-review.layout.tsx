@@ -1,5 +1,6 @@
 /// <reference types="@vitest/browser-playwright" />
 import { afterAll, expect, test, vi } from "vitest";
+import { watchdogMs } from "../../../../scripts/test-deadlines.ts";
 import { commands, page, userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
 import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
@@ -422,19 +423,26 @@ for (const [theme, width] of PAIRED_THEME_WIDTH)
   });
 
 for (const [theme, width] of ALL_THEME_WIDTH) {
-  test(`${theme} ${width}: actual page reload, reconnect and two devices retain local and foreign receipts`, async (ctx) => {
-    await scene(ctx);
-    const result = await commands.hygieneServer({ op: "native", id: fixture!.id, width, theme });
-    expect(result).toMatchObject({
-      sameAction: true,
-      reload: true,
-      reconnect: true,
-      foreignReceipt: true,
-      localReceipt: true,
-      touch: width === 320,
-    });
-    expect(appliedCalls(await set({}))).toHaveLength(1);
-  });
+  // The two native pages and the reload each load the whole app. Under
+  // contention the outer 15 s watchdog expired during navigation (#6709).
+  // Keep the command's individual receipt and interaction waits unchanged.
+  test(
+    `${theme} ${width}: actual page reload, reconnect and two devices retain local and foreign receipts`,
+    async (ctx) => {
+      await scene(ctx);
+      const result = await commands.hygieneServer({ op: "native", id: fixture!.id, width, theme });
+      expect(result).toMatchObject({
+        sameAction: true,
+        reload: true,
+        reconnect: true,
+        foreignReceipt: true,
+        localReceipt: true,
+        touch: width === 320,
+      });
+      expect(appliedCalls(await set({}))).toHaveLength(1);
+    },
+    watchdogMs(60_000),
+  );
 }
 
 test("the palette Run group starts or resumes the same hygiene review", async (ctx) => {
