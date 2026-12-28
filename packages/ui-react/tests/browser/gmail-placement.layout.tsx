@@ -12,7 +12,8 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { visibleToolName } from "@schlessera/brain-ui-sdk/client";
 import { GMAIL_TOOL_NAMES } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { timelineHeaders } from "./timeline-headers.js";
+import { ToolMessage } from "../tool-message.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import type { ToolCall } from "../../src/stores/chat-store.js";
@@ -148,22 +149,20 @@ for (const width of [320, 1280])
       flushSync(() =>
         renderer!.render(
           <BrainUiProvider root={root!}>
-            <ToolCallTimeline live toolCalls={calls} onApproval={() => {}} />
+            <ToolMessage live toolCalls={calls} onApproval={() => {}} />
           </BrainUiProvider>,
         ),
       );
 
-      const rows = () => [
-        ...host!.querySelectorAll<HTMLElement>("[data-tool-call] > div > div > button"),
-      ];
-      expect(rows().map((r) => r.textContent)).toEqual([
+      const rows = timelineHeaders(host);
+      expect(rows.map((r) => r.textContent)).toEqual([
         "Gmail search“from:calypso raft”read · content view",
         "Gmailthread · 3 messagesread · content view",
         "Gmailmessageread · structured view",
         "Gmail3 labelsread · structured view",
         "Gmailread · no result",
       ]);
-      for (const row of rows()) await userEvent.click(row);
+      for (const row of rows) await userEvent.click(row);
       await expect
         .poll(() => host!.querySelectorAll("[data-gmail-thread='content']").length)
         .toBe(1);
@@ -174,6 +173,18 @@ for (const width of [320, 1280])
       await expect
         .poll(() => host!.querySelector("[data-gmail-detail]")?.getAttribute("data-gmail-detail"))
         .toBe("loaded");
+      for (const selector of [
+        "[data-gmail-results]",
+        "[data-gmail-thread]",
+        "[data-gmail-rest]",
+        "[data-gmail-message]",
+        "[data-gmail-account-label]",
+      ]) {
+        await expect.element(host.querySelector<HTMLElement>(selector)).toBeVisible();
+      }
+      await expect
+        .element(page.getByText("Gmail's request limit is used up. Try again in a few minutes."))
+        .toBeVisible();
       // The kit sets each paragraph as its own element, so compare the words, not the line breaks.
       const words = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, "");
       expect(

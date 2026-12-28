@@ -1,3 +1,4 @@
+import { permissionRpc } from "./helpers/permission-rpc.js";
 /**
  * Each cause of a safety admission refusal has its own fixed message at Pi's
  * tool admission (#5711), and the backend reports the refusal on the activity
@@ -13,7 +14,6 @@ import {
   type SafetyAdmissionCause,
 } from "@schlessera/brain-ui-sdk/server";
 
-import { createPermissionGate } from "../src/permission-gate";
 import { DEFAULT_PI_ALLOWED_TOOLS } from "../src/tools";
 import { createTurnContext } from "../src/turn-context";
 import { preparePiOutwardPlan, revalidatePiAdmission } from "../src/tool-admission";
@@ -65,24 +65,12 @@ function gate(read: () => AdmissionSafetySnapshot) {
       allowed: async () => {},
     },
   } as never;
-  let handler:
-    | ((event: {
-        toolName: string;
-        toolCallId: string;
-        input: unknown;
-      }) => Promise<{ block: boolean; reason?: string } | undefined>)
-    | undefined;
-  const extension = createPermissionGate({
+  const handler = permissionRpc({
     turn,
     allowedTools: new Set(DEFAULT_PI_ALLOWED_TOOLS),
     confirmPatterns: compileConfirmPatterns(DEFAULT_CONFIRM_BASH_PATTERNS, () => {}),
   });
-  (typeof extension === "function" ? extension : extension.factory)({
-    on: (event: string, h: unknown) => {
-      if (event === "tool_call") handler = h as typeof handler;
-    },
-  } as never);
-  return { handler: handler!, activity, refused, turn };
+  return { handler, activity, refused, turn };
 }
 
 describe("Pi tool admission safety refusals name their cause (#5711)", () => {

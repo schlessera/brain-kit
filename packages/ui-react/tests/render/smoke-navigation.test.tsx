@@ -34,7 +34,7 @@ import { createUIStore } from "../../src/stores/ui-state.js";
 import { describe, expect, mock, test } from "bun:test";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { ToolMessage } from "../tool-message.js";
 import type { ToolCall } from "../../src/stores/chat-store.js";
 import { useFinePointer } from "../../src/hooks/use-fine-pointer.js";
 import { useMediaQuery } from "../../src/hooks/use-media-query.js";
@@ -666,7 +666,7 @@ describe("single-key shortcuts (D36)", () => {
   }) {
     return (
       <div>
-        <ToolCallTimeline toolCalls={calls} onApproval={onApproval} />
+        <ToolMessage toolCalls={calls} onApproval={onApproval} />
         <textarea data-composer="" aria-label="composer" />
       </div>
     );
@@ -943,7 +943,7 @@ describe("printed keys follow the pointer (#86)", () => {
     withPointer(false, () => {
       const view = render(
         <div>
-          <ToolCallTimeline
+          <ToolMessage
             toolCalls={[pending("t1")]}
             onApproval={(drawn, ...a) => decided.push([drawn.id, ...a])}
           />
