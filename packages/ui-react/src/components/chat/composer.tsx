@@ -1,14 +1,8 @@
 import { noteTurnSend } from "../../ws-client/turn-clock.js";
 import { useStore } from "zustand";
 import { ConversationField } from "../voice/conversation-field.js";
-import {
-  Button,
-  Callout,
-  InlineToast,
-  lostNote,
-  photoCount,
-  VoiceNotice,
-} from "@schlessera/brain-ui-kit";
+import { Button, Callout, InlineToast, photoCount, VoiceNotice } from "@schlessera/brain-ui-kit";
+import { lostNote } from "@schlessera/brain-ui-kit/internal";
 import { useBrainUiRoot, useRootStore } from "../../root-context.js";
 import {
   memo,
