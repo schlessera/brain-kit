@@ -279,6 +279,36 @@ test("Permission is never requested on opening; receipts distinguish acceptance 
   expect(permission).not.toHaveBeenCalled();
   expect(host.querySelectorAll('[aria-live="assertive"]')).toHaveLength(0);
 });
+for (const status of [200, 403, 503]) {
+  test(`Deferred Storage reserves an inert row only while guidance is pending (${status})`, async () => {
+    const fixture = storageGuidanceFixture();
+    fixture.setStatus(status);
+    let release!: () => void;
+    fixture.hold(
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    try {
+      await scene({ fixture, route: true });
+      expect(warning()).toBeNull();
+      expect(host.textContent).toBe("");
+      expect(host.querySelector("button, [role=button], [tabindex]")).toBeNull();
+      expect(host.firstElementChild?.getBoundingClientRect().height, "pending Storage row").toBe(
+        45,
+      );
+    } finally {
+      release();
+    }
+    if (status === 200) {
+      await settled();
+      expect(warning()?.getBoundingClientRect().height).toBe(45);
+    } else {
+      await expect.poll(() => host.childElementCount).toBe(0);
+    }
+  });
+}
+
 test("Unavailable evidence retains an explicitly stale warning; forbidden removes it", async () => {
   const f = await scene();
   await settled();

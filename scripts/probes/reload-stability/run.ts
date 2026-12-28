@@ -237,6 +237,11 @@ async function pair(
       if (mode === "verify") {
         assert(record.body.length > 0 && focused, "no usable control after startup");
         assert.deepEqual(trace.errors, [], "uncaught startup exception");
+        assert(trace.frames.at(-1)?.boxes.storage, "missing settled storage indicator");
+        assert(
+          changes.main?.every((range) => range <= 1),
+          "main moved during storage startup",
+        );
         const painted = trace.frames.filter((frame) => frame.background);
         assert(painted.length, "missing themed frame");
         // The probe emulates a light OS preference, including for system.
