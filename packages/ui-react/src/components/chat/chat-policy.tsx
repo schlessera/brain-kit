@@ -392,7 +392,10 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   if (open && (handled?.request !== request || handled.scope !== scope)) {
     setHandled({ request, scope, targetKey });
     setFilter(null);
-    setView(targeted.length === 1 ? { kind: "detail", key: targeted[0]!.key } : null);
+    // Limits and the restriction explanation contain no input selection.
+    // They stay open and read the active chat's own facts on a switch.
+    if (handled?.request !== request || view?.kind === "detail" || view?.kind === "rule")
+      setView(targeted.length === 1 ? { kind: "detail", key: targeted[0]!.key } : null);
     setShown(20);
     setPinned(null);
   }
