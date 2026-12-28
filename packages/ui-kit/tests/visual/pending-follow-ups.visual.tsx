@@ -18,7 +18,12 @@ import "../../src/styles.css";
 import { longFollowUp, pendingFollowUps } from "../../fixtures/follow-ups.js";
 import { WORKING_NOW, ogygiaClock, workingSessions } from "../../fixtures/sessions.js";
 import { ComposerRow } from "../../src/chrome/ComposerRow.js";
-import { PendingFollowUps, type PendingFollowUp } from "../../src/chrome/PendingFollowUps.js";
+import {
+  PendingFollowUps,
+  type PendingFollowUp,
+  type PendingFollowUpEdit,
+  type PendingFollowUpPlace,
+} from "../../src/chrome/PendingFollowUps.js";
 import { SessionStrip } from "../../src/chrome/SessionStrip.js";
 
 declare module "vitest" {
@@ -346,4 +351,378 @@ test("keyboard-open summary blurs the composer and restores its caret", async ()
   expect([composer.selectionStart, composer.selectionEnd], "with the caret restored").toEqual([
     5, 9,
   ]);
+});
+
+// #6569: the queue goes on while a row is picked up, and the reader may leave.
+test("a move ends with the row's or the list's leaving, and is asked for once", async () => {
+  await page.viewport(390, 700);
+  outerViewport = await commands.formViewport(390, 700);
+  await commands.parkPointer();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  const moved: [string, PendingFollowUpPlace][] = [];
+  const [winds, timber, water, note] = pendingFollowUps;
+  const draw = (...followUps: PendingFollowUp[]) =>
+    flushSync(() =>
+      root!.render(
+        <ComposerRow
+          right={
+            <PendingFollowUps followUps={followUps} onMove={(id, to) => moved.push([id, to])} />
+          }
+        />,
+      ),
+    );
+  const sheet = () => document.body.querySelector<HTMLElement>("[data-pending-sheet]");
+  const rows = () => [...document.body.querySelectorAll<HTMLElement>("[data-pending-row]")];
+  const handle = (n: number) => rows()[n - 1]!.querySelector<HTMLElement>("[data-pending-handle]")!;
+  const said = () => document.body.querySelector("[data-pending-move-live]")!.textContent;
+  const texts = () => rows().map((row) => row.querySelector(".bk-pending-full")!.textContent);
+  const picked = () => rows().findIndex((row) => row.dataset.picked !== undefined) + 1;
+  const open = async () => {
+    const summary = pendingItems().at(-1)!;
+    summary.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(sheet).not.toBeNull();
+  };
+
+  draw(winds!, timber!, water!, note!);
+  await open();
+  // The agent takes the one that is picked up: nothing is left to place.
+  handle(1).focus();
+  await userEvent.keyboard("{Enter}{ArrowDown}");
+  expect(texts()).toEqual([timber!.text, winds!.text, water!.text, note!.text]);
+  draw(timber!, water!, note!);
+  expect(picked()).toBe(0);
+  expect(document.activeElement, "the focus is still in the list").toBe(rows()[1]);
+  await userEvent.keyboard("{ArrowDown}");
+  expect(moved).toEqual([]);
+
+  // It takes the one a row was shown before: the row is back in its own place.
+  handle(3).focus();
+  await userEvent.keyboard("{Enter}{ArrowUp}{ArrowUp}{ArrowDown}");
+  expect(texts()).toEqual([timber!.text, note!.text, water!.text]);
+  draw(timber!, note!);
+  expect([picked(), texts()]).toEqual([2, [timber!.text, note!.text]]);
+  await userEvent.keyboard("{Enter}");
+  expect(said()).toBe("Draft a short note to… stays at 2 of 2.");
+  expect(moved).toEqual([]);
+
+  // A key held down picks it up and does not drop it again.
+  const press = (repeat: boolean) => {
+    const key = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+      repeat,
+    });
+    return handle(2).dispatchEvent(key);
+  };
+  expect([press(false), press(true)], "the button's own click is stopped").toEqual([true, false]);
+
+  // A list that is closed meanwhile opens with nothing picked up.
+  await userEvent.keyboard("{Enter}{ArrowUp}");
+  expect([picked(), texts()[0]]).toEqual([1, note!.text]);
+  await userEvent.click(sheet()!, { position: { x: 20, y: 20 } });
+  await expect.poll(sheet).toBeNull();
+  await open();
+  expect([picked(), texts(), said()]).toEqual([0, [timber!.text, note!.text], ""]);
+  expect(moved).toEqual([]);
+
+  // The last one left has no other place.
+  draw(note!);
+  await expect.poll(rows).toHaveLength(1);
+  expect(document.body.querySelector("[data-pending-handle]")).toBeNull();
+});
+
+// #6569: a list with one row left has no move, and the next message brings none back.
+test("a move that has ended does not come back with the next follow-up", async () => {
+  await page.viewport(390, 700);
+  outerViewport = await commands.formViewport(390, 700);
+  await commands.parkPointer();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  const moved: [string, PendingFollowUpPlace][] = [];
+  const [winds, timber, water, note] = pendingFollowUps;
+  const draw = (...followUps: PendingFollowUp[]) =>
+    flushSync(() =>
+      root!.render(
+        <ComposerRow
+          right={
+            <PendingFollowUps followUps={followUps} onMove={(id, to) => moved.push([id, to])} />
+          }
+        />,
+      ),
+    );
+  const rows = () => [...document.body.querySelectorAll<HTMLElement>("[data-pending-row]")];
+  const handle = (n: number) => rows()[n - 1]!.querySelector<HTMLElement>("[data-pending-handle]")!;
+  const picked = () => rows().findIndex((row) => row.dataset.picked !== undefined) + 1;
+  const said = () => document.body.querySelector("[data-pending-move-live]")!.textContent;
+
+  draw(winds!, timber!);
+  pendingItems().at(-1)!.focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(rows).toHaveLength(2);
+
+  // It is held by its handle while the agent takes the other one, and let go.
+  const { left, top, width, height } = rect(handle(2));
+  await commands.rankTouch("touchStart", [{ x: left + width / 2, y: top + height / 2 }]);
+  expect(picked(), "it is held").toBe(2);
+  draw(timber!);
+  await commands.rankTouch("touchEnd", []);
+  draw(timber!, water!);
+  expect(picked(), "nothing holds it now").toBe(0);
+
+  // The same for one that a key picked up. Its handle picks it up anew after that.
+  handle(1).focus();
+  await userEvent.keyboard("{Enter}");
+  expect(picked()).toBe(1);
+  draw(timber!);
+  draw(timber!, water!);
+  expect(picked(), "it is not picked up now").toBe(0);
+  await userEvent.click(rows()[1]!.querySelector(".bk-pending-full")!);
+  expect(moved, "a tap on a row places nothing").toEqual([]);
+  // A message the host does not have yet is no place to go, so it keeps no move alive.
+  handle(1).focus();
+  await userEvent.keyboard("{Enter}");
+  expect(picked()).toBe(1);
+  draw(timber!, { ...note!, busy: "sending" });
+  expect(picked(), "nothing is left to pass").toBe(0);
+  draw(timber!, note!);
+  await userEvent.click(rows()[1]!.querySelector(".bk-pending-full")!);
+  expect(moved, "nor does a tap once the host has it").toEqual([]);
+  handle(1).focus();
+  await userEvent.keyboard("{Enter}");
+  expect([picked(), said()]).toEqual([1, expect.stringMatching(/picked up, position 1 of 2\./)]);
+  await userEvent.keyboard("{Escape}");
+  expect(moved).toEqual([]);
+});
+
+// The caller's order is the order they run (#6569), whatever is still being sent.
+test("the open list keeps the caller's order, and only what the host has moves in it", async () => {
+  await page.viewport(390, 700);
+  outerViewport = await commands.formViewport(390, 700);
+  await commands.parkPointer();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  const [winds, timber, water] = pendingFollowUps;
+  const followUps = [{ ...winds!, busy: "sending" as const }, timber!, water!];
+  const draw = (onMove?: () => void) =>
+    flushSync(() =>
+      root!.render(
+        <ComposerRow
+          right={<PendingFollowUps followUps={followUps} {...(onMove ? { onMove } : {})} />}
+        />,
+      ),
+    );
+  const rows = () => [...document.body.querySelectorAll<HTMLElement>("[data-pending-row]")];
+  const texts = () => rows().map((row) => row.querySelector(".bk-pending-full")!.textContent);
+  draw();
+  pendingItems().at(-1)!.focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(rows).toHaveLength(3);
+  expect(texts()).toEqual([winds!.text, timber!.text, water!.text]);
+  draw(() => {});
+  expect(texts()).toEqual([winds!.text, timber!.text, water!.text]);
+  // What is said of a place is the number its row has.
+  const said = () => document.body.querySelector("[data-pending-move-live]")!.textContent;
+  rows()[2]!.querySelector<HTMLElement>("[data-pending-handle]")!.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(said()).toContain("picked up, position 3 of 3.");
+  await userEvent.keyboard("{ArrowUp}");
+  expect(texts()).toEqual([winds!.text, water!.text, timber!.text]);
+  expect(said()).toBe("Position 2 of 3.");
+  await userEvent.keyboard("{Enter}");
+  expect(said()).toMatch(/ moved to 2 of 3\.$/);
+  await userEvent.keyboard("{Alt>}{ArrowUp}{/Alt}");
+  expect(said()).toMatch(/ moved to 2 of 3\.$/);
+  await userEvent.keyboard("{Enter}{Escape}");
+  expect(said()).toMatch(/ stays at 3 of 3\.$/);
+});
+
+// #6569: a tap that means a place never means anything else.
+test("while a tap names a place, no control takes it, and a row that has none moves nothing", async () => {
+  await page.viewport(390, 700);
+  outerViewport = await commands.formViewport(390, 700);
+  await commands.parkPointer();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  const done: unknown[] = [];
+  const note = (what: string) => () => void done.push(what);
+  const [winds, timber, water, sail] = pendingFollowUps;
+  const draw = (edit: PendingFollowUpEdit, ...followUps: PendingFollowUp[]) =>
+    flushSync(() =>
+      root!.render(
+        <ComposerRow
+          right={
+            <PendingFollowUps
+              followUps={followUps}
+              edit={edit}
+              onMove={(id, to) => done.push([id, to])}
+              onDelete={note("deleted")}
+              onEdit={note("edited")}
+              onEditSave={note("saved")}
+              onEditCancel={note("cancelled")}
+              onEditMove={note("moved to the composer")}
+            />
+          }
+        />,
+      ),
+    );
+  const rows = () => [...document.body.querySelectorAll<HTMLElement>("[data-pending-row]")];
+  const count = (n: number) => rows()[n - 1]!.querySelector(".bk-pending-count")!.textContent;
+  const tap = (el: Element) => {
+    el.scrollIntoView({ block: "center" });
+    const at = el.getBoundingClientRect();
+    return commands.rankTap({ x: at.left + at.width / 2, y: at.top + at.height / 2 });
+  };
+  const pickUp = async (n: number) => {
+    await tap(rows()[n - 1]!.querySelector("[data-pending-handle]")!);
+    await expect.poll(() => count(n)).toBe(`${n} of 4 · Tap its new place`);
+  };
+  const waiting = [timber!, water!, { ...sail!, busy: "sending" as const }];
+
+  draw({ id: winds!.id, draft: "Ask Aeolus twice", dirty: true }, winds!, ...waiting);
+  pendingItems().at(-1)!.focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(rows).toHaveLength(4);
+  await pickUp(3);
+  // The host does not have the last one yet.
+  await tap(rows()[3]!.querySelector(".bk-pending-full")!);
+  expect(count(3), "it still waits for its place").toBe("3 of 4 · Tap its new place");
+  expect(done).toEqual([]);
+  // An open editor is part of its row: its bin, its field, Cancel and Save.
+  const controls = () => [
+    ...rows()[0]!.querySelectorAll(".bk-pending-edit :is(textarea, button, [role=button])"),
+  ];
+  expect(controls()).toHaveLength(4);
+  const seen = () => controls().map((control) => getComputedStyle(control).visibility);
+  expect(seen(), "only its text").toEqual(["visible", "hidden", "hidden", "hidden"]);
+  for (const at of controls().keys()) {
+    if (at) await pickUp(3);
+    done.length = 0;
+    await tap(controls()[at]!);
+    await expect.poll(() => done, { message: `control ${at + 1}` }).toEqual([[water!.id, "first"]]);
+  }
+  expect(seen()).toEqual(["visible", "visible", "visible", "visible"]);
+
+  // The text of an edit whose follow-up has left is no place, and stays.
+  done.length = 0;
+  const left = { id: "fu-gone", draft: "Ask Aeolus twice", dirty: true, left: "It was sent." };
+  draw(left, winds!, ...waiting);
+  await expect.poll(rows).toHaveLength(5);
+  const at = rows().findIndex((row) => row.querySelector(".bk-pending-edit"));
+  const handles = () => [...document.body.querySelectorAll("[data-pending-handle]")];
+  await tap(handles()[1]!);
+  const picked = () => document.body.querySelector("[data-picked]");
+  await expect.poll(picked).not.toBeNull();
+  const buttons = [...rows()[at]!.querySelectorAll(".bk-pending-actions [role=button]")];
+  expect(buttons).toHaveLength(2);
+  for (const button of buttons) await tap(button);
+  expect(done).toEqual([]);
+  expect(picked()).not.toBeNull();
+});
+
+// #6569: twenty messages are higher than the sheet.
+test("in a long list a key keeps its row in sight, and a still press names no place", async () => {
+  await page.viewport(320, 640);
+  outerViewport = await commands.formViewport(320, 640);
+  await commands.parkPointer();
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  const moved: [string, PendingFollowUpPlace][] = [];
+  let list: PendingFollowUp[] = Array.from({ length: 20 }, (_, i) => ({
+    id: `follow-up:oar-${i + 1}`,
+    text: `Count oar ${i + 1}`,
+  }));
+  const move = (id: string, to: PendingFollowUpPlace) => {
+    moved.push([id, to]);
+    const rest = list.filter((f) => f.id !== id);
+    const at = to === "first" ? 0 : to === "last" ? 19 : rest.findIndex((f) => f.id === to.before);
+    draw(
+      rest.toSpliced(
+        at,
+        0,
+        list.find((f) => f.id === id)!,
+      ),
+    );
+  };
+  const draw = (followUps: PendingFollowUp[]) => {
+    list = followUps;
+    flushSync(() =>
+      root!.render(<ComposerRow right={<PendingFollowUps followUps={list} onMove={move} />} />),
+    );
+  };
+  const rows = () => [...document.body.querySelectorAll<HTMLElement>("[data-pending-row]")];
+  const handle = (n: number) => rows()[n - 1]!.querySelector<HTMLElement>("[data-pending-handle]")!;
+  const texts = () => rows().map((row) => row.querySelector(".bk-pending-full")!.textContent);
+  draw(list);
+  pendingItems().at(-1)!.focus();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(rows).toHaveLength(20);
+  let scroller = rows()[0]!.parentElement!;
+  while (scroller.scrollHeight <= scroller.clientHeight || scroller.clientHeight === 0)
+    scroller = scroller.parentElement!;
+  /** The place of the handle that has the focus, when all of it is in sight. */
+  const seen = () => {
+    const [at, room] = [rect(document.activeElement!), rect(scroller)];
+    const n = rows().findIndex((row) => row.contains(document.activeElement)) + 1;
+    return at.top >= room.top && at.bottom <= room.bottom ? n : `${n} is out of sight`;
+  };
+
+  handle(9).focus();
+  await userEvent.keyboard("{Enter}{End}");
+  expect(seen()).toBe(20);
+  await userEvent.keyboard("{Enter}");
+  expect([seen(), moved]).toEqual([20, [["follow-up:oar-9", "last"]]]);
+  await userEvent.keyboard("{Enter}{Home}");
+  expect(seen()).toBe(1);
+  await userEvent.keyboard("{Escape}");
+  expect(seen(), "back in its own place").toBe(20);
+  for (let n = 19; n > 7; n--) {
+    await userEvent.keyboard("{Alt>}{ArrowUp}{/Alt}");
+    expect(seen()).toBe(n);
+  }
+  for (let n = 8; n < 20; n++) {
+    await userEvent.keyboard("{Alt>}{ArrowDown}{/Alt}");
+    expect(seen()).toBe(n + 1);
+  }
+
+  // The finger rests on a handle at the edge that a drag scrolls.
+  const nearEdge = () => {
+    const at = rect(handle(9));
+    scroller.scrollTop += at.top + at.height / 2 - (rect(scroller).bottom - 24);
+    const { left, width } = rect(handle(9));
+    return { x: left + width / 2, y: rect(scroller).bottom - 24 };
+  };
+  moved.length = 0;
+  const finger = nearEdge();
+  const before = [scroller.scrollTop, texts()];
+  await commands.rankTouch("touchStart", [finger]);
+  const frames = async (n: number) => {
+    for (let i = 0; i < n; i++) await new Promise(requestAnimationFrame);
+  };
+  await frames(30);
+  expect(rows()[8]!.dataset.picked, "it is held").toBeDefined();
+  expect([scroller.scrollTop, texts()]).toEqual(before);
+  // The two before it are deleted elsewhere, and the rows move up under the finger.
+  draw(list.toSpliced(6, 2));
+  await frames(3);
+  expect(texts()).toEqual(list.map((f) => f.text));
+  await commands.rankTouch("touchEnd", []);
+  expect(texts()).toEqual(list.map((f) => f.text));
+  await userEvent.keyboard("{Escape}");
+  expect(moved).toEqual([]);
+
+  // Once it has moved, it scrolls.
+  const from = nearEdge();
+  const top = scroller.scrollTop;
+  await commands.rankTouch("touchStart", [from]);
+  await commands.rankTouch("touchMove", [{ x: from.x, y: from.y + 10 }]);
+  await expect.poll(() => scroller.scrollTop).toBeGreaterThan(top);
+  await commands.rankTouch("touchCancel", []);
 });

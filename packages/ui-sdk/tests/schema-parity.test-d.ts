@@ -53,6 +53,7 @@ interface SchemaProtocol {
   clientFollowUpHoldSchema: P.ClientFollowUpHold;
   clientFollowUpReleaseSchema: P.ClientFollowUpRelease;
   clientFollowUpReplaceSchema: P.ClientFollowUpReplace;
+  clientFollowUpMoveSchema: P.ClientFollowUpMove;
   clientSessionResumeSchema: P.ClientSessionResume;
   clientApprovalResendSchema: P.ClientApprovalResend;
   clientNetworkRulePrepareSchema: P.ClientNetworkRulePrepare;

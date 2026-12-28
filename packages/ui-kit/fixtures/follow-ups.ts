@@ -1,5 +1,5 @@
 // Pending follow-ups: what Odysseus typed while the agent was still busy with
-// the raft (D52 §3, #1002). In send order, oldest first. None has a #1004
+// the raft (D52 §3, #1002). In the order they run. None has a #1004
 // label yet except the first, so the rest print the start of their text.
 
 import type { PendingFollowUp } from "../src/chrome/PendingFollowUps.js";

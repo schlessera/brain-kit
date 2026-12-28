@@ -435,6 +435,7 @@ export type ClientMessage =
   | ClientFollowUpHold
   | ClientFollowUpRelease
   | ClientFollowUpReplace
+  | ClientFollowUpMove
   | ClientSessionResume
   | ClientApprovalResend
   | ClientNetworkRulePrepare
@@ -1362,6 +1363,28 @@ export interface ClientFollowUpReplace {
   editId: string;
   textVersion: number;
   text: string;
+}
+
+/**
+ * Where a pending follow-up goes in its session's queue (#6569): the next to
+ * run, the last to run, or right before another one. It names no index, so a
+ * move made from an older list can only land where it says, or be refused.
+ */
+export type FollowUpPosition = "first" | "last" | { before: string };
+
+/**
+ * Client → Server (additive, #6569). Run a pending follow-up at another place
+ * in the queue. `moveId` is minted by the client: another one may move the same
+ * follow-up at the same time. The answer is a `session_queue` whose `moved`
+ * names both, to every connection that is told about the queue, or a
+ * `follow_up_refused` to this one.
+ */
+export interface ClientFollowUpMove {
+  type: "follow_up_move";
+  sessionId: string;
+  followUpId: string;
+  moveId: string;
+  to: FollowUpPosition;
 }
 
 export interface ClientSessionResume {
@@ -3591,7 +3614,8 @@ export interface QueuedFollowUpView {
 
 /**
  * Server → Client (additive, #1002). The session's pending follow-ups, whole
- * and in send order, so a client that reloads or reconnects rebuilds them.
+ * and in the order they will run, so a client that reloads or reconnects
+ * rebuilds them.
  * Sent only to connections whose `client_hello` declared
  * {@link FOLLOW_UP_QUEUE_CAPABILITY}: after that hello for every session with
  * a non-empty queue, after every `session_resume`, and on every change.
@@ -3600,7 +3624,9 @@ export interface QueuedFollowUpView {
  * turn's id, before any of the turn's own frames. `dropped` names entries that
  * left without running (cancelled, revoked, the session ended), each with the
  * host's reason. `edited` names the entry whose text was just replaced and the
- * edit that did it (additive, #6571). None of them repeats in a later frame.
+ * edit that did it (additive, #6571), and `moved` the one that was just moved
+ * and the move that did it (additive, #6569). None of them repeats in a later
+ * frame.
  *
  * `waiting` (additive, #6571) is present while no turn runs because the first
  * follow-up is being edited: the queue goes on once the edit ends, or
@@ -3614,6 +3640,7 @@ export interface ServerSessionQueue {
   started?: QueuedFollowUpView & { turnId: string };
   dropped?: Array<{ id: string; requestId?: string; reason: string }>;
   edited?: { id: string; editId: string };
+  moved?: { id: string; moveId: string };
   waiting?: { id: string; remainingMs: number };
 }
 
@@ -3631,6 +3658,7 @@ export interface ServerSessionQueue {
  * - `empty`: the new text has no words and the message carries nothing else (#6571).
  * - `too_long`: the new text is longer than a message may be (#6571).
  * - `queue_full`: the new text would not fit in the session's queue (#6571).
+ * - `anchor_gone`: the follow-up it was to go before has left the queue (#6569).
  */
 export type FollowUpRefusalCode =
   | "started"
@@ -3639,7 +3667,8 @@ export type FollowUpRefusalCode =
   | "changed"
   | "empty"
   | "too_long"
-  | "queue_full";
+  | "queue_full"
+  | "anchor_gone";
 
 /**
  * Server → Client (additive, #6568). The host did not make the change this
@@ -3651,9 +3680,11 @@ export interface ServerFollowUpRefused {
   sessionId: string;
   followUpId: string;
   /** What was asked. */
-  action: "withdraw" | "hold" | "replace";
+  action: "withdraw" | "hold" | "replace" | "move";
   /** The edit that asked, for `hold` and `replace` (#6571). */
   editId?: string;
+  /** The move that asked, for `move` (#6569). */
+  moveId?: string;
   code: FollowUpRefusalCode;
   message: string;
 }

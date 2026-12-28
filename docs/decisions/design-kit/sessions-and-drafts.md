@@ -207,6 +207,11 @@ gain `disabled` and `why` (§7).
 > ([#6571](https://github.com/schlessera/brain-kit/issues/6571)).** That sheet
 > also edits the text of an entry.
 
+> **Extended 2026-12-27 by
+> [reordering-pending-follow-ups.md](../reordering-pending-follow-ups.md)
+> ([#6569](https://github.com/schlessera/brain-kit/issues/6569)).** That sheet
+> also changes the order, and lists the entries in the order they will run.
+
 Below 1280 the row between the transcript and the composer carries two pill
 systems: **working sessions in the left half** (this record's trackers, §4)
 and **pending follow-ups for the open session in the right half** (#1002:

@@ -17,6 +17,7 @@ import {
 import { handleDialogueRead } from "./dialogue-read.js";
 import {
   handleFollowUpHold,
+  handleFollowUpMove,
   handleFollowUpRelease,
   handleFollowUpReplace,
   handleFollowUpWithdraw,
@@ -81,6 +82,7 @@ export const CLIENT_MESSAGE_HANDLERS: ClientMessageHandlers = {
   follow_up_hold: handleFollowUpHold,
   follow_up_release: handleFollowUpRelease,
   follow_up_replace: handleFollowUpReplace,
+  follow_up_move: handleFollowUpMove,
   inbox_resolve: handleInboxDecision,
   inbox_snooze: handleInboxDecision,
   inbox_subscribe: handleInboxSubscribe,

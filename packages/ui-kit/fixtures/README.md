@@ -78,7 +78,7 @@ Homer's arithmetic**, which does not close either.
 | `search.ts` | one query, three tabs: results, graph, timeline | `SearchResultCard`, `GraphView`, `TimelineList`, `SuggestionChips` |
 | `week.ts` | the weekly review: run counts, what changed, what carried | the §11.3 screen — `FilterRow`, `ListRow`, `ActionCard`, `Callout` |
 | `sessions.ts` | one working session per tracker state, the pinned age clock, a long title | `SessionStrip`, `ComposerRow` |
-| `follow-ups.ts` | five pending follow-ups in send order, one with a label, and a long prompt | `PendingFollowUps`, `ComposerRow` |
+| `follow-ups.ts` | five pending follow-ups in the order they run, one with a label, and a long prompt | `PendingFollowUps`, `ComposerRow` |
 | `index.ts` | namespace re-exports and the `odyssey` aggregate | a story that composes four modules |
 | `library/` | 400+ whole Markdown records and the twelve ship rosters ([README](library/README.md)) | the website demo's file tree, search and graph |
 

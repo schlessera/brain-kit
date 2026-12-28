@@ -2133,6 +2133,45 @@ describe("recovery (Recovery A)", () => {
     expect(reads).toBe(3);
   });
 
+  test("a moved follow-up asks which one runs last now, so the chat is not done before it is", async () => {
+    const held = { revision: 5, requestId: "req-scylla" };
+    const host: Host = {
+      envelopes: new Map([
+        [A, () => envelope(A, held.revision, { requestId: held.requestId, state: "queued" })],
+      ]),
+      urls: [],
+    };
+    const r = root({}, host);
+    hello(r);
+    frame(r, { type: "status", sessionId: A, status: "queued", requestId: "req-scylla" });
+    await settle();
+    const sirens = { id: "fu-sirens", requestId: "req-sirens", text: "Tie me", queuedAt: 1 };
+    const scylla = { id: "fu-scylla", requestId: "req-scylla", text: "Row on", queuedAt: 2 };
+    // The host records the one that now runs last again, then reports the move.
+    Object.assign(held, { revision: 6, requestId: "req-sirens" });
+    frame(r, {
+      type: "session_queue",
+      sessionId: A,
+      followUps: [scylla, sirens],
+      moved: { id: scylla.id, moveId: "mv-1" },
+    });
+    await settle();
+    const started = { ...scylla, turnId: "turn-scylla" };
+    frame(r, { type: "session_queue", sessionId: A, followUps: [sirens], started });
+    frame(r, {
+      type: "result",
+      sessionId: A,
+      turnId: "turn-scylla",
+      outcome: "success",
+      durationMs: 1,
+      numTurns: 1,
+      isError: false,
+    });
+    expect(state(r, A), "before the host is asked once more").toBe("queued");
+    await settle();
+    expect(state(r, A)).toBe("queued");
+  });
+
   test("a turn starting while the latest work is unknown asks the host which work it is", async () => {
     let reads = 0;
     const host: Host = {

@@ -231,6 +231,7 @@ import type {
   ClientFollowUpHold,
   ClientFollowUpRelease,
   ClientFollowUpReplace,
+  ClientFollowUpMove,
   ClientChatMessage,
   ClientEnvironment,
   ClientLocationError,
@@ -844,6 +845,16 @@ export const clientFollowUpReplaceSchema = /* @__PURE__ */ lazySchema(() =>
     text: z.string(),
   }),
 ) satisfies z.ZodType<ClientFollowUpReplace>;
+
+export const clientFollowUpMoveSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    type: z.literal("follow_up_move"),
+    sessionId: id,
+    followUpId: id,
+    moveId: id,
+    to: z.union([z.enum(["first", "last"]), z.looseObject({ before: id })]),
+  }),
+) satisfies z.ZodType<ClientFollowUpMove>;
 
 export const clientSessionResumeSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
@@ -1855,6 +1866,7 @@ export const clientMessageSchema = /* @__PURE__ */ lazySchema(() =>
     clientFollowUpHoldSchema,
     clientFollowUpReleaseSchema,
     clientFollowUpReplaceSchema,
+    clientFollowUpMoveSchema,
     clientSessionResumeSchema,
     clientApprovalResendSchema,
     clientNetworkRulePrepareSchema,
@@ -1918,6 +1930,7 @@ const clientFrameSchemas: Record<ClientMessage["type"], z.ZodType<ClientMessage>
   follow_up_hold: clientFollowUpHoldSchema,
   follow_up_release: clientFollowUpReleaseSchema,
   follow_up_replace: clientFollowUpReplaceSchema,
+  follow_up_move: clientFollowUpMoveSchema,
   session_resume: clientSessionResumeSchema,
   approval_resend: clientApprovalResendSchema,
   network_rule_prepare: clientNetworkRulePrepareSchema,
@@ -3927,6 +3940,7 @@ export const serverSessionQueueSchema = /* @__PURE__ */ lazySchema(() =>
       .max(MAX_QUEUE_VIEW_ENTRIES)
       .optional(),
     edited: z.looseObject({ id, editId: id }).optional(),
+    moved: z.looseObject({ id, moveId: id }).optional(),
     waiting: z.looseObject({ id, remainingMs: z.number() }).optional(),
   }),
 ) satisfies z.ZodType<ServerSessionQueue>;
@@ -3936,8 +3950,9 @@ export const serverFollowUpRefusedSchema = /* @__PURE__ */ lazySchema(() =>
     type: z.literal("follow_up_refused"),
     sessionId: id,
     followUpId: id,
-    action: z.enum(["withdraw", "hold", "replace"]),
+    action: z.enum(["withdraw", "hold", "replace", "move"]),
     editId: id.optional(),
+    moveId: id.optional(),
     code: z.enum([
       "started",
       "not_pending",
@@ -3946,6 +3961,7 @@ export const serverFollowUpRefusedSchema = /* @__PURE__ */ lazySchema(() =>
       "empty",
       "too_long",
       "queue_full",
+      "anchor_gone",
     ]),
     message: z.string().max(500),
   }),

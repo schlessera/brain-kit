@@ -333,6 +333,7 @@ const layoutProject = (name: "ui-react-layout-a" | "ui-react-layout-b") =>
           safetyServer,
           recordingProof,
           rankTap,
+          rankTouch,
           conversationServer,
           mermaidMedia,
           mermaidOutput,

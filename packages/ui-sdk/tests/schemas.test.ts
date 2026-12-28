@@ -69,6 +69,16 @@ describe("clientMessageSchema", () => {
         textVersion: 0,
         text: "",
       },
+      // Moving one (#6569): to either end, or before another one.
+      { type: "follow_up_move", sessionId: "s1", followUpId: "fu-1", moveId: "m1", to: "first" },
+      { type: "follow_up_move", sessionId: "s1", followUpId: "fu-1", moveId: "m1", to: "last" },
+      {
+        type: "follow_up_move",
+        sessionId: "s1",
+        followUpId: "fu-1",
+        moveId: "m1",
+        to: { before: "fu-2" },
+      },
       { type: "session_resume", sessionId: "s1" },
       { type: "approval_resend", sessionId: "s1", toolUseId: "t1" },
       // "Always allow this host" (#5687): the review request, and the confirm echoing it.

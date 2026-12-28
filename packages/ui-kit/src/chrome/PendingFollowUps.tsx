@@ -20,6 +20,7 @@ import type {
 import { edgeFor, focusEdge, focusSibling, useRoving } from "../internal/roving.js";
 import { FollowUpEditor } from "../internal/follow-up-editor.js";
 import { useKeyboardInset } from "../internal/keyboard-inset.js";
+import { PLACE, usePendingMove, type PendingFollowUpPlace } from "../internal/pending-move.js";
 import { useStripFocus, useStripSheet } from "../internal/strip-sheet.js";
 import { SheetDialog } from "../internal/sheet-dialog.js";
 import { InlineToast } from "../conversation/InlineToast.js";
@@ -28,6 +29,8 @@ import { IconButton } from "../primitives/IconButton.js";
 import { ListRow } from "../rows/ListRow.js";
 import { accent, color } from "../var-tokens.js";
 import type { Tone } from "../types.js";
+
+export type { PendingFollowUpPlace } from "../internal/pending-move.js";
 
 /**
  * One message the open session has queued and the agent has not received yet
@@ -68,7 +71,7 @@ export interface PendingFollowUpEdit {
 }
 
 export interface PendingFollowUpsProps {
-  /** In send order, oldest first; none draws no pill at all. */
+  /** In the order they run, the next one first; none draws no pill at all. */
   followUps: readonly PendingFollowUp[];
   /** The composer is focused with the soft keyboard up: one 44px summary. */
   keyboardOpen?: boolean;
@@ -97,11 +100,17 @@ export interface PendingFollowUpsProps {
   /** Take the text of an edit whose follow-up left to the composer. Focus is then the caller's. */
   onEditMove?: () => void;
   /**
+   * Ask for one follow-up to run at another place (#6569). The caller answers
+   * with `followUps` in the new order; until then the row is where it was.
+   * Without it, or with fewer than two that the host has, none can be moved.
+   */
+  onMove?: (id: string, to: PendingFollowUpPlace) => void;
+  /**
    * The queue waits for an edit of this follow-up, made here or somewhere
    * else, and goes on by itself in this many seconds.
    */
   waiting?: { id: string; seconds: number };
-  /** Why the last deletion or edit was refused, shown above the open list. */
+  /** Why the last change was refused, shown above the open list. */
   notice?: string;
   /** The reader is done with `notice`: they dismissed it, or the list that showed it. */
   onNoticeDismiss?: () => void;
@@ -142,12 +151,12 @@ const isServer = () => false;
  * the list, what "taken" means and the words it announces.
  *
  * - **None** draws no pill, so the {@link ComposerRow} half stays empty.
- * - **One or two** draw one 44px pill each, 6px apart, oldest on top: 44 or
+ * - **One or two** draw one 44px pill each, 6px apart, the next on top: 44 or
  *   94px. Each prints its label and `pending`, neutral, with the `◷` icon:
  *   waiting is not a problem, so it is neither amber nor red.
- * - **Three or more** draw the oldest pill and a `+3 pending` summary that
+ * - **Three or more** draw the next one's pill and a `+3 pending` summary that
  *   opens the `Pending follow-ups` sheet: every queued message in full, in
- *   send order, numbered `1 of 4`, read-only.
+ *   the order they run, numbered `1 of 4`, read-only.
  * - **`keyboardOpen`** collapses the half to one 44px summary, `◷ 2 pending`
  *   (a single one reads `1 pending`), which opens the same sheet.
  *
@@ -170,11 +179,21 @@ const isServer = () => false;
  * of its own: the text can be moved to the composer or discarded. The sheet
  * keeps its content above a soft keyboard while the field is open.
  *
+ * **Reordering** (`onMove`, #6569), with two or more. Each row starts with a
+ * 44px handle, which drags it. A tap on the handle, or Enter or Space, picks
+ * the row up instead: a tap on another row then gives it that place, the
+ * arrows, Home and End show it at another and Enter or Space leaves it there,
+ * and Esc, its handle or a tap on itself puts it back. The other controls are
+ * out of the way meanwhile. Alt with an arrow moves the focused row one place
+ * at once. A region of the sheet's own announces each step and the new
+ * position. A row under way keeps its focus, and one being edited has no
+ * handle; others move around it.
+ *
  * **A pill's full text** is a popover above it, at most 280px wide and never
  * wider than its half, selectable, `ink` on `raised`. With a pointer it opens
  * on hover or keyboard focus and closes on leave or blur; on touch a tap opens
  * it, and another tap, a tap outside or Esc closes it; Enter or Space toggles
- * it. With `onDelete`, a tap, a click, Enter and Space open the sheet instead,
+ * it. With a change to offer, a tap, a click, Enter and Space open the sheet instead,
  * which shows the same text; the focus it gives back on closing opens no
  * popover. The text is always the pill's `aria-describedby`. It reveals content,
  * never state, effect or cost, and nothing in it sends, cancels or navigates.
@@ -195,14 +214,17 @@ const isServer = () => false;
  * is the filament).
  */
 export function PendingFollowUps(p: PendingFollowUpsProps) {
-  const total = p.followUps.length;
   const edit = p.edit;
-  // An edit whose follow-up is gone is listed first, on its own.
+  // An edit whose follow-up is gone is listed first, on its own. The host can
+  // still list the follow-up while it hands it to the agent.
   const lost = edit?.left === undefined ? undefined : edit;
+  const followUps = lost ? p.followUps.filter((f) => f.id !== lost.id) : p.followUps;
+  const total = followUps.length;
   const entries: readonly PendingFollowUp[] = lost
-    ? [{ id: lost.id, text: lost.draft }, ...p.followUps]
-    : p.followUps;
-  const changeable = p.onDelete !== undefined || p.onEdit !== undefined;
+    ? [{ id: lost.id, text: lost.draft }, ...followUps]
+    : followUps;
+  const changeable =
+    p.onDelete !== undefined || p.onEdit !== undefined || (p.onMove !== undefined && total > 1);
   const group = useRef<HTMLDivElement>(null);
   const { sheet, setSheet, openFromKeyboardSummary, dismiss } = useStripSheet({
     group,
@@ -231,6 +253,29 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
   });
   const said = sheet !== null && announced !== opened.announced;
 
+  const list = useRef<HTMLOListElement>(null);
+  // What the host does not have yet cannot move: the others move around it.
+  const queued = followUps.filter((f) => f.busy !== "sending");
+  const move = usePendingMove({
+    list,
+    rows: queued.map((f) => ({
+      id: f.id,
+      label: labelOf(f),
+      fixed: f.busy !== undefined || f.id === edit?.id,
+      place: followUps.indexOf(f) + 1,
+    })),
+    total,
+    opening: sheet,
+    onMove: p.onMove,
+  });
+  const listed = [
+    ...entries.slice(0, entries.length - total),
+    ...followUps.map((f) => {
+      const at = queued.indexOf(f);
+      return at === -1 ? f : queued.find((other) => other.id === move.order[at])!;
+    }),
+  ];
+
   const drawnCount = entries.length;
   const mode =
     drawnCount === 0
@@ -255,9 +300,8 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
 
   // A row that leaves takes its focus with it. This runs before the sheet
   // re-seats lost focus on its first row.
-  const list = useRef<HTMLOListElement>(null);
   const focused = useRef<{ id: string; index: number } | null>(null);
-  const ids = entries.map((f) => f.id).join("\n");
+  const ids = listed.map((f) => f.id).join("\n");
   useLayoutEffect(() => {
     const was = focused.current;
     const here = list.current;
@@ -547,7 +591,11 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
       {sheet ? (
         <SheetDialog
           title="Pending follow-ups"
-          subtitle={total > 0 ? "Not yet received by the agent." : undefined}
+          subtitle={
+            total > 0
+              ? `Not yet received by the agent.${move.enabled ? " Drag or tap to reorder." : ""}`
+              : undefined
+          }
           lift={lift}
           stops="[data-pending-row]"
           // A dismissed notice takes focus with it, as a row does.
@@ -559,6 +607,9 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
         >
           <div className="bk-sr-only" aria-live="polite" data-pending-sheet-live="">
             {said && p.announcement ? <span key={announced}>{p.announcement}</span> : null}
+          </div>
+          <div className="bk-sr-only" aria-live="polite" data-pending-move-live="">
+            {move.said ? <span key={move.said.count}>{move.said.words}</span> : null}
           </div>
           {p.notice ? (
             <div className="bk-pending-notice" data-pending-notice="">
@@ -574,17 +625,28 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
               />
             </div>
           ) : null}
-          <ol ref={list} className="bk-pending-list" aria-label="Pending follow-ups, in send order">
-            {entries.map((f, i) => {
+          <ol
+            ref={list}
+            className="bk-pending-list"
+            aria-label="Pending follow-ups, in the order they run"
+            data-movable={move.enabled ? "" : undefined}
+            data-placing={move.moving && !move.dragging ? "" : undefined}
+            {...move.listProps}
+          >
+            {listed.map((f, i) => {
               const at = lost ? i : i + 1;
               const isLost = f.id === lost?.id;
               const of = `pending follow-up ${at} of ${total}`;
               const mine = edit?.id === f.id ? edit : undefined;
               const held = p.waiting?.id === f.id ? p.waiting : undefined;
               const start = opened.id ?? edit?.id ?? entries[0]!.id;
+              const picked = move.moving === f.id;
+              const steer = picked ? (move.dragging ? "Moving" : "Tap its new place") : undefined;
               const busy = changeable && f.busy ? BUSY_WORDS[f.busy] : undefined;
               const state =
-                busy ?? (mine ? (mine.busy ? EDIT_WORDS[mine.busy] : "Editing") : undefined);
+                busy ??
+                steer ??
+                (mine ? (mine.busy ? EDIT_WORDS[mine.busy] : "Editing") : undefined);
               const remove =
                 p.onDelete && !isLost ? (
                   <IconButton
@@ -599,6 +661,8 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
                   key={f.id}
                   className="bk-pending-row"
                   data-pending-row=""
+                  {...(f.busy === "sending" || isLost ? {} : { [PLACE]: f.id })}
+                  data-picked={picked ? "" : undefined}
                   data-busy={busy ? f.busy : undefined}
                   data-editing={mine ? "" : undefined}
                   data-autofocus={f.id === start && !mine ? "" : undefined}
@@ -607,7 +671,23 @@ export function PendingFollowUps(p: PendingFollowUpsProps) {
                   onFocus={() => {
                     focused.current = { id: f.id, index: i };
                   }}
+                  onClick={(e) => move.onRowClick(e, f.id)}
                 >
+                  {move.enabled && !mine ? (
+                    <button
+                      type="button"
+                      className="bk-pending-handle"
+                      data-pending-handle=""
+                      aria-label={`Move ${of}: ${labelOf(f)}`}
+                      title="Drag, or tap to pick up"
+                      aria-pressed={picked}
+                      aria-disabled={move.canMove(f.id) ? undefined : true}
+                      aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+                      {...move.handleProps(f.id)}
+                    >
+                      <Icon icon="reorder" size={16} />
+                    </button>
+                  ) : null}
                   <span className="bk-pending-words">
                     <span className="bk-pending-count">
                       {isLost

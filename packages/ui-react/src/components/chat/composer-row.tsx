@@ -10,6 +10,7 @@ import {
   followUpLabel,
   type PendingFollowUp,
   type PendingFollowUpEdit,
+  type PendingFollowUpPlace,
   type WorkingSession,
 } from "@schlessera/brain-ui-kit";
 import { useChatStore } from "../../stores/chat-store.js";
@@ -77,8 +78,9 @@ function editView(edit: FollowUpEdit): PendingFollowUpEdit {
  *
  * The right half is the open session's follow-ups that the agent has not
  * received yet (#1002). Where the host allows it, each can be deleted from
- * the list a pill opens (#6568), and its text edited there (#6571). A refusal
- * that arrives after that list closed is said above the row instead.
+ * the list a pill opens (#6568), its text edited there (#6571), and moved to
+ * run earlier or later (#6569). A refusal that arrives after that list closed
+ * is said above the row instead.
  *
  * With the soft keyboard up each half collapses to one summary, and once the
  * composer passes three lines the row hides first (R4), so the transcript
@@ -185,6 +187,10 @@ export const ChatComposerRow = memo(function ChatComposerRow({
             }
             {...(deletable && sessionId
               ? {
+                  onMove: (id: string, to: PendingFollowUpPlace) => {
+                    const label = labelOf(id);
+                    if (label) root.connection.moveFollowUp(sessionId, id, to, label);
+                  },
                   onEdit: (id: string) => {
                     const label = labelOf(id);
                     if (label) edits.begin(sessionId, id, label);

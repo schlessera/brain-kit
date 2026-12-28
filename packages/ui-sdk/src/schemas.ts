@@ -31,6 +31,7 @@ import type {
   ClientFollowUpHold,
   ClientFollowUpRelease,
   ClientFollowUpReplace,
+  ClientFollowUpMove,
   ClientChatMessage,
   ClientConversationAudio,
   ClientConversationCommit,
@@ -276,6 +277,7 @@ import {
   clientFollowUpHoldSchema as raw_clientFollowUpHoldSchema,
   clientFollowUpReleaseSchema as raw_clientFollowUpReleaseSchema,
   clientFollowUpReplaceSchema as raw_clientFollowUpReplaceSchema,
+  clientFollowUpMoveSchema as raw_clientFollowUpMoveSchema,
   clientSessionResumeSchema as raw_clientSessionResumeSchema,
   clientApprovalResendSchema as raw_clientApprovalResendSchema,
   clientNetworkRulePrepareSchema as raw_clientNetworkRulePrepareSchema,
@@ -542,6 +544,7 @@ export const clientFollowUpReleaseSchema: z.ZodType<ClientFollowUpRelease> =
   raw_clientFollowUpReleaseSchema;
 export const clientFollowUpReplaceSchema: z.ZodType<ClientFollowUpReplace> =
   raw_clientFollowUpReplaceSchema;
+export const clientFollowUpMoveSchema: z.ZodType<ClientFollowUpMove> = raw_clientFollowUpMoveSchema;
 export const clientSessionResumeSchema: z.ZodType<ClientSessionResume> =
   raw_clientSessionResumeSchema;
 export const clientApprovalResendSchema: z.ZodType<ClientApprovalResend> =

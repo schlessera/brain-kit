@@ -436,18 +436,20 @@ function queueFollowUp(
     entry.releaseAuthorization();
     throw err;
   }
-  // In the order the host received them: only a refused live follow-up
-  // rejoins behind messages sent after it, and it goes back ahead of them.
-  const later =
-    entry.sendOrder === undefined
-      ? -1
-      : slot.queue.findIndex(
-          (queued) => queued.sendOrder !== undefined && queued.sendOrder > entry.sendOrder!,
-        );
+  // At the end, as the host received them. Only a refused live follow-up goes
+  // back to the head, wherever a later message has been moved since (#6569): it
+  // was handed over when nothing was queued. One sent before it and refused as
+  // well stays ahead of it, with all that is in front of that one, unless its
+  // reader has moved it (#1063).
+  const place = entry.refusedFollowUp
+    ? slot.queue.findLastIndex(
+        (queued) => !queued.moved && (queued.sendOrder ?? 0) < (entry.sendOrder ?? 0),
+      ) + 1
+    : slot.queue.length;
   // Accepted: it takes the session's next revision before it joins the
-  // queue. One that rejoins ahead of later messages takes none: the latest
-  // acceptance is theirs, and recovery must keep answering for it (#964).
-  if (later === -1) {
+  // queue. One that rejoins ahead of others takes none: the latest acceptance
+  // is the last one's, and recovery must keep answering for it (#964).
+  if (place === slot.queue.length) {
     const revision = acceptRequest(
       host,
       sessionId,
@@ -477,8 +479,7 @@ function queueFollowUp(
     };
   }
   if (entry.lifecycle) SLOT_LIFECYCLES.get(slot)?.add(entry.lifecycle);
-  if (later === -1) slot.queue.push(entry);
-  else slot.queue.splice(later, 0, entry);
+  slot.queue.splice(place, 0, entry);
   const total = parked + incoming;
   // Accepted, but heavy enough that the sender should know before they hit
   // the wall — every queued byte is held in this process until its turn runs.

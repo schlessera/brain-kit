@@ -393,15 +393,16 @@ message, a message joining a start, a start on a known chat, and the local
 exchanges it carries), `cancel` naming a `sessionId`,
 [`follow_up_withdraw`](#changing-a-pending-follow-up-additive-0470-6568) (#6568),
 [`follow_up_hold`, `follow_up_replace` and `follow_up_release`](#editing-a-pending-follow-up-additive-0470-6571)
-(#6571), and the source of
+(#6571), [`follow_up_move`](#reordering-pending-follow-ups)
+(#6569), and the source of
 `handoff_prepare` and of `chat_message.handoff`. A chat outside the sender's
 account is answered exactly as an unknown one, and nothing of it is read,
 recorded, queued, delivered or started: `session_resume` and `chat_message`
 get `error` `SESSION_NOT_FOUND` with that `sessionId` (and the request's
 `requestId`), `handoff_prepare` gets `handoff_draft` `failed` with the
 unknown-chat message, `chat_message.handoff` gets `error` `HANDOFF_REJECTED`
-with the unknown-source message, `follow_up_withdraw`, `follow_up_hold` and
-`follow_up_replace` get `follow_up_refused` `not_pending`, and
+with the unknown-source message, `follow_up_withdraw`, `follow_up_hold`,
+`follow_up_replace` and `follow_up_move` get `follow_up_refused` `not_pending`, and
 `follow_up_release` and `cancel` get nothing while the turn keeps running. A `cancel` without a `sessionId` considers only the turns its
 sender may act on; a turn whose session is not yet named belongs to the
 account of the principal that started it. With none it does nothing, and
@@ -3374,7 +3375,7 @@ text, payloads or credentials, and never in `brain.db`.
 server_hello.capabilities.followUpQueue: true
 client_hello.capabilities.followUpQueue?: boolean
 server → { type: "session_queue", sessionId,
-           followUps: QueuedFollowUpView[],               // whole, in send order
+           followUps: QueuedFollowUpView[],               // whole, in run order
            started?: QueuedFollowUpView & { turnId },
            dropped?: Array<{ id, requestId?, reason }> }
 QueuedFollowUpView = { id, requestId?, text, textTruncated?, attachmentCount?,
@@ -3395,7 +3396,9 @@ not declare it receives exactly the frames it received before.
 - **`followUps`** is the whole pending list, replacing what the client held.
   "Pending" means not yet handed to the agent: an entry taken off the queue
   stays in it while its turn is still being routed and billed, and leaves the
-  moment the turn reaches the backend.
+  moment the turn reaches the backend. The order is the order they will run:
+  the order they were sent in, until one is moved
+  ([#6569](#reordering-pending-follow-ups)).
 - **`started`** is the entry that just became the session's turn, with that
   turn's `turnId`. It is sent before any frame of that turn, so a client can
   place the message in the transcript where it entered the conversation.
@@ -3518,6 +3521,52 @@ QueuedFollowUpView += { textVersion?, editable?: true }
 A `follow_up_release` is never answered. The hold is kept in memory with the
 queue. Nothing here enters provider history: the agent gets the follow-up's text
 once, when its turn starts.
+
+### Reordering pending follow-ups
+
+Behind the same `followUpActions` capability:
+
+```
+client → { type: "follow_up_move", sessionId, followUpId, moveId,
+           to: "first" | "last" | { before: string } }
+server → { type: "session_queue", …, moved?: { id, moveId } }
+server → { type: "follow_up_refused", sessionId, followUpId, action: "move",
+           moveId, code: "started" | "not_pending" | "anchor_gone", message }
+```
+
+- **The place.** `first` is the next to run, `last` the last to run, and
+  `before` names the follow-up it is to run right before, by its
+  `QueuedFollowUpView.id`. There is no index: a move made from an older list
+  lands where it says or is refused, and never somewhere else.
+- **Moved.** Every connection told about the queue gets a `session_queue` in
+  the new order, whose `moved` names the entry and the `moveId` the client minted
+  for this move. By it a client tells the answer to its own move from another
+  client's move of the same follow-up. A move to the place it already has is
+  answered the same way. `followUps` is the run order from then on, on
+  every later report as well. The entry keeps its `id`, its text, its files, its
+  `queuedAt` and any edit that holds it. The one that now runs last is the
+  chat's latest accepted work, so a client that keeps an answer of
+  `GET /api/sessions/:id/recovery` reads it again.
+- **Refused.** Only the asking connection is answered, and the order stays as
+  it was. `started` and `not_pending` are as for a deletion. `anchor_gone`: the
+  follow-up named by `before` has left the queue, or never was in it.
+- **What can move.** Only what still waits in the queue. One that is being
+  prepared for the agent is still listed, always first, and can neither move nor
+  be named by `before`; `first` is right behind it. A move and the start of the
+  same follow-up never both happen, and no follow-up runs twice or is lost.
+- **A new message** goes to the end. **A live follow-up the backend gave back**
+  (#1063) goes to the head, where it was when it was handed over. If one sent
+  before it was given back as well and has not been moved since, it goes right
+  behind that one, and so behind whatever was moved ahead of that one.
+- **A held queue (#6571)** waits for its first follow-up only. Moving an edited
+  follow-up back lets the one that is now first run, and moving another one
+  ahead of it does too.
+- **Recovery (#964).** The session's latest work is the follow-up that will run
+  last. When a move changes which one that is, it is recorded again at a new
+  revision, as after a deletion.
+
+An older client shows the new order and offers no change to it. Nothing here
+enters provider history.
 
 <a id="pill-labels-additive-1004"></a>
 

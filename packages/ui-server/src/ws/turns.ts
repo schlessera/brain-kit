@@ -27,7 +27,7 @@ import type {
   QueuedFollowUpView,
   ThinkingLevel,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { FOLLOW_UP_EDIT_HOLD_MS } from "@schlessera/brain-ui-sdk/protocol";
+import { FOLLOW_UP_EDIT_HOLD_MS, type FollowUpPosition } from "@schlessera/brain-ui-sdk/protocol";
 import type { TurnRecorder } from "../activity/recorder.js";
 
 const authorizationContextBrand: unique symbol = Symbol("AuthorizationContext");
@@ -145,11 +145,13 @@ export interface QueuedFollowUp {
    */
   refusedFollowUp?: { exchanges: LocalExchange[] };
   /**
-   * The order the host received it in. A queue is kept in this order, so a
-   * refused live follow-up that rejoins it late still runs ahead of the
-   * messages sent after it (#1063).
+   * The order the host received it in. A queue is in this order until one of
+   * its entries is `moved`; a refused live follow-up that rejoins it late goes
+   * by it (#1063).
    */
   sendOrder?: number;
+  /** Its reader gave it its place in the queue (#6569): `sendOrder` does not say where it stands. */
+  moved?: true;
 }
 
 /**
@@ -242,6 +244,8 @@ export interface FollowUpQueueChange {
   dropped?: { entries: readonly QueuedFollowUp[]; reason: string };
   /** The entry whose text was just replaced, and the edit that did it (#6571). */
   edited?: { entry: QueuedFollowUp; editId: string };
+  /** The entry that was just given another place, and the move that did it (#6569). */
+  moved?: { entry: QueuedFollowUp; moveId: string };
 }
 
 /**
@@ -912,9 +916,9 @@ export class TurnCoordinator {
   }
 
   /**
-   * A session's follow-ups that the agent has not received yet, in send
-   * order (#1002): the one being handed over, then the queue. A session still
-   * routing its first message holds its queue in `startingBySession`.
+   * A session's follow-ups that the agent has not received yet, in the order
+   * they will run (#1002): the one being handed over, then the queue. A session
+   * still routing its first message holds its queue in `startingBySession`.
    */
   pendingFollowUps(sessionId: string): QueuedFollowUp[] {
     // The same precedence as chat dispatch, which queues into a start first.
@@ -997,6 +1001,42 @@ export class TurnCoordinator {
     if ("refused" in found) return found;
     found.slot.queue.splice(found.at, 1);
     return { entry: found.entry };
+  }
+
+  /**
+   * Give one follow-up another place in its session's queue (#6569), or say why
+   * it has none to give. One synchronous step, as {@link takeFollowUp} is, so
+   * the slot takes its next entry from the old order or from the new one.
+   *
+   * `last` is the entry that would have run last until now. The caller reports
+   * the change.
+   */
+  moveFollowUp(
+    sessionId: string,
+    followUpId: string,
+    to: FollowUpPosition,
+  ):
+    | { entry: QueuedFollowUp; last: QueuedFollowUp; queue: readonly QueuedFollowUp[] }
+    | { refused: "started" | "not_pending" | "anchor_gone" } {
+    const found = this.findFollowUp(sessionId, followUpId);
+    if ("refused" in found) return found;
+    const { at, entry } = found;
+    const { queue } = found.slot;
+    const last = queue.at(-1)!;
+    const rest = queue.toSpliced(at, 1);
+    const place =
+      to === "first"
+        ? 0
+        : to === "last"
+          ? rest.length
+          : rest.findIndex((queued) => queued.followUpId === to.before);
+    if (place === -1) return { refused: "anchor_gone" };
+    if (place !== at) {
+      queue.splice(at, 1);
+      queue.splice(place, 0, entry);
+      entry.moved = true;
+    }
+    return { entry, last, queue };
   }
 
   /**

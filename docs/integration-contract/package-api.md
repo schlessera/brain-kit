@@ -113,6 +113,24 @@ Why it looks as it does:
 [editing-pending-follow-ups.md](../decisions/editing-pending-follow-ups.md).
 This ships in a minor.
 
+## Reordering pending follow-ups
+
+- `@schlessera/brain-ui-sdk/protocol`: `ClientFollowUpMove` (member of
+  `ClientMessage`) names the new place with a `FollowUpPosition`. A client
+  recognises its own move by the optional `ServerSessionQueue.moved` and, on a
+  refusal with the action `move`, by `ServerFollowUpRefused.moveId`. The
+  `FollowUpRefusalCode` `anchor_gone` answers only a move.
+- `@schlessera/brain-ui-sdk/schemas` exports `clientFollowUpMoveSchema`.
+- `@schlessera/brain-ui-kit`: rows can be moved when `PendingFollowUpsProps` has
+  its optional `onMove`, which is told a `PendingFollowUpPlace`.
+- `@schlessera/brain-ui-react`: the connection has `moveFollowUp(sessionId,
+  followUpId, to, label)`. The follow-up store has `moving`, the moves without an
+  answer yet, and the actions that change it.
+
+Wire shape: [wire.md](wire.md#reordering-pending-follow-ups).
+Why it looks as it does:
+[reordering-pending-follow-ups.md](../decisions/reordering-pending-follow-ups.md).
+
 <a id="network-tallies-per-turn-additive-0470-6570"></a>
 
 ## Network tallies per turn (additive, 0.47.0, #6570)

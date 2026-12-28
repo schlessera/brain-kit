@@ -668,6 +668,90 @@ describe("follow-ups sent before the backend has the turn (#1063)", () => {
     await waitFor(() => !isTurnActive());
   });
 
+  /**
+   * A running turn with two live follow-ups on their way to the agent, `L1` and
+   * `L2`, and two messages queued behind them, `A` and `B`. Its reader moves
+   * them by name.
+   */
+  async function reordered(chat: string) {
+    const fake = runnerLikeBackend({ refuseEveryFollowUp: true, settleLater: true });
+    setBackendForTests(fake.backend);
+    const host = testHost();
+    const { ws } = client();
+    const send = (msg: ClientMessage) =>
+      dispatch(host, ws, msg, {
+        principal: testPrincipal(),
+        authorization: testAuthorization(),
+        capabilities: { [FOLLOW_UP_ACTIONS_CAPABILITY]: true },
+      });
+    // A message with a request id is a turn of its own; one without joins the running turn.
+    const say = (text: string, requestId?: string) =>
+      send({ type: "chat_message", text, sessionId: "s-ithaca", ...(requestId && { requestId }) });
+    await say(chat);
+    await waitFor(() => fake.live.has("s-ithaca"));
+    await say("L1");
+    await say("L2");
+    await waitFor(() => fake.pendingRefusals.length === 2);
+    await say("A", "req-A");
+    await say("B", "req-B");
+    const slot = host.coordinator.bySession.get("s-ithaca")!;
+    const order = () => slot.queue.map((entry) => entry.text);
+    expect(order()).toEqual(["A", "B"]);
+    const refuseNext = async () => {
+      const before = slot.queue.length;
+      fake.pendingRefusals.shift()!();
+      await waitFor(() => slot.queue.length > before);
+    };
+    const move = (text: string, to: "first" | "last") =>
+      send({
+        type: "follow_up_move",
+        sessionId: "s-ithaca",
+        followUpId: slot.queue.find((entry) => entry.text === text)!.followUpId!,
+        moveId: "mv-1",
+        to,
+      });
+    /** End every turn, and name what each one after the first ran. */
+    const runOut = async () => {
+      for (let turns = 1; turns <= 5; turns += 1) {
+        await waitFor(() => fake.prompts.length === turns);
+        fake.live.get("s-ithaca")!.finish();
+      }
+      await waitFor(() => !isTurnActive());
+      return fake.prompts.slice(1).map((entry) => entry.prompt);
+    };
+    return { host, order, refuseNext, move, runOut };
+  }
+  const latest = (host: ReturnType<typeof testHost>) =>
+    host.catalog.latestWork?.("s-ithaca")?.requestId;
+
+  test("a refused follow-up goes back to the head of a queue its reader has reordered (#6569)", async () => {
+    const { host, order, refuseNext, move, runOut } = await reordered("Sail for the Sirens");
+    await move("A", "last");
+    expect(order()).toEqual(["B", "A"]);
+    expect(latest(host), "the one that now runs last answers for the chat").toBe("req-A");
+    await refuseNext();
+    // By send order it would go before the first one sent after it, wherever that is.
+    expect(order()).toEqual(["L1", "B", "A"]);
+    // A choice made since stands: what was put ahead of L1 stays ahead of L2 too.
+    await move("A", "first");
+    expect(order()).toEqual(["A", "L1", "B"]);
+    await refuseNext();
+    expect(order()).toEqual(["A", "L1", "L2", "B"]);
+    expect(latest(host), "none of them took it over").toBe("req-B");
+    expect(await runOut()).toEqual(["A", "L1", "L2", "B"]);
+  });
+
+  test("a refused follow-up does not follow an earlier one its reader moved to the end (#6569)", async () => {
+    const { host, order, refuseNext, move, runOut } = await reordered("Sail for Ogygia");
+    await refuseNext();
+    await move("L1", "last");
+    expect(order()).toEqual(["A", "B", "L1"]);
+    await refuseNext();
+    expect(order()).toEqual(["L2", "A", "B", "L1"]);
+    expect(latest(host), "L1 has no request id to answer for").toBeNull();
+    expect(await runOut()).toEqual(["L2", "A", "B", "L1"]);
+  });
+
   test("a later follow-up refused first still waits for the earlier one's answer", async () => {
     const fake = runnerLikeBackend({ refuseEveryFollowUp: true, settleLater: true });
     setBackendForTests(fake.backend);
