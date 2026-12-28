@@ -58,21 +58,34 @@ export const photoList = (
     capturedAt: Date.parse("2026-07-12T06:12:00Z") + number * 4_000,
   })),
   deleted,
+  sheets: [],
 });
 
 export const ASK = "List every label with its pier.";
 
 /**
- * The message as the host replays it. `pictures` is how many the model was
- * shown: the set's contact sheets and any ordinary image, never which is which.
+ * The message as the host replays it. The model was shown `sheets` contact
+ * sheets of its set, which the set's record names (#6584), and `images`
+ * ordinary images. The count is of both.
  */
 export const recorded = (
-  attachmentFiles: AttachmentFile[],
-  pictures: number,
+  files: AttachmentFile[],
+  sheets: number,
+  images = 0,
 ): SessionHistoryMessage => ({
   role: "user",
   content: ASK,
   toolCalls: [],
-  attachmentFiles,
-  attachmentCount: pictures,
+  attachmentFiles: files.map((file) =>
+    file.photoSet
+      ? {
+          ...file,
+          photoSet: {
+            ...file.photoSet,
+            inline: { photos: [], sheets: Array.from({ length: sheets }, (_, i) => i + 1) },
+          },
+        }
+      : file,
+  ),
+  attachmentCount: sheets + images,
 });
