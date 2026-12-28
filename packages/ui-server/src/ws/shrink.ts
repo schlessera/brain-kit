@@ -192,7 +192,18 @@ function shrinkWalk(value: unknown, pass: WalkPass, opaque = false): unknown {
  * a JSON text, loses `output` (#4652). `value` itself is never written.
  */
 export function shrinkForReplication<T>(value: T, maxBytes = MAX_WS_MESSAGE_BYTES): T {
-  if (jsonBytes(value) <= maxBytes) return value;
+  return shrinkAndSerialize(value, maxBytes).value;
+}
+
+function encode<T>(value: T) {
+  const json = JSON.stringify(value);
+  return { value, json, bytes: Buffer.byteLength(json) };
+}
+
+/** Keep the exact encoding used for the last size check, even on the final fallback pass. */
+export function shrinkAndSerialize<T>(value: T, maxBytes = MAX_WS_MESSAGE_BYTES) {
+  let measured = encode(value);
+  if (measured.bytes <= maxBytes) return measured;
   // Parse each cut output once for the whole shrink, not once per pass.
   const typed = new WeakMap<object, boolean>();
   const isTyped = (call: object, output: string) => {
@@ -200,10 +211,10 @@ export function shrinkForReplication<T>(value: T, maxBytes = MAX_WS_MESSAGE_BYTE
     if (known === undefined) typed.set(call, (known = parsesAsJson(output)));
     return known;
   };
-  let shrunk: unknown = value;
+
   for (const pass of SHRINK_PASSES) {
-    shrunk = shrinkWalk(value, { ...pass, isTyped });
-    if (jsonBytes(shrunk) <= maxBytes) return shrunk as T;
+    measured = encode(shrinkWalk(value, { ...pass, isTyped }) as T);
+    if (measured.bytes <= maxBytes) break;
   }
-  return shrunk as T;
+  return measured;
 }

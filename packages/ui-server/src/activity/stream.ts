@@ -33,8 +33,8 @@ import {
 import type { Logger } from "@opentelemetry/api-logs";
 
 import type { WSContext } from "../ws/clients.js";
-import { sendTo } from "../ws/clients.js";
-import { shrinkForReplication } from "../ws/shrink.js";
+import { sendSerialized, sendTo } from "../ws/clients.js";
+import { shrinkAndSerialize, shrinkForReplication } from "../ws/shrink.js";
 import {
   ownRunsOnly,
   runPrincipalOf,
@@ -333,7 +333,9 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
           cursor = change.changeId;
           const span = change.kind === "span" ? change.span : undefined;
           if (span) noteSpan(span);
-          const frame = deltaFrame(change);
+          // All matching scopes currently receive the same complete delta.
+          // Keep this encoding local to this change and this projection.
+          let encoded: ReturnType<typeof shrinkAndSerialize> | undefined;
           // Read once per change, and only when some subscription matches it.
           let run: RunPrincipal | undefined;
           for (const entry of subscriptions.values()) {
@@ -351,7 +353,12 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
               ) &&
               entry.viewer.sees((run ??= principalOf(change.runId)))
             ) {
-              sendTo(entry.ws, frame);
+              encoded ??= shrinkAndSerialize(deltaFrame(change));
+              try {
+                sendSerialized(entry.ws, encoded);
+              } catch {
+                log?.emit({ severityText: "WARN", body: "activity delivery failed" });
+              }
             }
           }
         }

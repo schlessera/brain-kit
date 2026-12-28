@@ -3,8 +3,8 @@ import type {
   SessionHistoryMessage,
   StateRoomObservation,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { type WSContext, sendTo } from "./clients.js";
-import { HISTORY_CHUNK_BYTES, jsonBytes, shrinkForReplication } from "./shrink.js";
+import { type WSContext, sendTo, sendSerialized } from "./clients.js";
+import { HISTORY_CHUNK_BYTES, MAX_WS_MESSAGE_BYTES, shrinkAndSerialize } from "./shrink.js";
 
 /**
  * Send a structured history to one socket as one or more `session_history`
@@ -14,7 +14,7 @@ import { HISTORY_CHUNK_BYTES, jsonBytes, shrinkForReplication } from "./shrink.j
  * client transcript; continuation frames carry `append: true`. An empty
  * history still emits one (empty, replacing) frame so the client settles.
  * A tool output the bound cut is marked `outputCut`, and one that was a JSON
- * text is withheld rather than sent cut (#4652, `shrinkForReplication`).
+ * text is withheld rather than sent cut (#4652, `shrinkAndSerialize`).
  * `messages` is the backend's record and is never written.
  *
  * Every frame carries `sessionId` so a client with multiple sessions open can
@@ -32,39 +32,42 @@ export function sendSessionHistory(
   // Its age on the host's clock as it is sent, so a client can place it on its own (#5695).
   if (contextSize)
     contextSize = { ...contextSize, ageMs: Math.max(0, Date.now() - contextSize.observedAt) };
-  if (messages.length === 0) {
-    sendTo(ws, {
-      type: "session_history",
-      sessionId,
-      messages: [],
-      ...(stateRoom ? { stateRoom } : {}),
-      ...(contextSize ? { contextSize } : {}),
-    });
-    return;
-  }
-
-  let batch: SessionHistoryMessage[] = [];
+  let batch: ReturnType<typeof shrinkAndSerialize<SessionHistoryMessage>>[] = [];
   let batchBytes = 0;
   let isFirst = true;
   const flush = () => {
-    sendTo(ws, {
-      type: "session_history",
+    const frame = {
+      type: "session_history" as const,
       sessionId,
-      messages: batch,
+      messages: [] as SessionHistoryMessage[],
       ...(isFirst && stateRoom ? { stateRoom } : {}),
       ...(isFirst && contextSize ? { contextSize } : {}),
       ...(isFirst ? {} : { append: true }),
-    });
+    };
+    // Only the envelope still needs encoding. A quoted property delimiter
+    // cannot occur unescaped inside a JSON string. Use a function replacement
+    // so dollar sequences in message text stay literal.
+    const envelope = JSON.stringify(frame);
+    const bytes = Buffer.byteLength(envelope) + Math.max(0, batchBytes - 1);
+    if (bytes <= MAX_WS_MESSAGE_BYTES) {
+      const json = envelope.replace(
+        ',"messages":[]',
+        () => ',"messages":[' + batch.map((m) => m.json).join(",") + "]",
+      );
+      sendSerialized(ws, { json, bytes });
+    } else {
+      // Exceptional metadata can still push the complete frame over its cap.
+      frame.messages = batch.map((m) => m.value);
+      sendTo(ws, frame);
+    }
     isFirst = false;
     batch = [];
     batchBytes = 0;
   };
 
   for (const original of messages) {
-    // Reserve the frame wrapper separately: bounding a message to the entire
-    // frame cap caused sendTo to shrink its parent history array a second time.
-    const message = shrinkForReplication(original, HISTORY_CHUNK_BYTES);
-    const size = jsonBytes(message) + 1; // comma between messages
+    const message = shrinkAndSerialize(original, HISTORY_CHUNK_BYTES);
+    const size = message.bytes + 1; // conservative comma allowance, as before
     if (batch.length > 0 && batchBytes + size > HISTORY_CHUNK_BYTES) flush();
     batch.push(message);
     batchBytes += size;

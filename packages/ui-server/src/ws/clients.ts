@@ -1,5 +1,5 @@
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
-import { shrinkForReplication } from "./shrink.js";
+import { shrinkAndSerialize } from "./shrink.js";
 
 /**
  * Minimal structural view of a live socket — all we need to write to it.
@@ -27,18 +27,16 @@ function canSendRaw(raw: unknown): raw is { send: (data: string, compress: boole
 // Hono forwards options.compress to Bun. One-argument structural sockets
 // ignore the options. Small frames skip stateless codec work and overhead.
 const MIN_DEFLATE_BYTES = 256;
-function sendEncoded(
+export function sendSerialized(
   ws: { send(data: string, options?: { compress: boolean }): void },
-  payload: string,
-  compress: boolean,
+  { json, bytes }: { json: string; bytes: number },
 ) {
-  ws.send(payload, { compress });
+  ws.send(json, { compress: bytes >= MIN_DEFLATE_BYTES });
 }
 
 /** Serialize + size-bound a frame, then send it to one specific socket. */
 export function sendTo(ws: WSContext, msg: ServerMessage): void {
-  const payload = JSON.stringify(shrinkForReplication(msg));
-  sendEncoded(ws, payload, Buffer.byteLength(payload) >= MIN_DEFLATE_BYTES);
+  sendSerialized(ws, shrinkAndSerialize(msg));
 }
 
 /**
@@ -203,8 +201,7 @@ export class ClientSet {
   ): void {
     if (this.clients.size === 0) return;
     const { onSendError, requiredCapability } = options;
-    const payload = JSON.stringify(shrinkForReplication(msg));
-    const compress = Buffer.byteLength(payload) >= MIN_DEFLATE_BYTES;
+    let payload: ReturnType<typeof shrinkAndSerialize> | undefined;
     for (const { ws, capabilities, principalId } of this.clients.values()) {
       if (!admits(audience, principalId)) continue;
       if (requiredCapability !== undefined && capabilities?.[requiredCapability] !== true) continue;
@@ -214,17 +211,18 @@ export class ClientSet {
         msg.records.some((r) => r.evidence.kind === "tool")
       )
         continue;
+      payload ??= shrinkAndSerialize(msg);
       try {
         // Bun's ServerWebSocket reports a dropped write by RETURNING 0 (closed
         // connection) rather than throwing, and hono's WSContext.send discards
         // that status — so write through the raw socket where one exists. -1
         // is backpressure: the frame is queued, not lost.
         if (canSendRaw(ws.raw)) {
-          if (ws.raw.send(payload, compress) === 0) {
+          if (ws.raw.send(payload.json, payload.bytes >= MIN_DEFLATE_BYTES) === 0) {
             onSendError?.(new Error("send dropped: connection closed"));
           }
         } else {
-          sendEncoded(ws, payload, compress);
+          sendSerialized(ws, payload);
         }
       } catch (err) {
         // Drop; the socket's onClose handler removes it from the set.
