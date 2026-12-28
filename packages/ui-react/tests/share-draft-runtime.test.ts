@@ -216,6 +216,30 @@ for (const scenario of ["same draft", "new chat B", "existing conversation"] as 
 }
 
 test.skipIf(!executablePath)(
+  "a share an open page was not told of stays on the device, and that page finds it within a minute",
+  async () => {
+    const context = await browser.newContext();
+    try {
+      const page = await context.newPage();
+      const now = Date.now();
+      await page.clock.install({ time: now });
+      await page.clock.pauseAt(now + 60_000);
+      await page.goto(`${origin}/?scenario=${encodeURIComponent("open page")}`);
+      await until(page, "window.shareDraft.connected()");
+      await action(page, "stash");
+      await page.clock.runFor(59_000);
+      expect((await action<State>(page, "state")).queue).toBe(0);
+      await page.clock.runFor(1_000);
+      await until(page, "window.shareDraft.state().queue === 1");
+      expect((await action<State>(page, "state")).error).toBeNull();
+    } finally {
+      await context.close();
+    }
+  },
+  30_000,
+);
+
+test.skipIf(!executablePath)(
   "a confirmed share waits while the new sign-in's account is unknown, and resumes for the same account",
   async () => {
     const context = await browser.newContext();
@@ -228,8 +252,9 @@ test.skipIf(!executablePath)(
       });
       await page.goto(`${origin}/?scenario=${encodeURIComponent("another sign-in")}`);
       await until(page, "window.shareDraft.connected()");
-      await action(page, "stash");
-      await until(page, "window.shareDraft.state().queue === 1");
+      // As in the cases above, the share is found by the page its redirect opens.
+      await page.goto(await action<string>(page, "stash"));
+      await until(page, "window.shareDraft.connected() && window.shareDraft.state().queue === 1");
       await action(page, "unverified");
       await action(page, "confirm");
       await until(page, "window.shareDraft.state().error?.startsWith('Waiting for connection')");

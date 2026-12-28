@@ -9,7 +9,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { BrowserContext, Page } from "playwright";
-import { DOWNSCALE_MAX_EDGE, type PhotoSetPhotosResponse } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  DOWNSCALE_MAX_EDGE,
+  type ChatSession,
+  type PhotoSetPhotosResponse,
+} from "@schlessera/brain-ui-sdk/protocol";
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { until } from "../../../tests/helpers/until.js";
@@ -26,6 +30,8 @@ declare const photosPage: PhotosPage;
 let host: RuntimeHost;
 /** What the agent was given, one per message. */
 const turns: StartTurnRequest[] = [];
+/** The agent's chats. A page asks for them before photos leave a message that another device sent. */
+const chats: ChatSession[] = [];
 
 /** One browser of one owner, and what it asked of the host. */
 interface Scene {
@@ -63,9 +69,19 @@ beforeAll(async () => {
       backend: makeFakeBackend({
         id: "photo-scripted",
         capabilities: { attachments: true },
+        sessions: chats,
         async startTurn(req) {
           turns.push(req);
           const sessionId = req.sessionId ?? `voyage-${turns.length}`;
+          if (!req.sessionId)
+            chats.push({
+              id: sessionId,
+              title: "Photos from Ithaca",
+              createdAt: Date.now(),
+              lastActiveAt: Date.now(),
+              totalCostUsd: 0,
+              numTurns: 1,
+            });
           req.bridge.emit({ type: "session_info", sessionId, isNew: !req.sessionId });
           req.bridge.emit(resultFrame(sessionId));
         },
