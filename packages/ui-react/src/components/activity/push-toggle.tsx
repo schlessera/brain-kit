@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 
 import { useBrainUiRoot } from "../../root-context.js";
-import { currentTimeZone, subscriptionMatchesKey } from "../../lib/push-registration.js";
+import {
+  currentTimeZone,
+  existingSubscription,
+  reassertPushSubscription,
+  subscriptionMatchesKey,
+} from "../../lib/push-registration.js";
 import { PushSwitch, type PushState } from "./push-switch.js";
 
 /**
@@ -16,6 +21,8 @@ export function PushToggle() {
   const root = useBrainUiRoot();
   const api = root.api;
   const lifetime = useRef(new AbortController());
+  const checking = useRef<AbortController | null>(null);
+  const acting = useRef(false);
   const [state, setState] = useState<PushState>("unsupported");
   const [busy, setBusy] = useState(false);
   const [prevKey, setPrevKey] = useState({ root, api });
@@ -27,57 +34,68 @@ export function PushToggle() {
 
   useEffect(() => {
     const controller = new AbortController();
-    const signal = controller.signal;
     lifetime.current = controller;
-    void (async () => {
-      if (
-        !("Notification" in window) ||
-        !("serviceWorker" in navigator) ||
-        !("PushManager" in window)
-      ) {
-        setState("unsupported");
+    acting.current = false;
+    if (
+      !("Notification" in window) ||
+      !("serviceWorker" in navigator) ||
+      !("PushManager" in window)
+    ) {
+      setState("unsupported");
+      return;
+    }
+    const refresh = async (permission = Notification.permission) => {
+      checking.current?.abort();
+      const check = new AbortController();
+      checking.current = check;
+      if (permission !== "granted") {
+        setState(permission === "denied" ? "blocked" : "not-asked");
         return;
       }
-      if (Notification.permission === "denied") {
-        setState("blocked");
-        return;
+      // Permission prompts also fire change. The explicit action owns its
+      // subscription until it finishes, including a key rotation.
+      if (acting.current) return;
+      let subscription: PushSubscription | null = null;
+      try {
+        subscription = await existingSubscription(check.signal);
+        const binding = await reassertPushSubscription(api, subscription, check.signal);
+        if (!check.signal.aborted) setState(binding === "bound" ? "subscribed" : "unsubscribed");
+      } catch {
+        // A server failure leaves the browser's answer intact.
+        if (!check.signal.aborted) setState(subscription ? "subscribed" : "unsubscribed");
       }
-      if (Notification.permission === "default") {
-        setState("not-asked");
-        return;
-      }
-      const registration = await navigator.serviceWorker.ready;
-      if (signal.aborted) return;
-      const subscription = await registration.pushManager.getSubscription();
-      if (signal.aborted) return;
-      if (subscription) {
-        // Heal a lost server-side binding, but do not delete a browser
-        // subscription merely because this UI displays a different server.
-        try {
-          const { publicKey } = await api.pushPublicKey();
-          if (signal.aborted) return;
-          if (!subscriptionMatchesKey(subscription, publicKey)) {
-            setState("unsubscribed");
-            return;
-          }
-          await api.pushSubscribe(
-            subscription.toJSON(),
-            navigator.userAgent.slice(0, 100),
-            currentTimeZone() ?? "",
-          );
-        } catch {
-          // Server unreachable — keep the browser's answer.
-        }
-      }
-      if (!signal.aborted) setState(subscription ? "subscribed" : "unsubscribed");
-    })().catch(() => {
-      if (!signal.aborted) setState("unsubscribed");
-    });
-    return () => controller.abort();
+    };
+    const visible = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    let status: PermissionStatus | undefined;
+    const changed = () => {
+      if (status) void refresh(status.state === "prompt" ? "default" : status.state);
+    };
+    document.addEventListener("visibilitychange", visible);
+    void refresh();
+    void navigator.permissions
+      ?.query({ name: "notifications" })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        status = result;
+        status.addEventListener("change", changed);
+      })
+      .catch(() => {
+        /* The visibility check also works without the Permissions API. */
+      });
+    return () => {
+      controller.abort();
+      checking.current?.abort();
+      document.removeEventListener("visibilitychange", visible);
+      status?.removeEventListener("change", changed);
+    };
   }, [root, api]);
 
   async function enable() {
     const signal = lifetime.current.signal;
+    checking.current?.abort();
+    acting.current = true;
     setBusy(true);
     try {
       const permission = await Notification.requestPermission();
@@ -115,12 +133,17 @@ export function PushToggle() {
     } catch {
       if (!signal.aborted) setState("unsubscribed");
     } finally {
-      if (!signal.aborted) setBusy(false);
+      if (!signal.aborted) {
+        acting.current = false;
+        setBusy(false);
+      }
     }
   }
 
   async function disable() {
     const signal = lifetime.current.signal;
+    checking.current?.abort();
+    acting.current = true;
     setBusy(true);
     try {
       const registration = await navigator.serviceWorker.ready;
@@ -136,7 +159,10 @@ export function PushToggle() {
     } catch {
       // Preserve the current state when the browser rejects an unsubscribe.
     } finally {
-      if (!signal.aborted) setBusy(false);
+      if (!signal.aborted) {
+        acting.current = false;
+        setBusy(false);
+      }
     }
   }
 

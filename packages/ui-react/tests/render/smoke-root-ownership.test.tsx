@@ -29,6 +29,7 @@ import { MaskEditor } from "../../src/components/images/mask-editor.js";
 import { ShareMenu } from "../../src/components/share/share-menu.js";
 import { DiscoveryStart } from "../../src/components/graph/graph-scene.js";
 import { ShareBlock } from "../../src/components/chat/share-block.js";
+import { subscriptionMatchesKey } from "../../src/lib/push-registration.js";
 import { PushToggle } from "../../src/components/activity/push-toggle.js";
 import { LoginScreen } from "../../src/components/connectivity/login-screen.js";
 import { PasskeyTab } from "../../src/components/settings/passkey-tab.js";
@@ -1712,6 +1713,7 @@ describe("push root ownership", () => {
     install(window, "PushManager", class {});
     install(navigator, "serviceWorker", worker);
     return {
+      install,
       subscription,
       registration,
       notifications,
@@ -1749,6 +1751,70 @@ describe("push root ownership", () => {
     await reply(owner.matching("/push/public-key").at(-1)!, { publicKey: "AQ" });
     await reply(owner.matching("/push/subscribe").at(-1)!, { ok: true });
   }
+
+  for (const mode of ["change", "visible", "unsupported", "reject"] as const) {
+    test("mounted push follows revoked permission via " + mode, async () => {
+      const platform = browser();
+      const owner = transport("ithaca");
+      const status = Object.assign(new EventTarget(), { state: "granted" });
+      platform.install(
+        navigator,
+        "permissions",
+        mode === "unsupported"
+          ? undefined
+          : {
+              query: async () => {
+                if (mode === "reject") throw new Error("unavailable");
+                return status;
+              },
+            },
+      );
+      platform.install(document, "visibilityState", "visible");
+      const view = render(panel(owner.root));
+      try {
+        await act(flushPromises);
+        await connected(owner);
+        expect(view.getByRole("switch", { checked: true })).toBeTruthy();
+        const signal = () => {
+          if (mode === "change") status.dispatchEvent(new Event("change"));
+          else document.dispatchEvent(new Event("visibilitychange"));
+        };
+        platform.notifications.permission = "denied";
+        status.state = "denied";
+        act(signal);
+        expect(view.getByText("Blocked in browser settings")).toBeTruthy();
+        platform.notifications.permission = "default";
+        status.state = "prompt";
+        act(signal);
+        expect(view.getByRole("switch", { checked: false })).toBeTruthy();
+        expect(platform.permissions).toHaveLength(0);
+        expect(owner.requests).toHaveLength(2);
+      } finally {
+        view.unmount();
+        platform.restore();
+        owner.root.dispose();
+      }
+    });
+  }
+
+  test("VAPID key comparison uses native unpadded base64url and the fallback", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Uint8Array.prototype, "toBase64")!;
+    const subscription = {
+      options: { applicationServerKey: new Uint8Array([251, 255]).buffer },
+    } as PushSubscription;
+    const native = spyOn(Uint8Array.prototype, "toBase64");
+    try {
+      expect(subscriptionMatchesKey(subscription, "-_8")).toBe(true);
+      expect(native).toHaveBeenCalledWith({ alphabet: "base64url", omitPadding: true });
+      native.mockRestore();
+      Reflect.deleteProperty(Uint8Array.prototype, "toBase64");
+      expect(subscriptionMatchesKey(subscription, "-_8")).toBe(true);
+      expect(subscriptionMatchesKey(subscription, "+/8=")).toBe(false);
+    } finally {
+      native.mockRestore();
+      Object.defineProperty(Uint8Array.prototype, "toBase64", descriptor);
+    }
+  });
 
   test("mounting against a different key does not remove the browser subscription", async () => {
     const platform = browser();
