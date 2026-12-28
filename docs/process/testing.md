@@ -75,7 +75,8 @@ managed settings. Mixed ordinary/browser/Docker selections run separately. Their
 JUnit reports merge into the requested output. Each batch reads the caller's
 `--timings` inputs unchanged unless `--update-timings` requests an aggregate
 in the first timing file. Additional timing files stay input-only.
-`/etc/claude-code` is covered, inherited provider credentials are
+`/etc/claude-code` is covered by an empty read-only directory that stays readable
+(the Claude startup guard lists and watches it), inherited provider credentials are
 removed, and HOME/config storage is private. Setup uses unprivileged namespaces
 when UID and GID match. Supplementary groups may display as the overflow group
 inside that namespace; the kernel still uses the caller’s real supplementary

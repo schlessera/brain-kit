@@ -292,7 +292,7 @@ const SYSTEM_FILES = [
  * the bwrap options that lay it over /etc with the outer view's system files.
  * It works even when the runner has no /etc/claude-code.
  */
-function privateEtc(dir: string, settings?: object): string[] {
+export function privateEtc(dir: string, settings?: object): string[] {
   mkdirSync(join(dir, "claude-code"), { recursive: true });
   for (const name of SYSTEM_FILES) writeFileSync(join(dir, name), "");
   if (settings)
