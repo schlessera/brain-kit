@@ -1,3 +1,4 @@
+import { scriptedWorkers } from "./helpers/scripted-worker.js";
 /**
  * A turn that declares `noGrantSurface` without `enforceAllowedTools` is
  * refused (#173).
@@ -12,7 +13,6 @@
 
 import { describe, expect, test } from "bun:test";
 
-import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import {
   BackendRequestError,
   FastOutputUnavailableError,
@@ -21,23 +21,10 @@ import {
   type StartTurnRequest,
 } from "@schlessera/brain-ui-sdk/server";
 
-import { createPiBackend, type PiSessionLike } from "../src/backend";
+import { createPiBackend } from "../src/backend";
 import { makeEmptyBrain } from "./helpers";
 
-function fakeSession(sessionId: string): PiSessionLike {
-  const listeners = new Set<(ev: AgentSessionEvent) => void>();
-  return {
-    sessionId,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    prompt: () => Promise.resolve(),
-    abort: async () => {},
-    getSessionStats: () => ({ cost: 0 }),
-    dispose() {},
-  };
-}
+const worker = scriptedWorkers();
 
 async function runTurn(
   posture: Pick<
@@ -47,13 +34,13 @@ async function runTurn(
 ): Promise<{ outcome: Promise<void>; frames: ServerMessage[]; sessions: () => number }> {
   const brain = makeEmptyBrain();
   let opened = 0;
-  const backend = createPiBackend({
-    brainPath: brain.root,
-    sessionFactory: {
-      newSession: async () => fakeSession(`s${++opened}`),
-      openSession: async () => fakeSession(`s${++opened}`),
-    },
-  });
+  const backend = createPiBackend(
+    worker(brain.root, {
+      ready() {
+        opened++;
+      },
+    }),
+  );
   const frames: ServerMessage[] = [];
   const bridge: BackendBridge = {
     emit: (m) => frames.push(m),
@@ -117,20 +104,23 @@ describe("pi: noGrantSurface without enforceAllowedTools", () => {
   function resumable() {
     const brain = makeEmptyBrain();
     let opened = 0;
-    const backend = createPiBackend({
-      brainPath: brain.root,
-      sessionFactory: {
-        newSession: async () => fakeSession(`s${++opened}`),
-        openSession: async (id: string) => (++opened, fakeSession(id)),
-      } as never,
-    });
+    const backend = createPiBackend(
+      worker(brain.root, {
+        ready() {
+          opened++;
+        },
+        prompt({ snapshot }) {
+          snapshot();
+        },
+      }),
+    );
     const frames: ServerMessage[] = [];
     const bridge: BackendBridge = {
       emit: (m) => frames.push(m),
       requestPermission: async () => ({ behavior: "deny", message: "No." }),
     };
     const turn = (
-      sessionId: string,
+      sessionId: string | undefined,
       posture: Pick<StartTurnRequest, "enforceAllowedTools" | "noGrantSurface">,
     ) =>
       backend.startTurn({
@@ -156,25 +146,27 @@ describe("pi: noGrantSurface without enforceAllowedTools", () => {
     }
   });
 
-  test("a resident session is refused, keeps its slot free, and is not reopened", async () => {
+  test("a saved session refuses invalid posture before launch and remains resumable", async () => {
     const r = resumable();
     try {
-      await r.turn("warm", {});
+      await r.turn(undefined, {});
+      const id = r.frames.find((f) => f.type === "session_info")!.sessionId;
       expectSucceeded(r.frames);
       expect(r.opened()).toBe(1);
 
       r.frames.length = 0;
-      await expect(r.turn("warm", { noGrantSurface: true })).rejects.toBeInstanceOf(
+      await expect(r.turn(id, { noGrantSurface: true })).rejects.toBeInstanceOf(
         BackendRequestError,
       );
       expect(r.frames).toHaveLength(0);
+      expect(r.opened()).toBe(1);
 
       await expect(
-        r.turn("warm", { noGrantSurface: true, enforceAllowedTools: true }),
+        r.turn(id, { noGrantSurface: true, enforceAllowedTools: true }),
       ).resolves.toBeUndefined();
       expectSucceeded(r.frames);
-      // The same resident session served both valid turns.
-      expect(r.opened()).toBe(1);
+      // Each valid turn launches its own worker.
+      expect(r.opened()).toBe(2);
     } finally {
       r.brain.cleanup();
     }

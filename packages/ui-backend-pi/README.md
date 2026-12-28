@@ -227,12 +227,13 @@ Permission decisions precede execution and locking.
 
 ## Curated tools, permissions & risk classes
 
-Approvals live in ONE place: `createPermissionGate` registers a `tool_call`
-handler (as an inline extension on every session's resource loader) that fires
-before every tool execution — curated and extension-registered alike. The
-policy mirrors the Claude backend:
+The worker's outer Agent hook asks the host over the permission RPC before
+each tool call. Routed application tools defer approval to the server's
+application route. A governed worker's native `write_file` and `edit_file`
+instead need an ordinary grant for their exact input. The host checks Bash
+again at dispatch after rewrites and lock waits.
 
-- **Allowlisted tools run with no round-trip** (`DEFAULT_PI_ALLOWED_TOOLS`:
+- **Allowlisted tools need no approval card** (`DEFAULT_PI_ALLOWED_TOOLS`:
   every curated tool except `brain_archive`, including the four host-owned
   web tools).
   This includes `brain_read_base`, which reads the authoritative content and

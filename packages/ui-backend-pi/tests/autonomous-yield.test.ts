@@ -1,5 +1,6 @@
+import { permissionRpc } from "./helpers/permission-rpc";
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createKeyedLock, type StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
@@ -38,27 +39,17 @@ test("Pi's real toolkit and runner checkpoint before abort, drain the actual wri
   const brain = createBrainAccess(root);
   const resources = createSessionResources({
     backend: { brainPath: root, loadExtensions: false },
-    brain: {
-      ...brain,
-      add: async () => {
-        writes++;
-        if (writes === 1) {
-          held();
-          await body;
-        }
-        writeFileSync(join(root, "harbor.md"), `Odysseus ${writes}`);
-        return {
-          action: "created",
-          path: "harbor.md",
-          title: "Odysseus",
-          type: "note",
-          indexed: true,
-        };
-      },
-    },
+    brain,
+    directWrites: true,
     lock: toolLockFromKeyed(lock),
-    allowedTools: new Set(["brain_add"]),
-    confirmPatterns: [],
+    nativeFileObservation: async (phase) => {
+      if (phase !== "write_check") return;
+      writes++;
+      if (writes === 1) {
+        held();
+        await body;
+      }
+    },
     loadExtensions: false,
   });
   let sessions = 0,
@@ -66,15 +57,6 @@ test("Pi's real toolkit and runner checkpoint before abort, drain the actual wri
   const pool = createSessionPool({
     async newSession(_profile, env) {
       const toolkit = resources.buildToolkit(env.caps);
-      const previous = process.env.PI_CODING_AGENT_DIR;
-      process.env.PI_CODING_AGENT_DIR = join(root, "agent-config");
-      let loaded: Awaited<ReturnType<typeof resources.build>>;
-      try {
-        loaded = await resources.build(toolkit, env);
-      } finally {
-        if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
-        else process.env.PI_CODING_AGENT_DIR = previous;
-      }
       let abort!: () => void;
       const cancelled = new Promise<void>((resolve) => {
         abort = resolve;
@@ -83,20 +65,18 @@ test("Pi's real toolkit and runner checkpoint before abort, drain the actual wri
         sessionId: `session-${++sessions}`,
         subscribe: () => () => {},
         async prompt() {
-          const input = { content: "Odysseus" };
-          for (const extension of loaded.loader.getExtensions().extensions) {
-            for (const handler of extension.handlers.get("tool_call") ?? []) {
-              const result = (await handler(
-                { type: "tool_call", toolName: "brain_add", toolCallId: "call", input },
-                {} as never,
-              )) as { block?: boolean } | undefined;
-              if (result?.block) {
-                if (!env.autonomous) interactive = "denied";
-                return;
-              }
-            }
+          const input = { path: "harbor.md", content: "Odysseus " + (env.autonomous ? 1 : 2) };
+          const admit = permissionRpc({
+            turn: toolkit.turnContext,
+            allowedTools: new Set(["write_file"]),
+            confirmPatterns: [],
+          });
+          const decision = await admit({ toolName: "write_file", toolCallId: "call", input });
+          if (decision?.block) {
+            if (!env.autonomous) interactive = "denied";
+            return;
           }
-          const tool = toolkit.tools.find((candidate) => candidate.name === "brain_add")!;
+          const tool = toolkit.tools.find((candidate) => candidate.name === "write_file")!;
           const work = tool.execute("call", input, undefined, undefined, {} as never).then(
             () => {
               if (!env.autonomous) interactive = "executed";
@@ -139,7 +119,7 @@ test("Pi's real toolkit and runner checkpoint before abort, drain the actual wri
     autonomous: {
       origin: "autonomous",
       persistence: "none",
-      allowedTools: ["brain_add"],
+      allowedTools: ["write_file"],
       systemPromptAppend: "",
       onYield: () => {
         signals++;
@@ -183,8 +163,7 @@ test("Pi's real toolkit and runner checkpoint before abort, drain the actual wri
     await autonomous;
     expect(lock.locked).toBe(false);
     expect(readFileSync(join(root, "harbor.md"), "utf8")).toBe("Odysseus 2");
-    expect(pool.sessions.size).toBe(1);
-    // The first run is ephemeral; the one retained session is interactive.
+    expect(pool.sessions.size).toBe(0);
     const recovery: StartTurnRequest = {
       ...request,
       enforceAllowedTools: true,
@@ -192,9 +171,11 @@ test("Pi's real toolkit and runner checkpoint before abort, drain the actual wri
       autonomous: {
         origin: "autonomous",
         persistence: "none",
-        allowedTools: ["brain_add"],
+        allowedTools: ["write_file"],
         systemPromptAppend: "",
-        completedToolCalls: [{ toolName: "brain_add", input: { content: "Odysseus" } }],
+        completedToolCalls: [
+          { toolName: "write_file", input: { path: "harbor.md", content: "Odysseus 1" } },
+        ],
       },
     };
     await start(recovery);

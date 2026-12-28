@@ -1,3 +1,4 @@
+import { permissionRpc } from "./permission-rpc.js";
 import { createFixtureMaintenanceHost } from "../../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 /** Actual offline fake-git effects behind pi's host RPC and in-process tool gate. */
 import { expect, spyOn } from "bun:test";
@@ -12,7 +13,6 @@ import type {
   PermissionRequest,
 } from "@schlessera/brain-ui-sdk/server";
 import { createPiBackend } from "../../src/backend";
-import { createPermissionGate } from "../../src/permission-gate";
 import { createTurnContext } from "../../src/turn-context";
 import { sendPipe } from "../../src/worker-protocol";
 
@@ -93,22 +93,14 @@ export async function probe(
           ? { posture: "voice" as const, noGrantSurface: true, enforceAllowedTools: true }
           : {}),
       };
-      let handler: ((event: any) => Promise<any>) | undefined;
-      const extension = createPermissionGate({
+      const handler = permissionRpc({
         turn,
         allowedTools: new Set(allowedTools),
         confirmPatterns: [],
       });
-      if (typeof extension === "function")
-        throw new Error("Expected named inline permission extension");
-      extension.factory({
-        on: (_name: string, callback: any) => {
-          handler = callback;
-        },
-      } as never);
       for (let index = 0; index < (options.repeats ?? 1); index++) {
         const input = { command: options.command };
-        const result = await handler!({ toolName: "bash", input, toolCallId: `odysseus-${index}` });
+        const result = await handler({ toolName: "bash", input, toolCallId: `odysseus-${index}` });
         if (!result?.block) await execute(input);
       }
     } else {

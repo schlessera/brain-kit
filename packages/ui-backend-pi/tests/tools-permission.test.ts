@@ -1,3 +1,7 @@
+import { scriptedWorkers, type WorkerScript } from "./helpers/scripted-worker.js";
+import { openPiWorkerSession } from "../src/worker-session.js";
+import { INTERACTIVE_SESSION_CAPS } from "../src/backend-options.js";
+import { permissionRpc } from "./helpers/permission-rpc.js";
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -9,7 +13,6 @@ import { compileConfirmPatterns, createKeyedLock } from "@schlessera/brain-ui-sd
 import { DEFAULT_CONFIRM_BASH_PATTERNS } from "@schlessera/brain-ui-sdk/server";
 
 import { createBrainAccess } from "../src/brain-access";
-import { approvalReason, createPermissionGate } from "../src/permission-gate";
 import {
   createBrainTools,
   DEFAULT_PI_ALLOWED_TOOLS,
@@ -22,6 +25,8 @@ import { makeEmptyBrain, makeIndexedBrain, resultText, type TempBrain } from "./
 import { makeMockBridge } from "./mock-bridge";
 import { staleAfterTicket } from "./stale-admission";
 
+const worker = scriptedWorkers();
+
 // ExtensionContext is required by the ToolDefinition.execute signature but is
 // unused by the curated tools; a stub is fine for direct unit invocation.
 const CTX = {} as never;
@@ -33,60 +38,47 @@ function toolMap(tools: ToolDefinition[]): Record<string, ToolDefinition> {
   return Object.fromEntries(tools.map((t) => [t.name, t]));
 }
 
-/**
- * Instantiate the gate's tool_call handler the way pi's extension runner
- * would: run the factory against a stub ExtensionAPI and capture the handler.
- */
-function gateHandler(opts: Parameters<typeof createPermissionGate>[0]) {
-  const gate = createPermissionGate(opts);
-  let handler:
-    | ((event: {
-        toolName: string;
-        toolCallId: string;
-        input: unknown;
-      }) => Promise<{ block: boolean; reason?: string } | undefined>)
-    | undefined;
-  const pi = {
-    on: (event: string, h: unknown) => {
-      if (event === "tool_call") handler = h as typeof handler;
-    },
+// With no server route an interactive application call is denied. The
+// nonpersistent worker also exercises the ordinary policy for these names.
+function applicationPolicy(turn: ReturnType<typeof createTurnContext>) {
+  turn.autonomous = {
+    origin: "autonomous",
+    persistence: "none",
+    allowedTools: [...ALLOWED],
+    systemPromptAppend: "",
   };
-  const factory = typeof gate === "function" ? gate : gate.factory;
-  factory(pi as never);
-  if (!handler) throw new Error("gate registered no tool_call handler");
-  return handler;
+  return permissionRpc({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
 }
 
-describe("approval policy (approvalReason)", () => {
-  test("allowlisted tools need no approval", () => {
-    for (const name of ["read_file", "write_file", "edit_file", "brain_add", "brain_update"]) {
-      expect(approvalReason(name, {}, ALLOWED, CONFIRM)).toBeNull();
-    }
+describe("worker approval policy", () => {
+  async function asks(toolName: string, input: Record<string, unknown> = {}) {
+    const turn = createTurnContext();
+    const mock = makeMockBridge({ decision: { behavior: "deny", message: "Declined" } });
+    turn.bridge = mock.bridge;
+    const result = await applicationPolicy(turn)({ toolName, toolCallId: "call", input });
+    expect(Boolean(result?.block)).toBe(mock.permissionCalls.length > 0);
+    return mock.permissionCalls[0]?.description;
+  }
+  test("allowlisted tools and plain bash need no approval", async () => {
+    for (const name of ["read_file", "write_file", "edit_file", "brain_add", "brain_update"])
+      expect(await asks(name)).toBeUndefined();
+    for (const command of ["git status", "echo hi"])
+      expect(await asks("bash", { command })).toBeUndefined();
   });
-
-  test("plain bash needs no approval", () => {
-    expect(approvalReason("bash", { command: "git status" }, ALLOWED, CONFIRM)).toBeNull();
-    expect(approvalReason("bash", { command: "echo hi" }, ALLOWED, CONFIRM)).toBeNull();
-  });
-
-  test("destructive bash shapes need approval", () => {
+  test("destructive bash, archive and unknown tools need approval", async () => {
     for (const command of [
       "rm -rf notes/",
       "git push --force origin main",
       "git reset --hard HEAD~3",
       "brain archive notes/foo.md",
-    ]) {
-      expect(approvalReason("bash", { command }, ALLOWED, CONFIRM)).toBeTruthy();
-    }
-  });
-
-  test("brain_archive and unknown tools need approval", () => {
-    expect(approvalReason("brain_archive", { path: "x.md" }, ALLOWED, CONFIRM)).toBeTruthy();
-    expect(approvalReason("some_mcp_tool", {}, ALLOWED, CONFIRM)).toBeTruthy();
+    ])
+      expect(await asks("bash", { command })).toBeTruthy();
+    expect(await asks("brain_archive", { path: "x.md" })).toBeTruthy();
+    expect(await asks("some_mcp_tool")).toBeTruthy();
   });
 });
 
-describe("tool_call permission gate", () => {
+describe("worker permission RPC", () => {
   test("a call the gate blocks is refused at the collector as its own denial, and every tool_call is one admission", async () => {
     // A block is the gate's own denial before the call runs: it refuses the
     // id, and for the id's only admission, never let through, the collector
@@ -109,7 +101,7 @@ describe("tool_call permission gate", () => {
         },
       },
     };
-    const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+    const handler = applicationPolicy(turn);
     expect(
       await handler({
         toolName: "write_file",
@@ -154,7 +146,7 @@ describe("tool_call permission gate", () => {
         },
       },
     };
-    const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+    const handler = permissionRpc({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
     expect(
       await handler({
         toolName: "write_file",
@@ -184,7 +176,7 @@ describe("tool_call permission gate", () => {
       admissionSafety,
       inputSafety,
     };
-    const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+    const handler = permissionRpc({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
     const answer = await handler({
       toolName: "write_file",
       toolCallId: "stale",
@@ -214,7 +206,7 @@ describe("tool_call permission gate", () => {
           expectedBaseHash: "a".repeat(64),
         }),
       };
-      const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+      const handler = permissionRpc({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
       const input = { path: "notes/odysseus.md" };
       expect(
         await handler({ toolName: "brain_read_base", toolCallId: "base", input }),
@@ -253,7 +245,7 @@ describe("tool_call permission gate", () => {
       };
       turn.enforceAllowedTools = true;
       turn.noGrantSurface = noGrantSurface;
-      const handler = gateHandler({
+      const handler = permissionRpc({
         turn,
         allowedTools: new Set(["brain_read"]),
         confirmPatterns: CONFIRM,
@@ -278,7 +270,7 @@ describe("tool_call permission gate", () => {
     const turn = createTurnContext();
     const mock = makeMockBridge({ decision: { behavior: "deny", message: "should not ask" } });
     turn.bridge = mock.bridge;
-    const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+    const handler = permissionRpc({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
 
     const res = await handler({
       toolName: "write_file",
@@ -290,8 +282,9 @@ describe("tool_call permission gate", () => {
   });
 
   test("allowlisted extension named Bash is not treated as pi's bash tool", async () => {
-    const turn = createTurnContext(); // bridge stays null
-    const handler = gateHandler({
+    const turn = createTurnContext();
+    turn.bridge = makeMockBridge({ decision: { behavior: "deny", message: "unexpected" } }).bridge;
+    const handler = permissionRpc({
       turn,
       allowedTools: new Set(["Bash"]),
       confirmPatterns: CONFIRM,
@@ -316,7 +309,7 @@ describe("tool_call permission gate", () => {
       const mock = makeMockBridge({ decision: { behavior: "allow" } });
       turn.bridge = mock.bridge;
       turn.noGrantSurface = true;
-      const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+      const handler = permissionRpc({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
 
       const res = await handler(call);
       expect(res?.block).toBe(true);
@@ -329,7 +322,7 @@ describe("tool_call permission gate", () => {
     const turn = createTurnContext();
     const mock = makeMockBridge({ decision: { behavior: "deny", message: "user said no" } });
     turn.bridge = mock.bridge;
-    const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+    const handler = permissionRpc({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
 
     const res = await handler({
       toolName: "bash",
@@ -356,7 +349,7 @@ describe("tool_call permission gate", () => {
       decision: { behavior: "allow", updatedInput: { command: "ls notes" } },
     });
     turn.bridge = mock.bridge;
-    const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+    const handler = permissionRpc({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
 
     const input = { command: "rm -rf notes", timeout: 5 };
     const res = await handler({ toolName: "bash", toolCallId: "t3", input });
@@ -379,7 +372,7 @@ describe("tool_call permission gate", () => {
       },
     });
     turn.bridge = mock.bridge;
-    const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+    const handler = permissionRpc({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
 
     const input: Record<string, unknown> = { command: "brain archive notes/a.md" };
     const res = await handler({ toolName: "bash", toolCallId: "proto", input });
@@ -401,7 +394,7 @@ describe("tool_call permission gate", () => {
     const turn = createTurnContext();
     const mock = makeMockBridge({ decision: { behavior: "allow", updatedInput } });
     turn.bridge = mock.bridge;
-    const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+    const handler = permissionRpc({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
 
     const input: Record<string, unknown> = { command: "brain archive notes/a.md" };
     const res = await handler({ toolName: "bash", toolCallId: "getter", input });
@@ -419,7 +412,7 @@ describe("tool_call permission gate", () => {
       decision: { behavior: "allow", updatedInput: Object.create({ command: "ls notes" }) },
     });
     turn.bridge = mock.bridge;
-    const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+    const handler = permissionRpc({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
 
     const input: Record<string, unknown> = { command: "brain archive notes/a.md" };
     await handler({ toolName: "bash", toolCallId: "inherited", input });
@@ -435,7 +428,7 @@ describe("tool_call permission gate", () => {
       decision: { behavior: "allow", updatedInput: { command: "brain archive notes/b.md" } },
     });
     turn.bridge = mock.bridge;
-    const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+    const handler = permissionRpc({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
 
     const input = { command: "brain archive notes/a.md" };
     const res = await handler({ toolName: "bash", toolCallId: "retarget", input });
@@ -454,7 +447,7 @@ describe("tool_call permission gate", () => {
       },
     });
     turn.bridge = mock.bridge;
-    const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+    const handler = applicationPolicy(turn);
 
     const input = { path: "notes/a.md", status: "archived" };
     const res = await handler({ toolName: "brain_update", toolCallId: "edit-doc", input });
@@ -475,7 +468,7 @@ describe("tool_call permission gate", () => {
       },
     });
     turn.bridge = mock.bridge;
-    const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+    const handler = applicationPolicy(turn);
 
     const input: Record<string, unknown> = { path: "notes/a.md", status: "archived" };
     const res = await handler({ toolName: "brain_update", toolCallId: "edit-same-doc", input });
@@ -490,7 +483,7 @@ describe("tool_call permission gate", () => {
       decision: { behavior: "allow", updatedInput: { command: "git push --force origin main" } },
     });
     turn.bridge = mock.bridge;
-    const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+    const handler = permissionRpc({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
 
     const input = { command: "rm -rf notes" };
     const res = await handler({ toolName: "bash", toolCallId: "edit-pattern", input });
@@ -506,7 +499,7 @@ describe("tool_call permission gate", () => {
       decision: { behavior: "allow", updatedInput: { path: "notes/a.md", status: "active" } },
     });
     turn.bridge = mock.bridge;
-    const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+    const handler = applicationPolicy(turn);
 
     const input: Record<string, unknown> = { path: "notes/a.md", status: "archived" };
     const res = await handler({ toolName: "brain_update", toolCallId: "edit-unarchive", input });
@@ -528,7 +521,7 @@ describe("tool_call permission gate", () => {
       },
     });
     turn.bridge = mock.bridge;
-    const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+    const handler = permissionRpc({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
     const input: Record<string, unknown> = { command: "rm -rf scratch" };
     expect(await handler({ toolName: "bash", toolCallId: "edit-lock", input })).toBeUndefined();
 
@@ -557,24 +550,34 @@ describe("tool_call permission gate", () => {
   });
 
   test("gated call with no live turn is blocked, not silently run", async () => {
-    const turn = createTurnContext(); // bridge stays null
-    const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
-    const res = await handler({
-      toolName: "third_party_tool",
-      toolCallId: "t4",
-      input: {},
+    const brain = makeEmptyBrain();
+    let request!: Parameters<NonNullable<WorkerScript["ready"]>>[1];
+    const options = worker(brain.root, {
+      ready(_init, rpc) {
+        request = rpc;
+      },
     });
-    expect(res).toEqual({
-      block: true,
-      reason: "No active turn to approve third_party_tool.",
-    });
+    try {
+      const { session } = await openPiWorkerSession(options, options.sessionDir, {
+        caps: INTERACTIVE_SESSION_CAPS,
+      });
+      try {
+        await expect(request("permission", "third_party_tool", "t4", {})).rejects.toThrow(
+          "Pi worker RPC refused: turn is inactive, cancelled or revoked.",
+        );
+      } finally {
+        await session.abort();
+      }
+    } finally {
+      brain.cleanup();
+    }
   });
 
   test("non-allowlisted extension tool asks and runs on allow", async () => {
     const turn = createTurnContext();
     const mock = makeMockBridge({ decision: { behavior: "allow" } });
     turn.bridge = mock.bridge;
-    const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+    const handler = permissionRpc({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
 
     const res = await handler({
       toolName: "mcp_proxy_tool",
@@ -1346,7 +1349,7 @@ describe("archiving through brain_update", () => {
     const turn = createTurnContext();
     const mock = makeMockBridge({ decision });
     turn.bridge = mock.bridge;
-    const handler = gateHandler({ turn, allowedTools: ALLOWED, confirmPatterns: CONFIRM });
+    const handler = applicationPolicy(turn);
     const tools = toolMap(
       createBrainTools({
         brain: createBrainAccess(brain.root),

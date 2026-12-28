@@ -193,14 +193,12 @@ async function brief(caps: SessionCaps): Promise<string> {
     backend: { brainPath: brain, loadExtensions: false },
     brain: createBrainAccess(brain),
     lock: toolLockFromKeyed(createKeyedLock()),
-    allowedTools: new Set(),
-    confirmPatterns: [],
     loadExtensions: false,
     observeAppend: (append) => {
       observed = append;
     },
   });
-  await resources.build(resources.buildToolkit(caps), { caps });
+  await resources.build({ caps });
   return observed!;
 }
 

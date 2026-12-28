@@ -1,3 +1,4 @@
+import { scriptedWorkers } from "./helpers/scripted-worker.js";
 /**
  * Explicit removal of a retired chat's native Pi history (#3229), through the
  * installed SessionManager's own listing and reading against isolated
@@ -18,7 +19,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SessionManager, type AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import {
   BackendRequestError,
   type AgentBackend,
@@ -29,8 +30,10 @@ import {
   sessionReplayLocation,
 } from "@schlessera/brain-ui-sdk/server";
 import { nativeObservationIdentity } from "@schlessera/brain-host-runtime/internal";
-import { createPiBackend, type PiSessionLike } from "../src/backend.js";
+import { createPiBackend } from "../src/backend.js";
 import { savePiSession } from "../src/session-storage.js";
+
+const worker = scriptedWorkers();
 
 const MARKER = "Odysseus hid the oar under the olive root";
 const BRANCH = "Odysseus first tried the cave of the winds";
@@ -103,7 +106,12 @@ function metadata(id: string, text: string) {
   mkdirSync(observations, { recursive: true });
   writeFileSync(
     join(observations, `${nativeObservationIdentity(brain, id)}.json`),
-    JSON.stringify({ schema: 1, identity: text, incomplete: false, observed: [] }),
+    JSON.stringify({
+      schema: 1,
+      identity: nativeObservationIdentity(brain, id),
+      incomplete: false,
+      observed: [[text, { status: "missing" }]],
+    }),
   );
 }
 function seed() {
@@ -230,36 +238,21 @@ test("a transcript is attributed by its header, and links stay untouched", async
   expect(existsSync(penelope)).toBe(true);
 });
 
-test("a running turn drains before removal and its resident session is disposed", async () => {
+test("a running turn drains before removal and its worker is disposed", async () => {
   const { target } = seed();
   let finish!: () => void,
     disposed = false;
-  const listeners = new Set<(event: AgentSessionEvent) => void>();
-  const session: PiSessionLike = {
-    sessionId: target,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    prompt: () =>
-      new Promise<void>((resolve) => {
-        finish = resolve;
-      }),
-    async abort() {
-      finish?.();
-    },
-    getSessionStats: () => ({ cost: 0 }),
-    dispose() {
-      disposed = true;
-    },
-  };
   const backend = createPiBackend({
-    brainPath: brain,
+    ...worker(brain, {
+      prompt: () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+      stop() {
+        disposed = true;
+      },
+    }),
     sessionDir,
-    sessionFactory: {
-      newSession: async () => session,
-      openSession: async () => session,
-    },
   });
   const turn = resume(backend, target);
   while (!finish) await Bun.sleep(1);
@@ -287,7 +280,7 @@ test("a running turn drains before removal and its resident session is disposed"
   finish();
   await turn;
   expect(await removal).toEqual({ outcome: "removed" });
-  expect(disposed, "RESIDENT_SESSION_DISPOSED").toBe(true);
+  expect(disposed, "WORKER_DISPOSED").toBe(true);
   expect(stored()).not.toContain(MARKER);
   await expect(resume(backend, target)).rejects.toBeInstanceOf(BackendRequestError);
 });

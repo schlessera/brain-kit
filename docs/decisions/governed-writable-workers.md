@@ -1697,7 +1697,7 @@ With extensions loaded every result is observed as before.
 Whether a worker loaded any is read from the worker's own loader, not only
 from its configuration (#2874). The curated default
 (`export function discoversPiExtensions`,
-`packages/ui-backend-pi/src/extension-inspection.ts`) loads none. A
+`packages/ui-backend-pi/src/extension-policy.ts`) loads none. A
 worker with discovery on counts every extension, extension load error and
 extension runner path its session holds (`export function loadedPiExtensions`,
 `packages/ui-backend-pi/src/native-session-runtime.ts`) and sends

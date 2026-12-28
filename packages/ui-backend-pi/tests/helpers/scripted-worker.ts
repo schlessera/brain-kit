@@ -1,0 +1,249 @@
+/** A pipe peer for openPiWorkerSession. Only process creation is replaced. */
+import { afterEach, spyOn } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough, Writable } from "node:stream";
+import * as host from "@schlessera/brain-host-runtime/internal";
+import { createKeyedLock, type PermissionDecision } from "@schlessera/brain-ui-sdk/server";
+import { createBrainAccess } from "../../src/brain-access.js";
+import type { CreatePiBackendOptions, SessionEnv } from "../../src/backend-options.js";
+import { createSessionResources } from "../../src/session-resources.js";
+import { toolLockFromKeyed } from "../../src/tools.js";
+import { sendPipe, type PiWorkerMessage } from "../../src/worker-protocol.js";
+import { beforePiCall } from "./permission-rpc.js";
+
+type Init = {
+  sessionId: string;
+  backend: CreatePiBackendOptions;
+  env: SessionEnv;
+  entries?: unknown[];
+  resume: boolean;
+};
+type Rpc = Extract<PiWorkerMessage, { type: "rpc" }>;
+type Request = (
+  method: Rpc["method"],
+  name: string,
+  id: string,
+  input: Rpc["input"],
+) => Promise<unknown>;
+interface Prompt {
+  init: Init;
+  text: string;
+  options?: { images?: unknown[]; streamingBehavior?: string };
+  signal: AbortSignal;
+  thinkingLevel?: string;
+  event(value: unknown): void;
+  snapshot(): void;
+  request: Request;
+}
+export interface WorkerScript {
+  error?: string;
+  launch?(): Promise<void>;
+  ready?(
+    init: Init,
+    request: Request,
+  ): void | Partial<
+    Pick<Extract<PiWorkerMessage, { type: "ready" }>, "cost" | "model" | "thinkingLevel" | "levels">
+  >;
+  prompt?(turn: Prompt): Promise<number | void> | void;
+  followUp?(text: string, options: Prompt["options"]): void;
+  stop?(): void;
+}
+
+function peer(script: WorkerScript) {
+  const stdout = new PassThrough(),
+    stderr = new PassThrough();
+  const exited = Promise.withResolvers<number>();
+  const controller = new AbortController();
+  const pending = new Map<number, PromiseWithResolvers<unknown>>();
+  let next = 0,
+    init: Init,
+    thinkingLevel: string | undefined;
+  const send = (value: unknown) => sendPipe(stdout, value);
+  const request: Request = (method, toolName, toolCallId, input) => {
+    const answer = Promise.withResolvers<unknown>();
+    pending.set(++next, answer);
+    send({ type: "rpc", id: next, method, toolName, toolCallId, input });
+    return answer.promise;
+  };
+  const stdin = new Writable({
+    write(chunk, _encoding, callback) {
+      const msg = JSON.parse(String(chunk));
+      switch (msg.type) {
+        case "init": {
+          init = msg;
+          const ready = script.ready?.(init, request);
+          thinkingLevel = ready?.thinkingLevel;
+          send({
+            type: "ready",
+            sessionId: init.sessionId,
+            append: "The voyage",
+            levels: [],
+            cost: 0,
+            ...ready,
+          });
+          break;
+        }
+        case "thinking":
+          thinkingLevel = msg.level;
+          break;
+        case "answer": {
+          const answer = pending.get(msg.id)!;
+          pending.delete(msg.id);
+          if (msg.error) answer.reject(new Error(msg.error));
+          else answer.resolve(msg.value);
+          break;
+        }
+        case "abort":
+          controller.abort();
+          break;
+        case "followUp":
+          script.followUp?.(msg.text, msg.options);
+          break;
+        case "prompt": {
+          const snapshot = () => {
+            const prior = init.entries ?? [
+              {
+                type: "session",
+                version: 3,
+                id: init.sessionId,
+                cwd: init.backend.brainPath,
+                timestamp: "2026-07-12T00:00:00.000Z",
+              },
+            ];
+            send({
+              type: "snapshot",
+              entries: [
+                ...prior,
+                {
+                  type: "message",
+                  id: "turn-" + prior.length,
+                  parentId: prior.length > 1 ? (prior.at(-1) as { id: string }).id : null,
+                  timestamp: "2026-07-12T00:00:00.000Z",
+                  message: { role: "user", content: msg.text, timestamp: 0 },
+                },
+              ],
+            });
+          };
+          // Keep the input pipe free for answers, cancellation and follow-up.
+          void Promise.resolve()
+            .then(() =>
+              script.prompt?.({
+                init,
+                text: msg.text,
+                options: msg.options,
+                signal: controller.signal,
+                request,
+                thinkingLevel,
+                snapshot,
+                event: (event) => send({ type: "event", event }),
+              }),
+            )
+            .then(
+              (cost) => send({ type: "done", cost: cost ?? 0, error: script.error }),
+              (error) => send({ type: "done", cost: 0, error: error.message }),
+            );
+          break;
+        }
+        default:
+          throw new Error("Unrecognized Pi host message " + msg.type);
+      }
+      callback();
+    },
+  });
+  const kill = () => {
+    if (stdout.writableEnded) return;
+    script.stop?.();
+    controller.abort();
+    stdout.end();
+    stderr.end();
+    exited.resolve(0);
+  };
+  return {
+    stdin,
+    stdout,
+    stderr,
+    exited: exited.promise,
+    kill,
+    limitReport: () => ({ hits: [], fatal: false }),
+    released: async () => {},
+  } as unknown as host.LaunchedWorker;
+}
+
+/** Register hooks in the calling test file. Multiple apps may run in a single test. */
+export function scriptedWorkers() {
+  const scripts = new Map<string, WorkerScript>();
+  let restore: (() => void) | undefined;
+  afterEach(() => {
+    restore?.();
+    restore = undefined;
+    scripts.clear();
+  });
+  return (brainPath: string, script: WorkerScript) => {
+    if (!restore) {
+      const state = mkdtempSync(join(tmpdir(), "ithaca-worker-"));
+      const previous = process.env.PI_CODING_AGENT_DIR;
+      process.env.PI_CODING_AGENT_DIR = join(state, "agent");
+      const probe = spyOn(host.workerHostBoundary, "probe").mockReturnValue({ ok: true });
+      const launchWorker = host.launchAgentWorkerAsync;
+      const entry = Bun.resolveSync("../../src/worker-entry", import.meta.dir);
+      const launch = spyOn(host, "launchAgentWorkerAsync").mockImplementation(async (options) => {
+        if (!options.command.includes(entry)) return launchWorker(options);
+        const current = scripts.get(options.brainPath);
+        if (!current) throw new Error("Unexpected worker launch");
+        await current.launch?.();
+        return peer(current);
+      });
+      restore = () => {
+        launch.mockRestore();
+        probe.mockRestore();
+        if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+        else process.env.PI_CODING_AGENT_DIR = previous;
+        rmSync(state, { recursive: true, force: true });
+      };
+    }
+    const sessionDir = join(process.env.PI_CODING_AGENT_DIR!, "..", "sessions-" + scripts.size);
+    mkdirSync(sessionDir, { recursive: true });
+    scripts.set(brainPath, script);
+    return { brainPath, sessionDir };
+  };
+}
+
+export function textDelta(delta: string) {
+  return { type: "message_update", assistantMessageEvent: { type: "text_delta", delta } };
+}
+
+export const emptyUsage = {
+  input: 0,
+  output: 0,
+  cacheRead: 0,
+  cacheWrite: 0,
+  totalTokens: 0,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
+
+export function workerTools({ init, request, signal }: Prompt) {
+  const { tools, turnContext } = createSessionResources({
+    backend: init.backend,
+    brain: createBrainAccess(init.backend.brainPath),
+    lock: toolLockFromKeyed(createKeyedLock()),
+    loadExtensions: false,
+  }).buildToolkit(init.env.caps);
+  turnContext.signal = signal;
+  turnContext.bridge = {
+    emit() {
+      throw new Error("A worker cannot emit host frames");
+    },
+    requestPermission() {
+      throw new Error("Use the worker permission RPC");
+    },
+    commitToolAdmission: async (id, name, input) => {
+      await request("admission", name, id, input);
+    },
+  };
+  const admit = beforePiCall(
+    (name, id, input) => request("permission", name, id, input) as Promise<PermissionDecision>,
+  );
+  return { tools, admit };
+}

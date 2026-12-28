@@ -362,12 +362,6 @@ export const ALLOWLIST: AllowlistEntry[] = [
       "invoked dynamically by packages/ui-server/src/routes/web-search.ts via optional module property",
   },
   {
-    file: "packages/ui-backend-pi/src/permission-gate.ts",
-    name: "approvalReason",
-    kind: "test-only",
-    reason: "exercised directly by tools-permission.test.ts",
-  },
-  {
     file: "packages/ui-sdk/src/classification/catalogue.ts",
     name: "CANDIDATE_KINDS",
     kind: "test-only",

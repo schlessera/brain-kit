@@ -275,8 +275,6 @@ async function initialize(init: Init): Promise<void> {
           },
         }
       : toolLockFromKeyed(createKeyedLock()),
-    allowedTools: new Set(),
-    confirmPatterns: [],
     loadExtensions: discoversPiExtensions(init.backend),
     // pi settings changes stay in scratch; source settings/extensions remain read-only.
     settingsSnapshot: init.agentFiles["settings.json"] ?? "{}",
@@ -302,7 +300,6 @@ async function initialize(init: Init): Promise<void> {
     observeAppend: (append) => {
       renderedAppend = append;
     },
-    managedToolSafety: true,
   });
   const buildResources = resources.build;
   resources.build = async (...args) => {
