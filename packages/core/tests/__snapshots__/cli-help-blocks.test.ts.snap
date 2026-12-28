@@ -62,10 +62,10 @@ Global flags:
   "accept-mtime --help": {
     "code": 0,
     "stdout": 
-"brain accept-mtime [path] — baseline current file mtimes as non-suspicious
+"brain accept-mtime [--revoke] [path] — acknowledge indexed mechanical edits
 
-Stops silent-edit checks from flagging deliberate mechanical migrations
-(all documents, or a single path).
+Stops silent-edit checks for the exact indexed content of one path or all
+documents. Use --revoke to flag those edits again. Index changed files first.
 "
 ,
   },

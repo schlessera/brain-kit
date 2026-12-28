@@ -17,6 +17,7 @@ import { readFileSync } from "fs";
 import { resolve } from "path";
 
 import { frontmatterBounds, readScalar, type ScalarToken as Token } from "./frontmatter-edit.js";
+import { recordMtimes } from "./mtime-operations.js";
 import { getMarkdownFiles, indexAll } from "./indexer.js";
 import { inCanonicalDir, writeFileSafely } from "./safe-path.js";
 import type { Database } from "bun:sqlite";
@@ -475,12 +476,9 @@ export async function indexAndAccept(
   written: Map<string, string>,
 ): Promise<string[]> {
   await indexAll(db, { root, taxonomy, force: false, quiet: true });
-  const accept = db.prepare(
-    "UPDATE documents SET accepted_mtime = file_mtime WHERE path = ? AND content_hash = ? AND file_mtime IS NOT NULL",
-  );
   const warnings: string[] = [];
   for (const [path, hash] of written) {
-    if (accept.run(path, hash).changes === 1) continue;
+    if (recordMtimes(db, "accept", path, hash) === 1) continue;
     warnings.push(`${path} changed after its tags were rewritten; its mtime was not accepted`);
   }
   return warnings;

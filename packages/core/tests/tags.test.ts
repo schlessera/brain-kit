@@ -526,6 +526,9 @@ describe("brain tags --apply, round 1 of review", () => {
           accepted_mtime: string | null;
           file_mtime: string | null;
         };
+      expect(db.query("SELECT path, hash, kind FROM mtime_operations").all()).toEqual([
+        { path: "notes/a.md", hash: written.get("notes/a.md"), kind: "accept" },
+      ]);
       // Accepted means the baseline is the mtime the index just read for the rewritten bytes.
       expect(row("notes/a.md")).toEqual({ file_mtime: "2026-07-12", accepted_mtime: "2026-07-12" });
       expect(row("notes/b.md")).toEqual({ file_mtime: "2026-07-12", accepted_mtime: null });

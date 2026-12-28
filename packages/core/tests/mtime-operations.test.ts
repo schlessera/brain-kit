@@ -1,0 +1,139 @@
+import { expect, setSystemTime, test } from "bun:test";
+import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { openDatabase } from "../src/lib/db";
+import { mergeOperations, readOperations, recordMtimes } from "../src/lib/mtime-operations";
+import { silentEditCandidates } from "../src/lib/hygiene";
+import { cleanup, makeTempBrain } from "./cli-harness";
+import { runCliInProcess } from "./cli-in-process-runner";
+
+const path = "notes/mast.md";
+const note =
+  "---\ntype: note\ntitle: Mast\ncreated: 2026-06-01\nupdated: 2026-06-01\n---\n\nTie the rope.\n";
+
+test("accept-mtime keeps its JSON, and changed bytes on the same day return in hygiene and briefing", async () => {
+  const root = makeTempBrain({ empty: true });
+  try {
+    mkdirSync(join(root, "notes"));
+    writeFileSync(join(root, "brain.config.json"), "{}");
+    const write = (text: string) => {
+      writeFileSync(join(root, path), text);
+      const at = new Date("2026-07-12T12:00:00Z");
+      utimesSync(join(root, path), at, at);
+    };
+    const cli = async (...args: string[]) => {
+      const result = await runCliInProcess(root, [...args, "--json"]);
+      expect(result.code, result.stderr).toBe(0);
+      return result.stdout;
+    };
+    const flagged = async (expected: boolean) => {
+      const db = openDatabase(join(root, ".brain-index/brain.db"), { readonly: true });
+      try {
+        expect(silentEditCandidates(db).map((row) => row.path)).toEqual(expected ? [path] : []);
+      } finally {
+        db.close();
+      }
+      expect((await cli("briefing")).includes("Silently Modified")).toBe(expected);
+    };
+    write(note);
+    await cli("index");
+    await flagged(true);
+    expect(await cli("accept-mtime", path)).toBe(
+      '{\n  "accepted": 1,\n  "path": "notes/mast.md"\n}\n',
+    );
+    await flagged(false);
+    write(note + "Double the knot.\n");
+    await cli("index", "--force");
+    await flagged(true);
+    expect(await cli("accept-mtime")).toBe('{\n  "accepted": 1,\n  "path": "(all)"\n}\n');
+    await flagged(false);
+    expect(JSON.parse(await cli("accept-mtime", "--revoke", path))).toEqual({ revoked: 1, path });
+    await cli("index", "--force");
+    await flagged(true);
+    await cli("accept-mtime", path);
+    await flagged(false);
+    expect(JSON.parse(await cli("accept-mtime", "--revoke"))).toEqual({
+      revoked: 1,
+      path: "(all)",
+    });
+    await flagged(true);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("an unobserved revoke beats a concurrent acceptance regardless of clock and replay order", () => {
+  const replica = () => {
+    const db = openDatabase(":memory:");
+    db.run(
+      `INSERT INTO documents(path,title,type,created,updated,content,indexed_at,file_mtime,content_hash)
+      VALUES (?, 'Mast', 'note', '2026-06-01', '2026-06-01', '', '2026-07-12', '2026-07-12', ?)`,
+      [path, "a".repeat(64)],
+    );
+    return db;
+  };
+  const west = replica();
+  const east = replica();
+  try {
+    setSystemTime(new Date("2026-07-12T23:00:00Z"));
+    recordMtimes(west, "accept", path);
+    const stale = readOperations(west);
+    setSystemTime(new Date("2026-07-12T01:00:00Z"));
+    recordMtimes(east, "revoke", path);
+    const tombstones = readOperations(east);
+    mergeOperations(west, tombstones);
+    mergeOperations(east, stale);
+    for (const db of [west, east]) {
+      expect(silentEditCandidates(db).map((row) => row.path)).toEqual([path]);
+    }
+    recordMtimes(east, "accept", path);
+    const observed = readOperations(east);
+    expect(observed.find((op) => op.observed.length)?.observed).toEqual([tombstones[0].id]);
+    mergeOperations(west, observed);
+    expect(silentEditCandidates(west)).toEqual([]);
+    recordMtimes(west, "revoke", path);
+    const both = readOperations(west);
+    mergeOperations(east, both);
+    mergeOperations(east, [...observed, ...stale]);
+    expect(readOperations(east)).toEqual(both);
+    expect(silentEditCandidates(east).map((row) => row.path)).toEqual([path]);
+    west.run("DELETE FROM documents");
+    expect(readOperations(west)).toEqual(both);
+  } finally {
+    setSystemTime();
+    west.close();
+    east.close();
+  }
+});
+
+test("upgrading a local date baseline never exports a guessed identity or hides different bytes", () => {
+  const root = makeTempBrain({ empty: true });
+  const file = join(root, "brain.db");
+  try {
+    const old = openDatabase(file);
+    old.run("DROP TABLE mtime_operations");
+    old.run("UPDATE index_metadata SET value='17' WHERE key='schema_version'");
+    old.run(
+      `INSERT INTO documents(path,title,type,created,updated,content,indexed_at,file_mtime,accepted_mtime,content_hash)
+      VALUES (?, 'Mast', 'note', '2026-06-01', '2026-06-01', '', '2026-07-12', '2026-07-12','2026-07-12', ?)`,
+      [path, "a".repeat(64)],
+    );
+    old.close();
+    for (const readonly of [true, false]) {
+      const db = openDatabase(file, { readonly });
+      try {
+        expect(silentEditCandidates(db)).toEqual([]);
+        expect(readOperations(db)).toEqual([]);
+        if (!readonly) {
+          recordMtimes(db, "accept", path);
+          db.run("UPDATE documents SET content_hash=?", ["b".repeat(64)]);
+          expect(silentEditCandidates(db).map((row) => row.path)).toEqual([path]);
+        }
+      } finally {
+        db.close();
+      }
+    }
+  } finally {
+    cleanup(root);
+  }
+});

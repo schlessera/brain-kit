@@ -188,7 +188,7 @@ function writeDocument(
     mtime,
     deadline,
     nextReview,
-    existing?.accepted_mtime ?? null,
+    existing?.content_hash === hash ? existing.accepted_mtime : null,
     generatedFrom(data.generated_from),
     verification(data.verification),
     run.now,

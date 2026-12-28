@@ -1,29 +1,38 @@
 import { openDatabase } from "../../lib/db.js";
 import { acceptMtimes } from "../../lib/hygiene.js";
+import { recordMtimes } from "../../lib/mtime-operations.js";
 import type { CoreCommand } from "../types.js";
 import { emit, parseArgs, UsageError } from "../io.js";
 
-const HELP = `brain accept-mtime [path] — baseline current file mtimes as non-suspicious
+const HELP = `brain accept-mtime [--revoke] [path] — acknowledge indexed mechanical edits
 
-Stops silent-edit checks from flagging deliberate mechanical migrations
-(all documents, or a single path).`;
+Stops silent-edit checks for the exact indexed content of one path or all
+documents. Use --revoke to flag those edits again. Index changed files first.`;
 
 export const acceptMtimeCommand: CoreCommand = {
   summary: "Baseline current file mtimes so silent-edit checks stop flagging them",
-  flags: { boolean: [], value: [] },
+  flags: { boolean: ["revoke"], value: [] },
   helpBlock: HELP,
   async run(args, cli) {
-    const { args: pos } = parseArgs(args);
+    const { args: pos, flags } = parseArgs(args);
     const db = openDatabase(cli.brain.dbPath);
     try {
       const relPath = pos[0];
 
       // An empty path, like none, baselines every document.
-      const changed = acceptMtimes(db, relPath || undefined);
+      const changed = flags.revoke
+        ? recordMtimes(db, "revoke", relPath || undefined)
+        : acceptMtimes(db, relPath || undefined);
       if (relPath && changed === 0) {
         throw new UsageError(`No indexed document found at: ${relPath}`);
       }
 
+      if (flags.revoke) {
+        emit(cli.json, { revoked: changed, path: relPath ?? "(all)" }, () => {
+          console.log(`Revoked acknowledgement for ${changed} document(s).`);
+        });
+        return;
+      }
       emit(cli.json, { accepted: changed, path: relPath ?? "(all)" }, () => {
         console.log(
           `Accepted current mtime for ${changed} document(s)${relPath ? ` (${relPath})` : ""}.`,

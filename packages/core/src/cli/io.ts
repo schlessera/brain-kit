@@ -83,6 +83,7 @@ export const BOOLEAN_FLAGS = new Set([
   "yes",
   "catalog",
   "regex",
+  "revoke",
 ]);
 
 /** Flags that take a value. Used together with BOOLEAN_FLAGS to reject typos. */
