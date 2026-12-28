@@ -13,6 +13,7 @@ import type { Page } from "playwright";
 
 interface Cell {
   scenario:
+    | "update"
     | "cold"
     | "reauth"
     | "unsupported"
@@ -51,8 +52,9 @@ function bundles() {
           logLevel: "silent",
         })
       ).outputFiles[0]!.text;
-    const [app, worker, css] = await Promise.all([
+    const [app, updates, worker, css] = await Promise.all([
       bundle("app.tsx"),
+      bundle("updates.tsx"),
       bundle("worker.ts"),
       readFile(resolve("../ui-react/dist/styles.css"), "utf8"),
     ]);
@@ -64,6 +66,7 @@ function bundles() {
           body: '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/styles.css"></head><body><div id="app"></div><script src="/app.js"></script></body></html>',
         },
       ],
+      ["/updates.js", { type: "text/javascript", body: updates }],
       ["/app.js", { type: "text/javascript", body: app }],
       ["/worker.js", { type: "text/javascript", body: worker }],
       ["/styles.css", { type: "text/css", body: css }],
@@ -114,6 +117,7 @@ async function noApiCaches(page: Page) {
 export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => {
   const files = await bundles();
   let online = true;
+  let version = 1;
   const server: Server = createServer((req, res) => {
     const path = new URL(req.url!, "http://localhost").pathname;
     if (!online && path === "/api/vpn-check") {
@@ -143,6 +147,18 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
         ),
       );
       return;
+    }
+    if (cell.scenario === "update") {
+      if (path === "/service-worker.js") {
+        res.setHeader("Content-Type", "text/javascript");
+        res.end(files.get("/worker.js")!.body + "\n// version " + version);
+        return;
+      }
+      if (path === "/app.js") {
+        res.setHeader("Content-Type", "text/javascript");
+        res.end(files.get("/updates.js")!.body);
+        return;
+      }
     }
     const file = files.get(path === "/" ? "/index.html" : path);
     res.statusCode = file ? 200 : 404;
@@ -186,6 +202,34 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
         Object.defineProperty(window, "MediaRecorder", { value: undefined });
       });
     let page = await context.newPage();
+    if (cell.scenario === "update") {
+      await page.goto(origin);
+      await page.waitForFunction(() => !!navigator.serviceWorker.controller);
+      await page.evaluate(async () => {
+        const registration = await navigator.serviceWorker.ready;
+        registration.addEventListener("updatefound", () => (sessionStorage.found = "yes"));
+        navigator.serviceWorker.addEventListener("controllerchange", () => {
+          sessionStorage.changes = String(Number(sessionStorage.changes ?? 0) + 1);
+        });
+      });
+      version++;
+      await page.evaluate(() => {
+        const now = Date.now();
+        Date.now = () => now + 30 * 60_000;
+        window.dispatchEvent(new Event("online"));
+      });
+      await page
+        .waitForFunction(() => sessionStorage.found === "yes")
+        .catch(() => assert.fail("online did not trigger updatefound"));
+      await page.waitForFunction(() => Number(sessionStorage.loads) >= 2);
+      await page.locator("textarea").waitFor();
+      assert.deepEqual(await page.evaluate(() => [sessionStorage.changes, sessionStorage.loads]), [
+        "1",
+        "2",
+      ]);
+      assert.deepEqual(egress, []);
+      return "online update passed";
+    }
     if (cell.scenario === "uncached") {
       await context.setOffline(true);
       await page.goto(origin).catch(() => {});

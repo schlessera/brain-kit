@@ -8,7 +8,7 @@
 import { registerUpdateHoldsDom, unregisterUpdateHoldsDom } from "./update-holds-dom.js";
 registerUpdateHoldsDom();
 
-import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { AsrClient, AsrEvent, VoiceSessionResponse } from "@schlessera/brain-ui-sdk/client";
@@ -732,5 +732,68 @@ test("update already installed or waiting before register() resolves still holds
       firstInstall.takeControl();
     });
     expect(reloads, "SW_EARLY_FIRST_INSTALL_NEVER_RELOADS").toBe(0);
+  }
+});
+
+test("foreground and online share the 30-minute update budget, retry failures and detach", async () => {
+  const { root } = voiceRoot();
+  const interval = 30 * 60_000;
+  let now = 0;
+  let calls = 0;
+  let visible = true;
+  const previous = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  const removeWindow = spyOn(window, "removeEventListener");
+  const removeDocument = spyOn(document, "removeEventListener");
+  try {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => (visible ? "visible" : "hidden"),
+    });
+    Object.assign(serviceWorker.registration, {
+      update: async () => {
+        if (++calls === 3) throw new Error("offline");
+      },
+    });
+    const { hook } = await mountGuard(root);
+    const foreground = () => document.dispatchEvent(new Event("visibilitychange"));
+    const online = () => window.dispatchEvent(new Event("online"));
+    now = interval - 1;
+    online();
+    expect(calls).toBe(0);
+    now++;
+    visible = false;
+    foreground();
+    expect(calls).toBe(0);
+    visible = true;
+    foreground();
+    foreground();
+    online();
+    expect(calls).toBe(1);
+    now += interval;
+    online();
+    foreground();
+    expect(calls).toBe(2);
+    now += interval;
+    foreground();
+    await Promise.resolve();
+    expect(errors).toHaveBeenCalledWith("[sw] Update failed:", expect.any(Error));
+    online();
+    expect(calls).toBe(4);
+    hook.unmount();
+    expect(removeWindow).toHaveBeenCalledWith("online", expect.any(Function));
+    expect(removeDocument).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
+    now += interval;
+    online();
+    foreground();
+    expect(calls).toBe(4);
+  } finally {
+    removeDocument.mockRestore();
+    removeWindow.mockRestore();
+    errors.mockRestore();
+    clock.mockRestore();
+    if (previous) Object.defineProperty(document, "visibilityState", previous);
+    else Reflect.deleteProperty(document, "visibilityState");
   }
 });

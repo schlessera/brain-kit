@@ -2,6 +2,8 @@ import { useEffect, useRef } from "react";
 import { useBrainUiRoot } from "../root-context.js";
 import { registerUpdateHold, subscribeUpdateHolds, updateHeld } from "../lib/update-holds.js";
 
+const UPDATE_INTERVAL_MS = 30 * 60_000;
+
 /** Default unsaved-text probe used by the service-worker reload guard. */
 export function hasUnsentText(): boolean {
   if (typeof document === "undefined") return false;
@@ -133,6 +135,26 @@ export function useServiceWorkerUpdates({
       workerStateListeners.set(worker, onStateChange);
     };
 
+    // A resumed installed app may go days without a navigation. Registration
+    // itself checks once, and both wake-up signals share the same budget.
+    let lastCheck = Date.now();
+    const checkForUpdate = async () => {
+      const now = Date.now();
+      if (disposed || !registrationListener || now - lastCheck < UPDATE_INTERVAL_MS) return;
+      lastCheck = now;
+      try {
+        await registrationListener.registration.update();
+      } catch (error) {
+        if (lastCheck === now) lastCheck = -Infinity;
+        if (!disposed) console.error("[sw] Update failed:", error);
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") void checkForUpdate();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("online", checkForUpdate);
+
     serviceWorker
       .register("/service-worker.js")
       .then((registration) => {
@@ -151,6 +173,8 @@ export function useServiceWorkerUpdates({
 
     return () => {
       disposed = true;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("online", checkForUpdate);
       serviceWorker.removeEventListener("controllerchange", onControllerChange);
       if (registrationListener) {
         registrationListener.registration.removeEventListener(
