@@ -962,7 +962,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
   }
 
   /**
-   * A lost admission for an otherwise unchanged, unfinished job ends the
+   * A lost admission for an unchanged job with no uncertainty ends the
    * run at unknown cost. The last observation alone can predate a release,
    * cancellation or settlement. Require the current job to corroborate it
    * before taking this fallback, even when the observation write failed.
@@ -976,6 +976,10 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         job.caller.session !== row.session_id ||
         job.caller.turn !== row.turn_id ||
         job.instance !== row.instance ||
+        // A damaged configuration cannot stand in for the owner's decision,
+        // even when an uncertain allocation returned no sandbox reference.
+        job.state === "uncertain" ||
+        job.uncertain !== null ||
         job.cancelRequested !== false ||
         job.outcome !== null ||
         job.terminal !== null ||

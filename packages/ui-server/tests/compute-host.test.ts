@@ -2466,6 +2466,60 @@ describe("ledger settlement", () => {
     ).toEqual({ row: true, outcome: "success" });
   });
 
+  for (const step of ["exec", "allocate"] as const)
+    test(`a damaged admission cannot accept an uncertain ${step} outcome`, async () => {
+      let now = Date.UTC(2026, 6, 12, 9);
+      const f = fixture({
+        config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
+        host: {
+          clock: () => now,
+          driver: { initialDelayMs: 60_000, maxDelayMs: 120_000, maxFailures: 2 },
+        },
+      });
+      await f.begin("t-1");
+      if (step === "exec") f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+      else f.fake.failNext("create", { status: 409, code: "idempotency_key_reused" });
+      const { id, state } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+      expect(state).toBe("uncertain");
+      const requests = f.fake.requests.length;
+      f.db.exec(`CREATE TEMP TABLE saved AS SELECT * FROM compute_hosted_jobs;
+        UPDATE compute_hosted_jobs SET instance_config = '{'`);
+      let decisions = 0;
+      const accept = async () => ++decisions === 1;
+      await f.host.drive();
+      await f.host.drive();
+      expect(hostRow(f, id), "NEVER_AUTO_ABANDON_UNCERTAIN").toBeNull();
+      expect(await f.host.abandon(id, accept)).toBe("unavailable");
+      expect(decisions).toBe(0);
+      expect(f.host.recoveryStatus()).toMatchObject({
+        unresolvedJobs: 1,
+        firstCause: { jobId: id, site: "visit" },
+      });
+      expect(reservation(f, id)).toEqual({ status: "active", actual_usd: null });
+      expect(f.store.getSpan(`compute:${id}`)).toMatchObject({
+        outcome: null,
+        attrs: { "brain.compute.stuck": true },
+      });
+      expect(f.fake.requests).toHaveLength(requests);
+      expect(f.fake.liveSandboxes()).toBe(step === "exec" ? 1 : 0);
+      f.db.exec(
+        "UPDATE compute_hosted_jobs SET instance_config = (SELECT instance_config FROM saved)",
+      );
+      now += 120_000;
+      if (step === "exec") await f.host.drive();
+      expect(await f.host.abandon(id, accept)).toMatchObject({ state: "abandoned", settled: true });
+      expect(decisions).toBe(1);
+      expect(hostRow(f, id)).toBe(now);
+      expect(f.host.recoveryStatus().unresolvedJobs).toBe(0);
+      expect(f.fake.liveSandboxes()).toBe(0);
+      expect(reservation(f, id)).toEqual({ status: "settled", actual_usd: null });
+      expect(f.store.runRollup!(`compute:${id}`)).toMatchObject({
+        outcome: "error",
+        costUsd: null,
+      });
+      expect(f.budgets.receipt("t-1").scopes.map((o) => o.costUsd)).toEqual([0.6, 0.6, 0.6]);
+    });
+
   test("a job the host can no longer read settles its reservation as unknown when its run is abandoned", async () => {
     const f = fixture({ config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }) });
     await f.begin("t-1");
@@ -3033,15 +3087,28 @@ describe("compute recovery after an Activity sweep", () => {
     expect(second.store.runRollup!(runId)).toEqual({ ...rollup!, detailPruned: true });
   });
 
-  test("sweep recovery also closes a missing job and never turns the interruption into success", async () => {
+  test("a damaged admission after a sweep preserves the uncertain job for the owner", async () => {
     const { f, id, runId, span, rollup, settlements } = await sweptJob();
-    f.db.query("UPDATE compute_hosted_jobs SET instance_config = '{' WHERE job_id = ?").run(id);
+    f.db.exec(`CREATE TEMP TABLE saved AS SELECT * FROM compute_hosted_jobs;
+      UPDATE compute_hosted_jobs SET instance_config = '{'`);
     const second = restart(f);
     await second.host.recover();
-    expect(second.host.status().openJobs, "MISSING_JOB_AFTER_SWEEP").toBe(0);
+    expect(second.host.status().openJobs, "UNCERTAIN_AFTER_SWEEP").toBe(1);
     expect(second.store.getSpan(runId)).toEqual(span);
     expect(second.store.runRollup!(runId)).toEqual(rollup);
-    expect(settlements()?.[0]?.payload).toMatchObject({ outcome: "error", actualUsd: null });
+    expect(settlements()).toEqual([]);
+    expect(f.fake.liveSandboxes()).toBe(1);
+    f.db.exec(
+      "UPDATE compute_hosted_jobs SET instance_config = (SELECT instance_config FROM saved)",
+    );
+    await second.host.drive();
+    expect(await second.host.abandon(id, async () => true)).toMatchObject({ settled: true });
+    expect(f.fake.liveSandboxes()).toBe(0);
+    expect(second.store.getSpan(runId)).toEqual(span);
+    expect(second.store.runRollup!(runId)).toEqual(rollup);
+    expect(settlements()?.map((event) => event.payload)).toEqual([
+      { state: "abandoned", outcome: "error", cleanup: "released", actualUsd: null },
+    ]);
   });
 
   test("a successful retained job after a sweep still charges its complete provider price", async () => {

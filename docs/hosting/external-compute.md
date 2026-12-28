@@ -113,6 +113,7 @@ retries without making a provider call. Restore the original admission to
 let the host reattach and finish any remaining writes without a restart.
 A missing or unreadable job file keeps that job open. A damaged configuration
 cannot hide a release that began before the host saved its observation.
+It also cannot stand in for the owner's acceptance of an uncertain outcome.
 Recovery resumes automatically once the record is readable and the host can
 verify its binding.
 
