@@ -676,7 +676,8 @@ for (const verified of [true, false])
       (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)!] as const,
     );
     const address = window.location.href;
-    window.happyDOM.setURL("http://ithaca.test/");
+    const { happyDOM } = window as unknown as { happyDOM: { setURL(url: string): void } };
+    happyDOM.setURL("http://ithaca.test/");
     Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: StubSocket });
     Object.defineProperty(globalThis, "fetch", {
       configurable: true,
@@ -796,7 +797,7 @@ for (const verified of [true, false])
       view.unmount();
       root.dispose();
       for (const [key, descriptor] of replaced) Object.defineProperty(globalThis, key, descriptor);
-      window.happyDOM.setURL(address);
+      happyDOM.setURL(address);
     }
   });
 
