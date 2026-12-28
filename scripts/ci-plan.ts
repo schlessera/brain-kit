@@ -1,12 +1,5 @@
 /** Repository-only check selection. Product CLI/MCP contracts are unaffected. */
-import {
-  appendFileSync,
-  existsSync,
-  readFileSync,
-  readdirSync,
-  readlinkSync,
-  lstatSync,
-} from "node:fs";
+import { appendFileSync, existsSync, readFileSync, readlinkSync, lstatSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import ts from "typescript";
 import {
@@ -34,17 +27,19 @@ import {
   type SpecPair,
 } from "./browser-determinism-plan";
 import { git, gitResult } from "./lib/git";
+import { changedFiles, PLAN_GIT } from "./ci-changed-files";
 import { TOOLING_ROOT } from "./test-shards";
 
-/** The planner's git reads; a failure names what could not be determined. */
-const PLAN_GIT = { error: "Cannot determine changed files: " } as const;
+import {
+  independentCandidates,
+  workspaces,
+  workspaceImpact,
+  packageProse,
+  type Workspace,
+} from "./ci-workspaces";
 
-export interface Workspace {
-  dir: string;
-  name: string;
-  dependencies: string[];
-  files: string[];
-}
+export { changedFiles };
+export { workspaces, affectedWorkspaces, type Workspace } from "./ci-workspaces";
 
 // Focused local feedback and cheap CI use this inventory. Complete affected
 // suites discover every test in hosted proof; this list is not a proof allowlist.
@@ -252,50 +247,6 @@ export interface CheckPlan {
   browserDeterminism?: SpecPair[];
 }
 
-export function workspaces(root: string): Workspace[] {
-  return readdirSync(join(root, "packages"), { withFileTypes: true })
-    .filter(
-      (entry) =>
-        entry.isDirectory() && existsSync(join(root, "packages", entry.name, "package.json")),
-    )
-    .map((entry) => {
-      const manifest = JSON.parse(
-        readFileSync(join(root, "packages", entry.name, "package.json"), "utf8"),
-      );
-      return {
-        dir: entry.name,
-        name: manifest.name,
-        dependencies: Object.keys({
-          ...manifest.dependencies,
-          ...manifest.devDependencies,
-          ...manifest.peerDependencies,
-          ...manifest.optionalDependencies,
-        }),
-        files: manifest.files ?? [],
-      };
-    });
-}
-
-/** Reverse dependency closure includes peers, optional deps and test/dev deps. */
-export function affectedWorkspaces(
-  changed: readonly string[],
-  packages: readonly Workspace[],
-): string[] {
-  const selected = new Set(changed);
-  let expanded = true;
-  while (expanded) {
-    expanded = false;
-    const names = new Set(packages.filter((p) => selected.has(p.dir)).map((p) => p.name));
-    for (const pkg of packages) {
-      if (!selected.has(pkg.dir) && pkg.dependencies.some((name) => names.has(name))) {
-        selected.add(pkg.dir);
-        expanded = true;
-      }
-    }
-  }
-  return [...selected].sort();
-}
-
 /** How a plan reads file content. Tests inject a counting reader. */
 export interface TreeReader {
   readFile(path: string): Buffer;
@@ -370,27 +321,8 @@ export function independentTests(
   changed: readonly string[],
   view = new TreeView(root),
 ): string[] | undefined {
-  const prose = (path: string) => /\.(md|mdx|txt)$/.test(path) || path === "LICENSE";
-  const candidates = changed.filter(
-    (path) =>
-      !prose(path) ||
-      path.startsWith("tests/") ||
-      path.startsWith(`${TOOLING_ROOT}/`) ||
-      /^packages\/[^/]+\/(src|fixtures|tests|skills|migrations|assets)\//.test(path),
-  );
-  if (
-    !candidates.length ||
-    candidates.some(
-      (path) =>
-        !(/^(?:packages\/[^/]+\/|tests\/)/.test(path) || path.startsWith(`${TOOLING_ROOT}/`)) ||
-        path
-          .split("/")
-          .slice(0, -1)
-          .some((part) => part.startsWith(".") || part.toLowerCase() === "node_modules") ||
-        !/(?:\.test|\.spec|_test|_spec)\.(?:[cm]?[jt]s|[jt]sx)$/i.test(path),
-    )
-  )
-    return undefined;
+  const candidates = independentCandidates(changed);
+  if (!candidates) return undefined;
   try {
     const tracked = view.tracked(),
       trackedSet = new Set(tracked);
@@ -628,33 +560,7 @@ function planBeforeBrowserClosures(
       };
     }
   }
-  const dirs = new Set(packages.map((p) => p.dir));
-  const packagePaths = changed.filter((path) => path.startsWith("packages/"));
-  const direct = packagePaths.map((path) => path.split("/")[1]!);
-  // Unknown roots fail open to checking, not to skipping. Prose and changeset
-  // entries retain their file-reading invariants without buying heavy proof.
-  const prose = (path: string) =>
-    /\.(md|mdx|txt)$/.test(path) ||
-    path.startsWith(".changeset/") ||
-    path.startsWith("docs/") ||
-    path.startsWith(".github/ISSUE_TEMPLATE/") ||
-    path === "LICENSE";
-  const rootChange = changed.some((path) => /^(?:scripts|tests|experiments|website)\//.test(path));
-  const global =
-    rootChange ||
-    changed.some(
-      (path) =>
-        path.startsWith(".github/workflows/") ||
-        path === "bun.lock" ||
-        path === "package.json" ||
-        path === ".changeset/config.json" ||
-        (!path.startsWith("packages/") &&
-          !path.startsWith("template/") &&
-          !path.startsWith("api-report/") &&
-          !prose(path)),
-    ) ||
-    direct.some((dir) => !dirs.has(dir));
-  const affected = global ? [...dirs].sort() : affectedWorkspaces(direct, packages);
+  const { packagePaths, rootChange, global, affected } = workspaceImpact(changed, packages);
   // Fixture Markdown and shipped skills are behavioral inputs too; only
   // package prose outside those domains can avoid the affected checks.
   const packageCode = packagePaths.some(
@@ -722,7 +628,7 @@ function planBeforeBrowserClosures(
       fullTests:
         global ||
         packageCode ||
-        changed.some((path) => path.startsWith("template/") && !prose(path)),
+        changed.some((path) => path.startsWith("template/") && !packageProse(path)),
       browser: (global || packageCode) && ui,
       layout: (global || packageCode) && ui,
       captures: captureInputs || ((global || packageCode) && ui),
@@ -852,36 +758,6 @@ export function proofSelections(plan: CheckPlan, draft = false): Record<string, 
     determinism,
     browser_determinism,
   };
-}
-
-/** --no-renames includes BOTH sides of a rename; NUL delimiters retain spaces. */
-export function changedFiles(
-  root: string,
-  base: string,
-  head = "HEAD",
-  mergeBase = true,
-  working = false,
-): string[] {
-  if (!base || /^0+$/.test(base)) throw new Error("A reachable, nonzero diff base is required");
-  const from = git(root, ["rev-parse", "--verify", `${base}^{commit}`], PLAN_GIT).trim();
-  const to = git(root, ["rev-parse", "--verify", `${head}^{commit}`], PLAN_GIT).trim();
-  const start = mergeBase ? git(root, ["merge-base", from, to], PLAN_GIT).trim() : from;
-  const paths = git(root, ["diff", "--name-only", "--no-renames", "-z", start, to, "--"], PLAN_GIT)
-    .split("\0")
-    .filter(Boolean);
-  if (working) {
-    paths.push(
-      ...git(root, ["diff", "--name-only", "--no-renames", "-z", to, "--"])
-        .split("\0")
-        .filter(Boolean),
-    );
-    paths.push(
-      ...git(root, ["ls-files", "--others", "--exclude-standard", "-z"])
-        .split("\0")
-        .filter(Boolean),
-    );
-  }
-  return [...new Set(paths)].sort();
 }
 
 /**

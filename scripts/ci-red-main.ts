@@ -5,6 +5,7 @@
  * here is an input to proof, selection or merging, and absent evidence stays
  * unknown rather than zero.
  */
+import { InvalidEvidence } from "./ci-coordination";
 import { stats } from "./ci-timing-stats";
 import type { PullObservation } from "./ci-throughput";
 import { RED_MAIN_REF } from "./red-main/red-main-store";
@@ -102,7 +103,9 @@ export interface CoordinatorObservation {
 
 const positive = (value: unknown): value is number =>
   Number.isSafeInteger(value) && Number(value) > 0;
-const time = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
+/** Milliseconds a date can hold; the reports print every one of them. */
+const time = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && Number(value) >= 0 && Number(value) <= 8.64e15;
 const testKey = (value: unknown) =>
   typeof value === "string" && value.length <= 300 && /^[A-Za-z0-9_./@:-]+$/.test(value);
 const category = (value: unknown): value is Category => CATEGORIES.includes(value as Category);
@@ -432,7 +435,8 @@ export function expeditedPRs(archives: RedMainArchive[]): Set<number> {
   );
 }
 
-/** Joins overlapping archives: later states enrich one incident; contradictions are refused. */
+/** Joins overlapping archives: later states enrich one incident; contradictions are refused.
+ * On one archive it is the rule that archive must pass to be stored or read. */
 export function mergeRedMainArchives(input: RedMainArchive[]) {
   const archives = [...new Map(input.map((a) => [JSON.stringify(a), a])).values()].sort(
     (a, b) => Date.parse(a.collectedAt) - Date.parse(b.collectedAt),
@@ -462,7 +466,7 @@ export function mergeRedMainArchives(input: RedMainArchive[]) {
           (archive.coordinatorScope.status === "completed") !==
             (archive.coordinatorScope.error === null)))
     )
-      throw new Error("Invalid red-main archive");
+      throw new InvalidEvidence("Invalid red-main archive");
     for (const row of archive.incidents) {
       const old = incidents.get(row.run);
       if (!old) {
@@ -476,7 +480,7 @@ export function mergeRedMainArchives(input: RedMainArchive[]) {
           JSON.stringify(old.cleared) !== JSON.stringify(row.cleared)) ||
         (old.incident !== null && row.incident !== null && old.incident !== row.incident)
       )
-        throw new Error("Conflicting red-main history");
+        throw new InvalidEvidence("Conflicting red-main history");
       const history = new Map(
         [...old.firstBadHistory, ...row.firstBadHistory].map((h) => [`${h.at}/${h.sha}`, h]),
       );
@@ -506,7 +510,7 @@ export function mergeRedMainArchives(input: RedMainArchive[]) {
         (old.probe !== "pending" && row.probe !== "pending" && old.probe !== row.probe) ||
         (old.issue !== null && row.issue !== null && old.issue !== row.issue)
       )
-        throw new Error("Conflicting flake history");
+        throw new InvalidEvidence("Conflicting flake history");
       if (old.probe === "pending") old.probe = row.probe;
       old.issue ??= row.issue;
       old.at = Math.min(old.at, row.at);
