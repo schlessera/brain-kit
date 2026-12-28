@@ -21,10 +21,11 @@ Set `OPENAI_API_KEY`, `GEMINI_API_KEY`, or both. Each unlocks its own models;
 neither is bundled, and the command reports what is reachable rather than
 failing at the call.
 
-## Why routing, not a default model
+## How the command chooses a model
 
-The two families are not interchangeable. Some requests only one of them can
-serve at all:
+With a Gemini key, **Nano Banana 3** (`gemini-nano-banana-3`) is the default.
+The command checks each request against the available models before making
+a paid call. A model you pin must support the request.
 
 | Request | Routes to | Reason |
 |---|---|---|
@@ -130,6 +131,13 @@ Image SVG authoring tokens are billed at a rate this module does not know, so
 that cost is reported as unknown too. The `svg` authoring-model option is
 never sent.
 
+`--mask <path>` marks the editable area with fully transparent pixels. Use a
+non-interlaced PNG with at least one such pixel, matching the first `--ref`
+after EXIF orientation. These checks also apply when you pin an OpenAI
+model. A valid mask on a base outside Nano Banana 3’s size or aspect limits
+can still go to OpenAI, which receives the original mask. Nano Banana 3
+receives a binary mask with the editable area in white.
+
 `--markup <path>` sends an annotation layer with an edit: a transparent PNG,
 the same width and height as the first `--ref`, whose circles, arrows and notes
 show the model what to change. It needs at least one `--ref` and cannot be
@@ -150,10 +158,10 @@ OpenAI charges nothing extra for it.
 `--model`, `preferredModels` or `disabledModels` fails with an error naming the
 replacements, and nothing falls back to them. To migrate:
 
-- `gpt-image-2` → `gpt-image-2.6-sunburst` (the default), or
+- `gpt-image-2` → `gpt-image-2.6-sunburst` (the OpenAI default), or
   `gpt-image-2.6-flare` for speed.
-- `gpt-image-1.5` (kept only for transparency) → drop the pin. Transparent
-  requests now stay on Sunburst, or on Flare if you pick it.
+- `gpt-image-1.5` (kept only for transparency) → drop the pin. Nano Banana 3
+  and all supported GPT Image models can return transparent PNGs.
 - A retired ID in `disabledModels` no longer hides anything. Replace it with
   the model you mean to hide, or remove it.
 
@@ -183,10 +191,37 @@ anything else. OpenAI has no aspect parameter, so a ratio
 is converted to exact pixels on its 16-pixel grid inside the 0.65-8.3MP band, up to 3:1.
 `--size WxH` is OpenAI-only and routes accordingly.
 
+## Nano Banana 3 prompt recipes
+
+Use a prompt and `--ref` to describe what you want to extract from an image.
+The [image-gen skill](skills/image-gen/SKILL.md#nano-banana-3-recipes) has
+complete prompts for each task.
+
+```sh
+brain image "Split the scene into three full-canvas raster layers in order: the harbour without the ship or bell tower, the ship alone, then the bell tower alone. Keep each subject in place." \
+  --ref photos/ithaca-harbour.png --thinking high --out photos/layers.png
+```
+
+Ask for 3 to 6 **raster layers**. Leave out `--transparent` so the first PNG
+keeps the repainted background. It can differ slightly from the original.
+Each additional image gets a suffix in answer order, so the ship goes to
+`layers-2.png` and the tower to `layers-3.png` if returned as requested.
+Check `outputs` in `--json` for the actual files. For editable text and
+groups, use `--format svg`.
+
+- For **cutouts**, add `--transparent` and ask for one PNG per subject at its
+  original position. For **instance segmentation**, use `--thinking high`
+  and ask for a different flat colour per object on a black background.
+- For **depth** and **normal maps**, give the depth scale or the camera-space
+  RGB encoding in the prompt. The model estimates geometry from one image.
+- Hex colours and named fonts are approximations. A raster prompt can mimic a
+  typeface without loading its font file. For translation, specify the target
+  language and check every label and its placement against the original.
+
 ## Iterating on a Gemini answer
 
-Every Gemini request sends `store: false`, so nothing stays at Google: by
-default the Interactions API stores each request and answer, images included,
+Unless you pass `--keep`, the module sends `store: false` for Gemini
+interactions. By default the Interactions API stores each request and answer, images included,
 for 55 days on the paid tier and 1 day on the free tier
 ([Google's retention rules](https://aistudio.google.com/docs/interactions#data-storage-retention)).
 `--keep` stores one answer and reports its `interactionId` in `--json` and on
@@ -203,10 +238,13 @@ answer was not kept.
 the 3.1 Flash and Flash Lite models, which Google's guide lists for
 video-to-image; Pro and the OpenAI models take none, so routing keeps a clip
 off them. The model reads the clip as context for a new image: a thumbnail, a
-poster, a still of a moment. A clip up to 12 MB is sent inline; a larger one is
-uploaded through the Gemini Files API, sent by its URI and deleted once the
-call is over. A clip cannot be the image a mask, a markup layer, an SVG or an
-upscale works on.
+poster, a still of a moment. Clips share a 12 MiB inline budget with the
+other references. A clip that does not fit is uploaded through the Gemini
+Files API and sent by its URI. This upload is separate from `--keep`. The
+command tries to delete each upload even if processing or generation fails.
+If deletion fails, the result or error names the file and explains that
+Google deletes it after 48 hours. A clip cannot be the image a mask, a
+markup layer, an SVG or an upscale works on.
 
 ## Grounding in Google Search
 
@@ -229,8 +267,13 @@ require be shown with the result; the human output prints them.
 `brain image upscale --ref <path> [--ref …] [--resolution 2K|4K|8K]` sends 1-14
 images to Nano Banana 3's direct upsampling (`image_config.task: "upscale"`)
 and writes each result beside its image as `<name>-<tier>.png`: `--out` names
-the one output when there is one `--ref`, and `--scratch` writes drafts. It
-takes no prompt, keeps each image's ratio, and defaults to 2K. Every input is
+the one output when there is one `--ref`, and `--scratch` writes drafts. The
+extension follows the returned format. For example, a PNG answer to `--out
+big/ithaca.jpg` lands at `big/ithaca.png` and the command reports the change
+under `renamed`. A run that would replace an input or write two outputs to
+one path is refused before the request, including through directory aliases.
+
+Upscaling takes no prompt, keeps each image's ratio, and defaults to 2K. Every input is
 checked from its header before anything is paid for: 16 to 16,384 px a side,
 at most 8192x8192 in all, between 1:8 and 8:1. 8K needs an input of the 2K
 tier or more (a long side of 4,096 px, or about 2.1 MP); the API has no 1K to

@@ -6,6 +6,7 @@ import {
   HandoffAttachmentList,
   IconButton,
   TextButton,
+  photoCount,
 } from "@schlessera/brain-ui-kit";
 import {
   ATTACHMENT_MAX_FILES,
@@ -14,6 +15,7 @@ import {
   HANDOFF_DRAFT_MESSAGES,
   HANDOFF_MAX_CHARS,
   HANDOFF_MAX_REFERENCES,
+  type AttachmentFile,
   type ClientMessage,
   type ProviderInfo,
   type UnavailableProfileInfo,
@@ -55,6 +57,10 @@ interface Reference {
   state: ReferenceState;
 }
 type Origin = "deterministic" | "model" | "user" | "none";
+
+/** What a listed original is called: a photo set has no file name, so its number of photos. */
+const attachmentName = (file: AttachmentFile): string =>
+  file.photoSet ? photoCount(file.photoSet.count) : file.incomingName || file.name;
 
 /** Where a choice of destination profile stands. */
 function destinationWhy(
@@ -938,8 +944,8 @@ function HandoffReview({
             <HandoffAttachmentList
               items={attachable.map((file) => ({
                 id: file.fileId,
-                name: file.incomingName || file.name,
-                detail: `${fileKindLabel(file)} · ${formatBytes(file.bytes)}`,
+                name: attachmentName(file),
+                detail: `${fileKindLabel(file)} · ${formatBytes(file.photoSet?.bytes ?? file.bytes)}`,
               }))}
               checked={carried.map((file) => file.fileId)}
               disabled={busy}
@@ -963,7 +969,7 @@ function HandoffReview({
             {retry.attachmentFiles?.length || retry.files?.length ? (
               <ul aria-label="Sent with it" className="flex flex-wrap gap-1.5">
                 {[
-                  ...(retry.attachmentFiles ?? []).map((file) => file.incomingName || file.name),
+                  ...(retry.attachmentFiles ?? []).map(attachmentName),
                   ...(retry.files ?? []).map((file) => file.path),
                 ].map((name) => (
                   <li
@@ -1020,7 +1026,7 @@ function HandoffReview({
               </li>
             ))}
             {left.map((file) => (
-              <li key={file.fileId}>{file.incomingName || file.name} · unchecked</li>
+              <li key={file.fileId}>{attachmentName(file)} · unchecked</li>
             ))}
           </ul>
         </div>

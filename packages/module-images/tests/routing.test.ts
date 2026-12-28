@@ -12,6 +12,7 @@ const OPENAI_ONLY = availableModels(cfg, { OPENAI_API_KEY: "x" } as NodeJS.Proce
 const GEMINI_ONLY = availableModels(cfg, { GEMINI_API_KEY: "y" } as NodeJS.ProcessEnv);
 
 const img = (): ImageInput => ({ data: new Uint8Array([1]), mime: "image/png" });
+const editMask = (): ImageInput => ({ data: rgbaMask(16, 16, (x) => x < 4), mime: "image/png" });
 const ids = (models: ModelCapabilities[]) => models.map((m) => m.id);
 const picked = (d: ReturnType<typeof route>) => {
   expect(d.kind).toBe("resolved");
@@ -69,13 +70,16 @@ describe("availability", () => {
 
 describe("hard capability rules", () => {
   test("a mask on a base Nano Banana 3 cannot read goes to OpenAI", () => {
-    const d = route({ request: { prompt: "x", mask: img(), references: [img()] }, available: ALL });
+    const d = route({
+      request: { prompt: "x", mask: editMask(), references: [img()] },
+      available: ALL,
+    });
     expect(picked(d).model).toMatchObject({ provider: "openai", id: SUNBURST });
   });
 
   test("a mask with only the Gemini models without masks is impossible, and says why", () => {
     const d = route({
-      request: { prompt: "x", mask: img(), references: [img()] },
+      request: { prompt: "x", mask: editMask(), references: [img()] },
       available: GEMINI_ONLY.filter((m) => m.id !== NB3),
     });
     expect(d.kind).toBe("impossible");
@@ -110,7 +114,7 @@ describe("hard capability rules", () => {
 
   test("a mask, a custom size or a draft cannot move transparency off the selected model", () => {
     const masked = route({
-      request: { prompt: "x", transparent: true, mask: img(), references: [img()] },
+      request: { prompt: "x", transparent: true, mask: editMask(), references: [img()] },
       available: ALL,
     });
     expect(picked(masked).model.id).toBe(SUNBURST);
@@ -126,7 +130,7 @@ describe("hard capability rules", () => {
     });
     expect(picked(draft).model.id).toBe(NB3);
     const flareMask = route({
-      request: { prompt: "x", transparent: true, mask: img(), references: [img()] },
+      request: { prompt: "x", transparent: true, mask: editMask(), references: [img()] },
       available: ALL,
       preferredModels: [FLARE],
     });
@@ -144,7 +148,7 @@ describe("hard capability rules", () => {
   test("GIF refuses masks and transparency and needs a 2.6 model", () => {
     const gif = { prompt: "x", format: "gif" } as const;
     expect(
-      reason(route({ request: { ...gif, mask: img(), references: [img()] }, available: ALL })),
+      reason(route({ request: { ...gif, mask: editMask(), references: [img()] }, available: ALL })),
     ).toContain("GIF output takes no mask");
     expect(reason(route({ request: { ...gif, transparent: true }, available: ALL }))).toContain(
       "not GIF",
@@ -372,7 +376,7 @@ describe("documented-strength preferences", () => {
     // A mask takes priority over draft prices.
     const d = picked(
       route({
-        request: { prompt: "x", mask: img(), references: [img()] },
+        request: { prompt: "x", mask: editMask(), references: [img()] },
         available: ALL,
         intent: { draft: true },
       }),
@@ -448,7 +452,7 @@ describe("ambiguity", () => {
 
   test("a preference never overrides a capability rule", () => {
     const d = route({
-      request: { prompt: "x", mask: img(), references: [img()] },
+      request: { prompt: "x", mask: editMask(), references: [img()] },
       available: ALL,
       preferredModels: ["gemini-3-pro-image"],
     });
@@ -483,7 +487,7 @@ describe("pinning", () => {
       [{ prompt: "x", size: "1234x768" }, FLARE],
       [{ prompt: "x", transparent: true, format: "jpeg" }, FLARE],
       [{ prompt: "x", aspect: "4:1" }, SUNBURST],
-      [{ prompt: "x", mask: img(), references: [img()] }, "gemini-3.1-flash-image"],
+      [{ prompt: "x", mask: editMask(), references: [img()] }, "gemini-3.1-flash-image"],
     ];
     for (const [request, pinnedModel] of cases) {
       expect(route({ request, available: ALL, pinnedModel }).kind).toBe("impossible");
@@ -591,7 +595,7 @@ describe("markup layer (#3785)", () => {
     expect(
       reason(
         route({
-          request: { prompt: "x", markup: img(), mask: img(), references: [img()] },
+          request: { prompt: "x", markup: img(), mask: editMask(), references: [img()] },
           available: ALL,
         }),
       ),
@@ -624,7 +628,7 @@ describe("Nano Banana 3 is the default (#5779)", () => {
     const openAiOnly: [string, Parameters<typeof route>[0]][] = [
       [
         "a mask on a base it cannot read",
-        { request: { prompt: "x", mask: img(), references: [img()] }, available: ALL },
+        { request: { prompt: "x", mask: editMask(), references: [img()] }, available: ALL },
       ],
       ["GIF", { request: { prompt: "x", format: "gif" }, available: ALL }],
       ["WebP", { request: { prompt: "x", format: "webp" }, available: ALL }],
@@ -829,7 +833,7 @@ describe("SVG: layered on Nano Banana 3, static on GPT Image 2.6 (#5784)", () =>
     expect(
       reason(
         route({
-          request: { prompt: "x", format: "svg", mask: img(), references: [img()] },
+          request: { prompt: "x", format: "svg", mask: editMask(), references: [img()] },
           available: ALL,
         }),
       ),
@@ -902,13 +906,18 @@ describe("hard masks on Nano Banana 3 (#5786)", () => {
     );
   });
 
-  test("a mismatched mask falls back or explains the mismatch when pinned", () => {
+  test("a mismatched mask explains the mismatch even with only OpenAI", () => {
     const request = { prompt: "x", references: [base(512, 513)], mask: mask(512, 512) };
-    const fallback = picked(route({ request, available: ALL }));
-    expect(fallback.model.id).toBe(SUNBURST);
-    expect(fallback.reason).toContain("alpha mask");
-    expect(reason(route({ request, available: ALL, pinnedModel: NB3 }))).toContain(
-      "photos/ithaca-mask.png is 512x512 but photos/ithaca.png is 512x513",
+    for (const available of [OPENAI_ONLY, GEMINI_ONLY, ALL]) {
+      expect(reason(route({ request, available }))).toBe(
+        "photos/ithaca-mask.png is 512x512 but photos/ithaca.png is 512x513; the mask must match the first --ref exactly.",
+      );
+    }
+  });
+
+  test("a mask requires a first reference even when OpenAI is available", () => {
+    expect(reason(route({ request: { prompt: "x", mask: editMask() }, available: ALL }))).toContain(
+      "add one with --ref",
     );
   });
 

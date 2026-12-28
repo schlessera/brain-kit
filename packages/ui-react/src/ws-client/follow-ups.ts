@@ -65,6 +65,7 @@ export function createFollowUpPlacement(
           }
         : undefined,
       started.files,
+      started.attachmentFiles,
     );
     if (!started.attachments?.length && started.attachmentCount)
       chat.noteAttachmentCount(started.sessionId, started.attachmentCount);
@@ -72,7 +73,8 @@ export function createFollowUpPlacement(
     // Another client's message: the report counts its files but cannot carry
     // what they are, and may carry only the head of a long text. History has
     // both, so this session's is read again once this turn ends.
-    if ((started.fileCount && !started.files?.length) || started.textTruncated)
+    const known = Boolean(started.files?.length || started.attachmentFiles?.length);
+    if ((started.fileCount && !known) || started.textTruncated)
       deps.healing.refreshAfterTurn(started.sessionId);
   }
 
@@ -103,6 +105,7 @@ export function createFollowUpPlacement(
         source: m.source ?? "typed",
         ...(m.attachments?.length ? { attachments: m.attachments } : {}),
         ...(m.files?.length ? { files: m.files } : {}),
+        ...(m.attachmentFiles?.length ? { attachmentFiles: m.attachmentFiles } : {}),
         ...(m.thinkingLevel !== undefined ? { thinkingLevel: m.thinkingLevel } : {}),
         queuedAt: m.timestamp,
       });

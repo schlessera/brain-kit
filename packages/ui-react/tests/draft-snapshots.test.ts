@@ -7,6 +7,7 @@ import {
   snapshotSaveList,
   type ComposerSnapshot,
 } from "../src/stores/draft-state.ts";
+import { permitImage, photoSetFile, SET_ID } from "./photo-set-fixtures.ts";
 import { SESSION, snapshotHost, type SnapshotHost } from "./snapshot-host.ts";
 
 // Outgoing snapshots (#3155, design brief rev 5 §2): the draft store's list
@@ -357,6 +358,66 @@ describe("the draft client", () => {
     await until(() => socket.messages().length === 1, "the message is sent", undefined, { clock });
     expect(ui.stores.followUp.getState().local[SESSION]?.map((f) => f.text)).toEqual([text]);
     expect(chat(), "nothing of it is in the chat").toEqual(before);
+  });
+
+  test("a photo set sent while a turn runs waits as its own record, not only as a number of files (#6586)", async () => {
+    vi.useFakeTimers();
+    const host = snapshotHost();
+    const queueing = { ...HELLO.capabilities, followUpQueue: true };
+    const { ui, drafts, socket, id } = boot(host, { ...HELLO, capabilities: queueing });
+    socket.deliver({ type: "session_info", sessionId: SESSION, isNew: false, turnId: "turn-1" });
+    socket.deliver({ type: "text_delta", sessionId: SESSION, turnId: "turn-1", text: "Sailing" });
+    const fileId = host.storeFile(id(), "photo-set");
+    const file = { ...photoSetFile(37), fileId };
+    const text = "List every label.";
+    drafts().edit(id(), SESSION, { text });
+    drafts().createSnapshot(
+      id(),
+      SESSION,
+      snap({ snapshotId: "s1", requestId: "r1", text, files: [{ fileId, file }] }),
+      text,
+    );
+    await until(() => socket.messages().length === 1, "the message is sent", undefined, { clock });
+    const local = ui.stores.followUp.getState().local[SESSION];
+    expect(local?.map((f) => f.attachmentFiles)).toEqual([[file]]);
+  });
+
+  test("a message restored to the chat shows its own picture and none of its set's contact sheets (#6586)", async () => {
+    vi.useFakeTimers();
+    const { ui, drafts, socket, id } = boot(snapshotHost());
+    const frame = (fileId: string, data: string) => ({
+      mediaType: "image/jpeg" as const,
+      data,
+      fileId,
+    });
+    const files = [permitImage, photoSetFile(37)];
+    drafts().beginSnapshotSend({
+      requestId: "r1",
+      draftId: id(),
+      sessionId: SESSION,
+      text: "List every label.",
+      attachments: [],
+      attachmentFiles: files.map((file) => ({ file, lineage: id() })),
+      draftRef: null,
+      message: {
+        type: "chat_message",
+        text: "List every label.",
+        attachments: [
+          frame(SET_ID, "AAAA"),
+          frame(permitImage.fileId, "BBBB"),
+          frame(SET_ID, "CCCC"),
+        ],
+      },
+      unconfirmedAs: "disconnected",
+    });
+    socket.deliver({ type: "session_info", sessionId: SESSION, isNew: false, requestId: "r1" });
+    const row = ui.stores.chat
+      .getState()
+      .buffers[SESSION]!.messages.find((m) => m.role === "user")!;
+    expect(row.attachmentFiles).toEqual(files);
+    expect(row.attachments).toEqual([
+      { previewUrl: "data:image/jpeg;base64,BBBB", mediaType: "image/jpeg" },
+    ]);
   });
 
   test("a held snapshot grows as its uploads store, then dispatches once with all of them", async () => {

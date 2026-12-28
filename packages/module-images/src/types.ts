@@ -72,7 +72,7 @@ export interface ImageRequest {
   transparent?: boolean;
   /** Reference images for an edit or a composition. */
   references?: ImageInput[];
-  /** Alpha mask — transparent pixels mark the editable region. OpenAI only. */
+  /** PNG mask matching the first reference. Fully transparent pixels mark the editable region. */
   mask?: ImageInput;
   /**
    * Markup annotation layer (#3785): a transparent PNG the size of the first

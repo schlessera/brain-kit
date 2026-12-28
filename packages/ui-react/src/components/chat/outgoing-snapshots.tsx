@@ -20,6 +20,7 @@ import {
 } from "../../stores/draft-state.js";
 import { dropSnapshotUploads, filesFor } from "../../lib/draft-files.js";
 import { trackKey } from "../../lib/draft-tracks.js";
+import { SentPhotoSet } from "./sent-photo-set.js";
 import { UserTurn } from "./transcript-turn.js";
 
 /**
@@ -408,8 +409,8 @@ function SnapshotBubble({
       : send?.checked === "checking"
         ? "Checking…"
         : null;
-  const named = s.files.filter((f) => f.file);
-  const unnamed = s.files.length - named.length;
+  const named = s.files.filter((f) => f.file && !f.file.photoSet);
+  const unnamed = s.files.filter((f) => !f.file).length;
   const editWhy = composerEmpty ? undefined : "Edit opens when the composer is empty.";
 
   const cancel = () => {
@@ -473,6 +474,12 @@ function SnapshotBubble({
         />
       </div>
       <UserTurn>
+        {s.files.map(
+          (f) =>
+            f.file?.photoSet && (
+              <SentPhotoSet key={f.fileId} setId={f.fileId} set={f.file.photoSet} />
+            ),
+        )}
         {named.length > 0 && (
           <ul className="grid gap-1 text-xs text-muted-foreground" data-snapshot-files="">
             {named.map((f) => (
