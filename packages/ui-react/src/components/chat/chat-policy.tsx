@@ -584,7 +584,10 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   const show = (entry: SafetyEvidence) => {
     showing.current = true;
     p.controller.close();
-    p.onShow(entry.occurrence.turnId, entry.occurrence.id); // The sheet returns focus in a microtask after it closes; the reveal has focused the input by then.
+    // Placement follows the first drawn step even if the host withheld
+    // attribution because another step used the same ID.
+    const { turnId, id, entry: tool } = entry.occurrence;
+    p.onShow(turnId, id, tool && index.get(turnId)?.firstStep.get(tool.toolUseId));
     setTimeout(() => {
       showing.current = false;
     }, 0);

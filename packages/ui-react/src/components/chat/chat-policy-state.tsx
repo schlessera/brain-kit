@@ -10,7 +10,7 @@ import {
 import { useStore } from "zustand";
 import type { ChatPolicyState, ChatProfileFacts } from "@schlessera/brain-ui-kit";
 import { useBrainUiRoot } from "../../root-context.js";
-import { useChatStore } from "../../stores/chat-store.js";
+import { useChatStore, type ToolCall } from "../../stores/chat-store.js";
 import type { SafetyState } from "../../stores/safety-state.js";
 import { safetyEvidence, type SafetyEvidence } from "../../lib/safety-evidence.js";
 
@@ -393,6 +393,6 @@ export interface ChatPolicyControlProps {
   /** Whether the input's turn is in this transcript. */
   canShow(turnId: string): boolean;
   /** Reveal and focus the input's step, or its turn when no step is drawn. */
-  onShow(turnId: string, occurrenceId: string): void;
+  onShow(turnId: string, occurrenceId: string, step?: ToolCall): void;
   style?: CSSProperties;
 }

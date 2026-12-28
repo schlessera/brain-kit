@@ -1676,7 +1676,19 @@ for (const width of [390, 1280])
           parts: [{ kind: "text", text: `Day ${i + 1} at sea: the crew rows on.` }],
         }) as ChatMessage,
     );
-    const messages = [early, ...filler];
+    // A later use of the same ID in this turn is in the initial window.
+    const reuse: ChatMessage = {
+      ...early,
+      id: "later",
+      timestamp: at + 61 * 60_000,
+      toolCalls: [{ ...early.toolCalls[1]!, name: "Bash" }],
+      parts: [
+        { kind: "tool", toolIndex: 0 },
+        { kind: "text", text: "Later step." },
+      ],
+      content: "Later step.",
+    };
+    const messages = [early, ...filler, reuse];
     ui.stores.chat.setState({
       activeSessionId: "ithaca",
       buffers: {
@@ -1705,7 +1717,7 @@ for (const width of [390, 1280])
       exposureId: null,
       exposure: "finalized",
       summary: "Sailing notice",
-      entry: { kind: "tool", toolUseId: "tool_a" },
+      entry: { kind: "tool", toolUseId: "tool_c" },
       detector: "proxy_input",
       provenance: null,
     };
@@ -1762,6 +1774,7 @@ for (const width of [390, 1280])
       })
       .toBeNull();
     expect(host!.textContent).toMatch(/Show \d+ earlier messages?/);
+    expect(host!.textContent).toContain("Later step.");
     const disc = discIn();
     expect(disc.getAttribute("aria-label")).toBe("Chat policy: 1 input to review");
     // This project emulates the OS reduced-motion preference: recording draws a static ring.
@@ -1781,24 +1794,40 @@ for (const width of [390, 1280])
     expect(discBox.left - area.left, "DISC_IS_TOP_LEFT").toBeLessThanOrEqual(16);
     expect(discBox.top - area.top, "DISC_IS_IN_THE_TOP_BAND").toBeLessThanOrEqual(10);
     await openPanel(disc);
+    expect(panel()!.querySelector("[data-policy-total]")?.textContent).toBe("1total");
     await openRow("Web fetch");
+    expect(detail()!.querySelectorAll("[data-occurrence]")).toHaveLength(1);
     await userEvent.click(page.getByRole("button", { name: /^Show .* in chat$/ }));
     await expect.poll(() => panel(), { message: "SHOW_IN_CHAT_CLOSES_THE_PANEL" }).toBeNull();
     await expect
       .poll(
         () =>
           document.activeElement
-            ?.closest("[data-safety-indicator]")
+            ?.closest('[data-tool-call="tool_c"] [data-safety-indicator]')
             ?.getAttribute("data-occurrences"),
         { message: "SHOW_IN_CHAT_FOCUSES_THE_STEP_MARK" },
       )
       .toBe("occ_early");
+    const original = document.activeElement!.closest("[data-arrival-key]")!;
+    expect(original.textContent).toContain("Voyage notes retained.");
+    expect(original.querySelectorAll("[data-tool-call]")).toHaveLength(2);
+    expect(disc.getAttribute("aria-label")).toBe("Chat policy: 1 input to review");
     const mark = document.activeElement!.getBoundingClientRect(),
       scroller = document.activeElement!.closest(".overflow-y-auto")!.getBoundingClientRect();
     expect(
       mark.top >= scroller.top && mark.bottom <= scroller.bottom,
       "SHOW_IN_CHAT_SCROLLS_THE_STEP_INTO_VIEW",
     ).toBe(true);
+
+    // Events with no step still reveal the turn itself.
+    const { entry: _step, ...event } = occurrence;
+    flushSync(() => ui!.stores.safety.setState({ records: { occ_early: event } }));
+    await openPanel(disc);
+    await openRow("Web fetch");
+    await userEvent.click(page.getByRole("button", { name: /^Show .* in chat$/ }));
+    await expect
+      .poll(() => document.activeElement === original, { message: "TURN_EVENT_FOCUSES_TURN" })
+      .toBe(true);
   });
 
 /** "Save rule" from a host's detail (#5987), against the real combined host operation. */

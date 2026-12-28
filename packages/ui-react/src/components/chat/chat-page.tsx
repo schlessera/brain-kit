@@ -52,7 +52,7 @@ import { UnconfirmedSends } from "./unconfirmed-sends.js";
 import { AnswerSuggestions } from "./answer-suggestions.js";
 import { MessageBubbleView } from "./message-bubble-view.js";
 import { ChatSlotsProvider } from "./chat-slots.js";
-import { LAZY_CHAT_SLOTS } from "./chat-slots-lazy.js";
+import { LAZY_CHAT_SLOTS, preloadToolCallEntry } from "./chat-slots-lazy.js";
 import { ChatPolicyDisc } from "./chat-policy-disc.js";
 import {
   ChatPolicyProvider,
@@ -1008,33 +1008,44 @@ export function ChatPage() {
     [entries],
   );
   const canShowTurn = useCallback((turnId: string) => shownTurns.has(turnId), [shownTurns]);
-  const [inputTarget, setInputTarget] = useState<{ key: string; occurrenceId: string } | null>(
-    null,
-  );
+  const [inputTarget, setInputTarget] = useState<{
+    key: string;
+    occurrenceId: string;
+    step?: ToolCall;
+    loaded?: boolean;
+  } | null>(null);
   const revealInput = useCallback(
-    (turnId: string, occurrenceId: string) => {
+    (turnId: string, occurrenceId: string, step?: ToolCall) => {
       const current = entriesRef.current;
       const at = turnEntry(turnId);
       if (at < 0) return;
       setVisibleCount((n) => Math.max(n, current.length - at));
-      setInputTarget({ key: current[at]!.key, occurrenceId });
+      setInputTarget({ key: current[at]!.key, occurrenceId, step });
     },
     [turnEntry],
   );
   useLayoutEffect(() => {
     if (!inputTarget) return;
     const column = columnRef.current;
-    // The input's own step first; a collapsed run's summary carries it too.
-    const marks = [
-      ...(column?.querySelectorAll<HTMLElement>("[data-safety-indicator]") ?? []),
-    ].filter(
-      (n) =>
-        n.dataset.occurrences?.split(" ").includes(inputTarget.occurrenceId) &&
-        n.getClientRects().length > 0,
-    );
-    const mark = (
-      marks.find((n) => n.closest("[data-tool-call]")) ?? marks[0]
-    )?.querySelector<HTMLElement>("button");
+    // A summary shares its occurrences with the steps. Wait for the
+    // expanded step's lazy chunk before falling back to the turn.
+    const mark = [
+      ...(column?.querySelectorAll<HTMLElement>("[data-tool-call] [data-safety-indicator]") ?? []),
+    ]
+      .find(
+        (n) =>
+          n.dataset.occurrences?.split(" ").includes(inputTarget.occurrenceId) &&
+          n.getClientRects().length > 0,
+      )
+      ?.querySelector<HTMLElement>("button");
+    if (!mark && inputTarget.step && !inputTarget.loaded) {
+      void preloadToolCallEntry().then(() =>
+        setInputTarget((current) =>
+          current === inputTarget ? { ...current, loaded: true } : current,
+        ),
+      );
+      return;
+    }
     const node =
       mark ??
       [...(column?.querySelectorAll<HTMLElement>("[data-arrival-key]") ?? [])].find(
@@ -2015,6 +2026,11 @@ export function ChatPage() {
                               <div key={entry.key} data-arrival-key={entry.key} tabIndex={-1}>
                                 <MessageBubbleView
                                   slots={LAZY_CHAT_SLOTS}
+                                  revealStep={
+                                    inputTarget?.step && msg.toolCalls.includes(inputTarget.step)
+                                      ? inputTarget.step
+                                      : undefined
+                                  }
                                   message={msg}
                                   skipEntrance={scrolledUp}
                                   {...(msg.source === "voice-context"

@@ -173,6 +173,7 @@ export const MessageBubbleView = memo(function MessageBubbleView({
   onAskUserFormSubmit,
   closing = false,
   latestTurn = closing,
+  revealStep,
   skipEntrance = false,
   anchor,
   journalVisible = true,
@@ -184,7 +185,7 @@ export const MessageBubbleView = memo(function MessageBubbleView({
   networkTurnId,
   networkTurnScroll,
   slots,
-}: MessageBubbleProps & { slots: ChatSlots }) {
+}: MessageBubbleProps & { slots: ChatSlots; revealStep?: ToolCall }) {
   const root = useBrainUiRoot();
   const isUser = message.role === "user";
   // Dictated or reviewed voice text came in by voice; its source survives replay.
@@ -272,6 +273,7 @@ export const MessageBubbleView = memo(function MessageBubbleView({
         </UserTurn>
       ) : (
         <AssistantContent
+          revealStep={revealStep}
           message={message}
           arrival={arrival}
           onToolApproval={onToolApproval}
@@ -464,6 +466,7 @@ function blocksFor(message: ChatMessage, textIndex: number, source = message.blo
 }
 
 function AssistantContent({
+  revealStep,
   message,
   arrival,
   onToolApproval,
@@ -501,10 +504,15 @@ function AssistantContent({
   closing: boolean;
   latestTurn: boolean;
   slots: ChatSlots;
+  revealStep?: ToolCall;
 }) {
   const { BlockCard, DeliveredExchange, StatsAnswer } = slots;
   const semanticMessage = arrival?.source ?? message;
   const [expandedTools, setExpandedTools] = useState<Set<string>>(() => new Set());
+  // Show in chat targets the original call object, so a later message
+  // reusing its ID stays collapsed. Preserve expansion after focus moves.
+  if (revealStep && !expandedTools.has(revealStep.id))
+    setExpandedTools(new Set([...expandedTools, revealStep.id]));
   const previousLive = useRef(message.isStreaming);
   useEffect(() => {
     if (previousLive.current && !message.isStreaming) setExpandedTools(new Set());
