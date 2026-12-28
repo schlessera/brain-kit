@@ -65,7 +65,7 @@ function Photos({
   attach,
   onFailed,
 }: DraftPhotosProps & { capture: PhotoCapture; remove: () => void }) {
-  const s = useSyncExternalStore(capture.subscribe, capture.state);
+  const s = useSyncExternalStore(capture.subscribe, capture.state, capture.state);
   const { show } = capture;
   const [review, setReview] = useState<{ from: "camera" | "message"; selected: number } | null>(
     null,

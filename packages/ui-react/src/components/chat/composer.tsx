@@ -253,9 +253,11 @@ const LazyDraftPhotos = eagerLazyChunk(() =>
 /** The photos of the message in `draftId`. Taking one re-renders the composer only when its answer changes. */
 function usePhotos(draftId: string): PhotoSummary | undefined {
   const root = useBrainUiRoot();
+  const read = () => photosFor(root, draftId)?.summary;
   return useSyncExternalStore(
     useCallback((changed) => subscribePhotos(root, changed), [root]),
-    () => photosFor(root, draftId)?.summary,
+    read,
+    read,
   );
 }
 

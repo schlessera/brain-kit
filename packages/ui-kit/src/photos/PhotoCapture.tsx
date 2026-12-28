@@ -68,8 +68,10 @@ export interface PhotoCaptureProps {
   /** Whether the torch is on. Leave it out when the camera reports none. */
   torch?: boolean;
   onTorch?: (on: boolean) => void;
-  /** One call per press. The caller queues a press the camera is not ready for. */
-  /** One press. False when it took no photo: the press then gives no sign of one. */
+  /**
+   * One call per press. The caller queues a press the camera is not ready for.
+   * False when it took no photo: the press then gives no sign of one.
+   */
   onShutter: () => boolean;
   onFinish: () => void;
   /** X, back or Escape. The caller keeps the photos and stops the camera. */
