@@ -173,7 +173,7 @@ interface Photo {
   thumb?: string;
   /** Refusals that may pass, since it was last asked for. */
   refusals: number;
-  /** An upload of it had no answer from the host, which may have stored it. */
+  /** An upload of it had no answer from the host, which may have stored it. A refusal since then settles that. */
   unsure: boolean;
   /** A deletion is out, or an upload. */
   busy: boolean;
@@ -550,14 +550,19 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     photo.step = "waiting";
     // A proxy that gave up says nothing about the host.
     const unknown = status === 0 || (status >= 500 && status !== 503 && status !== 507);
-    if (unknown) photo.unsure = true;
+    // The host looks for the photo before it refuses one, but not when it is busy.
+    photo.unsure = unknown || (photo.unsure && passes(status) && status !== 507);
     if (status === 0) {
       photo.step = "checking";
       wait();
       return "unknown";
     }
+    // Deleted meanwhile, and the host does not have it: nothing is owed.
+    if (photo.deleted && !photo.unsure) {
+      drop(photo);
+      return "settled";
+    }
     if (body.error === "PHOTO_NUMBER_TAKEN" && body.lastNumber !== undefined) {
-      photo.unsure = false;
       renumber(body.lastNumber);
       // The photo that has the number is not shown here yet.
       if (!listing) void list();
@@ -571,19 +576,18 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       finished = true;
       return "settled";
     }
-    // Deleted meanwhile, and the host does not have it: nothing is owed.
-    if (photo.deleted && !passes(status)) {
-      drop(photo);
-      return "settled";
-    }
     if (body.error === "PHOTO_SET_FULL") photo.step = "set-full";
     else if (status === 507) photo.step = "host-full";
     else if (passes(status)) {
-      if (++photo.refusals >= MAX_REFUSALS) photo.step = "not-uploaded";
-      else {
-        wait();
-        if (unknown) return "unknown";
+      // The draft's revision, or a deletion, hangs on whether the host has it: ask until it says so.
+      const owed = photo.unsure && (first || photo.deleted);
+      if (owed) photo.step = "checking";
+      else if (++photo.refusals >= MAX_REFUSALS) {
+        photo.step = "not-uploaded";
+        return "settled";
       }
+      wait();
+      if (owed) return "unknown";
     } else {
       if (wentOut(body.reason)) return "sent";
       photo.step = "not-stored";
@@ -601,6 +605,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     moving = true;
     await draft.alone(async (target) => {
       let unknown = false;
+      /** Stays the same until the host says whether it has it, whatever else could be sent by then. */
+      let photo: Photo | undefined;
       while (!ended.signal.aborted && (unknown || !discarded)) {
         if (setId && bound) {
           const opened = await api.reopen(setId);
@@ -610,7 +616,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
           unknown = true;
         } else {
           if (!setId && !(await create(target))) return;
-          const photo = toSend();
+          photo ??= toSend();
           if (!photo) return;
           const sent = await send(photo, true);
           if (sent === "settled") return;
@@ -926,11 +932,9 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       wanted = true;
       const sent = photo.busy || photo.step === "stored" || photo.step === "checking";
       if (!sent && photo.step !== "processing") {
-        // After a failure the host may have it all the same: ask once more, then delete it there.
-        if (photo.unsure) {
-          photo.step = "checking";
-          photo.refusals = MAX_REFUSALS - 1;
-        } else drop(photo);
+        // After a failure the host may have it all the same: ask, then delete it there.
+        if (photo.unsure) photo.step = "checking";
+        else drop(photo);
         makeRoom();
       }
       work();

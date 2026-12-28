@@ -516,6 +516,65 @@ describe("the way to the host", () => {
     expect(s.state()).toMatchObject({ failures: [], status: { state: "stored" } });
   });
 
+  test.each([502, 503])(
+    "a first photo the host may have holds the draft until that is known, however often it answers %d",
+    async (status) => {
+      const s = scene();
+      s.host.lose.set("PUT 1", 502);
+      s.capture.open();
+      await s.press();
+      s.host.refuse.set("PUT 1", { status });
+      for (const pause of [1_000, 2_000, 4_000, 8_000, 16_000]) {
+        vi.advanceTimersByTime(pause);
+        await turn();
+      }
+      expect(s.draft).toMatchObject({ alone: 1, answers: [] });
+      expect(s.state()).toMatchObject({ failures: [], status: { state: "checking", photos: 1 } });
+      s.host.refuse.clear();
+      vi.advanceTimersByTime(30_000);
+      await turn();
+      expect(s.draft).toMatchObject({ alone: 0, answers: [{ count: 1, moved: true }] });
+      expect(s.state().status).toEqual({ state: "stored" });
+    },
+  );
+
+  test("Retry of another photo does not free the draft while the host may have its first one", async () => {
+    const s = scene();
+    s.host.refuse.set("PUT 1", { status: 503 });
+    s.capture.open();
+    await s.press();
+    for (const pause of [1_000, 2_000, 4_000]) {
+      vi.advanceTimersByTime(pause);
+      await turn();
+    }
+    s.host.lose.set("PUT 2", 502);
+    await s.press();
+    expect(s.host.stored.has(2)).toBe(true);
+    s.host.refuse.set("PUT 2", { status: 503 });
+    s.capture.retry(1);
+    await turn();
+    expect(s.draft).toMatchObject({ alone: 1, answers: [] });
+    s.host.refuse.clear();
+    vi.advanceTimersByTime(30_000);
+    await turn();
+    expect(s.draft).toMatchObject({ alone: 0, answers: [{ moved: true }, { moved: false }] });
+    expect([...s.host.stored.keys()].sort()).toEqual([1, 2]);
+  });
+
+  test("a first photo the host is only too busy for frees the draft between the tries, and gives up", async () => {
+    const s = scene();
+    s.host.refuse.set("PUT 1", { status: 503 });
+    s.capture.open();
+    await s.press();
+    for (const pause of [1_000, 2_000, 4_000]) {
+      expect(s.draft.alone).toBe(0);
+      vi.advanceTimersByTime(pause);
+      await turn();
+    }
+    expect(s.draft.alone).toBe(0);
+    expect(s.state().failures).toEqual([{ number: 1, reason: "not-uploaded" }]);
+  });
+
   test("a full host turns the shutter off and keeps the photo until Retry", async () => {
     const s = scene();
     s.capture.open();
@@ -744,6 +803,67 @@ describe("deleting", () => {
     await turn();
     expect([...s.host.stored.keys()]).toEqual([1]);
     expect([...s.host.deleted]).toEqual([2]);
+  });
+
+  test.each([
+    { status: 507, body: { error: "ATTACHMENT_CAPACITY" } },
+    { status: 503 },
+    { status: 413, body: { error: "PHOTO_SET_FULL" } },
+  ])(
+    "a photo deleted while it uploads is gone when the host refuses it with $status, and the rest is finished",
+    async (refusal) => {
+      const s = scene();
+      s.capture.open();
+      await s.press();
+      const upload = gate();
+      s.host.hold.set("PUT 2", upload);
+      s.host.refuse.set("PUT 2", refusal);
+      await s.press();
+      s.capture.remove(2);
+      s.capture.close();
+      upload.open();
+      await turn();
+      expect(s.host.calls.slice(-2)).toEqual(["PUT 2", "finish"]);
+      expect(s.state()).toMatchObject({ count: 1, send: "ready" });
+      expect(liveUrls()).toBe(0);
+    },
+  );
+
+  test("a deleted photo the host may have is asked for until that is known, then deleted there", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    s.host.lose.set("PUT 2", 502);
+    await s.press();
+    s.host.refuse.set("PUT 2", { status: 503 });
+    s.capture.remove(2);
+    s.capture.close();
+    for (const pause of [1_000, 2_000, 4_000, 8_000, 16_000]) {
+      vi.advanceTimersByTime(pause);
+      await turn();
+    }
+    expect(s.state()).toMatchObject({ count: 1, send: "waiting" });
+    s.host.refuse.clear();
+    vi.advanceTimersByTime(30_000);
+    await turn();
+    expect(s.host.calls.slice(-3)).toEqual(["PUT 2", "DELETE 2", "finish"]);
+    expect([...s.host.deleted]).toEqual([2]);
+    expect(s.state()).toMatchObject({ count: 1, send: "ready" });
+  });
+
+  test("a deleted photo the host turns out to have no room for is gone", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    s.host.refuse.set("PUT 2", { status: 502 });
+    await s.press();
+    s.capture.remove(2);
+    s.capture.close();
+    s.host.refuse.set("PUT 2", { status: 507, body: { error: "ATTACHMENT_CAPACITY" } });
+    vi.advanceTimersByTime(1_000);
+    await turn();
+    expect(s.host.calls.slice(-3)).toEqual(["PUT 2", "PUT 2", "finish"]);
+    expect(s.state()).toMatchObject({ count: 1, send: "ready" });
   });
 
   test("a photo the host may have is deleted there as well, after Retry too", async () => {

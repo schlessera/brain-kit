@@ -83,6 +83,8 @@ function createHost() {
     refuse: new Map<string, number>(),
     /** Saves the host stores and whose answer never arrives, each once. */
     lose: new Set<string>(),
+    /** Photo calls the host carries out, each time a proxy gives up on them (502). */
+    slow: new Set<string>(),
   };
   /** The answer each save got, by its idempotency key. */
   const saves = new Map<string, { revision: number; updatedAt: number }>();
@@ -112,7 +114,9 @@ function createHost() {
     const status = host.refuse.get(name);
     if (status) return { ok: false as const, status, body: {} };
     try {
-      return { ok: true as const, value: route() };
+      const value = route();
+      if (host.slow.has(name)) return { ok: false as const, status: 502, body: {} };
+      return { ok: true as const, value };
     } catch (error) {
       if (!(error instanceof Refusal)) throw error;
       return { ok: false as const, status: error.status, body: error.body };
@@ -416,6 +420,31 @@ describe("saves beside photos", () => {
       revision: 3,
       text: "List every label with its pier.",
       fileIds: [photoSetOf(s.draft(ITHACA))!.fileId],
+    });
+  });
+
+  test("a save waits until a first photo that no answer came for is known to be stored", async () => {
+    const s = scene();
+    s.host.slow.add("PUT 1");
+    await s.photograph(ITHACA, 1);
+    s.type(ITHACA, "List every label");
+    for (let pause = 1_000; pause <= 16_000; pause *= 2) {
+      vi.advanceTimersByTime(pause);
+      await turn();
+    }
+    expect(s.host.calls, "the draft may have moved on").toEqual([
+      "create",
+      ...Array.from({ length: 6 }, () => "PUT 1"),
+    ]);
+    s.host.slow.clear();
+    vi.advanceTimersByTime(30_000);
+    await turn();
+    await s.typingPause();
+    expect(s.host.calls.at(-1)).toBe('save "List every label"');
+    expect(s.host.conflicts).toBe(0);
+    expect(s.host.drafts.get(s.id(ITHACA))).toMatchObject({
+      revision: 2,
+      text: "List every label",
     });
   });
 
