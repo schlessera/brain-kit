@@ -641,6 +641,7 @@ const DRAFT_READ_METHODS = [
   "attachmentReads",
   "attachmentPoolBytes",
   "photoSet",
+  "photoSetReopens",
   "photoSetsUnchanged",
   "photos",
   "sheets",
