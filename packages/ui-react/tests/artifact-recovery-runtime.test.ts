@@ -1034,9 +1034,12 @@ test("SVG Raw authentication loss removes protected source and closes the viewer
     // lets one of them meet a 401 first, and the page correctly locks and drops
     // the viewer before the Raw click lands (#5503). So the preview settles
     // first, and the session ends only when the click's own Raw read goes out.
-    await page
-      .locator(`img[alt="${svgPath}"]`)
-      .evaluate((image: HTMLImageElement) => image.decode());
+    // Locator.evaluate bounds lookup only. The image GET can still stall
+    // inside decode after the element is found (#5611).
+    await rawStep(
+      "preview image decode",
+      page.locator(`img[alt="${svgPath}"]`).evaluate((image: HTMLImageElement) => image.decode()),
+    );
     const requested = Promise.withResolvers<void>();
     let clearing: Promise<void> | undefined;
     await rawStep(
