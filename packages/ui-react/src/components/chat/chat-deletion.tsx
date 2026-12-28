@@ -34,6 +34,9 @@ const refusal: Record<Refusal, [string, string]> = {
   offline: ["Couldn't reach the brain", "Nothing was deleted. Try again when you're connected."],
 };
 
+/** A closed surface reads no session: every list write would cost it a render. */
+const NO_ROWS: never[] = [];
+
 type Surface = { id: string; principal: string; loginEpoch: number } & (
   | { step: "review"; review: Review }
   | { step: "sending" | "checking" | "loading" }
@@ -88,7 +91,7 @@ export function useSessionDeletion(
   const { principal, loginEpoch, operations, notice } = useRootStore("deletions", (s) => s);
   const online = useRootStore("connection", (s) => s.wsStatus === "connected");
   const backends = useRootStore("provider", (s) => s.backends);
-  const rows = useRootStore("sessions", (s) => s.sessions);
+  const rows = useRootStore("sessions", (s) => (visible ? s.sessions : NO_ROWS));
   const [surface, setSurface] = useState<Surface | null>(null);
   const first = useRef<HTMLDivElement>(null);
   const destination = useRef<HTMLElement[]>([]);
