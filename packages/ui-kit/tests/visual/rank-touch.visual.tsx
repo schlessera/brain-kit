@@ -65,11 +65,16 @@ test("a handle drag crosses rows and a native pointercancel restores the exact p
   const first = el.querySelector<HTMLElement>("[data-rank-row]")!.getBoundingClientRect();
   await commands.rankTouch("touchStart", [from]);
   await commands.rankTouch("touchMove", [{ x: from.x, y: first.y + 8 }]);
-  await pause(200);
-  expect(order()[0]).toBe(ids()[2]);
+  await expect.poll(() => order()[0]).toBe(ids()[2]);
   await commands.rankTouch("touchCancel", []);
-  await pause(100);
-  expect(order()).toEqual(ids());
+  await expect.poll(order).toEqual(ids());
+  // Cancel restores DOM order before the rows finish sliding back. Sampling
+  // a moving handle can send the next native touch to a different row.
+  await expect
+    .poll(() =>
+      [...el.querySelectorAll("[data-rank-row]")].some((row) => row.getAnimations().length > 0),
+    )
+    .toBe(false);
   expect(el.querySelector("[aria-live]")!.textContent).toContain("Move cancelled");
   expect(el.querySelector("[data-picked]")).toBeNull();
 
