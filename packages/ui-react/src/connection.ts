@@ -21,7 +21,12 @@ import { answerLocationRequest } from "./ws-client/location.js";
 import { createOutbound } from "./ws-client/outbound.js";
 import { createReconnectHealing } from "./ws-client/reconnect.js";
 import { createRestorationDriver } from "./ws-client/restoration.js";
-import { initialSocket, verifiedLogin, hasConnectionGate } from "./ws-client/startup.js";
+import {
+  initialSocket,
+  keepsAccount,
+  verifiedLogin,
+  hasConnectionGate,
+} from "./ws-client/startup.js";
 import { createSocketLease } from "./ws-client/socket-lease.js";
 import { createTurnRetries } from "./ws-client/turn-retry.js";
 import { pendingApprovals } from "./stores/chat-state.js";
@@ -54,7 +59,7 @@ export function createWebSocketClient(root: BrainUiServices) {
       const bound = verifiedLogin(root);
       if (
         bound &&
-        (root.stores.connection.getState().accountKey !== bound.account ||
+        (!keepsAccount(root, bound.account) ||
           (message.type === "server_hello" && message.principalKey !== bound.principal))
       ) {
         void root.authLock.expire("Login changed");

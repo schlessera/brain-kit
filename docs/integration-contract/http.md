@@ -1621,7 +1621,9 @@ login. The check applies to every such read, including a refresh queued
 behind an earlier read. An answer that names another login, or a complete
 answer that names none, locks that login. A 2xx answer whose body cannot be
 read as that route's JSON, and which names no other login, neither locks the
-login nor confirms it: the client keeps its last state and asks again. The
+login nor confirms it: the client keeps its last state and asks again. A probe
+that fails or is refused with 403 names no other account, so it does not end
+the login either. List reads and socket frames continue and still prove it. The
 response bodies are unchanged.
 
 | Auth mode | Who gets a key | Same key across sign-out and sign-in |

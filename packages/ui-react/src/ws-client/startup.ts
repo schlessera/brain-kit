@@ -16,6 +16,13 @@ export function verifiedLogin(root: BrainUiServices) {
   return login?.root === root && login.epoch === root.authLock.epoch() ? login : undefined;
 }
 
+// A refused probe clears the page's account without naming another one. That
+// is about the network path: only a different account ends the login.
+export function keepsAccount(root: BrainUiServices, account: string) {
+  const { accountKey, vpnStatus } = root.stores.connection.getState();
+  return accountKey === account || (accountKey === null && vpnStatus === "forbidden");
+}
+
 // Even an offline gate or one using a custom transport owns queue admission.
 // A root which has had a gate never falls back to standalone device authority.
 const gated = new WeakSet<BrainUiServices>();
@@ -85,8 +92,9 @@ export function verifiedSessions(api: BrainApi) {
   if (!login || verifiedLogin(login.root) !== login) return;
   const { root, account, principal, catalogue } = login;
   const work = initial.get(api)?.claimCatalogue();
+  // Each read proves its own login, so a failed reachability probe does not
+  // stop one while the socket, or the host itself, still answers.
   const current = () => {
-    const state = root.stores.connection.getState();
     const flow = root.localWorkFlow.state.getState();
     return (
       !work?.signal.aborted &&
@@ -95,8 +103,7 @@ export function verifiedSessions(api: BrainApi) {
       !flow.signingIn &&
       !flow.signingOut &&
       !flow.reloadingAfterSignIn &&
-      state.accountKey === account &&
-      state.vpnStatus === "connected" &&
+      keepsAccount(root, account) &&
       root.backendUrl(SESSION_PATH) === catalogue
     );
   };
@@ -210,11 +217,11 @@ function prepare(root: BrainUiServices) {
       if (flow.signingIn || flow.signingOut || flow.reloadingAfterSignIn) cancel();
     }),
     root.stores.connection.subscribe((state, before) => {
-      if (
-        (state.accountKey !== before.accountKey && state.accountKey !== account) ||
-        (state.vpnStatus !== before.vpnStatus && state.vpnStatus !== "connected")
-      )
+      if (state.accountKey !== before.accountKey && !(account && keepsAccount(root, account)))
         cancel();
+      // Drops what was never verified. A refresh already under way proves its
+      // own login and may still finish.
+      else if (state.vpnStatus !== before.vpnStatus && state.vpnStatus !== "connected") discard();
     }),
   ];
   window.addEventListener("offline", discard);

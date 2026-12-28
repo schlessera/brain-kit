@@ -97,6 +97,10 @@ Object.assign(window, {
       const chat = root.stores.chat.getState();
       return chat.activeSessionId ? chat.buffers[chat.activeSessionId]?.messages.length ?? 0 : 0;
     },
+    streaming: () => {
+      const chat = root.stores.chat.getState();
+      return !!chat.activeSessionId && !!chat.buffers[chat.activeSessionId]?.isStreaming;
+    },
     text: () => draft()?.text ?? "",
     // Legacy inline images by their frame; image originals (#3155) by the stored record that names their bytes.
     images: () => [...(draft()?.attachments ?? []).map((a) => ({ data: a.attachment.data, mediaType: a.attachment.mediaType, name: a.name })),

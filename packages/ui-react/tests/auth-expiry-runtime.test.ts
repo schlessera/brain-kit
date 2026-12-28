@@ -64,9 +64,14 @@ let sessionTitle = "Winds of Aeolus";
 // Fixed, so an unchanged list has unchanged bytes.
 const listedAt = Date.now();
 /** Rewrites the live host's answer to an API read, below the browser's cache. */
-let rewrite: ((path: string, res: Response) => Response) | undefined;
+let rewrite: ((path: string, res: Response) => Response | Promise<Response>) | undefined;
 /** What the host answered to each session list read, before any rewrite. */
-const listReads: { status: number; startup: boolean; cache: string | null }[] = [];
+const listReads: {
+  status: number;
+  startup: boolean;
+  login: boolean;
+  cache: string | null;
+}[] = [];
 type Host = { app: Awaited<ReturnType<typeof createApp>>; server: ReturnType<typeof Bun.serve> };
 let host: Host | undefined;
 
@@ -183,6 +188,7 @@ async function startHost(db: string): Promise<Host> {
         listReads.push({
           status: res.status,
           startup: req.headers.get("x-brain-startup") === "1",
+          login: req.headers.get("x-brain-login") === "1",
           cache: res.headers.get("cache-control"),
         });
       return rewrite ? rewrite(path, res) : res;
@@ -2194,3 +2200,150 @@ describe.skipIf(!executablePath)("session list revalidation in the mounted app",
       }
     });
 });
+
+// A failed probe is about the network path. The socket and the login it was
+// admitted for can both still be good.
+describe.skipIf(!executablePath)(
+  "session list while the probe fails and the socket stays up",
+  () => {
+    const vpn = { 503: "unreachable", 403: "forbidden" } as const;
+    const opened = async (status: 503 | 403) => {
+      const page = await startupPage("probe");
+      await page.goto(origin);
+      await until(page, "f.connected() && f.listed()===1 && !f.listLoading()");
+      return {
+        page,
+        failProbe: async (sessions?: typeof rewrite) => {
+          rewrite = (path, res) =>
+            path === "/api/vpn-check"
+              ? new Response(null, { status })
+              : sessions
+                ? sessions(path, res)
+                : res;
+          await page.evaluate<unknown>("window.dispatchEvent(new Event('online'))");
+          await until(page, `f.vpn()===${JSON.stringify(vpn[status])}`);
+        },
+      };
+    };
+    const list = "[__local.titles(),__local.warning(),__local.phase(),__local.connected()]";
+
+    for (const status of [503, 403] as const) {
+      test(`a turn that ends after a ${status} probe refreshes the list, and recovery keeps the login`, async () => {
+        const { page, failProbe } = await opened(status);
+        try {
+          const key = await fixture(page, (f) => f.accountKey());
+          const opens = await page.evaluate<unknown>("__local.opens()");
+          await fixture(page, (f) => f.resume("odysseus-ithaca"));
+          await until(page, `f.messages()===${transcript.length}`);
+          await failProbe();
+          listReads.length = 0;
+          sessionTitle = "Sails of Ithaca";
+          await field(page).fill("Sail on");
+          await field(page).press("Enter");
+          await until(
+            page,
+            `f.phase()!=='active' || (f.messages()>${transcript.length} && !f.streaming() && !f.listLoading() && (f.warning() || f.titles()[0]==='Sails of Ithaca'))`,
+          );
+          expect(await page.evaluate<unknown>(list)).toEqual([
+            ["Sails of Ithaca"],
+            null,
+            "active",
+            true,
+          ]);
+          expect(await fixture(page, (f) => f.vpn())).toBe(vpn[status]);
+          // Every read still has to prove the login.
+          expect(listReads.length).toBeGreaterThan(0);
+          expect(listReads.every((r) => r.login && !r.startup)).toBe(true);
+
+          rewrite = undefined;
+          sessionTitle = "Shores of Scheria";
+          await page.evaluate<unknown>("window.dispatchEvent(new Event('online'))");
+          await until(page, "f.vpn()==='connected'");
+          await page.evaluate<unknown>("__local.refresh()");
+          expect(await page.evaluate<unknown>(list)).toEqual([
+            ["Shores of Scheria"],
+            null,
+            "active",
+            true,
+          ]);
+          expect(await fixture(page, (f) => f.accountKey())).toBe(key);
+          expect(await page.evaluate<unknown>("__local.opens()")).toBe(opens);
+        } finally {
+          sessionTitle = "Winds of Aeolus";
+          await page.close();
+        }
+      });
+
+      test(`a refresh already waiting when a ${status} probe arrives still lands`, async () => {
+        const { page, failProbe } = await opened(status);
+        const held = Promise.withResolvers<void>();
+        try {
+          sessionTitle = "Sails of Ithaca";
+          let waiting = 0;
+          const hold = async (path: string, res: Response) => {
+            if (path !== "/api/sessions") return res;
+            waiting++;
+            await held.promise;
+            return res;
+          };
+          rewrite = hold;
+          await page.evaluate<unknown>("void (window.__refresh=__local.refresh())");
+          while (!waiting) await page.waitForTimeout(25);
+          await failProbe(hold);
+          held.resolve();
+          await page.evaluate<unknown>("window.__refresh");
+          expect(await page.evaluate<unknown>(list)).toEqual([
+            ["Sails of Ithaca"],
+            null,
+            "active",
+            true,
+          ]);
+        } finally {
+          held.resolve();
+          sessionTitle = "Winds of Aeolus";
+          await page.close();
+        }
+      });
+
+      test(`another account named after a ${status} probe locks before the next frame is read`, async () => {
+        const { page, failProbe } = await opened(status);
+        try {
+          await failProbe();
+          // One task: a changed account also reloads the page straight after.
+          const [phase, observed] = (await page.evaluate<unknown>(`(() => {
+          __local.switchAccount();
+          __wire.inject({ type: "error", code: "ITHACA_LATE", message: "Ithaca" });
+          return [__local.phase(), __local.observed()];
+        })()`)) as [string, string[]];
+          expect(observed).not.toContain("ITHACA_LATE");
+          expect(phase).not.toBe("active");
+        } finally {
+          await page.close();
+        }
+      });
+
+      for (const [change, act] of [
+        ["another login's cookie", signIn],
+        [
+          "a revoked cookie",
+          (page: Page) =>
+            page.evaluate<unknown>("fetch('/api/auth/logout',{method:'POST'}).then(r=>r.status)"),
+        ],
+      ] as const)
+        test(`a refresh after a ${status} probe locks on ${change}`, async () => {
+          const { page, failProbe } = await opened(status);
+          try {
+            await failProbe();
+            sessionTitle = "Sails of Ithaca";
+            await act(page);
+            await page.evaluate<unknown>("__local.refresh()");
+            await until(page, "f.phase()==='locked'");
+            expect(await page.evaluate<unknown>("__local.titles()")).toEqual([]);
+          } finally {
+            sessionTitle = "Winds of Aeolus";
+            await page.close();
+          }
+        });
+    }
+  },
+);
