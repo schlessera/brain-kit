@@ -1012,7 +1012,14 @@ describe("a set found in the draft", () => {
   });
 
   test("photos another device added and deleted are listed again, and an unchanged set is not", async () => {
-    const s = scene({ host: createHost({ stored: 3 }), found: true });
+    const host = createHost({ stored: 3 });
+    const list = gate();
+    host.late.set("list", list);
+    const s = scene({ host, found: true });
+    await turn();
+    // The draft is read while the photos are being listed.
+    s.capture.seen(s.host.file());
+    list.open();
     await turn();
     s.capture.seen(s.host.file());
     await turn();
@@ -1029,6 +1036,102 @@ describe("a set found in the draft", () => {
     s.capture.open();
     await s.press();
     expect([...s.host.stored.keys()]).toEqual([1, 3, 4, 5]);
+  });
+
+  describe("a list the host answered before a change, and that arrives after it", () => {
+    type Scene = ReturnType<typeof scene>;
+    const numbers = (s: Scene) => s.state().photos.map((p) => p.number);
+
+    test.each<[string, (s: Scene) => void]>([
+      ["this page deleted a photo", (s) => s.capture.remove(2)],
+      [
+        "this page and another device deleted the same photo",
+        (s) => {
+          s.host.drop(2);
+          s.host.refuse.set("DELETE 2", { status: 404, body: { error: "PHOTO_NOT_FOUND" } });
+          s.capture.remove(2);
+        },
+      ],
+      [
+        "another device deleted a photo",
+        (s) => {
+          s.host.drop(2);
+          s.capture.seen(s.host.file());
+        },
+      ],
+    ])("brings no photo back: %s", async (_, change) => {
+      const host = createHost({ stored: 3 });
+      const list = gate();
+      host.late.set("list", list);
+      const s = scene({ host, found: true });
+      // With the camera open nothing finishes the set, which would make the list old as well.
+      s.capture.open();
+      await turn();
+      change(s);
+      await turn();
+      list.open();
+      await turn();
+      expect(numbers(s)).toEqual([1, 3]);
+      expect(s.state()).toMatchObject({ count: 2, status: { state: "stored" } });
+      expect(s.draft.answers.at(-1)?.count, "in the draft").toBe(2);
+      expect(s.host.calls.filter((call) => call === "list")).toHaveLength(2);
+    });
+
+    test("brings no photo back that another device deleted before its answer came", async () => {
+      const s = scene();
+      s.capture.open();
+      await s.press();
+      s.host.lose.set("PUT 2", 0);
+      await s.press();
+      const upload = gate();
+      s.host.hold.set("PUT 2", upload);
+      const list = gate();
+      s.host.late.set("list", list);
+      s.capture.seen(s.host.file());
+      vi.advanceTimersByTime(1_000);
+      await turn();
+      expect(s.host.calls.slice(-2).sort()).toEqual(["PUT 2", "list"]);
+      s.host.drop(2);
+      upload.open();
+      await turn();
+      list.open();
+      await turn();
+      expect(numbers(s)).toEqual([1]);
+    });
+
+    test("leaves the draft its newer count", async () => {
+      const host = createHost({ stored: 2 });
+      const list = gate();
+      host.late.set("list", list);
+      const s = scene({ host, found: true });
+      s.capture.open();
+      await s.press();
+      expect(s.draft.answers.at(-1)?.count).toBe(3);
+      list.open();
+      await turn();
+      expect(numbers(s)).toEqual([1, 2, 3]);
+      expect(s.draft.answers.at(-1)?.count).toBe(3);
+    });
+
+    test("hides no photo of another device that took this page's number", async () => {
+      const host = createHost({ stored: 1 });
+      const list = gate();
+      host.late.set("list", list);
+      const s = scene({ host, found: true });
+      await turn();
+      s.host.stored.set(2, { key: "another-device", takenAt: null });
+      s.host.lastNumber = 2;
+      const third = gate();
+      s.host.hold.set("PUT 3", third);
+      s.capture.open();
+      await s.press();
+      list.open();
+      await turn();
+      expect(numbers(s)).toEqual([1, 2, 3]);
+      third.open();
+      await turn();
+      expect(s.state()).toMatchObject({ count: 3, status: { state: "stored" } });
+    });
   });
 
   test("closing from the review of a photo makes the overview", async () => {

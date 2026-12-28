@@ -230,7 +230,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     spoiled = spoiled.filter((f) => now() - f.at < NOTICE_MS);
   };
   /** What the draft was last told of the set. */
-  let newest = { lastNumber: 0, held: 0 };
+  let newest = { lastNumber: known?.lastNumber ?? 0, held: known?.count ?? 0 };
   /** Room on the host as it last said, and the bytes on their way then are not in it. */
   let space: number | null = null;
 
@@ -249,6 +249,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   let deleting = false;
   /** The photos the host has are being read. */
   let listing = false;
+  /** Goes up with each change of the set this page hears of: a list asked for before is asked for again. */
+  let heard = 0;
   /** The set's deleted numbers as the host last listed them. */
   let deletedThere: readonly number[] = [];
   let strays = 0;
@@ -486,6 +488,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     });
 
   function answered(answer: PhotoSetResponse, of: "photo" | "set", moved = false) {
+    heard++;
     pauseMs = FIRST_PAUSE_MS;
     if (answer.space) space = answer.space.bytes;
     if (answer.draft) bound = true;
@@ -565,10 +568,11 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     if (body.error === "PHOTO_NUMBER_TAKEN" && body.lastNumber !== undefined) {
       renumber(body.lastNumber);
       // The photo that has the number is not shown here yet.
-      if (!listing) void list();
+      relist();
       return "settled";
     }
     if (body.error === "PHOTO_DELETED") {
+      heard++;
       drop(photo);
       return "settled";
     }
@@ -726,6 +730,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     if (answer.ok || error === "PHOTO_NOT_FOUND") {
       drop(photo);
       if (answer.ok) answered(answer.value, "set");
+      else heard++;
       makeRoom();
     } else if (error === "PHOTO_SET_CLOSED" && reason === "finished") finished = true;
     else if (answer.status === 0 || passes(answer.status)) wait();
@@ -790,12 +795,19 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       void finish();
   }
 
+  /** The set changed elsewhere. */
+  function relist() {
+    heard++;
+    if (!listing) void list();
+  }
+
   async function list() {
     listing = true;
     const of = setId;
     while (!ended.signal.aborted) {
       await reached();
       if (ended.signal.aborted) return;
+      const since = heard;
       const answer = await api.list(of!);
       if (ended.signal.aborted) return;
       // The photos have a new set since, and it lists only what this page put there.
@@ -803,6 +815,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         listing = false;
         return;
       }
+      if (answer.ok && since !== heard) continue;
       if (answer.ok) {
         const { photos: onHost, deleted } = answer.value;
         deletedThere = deleted;
@@ -969,10 +982,10 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       });
     },
     seen({ photoSet }) {
-      if (!photoSet || listing) return;
+      if (!photoSet) return;
       const { count: held, lastNumber, state } = photoSet;
       const same = held === newest.held && lastNumber === newest.lastNumber;
-      if (!same || finished !== (state === "finished")) void list();
+      if (!same || finished !== (state === "finished")) relist();
     },
     dropped() {
       if (askedOf === setId) return;
