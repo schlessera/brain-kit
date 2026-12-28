@@ -62,6 +62,7 @@ export interface SubmitAnswer {
 }
 
 interface AnswerDeliveryOptions {
+  deletions?: import("../../root.js").BrainUiServices["stores"]["deletions"];
   chat: StoreApi<ChatState>;
   /** null: this page cannot store answers, so it cannot queue them either. */
   storage: AnswerStorage | null;
@@ -104,6 +105,8 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   let storage = options.storage;
   const tabs = options.tabs;
 
+  const blocked = (id: string | null) =>
+    !!id && (options.deletions?.blocked(id) || options.deletions?.known(id));
   const entries = new Map<string, Entry>();
   const byRequest = new Map<string, string>();
   /** Cancelled submissions still owed a status reply (Cancel sending). */
@@ -125,7 +128,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   // ---------------------------------------------------------------- views
 
   function show(delivery: AnswerDelivery, broadcast: boolean): void {
-    if (disposed) return;
+    if (disposed || blocked(delivery.sessionId)) return;
     chat.getState().setDelivery(delivery.requestId, delivery);
     if (broadcast)
       tabs?.post({ type: "delivery", delivery: { ...delivery, focus: false, mirror: false } });
@@ -272,7 +275,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   }
 
   function askStatus(entry: Entry): void {
-    if (entry.cancelling || overdue(entry)) return;
+    if (entry.cancelling || blocked(entry.item.sessionId) || overdue(entry)) return;
     const { item } = entry;
     entry.checking = true;
     const sent = transport.send({
@@ -297,6 +300,11 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
 
   /** Can this tab talk to the host about receipts at all? Shows why not. */
   function usable(entry: Entry): boolean {
+    if (
+      blocked(entry.item.sessionId) ||
+      (entry.item.sessionId && options.deletions?.getState().validating.has(entry.item.sessionId))
+    )
+      return false;
     if (disposed || entry.cancelling) return false;
     if (overdue(entry)) return false;
     if (!transport.ready()) {
@@ -337,7 +345,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   }
 
   async function send(entry: Entry, learnedTurnId?: string): Promise<void> {
-    if (entry.cancelling || overdue(entry)) return;
+    if (entry.cancelling || blocked(entry.item.sessionId) || overdue(entry)) return;
     if (entry.sending) {
       entry.pendingSend = { learnedTurnId: learnedTurnId ?? entry.pendingSend?.learnedTurnId };
       return;
@@ -385,6 +393,8 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
             const live = () =>
               !disposed &&
               epoch === sentIn &&
+              !blocked(item.sessionId) &&
+              !(item.sessionId && options.deletions?.getState().validating.has(item.sessionId)) &&
               entries.get(submissionId) === entry &&
               entry.owned &&
               !entry.cancelling &&
@@ -490,7 +500,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     if (!loaded) await start();
     if (disposed) return "ignored";
     const { requestId } = input;
-    if (saving.has(requestId)) return "ignored";
+    if (blocked(input.sessionId) || saving.has(requestId)) return "ignored";
     const existing = chat.getState().deliveries[requestId];
     // One submission per request while one may still arrive. A refused
     // admission is not a submission, so it may be tried again.
@@ -502,6 +512,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     const admittedIn = epoch;
     const focus = input.focus !== false;
     const view = (state: "full" | "notSaved" | "update", full?: "count" | "bytes") => {
+      if (blocked(input.sessionId)) return "ignored" as const;
       if (disposed || epoch !== admittedIn) return "refused" as const;
       refused.set(requestId, input);
       chat.getState().setDelivery(requestId, {
@@ -574,6 +585,10 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     if (outcome === "notSaved") return view("notSaved");
     if (outcome === "count" || outcome === "bytes") return view("full", outcome);
     const saved = item!;
+    if (blocked(input.sessionId)) {
+      await exclusive(() => store.remove(saved.submissionId)).catch(() => {});
+      return "ignored";
+    }
     if (disposed || epoch !== admittedIn) {
       // Signed out (or torn down) while this was being written: take it back.
       await exclusive(() => store.remove(saved.submissionId)).catch(() => {});
@@ -798,11 +813,12 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
 
   function onTabMessage(message: TabMessage): void {
     if (disposed) return;
+    if ("delivery" in message && message.delivery && blocked(message.delivery.sessionId)) return;
     switch (message.type) {
       case "item": {
-        const known = entries.get(message.item.submissionId);
         const item = parseQueuedAnswer(message.item);
-        if (!item) return;
+        if (!item || blocked(item.sessionId)) return;
+        const known = entries.get(item.submissionId);
         if (known) {
           if (!known.owned) known.item = item;
           return;
@@ -890,6 +906,14 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     }
     restoreFailed = false;
     if (epoch !== readIn) return;
+    if (options.deletions)
+      await options.deletions.validate(
+        raws.flatMap((raw) => {
+          const item = parseQueuedAnswer(raw);
+          return item?.sessionId && item.principalKey === principal ? [item.sessionId] : [];
+        }),
+      );
+    if (epoch !== readIn) return;
     for (const raw of raws) {
       if (disposed) return;
       const item = parseQueuedAnswer(raw);
@@ -897,6 +921,14 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         options.onCorruptRecord?.();
         const id = (raw as { submissionId?: unknown } | null)?.submissionId;
         if (typeof id === "string") void storage.remove(id).catch(() => {});
+        continue;
+      }
+      if (blocked(item.sessionId)) {
+        if (item.principalKey === principal) void store.remove(item.submissionId).catch(() => {});
+        continue;
+      }
+      if (item.sessionId && options.deletions?.getState().validating.has(item.sessionId)) {
+        restoreFailed = true;
         continue;
       }
       if (entries.has(item.submissionId)) continue;
@@ -928,6 +960,21 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     logout,
     connected,
     disconnected,
+    validated(key: string) {
+      if (transport.ready())
+        for (const entry of entries.values()) if (entry.item.sessionId === key) replay(entry);
+    },
+    /** @internal Drop only answers and cancellations bound to this chat. */
+    retire(sessionId: string) {
+      for (const entry of entries.values())
+        if (entry.item.sessionId === sessionId) {
+          entry.removed = true;
+          forget(entry);
+          void storage?.remove(entry.item.submissionId).catch(() => {});
+        }
+      for (const [id, item] of refused) if (item.sessionId === sessionId) refused.delete(id);
+      for (const [id, item] of cancelled) if (item.sessionId === sessionId) cancelled.delete(id);
+    },
     /** Submissions held on this device, for tests and measurement. */
     held: () => [...entries.values()].map((e) => ({ ...e.item, owned: e.owned })),
     dispose() {

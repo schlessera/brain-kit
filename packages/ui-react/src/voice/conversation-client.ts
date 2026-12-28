@@ -1180,7 +1180,12 @@ export function createConversationClient(
     applyLiveProfile();
     if (root.stores.voice.getState().mode === "conversation")
       root.stores.voice.getState().setMode("idle");
-    if (retainedOwner && leaving && !state.getState().sessionId) {
+    if (
+      retainedOwner &&
+      leaving &&
+      !state.getState().sessionId &&
+      !root.stores.deletions.blocked(`dialogue:${retainedOwner}`)
+    ) {
       const key = `dialogue:${retainedOwner}`;
       root.stores.chat.getState().setHistoryOwner(key, retainedOwner);
       moveUnassignedWork(null, key, leaving.conversationId, draftOrigin, false);
@@ -2588,6 +2593,57 @@ export function createConversationClient(
   });
   return {
     loadDialogue,
+    retire(key: string) {
+      const current = state.getState();
+      const same = (session: string | null | undefined) => session === key;
+      const live =
+        same(current.sessionId) ||
+        (current.profile?.historyOwnerId && key === `dialogue:${current.profile.historyOwnerId}`);
+      if (live) {
+        leave();
+        agreedDisclosure = undefined;
+        agreedEntry = undefined;
+        savedVoice = "";
+        draftId = null;
+        draftOrigin = null;
+        manualReview.clear();
+        incompleteReview.clear();
+        fragments.clear();
+      }
+      permissions.retire(key);
+      awaitingSnapshot.delete(key);
+      for (const [id, read] of dialogueReads.getState()) if (read.key === key) finishRead(id);
+      for (const [id, request] of requests) if (same(request.sessionId)) requests.delete(id);
+      for (const [id, binding] of contextualWork)
+        if (same(binding.work.sessionId)) contextualWork.delete(id);
+      state.setState((s) => {
+        const { [key]: _page, ...dialogue } = s.dialogue;
+        const { [key]: _through, ...dialogueRestoredThrough } = s.dialogueRestoredThrough;
+        const keep = (row: { sessionId: string | null; conversationId: string }) =>
+          !same(row.sessionId) && !(live && row.conversationId === current.profile?.conversationId);
+        return {
+          dialogue,
+          dialogueRestoredThrough,
+          outputs: s.outputs.filter(keep),
+          unassigned: s.unassigned.filter(keep),
+          recognition: s.recognition.filter(keep),
+          work: Object.fromEntries(Object.entries(s.work).filter(([, w]) => !same(w.sessionId))),
+          ...(live
+            ? {
+                active: false,
+                sessionId: null,
+                voiceDraft: null,
+                profile: null,
+                text: "",
+                notice: "",
+                announcement: "",
+                dialogueNotice: "",
+                disclosureOpen: false,
+              }
+            : {}),
+        };
+      });
+    },
     historyOwnerFor,
     state,
     frame,

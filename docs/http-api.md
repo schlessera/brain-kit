@@ -1660,6 +1660,15 @@ chat with no host-retained dialogue). Any other shape is 400
 `{ error: "INVALID_CHAT_DELETION", message }`. Every response is
 `Cache-Control: no-store`.
 
+Both deletion routes accept an optional `X-Brain-Principal-Key` precondition
+(#3231). The Sessions client echoes the `principalKey` from its authenticated
+`server_hello` on submissions, receipt reads and retries. The host compares
+this value with the opaque key of the current HTTP principal before reading or
+admitting the operation. A changed login, even on the same account, gets 401
+and no operation information. The key grants no access. Calls that omit it
+still require the same authenticated owner and operation checks. An older
+host may ignore the precondition.
+
 Before anything is retired, a refusal is `{ error: "CHAT_DELETION_REFUSED",
 reason, message }`: 403 `unauthorized` (not a usable owner principal: agents,
 ambient callers without an owner mapping and revoked principals), 404

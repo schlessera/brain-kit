@@ -38,10 +38,12 @@ export function createSessionSlice(
   persistence: ChatPersistence,
   provider: StoreApi<ProviderState>,
   composerDrafts?: StoreApi<{ newChat(): void }>,
+  blocked?: (id: string) => boolean,
 ): SessionSliceSlice {
   const { set, get } = ctx;
   const { readHistorySelection, persistSessionId } = persistence;
-  const persistedSessionId = persistence.readPersistedSessionId();
+  const saved = persistence.readPersistedSessionId();
+  const persistedSessionId = saved && blocked?.(saved) ? null : saved;
   return {
     // The stored selection gets its (empty, unconfirmed) buffer, as any
     // selection does, so the session's own frames land while its history
@@ -54,9 +56,10 @@ export function createSessionSlice(
     // PWA process being killed on mobile — that durability is what lets a cold
     // relaunch re-request the full transcript instead of showing nothing.
     activeSessionId: persistedSessionId,
-    historyOwners: readHistorySelection()
-      ? { [readHistorySelection()!.key]: readHistorySelection()!.ownerId }
-      : {},
+    historyOwners:
+      persistedSessionId && readHistorySelection()
+        ? { [readHistorySelection()!.key]: readHistorySelection()!.ownerId }
+        : {},
     setHistoryOwner(key, ownerId) {
       const historyOwners = { ...get().historyOwners };
       if (ownerId) historyOwners[key] = ownerId;
@@ -121,6 +124,7 @@ export function createSessionSlice(
 
     setActiveSession: (sessionId) =>
       set((state) => {
+        if (sessionId && blocked?.(sessionId)) return state;
         persistSessionId(sessionId, sessionId ? state.historyOwners[sessionId] : undefined);
         if (sessionId === null) return { activeSessionId: null };
         const existing = state.buffers[sessionId];

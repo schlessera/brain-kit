@@ -403,6 +403,8 @@ export interface DraftStoreState {
   originOf(draftId: string): string;
   /** @internal The editable target of an immutable send snapshot. */
   sendDraftId(requestId: string): string | undefined;
+  /** Forget one session's editable drafts, links and held sends. */
+  retire(sessionId: string): string[];
   /** The root is going: previews no transcript message owns are released. */
   release(): void;
   /** The draft a view shows: its session's, or `fresh`. Pure; mints nothing into state. */
@@ -734,7 +736,11 @@ function fnv(text: string, basis: number): string {
 }
 
 export function createDraftStore(
-  options: { now?: () => number; revoke?: (url: string) => void } = {},
+  options: {
+    blocked?: (key: string | null) => boolean;
+    now?: () => number;
+    revoke?: (url: string) => void;
+  } = {},
 ) {
   const now = options.now ?? Date.now;
   const revoke =
@@ -825,6 +831,7 @@ export function createDraftStore(
 
     /** Store a draft; `change` changes the links in the same step. */
     function put(draft: ComposerDraft, change?: (l: DraftLinks) => Partial<DraftLinks>) {
+      if (options.blocked?.(draft.sessionId)) return;
       let patch: Partial<DraftLinks> = {};
       if (draft.sessionId !== null) {
         // A draft that belongs to a session is no session's branch view: a
@@ -1103,6 +1110,61 @@ export function createDraftStore(
         return send ? sendTarget(send) : undefined;
       },
 
+      retire(sessionId) {
+        const s = get(),
+          drafts = { ...s.drafts },
+          sends = { ...s.sends };
+        const ids = new Set([handed(s.links, sessionId)]);
+        for (const d of Object.values(drafts)) {
+          if (
+            d.sessionId !== sessionId &&
+            d.bind?.sessionId !== sessionId &&
+            d.host?.sessionId !== sessionId &&
+            d.deviceConflict?.sessionId !== sessionId
+          )
+            continue;
+          ids.add(d.draftId);
+          release(d.attachments, []);
+          delete drafts[d.draftId];
+        }
+        let targets = s.links.sendTargets;
+        for (const send of Object.values(sends)) {
+          if (
+            send.sessionId !== sessionId &&
+            send.acceptedSessionId !== sessionId &&
+            !ids.has(send.draftId)
+          )
+            continue;
+          if (send.state === "unconfirmed") for (const a of send.attachments) revoke(a.previewUrl);
+          delete sends[send.requestId];
+          targets = minus(targets, send.requestId);
+        }
+        const l = s.links;
+        const keepLinks = (links: Readonly<Record<string, string>>) =>
+          Object.fromEntries(
+            Object.entries(links).filter(
+              ([id, v]) => !ids.has(id) && !ids.has(v) && v !== sessionId,
+            ),
+          );
+        set({
+          drafts,
+          sends,
+          orphans: s.orphans.filter((o) => !ids.has(o.draftId)),
+          links: {
+            ...l,
+            sendTargets: targets,
+            minted: minus(l.minted, sessionId),
+            deviceViews: minus(l.deviceViews, sessionId),
+            retired: keepLinks(l.retired),
+            deviceRedirects: keepLinks(l.deviceRedirects),
+            successors: keepLinks(l.successors),
+            origins: keepLinks(l.origins),
+          },
+          ...(s.outgoingFull?.sessionId === sessionId ? { outgoingFull: null } : {}),
+          ...(s.versionSwitch && ids.has(s.versionSwitch.draftId) ? { versionSwitch: null } : {}),
+        });
+        return [...ids];
+      },
       release() {
         for (const d of Object.values(get().drafts)) release(d.attachments, []);
         // A held send's rows left the transcript: its snapshot alone owns its previews.
@@ -1166,6 +1228,7 @@ export function createDraftStore(
 
       restoreLocal(kept) {
         for (const k of kept) {
+          if (options.blocked?.(k.sessionId)) continue;
           const state = get();
           if (
             state.drafts[k.draftId] ||
@@ -1998,6 +2061,7 @@ export function createDraftStore(
       },
 
       restore(draft) {
+        if (options.blocked?.(draft.sessionId)) return;
         const state = get();
         const local = state.drafts[draft.draftId];
         if (!local) {

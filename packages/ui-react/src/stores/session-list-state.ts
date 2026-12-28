@@ -14,6 +14,8 @@ export interface SessionListState {
   loaded: boolean;
   /** Printed above the rows: a partial list, or a refresh that failed. */
   warning: string | null;
+  /** Whether the last completed request failed, leaving the previous list in view. */
+  refreshFailed: boolean;
   /**
    * Ask the host for the list again. One request chain (the list and the
    * retained-conversation pages after it) is in flight at a time (#4754): a
@@ -38,12 +40,13 @@ export interface SessionListState {
 export function createSessionListStore(
   env: Pick<StoreEnvironment, "api">,
   onList?: (sessions: ListedSession[]) => void,
+  visible: (rows: ListedSession[]) => ListedSession[] = (rows) => rows,
 ) {
   let latest = 0;
   /** The chain in flight, and the one follow-up marked behind it. */
   let inFlight: Promise<void> | null = null;
   let followUp: Promise<void> | null = null;
-  return createStore<SessionListState>((set) => {
+  const store = createStore<SessionListState>((set) => {
     async function chain() {
       const mine = ++latest;
       set({ loading: true });
@@ -61,27 +64,30 @@ export function createSessionListStore(
           cursor = next.retainedAfter;
         }
         if (mine !== latest) return;
-        onList?.(data.sessions);
+        const sessions = visible([
+          ...data.sessions,
+          ...[...retained.values()].map((h) => ({
+            id: `dialogue:${h.id}`,
+            title: "Voice conversation",
+            createdAt: h.created_at,
+            lastActiveAt: h.created_at,
+            totalCostUsd: 0,
+            numTurns: 0,
+            historyOwnerId: h.id,
+          })),
+        ]);
+        onList?.(sessions);
         set({
-          sessions: [
-            ...data.sessions,
-            ...[...retained.values()].map((h) => ({
-              id: `dialogue:${h.id}`,
-              title: "Voice conversation",
-              createdAt: h.created_at,
-              lastActiveAt: h.created_at,
-              totalCostUsd: 0,
-              numTurns: 0,
-              historyOwnerId: h.id,
-            })),
-          ],
+          sessions,
           loaded: true,
+          refreshFailed: false,
           warning: data.unavailableBackends?.length
             ? "Some session histories are unavailable. Showing available sessions."
             : null,
         });
       } catch {
-        if (mine === latest) set({ warning: "Could not refresh sessions. Please retry." });
+        if (mine === latest)
+          set({ refreshFailed: true, warning: "Could not refresh sessions. Please retry." });
       } finally {
         // A marked follow-up keeps the list loading until it settles.
         if (mine === latest && !followUp) set({ loading: false });
@@ -101,6 +107,7 @@ export function createSessionListStore(
       sessions: [],
       loading: false,
       loaded: false,
+      refreshFailed: false,
       warning: null,
       refresh() {
         if (!inFlight) return start();
@@ -111,5 +118,11 @@ export function createSessionListStore(
         return followUp;
       },
     };
+  });
+  return Object.assign(store, {
+    reset() {
+      ++latest;
+      store.setState(store.getInitialState(), true);
+    },
   });
 }

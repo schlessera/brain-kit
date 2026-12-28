@@ -30,6 +30,7 @@ export function LoginScreen({
   onLocalCapture?: () => void;
 } = {}) {
   const root = useBrainUiRoot();
+  const deletionNotice = useStore(root.authLock.state, (s) => s.deletionNotice);
   const restoring = useStore(root.authLock.state, (s) => s.phase === "restoring");
   const api = root.api;
   const notice = useStore(root.localWorkFlow.state, (s) => s.notice);
@@ -194,6 +195,7 @@ export function LoginScreen({
       }
       notice={
         <>
+          {deletionNotice && <p role="status">{deletionNotice}</p>}
           {notice && <p role="status">{notice}</p>}
           {reauth ? (
             <>

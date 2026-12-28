@@ -409,7 +409,13 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       endReconcile(draftId);
     }
     const d = drafts.getState().drafts[draftId];
-    if (!d || !owed(d)) return;
+    if (
+      !d ||
+      !owed(d) ||
+      root.stores.deletions.blocked(d.sessionId) ||
+      (d.sessionId && root.stores.deletions.getState().validating.has(d.sessionId))
+    )
+      return;
     busy.add(draftId);
     try {
       await step(d);
@@ -799,6 +805,12 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   /** Whether a snapshot of this draft may send now: connected, and a new chat's only from its own view. */
   function canDispatch(d: ComposerDraft): boolean {
     if (
+      d.sessionId &&
+      (root.stores.deletions.blocked(d.sessionId) ||
+        root.stores.deletions.getState().validating.has(d.sessionId))
+    )
+      return false;
+    if (
       root.stores.connection.getState().wsStatus !== "connected" ||
       root.authLock.state.getState().phase !== "active"
     )
@@ -1093,8 +1105,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
           deleting.has(draftId)
         )
           continue;
-        if (full.ok) drafts.getState().restore(full.value);
-        else if (transient(full.status)) readFailed = true;
+        if (full.ok) {
+          if (!root.stores.deletions.blocked(full.value.sessionId))
+            drafts.getState().restore(full.value);
+        } else if (transient(full.status)) readFailed = true;
       }
       // A draft deleted or sent elsewhere freed a place on the host.
       if (freed) retryFull();
@@ -1407,6 +1421,23 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   if (typeof window !== "undefined") window.addEventListener("online", onOnline);
 
   return {
+    validated(key: string) {
+      for (const d of Object.values(drafts.getState().drafts))
+        if (d.sessionId === key) {
+          if (owed(d)) schedule(d.draftId, 0);
+          advanceSnapshots(d.draftId);
+        }
+    },
+    retire(key: string) {
+      for (const id of drafts.getState().retire(key)) {
+        bumpHost(id);
+        deviceSeq.set(id, (deviceSeq.get(id) ?? 0) + 1);
+        clearTimeout(timers.get(id));
+        timers.delete(id);
+        endReconcile(id);
+        for (const map of [failures, refusals, recoveries, saveKeys, unanswered]) map.delete(id);
+      }
+    },
     /** The host's hello: whether it keeps drafts, and its limits. */
     hello(msg: Extract<ServerMessage, { type: "server_hello" }>): void {
       if (disposed) return;

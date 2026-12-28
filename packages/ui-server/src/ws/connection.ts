@@ -2,7 +2,7 @@ import {
   SAFETY_READ_CAPABILITIES,
   IMAGE_MARKUP_CAPABILITY,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { createHash } from "node:crypto";
+import { principalKey as answerQueueKey } from "../principal-key.js";
 import { upgradeWebSocket, websocket } from "hono/bun";
 import type { MiddlewareHandler } from "hono";
 import {
@@ -40,20 +40,6 @@ import type { WsHost } from "./host.js";
 import type { WSContext } from "./clients.js";
 
 export { websocket };
-
-/**
- * The opaque per-principal key a client files queued ask answers under
- * (#910). A client must not replay an answer that one principal submitted
- * over a connection another principal holds, and it cannot read its own
- * principal from an httpOnly cookie. A one-way digest says "same principal or
- * not" without handing the id itself to every page.
- */
-function answerQueueKey(principalId: string): string {
-  return createHash("sha256")
-    .update(`brain-ui-answer-queue\u0000${principalId}`)
-    .digest("base64url")
-    .slice(0, 22);
-}
 
 const CONNECTION_LIMIT_CLOSE_CODE = 4008;
 const CONNECTION_LIMIT_CLOSE_REASON = "Connection limit reached";

@@ -10,6 +10,7 @@ export function useOpenSession(): (sessionId: string) => void {
   const root = useBrainUiRoot();
   return useCallback(
     (sessionId: string) => {
+      if (root.stores.deletions.blocked(sessionId)) return;
       const chat = root.stores.chat.getState();
       chat.clearMessages();
       chat.setActiveSession(sessionId);

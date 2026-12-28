@@ -85,6 +85,8 @@ export interface LocalWorkStatus {
 }
 
 export interface LocalWork {
+  /** @internal Remove a retired chat's bound copies in this account only. */
+  retire?(sessionId: string): void;
   status: StoreApi<LocalWorkStatus>;
   restore: StoreApi<WorkRestore>;
   /** Write everything now. Resolves after the transaction commits; rejects when it could not. */
@@ -408,6 +410,57 @@ async function lockWork(name: string, work: () => Promise<void>): Promise<void> 
 
 export function createLocalWork(options: LocalWorkOptions): LocalWork {
   const { stores, partitions, scope } = options;
+  const closed = (key: string | null | undefined) =>
+    !!key && (stores.deletions.blocked(key) || stores.deletions.known(key));
+  const retiredDraft = (d: LocalDraft) =>
+    closed(d.sessionId) ||
+    closed(d.host?.sessionId) ||
+    closed(d.bind?.sessionId) ||
+    closed(d.deviceConflict?.sessionId);
+  function retire(sessionId: string) {
+    const handle = partition ?? (held() ? partitions.open(accountPartition(held()!)) : null);
+    if (!handle) return;
+    const r = restore.getState();
+    restore.setState({
+      scroll: r.scroll?.sessionId === sessionId ? null : r.scroll,
+      uploads: r.uploads?.filter((u) => u.sessionId !== sessionId),
+    });
+    // A snapshot which already captured the old draft finishes first. Use
+    // the same cross-tab lock and read the actual committed rows inside it.
+    void lockWork(`brain-ui:work:${held()}:${scope}`, () =>
+      handle.mutate(`${scope}/`, (rows) => {
+        const changes: PartitionWrite[] = [];
+        for (const { key, value } of rows) {
+          if (key.startsWith(`${scope}/draft/`)) {
+            const d = parseDraft(value);
+            if (!d || !retiredDraft(d)) continue;
+            changes.push({ delete: key });
+            written.delete(d.draftId);
+            committed.delete(d.draftId);
+            versions.delete(d.draftId);
+            retained.delete(d.draftId);
+          } else if (key === sharedContextKey || key.startsWith(`${scope}/context/`)) {
+            const ctx = parseContext(value);
+            if (!ctx) continue;
+            if (closed(ctx.sessionId)) changes.push({ delete: key });
+            else if (
+              ctx.uploading?.some((u) => closed(u.sessionId)) ||
+              ctx.stagedTracks?.some((t) => t.key === "session:" + sessionId)
+            )
+              changes.push({
+                put: key,
+                value: {
+                  ...ctx,
+                  uploading: ctx.uploading?.filter((u) => !closed(u.sessionId)),
+                  stagedTracks: ctx.stagedTracks?.filter((t) => t.key !== "session:" + sessionId),
+                },
+              });
+          }
+        }
+        return { changes, result: undefined };
+      }),
+    ).catch(() => status.setState({ failed: true }));
+  }
   const draftKey = (id: string) => `${scope}/draft/${id}`;
   const sharedContextKey = `${scope}/context`;
   // The drafts are shared; a tab's selection/branch belongs to that tab.
@@ -575,6 +628,8 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
         throw new PartitionRefusedError(accountPartition(writingAccount));
     };
     const drafts = { ...stores.drafts.getState().drafts };
+    if (acceptance && closed(acceptance.draft.sessionId))
+      throw new PartitionRefusedError(accountPartition(writingAccount));
     if (acceptance) drafts[acceptance.draft.draftId] = acceptance.draft;
     const changes: PartitionWrite[] = acceptance
       ? [
@@ -592,6 +647,13 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     const next = new Map<string, ComposerDraft | null>();
     const nextCommitted = new Map<string, string>();
     for (const d of Object.values(drafts)) {
+      if (
+        closed(d.sessionId) ||
+        closed(d.host?.sessionId) ||
+        closed(d.bind?.sessionId) ||
+        closed(d.deviceConflict?.sessionId)
+      )
+        continue;
       // An emptied draft the host still holds is kept too: its deletion is still owed.
       // So is one whose first save got no answer: the host may hold it (#1214).
       if (!hasContent(d) && d.host === null && !d.deviceConflict && !d.uncertain) continue;
@@ -979,6 +1041,24 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     }
     const ownContext = ctx !== null;
     if (!ctx) ctx = parseContext(records.find((r) => r.key === sharedContextKey)?.value);
+    const boundKeys = (d: LocalDraft) =>
+      [d.sessionId, d.host?.sessionId, d.bind?.sessionId, d.deviceConflict?.sessionId].filter(
+        (id): id is string => !!id,
+      );
+    await stores.deletions.validate([
+      ...kept.flatMap(boundKeys),
+      ...(ctx?.sessionId ? [ctx.sessionId] : []),
+    ]);
+    if (disposed || held() !== key || binding !== generation) return false;
+    const pending = stores.deletions.getState().validating;
+    for (const d of kept) for (const id of boundKeys(d)) if (closed(id)) retire(id);
+    if (ctx && (closed(ctx.sessionId) || (ctx.sessionId && pending.has(ctx.sessionId)))) ctx = null;
+    if (ctx) {
+      ctx.uploading = ctx.uploading?.filter((u) => !closed(u.sessionId));
+      ctx.stagedTracks = ctx.stagedTracks?.filter(
+        (t) => !t.key.startsWith("session:") || !closed(t.key.slice(8)),
+      );
+    }
     const canRestoreView = warm || !Object.values(stores.drafts.getState().drafts).some(hasContent);
     // Shared navigation is only a fallback. A cold tab resumes its own
     // committed view unless the reader already navigated or started typing.
@@ -991,7 +1071,11 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       restoredSession = !warm && ctx.sessionId !== initialSession;
       stores.chat.getState().setActiveSession(ctx.sessionId);
     }
-    stores.drafts.getState().restoreLocal(kept);
+    stores.drafts
+      .getState()
+      .restoreLocal(
+        kept.filter((d) => !retiredDraft(d) && !boundKeys(d).some((key) => pending.has(key))),
+      );
     if (warm && ctx?.stagedTracks) options.restoreAllTracks?.(ctx.stagedTracks);
     const drafts = stores.drafts.getState();
     // Track each stored baseline. A draft this root adopts may be replaced
@@ -999,6 +1083,12 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     for (const { key: k, value } of records)
       if (k.startsWith(`${scope}/draft/`)) {
         const id = k.slice(`${scope}/draft/`.length);
+        const heldDraft = parseDraft(value);
+        if (
+          heldDraft &&
+          (retiredDraft(heldDraft) || (heldDraft.sessionId && pending.has(heldDraft.sessionId)))
+        )
+          continue;
         written.set(id, null);
         committed.set(id, serializedDraft(value)!);
         versions.set(id, draftVersion(value));
@@ -1155,6 +1245,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
   return {
     status,
     restore,
+    retire,
     async snapshotNow() {
       if (bound === null) throw new PartitionRefusedError("account:");
       // Changes made while a transaction commits belong to this snapshot too.
@@ -1187,6 +1278,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
         if (signal?.aborted) return;
         const unchanged = sameEditableSnapshot(stores.drafts.getState().drafts[draftId], before);
         const saved = unchanged ? parseDraft(raw) : null;
+        if (saved && retiredDraft(saved)) return;
         if (saved) {
           written.set(draftId, null);
           committed.set(draftId, serializedDraft(raw)!);

@@ -48,7 +48,11 @@ export function createSocketLease(options: SocketLeaseOptions) {
     const client = createClient({
       url: options.url(),
       handlers: {
+        chat_retired: (message) => {
+          if (current() && options.active()) options.onMessage(message);
+        },
         onAny: (message) => {
+          if (message.type === "chat_retired") return;
           if (current() && options.active()) options.onMessage(message);
         },
       },

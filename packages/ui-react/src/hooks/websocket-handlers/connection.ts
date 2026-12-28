@@ -91,9 +91,7 @@ export const connectionFrameHandlers = {
     else context.followUpEdits.refused(msg);
   },
   follow_up_text: (msg, context) => context.followUpEdits.textArrived(msg),
-  // Browser invalidation is #3231's: this client does not declare
-  // `chatDeletion`, so the host never sends it this frame.
-  chat_retired: () => {},
+  chat_retired: (msg, context) => context.stores.deletions.retire(msg),
   // Sent-row read states (#3155): the account's read client takes the frame
   // beside the demux, so nothing here touches a transcript.
   attachment_read: () => {},

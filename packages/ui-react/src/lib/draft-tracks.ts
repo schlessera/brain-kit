@@ -189,3 +189,13 @@ export function moveTracks(root: BrainUiServices, from: string, to: string): voi
   reg.entries.set(to, entry);
   changed(reg);
 }
+
+export function retireTracks(root: BrainUiServices, sessionId: string) {
+  const reg = registries.get(root.stores);
+  const key = trackKey(sessionId, "");
+  const entry = reg?.entries.get(key);
+  if (!reg || !entry) return;
+  entry.uploads.dispose();
+  reg.entries.delete(key);
+  changed(reg);
+}

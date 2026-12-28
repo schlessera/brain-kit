@@ -171,6 +171,12 @@ describe("socket closes", () => {
 });
 
 describe("dispatch", () => {
+  test("only a retirement handler opts a client into chat deletion", () => {
+    const generic = setup({ onAny: () => {} });
+    const capable = setup({ chat_retired: () => {} });
+    expect(JSON.parse(generic.socket.sent[0]!).capabilities.chatDeletion).toBeUndefined();
+    expect(JSON.parse(capable.socket.sent[0]!).capabilities.chatDeletion).toBe(true);
+  });
   test("a valid frame reaches its typed handler", () => {
     const seen: ServerMessage[] = [];
     const { socket } = setup({ text_delta: (f: ServerMessage) => seen.push(f) });

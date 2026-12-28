@@ -3328,6 +3328,14 @@ ServerChatRetired = {
 };
 ```
 
+The SDK opts into this capability when `BrainUiClient` has a named
+`chat_retired` handler. A general `onAny` callback alone leaves the
+declaration absent, so existing consumers that cannot invalidate a chat
+keep their previous handshake. The Sessions client uses the authenticated
+`principalKey` as a restrictive HTTP precondition on both deletion routes.
+See [review, recovery and local retirement](../decisions/chat-deletion-interaction.md)
+for the scope of a lost reply and the distinction between checking and retrying.
+
 A client clears every local projection of that chat, stops resending,
 autosaving and retrying for it, and treats a later history response for it as
 stale. No other principal and no undeclared connection receives it. Enforcement

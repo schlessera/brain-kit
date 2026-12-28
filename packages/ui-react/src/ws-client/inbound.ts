@@ -293,6 +293,26 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     // The SDK client consumes `pong` for liveness and never hands one on, so
     // the map has no entry for it (#3389). Neither does a frame fed in here.
     if (msg.type === "pong") return;
+    // Retire before a non-delta frame could flush the retired chat's queued text.
+    if (msg.type === "chat_retired") {
+      dispatchConnectionWide(msg);
+      deps.services.safety.frame(msg);
+      return;
+    }
+    const deletions = root.stores.deletions;
+    if (msg.type === "server_hello") deletions.hello(msg);
+    else {
+      const scope = msg as { sessionId?: string; ownerId?: string };
+      if (deletions.fencedFrame(scope)) return;
+      const key = scope.sessionId ?? (scope.ownerId ? "dialogue:" + scope.ownerId : null);
+      if (key && deletions.getState().validating.has(key)) {
+        const opens = root.stores.connection.getState().socketOpens;
+        deletions.defer(key, () => {
+          if (opens === root.stores.connection.getState().socketOpens) handleServerMessage(msg);
+        });
+        return;
+      }
+    }
     // Voice frames bypass handleFrame; flush earlier backend text before observing them.
     if (msg.type.startsWith("conversation_")) deps.deltas.flush();
     const routed = deps.conversation.frame(msg);

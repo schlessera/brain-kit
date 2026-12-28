@@ -30,6 +30,15 @@ export function createOutbound(
 ) {
   return function send(msg: ClientMessage): boolean {
     if (root.authLock.state.getState().phase !== "active") return false;
+    const scope = msg as { sessionId?: string };
+    const deletions = root.stores.deletions;
+    if (
+      deletions.fencedFrame(scope) ||
+      (scope.sessionId &&
+        deletions.getState().validating.has(scope.sessionId) &&
+        msg.type !== "session_resume")
+    )
+      return false;
     const socket = deps.socket();
     if (!socket) return false;
     if (root.stores.connection.getState().wsStatus !== "connected") return false;

@@ -47,6 +47,7 @@ export function createAccountServices(
   const makeAnswers = () =>
     createAnswerDelivery({
       chat: root.stores.chat,
+      deletions: root.stores.deletions,
       storage: root.answerStorage,
       tabs: root.answerTabs,
       transport: {

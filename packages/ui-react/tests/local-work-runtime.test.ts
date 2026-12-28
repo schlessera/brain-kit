@@ -49,6 +49,8 @@ const repo = resolve(import.meta.dir, "../../..");
 const PASSWORD = "the bow only Odysseus can string";
 const SESSION = "odysseus-ithaca";
 const SECOND_SESSION = "odysseus-pylos";
+const RETIRING = "odysseus-aeaea";
+const removals: string[] = [];
 const DRAFT = "Penelope weaves the shroud by day and unpicks it by night";
 let browser: Browser | undefined;
 let scratch: string | undefined;
@@ -114,6 +116,7 @@ async function startHost(db: string): Promise<Host> {
     id: "local-scripted",
     capabilities: {
       resume: true,
+      historyRemoval: true,
       permissions: false,
       thinking: false,
       attachments: true,
@@ -123,12 +126,21 @@ async function startHost(db: string): Promise<Host> {
       followUp: false,
     },
     listProfiles: () => [{ id: "local-scripted", label: "Local fixture" }],
+    async removeSessionHistory(request) {
+      removals.push(request.operationId);
+      return { outcome: "removed" };
+    },
     listSessions: async () =>
-      [SESSION, SECOND_SESSION].map((id) => ({
+      [SESSION, SECOND_SESSION, RETIRING].map((id) => ({
         id,
-        title: id === SESSION ? "Winds of Aeolus" : "The harbour at Pylos",
+        title:
+          id === RETIRING
+            ? "Circe holds the crew"
+            : id === SESSION
+              ? "Winds of Aeolus"
+              : "The harbour at Pylos",
         createdAt: 1,
-        lastActiveAt: Date.now(),
+        lastActiveAt: id === RETIRING ? Date.UTC(2026, 6, 12) : Date.now(),
         totalCostUsd: 0,
         numTurns: 12,
       })),
@@ -1411,4 +1423,83 @@ describe.skipIf(!executablePath)("draft reconciliation kept on this device (#121
       await context.close();
     }
   }, 120_000);
+});
+
+describe.skipIf(!executablePath)("deleting a chat with saved work (#3231)", () => {
+  test("Sessions retires one real SQLite chat, its saved draft and the browser copy through reload", async () => {
+    const context = await browser!.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await context.newPage();
+    try {
+      host!.app.wsHost.catalog.persistSessionStub(
+        RETIRING,
+        "Circe holds the crew",
+        null,
+        "local-scripted",
+      );
+      await host!.app.wsHost.catalog.settled!();
+      await signIn(page);
+      await page.goto(origin);
+      await until(page, "f.connected() && f.accountKey() !== null");
+      const row = page.locator('[data-session="odysseus-aeaea"]');
+      await row.locator("[data-session-main] [role=button]").click();
+      await until(page, 'f.activeSessionId() === "odysseus-aeaea" && f.messages() === 24');
+      await field(page).fill(DRAFT);
+      await committed(page);
+      await until(
+        page,
+        "f.draft(f.draftId())?.revision !== null && f.draft(f.draftId())?.revision > 0",
+      );
+      const device = () => fixture(page, (f) => f.list(f.accountKey()!));
+      expect(JSON.stringify(await device())).toContain(DRAFT);
+      expect(
+        (await fixture(page, (f) => f.hostDrafts())).some((d) => d.sessionId === RETIRING),
+      ).toBe(true);
+      await row.getByRole("button", { name: "More for Circe holds the crew" }).click();
+      await page.getByText("Delete chat…", { exact: true }).click();
+      const confirmation = page.getByRole("button", { name: "Delete chat", exact: true });
+      await confirmation.waitFor({ timeout: watchdogMs(5000) });
+      const posted = page.waitForResponse((r) => r.url().endsWith("/api/chat-deletions"), {
+        timeout: watchdogMs(6000),
+      });
+      await confirmation.click();
+      const reply = await posted;
+      const receipt = await reply.json();
+      expect(
+        [reply.status(), receipt.status, removals],
+        "the exact reviewed chat was admitted once",
+      ).toEqual([200, "removed", [receipt.operationId]]);
+      expect(receipt.stores).toEqual({
+        native: "removed",
+        dialogue: "removed",
+        projections: "removed",
+        drafts: "removed",
+        tasks: "removed",
+      });
+      await page.getByText(/Chat deleted from this brain/).waitFor();
+      expect(await row.count()).toBe(0);
+      expect(await page.locator('[data-session="odysseus-pylos"]').count()).toBe(1);
+      expect(await field(page).inputValue()).toBe("");
+      await field(page).press("Enter");
+      expect(await fixture(page, (f) => f.activeSessionId())).toBeNull();
+      await committed(page);
+      expect(JSON.stringify(await device())).not.toContain(DRAFT);
+      expect(
+        (await fixture(page, (f) => f.hostDrafts())).some((d) => d.sessionId === RETIRING),
+      ).toBe(false);
+      const history = await page.evaluate(async (id) => {
+        const old = await fetch("/api/sessions/" + id);
+        return [old.status, (await old.json()).error];
+      }, RETIRING);
+      expect(history).toEqual([404, "SESSION_NOT_FOUND"]);
+      await page.reload();
+      await until(page, "f.connected() && f.accountKey() !== null");
+      await fixture(page, (f) => f.restoring());
+      await page.locator('[data-session="odysseus-pylos"]').waitFor();
+      expect(await row.count()).toBe(0);
+      expect(await fixture(page, (f) => f.texts())).not.toContain(DRAFT);
+      expect(await page.locator(".bk-status-indicator-btn").count()).toBe(0);
+    } finally {
+      await context.close();
+    }
+  }, 60_000);
 });

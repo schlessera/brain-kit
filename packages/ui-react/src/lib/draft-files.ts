@@ -169,3 +169,14 @@ export function dropSnapshotUploads(root: BrainUiServices, snapshotId: string): 
   if (!reg) return;
   for (const entry of reg.entries.values()) entry.queue.dropSnapshot(snapshotId);
 }
+
+export function retireFiles(root: BrainUiServices, sessionId: string) {
+  const reg = registries.get(root.stores);
+  if (!reg) return;
+  for (const [key, entry] of reg.entries)
+    if (entry.sessionId === sessionId || key === `session:${sessionId}`) {
+      entry.queue.dispose();
+      reg.entries.delete(key);
+    }
+  guardLeaving(reg);
+}

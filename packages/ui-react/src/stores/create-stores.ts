@@ -1,3 +1,4 @@
+import { createChatDeletions, type DeletionState } from "./chat-deletion-state.js";
 import type { StoreApi } from "zustand/vanilla";
 import { createSafetyStore, type SafetyState } from "./safety-state.js";
 import { createContentRendererStore } from "./content-renderer-state.js";
@@ -27,14 +28,16 @@ export function createBrainStores(env: StoreEnvironment) {
   const provider = createProviderStore(env);
   const handoff = createHandoffStore(env);
   // Every composer's draft (D52 §5): New chat gives the new-chat view a fresh one.
-  const drafts = createDraftStore();
+  const deletions = createChatDeletions(env) satisfies StoreApi<DeletionState>;
+  const drafts = createDraftStore({ blocked: deletions.blocked });
   const contentRenderers = createContentRendererStore(env);
   return {
+    deletions,
     contentRenderers,
     provider,
     safety: createSafetyStore() satisfies StoreApi<SafetyState>,
     drafts,
-    chat: createChatStore(env, provider, drafts),
+    chat: createChatStore(env, provider, drafts, deletions.blocked),
     ui: createUIStore(env),
     connection: createConnectionStore(),
     file: createFileStore(env, () => contentRenderers.getState().declarations),
@@ -52,9 +55,13 @@ export function createBrainStores(env: StoreEnvironment) {
     /** What the agent read of each sent composer original (#3155, #3589). */
     attachmentReads: createAttachmentReadStore() satisfies StoreApi<AttachmentReadState>,
     voice: createVoiceStore(env),
-    trackers: createTrackerStore(env),
+    trackers: createTrackerStore(env, deletions.blocked),
     // The list is where handoff links live (#61): every answer indexes them.
-    sessions: createSessionListStore(env, (sessions) => handoff.getState().setLinks(sessions)),
+    sessions: createSessionListStore(
+      env,
+      (sessions) => handoff.getState().setLinks(sessions),
+      deletions.visible,
+    ),
   };
 }
 

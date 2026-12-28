@@ -1,0 +1,7 @@
+---
+"@schlessera/brain-ui-react": minor
+"@schlessera/brain-ui-sdk": minor
+"@schlessera/brain-ui-server": minor
+---
+
+Owners can review and delete a chat from its Sessions menu. The Sessions header keeps unfinished requests across reloads. Check now reads the original request without sending it again. A confirmed retirement clears that chat's local copies and stops queued work. Saved files, effects, provider copies and backups remain. Offline devices can keep copies until they reconnect.

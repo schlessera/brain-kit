@@ -1196,13 +1196,14 @@ export function createChatStore(
   env: StoreEnvironment,
   provider: StoreApi<ProviderState>,
   composerDrafts?: StoreApi<{ newChat(): void }>,
+  blocked?: (id: string) => boolean,
 ) {
   const persistence = createChatPersistence(env);
   return createStore<ChatState>((set, get) => {
     const ctx = createChatSliceContext(set, get);
     return {
       ...createStatusSlice(ctx, persistence),
-      ...createSessionSlice(ctx, persistence, provider, composerDrafts),
+      ...createSessionSlice(ctx, persistence, provider, composerDrafts, blocked),
       ...createMessagesSlice(ctx),
       ...createApprovalsSlice(ctx),
       ...createAskUserSlice(ctx),

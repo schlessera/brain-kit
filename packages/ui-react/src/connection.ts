@@ -1,3 +1,4 @@
+import { purgeChat } from "./lib/chat-retirement.js";
 import { bindTurnClock, createTurnClock } from "./ws-client/turn-clock.js";
 import { attachTranscriptTimeline } from "./lib/transcript-timeline.js";
 import { createConversationClient } from "./voice/conversation-client.js";
@@ -139,6 +140,38 @@ export function createWebSocketClient(root: BrainUiServices) {
     drafts: () => services.drafts,
     healing,
   });
+  const stopClosedView = root.stores.chat.subscribe((chat, old) => {
+    if (
+      root.stores.deletions.getState().closedView &&
+      (chat.activeSessionId || chat.draft !== old.draft)
+    )
+      root.stores.deletions.setState({ closedView: null, closedKey: null });
+  });
+  const detachDeletions = root.stores.deletions.attach({
+    purge(key, local, confirmed) {
+      deltas.discard(key);
+      retries.retire(key);
+      services.answers.retire(key);
+      services.drafts.retire(key);
+      conversation.retire(key);
+      purgeChat(root, key, local, confirmed);
+      root.localWork?.retire?.(key);
+    },
+    refresh(switched) {
+      const { sessions, handoff } = root.stores;
+      if (switched) {
+        sessions.reset();
+        handoff.getState().setLinks([]);
+      }
+      void sessions.getState().refresh();
+    },
+    resume(key) {
+      if (!isActive()) return;
+      services.drafts.validated(key);
+      services.answers.validated(key);
+      retries.checkDelivery(key);
+    },
+  });
   const inbound = createInbound(root, {
     disposed: () => disposed,
     conversation,
@@ -166,8 +199,24 @@ export function createWebSocketClient(root: BrainUiServices) {
   });
 
   function handleStatusChange(status: ConnectionStatus): void {
+    // Install each gate before the socket-open subscribers can resume a
+    // held send. Other sessions are independently released as reads return.
+    if (status === "connected") {
+      const { chat, drafts, trackers, deletions } = root.stores;
+      void deletions.validate([
+        ...Object.keys(chat.getState().buffers),
+        ...Object.keys(chat.getState().turnRetries),
+        ...Object.keys(trackers.getState().records),
+        ...Object.values(drafts.getState().drafts).flatMap((d) =>
+          d.sessionId ? [d.sessionId] : [],
+        ),
+        ...services.answers.held().flatMap((a) => (a.sessionId ? [a.sessionId] : [])),
+        ...deletions.getState().validating,
+      ]);
+    }
     root.stores.connection.getState().setWsStatus(status);
     if (status !== "connected") {
+      root.stores.deletions.socketDown();
       services.socketDown();
       turnClock.disconnected();
     }
@@ -262,6 +311,8 @@ export function createWebSocketClient(root: BrainUiServices) {
       inbound.resetTurns();
       if (disposed) return;
       disposed = true;
+      stopClosedView();
+      detachDeletions();
       unbindTurnClock();
       timeline.dispose();
       conversation.dispose();
@@ -277,6 +328,7 @@ export function createWebSocketClient(root: BrainUiServices) {
   const stopRestoration = restoration.start();
   registerAuthLifecycle(root, {
     drop() {
+      root.stores.deletions.drop();
       disconnect();
       services.dispose();
       retries.clearTimers();
