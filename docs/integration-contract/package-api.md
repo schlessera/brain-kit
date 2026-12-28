@@ -3347,7 +3347,8 @@ The rules from `await cache.forUrl(url)` expose
 `contentSignals?.(url, userAgent)`. The method is optional on `RobotsRules`
 so existing implementations remain valid. Its `ContentSignals` map records
 `search`, `ai-input`, `ai-train` and other declared names with `"yes"` or
-`"no"` values. Names and values are lowercased. Malformed pairs are ignored.
+`"no"` values. Names and values are lowercased. Malformed pairs are ignored,
+and a line without a valid pair does not establish a group.
 The named product group takes precedence over `*`. Matching path-specific
 and general declarations in that group combine, with `no` winning conflicts.
 No applicable signals, unavailable rules or a different origin yield an empty

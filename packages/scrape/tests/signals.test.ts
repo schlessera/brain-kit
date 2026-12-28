@@ -45,3 +45,12 @@ test("a refusal survives repeated lines and groups, malformed pairs are ignored 
   expect((await fixture("malformed")).contentSignals?.(origin, "*")).toEqual({ "voyage-2": "yes" });
   expect((await fixture("absent")).contentSignals?.(origin, "*")).toEqual({});
 });
+
+test("a malformed-only declaration leaves the wildcard refusal in force", async () => {
+  const rules = await fixture("malformed-group");
+  for (const agent of ["Ithaca", "Ogygia"])
+    expect(rules.contentSignals?.(origin, agent)).toEqual({ "ai-input": "no" });
+  // A valid declaration or an access rule still establishes its own group.
+  expect(rules.contentSignals?.(origin, "Troy")).toEqual({ search: "yes" });
+  expect(rules.contentSignals?.(origin, "Scheria")).toEqual({});
+});

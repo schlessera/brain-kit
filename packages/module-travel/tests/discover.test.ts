@@ -691,3 +691,15 @@ test("an unreadable activity map cannot silently become an empty place match", a
   expect(result.discovery.regions).toEqual([]);
   expect(result.discovery.candidates).toEqual([]);
 });
+
+test("a malformed named signal cannot hide a wildcard AI refusal", async () => {
+  const { run, replies } = setup();
+  replies[robots] = {
+    body: "User-agent: *\nContent-Signal: ai-input=no\n\nUser-agent: brain-scrape\nContent-Signal: ai-input=maybe",
+  };
+  const result = await run("Ithaca");
+  expect(result.urls).toEqual([robots]);
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("Content-Signal refuses");
+  expect(result.stdout).toBe("");
+});

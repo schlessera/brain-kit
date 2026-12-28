@@ -67,6 +67,18 @@ function signalLookup(robotsUrl: string, body: string) {
     }
     consecutive = false;
     if (!["allow", "disallow", "crawl-delay", "content-signal"].includes(field)) continue;
+    const signal = field === "content-signal";
+    const pattern = signal ? value.match(/^\/\S*/)?.[0] : undefined;
+    const values = new Map<string, "yes" | "no">();
+    for (const pair of signal ? value.slice(pattern?.length ?? 0).toLowerCase().split(",") : []) {
+      const match = pair.trim().match(/^([a-z][a-z0-9._-]*)\s*=\s*(yes|no)$/);
+      if (match && values.get(match[1]) !== "no") {
+        values.set(match[1], match[2] === "yes" ? "yes" : "no");
+      }
+    }
+    // A declaration with no valid pair says nothing. It must not establish a
+    // named group that would hide a wildcard refusal.
+    if (signal && !values.size) continue;
     if (!group) {
       group = [];
       for (const agent of agents) {
@@ -75,16 +87,7 @@ function signalLookup(robotsUrl: string, body: string) {
         groups.set(agent, entries);
       }
     }
-    if (field !== "content-signal") continue;
-    const pattern = value.match(/^\/\S*/)?.[0];
-    const pairs = value.slice(pattern?.length ?? 0);
-    const values = new Map<string, "yes" | "no">();
-    for (const pair of pairs.toLowerCase().split(",")) {
-      const match = pair.trim().match(/^([a-z][a-z0-9._-]*)\s*=\s*(yes|no)$/);
-      if (match && values.get(match[1]) !== "no") {
-        values.set(match[1], match[2] === "yes" ? "yes" : "no");
-      }
-    }
+    if (!signal) continue;
     group.push({
       path: pattern ? robotsParser(robotsUrl, `User-agent: *\nDisallow: ${pattern}`) : undefined,
       values,
