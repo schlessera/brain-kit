@@ -200,10 +200,8 @@ test("keys pressed before the palette's chunk arrives belong to the palette", as
 test("a palette that cannot load gives the keyboard back with its error dialog", async (ctx) => {
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   ctx.onTestFinished(() => logged.mockRestore());
-  let fail!: (error: Error) => void;
-  const Palette = createLazyDesktopPalette(
-    () => new Promise((_resolve, reject) => void (fail = reject)),
-  );
+  const chunk = Promise.withResolvers<never>();
+  const Palette = createLazyDesktopPalette(() => chunk.promise);
   const draft = "Ask Calypso for sailcloth";
   const s = await mount(
     ctx,
@@ -215,7 +213,7 @@ test("a palette that cannot load gives the keyboard back with its error dialog",
   );
   await userEvent.keyboard(`${PALETTE_KEY}Graph`);
   expect(s.box.value).toBe(draft);
-  fail(new Error("Failed to fetch dynamically imported module"));
+  chunk.reject(new Error("Failed to fetch dynamically imported module"));
   const close = page.getByRole("button", { name: "Close", exact: true });
   await expect.element(close, { message: "the error dialog" }).toBeVisible();
   await userEvent.click(close);
@@ -233,18 +231,11 @@ for (const outcome of ["loads", "fails to load"] as const)
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     ctx.onTestFinished(() => logged.mockRestore());
     // Only after the first test, which needs this module not to have been loaded.
+    await paletteChunk.ready();
     const { DesktopPaletteBody } =
       await import("../../src/components/layout/desktop-palette-body.js");
-    let settle!: () => void;
-    const Palette = createLazyDesktopPalette(
-      () =>
-        new Promise((resolve, reject) => {
-          settle = () =>
-            outcome === "loads"
-              ? resolve({ default: DesktopPaletteBody })
-              : reject(new Error("Failed to fetch dynamically imported module"));
-        }),
-    );
+    const chunk = Promise.withResolvers<{ default: typeof DesktopPaletteBody }>();
+    const Palette = createLazyDesktopPalette(() => chunk.promise);
     const s = await mount(
       ctx,
       "Ask Calypso for sailcloth",
@@ -270,7 +261,8 @@ for (const outcome of ["loads", "fails to load"] as const)
     const copy = document.activeElement;
     expect(credential.contains(copy), "the credential has the focus").toBe(true);
 
-    settle();
+    if (outcome === "loads") chunk.resolve({ default: DesktopPaletteBody });
+    else chunk.reject(new Error("Failed to fetch dynamically imported module"));
     await expect
       .poll(() => s.ui.stores.ui.getState().paletteOpen, { message: "the palette gives way" })
       .toBe(false);
