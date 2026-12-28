@@ -15,6 +15,7 @@ import {
 import { inOrder, moves, movesReported, type FollowUpMove } from "./follow-up-move.js";
 import { noticeText, withRefused, type RefusedChange } from "./follow-up-notice.js";
 import type {
+  AttachmentFile,
   FollowUpPosition,
   MessageSource,
   QueuedFollowUpView,
@@ -46,6 +47,8 @@ export interface PendingFollowUp {
   text: string;
   attachmentCount?: number;
   fileCount?: number;
+  /** The originals among them, when this client sent it: the host reports only the counts. */
+  attachmentFiles?: AttachmentFile[];
   source?: MessageSource;
   queuedAt: number;
   /** The host's few-word label (#1004), once its label model wrote one. */
@@ -67,6 +70,7 @@ interface LocalFollowUp {
   source: MessageSource;
   attachments?: MessageAttachment[];
   files?: SharedFileMeta[];
+  attachmentFiles?: AttachmentFile[];
   thinkingLevel?: ThinkingLevel;
   queuedAt: number;
   /** The queued status accepted this request before its first queue report. */
@@ -91,6 +95,7 @@ export interface StartedFollowUp {
   attachments?: MessageAttachment[];
   attachmentCount?: number;
   files?: SharedFileMeta[];
+  attachmentFiles?: AttachmentFile[];
   /** Shared files the host counted; their metadata comes from the sender or history. */
   fileCount?: number;
   /** `text` is the host's shortened report of a longer message; history has it whole. */
@@ -228,9 +233,10 @@ function merge(
   return [
     ...reported.map((entry) => {
       const mine = entry.requestId ? sent.get(entry.requestId) : undefined;
-      if (!mine || !sameText(mine, entry)) return { ...entry, confirmed: true };
+      const originals = mine?.attachmentFiles && { attachmentFiles: mine.attachmentFiles };
+      if (!mine || !sameText(mine, entry)) return { ...entry, ...originals, confirmed: true };
       const { textTruncated: _shortened, ...rest } = entry;
-      return { ...rest, text: mine.text, confirmed: true };
+      return { ...rest, ...originals, text: mine.text, confirmed: true };
     }),
     ...local
       .filter((entry) => !known.has(entry.requestId))
@@ -239,7 +245,10 @@ function merge(
         requestId: entry.requestId,
         text: entry.text,
         ...(entry.attachments?.length ? { attachmentCount: entry.attachments.length } : {}),
-        ...(entry.files?.length ? { fileCount: entry.files.length } : {}),
+        ...(entry.files?.length || entry.attachmentFiles?.length
+          ? { fileCount: (entry.files?.length ?? 0) + (entry.attachmentFiles?.length ?? 0) }
+          : {}),
+        ...(entry.attachmentFiles ? { attachmentFiles: entry.attachmentFiles } : {}),
         source: entry.source,
         queuedAt: entry.queuedAt,
         confirmed: false,
@@ -556,6 +565,7 @@ export function createFollowUpStore() {
           ...(started.fileCount ? { fileCount: started.fileCount } : {}),
           ...(!own && started.textTruncated ? { textTruncated: true } : {}),
           ...(mine?.files?.length ? { files: mine.files } : {}),
+          ...(mine?.attachmentFiles ? { attachmentFiles: mine.attachmentFiles } : {}),
           ...(mine?.thinkingLevel !== undefined ? { thinkingLevel: mine.thinkingLevel } : {}),
         };
       },
@@ -582,6 +592,7 @@ export function createFollowUpStore() {
             source: mine.source,
             ...(mine.attachments?.length ? { attachments: mine.attachments } : {}),
             ...(mine.files?.length ? { files: mine.files } : {}),
+            ...(mine.attachmentFiles ? { attachmentFiles: mine.attachmentFiles } : {}),
             ...(mine.thinkingLevel !== undefined ? { thinkingLevel: mine.thinkingLevel } : {}),
           };
         }

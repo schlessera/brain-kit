@@ -1,5 +1,6 @@
 import {
   COMPOSER_FILES_CAPABILITY,
+  type ChatImageAttachment,
   type ClientMessage,
   type Draft,
   type ServerMessage,
@@ -15,11 +16,12 @@ import {
   snapshotSaveList,
   type ComposerDraft,
   type ComposerSnapshot,
+  type DraftFile,
   type DraftSend,
   type DraftStoreState,
 } from "../stores/draft-state.js";
 import { detectClientEnvironment } from "./client-environment.js";
-import { restorationOf } from "../stores/chat-state.js";
+import { restorationOf, type MessageAttachment } from "../stores/chat-state.js";
 import type { PendingAttachment } from "./image-attachments.js";
 import { moveTracks, removeTracks, trackKey } from "./draft-tracks.js";
 import { ensureFrame, framesFor, subscribeFrames } from "./image-frames.js";
@@ -76,6 +78,24 @@ type RefusalKind = "image" | "file" | "list" | "other";
 
 /** Errors the host sends for a frame it could not tie to a request, when they name none. */
 const UNCORRELATED = ["RATE_LIMITED", "PARSE_ERROR", "INTERNAL_ERROR"];
+
+/**
+ * A send's frames as its transcript row draws them. The pictures a photo set
+ * is shown to the model as name the set (`ChatImageAttachment.fileId`) and
+ * are left out: the set has its own row (#6586).
+ */
+function framePreviews(
+  frames: readonly ChatImageAttachment[],
+  files: readonly DraftFile[] = [],
+): MessageAttachment[] {
+  const sets = files.filter((f) => f.file.kind === "photo-set").map((f) => f.file.fileId);
+  return frames
+    .filter((frame) => !frame.fileId || !sets.includes(frame.fileId))
+    .map((frame) => ({
+      previewUrl: `data:${frame.mediaType};base64,${frame.data}`,
+      mediaType: frame.mediaType,
+    }));
+}
 
 interface DraftClientOptions {
   send: (msg: ClientMessage) => boolean;
@@ -898,6 +918,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       message,
     });
     // The transcript draws it as the composer always has: the bubble became the message.
+    const previews = framePreviews(frames.attachments, attachmentFiles);
     const c = chat.getState();
     const key = d.sessionId;
     const buffer = key === null ? c.draft : c.buffers[key];
@@ -911,7 +932,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         requestId: s.requestId,
         text: s.text,
         source,
-        ...(frames.previews.length ? { attachments: frames.previews } : {}),
+        ...(previews.length ? { attachments: previews } : {}),
+        ...(attachmentFiles.length ? { attachmentFiles: attachmentFiles.map((f) => f.file) } : {}),
         ...(message.thinkingLevel !== undefined ? { thinkingLevel: message.thinkingLevel } : {}),
         queuedAt: Date.now(),
       });
@@ -920,7 +942,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         key,
         s.text,
         source,
-        frames.previews.length ? frames.previews : undefined,
+        previews.length ? previews : undefined,
         {
           requestId: s.requestId,
           ...(message.thinkingLevel !== undefined ? { thinkingLevel: message.thinkingLevel } : {}),
@@ -1137,9 +1159,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     const buffer = key === null ? c.draft : c.buffers[key];
     if (buffer?.messages.some((m) => m.role === "user" && m.requestId === send.requestId)) return;
     // Image originals' frames are the message's own (#3155), drawn from the frame it sent.
-    const framed = (send.message.attachments ?? [])
-      .filter((a) => a.fileId)
-      .map((a) => ({ previewUrl: `data:${a.mediaType};base64,${a.data}`, mediaType: a.mediaType }));
+    const framed = framePreviews(
+      (send.message.attachments ?? []).filter((a) => a.fileId),
+      send.attachmentFiles,
+    );
     const previews = [
       ...send.attachments.map((a) => ({
         previewUrl: a.previewUrl,
@@ -1449,6 +1472,9 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
                 }
               : {}),
             ...(send.files?.length ? { files: send.files } : {}),
+            ...(send.attachmentFiles?.length
+              ? { attachmentFiles: send.attachmentFiles.map((f) => f.file) }
+              : {}),
             ...(send.message.thinkingLevel !== undefined
               ? { thinkingLevel: send.message.thinkingLevel }
               : {}),
