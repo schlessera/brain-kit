@@ -38,7 +38,7 @@ import { createFixtureWorktrees } from "./reference-worktree-allocation.js";
 import { NativeRecoveryIndex } from "../../packages/host-runtime/src/server/native-recovery-index.js";
 import type { Database } from "bun:sqlite";
 import { finalWorktreeObservation } from "./reference-worktree-observation.js";
-import { settledWorktreeRelease } from "./reference-worktree-release.js";
+import { expectSettledPool, settledWorktreeRelease } from "./reference-worktree-release.js";
 
 const MIB = 1024 ** 2,
   POOL = "/reference-pool",
@@ -1479,7 +1479,7 @@ if (RUN_CORE) {
   const adopted = (
     await call<{ records: NativePoolRecord[] }>({ operation: "listPoolRecovery", after: null })
   ).records.find((item) => item.id === tree.id);
-  expect((await status()).refusal, "REFERENCE_ACCESS_CRASH_RECONCILED").toBeNull();
+  await expectSettledPool(status, note, "REFERENCE_ACCESS_CRASH_RECONCILED");
   expect(
     (
       await call<{ records: NativePoolRecord[] }>({ operation: "listPoolRecovery", after: null })
