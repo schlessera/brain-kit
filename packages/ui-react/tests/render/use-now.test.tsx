@@ -531,9 +531,9 @@ test("failed handshakes pause automatic probes while explicit retries still work
   let reads = 0;
   const root = createBrainUiRoot({
     storage: null,
-    request: async () => {
-      reads++;
-      return Response.json({});
+    request: async (url) => {
+      if (String(url).endsWith("/api/vpn-check")) reads++;
+      return Response.json({ accountKey: "odysseus-ithaca" });
     },
   });
   const page = pageState();
@@ -550,13 +550,24 @@ test("failed handshakes pause automatic probes while explicit retries still work
     page.visible(false);
     for (let i = 0; i < 5; i++) await refused();
     expect(reads).toBe(1);
+    expect(root.stores.connection.getState().vpnStatus).toBe("connected");
     page.online(false);
     page.visible(true);
     await refused();
     expect(reads).toBe(1);
+    expect(root.stores.connection.getState()).toMatchObject({
+      vpnStatus: "unreachable",
+      accountKey: "odysseus-ithaca",
+    });
     root.recheckVpn();
     await settle();
     expect(reads).toBe(2);
+    expect(root.stores.connection.getState().vpnStatus).toBe("connected");
+    for (const status of ["unauthorized", "forbidden"] as const) {
+      root.stores.connection.getState().setVpnStatus(status);
+      await refused();
+      expect(root.stores.connection.getState().vpnStatus).toBe(status);
+    }
     expect(clock.pending()).toBe(0);
     page.online(true);
     await settle();
