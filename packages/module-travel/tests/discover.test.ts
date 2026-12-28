@@ -106,6 +106,7 @@ function setup(enableGeo = false, activity = "hiking") {
     },
   };
   async function run(...args: string[]) {
+    const human = args.includes("--human");
     writeFileSync(requests, "");
     writeFileSync(replay, JSON.stringify({ log: requests, replies }));
     const child = Bun.spawn(
@@ -118,7 +119,7 @@ function setup(enableGeo = false, activity = "hiking") {
         "discover",
         "--activity",
         activity,
-        "--json",
+        ...(human ? [] : ["--json"]),
         ...args,
       ],
       {
@@ -148,7 +149,7 @@ function setup(enableGeo = false, activity = "hiking") {
       stderr,
       stdout,
       urls: log.map((r) => r.url),
-      discovery: stdout ? JSON.parse(stdout).discovery : null,
+      discovery: !human && stdout ? JSON.parse(stdout).discovery : null,
     };
   }
   return { run, replies, root, home };
@@ -556,3 +557,137 @@ test.each([
     expect(result.discovery.candidates).toMatchObject([{ url: excursion, name: "To the harbour" }]);
   },
 );
+
+test("an unavailable subregion costs one of three attempts and preserves earlier matches", async () => {
+  const { run, replies } = setup();
+  replies[region] = { body: link(route(1)) + children(sub(3), sub(4), sub(5), sub(6)) };
+  replies[sub(3)] = { status: 503 };
+  replies[sub(4)] = { body: link(route(2)) };
+  replies[sub(5)] = { status: 404 };
+  replies[sub(6)] = { body: link(route(3)) };
+  replies[route(3)] = { body: page() };
+  const result = await run("Ithaca");
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.urls).toEqual([
+    robots,
+    index,
+    sitemap,
+    region,
+    route(1),
+    sub(3),
+    sub(4),
+    route(2),
+    sub(5),
+  ]);
+  expect(result.discovery.status).toBe("partial");
+  expect(result.discovery.counts).toEqual({ fetches: 8, routes: 2, results: 2, subregions: 3 });
+  expect(result.discovery.candidates.map((c: { url: string }) => c.url)).toEqual([
+    route(1),
+    route(2),
+  ]);
+  replies[robots] = {
+    body: "User-agent: *\nContent-Signal: /en/hiking-trails/ithaca-3/ ai-input=no",
+  };
+  const denied = await run("Ithaca");
+  expect(denied.code).toBe(1);
+  expect(denied.stderr).toContain("Content-Signal");
+  expect(denied.stdout).toBe("");
+  expect(denied.urls).toEqual([robots, region, route(1)]);
+});
+
+test("a geocoded place without bounds cannot authorize unverified region matches", async () => {
+  const { run, replies } = setup(true);
+  replies[geocode] = { body: JSON.stringify([ithaca]) };
+  replies[route(2)] = { body: page(7) };
+  const result = await run("Ithaca");
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.discovery.status).toBe("partial");
+  expect(result.discovery.partial).toBe(true);
+  expect(result.discovery.candidates).toEqual([]);
+  expect(result.urls).toEqual([robots, index, sitemap, geocode]);
+});
+
+test("mixed geocoder bounds preserve verified starts with a coverage warning", async () => {
+  const { run, replies } = setup(true);
+  replies[geocode] = { body: JSON.stringify([bounded, { ...ithaca, lat: "7" }]) };
+  replies[route(2)] = { body: page(7) };
+  const result = await run("Ithaca");
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.discovery.status).toBe("partial");
+  expect(result.discovery.candidates).toMatchObject([{ url: route(1) }]);
+  expect(result.urls).toEqual([robots, index, sitemap, geocode, region, guide, route(1), route(2)]);
+});
+
+test("blank and unrecognizable regions report partial coverage, filtered zero is empty", async () => {
+  const { run, replies } = setup();
+  for (const body of ["  ", "<main>Back after the festival</main>"]) {
+    replies[region] = { body };
+    const result = await run("Ithaca");
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.discovery.status).toBe("partial");
+    expect(result.discovery.candidates).toEqual([]);
+  }
+  replies[region] = { body: link(route(1)) + children(sub(3)) };
+  replies[sub(3)] = { body: "" };
+  const partial = await run("Ithaca");
+  expect(partial.code, partial.stderr).toBe(0);
+  expect(partial.discovery.status).toBe("partial");
+  expect(partial.discovery.counts.results).toBe(1);
+  replies[sub(3)] = { body: link(route(2)) };
+  const empty = await run("Ithaca", "--min-km", "20");
+  expect(empty.code, empty.stderr).toBe(0);
+  expect(empty.discovery.status).toBe("empty");
+  expect(empty.discovery.partial).toBe(false);
+});
+
+test("invalid geography entries leave coverage partial without caching incomplete pages", async () => {
+  const { run, replies } = setup();
+  const extra = sitemap.replace("tourismarea", "district");
+  replies[index] = {
+    body: `<sitemapindex><sitemap><loc>${sitemap}</loc></sitemap><sitemap><loc>${extra}</loc></sitemap></sitemapindex>`,
+  };
+  const invalid = origin + "/en/route/download.gpx";
+  for (const body of [list([invalid]), list([invalid, sub(3)]), "<urlset/>", " "]) {
+    replies[extra] = { body };
+    const result = await run("Ithaca");
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.discovery.status).toBe("partial");
+    expect(result.discovery.counts.results).toBe(2);
+    expect(result.urls).toContain(extra);
+    expect(result.urls).not.toContain(invalid);
+  }
+  replies[extra] = { body: list([second]) };
+  const retry = await run("Ithaca");
+  expect(retry.code, retry.stderr).toBe(0);
+  expect(retry.urls).toEqual([robots, extra]);
+  expect(retry.discovery.status).toBe("ambiguous");
+  expect(retry.discovery.partial).toBe(false);
+});
+
+test("capped ambiguity reports partial coverage in both output modes", async () => {
+  const { run, replies } = setup();
+  const matches = Array.from({ length: 21 }, (_, i) => region.replace("/42/", `/${100 + i}/`));
+  replies[sitemap] = { body: list(matches) };
+  const json = await run("Ithaca");
+  expect(json.code, json.stderr).toBe(0);
+  expect(json.discovery.status).toBe("ambiguous");
+  expect(json.discovery.partial).toBe(true);
+  expect(json.discovery.regions).toHaveLength(20);
+  const human = await run("Ithaca", "--human");
+  expect(human.code, human.stderr).toBe(0);
+  expect(human.stdout).toContain("ambiguous");
+  expect(human.stdout).toContain("partial");
+  expect(human.stdout).toContain(matches[19]!);
+  expect(human.stdout).not.toContain(matches[20]!);
+});
+
+test("an unreadable activity map cannot silently become an empty place match", async () => {
+  const { run, replies } = setup(true);
+  replies[sitemap] = { body: list([region.replace("hiking-trails", "cycling-routes")]) };
+  const result = await run("Ithaca");
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.urls).toEqual([robots, index, sitemap]);
+  expect(result.discovery.status).toBe("partial");
+  expect(result.discovery.regions).toEqual([]);
+  expect(result.discovery.candidates).toEqual([]);
+});

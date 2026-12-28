@@ -11,7 +11,7 @@ import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { SaxesParser } from "saxes";
-import { catalogueUrl, origin, regionName } from "./outdooractive.js";
+import { catalogueUrl, origin, regionName, regionUrl } from "./outdooractive.js";
 
 export const indexUrl = origin + "/en/sitemap-index.xml";
 export class UnavailablePage extends Error {}
@@ -50,12 +50,11 @@ function geography(url: unknown, category: number): url is string {
   );
 }
 
-function validRegion(entry: unknown): entry is Region {
+function validRegion(entry: unknown, activity: RegExp): entry is Region {
   if (!entry || typeof entry !== "object" || !("url" in entry) || !("names" in entry)) return false;
   return (
     typeof entry.url === "string" &&
-    entry.url.startsWith(origin + "/en/") &&
-    catalogueUrl(entry.url, "region")?.href === entry.url &&
+    regionUrl(entry.url, activity)?.href === entry.url &&
     Array.isArray(entry.names) &&
     entry.names.length > 0 &&
     entry.names.every((name) => typeof name === "string")
@@ -136,7 +135,7 @@ function parseXml(
 
 export async function regionsFor(
   root: string,
-  category: number,
+  { category, slug }: { category: number; slug: RegExp },
   get: (url: string) => Promise<string>,
   check: (url: string) => void,
 ) {
@@ -162,7 +161,7 @@ export async function regionsFor(
     // geography() only admits fixed map names and an optional numeric page.
     const path = dir && join(dir, url.split("/").at(-1)!.replace("?page=", "-") + ".json");
     const page = readCache(path);
-    if (page?.every(validRegion)) {
+    if (page?.every((entry): entry is Region => validRegion(entry, slug))) {
       for (const entry of page) regions.push(entry);
       continue;
     }
@@ -174,20 +173,30 @@ export async function regionsFor(
       partial = true;
       continue;
     }
+    if (!xml.trim()) {
+      partial = true;
+      continue;
+    }
     const entries: Region[] = [];
+    let invalid = false;
     parseXml(xml, false, (location, variants) => {
-      const source = catalogueUrl(location, "region");
-      if (!source || !source.pathname.startsWith("/en/")) return;
+      const source = regionUrl(location, slug);
+      if (!source) {
+        invalid = true;
+        return;
+      }
       const names = new Set([regionName(source)]);
       for (const variant of variants) {
-        const alt = catalogueUrl(variant, "alternate");
+        const alt = catalogueUrl(variant, "region");
         if (alt) names.add(regionName(alt));
       }
       entries.push({ url: source.href, names: [...names] });
     });
-    if (entries.length) save(path, entries);
+    // Keep usable entries this run, but never promote a partial map to
+    // complete coverage for the next seven days.
+    if (invalid || !entries.length) partial = true;
+    else save(path, entries);
     for (const entry of entries) regions.push(entry);
   }
-  if (!regions.length) throw new Error("No readable regions in the geography sitemaps.");
   return { regions, partial };
 }

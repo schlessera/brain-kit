@@ -31,10 +31,7 @@ export function pageId(url: string) {
 
 // Only the published catalogue URL shapes. Query-bearing links, encoded
 // separators, downloads and links out of the catalogue are never requests.
-export function catalogueUrl(
-  href: string,
-  kind: "region" | "route" | "guide" | "alternate",
-): URL | null {
+export function catalogueUrl(href: string, kind: "route" | "guide" | "region"): URL | null {
   if (!URL.canParse(href, origin)) return null;
   const url = new URL(href, origin);
   if (url.origin !== origin || url.username || url.password || url.search || url.hash) return null;
@@ -45,14 +42,8 @@ export function catalogueUrl(
     !/^\d+$/.test(parts.at(-2)!)
   )
     return null;
-  if (kind === "alternate") {
+  if (kind === "region") {
     if (!/^[a-z]{2}(?:-[a-z]{2})?$/.test(parts[1]!)) return null;
-  } else if (kind === "region") {
-    if (
-      !/^[a-z]{2}(?:-[a-z]{2})?$/.test(parts[1]!) ||
-      ![...activities.values()].some(({ slug }) => slug.test(parts[2]!))
-    )
-      return null;
   } else if (parts[1] !== "en" || parts[2] !== (kind === "guide" ? "travel-guide" : "route"))
     return null;
   try {
@@ -62,6 +53,15 @@ export function catalogueUrl(
   } catch {
     return null;
   }
+  return url;
+}
+
+// Translated slugs supply names only. Every region we may actually visit,
+// including from a cache hit, must belong to the requested English catalogue.
+export function regionUrl(href: string, activity: RegExp) {
+  const url = catalogueUrl(href, "region");
+  if (!url || !url.pathname.startsWith("/en/") || !activity.test(url.pathname.split("/")[2]!))
+    return null;
   return url;
 }
 
@@ -86,9 +86,8 @@ export function regionPage(html: string, activity: RegExp) {
     const candidate = catalogueUrl(href, "guide");
     if (candidate && regionId && candidate.pathname.endsWith("/" + regionId + "/"))
       guide = candidate.href;
-    const sub = catalogueUrl(href, "region");
-    if (!sub || !sub.pathname.startsWith("/en/") || !activity.test(sub.pathname.split("/")[2]!))
-      continue;
+    const sub = regionUrl(href, activity);
+    if (!sub) continue;
     // A same-activity link may instead point to a parent or a nearby
     // destination. Require a containment relation or a labelled child list.
     const element = $(anchor);

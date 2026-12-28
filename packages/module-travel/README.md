@@ -383,17 +383,26 @@ means unknown. Region names come from the source URL slugs.
 With configured geocoding the place goes to the same service as `brain geo
 geocode`. Its candidate names and bounds narrow the activity's geography
 sitemaps by travel-guide centre and exclude starts outside the matched bounds.
-Without geocoding, the place must match a region name in one of the sitemap's
-languages. On `ambiguous`, ask which region and repeat with the numeric ID
-at the end of its URL as `--region-id`. An unmatched place or filter produces
-`empty` when coverage is complete.
+A geocoder match without bounds leaves coverage partial. Only matches with
+usable bounds can verify a region when geocoding is enabled. Without geocoding,
+the place must match a region name in one of the sitemap's languages. On
+`ambiguous`, ask which region and repeat with the numeric ID at the end of
+its URL as `--region-id`. An unmatched place or filter produces `empty` when
+coverage is complete.
 
 `counts.fetches` includes geocoder requests and sitemap misses, excluding
 robots.txt and cache hits. `routes` counts unique route pages examined,
-`results` counts matches and `subregions` counts additional region pages.
-The command stops at 30 fetches or 20 results. It follows at most three
-subregions after filtering the main page. `partial` signals a cap or incomplete
-source data. An ambiguous run reports `status: "ambiguous"` even when capped.
+`results` counts matches and `subregions` counts additional region requests,
+including unsuccessful attempts. The command stops at 30 fetches or 20 results.
+It follows at most three explicitly identified subregions after filtering the
+main page. Only route links for the selected activity qualify. Numeric page
+IDs prevent repeated requests for aliases. Route and guide facts must match
+the requested page when the source declares a URL.
+
+`partial` signals a cap or incomplete coverage, including unreadable region
+pages, incomplete geography maps and unavailable subregions. An ambiguous
+run reports `status: "ambiguous"` even when capped. Check `partial` separately.
+The human output also marks incomplete region lists.
 See the [JSON contract](../../docs/integration-contract/cli.md).
 
 Only geography sitemap URLs, region page URLs and names are cached for seven

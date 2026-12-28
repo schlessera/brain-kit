@@ -153,6 +153,17 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
       throw new Error(message);
     }
   };
+  // Only transient or missing pages can leave a usable subset. A refusal
+  // or an exhausted fetch budget must still stop traversal immediately.
+  const optionalPage = async (url: string) => {
+    try {
+      return await get(url);
+    } catch (error) {
+      if (!(error instanceof UnavailablePage)) throw error;
+      partial = true;
+      return null;
+    }
+  };
   const finish = () => {
     counts.results = candidates.length;
     partial ||= counts.fetches >= MAX_FETCHES || counts.results >= MAX_RESULTS;
@@ -161,9 +172,9 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
     return { status, partial, attribution, regions, counts, candidates };
   };
   try {
-    const catalogue = await regionsFor(ctx.root, query.activity.category, get, check);
+    const catalogue = await regionsFor(ctx.root, query.activity, get, check);
     partial = catalogue.partial;
-    if (counts.fetches >= MAX_FETCHES) return finish();
+    if (!catalogue.regions.length || counts.fetches >= MAX_FETCHES) return finish();
     const geocoded = await new GeoClient(ctx.geoConfig?.()).geocode(query.place);
     if (geocoded.source?.requestSent) counts.fetches++;
     if (geocoded.status === "error")
@@ -178,7 +189,6 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
     for (const entry of catalogue.regions) {
       const id = pageId(entry.url);
       if (seenRegions.has(id) || (query.id && id !== query.id)) continue;
-      if (!query.activity.slug.test(new URL(entry.url).pathname.split("/")[2]!)) continue;
       const names = entry.names.map(normalized);
       const matching = places.filter((p) =>
         names.includes(normalized(p.displayName.split(",")[0]!)),
@@ -186,9 +196,14 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
       const direct = names.includes(wanted);
       if (!direct && !matching.length) continue;
       seenRegions.add(id);
-      let candidateBounds = (matching.length ? matching : places).flatMap((p) =>
-        p.bounds ? [p.bounds] : [],
-      );
+      const corresponding = matching.length ? matching : places;
+      let candidateBounds = corresponding.flatMap((p) => (p.bounds ? [p.bounds] : []));
+      // Name-only matching is a fallback for disabled geocoding. A missing
+      // box from an enabled service cannot verify a region or route start.
+      if (candidateBounds.length < corresponding.length) {
+        partial = true;
+        if (!candidateBounds.length) continue;
+      }
       let page: ReturnType<typeof regionPage> | undefined;
       if (candidateBounds.length) {
         page = regionPage(await get(entry.url), query.activity.slug);
@@ -213,18 +228,13 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
     const area = selected ?? regionPage(await get(url), query.activity.slug);
     const seenRoutes = new Set<string>();
     async function collect(page: ReturnType<typeof regionPage>) {
+      if (!page.routes.size && !page.subregions.size) partial = true;
       for (const link of page.routes) {
         const id = pageId(link);
         if (seenRoutes.has(id)) continue;
         seenRoutes.add(id);
-        let html: string;
-        try {
-          html = await get(link);
-        } catch (error) {
-          if (!(error instanceof UnavailablePage)) throw error;
-          partial = true;
-          continue;
-        }
+        const html = await optionalPage(link);
+        if (html === null) continue;
         counts.routes++;
         const route = routeFacts(html, link);
         if (!route) {
@@ -247,9 +257,9 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
         partial = true;
         break;
       }
-      const page = regionPage(await get(sub), query.activity.slug);
+      const html = await optionalPage(sub);
       counts.subregions++;
-      await collect(page);
+      if (html !== null) await collect(regionPage(html, query.activity.slug));
     }
   } catch (error) {
     if (error !== capped) throw error;
@@ -263,8 +273,9 @@ export async function runDiscovery(args: string[], ctx: CommandContext): Promise
     const discovery = await discover(options(args), ctx);
     if (ctx.json) console.log(JSON.stringify({ discovery }));
     else {
+      const warning = discovery.partial && discovery.status !== "partial" ? ", partial" : "";
       console.log(
-        attribution + " — " + discovery.status + " (" + discovery.counts.results + " routes)",
+        `${attribution} — ${discovery.status}${warning} (${discovery.counts.results} routes)`,
       );
       for (const region of discovery.regions) console.log(region.name + " " + region.url);
       for (const route of discovery.candidates) {
