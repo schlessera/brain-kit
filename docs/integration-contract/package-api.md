@@ -3,6 +3,16 @@
 Authoritative component of the [integration contract](../integration-contract.md).
 Its [shared scope and versioning policy](../integration-contract.md) apply to every section below.
 
+## Transcript windows (additive, #6706)
+
+`@schlessera/brain-ui-sdk/protocol` exports `HISTORY_PAGING_CAPABILITY`
+(`"historyPaging"`). `ClientSessionResume` and its schema accept optional
+`pageId`, `limit`, `beforeIndex` and `rangeDigest`. `ServerSessionHistory`
+and its schema accept optional `pageId`, `mode` (`"replace"` or `"prepend"`),
+`hasMore`, `startIndex`, `totalMessages`, `chunkIndex` and `rangeDigest`.
+The SDK advertises support in its client hello. Callers that omit the page
+options keep full history. See the [negotiation and assembly rules](wire.md#optional-transcript-pages-additive-6706).
+
 ## Activity subscriptions
 
 `ClientActivitySubscribe` and its SDK schema accept optional boolean

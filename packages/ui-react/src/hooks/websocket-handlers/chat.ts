@@ -766,6 +766,21 @@ export const chatFrameHandlers = {
         },
       };
     });
+    const page =
+      msg.hasMore && msg.startIndex && msg.totalMessages && msg.rangeDigest
+        ? {
+            startIndex: msg.startIndex,
+            totalMessages: msg.totalMessages,
+            rangeDigest: msg.rangeDigest,
+          }
+        : undefined;
+    if (msg.mode && buffer?.historyPage && context.key !== null) {
+      context.state.applyOlderHistory(context.key, converted, msg.mode === "replace", page);
+      context.state.joinAskAnswers(context.key);
+      if (msg.stateRoom) context.state.setStateRoom(context.key, msg.stateRoom, true);
+      context.state.setContextSize(context.key, msg.contextSize);
+      return;
+    }
     if (msg.append) {
       context.state.appendMessages(context.key, converted);
       context.state.joinAskAnswers(context.key);
@@ -773,7 +788,7 @@ export const chatFrameHandlers = {
       // First (replacing) chunk = fresh authoritative transcript. Cancel any
       // pending reconnect resync so we don't redundantly re-fetch it, and
       // mark this session cold-resumed so idle-status handling doesn't loop.
-      context.state.setMessages(context.key, converted);
+      context.state.setMessages(context.key, converted, page);
       context.state.joinAskAnswers(context.key);
       if (context.key !== null) context.state.setStateRoom(context.key, msg.stateRoom, true);
       if (context.key !== null) context.state.setContextSize(context.key, msg.contextSize);

@@ -503,6 +503,53 @@ invalidates a known older allowance/dismissal until a fresh observation arrives;
 it is metadata, not a boolean capability or a new grant. Older clients ignore
 both optional additions. The protocol revision remains 5.
 
+### Optional transcript pages (additive, #6706)
+
+Both hellos advertise `capabilities.historyPaging: true`. A reader opts in
+per `session_resume` with a fresh `pageId` (an ordinary protocol id) and
+`limit` (a safe integer from 1 through 100). A cold client may offer these
+additive keys immediately after its hello. A host without the capability
+ignores them. A server with no client capability, id or limit sends the
+original full replay. Unsolicited snapshots stay full. Neither peer changes
+the protocol revision.
+
+A negotiated initial read sends `mode: "replace"` and the newest `limit`
+messages if the total is at least 300. Smaller chats come back whole.
+The PWA requests 100. Every frame of a logical page carries the same
+`pageId`, `sessionId`, `mode`, `startIndex` (absolute zero-based first
+message), `totalMessages` (complete bounded row count) and `hasMore`
+(exactly when `startIndex > 0`). Indexes and totals are safe nonnegative
+integers. A nonempty unseen prefix means the frame also carries
+`rangeDigest`, an opaque 64-character lowercase hex cursor for the
+delivered suffix from `startIndex` to `totalMessages` exclusive.
+
+An older read uses a fresh id, the same limit, `beforeIndex` (the previous
+`startIndex`, a positive safe integer) and the previous `rangeDigest`.
+The host checks ownership and publishes fresh history as on any resume.
+It checks the account, session, both bounds and **every bounded row of the
+delivered suffix**. A match returns `mode: "prepend"` from
+`max(0, beforeIndex - limit)` to `beforeIndex` exclusive. A missing proof,
+changed row or count, out-of-range cursor or newly short chat returns
+`mode: "replace"` from zero through the full current log. Both outcomes
+of this older read send history only, without announcing the chat,
+replaying approvals, queues or other cards, or changing turn status.
+
+Transport chunking is independent. `chunkIndex` is the absolute offset of
+this frame's first row. The first chunk starts at `startIndex` and carries
+available `stateRoom` and `contextSize` (including host-computed `ageMs`).
+Subsequent chunks carry `append: true` without observations. The same
+400,000-byte batching and tool bounds apply. A receiver checks the active
+request, socket, account and session, contiguous offsets and exact end
+before applying any page. A changed or interrupted read cannot advance a
+cursor. The PWA retries invalid page assembly once without proof and
+retains a visible retry for failed earlier reads.
+
+`startIndex` and `totalMessages` have the same absolute meaning for other
+replay extensions. A page is distinguished by its mode and id. Its cursor
+cannot justify `sinceIndex` or `headDigest` for an unseen prefix (#6277).
+Reattachment and resync use ordinary full replay. The transcript stored on
+the host, provider input, and voice dialogue reads are independent of paging.
+
 <a id="cut-tool-outputs-in-replayed-history-additive-4652"></a>
 
 ### Cut tool outputs in replayed history (additive, #4652)

@@ -42,10 +42,44 @@ function start() {
       };
     },
     panel: (value: boolean) => ui.getState().setSessionPanelOpen(value),
-    resume: () => {
+    readTranscript: (sessionId: string) => {
+      const current = chat.getState();
+      const session = current.buffers[sessionId];
+      return {
+        count: session?.messages.length,
+        start: session?.historyPage?.startIndex ?? 0,
+        settles: current.historySettles[sessionId] ?? 0,
+        loading: session?.historyPage?.status === "loading",
+      };
+    },
+    contents: (sessionId: string) =>
+      chat
+        .getState()
+        .buffers[sessionId]?.messages.map((m) => [
+          m.content,
+          m.toolCalls.map((t) => [t.id, t.output]),
+        ]),
+    earlier: (sessionId: string) =>
+      root.connection.send({
+        type: "session_resume",
+        sessionId,
+        beforeIndex: chat.getState().buffers[sessionId]?.historyPage?.startIndex,
+        limit: 100,
+      }),
+    restore: (sessionId: string, anchor: string) =>
+      root.localWork!.restore.setState({ scroll: { sessionId, anchor, offset: 60 } }),
+    linkChats: (sessionId: string) =>
+      root.stores.handoff
+        .getState()
+        .addLink(
+          sessionId,
+          { sessionId: "ship-3", title: "Crossing", afterTurns: 10 },
+          { sessionId, title: "Ithaca" },
+        ),
+    resume: (sessionId = "ithaca") => {
       chat.getState().clearMessages();
-      chat.getState().setActiveSession("ithaca");
-      root.connection.send({ type: "session_resume", sessionId: "ithaca" });
+      chat.getState().setActiveSession(sessionId);
+      root.connection.send({ type: "session_resume", sessionId });
     },
     expand: (spanId: string | null) =>
       row.render(

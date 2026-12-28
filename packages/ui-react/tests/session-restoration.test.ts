@@ -170,7 +170,9 @@ describe("a reload that kept the selected session's id", () => {
     expect(
       socket.frames("session_resume"),
       "one request for the selected session's history, not one per greeting",
-    ).toEqual([{ type: "session_resume", sessionId: OGYGIA }]);
+    ).toEqual([
+      { type: "session_resume", sessionId: OGYGIA, limit: 100, pageId: expect.any(String) },
+    ]);
 
     socket.deliver({ type: "session_info", sessionId: OGYGIA, isNew: false });
     socket.deliver({ type: "session_history", sessionId: OGYGIA, messages: HISTORY });
@@ -225,7 +227,9 @@ describe("a reload that kept the selected session's id", () => {
     const next = Socket.instances.at(-1)!;
     expect(next).not.toBe(first);
     next.open();
-    expect(next.frames("session_resume")).toEqual([{ type: "session_resume", sessionId: OGYGIA }]);
+    expect(next.frames("session_resume")).toEqual([
+      { type: "session_resume", sessionId: OGYGIA, limit: 100, pageId: expect.any(String) },
+    ]);
   });
 
   test("a request the host never answered is asked again on the next connection, and on the session's next idle", () => {
@@ -237,7 +241,7 @@ describe("a reload that kept the selected session's id", () => {
     const next = Socket.instances.at(-1)!;
     next.open();
     expect(next.frames("session_resume"), "the swallowed request is asked again").toEqual([
-      { type: "session_resume", sessionId: OGYGIA },
+      { type: "session_resume", sessionId: OGYGIA, limit: 100, pageId: expect.any(String) },
     ]);
     // A status for the session with no history before it: the reply was lost.
     next.deliver({ type: "status", sessionId: OGYGIA, status: "idle" });
@@ -361,7 +365,7 @@ describe("a reload that kept the selected session's id", () => {
     expect(socket.frames("session_resume"), "no automatic loop on the same socket").toHaveLength(1);
     root.stores.chat.getState().clearRestoreFailure(OGYGIA);
     expect(socket.frames("session_resume")).toEqual([
-      { type: "session_resume", sessionId: OGYGIA },
+      { type: "session_resume", sessionId: OGYGIA, limit: 100, pageId: expect.any(String) },
       { type: "session_resume", sessionId: OGYGIA },
     ]);
     socket.deliver({ type: "session_history", sessionId: "aeaea-circe", messages: HISTORY });

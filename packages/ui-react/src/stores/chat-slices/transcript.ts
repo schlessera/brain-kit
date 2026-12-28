@@ -551,6 +551,7 @@ type TranscriptSliceSlice = Pick<
   | "noteHistoryChunk"
   | "historyLoads"
   | "noteHistoryLoaded"
+  | "applyOlderHistory"
   | "setMessages"
   | "appendMessages"
   | "finishHistoryReplay"
@@ -605,7 +606,53 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           : { historyReplaying: { ...state.historyReplaying, [sessionId]: true } },
       ),
 
-    setMessages: (key, messages) =>
+    applyOlderHistory: (key, messages, replace, historyPage) =>
+      mutateBuffer(key, (existing) => {
+        const base = existing.historyPage;
+        if (!base) return {};
+        if (!replace) return { messages: [...messages, ...existing.messages], historyPage };
+        // A stale cursor brought back the authoritative log. Keep the
+        // interactive state and any live rows beyond the old published range.
+        const prefix = messages.slice(0, base.startIndex);
+        const old = {
+          messages: [...prefix, ...existing.messages],
+          isStreaming: existing.isStreaming,
+        };
+        const drawn = keepDrawnMessages(
+          withKnownTurns(messages, existing.messages),
+          old,
+          false,
+          prefix,
+        );
+        // The socket never went away. Reconciliation normally invalidates
+        // a pending card's turn until the host re-announces it. An older
+        // read has no such follow-up and cannot revoke that live binding.
+        const pending = new Map(
+          existing.messages.flatMap((m) =>
+            m.toolCalls
+              .filter((t) => t.status === "pending_approval")
+              .map((t) => [t.id, t] as const),
+          ),
+        );
+        const next = drawn.messages.map((m) =>
+          m.toolCalls.some((t) => t.status === "pending_approval" && pending.has(t.id))
+            ? {
+                ...m,
+                toolCalls: m.toolCalls.map((t) =>
+                  t.status === "pending_approval" ? (pending.get(t.id) ?? t) : t,
+                ),
+              }
+            : m,
+        );
+        const retained = new Set(next.map((m) => m.id));
+        for (const row of existing.messages.slice(base.totalMessages - base.startIndex)) {
+          if (!retained.has(row.id)) next.push(row);
+        }
+        revokeAttachmentUrls(existing.messages, next);
+        return { messages: next, historyPage };
+      }),
+
+    setMessages: (key, messages, historyPage) =>
       set((state) => {
         if (key === null) {
           if (state.draft) revokeAttachmentUrls(state.draft.messages);
@@ -630,7 +677,12 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         }
         const existing = state.buffers[key];
         const base = existing
-          ? { messages: existing.messages, isStreaming: existing.isStreaming }
+          ? {
+              messages: existing.historyPage
+                ? [...messages.slice(0, existing.historyPage.startIndex), ...existing.messages]
+                : existing.messages,
+              isStreaming: existing.isStreaming,
+            }
           : null;
         const drawn = base
           ? keepDrawnMessages(withKnownTurns(messages, base.messages), base)
@@ -664,10 +716,17 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
                 ...emptyChat(),
                 ...networkState,
                 ...drawn,
+                historyPage,
                 replay: { base, received: messages },
                 historyConfirmed: true as const,
               }
-            : { ...emptyChat(), ...networkState, messages, historyConfirmed: true as const },
+            : {
+                ...emptyChat(),
+                ...networkState,
+                messages,
+                historyPage,
+                historyConfirmed: true as const,
+              },
         };
         const restoreFailures = { ...state.restoreFailures };
         delete restoreFailures[key];

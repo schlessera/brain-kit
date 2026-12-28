@@ -875,6 +875,13 @@ export const clientFollowUpMoveSchema = /* @__PURE__ */ lazySchema(() =>
 export const clientSessionResumeSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     type: z.literal("session_resume"),
+    limit: z.number().int().min(1).max(100).optional(),
+    beforeIndex: z.number().int().positive().optional(),
+    pageId: id.optional(),
+    rangeDigest: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
     sessionId: id,
   }),
 ) satisfies z.ZodType<ClientSessionResume>;
@@ -2827,6 +2834,16 @@ export const serverSessionInfoSchema = /* @__PURE__ */ lazySchema(() =>
 export const serverSessionHistorySchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     type: z.literal("session_history"),
+    pageId: id.optional(),
+    mode: z.enum(["replace", "prepend"]).optional(),
+    startIndex: z.number().int().nonnegative().optional(),
+    totalMessages: z.number().int().nonnegative().optional(),
+    chunkIndex: z.number().int().nonnegative().optional(),
+    hasMore: z.boolean().optional(),
+    rangeDigest: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
     messages: z.array(historyMessageSchema),
     append: z.boolean().optional(),
     stateRoom: stateRoomObservationSchema.optional().catch(undefined),

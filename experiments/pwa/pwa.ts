@@ -14,9 +14,12 @@ import { testServerConfig } from "../../packages/ui-server/tests/helpers/test-co
 import { makeFakeBackend, resultFrame } from "../../packages/ui-server/tests/helpers/fake-backend";
 import { seedServingDb } from "../../packages/ui-server/tests/helpers/serving-seed";
 import { createActivityStore } from "../../packages/ui-server/src/activity/store";
+import { fixture } from "./transcript";
+import { measureHistory } from "./measure-history";
 import { browser, mobile } from "./mobile";
 
 const repetitions = Number(process.argv[2] ?? 3);
+const historyRun = process.argv[4] === "pages";
 const baseline = process.argv[3] ?? "2c7aeb1740def61d03c121d33030a74ed988112e";
 const git = (...args: string[]) => {
   const result = Bun.spawnSync(["git", ...args]);
@@ -71,7 +74,7 @@ const assets = join(scratch, "assets");
 mkdirSync(assets);
 const now = () => Math.round(performance.now());
 const bundles = { before: await bundle(true), after: await bundle(false) };
-async function trial(variant: keyof typeof bundles, expand: boolean) {
+async function trial(variant: keyof typeof bundles, expand: boolean, length?: number) {
   const before = variant === "before";
   const dir = mkdtempSync(join(scratch, "trial-")),
     brain = join(dir, "brain");
@@ -80,11 +83,13 @@ async function trial(variant: keyof typeof bundles, expand: boolean) {
     body: `if (args[0] === "index") ${FAKE_INDEX_SOURCE} else console.log(JSON.stringify(args[0] === "module" ? {enabled:[],available:[]} : {}));`,
   });
   await Bun.write(join(assets, "client.js"), bundles[variant]);
-  const transcript: SessionHistoryMessage[] = Array.from({ length: 40 }, (_, i) => ({
-    role: i % 2 ? "assistant" : "user",
-    content: "Log " + i + ". " + "The crew checks the sails before we reach Ithaca. ".repeat(4),
-    toolCalls: [],
-  }));
+  const transcript: SessionHistoryMessage[] = length
+    ? fixture(length)
+    : Array.from({ length: 40 }, (_, i) => ({
+        role: i % 2 ? "assistant" : "user",
+        content: "Log " + i + ". " + "The crew checks the sails before we reach Ithaca. ".repeat(4),
+        toolCalls: [],
+      }));
   const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   const resume = Promise.withResolvers<void>();
   const unseen = Promise.withResolvers<void>();
@@ -234,6 +239,10 @@ async function trial(variant: keyof typeof bundles, expand: boolean) {
     const ready = now() - start;
     await wait("state().drafts===5");
     record("cold", now() - start);
+    if (length) {
+      await measureHistory(page, link, variant, transcript);
+      return;
+    }
     const open = now();
     await page.evaluate("panel(true)");
     await wait("state().sessions===50");
@@ -388,11 +397,15 @@ try {
   ] as const)
     copyFileSync(resolve("packages", pkg, "dist/styles.css"), join(assets, file + ".css"));
   for (let i = 0; i < repetitions; i++)
-    for (const expand of [false, true])
+    for (const scenario of historyRun ? [40, 300, 1000] : [false, true])
       for (const variant of (i % 2 ? ["after", "before"] : ["before", "after"]) as Array<
         keyof typeof bundles
       >)
-        await trial(variant, expand);
+        await trial(
+          variant,
+          scenario === true,
+          typeof scenario === "number" ? scenario : undefined,
+        );
 } finally {
   await chromium.close();
   rmSync(scratch, { recursive: true, force: true });

@@ -2727,3 +2727,253 @@ describe("an approval answered across a reconnect", () => {
     });
   }
 });
+
+function pagedSession(supported = true) {
+  globalThis.WebSocket = Socket as unknown as typeof WebSocket;
+  const root = createBrainUiRoot({
+    storage: null,
+    config: { backendUrl: "https://ithaca-harbour.example" },
+  });
+  roots.push(root);
+  root.connection.connect();
+  const socket = Socket.instances.at(-1)!;
+  socket.open();
+  socket.deliver({ ...ECHO_HOST_HELLO, capabilities: { historyPaging: supported } });
+  root.stores.chat.getState().setActiveSession("s1");
+  return { root, socket };
+}
+const resumeFrame = (s: Socket) =>
+  s.sent.map((raw) => JSON.parse(raw)).findLast((m) => m.type === "session_resume");
+const voyage = Array.from({ length: 300 }, (_, i) => ({
+  role: i % 2 ? "assistant" : "user",
+  content: `Ithaca ${i}`,
+  toolCalls: [],
+}));
+function openTail() {
+  const { root, socket } = pagedSession();
+  const request = resumeFrame(socket);
+  expect(request.limit).toBe(100);
+  expect(request.pageId).toBeString();
+  const page = {
+    type: "session_history",
+    sessionId: "s1",
+    pageId: request.pageId,
+    mode: "replace",
+    totalMessages: 300,
+    startIndex: 200,
+    chunkIndex: 200,
+    hasMore: true,
+    rangeDigest: "a".repeat(64),
+    messages: voyage.slice(200),
+  };
+  socket.deliver(page);
+  socket.deliver({ type: "status", sessionId: "s1", status: "idle" });
+  expect(buffer(root).messages).toHaveLength(100);
+  const earlier = () =>
+    root.connection.send({ type: "session_resume", sessionId: "s1", beforeIndex: 200, limit: 100 });
+  return { root, socket, earlier, page };
+}
+
+test("unnegotiated history stays a legacy full replay", () => {
+  const { root, socket } = pagedSession(false);
+  expect(resumeFrame(socket)).toEqual({ type: "session_resume", sessionId: "s1" });
+  socket.deliver({ type: "session_history", sessionId: "s1", messages: voyage });
+  expect(buffer(root).messages).toHaveLength(300);
+});
+
+test("older chunks publish exactly once, preserving live replies and pending approvals", () => {
+  const { root, socket, page, earlier } = openTail();
+  const chat = root.stores.chat.getState();
+  chat.startAssistantMessage("s1");
+  chat.appendText("s1", SIRENS);
+  socket.deliver({
+    type: "tool_approval_request",
+    sessionId: "s1",
+    turnId: "sail",
+    toolUseId: "rope",
+    toolName: "Bash",
+    input: { command: "sail" },
+    kind: "command",
+  });
+  expect(earlier()).toBe(true);
+  const request = resumeFrame(socket);
+  expect(request).toMatchObject({ beforeIndex: 200, rangeDigest: page.rangeDigest });
+  expect(request.pageId).not.toBe(page.pageId);
+  const part = {
+    ...page,
+    pageId: request.pageId,
+    mode: "prepend",
+    rangeDigest: "b".repeat(64),
+    startIndex: 100,
+    chunkIndex: 100,
+    messages: voyage.slice(100, 150),
+  };
+  socket.deliver(part);
+  expect(buffer(root).messages).toHaveLength(101);
+  chat.appendText("s1", " Ithaca");
+  const live = buffer(root).messages.at(-1)!;
+  expect(live.toolCalls[0]?.status).toBe("pending_approval");
+  const end = { ...part, append: true, chunkIndex: 150, messages: voyage.slice(150, 200) };
+  socket.deliver(end);
+  socket.deliver(end);
+  socket.deliver(page);
+  expect(
+    buffer(root)
+      .messages.slice(0, -1)
+      .map((m) => m.content),
+  ).toEqual(voyage.slice(100).map((m) => m.content));
+  expect(buffer(root).messages.at(-1)).toBe(live);
+  expect(buffer(root).isStreaming).toBe(true);
+  expect(root.stores.chat.getState().historySettles.s1).toBe(1);
+});
+
+test("an interrupted page and a retired socket cannot prove a prefix on mid-turn reconnect", () => {
+  const { root, socket, page, earlier } = openTail();
+  const chat = root.stores.chat.getState();
+  chat.startAssistantMessage("s1");
+  chat.appendText("s1", SIRENS);
+  const old = buffer(root).messages.at(-1)!;
+  expect(earlier()).toBe(true);
+  const part = {
+    ...page,
+    pageId: resumeFrame(socket).pageId,
+    mode: "prepend",
+    startIndex: 100,
+    chunkIndex: 100,
+    messages: voyage.slice(100, 150),
+  };
+  socket.deliver(part);
+  const next = reconnect(root, socket, true);
+  expect(resumeFrame(next)).toEqual({ type: "session_resume", sessionId: "s1" });
+  socket.deliver({ ...part, append: true, chunkIndex: 150, messages: voyage.slice(150, 200) });
+  expect(buffer(root).messages).toHaveLength(101);
+  const full = { type: "session_history", sessionId: "s1", messages: voyage.slice(0, 125) };
+  next.deliver(full);
+  next.deliver({ ...full, append: true, messages: voyage.slice(125) });
+  next.deliver({ type: "status", sessionId: "s1", status: "thinking" });
+  expect(buffer(root).messages).toHaveLength(301);
+  expect(buffer(root).messages.at(-1)).toMatchObject({ id: old.id, content: SIRENS });
+  expect(buffer(root).historyPage).toBeUndefined();
+  expect(buffer(root).isStreaming).toBe(true);
+});
+
+test("a gap requests one bound replacement and rejects obsolete chunks, stale edits and duplicates", () => {
+  const { root, socket, page, earlier } = openTail();
+  expect(earlier()).toBe(true);
+  expect(earlier()).toBe(false);
+  const request = resumeFrame(socket);
+  const part = {
+    ...page,
+    pageId: request.pageId,
+    mode: "prepend",
+    startIndex: 100,
+    chunkIndex: 100,
+    messages: voyage.slice(100, 150),
+  };
+  socket.deliver(part);
+  socket.deliver({ ...part, append: true, chunkIndex: 151, messages: voyage.slice(151, 200) });
+  const replacement = resumeFrame(socket);
+  expect(replacement.pageId).not.toBe(request.pageId);
+  expect(replacement.beforeIndex).toBe(200);
+  expect(replacement.rangeDigest).toBeUndefined();
+  socket.deliver({ ...part, append: true, chunkIndex: 150, messages: voyage.slice(150, 200) });
+  expect(buffer(root).messages).toHaveLength(100);
+  const changed = voyage.with(216, { ...voyage[216]!, content: "Sail to Ithaca" });
+  const reset = {
+    ...page,
+    pageId: replacement.pageId,
+    startIndex: 0,
+    chunkIndex: 0,
+    hasMore: false,
+    messages: changed,
+  };
+  socket.deliver(reset);
+  socket.deliver(reset);
+  expect(buffer(root).messages.map((m) => m.content)).toEqual(changed.map((m) => m.content));
+  expect(buffer(root).historyPage).toBeUndefined();
+  expect(root.stores.chat.getState().historySettles.s1).toBe(1);
+});
+
+test("changing sessions or dropping an account invalidates an older request", async () => {
+  const { root, socket, page, earlier } = openTail();
+  earlier();
+  const part = {
+    ...page,
+    pageId: resumeFrame(socket).pageId,
+    mode: "prepend",
+    startIndex: 100,
+    chunkIndex: 100,
+    messages: voyage.slice(100, 200),
+  };
+  root.stores.chat.getState().setActiveSession("s2");
+  socket.deliver(part);
+  expect(buffer(root).messages).toHaveLength(100);
+  root.stores.chat.getState().setActiveSession("s1");
+  expect(earlier()).toBe(true);
+  const later = { ...part, pageId: resumeFrame(socket).pageId };
+  await root.authLock.expire();
+  root.authLock.dropContext();
+  socket.deliver(later);
+  root.connection.handleServerMessage(JSON.parse(JSON.stringify(later)));
+  expect(root.stores.chat.getState().buffers.s1).toBeUndefined();
+});
+
+test("a stale range replacement during a turn preserves the pending card's live binding", () => {
+  const { root, socket, page, earlier } = openTail();
+  const chat = root.stores.chat.getState();
+  chat.startAssistantMessage("s1");
+  chat.appendText("s1", SIRENS);
+  socket.deliver({
+    type: "tool_approval_request",
+    sessionId: "s1",
+    turnId: "sail",
+    toolUseId: "rope",
+    toolName: "Bash",
+    input: { command: "sail" },
+    kind: "command",
+  });
+  const live = buffer(root).messages.at(-1)!;
+  expect(live.toolCalls[0]?.status).toBe("pending_approval");
+  earlier();
+  const changed = voyage.with(216, { ...voyage[216]!, content: "Sail to Ithaca" });
+  changed.push({ role: "assistant", content: SIRENS, toolCalls: [] });
+  socket.deliver({
+    ...page,
+    pageId: resumeFrame(socket).pageId,
+    totalMessages: changed.length,
+    startIndex: 0,
+    chunkIndex: 0,
+    hasMore: false,
+    messages: changed,
+  });
+  expect(buffer(root).messages).toHaveLength(301);
+  expect(buffer(root).messages[216]?.content).toBe("Sail to Ithaca");
+  expect(buffer(root).messages.at(-1)?.toolCalls).toEqual(live.toolCalls);
+  expect(buffer(root).isStreaming).toBe(true);
+});
+
+test("a failed older read can be retried without accepting the first response", () => {
+  const { root, socket, page, earlier } = openTail();
+  earlier();
+  const stale = resumeFrame(socket);
+  socket.deliver({
+    type: "error",
+    code: "SESSION_LOAD_ERROR",
+    sessionId: "s1",
+    message: "Try again",
+  });
+  expect(buffer(root).historyPage?.status).toBe("failed");
+  expect(earlier()).toBe(true);
+  const part = {
+    ...page,
+    pageId: stale.pageId,
+    mode: "prepend",
+    startIndex: 100,
+    chunkIndex: 100,
+    messages: voyage.slice(100, 200),
+  };
+  socket.deliver(part);
+  expect(buffer(root).messages).toHaveLength(100);
+  socket.deliver({ ...part, pageId: resumeFrame(socket).pageId });
+  expect(buffer(root).messages).toHaveLength(200);
+});

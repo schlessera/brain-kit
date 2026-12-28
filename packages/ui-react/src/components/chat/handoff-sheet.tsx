@@ -374,7 +374,8 @@ function HandoffReview({
   const historySettled = useChatStore((s) => s.historySettles[sourceSessionId] ?? 0);
   const replaying = useChatStore((s) => s.historyReplaying[sourceSessionId] === true);
   const [settlesAtOpen] = useState(() => initialSettlesProp ?? historySettled);
-  const ready = !replaying && (!awaitHistory || historySettled > settlesAtOpen);
+  const ready =
+    !source?.historyPage && !replaying && (!awaitHistory || historySettled > settlesAtOpen);
   const lateAfterTyping = useRef(false);
   // Read at the moment a late replay lands, without restarting the history wait on every keystroke.
   const typed = useRef(false);

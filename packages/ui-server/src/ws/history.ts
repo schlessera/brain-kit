@@ -1,10 +1,53 @@
+import { createHash } from "node:crypto";
 import type {
+  ClientSessionResume,
   ContextSizeObservation,
   SessionHistoryMessage,
   StateRoomObservation,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { type WSContext, sendTo } from "./clients.js";
 import { HISTORY_CHUNK_BYTES, jsonBytes, shrinkForReplication } from "./shrink.js";
+
+// A cursor only attests the exact bounded suffix already sent to this
+// account. A fresh publication may have changed any row within that range.
+function historyPage(
+  messages: SessionHistoryMessage[],
+  sessionId: string,
+  owner: string | null,
+  request: ClientSessionResume,
+) {
+  const { limit, pageId, beforeIndex, rangeDigest } = request;
+  if (!limit || !pageId) return;
+  const totalMessages = messages.length;
+  const bounded = (index: number) => shrinkForReplication(messages[index]!, HISTORY_CHUNK_BYTES);
+  function proof(start: number) {
+    const hash = createHash("sha256").update(
+      JSON.stringify([owner, sessionId, start, totalMessages]),
+    );
+    for (let i = start; i < totalMessages; i++) hash.update(JSON.stringify(bounded(i)));
+    return hash.digest("hex");
+  }
+  const prepend =
+    totalMessages >= 300 &&
+    beforeIndex !== undefined &&
+    beforeIndex < totalMessages &&
+    rangeDigest !== undefined &&
+    rangeDigest === proof(beforeIndex);
+  const end = prepend ? beforeIndex : totalMessages;
+  const startIndex =
+    totalMessages >= 300 && (prepend || beforeIndex === undefined) ? Math.max(0, end - limit) : 0;
+  return {
+    end,
+    fields: {
+      pageId,
+      mode: prepend ? ("prepend" as const) : ("replace" as const),
+      startIndex,
+      totalMessages,
+      hasMore: startIndex > 0,
+      ...(startIndex ? { rangeDigest: proof(startIndex) } : {}),
+    },
+  };
+}
 
 /**
  * Send a structured history to one socket as one or more `session_history`
@@ -28,21 +71,14 @@ export function sendSessionHistory(
   messages: SessionHistoryMessage[],
   stateRoom?: StateRoomObservation,
   contextSize?: ContextSizeObservation,
+  request?: ClientSessionResume,
+  owner: string | null = null,
 ): void {
   // Its age on the host's clock as it is sent, so a client can place it on its own (#5695).
   if (contextSize)
     contextSize = { ...contextSize, ageMs: Math.max(0, Date.now() - contextSize.observedAt) };
-  if (messages.length === 0) {
-    sendTo(ws, {
-      type: "session_history",
-      sessionId,
-      messages: [],
-      ...(stateRoom ? { stateRoom } : {}),
-      ...(contextSize ? { contextSize } : {}),
-    });
-    return;
-  }
-
+  const page = request && historyPage(messages, sessionId, owner, request);
+  let chunkIndex = page?.fields.startIndex ?? 0;
   let batch: SessionHistoryMessage[] = [];
   let batchBytes = 0;
   let isFirst = true;
@@ -51,16 +87,19 @@ export function sendSessionHistory(
       type: "session_history",
       sessionId,
       messages: batch,
+      ...(page ? { ...page.fields, chunkIndex } : {}),
       ...(isFirst && stateRoom ? { stateRoom } : {}),
       ...(isFirst && contextSize ? { contextSize } : {}),
       ...(isFirst ? {} : { append: true }),
     });
+    chunkIndex += batch.length;
     isFirst = false;
     batch = [];
     batchBytes = 0;
   };
 
-  for (const original of messages) {
+  for (let i = chunkIndex; i < (page?.end ?? messages.length); i++) {
+    const original = messages[i]!;
     // Reserve the frame wrapper separately: bounding a message to the entire
     // frame cap caused sendTo to shrink its parent history array a second time.
     const message = shrinkForReplication(original, HISTORY_CHUNK_BYTES);

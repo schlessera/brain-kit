@@ -98,7 +98,7 @@ for (const width of [390, 1280]) {
   test(`${width}: restoring, not welcome, until the history arrives; sending waits, the draft stays`, async (ctx) => {
     const s = await scene(ctx, width);
     expect(resumes(s), "the selected session's history is asked for").toEqual([
-      { type: "session_resume", sessionId: OGYGIA },
+      { type: "session_resume", sessionId: OGYGIA, limit: 100, pageId: expect.any(String) },
     ]);
     await expect
       .poll(() => s.host.querySelector('[data-restoration="restoring"]')?.textContent ?? "")

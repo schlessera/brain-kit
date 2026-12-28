@@ -1,0 +1,232 @@
+import {
+  HISTORY_PAGING_CAPABILITY,
+  type ClientSessionResume,
+  type ServerMessage,
+  type ServerSessionHistory,
+} from "@schlessera/brain-ui-sdk/protocol";
+import type { BrainUiClient } from "@schlessera/brain-ui-sdk/client";
+import type { BrainUiServices } from "../root.js";
+import type { SessionChat } from "../stores/chat-state.js";
+import { RESTORE_DEADLINE_MS } from "./restoration.js";
+
+type Range = NonNullable<SessionChat["historyPage"]>;
+interface Read {
+  sessionId: string;
+  pageId: string;
+  base?: Range;
+  first?: ServerSessionHistory;
+  timer: ReturnType<typeof setTimeout>;
+  fallback: boolean;
+}
+
+// One selected chat on one socket. Keep unfinished pages out of the store,
+// including out of restoration, pending cards and turn reconciliation.
+export function createHistoryPages(root: BrainUiServices, socket: () => BrainUiClient | null) {
+  const { chat } = root.stores;
+  let active: Read | undefined;
+  let legacy: ServerSessionHistory | undefined;
+
+  function mark(sessionId: string, base: Range, status: Range["status"]) {
+    const { buffers } = chat.getState();
+    const buffer = buffers[sessionId];
+    if (buffer?.historyPage !== base) return;
+    const historyPage = { ...base, status };
+    chat.setState({ buffers: { ...buffers, [sessionId]: { ...buffer, historyPage } } });
+    return historyPage;
+  }
+
+  function cancel(failed = false) {
+    const read = active;
+    if (!read) return;
+    active = undefined;
+    clearTimeout(read.timer);
+    if (read.base) mark(read.sessionId, read.base, failed ? "failed" : undefined);
+  }
+
+  const unsubscribe = chat.subscribe((state) => {
+    if (
+      active &&
+      (state.activeSessionId !== active.sessionId ||
+        !state.buffers[active.sessionId] ||
+        state.restoreFailures[active.sessionId] ||
+        state.buffers[active.sessionId]?.historyPage !== active.base)
+    )
+      cancel();
+  });
+
+  function resume(message: ClientSessionResume, fallback = false): boolean {
+    const client = socket();
+    if (!client || root.authLock.state.getState().phase !== "active") return false;
+    const { sessionId, beforeIndex } = message;
+    const state = chat.getState();
+    const buffer = state.buffers[sessionId];
+    const supported = client.capabilities[HISTORY_PAGING_CAPABILITY] === true;
+    const earlier = beforeIndex !== undefined;
+    if (
+      earlier &&
+      (!supported ||
+        state.activeSessionId !== sessionId ||
+        !buffer?.historyPage ||
+        beforeIndex !== buffer.historyPage.startIndex ||
+        buffer.historyPage.status === "loading")
+    )
+      return false;
+    if (active?.sessionId === sessionId) cancel();
+    // A cold selection can leave immediately after client_hello. Older
+    // servers ignore additive keys. Never offer an index on reattachment.
+    if (
+      !earlier &&
+      (state.activeSessionId !== sessionId ||
+        !buffer ||
+        buffer.historyConfirmed ||
+        buffer.messages.length ||
+        buffer.isStreaming ||
+        (!supported && client.hello !== "pending"))
+    ) {
+      return client.send({ type: "session_resume", sessionId });
+    }
+    const pageId = crypto.randomUUID();
+    const base = earlier ? mark(sessionId, buffer!.historyPage!, "loading") : undefined;
+    active = {
+      sessionId,
+      pageId,
+      base,
+      fallback,
+      timer: setTimeout(() => cancel(true), RESTORE_DEADLINE_MS),
+    };
+    const sent = client.send({
+      type: "session_resume",
+      sessionId,
+      pageId,
+      limit: 100,
+      ...(base
+        ? { beforeIndex: base.startIndex, ...(!fallback ? { rangeDigest: base.rangeDigest } : {}) }
+        : {}),
+    });
+    if (!sent) cancel(true);
+    return sent;
+  }
+
+  function invalid(read: Read) {
+    cancel(true);
+    if (read.fallback) return;
+    // A missing proof requests an authoritative replacement without
+    // re-announcing approvals. A failed opening has no base to preserve.
+    if (read.base)
+      resume(
+        { type: "session_resume", sessionId: read.sessionId, beforeIndex: read.base.startIndex },
+        true,
+      );
+    else socket()?.send({ type: "session_resume", sessionId: read.sessionId });
+  }
+
+  function page(msg: ServerSessionHistory, deliver: (message: ServerMessage) => void) {
+    const read = active;
+    if (
+      !read ||
+      read.sessionId !== msg.sessionId ||
+      read.pageId !== msg.pageId ||
+      !socket()?.capabilities[HISTORY_PAGING_CAPABILITY]
+    )
+      return;
+    const { mode, startIndex, totalMessages, hasMore, rangeDigest } = msg;
+    const { base, first } = read;
+    const prepend = mode === "prepend";
+    const end = prepend ? base?.startIndex : totalMessages;
+    if (
+      end === undefined ||
+      totalMessages === undefined ||
+      startIndex === undefined ||
+      (mode !== "replace" && !prepend) ||
+      (prepend && (!base || read.fallback || totalMessages !== base.totalMessages)) ||
+      startIndex !==
+        (prepend
+          ? Math.max(0, end - 100)
+          : !base && totalMessages >= 300
+            ? totalMessages - 100
+            : 0) ||
+      hasMore !== Boolean(startIndex) ||
+      (hasMore && !rangeDigest) ||
+      !!msg.append !== !!first ||
+      msg.chunkIndex !== startIndex + (first?.messages.length ?? 0) ||
+      msg.chunkIndex + msg.messages.length > end ||
+      (!msg.messages.length && end !== 0) ||
+      (first &&
+        (first.mode !== mode ||
+          first.startIndex !== startIndex ||
+          first.totalMessages !== totalMessages ||
+          first.rangeDigest !== rangeDigest))
+    ) {
+      invalid(read);
+      return;
+    }
+    if (first) first.messages.push(...msg.messages);
+    else read.first = { ...msg, messages: [...msg.messages] };
+    if (msg.chunkIndex + msg.messages.length !== end) return;
+    active = undefined;
+    clearTimeout(read.timer);
+    deliver(read.first!);
+  }
+
+  function receive(msg: ServerMessage, deliver: (message: ServerMessage) => void) {
+    if (root.authLock.state.getState().phase !== "active") return;
+    // The host publishes all byte chunks synchronously, then cards/status.
+    // Reconcile a legacy full replay against a partial tail only after its
+    // missing prefix is available, so indices line up even across chunks.
+    if (legacy) {
+      if (
+        msg.type === "session_history" &&
+        msg.append &&
+        !msg.pageId &&
+        msg.sessionId === legacy.sessionId
+      ) {
+        legacy.messages.push(...msg.messages);
+        return;
+      }
+      const complete = legacy;
+      legacy = undefined;
+      deliver(complete);
+    }
+    if (msg.type === "session_history") {
+      if (
+        msg.pageId ||
+        msg.mode ||
+        msg.chunkIndex !== undefined ||
+        msg.hasMore !== undefined ||
+        msg.rangeDigest
+      )
+        return page(msg, deliver);
+      if (msg.append && msg.sessionId && chat.getState().buffers[msg.sessionId]?.historyPage)
+        return;
+      if (!msg.append && msg.sessionId) {
+        if (active?.sessionId === msg.sessionId) cancel();
+        if (chat.getState().buffers[msg.sessionId]?.historyPage) {
+          legacy = { ...msg, messages: [...msg.messages] };
+          return;
+        }
+      }
+    }
+    if (
+      msg.type === "error" &&
+      active &&
+      msg.sessionId === active.sessionId &&
+      (msg.code === "SESSION_LOAD_ERROR" || msg.code === "SESSION_NOT_FOUND")
+    )
+      cancel(true);
+    deliver(msg);
+  }
+
+  function clear() {
+    legacy = undefined;
+    cancel();
+  }
+  return {
+    resume,
+    receive,
+    clear,
+    dispose() {
+      unsubscribe();
+      clear();
+    },
+  };
+}

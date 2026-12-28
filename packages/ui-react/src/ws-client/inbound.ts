@@ -15,6 +15,7 @@ import type { SessionChat } from "../stores/chat-store.js";
 import { dispatchServerMessage } from "../hooks/websocket-handlers/index.js";
 import { runStateForFrame } from "../hooks/websocket-handlers/chat.js";
 import type { DispatchContext } from "../hooks/websocket-handlers/types.js";
+import type { createHistoryPages } from "./history-pages.js";
 import type { DeltaBuffer } from "./delta-buffer.js";
 import type { ReconnectHealing } from "./reconnect.js";
 import type { RestorationDriver } from "./restoration.js";
@@ -33,6 +34,7 @@ interface InboundDeps {
   disposed: () => boolean;
   conversation: InboundConversation;
   deltas: DeltaBuffer;
+  pages?: Pick<ReturnType<typeof createHistoryPages>, "receive">;
   healing: ReconnectHealing;
   restoration: Pick<RestorationDriver, "restoreIfNeeded">;
   retries: Pick<TurnRetries, "receipt">;
@@ -295,6 +297,11 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
   }
 
   function handleServerMessage(msg: ServerMessage): void {
+    if (deps.pages) deps.pages.receive(msg, dispatch);
+    else dispatch(msg);
+  }
+
+  function dispatch(msg: ServerMessage): void {
     if (deps.disposed() || root.authLock.state.getState().phase !== "active") return;
     // The SDK client consumes `pong` for liveness and never hands one on, so
     // the map has no entry for it (#3389). Neither does a frame fed in here.

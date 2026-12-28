@@ -268,6 +268,7 @@ export "." (./src/index.ts)
   HANDOFF_RETRY_CAPABILITY
   HANDOFF_RETRY_NOT_FIRST
   HANDOFF_UNANSWERED_NOTE
+  HISTORY_PAGING_CAPABILITY
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -1263,6 +1264,7 @@ export "./client" (./src/client/index.ts)
   HANDOFF_RETRY_CAPABILITY
   HANDOFF_RETRY_NOT_FIRST
   HANDOFF_UNANSWERED_NOTE
+  HISTORY_PAGING_CAPABILITY
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -2411,6 +2413,7 @@ export "./protocol" (./src/protocol.ts)
   HANDOFF_RETRY_CAPABILITY
   HANDOFF_RETRY_NOT_FIRST
   HANDOFF_UNANSWERED_NOTE
+  HISTORY_PAGING_CAPABILITY
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -3741,6 +3744,7 @@ export "./server" (./src/server/index.ts)
   HANDOFF_RETRY_CAPABILITY
   HANDOFF_RETRY_NOT_FIRST
   HANDOFF_UNANSWERED_NOTE
+  HISTORY_PAGING_CAPABILITY
   HOST_STOP_CAUSES
   HOST_STOP_OUTCOME_DETAIL_PREFIX
   HOST_TIMEOUT_OUTCOME_DETAIL
@@ -9836,6 +9840,10 @@ signatures (every public export and the types it is made of)
     }
   ClientSessionResume (packages/ui-sdk/src/protocol.ts)
     export interface ClientSessionResume {
+        limit?: number;
+        pageId?: string;
+        beforeIndex?: number;
+        rangeDigest?: string;
         type: "session_resume";
         sessionId: string;
     }
@@ -17070,6 +17078,8 @@ signatures (every public export and the types it is made of)
     const HANDOFF_RETRY_NOT_FIRST: "This message wasn't the chat's first. Review the handoff to retry it on another profile.";
   HANDOFF_UNANSWERED_NOTE (packages/ui-sdk/src/protocol.ts)
     const HANDOFF_UNANSWERED_NOTE: "An earlier question in the original chat is still unanswered. It was not carried over; ask it again here if it still matters.";
+  HISTORY_PAGING_CAPABILITY (packages/ui-sdk/src/protocol.ts)
+    const HISTORY_PAGING_CAPABILITY: "historyPaging";
   HOST_STOP_CAUSES (packages/ui-sdk/src/protocol.ts)
     const HOST_STOP_CAUSES: readonly ["safety_recording", "change_journal", "approval_record", "inbox_share", "egress_record", "photo_set"];
   HOST_STOP_OUTCOME_DETAIL_PREFIX (packages/ui-sdk/src/protocol.ts)
@@ -21215,6 +21225,13 @@ signatures (every public export and the types it is made of)
     }
   ServerSessionHistory (packages/ui-sdk/src/protocol.ts)
     export interface ServerSessionHistory extends SessionScoped {
+        pageId?: string;
+        mode?: "replace" | "prepend";
+        startIndex?: number;
+        totalMessages?: number;
+        hasMore?: boolean;
+        chunkIndex?: number;
+        rangeDigest?: string;
         type: "session_history";
         messages: SessionHistoryMessage[];
         stateRoom?: StateRoomObservation;

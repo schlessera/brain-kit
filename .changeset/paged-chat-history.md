@@ -1,0 +1,7 @@
+---
+"@schlessera/brain-ui-server": minor
+"@schlessera/brain-ui-sdk": minor
+"@schlessera/brain-ui-react": minor
+---
+
+Open chats with at least 300 messages on their newest 100. Earlier messages load on demand, with full replay on older hosts and on reconnect.

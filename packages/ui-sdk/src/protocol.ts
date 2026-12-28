@@ -1398,7 +1398,16 @@ export interface ClientFollowUpMove {
   to: FollowUpPosition;
 }
 
+/** Optional transcript windows, independent of byte chunking (#6706). */
+export const HISTORY_PAGING_CAPABILITY = "historyPaging";
+
 export interface ClientSessionResume {
+  /** Opt in with a unique pageId and a size from 1 to 100. */
+  limit?: number;
+  pageId?: string;
+  /** Exclusive absolute end of an older page and the host's proof for the loaded suffix. */
+  beforeIndex?: number;
+  rangeDigest?: string;
   type: "session_resume";
   sessionId: string;
 }
@@ -1613,6 +1622,16 @@ export interface ServerHello {
 }
 
 export interface ServerSessionHistory extends SessionScoped {
+  /** Present on every frame of a negotiated page. Offsets count messages from zero. */
+  pageId?: string;
+  mode?: "replace" | "prepend";
+  startIndex?: number;
+  totalMessages?: number;
+  hasMore?: boolean;
+  /** Absolute offset of this transport chunk within the complete transcript. */
+  chunkIndex?: number;
+  /** Opaque proof for [startIndex, totalMessages), never proof of a prefix. */
+  rangeDigest?: string;
   type: "session_history";
   messages: SessionHistoryMessage[];
   /** Latest retained admission observation; replay is historical, not a new measurement. */
