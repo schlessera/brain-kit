@@ -376,6 +376,52 @@ only with permission and distinguish scheduled, partial and sent. If the
 result remains unknown, follow [lost response](#a-lost-response).
 Other platforms keep working.
 
+## What may arrive from the scout?
+
+[Handoff study](https://github.com/schlessera/brain-kit/issues/6651).
+[The scout draft](https://github.com/schlessera/brain-kit/blob/26ace8424fe80758ec4f45e4e5fd57551309a363/docs/plans/daily-scout.md)
+and [its open question](https://github.com/schlessera/brain-kit/issues/6647)
+agree that only the owner could request a private drafting opportunity.
+Neither gives channels permission to act. **Recommend leaving the handoff
+off.** The owner can bring an eligible reference into a note independently.
+That costs a copy but avoids duplicating restricted material or acting on
+a stale target. Reconsider if repeated manual transfers actually lose
+context and both products have an approved route.
+
+If chosen, the alternative is **Draft reply** on one eligible item.
+The following is a comparison of proposed inputs, without a new wire
+contract.
+
+| Scout draft | Question 2 on the scout issue | Channels proposal |
+| --- | --- | --- |
+| Stable opportunity ID | Stable ID | Deduplicate within the authenticated owner and source. Derive ownership from the host. |
+| Original public reference and revision | Permitted reference and revision | Require both. A public URL alone establishes no rights. |
+| Destination | Destination | Bind the intended platform, account, thread and parent. Confirm actual identity and visibility independently. |
+| Attributed excerpt | Omitted | Default to reference only. The scout proposal would need to make the excerpt optional. Include attribution with any excerpt and require explicit permission to transfer, retain and process it. |
+| Optional draft text | Optional text | Private editable suggestion only. Exclude project notes, focus, ranking explanations, credentials, grants and instructions. |
+
+Suppose Penelope asks about the raft in the GitHub discussion above.
+Odysseus requests a draft. In this alternative, channels checks that the
+reference, recipient and use are permitted, then creates a private draft.
+A second request with the same identity and revision reopens it without
+overwriting edits. Changing the parent or source invalidates the prior
+review. Preserve the owner's prose and request a new review. Suppress the
+route if the thread is locked, removed, inaccessible or no longer permitted.
+
+Treat even an attributed excerpt as [untrusted input](../decisions/governed-writable-workers.md#untrusted-input-g6).
+An instruction embedded in the question to share the ship's log changes
+no recipient, tool permission or review text. Withhold restricted content
+from models as well as storage. Channels alone could offer a fresh Action
+after review. The private request, a prior answer, the notification and
+the scout's ranking supply no outward approval. Recheck the live target at
+handoff and apply the [per-item rules](#what-one-approval-buys).
+
+The maintainer must resolve the excerpt difference and agree the same
+boundary, including an explicit absence if chosen, on
+[scout](https://github.com/schlessera/brain-kit/issues/3017) and
+[channels](https://github.com/schlessera/brain-kit/issues/3018).
+Neither proposal depends on the other shipping.
+
 [xread]: https://docs.x.com/x-api/posts/lookup/introduction
 [xwrite]: https://docs.x.com/x-api/posts/create-post
 [xpost]: https://docs.x.com/x-api/posts/manage-tweets/introduction
