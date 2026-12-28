@@ -9,6 +9,8 @@ import { registerSmokeComposerDom, unregisterSmokeComposerDom } from "./smoke-co
 registerSmokeComposerDom();
 
 import {
+  fixtureRoot,
+  renderHook,
   installSmokeHarness,
   PageSocket,
   changeControlledInput,
@@ -23,6 +25,8 @@ import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import { activeChat } from "../../src/stores/chat-store.js";
 import { Composer } from "../../src/components/chat/composer.js";
+import { useSessionListProps } from "../../src/components/chat/use-session-list-props.js";
+import { applyUnavailable, emptyEvidence } from "../../src/lib/trackers.js";
 import { SessionList } from "../../src/components/chat/session-list.js";
 import { WelcomeState } from "../../src/components/chat/welcome-state.js";
 import { ComposerView } from "../../src/components/chat/composer-view.js";
@@ -220,6 +224,48 @@ describe("activity views", () => {
 /* ── S7 (chat): the session list and the welcome state render from props ── */
 
 describe("chat views", () => {
+  test("Working rows name each unavailable tracker with the host's reason", () => {
+    const { trackers, sessions } = fixtureRoot.stores;
+    sessions.setState({ refresh: async () => {} });
+    const cases = [
+      ["session_not_found", "session not found"],
+      ["host_too_old", "host too old"],
+      ["host_unreachable", "host unreachable"],
+    ] as const;
+    for (const [reason, detail] of cases) {
+      const sessionId = "ithaca";
+      trackers.setState({
+        records: {
+          [sessionId]: {
+            sessionId,
+            requestId: null,
+            turnId: null,
+            revision: null,
+            leftAt: 0,
+            seen: null,
+          },
+        },
+        evidence: { [sessionId]: applyUnavailable(emptyEvidence(), reason) },
+        recoverySupported: true,
+      });
+      const { result, unmount } = renderHook(() =>
+        useSessionListProps({
+          visible: true,
+          onResume() {},
+          onOpenTracker() {},
+        }),
+      );
+      expect(result.current.working).toMatchObject([
+        {
+          id: sessionId,
+          word: "can't check",
+          name: `Untitled, can't check, ${detail}. Open session.`,
+        },
+      ]);
+      unmount();
+    }
+  });
+
   test("the session list is card rows: Working first and listed once, selection, run state, warning with retry, empty", () => {
     const onNew = mock(() => {});
     const onResume = mock((_id: string) => {});

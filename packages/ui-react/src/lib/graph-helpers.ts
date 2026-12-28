@@ -82,27 +82,6 @@ export function radialLayout(
 
 export type SizeBy = "degree" | "pagerank";
 
-/**
- * Node size in rendered pixels. Sqrt scale keeps hubs prominent without
- * letting a 45-in-degree hub dwarf the scene.
- */
-export function nodeSize(
-  node: Pick<GraphNodePayload, "inDegree" | "outDegree" | "pagerank" | "virtual">,
-  sizeBy: SizeBy = "degree",
-  min = 3,
-  max = 14,
-): number {
-  if (node.virtual) return max;
-  let value: number;
-  if (sizeBy === "pagerank" && node.pagerank !== undefined) {
-    // Typical pagerank values are ~1/n; normalize into a usable range.
-    value = node.pagerank * 1000;
-  } else {
-    value = node.inDegree + node.outDegree;
-  }
-  return Math.max(min, Math.min(max, min + Math.sqrt(value) * 1.8));
-}
-
 // --- Palettes ----------------------------------------------------------------
 //
 // The canvas draws with VALUES, not CSS, so its palette arrives resolved: the

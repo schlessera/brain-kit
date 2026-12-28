@@ -462,43 +462,6 @@ export const ALLOWLIST: AllowlistEntry[] = [
     reason: "staged for the schedule runner; #915 wires it into production",
   },
 
-  // #2525 removes ui-react helpers only tests call.
-  {
-    file: "packages/ui-react/src/components/graph/graph-form.tsx",
-    name: "SwitchRow",
-    kind: "test-only",
-    owner: "#2525",
-    reason: "only tests call it; #2525 removes it",
-  },
-  {
-    file: "packages/ui-react/src/lib/answer-delivery/tabs.ts",
-    name: "createTabHub",
-    kind: "test-only",
-    owner: "#2525",
-    reason: "only tests call it; #2525 removes it",
-  },
-  {
-    file: "packages/ui-react/src/lib/graph-helpers.ts",
-    name: "nodeSize",
-    kind: "test-only",
-    owner: "#2525",
-    reason: "only tests call it; #2525 removes it",
-  },
-  {
-    file: "packages/ui-react/src/lib/trackers.ts",
-    name: "trackerWords",
-    kind: "test-only",
-    owner: "#2525",
-    reason: "only tests call it; #2525 removes it",
-  },
-  {
-    file: "packages/ui-react/src/stores/graph-store.ts",
-    name: "clearGraphSceneCache",
-    kind: "test-only",
-    owner: "#2525",
-    reason: "only tests call it; #2525 removes it",
-  },
-
   // #4682 wires or removes safety-detail pruning.
   {
     file: "packages/ui-server/src/governance/safety-store.ts",
