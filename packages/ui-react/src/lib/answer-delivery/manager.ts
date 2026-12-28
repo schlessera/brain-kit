@@ -540,8 +540,10 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
    */
   async function submit(input: SubmitAnswer): Promise<"admitted" | "refused" | "ignored"> {
     if (disposed) return "ignored";
-    if (options.activePrincipal?.() === null && !transport.ready()) return "refused";
-    if (!loaded) await start();
+    // With no socket and no known login there is nothing to restore first. The
+    // answer goes on to be refused in view, and is never stored or sent.
+    const unknown = options.activePrincipal?.() === null && !transport.ready();
+    if (!loaded && !unknown) await start();
     if (disposed) return "ignored";
     const { requestId } = input;
     if (saving.has(requestId)) return "ignored";

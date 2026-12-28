@@ -1184,6 +1184,27 @@ describe("principals and peers", () => {
 });
 
 describe("verified queue admission", () => {
+  test("an offline answer without a known login is not saved, and Try again admits it later", async () => {
+    let login: string | null = null;
+    const h = await harness({ activePrincipal: () => login });
+    try {
+      expect(await h.submit()).toBe("refused");
+      expect(h.delivery()).toMatchObject({ state: "notSaved", payload: PAYLOADS.ask_user });
+      expect(h.queue.held()).toEqual([]);
+      expect((await h.storage!.load()).length).toBe(0);
+      // Still unknown: the card says so again instead of going quiet.
+      await h.queue.retry("req-1");
+      expect(h.delivery()?.state).toBe("notSaved");
+      login = "principal-odysseus";
+      await h.queue.retry("req-1");
+      expect(h.delivery()?.state).toBe("queued");
+      expect(h.queue.held()).toMatchObject([{ principalKey: login, requestId: "req-1" }]);
+    } finally {
+      h.queue.dispose();
+      h.root.dispose();
+    }
+  });
+
   for (const timing of ["restore", "submit", "failed deletion"] as const)
     test(`reclaims expired foreign answers without exposing them at ${timing}`, async () => {
       const storage = createMemoryAnswerStorage();

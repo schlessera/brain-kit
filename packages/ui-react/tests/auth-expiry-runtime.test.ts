@@ -2071,4 +2071,52 @@ describe.skipIf(!executablePath)("inconclusive login evidence", () => {
         await page.close();
       }
     });
+
+  test("an answer submitted offline without a known login is shown as not saved", async () => {
+    const page = await startupPage("anonymous");
+    try {
+      await page.goto(origin);
+      await until(page, "f.connected() && f.listed()===1");
+      // The replacement host sends no hello, so it names no login.
+      await page.evaluate<unknown>("__wire.legacy=true;__wire.drop()");
+      await until(page, "f.connected() && f.observed().includes('ITHACA_LEGACY')");
+      await page.evaluate<unknown>(`__local.resume(${JSON.stringify(SESSION)})`);
+      await until(page, "f.messages()>0");
+      await page.evaluate<unknown>(
+        `__wire.inject(${JSON.stringify({
+          type: "ask_user_request",
+          sessionId: SESSION,
+          turnId: "sail",
+          requestId: "harbour",
+          questions: [
+            {
+              question: "Which harbour first?",
+              header: "Harbour",
+              multiSelect: false,
+              options: [
+                { label: "Ithaca", description: "Home" },
+                { label: "Scheria", description: "Rest" },
+              ],
+            },
+          ],
+        })})`,
+      );
+      const option = page.getByText("Ithaca", { exact: true });
+      await option.waitFor();
+      await page.evaluate<unknown>("__wire.hold=true;__wire.drop()");
+      await until(page, "!f.connected()");
+      await option.click();
+      await page.getByText("Submit", { exact: true }).click();
+      await page.locator('[data-answer-delivery="notSaved"]').waitFor({ timeout: 5_000 });
+      expect(await page.getByRole("button", { name: "Try again" }).count()).toBe(1);
+      // Nothing is kept for a login nobody has named, and nothing is sent.
+      expect(await page.evaluate<unknown>("__local.savedReplies()")).toBe(0);
+      expect(await page.evaluate<unknown>("__local.heldReplies()")).toBe(0);
+      expect(
+        await page.evaluate<unknown>("__wire.sent.filter(m=>m.type.startsWith('ask_'))"),
+      ).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
 });
