@@ -1,6 +1,8 @@
 import { expect, mock, spyOn } from "bun:test";
 import { ScrapeClient } from "../../packages/scrape/src/fetch/http";
 import { RobotsCache } from "../../packages/scrape/src/politeness/robots";
+import { spawnSync as nodeSpawnSync } from "node:child_process";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import tls from "node:tls";
 
@@ -520,6 +522,52 @@ export async function runProbe(scenario: string): Promise<void> {
     expect(fetch).toBe(savedFetch);
     expect(Bun.spawn).toBe(savedSpawn);
     if (scenario === "mocks") await fetch(external).catch(() => {});
+  } else if (scenario === "bun-subcommands") {
+    const cwd = process.env.PROBE_DIR!;
+    // The real Bun: PROBE_BUN's wrapper puts a flag of its own before these.
+    const bun = process.execPath;
+    const bin = `${cwd}/node_modules/odysseus-oar`;
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(`${cwd}/node_modules/.bin`);
+    writeFileSync(`${cwd}/package.json`, `{"name":"odysseus-ship","private":true}`);
+    writeFileSync(
+      `${bin}/package.json`,
+      `{"name":"odysseus-oar","version":"1.0.0","bin":"./oar.sh"}`,
+    );
+    writeFileSync(`${bin}/oar.sh`, `#!/bin/sh\necho "oar $1"\n`, { mode: 0o755 });
+    symlinkSync("../odysseus-oar/oar.sh", `${cwd}/node_modules/.bin/odysseus-oar`);
+    writeFileSync(
+      `${cwd}/ship.ts`,
+      `console.log("built for Ithaca, guarded:", !/native code/.test(String(Bun.spawn)))`,
+    );
+    const options = { cwd, env: { PATH: process.env.PATH! } };
+    const outcome = (exit: number | null, out: string, err: string) =>
+      exit === 0 ? out.trim() : `exit ${exit}: ${err.trim()}`;
+    const ran: Record<string, string> = {};
+    for (const [name, args] of Object.entries({
+      x: ["x", "odysseus-oar", "north"],
+      exec: ["exec", "echo rowed && echo home"],
+      build: ["build", "./ship.ts"],
+      run: ["run", "./ship.ts"],
+    })) {
+      const child = Bun.spawn([bun, ...args], { ...options, stdout: "pipe", stderr: "pipe" });
+      ran[name] = outcome(
+        ...(await Promise.all([
+          child.exited,
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+        ])),
+      );
+      const sync = Bun.spawnSync({ cmd: [bun, ...args], ...options });
+      expect(outcome(sync.exitCode, `${sync.stdout}`, `${sync.stderr}`), `spawnSync ${name}`).toBe(
+        ran[name]!,
+      );
+      const node = nodeSpawnSync(bun, args, { ...options, encoding: "utf8" });
+      expect(outcome(node.status, node.stdout, node.stderr), `child_process ${name}`).toBe(
+        ran[name]!,
+      );
+    }
+    console.log(`BUN_SUBCOMMANDS=${JSON.stringify(ran)}`);
   } else if (scenario.startsWith("child-")) {
     const body = `await fetch(${JSON.stringify(external)}).catch(() => {});`;
     const cmd =

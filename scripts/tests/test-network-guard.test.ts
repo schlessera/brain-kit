@@ -21,6 +21,7 @@ import {
   HOST_ONLY_SECRET_ENV,
 } from "../../packages/ui-sdk/src/server/subprocess-env.ts";
 import {
+  BUN_SUBCOMMANDS,
   GUARD_HOST_ONLY_ENV,
   GUARD_HOST_ONLY_ENV_PREFIXES,
   isolateHostEnvironment,
@@ -433,6 +434,31 @@ describe("offline test guard", () => {
       expect(result.code, result.output).toBe(0);
     });
   }
+
+  test("bun x, bun exec and other Bun subcommands run as they are written, and a script keeps the preload", async () => {
+    const result = await run("bun-subcommands");
+    const line = result.output.split("\n").find((text) => text.startsWith("BUN_SUBCOMMANDS="));
+    const ran = JSON.parse((line ?? "=null").slice((line ?? "=").indexOf("=") + 1));
+    expect(ran, `BUN_SUBCOMMANDS_RUN_THEIR_COMMAND\n${result.output}`).toEqual({
+      x: "oar north",
+      exec: "rowed\nhome",
+      build: expect.stringContaining("built for Ithaca"),
+      run: "built for Ithaca, guarded: true",
+    });
+    expect(result.code, result.output).toBe(0);
+  });
+
+  test("every subcommand this Bun lists is known to the spawn wrapper", () => {
+    const help = Bun.spawnSync([process.execPath, "--help"], { env: { NO_COLOR: "1" } });
+    const commands = `${help.stdout}`.split("Commands:")[1]!.split("Flags:")[0]!;
+    const listed = [...commands.matchAll(/^ {2}([a-z]+)\b/gm)].map((match) => match[1]!);
+    const aliases = [...commands.matchAll(/\(bun ([a-z]+)\)/g)].map((match) => match[1]!);
+    expect(listed).toEqual(expect.arrayContaining(["run", "test", "x", "exec", "install"]));
+    expect(
+      [...listed, ...aliases].filter((name) => !BUN_SUBCOMMANDS.has(name)).sort(),
+      "BUN_SUBCOMMANDS_ARE_COMPLETE",
+    ).toEqual(["run", "test"]);
+  });
 
   test("intentional measurement clients capture 410/403 outside test mode", async () => {
     const dir = mkdtempSync(join(tmpdir(), "network-measurement-"));

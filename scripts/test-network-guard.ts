@@ -328,6 +328,22 @@ export function registerFixtureSocket(path: string): () => void {
   };
 }
 
+/**
+ * Bun's own subcommands and their aliases, other than `run` and `test`. Each
+ * reads a flag before it as the end of the subcommand (`Script not found "x"`),
+ * and none runs a `--preload` (Bun 1.4.2: `x` takes the preload's path for a
+ * package, `exec` and `repl` accept and ignore it). So the spawn wrapper starts
+ * them as they are (#4506). BUN_OPTIONS still keeps `.env` from them, and the
+ * launcher's network namespace keeps them offline; the guard itself does not
+ * reach them, or a Bun they start (#3672).
+ */
+export const BUN_SUBCOMMANDS: ReadonlySet<string> = new Set(
+  (
+    "x exec repl install i ci add a remove rm r uninstall update audit dedupe prune outdated link unlink " +
+    "publish patch patch-commit pm whoami info why build init create c upgrade completions discord help"
+  ).split(" "),
+);
+
 const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const socketLoopback = (host: string) =>
@@ -552,10 +568,12 @@ export function installNetworkGuard(): { assertNoEscapes(): void; disposeGuardDi
       const cmd = Array.isArray(first) ? first : first.cmd;
       const executable = String(cmd[0]);
       if (basename(executable) === "curl") refuse(`${key} ${cmd.join(" ")}`);
-      const guardedBun = basename(executable) === "bun" || executable === process.execPath;
+      const guardedBun =
+        (basename(executable) === "bun" || executable === process.execPath) &&
+        !BUN_SUBCOMMANDS.has(String(cmd[1]));
       if (guardedBun) {
-        // Bun treats `bun --preload FILE test` as a package script. Keep the
-        // builtin/subcommand first so child tests remain child tests. Nor
+        // Bun treats `bun --preload FILE test` as a package script. Keep `test`
+        // and `run` first so child tests remain child tests. Nor
         // does the child read a `.env` file from its working directory, so a
         // name the guard leaves alone (HOME, a D-Bus address) comes only from
         // its spawner. Nothing relies on that: an explicit `--env-file` or one
