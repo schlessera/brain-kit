@@ -15,11 +15,15 @@ import {
 import { randomUUID } from "node:crypto";
 import { builtinModules } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import ts from "typescript";
 import { cssInputs } from "./css-inputs";
 import { parseSource, resolveRuntime, resolveTypeOnly } from "./lib/plan-sources";
-import { defaultBrowserProjects, normalizeInventory, type Spec } from "./proof-inputs";
+import {
+  defaultBrowserProjects,
+  inventoryPublication,
+  normalizeInventory,
+  type Spec,
+} from "./proof-inputs";
 import { isLayoutProject, LAYOUT_PROJECTS } from "./proof-shards";
 import { watchdogMs } from "./test-deadlines";
 
@@ -737,8 +741,15 @@ const LISTING_FAILURES = [
 export function listBrowserSpecs(root: string): Spec[] {
   return startBrowserSpecListing(root)();
 }
-/** The `node --import` hook that writes the listing's exit code (scripts/browser-listing-exit.mjs). */
-const LISTING_EXIT_HOOK = pathToFileURL(join(import.meta.dir, "browser-listing-exit.mjs")).href;
+interface ListingStatus {
+  complete: boolean;
+  exitCode?: number | null;
+  signal?: string | null;
+  error?: string;
+  stdout: { bytes: number; tail: string };
+  stderr: { bytes: number; tail: string };
+}
+
 /**
  * Starts `listBrowserSpecs`'s listing and returns the wait for it (#5808). The
  * wait returns its specs or throws what `listBrowserSpecs` throws, and a later
@@ -747,7 +758,10 @@ const LISTING_EXIT_HOOK = pathToFileURL(join(import.meta.dir, "browser-listing-e
  * by side. A spawn that fails is thrown by the wait, not here, and the
  * watchdog runs from the start, as `Bun.spawnSync`'s timeout did.
  */
-export function startBrowserSpecListing(root: string): () => Spec[] {
+export function startBrowserSpecListing(root: string, timeoutMs?: number): () => Spec[] {
+  const maximum = watchdogMs(90_000);
+  const deadlineMs =
+    timeoutMs !== undefined && timeoutMs > 0 ? Math.min(timeoutMs, maximum) : maximum;
   const hasEnduranceConfig = existsSync(join(root, "packages/ui-kit/vitest.endurance.config.ts"));
   const configs: Array<{ configFile?: string; suffix: string }> = [
     { suffix: "" },
@@ -756,7 +770,8 @@ export function startBrowserSpecListing(root: string): () => Spec[] {
       : []),
   ];
   const stem = join(root, "tmp", `browser-selection-${process.pid}-${randomUUID()}`);
-  const deadline = performance.now() + watchdogMs(90_000);
+  const started = performance.now();
+  const deadline = started + deadlineMs;
   const runs = configs.map(({ configFile, suffix }) => {
     const output = `${stem}${suffix}.json`,
       status = `${stem}${suffix}.status`;
@@ -764,12 +779,13 @@ export function startBrowserSpecListing(root: string): () => Spec[] {
     try {
       mkdirSync(dirname(output), { recursive: true });
       rmSync(output, { force: true });
-      // File discovery must not retain the child for unawaited Storybook telemetry retries.
-      // Nothing reads its output, so nothing can fill a pipe while the wait runs no event loop.
+      // The reporter drains Vitest's output and records the real exit or signal.
+      // Give each listing its own group so a failure can stop both processes.
       child = Bun.spawn(
         [
           "node",
-          `--import=${LISTING_EXIT_HOOK}`,
+          join(import.meta.dir, "browser-listing-exit.mjs"),
+          status,
           "../../node_modules/vitest/vitest.mjs",
           "list",
           "--filesOnly",
@@ -782,8 +798,8 @@ export function startBrowserSpecListing(root: string): () => Spec[] {
             ...process.env,
             CI: "true",
             STORYBOOK_DISABLE_TELEMETRY: "1",
-            BRAIN_LISTING_STATUS: status,
           },
+          detached: process.platform !== "win32",
           stdin: "ignore",
           stdout: "ignore",
           stderr: "ignore",
@@ -792,27 +808,52 @@ export function startBrowserSpecListing(root: string): () => Spec[] {
     } catch (error) {
       failure = { error };
     }
-    return { output, status, child, failure };
+    return { config: configFile ?? "vitest.config.ts", output, status, child, failure };
   });
   let outcome: { specs: Spec[] } | { error: unknown } | undefined;
   return () => {
     if (!outcome) {
       try {
         const raw: unknown[] = [];
-        for (const run of runs) {
-          if (run.failure) throw run.failure.error;
-          // Bun reports a child's exit only to an event loop, so its exit code arrives as a file.
-          while (!existsSync(run.status)) {
-            if (performance.now() >= deadline) {
-              for (const other of runs) other.child?.kill();
-              throw new Error(LISTING_FAILURES[0]);
+        const pending = new Set(runs);
+        while (pending.size) {
+          // Check both configurations on every pass. A hung main listing
+          // must not conceal a failed endurance listing (or vice versa).
+          for (const run of pending) {
+            let status: ListingStatus | undefined;
+            let timedOut = false;
+            try {
+              if (run.failure) throw run.failure.error;
+              if (existsSync(run.status)) status = JSON.parse(readFileSync(run.status, "utf8"));
+              if (!status?.complete) {
+                if (performance.now() < deadline) continue;
+                timedOut = true;
+                throw new Error("Listing deadline reached");
+              }
+              if (status.error || status.exitCode !== 0 || status.signal)
+                throw new Error(status.error ?? "Listing did not exit successfully");
+              const parsed: unknown = JSON.parse(readFileSync(run.output, "utf8"));
+              if (!Array.isArray(parsed) || !parsed.length) throw new Error("Missing inventory");
+              normalizeInventory(parsed, root);
+              raw.push(...parsed);
+              pending.delete(run);
+            } catch (error) {
+              const receipt = {
+                config: run.config,
+                elapsedMs: Math.round(performance.now() - started),
+                deadlineMs,
+                timedOut,
+                exitCode: status?.exitCode ?? null,
+                signal: status?.signal ?? null,
+                stdout: status?.stdout ?? { bytes: 0, tail: "" },
+                stderr: status?.stderr ?? { bytes: 0, tail: "" },
+                inventory: inventoryPublication(run.output),
+                reason: (error instanceof Error ? error.message : String(error)).slice(-1000),
+              };
+              throw new Error(`${LISTING_FAILURES[0]}: ${JSON.stringify(receipt)}`);
             }
-            Bun.sleepSync(10);
           }
-          if (readFileSync(run.status, "utf8") !== "0") throw new Error(LISTING_FAILURES[0]);
-          const parsed = JSON.parse(readFileSync(run.output, "utf8"));
-          if (!Array.isArray(parsed)) throw new Error(LISTING_FAILURES[0]);
-          raw.push(...parsed);
+          if (pending.size) Bun.sleepSync(10);
         }
         const specs = normalizeInventory(raw, root);
         const expected = [
@@ -830,14 +871,16 @@ export function startBrowserSpecListing(root: string): () => Spec[] {
       } catch (error) {
         outcome = { error };
       } finally {
-        // A failed listing returns before its sibling reports. Stop every child
-        // that has not, so none publishes its files after they are removed.
+        // A partial receipt can belong to a live child. Stop the owned
+        // groups before removing any publication, including a sibling's.
         if (outcome && "error" in outcome) {
           let stopped = false;
           for (const run of runs)
-            if (run.child && !existsSync(run.status)) {
+            if (run.child) {
               try {
-                run.child.kill("SIGKILL");
+                if (process.platform === "win32")
+                  Bun.spawnSync(["taskkill", "/pid", String(run.child.pid), "/t", "/f"]);
+                else process.kill(-run.child.pid, "SIGKILL");
                 stopped = true;
               } catch {
                 /* Already gone: it can write nothing more. */
@@ -849,6 +892,7 @@ export function startBrowserSpecListing(root: string): () => Spec[] {
         for (const run of runs) {
           rmSync(run.output, { force: true });
           rmSync(run.status, { force: true });
+          rmSync(`${run.status}.tmp`, { force: true });
         }
       }
     }
@@ -912,8 +956,10 @@ export function discoverBrowserClosures(
     specs = list(root);
   } catch (error) {
     return failed(
-      error instanceof Error && LISTING_FAILURES.includes(error.message)
-        ? error.message
+      error instanceof Error
+        ? (LISTING_FAILURES.find(
+            (message) => error.message === message || error.message.startsWith(message + ": "),
+          ) ?? "Installed Vitest discovery unavailable")
         : "Installed Vitest discovery unavailable",
     );
   }

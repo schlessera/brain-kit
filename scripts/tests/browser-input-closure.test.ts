@@ -19,9 +19,11 @@ import {
   discoverInputClosure,
   discoverBrowserClosures,
   listBrowserSpecs,
+  startBrowserSpecListing,
   type ContentView,
   type InputDeclaration,
 } from "../browser-input-closure";
+import { watchdogMs } from "../test-deadlines";
 import { discoverBrowserSpecsStatic } from "../diagram-export-producer.mjs";
 const roots: string[] = [];
 afterEach(() => {
@@ -842,6 +844,111 @@ test("configSetupFiles reads string setupFiles and refuses what it cannot resolv
   ]);
   expect(() => configSetupFiles(root, "pkg/dynamic.config.ts")).toThrow("not a string literal");
   expect(() => configSetupFiles(root, "pkg/missing.config.ts")).toThrow("missing setup file");
+});
+
+function listingFailure(root: string, deadlineMs?: number) {
+  const wait = startBrowserSpecListing(root, deadlineMs);
+  let message = "";
+  try {
+    wait();
+  } catch (error) {
+    message = (error as Error).message;
+  }
+  expect(message, "LISTING_FAILURE_RECEIPT").toStartWith("Installed Vitest discovery failed: ");
+  expect(wait).toThrow(message);
+  expect(readdirSync(join(root, "tmp")), "LISTING_RECEIPT_CLEANED").toEqual([]);
+  return JSON.parse(message.slice(message.indexOf(": ") + 2));
+}
+
+const receiptRunner = `
+  import { writeFileSync } from "node:fs";
+  const output = process.argv.find(arg => arg.startsWith("--json=")).slice(7);
+  process.stdout.write("x".repeat(8192) + "ITHACA_OUT");
+  process.stderr.write("y".repeat(8192) + "ITHACA_ERR");
+`;
+
+test("a failed browser listing retains bounded diagnostics before cleanup (#4241)", () => {
+  const root = fixture({
+    "packages/ui-kit/vitest.config.ts": "export default {};",
+    "node_modules/vitest/vitest.mjs":
+      receiptRunner +
+      `
+      writeFileSync(output, "[]");
+      process.exitCode = 23;
+    `,
+  });
+  const receipt = listingFailure(root);
+  expect(receipt).toMatchObject({
+    config: "vitest.config.ts",
+    exitCode: 23,
+    timedOut: false,
+    signal: null,
+    inventory: { present: true, bytes: 2 },
+  });
+  expect(receipt.inventory.sha256).toHaveLength(64);
+  expect(receipt.elapsedMs).toBeGreaterThan(0);
+  expect(receipt.deadlineMs).toBe(watchdogMs(90_000));
+  for (const [stream, marker] of [
+    [receipt.stdout, "ITHACA_OUT"],
+    [receipt.stderr, "ITHACA_ERR"],
+  ]) {
+    expect(stream.bytes).toBeGreaterThan(8192);
+    expect(stream.tail.length).toBeLessThanOrEqual(1000);
+    expect(stream.tail).toEndWith(marker);
+  }
+});
+
+test("a signalled endurance listing stops an unfinished main listing (#4241)", () => {
+  const root = fixture({
+    "packages/ui-kit/vitest.endurance.config.ts": "export default {};",
+    "node_modules/vitest/vitest.mjs":
+      receiptRunner +
+      `
+      import { existsSync } from "node:fs";
+      if (process.argv.includes("--config=vitest.endurance.config.ts")) {
+        while (!existsSync("main-started")) await new Promise(resolve => setTimeout(resolve, 10));
+        process.kill(process.pid, "SIGTERM");
+      } else {
+        writeFileSync("main-started", "");
+        setInterval(() => {}, 1000);
+      }
+    `,
+  });
+  expect(listingFailure(root, watchdogMs(5_000))).toMatchObject({
+    config: "vitest.endurance.config.ts",
+    exitCode: null,
+    timedOut: false,
+    signal: "SIGTERM",
+    inventory: { present: false },
+  });
+});
+
+test("a browser listing watchdog reports output from the running child (#4241)", () => {
+  const root = fixture({
+    "packages/ui-kit/vitest.config.ts": "export default {};",
+    "node_modules/vitest/vitest.mjs": receiptRunner + "setInterval(() => {}, 1000);",
+  });
+  const deadlineMs = watchdogMs(3_000);
+  const receipt = listingFailure(root, deadlineMs);
+  expect(receipt).toMatchObject({ timedOut: true, deadlineMs, inventory: { present: false } });
+  expect(receipt.elapsedMs).toBeGreaterThanOrEqual(deadlineMs);
+  expect(receipt.stderr.tail).toEndWith("ITHACA_ERR");
+});
+
+test("a zero exit with missing, malformed or empty inventory still fails discovery (#4241)", () => {
+  for (const value of [undefined, "{", "{}", "[]"]) {
+    const root = fixture({
+      "packages/ui-kit/vitest.config.ts": "export default {};",
+      "node_modules/vitest/vitest.mjs":
+        receiptRunner +
+        (value === undefined ? "" : `writeFileSync(output, ${JSON.stringify(value)})`),
+    });
+    expect(listingFailure(root)).toMatchObject({
+      exitCode: 0,
+      timedOut: false,
+      inventory: { present: value !== undefined },
+    });
+  }
 });
 
 test("a failed listing stops its sibling, which then writes no files (#6414)", () => {

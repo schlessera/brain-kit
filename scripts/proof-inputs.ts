@@ -113,7 +113,7 @@ async function discoveryOutput(stream: ReadableStream<Uint8Array>) {
   }
   return { bytes, tail: tail.toString("utf8") };
 }
-function inventoryPublication(output: string) {
+export function inventoryPublication(output: string) {
   try {
     const stat = statSync(output);
     return {
