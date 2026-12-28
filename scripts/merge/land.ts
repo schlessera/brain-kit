@@ -28,6 +28,7 @@ import {
   candidateReceipt,
   latestIntegrationRun,
 } from "./integration-proof";
+import { CandidateHeadMoved } from "./candidate-proof";
 import {
   githubServerTime,
   RedMainStore,
@@ -305,14 +306,13 @@ async function evaluateLand(
       );
     let expectedHead = request.head;
     /** The candidate must still be the expected head on main's current tip. */
-    const live = async (): Promise<Candidate> => {
-      const current = await exactMainCandidate(ctx, request.pr);
-      if (current.head !== expectedHead)
-        throw movedHead(
-          `PR #${request.pr} moved: its head is ${current.head}, not the requested ${expectedHead}; dispatch again for the new head`,
-        );
-      return current;
-    };
+    const live = (): Promise<Candidate> =>
+      exactMainCandidate(ctx, request.pr, (current) => {
+        if (current.head !== expectedHead)
+          throw movedHead(
+            `PR #${request.pr} moved: its head is ${current.head}, not the requested ${expectedHead}; dispatch again for the new head`,
+          );
+      });
     const refuse = (refusal: string | null) => {
       if (refusal) throw new Error(refusal);
     };
@@ -501,6 +501,8 @@ async function evaluateLand(
     );
     return 0;
   } catch (error) {
+    // The final proof reads the live PR itself, so its refusal says whether the head moved.
+    if (error instanceof CandidateHeadMoved) recorder.moved();
     io.err(
       `Merge refused after ${gates.length ? gates.join(", ") : "no gate"}: ${error instanceof Error ? error.message : String(error)}`,
     );

@@ -1,10 +1,13 @@
 /** The server-side merge (#5259): every merge gate, writes only with the app token. */
 import { expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collectMergeEvents, mergeDemand, type MergeEvent } from "../ci-merge-events";
+import { PROOF_JOBS } from "../ci-proof";
 import { collectAttempt } from "../ci-timings";
+import { EARLY_BUILD, verifyIntegrationProof } from "../merge/integration-proof";
+import { git } from "../../packages/core/tests/git-fixture";
 import { emptyRedMain, openRed, type RedMainRecord } from "../red-main/red-main";
 import { fixProbeTitle, PROBE_RECEIPT } from "../red-main/red-main-expedite";
 import { receiptBlock, type CheckReceipt } from "../checks/check-receipt";
@@ -1073,6 +1076,148 @@ test("a refresh commit whose parents or tree differ from the clean automatic mer
       `${kind}_NO_MERGE`,
     ).toBe(false);
   }
+});
+
+/** The real verifier over a complete selected run 17, with a real checkout commit. `live` answers its own final reads. */
+function realProof(root: string, live: (path: string, reply: any) => any) {
+  git(root, "init", "-q");
+  const object = (type: string, text: string) => {
+    writeFileSync(join(root, "object"), text);
+    return git(root, "hash-object", "-t", type, "-w", "object").trim();
+  };
+  const stamp = "Odysseus <odysseus@example.invalid> 1783814400 +0000",
+    signed = `author ${stamp}\ncommitter ${stamp}\n\nIthaca\n`;
+  // Git reads a merge's parents and tree, so real objects stand in for the fixture's identities.
+  const empty = object("tree", ""),
+    commit = object("commit", `tree ${empty}\n${signed}`);
+  for (const [id, real] of [
+    [BASE, commit],
+    [HEAD, commit],
+    [PROOF_TREE, empty],
+  ] as const)
+    git(root, "update-ref", `refs/replace/${id}`, real);
+  const sha = object("commit", `tree ${PROOF_TREE}\nparent ${BASE}\nparent ${HEAD}\n${signed}`),
+    checkout = { sha, tree: PROOF_TREE, parents: [BASE, HEAD] };
+  const fresh = (name: string) => name === "verify" || name === "unit";
+  const results = Object.fromEntries(
+    PROOF_JOBS.map((name) => [name, fresh(name) ? "success" : "skipped"]),
+  );
+  const jobs = [
+    job("changeset", "success"),
+    job("proof", "success"),
+    job("build", "skipped"),
+    job(EARLY_BUILD.name, "skipped"),
+    ...PROOF_JOBS.map((name) => job(name === "unit" ? "unit (1)" : name, results[name]!)),
+  ].map((entry, i) => ({ ...entry, id: 1000 + i, run_id: 17, head_sha: HEAD }));
+  const actual = `[command]/usr/bin/git log -1 --format=%H\n2026-07-12T00:00:00Z ${sha}\n`;
+  const selected = {
+    selections: Object.fromEntries(PROOF_JOBS.map((name) => [name, String(fresh(name))])),
+    results,
+    retained: [],
+    unitShards: "[1]",
+  };
+  const proofLog =
+    actual +
+    `BRAIN_CANDIDATE_RECEIPT ${JSON.stringify({ event: "ready_for_review", head: HEAD, base: BASE, checkout })}\n` +
+    `BRAIN_SELECTED_PROOF_RECEIPT ${JSON.stringify(selected)}\nAll selected hosted proof passed; remaining skips are planner-intended.\n`;
+  const proof: LandIO["verifyIntegrationProof"] = (_root, repository, candidate, api) =>
+    verifyIntegrationProof(
+      root,
+      repository,
+      candidate,
+      {
+        async json(path) {
+          if (path.startsWith("actions/runs/17/")) return { total_count: jobs.length, jobs };
+          if (path === `git/commits/${sha}`)
+            return { sha, tree: { sha: PROOF_TREE }, parents: [{ sha: BASE }, { sha: HEAD }] };
+          return live(path, await api.json(path));
+        },
+        log: async (id) => (id === jobs[1]!.id ? proofLog : actual),
+      },
+      () => {},
+    );
+  return proof;
+}
+
+test("a push while the final proof is verified is head-changed, and every other stale candidate is refused", async () => {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-proof-"));
+  try {
+    const outcome = async (live: (path: string, reply: any) => any) => {
+      const f = fixture({
+        core: true,
+        current: "passed",
+        env: { ...confirmEnv, ...hosted },
+        proof: realProof(root, live),
+      });
+      const code = await runLand(f.io);
+      const line = f.outs.find((s) => s.includes('"phase":"outcome"'))!;
+      return {
+        code,
+        reason: JSON.parse(line.slice("BRAIN_MERGE_EVENT ".length)).merge.reason,
+        merges: f.writes.filter((args) => args[1] === "merge").length,
+        error: f.errs.join("\n"),
+      };
+    };
+    const pull = (change: object) => (path: string, reply: any) =>
+      path === "pulls/7" ? { ...reply, ...change } : reply;
+    expect(await outcome((_path, reply) => reply), "REAL_PROOF_MERGES").toMatchObject({
+      code: 0,
+      reason: "merged",
+      merges: 1,
+    });
+    const stale = { code: 1, merges: 0, error: expect.stringContaining("Candidate became stale") };
+    const head = { sha: PUSHED, repo: { full_name: REPO } };
+    for (const change of [{ head }, { head, draft: true }, { head, state: "closed" }])
+      expect(await outcome(pull(change)), "PUSH_DURING_FINAL_PROOF").toMatchObject({
+        ...stale,
+        reason: "head-changed",
+      });
+    for (const change of [
+      { draft: true },
+      { state: "closed" },
+      { base: { ref: "ithaca", sha: BASE, repo: { full_name: REPO } } },
+      { head: {} },
+      { head: null },
+    ])
+      expect(await outcome(pull(change)), JSON.stringify(change)).toMatchObject({
+        ...stale,
+        reason: "refused",
+      });
+    expect(
+      await outcome((path, reply) =>
+        path === "git/ref/heads/main" ? { object: { sha: OLD_BASE } } : reply,
+      ),
+      "MAIN_MOVED",
+    ).toMatchObject({ ...stale, reason: "refused" });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a push is head-changed when main also moved before the next live read", async () => {
+  const outcome = async (head: string) => {
+    const f = fixture({ core: true, current: "running", env: { ...confirmEnv, ...hosted } });
+    const { gh, sleep } = f.io;
+    let waited = false;
+    f.io.sleep = async (ms) => {
+      waited = true;
+      return sleep(ms);
+    };
+    f.io.gh = async (...args) => {
+      const reply = await gh(...args);
+      if (!waited || !args.at(-1)!.endsWith("/pulls/7")) return reply;
+      const live = JSON.parse(reply);
+      live.head.sha = head;
+      live.base.sha = OLD_BASE;
+      return JSON.stringify(live);
+    };
+    expect(await runLand(f.io)).toBe(1);
+    expect(f.writes).toEqual([]);
+    const line = f.outs.find((s) => s.includes('"phase":"outcome"'))!;
+    return JSON.parse(line.slice("BRAIN_MERGE_EVENT ".length)).merge.reason;
+  };
+  expect(await outcome(PUSHED), "PUSH_AND_STALE_BASE").toBe("head-changed");
+  expect(await outcome(HEAD), "STALE_BASE_ALONE").toBe("refused");
 });
 
 test("an author's push during the queue's own writes is recorded as head-changed, never as a refusal", async () => {

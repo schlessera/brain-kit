@@ -245,8 +245,9 @@ run can have a request and no admission, or an admission and no outcome.
 The `mergeDemand` report preserves these unknowns. Refusal describes the
 gate command's result, which alone cannot establish the state of a squash.
 A head that an author's push changed gives `head-changed`, including a push
-during the branch refresh or just before the squash. A refresh that GitHub
-got wrong, a timeout or another failed write stays `refused`.
+during the branch refresh, while the final proof is verified or just before
+the squash. A refresh that GitHub got wrong, a timeout or another failed write
+stays `refused`.
 
 The dispatch head input and workflow SHA stay paired as `head` and `base`.
 The separate `candidateHead` and `candidateBase` come from the outcome,
