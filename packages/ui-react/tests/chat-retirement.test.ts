@@ -905,3 +905,72 @@ test("admission checks that the recovery record was actually stored", async () =
     root.dispose();
   }
 });
+
+test("a peer retirement cannot write stale metadata over a concurrent receipt", async () => {
+  const storage = deviceStorage();
+  const post = Promise.withResolvers<Response>();
+  const request = async (_url: string, init?: RequestInit) =>
+    init?.method === "POST" ? post.promise : new Response(null, { status: 503 });
+  const options = { storage, storagePrefix: "harbour", request };
+  const first = createBrainUiRoot(options);
+  let peer: ReturnType<typeof createBrainUiRoot> | undefined;
+  try {
+    first.connection.handleServerMessage(capable);
+    const sending = first.stores.deletions.submit(reviewed);
+    const op = first.stores.deletions.getState().operations[0]!;
+    const key =
+      "harbour:chat-deletions:v1:" + encodeURIComponent(reviewed.principal) + ":" + op.operationId;
+    peer = createBrainUiRoot(options);
+    peer.connection.handleServerMessage(capable);
+    await settle();
+    expect(peer.stores.deletions.getState().operations[0]?.operationId).toBe(op.operationId);
+    const outcome = {
+      operationId: op.operationId,
+      status: "partial",
+      generation: 2,
+      stores: {
+        native: "partial",
+        dialogue: "removed",
+        drafts: "removed",
+        tasks: "removed",
+        projections: "removed",
+      },
+      retained: [
+        "independent_content",
+        "effects_and_audit",
+        "provider_copies",
+        "backups",
+        "offline_devices",
+      ],
+    };
+    const write = storage.setItem;
+    let arrived = false;
+    const commit = () => {
+      if (arrived) return;
+      arrived = true;
+      write(
+        key,
+        JSON.stringify({ ...op, asking: undefined, closed: Date.now(), receipt: outcome }),
+      );
+    };
+    // Place the submitting tab's receipt in the gap between the last read
+    // and a stale writer's setItem. A peer observing closure need not write.
+    storage.setItem = (name, value) => {
+      if (name === key) commit();
+      write(name, value);
+    };
+    peer.connection.handleServerMessage({ ...retired, historyOwnerIds: [] });
+    commit();
+    expect(
+      JSON.parse(storage.getItem(key)!).receipt?.status,
+      "a peer must never overwrite a simultaneous receipt",
+    ).toBe("partial");
+    expect(peer.stores.deletions.getState().operations[0]?.closed).toBeDefined();
+    post.resolve(Response.json(outcome));
+    expect(await sending).toBe("settled");
+  } finally {
+    post.resolve(new Response(null, { status: 503 }));
+    peer?.dispose();
+    first.dispose();
+  }
+});

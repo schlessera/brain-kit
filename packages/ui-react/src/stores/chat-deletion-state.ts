@@ -262,10 +262,14 @@ export function createChatDeletions(env: StoreEnvironment) {
     if (!retired.has(key)) close(key);
     return true;
   }
-  function change(op: DeletionOperation, create = false) {
+  function change(op: DeletionOperation, create = false, received = false) {
     const { principal, operations } = state.getState();
     if (!principal || (op.receipt?.status !== "removed" && completed(targetKey(op.target)))) return;
-    write(principal, op, create, op.receipt !== current(op.operationId)?.receipt);
+    // Reading storage and then writing it is not atomic across tabs.
+    // Only the submitter publishes request metadata. A peer can publish
+    // an actual host receipt, never its older copy of the pending handle.
+    if (received || (submitted.has(op.operationId) && !op.receipt))
+      write(principal, op, create, received);
     state.setState({
       operations: operations.map((old) => (old.operationId === op.operationId ? op : old)),
     });
@@ -502,6 +506,7 @@ export function createChatDeletions(env: StoreEnvironment) {
             receipt: parsed.data,
           },
           action === "submit",
+          true,
         );
         return "settled";
       }
@@ -677,7 +682,9 @@ export function createChatDeletions(env: StoreEnvironment) {
     const target = targetKey(op.target);
     if (completed(target)) return;
     hold(op);
-    state.setState((s) => ({ operations: [...s.operations, op] }));
+    // The retirement frame can precede even the first storage event.
+    const observed = retired.has(target) && !op.closed ? { ...op, closed: Date.now() } : op;
+    state.setState((s) => ({ operations: [...s.operations, observed] }));
   }
 
   function hello(msg: ServerHello) {

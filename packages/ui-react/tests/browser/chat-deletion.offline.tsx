@@ -2647,3 +2647,35 @@ test("a peer receives newer per-store facts during an outstanding read without g
   expect(s.posts, "device-only facts cannot authorize retry").toHaveLength(1);
   expect(s.reads).toEqual([op.operationId, op.operationId]);
 });
+
+test("a request arriving after the peer saw retirement starts closed and stays read-only", async (ctx) => {
+  const s = await scene(ctx);
+  const { chat, deletions } = s.ui.stores;
+  chat.getState().setActiveSession(target);
+  s.socket.deliver(gone);
+  expect(deletions.getState().closedView).toBe("other");
+  const operationId = crypto.randomUUID();
+  const key = s.prefix + ":chat-deletions:v1:" + encodeURIComponent(owner) + ":" + operationId;
+  const op = {
+    operationId,
+    requestedAt: Date.now(),
+    device: "this device",
+    target: { sessionId: target },
+    expected: { backendId: "fixture", generation: 1 },
+  };
+  localStorage.setItem(key, JSON.stringify(op));
+  window.dispatchEvent(new StorageEvent("storage", { key, storageArea: localStorage }));
+  expect(
+    deletions.getState().operations[0]?.closed,
+    "a delayed operation inherits the peer's closure",
+  ).toBeDefined();
+  expect(deletions.getState().closedView).toBe("other");
+  s.model.read = (id) => receipt(id, "removed");
+  await deletions.check(deletions.getState().operations[0]!);
+  expect(s.reads).toEqual([operationId]);
+  expect(s.posts).toHaveLength(0);
+  expect(deletions.getState().closedView, "a successful peer lookup never opens the editor").toBe(
+    "other",
+  );
+  await expect.poll(() => find("[data-composer]")).toBeNull();
+});
