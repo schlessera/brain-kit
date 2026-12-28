@@ -1448,9 +1448,12 @@ outside any session or turn. Activity reports the subsequent outcome.
 A 200 response is `{ jobId, state, cleanup, settled }`. State and cleanup are
 the [compute job](cli.md#external-compute-additive-0450-3107) state and cleanup
 state. Only an uncertain job can be abandoned. The host still releases a
-known sandbox and retries unfinished cleanup. Until settlement, the run stays
-open and the reservation active. Settlement records unknown actual cost,
-preserves any reserved amount for budgeting and closes Activity as `error`.
+known sandbox and retries unfinished cleanup. The ledger records unknown
+actual cost and preserves any reserved amount for budgeting. The host reports
+`settled: true` only after cleanup, budget settlement and the Activity run's
+`error` outcome and rollup have committed. If Activity fails after the budget
+commits, the host keeps tracking the job and retries the missing writes,
+including after restart. No further owner decision is needed.
 
 The usual authentication, origin and body guards apply (401, 403, 413, 415).
 The route answers `{ error }` with 400 `INVALID_COMPUTE_ABANDON` for invalid

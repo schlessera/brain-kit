@@ -64,7 +64,8 @@ import type { Logger } from "@opentelemetry/api-logs";
 
 import type { ActivityRuntime } from "../activity/runtime.js";
 import { COMPUTE_RUN_PREFIX } from "../activity/stream.js";
-import type { SpanOutcome } from "../activity/store.js";
+import type { EndSpanInput, SpanOutcome, StartSpanInput } from "../activity/store.js";
+import { getActivityBatchOps } from "../activity/store-capabilities.js";
 import type { GovernanceEventInput } from "../governance/events.js";
 import { sessionTaint } from "../governance/session-taint.js";
 import { ProviderMaskRefusedError } from "./provider-mask-refusal.js";
@@ -654,43 +655,81 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     }
   };
 
-  function startRun(row: JobRow, attrs: Record<string, unknown>): void {
-    const store = options.activity?.store;
-    if (!store) return;
-    activityWrite("start", () =>
-      store.startSpan({
-        spanId: row.run_id,
-        runId: row.run_id,
-        name: SPAN_NAME,
-        kind: "tool",
-        origin: "compute",
-        sessionId: row.session_id,
-        jobName: row.instance,
-        principalId: row.principal_id,
-        startedAt: row.created_at,
-        attrs: {
-          "brain.compute.job": row.job_id,
-          "brain.compute.turn": row.turn_id,
-          ...(row.tool_use_id ? { "brain.compute.tool_use": row.tool_use_id } : {}),
-          ...attrs,
-        },
-      }),
-    );
+  function rootSpan(row: JobRow, attrs: Record<string, unknown>): StartSpanInput {
+    return {
+      spanId: row.run_id,
+      runId: row.run_id,
+      name: SPAN_NAME,
+      kind: "tool",
+      origin: "compute",
+      sessionId: row.session_id,
+      jobName: row.instance,
+      principalId: row.principal_id,
+      startedAt: row.created_at,
+      attrs: {
+        "brain.compute.job": row.job_id,
+        "brain.compute.turn": row.turn_id,
+        ...(row.tool_use_id ? { "brain.compute.tool_use": row.tool_use_id } : {}),
+        ...attrs,
+      },
+    };
   }
 
-  /** Mark the host's row settled once; false when another path already did. */
-  async function settleRow(row: JobRow): Promise<boolean> {
-    const at = now();
-    const changed = await writes.call("settled", row.job_id, at);
-    row.settled_at = at;
-    return changed;
+  function startRun(row: JobRow, attrs: Record<string, unknown>): void {
+    const store = options.activity?.store;
+    if (store) activityWrite("start", () => store.startSpan(rootSpan(row, attrs)));
+  }
+
+  /**
+   * The open host row is the durable retry signal. Leave it open until the
+   * terminal span and rollup commit, including on the missing-job path. A
+   * crash after Activity commits can safely repeat the idempotent finish.
+   */
+  async function finishRun(row: JobRow, end: EndSpanInput): Promise<boolean> {
+    try {
+      const activity = options.activity;
+      if (activity) {
+        const { store } = activity;
+        const id = row.run_id;
+        // A failed start must not turn a no-op finish into success. Never
+        // recreate pruned detail when the durable rollup already exists.
+        if (!store.getSpan(id) && !store.runRollup?.(id)) await store.startSpan(rootSpan(row, {}));
+        const batch = getActivityBatchOps(store);
+        if (batch) {
+          await batch.finishRun(id, id, end, {
+            outcome: end.outcome,
+            reason: end.reason ?? "compute job ended",
+          });
+        } else {
+          await store.endSpan(id, end);
+          await store.rollupRun(id);
+        }
+        const outcome = store.runRollup ? store.runRollup(id)?.outcome : store.getSpan(id)?.outcome;
+        if (outcome !== end.outcome) throw new Error("Missing or inconsistent compute run outcome");
+        try {
+          activity.stream.pump();
+        } catch (error) {
+          log("WARN", `compute Activity notification failed: ${String(error)}`);
+        }
+      }
+      const at = now();
+      await writes.call("settled", row.job_id, at);
+      row.settled_at = at;
+      return true;
+    } catch (error) {
+      log(
+        "WARN",
+        `compute finish failed for ${row.job_id}; retried on the next visit: ${String(error)}`,
+      );
+      return false;
+    }
   }
 
   /**
    * Record what a visit saw: a new state as one event, uncertainty as a
    * stuck flag, settlement as the run's end. A job is settled only once core
    * reports it settled, its reservation included, and the host ledger has
-   * committed the settlement; a ledger write that fails leaves the job open
+   * committed the settlement. A failed ledger or Activity write leaves it open
    * and tracked, so the next visit retries it. A settled row is never
    * rewritten.
    */
@@ -749,31 +788,27 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       );
       return;
     }
-    if (!(await settleRow(row)) || !store) return;
     const complete = job.cost.actual.coverage === "complete" && job.cost.actual.usd !== null;
-    activityWrite("end", () =>
-      store.endSpan(row.run_id, {
-        outcome: spanOutcome(job),
-        endedAt: now(),
-        reason: `${job.terminal!.state}: ${job.terminal!.reason}; cleanup ${job.cleanup.state}`,
-        attrs: {
-          "brain.compute.cleanup": job.cleanup.state,
-          "brain.compute.stuck": false,
-          "brain.compute.cost_coverage": job.cost.actual.coverage,
-          ...(job.cleanup.retainedUntil
-            ? { "brain.compute.retained_until": job.cleanup.retainedUntil }
-            : {}),
-        },
-        ...(complete ? { usage: { costUsd: job.cost.actual.usd! } } : {}),
-      }),
-    );
-    activityWrite("rollup", () => store.rollupRun(row.run_id));
+    await finishRun(row, {
+      outcome: spanOutcome(job),
+      endedAt: now(),
+      reason: `${job.terminal.state}: ${job.terminal.reason}; cleanup ${job.cleanup.state}`,
+      attrs: {
+        "brain.compute.cleanup": job.cleanup.state,
+        "brain.compute.stuck": false,
+        "brain.compute.cost_coverage": job.cost.actual.coverage,
+        ...(job.cleanup.retainedUntil
+          ? { "brain.compute.retained_until": job.cleanup.retainedUntil }
+          : {}),
+      },
+      ...(complete ? { usage: { costUsd: job.cost.actual.usd! } } : {}),
+    });
   }
 
   /**
    * Stop following a job the host can no longer read: its reservation settles
    * as unknown (it keeps counting at its reserved amount, never zero) before
-   * the run ends. False when the ledger write failed; the next visit retries.
+   * the run ends. Failed ledger and Activity writes retry on the next visit.
    */
   async function abandonRun(row: JobRow, reason: string): Promise<boolean> {
     try {
@@ -785,13 +820,12 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       );
       return false;
     }
-    const store = options.activity?.store;
-    if (!(await settleRow(row)) || !store) return true;
-    activityWrite("end", () =>
-      store.endSpan(row.run_id, { outcome: "error", endedAt: now(), reason }),
-    );
-    activityWrite("rollup", () => store.rollupRun(row.run_id));
-    return true;
+    return finishRun(row, {
+      outcome: "error",
+      endedAt: now(),
+      reason,
+      attrs: { "brain.compute.stuck": false, "brain.compute.cost_coverage": "unknown" },
+    });
   }
 
   // ------------------------------------------------------------------ driver

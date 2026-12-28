@@ -1320,3 +1320,51 @@ test("failed abandonment cleanup stays tracked, keeps its reservation and leaves
   expect(reservation()).toEqual({ status: "settled", reserved_usd: 0.6, actual_usd: null });
   expect(ok(await call(job("brain_compute_status", other.job.id))).job.state).toBe("running");
 });
+
+test("recovery finishes a missing job's Activity after a failed rollup", async () => {
+  const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
+  await f.begin("t-1");
+  const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run({ argv: ["sleep", "600"] }))).job;
+  const runId = `compute:${id}`;
+  f.db.query("UPDATE compute_hosted_jobs SET instance_config = '{' WHERE job_id = ?").run(id);
+  f.db.exec(
+    "CREATE TRIGGER refuse_rollup BEFORE INSERT ON activity_run_rollups BEGIN SELECT RAISE(ABORT, 'rollup unavailable'); END",
+  );
+  await f.host.drive();
+  expect(f.host.status().openJobs, "RECOVERABLE_ACTIVITY_ROW").toBe(1);
+  expect(f.store.getSpan(runId)?.outcome).toBeNull();
+  await f.host.close();
+  f.db.exec("DROP TRIGGER refuse_rollup");
+  const restarted = computeFixture({
+    db: f.db,
+    dirs: { base: f.base, brain: f.brain, state: f.state },
+    vendor: { fake: f.fake, clock: f.vendorClock },
+  });
+  fixtures.unshift(restarted);
+  await restarted.host.recover();
+  expect(restarted.host.status().openJobs).toBe(0);
+  expect(restarted.store.getSpan(runId)?.outcome).toBe("error");
+  expect(restarted.store.runRollup!(runId)?.outcome).toBe("error");
+});
+
+test("abandonment recovers an Activity root whose initial write failed", async () => {
+  const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
+  await f.begin("t-1");
+  f.db.exec(
+    "CREATE TRIGGER refuse_start BEFORE INSERT ON activity_spans BEGIN SELECT RAISE(ABORT, 'start unavailable'); END",
+  );
+  f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+  const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+  expect(f.store.getSpan(`compute:${id}`)).toBeNull();
+  f.db.exec("DROP TRIGGER refuse_start");
+  expect(await f.host.abandon(id, async () => true)).toMatchObject({ settled: true });
+  expect(f.store.getSpan(`compute:${id}`), "RESTORE_MISSING_COMPUTE_ROOT").toMatchObject({
+    outcome: "error",
+    origin: "compute",
+    principalId: "odysseus",
+    sessionId: "sess-ogygia",
+    jobName: "boat-small",
+    attrs: { "brain.compute.job": id, "brain.compute.stuck": false },
+  });
+  expect(f.store.runRollup!(`compute:${id}`)?.outcome).toBe("error");
+});

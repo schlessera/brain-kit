@@ -500,7 +500,9 @@ test("owner retirement cancels and releases every outstanding job and settles it
     // Retirement starts asynchronous cancellation. The receipt alone proves
     // neither the provider effects nor the separately committed accounting.
     await h.until(
-      () => h.jobs.every((id) => h.span(id)?.outcome != null),
+      () =>
+        h.jobs.every((id) => h.span(id)?.outcome != null) &&
+        h.app.wsHost.computeTools!.status().openJobs === 0,
       "RETIREMENT_CLOSES_BOTH_RUNS",
     );
     expect(h.fake.liveSandboxes()).toBe(0);
@@ -594,3 +596,64 @@ test("budgetCompute gates usage, journal and history per connection even for two
     await h.close();
   }
 }, 60_000);
+
+for (const [step, on] of [
+  ["end", "UPDATE OF outcome ON activity_spans"],
+  ["rollup", "INSERT ON activity_run_rollups"],
+] as const)
+  test(`owner abandonment waits for Activity ${step} and retries without another decision`, async () => {
+    const h = await longJobs(1, true);
+    try {
+      const jobId = h.jobs[0]!;
+      const host = h.app.wsHost.computeTools!;
+      const row = () =>
+        h.app.db.query("SELECT settled_at FROM compute_hosted_jobs WHERE job_id = ?").get(jobId);
+      const rollup = () =>
+        h.app.db
+          .query("SELECT outcome, cost_usd FROM activity_run_rollups WHERE run_id = ?")
+          .get(`compute:${jobId}`);
+      await h.until(() => h.span(jobId)?.attrs["brain.compute.stuck"] === true, "stuck job");
+      seedServingDb(h.app.db, (db) =>
+        db.exec(
+          `CREATE TRIGGER refuse_terminal BEFORE ${on} WHEN NEW.origin = 'compute' BEGIN SELECT RAISE(ABORT, 'Activity unavailable'); END`,
+        ),
+      );
+      const response = await h.post(`/api/compute/jobs/${jobId}/abandon`, {
+        reason: "The ship has left the island",
+      });
+      expect(response.status).toBe(200);
+      expect(await response.json(), "ACTIVITY_PENDING_BEFORE_SETTLEMENT").toEqual({
+        jobId,
+        state: "abandoned",
+        cleanup: "released",
+        settled: false,
+      });
+      await host.drive();
+      expect(row()).toEqual({ settled_at: null });
+      expect(h.span(jobId)?.outcome).toBeNull();
+      expect(rollup()).toBeNull();
+      expect(h.reservation(jobId)).toEqual({ status: "settled", actual_usd: null });
+      expect(h.fake.liveSandboxes()).toBe(0);
+      const requests = h.fake.requests.length;
+      seedServingDb(h.app.db, (db) => db.exec("DROP TRIGGER refuse_terminal"));
+      await h.until(() => host.status().openJobs === 0, "automatic Activity retry");
+      expect(row()).toEqual({ settled_at: expect.any(Number) });
+      expect(h.span(jobId)).toMatchObject({
+        outcome: "error",
+        attrs: {
+          "brain.compute.stuck": false,
+          "brain.compute.cleanup": "released",
+          "brain.compute.cost_coverage": "unknown",
+        },
+      });
+      expect(rollup()).toEqual({ outcome: "error", cost_usd: null });
+      expect(h.fake.requests.length).toBe(requests);
+      expect(
+        h.app.db
+          .query("SELECT COUNT(*) AS n FROM governance_events WHERE kind = 'compute_abandon'")
+          .get(),
+      ).toEqual({ n: 1 });
+    } finally {
+      await h.close();
+    }
+  }, 60_000);
