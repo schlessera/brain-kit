@@ -109,6 +109,8 @@ export const gates = new Map<string, (how: "ok" | "fail") => void>();
 /** Every turn the host started, and every one whose signal fired. */
 export const started: Array<{ sessionId: string; prompt: string; command: string }> = [];
 export const aborted: string[] = [];
+/** Late first messages arriving on the host socket, even if a turn never starts. */
+export const receivedChats = new Map<string, number>();
 /** What the backend's tools were answered with, by prompt. */
 export const answers = new Map<string, unknown>();
 
@@ -154,6 +156,7 @@ const sharedState = () => ({
   gates: [...gates.keys()],
   started: started.map((turn) => turn.command),
   aborted: [...aborted],
+  receivedChats: [...receivedChats],
   answers: [...answers.keys()],
 });
 /** The state before any test file has run. */
@@ -179,6 +182,7 @@ function resetState() {
   gates.clear();
   started.length = 0;
   aborted.length = 0;
+  receivedChats.clear();
   answers.clear();
 }
 
@@ -527,6 +531,24 @@ function scriptedBackend(): AgentBackend {
   };
 }
 
+function observeMessages(websocket: NonNullable<typeof app>["websocket"]): typeof websocket {
+  return {
+    ...websocket,
+    message(ws, data) {
+      if (typeof data === "string") {
+        try {
+          const frame = JSON.parse(data) as ClientMessage;
+          if (frame.type === "chat_message" && frame.text.startsWith("Late:"))
+            receivedChats.set(frame.text, (receivedChats.get(frame.text) ?? 0) + 1);
+        } catch {
+          // Leave malformed messages to the real host.
+        }
+      }
+      return websocket.message(ws, data);
+    },
+  };
+}
+
 async function startHost() {
   seedTestUiDb(config!.dbPath);
   app = await withCachedOrdinaryHostProbe(() =>
@@ -542,7 +564,7 @@ async function startHost() {
     hostname: "127.0.0.1",
     port,
     fetch: app.fetch,
-    websocket: app.websocket,
+    websocket: observeMessages(app.websocket),
   });
   port = host.server!.port!;
   origin = `http://127.0.0.1:${port}`;
@@ -556,7 +578,7 @@ export async function dropConnections() {
     hostname: "127.0.0.1",
     port,
     fetch: app!.fetch,
-    websocket: app!.websocket,
+    websocket: observeMessages(app!.websocket),
   });
 }
 
@@ -674,6 +696,7 @@ type Probe = {
   records(): Record<string, { seen: { turnId: string; basis: string } | null }>;
   spoken(): string[];
   draft(): { text: string; images: number; sessionId: string | null };
+  outgoing(): { state: string; dispatch?: string; revision: number | null } | null;
   unbound(): string[];
   transcript(sessionId: string | null): string[];
   streaming(sessionId: string): boolean;
@@ -681,7 +704,8 @@ type Probe = {
 };
 export const probe = <T>(page: Page, fn: (p: Probe) => T) =>
   page.evaluate(`(${fn.toString()})(window.__parallel)`) as Promise<T>;
-export async function until(page: Page, predicate: string, timeout = 15_000) {
+export const SESSION_WAIT_MS = 15_000;
+export async function until(page: Page, predicate: string, timeout = SESSION_WAIT_MS) {
   try {
     await page.waitForFunction(
       `(() => { const p = window.__parallel; return ${predicate}; })()`,
@@ -734,7 +758,7 @@ export async function hostDrafts(): Promise<DraftListResponse["drafts"]> {
 }
 export async function hostUntil(
   predicate: (drafts: DraftListResponse["drafts"]) => boolean,
-  timeout = 15_000,
+  timeout = SESSION_WAIT_MS,
 ) {
   const end = Date.now() + watchdogMs(timeout);
   for (;;) {

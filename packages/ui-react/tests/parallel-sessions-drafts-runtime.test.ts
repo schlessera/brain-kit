@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import type { Page } from "playwright";
+import type { Page, Request, Response, Route } from "playwright";
 import { until as untilCondition } from "../../../tests/helpers/until.js";
-import { watchdogMs } from "../../../scripts/test-deadlines.ts";
+import { deadlineFactor, watchdogMs } from "../../../scripts/test-deadlines.ts";
 import { expectRejectedValue } from "./fixtures/expect-rejected-value.js";
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
@@ -24,10 +24,12 @@ import {
   phone,
   press,
   probe,
+  receivedChats,
   release,
   restartHost,
   runs,
   SAIL,
+  SESSION_WAIT_MS,
   send,
   settleCase,
   setUp,
@@ -281,9 +283,62 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
         // A first message still unanswered when the reader leaves its new
         // chat: its session, once named, is not selected, and the new chat's
         // words stay its own.
-        await newChat(run, a.page);
-        await send(run, a.page, late);
-        await untilCondition(() => gates.has(late), "the host holds the first message unnamed");
+        // A transient refusal keeps an outgoing snapshot due through the
+        // draft client's retry backoff. Exercise both retries on desktop.
+        const responses: number[] = [];
+        const matches = (request: Request) =>
+          request.method() === "PUT" &&
+          new URL(request.url()).pathname.startsWith("/api/drafts/") &&
+          request.postData()?.includes(late);
+        const record = (response: Response) => {
+          if (matches(response.request())) responses.push(response.status());
+        };
+        let refusals = wide(run) ? 2 : 0;
+        const refuse = async (route: Route) => {
+          if (refusals && matches(route.request())) {
+            refusals--;
+            return route.fulfill({ status: 503, contentType: "application/json", body: "{}" });
+          }
+          return route.fallback();
+        };
+        if (wide(run)) await a.context.route("**/api/drafts/*", refuse);
+        a.page.on("response", record);
+        try {
+          await newChat(run, a.page);
+          await send(run, a.page, late);
+          // A "dispatched" save can still be due. Share the fixture's single
+          // session wait across dispatch and host admission. A received frame
+          // can spend more than the default five seconds awaiting admission.
+          const budget = watchdogMs(SESSION_WAIT_MS);
+          const deadline = performance.now() + budget;
+          await until(a.page, 'p.outgoing()?.dispatch === "sent"', budget);
+          // untilCondition scales its own input under deliberate load.
+          await untilCondition(
+            () => gates.has(late),
+            "the host holds the first message unnamed",
+            Math.max(1, (deadline - performance.now()) / deadlineFactor()),
+          );
+        } catch (error) {
+          const state = await probe(a.page, (p) => ({
+            connected: p.connected(),
+            empty: !p.draft().text,
+            outgoing: p.outgoing(),
+          })).catch(() => null);
+          throw new Error(
+            "the host holds the first message unnamed " +
+              JSON.stringify({
+                state,
+                responses,
+                hostFrames: receivedChats.get(late) ?? 0,
+                starts: started.filter((s) => s.command === late).length,
+              }),
+            { cause: error },
+          );
+        } finally {
+          a.page.off("response", record);
+          if (wide(run)) await a.context.unroute("**/api/drafts/*", refuse);
+        }
+        if (wide(run)) expect(responses.slice(0, 3)).toEqual([503, 503, 200]);
         expect(gates.has(late), "the host holds the first message unnamed").toBe(true);
         // Still unanswered: leave it by New chat.
         await newChat(run, a.page);
@@ -316,6 +371,7 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
           started.filter((s) => s.command === late),
           "sent once",
         ).toHaveLength(1);
+        expect(receivedChats.get(late), "one chat_message reached the host").toBe(1);
 
         // Full: the host keeps 100 drafts; the 101st is kept here and says so.
         const filler: string[] = [];
