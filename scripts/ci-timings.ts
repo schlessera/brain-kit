@@ -118,6 +118,8 @@ export interface TimingSnapshot {
     prs: number[];
     attribution: string;
   };
+  /** A completed failure with a successfully read, explicitly empty inventory. */
+  noJobs?: true;
   jobs: TimingJob[];
   problems: string[];
   selection?: { selections: Record<string, string>; retained: string[] };
@@ -355,8 +357,12 @@ export async function collectAttempt(
     snapshot.problems.push(String(error));
     return snapshot;
   }
-  if (!jobs.length && run.status === "completed" && run.conclusion !== "cancelled")
-    snapshot.problems.push("Completed attempt has no available jobs");
+  if (!jobs.length && run.status === "completed" && run.conclusion !== "cancelled") {
+    // The validated pagination above could finish empty only with total_count 0.
+    if (run.conclusion === "failure" || run.conclusion === "startup_failure")
+      snapshot.noJobs = true;
+    else snapshot.problems.push("Completed attempt has no available jobs");
+  }
   for (const rawJob of jobs) {
     const job = normalizeJob(rawJob);
     if (
@@ -636,6 +642,7 @@ export function summarize(input: TimingSnapshot[]) {
       runs: new Set(snapshots.map((s) => `${s.repository}/${s.run.id}`)).size,
       prs: prs.length,
       pairedPRs: paired.length,
+      noJobAttempts: snapshots.filter((s) => s.noJobs).length,
       incompleteAttempts: snapshots.filter((s) => s.problems.length || s.run.status !== "completed")
         .length,
       jobs: snapshots.reduce((n, s) => n + s.jobs.length, 0),
@@ -1668,9 +1675,8 @@ if (import.meta.main) {
           attempt: 0,
           error: String(new TimingBudgetStop(api.budget.stopped)),
         });
-      const incomplete = (await readSnapshots(dir)).some(
-        (s) => s.problems.length || s.run.status !== "completed",
-      );
+      const collected = await readSnapshots(dir);
+      const incomplete = collected.some((s) => s.problems.length || s.run.status !== "completed");
       collection.status =
         errors.length || enrichmentErrors.length || incomplete ? "partial" : "completed";
       await Bun.write(join(dir, "collection.json"), JSON.stringify(collection, null, 2) + "\n");
@@ -1679,13 +1685,28 @@ if (import.meta.main) {
       console.log(
         JSON.stringify({ directory: dir, coverage: report.coverage, errors: errors.length }),
       );
-      if (
-        errors.some((e) => !budgetProblem(e.error)) ||
-        enrichmentErrors.some((e) => !budgetProblem(e.problem)) ||
-        (await readSnapshots(dir)).some((s) => s.problems.some((p) => !budgetProblem(p))) ||
-        (!api.budget.stopped && report.collectionCoverage.missingAttempts.length)
-      )
+      const reasons = [
+        ...errors
+          .filter((e) => !budgetProblem(e.error))
+          .map((e) => `collection run ${e.run} attempt ${e.attempt} — ${e.error}`),
+        ...enrichmentErrors
+          .filter((e) => !budgetProblem(e.problem))
+          .map((e) => `enrichment PR ${e.pr} — ${e.problem}`),
+      ];
+      const problems = collected.flatMap((s) =>
+        s.problems
+          .filter((p) => !budgetProblem(p))
+          .map((p) => `snapshot run ${s.run.id} attempt ${s.run.attempt} — ${p}`),
+      );
+      reasons.push(...problems.slice(0, 20));
+      if (problems.length > 20)
+        reasons.push(`${problems.length - 20} more snapshot problems in the artifact`);
+      if (!api.budget.stopped && report.collectionCoverage.missingAttempts.length)
+        reasons.push(`Missing attempts — ${report.collectionCoverage.missingAttempts.join(", ")}`);
+      if (reasons.length) {
+        for (const reason of reasons) console.error(reason);
         process.exitCode = 1;
+      }
     } else
       throw new Error(
         "usage: bun scripts/ci-timings.ts collect|enrich|report|record|publish|archive [--since ISO --until ISO] [--run ID] [--resources] [--seed DEFAULT_BRANCH] [--request-budget N --reserve N] [--red-main] [--event JSON] [--scenario JSON] [--history REF] [--from-archive REMOTE] [--dir DIR] [--branch DEFAULT_BRANCH] [--repo owner/repo] [--out DIR]",

@@ -43,6 +43,11 @@ listed in `summary.json`. Discovery uses a fixed upper bound 15 minutes in the
 past unless `--until` is explicit, to avoid paging a changing creation window.
 A workflow's discovery failure is recorded in the manifest; other workflows
 and the report still run. Non-budget acquisition failures exit nonzero.
+The collector prints the reasons, including up to 20 snapshot problems with
+run and attempt IDs. A completed `failure` or `startup_failure` with a verified
+empty jobs response (`total_count: 0`) has `noJobs: true` and contributes to
+`coverage.noJobAttempts`. The workflow still failed. Missing inventories and
+other non-cancelled completed attempts with no jobs remain collection errors.
 Preserve the command exit status with its outputs.
 
 The output directory contains normalized `run-<id>-attempt-<n>.json` snapshots,

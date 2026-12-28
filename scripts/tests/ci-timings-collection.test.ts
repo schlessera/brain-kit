@@ -326,6 +326,7 @@ test("native discovery failure retains its fixed window and writes coverage inst
       child = f.invoke();
     expect(existsSync(join(f.out, "collection.json"))).toBe(true);
     expect(child.exitCode).toBe(1);
+    expect(child.stderr.toString()).toContain("changing run inventory");
     const c = f.json("collection.json");
     expect(c.errors.some((e: any) => e.error.includes("changing run inventory"))).toBe(true);
     expect(Date.parse(c.until)).toBeLessThanOrEqual(Date.now() - 15 * 60000);
@@ -346,6 +347,52 @@ test("the retired --reservations collection is refused by name: the client-side 
       "--reservations retired with the client-side lease (#5259)",
     );
     expect(existsSync(join(f.out, "reservations.json")), "NO_RESERVATION_ARCHIVE").toBe(false);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test.each(["failure", "startup_failure"])(
+  "collect records a verified empty %s attempt without failing acquisition",
+  (conclusion) => {
+    const f = fixture({ conclusion, inventory: { total_count: 0, jobs: [] } });
+    try {
+      const child = f.invoke();
+      expect(child.exitCode, child.stderr.toString()).toBe(0);
+      expect(f.json("run-12-attempt-1.json")).toMatchObject({
+        noJobs: true,
+        jobs: [],
+        problems: [],
+      });
+      expect(f.json("summary.json").coverage).toMatchObject({
+        noJobAttempts: 1,
+        incompleteAttempts: 0,
+      });
+    } finally {
+      f.cleanup();
+    }
+  },
+);
+test.each([
+  {
+    conclusion: "success",
+    inventory: { total_count: 0, jobs: [] },
+    reason: "Completed attempt has no available jobs",
+  },
+  {
+    conclusion: "failure",
+    inventory: { total_count: 1, jobs: [] },
+    reason: "Incomplete job pagination",
+  },
+  { conclusion: "failure", jobsError: true, reason: "SyntaxError" },
+])("collect names the run and explains an unavailable job inventory: %j", (config) => {
+  const f = fixture(config);
+  try {
+    const child = f.invoke();
+    expect(child.exitCode).toBe(1);
+    expect(child.stderr.toString()).toContain("run 12 attempt 1");
+    expect(child.stderr.toString()).toContain(config.reason);
+    expect(f.json("summary.json").coverage.noJobAttempts).toBe(0);
   } finally {
     f.cleanup();
   }
