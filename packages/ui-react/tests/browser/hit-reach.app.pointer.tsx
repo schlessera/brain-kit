@@ -48,6 +48,47 @@ const noop = () => {};
 const offline = async () => Response.json({});
 const button = (name: string) => page.getByRole("button", { name, exact: true });
 
+test("a hidden box clips both controls while a scrollable panel still exposes its control", async (ctx) => {
+  const scene = await mount(ctx, 320, offline);
+  const control = { display: "block", width: 120, height: 32, margin: "16px" } as const;
+  scene.draw(
+    <>
+      <div style={{ height: 144, overflow: "hidden" }}>
+        <div style={{ height: 200 }} />
+        <button className="bk-hit" style={control}>
+          Sail
+        </button>
+        <button className="bk-hit" style={control}>
+          Row
+        </button>
+      </div>
+      <div style={{ overflow: "hidden" }}>
+        <div style={{ height: 144, overflow: "auto" }}>
+          <div style={{ height: 200 }} />
+          <button className="bk-hit" style={control}>
+            Steer
+          </button>
+        </div>
+      </div>
+    </>,
+  );
+  const [sail, row, steer] = scene.host.querySelectorAll("button");
+  const box = sail!.parentElement!;
+  const resting = box.scrollTop;
+  expect(row!.getBoundingClientRect().top).toBeGreaterThan(box.getBoundingClientRect().bottom);
+  expect.soft(touchFloor(sail!), "HIDDEN_TARGET_CANNOT_MEET_FLOOR").not.toBe("met");
+  expect.soft(box.scrollTop, "FLOOR_PRESERVES_CLIP").toBe(resting);
+  const clipped = probeScope(scene.host).filter(
+    ({ owners }) => JSON.stringify(owners) !== JSON.stringify(OWNED),
+  );
+  expect(
+    clipped.map(({ name }) => name),
+    "HIDDEN_EDGES_AT_REST",
+  ).toEqual(['button "Sail"', 'button "Row"']);
+  expect(box.scrollTop, "EDGE_PROBES_PRESERVE_CLIP").toBe(resting);
+  expect(touchFloor(steer!), "SCROLLABLE_TARGET_MEETS_FLOOR").toBe("met");
+});
+
 /** A raw control migrated to `.bk-hit` keeps its own paint under 44px. */
 function rawReach(el: HTMLElement, label: string) {
   expect(el.classList.contains("bk-hit"), `${label}: carries the hit-area utility`).toBe(true);
