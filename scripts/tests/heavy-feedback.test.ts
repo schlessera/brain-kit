@@ -44,9 +44,33 @@ function fake(replies: Record<string, unknown>, paths: string[] = []): API {
   };
 }
 const MERGES = "actions/workflows/merge.yml/runs?per_page=100";
-const runs = (ids: number[]) => ({ workflow_runs: ids.map((id) => ({ id })) });
+const runs = (ids: number[]) => ({
+  total_count: ids.length,
+  workflow_runs: ids.map((id) => ({ id, run_attempt: 1 })),
+});
+const admissionPath = (id: number) => `actions/runs/${id}/attempts/1/jobs?per_page=100`;
+const workflowAdmission = (
+  Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows/heavy-feedback.yml"), "utf8")) as any
+).jobs.changeset;
+const admission = (waiting: boolean) => ({
+  jobs: [
+    {
+      name: workflowAdmission.name,
+      status: waiting ? "in_progress" : "completed",
+      conclusion: waiting ? null : "success",
+      steps: [
+        {
+          name: workflowAdmission.steps.find((step: any) => step.id === "admit").name,
+          status: waiting ? "in_progress" : "completed",
+          conclusion: waiting ? null : "success",
+        },
+      ],
+    },
+  ],
+});
 const idle = (pull: unknown = draft, others: number[] = []) => ({
   "pulls/7": pull,
+  ...Object.fromEntries(others.map((id) => [admissionPath(id), admission(false)])),
   [MERGES]: { workflow_runs: [{ id: 30, status: "completed" }] },
   "actions/workflows/heavy-feedback.yml/runs?event=workflow_dispatch&status=in_progress&per_page=100":
     runs([41, ...others]),
@@ -158,6 +182,64 @@ test("admission yields to a queued or running real merge, ignores dry runs and f
     paths.filter((path) => path.includes("merge.yml")),
     "ONE_MERGE_LIST_CALL",
   ).toEqual([MERGES]);
+});
+
+test("simultaneous admissions progress in run order without cancellations (#4239)", async () => {
+  const waiting = (ids: number[]) =>
+    fake({
+      ...idle(
+        draft,
+        ids.filter((id) => id !== 41),
+      ),
+      ...Object.fromEntries(ids.map((id) => [admissionPath(id), admission(true)])),
+    });
+  const both = waiting([41, 52]);
+  const first = await Promise.all([41, 52].map((id) => yieldReason(both, id)));
+  expect(first[0], "OLDEST_ADMISSION_MAKES_PROGRESS").toBeUndefined();
+  expect(first[1]).toContain("41");
+  expect(await yieldReason(waiting([41, 52, 63]), 63)).toContain("41");
+  expect(await yieldReason(waiting([41, 52, 63]), 41)).toBeUndefined();
+  const queued =
+    "actions/workflows/heavy-feedback.yml/runs?event=workflow_dispatch&status=queued&per_page=100";
+  expect(await yieldReason(fake({ ...idle(), [queued]: runs([52]) }), 41)).toBeUndefined();
+  expect(await yieldReason(fake({ ...idle(), [queued]: runs([39]) }), 41)).toContain("39");
+  // A younger run may have already passed admission before an older job started.
+  expect(await yieldReason(fake(idle(draft, [52])), 41)).toContain("52");
+  // Exercise the bounded poll with the winner occupying capacity, then leaving.
+  let polls = 0;
+  const next = await admit(
+    () =>
+      fake({
+        ...idle(),
+        "actions/workflows/heavy-feedback.yml/runs?event=workflow_dispatch&status=in_progress&per_page=100":
+          runs(++polls === 1 ? [41, 52, 63] : [52, 63]),
+        [admissionPath(41)]: admission(false),
+        [admissionPath(63)]: admission(true),
+      }),
+    request,
+    { ownRun: 52, clock: () => polls, sleep: async () => {}, log: () => {}, waitMs: 3 },
+  );
+  expect(next.head).toBe(HEAD);
+  expect(polls).toBe(2);
+});
+
+test("incomplete admission evidence cannot free capacity (#4239)", async () => {
+  expect(await yieldReason(fake(idle()), 40)).toContain("appear in progress");
+  const planning = admission(true);
+  planning.jobs[0]!.steps = admission(false).jobs[0]!.steps;
+  for (const inventory of [
+    planning,
+    {},
+    { jobs: [] },
+    { jobs: [{ name: "heavy feedback admission", status: "in_progress" }] },
+    new Error("unreadable jobs"),
+  ]) {
+    const reason = await yieldReason(
+      fake({ ...idle(draft, [52]), [admissionPath(52)]: inventory }),
+      41,
+    ).catch(String);
+    expect(reason).toBeTruthy();
+  }
 });
 
 test("a waiting admission rechecks the live head and stays bounded", async () => {
