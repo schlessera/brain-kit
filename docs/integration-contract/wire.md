@@ -1803,6 +1803,7 @@ status.detail?: "Stopped by the host"                 // on the same turn's stat
 tool_result.hostStop?: HostStopCause                  // on a tool the host cut short
 tool_result.hostRefusal?: string                      // additive in 0.46.0 (#5690): the host's account of a relay refusal
 HostStopCause = "safety_recording" | "change_journal" | "approval_record" | "inbox_share" | "egress_record"
+              | "photo_set"                           // additive in 0.47.0 (#6581)
 HOST_STOP_CAUSES, HOST_STOP_OUTCOME_DETAIL_PREFIX = "host_stop:",
 hostStopOutcomeDetail(cause), hostStopFromOutcomeDetail(detail)   // exported from @schlessera/brain-ui-sdk/protocol
 ```
@@ -1810,7 +1811,8 @@ hostStopOutcomeDetail(cause), hostStopFromOutcomeDetail(detail)   // exported fr
 - **A host stop** is the host itself ending a turn because something it must
   keep for that turn failed: its safety checks, its change journal, an
   approval's outcome, the chat's inbox shares or its network requests could
-  not be recorded. Like a
+  not be recorded. From 0.47.0 (#6581) it is also the stop of a turn whose
+  photo set was changed before its message was accepted (`photo_set`). Like a
   timeout it is set by the owner that stopped the turn, never inferred from an
   aborted signal, and never over a cancel or a timeout that ended the turn
   first. The turn stays `outcome: "cancelled"` and `isError: false`.
@@ -3031,7 +3033,8 @@ attachment pool, default 1073741824). It is advertised only together with
 D52's tab-only track path.
 
 - **Kinds and readers.** `AttachmentKind` is `pdf`, `text`, `track`, `image`,
-  `document`, `archive` or `binary`; `AttachmentReader` is `pdf`, `text`,
+  `document`, `archive`, `photo-set` ([0.47.0](#photo-sets-additive-0470-6581))
+  or `binary`; `AttachmentReader` is `pdf`, `text`,
   `track`, `image`, `docx` or `none`. `document`/`docx` (additive, 0.46.0,
   #5702) is a Word (.docx) document, with media type
   `application/vnd.openxmlformats-officedocument.wordprocessingml.document`;
@@ -3044,7 +3047,9 @@ D52's tab-only track path.
   id against its own records: the file must be `stored`, minted for that draft,
   bound by its saved revision or outgoing snapshot, and its bytes on disk must
   still match the recorded size and SHA-256 through no link. Anything else is
-  an `error` with code `ATTACHMENT_REJECTED` before a backend runs. The client
+  an `error` with code `ATTACHMENT_REJECTED` before a backend runs (a photo set
+  changed at the last moment is the
+  [one exception](#photo-sets-additive-0470-6581)). The client
   never supplies a path, kind, size or digest. The references are a separate
   field rather than a new `files` variant so `ChatFileAttachment` keeps its
   type.
@@ -3131,6 +3136,67 @@ and `AttachmentErrorResponse` types, and `attachmentFileSchema` and
 `attachmentLimitsSchema`. The governance `taint` event's `source` gains
 `chat_attachment`: reading under `.brain-ui/attachments/` taints the session
 as reading a staged share does.
+
+<a id="photo-sets-additive-0470-6581"></a>
+
+### Photo sets (additive, 0.47.0, #6581)
+
+A host that stores photo sets sends `server_hello.capabilities.photoSets: true`
+(`PHOTO_SETS_CAPABILITY`) and `attachmentLimits.maxPhotoSetBytes` (150000000),
+always both. It is advertised only together with `composerFiles`. A client that
+sees neither keeps today's behaviour, and so does an older client on such a
+host. The routes are in the
+[HTTP API](../http-api.md#photo-sets-additive-0470-6581), the rulings in the
+[decision record](../decisions/photo-capture.md).
+
+- **One attachment.** `AttachmentKind` gains `photo-set`, with `reader: "none"`
+  and `mediaType: "image/jpeg"`. `AttachmentFile.photoSet?: PhotoSetSummary`
+  is `{ state: "open" | "finished", count, bytes, lastNumber }`. `path` is the
+  set's directory, `.brain-ui/attachments/<fileId>`, and each photo is a file
+  in it named by its number, `photo-007.jpg`. `sha256` covers the photos'
+  numbers and digests, so it changes with any of them.
+- **`bytes` of a set stays within 1 to 25000000**, the range an earlier
+  client's schema requires. `photoSet.bytes` is the size. A client that adds up
+  file sizes leaves a set out.
+- **Limits.** A set is one of a message's 10 attachments, and a message takes
+  one set. Its bytes count against `maxPhotoSetBytes` and not against
+  `maxTotalBytes`; the host's draft storage and attachment pool charge every
+  byte. There is no limit on the number of photos besides the highest number,
+  9999.
+- **Open and finished.** Photos are added and deleted only while the set is
+  open. A draft revision may list it in either state. A snapshot takes only a
+  finished set (409 `PHOTO_SET_OPEN`), and while a snapshot or a sent message
+  names it, it neither changes nor reopens (409 `PHOTO_SET_CLOSED`).
+- **Sending.** `chat_message.attachmentRefs` names the set by its `fileId`,
+  once. A set that comes from a draft must be held by the outgoing snapshot
+  that draft saved for this message, the one with its `requestId`; a revision
+  alone is not enough. The host checks every photo's size and SHA-256, at most
+  four at a time. A missing or changed photo refuses the message
+  (`ATTACHMENT_REJECTED`) or handoff (`HANDOFF_REJECTED`), and the message
+  names it by number.
+- **A set changed while its message is being sent.** A save can take the
+  snapshot back, and then the set can be reopened. The host therefore decides
+  again before the agent starts, and in the transaction that accepts the
+  message: the set must still be held by that snapshot and still have the
+  digest that was checked. Otherwise the message is refused with
+  `ATTACHMENT_REJECTED` and nothing is recorded as sent. A queued message
+  leaves the queue (`session_queue.dropped`). An agent that has already started
+  is stopped, and its turn ends with `outcomeDetail: "host_stop:photo_set"`.
+- **What the provider receives.** The set's one entry in the
+  `<brain-attachments>` block: `kind: "photo-set"`, `path` its directory,
+  `bytes` the photos' true total. Retry and handoff carry the same entry.
+- **Draft revisions.** The first photo and a reopening each move the draft
+  exactly one revision on. `PhotoSetResponse.draft` carries the revision, so a
+  client that knew the one before it can take it over without a conflict.
+
+The SDK publishes `PHOTO_SETS_CAPABILITY`, `PHOTO_SET_MAX_BYTES`,
+`PHOTO_SET_MAX_NUMBER`, the `PhotoSetState`, `PhotoSetSummary`, `PhotoSetPhoto`,
+`PhotoSetSpace`, `PhotoSetResponse`, `PhotoSetCreateRequest`,
+`PhotoSetPhotoResponse`, `PhotoSetPhotosResponse`, `PhotoSetClosedReason`,
+`PhotoSetErrorCode` and `PhotoSetErrorResponse` types, and
+`photoSetSummarySchema`, `photoSetPhotoSchema`, `photoSetResponseSchema`,
+`photoSetPhotoResponseSchema` and `photoSetPhotosResponseSchema`.
+
 <a id="attachment-reads-additive-0450-3589"></a>
 
 ### Attachment reads (additive, 0.45.0, #3589)

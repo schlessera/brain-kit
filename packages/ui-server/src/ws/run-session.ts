@@ -15,8 +15,8 @@ import { withSessionId, withTurnScope } from "./frames.js";
 import { HOST_STOP_REASONS, hostStopOf } from "./host-stop.js";
 import { withLocalContext } from "./local-exchanges.js";
 import { carriedAdmissionRefusal } from "../attachments/carry.js";
-import { acceptDraft } from "./drafts.js";
-import { acceptRequest } from "./recovery.js";
+import { acceptDraft, type PhotoSetChanged } from "./drafts.js";
+import { acceptQueueEnd, acceptRequest } from "./recovery.js";
 import type {
   AuthorizationContext,
   HostWork,
@@ -513,18 +513,42 @@ function queueFollowUp(
   host.coordinator.queueChanged(sessionId);
   host.labels?.followUpQueued(sessionId, entry);
   // Queued is accepted: the sent revision of its draft is consumed now.
-  acceptDraft(host, {
-    draftRef: entry.draftRef,
-    sessionId,
-    resumed: true,
-    requestId: entry.requestId,
-    principalId: entry.principalId,
-    ...(entry.attachmentFiles?.length
-      ? { fileIds: entry.attachmentFiles.map((f) => f.fileId) }
-      : {}),
-  });
+  acceptDraft(
+    host,
+    {
+      draftRef: entry.draftRef,
+      sessionId,
+      resumed: true,
+      requestId: entry.requestId,
+      principalId: entry.principalId,
+      ...(entry.attachmentFiles ? { attachmentFiles: entry.attachmentFiles } : {}),
+    },
+    refuseQueued(host, ws, sessionId, entry),
+  );
   return true;
 }
+
+/**
+ * What becomes of a queued follow-up that is not accepted after all: it leaves
+ * the queue with the reason, and its sender is told as for any refused
+ * message. One whose turn is already being prepared is refused there, by
+ * `requireUnchangedPhotoSets`.
+ */
+const refuseQueued =
+  (host: WsHost, ws: WSContext, sessionId: string, entry: QueuedFollowUp) =>
+  ({ message }: PhotoSetChanged): void => {
+    if ("refused" in host.coordinator.takeFollowUp(sessionId, entry.followUpId!)) return;
+    entry.releaseAuthorization();
+    host.coordinator.queueChanged(sessionId, { dropped: { entries: [entry], reason: message } });
+    acceptQueueEnd(host, sessionId, entry.revision);
+    host.sendMessage(ws, {
+      type: "error",
+      code: "ATTACHMENT_REJECTED",
+      sessionId,
+      ...(entry.requestId ? { requestId: entry.requestId } : {}),
+      message,
+    });
+  };
 
 /** Dispatch a chat_message: follow-up to a running session, or a new session. */
 export async function handleChatMessage(

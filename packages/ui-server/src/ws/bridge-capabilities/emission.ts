@@ -77,7 +77,7 @@ function captureFrameFields(ctx: BridgeContext) {
     // message named an existing session. Captured like requestId: a late frame
     // settles only this request's draft.
     draftRef: turn.draftRef,
-    attachmentFileIds: turn.attachmentFileIds,
+    attachmentFiles: turn.attachmentFiles,
     draftPrincipalId: turn.principalId,
     resumedSession: turn.sessionId !== null,
   };
@@ -263,7 +263,7 @@ export function createEmission(
   // after the slot moved on stops its own turn, never the successor (#4565).
   const controller = turn.abortController;
   const { promptText, onTerminalFailure, onTurnResult, promptLabel, pricingContext } = options;
-  const { thinkingLevel, draftRef, attachmentFileIds, draftPrincipalId, resumedSession } =
+  const { thinkingLevel, draftRef, attachmentFiles, draftPrincipalId, resumedSession } =
     captureFrameFields(ctx);
   let profileBound = false;
   let draftSettled = false;
@@ -393,15 +393,23 @@ export function createEmission(
     }
     if (draftRef && !draftSettled) {
       draftSettled = true;
-      acceptDraft(host, {
-        draftRef,
-        sourceSessionId: host.dialogue.draftSource(turnId),
-        sessionId: msg.sessionId,
-        resumed: resumedSession,
-        requestId,
-        principalId: draftPrincipalId,
-        ...(attachmentFileIds?.length ? { fileIds: attachmentFileIds } : {}),
-      });
+      acceptDraft(
+        host,
+        {
+          draftRef,
+          sourceSessionId: host.dialogue.draftSource(turnId),
+          sessionId: msg.sessionId,
+          resumed: resumedSession,
+          requestId,
+          principalId: draftPrincipalId,
+          ...(attachmentFiles ? { attachmentFiles } : {}),
+        },
+        // The agent has started by now: its turn ends, as for a failed share.
+        (error) => {
+          stopTurnForHost(host, turn, turnId, controller, "photo_set", error);
+          if (turn.turnId === turnId) emitTurnError(host, turn, error);
+        },
+      );
     }
     if (pendingSessionNamed) {
       const named = pendingSessionNamed;

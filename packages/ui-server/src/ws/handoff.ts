@@ -54,6 +54,7 @@ import type { BackendBridge, ServerMessage } from "@schlessera/brain-ui-sdk/serv
 import { isBrowseablePath, safeResolve } from "../files/walker.js";
 import { resolveCarriedAttachments, restoreCarriedReferences } from "../attachments/carry.js";
 import type { MessageAttachment } from "../attachments/context.js";
+import { envelopeBytes } from "../attachments/photo-sets.js";
 import { createTurnRecorder, type TurnRecorder } from "../activity/recorder.js";
 import { GOOGLE_CHAT_RUN_ERROR_REASON } from "../activity/google-spans.js";
 import type { WSContext } from "./clients.js";
@@ -468,7 +469,7 @@ export async function startHandoff(
       const frames = (retained.request.attachments ?? []).filter((image) => !image.fileId);
       const bytes =
         (trackFiles ?? []).reduce((n, f) => n + f.bytes, 0) +
-        attachmentFiles.reduce((n, f) => n + f.bytes, 0) +
+        envelopeBytes(attachmentFiles) +
         frames.reduce((n, f) => n + estimateDecodedBase64Bytes(f.data), 0);
       if (
         (trackFiles?.length ?? 0) + attachmentFiles.length + frames.length > SHARE_MAX_FILES ||

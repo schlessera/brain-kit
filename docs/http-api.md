@@ -10,7 +10,7 @@ compatibility guarantee. Authentication requirements are a separate property.
 A public liveness probe can be supported; an authenticated settings route can
 be internal.
 
-The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review, storage-events and keep-in-brain routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 246 unique declared
+The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, photo-set, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review, storage-events and keep-in-brain routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 253 unique declared
 method/path pairs, plus the conditional SPA fallback. It describes the current
 implementation, including limitations, rather than a proposed redesign.
 Unknown response fields must be tolerated. There is no HTTP API revision
@@ -95,6 +95,13 @@ client code has a gap. Source owners are listed after the table.
 | POST | `/api/markup/:requestId` | S | Upload one drawn markup layer for an open `markup_request` | Markup editor (#3975); only the request's own principal and turn, inclusive 52,428,800-byte layer cap, streaming body bound; preserve the general frame and mask limits. |
 | POST | `/api/drafts/:draftId/files` | S | Store one composer file as a durable, read-only original | Composer file attachments (#3153); preserve streaming admission, idempotency receipts, draft and pool bounds and the no-execution boundary. |
 | GET | `/api/attachments/:fileId` | S | Read back one referenced composer original after checking its digest | Composer file attachments (#3153); preserve the account rule over its uploader and the chats naming it (#5948), digest checking and the download headers. |
+| POST | `/api/drafts/:draftId/photo-set` | S | Create the draft's photo set, or answer the one it has | Photo sets (#6581); preserve one set per draft and that a set without a photo changes no draft. |
+| GET | `/api/attachments/:setId/photos` | S | List a photo set's stored photos and deleted numbers | Photo sets (#6581); preserve the account rule of the set's attachment. |
+| GET | `/api/attachments/:setId/photos/:number` | S | Read back one photo after checking its digest | Photo sets (#6581); preserve the account rule, digest checking and the download headers. |
+| PUT | `/api/attachments/:setId/photos/:number` | S | Store one JPEG photo in an open set | Photo sets (#6581); preserve streaming admission, the upload key's receipt, the set, draft and pool bounds and numbers that are never used again. |
+| DELETE | `/api/attachments/:setId/photos/:number` | S | Delete one photo of an open set | Photo sets (#6581); preserve that its number stays used. |
+| POST | `/api/attachments/:setId/finish` | S | Close a set that holds photos, so it can be sent | Photo sets (#6581); preserve that only a finished set is sent. |
+| POST | `/api/attachments/:setId/reopen` | S | Open a finished set for more photos | Photo sets (#6581); preserve that a held or sent set stays closed and that the draft moves to a new revision. |
 | GET | `/api/files/content` | S | Read content metadata/text or raw bytes | Independent content clients and SDK service-worker policy; raw API media remains network-only. |
 | GET | `/api/files/html` | I | Serve an HTML file for the sandboxed, script-running preview | React file viewer iframe and "Open in new tab" link (#1084); browser-rendered UI transport. Its isolation headers are specified below. |
 | POST | `/api/files/keep` | I | Copy one scratch file to a brain path the owner chose | Owner-only Keep in brain (#5704) in the file viewer; paired UI transport. Its authority, refusals and write path are specified below. |
@@ -279,7 +286,7 @@ Authentication factories live in [auth.ts](../packages/ui-server/src/middleware/
 [passkeys.ts](../packages/ui-server/src/middleware/passkeys.ts) and
 [principals.ts](../packages/ui-server/src/middleware/principals.ts).
 [app.ts](../packages/ui-server/src/app.ts) owns prefixing and middleware order.
-All 246 declared endpoints are mounted regardless of backend, renderer or
+All 253 declared endpoints are mounted regardless of backend, renderer or
 speech-provider availability: unavailable capabilities return the responses
 below rather than removing their handlers. Only static serving is conditional.
 
@@ -1357,8 +1364,10 @@ and the snapshot's files to the snapshot. Each listed file must be `stored`
 and minted for this draft, or the save is 400 `ATTACHMENT_INVALID`. At most
 10 attachments are listed, legacy images included, and at most 50,000,000
 original bytes together (413 `DRAFT_TOO_LARGE`, `bound` `draftCount` or
-`draftFiles`). The old `maxDraftBytes` ceiling bounds text and legacy images
-only. `GET` returns `files` (only files still stored) and `outgoing`.
+`draftFiles`). A photo set is one of the 10, and its bytes are not part of the
+50,000,000 ([photo sets](#photo-sets-additive-0470-6581)). The old
+`maxDraftBytes` ceiling bounds text and legacy images only. `GET` returns
+`files` (only files still stored) and `outgoing`.
 
 <a id="outgoing-snapshot-list-additive-0450-3588"></a>
 
@@ -1438,6 +1447,74 @@ preview. `404 ATTACHMENT_NOT_FOUND` for an unknown, unreferenced or missing
 file; `409 ATTACHMENT_CHANGED` when the bytes no longer match, with none of
 them served.
 
+<a id="photo-sets-additive-0470-6581"></a>
+
+### Photo sets (additive, 0.47.0, #6581)
+
+Advertised by `server_hello.capabilities.photoSets`, with
+`attachmentLimits.maxPhotoSetBytes` (150,000,000) beside it. A photo set is one
+attachment of the draft that holds many photos, taken one after another. The
+frame rules are in the
+[integration contract](integration-contract/wire.md#photo-sets-additive-0470-6581).
+All seven routes follow the authentication, same-origin and `no-store` rules of
+the draft routes. `:setId` is the set's `fileId`, a UUID. `:number` is 1 to
+9,999, without leading zeros.
+
+Every answer but a photo's bytes holds `PhotoSetResponse`: `{ file, draft,
+space }`. `file` is the set as `Draft.files` lists it. `draft` is `{ draftId,
+revision }` of the live draft that lists it, or `null`. `space` is `{ bytes,
+bound }`: what is left for more photos and the limit reached first (`photoSet`,
+`total` or `pool`), or `null` unless the set takes photos now.
+
+| Route | Request | Answer |
+| --- | --- | --- |
+| `POST /api/drafts/:draftId/photo-set` | `{ sessionId: string \| null }` | 201 for a new, empty set; 200 for the set the draft has, whatever its state |
+| `PUT /api/attachments/:setId/photos/:number` | The JPEG as the raw body, streamed; `Idempotency-Key` (required) and `Content-Length` (optional) as for a composer file; `?capturedAt=` milliseconds since epoch (optional) | 201 with `photo` once it is stored; 200 with the same photo when this key stored it before |
+| `DELETE /api/attachments/:setId/photos/:number` | none | 200; again 200 when it was deleted before |
+| `POST /api/attachments/:setId/finish` | none | 200; again 200 when it is finished |
+| `POST /api/attachments/:setId/reopen` | none | 200; again 200 when it is open |
+| `GET /api/attachments/:setId/photos` | none | 200 with `photos` in number order and the `deleted` numbers |
+| `GET /api/attachments/:setId/photos/:number` | none | 200 with the JPEG, inline, under the headers of `GET /api/attachments/:fileId` |
+
+- **The first photo creates or changes the draft.** It binds the set to the
+  draft in the transaction that stores it, and `draft.revision` is one higher.
+  A draft that is not stored yet is created at revision 1, with the `sessionId`
+  of the create request. `POST .../photo-set` alone changes no draft. Adding,
+  deleting and finishing leave the revision as it is; reopening moves it one on.
+- **A set belongs to its draft from the first photo**, so a reload, a restart
+  and the one-hour cleanup of unbound uploads leave it alone. A set that never
+  held a photo is removed after an hour.
+- **A lost answer.** Send the same photo with the same key again: it is stored
+  once. `GET .../photos` also tells: a number in `photos` is stored, one in
+  `deleted` was, and any other up to `photoSet.lastNumber` never was.
+- **Who.** The two `GET` routes read where `GET /api/attachments/:fileId`
+  would; the set itself has no bytes there and answers 404. The routes that
+  change a set answer only the account that created it. Anyone else gets the
+  404 of an unknown id.
+
+| Status | `error` | Meaning |
+| --- | --- | --- |
+| 413 | `PHOTO_SET_FULL` | the photo would take the set over `limit` (150,000,000); its stored photos stay |
+| 413 | `ATTACHMENT_TOO_LARGE` | `bound` `file`: the photo is over 25,000,000 bytes; `draftCount`: the draft has 10 other attachments |
+| 507 | `DRAFT_CAPACITY` | the host's draft storage (`total`) or its number of drafts (`drafts`) is full |
+| 507 | `ATTACHMENT_CAPACITY` | the attachment pool is full |
+| 409 | `PHOTO_SET_CLOSED` | `reason` `finished` (reopen it first), `held` (an outgoing snapshot has it), `sent`, or `removed` (its draft no longer lists it) |
+| 409 | `PHOTO_SET_EMPTY` | a set without photos is not finished |
+| 409 | `PHOTO_NUMBER_TAKEN` | another photo has or had this number; `lastNumber + 1` is free |
+| 409 | `ATTACHMENT_KEY_REUSED` | the key named another number or other bytes |
+| 410 | `PHOTO_DELETED` | the photo this key stored was deleted since |
+| 410 | `DRAFT_DELETED` | the draft was deleted or sent |
+| 410 | `DRAFT_CHAT_RETIRED` | the draft's chat was deleted, or the chat the first photo would create a draft for |
+| 404 | `PHOTO_NOT_FOUND` | no stored photo has this number |
+| 404 | `ATTACHMENT_NOT_FOUND` | no such set for this caller |
+| 409 | `ATTACHMENT_CHANGED` | the photo's bytes no longer match its record; none of them is served |
+| 400 | `ATTACHMENT_INVALID` | a malformed header, number, body or `capturedAt`, or bytes that are not a JPEG |
+| 503 | `busy` | three uploads are already running; retry |
+
+`PUT /api/drafts/:draftId` refuses a snapshot that lists an open set with 409
+`{ error: "PHOTO_SET_OPEN", message }`, and more than one set in one message
+with 400 `ATTACHMENT_INVALID`.
+
 <a id="attachment-reads-additive-0450-3589"></a>
 
 ### `GET /api/sessions/:id/attachment-reads` (additive, 0.45.0, #3589)
@@ -1468,15 +1545,18 @@ A read recorded during a live turn also reaches every connection that declared
 
 ### Lifetime
 
-An upload no save or message ever bound is removed an hour after upload. An
-original that was referenced is removed seven days after its last reference
-went; rebinding cancels that. A sweep runs at boot and every ten minutes. It
-marks eligible files in one transaction and only then unlinks them, so a
-rebind that loses the race is refused rather than binding a deleted file. At
-boot, reservations and partial uploads of an earlier process are discarded, a
-record whose directory is gone becomes `missing`, and a directory with no
-record is adopted, charged, with a fresh seven days. Clocks are the server's
-stored wall clock, never file times.
+An upload no save or message ever bound is removed an hour after upload; a
+photo set is bound by its first photo. An original that was referenced is
+removed seven days after its last reference went; rebinding cancels that.
+Deleting a chat releases the references of its messages, drafts and snapshots
+(since 0.47.0, #6581). A sweep runs at boot and every ten minutes. It marks
+eligible files in one transaction and only then unlinks them, so a rebind that
+loses the race is refused rather than binding a deleted file. At boot,
+reservations and partial uploads of an earlier process are discarded, a record
+whose directory is gone becomes `missing`, and a directory with no record is
+adopted, charged, with a fresh seven days. A photo without a record, from an
+upload cut off by a stop, is adopted on its own in the same way. Clocks are the
+server's stored wall clock, never file times.
 
 <a id="markup-layer-upload-additive-0450-3975"></a>
 
@@ -1606,8 +1686,11 @@ commit. Otherwise the chat is retired and the answer is 200 with the SDK's
 `status`, each selected store's outcome (`native` for a backend session,
 `dialogue`, `tasks`, `projections`, `drafts`) and `retained`, which always lists
 `independent_content`, `effects_and_audit`, `provider_copies`, `backups` and
-`offline_devices`. `status` is `removed` only when every selected store confirmed
-removal; `pending`, `partial` and `unknown` say cleanup is not confirmed, and
+`offline_devices`. The `drafts` store covers the chat's drafts with their unsent
+snapshots and, since 0.47.0 (#6581), its attachments: their references go, and
+an original that no other chat or draft references is removed
+[seven days later](#lifetime). `status` is `removed` only when every selected
+store confirmed removal; `pending`, `partial` and `unknown` say cleanup is not confirmed, and
 repeating the same `operationId` retries it. A host restart also resumes it.
 The operation stays the initiating login's: another login of the same account
 that sends its `operationId` gets 404 `unavailable` and retries nothing.

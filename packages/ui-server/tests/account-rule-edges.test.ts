@@ -1,7 +1,7 @@
 /**
  * The account rule's last edges (#5948):
  *
- * - `GET /api/attachments/:fileId` (and an original's track) reads only to its uploader's account or one that may act
+ * - `GET /api/attachments/:fileId` (and an original's track, and a photo set's photos, #6581) reads only to its uploader's account or one that may act
  *   on a chat whose sent message names it; anyone else is told what an unknown id is told. The file routes read an
  *   original by its path under the same rule, by any spelling or link, and answer anyone else as a missing file. An
  *   owner login's original stays the owner's account's after that login is pruned.
@@ -42,6 +42,7 @@ import { mayActOnSession } from "../src/ws/session-recovery";
 import { createRecordingLoggerProvider } from "../src/observability";
 import { httpContractApp, type HttpContractApp } from "./helpers/http-contract-app";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture";
+import { jpeg } from "./helpers/photo-set-fixture";
 import { seedServingDb } from "./helpers/serving-seed.js";
 import {
   ownershipFixture,
@@ -188,6 +189,74 @@ test("an original reads back only to its uploader's account or one that may act 
       await said(await original(user, fileId), fileId, NO_FILE),
       `${label}_AS_UNKNOWN`,
     ).toEqual(await said(await original(user, NO_FILE)));
+});
+
+test("a photo set and its photos answer only its uploader's account and one that may act on a chat naming it", async () => {
+  const { t, as } = await proxyApp();
+  const [odysseus, penelope, telemachus] = ["odysseus", "penelope", "telemachus"].map(as) as [
+    ReturnType<typeof as>,
+    ReturnType<typeof as>,
+    ReturnType<typeof as>,
+  ];
+  for (const user of [odysseus, penelope, telemachus])
+    expect((await user("/api/sessions")).status, "PROXY_USER_SIGNED_IN").toBe(200);
+  seedChats(t, [
+    [SESSION, "odysseus"],
+    [LOOM, "penelope"],
+  ]);
+  const created = await odysseus("/api/drafts/hull-draft/photo-set", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ sessionId: null }),
+  });
+  expect(created.status, "SET_CREATED").toBe(201);
+  const { fileId } = ((await created.json()) as { file: { fileId: string } }).file;
+  const put = (user: typeof odysseus, id: string, number: number) =>
+    user(`/api/attachments/${id}/photos/${number}`, {
+      method: "PUT",
+      headers: { "idempotency-key": `hull-${number}`, "content-type": "image/jpeg" },
+      body: jpeg(`hull ${number}`),
+    });
+  expect((await put(odysseus, fileId, 1)).status, "PHOTO_STORED").toBe(201);
+  // The finished set reached Penelope's chat, as a handoff carries it.
+  reference(t, fileId, "message", LOOM);
+
+  const reads = {
+    LIST: (id: string) => `/api/attachments/${id}/photos`,
+    PHOTO: (id: string) => `/api/attachments/${id}/photos/1`,
+    PATH: (id: string) => FILE_READS.RAW(`.brain-ui/attachments/${id}/photo-001.jpg`),
+  };
+  for (const [read, url] of Object.entries(reads)) {
+    for (const [who, user] of [
+      ["UPLOADER", odysseus],
+      ["CHAT_NAMING_IT", penelope],
+    ] as const)
+      expect((await user(url(fileId))).status, `${who}_READS_${read}`).toBe(200);
+    expect(
+      await said(await telemachus(url(fileId)), fileId, NO_FILE),
+      `THIRD_USER_${read}_AS_UNKNOWN`,
+    ).toEqual(await said(await telemachus(url(NO_FILE))));
+  }
+
+  const writes = {
+    PUT: (user: typeof odysseus, id: string) => put(user, id, 2),
+    DELETE: (user: typeof odysseus, id: string) =>
+      user(`/api/attachments/${id}/photos/1`, { method: "DELETE" }),
+    FINISH: (user: typeof odysseus, id: string) =>
+      user(`/api/attachments/${id}/finish`, { method: "POST" }),
+    REOPEN: (user: typeof odysseus, id: string) =>
+      user(`/api/attachments/${id}/reopen`, { method: "POST" }),
+  };
+  // Reading a set through a chat is no right to change it.
+  for (const [who, user] of [
+    ["CHAT_NAMING_IT", penelope],
+    ["THIRD_USER", telemachus],
+  ] as const)
+    for (const [write, request] of Object.entries(writes))
+      expect(
+        await said(await request(user, fileId), fileId, NO_FILE),
+        `${who}_${write}_AS_UNKNOWN`,
+      ).toEqual(await said(await request(user, NO_FILE)));
 });
 
 test("an original's track reads only for whom the original does, and anyone else is told the path holds none", async () => {

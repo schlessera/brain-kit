@@ -34,7 +34,7 @@ export function takeNextRequest(turn: RunningTurn, entry: QueuedFollowUp | null)
     authorization: turn.authorization,
     requestId: turn.requestId,
     draftRef: turn.draftRef,
-    attachmentFileIds: turn.attachmentFileIds,
+    attachmentFiles: turn.attachmentFiles,
     work: turn.work,
     // Cleared at teardown.
     shareId: turn.shareId,
@@ -74,7 +74,7 @@ export function bindTurnRequest(turn: RunningTurn, current: QueuedFollowUp): voi
   if (!turn.authorization.valid) return;
   turn.requestId = current.requestId;
   turn.draftRef = current.draftRef;
-  turn.attachmentFileIds = current.attachmentFiles?.map((f) => f.fileId);
+  turn.attachmentFiles = current.attachmentFiles;
   turn.work = current.work;
 }
 

@@ -2,6 +2,7 @@
 import type {
   AttachmentErrorResponse,
   DraftErrorResponse,
+  PhotoSetErrorResponse,
 } from "@schlessera/brain-ui-sdk/protocol";
 
 /** A refusal with its HTTP status and typed body. */
@@ -9,7 +10,7 @@ export class DraftError extends Error {
   readonly bodyJson: string;
   constructor(
     readonly status: 400 | 404 | 409 | 410 | 413 | 428 | 507,
-    readonly body: DraftErrorResponse | AttachmentErrorResponse,
+    readonly body: DraftErrorResponse | AttachmentErrorResponse | PhotoSetErrorResponse,
   ) {
     super(body.message);
     this.name = "DraftError";

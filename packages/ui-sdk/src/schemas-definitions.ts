@@ -275,6 +275,10 @@ import type {
   DraftListResponse,
   DraftRef,
   DraftSaveResponse,
+  PhotoSetPhoto,
+  PhotoSetPhotoResponse,
+  PhotoSetPhotosResponse,
+  PhotoSetResponse,
   SessionRecovery,
   SessionRecoveryResult,
   DraftSummary,
@@ -292,6 +296,7 @@ import {
   MAX_LOCAL_CONTEXT_CHARS,
   MAX_LOCAL_EXCHANGES_PER_MESSAGE,
   DRAFT_PREVIEW_CHARS,
+  PHOTO_SET_MAX_NUMBER,
   SESSION_DRAFT_LIMITS,
 } from "./protocol.js";
 
@@ -2305,6 +2310,7 @@ export const attachmentLimitsSchema = /* @__PURE__ */ lazySchema(() =>
     maxFileBytes: byteCount,
     maxTotalBytes: byteCount,
     poolBytes: byteCount,
+    maxPhotoSetBytes: byteCount.optional(),
   }),
 ) satisfies z.ZodType<import("./protocol.js").AttachmentLimits>;
 
@@ -2405,6 +2411,45 @@ export const draftSaveResponseSchema = /* @__PURE__ */ lazySchema(() =>
     updatedAt: byteCount,
   }),
 ) satisfies z.ZodType<DraftSaveResponse>;
+
+// --- Photo-set HTTP responses (#6581) ---
+
+const photoNumber = /* @__PURE__ */ lazySchema(() =>
+  z.number().int().min(1).max(PHOTO_SET_MAX_NUMBER),
+);
+
+export const photoSetPhotoSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    number: photoNumber,
+    name: z.string().min(1).max(120),
+    bytes: byteCount,
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+    capturedAt: byteCount.nullable(),
+  }),
+) satisfies z.ZodType<PhotoSetPhoto>;
+
+export const photoSetResponseSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    file: attachmentFileSchema,
+    draft: z.looseObject({ draftId: id, revision: revisionSchema }).nullable(),
+    space: z
+      .looseObject({ bytes: byteCount, bound: z.enum(["photoSet", "total", "pool"]) })
+      .nullable(),
+  }),
+) satisfies z.ZodType<PhotoSetResponse>;
+
+export const photoSetPhotoResponseSchema = /* @__PURE__ */ lazySchema(() =>
+  photoSetResponseSchema.extend({ photo: photoSetPhotoSchema }),
+) satisfies z.ZodType<PhotoSetPhotoResponse>;
+
+export const photoSetPhotosResponseSchema = /* @__PURE__ */ lazySchema(() =>
+  photoSetResponseSchema.extend({
+    photos: z.array(photoSetPhotoSchema).max(PHOTO_SET_MAX_NUMBER),
+    deleted: z.array(photoNumber).max(PHOTO_SET_MAX_NUMBER),
+  }),
+) satisfies z.ZodType<PhotoSetPhotosResponse>;
 
 // --- Session recovery HTTP response (#964) ---
 

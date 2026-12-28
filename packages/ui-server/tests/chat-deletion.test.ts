@@ -243,6 +243,16 @@ async function seedChat(
     sessionId,
     text,
     attachmentIds: [attachmentId],
+    // A message that waits to be sent keeps its text in the draft's snapshot (#6581).
+    snapshots: [
+      {
+        snapshotId: `${sessionId}-out`,
+        requestId: `${sessionId}-send`,
+        text,
+        fileIds: [],
+        state: "held",
+      },
+    ],
   });
 }
 

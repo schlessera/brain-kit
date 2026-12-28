@@ -2023,6 +2023,7 @@ export const HOST_TIMEOUT_OUTCOME_DETAIL = "host_timeout";
  * - `approval_record`: the host could not keep an approval's outcome.
  * - `inbox_share`: the host could not bind the chat's inbox shares.
  * - `egress_record`: the host could not record the turn's network requests.
+ * - `photo_set`: the message's photo set was changed while it was being sent (0.47.0, #6581).
  *
  * A new cause is additive; a client that does not know one shows a generic
  * host stop.
@@ -2033,6 +2034,7 @@ export const HOST_STOP_CAUSES = [
   "approval_record",
   "inbox_share",
   "egress_record",
+  "photo_set",
 ] as const;
 export type HostStopCause = (typeof HOST_STOP_CAUSES)[number];
 
@@ -3967,6 +3969,8 @@ export type AttachmentKind =
   /** A Word (.docx) document (#5702): a ZIP whose directory names its parts. Any other ZIP is `archive`. */
   | "document"
   | "archive"
+  /** Many photos taken one after another, stored as one attachment (#6581). `photoSet` describes it. */
+  | "photo-set"
   | "binary";
 /** Which reader applies. `none` means the agent has the file but no reader here. `docx` since #5702. */
 export type AttachmentReader = "pdf" | "text" | "track" | "image" | "docx" | "none";
@@ -3979,11 +3983,16 @@ export interface AttachmentFile {
   name: string;
   /** Bounded display hint, as `SharedFileMeta.incomingName`. */
   incomingName?: string;
-  /** Brain-relative: `.brain-ui/attachments/<fileId>/<name>`. */
+  /** Brain-relative: `.brain-ui/attachments/<fileId>/<name>`. A photo set's is its directory, without a name. */
   path: string;
   /** From detection; the client's hint only when `kind` is `text` or `binary`. */
   mediaType: string;
+  /**
+   * The stored size, from 1 to `ATTACHMENT_MAX_FILE_BYTES`. A photo set can be larger or empty: this field is then
+   * the nearest value in that range, which clients before #6581 require, and `photoSet.bytes` is its size.
+   */
   bytes: number;
+  /** Digest of the stored bytes; of its photos' numbers and digests for a photo set. */
   sha256: string;
   kind: AttachmentKind;
   reader: AttachmentReader;
@@ -3991,7 +4000,132 @@ export interface AttachmentFile {
   trackRejected?: true;
   /** Exactly the existing track metadata, when `kind` is `track`. */
   track?: SharedFileMeta;
+  /** What the set holds, when `kind` is `photo-set` (additive; #6581). */
+  photoSet?: PhotoSetSummary;
 }
+
+// ============================================================
+// Photo sets (additive; #6581, docs/decisions/photo-capture.md)
+// ============================================================
+
+/**
+ * `server_hello` capability: the host stores a photo set through
+ * `POST /api/drafts/:draftId/photo-set` and the `/api/attachments/:setId`
+ * routes under it. `attachmentLimits.maxPhotoSetBytes` is then present.
+ */
+export const PHOTO_SETS_CAPABILITY = "photoSets";
+/** Most bytes one photo set stores. Separate from `ATTACHMENT_MAX_TOTAL_BYTES`. */
+export const PHOTO_SET_MAX_BYTES = 150_000_000;
+/** The highest photo number a set can use. */
+export const PHOTO_SET_MAX_NUMBER = 9_999;
+
+/** Photos are added and deleted only while a set is `open`; only a `finished` set is sent. */
+export type PhotoSetState = "open" | "finished";
+
+/** `AttachmentFile.photoSet`: what the set holds now. */
+export interface PhotoSetSummary {
+  state: PhotoSetState;
+  /** Photos stored now; deleted ones are not counted. */
+  count: number;
+  /** Bytes of those photos together. */
+  bytes: number;
+  /** The highest number ever used, deleted photos included; 0 before the first. */
+  lastNumber: number;
+}
+
+/** One stored photo of a set. */
+export interface PhotoSetPhoto {
+  /** Its place in capture order, chosen by the client. Never given to another photo of the set. */
+  number: number;
+  /** `photo-007.jpg`, inside the set's directory. */
+  name: string;
+  bytes: number;
+  sha256: string;
+  /** Pixels as displayed, read from the JPEG and its EXIF orientation. */
+  width: number;
+  height: number;
+  /** When the client says it was taken, in milliseconds since epoch; null when it did not say. */
+  capturedAt: number | null;
+}
+
+/** Room for more photos, and the limit reached first. */
+export interface PhotoSetSpace {
+  bytes: number;
+  /** `photoSet`: this set's own limit. `total`: the host's draft storage. `pool`: the host's attachment pool. */
+  bound: "photoSet" | "total" | "pool";
+}
+
+/** What every photo-set route that changes a set answers. */
+export interface PhotoSetResponse {
+  /** The set as `Draft.files` lists it. */
+  file: AttachmentFile;
+  /**
+   * The live draft that lists the set and its revision now. Null before the
+   * first photo, and once no live draft lists it. Storing the first photo and
+   * reopening each move the draft exactly one revision on; adding, deleting
+   * and finishing leave the revision as it is.
+   */
+  draft: DraftRef | null;
+  /** Null unless the set takes photos now. */
+  space: PhotoSetSpace | null;
+}
+
+/** Body of `POST /api/drafts/:draftId/photo-set`. */
+export interface PhotoSetCreateRequest {
+  /** The session a draft the first photo creates belongs to, or null. A stored draft keeps its own. */
+  sessionId: string | null;
+}
+
+/** `PUT /api/attachments/:setId/photos/:number`: 201 stored now, 200 stored before under the same key. */
+export interface PhotoSetPhotoResponse extends PhotoSetResponse {
+  photo: PhotoSetPhoto;
+}
+
+/** `GET /api/attachments/:setId/photos`. */
+export interface PhotoSetPhotosResponse extends PhotoSetResponse {
+  /** Stored photos in number order. */
+  photos: PhotoSetPhoto[];
+  /** Numbers of deleted photos, in order. A number up to `lastNumber` in neither list was never stored. */
+  deleted: number[];
+}
+
+/** Why a set takes no change. */
+export type PhotoSetClosedReason =
+  /** It was finished; reopen it first. */
+  | "finished"
+  /** A waiting, returned or unconfirmed message holds it. */
+  | "held"
+  /** A message sent it. It never changes again. */
+  | "sent"
+  /** Its draft no longer lists it. */
+  | "removed";
+
+/** Machine codes only the photo-set routes and a draft save use. */
+export type PhotoSetErrorCode =
+  | "PHOTO_SET_FULL"
+  | "PHOTO_SET_CLOSED"
+  | "PHOTO_SET_EMPTY"
+  | "PHOTO_SET_OPEN"
+  | "PHOTO_NUMBER_TAKEN"
+  | "PHOTO_DELETED"
+  | "PHOTO_NOT_FOUND";
+
+/** A photo-set refusal. Nothing was changed. The routes also answer `AttachmentErrorResponse` and `DraftErrorResponse`. */
+export type PhotoSetErrorResponse =
+  /** 413: this photo would take the set over `limit`. */
+  | { error: "PHOTO_SET_FULL"; message: string; limit: number; bound: "photoSet" }
+  /** 409 */
+  | { error: "PHOTO_SET_CLOSED"; message: string; reason: PhotoSetClosedReason }
+  /** 409: a set without photos is not finished. */
+  | { error: "PHOTO_SET_EMPTY"; message: string }
+  /** 409, from a draft save: a snapshot takes only a finished set. */
+  | { error: "PHOTO_SET_OPEN"; message: string }
+  /** 409: another photo has or had this number. The next free one is `lastNumber + 1`. */
+  | { error: "PHOTO_NUMBER_TAKEN"; message: string; lastNumber: number }
+  /** 410: this upload was stored and then deleted. */
+  | { error: "PHOTO_DELETED"; message: string; number: number }
+  /** 404 */
+  | { error: "PHOTO_NOT_FOUND"; message: string; number: number };
 
 /**
  * `server_hello`/`client_hello` capability (additive, #3589): the host
@@ -4058,6 +4192,8 @@ export interface AttachmentLimits {
   maxTotalBytes: number;
   /** The host attachment pool, in bytes. */
   poolBytes: number;
+  /** Most bytes of one photo set (additive; #6581). Present exactly when `capabilities.photoSets` is true. */
+  maxPhotoSetBytes?: number;
 }
 
 /** Machine codes of the composer-file routes' failures. */
