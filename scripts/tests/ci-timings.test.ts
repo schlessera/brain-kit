@@ -266,6 +266,7 @@ test("collection workflow reads trusted code with a read-only token and no candi
     workflow.replace("--red-main", "--resources --red-main"),
     // Red-main evidence (#2953) is part of every scheduled collection.
     workflow.replace(" --red-main", ""),
+    workflow.replace(" --observations", ""),
   ]) {
     expect(timingWorkflowProblems(unsafe)).toContain(
       "ci-timings.yml: timing collection requires seeded acquisition, a hard budget/reserve and no scheduled resource logs",
@@ -276,52 +277,93 @@ test("collection workflow reads trusted code with a read-only token and no candi
   );
 });
 
+function writeReportWindow(dir: string) {
+  writeFileSync(
+    join(dir, "collection.json"),
+    JSON.stringify({
+      repository: "odysseus/chronicle",
+      since: "2026-07-12T00:00:00Z",
+      until: "2026-07-13T00:00:00Z",
+      expected: [{ run: 12, attempts: 2 }],
+      errors: [{ run: 12, attempt: 2, error: "Error: Job identity mismatch" }],
+      status: "completed",
+    }),
+  );
+}
+
+function writePull(dir: string, changedFiles = 1) {
+  writeFileSync(
+    join(dir, "pull-42.json"),
+    JSON.stringify({
+      version: 1,
+      repository: "odysseus/chronicle",
+      number: 42,
+      collectedAt: finish,
+      createdAt: start,
+      mergedAt: finish,
+      closedAt: finish,
+      head: sha,
+      merge: tree,
+      baseBranch: "main",
+      changedFiles,
+      additions: 1,
+      deletions: 0,
+      timeline: [],
+      problems: [],
+    }),
+  );
+}
+
+function runDirectoryReport(dir: string) {
+  const child = Bun.spawnSync([process.execPath, "scripts/ci-timings.ts", "report", "--out", dir], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(child.exitCode).toBe(0);
+  return JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"));
+}
+
+test("directory reports keep PR attribution and the same summary in either input order", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ci-timings-order-"));
+  try {
+    const attributed = snapshot(),
+      missing = snapshot();
+    missing.run.prs = [];
+    missing.run.attribution = "unresolved exact squash lookup";
+    for (const name of ["first", "second"]) mkdirSync(join(dir, name));
+    writeReportWindow(dir);
+    const reportFor = (copies: TimingSnapshot[]) => {
+      for (const [i, copy] of copies.entries()) {
+        const path = join(dir, i ? "second" : "first");
+        writeFileSync(join(path, "run-12-attempt-1.json"), JSON.stringify(copy));
+        writePull(path, copy === attributed ? 2 : 1);
+      }
+      return runDirectoryReport(dir);
+    };
+    const forward = reportFor([attributed, missing]);
+    const reverse = reportFor([missing, attributed]);
+    expect(forward).toEqual(reverse);
+    expect(forward.coverage.unattributedCIAttempts).toBe(0);
+    expect(forward.throughput.prs[0].changedFiles).toBe(2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("native report CLI persists statistics and missing-acquisition evidence offline", () => {
   const dir = mkdtempSync(join(tmpdir(), "ci-timings-"));
   try {
     writeFileSync(join(dir, "run-12-attempt-1.json"), JSON.stringify(snapshot()));
-    writeFileSync(
-      join(dir, "collection.json"),
-      JSON.stringify({
-        repository: "odysseus/chronicle",
-        since: "2026-07-12T00:00:00Z",
-        until: "2026-07-13T00:00:00Z",
-        expected: [{ run: 12, attempts: 2 }],
-        errors: [{ run: 12, attempt: 2, error: "unavailable" }],
-        status: "completed",
-      }),
-    );
-    writeFileSync(
-      join(dir, "pull-42.json"),
-      JSON.stringify({
-        version: 1,
-        repository: "odysseus/chronicle",
-        number: 42,
-        collectedAt: finish,
-        createdAt: start,
-        mergedAt: finish,
-        closedAt: finish,
-        head: sha,
-        merge: tree,
-        baseBranch: "main",
-        changedFiles: 1,
-        additions: 1,
-        deletions: 0,
-        timeline: [],
-        problems: [],
-      }),
-    );
-    const child = Bun.spawnSync(
-      [process.execPath, "scripts/ci-timings.ts", "report", "--out", dir],
-      { stdout: "pipe", stderr: "pipe" },
-    );
-    expect(child.exitCode).toBe(0);
-    const report = JSON.parse(readFileSync(join(dir, "summary.json"), "utf8"));
+    writeReportWindow(dir);
+    writePull(dir);
+    const report = runDirectoryReport(dir);
     expect(report.observedRunnerSeconds).toBe(60);
     expect(report.throughput.coverage.mergedInWindow).toBe(1);
     expect(report.throughput.velocity.firstPassGreen.percent).toBeNull();
     expect(report.collectionCoverage.missingAttempts).toEqual(["odysseus/chronicle/12/2"]);
-    expect(report.collectionCoverage.scopes[0].errors[0].error).toBe("unavailable");
+    expect(report.collectionCoverage.scopes[0].errors[0].error).toBe(
+      "Error: Job identity mismatch",
+    );
     expect(readFileSync(join(dir, "summary.md"), "utf8")).toContain(
       "Missing discovered attempts: 1",
     );
@@ -455,7 +497,7 @@ test("native report joins overlapping downloaded reservation and acquisition arc
             ? []
             : [
                 { pr: 42, problem: "temporarily unavailable" },
-                { pr: 0, problem: "PR index incomplete" },
+                { pr: 0, problem: "PR index unavailable: Error: Invalid PR identity inventory" },
               ],
         }),
       );
@@ -513,7 +555,9 @@ test("native report joins overlapping downloaded reservation and acquisition arc
     expect(report.throughput.reservation?.activeWallSeconds).toBe(360);
     expect(report.observedRunnerSeconds).toBe(60);
     expect(report.lifecycleAcquisition.expectedPRs).toEqual([42, 43]);
-    expect(report.lifecycleAcquisition.errors).toEqual([{ pr: 0, problem: "PR index incomplete" }]);
+    expect(report.lifecycleAcquisition.errors).toEqual([
+      { pr: 0, problem: "PR index unavailable: Error: Invalid PR identity inventory" },
+    ]);
     expect(report.lifecycleAcquisition.missingPRs).toEqual([43]);
     expect(readFileSync(join(dir, "summary.md"), "utf8")).toContain(
       "Missing requested lifecycle PRs: 1",
