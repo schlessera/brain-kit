@@ -86,10 +86,13 @@ const PURPOSES = ["source", "worktree", "staging", "checkpoint"] as const;
 /** Recently forgotten checkpoint identities kept across restarts; each still reads as reclaimed and is never recreated. */
 const REFERENCE_POOL_FORGOTTEN = 512;
 
-/** Only checkpoint refusals preserve a changing observation on the control channel. */
-export function poolCheckpointError({ code, message }: NonNullable<NativePoolStatus["refusal"]>) {
+/** Only a changing observation with no other refusal can qualify a checkpoint. */
+export function poolCheckpointError(
+  { code, message }: NonNullable<NativePoolStatus["refusal"]>,
+  refusalCount: number,
+) {
   return code === "changing"
-    ? new NativeBrainManagerError("unavailable", message, code)
+    ? new NativeBrainManagerError("unavailable", message, refusalCount === 1 ? code : undefined)
     : new NativeBrainManagerError(code, message);
 }
 
@@ -387,10 +390,14 @@ export function referencePoolAccounting(input: {
   accounting: NonNullable<NativePoolStatus["accounting"]>;
   owner: Map<string, number>;
   refusal: NativePoolStatus["refusal"];
+  refusalCount: number;
 } {
   const { observation, intents, limits } = input;
   let refusal: NativePoolStatus["refusal"] = null;
+  let refusalCount = 0;
   const refuse = (code: NonNullable<NativePoolStatus["refusal"]>["code"], message: string) => {
+    // Status retains the first reason even when several checks refuse.
+    refusalCount++;
     refusal ??= { code, message };
   };
   if (!observation.stable)
@@ -569,7 +576,7 @@ export function referencePoolAccounting(input: {
       "capacity",
       "Reference pool allocation and reservations exceed the combined allowance; release or reclaim roots before new admission.",
     );
-  return { accounting, owner, refusal };
+  return { accounting, owner, refusal, refusalCount };
 }
 
 /**
@@ -2341,7 +2348,7 @@ export async function createNativeReferencePool(context: ReferencePoolContext) {
     const measured = await measure(signal),
       refreshed = intents.get(request.id);
     if (refreshed?.state === "sealed") return checkpointRecord(refreshed, signal);
-    if (measured.refusal) throw poolCheckpointError(measured.refusal);
+    if (measured.refusal) throw poolCheckpointError(measured.refusal, measured.refusalCount);
     if (!refreshed) {
       if (emergencyConsumed)
         throw new NativeBrainManagerError(

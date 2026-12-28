@@ -688,7 +688,7 @@ test("receipt endpoint objects use the checkout's Git object format", () => {
 
 import { createTurnScope } from "../src/brain/turn-scope.js";
 import { resolveGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
-for (const boundary of ["release", "finish"] as const)
+for (const boundary of ["release", "finish", "mixed"] as const)
   test(`checkout ${boundary} failure preserves the shared hold and other turns' workers`, async () => {
     const f = fixture(),
       brain = join(f.root, "brain"),
@@ -706,20 +706,24 @@ for (const boundary of ["release", "finish"] as const)
     const unsupported = async () => {
       throw Error("No private reader in this fixture");
     };
-    const journal = createTurnJournal(db, {
-      nativeManager: native.manager,
-      brainPath: brain,
-      dbPath,
-      objectsRoot: join(f.root, "objects"),
-      codeChanges: { maintenance },
-      referencePool: {
-        ...pool,
-        poolCheckpoint: (...args) => pool.poolCheckpoint(...args),
-        poolReadCheckpoint: unsupported,
-        poolStatCheckpoint: unsupported,
-        poolListCheckpoint: unsupported,
-      },
-    });
+    let now = Date.now();
+    const open = () =>
+      createTurnJournal(db, {
+        now: () => now,
+        nativeManager: native.manager,
+        brainPath: brain,
+        dbPath,
+        objectsRoot: join(f.root, "objects"),
+        codeChanges: { maintenance },
+        referencePool: {
+          ...pool,
+          poolCheckpoint: (...args) => pool.poolCheckpoint(...args),
+          poolReadCheckpoint: unsupported,
+          poolStatCheckpoint: unsupported,
+          poolListCheckpoint: unsupported,
+        },
+      });
+    let journal = open();
     const metadata = {
       sessionId: "ithaca",
       actor: "interactive" as const,
@@ -743,7 +747,16 @@ for (const boundary of ["release", "finish"] as const)
     const workerEvents: string[] = [],
       exited = Promise.withResolvers<number>();
     try {
-      await journal.begin("sail", metadata, () => {});
+      if (boundary === "mixed") {
+        const refused = join(brain, "workspaces", "zeus");
+        cpSync(f.checkout, refused, { recursive: true });
+        writeFileSync(join(refused, ".gitattributes"), "*.md filter=lfs\n");
+      }
+      await journal.begin("sail", boundary === "mixed" ? codeMetadata : metadata, () => {});
+      if (boundary === "mixed")
+        expect(journal.restrictedCheckouts("sail"), "DURABLE_CHECKOUT_RESTRICTION").toEqual([
+          "workspaces/zeus",
+        ]);
       await journal.begin("other", metadata, () => {});
       await journal.attachWorktree("sail", tree.id);
       for (const id of ["sail", "other"])
@@ -776,7 +789,7 @@ for (const boundary of ["release", "finish"] as const)
         throw new NativeBrainManagerError("unavailable", "Checkout checkpoint refused", "changing");
       };
       const error = await (
-        boundary === "finish" ? journal.finish("sail") : journal.releaseWorktree("sail", tree.id)
+        boundary !== "release" ? journal.finish("sail") : journal.releaseWorktree("sail", tree.id)
       ).then(
         () => undefined,
         (error) => error,
@@ -797,7 +810,7 @@ for (const boundary of ["release", "finish"] as const)
       expect(
         journal.summary("sail").checkpointFailure,
         "CHECKOUT_FINAL_REFUSAL_ATTRIBUTION",
-      ).toMatchObject({ worktreeId: tree.id, multipleFailures: boundary === "release" });
+      ).toMatchObject({ worktreeId: tree.id, multipleFailures: boundary !== "finish" });
       const details = journal.details("ithaca", "sail")!;
       expect(
         details.changes.map((item) => item.path),
@@ -813,6 +826,20 @@ for (const boundary of ["release", "finish"] as const)
       expect(journal.summary("other").state, "CODE_FAILURE_DOES_NOT_STOP_OTHER_TURN").toBe(
         "complete",
       );
+      if (boundary === "mixed") {
+        expect(details.missing.map(({ path }) => path)).toContain("workspaces/zeus");
+        await journal.close();
+        journal = open();
+        expect(
+          journal.summary("sail").checkpointFailure?.multipleFailures,
+          "DURABLE_CHECKOUT_RESTART",
+        ).toBe(true);
+        expect(journal.summaries(["sail", "other"]).get("sail")).toEqual(details.summary);
+        expect(journal.details("ithaca", "sail")?.summary).toEqual(details.summary);
+        now += 31 * 86400_000;
+        await journal.maintain();
+        expect(journal.summary("sail").checkpointFailure).toBeUndefined();
+      }
     } finally {
       exited.resolve(0);
       await scope.finish("sail");

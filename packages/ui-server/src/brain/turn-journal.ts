@@ -1339,6 +1339,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       sharedAttribution: number;
     };
     codeCount: number;
+    checkpoint: TurnJournalSummary["checkpointFailure"];
     cost: { effective_cost_usd: number | null; pricing_estimate: number | null } | null;
     scope: { summary: string } | null;
     configuration: ReturnType<typeof configurationOf>;
@@ -1355,6 +1356,55 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       (failures.has(turnId) || Boolean(row.failure.trim()) || row.state === "partial");
     return partial ? "partial" : row.state;
   }
+  // A refused checkout can continue under a read-only mask without calling
+  // fail(). Include its durable evidence on replay, even after restart. A
+  // managed checkout also records the final checkpoint itself under its root.
+  function checkpointFailures(rows: Iterable<TurnRow>, hasCode: boolean) {
+    const result = new Map<string, NonNullable<TurnJournalSummary["checkpointFailure"]>>();
+    const candidates: { turnId: string; checkout: string }[] = [];
+    for (const row of rows) {
+      // Expiry replaces the diagnostic with retained counts.
+      if (row.state !== "partial" || row.ended_at === null || !row.summary) continue;
+      const marker = diagnostic(
+        () => JSON.parse(row.summary!) as { changing?: unknown; multipleFailures?: unknown },
+      );
+      if (
+        typeof marker?.changing !== "string" ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+          marker.changing,
+        ) ||
+        typeof marker.multipleFailures !== "boolean"
+      )
+        continue;
+      const multipleFailures = marker.multipleFailures || row.missing !== "[]";
+      result.set(row.turn_id, {
+        cause: "changing",
+        phase: "final",
+        turnId: row.turn_id,
+        worktreeId: marker.changing,
+        observedAt: row.ended_at,
+        multipleFailures,
+      });
+      if (!multipleFailures)
+        candidates.push({
+          turnId: row.turn_id,
+          checkout: referenceWorktreeJournalPath(marker.changing, ""),
+        });
+    }
+    if (candidates.length) {
+      const additional = db
+        .query(
+          `WITH candidates AS (
+           SELECT json_extract(value,'$.turnId') AS id,json_extract(value,'$.checkout') AS root FROM json_each(?)
+         ) SELECT c.id FROM candidates c WHERE
+           EXISTS (SELECT 1 FROM turn_journal_claude_memory WHERE turn_id=c.id AND state!='saved')
+           ${hasCode ? "OR EXISTS (SELECT 1 FROM turn_journal_code_failures WHERE turn_id=c.id AND checkout!=c.root)" : ""}`,
+        )
+        .all(JSON.stringify(candidates)) as { id: string }[];
+      for (const { id } of additional) result.get(id)!.multipleFailures = true;
+    }
+    return result;
+  }
   function summary(turnId: string): TurnJournalSummary {
     const row = db
       .query("SELECT * FROM turn_journal_turns WHERE turn_id=?")
@@ -1366,7 +1416,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           .query(`SELECT ${CHANGE_COUNTS} FROM turn_journal_changes WHERE turn_id=?`)
           .get(DISPOSABLE_INDEX_PATHS, INDEX_PUBLICATION_COPY, turnId) as SummaryFacts["counts"])),
     };
-    const codeCount = codeReceiptTablesExist(db)
+    const hasCode = codeReceiptTablesExist(db);
+    const codeCount = hasCode
       ? (
           db
             .query(
@@ -1381,7 +1432,15 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     const scope = db
       .query("SELECT summary FROM turn_scope WHERE turn_id=?")
       .get(turnId) as SummaryFacts["scope"];
-    return summarize({ row, counts, codeCount, cost, scope, configuration: configurationOf(row) });
+    return summarize({
+      row,
+      counts,
+      codeCount,
+      checkpoint: checkpointFailures([row], hasCode).get(turnId),
+      cost,
+      scope,
+      configuration: configurationOf(row),
+    });
   }
   /**
    * `summary` of many turns for history replay (#4800). An active turn keeps
@@ -1412,8 +1471,10 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         turn_id: string;
       })[],
     );
+    const hasCode = codeReceiptTablesExist(db);
+    const checkpoints = checkpointFailures(rows.values(), hasCode);
     const codeCounts = byTurn(
-      codeReceiptTablesExist(db)
+      hasCode
         ? (db
             .query(
               `SELECT turn_id,coalesce(sum(json_array_length(receipt,'$.paths')),0) AS n FROM turn_journal_code_receipts WHERE turn_id ${listed} GROUP BY turn_id`,
@@ -1469,6 +1530,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
                     }
                   : { changedFiles: 0, steeringFiles: 0, keptFiles: 0, sharedAttribution: 0 },
                 codeCount: codeCounts.get(turnId)?.n ?? 0,
+                checkpoint: checkpoints.get(turnId),
                 cost: costs.get(turnId) ?? null,
                 scope: scopes.get(turnId) ?? null,
               }
@@ -1494,15 +1556,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         sharedAttribution: false,
         observedAt: null,
       };
-    const { row, counts, codeCount, cost, scope, configuration } = facts;
-    // Before expiry the summary slot can contain one bounded checkpoint
-    // diagnostic. Expiry replaces it with counts, dropping the attribution.
-    const checkpoint =
-      row.state === "partial" && row.summary
-        ? diagnostic(
-            () => JSON.parse(row.summary!) as { changing?: unknown; multipleFailures?: unknown },
-          )
-        : undefined;
+    const { row, counts, codeCount, checkpoint, cost, scope, configuration } = facts;
     const retained =
       row.state === "expired" && row.summary
         ? (JSON.parse(row.summary) as {
@@ -1529,20 +1583,11 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         ? { configurationCoverageSet: configuration.hash }
         : {}),
       ...(scope ? { scope: JSON.parse(scope.summary) } : {}),
-      ...(row.ended_at !== null &&
-      typeof checkpoint?.changing === "string" &&
-      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
-        checkpoint.changing,
-      ) &&
-      typeof checkpoint.multipleFailures === "boolean"
+      ...(checkpoint
         ? {
             checkpointFailure: {
-              cause: "changing",
-              phase: "final",
-              turnId: row.turn_id,
-              worktreeId: checkpoint.changing,
-              observedAt: row.ended_at,
-              multipleFailures: checkpoint.multipleFailures || row.missing !== "[]",
+              ...checkpoint,
+              multipleFailures: checkpoint.multipleFailures || configuration.paths.length > 0,
             },
           }
         : {}),

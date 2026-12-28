@@ -6,6 +6,7 @@ import {
 import { validateNativeBrainManagerConfig } from "../src/server/native-brain-manager";
 import {
   parsePoolObservation,
+  poolCheckpointError,
   referencePoolAccounting,
   referencePoolGrowth,
   referencePoolMount,
@@ -349,6 +350,24 @@ test("deleted roots keep their measured owner charge until squota shows it gone"
   expect(refusal).toBeNull();
   expect(owner.get(ID), "REFERENCE_POOL_SHARED_REFERENCE_PREVENTS_CREDIT").toBe(40 * MIB);
   expect(accounting.chargedBytes).toBeGreaterThan(40 * MIB);
+});
+
+test("only an otherwise valid changing pool measurement can qualify a checkpoint", () => {
+  for (const fault of ["none", "inconsistent", "profile", "capacity", "ownership"]) {
+    const observed = observation([], MIB, MIB);
+    observed.stable = false;
+    if (fault === "inconsistent") observed.inconsistent = "1";
+    if (fault === "profile") observed.spaces.data.profiles = ["raid1"];
+    if (fault === "capacity") observed.spaces.data.disk_used = 300 * MIB;
+    if (fault === "ownership") observed.qgroups["1/77"] = qgroup(MIB);
+    const result = account(observed, []);
+    expect(result.refusal?.code, "POOL_STATUS_KEEPS_FIRST_REFUSAL").toBe("changing");
+    const error = poolCheckpointError(result.refusal!, result.refusalCount);
+    expect(error.code).toBe("unavailable");
+    expect(error.checkpointRefusal, `POOL_CHECKPOINT_EXCLUSIVE_CAUSE_${fault}`).toBe(
+      fault === "none" ? "changing" : undefined,
+    );
+  }
 });
 
 test("unexplained allocation evidence refuses admission while status still reports", () => {
