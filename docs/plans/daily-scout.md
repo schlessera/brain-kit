@@ -11,7 +11,7 @@ Offer **one dated edition with zero to three items** per day in the schedule's
 zone. Link it from the morning digest after the existing facts and schedule
 ([screen precedent](../../packages/ui-kit/stories/screens/MorningDigest.stories.tsx)).
 Open the edition in authenticated Activity detail. The digest story illustrates
-the placement, it does not establish a deployed route. A retry or second client
+the placement. It does not establish a deployed route. A retry or second client
 sees the same edition. Dismissing an item leaves its slot empty. Yesterday's
 items never roll forward as an unread count.
 
@@ -250,3 +250,88 @@ Broad social ingestion adds mutable permissions, retention duties and
 per-resource charges before there is evidence of greater usefulness. Keep
 source handling concrete inside one proposed module. A general source plugin
 interface would add a permission boundary without a demonstrated need.
+
+## Can it run unattended?
+
+**No scheduled discovery with today's authority.** For
+[#6635](https://github.com/schlessera/brain-kit/issues/6635), an offline
+probe of `materializeDefinition` (`packages/ui-server/src/schedules/definition.ts`)
+accepted a fixed `brain_read` on an approved voyage note. In separate trials
+it refused `web_search`, a nonempty HTTPS egress list, a variable target path
+and four operations. The supported tool table permits only `brain_read`.
+Even the valid definition is just data. The [application](../../packages/ui-server/src/app.ts)
+constructs `createScheduleService` without enabling dispatch. The
+[scheduled runtime](https://github.com/schlessera/brain-kit/issues/915) and
+[production dispatch](https://github.com/schlessera/brain-kit/issues/1595)
+have separate gates. The interactive web roster provides no shortcut. The current admission
+path also refuses scheduled decision requests. The proposed owner actions
+would require separate authenticated interactions.
+
+### Proposed execution if approved
+
+1. The operator reviews an immutable [schedule](../decisions/scheduled-tasks.md)
+   with exact targets, prompt, zone, inference audience, limits and notice
+   preference. A networked version would first need an explicitly supported
+   read operation with bounded origins, paths, request counts, response bytes
+   and permitted uses, enforced by the host at each call. A changed scope
+   needs new approval. Reject a second cron runner or CLI daemon. Advisory
+   module metadata supplies neither isolation nor a spending limit.
+2. The Queue rechecks principals, current authority, definition and capacity.
+   Admit one outstanding occurrence per task, keyed by task and original UTC
+   due instant. Catch up only the latest missed instant less than 24 hours old.
+   Do not replay intervening busy slots. Apply the edition cap across retries
+   and catch-up for the same owner in the schedule's zone. If a late run
+   would publish a second edition that day, keep its occurrence outcome
+   without another briefing.
+3. Propose one bounded batch for selection. A separate retry, compaction
+   or approved continuation uses another admission. The shared maximum is
+   three model-bearing operations per occurrence and 600,000 ms per attempt,
+   or lower approved limits. These do not promise completion within 30 minutes.
+   Treat incoming material under G6. Keep the judgment step read-only. Move
+   saves, corrections and drafts to explicit owner interactions outside it.
+4. Commit a bounded inert result with provenance in authenticated Activity.
+   Today `MAX_RESULT_BYTES` (`packages/ui-server/src/schedules/admission.ts`)
+   clips text at 4,096 bytes. A future actionable edition would need validated
+   references and complete fields within its bounds. Never turn clipped text
+   into a link or instruction. A generic success notice requires opt-in.
+   Preserve failure or stuck state even when notice delivery is suppressed.
+
+**Cost per run.** Reserve each operation against the shared
+[autonomous budget](../inbox-budget.md) using charged spend plus outstanding
+reservations. A zero operation allowance disables admission. Subscription
+calls use a turn even when the dollar reservation is zero. For a priced run,
+sum input, output, cache read and cache creation usage at the frozen rates
+across attempts, plus any separately metered source reads. Reserve the
+maximum allowed source volume at its admitted price before making paid
+calls. Missing model prices keep pessimistic charges. Unbounded source
+cost excludes that source. No emergency reserve or new pool. Nothing here
+establishes an operator's allowance, token counts or a measured daily bill.
+
+### What survives a restart
+
+| Evidence | Proposed owner and reason |
+| --- | --- |
+| Saved notes, links, exclusions and dismissals | Owner Markdown. A jobs-style database alone would strand those corrections outside the content backup. |
+| Search and repeat lookup over retained files | Disposable index. Rebuild from files, without recovering permissions or treating an empty index as proof of novelty. |
+| Schedule definition | Tracked Markdown plus the host's approved snapshot. Editing the file alone cannot grant authority. |
+| Occurrence, transient edition, publication key, costs and delivery receipts | Host operational ledger with bounded retention. Markdown alone cannot atomically claim work, settle reservations and reconcile concurrent clients. Avoid a second module ledger. Include these relationships in [restore validation](../inbox-recovery.md) before relying on recovery. |
+
+If a feed times out, preserve the failed source and mark any remaining
+edition partial. If judgment times out, abort and drain the backend before
+releasing the claim. Retry only proven safe reads within remaining limits.
+A crash after a possible effect requires reconciliation before replay.
+Cancellation prevents further starts, while an explicit stop drains a
+running attempt. At 24 hours the original occurrence expires even after a
+retry. If two clients reopen a completed occurrence, the same committed
+edition and notice identity win. No new spend or replacement items follow.
+
+### Recommendation for the maintainer
+
+Defer building a networked scout. The comparison justifies testing a small
+edition on material the owner already supplied. It cannot establish demand,
+the quality of a live judge, or authority to fetch. A narrower alternative
+would authorise evaluation of specific permitted feeds after the runtime
+and data-use questions are settled. A decision to stop would avoid that
+additional authority and leave existing capture and briefing intact.
+Whichever direction is chosen, settle the channels boundary explicitly,
+including the option of no handoff. This proposal grants no approval.
