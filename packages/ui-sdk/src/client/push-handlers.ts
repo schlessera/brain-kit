@@ -13,7 +13,9 @@
  *   or fails. An expired session lands on the login
  *   screen with the hash preserved — the app restores the target after
  *   authentication, because the hash never leaves the client.
- * - `pushsubscriptionchange` re-subscribes with the server. It can fire
+ * - `pushsubscriptionchange` reports the browser-renewed subscription, or
+ *   subscribes with the previous key. Without either, the next app open
+ *   repairs the binding. The event can fire
  *   while offline; the re-subscribe POST simply fails and the next app
  *   open's subscription check heals it (the client compares its live
  *   subscription against the server's list). The renewal reports the
@@ -49,10 +51,7 @@ export interface PushCapableScope {
     };
   };
   clients: {
-    matchAll(options?: {
-      type?: string;
-      includeUncontrolled?: boolean;
-    }): Promise<
+    matchAll(options?: { type?: string; includeUncontrolled?: boolean }): Promise<
       Array<{
         url: string;
         id?: string;
@@ -129,14 +128,17 @@ export function registerPushHandlers(
 
   scope.addEventListener("pushsubscriptionchange", (event: any) => {
     const applicationServerKey = event.oldSubscription?.options?.applicationServerKey;
-    if (!applicationServerKey) return;
+    const renewed = event.newSubscription;
+    if (!renewed && !applicationServerKey) return;
     event.waitUntil(
       (async () => {
         try {
-          const subscription = await scope.registration.pushManager.subscribe({
-            userVisibleOnly: true,
-            applicationServerKey,
-          });
+          const subscription =
+            renewed ??
+            (await scope.registration.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey,
+            }));
           await fetch(subscribeUrl, {
             method: "POST",
             headers: { "content-type": "application/json" },

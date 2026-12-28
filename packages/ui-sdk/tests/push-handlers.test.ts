@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { registerPushHandlers, type PushCapableScope } from "../src/client/push-handlers.js";
 
 const url = "/#/activity";
@@ -98,3 +98,49 @@ for (const mode of ["missing", "null", "reject"] as const) {
     expect(calls).toEqual(["focus app", "open /#/voyage"]);
   });
 }
+
+test("renewal prefers the browser endpoint, falls back to the old key and tolerates offline errors", async () => {
+  const { registration, dispatch } = worker({
+    matchAll: async () => [],
+    openWindow: async () => {},
+  });
+  const newSubscription = { endpoint: "https://push.example/ithaca" };
+  const oldSubscription = { options: { applicationServerKey: "ithaca" } };
+  const replacement = { endpoint: "https://push.example/pylos" };
+  const subscribe = spyOn(registration.pushManager, "subscribe").mockResolvedValue(replacement);
+  const post = spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  const renew = (data: object) => dispatch("pushsubscriptionchange", data);
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  try {
+    expect(renew({})).toBeUndefined();
+    expect(renew({ oldSubscription: null, newSubscription: null })).toBeUndefined();
+    expect(post).not.toHaveBeenCalled();
+    await renew({ newSubscription });
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0]![0]).toBe("/api/push/subscribe");
+    expect(post.mock.calls[0]![1]?.method).toBe("POST");
+    expect(JSON.parse(String(post.mock.calls[0]![1]?.body))).toEqual({
+      subscription: newSubscription,
+      timeZone,
+    });
+    await renew({ oldSubscription, newSubscription });
+    expect(subscribe).not.toHaveBeenCalled();
+    await renew({ oldSubscription });
+    expect(subscribe).toHaveBeenCalledWith({
+      userVisibleOnly: true,
+      applicationServerKey: "ithaca",
+    });
+    expect(JSON.parse(String(post.mock.calls[2]![1]?.body))).toEqual({
+      subscription: replacement,
+      timeZone,
+    });
+    post.mockRejectedValueOnce(new Error("offline"));
+    await renew({ newSubscription });
+    subscribe.mockRejectedValueOnce(new Error("permission revoked"));
+    await renew({ oldSubscription });
+    expect(post).toHaveBeenCalledTimes(4);
+  } finally {
+    post.mockRestore();
+    subscribe.mockRestore();
+  }
+});
