@@ -1860,53 +1860,68 @@ describe.skipIf(!executablePath)("startup authority across recovery", () => {
       }
     });
 
-  test("a tab left on the previous login cannot delete the new login's answers", async () => {
-    await (await startupPage("stale-tab")).close();
-    const context = await browser!.newContext({ viewport: { width: 900, height: 700 } });
-    const [old, fresh] = [await context.newPage(), await context.newPage()];
-    const owners = (page: Page) => page.evaluate<string[]>("__local.savedOwners()");
-    try {
-      await traceWire(old);
-      await traceWire(fresh);
-      await signIn(old);
-      await old.goto(origin);
-      await until(old, "f.connected() && f.listed()===1");
-      const before = await old.evaluate<string>("__wire.login");
-      await old.evaluate<unknown>(`__local.seedFresh(${JSON.stringify(before)},16)`);
+  for (const next of ["reconnects", "fails to sign out"] as const)
+    test(`a tab left on the previous login cannot delete the new login's answers when it ${next}`, async () => {
+      await (await startupPage("stale-tab")).close();
+      const context = await browser!.newContext({ viewport: { width: 900, height: 700 } });
+      const [old, fresh] = [await context.newPage(), await context.newPage()];
+      const owners = (page: Page) => page.evaluate<string[]>("__local.savedOwners()");
+      try {
+        await traceWire(old);
+        await traceWire(fresh);
+        await signIn(old);
+        await old.goto(origin);
+        await until(old, "f.connected() && f.listed()===1");
+        const before = await old.evaluate<string>("__wire.login");
+        await old.evaluate<unknown>(`__local.seedFresh(${JSON.stringify(before)},16)`);
 
-      await signIn(fresh);
-      await fresh.goto(origin);
-      await until(fresh, "f.connected() && f.listed()===1");
-      const now = await fresh.evaluate<string>("__wire.login");
-      expect(now).not.toBe(before);
-      await until(fresh, "f.savedOwners().then(o => o.length===0)");
-      await fresh.evaluate<unknown>(`__local.seedFresh(${JSON.stringify(now)},15)`);
+        await signIn(fresh);
+        await fresh.goto(origin);
+        await until(fresh, "f.connected() && f.listed()===1");
+        const now = await fresh.evaluate<string>("__wire.login");
+        expect(now).not.toBe(before);
+        await until(fresh, "f.savedOwners().then(o => o.length===0)");
+        await fresh.evaluate<unknown>(`__local.seedFresh(${JSON.stringify(now)},15)`);
 
-      // The old tab's own socket is still up under its own login.
-      expect(await old.evaluate<unknown>("[__local.phase(),__local.connected()]")).toEqual([
-        "active",
-        true,
-      ]);
-      expect(await old.evaluate<unknown>("__local.submitOwn('old-request')")).toEqual([
-        "admitted",
-        null,
-      ]);
-      expect((await owners(old)).filter((key) => key === now)).toHaveLength(15);
+        // The old tab's own socket is still up under its own login.
+        expect(await old.evaluate<unknown>("[__local.phase(),__local.connected()]")).toEqual([
+          "active",
+          true,
+        ]);
+        expect(await old.evaluate<unknown>("__local.submitOwn('old-request')")).toEqual([
+          "admitted",
+          null,
+        ]);
+        expect((await owners(old)).filter((key) => key === now)).toHaveLength(15);
 
-      // Its next socket carries the new cookie. The page locks and clears nothing.
-      await old.evaluate<unknown>("__wire.drop()");
-      await until(old, "f.phase()==='locked'");
-      expect((await owners(old)).filter((key) => key === now)).toHaveLength(15);
+        if (next === "reconnects") {
+          // Its next socket carries the new cookie. The page locks and clears nothing.
+          await old.evaluate<unknown>("__wire.drop()");
+          await until(old, "f.phase()==='locked'");
+        } else {
+          // The host never ended the login that the cookie now names.
+          await old.route("**/api/auth/logout", (route) => route.abort());
+          await Promise.all([
+            old.waitForNavigation({ timeout: 20_000 }),
+            old.evaluate<unknown>("void __local.signOut()"),
+          ]);
+        }
+        expect((await owners(fresh)).filter((key) => key === now)).toHaveLength(15);
 
-      expect(await fresh.evaluate<unknown>("__local.submitOwn('new-request')")).toEqual([
-        "admitted",
-        null,
-      ]);
-      expect(await owners(fresh)).not.toContain(before);
-    } finally {
-      await context.close();
-    }
-  }, 60_000);
+        if (next === "fails to sign out") {
+          // Clearing the account's local work locks its other tabs, as before.
+          await until(fresh, "f.phase()==='locked'");
+          return;
+        }
+        expect(await fresh.evaluate<unknown>("__local.submitOwn('new-request')")).toEqual([
+          "admitted",
+          null,
+        ]);
+        expect(await owners(fresh)).not.toContain(before);
+      } finally {
+        await context.close();
+      }
+    }, 60_000);
 
   for (const channel of ["pagination", "replacement", "reconnect"] as const)
     test(`a new login cookie during ${channel} cannot inherit the first account context`, async () => {
