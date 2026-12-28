@@ -9,10 +9,12 @@
  *   repeats per run via `tag`, so a flapping job re-notifies in place
  *   instead of stacking.
  * - `notificationclick` prefers a focused, then visible, then any controlled
- *   window. It opens the deep link separately if navigation is unavailable
- *   or fails. An expired session lands on the login
- *   screen with the hash preserved — the app restores the target after
- *   authentication, because the hash never leaves the client.
+ *   window. It navigates that window, then focuses it, and opens the deep
+ *   link separately if navigation is unavailable or fails. In that order
+ *   because Chromium grants a tap one window interaction, which focus() and
+ *   openWindow() each spend and navigate() does not need. An expired session
+ *   lands on the login screen with the hash preserved — the app restores the
+ *   target after authentication, because the hash never leaves the client.
  * - `pushsubscriptionchange` reports the browser-renewed subscription, or
  *   subscribes with the previous key. Without either, the next app open
  *   repairs the binding. The event can fire
@@ -67,6 +69,11 @@ export interface PushCapableScope {
   };
 }
 
+/** How long a tap waits for its window to navigate before focusing it anyway.
+ * Chromium withdraws a tap's window interaction after ten seconds, and a
+ * frozen background tab may only navigate once it is focused. */
+const NAVIGATION_WAIT_MS = 2000;
+
 /** The runtime's IANA zone, or nothing: the server validates it again. */
 function reportedTimeZone(): { timeZone?: string } {
   try {
@@ -75,6 +82,10 @@ function reportedTimeZone(): { timeZone?: string } {
   } catch {
     return {};
   }
+}
+
+function isWindow(value: unknown): value is { focus(): Promise<unknown> } {
+  return typeof (value as { focus?: unknown } | undefined)?.focus === "function";
 }
 
 /** Show the host's notification icon and monochrome badge. The defaults are
@@ -117,9 +128,20 @@ export function registerPushHandlers(
             windows.find((client) => client.focused) ??
             windows.find((client) => client.visibilityState === "visible") ??
             windows[0];
-          if (existing) {
-            await existing.focus();
-            if (existing.navigate && (await existing.navigate(url)) !== null) return;
+          if (existing?.navigate) {
+            // Null means the deep link is not in a window we can focus.
+            const navigation = existing.navigate(url).catch(() => null);
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const pending = new Promise<undefined>((resolve) => {
+              timer = setTimeout(() => resolve(undefined), NAVIGATION_WAIT_MS);
+            });
+            const reached = await Promise.race([navigation, pending]);
+            clearTimeout(timer);
+            if (reached !== null) {
+              // Loading a new document replaces the client.
+              await (isWindow(reached) ? reached : existing).focus();
+              if ((await navigation) !== null) return;
+            }
           }
         } catch {
           // A window can disappear or lose control after enumeration.

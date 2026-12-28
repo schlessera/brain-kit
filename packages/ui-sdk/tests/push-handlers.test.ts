@@ -35,73 +35,137 @@ function worker(clients: PushCapableScope["clients"], options?: PushHandlerOptio
   };
 }
 
-type WindowStub = { url: string; focus(): Promise<void>; navigate?(url: string): Promise<unknown> };
-async function tap(windows: WindowStub[], calls: string[]) {
-  // A controlled-only query excludes the first, uncontrolled result.
-  const uncontrolled = client("uncontrolled", calls);
-  const { dispatch } = worker({
-    matchAll: async (options) =>
-      options?.includeUncontrolled ? [uncontrolled, ...windows] : windows,
-    openWindow: async (target) => {
-      calls.push("open " + target);
-    },
-  });
-  const result = dispatch("notificationclick", { notification: { data: { url } } });
-  expect(result).toBeDefined();
-  await result;
-}
+type WindowStub = {
+  url: string;
+  focus(): Promise<unknown>;
+  navigate?(url: string): Promise<unknown>;
+};
 
-function client(name: string, calls: string[]) {
+/** Chromium's rule for one tap: focus() and openWindow() each need the single
+ * window interaction it grants, and whichever runs first spends it, even if it
+ * then fails. navigate() needs none. */
+function chromium(calls: string[]) {
+  let allowed = true;
+  const interact = (call: string) => {
+    if (!allowed) {
+      calls.push("refused " + call);
+      throw new DOMException("Not allowed to " + call, "InvalidAccessError");
+    }
+    allowed = false;
+    calls.push(call);
+  };
   return {
-    url: "/",
-    focus: async () => {
-      calls.push("focus " + name);
-    },
-    navigate: async (target: string) => {
-      calls.push(name + " " + target);
+    client: (name: string) => ({
+      url: "/",
+      focus: async () => interact("focus " + name),
+      navigate: async (target: string): Promise<unknown> => void calls.push(name + " " + target),
+    }),
+    async tap(windows: WindowStub[], target = url) {
+      // A controlled-only query excludes the first, uncontrolled result.
+      const uncontrolled = this.client("uncontrolled");
+      const { dispatch } = worker({
+        matchAll: async (options) =>
+          options?.includeUncontrolled ? [uncontrolled, ...windows] : windows,
+        openWindow: async (target) => interact("open " + target),
+      });
+      const result = dispatch("notificationclick", { notification: { data: { url: target } } });
+      expect(result).toBeDefined();
+      await result;
     },
   };
 }
 
 test("a click navigates the first controlled legacy window without optional metadata", async () => {
   const calls: string[] = [];
-  await tap([client("first", calls), client("second", calls)], calls);
-  expect(calls).toEqual(["focus first", "first " + url]);
+  const tapped = chromium(calls);
+  await tapped.tap([tapped.client("first"), tapped.client("second")]);
+  expect(calls).toEqual(["first " + url, "focus first"]);
   calls.length = 0;
-  await tap([], calls);
+  await chromium(calls).tap([]);
   expect(calls).toEqual(["open " + url]);
 });
 
 test("focused controlled windows rank ahead of visible, then hidden", async () => {
   const calls: string[] = [];
-  const hidden = { ...client("hidden", calls), visibilityState: "hidden" };
-  const visible = { ...client("visible", calls), visibilityState: "visible" };
-  const focused = { ...client("focused", calls), focused: true };
-  await tap([hidden, visible, focused], calls);
-  await tap([hidden, visible], calls);
-  expect(calls).toEqual(["focus focused", "focused " + url, "focus visible", "visible " + url]);
+  for (const windows of [3, 2]) {
+    const tapped = chromium(calls);
+    const hidden = { ...tapped.client("hidden"), visibilityState: "hidden" };
+    const visible = { ...tapped.client("visible"), visibilityState: "visible" };
+    const focused = { ...tapped.client("focused"), focused: true };
+    await tapped.tap([hidden, visible, focused].slice(0, windows));
+  }
+  expect(calls).toEqual(["focused " + url, "focus focused", "visible " + url, "focus visible"]);
 });
 
-for (const mode of ["missing", "null", "reject"] as const) {
-  test("a " + mode + " navigate falls back to opening the deep link", async () => {
+for (const mode of ["missing", "null", "reject", "throw"] as const)
+  test(
+    "a " + mode + " navigate still has the tap's one interaction to open the deep link",
+    async () => {
+      const calls: string[] = [];
+      const tapped = chromium(calls);
+      const existing: WindowStub = tapped.client("app");
+      if (mode === "missing") delete existing.navigate;
+      else if (mode === "throw")
+        existing.navigate = () => {
+          throw new TypeError("window closed");
+        };
+      else
+        existing.navigate = async () => {
+          if (mode === "reject") throw new TypeError("window closed");
+          return null;
+        };
+      await tapped.tap([existing], "/#/voyage");
+      expect(calls).toEqual(["open /#/voyage"]);
+    },
+  );
+
+test("a navigation that replaces the window's document focuses the window it returns", async () => {
+  const calls: string[] = [];
+  const tapped = chromium(calls);
+  await tapped.tap([
+    { ...tapped.client("old"), navigate: async () => tapped.client("replacement") },
+  ]);
+  expect(calls).toEqual(["focus replacement"]);
+});
+
+test("a refused focus neither rejects nor hides the deep link where a window may still open", async () => {
+  const calls: string[] = [];
+  const tapped = chromium(calls);
+  await tapped.tap([
+    { ...tapped.client("app"), focus: async () => Promise.reject(new TypeError("window closed")) },
+  ]);
+  expect(calls).toEqual(["app " + url, "open " + url]);
+});
+
+for (const outcome of ["finishes", "fails"] as const)
+  test(`a slow navigation that ${outcome} does not spend the tap's ten seconds unfocused`, async () => {
     const calls: string[] = [];
-    const existing: WindowStub = client("app", calls);
-    if (mode === "missing") delete existing.navigate;
-    else
-      existing.navigate = async () => {
-        if (mode === "reject") throw new TypeError("window closed");
-        return null;
-      };
-    const { dispatch } = worker({
-      matchAll: async () => [existing],
-      openWindow: async (target) => {
-        calls.push("open " + target);
-      },
-    });
-    await dispatch("notificationclick", { notification: { data: { url: "/#/voyage" } } });
-    expect(calls).toEqual(["focus app", "open /#/voyage"]);
+    const tapped = chromium(calls);
+    const navigation = Promise.withResolvers<unknown>();
+    let waited = 0;
+    let elapse = () => {};
+    const timer = spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms = 0) => {
+      waited = ms;
+      elapse = run;
+      return 0;
+    }) as typeof setTimeout);
+    try {
+      const done = tapped.tap([{ ...tapped.client("app"), navigate: () => navigation.promise }]);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(calls).toEqual([]);
+      expect(waited).toBeGreaterThan(0);
+      expect(waited, "Chromium withdraws the permission after ten seconds").toBeLessThan(10_000);
+      elapse();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(calls).toEqual(["focus app"]);
+      if (outcome === "finishes") navigation.resolve(undefined);
+      else navigation.reject(new TypeError("window closed"));
+      await done;
+      expect(calls).toEqual(["focus app", ...(outcome === "fails" ? ["refused open " + url] : [])]);
+    } finally {
+      timer.mockRestore();
+    }
   });
-}
 
 test("renewal prefers the browser endpoint, falls back to the old key and tolerates offline errors", async () => {
   const { registration, dispatch } = worker({

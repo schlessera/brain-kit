@@ -3075,6 +3075,12 @@ focused controlled window, then a visible one, then the first controlled
 window. The handler opens the deep link separately if no such window exists
 or navigation is unavailable, fails or returns null.
 
+The handler navigates the chosen window first and focuses it second. Chromium
+lets one tap focus or open a window once, and navigation does not use that up,
+so a failed navigation can still open the link. A navigation that takes longer
+than two seconds is focused while it finishes. If that one then fails, Chromium
+may refuse the separate window.
+
 `PushHandlerOptions` also accepts `icon?: string | null` and
 `badge?: string | null` (#2570). The defaults are `/icon-192.png` and
 `/badge-96.png`. A host can supply other URLs or omit either with `null`.
