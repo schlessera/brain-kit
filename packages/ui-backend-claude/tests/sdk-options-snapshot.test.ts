@@ -8,6 +8,7 @@ import { installTestHome } from "../../../scripts/test-home";
 
 import expected from "./fixtures/sdk-options-snapshot.json" with { type: "json" };
 import { SNAPSHOT_MODES, sdkOptionsSnapshot } from "./helpers/sdk-options-snapshot.js";
+import { privateMaintenanceTest } from "../../ui-server/tests/helpers/private-maintenance-test.js";
 
 // Assembly persists prompt context. Each invocation owns its storage even
 // when the shared preload has already cleaned up an earlier repetition (#4244).
@@ -125,6 +126,11 @@ afterEach(() => {
  */
 for (const mode of SNAPSHOT_MODES)
   test(`the SDK options for a fixed ${mode} request are byte-identical to the captured tree`, async () => {
+    // The one mode whose note runs a maintenance command, which another holder
+    // of the per-user default ledger would refuse (#3019).
+    const name = `the SDK options for a fixed ${mode} request are byte-identical to the captured tree`;
+    if (mode === "autonomous-summary" && (await privateMaintenanceTest(import.meta.path, name)))
+      return;
     const actual = await sdkOptionsSnapshot(mode);
     expect(JSON.stringify(actual, null, 2), `SDK_OPTIONS_DRIFT_${mode}`).toBe(
       JSON.stringify((expected as Record<string, unknown>)[mode], null, 2),

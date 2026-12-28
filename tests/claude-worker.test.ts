@@ -24,6 +24,13 @@ async function runProbe(scenario: string) {
         "/proc",
         "--dev",
         "/dev",
+        // A private /tmp keeps the per-UID maintenance ledger that other test
+        // processes on this host hold out of the probe (#3019).
+        "--tmpfs",
+        "/tmp",
+        "--bind",
+        root,
+        root,
         process.execPath,
         "--preload",
         join(ROOT, "scripts/test-network-child-preload.ts"),
