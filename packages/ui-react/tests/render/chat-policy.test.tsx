@@ -4505,3 +4505,51 @@ test("Back reserves a pinned and marked overview row only once at the 20-row bou
   expect(p.labels(), "DISTINCT_TARGETS_ON_BACK").toEqual(drawn);
   await flush();
 });
+
+for (const mode of ["open", "repeat", "move", "replace"] as const) {
+  test(`a retained multi-group request waits for the buttons after refresh: ${mode}`, async () => {
+    const records = longPolicy(false);
+    const p = mount();
+    if (mode === "repeat") {
+      act(() => control.openAt(["island_0", "island_1"]));
+      await flush();
+    }
+    requests = [];
+    act(() => root.stores.safety.getState().begin("return"));
+    act(() => control.openAt(["island_0", "island_1"]));
+    await flush();
+    expect(p.rows()).toHaveLength(20);
+    expect(p.rowButton("island-1.example")).toBeNull();
+    expect(p.qa("[data-policy-row][data-highlighted]")).toHaveLength(2);
+    const close = p.q('button[aria-label="Close chat policy"]')!;
+    if (mode === "move") close.focus();
+    if (mode === "replace") {
+      const identity = { ...session, historyGeneration: "2" };
+      act(() =>
+        root.stores.safety.setState({
+          identity,
+          status: "ready",
+          projection: projection({ session: identity, unresolvedCount: 1000 }),
+          records,
+        }),
+      );
+      expect(p.qa("[data-highlighted]")).toHaveLength(0);
+      expect(p.row("island-1.example")).toBeNull();
+      await flush();
+      return;
+    }
+    evidence({ records, projection: { unresolvedCount: 1000 }, hostFutureRules: true });
+    await flush();
+    expect(p.rows()).toHaveLength(20);
+    expect(statusHosts()).toHaveLength(20);
+    const button = p.rowButton("island-1.example");
+    expect(button).not.toBeNull();
+    expect(
+      document.activeElement === (mode === "move" ? close : button),
+      "REVEAL_THE_RETAINED_MARK_ONCE",
+    ).toBe(true);
+    close.focus();
+    await focusPanel();
+    expect(document.activeElement === close, "DO_NOT_REPLAY_THE_REQUEST").toBe(true);
+  });
+}

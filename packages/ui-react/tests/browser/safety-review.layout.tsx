@@ -1929,39 +1929,67 @@ for (const width of [320, 1280])
     expect((await patch()).commits, "RELOAD_STATUS_NEVER_REPLAYS").toBe(1);
   });
 
+async function markedHosts(width: number, count: number) {
+  await scene(width, "light");
+  const state = ui!.stores.safety.getState();
+  const sample = Object.values(state.records).find((r) => r.kind === "occurrence");
+  if (sample?.kind !== "occurrence") throw new Error("Missing occurrence");
+  const records: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < count; i++) {
+    const id = `isle_${i}`;
+    records[id] = {
+      ...sample,
+      id,
+      occurrenceId: id,
+      observedAt: message.timestamp + i,
+      sequence: String(i + 1),
+      source: "web_fetch",
+      detector: "proxy_input",
+      entry: i < 2 ? { kind: "tool", toolUseId: "tool_a" } : undefined,
+      provenance: {
+        kind: "web_origin",
+        origin: { scheme: "https", host: `isle-${i}.example`, port: 443 },
+        verifiedBy: "host_transport",
+      },
+      turnId: i < 2 ? "voyage" : `turn_${i}`,
+    };
+  }
+  flushSync(() =>
+    ui!.stores.safety.setState({
+      records,
+      projection: { ...state.projection!, unresolvedCount: count },
+    }),
+  );
+  readHosts = [];
+  return marks().find((b) => b.parentElement?.dataset.occurrences?.split(" ").includes("isle_0"))!;
+}
+
+for (const width of [390, 1280])
+  test(`${width}: a retained multi-group mark reveals the late row after refresh`, async () => {
+    const mark = await markedHosts(width, 1000);
+    const safety = ui!.stores.safety;
+    const ready = safety.getState();
+    flushSync(() => safety.getState().begin("return"));
+    await userEvent.click(mark);
+    await expect.poll(() => rows().length).toBe(20);
+    expect(rowButton("isle-1.example")).toBeNull();
+    expect(rowNamed("isle-1.example")?.hasAttribute("data-highlighted")).toBe(true);
+    expect(readHosts).toHaveLength(0);
+    flushSync(() => safety.setState(ready));
+    await expect
+      .poll(focusedRow, { message: "FOCUS_WHEN_THE_BUTTON_MOUNTS" })
+      .toBe("isle-1.example");
+    const rect = document.activeElement!.getBoundingClientRect();
+    const bounds = panel()!.getBoundingClientRect();
+    expect(rect.top).toBeGreaterThanOrEqual(Math.max(0, bounds.top) - 1);
+    expect(rect.bottom).toBeLessThanOrEqual(Math.min(innerHeight, bounds.bottom) + 1);
+    expect(rows()).toHaveLength(20);
+    expect(readHosts).toHaveLength(20);
+  });
+
 for (const width of [390, 1280])
   test(`${width}: delayed rule status keeps the marked row focused unless focus moved`, async () => {
-    await scene(width, "light");
-    const state = ui!.stores.safety.getState();
-    const sample = Object.values(state.records).find((r) => r.kind === "occurrence");
-    if (sample?.kind !== "occurrence") throw new Error("Missing occurrence");
-    const records: Record<string, SafetyRecord> = {};
-    for (let i = 0; i < 25; i++) {
-      const id = `isle_${i}`;
-      records[id] = {
-        ...sample,
-        id,
-        occurrenceId: id,
-        observedAt: message.timestamp + i,
-        sequence: String(i + 1),
-        source: "web_fetch",
-        detector: "proxy_input",
-        entry: i < 2 ? { kind: "tool", toolUseId: "tool_a" } : undefined,
-        provenance: {
-          kind: "web_origin",
-          origin: { scheme: "https", host: `isle-${i}.example`, port: 443 },
-          verifiedBy: "host_transport",
-        },
-        turnId: i < 2 ? "voyage" : `turn_${i}`,
-      };
-    }
-    flushSync(() =>
-      ui!.stores.safety.setState({
-        records,
-        projection: { ...state.projection!, unresolvedCount: 25 },
-      }),
-    );
-    readHosts = [];
+    const mark = await markedHosts(width, 25);
     let release!: () => void;
     const delayed = new Promise<void>((resolve) => {
       release = resolve;
@@ -1971,9 +1999,6 @@ for (const width of [390, 1280])
       await delayed;
       return Response.json({ error: "Unavailable" }, { status: 503 });
     };
-    const mark = marks().find((b) =>
-      b.parentElement?.dataset.occurrences?.split(" ").includes("isle_0"),
-    )!;
     await userEvent.click(mark);
     await expect.poll(focusedRow).toBe("isle-1.example");
     expect(readHosts).toHaveLength(20);

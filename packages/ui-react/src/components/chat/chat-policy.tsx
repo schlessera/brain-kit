@@ -484,7 +484,9 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     setChecked((previous) => new Set([...previous, ...batch]));
     batch.forEach(check);
   };
-  const firstTargeted = targeted.length > 1 ? page.find((g) => targeted.includes(g)) : undefined;
+  const dimmed = facts.state === "unknown";
+  const firstTargeted =
+    !view && targeted.length ? page.find((g) => targeted.includes(g)) : undefined;
   const highlightNode = useRef<HTMLElement | null>(null);
   // A new callback for each target, so the kit attaches it afresh: the first
   // occurrence it gives it to, in drawn order, is the one focused.
@@ -513,19 +515,30 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         : null;
   });
 
-  // A mark pressed while the panel is already open moves focus to its input.
-  const openedWith = useRef<string | null>(null);
+  // A retained overview has no row buttons during a refresh. Start at the
+  // heading and reveal the mark once its button mounts, unless the owner
+  // has moved focus, left the overview or changed history in the meantime.
+  const openedWith = useRef<{ request: string; waiting: boolean } | null>(null);
   useLayoutEffect(() => {
     if (!open) {
       openedWith.current = null;
       return;
     }
-    if (openedWith.current === null) {
-      openedWith.current = requestKey;
-      return;
+    const last = openedWith.current;
+    if (last?.request !== requestKey) {
+      const waiting = !!firstTargeted && dimmed;
+      openedWith.current = { request: requestKey, waiting };
+      // The panel places focus on first open. Repeat presses are ours.
+      if (!last) return;
+      if (waiting) {
+        heading.current?.focus();
+        return;
+      }
+    } else {
+      if (!last.waiting || dimmed) return;
+      last.waiting = false;
+      if (view || document.activeElement !== heading.current) return;
     }
-    if (openedWith.current === requestKey) return;
-    openedWith.current = requestKey;
     const node = focusDetail
       ? highlightNode.current
       : firstTargeted
@@ -689,7 +702,6 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         : allowed && (state.status === "loading" || state.status === "partial")
           ? "reading"
           : "unavailable";
-  const dimmed = facts.state === "unknown";
   // The band's Review opens the largest group to review; the first such row on a tie.
   const firstToReview = groups.reduce<PolicyGroup | undefined>(
     (best, g) => (g.counts.review > (best?.counts.review ?? 0) ? g : best),
@@ -1042,7 +1054,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         strict={strict}
         title={facts.starting ? "Starting recording" : undefined}
         headingRef={heading}
-        initialFocus={wantsFocus ? initial : undefined}
+        initialFocus={firstTargeted && dimmed ? heading : wantsFocus ? initial : undefined}
         returnFocus={() => (showing.current ? null : disc.current)}
         band={{
           unknown,
