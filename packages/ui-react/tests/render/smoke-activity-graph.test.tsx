@@ -856,10 +856,14 @@ describe("graph views", () => {
     const onToggle = mock((_v: boolean) => {});
     const sw = render(<ToggleRow checked={false} onChange={onToggle} label="Orphans" />);
     const control = sw.getByRole("button", { name: "Orphans" });
+    // The row is the button. Its decorative knob shows the current value.
+    expect(control.querySelector('[style*="--bk-toggle-knob-off"]')).not.toBeNull();
     fireEvent.click(control);
     expect(onToggle).toHaveBeenLastCalledWith(true);
     sw.rerender(<ToggleRow checked onChange={onToggle} label="Orphans" />);
-    fireEvent.click(sw.getByRole("button", { name: "Orphans" }));
+    const checked = sw.getByRole("button", { name: "Orphans" });
+    expect(checked.querySelector('[style*="--bk-toggle-knob-on"]')).not.toBeNull();
+    fireEvent.click(checked);
     expect(onToggle).toHaveBeenLastCalledWith(false);
     sw.unmount();
   });

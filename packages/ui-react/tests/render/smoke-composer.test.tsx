@@ -26,7 +26,13 @@ import { createBrainUiRoot } from "../../src/root.js";
 import { activeChat } from "../../src/stores/chat-store.js";
 import { Composer } from "../../src/components/chat/composer.js";
 import { useSessionListProps } from "../../src/components/chat/use-session-list-props.js";
-import { applyUnavailable, emptyEvidence } from "../../src/lib/trackers.js";
+import type { SessionRecoveryLatest } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  applySnapshot,
+  applyUnavailable,
+  emptyEvidence,
+  type TrackerEvidence,
+} from "../../src/lib/trackers.js";
 import { SessionList } from "../../src/components/chat/session-list.js";
 import { WelcomeState } from "../../src/components/chat/welcome-state.js";
 import { ComposerView } from "../../src/components/chat/composer-view.js";
@@ -224,45 +230,111 @@ describe("activity views", () => {
 /* ── S7 (chat): the session list and the welcome state render from props ── */
 
 describe("chat views", () => {
-  test("Working rows name each unavailable tracker with the host's reason", () => {
+  function workingRow(evidence: TrackerEvidence) {
     const { trackers, sessions } = fixtureRoot.stores;
+    const sessionId = "ithaca";
     sessions.setState({ refresh: async () => {} });
-    const cases = [
+    trackers.setState({
+      records: {
+        [sessionId]: {
+          sessionId,
+          requestId: null,
+          turnId: null,
+          revision: null,
+          leftAt: 0,
+          seen: null,
+        },
+      },
+      evidence: { [sessionId]: evidence },
+      recoverySupported: true,
+    });
+    const { result, unmount } = renderHook(() =>
+      useSessionListProps({
+        visible: true,
+        onResume() {},
+        onOpenTracker() {},
+      }),
+    );
+    try {
+      expect(result.current.working).toHaveLength(1);
+      return result.current.working![0]!;
+    } finally {
+      unmount();
+    }
+  }
+
+  test("Working rows name each unavailable tracker with the host's reason", () => {
+    for (const [reason, detail] of [
       ["session_not_found", "session not found"],
       ["host_too_old", "host too old"],
       ["host_unreachable", "host unreachable"],
-    ] as const;
-    for (const [reason, detail] of cases) {
-      const sessionId = "ithaca";
-      trackers.setState({
-        records: {
-          [sessionId]: {
-            sessionId,
-            requestId: null,
-            turnId: null,
-            revision: null,
-            leftAt: 0,
-            seen: null,
-          },
-        },
-        evidence: { [sessionId]: applyUnavailable(emptyEvidence(), reason) },
-        recoverySupported: true,
+    ] as const) {
+      expect(workingRow(applyUnavailable(emptyEvidence(), reason))).toMatchObject({
+        id: "ithaca",
+        word: "can't check",
+        name: `Untitled, can't check, ${detail}. Open session.`,
       });
-      const { result, unmount } = renderHook(() =>
-        useSessionListProps({
-          visible: true,
-          onResume() {},
-          onOpenTracker() {},
-        }),
-      );
-      expect(result.current.working).toMatchObject([
-        {
-          id: sessionId,
-          word: "can't check",
-          name: `Untitled, can't check, ${detail}. Open session.`,
+    }
+  });
+
+  test("Working rows carry host outcomes, times and missing proof into the session list", () => {
+    const at = (minute: number) => new Date(2026, 6, 12, 9, minute).getTime();
+    const snapshot = (latest: Partial<SessionRecoveryLatest>, revision?: number) =>
+      applySnapshot(emptyEvidence(revision), {
+        sessionId: "ithaca",
+        backendId: "pi",
+        revision: 1,
+        latest: {
+          requestId: "voyage",
+          turnId: "turn",
+          state: "terminal",
+          outcome: null,
+          startedAt: null,
+          endedAt: null,
+          ...latest,
         },
-      ]);
-      unmount();
+        pending: [],
+      });
+    const now = Object.getOwnPropertyDescriptor(Date, "now")!;
+    try {
+      Object.defineProperty(Date, "now", { ...now, value: () => at(45) });
+      for (const [outcome, word, spoken] of [
+        ["success", "done · 4m", "done, 4m, finished 09:41"],
+        ["error", "failed", "failed, ended 09:41"],
+        ["interrupted", "interrupted", "interrupted, ended 09:41"],
+        ["timeout", "timed out", "timed out, ended 09:41"],
+        ["cancelled", "cancelled", "cancelled, ended 09:41"],
+        ["denied", "denied", "denied, ended 09:41"],
+      ] as const) {
+        expect(workingRow(snapshot({ outcome, endedAt: at(41) })), outcome).toMatchObject({
+          word,
+          name: `Untitled, ${spoken}. Open session.`,
+        });
+      }
+      expect(workingRow(snapshot({ outcome: "success" }))).toMatchObject({
+        word: "done",
+        name: "Untitled, done. Open session.",
+      });
+      expect(workingRow(snapshot({ state: "running", startedAt: at(43) })).word).toBe(
+        "running · 2m",
+      );
+      expect(workingRow(snapshot({ state: "running" })).word).toBe("running");
+      expect(workingRow(snapshot({ outcome: "success" }, 2))).toMatchObject({
+        word: "unknown",
+        name: "Untitled, unknown, host can't confirm the latest turn. Open session.",
+      });
+      fixtureRoot.stores.chat.setState({ queueNotes: { ithaca: "Three turns ahead" } });
+      expect(workingRow(snapshot({ state: "queued", turnId: null }))).toMatchObject({
+        word: "queued · busy",
+        name: "Untitled, queued, busy, Three turns ahead. Open session.",
+      });
+      fixtureRoot.stores.trackers.setState({ unconfirmed: { ithaca: "voyage" } });
+      expect(workingRow(emptyEvidence())).toMatchObject({
+        word: "unconfirmed",
+        name: "Untitled, unconfirmed, didn't hear back. Open session.",
+      });
+    } finally {
+      Object.defineProperty(Date, "now", now);
     }
   });
 
