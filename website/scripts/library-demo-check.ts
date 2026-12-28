@@ -127,11 +127,13 @@ export async function verifyLibraryDemo(
         waitUntil: "domcontentloaded",
       });
       await demo.getByText("Ship 12", { exact: true }).first().waitFor();
-      // A rail item in some releases; the command palette in others.
+      // A rail item in some releases; the command palette in others. The palette
+      // can load on first use, and what is typed before it is drawn is lost.
       const entry = demo.getByText("Graph", { exact: true }).filter({ visible: true }).first();
       if (await entry.count()) await entry.click();
       else {
         await demo.keyboard.press("Control+k");
+        await entry.waitFor();
         await demo.keyboard.type("Graph");
         await demo.keyboard.press("Enter");
       }

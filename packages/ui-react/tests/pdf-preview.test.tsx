@@ -167,6 +167,18 @@ if (!process.env[CHILD_MARKER]) {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
   }
+  /** The draw of the page in `el`, once it has started: how long that takes is not fixed (#6591). */
+  const drawn = (el: Element | null) =>
+    waitFor(() => {
+      const draw = draws.find((d) => el?.contains(d.canvas));
+      expect(draw, "the page's draw has started").toBeDefined();
+      return draw!;
+    });
+  /** Brings a page near the viewport, and waits until it is being drawn. */
+  async function drawNear(el: Element) {
+    await setNear(el, true);
+    return drawn(el);
+  }
   async function opened(doc: unknown, pages: number) {
     opening = async () => doc;
     const utils = render(view());
@@ -193,7 +205,7 @@ if (!process.env[CHILD_MARKER]) {
     test("a page near the viewport is drawn at device pixels, and a far one is not drawn at all", async () => {
       const { container } = await opened(fakeDoc([LETTER, LETTER, LETTER]), 3);
 
-      await setNear(pageButton(container, 1, 3), true);
+      await drawNear(pageButton(container, 1, 3));
 
       expect(draws.map((d) => d.page)).toEqual([1]);
       expect(draws[0]!.width).toBe(Math.floor(LETTER.width * (PANEL_WIDTH / LETTER.width) * DPR));
@@ -204,7 +216,7 @@ if (!process.env[CHILD_MARKER]) {
       const receipt = { width: 612, height: 9000 };
       const { container } = await opened(fakeDoc([receipt]), 1);
 
-      await setNear(pageButton(container, 1, 1), true);
+      await drawNear(pageButton(container, 1, 1));
 
       const { width, height } = draws[0]!;
       // At full device pixels this page would be 1170 x 17205 = 20,129,850 pixels.
@@ -225,14 +237,14 @@ if (!process.env[CHILD_MARKER]) {
       expect(observed.has(page)).toBe(false);
       expect(draws).toHaveLength(0);
 
-      const drawing = setNear(page, true).catch((error: unknown) => error);
+      const drawing = drawNear(page).catch((error: unknown) => error);
       // Keep the target withheld while a readiness poll completes.
       await waitFor(() => {
         expect(observed.has(page)).toBe(false);
         expect(draws).toHaveLength(0);
       });
       observed.set(page, pending.get(page)!);
-      expect(await drawing).toBeUndefined();
+      expect(await drawing).toMatchObject({ page: 1 });
 
       expect(draws).toHaveLength(1);
       expect(draws[0]!.page).toBe(1);
@@ -244,7 +256,7 @@ if (!process.env[CHILD_MARKER]) {
       const { container } = await opened(fakeDoc([LETTER]), 1);
       const page = pageButton(container, 1, 1);
 
-      await setNear(page, true);
+      await drawNear(page);
       const canvas = draws[0]!.canvas;
       expect(canvas.width).toBeGreaterThan(0);
       await setNear(page, false);
@@ -266,8 +278,7 @@ if (!process.env[CHILD_MARKER]) {
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
 
-      const dialog = document.querySelector('[role="dialog"]')!;
-      const zoomed = draws.find((d) => dialog.contains(d.canvas))!;
+      const zoomed = await drawn(document.querySelector('[role="dialog"]'));
       // At three times its printed size this page would be 2448 x 36000 pixels.
       expect(zoomed.width * zoomed.height).toBeGreaterThan(0);
       expect(zoomed.width * zoomed.height).toBeLessThanOrEqual(16_777_216);
@@ -285,7 +296,7 @@ if (!process.env[CHILD_MARKER]) {
         '[role="dialog"][aria-label="report.pdf, page 2 of 2"]',
       );
       expect(dialog).not.toBeNull();
-      const zoomed = draws.find((d) => dialog!.contains(d.canvas))!;
+      const zoomed = await drawn(dialog);
       expect(zoomed.page).toBe(2);
       expect(zoomed.width).toBe(Math.floor(LETTER.width * (96 / 72) * 3));
       expect(zoomed.width * zoomed.height).toBeLessThanOrEqual(16_777_216);
@@ -305,7 +316,7 @@ if (!process.env[CHILD_MARKER]) {
     test("a page that fails to draw gets the download card, not a blank page", async () => {
       const { container } = await opened(fakeDoc([LETTER, LETTER], { render: 2 }), 2);
 
-      await setNear(pageButton(container, 2, 2), true);
+      await drawNear(pageButton(container, 2, 2));
 
       await waitFor(() => expect(container.textContent).toContain("Preview not available"));
     });
@@ -343,7 +354,7 @@ if (!process.env[CHILD_MARKER]) {
       holdDraws = true;
       const doc = fakeDoc([LETTER]);
       const { container } = await opened(doc, 1);
-      await setNear(pageButton(container, 1, 1), true);
+      await drawNear(pageButton(container, 1, 1));
 
       await act(async () => {
         doc.cancelDraws();
@@ -376,7 +387,6 @@ if (!process.env[CHILD_MARKER]) {
       const container = document.createElement("div");
       document.body.append(container);
       const reactRoot = createRoot(container);
-      const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
       let failOld: ((error: Error) => void) | null = null;
       function FailOnCommit({ fire }: { fire: boolean }) {
         useLayoutEffect(() => {
@@ -403,12 +413,17 @@ if (!process.env[CHILD_MARKER]) {
             <FailOnCommit fire={true} />
           </>,
         );
-        await settle();
-
+        // The page or the card: either ends the wait, and only the page is right.
+        // Neither is a matter of a fixed time, which a slow draw outlasts (#6591).
+        await waitFor(() =>
+          expect(
+            pageButton(container, 1, 1) !== null ||
+              container.textContent!.includes("Preview not available"),
+            "the new file's page or the card is shown",
+          ).toBe(true),
+        );
         expect(container.textContent).not.toContain("Preview not available");
-        expect(
-          container.querySelector('button[aria-label="Page 1 of 1, open zoomed"]'),
-        ).not.toBeNull();
+        expect(pageButton(container, 1, 1)).not.toBeNull();
       } finally {
         try {
           reactRoot.unmount();
@@ -425,7 +440,7 @@ if (!process.env[CHILD_MARKER]) {
       holdDraws = true;
       const first = fakeDoc([LETTER]);
       const { container, rerender } = await opened(first, 1);
-      await setNear(pageButton(container, 1, 1), true);
+      await drawNear(pageButton(container, 1, 1));
       expect(draws).toHaveLength(1);
 
       // Closing the first document cancels its draw before the page's own

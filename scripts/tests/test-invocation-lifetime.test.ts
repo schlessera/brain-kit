@@ -424,8 +424,10 @@ try {
  expect(output, "ACTUAL_LEADER_EXIT_BEFORE_CANCEL").toContain(${JSON.stringify(phase === "build" ? '"event":"build-exit"' : "TEST_LEADER_EXIT")});
  /* Kept real time: a negative observation. Completion is the wrapper's exit plus EOF on both outputs, which the orphan still holds; a wrapper that ended it early would complete through process exits. Correct code never completes here, so no event marks the moment. */
  await Bun.sleep(30);expect(done,"EOF_HOLDER_BLOCKS_WRAPPER_COMPLETION").toBe(false);
- child.kill(${JSON.stringify(cancellation === "SIGKILL" ? "SIGKILL" : "SIGTERM")});const end=Date.now()+2500;while(!done&&Date.now()<end)await Bun.sleep(10);
- const survives=processIdentity(orphan.pid)?.start===orphan.start;
+ child.kill(${JSON.stringify(cancellation === "SIGKILL" ? "SIGKILL" : "SIGTERM")});const end=Date.now()+2500;
+ /* After SIGKILL the wrapper cannot wait for its group: the anchor stops it. The orphan can end after the wrapper's exit and EOFs. */
+ const orphanLives=()=>processIdentity(orphan.pid)?.start===orphan.start;while((!done||orphanLives())&&Date.now()<end)await Bun.sleep(10);
+ const survives=orphanLives();
  console.log(JSON.stringify({phase:${JSON.stringify(phase)},cancellation:${JSON.stringify(cancellation)},wrapper:child.pid,orphan,sibling:{pid:sibling.pid,start:siblingStart},lease,done,survives,outerLeaseLive:!!workspaceLeaseIdentity(root),siblingLive:processIdentity(sibling.pid)?.start===siblingStart}));
  ${cancellation === "late-fork" ? 'expect(existsSync("tmp/late"),"SIGNAL_HANDLER_FORK_WAS_EXERCISED").toBe(true);const late=JSON.parse(readFileSync("tmp/late","utf8"));expect(processIdentity(late.pid)?.start,"LATE_FORK_MUST_STOP").not.toBe(late.start);' : ""}
  expect(survives,"EXITED_${phase.toUpperCase()}_DESCENDANT_MUST_STOP").toBe(false);
