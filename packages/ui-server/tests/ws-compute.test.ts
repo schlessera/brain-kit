@@ -54,6 +54,7 @@ async function hosted(backendId: "claude" | "pi", scripts: Script[]) {
   const requests: StartTurnRequest[] = [];
   const backend = makeFakeBackend({
     id: backendId,
+    capabilities: { historyRemoval: true },
     startTurn: async (request) => {
       const { bridge, signal } = request;
       requests.push(request);
@@ -70,6 +71,7 @@ async function hosted(backendId: "claude" | "pi", scripts: Script[]) {
       });
     },
   });
+  backend.removeSessionHistory = async () => ({ outcome: "removed" });
   const vendor = { now: Date.now() };
   const fake = fakeBoat({ apiKey: SENTINEL, now: () => vendor.now });
   const provider = createBoatProvider({
@@ -477,6 +479,39 @@ test("owner abandonment refuses a running job and a job from another brain", asy
     ).toBeNull();
   } finally {
     await other.close();
+    await h.close();
+  }
+}, 60_000);
+
+test("owner retirement cancels and releases every outstanding job and settles its reservation", async () => {
+  const h = await longJobs(2);
+  try {
+    await h.app.wsHost.catalog.settled!();
+    const response = await h.post("/api/chat-deletions", {
+      operationId: "retire-coast-survey",
+      target: { sessionId: h.session },
+      expected: { backendId: "pi", generation: 1 },
+    });
+    expect([response.status, await response.json()]).toMatchObject([200, { status: "removed" }]);
+
+    // Retirement starts asynchronous cancellation. The receipt alone proves
+    // neither the provider effects nor the separately committed accounting.
+    await h.until(
+      () => h.jobs.every((id) => h.span(id)?.outcome != null),
+      "RETIREMENT_CLOSES_BOTH_RUNS",
+    );
+    expect(h.fake.liveSandboxes()).toBe(0);
+    for (const id of h.jobs) {
+      expect(h.span(id)).toMatchObject({
+        outcome: "cancelled",
+        attrs: { "brain.compute.cleanup": "released" },
+      });
+      expect(h.reservation(id)).toMatchObject({ status: "settled" });
+      expect(
+        h.app.db.query("SELECT settled_at FROM compute_hosted_jobs WHERE job_id = ?").get(id),
+      ).toEqual({ settled_at: expect.any(Number) });
+    }
+  } finally {
     await h.close();
   }
 }, 60_000);
