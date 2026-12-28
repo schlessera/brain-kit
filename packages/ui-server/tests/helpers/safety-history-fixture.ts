@@ -32,7 +32,6 @@ import { createStaticBackendRegistry } from "../../src/agent/backend";
 import { makeFakeBackend } from "./fake-backend";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { watchdogMs } from "../../../../scripts/test-deadlines";
-import { hostBrain } from "./host-brain";
 
 const FRAME_DEADLINE_MS = 15_000;
 export async function safetyHistoryFixture(
@@ -75,7 +74,7 @@ export async function safetyHistoryFixture(
     },
   });
   const host = new WsHost({
-    brainPath: hostBrain(),
+    brainPath: root,
     registry: createStaticBackendRegistry([backend]),
     catalog: createSessionCatalog(() => db),
     safetyHistory: history,
