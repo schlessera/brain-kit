@@ -46,6 +46,7 @@ import {
   WorkerPrivateHomeError,
 } from "@schlessera/brain-host-runtime/internal";
 import { asOwner, hostOwnerRule } from "./helpers/activity-viewer.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 const { createFixtureHostBoundary } = installNativeHostFixtures();
 
@@ -326,6 +327,7 @@ describe("server-selected autonomous turn", () => {
         },
       };
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([f.backend], "fixture"),
       catalog: createSessionCatalog(() => f.db),
       maxConcurrentSessions: () => 1,

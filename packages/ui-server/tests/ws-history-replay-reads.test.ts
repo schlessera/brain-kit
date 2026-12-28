@@ -15,6 +15,7 @@ import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { WsHost } from "../src/ws/host.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 // History replay reads each turn's journal summary and saved budget receipt
 // (#4800). The number of statements behind a replay must not grow with the
@@ -53,6 +54,7 @@ async function fixture() {
     objects = createJournalObjects(join(root, "objects"), ledger);
   const budgets = createTurnBudgets(db, { resolve: () => null });
   const host = new WsHost({
+    brainPath: hostBrain(),
     catalog: createSessionCatalog(() => db),
     registry: createStaticBackendRegistry([makeFakeBackend({ id: "claude" })], "claude"),
     journal,

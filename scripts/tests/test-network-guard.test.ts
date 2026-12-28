@@ -1,5 +1,5 @@
 /** Real isolated test/runtime processes, with native sentinels under the guard. */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { spawn } from "node:child_process";
 import {
   chmodSync,
@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -20,11 +21,13 @@ import {
   HOST_ONLY_ENV_PREFIXES,
   HOST_ONLY_SECRET_ENV,
 } from "../../packages/ui-sdk/src/server/subprocess-env.ts";
+import { probeWorkerHost } from "../../packages/host-runtime/src/server/worker-launcher.ts";
 import {
   BUN_SUBCOMMANDS,
   GUARD_HOST_ONLY_ENV,
   GUARD_HOST_ONLY_ENV_PREFIXES,
   isolateHostEnvironment,
+  repositoryProbe,
   recordChosenEnv,
   testBunOptions,
 } from "../test-network-guard";
@@ -458,6 +461,36 @@ describe("offline test guard", () => {
       [...listed, ...aliases].filter((name) => !BUN_SUBCOMMANDS.has(name)).sort(),
       "BUN_SUBCOMMANDS_ARE_COMPLETE",
     ).toEqual(["run", "test"]);
+  });
+
+  test("a host probe in the checkout fails the test that ran it and names its file", async () => {
+    const result = await run("repository-probe");
+    expect(result.code, `REPOSITORY_PROBE_FAILS_ITS_TEST\n${result.output}`).toBe(1);
+    expect(result.output).toContain("(fail) repository-probe");
+    expect(result.output, "REPOSITORY_PROBE_NAMES_ITS_FILE").toMatch(
+      new RegExp(`probe\\.test\\.ts probed ${ROOT}\n`),
+    );
+  });
+
+  test("the spawn wrapper recognises where the launcher's real host probe writes", () => {
+    const brain = realpathSync(mkdtempSync(join(tmpdir(), "odysseus-probed-brain-")));
+    const spawned: string[] = [];
+    const spy = spyOn(Bun, "spawnSync").mockImplementation(((
+      cmd: string[],
+      options: { env: Record<string, string> },
+    ) => {
+      spawned.push(...cmd, ...Object.values(options.env));
+      return { exitCode: 1 };
+    }) as never);
+    try {
+      expect(probeWorkerHost(brain).ok).toBe(false);
+    } finally {
+      spy.mockRestore();
+      rmSync(brain, { recursive: true, force: true });
+    }
+    expect(repositoryProbe(spawned, brain), "THE_REAL_PROBE_IS_RECOGNISED").toBe(brain);
+    expect(repositoryProbe(spawned, join(brain, "elsewhere"))).toBeUndefined();
+    expect(repositoryProbe(spawned, join(brain, ".."))).toBe(brain);
   });
 
   test("intentional measurement clients capture 410/403 outside test mode", async () => {

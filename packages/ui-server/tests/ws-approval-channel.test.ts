@@ -20,6 +20,7 @@ import { BrainUiClient } from "@schlessera/brain-ui-sdk/client";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 function fakeSocket(): WSContext & { frames: () => any[] } {
   const sent: string[] = [];
@@ -72,6 +73,7 @@ function setup() {
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     observability,

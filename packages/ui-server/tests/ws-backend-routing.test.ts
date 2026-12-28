@@ -15,6 +15,7 @@ import {
   useTestDb,
 } from "./helpers/test-host";
 import { until as waitFor } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 const catalog = createSessionCatalog(() => getDb());
 
@@ -363,6 +364,7 @@ describe("websocket backend routing", () => {
     const store = createActivityStore(getDb());
     const stream = createActivityStream(store);
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: dynamicRegistry,
       catalog,
       activity: { store, stream },

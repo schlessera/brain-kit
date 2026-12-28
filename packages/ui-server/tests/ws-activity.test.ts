@@ -27,6 +27,7 @@ import { hostOwnerRule } from "./helpers/activity-viewer";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { seedOwnerLogins, testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 function fakeSocket(raw?: unknown): WSContext & { sent: string[]; frames: () => any[] } {
   const sent: string[] = [];
@@ -79,6 +80,7 @@ function setup(
     ...backendOptions,
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     observability,

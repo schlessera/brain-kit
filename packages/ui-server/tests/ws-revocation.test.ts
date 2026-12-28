@@ -23,6 +23,7 @@ import type { RunningTurn } from "../src/ws/turns";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain.js";
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
@@ -55,6 +56,7 @@ function hostFor(backend = makeFakeBackend({ id: "fake" })) {
   const observability = createRecordingObservability();
   const registry = createStaticBackendRegistry([backend], backend.id);
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry,
     catalog: createSessionCatalog(() => db),
     observability,
@@ -72,6 +74,7 @@ function activityHostFor(backend = makeFakeBackend({ id: "fake" })) {
   const observability = createRecordingObservability();
   const registry = createStaticBackendRegistry([backend], backend.id);
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry,
     catalog: createSessionCatalog(() => db),
     observability,

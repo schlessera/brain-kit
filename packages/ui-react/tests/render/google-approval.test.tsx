@@ -36,6 +36,7 @@ import { createActivityStore } from "../../../ui-server/src/activity/store.js";
 import { createActivityStream } from "../../../ui-server/src/activity/stream.js";
 import { recordGovernanceEvent } from "../../../ui-server/src/governance/events.js";
 import { makeFakeBackend } from "../../../ui-server/tests/helpers/fake-backend.js";
+import { hostBrain } from "../../../ui-server/tests/helpers/host-brain.js";
 import { testAuthorization, testPrincipal } from "../../../ui-server/tests/helpers/principal.js";
 
 const roots: BrainUiRoot[] = [];
@@ -2427,6 +2428,7 @@ function readHost(from: "memory" | "audit") {
   });
   const store = createActivityStore(db, { writer: "ithaca-read-host" });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], "claude"),
     catalog: createSessionCatalog(() => db),
     ...(from === "audit"

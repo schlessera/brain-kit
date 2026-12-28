@@ -4,6 +4,7 @@ import { RobotsCache } from "../../packages/scrape/src/politeness/robots";
 import { spawnSync as nodeSpawnSync } from "node:child_process";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
+import { join, resolve } from "node:path";
 import tls from "node:tls";
 
 const external = "https://escape.example.invalid/data";
@@ -522,6 +523,14 @@ export async function runProbe(scenario: string): Promise<void> {
     expect(fetch).toBe(savedFetch);
     expect(Bun.spawn).toBe(savedSpawn);
     if (scenario === "mocks") await fetch(external).catch(() => {});
+  } else if (scenario === "repository-probe") {
+    const sentinel = (brain: string) =>
+      Bun.spawnSync(["/bin/true", JSON.stringify(`${brain}/.worker-host-probe-a1b2c3/sentinel`)]);
+    const root = resolve(import.meta.dir, "../..");
+    expect(sentinel(process.env.PROBE_DIR!).exitCode).toBe(0);
+    expect(sentinel(join(root, "tmp/odysseus-host")).exitCode).toBe(0);
+    // It runs like any other; the guard's own hook must still fail the test.
+    expect(sentinel(root).exitCode).toBe(0);
   } else if (scenario === "bun-subcommands") {
     const cwd = process.env.PROBE_DIR!;
     // The real Bun: PROBE_BUN's wrapper puts a flag of its own before these.

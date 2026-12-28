@@ -41,6 +41,7 @@ import { WsHost } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { hostOwnerRule } from "./helpers/activity-viewer";
 import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
+import { hostBrain } from "./helpers/host-brain";
 
 const SESSION = "ithaca-voyage";
 
@@ -95,6 +96,7 @@ function fixture(authMode: AuthMode = "proxy", { ownerRule = true } = {}) {
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     activity: { store, stream },

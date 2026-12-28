@@ -20,6 +20,7 @@ import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { createWsHandlers } from "../src/ws/connection.js";
 import type { WSContext } from "../src/ws/clients.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 describe("durable inbox stream", () => {
   let dir: string, db: Database, foreignDb: Database;
@@ -35,6 +36,7 @@ describe("durable inbox stream", () => {
     stream = createInboxStream(store, db);
     const backend = makeFakeBackend({ id: "fake" });
     host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),
       inbox: stream,
@@ -379,6 +381,7 @@ describe("durable inbox stream", () => {
   test("an unavailable host reports unsupported subscriptions and preserves the ordinary handshake", async () => {
     const backend = makeFakeBackend({ id: "old-host" });
     const old = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),
     });

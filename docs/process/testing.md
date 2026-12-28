@@ -27,7 +27,10 @@ inspecting CI on a PR live in the `work-issue` skill's
   registration. A
   fetch to Google's Workspace MCP endpoints or its OAuth token endpoint is
   refused by name before that check. Real curl execution is refused, including absolute executable paths and both
-  spawn argument forms. No test process holds its host's credentials: before
+  spawn argument forms. A real host probe that writes its sentinel into the checkout
+  (outside the ignored `tmp/`) fails its test, naming the file: give the test's
+  host its own `brainPath` with `hostBrain`
+  (`packages/ui-server/tests/helpers/host-brain.ts`). No test process holds its host's credentials: before
   any test code loads, the guard drops every host-only name it inherited
   (ui-sdk's `HOST_ONLY_SECRET_ENV` and `HOST_ONLY_ENV_PREFIXES`, the Google
   home and token key included) and points each XDG base it inherited at an

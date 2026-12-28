@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { hostBrain } from "./helpers/host-brain";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -135,6 +136,7 @@ test("the real socket parser refuses bad file references before a backend runs",
   });
   const db = createUiDb(":memory:");
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
   });

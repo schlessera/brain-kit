@@ -26,6 +26,7 @@ import { handleClientMessage as dispatch } from "../src/ws/dispatch.js";
 import { testAuthorization } from "./helpers/principal.js";
 import { testPrincipal } from "./helpers/principal";
 import { until as waitFor } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain.js";
 
 const createWsHandlers = (host: ReturnType<typeof testHost>) =>
   createAuthorizedWsHandlers(host, testPrincipal());
@@ -295,6 +296,7 @@ test("environment overrides admit a deeper, larger form through the real host an
     const db = createUiDb(":memory:");
     const { backend, settled } = formBackend(spec);
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),
       askUserFormLimits: limits,

@@ -36,6 +36,7 @@ import { createChatDeletion } from "../src/ws/chat-deletion.js";
 import { createChatDeletionRoutes } from "../src/routes/chat-deletions.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { testAuthorization } from "./helpers/principal.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 const MARKER = "Odysseus hid the oar under the olive root";
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -78,6 +79,7 @@ function world() {
     },
   };
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog,
     isPrincipalValid: () => true,

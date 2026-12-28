@@ -31,6 +31,7 @@ import { makeFakeBackend } from "./helpers/fake-backend";
 import { testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
 import { seedServingDb } from "./helpers/serving-seed.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 const createWsHandlers = (host: WsHost) => createAuthorizedWsHandlers(host, testPrincipal());
 
@@ -74,6 +75,7 @@ function setup(wsMaxConnections?: number) {
   const observability = createRecordingObservability();
   const backend = makeFakeBackend({ id: "fake" });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     observability,
@@ -304,6 +306,7 @@ describe("turn lifecycle is observable", () => {
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),
       observability,
@@ -350,6 +353,7 @@ describe("turn lifecycle is observable", () => {
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),
       observability,
@@ -376,6 +380,7 @@ describe("turn lifecycle is observable", () => {
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),
       observability,
@@ -402,6 +407,7 @@ describe("turn lifecycle is observable", () => {
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),
       observability,
@@ -422,6 +428,7 @@ describe("turn lifecycle is observable", () => {
       throw new Error("roster unavailable");
     };
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),
       observability,
@@ -455,6 +462,7 @@ describe("turn lifecycle is observable", () => {
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),
       observability,
@@ -494,6 +502,7 @@ describe("turn lifecycle is observable", () => {
       throw new Error("transcript unreadable");
     };
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog,
       observability,
@@ -548,6 +557,7 @@ describe("turn lifecycle is observable", () => {
     expect(catalog.hasSession!(sessionId), "SOCKET_FIXTURE_KNOWN_CHAT_IS_REGISTERED").toBe(true);
     expect(catalog.hasSession!(missingId), "SOCKET_FIXTURE_MISSING_CHAT_IS_ABSENT").toBe(false);
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog,
       observability,
@@ -639,6 +649,7 @@ describe("turn lifecycle is observable", () => {
     catalog.persistSessionStub(sessionId, "Odysseus plans the voyage.", null, backend.id);
     await catalog.settled?.();
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog,
       observability,
@@ -743,6 +754,7 @@ describe("turn lifecycle is observable", () => {
         await catalog.settled?.();
       }
       const host = new WsHost({
+        brainPath: hostBrain(),
         registry: createStaticBackendRegistry([backend], backend.id),
         catalog,
         observability,
@@ -872,6 +884,7 @@ describe("turn lifecycle is observable", () => {
       });
       const catalog = createSessionCatalog(() => db);
       const host = new WsHost({
+        brainPath: hostBrain(),
         registry: createStaticBackendRegistry([backend], backend.id),
         catalog,
         observability,
@@ -949,6 +962,7 @@ describe("turn lifecycle is observable", () => {
       { role: "assistant", content: "Calypso checked every knot.", toolCalls: [] },
     ];
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),
       observability,

@@ -20,7 +20,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { isIP, Socket } from "node:net";
 import { inheritWorkspaceLease } from "./workspace-lease.mjs";
 
@@ -344,6 +344,31 @@ export const BUN_SUBCOMMANDS: ReadonlySet<string> = new Set(
   ).split(" "),
 );
 
+const REPOSITORY = resolve(import.meta.dir, "..");
+const REPOSITORY_PROBE =
+  "REPOSITORY_PROBE Offline test guard: a host probe wrote its sentinel into the checkout, where a cancelled run leaves it (#2815). " +
+  "Give the test's host a brainPath it owns (hostBrain, packages/ui-server/tests/helpers/host-brain.ts).";
+type SpawnEnv = { env?: Record<string, string | undefined> } | undefined;
+
+/**
+ * The checkout directory whose real worker host probe this spawn starts, or
+ * undefined. The probe names its sentinel in the program it hands the worker.
+ * The checkout's ignored `tmp/` is where fixtures that need a host path live.
+ */
+export function repositoryProbe(
+  spawned: readonly (string | undefined)[],
+  repository = REPOSITORY,
+): string | undefined {
+  for (const text of spawned) {
+    if (!text?.includes("/.worker-host-probe-")) continue;
+    for (const [, brain] of text.matchAll(/(\/[^"'\\\n]*)\/\.worker-host-probe-/g)) {
+      const inside = relative(repository, brain!);
+      if (!inside.startsWith("..") && !/^tmp(\/|$)/.test(inside)) return brain;
+    }
+  }
+  return undefined;
+}
+
 const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const socketLoopback = (host: string) =>
@@ -426,8 +451,15 @@ export function installNetworkGuard(): { assertNoEscapes(): void; disposeGuardDi
   );
   guardDirectory = guardDir.dir;
   const escapes: string[] = [];
+  const probes: string[] = [];
   let reported = 0;
-  const message = () => `Offline test guard: attempted real network access\n${escapes.join("\n")}`;
+  const message = () =>
+    [
+      ...(probes.length ? [`${REPOSITORY_PROBE}\n${probes.join("\n")}`] : []),
+      ...(escapes.length
+        ? [`Offline test guard: attempted real network access\n${escapes.join("\n")}`]
+        : []),
+    ].join("\n");
   function refuse(detail: string): never {
     escapes.push(detail);
     throw new Error(message());
@@ -568,6 +600,13 @@ export function installNetworkGuard(): { assertNoEscapes(): void; disposeGuardDi
       const cmd = Array.isArray(first) ? first : first.cmd;
       const executable = String(cmd[0]);
       if (basename(executable) === "curl") refuse(`${key} ${cmd.join(" ")}`);
+      const probed = repositoryProbe([
+        ...cmd,
+        ...Object.values((args[1] as SpawnEnv)?.env ?? (first as SpawnEnv).env ?? {}),
+      ]);
+      // Recorded, not refused: the test's own hooks then name it, instead of
+      // the test waiting out a turn its host would not start.
+      if (probed) probes.push(`${relative(REPOSITORY, Bun.main)} probed ${probed}`);
       const guardedBun =
         (basename(executable) === "bun" || executable === process.execPath) &&
         !BUN_SUBCOMMANDS.has(String(cmd[1]));
@@ -672,8 +711,9 @@ export function installNetworkGuard(): { assertNoEscapes(): void; disposeGuardDi
 
   installed = {
     assertNoEscapes() {
-      if (escapes.length > reported) {
-        reported = escapes.length;
+      const attempts = escapes.length + probes.length;
+      if (attempts > reported) {
+        reported = attempts;
         throw new Error(message());
       }
     },
@@ -683,7 +723,7 @@ export function installNetworkGuard(): { assertNoEscapes(): void; disposeGuardDi
   // followed by process.exit(0), must still make that process unsuccessful.
   process.on("exit", () => {
     guardDir.dispose();
-    if (escapes.length) {
+    if (escapes.length || probes.length) {
       console.error(message());
       process.exit(1);
     }
