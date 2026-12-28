@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { initContext, type BrainContext } from "../src/lib/context";
 import { openDatabase } from "../src/lib/db";
-import { readDocument, searchDocuments } from "../src/lib/ops/read";
+import { listDocuments, readDocument, searchDocuments } from "../src/lib/ops/read";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
 
 let root: string;
@@ -98,4 +98,20 @@ test("read distinguishes missing and refused documents from a failed file read",
   expect(directory.code, directory.stderr).toBe(2);
   expect(directory.stdout).toBe("");
   expect(directory.stderr).toContain("EISDIR");
+});
+
+test("unpaged list includes archived rows alongside active ones only on request", async () => {
+  const { documents } = listDocuments(db, { limit: 100, includeArchived: true, full: true });
+  const paths = documents.map((row) => row.path);
+  expect(paths).toContain(archived);
+  expect(paths).toContain("projects/active/raft/plan.md");
+  expect(documents.find((row) => row.path === archived)).toHaveProperty("updated");
+  const cli = await runCli(root, ["list", "--include-archived", "--limit", "100", "--json"]);
+  expect(cli).toEqual({ code: 0, stdout: JSON.stringify(documents, null, 2) + "\n", stderr: "" });
+
+  const archivedOnly = await runCli(root, ["list", "--status", "archived", "--json"]);
+  expect(archivedOnly.code, archivedOnly.stderr).toBe(0);
+  expect(JSON.parse(archivedOnly.stdout)).toEqual(
+    documents.filter((row) => row.status === "archived"),
+  );
 });

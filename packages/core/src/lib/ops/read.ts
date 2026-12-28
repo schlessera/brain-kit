@@ -239,6 +239,9 @@ interface ListInput {
   tag?: string;
   status?: string;
   relevance?: string;
+  includeArchived?: boolean;
+  /** Return complete rows instead of the tool projection. */
+  full?: boolean;
   /** Already validated against {@link listLimitSchema} by the caller; applied as given. */
   limit: number;
 }
@@ -249,16 +252,22 @@ type ListedDocument = Pick<
   "path" | "title" | "type" | "relevance" | "status" | "tags"
 >;
 
-/** Documents matching the filters, newest first. Archived ones only when `status` asks for them. */
+/** Newest first. Both callers can select archived status, only the CLI can mix archives in. */
+export function listDocuments(
+  db: Database,
+  input: ListInput & { full: true },
+): { documents: SearchResult[] };
+export function listDocuments(db: Database, input: ListInput): { documents: ListedDocument[] };
 export function listDocuments(db: Database, input: ListInput): { documents: ListedDocument[] } {
   const results = filterSearch(db, {
     type: input.type,
     tag: input.tag,
     status: input.status,
     relevance: input.relevance,
-    includeArchived: input.status === "archived",
+    includeArchived: input.status === "archived" || input.includeArchived === true,
     limit: input.limit,
   });
+  if (input.full) return { documents: results };
   return {
     documents: results.map((r) => ({
       path: r.path,
