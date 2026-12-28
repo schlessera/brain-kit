@@ -1511,6 +1511,8 @@ The route answers `{ error }` with 400 `INVALID_COMPUTE_ABANDON` for invalid
 input, 404 `COMPUTE_JOB_UNKNOWN` for an unknown or foreign job, 409
 `COMPUTE_JOB_CONFLICT` for a busy or ineligible job and 503
 `COMPUTE_ABANDON_UNAVAILABLE` when the service or recording is unavailable.
+The latter includes a job whose own credential name would reach a worker.
+Another binding's forwarded name does not block the decision.
 After an interruption check Activity before retrying. No agent tool can
 perform this operation.
 

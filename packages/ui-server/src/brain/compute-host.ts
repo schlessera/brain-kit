@@ -16,7 +16,8 @@
  * - Credentials come only from names the operator binds on the host
  *   (BRAIN_UI_COMPUTE_KEYS; a built-in's own default variable is bound
  *   implicitly once the operator lists its provider there, ruling R6). A
- *   bound name that would also reach a worker disables hosted compute. Each
+ *   bound name that would also reach a worker stops every new admission and
+ *   is withheld. A job admitted under another name keeps going (#3347). Each
  *   provider call gets only its own instance's bound credential.
  * - A run is approved per use on an interactive typed turn and never
  *   remembered; a turn that cannot show a card is refused without one. Each
@@ -423,8 +424,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
   /** Only the providers the operator listed, even after a later successful load. */
   const providersOfInterest = () => Object.keys(options.keys).sort();
 
-  /** Why hosted compute refuses everything, or null. */
-  function disabledReason(): string | null {
+  /** Why this host can act on no job at all, or null. */
+  function hostUnusable(): string | null {
     if (!options.stateDir)
       return "hosted compute needs durable host state: the server database is ephemeral";
     if (!options.stateMasked) {
@@ -434,13 +435,33 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         : "the host compute state directory is not masked from workers";
     }
     if (core === null) return "@schlessera/brain is not installed on this host";
-    for (const provider of providersOfInterest()) {
-      for (const name of boundNames(provider)) {
-        if (leaked(name))
-          return `the compute credential variable ${name} would also reach worker processes (BRAIN_UI_SUBPROCESS_ENV_EXTRA or an agent credential); hosted compute is off until it is not forwarded`;
-      }
-    }
     return null;
+  }
+
+  const leakReason = (name: string) =>
+    `the compute credential variable ${name} would also reach worker processes (BRAIN_UI_SUBPROCESS_ENV_EXTRA or an agent credential); hosted compute is off until it is not forwarded`;
+
+  /** Why hosted compute refuses every new admission, or null: any forwarded name is enough. */
+  function disabledReason(): string | null {
+    const unusable = hostUnusable();
+    if (unusable) return unusable;
+    for (const provider of providersOfInterest())
+      for (const name of boundNames(provider)) if (leaked(name)) return leakReason(name);
+    return null;
+  }
+
+  /**
+   * Why the host cannot act on a job it already admitted, or null. Only the
+   * job's own credential counts: another binding's forwarded name says nothing
+   * about this job, and holding it would leave its sandbox running unattended.
+   */
+  function jobUnusable(instance: InstanceConfig | null): string | null {
+    const unusable = hostUnusable();
+    if (unusable) return unusable;
+    const name = instance ? keyEnvOf(instance) : null;
+    return name && boundNames(instance!.provider!).has(name) && leaked(name)
+      ? leakReason(name)
+      : null;
   }
 
   /** The variable an instance reads its credential from, or null. */
@@ -465,7 +486,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     return {
       get [name]() {
         // A retry can discover a forwarded default after the initial check.
-        const value = disabledReason() ? undefined : credential(name);
+        const value = jobUnusable(instance) ? undefined : credential(name);
         if (value) onRead?.();
         return value;
       },
@@ -769,6 +790,15 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     turn: row.turn_id,
   });
 
+  /** The configuration a job was admitted under, or null when it cannot be read. */
+  function admittedInstance(row: JobRow): InstanceConfig | null {
+    try {
+      return InstanceSummary.parse(JSON.parse(row.instance_config));
+    } catch {
+      return null;
+    }
+  }
+
   /** The job's admitted instance, its credential only, and the caller: the turn's, or the job's own for the driver. */
   async function opsForJob(
     row: JobRow,
@@ -776,12 +806,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     budget: ComputeBudget = ledger,
     onCredentialRead?: () => void,
   ): Promise<ComputeOps | null> {
-    let instance: InstanceConfig;
-    try {
-      instance = InstanceSummary.parse(JSON.parse(row.instance_config));
-    } catch {
-      return null;
-    }
+    const instance = admittedInstance(row);
+    if (!instance) return null;
     if (instance.provider) await builtin(instance.provider);
     const ops = await opsFor(
       caller,
@@ -1474,18 +1500,19 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       if (ctx.autonomous)
         return refusal("policy_denied", "External compute is not available to autonomous turns.");
       await coreModule();
-      const disabled = disabledReason();
+      const jobCall =
+        call.tool === "brain_compute_status" ||
+        call.tool === "brain_compute_cancel" ||
+        call.tool === "brain_compute_collect";
+      // A forwarded name stops new work. A job tool answers for its own job below.
+      const disabled = jobCall ? hostUnusable() : disabledReason();
       if (disabled)
         return refusal("compute_disabled", `Hosted external compute is off: ${disabled}.`);
       const who = caller();
       if ("ok" in who) return who;
       const toolName = ctx.toolName(call.tool);
 
-      if (
-        call.tool === "brain_compute_status" ||
-        call.tool === "brain_compute_cancel" ||
-        call.tool === "brain_compute_collect"
-      ) {
+      if (jobCall) {
         // Only this conversation's own jobs, by the host's record; core checks
         // the session again. A later turn of the conversation may follow them
         // whichever principal the host authorized for it (R7): a re-login is
@@ -1521,6 +1548,10 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
           const ops = await opsForJob(row, who);
           if (!ops)
             return refusal("provider_unavailable", "The job's admission record cannot be read.");
+          // Checked once the provider has loaded: it can name the job's default variable.
+          const unusable = jobUnusable(admittedInstance(row));
+          if (unusable)
+            return refusal("compute_disabled", `Hosted external compute is off: ${unusable}.`);
           const result =
             call.tool === "brain_compute_status"
               ? await ops.status(jobInput)
@@ -1638,6 +1669,9 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
           return refusal("source_refused", error.message);
         throw error;
       }
+      // Another call can discover a forwarded default while the card is open.
+      let late: string | null = null;
+      const recheck = () => !stopped() && (late = disabledReason()) === null;
       const run = call.tool === "brain_compute_run";
       const approve = async (plan: ComputePlan): Promise<"approved" | "required" | "denied"> => {
         if (!run) return canAsk() ? "approved" : "required";
@@ -1690,7 +1724,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         instance ? { [input.provider]: instance } : builtinsOnly,
         credentialEnvFor(instance),
         ledgerFor(ctx),
-        { sourcePolicy: ctx.policy, approve, recheck: () => !stopped() },
+        { sourcePolicy: ctx.policy, approve, recheck },
       );
       if (!ops)
         return refusal("compute_disabled", "@schlessera/brain is not installed on this host.");
@@ -1760,6 +1794,9 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
               );
             await observe(row, result.job);
           } else result.job.settled = false;
+        } else if (late) {
+          // Core can only say the turn lost its authority. Name the real cause.
+          return refusal("compute_disabled", `Hosted external compute is off: ${late}.`);
         }
         return redact(result);
       } catch {
@@ -1796,9 +1833,9 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       if (!row) return "unknown";
       if (row.settled_at !== null) return "conflict";
       if (core === null) await coreModule();
-      if (disabledReason() || !options.budgets) return "unavailable";
+      if (hostUnusable() || !options.budgets) return "unavailable";
       const ops = await opsForJob(row);
-      if (!ops?.abandonHosted || disabledReason()) return "unavailable";
+      if (!ops?.abandonHosted || jobUnusable(admittedInstance(row))) return "unavailable";
       const result = await ops.abandonHosted({ job: jobId }, authorize);
       if (!result.ok) {
         switch (result.error.code) {

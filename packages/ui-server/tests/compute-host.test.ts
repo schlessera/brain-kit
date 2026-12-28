@@ -17,6 +17,7 @@ import {
   WorkerPrivateStateError,
 } from "@schlessera/brain-host-runtime/internal";
 
+import { createBoatProvider } from "../../compute-boat/src/provider.js";
 import type { ComputeHostOptions } from "../src/brain/compute-host.js";
 import { createActivityStore, summarizeRollups } from "../src/activity/store.js";
 import { resolveComputeConfig } from "../src/config/env.js";
@@ -4262,5 +4263,291 @@ describe("hosted abandonment without credentials", () => {
     expect(f.fake.liveSandboxes()).toBe(0);
     expect(reservation(f, id)).toMatchObject({ status: "settled", actual_usd: null });
     expect(f.store.getSpan(`compute:${id}`)?.attrs["brain.compute.cleanup"]).toBe("released");
+  });
+});
+
+/**
+ * A forwarded credential name is withheld by itself (#3347). It still stops
+ * every new admission, but a job already admitted under another bound name
+ * keeps its recovery, cancellation, release and owner decision.
+ */
+describe("a forwarded credential leaves other admitted jobs usable", () => {
+  const IMPLICIT = "BRAIN_COMPUTE_BOAT_API_KEY";
+  const reservation = (f: Fixture, id: string) =>
+    f.db
+      .query("SELECT status, actual_usd FROM compute_budget_reservations WHERE job_id = ?")
+      .get(id);
+  // Each job reads BOAT_CI_KEY. The forwarded name belongs to another
+  // provider, to a sibling instance or to the provider's implicit default.
+  const bindings = {
+    provider: { keys: { boat: ["BOAT_CI_KEY"], ithaca: ["ITHACA_KEY"] }, forwarded: "ITHACA_KEY" },
+    sibling: { keys: { boat: ["BOAT_CI_KEY", "BOAT_HEAVY_KEY"] }, forwarded: "BOAT_HEAVY_KEY" },
+    default: { keys: { boat: ["BOAT_CI_KEY"] }, forwarded: IMPLICIT },
+  };
+  const shared = {
+    config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
+    credentials: {
+      BOAT_CI_KEY: SENTINEL,
+      BOAT_HEAVY_KEY: "boat_penelope_heavy_31",
+      ITHACA_KEY: "ithaca_telemachus_key_77",
+      [IMPLICIT]: "boat_eumaeus_default_52",
+    },
+    host: { driver: { initialDelayMs: 60_000 } },
+  };
+
+  /** One admitted job, then the same state under a host that forwards one name. */
+  async function admitted(
+    keys: Record<string, string[]>,
+    forwarded: string,
+    options: { argv?: string[]; uncertain?: boolean; host?: Partial<ComputeHostOptions> } = {},
+  ) {
+    const f = fixture({ ...shared, keys });
+    await f.begin("t-1");
+    if (options.uncertain) f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+    const { id, state } = ok(
+      await f.host.forTurn(f.turn("t-1"))(run({ argv: options.argv ?? ["sleep", "600"] })),
+    ).job;
+    expect(state).toBe(options.uncertain ? "uncertain" : "running");
+    expect(f.fake.liveSandboxes()).toBe(1);
+    await f.host.close();
+    const second = computeFixture({
+      ...shared,
+      keys,
+      db: f.db,
+      dirs: f,
+      vendor: { fake: f.fake, clock: f.vendorClock },
+      workerEnvExtra: [forwarded],
+      host: { ...shared.host, ...options.host },
+    });
+    fixtures.unshift(second);
+    const before = f.fake.requests.length;
+    await second.host.recover();
+    await second.begin("t-2");
+    return { f: second, id, before };
+  }
+
+  /** New work stays refused, and every vendor call carried the job's own key. */
+  async function expectContained(f: Fixture, forwarded: string) {
+    expect(f.host.status(), "FORWARDED_KEY_STILL_REPORTED").toMatchObject({ enabled: false });
+    expect(f.host.status().reason).toContain(forwarded);
+    const created = f.fake.created();
+    expect(code(await f.host.forTurn(f.turn("t-2"))(run())), "FORWARDED_KEY_STOPS_NEW_RUNS").toBe(
+      "compute_disabled",
+    );
+    expect(f.fake.created()).toBe(created);
+    expect(
+      f.fake.requests.every((r) => r.headers.authorization === `Bearer ${SENTINEL}`),
+      "OWN_KEY_ONLY",
+    ).toBe(true);
+  }
+
+  for (const [kind, { keys, forwarded }] of Object.entries(bindings)) {
+    test(`the driver polls and settles a job while another ${kind} name is forwarded`, async () => {
+      const { f, id, before } = await admitted(keys, forwarded);
+      expect(f.fake.requests.length, "SAFE_JOB_STILL_POLLED").toBeGreaterThan(before);
+      f.tick(700_000);
+      for (let i = 0; i < 3; i++) await f.host.drive();
+      expect(f.fake.liveSandboxes(), "SAFE_JOB_RELEASED").toBe(0);
+      expect(reservation(f, id)).toMatchObject({ status: "settled" });
+      expect(f.store.getSpan(`compute:${id}`)?.outcome).toBe("success");
+      expect(f.host.recoveryStatus().unresolvedJobs).toBe(0);
+      await expectContained(f, forwarded);
+    });
+
+    test(`cancelling a turn releases its job while another ${kind} name is forwarded`, async () => {
+      const { f, id } = await admitted(keys, forwarded);
+      await f.host.cancelTurn("t-1", "the user cancelled");
+      expect(f.fake.liveSandboxes(), "SAFE_JOB_CANCELLED").toBe(0);
+      expect(f.store.getSpan(`compute:${id}`)?.outcome).toBe("cancelled");
+      expect(reservation(f, id)).toMatchObject({ status: "settled" });
+      await expectContained(f, forwarded);
+    });
+
+    test(`the owner can end uncertainty while another ${kind} name is forwarded`, async () => {
+      const { f, id } = await admitted(keys, forwarded, { uncertain: true });
+      expect(await f.host.abandon(id, async () => false), "SAFE_JOB_DECIDABLE").toBe("conflict");
+      expect(await f.host.abandon(id, async () => true), "SAFE_JOB_ABANDONED").toEqual({
+        jobId: id,
+        state: "abandoned",
+        cleanup: "released",
+        settled: true,
+      });
+      expect(f.fake.liveSandboxes()).toBe(0);
+      expect(reservation(f, id)).toEqual({ status: "settled", actual_usd: null });
+      await expectContained(f, forwarded);
+    });
+  }
+
+  test("deleting the conversation releases its job while another name is forwarded", async () => {
+    const { keys, forwarded } = bindings.provider;
+    const { f, id } = await admitted(keys, forwarded);
+    await f.host.cancelSession("sess-ogygia");
+    expect(f.fake.liveSandboxes(), "SAFE_SESSION_CANCELLED").toBe(0);
+    expect(f.store.getSpan(`compute:${id}`)?.outcome).toBe("cancelled");
+  });
+
+  test("the conversation can check, collect and cancel its job while another name is forwarded", async () => {
+    const { keys, forwarded } = bindings.provider;
+    const { f, id } = await admitted(keys, forwarded);
+    const call = f.host.forTurn(f.turn("t-2"));
+    const status = await call(job("brain_compute_status", id));
+    expect(code(status), "SAFE_JOB_STATUS").toBe("ok");
+    expect(ok(status).job.state).toBe("running");
+    expect(code(await call(job("brain_compute_collect", id))), "SAFE_JOB_COLLECT").toBe("ok");
+    const foreign = f.host.forTurn(f.turn("t-2", { sessionId: () => "sess-ithaca" }));
+    expect(code(await foreign(job("brain_compute_cancel", id))), "FOREIGN_JOB_UNKNOWN").toBe(
+      "job_unknown",
+    );
+    expect(f.fake.liveSandboxes()).toBe(1);
+    expect(ok(await call(job("brain_compute_cancel", id))).job.state, "SAFE_JOB_TOOL_CANCEL").toBe(
+      "cancelled",
+    );
+    expect(f.fake.liveSandboxes()).toBe(0);
+    for (const tool of ["brain_compute_plan", "brain_compute_run"] as const)
+      expect(code(await call({ ...run(), tool } as never)), "NEW_WORK_REFUSED").toBe(
+        "compute_disabled",
+      );
+    await expectContained(f, forwarded);
+  });
+
+  test("a job whose own name is forwarded stays held, reported and restricted", async () => {
+    let now = Date.UTC(2026, 6, 12, 9);
+    const keys = { boat: ["BOAT_CI_KEY"] };
+    const { f, id, before } = await admitted(keys, "BOAT_CI_KEY", {
+      uncertain: true,
+      host: {
+        clock: () => now,
+        driver: { initialDelayMs: 60_000, maxDelayMs: 120_000, maxFailures: 2 },
+      },
+    });
+    let decisions = 0;
+    expect(await f.host.abandon(id, async () => ++decisions === 1), "OWN_KEY_NO_ABANDON").toBe(
+      "unavailable",
+    );
+    expect(decisions).toBe(0);
+    const call = f.host.forTurn(f.turn("t-2"));
+    for (const tool of [
+      "brain_compute_status",
+      "brain_compute_cancel",
+      "brain_compute_collect",
+    ] as const)
+      expect(code(await call(job(tool, id))), "OWN_KEY_NO_TOOLS").toBe("compute_disabled");
+    await f.host.cancelTurn("t-1", "the user cancelled");
+    for (let i = 0; i < 3; i++) {
+      now += 130_000;
+      await f.host.drive();
+    }
+    expect(f.fake.requests.length, "OWN_KEY_WITHHELD").toBe(before);
+    expect(f.fake.liveSandboxes()).toBe(1);
+    expect(reservation(f, id)).toMatchObject({ status: "active" });
+    expect(f.host.recoveryStatus().unresolvedJobs, "OWN_KEY_REPORTED").toBe(1);
+  });
+
+  test("one host withholds the forwarded name and releases the job beside it", async () => {
+    const keys = { boat: ["BOAT_CI_KEY", "BOAT_HEAVY_KEY"] };
+    const options = {
+      ...shared,
+      keys,
+      // One vendor account behind both names, so only the name separates the jobs.
+      credentials: { BOAT_CI_KEY: SENTINEL, BOAT_HEAVY_KEY: SENTINEL },
+      config: summary({
+        "boat-small": { hourlyCeilingUsd: 0.6 },
+        "boat-heavy": { apiKeyEnv: "BOAT_HEAVY_KEY", hourlyCeilingUsd: 0.6 },
+      }),
+    };
+    const f = fixture(options);
+    await f.begin("t-1");
+    const start = async (provider: string) =>
+      ok(await f.host.forTurn(f.turn("t-1"))(run({ provider, argv: ["sleep", "600"] }))).job.id;
+    const held = await start("boat-heavy");
+    const safe = await start("boat-small");
+    await f.host.close();
+    const second = computeFixture({
+      ...options,
+      db: f.db,
+      dirs: f,
+      vendor: { fake: f.fake, clock: f.vendorClock },
+      workerEnvExtra: ["BOAT_HEAVY_KEY"],
+    });
+    fixtures.unshift(second);
+    await second.host.recover();
+    await second.host.cancelTurn("t-1", "the user cancelled");
+    expect(second.store.getSpan(`compute:${safe}`)?.outcome, "SAFE_NAME_RELEASED").toBe(
+      "cancelled",
+    );
+    expect(second.store.getSpan(`compute:${held}`)?.outcome, "FORWARDED_NAME_HELD").toBeNull();
+    expect(f.fake.liveSandboxes()).toBe(1);
+    expect([reservation(f, safe), reservation(f, held)]).toMatchObject([
+      { status: "settled" },
+      { status: "active" },
+    ]);
+  });
+
+  test("an unmasked state directory still stops every job", async () => {
+    const { keys } = bindings.provider;
+    const { f, id, before } = await admitted(keys, "HOMER_UNBOUND", {
+      uncertain: true,
+      host: { stateMasked: false },
+    });
+    expect(await f.host.abandon(id, async () => true), "UNMASKED_STATE_NO_ABANDON").toBe(
+      "unavailable",
+    );
+    expect(code(await f.host.forTurn(f.turn("t-2"))(job("brain_compute_status", id)))).toBe(
+      "compute_disabled",
+    );
+    await f.host.cancelTurn("t-1", "the user cancelled");
+    expect(f.fake.requests.length, "UNMASKED_STATE_WITHHOLDS").toBe(before);
+  });
+
+  test("a forwarded name found while the card is open stops the run before allocation", async () => {
+    let missing = true;
+    const f = fixture({
+      ...shared,
+      keys: { boat: ["BOAT_CI_KEY"], ithaca: [] },
+      workerEnvExtra: ["ITHACA_DEFAULT_KEY"],
+      host: {
+        ...shared.host,
+        serviceOptions: {
+          registry: {
+            boat: {
+              load: async () => ({
+                provider: createBoatProvider({ now: () => f.vendorClock.now }),
+                keyEnv: IMPLICIT,
+              }),
+            },
+            ithaca: {
+              load: async () => {
+                if (missing) throw new Error("Ithaca unavailable");
+                return {
+                  provider: createBoatProvider({ now: () => f.vendorClock.now }),
+                  keyEnv: "ITHACA_DEFAULT_KEY",
+                };
+              },
+            },
+          },
+          fetch: ((...args: Parameters<typeof fetch>) => f.fake.fetch(...args)) as never,
+          callTimeoutMs: 5_000,
+          lockWaitMs: 2_000,
+          clock: { now: () => f.vendorClock.now },
+        },
+      },
+    });
+    await f.host.recover();
+    await f.begin("t-1");
+    expect(f.host.status().enabled).toBe(true);
+    const turn = f.turn("t-1");
+    const result = await f.host.forTurn({
+      ...turn,
+      requestPermission: async () => {
+        missing = false;
+        await f.host.recover();
+        expect(f.host.status().enabled).toBe(false);
+        return { behavior: "allow" };
+      },
+    })(run());
+    expect(code(result), "LATE_FORWARDED_KEY_STOPS_RUN").toBe("compute_disabled");
+    expect(f.host.status().openJobs).toBe(0);
+    expect(f.fake.created(), "LATE_FORWARDED_KEY_NO_ALLOCATION").toBe(0);
+    expect(f.fake.requests).toHaveLength(0);
   });
 });

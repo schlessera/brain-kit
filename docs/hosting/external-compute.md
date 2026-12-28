@@ -49,8 +49,13 @@ bound for one instance or provider never reaches another provider, health
 checks included.
 
 Keep bound credential variables out of `BRAIN_UI_SUBPROCESS_ENV_EXTRA`. A bound
-name that would be forwarded to a child process turns hosted compute off until
-it is not; `/api/status` names it. Give each instance a scoped key with
+name that would be forwarded to a child process stops every new plan, run and
+health check until it is not; `/api/status` names it. The host withholds that
+name, so a job admitted under it stays open, appears in `computeRecovery` and
+resumes once the name is no longer forwarded. Its provider's lease still
+applies. Jobs admitted under other bound names continue: the host polls,
+cancels and releases them, their conversation can check and collect them, and
+the owner can accept an uncertain outcome. Give each instance a scoped key with
 run-only actions (Boat's `ci` preset); account administration is never needed.
 
 Two residuals stay with the provider, not the host:
