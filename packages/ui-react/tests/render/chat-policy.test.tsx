@@ -4553,3 +4553,199 @@ for (const mode of ["open", "repeat", "move", "replace"] as const) {
     expect(document.activeElement === close, "DO_NOT_REPLAY_THE_REQUEST").toBe(true);
   });
 }
+
+for (const stage of ["partial", "lost"] as const) {
+  test(`a live verdict before the ${stage} host rule reply keeps recovery on that host`, async () => {
+    harborRules({
+      records: { har_new: fromHost("har_new", HARBOR) },
+      projection: { unresolvedCount: 1 },
+    });
+    hostRuleCommit = stage;
+    let release!: () => void;
+    holdCommit = new Promise((resolve) => {
+      release = resolve;
+    });
+    const p = mount();
+    await openRule(p);
+    p.press(save(p));
+    await flush();
+    expect(requests.at(-1)?.path).toEndWith("/future/host/commit");
+    act(() =>
+      root.stores.safety.setState({
+        records: {
+          har_new: fromHost("har_new", HARBOR),
+          decision: verdict("har_new", "req_other"),
+        },
+        projection: projection({ unresolvedCount: 0, earliestUnresolvedId: null }),
+        revision: "9",
+      }),
+    );
+    if (stage === "partial") hostRuleStatus = savedStatus(["har_new"], "partial");
+    release();
+    await flush();
+    await flush();
+    const label = stage === "partial" ? "result incomplete" : "result unknown";
+    const note = p.q("[data-policy-rule-unconfirmed]")?.textContent;
+    p.back();
+    expect(p.occurrences(), "HOST_DETAIL_KEEPS_THE_UNSETTLED_VERDICT").toEqual(["unknown"]);
+    expect(p.enabled(p.action("Refresh"))).toBe(true);
+    p.back();
+    expect(p.row(HARBOR)?.textContent).toContain(label);
+    if (stage === "partial") {
+      expect(note).toContain("The rule was saved");
+      expect(note).not.toContain("Nothing was accepted");
+      expect(p.row(HARBOR)?.textContent).not.toContain("Rule not confirmed");
+    }
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await flush();
+    expect(p.row(HARBOR)?.textContent).toContain(label);
+    p.openRow(HARBOR);
+    expect(p.detail()?.textContent).toContain(label);
+    const tick = root.stores.safety.getState().refreshTick;
+    p.press(p.action("Refresh"));
+    expect(root.stores.safety.getState().refreshTick).toBe(tick + 1);
+    expect(p.action("Refresh")).toBeNull();
+    p.back();
+    if (stage === "partial")
+      expect(p.row(HARBOR)?.textContent, "PROVED_PUBLICATION_AFTER_RECOVERY").toContain("Undo");
+    expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
+  });
+
+  test(`a later prepare for the same host preserves a regrouped ${stage} rule result`, async () => {
+    harborRules({
+      records: { har_new: fromHost("har_new", HARBOR), har_old: fromHost("har_old", HARBOR) },
+      projection: { unresolvedCount: 2 },
+    });
+    hostRuleCommit = stage;
+    const p = mount();
+    await openRule(p);
+    p.press(save(p));
+    await flush();
+    await flush();
+    const records: Record<string, SafetyRecord> = {};
+    for (const id of ["har_old", "har_new"]) {
+      records[id] = occurrence(id, { source: "egress_connection", detailPruned: true });
+      records["verdict_" + id] = verdict(id, "req_other");
+    }
+    act(() =>
+      root.stores.safety.setState({
+        records,
+        projection: projection({ unresolvedCount: 0, earliestUnresolvedId: null }),
+        revision: "9",
+      }),
+    );
+    const label = stage === "partial" ? "result incomplete" : "result unknown";
+    expect(p.row("Network input")?.textContent).toContain(label);
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records, fresh: fromHost("fresh", HARBOR) },
+        projection: projection({ unresolvedCount: 1 }),
+        revision: "10",
+      }),
+    );
+    await flush();
+    p.openRow(HARBOR);
+    p.press(p.action("Always allow…"));
+    await flush();
+    await flush();
+    expect(rulePrepares().at(-1)?.occurrenceIds).toEqual(["fresh"]);
+    p.back();
+    p.back();
+    expect(p.row("Network input")?.textContent, "NEW_PREPARE_KEEPS_OLDER_RESULT").toContain(label);
+    p.openRow("Network input");
+    await flush();
+    expect(p.occurrences()).toEqual(["unknown", "unknown"]);
+    expect(p.enabled(p.action("Refresh"))).toBe(true);
+    p.press(p.action("Refresh"));
+    expect(p.occurrences()).toEqual(["accepted", "accepted"]);
+    expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
+  });
+}
+
+test("Check distinguishes a proved partial publication from an unconfirmed save", async () => {
+  harborRules({
+    records: { har_new: fromHost("har_new", HARBOR) },
+    projection: { unresolvedCount: 1 },
+  });
+  hostRuleCommit = "lost";
+  const p = mount();
+  await openRule(p);
+  p.press(save(p));
+  await flush();
+  await flush();
+  p.back();
+  p.back();
+  const check = p.row(HARBOR)?.querySelector("button");
+  expect(check?.textContent).toBe("Check");
+  hostRuleStatus = savedStatus(["har_new"], "partial");
+  const reads = statusHosts().length;
+  p.press(check!);
+  await flush();
+  expect(statusHosts().length, "ONE_READ_FOR_CHECK").toBe(reads + 1);
+  expect(p.row(HARBOR)?.textContent, "CHECK_FOUND_PROVED_PUBLICATION").toContain(
+    "result incomplete",
+  );
+  p.openRow(HARBOR);
+  expect(p.detail()?.textContent).toContain("The rule was saved");
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+  expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
+});
+
+test("a retained partial receipt identifies its named input once and preserves Undo after Refresh", async () => {
+  harborRules({
+    records: {
+      har_new: fromHost("har_new", HARBOR),
+      har_old: fromHost("har_old", HARBOR),
+      first: verdict("har_new"),
+      second: verdict("har_old"),
+    },
+    projection: { unresolvedCount: 0, earliestUnresolvedId: null },
+  });
+  hostRuleStatus = savedStatus(["har_new"], "partial");
+  const p = mount();
+  p.open();
+  await flush();
+  expect(p.row(HARBOR)?.textContent).toContain("result incomplete");
+  p.openRow(HARBOR);
+  expect(p.occurrences().sort()).toEqual(["accepted", "unknown"]);
+  p.press(p.action("Refresh"));
+  p.back();
+  await focusPanel();
+  expect(p.row(HARBOR)?.textContent).toContain("Undo");
+  expect(p.row(HARBOR)?.textContent).not.toContain("result incomplete");
+  expect(statusHosts()).toHaveLength(1);
+});
+
+test("a later receipt for the same host and input cannot confirm a different operation", async () => {
+  harborRules({
+    records: { har_new: fromHost("har_new", HARBOR) },
+    projection: { unresolvedCount: 1 },
+  });
+  hostRuleCommit = "lost";
+  const p = mount();
+  await openRule(p);
+  p.press(save(p));
+  await flush();
+  await flush();
+  p.back();
+  p.back();
+  const status = savedStatus(["har_new"], "verdict_committed");
+  hostRuleStatus = {
+    ...status,
+    requestId: "req_other",
+    rule: { ...status.rule, requestId: "req_other" },
+  };
+  act(() =>
+    root.stores.safety.setState({
+      records: { har_new: fromHost("har_new", HARBOR), decision: verdict("har_new", "req_other") },
+      projection: projection({ unresolvedCount: 0, earliestUnresolvedId: null }),
+      revision: "9",
+    }),
+  );
+  await focusPanel();
+  expect(p.row(HARBOR)?.textContent, "RECEIPT_MUST_MATCH_THE_SAVE").toContain("result unknown");
+  p.openRow(HARBOR);
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+});

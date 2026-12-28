@@ -194,6 +194,9 @@ type ReviewOutcome = SafetyReviewProgress & {
   host: string | null;
   /** A turn's inputs of one source accepted as one decision (#6023): the group in words. */
   group?: string;
+  /** A rule save's host, independent of the current grouping of its inputs. */
+  ruleHost?: string | null;
+  ruleRequest?: string;
 };
 type Outcomes = ReadonlyMap<string, ReviewOutcome>;
 type NamedOutcome = { key: string; outcome: ReviewOutcome };
@@ -202,14 +205,14 @@ const outcomePriority = { pending: 4, unknown: 3, partial: 3, refused: 2, commit
 type Report = (targetScope: string, key: string, value: ReviewOutcome | null) => void;
 
 const EMPTY_OUTCOMES: Outcomes = new Map();
+const PARTIAL_RULE =
+  "The rule was saved. Acceptance is incomplete. Refresh to see the current result.";
 
 /** An inner view: a row's detail, the long-form restriction rules, or the chat's limits. */
-/** A repository rule's outcome key: one input's own save, never a host (#3615). */
-const REPOSITORY_RULE = "repository-rule:";
 type PolicyView =
   | { kind: "detail"; key: string }
   /** A host's rule screen, with the inputs its detail drew that can be accepted. */
-  | { kind: "rule"; key: string; ids: readonly string[] }
+  | { kind: "rule"; key: string; ids: readonly string[]; host: string | null; outcome: string }
   | { kind: "exact" }
   | { kind: "limits" };
 
@@ -283,7 +286,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       // A rule saved from the panel, likewise (#5987).
       if (
         value?.stage === "committed" &&
-        (key.startsWith("rule:") || key.startsWith(REPOSITORY_RULE)) &&
+        key.startsWith("rule:") &&
         targetScope === scopeNow.current
       )
         say("Rule saved");
@@ -359,15 +362,25 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   // Which view is open, the one filter, and how many rows are drawn. All
   // three start afresh each time the panel opens.
   const [view, setView] = useState<PolicyView | null>(null);
-  // The reviewer retains this screen's exact selection even if a verdict
-  // or a change of provenance removes the screen before the reply arrives.
-  const ruleIds = view?.kind === "rule" ? view.ids : undefined;
+  // Each rule screen owns one save. A later prepare at the same host
+  // cannot replace an earlier result, even if its inputs have moved.
+  const nextRule = useRef(0);
+  const rule = view?.kind === "rule" ? view : null;
   const reportRule = useCallback(
-    (targetScope: string, key: string, value: SafetyReviewProgress | null) => {
-      const ids = value?.stage === "partial" || value?.stage === "unknown" ? (ruleIds ?? []) : [];
-      reportForScope(targetScope, key, value ? { ...value, ids, host: null } : null);
+    (value: SafetyReviewProgress, requestId?: string) => {
+      if (!rule) return;
+      const ids = value.stage === "partial" || value.stage === "unknown" ? rule.ids : [];
+      reportForScope(scope, rule.outcome, {
+        ...value,
+        ids,
+        host: null,
+        ruleHost: rule.host,
+        ruleRequest: requestId,
+        // A combined host save is partial only after proved publication.
+        message: rule.host && value.stage === "partial" ? PARTIAL_RULE : value.message,
+      });
     },
-    [reportForScope, ruleIds],
+    [reportForScope, rule, scope],
   );
   const [filter, setFilter] = useState<PolicyFilter | null>(null);
   const [shown, setShown] = useState(20);
@@ -562,37 +575,63 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
 
   // A save settles on the rule screen: a saved rule returns to its row, now a
   // receipt; a rule not confirmed says so on its row until Check reads it.
-  const ruleOutcomes = [...outcomeMap]
-    .filter(
-      ([key, o]) =>
-        (key.startsWith("rule:") || key.startsWith(REPOSITORY_RULE)) && o.stage !== "pending",
-    )
-    .map(([key, o]) => `${key}\0${o.stage}`)
-    .join("\n");
-  const seenRules = useRef("");
+  const seenRules = useRef(new WeakSet<ReviewOutcome>());
+  const seenPartial = useRef(new Set<string>());
   useEffect(() => {
-    if (ruleOutcomes === seenRules.current) return;
-    const before = new Set(seenRules.current.split("\n"));
-    seenRules.current = ruleOutcomes;
-    for (const line of ruleOutcomes ? ruleOutcomes.split("\n") : []) {
-      if (before.has(line)) continue;
-      const [key, stage] = line.split("\0") as [string, string];
-      // A repository save closes its own screen once committed; its screen says
-      // when it is not confirmed. It never reads a host's rule status.
-      if (key.startsWith(REPOSITORY_RULE)) {
-        const id = key.slice(REPOSITORY_RULE.length);
-        if (stage === "committed")
-          setView((v) => (v?.kind === "rule" && v.ids[0] === id ? null : v));
+    for (const [key, outcome] of outcomeMap) {
+      if (!key.startsWith("rule:") || seenRules.current.has(outcome)) continue;
+      seenRules.current.add(outcome);
+      const { stage, ruleHost, ruleRequest } = outcome;
+      if (stage === "committed")
+        setView((v) => (v?.kind === "rule" && v.outcome === key ? null : v));
+      // A repository rule never reads a host's status. Partial means
+      // publication was proved, but the input decision did not complete.
+      if (!ruleHost) continue;
+      if (stage === "partial" && ruleRequest) {
+        const token = `${scope}\0${ruleHost}\0${ruleRequest}`;
+        // A partial discovered by Check is already the current read.
+        if (seenPartial.current.has(token)) continue;
+        seenPartial.current.add(token);
+      }
+      if (stage === "committed" || stage === "partial") hostRules.check(ruleHost);
+      else if (stage === "unknown") hostRules.mark(ruleHost, { state: "unconfirmed" });
+    }
+  }, [outcomeMap, hostRules, scope]);
+
+  // Check or a fresh panel can be the first to learn that publication
+  // succeeded. Retain the named decision just once per receipt, so another
+  // status read cannot replay it after the owner has used Refresh.
+  useEffect(() => {
+    const byRequest = new Map<string, NamedOutcome>();
+    for (const [key, outcome] of outcomeMap) {
+      if (outcome.ruleRequest && outcome.ruleHost)
+        byRequest.set(`${outcome.ruleHost}\0${outcome.ruleRequest}`, { key, outcome });
+    }
+    for (const [host, receipt] of Object.entries(hostRules.rules)) {
+      if (!receipt?.decision) continue;
+      const { requestId, stage, ids } = receipt.decision;
+      const request = `${host}\0${requestId}`;
+      const prior = byRequest.get(request);
+      if (prior && prior.outcome.ids.join(" ") !== ids.join(" ")) continue;
+      // A verdict for the same input under another request does not
+      // settle this operation. Only its own completed receipt does.
+      if (stage === "verdict_committed") {
+        if (prior) reportForScope(scope, prior.key, null);
         continue;
       }
-      const host = key.slice("rule:".length);
-      if (stage === "committed") {
-        hostRules.check(host);
-        setView((v) => (v?.kind === "rule" && v.key === `host:${host}` ? null : v));
-      } else if (stage === "unknown" || stage === "partial")
-        hostRules.mark(host, { state: "unconfirmed" });
+      const token = `${scope}\0${request}`;
+      if (seenPartial.current.has(token)) continue;
+      seenPartial.current.add(token);
+      reportForScope(scope, prior?.key ?? `partial:${request}`, {
+        stage: "partial",
+        message: PARTIAL_RULE,
+        host: null,
+        ruleHost: host,
+        ruleRequest: requestId,
+        ids,
+      });
     }
-  }, [ruleOutcomes, hostRules]);
+  }, [scope, hostRules.rules, outcomeMap, reportForScope]);
 
   // Focus after a committed accept: the detail closes, and focus moves to the
   // next row with inputs to review, or to the heading when none is left. A
@@ -772,16 +811,22 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     const index = new Map<string, NamedOutcome>();
     for (const [key, outcome] of outcomeMap) {
       if (!outcome.ids.length) continue;
-      const host = key.startsWith("rule:") ? key.slice("rule:".length) : null;
-      // A host rule has its own Check action while the host still names
-      // these inputs. A later receipt can also confirm them individually.
+      const host = outcome.ruleHost;
       const receipt = host && Object.hasOwn(hostRules.rules, host) ? hostRules.rules[host] : null;
-      const onHost = host
-        ? new Set(groups.find((g) => g.host === host)?.inputs.map((i) => i.entry.occurrence.id))
-        : null;
+      // Check is the recovery for an unknown publication while the inputs
+      // are still waiting at that host. A live verdict or a partial save
+      // needs the input's own Refresh, even if the host is unchanged.
+      const awaitingCheck =
+        host && outcome.stage === "unknown" && receipt?.state === "unconfirmed"
+          ? new Set(
+              groups
+                .find((g) => g.host === host)
+                ?.inputs.filter((i) => i.state === "review")
+                .map((i) => i.entry.occurrence.id),
+            )
+          : null;
       for (const id of outcome.ids) {
-        if (onHost?.has(id) || (receipt && "accepted" in receipt && receipt.accepted.includes(id)))
-          continue;
+        if (awaitingCheck?.has(id)) continue;
         const prior = index.get(id);
         if (!prior || outcomePriority[outcome.stage] > outcomePriority[prior.outcome.stage])
           index.set(id, { key, outcome });
@@ -967,7 +1012,15 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         onBack={() => setView(null)}
         onNewChat={newChat}
         onTrustedSources={trustedSources}
-        onRule={(ids) => setView({ kind: "rule", key: viewGroup.key, ids })}
+        onRule={(ids) =>
+          setView({
+            kind: "rule",
+            key: viewGroup.key,
+            ids,
+            host: viewGroup.host,
+            outcome: `rule:${++nextRule.current}`,
+          })
+        }
         onCommit={(key, outcome, ids) => {
           after.current = {
             requestKey,
@@ -985,8 +1038,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       />
     ) : view?.kind === "rule" && viewGroup?.host ? (
       <RuleScreen
-        key={`${scope}:rule:${viewGroup.key}`}
-        scope={scope}
+        key={`${scope}:${view.outcome}`}
         host={viewGroup.host}
         ruleOccurrenceId={viewGroup.inputs[0]!.entry.occurrence.id}
         exact={describe(viewGroup.inputs[0]!.entry, null).destination ?? viewGroup.host}
@@ -996,7 +1048,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
           0,
           counts.review + counts.blocked - view.ids.length - viewGroup.counts.blocked,
         )}
-        outcome={outcomeMap.get(`rule:${viewGroup.host}`) ?? null}
+        outcome={outcomeMap.get(view.outcome) ?? null}
         stays={!!facts.structural || facts.state === "unknown"}
         report={reportRule}
         onBack={() => setView({ kind: "detail", key: viewGroup.key })}
@@ -1004,12 +1056,11 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       />
     ) : view?.kind === "rule" && viewGroup && viewRead ? (
       <RepositoryRuleScreen
-        key={`${scope}:rule:${viewGroup.key}`}
-        scope={scope}
+        key={`${scope}:${view.outcome}`}
         occurrenceId={view.ids[0]}
         repository={repositoryName(viewRead)}
         others={Math.max(0, counts.review + counts.blocked - 1)}
-        outcome={outcomeMap.get(`${REPOSITORY_RULE}${view.ids[0]}`) ?? null}
+        outcome={outcomeMap.get(view.outcome) ?? null}
         stays={!!facts.structural || facts.state === "unknown"}
         report={reportRule}
         backLabel={sourceOf(viewGroup.inputs[0]!.entry)}

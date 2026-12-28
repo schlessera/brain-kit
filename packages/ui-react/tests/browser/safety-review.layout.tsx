@@ -2255,3 +2255,63 @@ for (const width of [390, 1280]) {
     },
   );
 }
+
+for (const width of [390, 1280]) {
+  test(
+    `${width}: a proved partial host save keeps Refresh after the live verdict`,
+    { timeout: watchdogMs(20000) },
+    async () => {
+      await scene(width, "light");
+      await patch({ action: "add_verified" });
+      const safety = ui!.stores.safety;
+      await expect.poll(() => safety.getState().projection?.unresolvedCount).toBe(4);
+      await openPanel();
+      const host = "ithaca.invalid";
+      await openRow(host);
+      await userEvent.click(action("Always allow…")!);
+      const save = () =>
+        [...(panel()?.querySelectorAll<HTMLElement>("[data-policy-rule] [role=button]") ?? [])].at(
+          -1,
+        );
+      await expect.poll(() => save()?.textContent, { timeout: watchdogMs(5000) }).toBe("Save rule");
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      // Exercise the real live update. Model the combined operation's partial
+      // response and matching status at the HTTP boundary.
+      let partial: unknown;
+      commitBarrier = async (result) => {
+        partial = { ...(result.body as Record<string, unknown>), stage: "partial", verdict: null };
+        result.body = partial;
+        await held;
+      };
+      await userEvent.click(save()!);
+      await expect
+        .poll(() => safety.getState().projection?.unresolvedCount, { timeout: watchdogMs(5000) })
+        .toBe(3);
+      await expect
+        .poll(() => partial, { timeout: watchdogMs(5000) })
+        .toMatchObject({ host, rule: { publication: "proved", currentRule: "present" } });
+      readHosts = [];
+      hostStatusReply = async (name) => Response.json(name === host ? partial : null);
+      release();
+      await expect
+        .poll(() => panel()?.querySelector("[data-policy-rule-unconfirmed]")?.textContent ?? "", {
+          message: "PROVED_RULE_AND_INCOMPLETE_DECISION",
+          timeout: watchdogMs(5000),
+        })
+        .toContain("The rule was saved");
+      await userEvent.click(panel()!.querySelector<HTMLElement>("[data-policy-back]")!);
+      await expect.poll(() => enabled(action("Refresh"))).toBe(true);
+      await back();
+      expect(rowNamed(host)?.textContent).toContain("result incomplete");
+      await openRow(host);
+      await userEvent.click(action("Refresh")!);
+      await expect.poll(() => safety.getState().status).toBe("ready");
+      await back();
+      await expect.poll(() => rowNamed(host)?.textContent ?? "").toContain("Undo");
+      expect((await patch()).commits).toBe(1);
+    },
+  );
+}

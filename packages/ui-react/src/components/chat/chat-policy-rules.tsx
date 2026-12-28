@@ -27,19 +27,19 @@ import { createSafetyReviewer, type SafetyReviewProgress } from "../../lib/safet
 
 const NO_RULES: Readonly<Record<string, HostRule | null>> = {};
 
-/** What a host's row says about a rule saved from the panel. */
-type HostRule =
-  /** `accepted`: the inputs the save's own decision accepted. */
-  | { state: "saved"; ruleId: string; accepted: readonly string[] }
-  | { state: "removed"; ruleId: string; accepted: readonly string[] }
-  | { state: "removing"; ruleId: string; accepted: readonly string[] }
-  | { state: "unconfirmed" };
+/** Only the save's own completed decision contributes to `accepted`. */
+type HostRule = (
+  | { state: "saved" | "removed" | "removing"; ruleId: string; accepted: readonly string[] }
+  | { state: "unconfirmed" }
+) & {
+  decision?: { requestId: string; stage: "partial" | "verdict_committed"; ids: readonly string[] };
+};
 
 /**
  * A host's retained "Save rule", as the host reads it now. A review that was
  * prepared and never published saved nothing; a refused one neither. The
- * stages prepared (published or not known), partial and unknown, and a
- * publication not proved, are one: not confirmed.
+ * partial stage proves publication, not acceptance. Unproved publication
+ * or an unknown current rule still needs Check.
  */
 function hostRuleOf(result: SafetyHostFutureResult | null): HostRule | null {
   if (!result || result.stage === "refused") return null;
@@ -48,10 +48,19 @@ function hostRuleOf(result: SafetyHostFutureResult | null): HostRule | null {
   const accepted = result.stage === "verdict_committed" ? result.occurrenceIds : [];
   if (
     rule.publication === "proved" &&
-    (result.stage === "verdict_committed" || result.stage === "rule_saved")
+    (result.stage === "verdict_committed" ||
+      result.stage === "rule_saved" ||
+      result.stage === "partial")
   ) {
-    if (rule.currentRule === "present") return { state: "saved", ruleId: rule.ruleId, accepted };
-    if (rule.currentRule === "removed") return { state: "removed", ruleId: rule.ruleId, accepted };
+    const decision: HostRule["decision"] =
+      result.stage === "rule_saved"
+        ? undefined
+        : { requestId: result.requestId, stage: result.stage, ids: result.occurrenceIds };
+    if (rule.currentRule === "present")
+      return { state: "saved", ruleId: rule.ruleId, accepted, decision };
+    if (rule.currentRule === "removed")
+      return { state: "removed", ruleId: rule.ruleId, accepted, decision };
+    return { state: "unconfirmed", decision };
   }
   return { state: "unconfirmed" };
 }
@@ -282,7 +291,6 @@ type RuleScope = "domain" | "host" | "exact";
  * Save commits exactly those reviewed bytes once.
  */
 export function RuleScreen(p: {
-  scope: string;
   host: string;
   /** The input whose own record gives the rule's selector. */
   ruleOccurrenceId: string;
@@ -297,7 +305,7 @@ export function RuleScreen(p: {
   /** The chat stays restricted whatever is accepted: a structural restriction, or one not known. */
   stays: boolean;
   outcome: SafetyReviewProgress | null;
-  report(targetScope: string, key: string, value: SafetyReviewProgress | null): void;
+  report(value: SafetyReviewProgress, requestId?: string): void;
   onBack(): void;
   /** The live region, while the phone sheet holds it. */
   live: ReactNode;
@@ -317,8 +325,8 @@ export function RuleScreen(p: {
   const [prepared, setPrepared] = useState<SafetyHostFuturePrepared | null>(null);
   const [preparedFor, setPreparedFor] = useState<RuleScope | null>(null);
   const reviewer = useRef<ReturnType<typeof createSafetyReviewer> | null>(null);
-  const key = `rule:${p.host}`;
-  const { report, scope: reportScope } = p;
+  const { report } = p;
+  const submitted = useRef<string | undefined>(undefined);
   // The reviewer outlives the screen while a save is in flight, reporting only
   // into the chat it started in.
   useEffect(() => {
@@ -326,7 +334,7 @@ export function RuleScreen(p: {
       busy = false;
     const r = createSafetyReviewer(root, (value) => {
       busy = value.stage === "pending";
-      report(reportScope, key, value);
+      report(value, submitted.current);
       if (unmounted && !busy) r.dispose();
     });
     reviewer.current = r;
@@ -335,7 +343,7 @@ export function RuleScreen(p: {
       reviewer.current = null;
       if (!busy) r.dispose();
     };
-  }, [root, report, reportScope, key]);
+  }, [root, report]);
   useEffect(() => {
     if (!domainRules) return;
     let current = true;
@@ -520,6 +528,7 @@ export function RuleScreen(p: {
               return;
             }
             if (!ready) return;
+            submitted.current = prepared.requestId;
             setCommitted(true);
             setPrepared(null);
             void reviewer.current?.commitHostRule();
@@ -537,7 +546,6 @@ export function RuleScreen(p: {
  * input. Owner-wide trust stays in Settings, so this never widens to an owner.
  */
 export function RepositoryRuleScreen(p: {
-  scope: string;
   /** The input whose verified read names the repository; the only one accepted. */
   occurrenceId: string;
   /** `github.com/<owner>/<repository>`, as the input's record names it. */
@@ -547,7 +555,7 @@ export function RepositoryRuleScreen(p: {
   /** The chat stays restricted whatever is accepted: a structural restriction, or one not known. */
   stays: boolean;
   outcome: SafetyReviewProgress | null;
-  report(targetScope: string, key: string, value: SafetyReviewProgress | null): void;
+  report(value: SafetyReviewProgress): void;
   onBack(): void;
   backLabel: string;
   live: ReactNode;
@@ -558,15 +566,13 @@ export function RepositoryRuleScreen(p: {
   const [committed, setCommitted] = useState(false);
   const [retry, setRetry] = useState(0);
   const reviewer = useRef<ReturnType<typeof createSafetyReviewer> | null>(null);
-  // Never under `rule:`, which names a host's rule (#3615).
-  const key = `repository-rule:${p.occurrenceId}`;
-  const { report, scope: reportScope } = p;
+  const { report } = p;
   useEffect(() => {
     let unmounted = false,
       busy = false;
     const r = createSafetyReviewer(root, (value) => {
       busy = value.stage === "pending";
-      report(reportScope, key, value);
+      report(value);
       if (unmounted && !busy) r.dispose();
     });
     reviewer.current = r;
@@ -575,7 +581,7 @@ export function RepositoryRuleScreen(p: {
       reviewer.current = null;
       if (!busy) r.dispose();
     };
-  }, [root, report, reportScope, key]);
+  }, [root, report]);
   useEffect(() => {
     if (committed || state.status !== "ready") return;
     let current = true;
