@@ -351,7 +351,10 @@ The collector writes and seeds only records that fit. A seeded record that does
 not is left out and collected again, and `seed.error` says so. Reports from a
 directory refuse such a file. Reports from the archive leave the row out, list
 it under `refusedRecords` with its kind, time and reason, and treat their
-coverage as incomplete. The row itself stays in the archive unchanged.
+coverage as incomplete. The row itself stays in the archive unchanged, and an
+archive update keeps it as stored while it adds new records to the same file. It
+is never merged with another copy. For escape, collision, event and source rows
+its identity stays taken, so different content under it is refused.
 
 Each commit is parented by the inspected remote head and pushed with exact
 `--force-with-lease`, using an isolated index; the caller's checkout and index

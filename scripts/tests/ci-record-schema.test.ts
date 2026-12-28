@@ -577,6 +577,213 @@ test("an archived record outside its schema leaves every count, is reported unkn
     ).toContain(line.replace(/,$/, ""));
 });
 
+const mergeEvent = (request: string, extra: Row = {}): Row => ({
+  version: 2,
+  id: `${request}-outcome`,
+  repository,
+  kind: "merge",
+  at,
+  pr: 42,
+  merge: {
+    request,
+    phase: "outcome",
+    reason: "merged",
+    dryRun: false,
+    head: sha,
+    base: merge,
+    candidateHead: null,
+    candidateBase: null,
+    ...extra,
+  },
+});
+const lines = (rows: Row[]) => "[\n" + rows.map((r) => JSON.stringify(r)).join(",\n") + "\n]\n";
+const batchOf = (...records: [ArchiveKind, Row][]) => ({
+  records: records.map(([kind, row]) => ({ kind, row })),
+  refused: [],
+  sources: [],
+});
+/** For each append-only kind: a stored row that fits, one that does not, and a later one to archive. */
+const STORED: [string, ArchiveKind, Row, Row, Row][] = [
+  [
+    "escape",
+    "escape",
+    ROWS.escape,
+    { ...ROWS.escape, run: 13, [FIELD]: SECRET },
+    { ...ROWS.escape, run: 14 },
+  ],
+  [
+    "collision",
+    "collision",
+    ROWS.collision,
+    { ...ROWS.collision, id: "hour2", heads: [null], pairs: [], [FIELD]: SECRET },
+    { ...ROWS.collision, id: "hour3" },
+  ],
+  [
+    "merge event",
+    "event",
+    mergeEvent("merge-7-1"),
+    mergeEvent("merge-8-1", { [FIELD]: SECRET }),
+    mergeEvent("merge-9-1"),
+  ],
+  [
+    "local event",
+    "event",
+    ROWS.event,
+    { ...ROWS.event, id: "bad", reason: SECRET },
+    { ...ROWS.event, id: "next" },
+  ],
+  [
+    "pull",
+    "pull",
+    ROWS.pull,
+    { ...ROWS.pull, number: 43, [FIELD]: SECRET },
+    { ...ROWS.pull, number: 44 },
+  ],
+];
+
+test.each(STORED)(
+  "a stored %s outside its schema stops neither a report nor the next archive update",
+  async (_name, kind, good, bad, next) => {
+    const f = archive(),
+      path = `2026-07/${kind}.json`;
+    await f.store.commit(null, new Map([[path, lines([good, bad])]]), "an earlier writer");
+    const before = await readArchive(f.store, repository);
+    expect(before.rows[kind], "GOOD_ROW_READ").toEqual([good]);
+    expect(before.refused, "BAD_ROW_NAMED").toEqual([
+      { kind, at: new Date(at).toISOString(), reason: expect.any(String) },
+    ]);
+    expect(JSON.stringify(before), "READER_REPEATS_NOTHING").not.toMatch(/Penelope|weaver/);
+    expect(screenRecord(kind, next, repository)).toBeNull();
+    const published = await publishBatch(f.store, repository, batchOf([kind, next]));
+    expect(published, "NEXT_ROW_ARCHIVED").toMatchObject({ committed: true, refused: [] });
+    const after = git(f.remote, "show", `${ref}:${path}`).replace(/,$/gm, "").split("\n");
+    expect(after, "BAD_ROW_KEPT_AS_STORED").toContain(JSON.stringify(bad));
+    expect((await readArchive(f.store, repository)).rows[kind]).toEqual(
+      expect.arrayContaining([good, next]),
+    );
+    // The identity stays taken: a different row under it is refused and never replaces the stored one.
+    if (kind === "pull") return;
+    const twin =
+      kind === "escape"
+        ? { ...good, run: 13 }
+        : good.kind === "merge"
+          ? mergeEvent("merge-8-1")
+          : { ...good, id: bad.id };
+    expect(screenRecord(kind, twin, repository)).toBeNull();
+    const again = await publishBatch(f.store, repository, batchOf([kind, twin]));
+    expect(again, "TAKEN_IDENTITY_REFUSED").toMatchObject({
+      committed: false,
+      refused: [{ kind, reason: `conflicting immutable ${kind} identity` }],
+    });
+  },
+);
+
+test("an observation the leakage screen now refuses is left out, not reported", async () => {
+  const f = archive(),
+    leak = "al" + "ain";
+  const bad = { ...ROWS.collision, id: leak };
+  expect(screenRecord("collision", bad, repository)).toBe("refused by leakage screen");
+  await f.store.commit(
+    null,
+    new Map([["2026-07/collision.json", lines([ROWS.collision, bad])]]),
+    "before the pattern",
+  );
+  const { rows, refused } = await readArchive(f.store, repository);
+  expect(rows.collision, "LEAK_LEFT_OUT").toEqual([ROWS.collision]);
+  expect(refused.map((r) => r.reason)).toEqual(["refused by leakage screen"]);
+});
+
+test.each(STORED)(
+  "a %s from another repository, month or version still stops the reader and the writer",
+  async (_name, kind, good, bad, next) => {
+    for (const [change, reason] of [
+      [{ repository: "calypso/ogygia" }, "belongs to another repository"],
+      [
+        kind === "pull" ? { createdAt: "2026-08-01T00:00:00Z" } : { at: "2026-08-01T00:00:00Z" },
+        "outside its month",
+      ],
+      [{ version: 99 }, `Unknown ${kind} version 99`],
+    ] as const) {
+      const f = archive();
+      await f.store.commit(
+        null,
+        new Map([[`2026-07/${kind}.json`, lines([good, { ...bad, ...change }])]]),
+        "corrupt",
+      );
+      const head = git(f.remote, "rev-parse", ref);
+      await expect(readArchive(f.store, repository)).rejects.toThrow(reason);
+      await expect(publishBatch(f.store, repository, batchOf([kind, next]))).rejects.toThrow(
+        reason,
+      );
+      expect(git(f.remote, "rev-parse", ref), "NOTHING_PUBLISHED").toBe(head);
+    }
+  },
+);
+
+test("a stored record outside its schema never spreads into a newer one, and its entries still count for others", async () => {
+  const f = archive(),
+    // The later copy wins a merge, so only holding this one keeps it out of the others.
+    bad: Row = { ...ROWS.run, collectedAt: "2026-07-12T10:06:00.000Z", [FIELD]: SECRET },
+    legacy = structuredClone(bad);
+  legacy.run.id = 13;
+  const newer = { ...ROWS.run, collectedAt: "2026-07-12T10:05:00.000Z" },
+    newerLegacy = { ...newer, run: { ...ROWS.run.run, id: 13 } };
+  const wide = { ...ROWS.collection, collectedAt: at, [FIELD]: SECRET };
+  const malformed = { ...ROWS.collection, id: "hour-0", expected: SECRET };
+  await f.store.commit(
+    null,
+    new Map([
+      ["2026-07/run/12.json", lines([bad])],
+      ["2026-07/run.json", lines([legacy])],
+      ["2026-07/collection.json", lines([wide, malformed])],
+    ]),
+    "an earlier writer",
+  );
+  const next = { ...ROWS.collection, id: "hour-2" };
+  const result = await publishBatch(
+    f.store,
+    repository,
+    batchOf(["run", newer], ["run", newerLegacy], ["collection", next]),
+  );
+  expect(result.refused).toEqual([]);
+  const { rows, refused } = await readArchive(f.store, repository);
+  expect(
+    rows.run.map((r) => r.run.id),
+    "NEWER_ROWS_FIT",
+  ).toEqual([12, 13]);
+  expect(JSON.stringify(rows)).not.toMatch(/Penelope|weaver/);
+  expect(rows.collection, "EXPECTED_ATTEMPTS_KEPT").toEqual([next]);
+  expect(refused.map((r) => r.kind).sort()).toEqual(["collection", "collection", "run", "run"]);
+  const file = (path: string) =>
+    git(f.remote, "show", `${ref}:${path}`).replace(/,$/gm, "").split("\n");
+  expect(file("2026-07/run/12.json"), "STORED_RUN_KEPT").toContain(JSON.stringify(bad));
+  for (const row of [wide, malformed])
+    expect(file("2026-07/collection.json"), "STORED_MANIFEST_KEPT").toContain(JSON.stringify(row));
+});
+
+test("contradicting stored copies are both kept when their file is written again", async () => {
+  const f = archive(),
+    other = { ...ROWS.escape, escape: "harness-change" };
+  await f.store.commit(
+    null,
+    new Map([["2026-07/escape.json", lines([ROWS.escape, other])]]),
+    "an earlier writer",
+  );
+  const next = { ...ROWS.escape, run: 14 };
+  await publishBatch(f.store, repository, batchOf(["escape", next]));
+  expect((await readArchive(f.store, repository)).rows.escape, "NO_STORED_ROW_DROPPED").toEqual([
+    ROWS.escape,
+    other,
+    next,
+  ]);
+  // Either stored copy arriving again is already archived.
+  for (const row of [ROWS.escape, other])
+    expect(await publishBatch(f.store, repository, batchOf(["escape", row]))).toMatchObject({
+      committed: false,
+      refused: [],
+    });
+});
+
 test.each([
   ["run", "run-12-attempt-1.json"],
   ["pull", "pull-42.json"],

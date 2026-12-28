@@ -242,14 +242,42 @@ function mergeTwo(kind: ArchiveKind, old: Row, row: Row): Row {
   }
 }
 
+/** A stored record as reports read it, and why it cannot be used. Ledger rows pass the leakage screen again. */
+function fitStored(kind: ArchiveKind, stored: Row, repository: string) {
+  const fitted = fitRecord(kind, stored);
+  if (!fitted.fault && (kind === "escape" || kind === "collision"))
+    fitted.fault = screenRecord(kind, stored, repository);
+  return fitted;
+}
+
+/** Kinds whose identity is chosen once and never carries different content. */
+const IMMUTABLE: ReadonlySet<ArchiveKind> = new Set(["collision", "escape", "event", "source"]);
+
 /** One archive partition and kind: identity → record. */
 export class MonthFile {
   readonly rows = new Map<string, Row>();
+  /** Stored rows that cannot join `rows`. They are written back as stored and never merged with another. */
+  private readonly held: { key: string; row: Row }[] = [];
   constructor(readonly kind: ArchiveKind) {}
+  /**
+   * Loads one row of a stored file. A row outside its schema, or one that
+   * contradicts another stored row, is held. Returns the contradiction.
+   */
+  load(row: Row, repository: string): string | null {
+    const fault = fitStored(this.kind, row, repository).fault,
+      conflict = fault ? null : this.add(row);
+    if (fault || conflict) this.held.push({ key: SPECS[this.kind].key(row), row });
+    return conflict;
+  }
   /** Adds one screened record; a contradiction refuses the newcomer and keeps the archived record. */
   add(row: Row): string | null {
     const key = SPECS[this.kind].key(row),
       old = this.rows.get(key);
+    const twins = IMMUTABLE.has(this.kind) ? this.held.filter((h) => h.key === key) : [];
+    if (twins.length)
+      return [old, ...twins.map((h) => h.row)].some((r) => r && canonical(r) === canonical(row))
+        ? null
+        : `conflicting immutable ${this.kind} identity`;
     try {
       this.rows.set(key, old ? mergeTwo(this.kind, old, row) : row);
       return null;
@@ -262,19 +290,24 @@ export class MonthFile {
    * collection manifests and reservation histories repeat a two-day window, so
    * an identical expected attempt or lease observation is stored only in the
    * month's earliest record carrying it. The report's joins are idempotent over
-   * identical entries, so this loses nothing they read.
+   * identical entries, so this loses nothing they read. They never read a held
+   * row, so its entries do not stand in for another record's.
    */
   serialize(): string {
     const spec = SPECS[this.kind],
       seen = new Set<string>();
-    const rows = [...this.rows.entries()]
+    const held = new Set(this.held.map((h) => h.row));
+    const rows = [
+      ...this.rows.entries(),
+      ...this.held.map(({ key, row }) => [key, row] as [string, Row]),
+    ]
       .sort(
         ([ka, a], [kb, b]) =>
           Date.parse(spec.at(a) as string) - Date.parse(spec.at(b) as string) ||
           (ka < kb ? -1 : ka > kb ? 1 : 0),
       )
       .map(([, row]) => {
-        if (!spec.list) return row;
+        if (!spec.list || held.has(row)) return row;
         const kept = (row[spec.list] as unknown[]).filter((entry) => {
           const k = JSON.stringify(entry);
           if (seen.has(k)) return false;
@@ -287,7 +320,12 @@ export class MonthFile {
   }
 }
 
-/** Parses a monthly or daily archive file, refusing unknown kinds, versions or repositories. */
+/**
+ * Parses a monthly or daily archive file. An unknown kind or version, another
+ * repository's row or a row outside its partition means the file itself cannot
+ * be trusted, and stops here. A row outside its closed schema does not: the
+ * reader and the writer each contain it alone.
+ */
 export function parseMonthFile(
   path: string,
   text: string,
@@ -302,9 +340,6 @@ export function parseMonthFile(
   for (const row of rows) {
     if (!ARCHIVE_VERSIONS[kind].includes(row?.version))
       throw new Error(`Unknown ${kind} version${shown(row?.version)} in ${path}`);
-    if (kind === "event" && row.version === 2) validateWorkEvent(row);
-    if ((kind === "escape" || kind === "collision") && screenRecord(kind, row, repository))
-      throw new Error(`Invalid ${kind} in ${path}`);
     if (row.repository !== repository)
       throw new Error(`Archive ${path} belongs to another repository`);
     if (match[4] && dayOf(kind, row) !== `${match[1]}-${match[4]}`)
@@ -424,7 +459,8 @@ export async function publishBatch(
         if (blob) {
           const text = await store.blob(blob);
           original.set(path, text);
-          for (const row of parseMonthFile(path, text, repository).rows) target.add(row);
+          for (const row of parseMonthFile(path, text, repository).rows)
+            target.load(row, repository);
         }
       }
       return target;
@@ -438,7 +474,7 @@ export async function publishBatch(
       for (const [path, blob] of tree)
         if (/^\d{4}-\d{2}\/event\.json$/.test(path))
           for (const row of parseMonthFile(path, await store.blob(blob), repository).rows)
-            known.add(row);
+            known.load(row, repository);
     const addEvent = async (row: Row) => {
       const conflict = known.add(row) ?? (await file("event", partitionOf("event", row))).add(row);
       if (conflict) refused.push({ kind: "event", key: row.id, reason: conflict });
@@ -468,7 +504,7 @@ export async function publishBatch(
             legacy = new MonthFile("run");
             for (const row of parseMonthFile(legacyPath, await store.blob(legacyBlob), repository)
               .rows) {
-              const conflict = legacy.add(row);
+              const conflict = legacy.load(row, repository);
               if (conflict) throw new Error(conflict);
             }
             // Cache outside the output map: legacy files remain byte-identical.
@@ -830,7 +866,7 @@ export async function readArchive(
 ): Promise<{ head: string | null; rows: Record<ArchiveKind, Row[]>; refused: RefusedRow[] }> {
   const refused: RefusedRow[] = [];
   const accept = (kind: ArchiveKind, stored: Row) => {
-    const { row, fault } = fitRecord(kind, stored);
+    const { row, fault } = fitStored(kind, stored, repository);
     if (fault) {
       const at = SPECS[kind].at(row);
       refused.push({ kind, at: stamp(at) ? new Date(at).toISOString() : null, reason: fault });

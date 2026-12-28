@@ -920,13 +920,24 @@ test("hourly evidence admits only its named fields at every level, on compaction
   expect(rows.collection).toEqual([manifest]);
   expect(rows.run).toEqual([failed]);
   expect(JSON.stringify(rows)).not.toContain("Odysseus");
-  for (const [kind, row] of [
-    ["collision", refused["collision-head.json"]],
-    ["escape", refused["escape-2-1.json"]],
-  ] as const)
-    expect(() => parseMonthFile(`2026-07/${kind}.json`, JSON.stringify([row]), repository)).toThrow(
-      `Invalid ${kind}`,
-    );
+  // Stored rows from an earlier writer are left out one at a time.
+  const stored = [refused["collision-head.json"], refused["escape-2-1.json"]] as const;
+  await store.commit(
+    await store.read(),
+    new Map(
+      (["collision", "escape"] as const).map((kind, i) => [
+        `2026-07/${kind}.json`,
+        JSON.stringify([rows[kind][0], stored[i]]),
+      ]),
+    ),
+    "earlier writer",
+  );
+  const reread = await readArchive(store, repository);
+  expect([reread.rows.collision, reread.rows.escape]).toEqual([[capture], [audit]]);
+  expect(reread.refused.map((r) => r.reason).sort()).toEqual([
+    "invalid collision capture",
+    "invalid escape observation",
+  ]);
   // The local report reader applies the same schema.
   const script = resolve(import.meta.dir, "../ci-timings.ts");
   for (const name of ["collision-pair.json", "escape-2-1.json"] as const) {
