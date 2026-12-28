@@ -33,15 +33,21 @@ Missing facts remain unknown; neither receipt implies network enforcement.
 
 **Final worktree checkpoint (additive, #3208).** A retained partial summary
 may carry `checkpointFailure` when the pool refused a final worktree
-checkpoint solely because allocation changed during observation. A second
-pool accounting refusal suppresses this attribution. The object has
+checkpoint solely because allocation changed during observation. Another
+accounting refusal, a failed admission check or an unverifiable prerequisite
+suppresses this attribution. New checkpoints require a free identity, intact
+emergency allocation, sufficient backing headroom and the full physical
+checkpoint reserve. An existing reservation has already been charged.
+Both paths require a verified writable source. The object has
 `cause: "changing"`, `phase: "final"`, the host's `turnId`, logical UUID
 `worktreeId`, closing `observedAt` in epoch milliseconds and boolean
 `multipleFailures`. The latter flags additional capture failures or missing
 observations, including retained checkout restrictions. The final checkpoint
-may also have a checkout failure record for its own worktree. That record
-alone does not count as another failure. The same
-facts appear on the final update and history replay. Earlier updates,
+may also have a checkout failure record for its own worktree. Only an
+exact duplicate of the original refusal is counted once. A replacement
+cause, including quarantine on recovery, counts separately. Loss of the
+record needed to confirm that duplicate makes the diagnostic unavailable.
+The final update and history replay use the same rule. Earlier updates,
 legacy or expired records and unavailable or malformed detail may omit it.
 Absence gives no cause. The journal remains partial and keeps its broad
 failure class. These facts never enter provider history.

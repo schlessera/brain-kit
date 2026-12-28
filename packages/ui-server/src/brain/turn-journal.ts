@@ -38,7 +38,7 @@ import {
   type MaintenanceHost,
   type WorkerStartupView,
 } from "@schlessera/brain-host-runtime/internal";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { recordedConfigurationSet } from "./journal-configuration-sets.js";
 import { openSqliteWriter, untilStable, type SqliteWriter } from "../db/write-worker.js";
 import {
@@ -619,7 +619,11 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       sequence: number;
       sessionId: string | null;
       ordinaryWorkspaces: boolean;
-      finalCheckpoint?: { changing: string; multipleFailures: boolean };
+      finalCheckpoint?: {
+        changing: string;
+        multipleFailures: boolean;
+        checkoutFailureHash?: string;
+      };
     }
   >();
   // The reservation durably pins actual owners before publication: shared
@@ -799,6 +803,10 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     }
   }
   const codeScopeFacts = new Map<string, { paths: Set<string>; sizes: Map<string, number> }>();
+  // The very same typed refusal reaches both the checkout ledger and fail().
+  // Bind the exact durable record without putting its message into the summary.
+  const finalCheckoutFailures = new WeakMap<ChangingWorktreeCheckpoint, string>();
+  const checkoutFailureHash = (cause: string) => createHash("sha256").update(cause).digest("hex");
   async function captureCheckout(
     turnId: string,
     checkout: string,
@@ -943,13 +951,18 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         });
       }
       try {
-        if (codeReceiptTablesExist(db))
+        // Bind before attempting the write. A refused write must leave
+        // the cause unknown, just like a lost row after a restart.
+        const recorded = JSON.stringify(cause);
+        if (final && error instanceof ChangingWorktreeCheckpoint)
+          finalCheckoutFailures.set(error, checkoutFailureHash(recorded));
+        if (codeReceiptTablesExist(db)) {
           await write([
             statement(
               "INSERT INTO turn_journal_code_failures VALUES (?,?,?) ON CONFLICT(turn_id,checkout) DO UPDATE SET cause=excluded.cause",
               turnId,
               checkout,
-              JSON.stringify(cause),
+              recorded,
             ),
             statement(
               "UPDATE turn_journal_code_receipts SET receipt=json_set(receipt,'$.state','partial') WHERE turn_id=? AND checkout=?",
@@ -957,6 +970,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
               checkout,
             ),
           ]);
+        }
       } catch {
         /* The preallocated turn failure slot remains authoritative. */
       }
@@ -1272,6 +1286,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     else if (turn && final && error instanceof ChangingWorktreeCheckpoint)
       turn.finalCheckpoint = {
         changing: error.worktreeId,
+        checkoutFailureHash: finalCheckoutFailures.get(error),
         multipleFailures: failures.has(turnId),
       };
     const reason =
@@ -1362,11 +1377,17 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
   function checkpointFailures(rows: Iterable<TurnRow>, hasCode: boolean) {
     const result = new Map<string, NonNullable<TurnJournalSummary["checkpointFailure"]>>();
     const candidates: { turnId: string; checkout: string }[] = [];
+    const duplicates = new Map<string, string>();
     for (const row of rows) {
       // Expiry replaces the diagnostic with retained counts.
       if (row.state !== "partial" || row.ended_at === null || !row.summary) continue;
       const marker = diagnostic(
-        () => JSON.parse(row.summary!) as { changing?: unknown; multipleFailures?: unknown },
+        () =>
+          JSON.parse(row.summary!) as {
+            changing?: unknown;
+            multipleFailures?: unknown;
+            checkoutFailureHash?: unknown;
+          },
       );
       if (
         typeof marker?.changing !== "string" ||
@@ -1376,7 +1397,12 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         typeof marker.multipleFailures !== "boolean"
       )
         continue;
-      const multipleFailures = marker.multipleFailures || row.missing !== "[]";
+      const multipleFailures =
+        marker.multipleFailures ||
+        row.missing !== "[]" ||
+        row.failure.trim() !== "journal_unavailable";
+      if (typeof marker.checkoutFailureHash === "string")
+        duplicates.set(row.turn_id, marker.checkoutFailureHash);
       result.set(row.turn_id, {
         cause: "changing",
         phase: "final",
@@ -1392,16 +1418,29 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         });
     }
     if (candidates.length) {
-      const additional = db
+      // Recovery can replace the cause at the same checkout (for example
+      // when quarantining a malformed receipt). Only an exact copy of the
+      // original refusal is redundant. A legacy marker cannot vouch for it.
+      const evidence = db
         .query(
           `WITH candidates AS (
            SELECT json_extract(value,'$.turnId') AS id,json_extract(value,'$.checkout') AS root FROM json_each(?)
-         ) SELECT c.id FROM candidates c WHERE
+         ) SELECT c.id,
            EXISTS (SELECT 1 FROM turn_journal_claude_memory WHERE turn_id=c.id AND state!='saved')
-           ${hasCode ? "OR EXISTS (SELECT 1 FROM turn_journal_code_failures WHERE turn_id=c.id AND checkout!=c.root)" : ""}`,
+           ${hasCode ? "OR EXISTS (SELECT 1 FROM turn_journal_code_failures WHERE turn_id=c.id AND checkout!=c.root)" : ""} AS other,
+           ${hasCode ? "(SELECT cause FROM turn_journal_code_failures WHERE turn_id=c.id AND checkout=c.root)" : "NULL"} AS same
+         FROM candidates c`,
         )
-        .all(JSON.stringify(candidates)) as { id: string }[];
-      for (const { id } of additional) result.get(id)!.multipleFailures = true;
+        .all(JSON.stringify(candidates)) as { id: string; other: number; same: string | null }[];
+      for (const { id, other, same } of evidence) {
+        const original = duplicates.get(id);
+        if (same === null && original !== undefined) result.delete(id);
+        else if (
+          other ||
+          (same !== null && (typeof same !== "string" || checkoutFailureHash(same) !== original))
+        )
+          result.get(id)!.multipleFailures = true;
+      }
     }
     return result;
   }

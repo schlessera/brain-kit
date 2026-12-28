@@ -711,6 +711,7 @@ test("generic, capacity, mid-turn and mixed failures never qualify as a sole fin
   const f = await fixture();
   try {
     const checkpoint = f.pool.poolCheckpoint;
+    const expected = new Map<string, TurnJournalSummary>();
     for (const turn of ["unavailable", "capacity", "mid", "mixed", "reverse"]) {
       f.pool.poolCheckpoint = checkpoint;
       await f.begin(turn);
@@ -739,7 +740,20 @@ test("generic, capacity, mid-turn and mixed failures never qualify as a sole fin
           "REFERENCE_WORKTREE_MIXED_FAILURES",
         ).toBe(true);
       else expect(summary.checkpointFailure).toBeUndefined();
+      expected.set(turn, summary);
     }
+    const checkReplay = () => {
+      const history = f.journal.summaries([...expected.keys()]);
+      for (const [turn, summary] of expected) {
+        expect(f.journal.summary(turn)).toEqual(summary);
+        expect(history.get(turn)).toEqual(summary);
+        expect(f.journal.details("ithaca", turn)?.summary).toEqual(summary);
+      }
+    };
+    checkReplay();
+    await f.restart();
+    await f.journal.ready;
+    checkReplay();
   } finally {
     await f.close();
   }

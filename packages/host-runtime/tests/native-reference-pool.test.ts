@@ -352,7 +352,72 @@ test("deleted roots keep their measured owner charge until squota shows it gone"
   expect(accounting.chargedBytes).toBeGreaterThan(40 * MIB);
 });
 
-test("only an otherwise valid changing pool measurement can qualify a checkpoint", () => {
+test("a changing checkpoint needs every applicable admission check, without reserving", async () => {
+  const needed = 2_228_224;
+  for (const fault of [
+    "short",
+    "exact",
+    "dedicated",
+    "emergency",
+    "identities",
+    "occupied",
+    "unreadable",
+    "headroom",
+    "ledger",
+    "read-only",
+    "identity",
+    "cancelled",
+    "reserved",
+    "reserved-source",
+  ]) {
+    const observed = observation([], 8 * MIB, MIB);
+    const reserved = fault.startsWith("reserved");
+    observed.stable = false;
+    const available = fault === "short" || reserved ? 2 * MIB : needed;
+    observed.spaces.data.disk_used += account(observed, []).accounting.availableBytes - available;
+    const result = account(observed, []);
+    expect(result.accounting.availableBytes).toBe(available);
+    expect(result.refusalCount).toBe(1);
+    const actions: string[] = [];
+    const signal = new AbortController();
+    const error = await poolCheckpointError(result.refusal!, result.refusalCount, {
+      reservation: reserved
+        ? null
+        : {
+            accounting: result.accounting,
+            emergencyConsumed: fault === "emergency",
+            identities: fault === "identities" ? 2 : 1,
+            maxIdentities: 2,
+            occupied: () => {
+              actions.push("destination");
+              if (fault === "unreadable") throw Error("Cannot verify destination");
+              return fault === "occupied";
+            },
+            headroom: async (mode) => {
+              actions.push(mode);
+              if (fault === "ledger") throw Error("Unreadable ledger");
+              return fault === "dedicated" ? null : fault === "headroom" ? -1 : 0;
+            },
+          },
+      verifySource: async () => {
+        actions.push("source");
+        if (fault === "identity") throw Error("Source changed");
+        if (fault === "cancelled") signal.abort();
+        return { readOnly: fault === "read-only" || fault === "reserved-source" };
+      },
+      signal: signal.signal,
+    });
+    expect(error.code).toBe("unavailable");
+    expect(error.checkpointRefusal, `CHECKPOINT_ADMISSION_${fault}`).toBe(
+      fault === "exact" || fault === "dedicated" || fault === "reserved" ? "changing" : undefined,
+    );
+    expect(actions, "CHECKPOINT_DIAGNOSTIC_NEVER_REGISTERS_HEADROOM").not.toContain("ledger");
+    if (fault === "exact") expect(actions).toEqual(["destination", "ledger-inspect", "source"]);
+    if (reserved) expect(actions).toEqual(["source"]);
+  }
+});
+
+test("only an otherwise valid changing pool measurement can qualify a checkpoint", async () => {
   for (const fault of ["none", "inconsistent", "profile", "capacity", "ownership"]) {
     const observed = observation([], MIB, MIB);
     observed.stable = false;
@@ -362,7 +427,10 @@ test("only an otherwise valid changing pool measurement can qualify a checkpoint
     if (fault === "ownership") observed.qgroups["1/77"] = qgroup(MIB);
     const result = account(observed, []);
     expect(result.refusal?.code, "POOL_STATUS_KEEPS_FIRST_REFUSAL").toBe("changing");
-    const error = poolCheckpointError(result.refusal!, result.refusalCount);
+    const error = await poolCheckpointError(result.refusal!, result.refusalCount, {
+      reservation: null,
+      verifySource: async () => ({ readOnly: false }),
+    });
     expect(error.code).toBe("unavailable");
     expect(error.checkpointRefusal, `POOL_CHECKPOINT_EXCLUSIVE_CAUSE_${fault}`).toBe(
       fault === "none" ? "changing" : undefined,

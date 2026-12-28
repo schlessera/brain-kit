@@ -86,14 +86,75 @@ const PURPOSES = ["source", "worktree", "staging", "checkpoint"] as const;
 /** Recently forgotten checkpoint identities kept across restarts; each still reads as reclaimed and is never recreated. */
 const REFERENCE_POOL_FORGOTTEN = 512;
 
-/** Only a changing observation with no other refusal can qualify a checkpoint. */
-export function poolCheckpointError(
+interface CheckpointReservation {
+  accounting: NonNullable<NativePoolStatus["accounting"]>;
+  emergencyConsumed: boolean;
+  identities: number;
+  maxIdentities: number;
+  occupied: (mode: "inspect" | "reserve") => boolean;
+  headroom: (operation: "ledger-inspect" | "ledger") => Promise<number | null>;
+}
+
+/** Same preconditions for a new reservation and for diagnosing a refused one. */
+async function checkCheckpointReservation(
+  input: CheckpointReservation,
+  mode: "inspect" | "reserve",
+) {
+  if (input.emergencyConsumed)
+    throw new NativeBrainManagerError(
+      "capacity",
+      "Reference pool recovery consumed its emergency allocation; admission refuses until it is rearmed.",
+    );
+  if (input.identities >= input.maxIdentities)
+    throw new NativeBrainManagerError(
+      "capacity",
+      "Reference pool retained identities reached their configured bound; nothing was admitted.",
+    );
+  if (input.occupied(mode))
+    throw new NativeBrainManagerError(
+      "unknown",
+      "Unrecorded reference pool storage occupies this identity.",
+    );
+  const headroom = await input.headroom(mode === "inspect" ? "ledger-inspect" : "ledger");
+  if (headroom !== null && headroom < 0)
+    throw new NativeBrainManagerError(
+      "capacity",
+      "Physical backing headroom does not cover the reference pool and other ledger consumers; nothing was admitted.",
+    );
+  const needed = reservePhysical(
+    REFERENCE_POOL_CHECKPOINT_BYTES,
+    input.accounting.reservationFactor,
+  );
+  if (needed > input.accounting.availableBytes)
+    throw new NativeBrainManagerError(
+      "capacity",
+      `Reference pool combined allowance cannot reserve ${needed} physical bytes for a checkpoint (${input.accounting.availableBytes} available); nothing was admitted.`,
+    );
+}
+
+/** A refusal never reserves, creates a root or updates the physical ledger. */
+export async function poolCheckpointError(
   { code, message }: NonNullable<NativePoolStatus["refusal"]>,
   refusalCount: number,
+  checks: {
+    reservation: CheckpointReservation | null;
+    verifySource: () => Promise<{ readOnly: boolean }>;
+    signal?: AbortSignal;
+  },
 ) {
-  return code === "changing"
-    ? new NativeBrainManagerError("unavailable", message, refusalCount === 1 ? code : undefined)
-    : new NativeBrainManagerError(code, message);
+  if (code !== "changing") return new NativeBrainManagerError(code, message);
+  const unknown = new NativeBrainManagerError("unavailable", message);
+  if (refusalCount !== 1) return unknown;
+  try {
+    checks.signal?.throwIfAborted();
+    if (checks.reservation) await checkCheckpointReservation(checks.reservation, "inspect");
+    if ((await checks.verifySource()).readOnly !== false) return unknown;
+    checks.signal?.throwIfAborted();
+    return new NativeBrainManagerError("unavailable", message, code);
+  } catch {
+    // A competing refusal or unreadable prerequisite leaves only the original broad failure.
+    return unknown;
+  }
 }
 
 export interface NativeReferencePoolConfig {
@@ -1036,13 +1097,13 @@ export async function createNativeReferencePool(context: ReferencePoolContext) {
             "The headroom ledger must live on the same physical backing filesystem as the pool backing.",
           );
       }
-      return (backing = {
+      return {
         kind: unbacked > 0 ? "sparse-loop" : "dedicated-device",
         deviceBytes,
         backingPath: path,
         backingAllocatedBytes: allocated,
         unbackedBytes: unbacked,
-      });
+      };
     }
     // Device-mapper, md, network and memory devices hide whether bytes are physically provisioned.
     if (
@@ -1054,15 +1115,15 @@ export async function createNativeReferencePool(context: ReferencePoolContext) {
         "unsupported",
         "Reference pool needs a plain disk/partition or loop device whose physical provisioning can be verified.",
       );
-    return (backing = {
+    return {
       kind: "dedicated-device",
       deviceBytes,
       backingPath: null,
       backingAllocatedBytes: null,
       unbackedBytes: 0,
-    });
+    };
   }
-  await qualify();
+  backing = await qualify();
   for (const [path, mode, gid] of [
     [privateRoot, 0o700, 0],
     [state, 0o700, 0],
@@ -1390,8 +1451,10 @@ export async function createNativeReferencePool(context: ReferencePoolContext) {
   }
   async function physical(
     signal?: AbortSignal,
+    operation: "ledger-inspect" | "ledger" = "ledger",
   ): Promise<NonNullable<NativePoolStatus["physical"]>> {
     const current = await qualify(signal);
+    if (operation === "ledger") backing = current;
     if (current.kind !== "sparse-loop")
       return {
         kind: current.kind,
@@ -1405,7 +1468,7 @@ export async function createNativeReferencePool(context: ReferencePoolContext) {
     const ledger = (
       await helper(
         [
-          "ledger",
+          operation,
           pool.headroomLedgerPath!,
           `reference-pool:${pool.fsid}`,
           String(current.unbackedBytes),
@@ -1729,7 +1792,7 @@ export async function createNativeReferencePool(context: ReferencePoolContext) {
   async function growth(signal?: AbortSignal): Promise<NativePoolGrowth> {
     const recorded = [...intents.values()];
     try {
-      await qualify(signal);
+      backing = await qualify(signal);
       const observation = await observe(signal),
         places = { viewDirIds: viewDirIds(), accessDirIds: accessDirIds() };
       const published = publications(places.viewDirIds);
@@ -2348,38 +2411,29 @@ export async function createNativeReferencePool(context: ReferencePoolContext) {
     const measured = await measure(signal),
       refreshed = intents.get(request.id);
     if (refreshed?.state === "sealed") return checkpointRecord(refreshed, signal);
-    if (measured.refusal) throw poolCheckpointError(measured.refusal, measured.refusalCount);
-    if (!refreshed) {
-      if (emergencyConsumed)
-        throw new NativeBrainManagerError(
-          "capacity",
-          "Reference pool recovery consumed its emergency allocation; admission refuses until it is rearmed.",
-        );
-      if (intents.size >= pool.maxIdentities)
-        throw new NativeBrainManagerError(
-          "capacity",
-          "Reference pool retained identities reached their configured bound; nothing was admitted.",
-        );
-      if (existsSync(rootPath(request.id)))
-        throw new NativeBrainManagerError(
-          "unknown",
-          "Unrecorded reference pool storage occupies this identity.",
-        );
-      const physicalView = await physical(signal);
-      if (physicalView.headroomBytes !== null && physicalView.headroomBytes < 0)
-        throw new NativeBrainManagerError(
-          "capacity",
-          "Physical backing headroom does not cover the reference pool and other ledger consumers; nothing was admitted.",
-        );
-      const needed = reservePhysical(
-        REFERENCE_POOL_CHECKPOINT_BYTES,
-        measured.accounting.reservationFactor,
-      );
-      if (needed > measured.accounting.availableBytes)
-        throw new NativeBrainManagerError(
-          "capacity",
-          `Reference pool combined allowance cannot reserve ${needed} physical bytes for a checkpoint (${measured.accounting.availableBytes} available); nothing was admitted.`,
-        );
+    // A retained reservation already charged its allowance. Only a new
+    // identity needs admission, but either path needs the verified source.
+    const reservation: CheckpointReservation | null = refreshed
+      ? null
+      : {
+          accounting: measured.accounting,
+          emergencyConsumed,
+          identities: intents.size,
+          maxIdentities: pool.maxIdentities,
+          occupied: (mode) =>
+            mode === "inspect"
+              ? lstatSync(rootPath(request.id), { throwIfNoEntry: false }) !== undefined
+              : existsSync(rootPath(request.id)),
+          headroom: async (operation) => (await physical(signal, operation)).headroomBytes,
+        };
+    if (measured.refusal)
+      throw await poolCheckpointError(measured.refusal, measured.refusalCount, {
+        reservation,
+        verifySource: () => verifyRoot(intents.get(request.from)!, signal),
+        signal,
+      });
+    if (reservation) {
+      await checkCheckpointReservation(reservation, "reserve");
       await commit(
         {
           version: 1,
