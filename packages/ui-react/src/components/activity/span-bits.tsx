@@ -93,20 +93,19 @@ export function SpanPayload({ spanId }: { spanId: string }) {
   const [reply, setReply] = useState<{ key: string; status: "ready" | "error" }>();
   const live = !!span && span.outcome === undefined;
   const runId = span?.runId;
-  const key = JSON.stringify([runId, spanId, live, connection, attempt]);
+  const payloadSeq = useActivityStore((s) => s.payloadSeq[spanId]);
+  const key = JSON.stringify([runId, spanId, live, payloadSeq, connection, attempt]);
   const status = reply?.key === key ? reply.status : "loading";
   useEffect(() => {
     if (!runId) return;
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    // A slim stream has no input/output notification. Poll only while
-    // expanded and live, then refresh immediately on end or reconnect.
+    // The slim stream names only the changed span. Older hosts still
+    // stream full events. Refresh on expansion, change, end and reconnect.
     async function read() {
       try {
         await root.stores.activity.loadSpanPayloads(spanId);
         if (cancelled) return;
         setReply({ key, status: "ready" });
-        if (live) timer = setTimeout(read, 2000);
       } catch {
         if (!cancelled) setReply({ key, status: "error" });
       }
@@ -114,9 +113,8 @@ export function SpanPayload({ spanId }: { spanId: string }) {
     void read();
     return () => {
       cancelled = true;
-      clearTimeout(timer);
     };
-  }, [root, spanId, runId, live, key]);
+  }, [root, spanId, runId, key]);
   return (
     <div className="space-y-1.5 px-2 py-1">
       {status === "error" ? (

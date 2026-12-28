@@ -373,14 +373,29 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
             if (change.kind !== "lifecycle" && !entry.compute && isComputeRun(change.runId))
               continue;
             const scopes = entry.subscriptions;
+            let omitted: string | undefined;
             const requested = scopes.some((s) => {
               if (change.kind === "lifecycle") return tracksLifecycle(s, change.lifecycle);
               if (!matches(s, change.runId, span)) return false;
               if (s.view === "index" && s.rootsOnly)
                 return change.kind === "span" && change.span.parentSpanId === null;
-              return change.kind !== "event" || !isPayload(change.event) || allowsPayloads(s);
+              if (change.kind !== "event" || !isPayload(change.event) || allowsPayloads(s))
+                return true;
+              // A matching full view still wins, regardless of scope order.
+              omitted = change.event.spanId;
+              return false;
             });
-            if (!requested || !entry.viewer.sees((run ??= principalOf(change.runId)))) continue;
+            if ((!requested && !omitted) || !entry.viewer.sees((run ??= principalOf(change.runId))))
+              continue;
+            if (!requested) {
+              sendTo(entry.ws, {
+                type: "activity_delta",
+                runId: frame.runId,
+                seq: frame.seq,
+                payloadSpanId: omitted,
+              });
+              continue;
+            }
             sendTo(
               entry.ws,
               frame.lifecycle

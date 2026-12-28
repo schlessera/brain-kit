@@ -1605,10 +1605,13 @@ export function createBrainApi(
      * excluded by default — the session-history fetch only needs span timings —
      * and opted into by the drill-in views via `includePayloads`.
      */
-    activityRun: (runId: string, opts?: { includePayloads?: boolean }) =>
+    activityRun: (runId: string, opts?: { includePayloads?: boolean; payloadSpanId?: string }) =>
       fetchJson<ActivityRunDetail>(
         `/activity/runs/${encodeURIComponent(runId)}?activityCompute=1` +
-          (opts?.includePayloads ? "&include=payloads" : ""),
+          (opts?.includePayloads ? "&include=payloads" : "") +
+          (opts?.includePayloads && opts.payloadSpanId !== undefined
+            ? "&payloadSpanId=" + encodeURIComponent(opts.payloadSpanId)
+            : ""),
       ),
 
     /** The runtime half of /stats; `days` is clamped to 1-90 server-side, default 30. */

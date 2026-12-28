@@ -3249,6 +3249,7 @@ export const serverActivityDeltaSchema = /* @__PURE__ */ lazySchema(() =>
     seq: z.number(),
     span: activitySpanSchema.optional(),
     event: activitySpanEventSchema.optional(),
+    payloadSpanId: id.optional(),
   }),
 ) satisfies z.ZodType<ServerActivityDelta>;
 

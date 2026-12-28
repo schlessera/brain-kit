@@ -923,6 +923,10 @@ test("slim snapshots and deltas use the union per socket, replacing options by s
     store.appendEvent("sail", "note", "weather");
     life.finish("success");
     stream.pump();
+    expect(slim.frames.filter((f) => f.payloadSpanId).map((f) => f.payloadSpanId)).toEqual([
+      "sail",
+    ]);
+    expect(full.frames.some((f) => f.payloadSpanId)).toBe(false);
     expect(slim.frames.filter((f) => f.event).map((f) => f.event.eventType)).toEqual(["note"]);
     expect(full.frames.filter((f) => f.event).map((f) => f.event.eventType)).toEqual([
       "tool_output",
@@ -948,7 +952,10 @@ test("slim snapshots and deltas use the union per socket, replacing options by s
     store.appendEvent("sail", "tool_input", "mast");
     store.appendEvent("sail", "note", "waves");
     stream.pump();
-    expect(slim.frames.slice(from).map((f) => f.event.payload)).toEqual(["waves"]);
+    expect(slim.frames.slice(from).map((f) => f.payloadSpanId ?? f.event.payload)).toEqual([
+      "sail",
+      "waves",
+    ]);
     sub(slim, { type: "activity_subscribe", view: "index" });
     store.appendEvent("sail", "tool_output", "sea");
     stream.pump();

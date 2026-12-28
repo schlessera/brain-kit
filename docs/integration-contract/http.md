@@ -2107,6 +2107,11 @@ includes envelope records.
 
 ### Prompt-cache diagnostics (additive, #2050)
 
+With `include=payloads`, `GET /api/activity/runs/:runId` accepts an optional
+`payloadSpanId`. Only tool input and output for that span are included.
+All other event types, spans and visibility rules are unchanged. Without
+`include=payloads`, the selector has no effect.
+
 Retained `GET /api/activity/runs/:runId` detail adds optional `cacheDiagnostics`:
 
 - `firstRequest`: nullable `{ inputTokens, cacheReadTokens, cacheCreationTokens,

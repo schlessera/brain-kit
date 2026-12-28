@@ -1261,6 +1261,7 @@ signatures (every public export and the types it is made of)
         activityRollups: (days?: number) => Promise<ActivityRollups>;
         activityRun: (runId: string, opts?: {
             includePayloads?: boolean;
+            payloadSpanId?: string;
         }) => Promise<ActivityRunDetail>;
         activityRuns: (opts?: {
             before?: number;
@@ -3433,6 +3434,7 @@ signatures (every public export and the types it is made of)
         activityRollups: (days?: number) => Promise<import("@schlessera/brain-ui-sdk").ActivityRollups>;
         activityRun: (runId: string, opts?: {
             includePayloads?: boolean;
+            payloadSpanId?: string;
         }) => Promise<import("@schlessera/brain-ui-sdk").ActivityRunDetail>;
         activityRuns: (opts?: {
             before?: number;

@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
+import { SpanPayload } from "../../src/components/activity/span-bits.js";
 import { until } from "../../../../tests/helpers/until.js";
 import { touchFloor } from "./hit-reach.js";
 
@@ -249,3 +250,66 @@ for (const theme of ["dark", "light"] as const) {
     });
   }
 }
+
+test("an expanded tool refreshes on its payload changes and completion, never on an idle clock", async () => {
+  const runId = "crossing",
+    spanId = "helm";
+  const span = {
+    runId,
+    spanId,
+    name: "helm",
+    origin: "session",
+    kind: "tool",
+    startedAt: T0,
+  } as const;
+  const events = [
+    { spanId, eventIndex: 0, eventType: "tool_input", ts: T0, payload: "Set course" },
+  ];
+  const reads: string[] = [];
+  host = document.createElement("div");
+  document.body.append(host);
+  ui = createBrainUiRoot({
+    storage: null,
+    request: async (url) => {
+      reads.push(url);
+      return Response.json({ runId, spans: [span], events });
+    },
+  });
+  renderer = createRoot(host);
+  const state = ui.stores.activity.getState();
+  const delta = { type: "activity_delta", runId } as const;
+  state.applyDelta({ ...delta, seq: 1, span });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    flushSync(() =>
+      renderer!.render(
+        <BrainUiProvider root={ui!}>
+          <SpanPayload spanId={spanId} />
+        </BrainUiProvider>,
+      ),
+    );
+    await nextFrame();
+    await nextFrame();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reads.length, "one read through ten idle seconds").toBe(1);
+    expect(reads[0]).toContain("payloadSpanId=helm");
+    expect(host.innerText).toContain("Set course");
+    events.push({ spanId, eventIndex: 1, eventType: "tool_output", ts: T0 + 1, payload: "Ithaca" });
+    flushSync(() => state.applyDelta({ ...delta, seq: 2, payloadSpanId: spanId }));
+    await vi.advanceTimersByTimeAsync(0);
+    await nextFrame();
+    expect(host.innerText).toContain("Ithaca");
+    flushSync(() => state.applyDelta({ ...delta, seq: 2, payloadSpanId: spanId }));
+    flushSync(() => state.applyDelta({ ...delta, seq: 3, span: { ...span, spanId: "mast" } }));
+    flushSync(() => state.applyDelta({ ...delta, seq: 4, payloadSpanId: "mast" }));
+    expect(reads.length).toBe(2);
+    flushSync(() => state.applyDelta({ ...delta, seq: 5, span: { ...span, outcome: "success" } }));
+    await nextFrame();
+    await nextFrame();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reads.length).toBe(3);
+    expect(host.querySelectorAll("pre")).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});

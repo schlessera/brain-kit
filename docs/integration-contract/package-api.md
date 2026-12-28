@@ -18,9 +18,12 @@ options keep full history. See the [negotiation and assembly rules](wire.md#opti
 `ClientActivitySubscribe` and its SDK schema accept optional boolean
 `includePayloads`, `includeLifecycleSubPhases` (session) and `rootsOnly`
 (index). See the [wire defaults and overlap rules](wire.md#activity-stream-rev-3-additive).
-The React activity store's `loadSpanPayloads` also reads live spans, shares
-concurrent requests per run and rejects a failed read so the row can offer
-a retry. The run detail HTTP API is unchanged.
+`ServerActivityDelta` and its SDK schema accept an optional `payloadSpanId`
+hint for a slim session. The React activity store's `loadSpanPayloads` reads
+live spans, shares concurrent requests per span and rejects a failed read
+so the row can offer a retry. `BrainApi.activityRun` accepts an optional
+`payloadSpanId` alongside `includePayloads: true` to request one tool's
+payloads. Older hosts may return all authorized payloads.
 
 ## Startup and batch reads
 

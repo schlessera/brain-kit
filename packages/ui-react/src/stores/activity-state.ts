@@ -94,6 +94,7 @@ export function createActivityStore(env: StoreEnvironment) {
     highWater: {},
     deltaSeq: {},
     spanRun: {},
+    payloadSeq: {},
 
     inbox: [],
 
@@ -149,6 +150,7 @@ export function createActivityStore(env: StoreEnvironment) {
           highWater: { ...s.highWater },
           deltaSeq: { ...s.deltaSeq },
           spanRun: { ...s.spanRun },
+          payloadSeq: { ...s.payloadSeq },
         };
         // Staleness guard: a run whose incoming high-water is strictly below
         // what is held (snapshot floor or an applied delta) carries older
@@ -233,9 +235,16 @@ export function createActivityStore(env: StoreEnvironment) {
             highWater: { ...prev.highWater },
             deltaSeq: { ...prev.deltaSeq },
             spanRun: { ...prev.spanRun },
+            payloadSeq: { ...prev.payloadSeq },
           };
           if (pruneTerminalRuns(maps)) set(maps);
         }
+      } else if (msg.payloadSpanId) {
+        const id = msg.payloadSpanId;
+        if (s.spanRun[id] !== msg.runId || msg.seq <= (s.payloadSeq[id] ?? 0)) return;
+        // A hint does not carry the event. Never use it to discard an
+        // outstanding full snapshot or advance the shared stream floor.
+        set({ payloadSeq: { ...s.payloadSeq, [id]: msg.seq } });
       } else if (msg.event) {
         const event = msg.event;
         set((prev) => ({
@@ -255,7 +264,15 @@ export function createActivityStore(env: StoreEnvironment) {
       generation++;
       loadedHistorySessions.clear();
       payloadReads.clear();
-      set({ lifecycles: {}, spans: {}, events: {}, highWater: {}, deltaSeq: {}, spanRun: {} });
+      set({
+        lifecycles: {},
+        spans: {},
+        events: {},
+        highWater: {},
+        deltaSeq: {},
+        spanRun: {},
+        payloadSeq: {},
+      });
     },
   }));
 
@@ -357,26 +374,31 @@ export function createActivityStore(env: StoreEnvironment) {
     }
   }
 
-  // One read per run at a time. A completion or reconnect during a read
+  // One read per span at a time. A completion or reconnect during a read
   // needs a fresh result even if the earlier response included some input.
-  const payloadReads = new Map<string, { at: number; connection: number; done: Promise<void> }>();
+  const payloadReads = new Map<string, { at: string; done: Promise<void> }>();
   async function loadSpanPayloads(spanId: string): Promise<void> {
     const epoch = generation;
     const state = store.getState();
     const runId = state.spanRun[spanId];
     if (disposed || !runId || !state.spans[runId]?.[spanId]) return;
-    const at = Math.max(state.highWater[runId] ?? 0, state.deltaSeq[runId] ?? 0);
     const connection = state.connectionEpoch;
-    const active = payloadReads.get(runId);
+    const at = JSON.stringify([
+      runId,
+      connection,
+      state.payloadSeq[spanId],
+      state.spans[runId][spanId].outcome,
+    ]);
+    const active = payloadReads.get(spanId);
     if (active) {
-      if (active.at === at && active.connection === connection) return active.done;
+      if (active.at === at) return active.done;
       await active.done.catch(() => {});
       if (generation === epoch && store.getState().spanRun[spanId] === runId)
         return loadSpanPayloads(spanId);
       return;
     }
     const done = api
-      .activityRun(runId, { includePayloads: true })
+      .activityRun(runId, { includePayloads: true, payloadSpanId: spanId })
       .then((detail) => {
         if (
           disposed ||
@@ -404,9 +426,9 @@ export function createActivityStore(env: StoreEnvironment) {
         });
       })
       .finally(() => {
-        if (payloadReads.get(runId)?.done === done) payloadReads.delete(runId);
+        if (payloadReads.get(spanId)?.done === done) payloadReads.delete(spanId);
       });
-    payloadReads.set(runId, { at, connection, done });
+    payloadReads.set(spanId, { at, done });
     return done;
   }
   function stopInboxPolling() {

@@ -132,12 +132,27 @@ describe("activity routes", () => {
     expect(slim.events.map((e: any) => e.eventType)).toEqual(["transcript_assistant"]);
     expect(slim.spans.map((s: any) => s.spanId)).toContain("tool-x");
 
+    store.startSpan({
+      spanId: "tool-y",
+      runId: "turn-2",
+      parentSpanId: "turn-2:turn",
+      name: "execute_tool Read",
+      kind: "tool",
+      origin: "session",
+      sessionId: "sess-2",
+    });
+    store.appendEvent("tool-y", "tool_input", "mast");
+    const scoped = await (
+      await request(app, "/activity/runs/turn-2?include=payloads&payloadSpanId=tool-y")
+    ).json();
+    expect(scoped.events.map((e: any) => e.payload)).toEqual(["reading the file", "mast"]);
     // The drill-in opts in explicitly.
     const full = await (await request(app, "/activity/runs/turn-2?include=payloads")).json();
     expect(full.events.map((e: any) => e.eventType)).toEqual([
       "tool_input",
       "tool_output",
       "transcript_assistant",
+      "tool_input",
     ]);
     db.close();
   });

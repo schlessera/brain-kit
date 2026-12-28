@@ -604,7 +604,9 @@ test("live payload backfill deduplicates reads and merges only immutable events 
     });
     pending.resolve(Response.json({ runId, spans: [tool], events: [input], highWaterSeq: 2 }));
     await Promise.all([first, concurrent]);
-    expect(reads).toEqual(["/api/activity/runs/voyage?activityCompute=1&include=payloads"]);
+    expect(reads).toEqual([
+      "/api/activity/runs/voyage?activityCompute=1&include=payloads&payloadSpanId=sail",
+    ]);
     expect(store.getState().spans.voyage?.sail?.outcome).toBe("success");
     expect(payloadEventsFor(store.getState(), spanId)).toEqual([input]);
     await expect(store.loadSpanPayloads(spanId)).rejects.toMatchObject({ status: 503 });

@@ -1259,7 +1259,12 @@ socket. Unsubscribe removes only that scope. A matching live change is
 sent once with the union of requested detail. Session snapshots also take
 that union before advancing shared floors. Index snapshots still carry
 only open roots and lifecycles, with the pending-change floor above.
-For omitted payloads use the authorized run detail with `include=payloads`.
+When only a slim session wants a live tool event, `activity_delta` carries
+`payloadSpanId` in place of `event` at the original sequence. It carries no
+payload. A matching full view still receives just the event. An index with
+`rootsOnly` alone receives neither. The hint does not establish a snapshot
+floor. For omitted payloads use the authorized run detail with
+`include=payloads` and optionally `payloadSpanId` to select one tool.
 Payload events can be merged by span and event index even across a newer
 span update, without applying a stale span or advancing a live floor.
 

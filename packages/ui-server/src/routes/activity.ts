@@ -116,6 +116,7 @@ export function createActivityRoutes(deps: {
     runId: string,
     viewer: ActivityViewer,
     includePayloads: boolean,
+    payloadSpanId?: string,
   ): ActivityRunDetail | undefined {
     // A run this reader does not see never existed for it (#5933). Its
     // rows are its root's principal's, its lifecycle its turn's.
@@ -156,14 +157,13 @@ export function createActivityRoutes(deps: {
       // Tool payload events (up to 16 KB each) dominate a run's byte
       // size, and the history list opens details eagerly — so the REST
       // detail ships WITHOUT them unless the drill-in asks
-      // (?include=payloads). The WS snapshot path is untouched: a live
-      // subscription already committed to the full stream.
-
-      const events = includePayloads
-        ? snapshot.events
-        : snapshot.events.filter(
-            (e) => e.eventType !== "tool_input" && e.eventType !== "tool_output",
-          );
+      // (?include=payloads). A single expanded row needs only its own
+      // input and output, even late in a run with many earlier tools.
+      const events = snapshot.events.filter(
+        (e) =>
+          (e.eventType !== "tool_input" && e.eventType !== "tool_output") ||
+          (includePayloads && (payloadSpanId === undefined || e.spanId === payloadSpanId)),
+      );
       // Through the SAME wire mappers the live stream uses: a raw
       // SpanRow serializes null fields where the wire contract omits
       // them, which broke the client's `outcome === undefined`
@@ -451,6 +451,7 @@ export function createActivityRoutes(deps: {
           runId,
           viewerOf(db, c.get("principal"), hostOwner),
           c.req.query("include") === "payloads",
+          c.req.query("payloadSpanId"),
         );
         return detail ? c.json(detail) : c.json({ error: "Unknown run" }, 404);
       } catch (err) {

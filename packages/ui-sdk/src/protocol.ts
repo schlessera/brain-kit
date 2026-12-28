@@ -5046,7 +5046,7 @@ export interface ServerActivitySnapshot {
   append?: boolean;
 }
 
-/** One committed change. Exactly one of `span`, `event`, `lifecycle` is present. */
+/** One committed change. Exactly one of `span`, `event`, `payloadSpanId`, `lifecycle` is present. */
 export interface ServerActivityDelta {
   lifecycle?: ActivityTurnLifecycle;
   type: "activity_delta";
@@ -5054,6 +5054,8 @@ export interface ServerActivityDelta {
   seq: number;
   span?: ActivitySpan;
   event?: ActivitySpanEvent;
+  /** A slim session omitted this span's tool payload. */
+  payloadSpanId?: string;
 }
 
 // ============================================================
