@@ -115,6 +115,7 @@ try {
       backoff,
       connectionAttempts: () => connectionAttempts,
       sinceHello:()=>Date.now()-helloAt,
+      lastCloseCode: () => root.stores.connection.getState().lastCloseCode,
       handshakeFailures: () => root.stores.connection.getState().handshakeFailures,
       diagnostic: () => {
         const chat = root.stores.chat.getState();
