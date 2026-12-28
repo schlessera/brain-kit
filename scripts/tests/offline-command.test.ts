@@ -181,6 +181,52 @@ test("mixed batches use distinct JUnit paths for both outfile flag forms", async
   }
 });
 
+test("mixed batches keep input-only timings available to every command", async () => {
+  const { invocationFixture } = await import("../../tests/helpers/test-invocation-fixture");
+  const { root, write } = invocationFixture();
+  try {
+    const files = ["tests/ordinary.test.ts", "scripts/tests/workspace-lease.test.ts"];
+    const timings = "schedule.json";
+    const seed = JSON.stringify({ version: 1, files: { [files[0]!]: 20, [files[1]!]: 10 } }) + "\n";
+    write(timings, seed);
+    for (const file of files)
+      write(
+        file,
+        `import {test} from "bun:test";
+         test("--update-timings", async () => {
+           const input = await Bun.file("${timings}").text().catch(() => "");
+           console.log("SCHEDULE ${file}", input === ${JSON.stringify(seed)});
+         });`,
+      );
+    const { testCommandBatches } = (await import(
+      join(root, "scripts/test.ts")
+    )) as typeof import("../test");
+    for (const flags of [
+      ["--timings", timings],
+      // A test pattern is not permission to overwrite the input.
+      ["--timings=" + timings, "-t", "--update-timings"],
+    ]) {
+      const argv = [...flags, "--reporter=junit", "--reporter-outfile=report.xml", ...files];
+      const child = Bun.spawnSync([process.execPath, "run", "test", ...argv], {
+        cwd: root,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(child.exitCode, child.stdout.toString() + child.stderr.toString()).toBe(0);
+      for (const file of files)
+        expect(child.stdout.toString()).toContain("SCHEDULE " + file + " true");
+      expect(readFileSync(join(root, timings), "utf8"), "TIMING_INPUT_UNCHANGED").toBe(seed);
+      expect(readFileSync(join(root, "report.xml"), "utf8")).toContain('tests="2"');
+      const batches = await testCommandBatches(argv, root);
+      expect(batches).toHaveLength(2);
+      for (const batch of batches)
+        expect(batch.argv.slice(0, flags.length), "TIMING_INPUT_FORWARDED").toEqual(flags);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("mixed command reports retain every executed file in the requested aggregate", async () => {
   const { invocationFixture } = await import("../../tests/helpers/test-invocation-fixture");
   const { root: scratch } = invocationFixture();
@@ -196,15 +242,21 @@ test("mixed command reports retain every executed file in the requested aggregat
         join(scratch, file),
         `import {test,expect} from "bun:test";test("receipt ${index}",()=>expect(true).toBe(true));`,
       );
+    const additionalInput = join(scratch, "schedule.json");
+    const seed = JSON.stringify({ version: 1, files: {} }) + "\n";
+    writeFileSync(additionalInput, seed);
     const argv = [
       "--reporter=junit",
       "--reporter-outfile=" + join(scratch, "report.xml"),
       "--timings=" + join(scratch, "timings.json"),
+      "--timings",
+      additionalInput,
       "--update-timings",
       ...files,
     ];
     const batches = await testCommandBatches(argv, scratch);
     for (const batch of batches) {
+      expect(batch.argv, "ONLY_FIRST_TIMING_FILE_IS_OUTPUT").toContain(additionalInput);
       const child = Bun.spawnSync(
         [process.execPath, "test", "--no-env-file", "--timeout", "30000", ...batch.argv],
         { cwd: scratch, stdout: "pipe", stderr: "pipe" },
@@ -212,6 +264,7 @@ test("mixed command reports retain every executed file in the requested aggregat
       expect(child.exitCode, child.stderr.toString()).toBe(0);
     }
     await mergeBatchReports(argv, batches);
+    expect(readFileSync(additionalInput, "utf8")).toBe(seed);
     const xml = readFileSync(join(scratch, "report.xml"), "utf8");
     expect(xml, "MIXED_JUNIT_RETAINS_ORDINARY_CASE").toContain('name="receipt 0"');
     expect(xml, "MIXED_JUNIT_RETAINS_DOCKER_CASE").toContain('name="receipt 1"');
