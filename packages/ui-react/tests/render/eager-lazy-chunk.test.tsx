@@ -40,6 +40,7 @@ import { DraftIndicator } from "../../src/components/chat/draft-indicator.js";
 import { createGoogleUnknownChangesPanel } from "../../src/components/chat/google-unknown-changes.js";
 import { createGoogleUnknownChangesInner } from "../../src/components/chat/google-unknown-changes-inner.js";
 import { TurnJournal } from "../../src/components/chat/turn-journal.js";
+import { DesktopPaletteBody } from "../../src/components/layout/desktop-palette-body.js";
 import { createLazyDesktopPalette } from "../../src/components/layout/desktop-palette-lazy.js";
 import { LazyChunkBoundary } from "../../src/components/layout/lazy-chunk-boundary.js";
 import { PolicyProposalReview } from "../../src/components/settings/policy-proposal-review.js";
@@ -778,6 +779,49 @@ describe("eagerLazyChunk", () => {
     } finally {
       if (previous) Object.defineProperty(window, "matchMedia", previous);
       else delete (window as unknown as Record<string, unknown>).matchMedia;
+      root.dispose();
+    }
+  });
+
+  test("LazyDesktopPalette forgets text typed into a palette that closed before its chunk arrived (#6599)", async () => {
+    const root = createBrainUiRoot({ storage: null });
+    let arrive!: () => void;
+    const TestPalette = createLazyDesktopPalette(
+      () =>
+        new Promise((resolve) => {
+          arrive = () => resolve({ default: DesktopPaletteBody });
+        }),
+    );
+    const field = () => document.querySelector<HTMLInputElement>("dialog input");
+    const setOpen = (open: boolean) => act(() => root.stores.ui.getState().setPaletteOpen(open));
+    try {
+      const view = render(
+        <BrainUiProvider root={root}>
+          <TestPalette />
+        </BrainUiProvider>,
+      );
+      setOpen(true);
+      // React's input polyfill reads a change through the focused field's key events (dom.ts).
+      field()!.focus();
+      fireEvent.input(field()!, { target: { value: "Graph" } });
+      fireEvent.keyUp(field()!);
+      // The attribute is React's copy: the property holds the text even if React missed it.
+      expect(field()!.getAttribute("value"), "the text is kept while the chunk loads").toBe(
+        "Graph",
+      );
+      setOpen(false);
+      await act(async () => {
+        arrive();
+        await Promise.resolve();
+      });
+      expect(field(), "an arriving chunk does not open a closed palette").toBeNull();
+      setOpen(true);
+      expect(document.querySelector("[data-palette]"), "the palette itself").not.toBeNull();
+      expect(field()!.value).toBe("");
+      await act(async () => {
+        view.unmount();
+      });
+    } finally {
       root.dispose();
     }
   });
