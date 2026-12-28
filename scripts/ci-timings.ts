@@ -1,4 +1,12 @@
 /** CI timing collection, explicit local-event publication and the durable archive. Logs are data; no candidate code is executed. */
+import {
+  collectObservations,
+  validCapture,
+  validEscape,
+  type CollisionCapture,
+  type EscapeObservation,
+} from "./ci-observations";
+import { collectMergeEvents } from "./ci-merge-events";
 import { publishEvents } from "./ci-event-publish";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -13,9 +21,15 @@ import {
   type WorkEvent,
   type Scenario,
 } from "./ci-throughput";
-import { mergeLeaseObservations, type ReservationArchive } from "./ci-coordination";
+import {
+  checkReservationArchive,
+  mergeLeaseObservations,
+  type ReservationArchive,
+} from "./ci-coordination";
 import { TimingClient, TimingBudgetStop } from "./ci-timing-api";
 import { seedTimings } from "./ci-timing-seed";
+import { readRecord, recordText } from "./ci-record-schema";
+import type { RefusedRow } from "./ci-archive";
 import { gitEpochSource } from "./ci-epochs";
 import {
   collectCoordinatorRuns,
@@ -118,6 +132,8 @@ export interface TimingSnapshot {
     prs: number[];
     attribution: string;
   };
+  /** A completed failure with a successfully read, explicitly empty inventory. */
+  noJobs?: true;
   jobs: TimingJob[];
   problems: string[];
   selection?: { selections: Record<string, string>; retained: string[] };
@@ -355,8 +371,12 @@ export async function collectAttempt(
     snapshot.problems.push(String(error));
     return snapshot;
   }
-  if (!jobs.length && run.status === "completed" && run.conclusion !== "cancelled")
-    snapshot.problems.push("Completed attempt has no available jobs");
+  if (!jobs.length && run.status === "completed" && run.conclusion !== "cancelled") {
+    // The validated pagination above could finish empty only with total_count 0.
+    if (run.conclusion === "failure" || run.conclusion === "startup_failure")
+      snapshot.noJobs = true;
+    else snapshot.problems.push("Completed attempt has no available jobs");
+  }
   for (const rawJob of jobs) {
     const job = normalizeJob(rawJob);
     if (
@@ -494,7 +514,13 @@ export function deduplicate(snapshots: TimingSnapshot[]): TimingSnapshot[] {
     }
     if (old.run.head !== snapshot.run.head || old.run.path !== snapshot.run.path)
       throw new Error("Conflicting archive identity");
-    const newer = Date.parse(old.collectedAt) <= Date.parse(snapshot.collectedAt) ? snapshot : old;
+    // A seeded run can gain PR attribution without a new collection time.
+    // Match archive compaction's tie-break before carrying receipts forward.
+    const delta =
+      Date.parse(snapshot.collectedAt) - Date.parse(old.collectedAt) ||
+      snapshot.run.prs.length - old.run.prs.length;
+    const newer =
+      delta > 0 || (!delta && JSON.stringify(snapshot) > JSON.stringify(old)) ? snapshot : old;
     const older = newer === snapshot ? old : snapshot;
     const merged = structuredClone(newer);
     if (!merged.run.prs.length && older.run.attribution === "exact merged squash SHA") {
@@ -636,6 +662,7 @@ export function summarize(input: TimingSnapshot[]) {
       runs: new Set(snapshots.map((s) => `${s.repository}/${s.run.id}`)).size,
       prs: prs.length,
       pairedPRs: paired.length,
+      noJobAttempts: snapshots.filter((s) => s.noJobs).length,
       incompleteAttempts: snapshots.filter((s) => s.problems.length || s.run.status !== "completed")
         .length,
       jobs: snapshots.reduce((n, s) => n + s.jobs.length, 0),
@@ -815,22 +842,30 @@ export function markdown(report: ReturnType<typeof summarize>): string {
   ].join("\n");
 }
 
+// Collection scopes and operational observations can also overlap, so every
+// recursive reader must visit the same paths in the same order.
+async function sortedEntries(dir: string) {
+  return (await readdir(dir, { withFileTypes: true })).sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  );
+}
+
 async function readSnapshots(dir: string): Promise<TimingSnapshot[]> {
   const result: TimingSnapshot[] = [];
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
+  for (const entry of await sortedEntries(dir)) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) result.push(...(await readSnapshots(path)));
     else if (/^run-\d+-attempt-\d+\.json$/.test(entry.name))
-      result.push(await Bun.file(path).json());
+      result.push(await readRecord("run", path));
   }
   return result;
 }
 async function readCollections(dir: string): Promise<any[]> {
   const rows: any[] = [];
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
+  for (const entry of await sortedEntries(dir)) {
     if (entry.isDirectory()) rows.push(...(await readCollections(join(dir, entry.name))));
     else if (entry.name === "collection.json")
-      rows.push(await Bun.file(join(dir, entry.name)).json());
+      rows.push(await readRecord("collection", join(dir, entry.name)));
   }
   return rows;
 }
@@ -903,14 +938,18 @@ async function readOperationalData(dir: string): Promise<{
   reservations: ReservationArchive[];
   redMain: RedMainArchive[];
   coordinator: CoordinatorObservation[];
+  captures?: CollisionCapture[];
+  escapes?: EscapeObservation[];
 }> {
+  const captures: CollisionCapture[] = [],
+    escapes: EscapeObservation[] = [];
   const pulls: PullObservation[] = [],
     events: WorkEvent[] = [];
   const acquisitions: LifecycleAcquisition[] = [],
     reservations: ReservationArchive[] = [];
   const redMain: RedMainArchive[] = [],
     coordinator: CoordinatorObservation[] = [];
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
+  for (const entry of await sortedEntries(dir)) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) {
       const children = await readOperationalData(path);
@@ -920,22 +959,51 @@ async function readOperationalData(dir: string): Promise<{
       reservations.push(...children.reservations);
       redMain.push(...children.redMain);
       coordinator.push(...children.coordinator);
-    } else if (/^pull-\d+\.json$/.test(entry.name)) pulls.push(await Bun.file(path).json());
+      captures.push(...(children.captures ?? []));
+      escapes.push(...(children.escapes ?? []));
+    } else if (/^collision-[\w-]+\.json$/.test(entry.name)) {
+      const row = await Bun.file(path).json();
+      if (row.version !== 1 || !validCapture(row))
+        throw new Error("Invalid collision capture or version");
+      captures.push(row);
+    } else if (/^escape-\d+-\d+(?:-\d+)?\.json$/.test(entry.name)) {
+      const row = await Bun.file(path).json();
+      if (row.version !== 1 || !validEscape(row))
+        throw new Error("Invalid escape observation or version");
+      escapes.push(row);
+    } else if (/^pull-\d+\.json$/.test(entry.name)) pulls.push(await readRecord("pull", path));
     else if (/^event-[\w-]+\.json$/.test(entry.name))
       events.push(validateWorkEvent(await Bun.file(path).json()));
-    else if (entry.name === "enrichment.json") acquisitions.push(await Bun.file(path).json());
-    else if (entry.name === "reservations.json") reservations.push(await Bun.file(path).json());
-    else if (entry.name === RED_MAIN_ARCHIVE) redMain.push(await Bun.file(path).json());
-    else if (COORDINATOR_FILE.test(entry.name)) coordinator.push(await Bun.file(path).json());
+    else if (entry.name === "enrichment.json")
+      acquisitions.push(await readRecord("enrichment", path));
+    else if (entry.name === "reservations.json")
+      reservations.push(await readRecord("reservations", path));
+    else if (entry.name === RED_MAIN_ARCHIVE) redMain.push(await readRecord("red-main", path));
+    else if (COORDINATOR_FILE.test(entry.name))
+      coordinator.push(await readRecord("coordinator", path));
   }
-  return { pulls: newestPulls(pulls), events, acquisitions, reservations, redMain, coordinator };
+  return {
+    pulls: newestPulls(pulls),
+    events,
+    acquisitions,
+    reservations,
+    redMain,
+    coordinator,
+    captures,
+    escapes,
+  };
 }
 function newestPulls(pulls: PullObservation[]): PullObservation[] {
   const unique = new Map<string, PullObservation>();
   for (const p of pulls) {
     const key = `${p.repository}/${p.number}`,
       old = unique.get(key);
-    if (!old || p.collectedAt > old.collectedAt) unique.set(key, p);
+    if (
+      !old ||
+      p.collectedAt > old.collectedAt ||
+      (p.collectedAt === old.collectedAt && JSON.stringify(p) > JSON.stringify(old))
+    )
+      unique.set(key, p);
   }
   return [...unique.values()];
 }
@@ -960,7 +1028,7 @@ export async function archiveInputs(
     return d.toISOString().slice(0, 7);
   };
   const range = since && until ? ([shift(since, -1), shift(until, 1)] as const) : null;
-  const { head, rows } = await readArchive(
+  const { head, rows, refused } = await readArchive(
     new GitArchiveStore(root, remote),
     repository,
     range ? (m) => m >= range[0] && m <= range[1] : undefined,
@@ -968,6 +1036,7 @@ export async function archiveInputs(
   if (!head) throw new Error("The archive ref does not exist on that remote");
   return {
     head,
+    refused,
     snapshots: rows.run as TimingSnapshot[],
     collections: rows.collection,
     operational: {
@@ -977,6 +1046,8 @@ export async function archiveInputs(
       reservations: rows.reservations as ReservationArchive[],
       redMain: rows["red-main"] as RedMainArchive[],
       coordinator: rows.coordinator as CoordinatorObservation[],
+      captures: rows.collision as CollisionCapture[],
+      escapes: rows.escape as EscapeObservation[],
     },
   };
 }
@@ -1021,24 +1092,13 @@ export function lifecycleCoverage(input: LifecycleAcquisition[], pulls: PullObse
   };
 }
 
-export function reservationCoverage(input: ReservationArchive[]) {
+/** A refused reservation record may hold any lease, so the history around it is incomplete. */
+export function reservationCoverage(input: ReservationArchive[], refused: RefusedRow[] = []) {
   if (!input.length) return null;
   const archives = [...new Map(input.map((s) => [JSON.stringify(s), s])).values()].sort(
     (a, b) => Date.parse(a.collectedAt) - Date.parse(b.collectedAt),
   );
-  for (const archive of archives)
-    if (
-      archive.version !== 1 ||
-      !stampForWindow(archive.collectedAt) ||
-      archive.sourceRef !== "refs/heads/brain-integration-reservation" ||
-      !Array.isArray(archive.leases) ||
-      (archive.error === undefined
-        ? !SHA.test(archive.sourceHead ?? "")
-        : typeof archive.error !== "string" ||
-          archive.sourceHead !== null ||
-          archive.leases.length !== 0)
-    )
-      throw new Error("Invalid reservation archive");
+  archives.forEach(checkReservationArchive);
   return {
     scopes: archives.map(({ repository, collectedAt, sourceRef, sourceHead, error }) => ({
       repository,
@@ -1047,7 +1107,9 @@ export function reservationCoverage(input: ReservationArchive[]) {
       sourceHead,
       error,
     })),
-    complete: archives.every((a) => a.error === undefined),
+    complete:
+      archives.every((a) => a.error === undefined) &&
+      !refused.some((r) => r.kind === "reservations"),
     observed: archives.some((a) => a.error === undefined),
     leases: mergeLeaseObservations(archives.flatMap((a) => a.leases)),
   };
@@ -1057,6 +1119,8 @@ export interface ReportInputs {
   snapshots: TimingSnapshot[];
   collections: any[];
   operational: Awaited<ReturnType<typeof readOperationalData>>;
+  /** Archived records the reader left out, so the rows above are incomplete. */
+  refused?: RefusedRow[];
 }
 async function writeReport(
   dir: string,
@@ -1090,6 +1154,8 @@ async function writeReport(
         ...operational.reservations,
         ...operational.redMain,
         ...operational.coordinator,
+        ...(operational.captures ?? []),
+        ...(operational.escapes ?? []),
       ].map((s) => s.repository),
     ).size > 1
   )
@@ -1113,7 +1179,7 @@ async function writeReport(
     ? await Bun.file(scenarioPath).json()
     : { failedPRFraction: 0.3, additionalPushes: 2, failedRunCostFraction: 1 };
   const lifecycleAcquisition = lifecycleCoverage(operational.acquisitions, operational.pulls);
-  const reservationAcquisition = reservationCoverage(operational.reservations);
+  const reservationAcquisition = reservationCoverage(operational.reservations, inputs?.refused);
   const redMain = summarizeRedMain({
     archives: operational.redMain,
     coordinator: operational.coordinator,
@@ -1145,6 +1211,11 @@ async function writeReport(
         : null,
     collectionCoverage: {
       missingAttempts: [...missing],
+      refusedRecords: (inputs?.refused ?? []).map(({ kind, at, reason }) => ({
+        kind,
+        at,
+        reason,
+      })),
       scopes: collections.map((c) => ({
         repository: c.repository,
         since: c.since,
@@ -1176,7 +1247,7 @@ async function writeReport(
         : "\nPR lifecycle throughput is unknown until enrichment and an analysis window are available.\n") +
       `\nPartial collection scopes: ${collections.filter((c) => c.status !== "completed").length}; budget stops: ${collections.filter((c) => c.requestBudget?.stopped).length}; seed gaps: ${collections.filter((c) => c.seed?.error).length}.\n` +
       `Reservation acquisition gaps: ${reservationAcquisition?.scopes.filter((s) => s.error !== undefined).length ?? "unknown"}.\n` +
-      `\nMissing discovered attempts: ${missing.size}. See summary.json for collection windows and acquisition errors.\n` +
+      `\nMissing discovered attempts: ${missing.size}. Archived records left out: ${inputs?.refused?.length ?? 0}. See summary.json for collection windows and acquisition errors.\n` +
       redMainMarkdown(redMain),
   );
   return report;
@@ -1238,7 +1309,7 @@ async function enrich(
           )
             continue;
           const p = await collectPullObservation(api, repository, pr);
-          await Bun.write(path, JSON.stringify(p, null, 2) + "\n");
+          await Bun.write(path, recordText("pull", p));
           errors.push(...p.problems.map((problem) => ({ pr, problem })));
           if (!evidence) continue;
           const pre = snapshots
@@ -1266,7 +1337,7 @@ async function enrich(
             }
             await Bun.write(
               join(dir, `run-${latest.run.id}-attempt-${latest.run.attempt}.json`),
-              JSON.stringify(latest, null, 2) + "\n",
+              recordText("run", latest),
             );
           }
         } catch (e) {
@@ -1277,11 +1348,13 @@ async function enrich(
   );
   await Bun.write(
     join(dir, "enrichment.json"),
-    JSON.stringify(
-      { version: 1, repository, collectedAt: new Date().toISOString(), expectedPRs: ids, errors },
-      null,
-      2,
-    ),
+    recordText("enrichment", {
+      version: 1,
+      repository,
+      collectedAt: new Date().toISOString(),
+      expectedPRs: ids,
+      errors,
+    }),
   );
   return errors;
 }
@@ -1293,9 +1366,14 @@ if (import.meta.main) {
       mode = args.shift();
     const options = new Map<string, string>();
     let resources = false,
+      observations = false,
       redMain = false;
     while (args.length) {
       const flag = args.shift()!;
+      if (flag === "--observations") {
+        observations = true;
+        continue;
+      }
       if (flag === "--resources") {
         resources = true;
         continue;
@@ -1331,6 +1409,8 @@ if (import.meta.main) {
         throw new Error("Invalid timing option");
       options.set(flag, args.shift()!);
     }
+    if (observations && mode !== "collect")
+      throw new Error("--observations applies to collect only");
     if (
       mode === "publish" &&
       (resources ||
@@ -1370,6 +1450,7 @@ if (import.meta.main) {
       if (!options.has("--since")) throw new Error("Red-main history requires --since");
       try {
         redHistory = collectRedMainHistory(repository, options.get("--since")!);
+        recordText("red-main", redHistory);
       } catch (error) {
         redHistory = {
           version: 1,
@@ -1383,7 +1464,7 @@ if (import.meta.main) {
           error: String(error),
         };
       }
-      await Bun.write(join(dir, RED_MAIN_ARCHIVE), JSON.stringify(redHistory, null, 2) + "\n");
+      await Bun.write(join(dir, RED_MAIN_ARCHIVE), recordText("red-main", redHistory));
     }
     if (options.has("--scenario"))
       await Bun.write(
@@ -1435,7 +1516,7 @@ if (import.meta.main) {
         throw new Error("Event repository differs from --repo");
       const event = validateWorkEvent({
         ...input,
-        version: 1,
+        version: input.version ?? 1,
         repository,
         id: input.id ?? crypto.randomUUID(),
         at: input.at ?? new Date().toISOString(),
@@ -1490,13 +1571,22 @@ if (import.meta.main) {
         requestedRun: options.get("--run") ?? null,
         expected: [] as { run: number; attempts: number }[],
         resourcesRequested: resources,
+        // Absent unless requested, so an empty list means every observation was read.
+        ...(observations ? { observationProblems: [] as string[] } : {}),
         errors,
         requestBudget: api.budget,
         seed: null as Awaited<ReturnType<typeof seedTimings>> | null,
       };
-      await Bun.write(join(dir, "collection.json"), JSON.stringify(collection, null, 2) + "\n");
+      await Bun.write(join(dir, "collection.json"), recordText("collection", collection));
       const collectionArchive = join(dir, "collections", collection.id, "collection.json");
-      await Bun.write(collectionArchive, JSON.stringify(collection, null, 2) + "\n");
+      await Bun.write(collectionArchive, recordText("collection", collection));
+      if (observations)
+        collection.observationProblems = await collectObservations(
+          api,
+          repository,
+          dir,
+          collection.id,
+        );
       if (options.has("--seed")) {
         if (!since) throw new Error("Seeding requires --since");
         collection.seed = await seedTimings(
@@ -1507,6 +1597,17 @@ if (import.meta.main) {
           cutoff,
           dir,
         );
+      }
+      // Seeding has a fixed bound. Reserve the next slice for merge demand
+      // before paged discovery or lifecycle enrichment can exhaust the budget.
+      if (observations && since) {
+        try {
+          collection.observationProblems!.push(
+            ...(await collectMergeEvents(api, repository, dir, since, cutoff)),
+          );
+        } catch {
+          collection.observationProblems!.push("merge workflow inventory unavailable");
+        }
       }
       if (options.has("--run")) {
         try {
@@ -1547,7 +1648,7 @@ if (import.meta.main) {
               if (previous && !previous.run.branch) {
                 previous.run.branch = raw.head_branch;
                 previous.run.headRepository = raw.head_repository?.full_name;
-                await Bun.write(path, JSON.stringify(previous, null, 2) + "\n");
+                await Bun.write(path, recordText("run", previous));
               }
               if (
                 previous?.repository === repository &&
@@ -1567,8 +1668,7 @@ if (import.meta.main) {
                 const fresh = await collectAttempt(api, repository, raw, attempt, resources);
                 await Bun.write(
                   path,
-                  JSON.stringify(previous ? deduplicate([previous, fresh])[0] : fresh, null, 2) +
-                    "\n",
+                  recordText("run", previous ? deduplicate([previous, fresh])[0] : fresh),
                 );
               } catch (error) {
                 errors.push({ run: raw.id, attempt, error: String(error) });
@@ -1592,7 +1692,7 @@ if (import.meta.main) {
               attributePR(s, pulls);
               await Bun.write(
                 join(dir, `run-${s.run.id}-attempt-${s.run.attempt}.json`),
-                JSON.stringify(s, null, 2) + "\n",
+                recordText("run", s),
               );
             }
         } catch (error) {
@@ -1639,7 +1739,7 @@ if (import.meta.main) {
           : "unresolved exact squash lookup";
         await Bun.write(
           join(dir, `run-${s.run.id}-attempt-${s.run.attempt}.json`),
-          JSON.stringify(s, null, 2) + "\n",
+          recordText("run", s),
         );
       }
       // Coordinator logs only for the hours main was red; a gap stays a red-main coverage gap, never zero cancellations.
@@ -1654,12 +1754,12 @@ if (import.meta.main) {
           for (const row of await collectCoordinatorRuns(api, repository, intervals, known))
             await Bun.write(
               join(dir, `coordinator-${row.run}-attempt-${row.attempt}.json`),
-              JSON.stringify(row, null, 2) + "\n",
+              recordText("coordinator", row),
             );
         } catch (error) {
           redHistory.coordinatorScope = { intervals, status: "partial", error: String(error) };
         }
-        await Bun.write(join(dir, RED_MAIN_ARCHIVE), JSON.stringify(redHistory, null, 2) + "\n");
+        await Bun.write(join(dir, RED_MAIN_ARCHIVE), recordText("red-main", redHistory));
       }
       const enrichmentErrors = await enrich(dir, api, repository, false, pulls);
       if (api.budget.stopped)
@@ -1668,27 +1768,41 @@ if (import.meta.main) {
           attempt: 0,
           error: String(new TimingBudgetStop(api.budget.stopped)),
         });
-      const incomplete = (await readSnapshots(dir)).some(
-        (s) => s.problems.length || s.run.status !== "completed",
-      );
+      const collected = await readSnapshots(dir);
+      const incomplete = collected.some((s) => s.problems.length || s.run.status !== "completed");
       collection.status =
         errors.length || enrichmentErrors.length || incomplete ? "partial" : "completed";
-      await Bun.write(join(dir, "collection.json"), JSON.stringify(collection, null, 2) + "\n");
-      await Bun.write(collectionArchive, JSON.stringify(collection, null, 2) + "\n");
+      await Bun.write(join(dir, "collection.json"), recordText("collection", collection));
+      await Bun.write(collectionArchive, recordText("collection", collection));
       const report = await writeReport(dir, history);
       console.log(
         JSON.stringify({ directory: dir, coverage: report.coverage, errors: errors.length }),
       );
-      if (
-        errors.some((e) => !budgetProblem(e.error)) ||
-        enrichmentErrors.some((e) => !budgetProblem(e.problem)) ||
-        (await readSnapshots(dir)).some((s) => s.problems.some((p) => !budgetProblem(p))) ||
-        (!api.budget.stopped && report.collectionCoverage.missingAttempts.length)
-      )
+      const reasons = [
+        ...errors
+          .filter((e) => !budgetProblem(e.error))
+          .map((e) => `collection run ${e.run} attempt ${e.attempt} — ${e.error}`),
+        ...enrichmentErrors
+          .filter((e) => !budgetProblem(e.problem))
+          .map((e) => `enrichment PR ${e.pr} — ${e.problem}`),
+      ];
+      const problems = collected.flatMap((s) =>
+        s.problems
+          .filter((p) => !budgetProblem(p))
+          .map((p) => `snapshot run ${s.run.id} attempt ${s.run.attempt} — ${p}`),
+      );
+      reasons.push(...problems.slice(0, 20));
+      if (problems.length > 20)
+        reasons.push(`${problems.length - 20} more snapshot problems in the artifact`);
+      if (!api.budget.stopped && report.collectionCoverage.missingAttempts.length)
+        reasons.push(`Missing attempts — ${report.collectionCoverage.missingAttempts.join(", ")}`);
+      if (reasons.length) {
+        for (const reason of reasons) console.error(reason);
         process.exitCode = 1;
+      }
     } else
       throw new Error(
-        "usage: bun scripts/ci-timings.ts collect|enrich|report|record|publish|archive [--since ISO --until ISO] [--run ID] [--resources] [--seed DEFAULT_BRANCH] [--request-budget N --reserve N] [--red-main] [--event JSON] [--scenario JSON] [--history REF] [--from-archive REMOTE] [--dir DIR] [--branch DEFAULT_BRANCH] [--repo owner/repo] [--out DIR]",
+        "usage: bun scripts/ci-timings.ts collect|enrich|report|record|publish|archive [--since ISO --until ISO] [--run ID] [--resources] [--seed DEFAULT_BRANCH] [--request-budget N --reserve N] [--red-main] [--observations] [--event JSON] [--scenario JSON] [--history REF] [--from-archive REMOTE] [--dir DIR] [--branch DEFAULT_BRANCH] [--repo owner/repo] [--out DIR]",
       );
   } catch (error) {
     console.error(error);
