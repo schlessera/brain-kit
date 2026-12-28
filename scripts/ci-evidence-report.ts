@@ -477,6 +477,12 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
     });
 
   const captures = (op.captures ?? []).filter((c) => inWindow(c.at));
+  const pairs = captures.flatMap((capture) => capture.pairs);
+  const byKind = { textual: 0, path: 0, closure: 0, unknown: 0 };
+  for (const pair of pairs) byKind[pair.kind]++;
+  const partial = captures.filter(
+    (c) => c.problem || c.pairs.some((p) => p.kind === "unknown"),
+  ).length;
   for (const c of captures)
     if (c.problem)
       failed.push({
@@ -515,8 +521,15 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
           },
         ]
       : []),
-    ...(!captures.length
-      ? [{ field: "collisions", reason: "no collision capture in the window" }]
+    ...(!captures.length || partial
+      ? [
+          {
+            field: "collisions",
+            reason: !captures.length
+              ? "no collision capture in the window"
+              : `${partial} partial or failed captures, ${byKind.unknown} unknown comparisons`,
+          },
+        ]
       : []),
     ...(!throughput.mergeDemand ||
     throughput.mergeDemand.some((m) => !m.requestedAt || !m.admittedAt || m.outcome === "unknown")
@@ -644,8 +657,9 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
     collisions: captures.length
       ? {
           captures: captures.length,
-          partial: captures.filter((c) => c.problem).length,
-          pairs: captures.flatMap((c) => c.pairs).length,
+          partial,
+          pairs: pairs.length,
+          byKind,
         }
       : null,
     mergeDemand: throughput.mergeDemand,
@@ -831,7 +845,7 @@ export function evidenceMarkdown(r: EvidenceReport): string {
     "## Collision observations",
     "",
     r.collisions
-      ? `${r.collisions.captures} captures, ${r.collisions.partial} partial or failed, ${r.collisions.pairs} pair observations including repeats and unknowns.`
+      ? `${r.collisions.captures} captures, ${r.collisions.partial} partial or failed, ${r.collisions.pairs} pair observations including repeats. ${r.collisions.byKind.textual} textual, ${r.collisions.byKind.path} path, ${r.collisions.byKind.closure} closure, ${r.collisions.byKind.unknown} unknown.`
       : "Unknown. No captures in this window.",
     "",
     "## Merge demand",

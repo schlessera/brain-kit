@@ -176,9 +176,15 @@ The hourly `collect --observations` option uses the same request budget as
 run collection. One open-PR page bounds comparison to 20 heads. The collector
 fetches missing Git objects without checking out candidate code. It retains
 the graph commit, head and base SHAs and collision kinds, discarding paths
-and diagnostics. The clean checkout can detect textual conflicts without
-TypeScript. An unavailable import graph leaves closure comparisons unknown.
-Each collection ID identifies one snapshot, including failed acquisitions.
+and diagnostics. With no pair there is no graph work. With workspace
+dependencies the command uses the CI selection graph. On the clean hourly
+checkout, Bun scans relative imports from runnable tests and the collector
+shares CI's manifest dependency and reverse-owner walks. This limited graph
+can establish overlap. A comparison without a positive witness remains
+unknown because it may depend on indirect or package imports. It cannot
+change proof selection. The report counts textual, path, closure and unknown
+pairs separately, including repeats across capture IDs. Each collection ID
+identifies one snapshot, including failed acquisitions.
 
 Two more reads on the project repository load the
 [49-attempt audit](https://github.com/schlessera/brain-kit/issues/2934#issuecomment-6574310830)
@@ -186,7 +192,9 @@ and the [25-attempt extension](https://github.com/schlessera/brain-kit/issues/29
 Both review first automatic main attempts. Each normalized row records the
 publication time and source comment. Acquisition problems are recorded on
 the collection manifest. Publication dates do not date the underlying runs.
-The report joins by run and attempt, keeping unavailable evidence unknown.
+The reader includes all escape partitions even when the audit was published
+months after the report window. The report joins by exact run and attempt,
+keeping unavailable or conflicting evidence unknown.
 These records never supply failure classifications for the Phase B gate.
 
 ## Merge queue observations

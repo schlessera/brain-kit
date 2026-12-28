@@ -14,6 +14,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import ts from "typescript";
 import type { CheckPlan, Workspace } from "./ci-plan";
 import { git } from "./lib/git";
+import { unitImportOwners } from "./lib/unit-import-owners";
+export { unitImportOwners };
 import { parseSource, resolveRuntime, resolveTypeOnly } from "./lib/plan-sources";
 import { hasAsciiStringEscape, hasAsciiUnicodeEscape, leadingImportsEnd } from "./lib/source";
 import { discoverTests, TEST_ROOTS, TOOLING_ROOT } from "./test-shards";
@@ -2294,31 +2296,6 @@ export function discoverUnitImports(
     if (!visited.has(owner)) declarationErrors.push(`Unused declaration owner: ${owner}`);
   }
   return { tests, reverse, directoryReverse, unresolved, declarationErrors };
-}
-
-/** Cycles are finite; helpers need not themselves be runnable test files. */
-export function unitImportOwners(graph: UnitImportGraph, inputs: readonly string[]): string[] {
-  const seen = new Set(inputs),
-    pending = [...inputs];
-  for (const input of inputs) {
-    for (const [dir, owners] of graph.directoryReverse ?? []) {
-      if (dir === "." || input === dir || input.startsWith(dir + "/")) {
-        for (const owner of owners)
-          if (!seen.has(owner)) {
-            seen.add(owner);
-            pending.push(owner);
-          }
-      }
-    }
-  }
-  for (let i = 0; i < pending.length; i++)
-    for (const owner of graph.reverse.get(pending[i]!) ?? []) {
-      if (!seen.has(owner)) {
-        seen.add(owner);
-        pending.push(owner);
-      }
-    }
-  return graph.tests.filter((file) => seen.has(file));
 }
 
 const fallbackTestsCache = new WeakMap<

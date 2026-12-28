@@ -744,3 +744,81 @@ test("escape evidence is an explicit audit of the exact attempt, never a mechani
     expect.objectContaining({ reason: "inventory" }),
   );
 });
+
+test("a later published escape audit follows the failed attempt across distant archive months", async () => {
+  const { clone } = await archived(world());
+  const audit = {
+    version: 1,
+    repository,
+    at: "2026-09-28T10:00:00Z",
+    run: 452,
+    attempt: 1,
+    escape: "bypassed-confirmation",
+    unknown: null,
+    evidence: `https://github.com/${repository}/issues/2934#issuecomment-42`,
+  } as const;
+  const publish = await publishBatch(new GitArchiveStore(clone), repository, {
+    records: [
+      { kind: "escape", row: audit },
+      { kind: "escape", row: { ...audit, attempt: 2, escape: "inherited-red" } },
+      { kind: "run", row: run(901, "push", sha(101), 52, audit.at, "success") },
+    ],
+    sources: [],
+    refused: [],
+  });
+  expect(publish.refused).toEqual([]);
+  const data = await archiveInputs("origin", repository, archiveSince(UNTIL), UNTIL, clone);
+  expect(data.snapshots.some((s) => s.run.id === 901)).toBe(false);
+  const r = evidenceReport(data, { cadence: "weekly", until: UNTIL, now: audit.at });
+  expect(r.escapeClasses).toEqual([audit]);
+  expect(evidenceMarkdown(r)).toContain(`[bypassed-confirmation](${audit.evidence})`);
+});
+
+test("weekly reports split repeated collision kinds from unknown comparisons and missing inventories", () => {
+  const data = inputs(world());
+  const capture = {
+    version: 1 as const,
+    repository,
+    at: "2026-07-12T10:00:00Z",
+    id: "hour1",
+    graph: sha(10),
+    heads: [41, 42, 43].map((number) => ({ number, head: sha(number), base: sha(10) })),
+    pairs: [{ left: 41, right: 42, kind: "unknown" as const }],
+    problem: "comparison" as const,
+  };
+  const weekly = () => evidenceReport(data, { cadence: "weekly", until: UNTIL, now: NOW });
+  data.operational.captures = [capture];
+  const unknown = weekly();
+  expect(unknown.collisions).toMatchObject({
+    captures: 1,
+    partial: 1,
+    pairs: 1,
+    byKind: { textual: 0, path: 0, closure: 0, unknown: 1 },
+  });
+  expect(unknown.coverage.unknowns.some((u) => u.field === "collisions")).toBe(true);
+  expect(evidenceMarkdown(unknown)).toContain("0 textual, 0 path, 0 closure, 1 unknown");
+  data.operational.captures.push(
+    ...["hour2", "hour3"].map((id) => ({
+      ...capture,
+      id,
+      problem: null,
+      pairs: [
+        { left: 41, right: 42, kind: "closure" as const },
+        { left: 41, right: 43, kind: "textual" as const },
+        { left: 42, right: 43, kind: "path" as const },
+      ],
+    })),
+  );
+  const mixed = weekly();
+  expect(mixed.collisions).toMatchObject({
+    captures: 3,
+    partial: 1,
+    pairs: 7,
+    byKind: { textual: 2, path: 2, closure: 2, unknown: 1 },
+  });
+  expect(evidenceMarkdown(mixed)).toContain("2 textual, 2 path, 2 closure, 1 unknown");
+  data.operational.captures = [{ ...capture, heads: [], pairs: [], problem: "inventory" }];
+  expect(weekly().coverage.unknowns.some((u) => u.field === "collisions")).toBe(true);
+  data.operational.captures = [{ ...capture, heads: [], pairs: [], problem: null }];
+  expect(weekly().coverage.unknowns.some((u) => u.field === "collisions")).toBe(false);
+});

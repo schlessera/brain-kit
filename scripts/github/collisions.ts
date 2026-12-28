@@ -12,6 +12,8 @@
  *
  *   bun scripts/github/collisions.ts [--json] [--pr <n> | --paths <glob...>] [--no-fetch] [--repo owner/name]
  */
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import type { CheckPlan, Workspace } from "../ci-plan";
 import type { UnitImportGraph } from "../unit-test-consumers";
@@ -47,7 +49,7 @@ interface Collision {
 
 interface CollisionReport {
   /** Commit of the checkout whose import graph was compared. */
-  graph: { commit: string; status: "built" | "unknown"; reason?: string };
+  graph: { commit: string; status: "built" | "limited" | "unknown"; reason?: string };
   mode: "all" | "pr" | "paths";
   query?: { pr?: number; paths?: string[] };
   prs: Array<PrRef & { draft: boolean; changed?: number; reason?: string }>;
@@ -63,6 +65,8 @@ interface CollisionOptions {
   /** Fetch missing PR objects without writing refs or FETCH_HEAD. */
   fetch?: boolean;
   remote?: string;
+  /** Only the read-only collector can use positive evidence from a clean checkout. */
+  measurement?: boolean;
   /** Injectable for tests; defaults to the CI selection graph builder. */
   buildGraph?: (root: string) => UnitImportGraph;
 }
@@ -73,6 +77,7 @@ interface Closure {
   affected: Set<string>;
   categories: Set<string>;
   global: boolean;
+  limited?: boolean;
 }
 
 /** GIT_OPTIONAL_LOCKS=0 keeps even status-style refreshes from rewriting the index. */
@@ -128,7 +133,8 @@ function compareClosures(
   const shared = [...a.affected].filter((dir) => b.affected.has(dir)).sort();
   const categories = [...a.categories].filter((name) => b.categories.has(name)).sort();
   return {
-    status: paths.length || shared.length ? "overlap" : "disjoint",
+    status:
+      paths.length || shared.length ? "overlap" : a.limited || b.limited ? "unknown" : "disjoint",
     paths,
     workspaces: shared,
     categories,
@@ -179,16 +185,24 @@ export async function collisions(options: CollisionOptions): Promise<CollisionRe
     allow: [0],
   }).stdout.trim();
 
+  let limited: ((files: string[]) => Closure) | undefined;
   let graph: UnitImportGraph | undefined,
     graphReason: string | undefined,
     packages: Workspace[] = [];
   try {
-    // A clean measurement checkout can still trial-merge heads without the
-    // TypeScript graph builder. Missing closures must stay unknown.
-    const { workspaces } = await import("../ci-plan");
-    const { discoverUnitImports } = await import("../unit-test-consumers");
-    packages = workspaces(root);
-    graph = (options.buildGraph ?? discoverUnitImports)(root);
+    if (
+      options.measurement &&
+      !options.buildGraph &&
+      !existsSync(join(import.meta.dir, "../../node_modules/typescript"))
+    ) {
+      const { collisionInputs } = await import("./collision-inputs");
+      limited = collisionInputs(root);
+    } else {
+      const { workspaces } = await import("../ci-plan");
+      const { discoverUnitImports } = await import("../unit-test-consumers");
+      packages = workspaces(root);
+      graph = (options.buildGraph ?? discoverUnitImports)(root);
+    }
   } catch (error) {
     graphReason = `Selection graph unavailable: ${error instanceof Error ? error.message : String(error)}`;
   }
@@ -208,10 +222,10 @@ export async function collisions(options: CollisionOptions): Promise<CollisionRe
     }
   }
   const closure = (key: number, files: string[] | undefined) => {
-    if (!graph || !files) return undefined;
+    if (!files || (!graph && !limited)) return undefined;
     if (!closures.has(key)) {
       try {
-        closures.set(key, closureOf(files, root, packages, graph));
+        closures.set(key, limited ? limited(files) : closureOf(files, root, packages, graph!));
       } catch (error) {
         reasons.set(
           key,
@@ -354,7 +368,7 @@ export async function collisions(options: CollisionOptions): Promise<CollisionRe
   return {
     graph: {
       commit,
-      status: graph ? "built" : "unknown",
+      status: graph ? "built" : limited ? "limited" : "unknown",
       ...(graphReason ? { reason: graphReason } : {}),
     },
     mode: options.paths ? "paths" : options.pr !== undefined ? "pr" : "all",

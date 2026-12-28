@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { collisions, type OpenPr } from "./github/collisions";
 import type { TimingAPI } from "./ci-timings";
 import { DEFAULT_REPO } from "./lib/gh";
+import { git } from "./lib/git";
 
 const positive = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) > 0;
 const sha = (s: unknown): s is string => typeof s === "string" && /^[0-9a-f]{40}$/.test(s);
@@ -13,6 +14,7 @@ export interface CollisionCapture {
   id: string;
   at: string;
   graph: string | null;
+  comparison?: "built" | "limited" | "unknown" | "unneeded";
   heads: { number: number; head: string; base: string }[];
   pairs: { left: number; right: number; kind: "textual" | "path" | "closure" | "unknown" }[];
   problem: "inventory" | "truncated" | "graph" | "comparison" | null;
@@ -45,7 +47,14 @@ export async function captureCollisions(
     });
     capture.heads = prs.map(({ number, head, base }) => ({ number, head, base }));
     capture.problem = "comparison";
-    const result = await collisions({ root, fetch: true, listPrs: () => prs });
+    if (prs.length < 2) {
+      capture.graph = git(root, ["rev-parse", "HEAD"], { trim: true });
+      capture.comparison = "unneeded";
+      capture.problem = null;
+      return capture;
+    }
+    const result = await collisions({ root, fetch: true, measurement: true, listPrs: () => prs });
+    capture.comparison = result.graph.status;
     capture.graph = result.graph.commit;
     capture.pairs = result.collisions.map((c) => ({
       left: c.prs[0]!.number,
@@ -146,6 +155,8 @@ export function validEscape(r: EscapeObservation) {
 export function validCapture(c: CollisionCapture) {
   return (
     /^[\w-]{1,100}$/.test(c.id) &&
+    (c.comparison === undefined ||
+      ["built", "limited", "unknown", "unneeded"].includes(c.comparison)) &&
     (sha(c.graph) || (c.graph === null && c.problem !== null)) &&
     [null, "inventory", "truncated", "graph", "comparison"].includes(c.problem) &&
     Array.isArray(c.heads) &&

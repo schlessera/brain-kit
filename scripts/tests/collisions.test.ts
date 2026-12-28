@@ -1,6 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -56,6 +64,12 @@ function fixture() {
     "packages/ithaca/tests/ship.test.ts",
     'import { test } from "bun:test";\nimport { oars } from "../src/oars";\nimport { sails } from "../src/sails";\ntest("ship", () => { void oars; void sails; });\n',
   );
+  write("packages/sparta/package.json", JSON.stringify({ name: "@schlessera/brain-sparta" }));
+  write("packages/sparta/src/wood.ts", "export const wood=1;\n");
+  write(
+    "tests/bridge.test.ts",
+    'import { oars } from "../packages/ithaca/src/oars"; import { wood } from "../packages/sparta/src/wood"; console.log(oars, wood);\n',
+  );
   write("docs/voyage.md", "# Voyage\n");
   run(seed, "add", "-A");
   run(seed, "commit", "-qm", "main");
@@ -77,6 +91,7 @@ function fixture() {
     rowers: branch(101, { "packages/ithaca/src/oars.ts": "export const oars = 24;\n" }),
     suitors: branch(102, { "packages/ithaca/src/oars.ts": "export const oars = 108;\n" }),
     chart: branch(103, { "docs/sea-chart.md": "# Sea chart\n" }),
+    wood: branch(106, { "packages/sparta/src/wood.ts": "export const wood=2;\n" }),
     sails: branch(104, { "packages/ithaca/src/sails.ts": "export const sails = 2;\n" }),
   };
   run(dir, "init", "-q", "--bare", "-b", "main", origin);
@@ -305,4 +320,54 @@ test("hourly collision evidence keeps graph and head identities, including repea
   expect(c.pairs).toContainEqual({ left: 101, right: 102, kind: "textual" });
   expect(c.pairs).toContainEqual({ left: 101, right: 104, kind: "closure" });
   expect(JSON.stringify(c)).not.toContain("oars.ts");
+});
+
+test("clean no-install collection measures closures and leaves unwitnessed comparisons unknown", async () => {
+  const { root, prs } = fixture();
+  const dir = join(dirname(root), "clean");
+  cpSync(join(import.meta.dir, ".."), join(dir, "scripts"), {
+    recursive: true,
+    filter: (path) => !path.endsWith("/tests") && !path.includes("node_modules"),
+  });
+  const capture = (open: OpenPr[]) => {
+    const child = Bun.spawnSync(
+      [
+        process.execPath,
+        "--no-install",
+        "-e",
+        `
+      import {captureCollisions} from "./scripts/ci-observations.ts";
+      const {open,root}=await Bun.stdin.json();
+      const api={json: async()=>open.map(p=>({number:p.number,base:{sha:p.base},head:{sha:p.head}}))};
+      console.log(JSON.stringify(await captureCollisions(api, "odysseus/chronicle", root, "hour", "2026-07-12T10:00:00Z")));
+    `,
+      ],
+      {
+        cwd: dir,
+        stdin: Buffer.from(JSON.stringify({ root, open })),
+        env: { ...process.env, NODE_PATH: "" },
+      },
+    );
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    return JSON.parse(child.stdout.toString());
+  };
+  const before = state(root);
+  expect(capture([])).toMatchObject({ problem: null, pairs: [] });
+  expect(capture([prs.rowers])).toMatchObject({ problem: null, pairs: [] });
+  const observed = capture([prs.rowers, prs.suitors, prs.sails]);
+  expect(observed.problem).toBeNull();
+  expect(observed.pairs).toEqual([
+    { left: 101, right: 102, kind: "textual" },
+    { left: 101, right: 104, kind: "closure" },
+    { left: 102, right: 104, kind: "closure" },
+  ]);
+  expect(capture([prs.rowers, prs.wood])).toMatchObject({
+    problem: null,
+    comparison: "limited",
+    pairs: [{ left: 101, right: 106, kind: "closure" }],
+  });
+  const partial = capture([prs.rowers, prs.chart]);
+  expect(partial.problem).toBe("comparison");
+  expect(partial.pairs).toEqual([{ left: 101, right: 103, kind: "unknown" }]);
+  expect(state(root)).toEqual(before);
 });

@@ -807,7 +807,9 @@ export async function readArchive(
     }
     const month = path.slice(0, 7);
     if (!MONTH.test(month)) throw new Error(`Unknown archive file ${path}`);
-    if (months && !months(month)) continue;
+    // Audit time is publication time. A later ledger can classify an attempt
+    // from any earlier cohort. Only load these small ledgers outside the window.
+    if (months && !months(month) && path !== `${month}/escape.json`) continue;
     const parsed = parseMonthFile(path, await store.blob(blob), repository);
     rows[parsed.kind].push(...parsed.rows);
   }
