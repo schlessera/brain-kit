@@ -26,7 +26,8 @@ import {
   planBrowserPartitions,
   type SpecPair,
 } from "./browser-determinism-plan";
-import { git, gitResult, changedFiles, PLAN_GIT } from "./lib/git";
+import { git, gitResult } from "./lib/git";
+import { changedFiles, PLAN_GIT } from "./ci-changed-files";
 import { TOOLING_ROOT } from "./test-shards";
 
 import {

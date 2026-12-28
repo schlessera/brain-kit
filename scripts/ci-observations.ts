@@ -183,6 +183,7 @@ export async function collectObservations(
   const capture = await captureCollisions(api, repository, root, id, new Date().toISOString());
   await Bun.write(join(dir, `collision-${id}.json`), JSON.stringify(capture));
   const problems: string[] = [];
+  const audited = new Map<number, EscapeObservation>();
   // The comment IDs belong only to the project repository, never a fork.
   if (repository === DEFAULT_REPO)
     for (const { comment, count } of audits) {
@@ -206,8 +207,18 @@ export async function collectObservations(
         problems.push(`escape audit ${comment} unavailable or incomplete`);
         continue;
       }
-      for (const row of rows)
-        await Bun.write(join(dir, `escape-${row.run}-${row.attempt}.json`), JSON.stringify(row));
+      for (const row of rows) {
+        // Both ledgers cover first attempts. Keep each source even if the
+        // classifications disagree so subsequent reports can see the conflict.
+        const prior = audited.get(row.run);
+        if (prior && prior.escape !== row.escape)
+          problems.push(`conflicting escape audits for run ${row.run} attempt ${row.attempt}`);
+        audited.set(row.run, row);
+        await Bun.write(
+          join(dir, `escape-${row.run}-${row.attempt}-${comment}.json`),
+          JSON.stringify(row),
+        );
+      }
     }
   return problems;
 }

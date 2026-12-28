@@ -816,7 +816,17 @@ test("overlapping evidence archives keep each capture but count an audited escap
     evidence: `https://github.com/${repository}/issues/2934#issuecomment-42`,
     unknown: null,
   };
-  const files = { "collision-hour1.json": capture, "escape-2-1.json": audit };
+  const revision = {
+    ...audit,
+    evidence: `https://github.com/${repository}/issues/2934#issuecomment-43`,
+    escape: "harness-change",
+  };
+  const files = {
+    "collision-hour1.json": capture,
+    "escape-2-1.json": audit,
+    "escape-2-1-42.json": audit,
+    "escape-2-1-43.json": revision,
+  };
   f.add(1, at(60), hour(60, files));
   f.add(
     2,
@@ -828,7 +838,7 @@ test("overlapping evidence archives keep each capture but count an audited escap
   expect(result.refused).toEqual([]);
   const { rows } = await readArchive(store, repository);
   expect(rows.collision?.map((c) => c.id)).toEqual(["hour1", "hour2"]);
-  expect(rows.escape).toEqual([audit]);
+  expect(rows.escape).toEqual([audit, revision]);
   for (const kind of ["collision", "escape"])
     expect(() => parseMonthFile(`2026-07/${kind}.json`, '[{"version":99}]', repository)).toThrow(
       `Unknown ${kind} version`,

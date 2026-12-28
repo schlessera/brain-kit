@@ -901,3 +901,60 @@ test("weekly demand distinguishes the dispatch pair, confirmed candidate and una
   expect(late.coverage.unknowns.map((u) => u.field)).not.toContain("reconfirmation");
   expect(evidenceMarkdown(late)).toContain("confirmation reason head-changed");
 });
+
+test("two valid escape ledgers preserve contradictory evidence for the same attempt", async () => {
+  const { collectObservations } = await import("../ci-observations");
+  const { directoryBatch } = await import("../ci-archive");
+  const { DEFAULT_REPO } = await import("../lib/gh");
+  const dir = mkdtempSync(join(tmpdir(), "ithaca-audit-"));
+  dirs.push(dir);
+  const api = {
+    async json(path: string) {
+      if (path.startsWith("pulls?")) return [];
+      const id = Number(path.split("/").at(-1));
+      const old = id === 6574310830;
+      const body = Array.from({ length: old ? 49 : 25 }, (_, i) => {
+        const run = i === 0 ? 452 : (old ? 1000 : 2000) + i;
+        const link = `[${run}](https://github.com/${DEFAULT_REPO}/actions/runs/${run})`;
+        return old
+          ? `| #45 | ${link} | no | no | yes | ledger | **inherited-red** |`
+          : `#45 ${link} | no | no | yes | ledger | selection-miss`;
+      }).join("\n");
+      return {
+        id,
+        created_at: UNTIL,
+        html_url: `https://github.com/${DEFAULT_REPO}/issues/2934#issuecomment-${id}`,
+        body,
+      };
+    },
+    async log() {
+      throw new Error("no log requests");
+    },
+  };
+  await collectObservations(api, DEFAULT_REPO, dir, "first");
+  const problems = await collectObservations(api, DEFAULT_REPO, dir, "retry");
+  const batch = await directoryBatch(dir, DEFAULT_REPO);
+  expect(batch.refused).toEqual([]);
+  const audits = batch.records.filter(({ kind }) => kind === "escape");
+  expect(audits).toHaveLength(74);
+  const matches = audits.filter(({ row }) => row.run === 452);
+  expect(new Set(matches.map(({ row }) => row.evidence)).size).toBe(2);
+  expect(problems).toEqual(["conflicting escape audits for run 452 attempt 1"]);
+  const { clone } = await archived(world());
+  const store = new GitArchiveStore(clone);
+  const records = matches.map(({ kind, row }) => ({
+    kind,
+    row: { ...row, repository, evidence: row.evidence.replace(DEFAULT_REPO, repository) },
+  }));
+  for (const rows of [records, records.toReversed()])
+    expect(
+      (await publishBatch(store, repository, { records: rows, refused: [], sources: [] })).refused,
+    ).toEqual([]);
+  const loaded = await archiveInputs("origin", repository, archiveSince(UNTIL), UNTIL, clone);
+  expect(loaded.operational.escapes).toHaveLength(2);
+  const report = evidenceReport(loaded, { cadence: "weekly", until: UNTIL, now: NOW });
+  expect(report.escapeClasses).toEqual([
+    { run: 452, attempt: 1, escape: "unknown", unknown: "conflicting audits", evidence: null },
+  ]);
+  expect(evidenceMarkdown(report)).toContain("unknown (conflicting audits)");
+});

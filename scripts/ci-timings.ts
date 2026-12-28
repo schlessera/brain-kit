@@ -960,7 +960,7 @@ async function readOperationalData(dir: string): Promise<{
       if (row.version !== 1 || !validCapture(row))
         throw new Error("Invalid collision capture or version");
       captures.push(row);
-    } else if (/^escape-\d+-\d+\.json$/.test(entry.name)) {
+    } else if (/^escape-\d+-\d+(?:-\d+)?\.json$/.test(entry.name)) {
       const row = await Bun.file(path).json();
       if (row.version !== 1 || !validEscape(row))
         throw new Error("Invalid escape observation or version");

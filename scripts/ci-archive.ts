@@ -82,7 +82,7 @@ const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(va
 /** The normalized kind a file name carries, or null for summaries and other non-records. */
 export function kindOfFile(name: string): ArchiveKind | null {
   if (/^collision-[\w-]+\.json$/.test(name)) return "collision";
-  if (/^escape-\d+-\d+\.json$/.test(name)) return "escape";
+  if (/^escape-\d+-\d+(?:-\d+)?\.json$/.test(name)) return "escape";
   if (/^run-\d+-attempt-\d+\.json$/.test(name)) return "run";
   if (/^pull-\d+\.json$/.test(name)) return "pull";
   if (/^coordinator-\d+-attempt-\d+\.json$/.test(name)) return "coordinator";
@@ -108,7 +108,7 @@ const SPECS: Record<
   pull: { at: (r) => r.createdAt, key: (r) => String(r.number) },
   coordinator: { at: (r) => r.createdAt, key: (r) => `${r.run}/${r.attempt}` },
   collision: { at: (r) => r.at, key: (r) => r.id },
-  escape: { at: (r) => r.at, key: (r) => `${r.run}/${r.attempt}` },
+  escape: { at: (r) => r.at, key: (r) => `${r.run}/${r.attempt}/${r.evidence}` },
   event: { at: (r) => r.at, key: (r) => r.id },
   collection: { at: (r) => r.collectedAt, key: (r) => r.id, list: "expected" },
   enrichment: { at: (r) => r.collectedAt, key: (r) => digest(r) },
@@ -624,7 +624,7 @@ export async function retainedArtifacts(
 }
 
 const ARTIFACT_ENTRY =
-  /^(?:run-\d+-attempt-\d+|pull-\d+|coordinator-\d+-attempt-\d+|event-[\w-]+|collision-[\w-]+|escape-\d+-\d+|collection|enrichment|reservations|red-main)\.json$|^collections\/[\w-]{1,100}\/collection\.json$/;
+  /^(?:run-\d+-attempt-\d+|pull-\d+|coordinator-\d+-attempt-\d+|event-[\w-]+|collision-[\w-]+|escape-\d+-\d+(?:-\d+)?|collection|enrichment|reservations|red-main)\.json$|^collections\/[\w-]{1,100}\/collection\.json$/;
 
 /** Downloads one artifact and screens its normalized records. Only exact record paths are extracted. */
 export async function artifactBatch(

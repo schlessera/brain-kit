@@ -190,8 +190,9 @@ Two more reads on the project repository load the
 [49-attempt audit](https://github.com/schlessera/brain-kit/issues/2934#issuecomment-6574310830)
 and the [25-attempt extension](https://github.com/schlessera/brain-kit/issues/2934#issuecomment-8139903519).
 Both review first automatic main attempts. Each normalized row records the
-publication time and source comment. Acquisition problems are recorded on
-the collection manifest. Publication dates do not date the underlying runs.
+publication time and source comment. The filename and archive key distinguish
+audit sources for the same attempt. Repeated copies of one audit count once.
+Disagreements and acquisition problems appear in the collection manifest. Publication dates do not date the underlying runs.
 The reader includes all escape partitions even when the audit was published
 months after the report window. The report joins by exact run and attempt,
 keeping unavailable or conflicting evidence unknown.

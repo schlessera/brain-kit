@@ -17,7 +17,8 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import type { CheckPlan, Workspace } from "../ci-plan";
 import type { UnitImportGraph } from "../unit-test-consumers";
-import { gitResult, changedFiles } from "../lib/git";
+import { gitResult } from "../lib/git";
+import { changedFiles } from "../ci-changed-files";
 
 export interface OpenPr {
   number: number;
