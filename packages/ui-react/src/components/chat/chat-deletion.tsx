@@ -34,7 +34,7 @@ const refusal: Record<Refusal, [string, string]> = {
   offline: ["Couldn't reach the brain", "Nothing was deleted. Try again when you're connected."],
 };
 
-type Surface = { id: string; principal: string } & (
+type Surface = { id: string; principal: string; loginEpoch: number } & (
   | { step: "review"; review: Review }
   | { step: "sending" | "checking" | "loading" }
   | { step: "refused"; reason: Refusal }
@@ -85,7 +85,7 @@ export function useSessionDeletion(
 ) {
   const root = useBrainUiRoot();
   const { deletions, sessions, connection } = root.stores;
-  const { principal, operations, notice } = useRootStore("deletions", (s) => s);
+  const { principal, loginEpoch, operations, notice } = useRootStore("deletions", (s) => s);
   const online = useRootStore("connection", (s) => s.wsStatus === "connected");
   const backends = useRootStore("provider", (s) => s.backends);
   const rows = useRootStore("sessions", (s) => s.sessions);
@@ -94,7 +94,10 @@ export function useSessionDeletion(
   const destination = useRef<HTMLElement[]>([]);
   const lifetime = useRef({ version: 0 });
   const focusStatus = useRef(false);
-  const active = visible && principal === surface?.principal ? surface : null;
+  const active =
+    visible && principal === surface?.principal && loginEpoch === surface.loginEpoch
+      ? surface
+      : null;
   // Invalidate consent as soon as the surface stops belonging to this login
   // or the host retires the reviewed chat, before a stale title can paint.
   if (surface && !active) setSurface(null);
@@ -102,6 +105,7 @@ export function useSessionDeletion(
     setSurface({
       id: active.id,
       principal: active.principal,
+      loginEpoch,
       step: "refused",
       reason: "unavailable",
     });
@@ -128,7 +132,7 @@ export function useSessionDeletion(
       destination.current = [];
       focusStatus.current = false;
     };
-  }, [visible, principal]);
+  }, [visible, principal, loginEpoch]);
   useLayoutEffect(() => {
     if (step && !sending) first.current?.focus({ preventScroll: true });
     if (step === "review" || step === "loading" || sending) {
@@ -140,22 +144,28 @@ export function useSessionDeletion(
     if (!checking) return;
     const token = lifetime.current.version;
     const timer = setTimeout(() => {
-      if (token === lifetime.current.version && principal === deletions.getState().principal)
+      if (
+        token === lifetime.current.version &&
+        loginEpoch === deletions.getState().loginEpoch &&
+        principal === deletions.getState().principal
+      )
         setSurface(null);
     }, 10000);
     return () => clearTimeout(timer);
-  }, [checking, deletions, principal]);
+  }, [checking, deletions, principal, loginEpoch]);
 
   async function review(id: string, consent?: Review) {
     if (!principal) return;
     const token = ++lifetime.current.version;
     const valid = () =>
       token === lifetime.current.version &&
+      loginEpoch === deletions.getState().loginEpoch &&
       principal === deletions.getState().principal &&
       root.authLock.state.getState().phase === "active";
-    const refuse = (reason: Refusal) => setSurface({ id, principal, step: "refused", reason });
+    const refuse = (reason: Refusal) =>
+      setSurface({ id, principal, loginEpoch, step: "refused", reason });
     if (connection.getState().wsStatus !== "connected") return refuse("offline");
-    setSurface({ id, principal, step: "loading" });
+    setSurface({ id, principal, loginEpoch, step: "loading" });
     try {
       // Bound the entire review even when a request adapter ignores abort
       // or a refresh joins a page walk that started before confirmation.
@@ -186,7 +196,8 @@ export function useSessionDeletion(
         login: owner.id,
         expected: { backendId: session.backendId ?? null, generation },
       };
-      if (!consent) return setSurface({ id, principal, step: "review", review: snapshot });
+      if (!consent)
+        return setSurface({ id, principal, loginEpoch, step: "review", review: snapshot });
       const before = consent.session;
       if (
         consent.login !== snapshot.login ||
@@ -210,12 +221,12 @@ export function useSessionDeletion(
         );
       return;
     }
-    setSurface({ id, principal, step: "sending" });
+    setSurface({ id, principal, loginEpoch, step: "sending" });
     const result = await deletions.submit(consent);
     if (!valid()) return;
     if (result === "checking") {
       focusStatus.current = true;
-      setSurface({ id, principal, step: "checking" });
+      setSurface({ id, principal, loginEpoch, step: "checking" });
     } else if (result === "settled" || result === "signed-out") setSurface(null);
     else refuse(result);
   }

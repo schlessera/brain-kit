@@ -3,7 +3,7 @@ import { purgeChat } from "./lib/chat-retirement.js";
 import { bindTurnClock, createTurnClock } from "./ws-client/turn-clock.js";
 import { attachTranscriptTimeline } from "./lib/transcript-timeline.js";
 import { createConversationClient } from "./voice/conversation-client.js";
-import { takeComposerTextAsAnswer } from "./lib/ask-user-typed.js";
+import { submitTypedAnswer } from "./lib/ask-user-typed.js";
 import type { ConnectionStatus } from "@schlessera/brain-ui-sdk/client";
 import {
   APPROVAL_RESEND_CAPABILITY,
@@ -141,17 +141,7 @@ export function createWebSocketClient(root: BrainUiServices) {
   const { readOwner, adoption, ...conversation } = createConversationClient(
     root,
     send,
-    (sessionId, text) =>
-      takeComposerTextAsAnswer(root.stores.chat.getState(), sessionId, text, (answer) => {
-        void services.answers.submit(answer).then((result) => {
-          if (result === "refused") {
-            const drafts = root.stores.drafts.getState();
-            const id = drafts.idFor(sessionId);
-            const previous = drafts.drafts[id]?.text ?? "";
-            drafts.edit(id, sessionId, { text: [previous, text].filter(Boolean).join("\n\n") });
-          }
-        });
-      }),
+    (sessionId, text) => submitTypedAnswer(root, services.answers, sessionId, text),
   );
   const timeline = attachTranscriptTimeline(root.stores.chat, conversation.state);
 
@@ -164,7 +154,16 @@ export function createWebSocketClient(root: BrainUiServices) {
     drafts: () => services.drafts,
     healing,
   });
+  // Clear a pending take synchronously. A switch away and back can occur
+  // before React commits the effect that inserts it into the draft.
+  let insertDraft: string | undefined;
   const stopClosedView = root.stores.chat.subscribe((chat, old) => {
+    if (chat.composerInsert !== old.composerInsert)
+      insertDraft = chat.composerInsert
+        ? root.stores.drafts.getState().idFor(chat.activeSessionId)
+        : undefined;
+    if (chat.composerInsert && chat.activeSessionId !== old.activeSessionId)
+      chat.clearComposerInsert(chat.composerInsert.seq);
     if (
       root.stores.deletions.getState().closedView &&
       (chat.activeSessionId || chat.draft !== old.draft)
@@ -172,6 +171,11 @@ export function createWebSocketClient(root: BrainUiServices) {
       root.stores.deletions.setState({ closedView: null, closedKey: null });
   });
   const stopClosedDraft = root.stores.drafts.subscribe((drafts, old) => {
+    if (insertDraft) {
+      const chat = root.stores.chat.getState();
+      if (chat.composerInsert && drafts.idFor(chat.activeSessionId) !== insertDraft)
+        chat.clearComposerInsert(chat.composerInsert.seq);
+    }
     if (drafts.fresh !== old.fresh && root.stores.deletions.getState().closedView)
       root.stores.deletions.setState({ closedView: null, closedKey: null });
   });
@@ -210,6 +214,7 @@ export function createWebSocketClient(root: BrainUiServices) {
     refresh(switched) {
       const { sessions, handoff } = root.stores;
       if (switched) {
+        root.stores.chat.setState({ composerInsert: null });
         sessions.reset();
         handoff.getState().setLinks([]);
       }

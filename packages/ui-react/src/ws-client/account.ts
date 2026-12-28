@@ -44,6 +44,7 @@ export function createAccountServices(
    * host predates it), so the answer queue can tell what this host supports.
    */
   let answersReady = false;
+  let answerLogin: string | null = null;
   const makeAnswers = () =>
     createAnswerDelivery({
       chat: root.stores.chat,
@@ -89,7 +90,9 @@ export function createAccountServices(
      */
     frameSeen(): void {
       const socket = deps.socket();
-      if (answersReady || !socket || socket.hello === "pending") return;
+      if (!socket || socket.hello === "pending") return;
+      if (answersReady && answerLogin === socket.principalKey) return;
+      answerLogin = socket.principalKey;
       // A host too old to send a hello has no recovery to offer.
       if (socket.hello === "absent") {
         root.stores.trackers.getState().setRecoverySupported(false);

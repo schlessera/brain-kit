@@ -629,6 +629,12 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       if (used + queuedBytes(item) > MAX_QUEUED_BYTES) return "bytes" as const;
       try {
         await store.put(item);
+        // A hello can queue a restore behind this write. Roll back under
+        // the same lock before even a returning login can read the row.
+        if (!current()) {
+          await store.remove(item.submissionId);
+          return "changed" as const;
+        }
       } catch {
         return "notSaved" as const;
       }
@@ -837,30 +843,29 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   /** The connection is up and its hello known: revalidate, then replay. */
   function connected(): void {
     if (disposed) return;
-    if (restoreFailed && loaded) {
-      restoreFailed = false;
-      started = null;
-      loaded = false;
-      // A successful restore replays what it finds, as at startup.
-      void start();
-    }
+    let revalidate = false;
     const key = transport.principalKey();
     if (key) {
       for (const entry of [...entries.values()]) {
         if (entry.item.principalKey !== key) signOut(entry);
       }
       if (principal !== key) {
+        // The offline pass may have skipped this login's rows, even if it
+        // is still awaiting a different login's lifecycle check.
+        revalidate = !!options.deletions && (loaded || principal !== null);
         if (principal) endAdmissions();
         for (const [id, item] of deferred) if (item.principalKey !== key) deferred.delete(id);
         principal = key;
-        const store = storage;
-        if (store && options.deletions && loaded)
-          void exclusive(() => loadQueue(store)).catch(() => {
-            restoreFailed = true;
-          });
         void storage?.setPrincipalKey(key).catch(() => {});
       }
     }
+    if (restoreFailed && loaded) {
+      restoreFailed = false;
+      started = null;
+      loaded = false;
+      // A successful restore replays what it finds, as at startup.
+      void start();
+    } else if (revalidate) void restore();
     for (const entry of entries.values()) replay(entry);
     // A cancel made offline still owes the user an honest Edit: ask now.
     if (!transport.supportsReceipts()) return;
@@ -975,11 +980,14 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     // A logout (here or in another tab) while this reads makes the snapshot
     // stale: what it holds was just cleared, and must not come back.
     const readIn = epoch;
+    const login = admissionLogin;
+    const stale = () =>
+      disposed || epoch !== readIn || (!!options.deletions && login !== admissionLogin);
     let raws: unknown[];
     try {
       if (principal === null) {
         const storedPrincipal = await store.getPrincipalKey();
-        if (disposed || epoch !== readIn) return;
+        if (stale()) return;
         // A hello may have established a newer principal while storage was
         // reading. Recheck after the await; its older snapshot cannot replace
         // that principal, including with an empty first-visit value.
@@ -990,11 +998,11 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       // Unreadable for now. Nothing is restored, a Submit still tries the
       // store itself (and says Not saved if it fails), and the next
       // connection tries restoring again.
-      restoreFailed = true;
+      if (!stale()) restoreFailed = true;
       return;
     }
+    if (stale()) return;
     restoreFailed = false;
-    if (epoch !== readIn) return;
     const keys = new Set<string>();
     for (const raw of raws) {
       if (disposed) return;
@@ -1017,7 +1025,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     }
     if (!keys.size || !options.deletions) return;
     await options.deletions.validate(keys, "restore");
-    if (disposed || epoch !== readIn) return;
+    if (stale()) return;
     // A legacy host may already be known when storage finishes loading.
     for (const key of keys) if (!blocked(key)) await resumeDeferred(key);
   }

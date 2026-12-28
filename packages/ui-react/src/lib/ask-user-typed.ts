@@ -11,6 +11,7 @@
  */
 
 import type { AskUserQuestion } from "@schlessera/brain-ui-sdk/protocol";
+import type { BrainUiRoot, BrainUiServices } from "../root.js";
 import type { AskUserExchange, ChatKey, ChatState } from "../stores/chat-state.js";
 import type { SubmitAnswer } from "./answer-delivery/manager.js";
 import { isRefusedAdmission } from "./answer-delivery/types.js";
@@ -75,6 +76,42 @@ export function takeComposerTextAsAnswer(
     focus: false,
   });
   return true;
+}
+
+/** Restore a refused typed answer to the draft it came from. A login
+ * change or retirement ends the submission, even if the same key returns. */
+export function submitTypedAnswer(
+  root: BrainUiServices,
+  answers: BrainUiRoot["answers"],
+  key: ChatKey,
+  text: string,
+  clear?: () => void,
+): boolean {
+  const { chat, drafts, deletions } = root.stores;
+  return takeComposerTextAsAnswer(chat.getState(), key, text, (answer) => {
+    const login = deletions.getState().loginEpoch;
+    const pending = answers.submit(answer);
+    // Emptying the field can retire an unsaved draft and mint its successor.
+    clear?.();
+    const draftId = drafts.getState().idFor(key);
+    void pending.then((result) => {
+      if (result !== "refused" || login !== deletions.getState().loginEpoch) return;
+      const card = chat.getState().deliveries[answer.requestId];
+      if (
+        card?.payload !== answer.payload ||
+        (!isRefusedAdmission(card.state) && card.state !== "update")
+      )
+        return;
+      const store = drafts.getState();
+      if (store.idFor(key) !== draftId || (key && deletions.hidden(key))) return;
+      if (clear && chat.getState().activeSessionId === key)
+        chat.getState().requestComposerInsert(text);
+      else {
+        const previous = store.drafts[draftId]?.text ?? "";
+        store.edit(draftId, key, { text: [previous, text].filter(Boolean).join("\n\n") });
+      }
+    });
+  });
 }
 
 /**

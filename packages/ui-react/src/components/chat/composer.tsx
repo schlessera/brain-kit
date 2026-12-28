@@ -154,7 +154,7 @@ import { useVoiceStore } from "../../voice/voice-store.js";
 import { detectClientEnvironment } from "../../lib/client-environment.js";
 import { useFinePointer } from "../../hooks/use-fine-pointer.js";
 import { useChatCommands } from "./use-chat-commands.js";
-import { takeComposerTextAsAnswer } from "./ask-user-typed.js";
+import { submitTypedAnswer, takeComposerTextAsAnswer } from "./ask-user-typed.js";
 import { trackPending, trackReady } from "../../lib/track-uploads.js";
 import { trackKey, tracksFor } from "../../lib/draft-tracks.js";
 import { filesFor } from "../../lib/draft-files.js";
@@ -435,7 +435,17 @@ export const Composer = memo(function Composer({
       ...(restoreFocus === "composer" ? { focusId: null } : {}),
     });
   }, [root, validating, restoreSelection, restoreFocus, draftId, restoreSelectionText]);
-  const [lastPrompt, setLastPrompt] = useState("");
+  // Prompt recall is local to this draft and this login. The same
+  // composer can remain mounted when either of them changes.
+  const loginEpoch = useRootStore("deletions", (s) => s.loginEpoch);
+  const lastPrompt = useRef<{ text: string; draftId: string } | null>(null);
+  useLayoutEffect(() => {
+    lastPrompt.current = null;
+  }, [root, sessionId, loginEpoch]);
+  function remember(text: string) {
+    if (text)
+      lastPrompt.current = { text, draftId: root.stores.drafts.getState().idFor(sessionId) };
+  }
   const [effort, setEffort] = useState<DraftEffort>({ key: null });
   const [pendingSend, setPendingSend] = useState<PendingSend | null>(null);
   const frameRef = useRef<HTMLDivElement>(null);
@@ -917,7 +927,7 @@ export const Composer = memo(function Composer({
   /** Bumped when Send is pressed in a full chat: the notice is spoken again. */
   const [fullNotice, setFullNotice] = useState(0);
   useEffect(() => {
-    if (!composerInsert) return;
+    if (!composerInsert || root.stores.chat.getState().composerInsert !== composerInsert) return;
     root.stores.chat.getState().clearComposerInsert(composerInsert.seq);
     const currentText = readInput();
     const hadDraft = Boolean(currentText.trim());
@@ -926,6 +936,12 @@ export const Composer = memo(function Composer({
     if (next.startsWith("/")) setPaletteDismissed(true);
     setInsertNotice(hadDraft ? "Added below your draft" : "Added to the composer");
     setTimeout(() => {
+      if (
+        root.stores.chat.getState().activeSessionId !== sessionId ||
+        root.stores.drafts.getState().idFor(sessionId) !== draftId ||
+        root.stores.deletions.getState().loginEpoch !== loginEpoch
+      )
+        return;
       const field = frameRef.current?.querySelector("textarea");
       if (!field) return;
       field.focus();
@@ -1149,22 +1165,10 @@ export const Composer = memo(function Composer({
     // and nothing goes out as `chat_message`. Attachments are not an answer
     // to a question, so a send that carries one stays a message.
     if (hold.kind === "answer") {
-      takeComposerTextAsAnswer(
-        root.stores.chat.getState(),
-        sessionId,
-        text,
-        (answer) =>
-          // An answer the queue could not admit lived only in the composer:
-          // put it back there rather than let it vanish with the draft.
-          void root.answers.submit(answer).then((result) => {
-            if (result === "refused") root.stores.chat.getState().requestComposerInsert(text);
-          }),
-      );
-      setInput("");
+      submitTypedAnswer(root, root.answers, sessionId, text, () => setInput(""));
       endReview();
       return;
     }
-    if (text) setLastPrompt(text);
     // Image originals travel with their frames, after any legacy inline image (#3155).
     const frames = framesFor(
       root,
@@ -1301,6 +1305,7 @@ export const Composer = memo(function Composer({
           .reportError("CHAT_NOT_SENT", "The message could not be sent. Your draft is kept.");
         return;
       }
+      remember(text);
       endReview();
       setAttachErrors([]);
       return;
@@ -1310,6 +1315,7 @@ export const Composer = memo(function Composer({
     // rendered user message (revoked later by the chat store) — not revoked here.
     drafts.transfer(attachments);
     drafts.edit(draftId, sessionId, { text: "", attachments: [] });
+    remember(text);
     endReview();
     for (const track of currentTracks) trackUploads.remove(track.id);
     setAttachErrors([]);
@@ -1359,20 +1365,10 @@ export const Composer = memo(function Composer({
     }
     // A typed answer to a pending question is still an answer, never a message (D38 §1).
     if (hold.kind === "answer") {
-      takeComposerTextAsAnswer(
-        root.stores.chat.getState(),
-        sessionId,
-        text,
-        (answer) =>
-          void root.answers.submit(answer).then((result) => {
-            if (result === "refused") root.stores.chat.getState().requestComposerInsert(text);
-          }),
-      );
-      setInput("");
+      submitTypedAnswer(root, root.answers, sessionId, text, () => setInput(""));
       endReview();
       return;
     }
-    if (text) setLastPrompt(text);
     const requestId = crypto.randomUUID();
     noteTurnSend(root.stores, requestId, sentAt);
     const pending = own.filter(queuedPending);
@@ -1409,6 +1405,7 @@ export const Composer = memo(function Composer({
         snapshot.snapshotId,
       );
     store.createSnapshot(draftId, sessionId, snapshot, readInput());
+    remember(text);
     setPendingSend({ requestId, key: sessionId, effort });
     endReview();
     setAttachErrors([]);
@@ -1665,8 +1662,8 @@ export const Composer = memo(function Composer({
   }, [liveNotice]);
 
   function handleRecall() {
-    if (lastPrompt && !readInput().trim()) {
-      setInput(lastPrompt);
+    if (lastPrompt.current?.draftId === draftId && !readInput().trim()) {
+      setInput(lastPrompt.current.text);
       setTimeout(focusField, 50);
     }
   }

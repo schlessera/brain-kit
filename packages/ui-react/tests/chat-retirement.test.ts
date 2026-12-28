@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createBrainUiRoot } from "../src/root.js";
 import { createMemoryAnswerStorage } from "../src/lib/answer-delivery/storage.js";
+import { createAnswerDelivery } from "../src/lib/answer-delivery/manager.js";
 
 const target = "ithaca";
 const control = "pylos";
@@ -464,6 +465,148 @@ test("offline admission leaves another login's unexpired queue untouched", async
       [expect.any(String), expect.objectContaining({ principalKey: "penelope" })],
     ]);
   } finally {
+    root.dispose();
+  }
+});
+
+for (const stage of ["probe", "check", "verify", "retry"] as const)
+  test(
+    "a deadline also bounds an uncooperative " + stage + " body and bars late effects",
+    async () => {
+      const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, "timeout")!;
+      const deadline = new AbortController();
+      const held = Promise.withResolvers<void>();
+      let holding = false;
+      let verify = false;
+      let posts = 0;
+      const root = createBrainUiRoot({
+        storage: deviceStorage(),
+        request: async (url, init) => {
+          if (init?.method === "POST") posts++;
+          const history = url.endsWith("/sessions/" + target);
+          const firstPost = init?.method === "POST" && posts === 1;
+          if (firstPost || (history && stage !== "probe" && !(stage === "verify" && verify)))
+            return new Response(null, { status: 503 });
+          const response = Response.json(
+            history
+              ? { error: "SESSION_NOT_FOUND" }
+              : { error: "CHAT_DELETION_NOT_ADMITTED", reason: "not_admitted" },
+            { status: 404 },
+          );
+          const read = response.json.bind(response);
+          response.json = async () => {
+            holding = true;
+            await held.promise;
+            return read();
+          };
+          return response;
+        },
+      });
+      try {
+        const { deletions } = root.stores;
+        root.connection.handleServerMessage(capable);
+        AbortSignal.timeout = () => deadline.signal;
+        await deletions.submit(reviewed);
+        await settle();
+        if (stage === "verify") {
+          // This device knows of closure, but has no proof for this login.
+          const op = deletions.getState().operations[0]!;
+          deletions.setState({ operations: [{ ...op, closed: Date.now() }] });
+          verify = true;
+        }
+        if (stage === "retry")
+          root.connection.handleServerMessage({ ...retired, historyOwnerIds: [] });
+        const op = deletions.getState().operations[0]!;
+        const work =
+          stage === "check" ? deletions.check(op) : stage === "probe" ? null : deletions.retry(op);
+        await settle();
+        expect(holding).toBe(true);
+        deadline.abort();
+        await settle();
+        expect(
+          deletions.getState().operations[0]?.asking,
+          "a stalled body must release the operation",
+        ).toBe(false);
+        held.resolve();
+        await work;
+        await settle();
+        expect(deletions.getState().operations).toHaveLength(1);
+        expect(deletions.known(target), "a late probe cannot authorize retry").toBe(
+          stage === "retry",
+        );
+        expect(posts, "a late history body cannot authorize a POST").toBe(
+          stage === "retry" ? 2 : 1,
+        );
+      } finally {
+        Object.defineProperty(AbortSignal, "timeout", descriptor);
+        held.resolve();
+        root.dispose();
+      }
+    },
+  );
+
+test("the first hello overtaking another login's unresolved restore still checks the owner's answer", async () => {
+  const storage = deviceStorage();
+  storage.setItem("harbour:chat-deletion-supported", "1");
+  const answers = await storedAnswer();
+  await answers.setPrincipalKey("penelope");
+  await answers.put({
+    v: 1,
+    submissionId: crypto.randomUUID(),
+    sessionId: control,
+    principalKey: "penelope",
+    requestId: "wait",
+    turnId: "harbour",
+    payload: { kind: "ask_user", answers: { course: "Wait for the crew" } },
+    submittedAt: Date.now(),
+    sent: false,
+  });
+  const held = Promise.withResolvers<Response>();
+  let ready = false;
+  const root = createBrainUiRoot({
+    storage,
+    storagePrefix: "harbour",
+    answerStorage: null,
+    request: async () => (ready ? Response.json({ sessions: [reviewed.session] }) : held.promise),
+  });
+  const sent: string[] = [];
+  const { chat, deletions } = root.stores;
+  const queue = createAnswerDelivery({
+    chat,
+    deletions,
+    storage: answers,
+    tabs: null,
+    transport: {
+      principalKey: () => (ready ? capable.principalKey : null),
+      ready: () => ready,
+      supportsReceipts: () => ready,
+      send(frame) {
+        sent.push(frame.type);
+        return true;
+      },
+      checkLiveness() {},
+    },
+  });
+  try {
+    const starting = queue.start();
+    await settle();
+    expect(deletions.getState().validating.has(control)).toBe(true);
+    expect(chat.getState().deliveries).toEqual({});
+    ready = true;
+    deletions.hello(capable);
+    queue.connected();
+    held.resolve(Response.json({ sessions: [{ id: control }] }));
+    await starting;
+    await settle();
+    expect(sent, "the earlier restore cannot strand the new login's answer").toEqual([
+      "ask_answer_status",
+    ]);
+    expect(queue.held().map((item) => item.requestId)).toEqual(["sail"]);
+    expect(chat.getState().deliveries.wait).toBeUndefined();
+    expect(answers.records.size).toBe(1);
+  } finally {
+    held.resolve(Response.json({ sessions: [] }));
+    queue.dispose();
     root.dispose();
   }
 });

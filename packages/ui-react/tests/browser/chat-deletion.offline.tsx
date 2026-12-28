@@ -29,7 +29,7 @@ const owner = "odysseus-phone";
 const hello = (principalKey = owner) => ({
   type: "server_hello",
   protocolRev: 5,
-  capabilities: { chatDeletion: true },
+  capabilities: { chatDeletion: true, askReceipts: true },
   principalKey,
 });
 const gone = { type: "chat_retired", sessionId: target, historyOwnerIds: ["oar"], generation: 2 };
@@ -157,7 +157,7 @@ async function scene(ctx: TestContext, width = 1280) {
       for (const key of Object.keys(store)) if (key.includes(prefix)) store.removeItem(key);
     vi.useRealTimers();
   });
-  async function tab() {
+  async function tab(beforeConnect?: (ui: ReturnType<typeof createBrainUiRoot>) => Promise<void>) {
     const host = document.createElement("div");
     host.style.cssText = "position:fixed;inset:0;display:flex;flex-direction:column";
     document.body.append(host);
@@ -182,6 +182,7 @@ async function scene(ctx: TestContext, width = 1280) {
         ),
       );
     }
+    await beforeConnect?.(ui);
     draw();
     await expect.poll(() => ui.stores.deletions.getState().principal).toBe(model.login);
     await expect.poll(() => ui.stores.sessions.getState().loaded).toBe(true);
@@ -1568,6 +1569,302 @@ test("Check again replaces a discarded history once on the same socket", async (
   expect(s.socket.frames("chat_message")).toHaveLength(0);
 });
 
+const field = () => document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")!;
+type Mounted = Awaited<ReturnType<typeof scene>>;
+
+async function sendText(s: Mounted, question = false) {
+  s.ui.stores.chat.getState().setActiveSession(target);
+  s.socket.deliver({ type: "session_history", sessionId: target, messages: [] });
+  if (question)
+    s.socket.deliver({
+      type: "ask_user_request",
+      sessionId: target,
+      requestId: "sail",
+      turnId: "voyage",
+      questions: [
+        {
+          question: "Which harbour first?",
+          header: "Harbour",
+          multiSelect: false,
+          options: [
+            { label: "Ithaca", description: "Home" },
+            { label: "Pylos", description: "Nestor" },
+          ],
+        },
+      ],
+    });
+  await frame();
+  await userEvent.fill(field(), marker);
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => field()?.value).toBe("");
+}
+
+function switchLogin(s: Mounted, login: string) {
+  s.model.login = login;
+  s.socket.deliver(hello(login));
+}
+
+test("Arrow Up recalls a prompt in its own live draft", async (ctx) => {
+  const s = await scene(ctx);
+  await sendText(s);
+  await userEvent.click(field());
+  await userEvent.keyboard("{ArrowUp}");
+  expect(field().value).toBe(marker);
+});
+
+for (const change of ["background retirement", "login return"] as const)
+  test("Arrow Up cannot recall a prompt after " + change, async (ctx) => {
+    const s = await scene(ctx);
+    await sendText(s);
+    expect(s.socket.frames("chat_message")).toHaveLength(1);
+    const { chat, drafts, deletions } = s.ui.stores;
+    if (change === "background retirement") {
+      chat.getState().setActiveSession(control);
+      await frame();
+      s.socket.deliver(gone);
+    } else {
+      switchLogin(s, "telemachus");
+      switchLogin(s, owner);
+      await expect.poll(() => deletions.getState().validating.has(target)).toBe(false);
+    }
+    await frame();
+    await userEvent.click(field());
+    await userEvent.keyboard("{ArrowUp}");
+    expect(field().value, "a recalled prompt belongs to the original chat and login").toBe("");
+    expect(JSON.stringify(drafts.getState().drafts)).not.toContain(marker);
+  });
+
+for (const change of ["chat", "login return", "new draft"] as const)
+  test("a queued insertion cannot cross a " + change, async (ctx) => {
+    const s = await scene(ctx);
+    const { chat, drafts } = s.ui.stores;
+    if (change !== "new draft") chat.getState().setActiveSession(target);
+    await frame();
+    chat.getState().requestComposerInsert(marker);
+    if (change === "chat") chat.getState().setActiveSession(control);
+    else if (change === "new draft") drafts.getState().newChat();
+    else {
+      switchLogin(s, "telemachus");
+      switchLogin(s, owner);
+    }
+    await frame();
+    await frame();
+    expect(
+      JSON.stringify(drafts.getState().drafts),
+      "discard stale insertion before editing",
+    ).not.toContain(marker);
+    expect(chat.getState().composerInsert).toBeNull();
+    chat.getState().requestComposerInsert("Wait for the crew");
+    await expect.poll(() => field()?.value).toBe("Wait for the crew");
+  });
+
+for (const change of ["chat", "login", "login return", "none"] as const)
+  test(
+    "a delayed typed answer returns only to its own draft and login – " + change,
+    async (ctx) => {
+      const s = await scene(ctx);
+      const { chat, drafts, deletions } = s.ui.stores;
+      const store = s.ui.answerStorage!;
+      const write = store.put;
+      const hold = Promise.withResolvers<void>();
+      let waiting = false;
+      store.put = async (item) => {
+        waiting = true;
+        await hold.promise;
+        if (change === "chat" || change === "none") throw new Error("storage full");
+        await write(item);
+      };
+      try {
+        if (change === "login return" || change === "none") {
+          drafts.setState({ snapshotsOn: true });
+          s.ui.stores.connection.setState({ chatRequestAck: true });
+        }
+        const submitted = vi.spyOn(s.ui.answers, "submit");
+        await sendText(s, true);
+        await expect.poll(() => waiting).toBe(true);
+        const original = drafts.getState().idFor(target);
+        if (change === "chat" || change === "login") chat.getState().setActiveSession(control);
+        if (change.startsWith("login")) switchLogin(s, "telemachus");
+        if (change === "login return") switchLogin(s, owner);
+        await expect.poll(() => deletions.getState().validating.size).toBe(0);
+        await frame();
+        hold.resolve();
+        await submitted.mock.results[0]!.value;
+        await frame();
+        await frame();
+        expect(field().value, "the current draft must not receive someone else's answer").toBe(
+          change === "none" ? marker : "",
+        );
+        expect(drafts.getState().drafts[original]?.text ?? "").toBe(
+          change === "none" || change === "chat" ? marker : "",
+        );
+        expect(s.socket.frames("ask_user_response")).toEqual([]);
+        expect(s.socket.frames("ask_answer_status")).toEqual([]);
+        expect(s.ui.answers.held()).toEqual([]);
+        expect(await store.load()).toEqual([]);
+        submitted.mockRestore();
+      } finally {
+        hold.resolve();
+        store.put = write;
+      }
+    },
+  );
+
+for (const back of [false, true])
+  test("a late POST 401 cannot expire a replacement login, return = " + back, async (ctx) => {
+    const s = await scene(ctx);
+    const response = Promise.withResolvers<Response>();
+    s.model.post = () => response.promise;
+    await review();
+    await press("Delete chat");
+    await expect.poll(() => s.posts.length).toBe(1);
+    switchLogin(s, "telemachus");
+    if (back) switchLogin(s, owner);
+    await frame();
+    expect(s.ui.stores.connection.getState().wsStatus).toBe("connected");
+    response.resolve(new Response(null, { status: 401 }));
+    await frame();
+    expect(
+      s.ui.authLock.state.getState().phase,
+      "the old request cannot lock the newer sign-in",
+    ).toBe("active");
+    s.model.principals = async () => new Response(null, { status: 401 });
+    await s.ui.api.principals().catch(() => {});
+    await expect.poll(() => s.ui.authLock.state.getState().phase).toBe("locked");
+    expect(s.posts).toHaveLength(1);
+  });
+
+for (const slow of [false, true])
+  test(
+    "first live hello rechecks the actual owner's skipped offline answer, prior validation pending = " +
+      slow,
+    async (ctx) => {
+      const s = await scene(ctx);
+      const store = s.ui.answerStorage!;
+      await s.ui.answers.start();
+      s.dispose();
+      const id = crypto.randomUUID();
+      await store.setPrincipalKey("telemachus");
+      await store.put({
+        v: 1,
+        submissionId: id,
+        requestId: "sail",
+        turnId: "voyage",
+        sessionId: target,
+        principalKey: owner,
+        payload: { kind: "ask_user", answers: { course: marker } },
+        submittedAt: Date.now(),
+        sent: false,
+      });
+      const earlier = Promise.withResolvers<Response>();
+      if (slow) {
+        await store.put({
+          v: 1,
+          submissionId: crypto.randomUUID(),
+          requestId: "return",
+          turnId: "harbour",
+          sessionId: control,
+          principalKey: "telemachus",
+          payload: { kind: "ask_user", answers: { course: "Wait for the crew" } },
+          submittedAt: Date.now(),
+          sent: false,
+        });
+        s.model.list = () => earlier.promise;
+      }
+      s.model.rows = [row(control, "Telemachus returns")];
+      const history = Promise.withResolvers<Response>();
+      s.model.history = () => history.promise;
+      const tab = await s.tab(async (ui) => {
+        if (slow) {
+          await expect
+            .poll(() => ui.stores.deletions.getState().validating.has(control))
+            .toBe(true);
+          s.model.list = null;
+        } else await ui.answers.start();
+        expect(ui.answers.held()).toEqual([]);
+        expect(ui.stores.chat.getState().deliveries.sail).toBeUndefined();
+        expect(await store.load()).toHaveLength(slow ? 2 : 1);
+      });
+      const { ui, socket } = tab;
+      earlier.resolve(Response.json({ sessions: s.model.rows }));
+      await ui.answers.start();
+      await expect
+        .poll(() => ui.stores.deletions.getState().validating.has(target), {
+          message: "first live hello must validate the skipped queue",
+        })
+        .toBe(true);
+      expect(ui.stores.chat.getState().deliveries.sail).toBeUndefined();
+      expect(socket.frames("ask_answer_status")).toEqual([]);
+      history.resolve(Response.json({ id: target, messages: [{ role: "user", content: marker }] }));
+      await expect
+        .poll(() => socket.frames("ask_answer_status"))
+        .toEqual([
+          { type: "ask_answer_status", sessionId: target, submissionId: id, requestId: "sail" },
+        ]);
+      expect(ui.answers.held()).toMatchObject([{ submissionId: id, owned: true }]);
+      expect(ui.stores.chat.getState().deliveries.sail?.submissionId).toBe(id);
+      expect(socket.frames("ask_user_response")).toEqual([]);
+      expect(ui.stores.chat.getState().deliveries.return).toBeUndefined();
+      expect(await store.load()).toMatchObject([{ submissionId: id }]);
+    },
+  );
+
+for (const stage of ["request", "body"] as const)
+  test(
+    "an uncooperative POST " + stage + " enters recovery at exactly ten seconds",
+    async (ctx) => {
+      const s = await scene(ctx);
+      await review();
+      const held = Promise.withResolvers<Response>();
+      const deadlines = Object.getOwnPropertyDescriptor(AbortSignal, "timeout")!;
+      const { deletions } = s.ui.stores;
+      let reading = false;
+      s.model.post = (request) => {
+        if (stage === "request") return held.promise;
+        const response = receipt(request.operationId, "partial");
+        response.json = async () => {
+          reading = true;
+          return (await held.promise).json();
+        };
+        return response;
+      };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        AbortSignal.timeout = (ms) => {
+          const deadline = new AbortController();
+          setTimeout(() => deadline.abort(), ms);
+          return deadline.signal;
+        };
+        await press("Delete chat");
+        await expect
+          .poll(() => (stage === "request" ? s.posts.length === 1 : reading), { interval: 0 })
+          .toBe(true);
+        await vi.advanceTimersByTimeAsync(9999);
+        expect(deletions.getState().operations[0]?.asking).toBe(true);
+        expect(deletions.blocked(target)).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(
+          deletions.getState().operations[0]?.asking,
+          "release the sending overlay at 10000 ms",
+        ).toBe(false);
+        expect(deletions.blocked(target)).toBe(true);
+        await waitForChecking();
+        await userEvent.keyboard("{Escape}");
+        await expect.poll(() => find("[data-delete-review]"), { interval: 0 }).toBeNull();
+      } finally {
+        Object.defineProperty(AbortSignal, "timeout", deadlines);
+        vi.useRealTimers();
+        held.resolve(receipt(s.posts[0]!.operationId, "partial"));
+      }
+      await frame();
+      await details();
+      expect(byText("Retry removal")).toBeUndefined();
+      await press("Check now");
+      expect(s.reads).toEqual([s.posts[0]!.operationId]);
+      expect(s.posts).toHaveLength(1);
+    },
+  );
+
 test("late replies cannot reopen a removal completed by another tab", async (ctx) => {
   const s = await scene(ctx);
   const post = Promise.withResolvers<Response>();
@@ -1581,11 +1878,22 @@ test("late replies cannot reopen a removal completed by another tab", async (ctx
   await expect
     .poll(() => peer.ui.stores.deletions.getState().operations[0]?.receipt?.status)
     .toBe("removed");
-  peer.dispose();
   post.resolve(receipt(id, "partial"));
   await expect
     .poll(() => s.ui.stores.deletions.getState().operations[0]?.asking !== true)
     .toBe(true);
+  expect(
+    s.ui.stores.deletions.getState().operations,
+    "the live tab drops the stale removal handle",
+  ).toEqual([]);
+  expect(peer.ui.stores.deletions.getState().operations[0]?.receipt?.status).toBe("removed");
+  expect(s.storage().some(([key]) => key.includes("chat-deletions:"))).toBe(false);
+  await frame();
+  await expect.poll(() => !!peer.host.querySelector(".bk-status-indicator-btn")).toBe(true);
+  expect(s.host.querySelector(".bk-status-indicator-btn")).toBeNull();
+  expect(indicator()?.getAttribute("aria-label")).toContain("Chat removed from this brain");
+  expect(byText("Retry removal")).toBeUndefined();
+  peer.dispose();
   s.dispose();
   s.model.read = () => new Response(null, { status: 503 });
   const again = await s.tab();
@@ -1597,6 +1905,39 @@ test("late replies cannot reopen a removal completed by another tab", async (ctx
   expect(s.posts).toHaveLength(1);
 });
 
+for (const notified of [false, true])
+  test(
+    "a completed peer removal bars a verified retry, storage event = " + notified,
+    async (ctx) => {
+      const s = await scene(ctx);
+      s.model.post = (op) => receipt(op.operationId, "partial");
+      await review();
+      await press("Delete chat");
+      const { deletions } = s.ui.stores;
+      await expect.poll(() => deletions.getState().operations[0]?.receipt?.status).toBe("partial");
+      const stale = deletions.getState().operations[0]!;
+      s.model.read = (id) => receipt(id, "removed");
+      const peer = await s.tab();
+      await expect
+        .poll(() => peer.ui.stores.deletions.getState().operations[0]?.receipt?.status)
+        .toBe("removed");
+      if (notified) {
+        const key = s.prefix + ":retired-chat:v1:" + target;
+        window.dispatchEvent(
+          new StorageEvent("storage", { key, newValue: "removed", storageArea: localStorage }),
+        );
+        expect(
+          deletions.getState().operations,
+          "a completed peer removal ends the live retry",
+        ).toEqual([]);
+      }
+      await deletions.retry(stale);
+      expect(s.posts, "a stale verified retry cannot send another POST").toHaveLength(1);
+      expect(deletions.getState().operations).toEqual([]);
+      expect(peer.ui.stores.deletions.getState().operations[0]?.receipt?.status).toBe("removed");
+      expect(s.storage().some(([key]) => key.includes("chat-deletions:"))).toBe(false);
+    },
+  );
 test("an older not-admitted read cannot forget a peer's newly stored receipt", async (ctx) => {
   const s = await scene(ctx);
   const post = Promise.withResolvers<Response>();
