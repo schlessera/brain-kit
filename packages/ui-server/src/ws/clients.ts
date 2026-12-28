@@ -20,13 +20,25 @@ interface AttachedClient {
   capabilities?: Readonly<Record<string, boolean>>;
 }
 
-function canSendRaw(raw: unknown): raw is { send: (data: string) => unknown } {
+function canSendRaw(raw: unknown): raw is { send: (data: string, compress: boolean) => unknown } {
   return typeof raw === "object" && raw !== null && "send" in raw && typeof raw.send === "function";
+}
+
+// Hono forwards options.compress to Bun. One-argument structural sockets
+// ignore the options. Small frames skip stateless codec work and overhead.
+const MIN_DEFLATE_BYTES = 256;
+function sendEncoded(
+  ws: { send(data: string, options?: { compress: boolean }): void },
+  payload: string,
+  compress: boolean,
+) {
+  ws.send(payload, { compress });
 }
 
 /** Serialize + size-bound a frame, then send it to one specific socket. */
 export function sendTo(ws: WSContext, msg: ServerMessage): void {
-  ws.send(JSON.stringify(shrinkForReplication(msg)));
+  const payload = JSON.stringify(shrinkForReplication(msg));
+  sendEncoded(ws, payload, Buffer.byteLength(payload) >= MIN_DEFLATE_BYTES);
 }
 
 /**
@@ -192,6 +204,7 @@ export class ClientSet {
     if (this.clients.size === 0) return;
     const { onSendError, requiredCapability } = options;
     const payload = JSON.stringify(shrinkForReplication(msg));
+    const compress = Buffer.byteLength(payload) >= MIN_DEFLATE_BYTES;
     for (const { ws, capabilities, principalId } of this.clients.values()) {
       if (!admits(audience, principalId)) continue;
       if (requiredCapability !== undefined && capabilities?.[requiredCapability] !== true) continue;
@@ -207,11 +220,11 @@ export class ClientSet {
         // that status — so write through the raw socket where one exists. -1
         // is backpressure: the frame is queued, not lost.
         if (canSendRaw(ws.raw)) {
-          if (ws.raw.send(payload) === 0) {
+          if (ws.raw.send(payload, compress) === 0) {
             onSendError?.(new Error("send dropped: connection closed"));
           }
         } else {
-          ws.send(payload);
+          sendEncoded(ws, payload, compress);
         }
       } catch (err) {
         // Drop; the socket's onClose handler removes it from the set.
