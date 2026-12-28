@@ -99,6 +99,19 @@ function inside(p: { lat: number; lon: number }, [west, south, east, north]: Bou
   return p.lat >= south && p.lat <= north && p.lon >= west && p.lon <= east;
 }
 
+// The page cannot be read at this URL, which says nothing about permission.
+// A permanent move counts as missing, since its target is never contacted.
+// Every other status, including a temporary redirect that may lead to a
+// login, can be a refusal.
+function isUnavailable(error: Error & { code?: unknown }, status: string | undefined) {
+  if (status) return /^(?:301|308|404|408|410|5\d\d)$/.test(status);
+  return (
+    ["TimeoutError", "AbortError", "BodyTooLargeError"].includes(error.name) ||
+    error.message.startsWith("response body not read within") ||
+    ["ECONNRESET", "ECONNREFUSED", "ConnectionRefused", "ETIMEDOUT"].includes(String(error.code))
+  );
+}
+
 async function discover(query: ReturnType<typeof options>, ctx: CommandContext) {
   const userAgent = "brain-scrape/travel (+https://github.com/schlessera/brain-kit)";
   const robots = new RobotsCache({ addressPolicy: "public-only", userAgent, maxRedirects: 0 });
@@ -142,14 +155,7 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
       const status = (error as Error).message.match(/^HTTP (\d+)/)?.[1];
       const message =
         "Outdooractive request failed" + (status ? " (HTTP " + status + ")" : "") + ".";
-      if (
-        status === "404" ||
-        status?.startsWith("5") ||
-        (error instanceof Error &&
-          (["TimeoutError", "AbortError"].includes(error.name) ||
-            error.message.startsWith("response body not read within")))
-      )
-        throw new UnavailablePage(message);
+      if (isUnavailable(error as Error, status)) throw new UnavailablePage(message);
       throw new Error(message);
     }
   };

@@ -1065,3 +1065,42 @@ test("a retrieved region without a verifiable centre and a refused match remain 
     expect(result.urls).not.toContain(route(42));
   }
 });
+
+test("every kind of unavailable page keeps earlier results, a refusal does not", async () => {
+  const { run, replies } = setup();
+  const extra = sitemap.replace("tourismarea", "district");
+  replies[index] = {
+    body: `<sitemapindex><sitemap><loc>${sitemap}</loc></sitemap><sitemap><loc>${extra}</loc></sitemap></sitemapindex>`,
+  };
+  replies[extra] = { status: 410 };
+  replies[region] = { body: link(route(1)) + link(route(2)) + children(sub(3)) };
+  for (const reply of [
+    { status: 404 },
+    { status: 410 },
+    { status: 408 },
+    { status: 503 },
+    { status: 301, location: origin + "/api/secret" },
+    { error: "ECONNRESET" },
+    { error: "ConnectionRefused" },
+    { body: "x".repeat(16 * 1024 * 1024 + 1) },
+  ]) {
+    replies[route(2)] = replies[sub(3)] = reply;
+    const label = JSON.stringify(reply).slice(0, 60);
+    const result = await run("Ithaca");
+    expect(result.code, label + result.stderr).toBe(0);
+    expect(result.discovery.status, label).toBe("partial");
+    expect(found(result.discovery), label).toEqual([route(1)]);
+    expect(result.discovery.counts, label).toMatchObject({ routes: 1, subregions: 1 });
+    // A failed map is requested again, and a moved page is never followed.
+    expect(result.urls, label).toContain(extra);
+    expect(result.urls.slice(-4), label).toEqual([region, route(1), route(2), sub(3)]);
+  }
+  for (const status of [302, 401, 403, 429, 451]) {
+    replies[route(2)] = { status, location: status === 302 ? origin + "/login" : undefined };
+    const result = await run("Ithaca");
+    expect(result.code, String(status)).toBe(1);
+    expect(result.stderr).toContain("HTTP " + status);
+    expect(result.stdout).toBe("");
+    expect(result.urls.at(-1)).toBe(route(2));
+  }
+});

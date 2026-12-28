@@ -410,6 +410,11 @@ and minutes. A conflicting or unsupported unit leaves the fact null.
 pages, incomplete geography maps and unavailable subregions. An ambiguous
 run reports `status: "ambiguous"` even when capped. Check `partial` separately.
 
+A page is unavailable on a timeout, connection failure, oversized body or HTTP
+404, 408, 410 or 5xx. So is a permanently moved page (301 or 308), which is never
+followed. Any other failed request, such as 302, 401, 403 or 429, may be a refusal
+and stops the run without results. So does an unavailable sitemap index.
+
 With geocoding, a matching region is skipped when its page or travel guide is
 unavailable. One verified match left continues with its routes, several are
 `ambiguous`, both with `partial` set. If none is left, including a region chosen
