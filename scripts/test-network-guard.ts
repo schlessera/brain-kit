@@ -3,7 +3,8 @@
  * published package. No test reaches the network: real fetches, sockets and
  * curl go only to loopback, a fetch over a Unix socket only to one its
  * fixture registered ({@link registerFixtureSocket}), and Google's Workspace MCP endpoints and its
- * OAuth token endpoint are refused by name. No test process holds its host's
+ * OAuth token endpoint are refused by name. The Claude Code CLI starts only
+ * inside the offline isolation ({@link claudeLaunchRefusal}). No test process holds its host's
  * credentials: the host-only names are dropped and the XDG bases repointed
  * before any test code loads ({@link isolateHostEnvironment}).
  */
@@ -22,6 +23,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { isIP, Socket } from "node:net";
+import { claudeLaunchRefusal } from "./claude-launch.ts";
 import { inheritWorkspaceLease } from "./workspace-lease.mjs";
 
 /** Where a guard keeps its shared directory: `<parent>/brain-test-guard-XXXXXX`, holding a file `guard` with exactly the marker. */
@@ -348,7 +350,7 @@ const REPOSITORY = resolve(import.meta.dir, "..");
 const REPOSITORY_PROBE =
   "REPOSITORY_PROBE Offline test guard: a host probe wrote its sentinel into the checkout, where a cancelled run leaves it (#2815). " +
   "Give the test's host a brainPath it owns (hostBrain, packages/ui-server/tests/helpers/host-brain.ts).";
-type SpawnEnv = { env?: Record<string, string | undefined> } | undefined;
+type SpawnOptions = { env?: Record<string, string | undefined>; cwd?: string } | undefined;
 
 /**
  * The checkout directory whose real worker host probe this spawn starts, or
@@ -600,10 +602,14 @@ export function installNetworkGuard(): { assertNoEscapes(): void; disposeGuardDi
       const cmd = Array.isArray(first) ? first : first.cmd;
       const executable = String(cmd[0]);
       if (basename(executable) === "curl") refuse(`${key} ${cmd.join(" ")}`);
-      const probed = repositoryProbe([
-        ...cmd,
-        ...Object.values((args[1] as SpawnEnv)?.env ?? (first as SpawnEnv).env ?? {}),
-      ]);
+      const chosen = (Array.isArray(first) ? args[1] : first) as SpawnOptions;
+      const claude = claudeLaunchRefusal({
+        cmd: cmd.map(String),
+        env: chosen?.env ?? process.env,
+        cwd: chosen?.cwd,
+      });
+      if (claude) refuse(claude);
+      const probed = repositoryProbe([...cmd, ...Object.values(chosen?.env ?? {})]);
       // Recorded, not refused: the test's own hooks then name it, instead of
       // the test waiting out a turn its host would not start.
       if (probed) probes.push(`${relative(REPOSITORY, Bun.main)} probed ${probed}`);

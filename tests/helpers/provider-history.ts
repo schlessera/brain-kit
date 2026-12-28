@@ -3,6 +3,7 @@ import { DEADLINE_FACTOR_ENV, watchdogMs } from "../../scripts/test-deadlines.js
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { TEST_MANAGED_SETTINGS } from "../../scripts/claude-launch.ts";
 import { WSL_SYSTEM32, wslPolicyMasks } from "../../scripts/measure/claude-runtime-isolation.ts";
 
 export interface Exchange {
@@ -366,6 +367,10 @@ export function offlineIsolation(
     : options.isolateManagedSettings
       ? wslPolicyMasks(exists).flatMap((path) => ["--tmpfs", path])
       : [];
+  const inner = join(scratch, "managed-settings");
+  const etc = options.isolateManagedSettings ? privateEtc(inner, options.managedSettings) : [];
+  if (options.isolateManagedSettings && options.managedSettings)
+    writeFileSync(join(inner, "claude-code", TEST_MANAGED_SETTINGS), "");
   return [
     ...host,
     "bwrap",
@@ -373,9 +378,7 @@ export function offlineIsolation(
     "--bind",
     "/",
     "/",
-    ...(options.isolateManagedSettings
-      ? privateEtc(join(scratch, "managed-settings"), options.managedSettings)
-      : []),
+    ...etc,
     ...windows,
     "--proc",
     "/proc",

@@ -63,6 +63,13 @@ inspecting CI on a PR live in the `work-issue` skill's
   curl. A socket sentinel redirects the deliberate non-loopback TCP attempt
   to an owned loopback listener, retaining real connection evidence without
   allowing the failing-first or mutated guard to dispatch externally.
+- The preload refuses to start the Claude Code CLI from a process that is not
+  isolated: a network interface besides loopback, or a visible managed Claude
+  settings directory, either of which could send a fixture turn to a real model
+  (`claudeLaunchRefusal`, `scripts/claude-launch.ts`). It covers a direct spawn,
+  the Agent SDK and a worker launch; `--version` alone is allowed. Run a probe
+  with `captureOffline` (`tests/helpers/provider-history.ts`), or a whole test
+  file with `offlineClaudeSuite` (`tests/helpers/offline-claude-suite.ts`).
 - The shared preload disables fixture Git auto-maintenance with command-scope
   `maintenance.auto=false` and `gc.auto=0`. Guarded spawns carry those settings
   even when callers replace the environment, preserving their other Git

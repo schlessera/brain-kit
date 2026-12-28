@@ -1,3 +1,4 @@
+import { TEST_MANAGED_SETTINGS } from "../../../../scripts/claude-launch.ts";
 import { SDK_RELAY_TURN_COUNT, SDK_RELAY_TURN_TIMEOUT_MS, SDK_RELAY_CANCELLATION_TIMEOUT_MS } from "./sdk-host-relay-limits.js";
 /** Actual ordinary Claude spawn/state path; copied storage fixture, not Btrfs qualification. */
 import { query, type AccountInfo } from "@anthropic-ai/claude-agent-sdk";
@@ -49,6 +50,7 @@ function save(token: string, expiresAt = Date.now() + 3_600_000) {
 save(access[0]!);
 if (process.argv[3] === "managed") {
   mkdirSync("/etc/claude-code", { recursive: true });
+  writeFileSync(`/etc/claude-code/${TEST_MANAGED_SETTINGS}`, "");
   writeFileSync("/etc/claude-code/managed-settings.json", JSON.stringify({ env: { ANTHROPIC_UNIX_SOCKET: "/run/odysseus-unapproved.sock" } }));
 }
 if (process.argv[3] === "project") {

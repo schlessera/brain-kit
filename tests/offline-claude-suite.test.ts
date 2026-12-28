@@ -9,7 +9,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isolationGap } from "./helpers/offline-claude-suite";
+import { isolationGap } from "../scripts/claude-launch";
 import {
   offlineClaudeSandbox,
   offlineIsolation,
@@ -57,15 +57,34 @@ test("the host's managed settings in /etc/claude-code are a gap", () => {
   );
 });
 
+test("managed settings a probe stages itself are no gap", () => {
+  const staged = ["managed-settings.json", "brain-test-managed-settings"];
+  expect(gap(LOOPBACK, { "/etc/claude-code": staged })).toBeNull();
+  expect(gap(WITH_ETH, { "/etc/claude-code": staged }), "THE_NETWORK_STILL_COUNTS").not.toBeNull();
+});
+
 test("a WSL host's Windows-side policy left visible is a gap", () => {
   expect(gap(LOOPBACK, { "/etc/claude-code": [], [PROGRAM_FILES]: ["ClaudeCode"] })).toBe(
     `the Windows-side policy path ${PROGRAM_FILES} is visible`,
   );
 });
 
+test("the System32 captureOffline stands in is no gap, a real drive's is", () => {
+  const SYSTEM32 = "/mnt/c/Windows/System32";
+  const standIn = {
+    "/mnt/c": ["Windows"],
+    "/mnt/c/Windows": ["System32"],
+    [SYSTEM32]: ["reg.exe"],
+  };
+  expect(gap(LOOPBACK, standIn)).toBeNull();
+  expect(gap(LOOPBACK, { ...standIn, "/mnt/c": ["Program Files", "Windows"] })).toBe(
+    `the Windows-side policy path ${SYSTEM32} is visible`,
+  );
+});
+
 /** What a process started behind `prefix` reports as its own gap. */
 async function gapBehind(prefix: string[]) {
-  const program = `import { isolationGap } from ${JSON.stringify(join(import.meta.dir, "helpers/offline-claude-suite.ts"))};
+  const program = `import { isolationGap } from ${JSON.stringify(join(import.meta.dir, "../scripts/claude-launch.ts"))};
 console.log(JSON.stringify(isolationGap()));`;
   const child = Bun.spawn([...prefix, process.execPath, "--eval", program], {
     stdout: "pipe",
