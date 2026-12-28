@@ -15,6 +15,7 @@ import {
   installConsumerStyles,
   scene as conversationScene,
   controlledMicrophone as microphone,
+  asSceneLogin,
 } from "./conversation-scene.js";
 
 installConsumerStyles();
@@ -158,7 +159,7 @@ async function contextualScene(
     );
     upstream.push(...evidence.sent);
     downstream.push(...evidence.frames);
-    for (const frame of evidence.frames) s.deliver(frame);
+    for (const frame of evidence.frames) s.deliver(asSceneLogin(frame));
     return evidence;
   };
   // Read provider-free hello before Start; dispatch the root's queued chat
@@ -173,7 +174,7 @@ async function contextualScene(
   )) as { frames: ServerMessage[] };
   for (const frame of initial.frames) {
     downstream.push(frame);
-    s.deliver(frame);
+    s.deliver(asSceneLogin(frame));
   }
   s.client.enter();
   s.client.start();
