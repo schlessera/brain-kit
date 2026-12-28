@@ -2,7 +2,15 @@
 // decides, what it actually sends, and what it reports. Nothing leaves the
 // process — the OpenAI key is a placeholder and every request is captured.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "fs";
 import { tmpdir } from "os";
 import { inflateSync } from "node:zlib";
 import { join } from "path";
@@ -1410,8 +1418,10 @@ describe("brain image — markup on Nano Banana 3 (#5787)", () => {
 describe("brain image upscale (#5785)", () => {
   const NB3 = "gemini-nano-banana-3";
   let returned = 1;
+  let mime: string;
   beforeEach(() => {
     returned = 1;
+    mime = "image/png";
     process.env.GEMINI_API_KEY = "placeholder-never-sent";
     writeFileSync(join(root, "photos", "ithaca.png"), png(1024, 1024));
     writeFileSync(join(root, "photos", "loom.jpg"), jpeg(800, 600));
@@ -1426,7 +1436,7 @@ describe("brain image upscale (#5785)", () => {
               content: Array.from({ length: returned }, (_, i) => ({
                 type: "image",
                 data: Buffer.from(`upscaled-${i}`).toString("base64"),
-                mime_type: "image/png",
+                mime_type: mime,
               })),
             },
           ],
@@ -1571,6 +1581,100 @@ describe("brain image upscale (#5785)", () => {
     expect(calls, "IMAGE_UPSCALE_SAME_OUTPUT_SPELLED_APART").toHaveLength(0);
     expect(out.join("\n")).toMatch(/ithaca\.png and \.\/photos\/ithaca\.jpg would both be written/);
   });
+
+  test("a directory alias cannot hide two upscales writing one file", async () => {
+    symlinkSync("photos", join(root, "alias"), "dir");
+    writeFileSync(join(root, "photos/ithaca.jpg"), jpeg(1024, 1024));
+    returned = 2;
+    const status = await run([
+      "upscale",
+      "--ref",
+      "photos/ithaca.png",
+      "--ref",
+      "alias/ithaca.jpg",
+    ]);
+    expect(calls).toHaveLength(0);
+    expect(status).toBe(1);
+    expect(out[0]).toContain("would both be written to alias/ithaca-2k.png");
+    expect(existsSync(join(root, "photos/ithaca-2k.png"))).toBe(false);
+  });
+
+  test("a derived upscale name cannot replace another input", async () => {
+    const input = png(2048, 2048);
+    writeFileSync(join(root, "photos/ithaca-2k.png"), input);
+    returned = 2;
+    const status = await run([
+      "upscale",
+      "--ref",
+      "photos/ithaca.png",
+      "--ref",
+      "photos/ithaca-2k.png",
+    ]);
+    expect(readFileSync(join(root, "photos/ithaca-2k.png"))).toEqual(Buffer.from(input));
+    expect(calls).toHaveLength(0);
+    expect(status).toBe(1);
+    expect(out[0]).toContain("would overwrite input photos/ithaca-2k.png");
+  });
+
+  test("upscale checks the corrected PNG name against the file a reference links to", async () => {
+    symlinkSync("ithaca.png", join(root, "photos/link.png"));
+    const status = await run(["upscale", "--ref", "photos/link.png", "--out", "photos/ithaca.jpg"]);
+    expect(calls).toHaveLength(0);
+    expect(status).toBe(1);
+    expect(out[0]).toContain("would overwrite input photos/link.png");
+    out = [];
+    expect(await run(["upscale", "--ref", "photos/link.png", "--out", "big/ithaca.png"])).toBe(0);
+    expect(readOutput("big/ithaca.png")).toBe("upscaled-0");
+  });
+
+  test("upscale refuses an explicit output link to its input before payment", async () => {
+    symlinkSync("ithaca.png", join(root, "photos/link.png"));
+    const status = await run(["upscale", "--ref", "photos/ithaca.png", "--out", "photos/link.png"]);
+    expect(calls).toHaveLength(0);
+    expect(status).toBe(1);
+    expect(out[0]).toContain("would overwrite input photos/ithaca.png");
+  });
+
+  test("an unexpected upscale format cannot overwrite an input after payment", async () => {
+    mime = "image/jpeg";
+    const source = jpeg(1024, 1024);
+    writeFileSync(join(root, "photos/ithaca-2k.jpeg"), source);
+    returned = 3;
+    const status = await run([
+      "upscale",
+      "--ref",
+      "photos/crew.png",
+      "--ref",
+      "photos/ithaca.png",
+      "--ref",
+      "photos/ithaca-2k.jpeg",
+    ]);
+    expect(calls).toHaveLength(1);
+    expect(status).toBe(1);
+    expect(out[0]).toContain("would overwrite input photos/ithaca-2k.jpeg");
+    expect(readFileSync(join(root, "photos/ithaca-2k.jpeg"))).toEqual(Buffer.from(source));
+    expect(existsSync(join(root, "photos/crew-2k.jpeg"))).toBe(false);
+  });
+
+  for (const requested of ["big/ithaca", "big/ithaca.jpg"]) {
+    test(`upscale reports and writes the PNG name for --out ${requested}`, async () => {
+      const args = ["upscale", "--ref", "photos/ithaca.png", "--out", requested];
+      const renamed = `${requested} → big/ithaca.png (model returned png)`;
+      expect(await run(args)).toBe(0);
+      expect(report()).toMatchObject({
+        output: "big/ithaca.png",
+        outputs: ["big/ithaca.png"],
+        renamed,
+      });
+      expect(readOutput("big/ithaca.png")).toBe("upscaled-0");
+      expect(existsSync(join(root, requested))).toBe(false);
+      expect(await human(args)).toBe(0);
+      expect(out.at(-1)).toBe(`  renamed: ${renamed}`);
+      expect(await run([...args, "--dry-run"])).toBe(0);
+      expect(report().outputs).toEqual(["big/ithaca.png"]);
+      expect(calls).toHaveLength(2);
+    });
+  }
 
   test("a dry run reports the token-table price and the outputs, and sends nothing", async () => {
     expect(

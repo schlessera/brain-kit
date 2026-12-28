@@ -93,7 +93,9 @@ const HELP = `brain image — generate and edit images, routed by capability
                                    2K (default), 4K or 8K; each is written beside its image
                                    as <name>-<tier>.png. No prompt. Takes only --ref,
                                    --resolution, --out (one --ref), --scratch and --dry-run.
-                                   8K needs an input of 2K or more: upscale to 2K first
+                                   8K needs an input of 2K or more: upscale to 2K first.
+                                   Each output must be distinct from all inputs and other
+                                   outputs. --out gets the returned format’s extension.
 
 Output:
   --out <path>            Where to write, repo-relative. Default: <imagesDir>/<slug>-<date>.<ext>
@@ -242,7 +244,7 @@ function slugify(prompt: string): string {
   );
 }
 
-function loadImage(root: string, rel: string): ImageInput {
+function loadImage(root: string, rel: string): { abs: string; input: ImageInput } {
   const abs = safeResolve(root, brainRelativeArgument(root, rel));
   if (!abs) throw new Error(`Path escapes the brain root: ${rel}`);
   if (!existsSync(abs)) throw new Error(`No such file: ${rel}`);
@@ -255,7 +257,10 @@ function loadImage(root: string, rel: string): ImageInput {
       : ext === ".webp"
         ? "image/webp"
         : "image/png");
-  return { data: new Uint8Array(readFileSync(abs)), mime, label: rel.split("/").pop() };
+  return {
+    abs,
+    input: { data: new Uint8Array(readFileSync(abs)), mime, label: rel.split("/").pop() },
+  };
 }
 
 function describe(decision: RoutingDecision): string {
@@ -308,6 +313,21 @@ function repoRelativePath(root: string, rel: string): string {
 }
 
 /**
+ * Match the name to the bytes, keeping an equivalent suffix such as .JPG.
+ */
+function outputName(rel: string, ext: string): string {
+  return extname(rel).slice(1).toLowerCase().replace("jpg", "jpeg") === ext
+    ? rel
+    : rel.replace(/\.[^./\\]+$/, "") + "." + ext;
+}
+
+/** Follow directory aliases, but never a link at the entry we would replace. */
+function writeTarget(root: string, rel: string): string | null {
+  const parent = resolveWritable(root, dirname(rel));
+  return parent ? join(parent, basename(rel)) : null;
+}
+
+/**
  * Writes each output name on its own terms: into scratch (asked for, or
  * resolved into it), through the scratch primitive; anywhere else, a write
  * that still never goes through a link. A generated scratch name refuses an
@@ -324,9 +344,9 @@ function outputWriter(root: string, toScratch: boolean) {
         wroteScratch.add(writeScratchFile(root, rel, data, { replace: !toScratch }));
         return true;
       }
-      const parent = resolveWritable(root, dirname(rel));
-      if (!parent) throw new WriteRefusedError(`Output path is not inside the brain: ${rel}`);
-      writeFileSafely(join(parent, basename(rel)), data);
+      const target = writeTarget(root, rel);
+      if (!target) throw new WriteRefusedError(`Output path is not inside the brain: ${rel}`);
+      writeFileSafely(target, data);
       return true;
     } catch (error) {
       if (!isWriteRefusal(error)) throw error;
@@ -385,9 +405,14 @@ async function runUpscale(
       "--out names one file; with several --ref, each upscale is written beside its image.",
     );
   }
+  const inputPaths = new Map<string, string>();
   let inputs: ImageInput[];
   try {
-    inputs = refs.map((r) => loadImage(ctx.root, r));
+    inputs = refs.map((ref) => {
+      const { abs, input } = loadImage(ctx.root, ref);
+      inputPaths.set(abs, ref);
+      return input;
+    });
   } catch (error) {
     return refuse((error as Error).message);
   }
@@ -403,43 +428,49 @@ async function runUpscale(
   }
 
   const toScratch = parsed.flags.scratch === true;
-  const outputs = refs.map((r) => {
-    const rel = brainRelativeArgument(ctx.root, r) ?? r;
+  const requested = refs.map((r) => {
     if (parsed.flags.out !== undefined) {
-      return (
-        brainRelativeArgument(ctx.root, parsed.flags.out as string) ?? (parsed.flags.out as string)
-      );
+      return brainRelativeArgument(ctx.root, parsed.flags.out as string);
     }
+    const rel = brainRelativeArgument(ctx.root, r);
     if (toScratch) {
       const stem = basename(rel).replace(/\.[^.]+$/, "");
       return `${SCRATCH_DIR}/${scratchName(slugify(`${stem} ${tier}`), "png")}`;
     }
     return upscaleOutputName(rel, tier);
   });
-  // Two inputs with one stem in one folder would otherwise write one file,
-  // however their paths are spelled.
-  const firstFor = new Map<string, string>();
-  for (const [i, rel] of outputs.entries()) {
-    const target = resolve(ctx.root, rel);
-    const earlier = firstFor.get(target);
-    if (earlier !== undefined) {
-      return refuse(
-        `${earlier} and ${refs[i]} would both be written to ${rel}; upscale them in separate runs.`,
-      );
-    }
-    firstFor.set(target, refs[i]);
-  }
-  for (const rel of outputs) {
-    const abs = resolveWritable(ctx.root, rel);
-    if (!abs) return refuse(`Output path is not inside the brain: ${rel}`);
-    if (isInScratch(ctx.root, rel) || isInScratch(ctx.root, abs)) {
-      try {
-        assertScratchWritable(ctx.root, abs);
-      } catch (error) {
-        return refuse(error instanceof Error ? error.message : String(error));
+  // Gemini is asked for PNG. Check the names we expect to write before
+  // paying, then repeat for the actual answer before writing any of it.
+  function outputProblem(names: string[]): string | null {
+    const firstFor = new Map<string, string>();
+    for (const [i, rel] of names.entries()) {
+      const abs = resolveWritable(ctx.root, rel);
+      const target = writeTarget(ctx.root, rel);
+      if (!abs || !target) return `Output path is not inside the brain: ${rel}`;
+      const input = inputPaths.get(target) ?? inputPaths.get(abs);
+      if (input !== undefined)
+        return `${rel} would overwrite input ${input}; choose a different output.`;
+      const earlier = firstFor.get(target);
+      if (earlier !== undefined) {
+        return `${earlier} and ${refs[i]} would both be written to ${rel}; upscale them in separate runs.`;
+      }
+      firstFor.set(target, refs[i]);
+      if (isInScratch(ctx.root, rel) || isInScratch(ctx.root, abs)) {
+        try {
+          assertScratchWritable(ctx.root, abs);
+        } catch (error) {
+          return error instanceof Error ? error.message : String(error);
+        }
       }
     }
+    return null;
   }
+  if (parsed.flags.out !== undefined && !resolveWritable(ctx.root, requested[0])) {
+    return refuse(`Output path is not inside the brain: ${requested[0]}`);
+  }
+  const outputs = requested.map((rel) => outputName(rel, "png"));
+  const problem = outputProblem(outputs);
+  if (problem) return refuse(problem);
   const reason = `upscale: only ${UPSCALE_MODEL} upscales`;
 
   if (parsed.flags["dry-run"] === true) {
@@ -484,13 +515,23 @@ async function runUpscale(
       `Gemini returned ${result.images.length} images for ${inputs.length} inputs; nothing was written.`,
     );
   }
+  const names = result.images.map((image, i) =>
+    outputName(requested[i], mimeExtension(image.mime)),
+  );
+  const conflict = outputProblem(names);
+  if (conflict) return refuse(conflict);
   const { write, wroteScratch } = outputWriter(ctx.root, toScratch);
   const written: string[] = [];
+  const renames: string[] = [];
   for (const [i, image] of result.images.entries()) {
-    const ext = mimeExtension(image.mime);
-    const rel = outputs[i].replace(/\.[^./\\]+$/, `.${ext}`);
+    const rel = names[i];
     if (!write(rel, image.data)) return 1;
     written.push(repoRelativePath(ctx.root, rel));
+    if (rel !== requested[i]) {
+      renames.push(
+        `${repoRelativePath(ctx.root, requested[i])} → ${written[i]} (model returned ${mimeExtension(image.mime)})`,
+      );
+    }
   }
   if (wroteScratch.size) pruneScratch(ctx.root, Date.now(), { pinnedPaths: wroteScratch });
 
@@ -504,13 +545,14 @@ async function runUpscale(
     bytes: result.images[0].data.byteLength,
     reason,
     note: result.note ?? null,
-    renamed: null,
+    renamed: renames.length ? renames.join("; ") : null,
   };
   if (ctx.json) console.log(JSON.stringify(payload, null, 2));
   else {
     const cost = result.costUsd !== undefined ? ` (~$${result.costUsd.toFixed(3)})` : "";
     console.log(`Wrote ${written.join(", ")} via ${result.provider}/${result.model}${cost}`);
     console.log(`  ${reason}`);
+    if (payload.renamed) console.log(`  renamed: ${payload.renamed}`);
   }
   return 0;
 }
@@ -653,10 +695,12 @@ export const imageCommand: CommandModule<ImagesConfig> = {
         frames: frameValues.frames,
         frameDurationMs: frameValues["frame-duration"],
         transparent: parsed.flags.transparent === true,
-        references: (parsed.repeated.ref ?? []).map((r) => loadImage(ctx.root, r)),
-        mask: parsed.flags.mask ? loadImage(ctx.root, parsed.flags.mask as string) : undefined,
+        references: (parsed.repeated.ref ?? []).map((r) => loadImage(ctx.root, r).input),
+        mask: parsed.flags.mask
+          ? loadImage(ctx.root, parsed.flags.mask as string).input
+          : undefined,
         markup: parsed.flags.markup
-          ? loadImage(ctx.root, parsed.flags.markup as string)
+          ? loadImage(ctx.root, parsed.flags.markup as string).input
           : undefined,
       };
     } catch (e) {
@@ -834,10 +878,9 @@ export const imageCommand: CommandModule<ImagesConfig> = {
     // under the wrong name only surfaces when something tries to open it.
     const [first, ...rest] = result.images;
     const actualExt = mimeExtension(first.mime);
-    let finalRel = outRel;
+    const finalRel = outputName(outRel, actualExt);
     let renamed: string | undefined;
-    if (extname(outRel).slice(1).toLowerCase().replace("jpg", "jpeg") !== actualExt) {
-      finalRel = outRel.replace(/\.[^./\\]+$/, "") + "." + actualExt;
+    if (finalRel !== outRel) {
       renamed = `${report(outAbs)} → ${relative(ctx.root, resolve(ctx.root, finalRel))} (model returned ${actualExt})`;
     }
 

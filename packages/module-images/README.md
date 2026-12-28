@@ -229,8 +229,13 @@ require be shown with the result; the human output prints them.
 `brain image upscale --ref <path> [--ref …] [--resolution 2K|4K|8K]` sends 1-14
 images to Nano Banana 3's direct upsampling (`image_config.task: "upscale"`)
 and writes each result beside its image as `<name>-<tier>.png`: `--out` names
-the one output when there is one `--ref`, and `--scratch` writes drafts. It
-takes no prompt, keeps each image's ratio, and defaults to 2K. Every input is
+the one output when there is one `--ref`, and `--scratch` writes drafts. The
+extension follows the returned format. For example, a PNG answer to `--out
+big/ithaca.jpg` lands at `big/ithaca.png` and the command reports the change
+under `renamed`. A run that would replace an input or write two outputs to
+one path is refused before the request, including through directory aliases.
+
+Upscaling takes no prompt, keeps each image's ratio, and defaults to 2K. Every input is
 checked from its header before anything is paid for: 16 to 16,384 px a side,
 at most 8192x8192 in all, between 1:8 and 8:1. 8K needs an input of the 2K
 tier or more (a long side of 4,096 px, or about 2.1 MP); the API has no 1K to
