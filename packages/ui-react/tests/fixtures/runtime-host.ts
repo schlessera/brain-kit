@@ -80,7 +80,7 @@ export interface RuntimeHostOptions {
     backend: AgentBackend;
     config: (paths: { brain: string; db: string }) => ServerConfig;
     /** The request handler the server uses; the app's own by default. */
-    fetch?: (app: FixtureApp) => (request: Request) => Response | Promise<Response>;
+    fetch?: (app: FixtureApp) => (request: Request, server: object) => Response | Promise<Response>;
   };
   chromeArgs?: readonly string[];
 }

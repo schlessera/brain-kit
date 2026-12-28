@@ -2539,6 +2539,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             "Idempotency-Key",
             "Content-SHA256",
             "Speech-Provider",
+            // Every custom header the client sends belongs here: a deletion names
+            // its login, and an upload its file (#3231).
+            "X-Brain-Principal-Key",
+            "X-File-Name",
           ],
           credentials: true,
         }),
