@@ -500,7 +500,7 @@ describe.skipIf(!executablePath)("after a reload", () => {
       await page.locator('[data-draft-save="saved"]').waitFor();
       await field(page).fill("");
       // The host deletes the draft, and never takes anything for its id again.
-      await page.waitForFunction(() => photosPage.drafts() === 0);
+      await page.waitForFunction(() => !photosPage.hasDraft());
       await openCamera(page);
       await take(page, 1, 2);
       await line(page).getByText("2 photos · all stored").waitFor();

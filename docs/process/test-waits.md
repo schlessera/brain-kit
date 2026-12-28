@@ -303,7 +303,7 @@ acknowledgements remain separate positive conditions.
 
 **Duration and margin.** In the quiet scenes, `changed` registers the real
 250 ms device debounce (`LOCAL_WRITE_DELAY_MS`,
-`packages/ui-react/src/lib/local-work.ts`; `function changed()`,
+`packages/ui-react/src/lib/local-work.ts`; `function changed(atOnce = false)`,
 `packages/ui-react/src/lib/local-work.ts`). The five non-IME boundaries
 retain 500 ms: one 250 ms scheduled opportunity plus 250 ms (100%) headroom
 for native dispatch, storage/lock continuations and React work, followed by
