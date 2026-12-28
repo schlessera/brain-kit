@@ -440,6 +440,29 @@ test("only an authenticated owner can abandon an uncertain hosted job, with a du
     expect(h.fake.liveSandboxes()).toBe(1);
     seedServingDb(h.app.db, (db) => db.exec("DROP TRIGGER refuse_abandon"));
 
+    // RETURNING describes the attempted insert, before any AFTER trigger.
+    const requests = h.fake.requests.length;
+    for (const change of [
+      "DELETE FROM governance_events",
+      "UPDATE governance_events SET actor = 'server'",
+      "UPDATE governance_events SET payload = json_set(payload, '$.principalId', 'mentor')",
+      "UPDATE governance_events SET payload = json_set(payload, '$.reason', 'A different reason')",
+      "UPDATE governance_events SET payload = json_set(payload, '$.jobId', 'another-job')",
+      "UPDATE governance_events SET turn_id = 't-2'",
+    ]) {
+      seedServingDb(h.app.db, (db) =>
+        db.exec(`CREATE TRIGGER damage_decision AFTER INSERT ON governance_events
+          WHEN NEW.kind = 'compute_abandon' BEGIN ${change} WHERE id = NEW.id; END`),
+      );
+      expect((await h.post(path, { reason })).status, "VERIFY_PERSISTED_ABANDONMENT").toBe(503);
+      expect(events(), "ROLL_BACK_DAMAGED_DECISION").toEqual([]);
+      expect(h.reservation(id)).toEqual({ status: "active", actual_usd: null });
+      expect(h.span(id)?.outcome).toBeNull();
+      expect(h.fake.liveSandboxes()).toBe(1);
+      expect(h.fake.requests.length).toBe(requests);
+      seedServingDb(h.app.db, (db) => db.exec("DROP TRIGGER damage_decision"));
+    }
+
     const accepted = await h.post(path, { reason });
     expect([accepted.status, await accepted.json()]).toEqual([
       200,

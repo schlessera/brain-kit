@@ -1442,7 +1442,10 @@ collected job's output. Version 1 is unchanged otherwise.
 4096 bytes for the body). The host supplies the original job identity.
 Under the job lock it records the owner's decision in governance as
 `compute_abandon` v1, actor `user`, payload `{ jobId, principalId, reason }`.
-Credential-shaped text in the reason is redacted. This is a host decision
+Credential-shaped text in the reason is redacted. Before accepting the
+outcome or releasing a sandbox, the host verifies the persisted actor,
+job, owner and redacted reason. A missing or changed decision aborts the
+write and leaves the job uncertain. This is a host decision
 outside any session or turn. Activity reports the subsequent outcome.
 
 A 200 response is `{ jobId, state, cleanup, settled }`. State and cleanup are
