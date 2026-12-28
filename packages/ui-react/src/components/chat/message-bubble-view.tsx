@@ -32,6 +32,7 @@ import { AttachmentCount, ThinkingBlock, TurnHeader, UserTurn } from "./transcri
 import { TurnNotice } from "./turn-notice.js";
 import { TurnJournal } from "./turn-journal.js";
 import { clockTime } from "../../lib/format-time.js";
+import { ownImageCount } from "../../lib/photo-set.js";
 import type { ChatSlots } from "./chat-slots.js";
 import type { NetworkTurnScroll } from "./network-turns.js";
 
@@ -353,7 +354,8 @@ function RetriedTurn({ message }: { message: ChatMessage }) {
 /**
  * User-message image attachments. Live messages render real thumbnails from
  * their local object URLs; resumed-from-history messages carry only a count,
- * so they get a neutral "N image(s)" chip instead.
+ * so they get a neutral "N image(s)" chip instead. A photo set's contact
+ * sheets are in neither: the set has its own row.
  */
 function UserAttachments({ message }: { message: ChatMessage }) {
   if (message.attachments && message.attachments.length > 0) {
@@ -372,9 +374,8 @@ function UserAttachments({ message }: { message: ChatMessage }) {
     );
   }
 
-  if (message.attachmentCount && message.attachmentCount > 0) {
-    return <AttachmentCount count={message.attachmentCount} />;
-  }
+  const count = ownImageCount(message);
+  if (count > 0) return <AttachmentCount count={count} />;
 
   return null;
 }
