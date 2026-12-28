@@ -1702,3 +1702,50 @@ test("a qualified place stays ambiguous between verified regions, and a whole na
   expect(one.discovery).toMatchObject({ status: "partial", regions: [{ url: whole }] });
   expect(one.urls).toEqual([robots, index, sitemap, whole, route(1)]);
 });
+
+test("letters without a decomposition match their usual ASCII spelling", async () => {
+  const cases = [
+    ["Æaea", "aeaea"],
+    ["Œchalia", "oechalia"],
+    ["Đulichium", "dulichium"],
+    ["Ðulichium", "dulichium"],
+    ["Ismarıa", "ismaria"],
+    ["Þrinacia", "thrinacia"],
+  ] as const;
+  const slugs = [...new Set(cases.map(([, slug]) => slug))];
+  const { run, replies } = setup();
+  const urls = slugs.map((slug, i) => spelled(slug, 100 + i));
+  replies[sitemap] = { body: list(urls) };
+  for (const url of urls) replies[url] = { body: link(route(1)) };
+  for (const [place, slug] of cases)
+    for (const query of new Set([place, place.toLowerCase(), slug])) {
+      const result = await run(query);
+      expect(result.code, query + result.stderr).toBe(0);
+      expect(result.discovery, query).toMatchObject({
+        status: "ok",
+        regions: [{ url: urls[slugs.indexOf(slug)] }],
+      });
+    }
+  // ASCII input stays as typed, and part of a name is no match.
+  for (const query of ["Aaea", "Eaea", "Ochalia", "Trinacia", "Djulichium", "Æae", "Þrinaci"]) {
+    const result = await run(query);
+    expect(result.discovery, query).toMatchObject({ status: "empty", partial: false, regions: [] });
+    expect(result.urls, query).toEqual([robots]);
+  }
+  // A slug that keeps the letter matches typed ASCII, also through a geocoder.
+  const kept = setup(true);
+  const encoded = spelled("æaea", 42);
+  kept.replies[sitemap] = { body: list([encoded, spelled("aaea", 43)]) };
+  kept.replies[encoded] = kept.replies[region]!;
+  for (const query of ["Aeaea", "Circe's home"]) {
+    const at = new URL(geocode);
+    at.searchParams.set("q", query);
+    kept.replies[at.href] = { body: JSON.stringify([placed("Æaea", -1)]) };
+    const result = await kept.run(query);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.discovery, query).toMatchObject({
+      status: "ok",
+      regions: [{ url: new URL(encoded).href }],
+    });
+  }
+}, 60_000);

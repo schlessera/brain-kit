@@ -394,7 +394,8 @@ comma or in parentheses, as in `Ithaca, Ionian Islands`, goes to the geocoder,
 and the name before it is compared too. Without geocoding nothing can check the
 qualifier, so a region that matches only the name before it is left out and
 coverage is partial. Names are compared whole, ignoring case and accents. ä, ö
-and ü also match ae, oe and ue, and ß, ł and ø match ss, l and o. Regions under
+and ü also match ae, oe and ue. æ matches ae, œ oe, ß ss, þ th, đ and ð d, ı i,
+ł l and ø o. Other letters outside ASCII match only themselves. Regions under
 different spellings are separate matches. Plain ASCII input is taken as typed,
 so `Phaaken` does not match `phaeaken`. On `ambiguous`, ask which region and
 repeat with the numeric ID at the end of its URL as `--region-id`. An unmatched

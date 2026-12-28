@@ -90,13 +90,24 @@ function options(args: string[]) {
 // most two spellings to compare whole. Each treats all its umlauts one way.
 // Decomposed letters let typed and copied names compare alike. A plain ASCII
 // spelling is never expanded or collapsed, which would guess at the original.
-const strokes: Record<string, string> = { ß: "ss", ł: "l", ø: "o" };
+// NFKD leaves the letters below whole, so each has one ASCII spelling here.
+const letters: Record<string, string> = {
+  æ: "ae",
+  đ: "d",
+  ð: "d",
+  ı: "i",
+  ł: "l",
+  ø: "o",
+  œ: "oe",
+  ß: "ss",
+  þ: "th",
+};
 function spellings(name: string) {
-  const letters = name.normalize("NFKD").toLowerCase();
-  return [letters, letters.replace(/([aou])\u0308/g, "$1e")].map((form) =>
+  const decomposed = name.normalize("NFKD").toLowerCase();
+  return [decomposed, decomposed.replace(/([aou])\u0308/g, "$1e")].map((form) =>
     form
       .replace(/\p{M}/gu, "")
-      .replace(/[ßłø]/g, (letter) => strokes[letter]!)
+      .replace(/[æđðıłøœßþ]/g, (letter) => letters[letter]!)
       .replace(/[^\p{L}\p{N}]+/gu, " ")
       .trim(),
   );
