@@ -11,6 +11,7 @@ import {
   createJevClient,
   type JevChoiceAnswer,
   type JevResult,
+  type JevRequest,
 } from "../../packages/core/src/lib/jev";
 import { metrics, type Label, type Row } from "./score";
 
@@ -36,41 +37,42 @@ const file = join(
 );
 // An override run replays the stored labels, Jev/deterministic rows and frozen floor; only current rows are re-measured.
 const stored =
-  replay && !(await Bun.file(file).exists())
+  import.meta.main && replay && !(await Bun.file(file).exists())
     ? await Bun.file(join(base, "results-2026-10-11.json")).json()
     : null;
-const results = (await Bun.file(file).exists())
-  ? await Bun.file(file).json()
-  : stored
-    ? {
-        date: "2026-10-11",
-        day: input.day,
-        models: { ...stored.models, current: model },
-        replayedFrom: "results-2026-10-11.json",
-        calls: { claude: 0, jev: 0 },
-        ...Object.fromEntries(
-          [
-            "labelCheck",
-            "labelRechecks",
-            "labelActions",
-            "dropped",
-            "calibration",
-            "floor",
-            "base",
-          ].map((k) => [k, stored[k]]),
-        ),
-        rows: stored.rows.filter((r: Row) => r.arm !== "current"),
-      }
-    : {
-        date: "2026-10-11",
-        day: input.day,
-        models: { current: "claude-sonnet-5-5", candidate: "jev-1.13.0" },
-        calls: { claude: 0, jev: 0 },
-        labelCheck: [],
-        rows: [],
-        calibration: [],
-        floor: null,
-      };
+const results =
+  import.meta.main && (await Bun.file(file).exists())
+    ? await Bun.file(file).json()
+    : stored
+      ? {
+          date: "2026-10-11",
+          day: input.day,
+          models: { ...stored.models, current: model },
+          replayedFrom: "results-2026-10-11.json",
+          calls: { claude: 0, jev: 0 },
+          ...Object.fromEntries(
+            [
+              "labelCheck",
+              "labelRechecks",
+              "labelActions",
+              "dropped",
+              "calibration",
+              "floor",
+              "base",
+            ].map((k) => [k, stored[k]]),
+          ),
+          rows: stored.rows.filter((r: Row) => r.arm !== "current"),
+        }
+      : {
+          date: "2026-10-11",
+          day: input.day,
+          models: { current: "claude-sonnet-5-5", candidate: "jev-1.13.0" },
+          calls: { claude: 0, jev: 0 },
+          labelCheck: [],
+          rows: [],
+          calibration: [],
+          floor: null,
+        };
 const save = () => {
   const fields = Object.entries(results).map(
     ([k, v]) =>
@@ -251,7 +253,7 @@ function decimal(s: string) {
     f = fraction.replace(/0+$/, "");
   return `${s.startsWith("-") && (w !== "0" || f) ? "-" : ""}${w}${f ? `.${f}` : ""}`;
 }
-async function collect(root: string) {
+export async function collect(root: string) {
   const { config } = await loadUserConfig(root),
     taxonomy = buildTaxonomy({ user: config });
   const canonical = taxonomy.canonicalPath("identity");
@@ -296,7 +298,7 @@ async function collect(root: string) {
 }
 type Pair = Awaited<ReturnType<typeof collect>>["pairs"][number];
 // Port of the archived deterministic extractor: exact shared arithmetic premises only.
-function arithmetic(p: Pair): Label | null {
+export function arithmetic(p: Pair): Label | null {
   if (!["Count", "Date"].includes(p.left.field!)) return null;
   const scope = (raw: string) =>
     ["Subject", "Attribute", "Observation date", "Event scope", "Cardinality"].map((k) => {
@@ -337,12 +339,19 @@ async function choice(
 ): Promise<JevResult> {
   results.calls.jev++;
   save();
+  return client.ask(choiceRequest(p, kind, rep));
+}
+export function choiceRequest(
+  p: Pair,
+  kind: "sameSubject" | "contradiction",
+  rep: number,
+): JevRequest {
   const pair = [
     { document: p.a.raw, span: p.left.text },
     { document: p.b.raw, span: p.right.text },
   ];
   if (rep === 1) pair.reverse();
-  return client.ask({
+  return {
     model: "jev-1.13.0",
     state: { pair },
     questions: {
@@ -359,7 +368,7 @@ async function choice(
         },
       },
     },
-  });
+  };
 }
 const merged = (labels: Label[]): Label =>
   labels.includes("yes") ? "yes" : labels.includes("unknown") ? "unknown" : "no";
@@ -389,7 +398,7 @@ async function candidate(root: string, rep: number) {
   }
   return { missing: data.missing, judgments };
 }
-function prediction(raw: any, floor: number): Label {
+export function prediction(raw: any, floor: number): Label {
   return raw.missing
     ? "unknown"
     : merged(raw.judgments.map((j: any) => (j.confidence < floor ? "unknown" : j.label)));
