@@ -295,6 +295,9 @@ function spanOutcome(job: ComputeJobOutput): SpanOutcome {
 // Only these verified failure boundaries cross into Activity or owner status.
 // Database, embedder and vendor exception text can carry sensitive values.
 const failureMessages = {
+  publication: "Could not publish the job after its reservation settled",
+  observation: "Could not commit or verify the observed job state",
+  visit: "Could not complete the hosted job visit",
   budget: "Could not commit or verify the compute reservation",
   activity: "Could not commit or verify the Activity run and rollup",
   host: "Could not commit or verify the hosted job settlement",
@@ -836,9 +839,18 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     if (row.settled_at !== null) return;
     const store = options.activity?.store;
     const key = `${job.state}/${job.cleanup.state}`;
+    const changed = row.observed !== key;
+    if (changed) {
+      try {
+        await writes.call("observed", row.job_id, key);
+        row.observed = key;
+      } catch {
+        return "observation";
+      }
+    }
     if (store) {
       activityWrite("heartbeat", () => store.heartbeat(row.run_id, now()));
-      if (row.observed !== key) {
+      if (changed) {
         activityWrite("event", () =>
           store.appendEvent(
             row.run_id,
@@ -865,10 +877,6 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
           );
         }
       }
-    }
-    if (row.observed !== key) {
-      await writes.call("observed", row.job_id, key);
-      row.observed = key;
     }
     if (!job.settled || !job.terminal) return;
     // Core settled the reservation through the ledger it was given. A process
@@ -965,11 +973,13 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     // returns a job view. Observe this visit's ledger directly: cleanup and
     // partial usage can also legitimately leave a terminal job unsettled.
     let failed: SettlementSite | undefined;
+    let committed = false;
     const ops = await opsForJob(row, undefined, {
       ...ledger,
       async settle(...args) {
         try {
           await ledger.settle(...args);
+          committed = true;
         } catch (error) {
           failed = "budget";
           throw error;
@@ -982,7 +992,13 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         "the job's admission record cannot be read; reconcile it with brain compute reconcile",
       );
     } else {
-      const result = await ops.status({ job: jobId });
+      const result = await ops.status({ job: jobId }).catch((error: unknown) => {
+        // The job store publishes core's outcome after the ledger has committed.
+        // Never expose a filesystem error or confuse this with a rejected charge.
+        if (committed) throw new ComputeSettlementError("publication");
+        if (failed) throw new ComputeSettlementError(failed);
+        throw error;
+      });
       if (result.ok) {
         const observed = await observe(row, result.job);
         failed ??= observed;
@@ -994,7 +1010,11 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     return row.settled_at !== null ? "drop" : "keep";
   }
 
-  async function reportSettlementFailure(id: string, error: ComputeSettlementError) {
+  async function reportSettlementFailure(
+    id: string,
+    error: ComputeSettlementError,
+    visitDetail?: string,
+  ) {
     const cause = error.causeFor(id, now());
     try {
       if (!(await writes.call("recordFailure", id, cause.site, cause.at))) return true;
@@ -1018,7 +1038,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         store.patchSpan(runId, {
           attrs: {
             "brain.compute.stuck": true,
-            "brain.compute.uncertain": cause.message,
+            "brain.compute.uncertain": visitDetail ?? cause.message,
             "brain.compute.reconcile_failed_at": cause.at,
           },
         }),
@@ -1053,30 +1073,17 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
             ...(failures >= maxFailures ? { retryAt: now() + maxDelay } : {}),
           };
           tracked.set(id, retry);
-          if (error instanceof ComputeSettlementError) {
-            if (failures >= maxFailures && !retry.reported)
-              retry.reported = await reportSettlementFailure(id, error);
-          } else if (entry.failures < maxFailures && failures >= maxFailures) {
-            // Keep the reservation and retry owner until positive settlement.
-            const cause =
-              error instanceof Error ? `${error.name}: ${error.message}` : String(error);
-            log(
-              "WARN",
-              `hosted compute ${id} entered slow reconciliation after ${maxFailures} failed visits`,
-              { error: cause, retrying: true },
+          if (failures >= maxFailures && !retry.reported) {
+            // Every failed visit gets a durable, bounded diagnostic. Preserve
+            // the existing detail on an open span for ordinary visit failures.
+            const known = error instanceof ComputeSettlementError;
+            retry.reported = await reportSettlementFailure(
+              id,
+              known ? error : new ComputeSettlementError("visit"),
+              known
+                ? undefined
+                : `Visits failed: ${String(error)}; reconciliation continues with its reservation held`,
             );
-            const row = await jobRow(id),
-              store = options.activity?.store;
-            if (row && row.settled_at === null && store)
-              activityWrite("stuck", () =>
-                store.patchSpan(row.run_id, {
-                  attrs: {
-                    "brain.compute.stuck": true,
-                    "brain.compute.uncertain": `Visits failed: ${cause}; reconciliation continues with its reservation held`,
-                    "brain.compute.reconcile_failed_at": now(),
-                  },
-                }),
-              );
           }
         }
       }

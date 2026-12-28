@@ -1206,6 +1206,79 @@ describe("ledger settlement", () => {
       expect(f.fake.requests.length).toBe(requests);
     });
 
+  for (const [site, damage] of [
+    ["publication", null],
+    ["observation", "RAISE(ABORT, 'observation refused')"],
+    ["observation", "RAISE(IGNORE)"],
+  ] as const)
+    for (const swept of [false, true])
+      test(`repeated ${site} interruption (${damage ?? "after ledger"}, swept=${swept}) reaches owner status`, async () => {
+        let now = Date.UTC(2026, 6, 12, 9);
+        let blocked = true;
+        const f = fixture({
+          config: summary({ "boat-small": { retainOnRelease: true, hourlyCeilingUsd: 0.6 } }),
+          host: {
+            clock: () => now,
+            driver: { initialDelayMs: 60_000, maxDelayMs: 120_000, maxFailures: 2 },
+          },
+          beforePublish() {
+            if (
+              site === "publication" &&
+              blocked &&
+              f.db.query("SELECT 1 FROM compute_budget_reservations WHERE status = 'settled'").get()
+            )
+              throw new Error(SENTINEL);
+          },
+        });
+        await f.begin("t-1");
+        const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run({ argv: ["sleep", "30"] }))).job;
+        const runId = `compute:${id}`;
+        if (swept) {
+          const sweep = createActivityStore(f.db, { writer: "after-restart" });
+          expect(sweep.sweepStale(60_000, Date.now() + 120_000)).toBe(1);
+        }
+        if (damage)
+          f.db.exec(
+            `CREATE TRIGGER interrupt_observed BEFORE UPDATE OF observed ON compute_hosted_jobs BEGIN SELECT ${damage}; END`,
+          );
+        f.tick(60_000);
+        await f.host.drive();
+        expect(reservation(f, id)).toMatchObject({
+          status: "settled",
+          actual_usd: expect.any(Number),
+        });
+        const requests = f.fake.requests.length;
+        const totals = () => f.budgets.receipt("t-1").scopes.map((o) => o.costUsd);
+        const first = totals();
+        await f.host.drive();
+        const cause = f.host.recoveryStatus();
+        expect(cause, "PUBLISH_FAILURE_REPORTED").toMatchObject({
+          unresolvedJobs: 1,
+          firstCause: { site, jobId: id, at: now },
+        });
+        expect(hostRow(f, id)).toBeNull();
+        now += 120_000;
+        await f.host.drive();
+        expect(f.host.recoveryStatus()).toEqual(cause);
+        const events = f.store
+          .snapshotRun(runId)
+          ?.events.filter((e) => e.eventType === "compute_settlement_failed");
+        expect(events, "PUBLISH_FAILURE_EVENT").toEqual([
+          expect.objectContaining({ payload: cause.firstCause }),
+        ]);
+        expect(JSON.stringify(f.store.snapshotRun(runId))).not.toContain(SENTINEL);
+        expect(f.store.getSpan(runId)?.outcome).toBe(swept ? "interrupted" : null);
+        blocked = false;
+        if (damage) f.db.exec("DROP TRIGGER interrupt_observed");
+        now += 120_000;
+        await f.host.drive();
+        expect(hostRow(f, id)).toBe(now);
+        expect(f.host.recoveryStatus().unresolvedJobs).toBe(0);
+        expect(f.store.getSpan(runId)?.outcome).toBe(swept ? "interrupted" : "success");
+        expect(f.fake.requests.length).toBe(requests);
+        expect(totals()).toEqual(first);
+      });
+
   test("the owner cause retries a suppressed diagnostic write without Activity detail", async () => {
     let now = Date.UTC(2026, 6, 12, 9);
     const f = fixture({

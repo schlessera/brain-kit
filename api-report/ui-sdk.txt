@@ -22226,7 +22226,7 @@ signatures (every public export and the types it is made of)
             firstCause: {
                 jobId: string;
                 at: number;
-                site: "budget" | "activity" | "host";
+                site: "budget" | "activity" | "host" | "publication" | "observation" | "visit";
                 errorClass: string;
                 message: string;
             } | null;

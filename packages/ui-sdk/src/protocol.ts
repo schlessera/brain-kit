@@ -2721,13 +2721,13 @@ export interface JournalRecoveryStatus {
 }
 
 export interface SystemStatus {
-  /** Host owner only. Jobs still retrying after repeated settlement failures. */
+  /** Host owner only. Open jobs that entered slow reconciliation after repeated failures. */
   computeRecovery?: {
     unresolvedJobs: number;
     firstCause: {
       jobId: string;
       at: number;
-      site: "budget" | "activity" | "host";
+      site: "budget" | "activity" | "host" | "publication" | "observation" | "visit";
       errorClass: string;
       message: string;
     } | null;

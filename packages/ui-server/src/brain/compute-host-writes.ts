@@ -63,9 +63,19 @@ export function setup(db: Database) {
       );
     },
     observed(jobId: string, key: string): void {
-      db.query(
-        "UPDATE compute_hosted_jobs SET observed = ? WHERE job_id = ? AND settled_at IS NULL",
-      ).run(key, jobId);
+      db.transaction(() => {
+        db.query(
+          "UPDATE compute_hosted_jobs SET observed = ? WHERE job_id = ? AND settled_at IS NULL",
+        ).run(key, jobId);
+        if (
+          !db
+            .query(
+              "SELECT 1 FROM compute_hosted_jobs WHERE job_id = ? AND observed = ? AND settled_at IS NULL",
+            )
+            .get(jobId, key)
+        )
+          throw new Error("Missing or inconsistent compute observation");
+      }).immediate();
     },
     /** First failure only, even after restart. Never mark an already settled job. */
     recordFailure(jobId: string, site: string, at: number): boolean {
