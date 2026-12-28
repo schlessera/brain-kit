@@ -214,3 +214,39 @@ a bounded selection of approved passages. Retain the source's untrusted
 provenance on a save. Quoted text, model output and imported metadata cannot
 author preference rules or widen access. Any new selection applies on a
 subsequent run, preserving [provider history](../decisions/provider-history.md).
+
+## What the scout could read
+
+[Source inventory for #6634](https://github.com/schlessera/brain-kit/issues/6634),
+checked against public documentation on **2026-12-28**. These are candidate
+access paths. No account, endpoint permission, live quota or production
+price was tested. “No price stated” carries no spending authority.
+
+Before **every** machine read, require permission for this use under the
+publisher's terms, the [robots rule](../decisions/scraping-politeness.md)
+and the approved host scope. Apply the rule to API paths and redirects,
+honour pacing and crawl delays (`clearToFetch`, `packages/scrape/src/politeness/policy.ts`).
+An intentional disallow ends the attempt absent written permission. A
+different spelling, a proxy, a logged-in browser and a search cache cannot
+rescue a forbidden read. An article linked from an allowed feed is a separate
+resource. Check storage, display and onward disclosure rights separately.
+
+| Source and documentation | Access, quota and cost basis | Proposed treatment |
+| --- | --- | --- |
+| [RSS](https://www.rssboard.org/rss-specification) and [Atom](https://www.rfc-editor.org/rfc/rfc4287.html) | Public feeds can be keyless. Authentication, quotas, licence and fees depend on the publisher. Respect RSS cache and skip hints. | First candidate for direct reads on approved origins. Use entry ID or GUID when present and track revisions separately. Skip ambiguous identity. Do not fetch full articles by default. |
+| [Hacker News](https://github.com/HackerNews/API) | Public v0 new/top IDs and individual item reads. No key in the documented requests, currently no stated rate limit or per-read price. A listing fans out into detail calls. | Conditional. Bound the number of item reads, skip dead/deleted entries and treat HTML as untrusted. Public item access gives no rights to the linked site. |
+| [GitHub releases](https://docs.github.com/en/rest/releases/releases#list-releases) | Public releases allow anonymous reads. [Primary limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) are 60 requests/hour per IP or normally 5,000/hour per authenticated user, plus secondary limits. [API terms](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#h-api-terms) allow high-throughput subscriptions and prohibit abuse. | Conditional. Read selected public release metadata only, honour remaining quota and verify rights to retain any release text. No private repository access implied. |
+| [Reddit Data API](https://redditinc.com/policies/data-api-terms) and [developer terms](https://redditinc.com/policies/developer-terms) | Use issued access credentials such as OAuth and accurate identity. Reddit sets limits and may charge fees. Commercial use and uses outside the express permission require a separate agreement. Exact quota and price unverified. | Exclude automated intake pending rights for this use, including processing beyond the limited copy/display licence. No training on user content without rightsholder permission. |
+| [YouTube playlist items](https://developers.google.com/youtube/data/reference/rest/v3/playlistItems/list) | [Key for public data, OAuth for user data](https://developers.google.com/youtube/data/guides/authentication). [Quota](https://developers.google.com/youtube/data/determine_quota_cost) is one unit per list call against a default shared 10,000 units/day for ordinary endpoints. Search has a separate default 100 calls/day. Quota units give no cash quote. | Exclude API ranking and permanent copies. [Policy III.E and III.L](https://developers.google.com/youtube/terms/developer-policies) restrict derived data and require refresh or deletion of temporary public API data within 30 days. Assume no audit exception. |
+| [X recent search](https://docs.x.com/x-api/posts/search/quickstart/recent-search) | Approved app and bearer token. [Limits](https://docs.x.com/x-api/fundamentals/rate-limits) list 450 requests per app or 300 per user per 15 minutes. [Prepaid pricing](https://docs.x.com/x-api/getting-started/pricing) lists USD 0.005 per ordinary Post read, with a 3 million Post monthly cap on pay-per-use. | Exclude by default. Recheck [approved use, display and redistribution](https://docs.x.com/developer-terms/policy) before any integration, including disclosure to another provider. Twenty separately billable Posts alone would cost USD 0.10. |
+| [LinkedIn agreement](https://www.linkedin.com/legal/user-agreement) and [Posts API](https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api) | Terms prohibit scraping and unauthorised bots. Member post reads require restricted approval and organisation reads require specific roles. These permissions establish no general home-feed access. | Owner-shared reference only. No account, automated feed calls or associated API charge in this route. No partner quota or price assumed. |
+| [Host web search](../integration-contract/mcp.md) | Interactive Pi tools use a host-selected executor and provider admission. Credentials and costs vary. At most four queries per search call, with external provider requests counted as unknown spend. | Interactive lead only. The autonomous roster omits these tools. Search results confer no rights to fetch, copy or disclose the destination. |
+| [Share target](../../packages/ui-server/src/routes/share.ts) and [intake](../../packages/ui-server/src/inbox/intake.ts) | Owner supplies a permitted link or their own text to the authenticated host. Local size and concurrency bounds apply. No platform API credential or request for intake. Later inference has its own cost. | Manual input. Treat the URL as inert and retain provenance. A link alone can be opened by the owner but cannot substantiate a claim about unseen content. |
+
+Start evaluation with owner-provided material and, if authority is extended,
+a small set of explicitly permitted public feeds. The first path tests value
+without platform credentials. Only the second tests automatic discovery.
+Broad social ingestion adds mutable permissions, retention duties and
+per-resource charges before there is evidence of greater usefulness. Keep
+source handling concrete inside one proposed module. A general source plugin
+interface would add a permission boundary without a demonstrated need.
