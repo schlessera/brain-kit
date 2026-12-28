@@ -3,6 +3,32 @@ import { extractJsonLd, parseHtml, type JsonLdNode } from "@schlessera/brain-scr
 export const origin = "https://www.outdooractive.com";
 export const attribution = "Outdooractive";
 
+// A curated page can also link to other activities. Check the English
+// category segment before a link can spend a request or result slot.
+export const activities = new Map([
+  ["hiking", { category: 5130, slug: /^(?:hikes?|hiking(?:-trails?|-routes?)?)$/ }],
+  ["cycling", { category: 5090, slug: /^(?:cycling(?:-routes?|-tours?)?|bike-rides?)$/ }],
+  ["walking", { category: 5160, slug: /^(?:walks?|walking(?:-routes?|-trails?)?)$/ }],
+  [
+    "mtb",
+    {
+      category: 5101,
+      slug: /^(?:mountain-bik(?:ing|e)|mtb)(?:-rides?|-tours?|-routes?|-trails?)?$/,
+    },
+  ],
+  ["trail-running", { category: 5171, slug: /^trail-run(?:s|ning(?:-routes?|-trails?)?)?$/ }],
+  ["via-ferrata", { category: 5190, slug: /^via-ferratas?$/ }],
+]);
+
+// The title and place slugs can change independently of the page ID.
+// Call only on a validated catalogue URL. Preserve arbitrary precision.
+export function pageId(url: string) {
+  return url
+    .split("/")
+    .at(-2)!
+    .replace(/^0+(?=\d)/, "");
+}
+
 // Only the published catalogue URL shapes. Query-bearing links, encoded
 // separators, downloads and links out of the catalogue are never requests.
 export function catalogueUrl(
@@ -24,7 +50,7 @@ export function catalogueUrl(
   } else if (kind === "region") {
     if (
       !/^[a-z]{2}(?:-[a-z]{2})?$/.test(parts[1]!) ||
-      !/^(?:hik(?:ing|es)|walk|cycl|bike|mountain-bik|mtb|via-ferrata|trail-run)/.test(parts[2]!)
+      ![...activities.values()].some(({ slug }) => slug.test(parts[2]!))
     )
       return null;
   } else if (parts[1] !== "en" || parts[2] !== (kind === "guide" ? "travel-guide" : "route"))
@@ -43,30 +69,35 @@ export function regionName(url: URL): string {
   return decodeURIComponent(url.pathname.split("/")[3]!).replaceAll("-", " ");
 }
 
-export function regionPage(html: string, url: string) {
+export function regionPage(html: string, activity: RegExp) {
   const $ = parseHtml(html);
   const routes = new Set<string>(),
     subregions = new Set<string>();
   const regionId = html.match(/\bregionId\s*["']?\s*:\s*["']?(\d+)/)?.[1];
-  const activity = new URL(url).pathname.split("/")[2];
+
   let guide: string | undefined;
   for (const anchor of $("a[href]").toArray()) {
     const href = $(anchor).attr("href")!;
     const route = catalogueUrl(href, "route");
     if (route) {
-      routes.add(route.href);
+      if (activity.test(route.pathname.split("/")[3]!)) routes.add(route.href);
       continue;
     }
     const candidate = catalogueUrl(href, "guide");
     if (candidate && regionId && candidate.pathname.endsWith("/" + regionId + "/"))
       guide = candidate.href;
     const sub = catalogueUrl(href, "region");
+    if (!sub || !sub.pathname.startsWith("/en/") || !activity.test(sub.pathname.split("/")[2]!))
+      continue;
+    // A same-activity link may instead point to a parent or a nearby
+    // destination. Require a containment relation or a labelled child list.
+    const element = $(anchor);
+    if (element.closest("nav, header, footer, [class*=breadcrumb]").length) continue;
+    const section = element.closest("section, [role=region]");
+    const heading = section.attr("aria-label") ?? section.children("h2, h3, h4").first().text();
     if (
-      sub &&
-      sub.href !== url &&
-      sub.pathname.split("/")[1] === "en" &&
-      sub.pathname.split("/")[2] === activity &&
-      !$(anchor).closest("nav, header, footer, [class*=breadcrumb]").length
+      element.closest('[itemprop~="containsPlace"], .subregions, .oax_subregions').length ||
+      /^sub[ -]?regions?\b/i.test(heading.trim())
     )
       subregions.add(sub.href);
   }
@@ -95,6 +126,20 @@ function* entities(html: string) {
   }
 }
 
+// Only a single unlabelled location can stand for the whole page. A
+// declared URL takes priority over @id, which can include a fragment.
+function pageEntity(html: string, url: string, kind: "guide" | "route") {
+  const locations = [...entities(html)];
+  for (const entity of locations) {
+    const identity = entity.url ?? entity["@id"];
+    if (identity === undefined && locations.length === 1) return entity;
+    if (typeof identity !== "string") continue;
+    const declared = catalogueUrl(identity.split("#", 1)[0]!, kind);
+    if (declared && pageId(declared.href) === pageId(url)) return entity;
+  }
+  return null;
+}
+
 function numeric(value: unknown): number | null {
   if (typeof value === "string" && /^-?\d+(?:\.\d+)?$/.test(value)) value = Number(value);
   return typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -111,12 +156,8 @@ function point(value: unknown) {
     ? { lat, lon }
     : null;
 }
-export function guideCentre(html: string) {
-  for (const entity of entities(html)) {
-    const centre = point(entity.geo);
-    if (centre) return centre;
-  }
-  return null;
+export function guideCentre(html: string, url: string) {
+  return point(pageEntity(html, url, "guide")?.geo);
 }
 
 function text(value: unknown) {
@@ -124,42 +165,41 @@ function text(value: unknown) {
 }
 
 export function routeFacts(html: string, url: string) {
-  for (const entity of entities(html)) {
-    const action = node(entity.potentialAction);
-    const distance = node(action?.distance);
-    const metres =
-      distance?.unitCode && distance.unitCode !== "MTR"
-        ? null
-        : measure(distance?.value ?? action?.distance);
-    const fields = new Map<string, unknown>();
-    for (const properties of [entity.additionalProperty, entity.amenityFeature]) {
-      if (!Array.isArray(properties)) continue;
-      for (const property of properties) {
-        const item = node(property);
-        const key = text(item?.name);
-        if (key) fields.set(key.toLowerCase(), item?.value);
-      }
+  const entity = pageEntity(html, url, "route");
+  if (!entity) return null;
+  const action = node(entity.potentialAction);
+  const distance = node(action?.distance);
+  const metres =
+    distance?.unitCode && distance.unitCode !== "MTR"
+      ? null
+      : measure(distance?.value ?? action?.distance);
+  const fields = new Map<string, unknown>();
+  for (const properties of [entity.additionalProperty, entity.amenityFeature]) {
+    if (!Array.isArray(properties)) continue;
+    for (const property of properties) {
+      const item = node(property);
+      const key = text(item?.name);
+      if (key) fields.set(key.toLowerCase(), item?.value);
     }
-    const loop = fields.get("round trip");
-    const shape =
-      loop === true || loop === "true"
-        ? "loop"
-        : loop === false || loop === "false" || fields.get("one way") === true
-          ? "one_way"
-          : null;
-    return {
-      name: text(entity.name),
-      distance_km: metres === null ? null : metres / 1000,
-      ascent_m: measure(fields.get("elevation_ascent")),
-      descent_m: measure(fields.get("elevation_descent")),
-      duration_min: measure(fields.get("duration")),
-      difficulty: text(fields.get("difficulty")),
-      shape,
-      region: decodeURIComponent(new URL(url).pathname.split("/")[4]!).replaceAll("-", " "),
-      start: point(node(action?.fromLocation)?.geo),
-      url,
-      attribution,
-    };
   }
-  return null;
+  const loop = fields.get("round trip");
+  const shape =
+    loop === true || loop === "true"
+      ? "loop"
+      : loop === false || loop === "false" || fields.get("one way") === true
+        ? "one_way"
+        : null;
+  return {
+    name: text(entity.name),
+    distance_km: metres === null ? null : metres / 1000,
+    ascent_m: measure(fields.get("elevation_ascent")),
+    descent_m: measure(fields.get("elevation_descent")),
+    duration_min: measure(fields.get("duration")),
+    difficulty: text(fields.get("difficulty")),
+    shape,
+    region: decodeURIComponent(new URL(url).pathname.split("/")[4]!).replaceAll("-", " "),
+    start: point(node(action?.fromLocation)?.geo),
+    url,
+    attribution,
+  };
 }

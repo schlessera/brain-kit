@@ -22,6 +22,11 @@ const sub = (id: number) => origin + `/en/hiking-trails/ithaca-${id}/harbours/${
 const link = (url: string) => `<a href="${url}">Ithaca</a>`;
 const ld = (value: unknown) =>
   `<script type="application/ld+json">${JSON.stringify(value)}</script>`;
+const children = (...urls: string[]) =>
+  `<section><h2>Subregions</h2>${urls.map(link).join("")}</section>`;
+const geocode = "https://atlas.example/search?q=Ithaca&format=jsonv2&addressdetails=1&limit=10";
+const ithaca = { display_name: "Ithaca, islands", lat: "0", lon: "0" };
+const bounded = { ...ithaca, boundingbox: ["-1", "1", "-2", "2"] };
 const area = (url: string) => `<url><loc>${url}</loc></url>`;
 const list = (urls: string[]) => `<urlset>${urls.map(area).join("")}</urlset>`;
 function page(lat = 0) {
@@ -49,7 +54,7 @@ const roots: string[] = [];
 afterEach(() => {
   for (const dir of roots.splice(0)) cleanup(dir);
 });
-function setup(geocode = false) {
+function setup(enableGeo = false, activity = "hiking") {
   const root = makeTempBrain({ empty: true }),
     home = makeTempBrain({ empty: true });
   roots.push(root, home);
@@ -57,7 +62,7 @@ function setup(geocode = false) {
     join(root, "brain.config.json"),
     JSON.stringify({
       modules: { "@schlessera/brain-module-travel": {} },
-      ...(geocode
+      ...(enableGeo
         ? {
             geo: {
               userAgent: "Ithaca/1",
@@ -112,7 +117,7 @@ function setup(geocode = false) {
         "travel",
         "discover",
         "--activity",
-        "hiking",
+        activity,
         "--json",
         ...args,
       ],
@@ -194,12 +199,7 @@ test("real discovery CLI matches a translated name, returns only attributed fact
 
 test("geocoding uses the configured service, checks each centre and drops an outside start", async () => {
   const { run, replies } = setup(true);
-  const geocode = "https://atlas.example/search?q=Ithaca&format=jsonv2&addressdetails=1&limit=10";
-  replies[geocode] = {
-    body: JSON.stringify([
-      { display_name: "Ithaca, islands", lat: "0", lon: "0", boundingbox: ["-1", "1", "-2", "2"] },
-    ]),
-  };
+  replies[geocode] = { body: JSON.stringify([bounded]) };
   replies[sitemap] = { body: list([region, second]) };
   const elsewhere = origin + "/en/travel-guide/islands/harbours/46/";
   replies[second] = { body: '<script>regionId: "46"</script>' + link(elsewhere) + link(route(3)) };
@@ -321,7 +321,7 @@ test("a later refusal or redirect never dispatches the prohibited request or pri
 test("the 30-fetch budget includes sitemap misses, and 20 matches stop before subregions", async () => {
   const { run, replies } = setup();
   const links = Array.from({ length: 40 }, (_, i) => route(i + 1));
-  replies[region] = { body: links.map(link).join("") + link(sub(1)) };
+  replies[region] = { body: links.map(link).join("") + children(sub(1)) };
   for (const url of links) replies[url] = { body: page() };
   const budget = await run("Ithaca", "--max-km", "4");
   expect(budget.code, budget.stderr).toBe(0);
@@ -351,13 +351,9 @@ test("filters reject unknowns, subregion exploration is one level deep and limit
   const { run, replies } = setup();
   replies[region] = {
     body:
-      link(route(2)) +
-      "<nav>" +
-      link(sub(6)) +
-      "</nav>" +
-      [1, 2, 3, 4].map((i) => link(sub(i))).join(""),
+      link(route(2)) + "<nav>" + link(sub(6)) + "</nav>" + children(sub(1), sub(2), sub(3), sub(4)),
   };
-  for (const i of [1, 2, 3]) replies[sub(i)] = { body: link(route(1)) + link(sub(5)) };
+  for (const i of [1, 2, 3]) replies[sub(i)] = { body: link(route(1)) + children(sub(5)) };
   const result = await run("Ithaca", "--max-duration-min", "74");
   expect(result.code, result.stderr).toBe(0);
   expect(result.urls).toEqual([
@@ -404,3 +400,159 @@ test("one unavailable geography page leaves partial matches and never becomes a 
   expect(retry.discovery.partial).toBe(false);
   expect(retry.urls).toEqual([robots, commune]);
 });
+
+test("only the requested activity spends route slots on the main page and its children", async () => {
+  const { run, replies } = setup();
+  const ride = route(3).replace("hiking-trail", "cycling-route");
+  const walk = route(4).replace("hiking-trail", "walking-route");
+  replies[region] = { body: link(ride) + link(route(1)) + children(sub(7)) };
+  replies[sub(7)] = { body: link(walk) + link(route(2)) };
+  replies[ride] = replies[walk] = { body: page() };
+  const result = await run("Ithaca");
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.urls).toEqual([robots, index, sitemap, region, route(1), sub(7), route(2)]);
+  expect(result.discovery.counts).toEqual({ fetches: 6, routes: 2, results: 2, subregions: 1 });
+});
+
+test("only explicit subregions qualify and a rejected region cannot reenter as a child", async () => {
+  const { run, replies } = setup(true);
+  replies[geocode] = { body: JSON.stringify([bounded]) };
+  replies[sitemap] = { body: list([region, second]) };
+  const otherGuide = guide.replace("/45/", "/46/");
+  replies[second] = { body: "<script>regionId: 46</script>" + link(otherGuide) + link(route(2)) };
+  replies[otherGuide] = {
+    body: ld({ "@type": "SportsActivityLocation", geo: { latitude: 7, longitude: 8 } }),
+  };
+  replies[region]!.body =
+    "<script>regionId: 45</script>" +
+    link(guide) +
+    link(route(1)) +
+    "<section><h2>Related regions</h2>" +
+    link(second) +
+    link(sub(6)) +
+    "</section>" +
+    children(second, sub(7));
+  replies[sub(6)] = { body: link(route(2)) };
+  replies[sub(7)] = { body: link(route(3)) };
+  replies[route(3)] = { body: page() };
+  const result = await run("Ithaca");
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.urls).toEqual([
+    robots,
+    index,
+    sitemap,
+    geocode,
+    region,
+    guide,
+    second,
+    otherGuide,
+    route(1),
+    sub(7),
+    route(3),
+  ]);
+  expect(result.discovery.candidates.map((c: { url: string }) => c.url)).toEqual([
+    route(1),
+    route(3),
+  ]);
+});
+
+test("title aliases for one region resolve once, including an explicit region choice", async () => {
+  const { run, replies } = setup();
+  const alias = region.replace("walks-on-ithaca", "new-walks");
+  replies[sitemap] = { body: list([region, alias]) };
+  for (const extra of [[], ["--region-id", "42"]]) {
+    const result = await run("Ithaca", ...extra);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.discovery.status).toBe("ok");
+    expect(result.discovery.regions).toEqual([{ name: "ithaca", url: region }]);
+    expect(result.discovery.counts.routes).toBe(2);
+  }
+});
+
+test("aliases share one subregion slot and one route slot across pages", async () => {
+  const { run, replies } = setup();
+  const parentAlias = region.replace("walks-on-ithaca", "new-walks");
+  const childAlias = sub(1).replace("harbours", "quays");
+  const routeAlias = route(1).replace("harbour-walk", "quay-walk");
+  replies[region] = { body: link(route(1)) + children(parentAlias, sub(1), childAlias, sub(2)) };
+  replies[parentAlias] = replies[childAlias] = { body: link(route(1)) };
+  replies[sub(1)] = { body: link(routeAlias) };
+  replies[sub(2)] = { body: link(route(2)) };
+  replies[routeAlias] = { body: page() };
+  const result = await run("Ithaca");
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.urls).toEqual([robots, index, sitemap, region, route(1), sub(1), sub(2), route(2)]);
+  expect(result.discovery.counts).toEqual({ fetches: 7, routes: 2, results: 2, subregions: 2 });
+});
+
+test("the requested route owns its facts even when a shorter route is listed first", async () => {
+  const { run, replies } = setup();
+  const facts = (url: string, distance: number) => ({
+    "@type": "SportsActivityLocation",
+    url,
+    potentialAction: { distance },
+  });
+  replies[region] = { body: link(route(1)) + link(route(2)) };
+  replies[route(1)] = { body: ld({ "@graph": [facts(route(3), 4000), facts(route(1), 9500)] }) };
+  replies[route(2)] = { body: ld([facts(route(2).replace("harbour-walk", "quay"), 5000)]) };
+  const result = await run("Ithaca", "--max-km", "8");
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.discovery.candidates).toMatchObject([{ url: route(2), distance_km: 5 }]);
+  expect(result.discovery.status).toBe("ok");
+  replies[route(1)] = { body: ld(facts(route(3), 4000)) };
+  const mismatch = await run("Ithaca");
+  expect(mismatch.code, mismatch.stderr).toBe(0);
+  expect(mismatch.discovery.status).toBe("partial");
+  expect(mismatch.discovery.candidates).toHaveLength(1);
+});
+
+test("a guide verifies its own centre even with a different location listed first", async () => {
+  const { run, replies } = setup(true);
+  replies[geocode] = { body: JSON.stringify([bounded]) };
+  replies[guide] = {
+    body: ld([
+      {
+        "@type": "SportsActivityLocation",
+        url: guide.replace("/45/", "/46/"),
+        geo: { latitude: 7, longitude: 8 },
+      },
+      { "@type": "SportsActivityLocation", url: guide, geo: { latitude: 0, longitude: 0 } },
+    ]),
+  };
+  const result = await run("Ithaca");
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.discovery.status).toBe("ok");
+  expect(result.discovery.counts.routes).toBe(2);
+});
+
+test.each([
+  ["cycling", "5090", "cycling-routes", "cycling-route"],
+  ["walking", "5160", "walks", "walking-route"],
+  ["mtb", "5101", "mountain-bike-tours", "mountain-bike-tour"],
+  ["trail-running", "5171", "trail-runs", "trail-running"],
+  ["via-ferrata", "5190", "via-ferratas", "via-ferrata"],
+])(
+  "%s discovery keeps the chosen category and excludes a hiking teaser",
+  async (activity, category, regions, kind) => {
+    const { run, replies } = setup(false, activity);
+    const geography = sitemap.replace("5130", category);
+    const selected = region.replace("hiking-trails", regions);
+    const excursion = route(3).replace("hiking-trail", kind);
+    replies[index] = {
+      body: `<sitemapindex><sitemap><loc>${geography}</loc></sitemap></sitemapindex>`,
+    };
+    replies[geography] = { body: list([selected]) };
+    replies[selected] = { body: link(route(1)) + link(excursion) };
+    replies[excursion] = {
+      body: ld({
+        "@type": "SportsActivityLocation",
+        "@id": excursion + "#trip",
+        name: "To the harbour",
+      }),
+    };
+    const result = await run("Ithaca");
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.urls).toEqual([robots, index, geography, selected, excursion]);
+    expect(result.discovery.candidates).toMatchObject([{ url: excursion, name: "To the harbour" }]);
+  },
+);

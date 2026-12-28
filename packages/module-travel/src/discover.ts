@@ -1,17 +1,16 @@
 import type { CommandContext } from "@schlessera/brain";
 import { GeoClient, type GeocodeCandidate } from "@schlessera/brain-geo/server";
 import { RobotsCache, ScrapeClient } from "@schlessera/brain-scrape";
-import { attribution, guideCentre, regionPage, routeFacts } from "./discovery/outdooractive.js";
+import {
+  activities,
+  attribution,
+  guideCentre,
+  pageId,
+  regionPage,
+  routeFacts,
+} from "./discovery/outdooractive.js";
 import { indexUrl, regionsFor, UnavailablePage } from "./discovery/sitemaps.js";
 
-const activities = new Map([
-  ["hiking", 5130],
-  ["cycling", 5090],
-  ["walking", 5160],
-  ["mtb", 5101],
-  ["trail-running", 5171],
-  ["via-ferrata", 5190],
-]);
 const MAX_FETCHES = 30,
   MAX_RESULTS = 20,
   MAX_SUBREGIONS = 3;
@@ -46,8 +45,8 @@ function options(args: string[]) {
       throw new Error("Supply one value for " + arg);
     flags.set(arg, value);
   }
-  const category = activities.get(flags.get("--activity") ?? "");
-  if (!place || place.length > 500 || !category)
+  const activity = activities.get(flags.get("--activity") ?? "");
+  if (!place || place.length > 500 || !activity)
     throw new Error(
       "Usage: brain travel discover <place> --activity <" +
         [...activities.keys()].join("|") +
@@ -75,8 +74,8 @@ function options(args: string[]) {
     throw new Error("--region-id requires the numeric ID from a matching region URL.");
   return {
     place,
-    category,
-    id,
+    activity,
+    id: id?.replace(/^0+(?=\d)/, ""),
     matches: (route: Candidate) =>
       (min === undefined || (route.distance_km !== null && route.distance_km >= min)) &&
       (max === undefined || (route.distance_km !== null && route.distance_km <= max)) &&
@@ -162,7 +161,7 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
     return { status, partial, attribution, regions, counts, candidates };
   };
   try {
-    const catalogue = await regionsFor(ctx.root, query.category, get, check);
+    const catalogue = await regionsFor(ctx.root, query.activity.category, get, check);
     partial = catalogue.partial;
     if (counts.fetches >= MAX_FETCHES) return finish();
     const geocoded = await new GeoClient(ctx.geoConfig?.()).geocode(query.place);
@@ -175,23 +174,25 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
     const wanted = normalized(query.place);
     let selected: ReturnType<typeof regionPage> | undefined;
     let bounds: Bounds[] = [];
-    const seen = new Set<string>();
+    const seenRegions = new Set<string>();
     for (const entry of catalogue.regions) {
-      if (seen.has(entry.url) || (query.id && !entry.url.endsWith("/" + query.id + "/"))) continue;
+      const id = pageId(entry.url);
+      if (seenRegions.has(id) || (query.id && id !== query.id)) continue;
+      if (!query.activity.slug.test(new URL(entry.url).pathname.split("/")[2]!)) continue;
       const names = entry.names.map(normalized);
       const matching = places.filter((p) =>
         names.includes(normalized(p.displayName.split(",")[0]!)),
       );
       const direct = names.includes(wanted);
       if (!direct && !matching.length) continue;
-      seen.add(entry.url);
+      seenRegions.add(id);
       let candidateBounds = (matching.length ? matching : places).flatMap((p) =>
         p.bounds ? [p.bounds] : [],
       );
       let page: ReturnType<typeof regionPage> | undefined;
       if (candidateBounds.length) {
-        page = regionPage(await get(entry.url), entry.url);
-        const centre = page.guide && guideCentre(await get(page.guide));
+        page = regionPage(await get(entry.url), query.activity.slug);
+        const centre = page.guide && guideCentre(await get(page.guide), page.guide);
         if (!centre)
           throw new Error(
             "Cannot verify the Outdooractive region centre against the geocoded place.",
@@ -209,12 +210,13 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
     }
     if (regions.length !== 1) return finish();
     const url = regions[0]!.url;
-    const area = selected ?? regionPage(await get(url), url);
-    const visited = new Set<string>();
+    const area = selected ?? regionPage(await get(url), query.activity.slug);
+    const seenRoutes = new Set<string>();
     async function collect(page: ReturnType<typeof regionPage>) {
       for (const link of page.routes) {
-        if (visited.has(link)) continue;
-        visited.add(link);
+        const id = pageId(link);
+        if (seenRoutes.has(id)) continue;
+        seenRoutes.add(id);
         let html: string;
         try {
           html = await get(link);
@@ -238,11 +240,14 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
     await collect(area);
     for (const sub of area.subregions) {
       if (candidates.length >= MAX_RESULTS) break;
+      const id = pageId(sub);
+      if (seenRegions.has(id)) continue;
+      seenRegions.add(id);
       if (counts.subregions === MAX_SUBREGIONS) {
         partial = true;
         break;
       }
-      const page = regionPage(await get(sub), sub);
+      const page = regionPage(await get(sub), query.activity.slug);
       counts.subregions++;
       await collect(page);
     }
