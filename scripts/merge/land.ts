@@ -405,7 +405,7 @@ async function evaluateLand(
         return 0;
       }
       updatedFrom = desired.head;
-      desired = await refreshStaleBase(io, ctx, desired, refreshTree);
+      desired = await refreshStaleBase(io, ctx, desired, refreshTree, recorder.moved);
       expectedHead = desired.head;
       recorder.candidate(desired);
       refreshed = true;
@@ -596,7 +596,7 @@ async function landExpedited(
   let updatedFrom: string | undefined;
   if (staleBase) {
     updatedFrom = desired.head;
-    desired = await refreshStaleBase(io, ctx, desired, preTree!);
+    desired = await refreshStaleBase(io, ctx, desired, preTree!, landing.recorder.moved);
     setHead(desired.head);
     landing.recorder.candidate(desired);
     pass("refreshed PR branch cleanly onto main's tip");
@@ -713,12 +713,14 @@ async function landExpedited(
  * Uses GitHub's atomic `update-branch` endpoint pinned to `expected_head_sha` with the merge app
  * token, then verifies the new commit is strictly the two-parent clean automatic merge of
  * `[previousHead, base]` with the exact tree computed locally by `git merge-tree`.
+ * `moved` records that an author's push, not this refresh, changed the head. It never changes a refusal.
  */
 async function refreshStaleBase(
   io: LandIO,
   ctx: GateContext,
   desired: Candidate,
   expectedTree: string,
+  moved: () => void,
 ): Promise<Candidate> {
   const { api, store, repository } = ctx;
   const previousHead = desired.head,
@@ -726,10 +728,12 @@ async function refreshStaleBase(
   if (io.isAncestor(base, previousHead, store.root)) {
     for (const started = io.now(); ;) {
       const current = await ordinaryMainCandidate(ctx, desired.pr);
-      if (current.candidate.head !== previousHead)
+      if (current.candidate.head !== previousHead) {
+        moved();
         throw new Error(
           `PR #${desired.pr} moved while waiting for base metadata: head is ${current.candidate.head}, not ${previousHead}`,
         );
+      }
       if (current.candidate.base !== base)
         throw new Error(
           `main moved while refreshing PR #${desired.pr}: tip is ${current.candidate.base}, not ${base}`,
@@ -742,14 +746,30 @@ async function refreshStaleBase(
       await io.sleep(UPDATE_POLL_MS);
     }
   }
-  await io.ghWrite(
-    "api",
-    "--method",
-    "PUT",
-    `repos/${repository}/pulls/${desired.pr}/update-branch`,
-    "-f",
-    `expected_head_sha=${previousHead}`,
-  );
+  const parentsOf = (commit: any): string[] =>
+    Array.isArray(commit?.parents) ? commit.parents.map((p: { sha?: string }) => p.sha ?? "") : [];
+  const isRefresh = (parents: string[]) =>
+    parents.length === 2 && parents[0] === previousHead && parents[1] === base;
+  try {
+    await io.ghWrite(
+      "api",
+      "--method",
+      "PUT",
+      `repos/${repository}/pulls/${desired.pr}/update-branch`,
+      "-f",
+      `expected_head_sha=${previousHead}`,
+    );
+  } catch (error) {
+    // GitHub refuses a head that moved first. This read only names the reason.
+    try {
+      const { head } = (await ordinaryMainCandidate(ctx, desired.pr)).candidate;
+      if (head !== previousHead && !isRefresh(parentsOf(await api.json(`git/commits/${head}`))))
+        moved();
+    } catch {
+      /* The write's own error stands. */
+    }
+    throw error;
+  }
   for (const started = io.now(); ;) {
     const current = await ordinaryMainCandidate(ctx, desired.pr);
     if (current.candidate.base !== base)
@@ -759,15 +779,9 @@ async function refreshStaleBase(
     if (current.candidate.head !== previousHead) {
       const newHead = current.candidate.head;
       const commit = await api.json(`git/commits/${newHead}`);
-      const parents: string[] = Array.isArray(commit?.parents)
-        ? commit.parents.map((p: { sha?: string }) => p.sha ?? "")
-        : [];
-      if (
-        parents.length !== 2 ||
-        parents[0] !== previousHead ||
-        parents[1] !== base ||
-        commit?.tree?.sha !== expectedTree
-      ) {
+      const parents = parentsOf(commit);
+      if (!isRefresh(parents) || commit?.tree?.sha !== expectedTree) {
+        if (!isRefresh(parents)) moved();
         throw new Error(
           `PR #${desired.pr} refresh produced unexpected commit ${newHead} (parents ${parents.join(",") || "none"}, tree ${String(commit?.tree?.sha)}); expected clean merge of ${previousHead} and ${base} with tree ${expectedTree}`,
         );
@@ -907,16 +921,22 @@ async function mergeExactHead(
     // Ready also requests confirmation. The draft state is the reason here.
     landing.recorder.confirmation("other");
   }
-  await io.ghWrite(
-    "pr",
-    "merge",
-    String(desired.pr),
-    "--repo",
-    repository,
-    `--${method}`,
-    "--match-head-commit",
-    desired.head,
-  );
+  try {
+    await io.ghWrite(
+      "pr",
+      "merge",
+      String(desired.pr),
+      "--repo",
+      repository,
+      `--${method}`,
+      "--match-head-commit",
+      desired.head,
+    );
+  } catch (error) {
+    // `live` records a head that moved after the last read. The write's own error stands.
+    await live().catch(() => {});
+    throw error;
+  }
   const merged = await api.json(`pulls/${desired.pr}`);
   if (!merged.merged || !merged.merge_commit_sha)
     throw new Error("Merge not complete; no delivery claim");

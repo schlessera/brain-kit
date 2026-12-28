@@ -24,6 +24,7 @@ const HEAD = "a".repeat(40),
   BASE = "b".repeat(40),
   OLD_BASE = "1".repeat(40),
   REFRESHED = "2".repeat(40),
+  PUSHED = "3".repeat(40),
   SQUASH = "c".repeat(40),
   TREE = "d".repeat(40),
   PROOF_TREE = "e".repeat(40);
@@ -85,6 +86,10 @@ type Options = {
   conflict?: boolean;
   /** Controls how `update-branch` behaves in stale-base tests. */
   refresh?: "clean" | "tampered-parents" | "tampered-tree" | "never-lands" | "no-ci";
+  /** An author's push lands on the PR while the named write runs; `refused` makes that write fail too. */
+  push?: { during: "update-branch" | "merge"; refused?: boolean };
+  /** main already is in the head, and GitHub's recorded base never catches up. */
+  containsMain?: boolean;
 };
 function fixture(options: Options = {}) {
   const writes: string[][] = [],
@@ -103,7 +108,9 @@ function fixture(options: Options = {}) {
   let elapsed = NOW;
   const refreshedLanded = () =>
     updateRequested && options.refresh !== "never-lands" && updatePolls >= 2;
-  const currentHead = () => (refreshedLanded() ? REFRESHED : (options.liveHead ?? HEAD));
+  let pushed = false;
+  const currentHead = () =>
+    pushed ? PUSHED : refreshedLanded() ? REFRESHED : (options.liveHead ?? HEAD);
   const currentBase = () => (refreshedLanded() ? BASE : (options.recordedBase ?? BASE));
   const pull = () => {
     if (updateRequested) updatePolls++;
@@ -228,6 +235,7 @@ function fixture(options: Options = {}) {
           options.refresh === "tampered-tree" ? "f".repeat(40) : options.core ? PROOF_TREE : TREE,
       },
     }),
+    [`git/commits/${PUSHED}`]: () => ({ parents: [{ sha: HEAD }], tree: { sha: TREE } }),
     [`git/commits/${SQUASH}`]: () => ({
       parents: (options.parents ?? [BASE]).map((sha) => ({ sha })),
       tree: { sha: options.squashTree ?? (options.core ? PROOF_TREE : TREE) },
@@ -306,6 +314,12 @@ function fixture(options: Options = {}) {
     },
     async ghWrite(...args) {
       writes.push(args);
+      const target = args.some((arg) => arg.endsWith("/update-branch")) ? "update-branch" : args[1];
+      if (options.push && target === options.push.during) {
+        pushed = true;
+        if (options.push.refused)
+          throw new Error("expected head sha didn't match current head ref");
+      }
       if (args[1] === "merge") merged = true;
       if (
         args[0] === "api" &&
@@ -347,7 +361,9 @@ function fixture(options: Options = {}) {
       options.conflict
         ? { exitCode: 1, stdout: "" }
         : { exitCode: 0, stdout: `${options.core ? PROOF_TREE : TREE}\n` },
-    isAncestor: (a, b) => (options.red ?? false) && a === BASE && b === BASE,
+    isAncestor: (a, b) =>
+      (a === BASE && b === HEAD && (options.containsMain ?? false)) ||
+      ((options.red ?? false) && a === BASE && b === BASE),
     reviewGate: async () => options.review ?? null,
     classify: () =>
       ({
@@ -1057,6 +1073,67 @@ test("a refresh commit whose parents or tree differ from the clean automatic mer
       `${kind}_NO_MERGE`,
     ).toBe(false);
   }
+});
+
+test("an author's push during the queue's own writes is recorded as head-changed, never as a refusal", async () => {
+  const outcome = async (options: Options, moveAfterFirstWait = false) => {
+    const f = fixture({ recordedBase: OLD_BASE, ...options, env: { ...confirmEnv, ...hosted } });
+    if (moveAfterFirstWait) {
+      const sleep = f.io.sleep;
+      f.io.sleep = async (ms) => {
+        await f.io.ghWrite("odysseus", "push");
+        return sleep(ms);
+      };
+    }
+    expect(await runLand(f.io)).toBe(1);
+    expect(f.outs.some((line) => line.includes('"merged":true'))).toBe(false);
+    const line = f.outs.find((s) => s.includes('"phase":"outcome"'))!;
+    return {
+      reason: JSON.parse(line.slice("BRAIN_MERGE_EVENT ".length)).merge.reason,
+      error: f.errs.join("\n"),
+    };
+  };
+  const during = "update-branch" as const;
+  expect(await outcome({ push: { during } }), "PUSH_REPLACES_REFRESH").toMatchObject({
+    reason: "head-changed",
+    error: expect.stringContaining("refresh produced unexpected commit"),
+  });
+  expect(await outcome({ push: { during, refused: true } }), "PUSH_BEFORE_REFRESH").toMatchObject({
+    reason: "head-changed",
+    error: expect.stringContaining("didn't match current head"),
+  });
+  expect(
+    await outcome({ containsMain: true, push: { during: "push" as never } }, true),
+    "PUSH_WHILE_BASE_CATCHES_UP",
+  ).toMatchObject({
+    reason: "head-changed",
+    error: expect.stringContaining("moved while waiting for base metadata"),
+  });
+  expect(
+    await outcome({ recordedBase: BASE, push: { during: "merge", refused: true } }),
+    "PUSH_BEFORE_SQUASH",
+  ).toMatchObject({
+    reason: "head-changed",
+    error: expect.stringContaining("didn't match current head"),
+  });
+  // The queue's own refresh, a wrong tree, a timeout or a failed write is not an author's push.
+  expect(await outcome({ refresh: "tampered-tree" }), "WRONG_TREE").toMatchObject({
+    reason: "refused",
+  });
+  expect(await outcome({ refresh: "never-lands" }), "TIMEOUT").toMatchObject({ reason: "refused" });
+  expect(await outcome({ containsMain: true }), "BASE_NEVER_CATCHES_UP").toMatchObject({
+    reason: "refused",
+  });
+  const failed = fixture({ recordedBase: OLD_BASE, env: { ...confirmEnv, ...hosted } });
+  failed.io.ghWrite = async () => {
+    throw new Error("HTTP 502");
+  };
+  expect(await runLand(failed.io)).toBe(1);
+  expect(
+    failed.outs.find((s) => s.includes('"phase":"outcome"')),
+    "WRITE_FAILED",
+  ).toContain('"reason":"refused"');
+  expect(failed.errs.join("\n")).toContain("HTTP 502");
 });
 
 test("stale-base branch refresh and post-refresh CI appearance waits stay bounded", async () => {
