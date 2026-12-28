@@ -3,7 +3,7 @@
 **2026-12-28 ([#6588](https://github.com/schlessera/brain-kit/issues/6588)).**
 Part of the photo capture epic
 ([#6579](https://github.com/schlessera/brain-kit/issues/6579)). Six clips and 30
-questions with known answers were run through four ways to show a clip to an
+questions with known answers were run through five ways to show a clip to an
 agent. This record holds what that settled for whoever builds clip capture. It
 does not decide that clip capture is built: [the choices that stay
 open](#what-stays-open) are the maintainer's.
@@ -13,8 +13,8 @@ open](#what-stays-open) are the maintainer's.
 - **The clip is stored whole.** Frames picked while recording are not a
   substitute. The picker kept six of the seven events that lasted half a second
   or less, and lost the seventh for good: a stone in flight for 0.23 seconds.
-  Three runs out of three could say that the cup fell, and not why. With the
-  clip on the host, three out of three found the stone.
+  All three runs could say that the cup fell, and not why. With the clip on the
+  host, all four runs found the stone.
 - **The first turn gets an overview and nothing else:** up to four contact
   sheets with the time drawn on every frame. That is 5,000 to 12,000 tokens,
   what a photo set costs ([#6584](https://github.com/schlessera/brain-kit/issues/6584)).
@@ -37,8 +37,8 @@ The agent asks for the range around it at the clip's own rate. That shows every
 recorded frame. What happened between two of those, about 33 ms apart, was never
 recorded. The answer then says three things: what is visible before and after,
 which times were looked at, and that the rest cannot be established. This is
-how the runs answered. In 25 answers the evidence was missing or did not exist, and
-all 25 said so with the reason.
+how the runs answered. In 25 answers the evidence was missing or did not exist,
+and all 25 said so with the reason.
 
 ## The measurement
 
@@ -49,8 +49,8 @@ else. No run read a file outside its own folder.
 
 **Limits.** This measures one model, Claude Opus 5.6, reading files through
 Claude Code, whose file tool passed on these images at their full size. Each
-combination ran once, except clip B with V1 and with the overview, which ran
-three times. Drawn scenes are easier to read and to compress than a real room.
+combination ran once, except clip B with V1 and with V2 + overview, which ran
+three times each. Drawn scenes are easier to read and to compress than a real room.
 No phone, no Gemini key and no speech provider was used.
 
 | Approach | What the agent has |
