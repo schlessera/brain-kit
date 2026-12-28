@@ -303,6 +303,7 @@ beforeEach(() => {
           ...domainReply,
         });
       if (path.endsWith("/safety/reviews/future/host/prepare")) {
+        if (holdPrepare) await holdPrepare;
         lastRulePrepare = body;
         return Response.json({
           version: 1,
@@ -5398,3 +5399,220 @@ for (const mode of ["generation", "owner", "return", "same", "pressed again", "b
     expect(!!highlighted() && highlighted() === document.activeElement).toBe(true);
   });
 }
+
+test("a submitted rule protects its inputs after Back and preserves recovery beside an independent commit", async () => {
+  const records = {
+    har_new: fromHost("har_new", HARBOR),
+    signals: fromHost("signals", SIGNALS),
+  };
+  harborRules({ records, projection: { unresolvedCount: 2 } });
+  hostRuleCommit = "lost";
+  let release!: () => void, finish!: () => void;
+  holdCommit = new Promise((resolve) => {
+    release = resolve;
+  });
+  const p = mount();
+  await openRule(p);
+  p.press(save(p));
+  await flush();
+  expect(requests.at(-1)?.path).toEndWith("/future/host/commit");
+  holdCommit = new Promise((resolve) => {
+    finish = resolve;
+  });
+  try {
+    p.back();
+    // Try the competing action if offered. Keep all later replies in flight.
+    if (p.enabled(p.action("Accept"))) p.press(p.action("Accept"));
+    await flush();
+    await flush();
+    const competing = requests.filter(({ path }) => path.endsWith("/commit"));
+    if (p.detail()) p.back();
+    p.openRow(SIGNALS);
+    expect(p.enabled(p.action("Accept")), "UNRELATED_ACTION_STILL_AVAILABLE").toBe(true);
+    p.press(p.action("Accept"));
+    await flush();
+    await flush();
+    expect(requests.at(-1)?.body).toMatchObject({ occurrenceIds: ["signals"] });
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records, decision: verdict("har_new", "req_rule") },
+        projection: projection({ unresolvedCount: 1 }),
+        revision: "9",
+      }),
+    );
+    release();
+    await flush();
+    await flush();
+    expect([competing.length, p.row(HARBOR)?.textContent], "ONE_SAVE_AND_VISIBLE_RECOVERY").toEqual(
+      [1, expect.stringContaining("result unknown")],
+    );
+    p.openRow(HARBOR);
+    expect(p.enabled(p.action("Refresh"))).toBe(true);
+    p.press(p.action("Refresh"));
+    p.back();
+    p.openRow(SIGNALS);
+    expect(p.occurrences()).toEqual(["accepting"]);
+    expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(2);
+  } finally {
+    release();
+    finish();
+    await flush();
+    await flush();
+  }
+});
+
+test("a submitted rule follows each input through reopen and regrouping in its own history", async () => {
+  harborRules();
+  let release!: () => void;
+  holdCommit = new Promise((resolve) => {
+    release = resolve;
+  });
+  const p = mount();
+  await openRule(p);
+  p.press(save(p));
+  await flush();
+  try {
+    p.open();
+    p.open();
+    p.openRow(HARBOR);
+    expect(p.enabled(p.action("Accept 2")), "NO_SECOND_HOST_DECISION").toBe(false);
+    expect(p.enabled(p.action("Always allow…"))).toBe(false);
+    expect(p.occurrences().filter((state) => state === "accepting")).toHaveLength(2);
+    p.back();
+    act(() =>
+      root.stores.safety.setState({
+        projection: projection({ unresolvedCount: 3 }),
+        records: {
+          har_old: occurrence("har_old", { source: "egress_connection", detailPruned: true }),
+          har_new: occurrence("har_new", { source: "egress_connection", detailPruned: true }),
+          fresh: fromHost("fresh", HARBOR),
+        },
+        revision: "9",
+      }),
+    );
+    p.openRow("Network input");
+    expect(p.occurrences()).toEqual(["accepting", "accepting"]);
+    expect(p.qa("[data-occurrence-accept]:not([disabled])")).toHaveLength(0);
+    p.back();
+    p.openRow(HARBOR);
+    expect(p.enabled(p.action("Accept")), "UNRELATED_INPUT_AT_ORIGINAL_HOST").toBe(true);
+    expect(p.enabled(p.action("Always allow…")), "ONE_PUBLICATION_PER_HOST").toBe(false);
+    p.back();
+    // A replacement history cancels the submitted operation. Its unknown
+    // result belongs to the original history, even with reused IDs.
+    const identity = { ...session, historyGeneration: "2" };
+    act(() =>
+      root.stores.safety.setState({ identity, projection: projection({ session: identity }) }),
+    );
+    p.openRow("Network input");
+    expect(p.qa("[data-occurrence-accept]:not([disabled])")).toHaveLength(2);
+    p.back();
+    p.openRow(HARBOR);
+    expect(p.enabled(p.action("Always allow…"))).toBe(true);
+    p.back();
+    act(() => root.stores.safety.setState({ identity: session, projection: projection() }));
+    p.openRow("Network input");
+  } finally {
+    release();
+    await flush();
+    await flush();
+  }
+  expect(p.occurrences()).toEqual(["unknown", "unknown"]);
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+});
+
+test("a submitted rule without inputs cannot be saved again or undone before its own reply", async () => {
+  harborRules({
+    records: { har_lost: fromHost("har_lost", HARBOR, { exposure: "interrupted_unknown" }) },
+    projection: { unresolvedCount: 1 },
+  });
+  hostRuleCommit = "rule_saved";
+  let release!: () => void;
+  holdCommit = new Promise((resolve) => {
+    release = resolve;
+  });
+  const p = mount();
+  await openRule(p);
+  p.press(save(p));
+  await flush();
+  try {
+    p.back();
+    expect(p.enabled(p.action("Always allow…")), "NO_DUPLICATE_PUBLICATION").toBe(false);
+    expect(p.enabled(p.action("New chat"))).toBe(true);
+    p.back();
+    hostRuleStatus = savedStatus([], "rule_saved");
+    await focusPanel();
+    expect(p.row(HARBOR)?.textContent, "NO_EARLY_UNDO").not.toContain("Undo");
+    p.openRow(HARBOR);
+    expect(p.action("Saving rule…")?.getAttribute("aria-disabled")).toBe("true");
+    p.back();
+  } finally {
+    release();
+    await flush();
+    await flush();
+  }
+  expect(p.row(HARBOR)?.textContent).toContain("Undo");
+});
+
+test("a submitted repository rule reserves only the named read and keeps its partial result", async () => {
+  repositoryRead(true, 2);
+  repositoryPartial = true;
+  let release!: () => void;
+  holdCommit = new Promise((resolve) => {
+    release = resolve;
+  });
+  const p = mount();
+  p.open();
+  p.openRow("Workspace read");
+  p.press(p.action("Always allow…"));
+  await flush();
+  await flush();
+  p.press(save(p));
+  await flush();
+  expect(requests.at(-1)?.path).toEndWith("/future/commit");
+  try {
+    p.back();
+    expect(p.occurrences(), "ONLY_REVIEWED_READ_PENDING").toEqual(["accepting", "review"]);
+    expect(p.qa("[data-occurrence-accept]:not([disabled])")).toHaveLength(0);
+    expect(p.enabled(p.action("Always allow…"))).toBe(false);
+    const { records } = root.stores.safety.getState();
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records, decision: verdict("occ_read", "req_repo") },
+        projection: projection({ unresolvedCount: 1 }),
+        revision: "9",
+      }),
+    );
+  } finally {
+    release();
+    await flush();
+    await flush();
+  }
+  expect(p.occurrences()).toEqual(["unknown", "review"]);
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+  p.press(p.action("Refresh"));
+  expect(p.qa("[data-occurrence-accept]:not([disabled])")).toHaveLength(1);
+});
+
+test("leaving a rule prepare before Save keeps ordinary Accept available", async () => {
+  harborRules();
+  let finish!: () => void;
+  holdPrepare = new Promise((resolve) => {
+    finish = resolve;
+  });
+  const p = mount();
+  try {
+    await openRule(p);
+    expect(save(p).textContent).toBe("Preparing…");
+    p.back();
+    expect(p.enabled(p.action("Accept 2")), "PREPARATION_IS_NOT_A_SAVE").toBe(true);
+    p.press(p.action("Accept 2"));
+    await flush();
+    await flush();
+    expect(requests.at(-1)?.path).toEndWith("/host/req_harbor/commit");
+  } finally {
+    finish();
+    await flush();
+    await flush();
+  }
+});

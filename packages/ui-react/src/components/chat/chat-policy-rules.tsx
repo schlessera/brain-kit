@@ -576,7 +576,7 @@ export function RepositoryRuleScreen(p: {
   /** The chat stays restricted whatever is accepted: a structural restriction, or one not known. */
   stays: boolean;
   outcome: SafetyReviewProgress | null;
-  report(value: SafetyReviewProgress): void;
+  report(value: SafetyReviewProgress, requestId?: string): void;
   onBack(): void;
   backLabel: string;
   live: ReactNode;
@@ -588,12 +588,13 @@ export function RepositoryRuleScreen(p: {
   const [retry, setRetry] = useState(0);
   const reviewer = useRef<ReturnType<typeof createSafetyReviewer> | null>(null);
   const { report } = p;
+  const submitted = useRef<string | undefined>(undefined);
   useEffect(() => {
     let unmounted = false,
       busy = false;
     const r = createSafetyReviewer(root, (value) => {
       busy = value.stage === "pending";
-      report(value);
+      report(value, submitted.current);
       if (unmounted && !busy) r.dispose();
     });
     reviewer.current = r;
@@ -685,6 +686,7 @@ export function RepositoryRuleScreen(p: {
               return;
             }
             if (!ready) return;
+            submitted.current = prepared.requestId;
             setCommitted(true);
             setPrepared(null);
             void reviewer.current?.commitFuture();

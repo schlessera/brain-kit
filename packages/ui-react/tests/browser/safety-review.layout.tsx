@@ -2592,6 +2592,10 @@ for (const width of [390, 1280])
           await expect.poll(() => submitted).toBe(true);
           await userEvent.click(panel()!.querySelector<HTMLElement>("[data-policy-back]")!);
           await expect.poll(detailLabel).toBe(host);
+          expect(enabled(action("Accept")), "NO_COMPETING_ACCEPT_AFTER_BACK").toBe(false);
+          expect(enabled(action("Always allow…"))).toBe(false);
+          expect(action("Saving rule…")?.getAttribute("aria-disabled")).toBe("true");
+          expect(detail()?.querySelectorAll('[data-occurrence="accepting"]')).toHaveLength(1);
           await back();
           expect(filter().getAttribute("aria-pressed")).toBe("true");
           expect(rowNamed(host)?.dataset.policyRow).toBe("review");

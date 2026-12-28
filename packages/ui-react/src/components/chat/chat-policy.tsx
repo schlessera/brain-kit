@@ -382,7 +382,14 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   const reportRule = useCallback(
     (value: SafetyReviewProgress, requestId?: string) => {
       if (!rule) return;
-      const ids = value.stage === "partial" || value.stage === "unknown" ? rule.ids : [];
+      // Prepare and Save both report pending. Only a submitted save owns
+      // these inputs when the owner leaves the screen before its reply.
+      const ids =
+        (value.stage === "pending" && requestId) ||
+        value.stage === "partial" ||
+        value.stage === "unknown"
+          ? rule.ids
+          : [];
       reportForScope(scope, rule.outcome, {
         ...value,
         ids,
@@ -449,6 +456,12 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     setView(null);
 
   const hostRules = useHostRules(open, scope, say);
+  // Publication can still be in flight when the inputs have moved, or
+  // when a blocked host had no input to accept in the first place.
+  const savingHosts = new Set<string>();
+  for (const result of outcomeMap.values())
+    if (result.stage === "pending" && result.ruleRequest && result.ruleHost)
+      savingHosts.add(result.ruleHost);
   const ruleOf = (g: PolicyGroup) =>
     g.host && Object.hasOwn(hostRules.rules, g.host) ? hostRules.rules[g.host] : undefined;
   const hasRule = (g: PolicyGroup) => {
@@ -932,6 +945,8 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     // A receipt action replaces the detail opener. Keep Refresh reachable
     // until the review settles, then show the rule's receipt again.
     if (result) return { state: g.state, meta };
+    if (g.host && savingHosts.has(g.host))
+      return { state: g.state, meta: `${meta} · saving the rule…` };
     const rule = ruleOf(g);
     const settledRow = g.counts.review === 0 && g.counts.arriving === 0;
     if (rule?.state === "unconfirmed")
@@ -1097,6 +1112,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         canShow={p.canShow}
         onShow={show}
         byInput={byInput}
+        savingRule={!!viewGroup.host && savingHosts.has(viewGroup.host)}
         reportForScope={reportForScope}
         onBack={() => {
           after.current = null;
@@ -1433,6 +1449,7 @@ function HostDetail(p: {
   canShow(turnId: string): boolean;
   onShow(entry: SafetyEvidence): void;
   byInput: ReadonlyMap<string, NamedOutcome>;
+  savingRule: boolean;
   reportForScope: Report;
   onBack(): void;
   onNewChat(): void;
@@ -1616,12 +1633,15 @@ function HostDetail(p: {
     review.length <= (offer?.maxInputs ?? 0)
       ? reviewIds
       : [];
-  const always: PolicyDetailAction = {
-    label: "Always allow…",
-    look: "rule",
-    ariaLabel: `Always allow ${repository ? repositoryName(repository) : group.host}…`,
-    onPress: () => p.onRule(repositoryRule ? [single!.entry.occurrence.id] : acceptable),
-  };
+  const saving: PolicyDetailAction = { label: "Saving rule…", disabled: true, onPress: () => {} };
+  const always: PolicyDetailAction = p.savingRule
+    ? saving
+    : {
+        label: "Always allow…",
+        look: "rule",
+        ariaLabel: `Always allow ${repository ? repositoryName(repository) : group.host}…`,
+        onPress: () => p.onRule(repositoryRule ? [single!.entry.occurrence.id] : acceptable),
+      };
   const link = rules || repositoryRule ? always : trusted;
 
   let reason: PolicyDetailReason | undefined,
@@ -1631,7 +1651,10 @@ function HostDetail(p: {
   // The read clears the session temporarily, so only acceptsOne can enable it.
   const refreshing = fixed && owner && (state.status === "loading" || state.status === "partial");
   const showAccept = perInput && (acceptsOne || busy || unsettled || refreshing);
-  if (busy) primary = { label: "Accepting…", disabled: true, onPress: () => {} };
+  if (busy)
+    primary = current.ruleRequest
+      ? saving
+      : { label: "Accepting…", disabled: true, onPress: () => {} };
   else if (unsettled) {
     reason = {
       kind: current!.stage === "refused" ? "unavailable" : "unknown",
