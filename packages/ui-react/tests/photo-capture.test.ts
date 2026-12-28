@@ -1011,6 +1011,24 @@ describe("a set found in the draft", () => {
     expect(s.draft.answers.filter((a) => a.moved)).toEqual([{ count: 5, moved: true }]);
   });
 
+  test.each([
+    ["with all its numbers", 293, []],
+    ["with a deleted number", 294, [7]],
+  ])(
+    "a set %s is as large as it is while its photos can't be listed, and the shutter stops at the limit",
+    async (_name, stored, deleted) => {
+      const host = createHost({ stored });
+      for (const number of deleted) host.drop(number);
+      host.hold.set("list", gate());
+      const s = scene({ host, found: true });
+      await turn();
+      expect(s.state()).toMatchObject({ count: 293, bytes: 293 * PHOTO });
+      s.capture.open();
+      expect((await s.press(9)).filter(Boolean), "150 MB are 300 photos").toHaveLength(6);
+      expect(s.state().full).toBe(true);
+    },
+  );
+
   test("photos another device added and deleted are listed again, and an unchanged set is not", async () => {
     const host = createHost({ stored: 3 });
     const list = gate();

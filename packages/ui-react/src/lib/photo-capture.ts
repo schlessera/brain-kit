@@ -280,9 +280,9 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     // Without a gap the numbers are known before the host lists them.
     if (known.count === known.lastNumber)
       photos = Array.from({ length: known.count }, (_, i) =>
-        stored(i + 1, options.set!.bytes / known.count),
+        stored(i + 1, known.bytes / known.count),
       );
-    else unlisted = { count: known.count, bytes: options.set!.bytes };
+    else unlisted = { count: known.count, bytes: known.bytes };
   }
 
   const camera = options.camera({
