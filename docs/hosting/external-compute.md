@@ -159,5 +159,14 @@ or Activity pruning. When detail is available, the run also records the failure 
 `compute_settlement_failed` event. The event, stuck span and owner status
 name the failed step without exposing exception text. If a credential lookup
 fails, readiness reports the credential as unavailable and recovery status
-remains readable. A closed span keeps its outcome. A
-successful retry removes the job from the count without another decision.
+remains readable. A closed span keeps its outcome.
+
+A running job leaves the count as soon as a later visit reaches it and the
+provider reports it still running. Its open run is no longer flagged
+stuck. An uncertain job also leaves the count when a visit reaches it, but
+its run stays stuck because it still needs your decision. A job that is
+releasing its sandbox or has ended leaves the count when its settlement
+commits. None of these needs another decision. A visit that could not take
+the job's lock, or whose check the provider refused, changes nothing.
+A failure after recovery is reported as a new cause. The run keeps the
+event of each earlier one.

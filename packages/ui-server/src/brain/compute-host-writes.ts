@@ -209,6 +209,13 @@ function verifyActivity(
     throw new Error("Compute interruption changed during settlement");
 }
 
+/** Whether an outage of this job has a cause no later visit resolved. */
+export function hasOpenFailure(db: Database, jobId: string): boolean {
+  return !!db
+    .query("SELECT 1 FROM compute_settlement_failures WHERE job_id = ? AND resolved_at IS NULL")
+    .get(jobId);
+}
+
 export const url = import.meta.url;
 export function setup(db: Database) {
   return {
@@ -241,7 +248,7 @@ export function setup(db: Database) {
           throw new Error("Missing or inconsistent compute observation");
       }).immediate();
     },
-    /** First failure only, even after restart. Never mark an already settled job. */
+    /** First failure of an outage only, even after restart. Never mark an already settled job. */
     recordFailure(jobId: string, site: string, at: number): boolean {
       return db
         .transaction(() => {
@@ -249,18 +256,62 @@ export function setup(db: Database) {
             db
               .query(`INSERT INTO compute_settlement_failures(job_id, site, failed_at)
           SELECT job_id, ?, ? FROM compute_pending_settlements WHERE job_id = ?
-          ON CONFLICT(job_id) DO NOTHING RETURNING job_id`)
+          ON CONFLICT DO NOTHING RETURNING job_id`)
               .all(site, at, jobId).length > 0;
           // A suppressed diagnostic must not turn off retries of the diagnostic itself.
           if (
             db
               .query(`SELECT 1 FROM compute_pending_settlements j
-          LEFT JOIN compute_settlement_failures f ON f.job_id = j.job_id
+          LEFT JOIN compute_settlement_failures f ON f.job_id = j.job_id AND f.resolved_at IS NULL
           WHERE j.job_id = ? AND f.job_id IS NULL`)
               .get(jobId)
           )
             throw new Error("Missing compute settlement diagnostic");
           return inserted;
+        })
+        .immediate();
+    },
+    /**
+     * End an outage after a visit proved the job healthy. The cause and the
+     * stuck flag clear together or not at all. False when another call moved
+     * the job since that visit observed it: the visit no longer describes it.
+     * `uncertain` is the reason an uncertain job still needs its owner.
+     */
+    recovered(
+      jobId: string,
+      runId: string,
+      key: string,
+      uncertain: string | null,
+      at: number,
+    ): boolean {
+      return db
+        .transaction(() => {
+          if (
+            !db
+              .query(
+                "SELECT 1 FROM compute_hosted_jobs WHERE job_id = ? AND observed = ? AND settled_at IS NULL",
+              )
+              .get(jobId, key)
+          )
+            return false;
+          db.query(
+            "UPDATE compute_settlement_failures SET resolved_at = ? WHERE job_id = ? AND resolved_at IS NULL",
+          ).run(at, jobId);
+          // A completed or interrupted span is immutable, and a pruned one is gone.
+          const store = createActivityStore(db);
+          const attrs = {
+            "brain.compute.stuck": uncertain !== null,
+            "brain.compute.uncertain": uncertain,
+          };
+          if (store.getSpan(runId)?.outcome === null) store.patchSpan(runId, { attrs });
+          const span = store.getSpan(runId);
+          if (
+            hasOpenFailure(db, jobId) ||
+            (span?.outcome === null &&
+              Object.entries(attrs).some(([name, value]) => span.attrs[name] !== value))
+          )
+            throw new Error("Missing or inconsistent compute recovery");
+          return true;
         })
         .immediate();
     },

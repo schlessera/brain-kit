@@ -1877,6 +1877,388 @@ describe("ledger settlement", () => {
       expect(decisions).toBe(1);
     });
 
+  describe("a healthy visit after a reported outage", () => {
+    async function outage(
+      state: "running" | "uncertain",
+      site: "credential" | "package" | "observation" = "credential",
+      retain = false,
+    ) {
+      let now = Date.UTC(2026, 6, 12, 9);
+      const down = { value: false };
+      const host = {
+        clock: () => now,
+        driver: { initialDelayMs: 60_000, maxDelayMs: 120_000, maxFailures: 2 },
+        credential: () => (down.value && site === "credential" ? undefined : SENTINEL),
+      };
+      const beforeProviderLoad = () => {
+        if (down.value && site === "package") throw new Error(SENTINEL);
+      };
+      const f = fixture({
+        config: summary({ "boat-small": { hourlyCeilingUsd: 0.6, retainOnRelease: retain } }),
+        host,
+        beforeProviderLoad,
+      });
+      await f.begin("t-1");
+      if (state === "uncertain") f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+      const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run({ argv: ["sleep", "600"] }))).job;
+      const runId = `compute:${id}`;
+      let current: Fixture = f;
+      // An earlier good poll must not stand in for a later one.
+      await f.host.drive();
+      const fail = async () => {
+        down.value = true;
+        if (site === "observation")
+          f.db.exec(`UPDATE compute_hosted_jobs SET observed = 'staging/pending';
+            CREATE TRIGGER outage BEFORE UPDATE OF observed ON compute_hosted_jobs
+            BEGIN SELECT RAISE(IGNORE); END`);
+        for (let i = 0; i < 2; i++) await current.host.drive();
+      };
+      const repair = () => {
+        down.value = false;
+        if (site === "observation") f.db.exec("DROP TRIGGER outage");
+      };
+      await fail();
+      const first = f.host.recoveryStatus();
+      expect(first).toMatchObject({
+        unresolvedJobs: 1,
+        firstCause: { jobId: id, at: now, site: site === "observation" ? site : "visit" },
+      });
+      expect(f.store.getSpan(runId)?.attrs).toMatchObject({
+        "brain.compute.stuck": true,
+        "brain.compute.uncertain": first.firstCause!.message,
+      });
+      return {
+        f,
+        id,
+        runId,
+        first,
+        fail,
+        repair,
+        attrs: () => f.store.getSpan(runId)!.attrs,
+        causes: () =>
+          f.store
+            .snapshotRun(runId)!
+            .events.filter((e) => e.eventType === "compute_settlement_failed")
+            .map((e) => e.payload),
+        status: () => current.host.recoveryStatus(),
+        drive: () => current.host.drive(),
+        /** Past the slow deadline; the job's own clock stands still unless `job` moves it. */
+        async retry(jobMs = 0) {
+          now += 120_000;
+          if (jobMs) f.tick(jobMs);
+          await current.host.drive();
+        },
+        async reboot(serviceOptions?: Record<string, unknown>) {
+          await current.host.close();
+          current = restart(f, { ...host, ...(serviceOptions ? { serviceOptions } : {}) });
+          await current.host.recover();
+        },
+      };
+    }
+
+    for (const site of ["credential", "package", "observation"] as const)
+      test(`clears a running job's ${site} failure and reports a later one afresh`, async () => {
+        const h = await outage("running", site);
+        h.repair();
+        await h.drive();
+        expect(h.status(), "SLOW_RETRY_BEFORE_CLEAR").toEqual(h.first);
+        await h.retry();
+        expect(h.status(), "HEALTHY_RUNNING_JOB_RECOVERED").toEqual({
+          unresolvedJobs: 0,
+          firstCause: null,
+        });
+        expect(h.attrs(), "HEALTHY_RUNNING_JOB_NOT_STUCK").toMatchObject({
+          "brain.compute.stuck": false,
+          "brain.compute.uncertain": null,
+        });
+        expect(hostRow(h.f, h.id)).toBeNull();
+        expect(reservation(h.f, h.id)).toEqual({ status: "active", actual_usd: null });
+        expect(h.causes(), "RETAIN_RECOVERY_HISTORY").toEqual([h.first.firstCause]);
+
+        const polls = h.f.fake.requests.length;
+        await h.drive();
+        expect(h.f.fake.requests.length, "RECOVERED_JOB_FAST_CADENCE").toBeGreaterThan(polls);
+        await h.fail();
+        const second = h.status();
+        expect(second, "LATER_FAILURE_REPORTED").toMatchObject({
+          unresolvedJobs: 1,
+          firstCause: { jobId: h.id, at: h.first.firstCause!.at + 120_000 },
+        });
+        expect(h.attrs()["brain.compute.stuck"]).toBe(true);
+        expect(h.causes()).toEqual([h.first.firstCause, second.firstCause]);
+        h.repair();
+        await h.retry(700_000);
+        await h.drive();
+        expect(hostRow(h.f, h.id)).toEqual(expect.any(Number));
+        expect(h.status()).toEqual({ unresolvedJobs: 0, firstCause: null });
+        expect(h.f.store.getSpan(h.runId)).toMatchObject({ outcome: "success" });
+        expect(h.f.fake.liveSandboxes()).toBe(0);
+      });
+
+    for (const state of ["running", "uncertain"] as const)
+      test(`recovers a ${state} job on the first visit after a restart`, async () => {
+        const h = await outage(state);
+        await h.reboot();
+        expect(h.status(), "CAUSE_SURVIVES_RESTART").toEqual(h.first);
+        h.repair();
+        await h.drive();
+        expect(h.status(), "RECOVER_AFTER_RESTART").toEqual({
+          unresolvedJobs: 0,
+          firstCause: null,
+        });
+        expect(h.attrs()["brain.compute.stuck"]).toBe(state === "uncertain");
+        await h.reboot();
+        expect(h.status(), "RECOVERY_SURVIVES_RESTART").toEqual({
+          unresolvedJobs: 0,
+          firstCause: null,
+        });
+      });
+
+    test("an uncertain job leaves recovery but stays stuck for its owner", async () => {
+      const h = await outage("uncertain");
+      h.repair();
+      await h.retry();
+      expect(h.status(), "UNCERTAIN_VISIT_RECOVERED").toEqual({
+        unresolvedJobs: 0,
+        firstCause: null,
+      });
+      expect(h.attrs(), "UNCERTAIN_JOB_STAYS_STUCK").toMatchObject({
+        "brain.compute.stuck": true,
+        "brain.compute.uncertain": expect.stringContaining("HTTP 502"),
+      });
+      expect(reservation(h.f, h.id)).toEqual({ status: "active", actual_usd: null });
+      expect(h.f.fake.liveSandboxes()).toBe(1);
+      expect(await h.f.host.abandon(h.id, async () => true)).toMatchObject({ settled: true });
+      expect(h.causes()).toEqual([h.first.firstCause]);
+    });
+
+    test("an interrupted run keeps its history when the job recovers", async () => {
+      const h = await outage("running");
+      expect(
+        createActivityStore(h.f.db, { writer: "after-restart" }).sweepStale(
+          60_000,
+          Date.now() + 120_000,
+        ),
+      ).toBe(1);
+      const span = h.f.store.getSpan(h.runId);
+      h.repair();
+      await h.retry();
+      expect(h.status(), "INTERRUPTED_RUN_RECOVERED").toEqual({
+        unresolvedJobs: 0,
+        firstCause: null,
+      });
+      expect(h.f.store.getSpan(h.runId), "INTERRUPTED_RUN_IMMUTABLE").toEqual(span);
+    });
+
+    for (const state of ["running", "uncertain"] as const)
+      test(`a visit that could not take a ${state} job's lock proves nothing`, async () => {
+        const h = await outage(state);
+        const lock = new Database(`${h.f.state}/jobs/${h.id}/owner.lock`);
+        lock.exec("BEGIN IMMEDIATE");
+        try {
+          await h.retry();
+          expect(h.status(), "CONTENDED_VISIT_KEEPS_CAUSE").toEqual(h.first);
+          h.repair();
+          await h.retry();
+          expect(h.status(), "CONTENDED_VISIT_KEEPS_CAUSE").toEqual(h.first);
+          expect(h.attrs()["brain.compute.stuck"]).toBe(true);
+        } finally {
+          lock.exec("ROLLBACK");
+          lock.close();
+        }
+        await h.drive();
+        expect(h.status(), "INCONCLUSIVE_VISIT_STAYS_SLOW").toEqual(h.first);
+        await h.retry();
+        expect(h.status()).toEqual({ unresolvedJobs: 0, firstCause: null });
+      });
+
+    test("a restored credential the provider refuses keeps the cause", async () => {
+      const h = await outage("running");
+      h.repair();
+      h.f.fake.failNext("command-status", { status: 403, code: "forbidden" });
+      await h.retry();
+      expect(h.f.fake.routes().at(-1)).toBe("command-status");
+      expect(h.status(), "REFUSED_POLL_KEEPS_CAUSE").toEqual(h.first);
+      await h.retry();
+      expect(h.status()).toEqual({ unresolvedJobs: 0, firstCause: null });
+    });
+
+    for (const [fault, on] of [
+      ["cause", "UPDATE OF resolved_at ON compute_settlement_failures"],
+      ["stuck flag", "UPDATE OF attrs ON activity_spans"],
+    ] as const)
+      for (const action of ["IGNORE", `ABORT, '${SENTINEL}'`])
+        test(`a refused ${fault} write (${action.split(",")[0]}) changes neither and retries`, async () => {
+          const h = await outage("running");
+          h.repair();
+          h.f.db.exec(`CREATE TRIGGER refused BEFORE ${on} BEGIN SELECT RAISE(${action}); END`);
+          await h.retry();
+          await h.retry();
+          expect(h.status(), "RECOVERY_WRITES_ARE_ATOMIC").toEqual(h.first);
+          expect(h.attrs(), "RECOVERY_WRITES_ARE_ATOMIC").toMatchObject({
+            "brain.compute.stuck": true,
+            "brain.compute.uncertain": h.first.firstCause!.message,
+          });
+          h.f.db.exec("DROP TRIGGER refused");
+          await h.retry();
+          expect(h.status(), "RETRY_RECOVERY_WRITE").toEqual({
+            unresolvedJobs: 0,
+            firstCause: null,
+          });
+          expect(h.attrs()["brain.compute.stuck"]).toBe(false);
+          expect(h.causes()).toEqual([h.first.firstCause]);
+        });
+
+    test("a visit another call overtook does not clear the cause", async () => {
+      const h = await outage("running");
+      h.repair();
+      h.f.db.exec(`CREATE TRIGGER overtake AFTER UPDATE OF last_heartbeat_at ON activity_spans
+        BEGIN UPDATE compute_hosted_jobs SET observed = 'uncertain/pending'; END`);
+      await h.retry();
+      expect(h.status(), "OVERTAKEN_VISIT_KEEPS_CAUSE").toEqual(h.first);
+      expect(h.attrs()["brain.compute.stuck"]).toBe(true);
+      h.f.db.exec("DROP TRIGGER overtake");
+      await h.retry();
+      expect(h.status()).toEqual({ unresolvedJobs: 0, firstCause: null });
+    });
+
+    test("a lost allocation clears only on an answered search, and its stuck flag once it runs", async () => {
+      let now = Date.UTC(2026, 6, 12, 9);
+      let key: string | undefined = SENTINEL;
+      const f = fixture({
+        host: {
+          clock: () => now,
+          driver: { initialDelayMs: 60_000, maxDelayMs: 120_000, maxFailures: 1 },
+          credential: () => key,
+        },
+      });
+      await f.begin("t-1");
+      f.fake.failNext("create", { status: 409, code: "idempotency_key_reused" });
+      const { id, state } = ok(
+        await f.host.forTurn(f.turn("t-1"))(run({ argv: ["sleep", "600"] })),
+      ).job;
+      expect(state).toBe("uncertain");
+      const attrs = () => f.store.getSpan(`compute:${id}`)!.attrs;
+      expect(attrs()["brain.compute.stuck"]).toBe(true);
+      key = undefined;
+      await f.host.drive();
+      const first = f.host.recoveryStatus();
+      expect(first.unresolvedJobs).toBe(1);
+      key = SENTINEL;
+      now += 120_000;
+      f.fake.failNext("list", { status: 403, code: "forbidden" });
+      await f.host.drive();
+      expect(f.fake.routes().at(-1)).toBe("list");
+      expect(f.host.recoveryStatus(), "REFUSED_SEARCH_KEEPS_CAUSE").toEqual(first);
+      now += 120_000;
+      await f.host.drive();
+      expect(f.host.recoveryStatus()).toEqual({ unresolvedJobs: 0, firstCause: null });
+      expect(f.db.query("SELECT observed FROM compute_hosted_jobs").get()).toEqual({
+        observed: "running/pending",
+      });
+      expect(attrs(), "RESOLVED_UNCERTAINTY_NOT_STUCK").toMatchObject({
+        "brain.compute.stuck": false,
+        "brain.compute.uncertain": null,
+      });
+    });
+
+    test("an uncertainty that resolves without an outage stops being stuck", async () => {
+      const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
+      await f.begin("t-1");
+      f.fake.failNext("create", { status: 409, code: "idempotency_key_reused" });
+      const { id, state } = ok(
+        await f.host.forTurn(f.turn("t-1"))(run({ argv: ["sleep", "600"] })),
+      ).job;
+      expect(state).toBe("uncertain");
+      const attrs = () => f.store.getSpan(`compute:${id}`)!.attrs;
+      expect(attrs()["brain.compute.stuck"]).toBe(true);
+      await f.host.drive();
+      expect(f.db.query("SELECT observed FROM compute_hosted_jobs").get()).toEqual({
+        observed: "running/pending",
+      });
+      expect(attrs(), "RESOLVED_UNCERTAINTY_NOT_STUCK").toMatchObject({
+        "brain.compute.stuck": false,
+        "brain.compute.uncertain": null,
+      });
+    });
+
+    test("a later outage whose cause is not saved is retried until it is", async () => {
+      const h = await outage("running");
+      h.repair();
+      await h.retry();
+      h.f.db.exec(`CREATE TRIGGER unsaved BEFORE INSERT ON compute_settlement_failures
+        BEGIN SELECT RAISE(IGNORE); END`);
+      await h.fail();
+      expect(h.status()).toEqual({ unresolvedJobs: 0, firstCause: null });
+      h.f.db.exec("DROP TRIGGER unsaved");
+      await h.retry();
+      expect(h.status(), "LATER_CAUSE_RETRIED").toMatchObject({
+        unresolvedJobs: 1,
+        firstCause: { jobId: h.id, site: "visit" },
+      });
+      expect(h.causes()).toEqual([h.first.firstCause, h.status().firstCause]);
+      expect(
+        h.f.db.query("SELECT failed_at, resolved_at FROM compute_settlement_failures").all(),
+        "RESOLVED_CAUSE_RETAINED",
+      ).toEqual([
+        { failed_at: h.first.firstCause!.at, resolved_at: expect.any(Number) },
+        { failed_at: h.status().firstCause!.at, resolved_at: null },
+      ]);
+    });
+
+    for (const waiting of ["ledger", "usage"] as const)
+      test(`a finished job awaiting its ${waiting} stays in recovery until it settles`, async () => {
+        const h = await outage("running", "credential", true);
+        let partial = true;
+        if (waiting === "ledger")
+          h.f.db.exec(`CREATE TRIGGER unpaid BEFORE UPDATE OF status ON compute_budget_reservations
+            BEGIN SELECT RAISE(ABORT, 'ledger unavailable'); END`);
+        else {
+          const { createBoatProvider } = await import("../../compute-boat/src/provider.js");
+          const provider = createBoatProvider({
+            now: () => h.f.vendorClock.now,
+            sleep: async (ms) => {
+              h.f.vendorClock.now += ms;
+            },
+          });
+          await h.reboot({
+            registry: {
+              boat: {
+                load: async () => ({
+                  provider: {
+                    ...provider,
+                    // The provider can still be adding up a kept sandbox's cost.
+                    usage: async (...args: Parameters<NonNullable<typeof provider.usage>>) => {
+                      const cost = await provider.usage!(...args);
+                      return partial ? { ...cost, coverage: "partial" } : cost;
+                    },
+                  },
+                  keyEnv: "BRAIN_COMPUTE_BOAT_API_KEY",
+                }),
+              },
+            },
+            fetch: h.f.fake.fetch,
+            callTimeoutMs: 5_000,
+            lockWaitMs: 2_000,
+            clock: { now: () => h.f.vendorClock.now },
+          });
+        }
+        h.repair();
+        await h.retry(700_000);
+        expect(h.f.db.query("SELECT observed FROM compute_hosted_jobs").get()).toEqual({
+          observed: "succeeded/retained",
+        });
+        expect(hostRow(h.f, h.id)).toBeNull();
+        expect(h.status(), "AWAITING_SETTLEMENT_KEEPS_CAUSE").toEqual(h.first);
+        expect(h.attrs()["brain.compute.stuck"]).toBe(true);
+        partial = false;
+        if (waiting === "ledger") h.f.db.exec("DROP TRIGGER unpaid");
+        await h.retry();
+        expect(hostRow(h.f, h.id)).toEqual(expect.any(Number));
+        expect(h.status()).toEqual({ unresolvedJobs: 0, firstCause: null });
+      });
+  });
+
   test("normal running and uncertain jobs stay on the fast path while a sibling is blocked", async () => {
     let now = Date.UTC(2026, 6, 12, 9);
     let available = true;

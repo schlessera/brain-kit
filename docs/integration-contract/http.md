@@ -1556,9 +1556,20 @@ awaiting a decision alone does not. The class is
 The recovery event and stuck span use the same message. The host excludes
 raw exception text from these diagnostics, logs and ledger failure receipts.
 The field is absent if the
-owner check or diagnostic read fails. A job leaves the count when its
-host settlement commits. An orphan leaves when its ledger settlement
-commits. This also applies after a restart. The read does not depend on
+owner check or diagnostic read fails.
+
+A `running` or `uncertain` job leaves the count when a later visit reaches
+it. The visit must hold the job's lock and read its credential. For a
+running job the provider must also report the command running. For a lost
+allocation the provider must answer the search for it. A visit that proves
+none of this is neither a success nor a failure. It keeps the cause and
+the slow retries. Recovery clears the cause and the open run's stuck flag
+in one transaction, or neither. An `uncertain` job's run stays stuck with
+its own reason until the uncertainty ends. Repeated failures after recovery
+record a new cause and a new event, and `firstCause` never returns a
+resolved one. The host keeps resolved causes in its database. A `releasing`
+or ended job leaves the count when its host settlement commits. An orphan
+leaves when its ledger settlement commits. This also applies after a restart. The read does not depend on
 Activity detail retention.
 
 The kinds and each kind's payload are versioned separately. A payload change

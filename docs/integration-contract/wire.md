@@ -150,8 +150,14 @@ When settlement enters slow reconciliation, Activity can also append a
 `compute_settlement_failed` event to retained run detail. The payload is
 the [compute recovery cause](http.md#hosted-compute-abandonment). This
 historical event follows the same capability and audience rules as the
-run. An open span is flagged stuck. A closed span keeps its outcome and
-attributes. Owner status reports which jobs still need settlement.
+run. An open span is flagged stuck. When a later visit proves a running job
+healthy, its `brain.compute.stuck` becomes false and
+`brain.compute.uncertain` becomes null. The event and
+`brain.compute.reconcile_failed_at` stay as history, and a later outage
+appends another event. A running job that was only uncertain before is
+cleared the same way. A closed span keeps its outcome and
+attributes. Owner status reports which jobs are still
+in slow reconciliation.
 
 The outward `action` vocabulary gains `compute_run` (a run's approval
 decision, its target the instance id), in governance events and in the
