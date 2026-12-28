@@ -7,6 +7,7 @@ import { seconds } from "./ci-timing-stats";
 const MARKER = "BRAIN_MERGE_EVENT ";
 const reasons = {
   requested: ["dispatch"],
+  inventory: ["rerun"],
   admitted: ["started"],
   confirmation: ["base-advanced", "head-changed", "other", "unknown"],
   outcome: ["merged", "would-merge", "refused", "head-changed"],
@@ -57,7 +58,10 @@ export function validateMergeEvent(value: unknown): MergeEvent {
     (m.reason === "merged" && m.dryRun) ||
     (m.reason === "would-merge" && !m.dryRun) ||
     !sha(m.base) ||
-    !(sha(m.head) || (m.phase === "requested" && m.head === null)) ||
+    !(sha(m.head) || (["requested", "inventory"].includes(m.phase) && m.head === null)) ||
+    (m.phase === "requested" && !m.request.endsWith("-1")) ||
+    (m.phase === "inventory" &&
+      (m.request.endsWith("-1") || m.head !== null || m.candidateHead !== null)) ||
     !(
       (sha(m.candidateHead) && sha(m.candidateBase)) ||
       (m.candidateHead === null && m.candidateBase === null)
@@ -195,6 +199,7 @@ export async function collectMergeEvents(
               e.merge.dryRun !== dryRun ||
               e.merge.base !== run.head_sha ||
               e.merge.phase === "requested" ||
+              e.merge.phase === "inventory" ||
               observed.some((o) => o.merge.head !== e.merge.head || o.id === e.id)
             )
               throw new Error("contradictory observation");
@@ -206,19 +211,20 @@ export async function collectMergeEvents(
           problems.push(`${request} evidence unavailable`);
         }
       }
-      if (attempt === 1)
-        observed.unshift(
-          event(repository, pr, run.created_at, {
-            request,
-            phase: "requested",
-            reason: "dispatch",
-            dryRun,
-            head: observed[0]?.merge.head ?? null,
-            base: run.head_sha,
-            candidateHead: null,
-            candidateBase: null,
-          }),
-        );
+      // Workflow creation is stable across retries. For a rerun this anchors
+      // inventory only, never the missing time of the rerun request.
+      observed.unshift(
+        event(repository, pr, run.created_at, {
+          request,
+          phase: attempt === 1 ? "requested" : "inventory",
+          reason: attempt === 1 ? "dispatch" : "rerun",
+          dryRun,
+          head: attempt === 1 ? (observed[0]?.merge.head ?? null) : null,
+          base: run.head_sha,
+          candidateHead: null,
+          candidateBase: null,
+        }),
+      );
       for (const row of observed) await Bun.write(file(row.id), JSON.stringify(row));
     }
   }
@@ -312,10 +318,11 @@ export function mergeDemand(
       items.find((e) => e.merge.phase === phase && e.merge.head !== null) ??
       items.find((e) => e.merge.phase === phase);
     const requested = find("requested"),
+      inventory = find("inventory"),
       admitted = find("admitted"),
       confirmation = find("confirmation"),
       outcome = find("outcome");
-    const first = requested ?? admitted ?? confirmation ?? outcome!;
+    const first = requested ?? admitted ?? confirmation ?? outcome ?? inventory!;
     const at = Date.parse(first.at);
     if (at < since || at >= until) continue;
     const head = items.find((e) => e.merge.head !== null)?.merge.head ?? null;
@@ -341,8 +348,9 @@ export function mergeDemand(
         : null;
     if (previousConfirmation && candidate) {
       if (previousConfirmation.head !== candidate.candidateHead) reason = "head-changed";
-      else if (previousConfirmation.base)
-        reason = previousConfirmation.base !== candidate.candidateBase ? "base-advanced" : "other";
+      // Receipts identify commits, not the target branch. A different base
+      // may be a stack retarget, with no change to main at all.
+      else if (previousConfirmation.base === candidate.candidateBase) reason = "other";
     }
     rows.push({
       request,
@@ -352,6 +360,7 @@ export function mergeDemand(
       base: conflict ? null : first.merge.base,
       candidateHead: conflict ? null : (candidate?.candidateHead ?? null),
       candidateBase: conflict ? null : (candidate?.candidateBase ?? null),
+      workflowCreatedAt: requested?.at ?? inventory?.at ?? null,
       requestedAt: requested?.at ?? null,
       admittedAt: conflict ? null : (admitted?.at ?? null),
       waitSeconds:

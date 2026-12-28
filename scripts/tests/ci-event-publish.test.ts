@@ -306,3 +306,94 @@ test("merge requests join only their own observations, preserving refused, dry, 
   record(one.dir, { ...first, merge: { ...first.merge, reason: "arbitrary text" } });
   await expect(publishEvents(one)).rejects.toThrow("Invalid merge event");
 });
+
+test("merge inventory preserves unobserved reruns and joins later markers without inventing dispatch or wait", async () => {
+  const { one } = setup();
+  const { collectMergeEvents, mergeRecorder, mergeDemand } = await import("../ci-merge-events");
+  const { GitArchiveStore, readArchive } = await import("../ci-archive");
+  const start = "2026-07-12T10:00:00Z",
+    end = "2026-07-12T11:00:00Z";
+  const base = "b".repeat(40),
+    head = "a".repeat(40);
+  const run = {
+    id: 1,
+    run_attempt: 2,
+    event: "workflow_dispatch",
+    path: ".github/workflows/merge.yml",
+    head_branch: "main",
+    head_sha: base,
+    created_at: start,
+    status: "completed",
+    display_title: "Merge of PR 7",
+  };
+  let recovered = false;
+  const api = {
+    async json(path: string) {
+      if (path.includes("merge.yml/runs")) return { total_count: 1, workflow_runs: [run] };
+      const attempt = path.includes("attempts/1/") ? 1 : 2;
+      if (attempt === 2 && !recovered) return { jobs: [] };
+      return { jobs: [{ id: attempt, name: "merge", run_id: 1, run_attempt: attempt }] };
+    },
+    async log(attempt: number) {
+      const lines: string[] = [];
+      const recorder = mergeRecorder({
+        env: {
+          GITHUB_REPOSITORY: repository,
+          PR: "7",
+          DRY_RUN: "false",
+          GITHUB_SHA: base,
+          HEAD_SHA: head,
+          GITHUB_RUN_ID: "1",
+          GITHUB_RUN_ATTEMPT: String(attempt),
+        },
+        now: () => Date.parse(start) + attempt * 60000,
+        out: (line) => lines.push(line),
+      });
+      recorder.admitted();
+      recorder.candidate({ head, base });
+      recorder.finish(attempt === 1 ? 1 : 0);
+      return lines.join("\n");
+    },
+  };
+  const read = async () =>
+    mergeDemand(
+      (await readArchive(new GitArchiveStore(one.root), repository)).rows
+        .event as import("../ci-throughput").WorkEvent[],
+      Date.parse(start),
+      Date.parse(end),
+    );
+  for (let i = 0; i < 2; i++) {
+    expect(await collectMergeEvents(api, repository, one.dir, start, end)).toEqual([
+      "merge-1-2 evidence unavailable",
+    ]);
+    const result = await publishEvents(one);
+    if (i) expect(result.added).toBe(0);
+    const rows = await read();
+    expect(rows?.map((r) => r.request)).toEqual(["merge-1-1", "merge-1-2"]);
+    expect(rows![1]).toMatchObject({
+      requestedAt: null,
+      admittedAt: null,
+      waitSeconds: null,
+      confirmation: null,
+      outcome: "unknown",
+      finishedAt: null,
+      head: null,
+      candidateHead: null,
+      candidateBase: null,
+    });
+  }
+  recovered = true;
+  expect(await collectMergeEvents(api, repository, one.dir, start, end)).toEqual([]);
+  await publishEvents(one);
+  const rows = await read();
+  expect(rows).toHaveLength(2);
+  expect(rows![1]).toMatchObject({
+    requestedAt: null,
+    admittedAt: "2026-07-12T10:02:00.000Z",
+    waitSeconds: null,
+    head,
+    candidateHead: head,
+    candidateBase: base,
+    outcome: "merged",
+  });
+});

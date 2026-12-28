@@ -1172,7 +1172,7 @@ const hosted = {
 
 test.each([
   { current: "feedback" as const, reason: "unknown" },
-  { current: "old-base" as const, reason: "base-advanced" },
+  { current: "old-base" as const, reason: "unknown" },
 ])("a new confirmation records the observed mismatch: %j", async ({ current, reason }) => {
   const { io, outs } = fixture({ core: true, current, env: { ...confirmEnv, ...hosted } });
   expect(await runLand(io)).toBe(0);
@@ -1313,7 +1313,7 @@ test("a real push after a confirmed head is distinguished from current feedback 
   expect(demand(old, same, feedback).confirmation).toBe("other");
   same.candidate.base = OLD_BASE;
   same.candidate.checkout.parents = [OLD_BASE, HEAD];
-  expect(demand(old, same, feedback).confirmation).toBe("base-advanced");
+  expect(demand(old, same, feedback).confirmation).toBe("unknown");
   same.candidate.head = REFRESHED;
   expect(demand(old, same, feedback).confirmation).toBe("unknown");
   const duplicate = structuredClone(old);
@@ -1389,3 +1389,40 @@ test("dry runs, kept proof and failed ready writes never report a fresh confirma
   expect(await runLand(kept.io)).toBe(0);
   expect(kept.outs.some((s) => s.includes('"phase":"confirmation"'))).toBe(false);
 });
+
+test.each([false, true])(
+  "a refreshed main base requires observed ancestry for advancement, expedited=%j",
+  async (expedited) => {
+    const { io, outs } = fixture({
+      recordedBase: OLD_BASE,
+      refresh: "clean",
+      ...(expedited ? { fix: "test", red: true } : { core: true }),
+      env: { ...(expedited ? EXPEDITED : confirmEnv), ...hosted, GITHUB_SHA: OLD_BASE },
+    });
+    const original = io.store();
+    let checks = 0;
+    io.store = () => ({
+      ...original,
+      git(args: string[]) {
+        if (
+          args[0] === "merge-base" &&
+          args[1] === "--is-ancestor" &&
+          args[2] === OLD_BASE &&
+          args[3] === BASE
+        ) {
+          checks++;
+          throw new Error("prior main tip is not an ancestor");
+        }
+        return original.git(args);
+      },
+    });
+    expect(await runLand(io)).toBe(0);
+    const demand = mergeDemand(await collected(outs, OLD_BASE), 0, Infinity);
+    expect(demand![0]).toMatchObject({
+      confirmation: "unknown",
+      candidateBase: BASE,
+      outcome: "merged",
+    });
+    expect(checks).toBe(1);
+  },
+);

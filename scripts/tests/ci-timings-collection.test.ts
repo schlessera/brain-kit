@@ -397,3 +397,86 @@ test.each([
     f.cleanup();
   }
 });
+
+test("the hourly 100-PR workload collects merge evidence within the same 200 requests before enrichment saturates", async () => {
+  const { mergeRecorder } = await import("../ci-merge-events");
+  const lines: string[] = [];
+  const head = "b".repeat(40),
+    base = "a".repeat(40);
+  const marker = mergeRecorder({
+    env: {
+      GITHUB_REPOSITORY: repository,
+      PR: "42",
+      DRY_RUN: "false",
+      GITHUB_SHA: base,
+      HEAD_SHA: head,
+      GITHUB_RUN_ID: "601",
+      GITHUB_RUN_ATTEMPT: "1",
+    },
+    now: () => Date.parse("2026-07-12T10:01:00Z"),
+    out: (line) => lines.push(line),
+  });
+  marker.admitted();
+  marker.candidate({ head, base });
+  marker.finish(0);
+  const f = fixture({ count: 24, pullCount: 100, mergeLog: lines.join("\n") });
+  try {
+    f.seed({ "run-12-attempt-1.json": seededSnapshot(12) });
+    const result = f.invoke([
+      "--seed",
+      "main",
+      "--observations",
+      "--request-budget",
+      "200",
+      "--reserve",
+      "500",
+      "--until",
+      "2026-07-12T11:00:00Z",
+    ]);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    const calls = f.calls();
+    expect(calls).toHaveLength(200);
+    expect(f.json("collection.json")).toMatchObject({
+      status: "partial",
+      requestBudget: { requests: 200, limit: 200, reserve: 500 },
+    });
+    expect(f.json("enrichment.json").expectedPRs).toHaveLength(100);
+    expect(calls.some((p) => p.includes("merge.yml/runs"))).toBe(true);
+    expect(calls.findIndex((p) => p.endsWith("actions/jobs/602/logs"))).toBeLessThan(
+      calls.findIndex((p) => p.endsWith("pulls/42")),
+    );
+    expect(f.json("event-merge-601-1-outcome.json").merge).toMatchObject({
+      reason: "merged",
+      candidateHead: head,
+    });
+    expect(f.json("summary.json").throughput.mergeDemand[0]).toMatchObject({
+      request: "merge-601-1",
+      outcome: "merged",
+      waitSeconds: 60,
+    });
+    expect(f.json("collection.json").requestBudget.stopped).toMatch(/before (pulls|issues)\//);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("merge observations retain a dispatch when the shared reserve stops the log", () => {
+  const f = fixture({ remaining: 503, mergeLog: "unreachable" });
+  try {
+    const child = f.invoke(["--observations", "--until", "2026-07-12T11:00:00Z"]);
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    expect(f.calls()).toHaveLength(4);
+    expect(f.calls().at(-1)).toContain("actions/runs/601/attempts/1/jobs");
+    expect(f.json("collection.json")).toMatchObject({
+      status: "partial",
+      requestBudget: { requests: 4, remaining: 500 },
+      observationProblems: ["merge-601-1 evidence unavailable"],
+    });
+    expect(f.json("event-merge-601-1-requested-unknown.json").merge).toMatchObject({
+      phase: "requested",
+      head: null,
+    });
+  } finally {
+    f.cleanup();
+  }
+});

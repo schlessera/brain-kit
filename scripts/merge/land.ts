@@ -437,7 +437,17 @@ async function evaluateLand(
       pass("would request ready confirmation and wait for it");
     } else {
       if (request.confirm || refreshed)
-        await requestConfirmation(io, api, recorder, desired, live, refreshed);
+        await requestConfirmation(
+          io,
+          api,
+          () =>
+            recorder.confirmation(
+              refreshed ? refreshReason(store, initial.recordedBase, desired.base) : "unknown",
+            ),
+          desired,
+          live,
+          refreshed,
+        );
       const proof = await io.verifyIntegrationProof(store.root, repository, desired, api, (sha) => {
         store.git(["fetch", "origin", sha]);
       });
@@ -625,7 +635,9 @@ async function landExpedited(
   if (!(await api.json(`pulls/${desired.pr}`)).draft)
     await io.ghWrite("pr", "ready", String(desired.pr), "--repo", repository, "--undo");
   await io.ghWrite("pr", "ready", String(desired.pr), "--repo", repository);
-  landing.recorder.confirmation(staleBase ? "base-advanced" : "other");
+  landing.recorder.confirmation(
+    staleBase ? refreshReason(store, recordedBase, desired.base) : "other",
+  );
   let evidence: Awaited<ReturnType<typeof expeditedEvidence>> | undefined;
   for (const started = io.now(); ; await io.sleep(POLL_MS)) {
     if (io.now() - started >= CONFIRM_WAIT_MS)
@@ -922,6 +934,19 @@ async function mergeExactHead(
   return merged.merge_commit_sha;
 }
 
+/** Only a refresh has both base identities on the verified main branch.
+ * An absent local object or a non-ancestor leaves this observation unknown.
+ * Never fetch for measurement or turn its failure into a merge refusal. */
+function refreshReason(store: Pick<RedMainStore, "git">, recordedBase: string, tip: string) {
+  if (recordedBase === tip) return "unknown";
+  try {
+    store.git(["merge-base", "--is-ancestor", recordedBase, tip]);
+    return "base-advanced";
+  } catch {
+    return "unknown";
+  }
+}
+
 /** Avoid cancelling a ready run just to request it again (#6195). Its changeset
  * receipt decides only whether to wait. verifyIntegrationProof still has to
  * check the newest aggregate, contract, every job and the live candidate. */
@@ -931,7 +956,6 @@ async function currentConfirmation(
   desired: Candidate,
   live: () => Promise<Candidate>,
   initial: { id: number; run_attempt: number; status: string },
-  olderBase: () => void,
 ) {
   for (const start = io.now(); ; await io.sleep(PROOF_POLL_MS)) {
     const inventory = await api.json(
@@ -943,21 +967,7 @@ async function currentConfirmation(
         .split("\n")
         .filter((line) => line.includes("BRAIN_CANDIDATE_RECEIPT "));
       if (lines.length !== 1) return false;
-      if (candidateReceipt(lines[0]!, desired)) return true;
-      // This run was selected by exact head. A different head here contradicts
-      // its run, so only an older base can be established on this path.
-      const prior = JSON.parse(lines[0]!.split("BRAIN_CANDIDATE_RECEIPT ")[1]!);
-      if (
-        /^[a-f0-9]{40}$/.test(prior.base) &&
-        prior.base !== desired.base &&
-        candidateReceipt(lines[0]!, { ...desired, base: prior.base }) &&
-        Array.isArray(prior.checkout?.parents) &&
-        prior.checkout.parents.length === 2 &&
-        prior.checkout.parents[0] === prior.base &&
-        prior.checkout.parents[1] === desired.head
-      )
-        olderBase();
-      return false;
+      return Boolean(candidateReceipt(lines[0]!, desired));
     }
     if (initial.status === "completed" || job?.conclusion === "skipped") return false;
     if (io.now() - start >= RUN_APPEAR_WAIT_MS)
@@ -974,12 +984,11 @@ async function currentConfirmation(
 async function requestConfirmation(
   io: LandIO,
   api: API,
-  recorder: ReturnType<typeof mergeRecorder>,
+  onRequested: () => void,
   desired: Candidate,
   live: () => Promise<Candidate>,
   newlyRefreshed = false,
 ) {
-  let reason: "base-advanced" | "unknown" = newlyRefreshed ? "base-advanced" : "unknown";
   await waitForContract(io, api, desired, live, newlyRefreshed);
   const previous = await latestIntegrationRun(api, "ci.yml", desired);
   const repository = desired.repository.replace("https://github.com/", "");
@@ -988,15 +997,13 @@ async function requestConfirmation(
     !newlyRefreshed &&
     !draft &&
     previous &&
-    (await currentConfirmation(io, api, desired, live, previous, () => {
-      reason = "base-advanced";
-    }));
+    (await currentConfirmation(io, api, desired, live, previous));
   if (!keep) {
     if (!sameCandidate(await live(), desired))
       throw new Error("Candidate changed before confirmation");
     if (!draft) await io.ghWrite("pr", "ready", String(desired.pr), "--repo", repository, "--undo");
     await io.ghWrite("pr", "ready", String(desired.pr), "--repo", repository);
-    recorder.confirmation(reason);
+    onRequested();
   }
   for (
     const started = io.now();

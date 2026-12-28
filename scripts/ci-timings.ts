@@ -1584,6 +1584,17 @@ if (import.meta.main) {
           dir,
         );
       }
+      // Seeding has a fixed bound. Reserve the next slice for merge demand
+      // before paged discovery or lifecycle enrichment can exhaust the budget.
+      if (observations && since) {
+        try {
+          collection.observationProblems.push(
+            ...(await collectMergeEvents(api, repository, dir, since, cutoff)),
+          );
+        } catch {
+          collection.observationProblems.push("merge workflow inventory unavailable");
+        }
+      }
       if (options.has("--run")) {
         try {
           runs.push(await api.json(`actions/runs/${options.get("--run")}`));
@@ -1738,15 +1749,6 @@ if (import.meta.main) {
         await Bun.write(join(dir, RED_MAIN_ARCHIVE), JSON.stringify(redHistory, null, 2) + "\n");
       }
       const enrichmentErrors = await enrich(dir, api, repository, false, pulls);
-      if (observations && since) {
-        try {
-          collection.observationProblems.push(
-            ...(await collectMergeEvents(api, repository, dir, since, cutoff)),
-          );
-        } catch {
-          collection.observationProblems.push("merge workflow inventory unavailable");
-        }
-      }
       if (api.budget.stopped)
         errors.push({
           run: 0,

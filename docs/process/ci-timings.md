@@ -117,9 +117,11 @@ Only while main was red does each new coordinator attempt cost two calls (jobs
 and its log), plus one discovery call per 100 coordinator runs in each red
 interval.
 
-For example, a warm run with two discovery pages, one PR-index page, 20 new
-attempts, and five changed merged PRs costs **42 calls**: `1 + 3 + 2 + 1 + 20 +
-15`. This is an explicit workload estimate, not a traffic guarantee. The
+For example, a warm scheduled run with two discovery pages, one PR-index
+page, 20 new attempts, five changed merged PRs and one new completed merge
+job costs **48 calls**. The quota probe, collision sample, two audits, seed,
+merge listing, merge jobs inventory and log take ten calls. Discovery, the PR
+index, attempts and enrichment take `2 + 1 + 20 + 15` more. This is an explicit workload estimate, not a traffic guarantee. The
 offline CLI saturation control measures **200 calls** as the worst case per
 invocation; the quota probe is free of primary-quota consumption, so at most
 199 charged API requests are admitted. A separate control starts at 503
@@ -202,15 +204,22 @@ These records never supply failure classifications for the Phase B gate.
 
 `collect --observations` also reads a page of up to 100 merge dispatches,
 up to ten attempts per run and at most twelve job inventories and logs per
-invocation, within the same hourly budget. The collector reuses completed
-observations from the previous artifact. The collection manifest records
+invocation, within the same hourly budget. Merge acquisition follows
+the bounded observations and seed, before run discovery and PR enrichment.
+This leaves room for the listing and up to 24 job and log calls even on a
+busy hour, subject to the same 200-request ceiling and 500-request reserve.
+The collector reuses completed observations from the previous artifact. The collection manifest records
 truncation and acquisition failures. Only the main branch's merge job supplies
 structured log events. Neither free-form logs nor dispatcher identities are
 retained.
 
 `event` v2 uses `kind: merge` and groups immutable phase IDs by workflow run
 and attempt. The original request time comes from dispatch creation. A rerun
-has no separate known dispatch time. The first marker from `runLand`
+has no separate known dispatch time. An `inventory` row preserves the
+rerun even without job markers. Its `workflowCreatedAt` is the original
+workflow creation time, used only to group unobserved reruns into a window.
+A later admission or outcome places the rerun in its observed window.
+Request, wait and missing phase times stay unknown. The first marker from `runLand`
 (`scripts/merge/land.ts`) observes admission after runner setup, so the elapsed
 time includes setup and runner delay. It cannot isolate queue wait. Dry runs
 are identified separately and contribute no real merge wait. An interrupted
@@ -227,15 +236,18 @@ leave the outcome unknown.
 
 Both ordinary and expedited merges record `confirmationAt` after a successful
 ready request. A dry run, a failed write or reused proof emits no such marker.
-A refresh or an observed older base receipt gives `base-advanced`. An
-expedited request without refresh is `other`. An ordinary request with no
+A refresh gives `base-advanced` only when both bases belong to main and
+local Git verifies the previous tip is an ancestor. Missing history leaves
+the reason unknown and never causes a fetch or refusal. An expedited request
+without refresh is `other`. An ordinary request with no
 direct evidence starts as `unknown`. At report time, `priorConfirmation`
 (`scripts/ci-merge-events.ts`) checks existing hourly CI job inventories
 from before admission. Only a successful candidate validation step on an
 unambiguously attributed same-repository PR run identifies a prior confirmed
 head. Draft and push feedback with the step skipped do not replace it.
-A different head gives `head-changed`. For the same head a recorded base
-identifies `base-advanced` or `other`. The report includes the prior run,
+A different head gives `head-changed`. An identical pair gives `other`.
+A different base in a receipt alone cannot establish advancement because
+the earlier confirmation might have targeted a different branch. The report includes the prior run,
 attempt and observed identities. Incomplete or contradictory evidence
 leaves the reason unknown. New evidence can refine a report without rewriting
 any marker, adding API calls or changing merge decisions.

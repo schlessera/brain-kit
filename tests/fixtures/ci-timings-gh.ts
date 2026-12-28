@@ -19,6 +19,12 @@ else if (path.includes("actions/workflows/ci-timings.yml/runs")) body = { workfl
   id: 99, path: ".github/workflows/ci-timings.yml", head_branch: "main", status: "completed", event: "schedule" }] };
 else if (path.includes("actions/runs/99/artifacts")) body = { artifacts: [{ id: 77, name: "ci-timings", expired: false }] };
 else if (path.endsWith("actions/artifacts/77/zip")) body = readFileSync(config.seedZip);
+else if (config.mergeLog && path.includes("actions/workflows/merge.yml/runs")) body={total_count:1,workflow_runs:[{
+  id:601,run_attempt:1,event:"workflow_dispatch",path:".github/workflows/merge.yml",head_branch:"main",head_sha:sha,
+  display_title:"Merge of PR 42",created_at:stamp,status:"completed"}]};
+else if (config.mergeLog && path.includes("actions/runs/601/attempts/1/jobs?")) body={total_count:1,jobs:[{id:602,name:"merge",run_id:601,run_attempt:1}]};
+else if (config.mergeLog && path.endsWith("actions/jobs/602/logs")) body=config.mergeLog;
+else if (path.includes("pulls?state=open") || path.includes("pulls?state=all") && path.endsWith("&page=2")) body=[];
 else if (path.includes("actions/workflows/contract.yml/runs")) body = { total_count: 0, workflow_runs: [] };
 else if (path.includes("actions/workflows/ci.yml/runs")) {
   const page = Number(new URL("https://fixture.invalid/" + path).searchParams.get("page"));
