@@ -868,3 +868,103 @@ for (const outcome of ["live", "navigated", "edited", "retired", "login change"]
         expect(JSON.stringify(data.get(SCOPE + "/context"))).not.toContain(reviewText);
     }
   });
+
+test("the host's older draft cannot overtake the device read released by validation", async () => {
+  const draftId = "d-ithaca";
+  const sessionId = "ithaca";
+  const remote = {
+    draftId,
+    sessionId,
+    text: "The old course",
+    revision: 1,
+    updatedAt: 1,
+    attachments: [],
+  };
+  const hostRead = Promise.withResolvers<Response>();
+  const check = Promise.withResolvers<Response>();
+  const device = Promise.withResolvers<void>();
+  let readingHost = false;
+  let readingDevice = false;
+  const r = createBrainUiRoot({
+    storage: null,
+    request: async (url, init) => {
+      if (url.includes("/sessions?")) return check.promise;
+      if (url.endsWith("/drafts"))
+        return Response.json({
+          drafts: [
+            {
+              draftId,
+              sessionId,
+              preview: remote.text,
+              revision: 1,
+              updatedAt: 1,
+              attachmentCount: 0,
+            },
+          ],
+        });
+      if (url.endsWith("/drafts/" + draftId) && (!init?.method || init.method === "GET")) {
+        readingHost = true;
+        return hostRead.promise;
+      }
+      return new Response(null, { status: 503 });
+    },
+  });
+  roots.push(r);
+  r.stores.connection.setState({ accountKey: "odysseus" });
+  r.stores.chat.getState().setActiveSession(sessionId);
+  const { partitions } = partitionsDouble({
+    [draftKey(draftId)]: {
+      v: 1,
+      sessionId,
+      draftId,
+      text: "A new course",
+      attachments: [],
+      editedAt: 2,
+      host: { revision: 1, updatedAt: 1, clean: false },
+      deviceRevision: 1,
+    },
+  });
+  const partition = partitions.open("account:odysseus");
+  const get = partition.get.bind(partition);
+  partition.get = async (key) => {
+    if (key === draftKey(draftId)) {
+      readingDevice = true;
+      await device.promise;
+    }
+    return get(key);
+  };
+  r.localWork = createLocalWork({
+    stores: r.stores,
+    partitions,
+    scope: SCOPE,
+    tracks: () => [],
+    watchTracks: () => () => {},
+  });
+  try {
+    await r.localWork.restoring();
+    r.connection.handleServerMessage({
+      type: "server_hello",
+      protocolRev: 5,
+      principalKey: "odysseus",
+      capabilities: { chatDeletion: true, sessionDrafts: true },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(readingHost).toBe(true);
+    check.resolve(Response.json({ sessions: [{ id: sessionId }] }));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(readingDevice).toBe(true);
+    hostRead.resolve(Response.json(remote));
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(
+      r.stores.drafts.getState().drafts[draftId],
+      "wait for the validated device read",
+    ).toBeUndefined();
+    device.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(r.stores.drafts.getState().drafts[draftId]?.text).toBe("A new course");
+  } finally {
+    device.resolve();
+    hostRead.resolve(Response.json(remote));
+    check.resolve(Response.json({ sessions: [] }));
+  }
+});

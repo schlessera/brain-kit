@@ -1308,6 +1308,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     const handle = partition;
     const binding = generation;
     if (!handle || locked || disposed || held() !== bound) return;
+    const before = chain;
     for (const [id, keys] of deferredDrafts) {
       if (keys.some(closed)) {
         deferredDrafts.delete(id);
@@ -1352,6 +1353,9 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
           if (!disposed && binding === generation) status.setState({ failed: true });
         });
     }
+    // A positive check starts another device restore. An older host copy
+    // must meet the recovered draft, just as on the initial bind.
+    if (chain !== before) restoreDone = chain;
     const waiting = deferredContext;
     if (!waiting) return;
     const ready = [...waiting.keys].filter((id) => !unavailable(id));

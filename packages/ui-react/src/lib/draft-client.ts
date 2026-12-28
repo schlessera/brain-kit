@@ -1176,6 +1176,9 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         if (!out) continue;
         const { draftId, seq } = out;
         const full = await out.full;
+        // A lifecycle check can release this device's newer draft while
+        // the host read is in flight. Let its serialized read finish first.
+        if (full.ok && active()) await root.localWork?.restoring();
         if (!active()) return;
         // Only a replacement for the same chat needs to wait for the missing draft.
         if (full.ok && full.value.sessionId && absent.has(full.value.sessionId))
