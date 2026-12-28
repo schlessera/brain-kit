@@ -3048,3 +3048,257 @@ test("the cold restoration deadline also follows verified page progress", () => 
   expect(root.stores.chat.getState().restoreFailures.s1).toBeUndefined();
   expect(buffer(root).messages).toHaveLength(100);
 });
+
+for (const variant of [
+  "local exchange",
+  "other client",
+  "split answer",
+  "streaming split",
+  "unpublished",
+  "distinct turn",
+]) {
+  test(`stale range reconciles a shifted ${variant} without cloning a turn`, () => {
+    const { root, socket, earlier, page } = openTail();
+    const chat = root.stores.chat.getState();
+    const prompt = "Where next?";
+    const user = { role: "user", content: prompt, toolCalls: [] };
+    const answer = { role: "assistant", content: "Sail home.", turnId: "sail", toolCalls: [] };
+    const other = { ...answer, turnId: "reef" };
+    const split = [
+      { role: "assistant", content: "Sail ", toolCalls: [] },
+      { ...answer, content: "home." },
+    ];
+    const live = ["streaming split", "unpublished", "distinct turn"].includes(variant);
+    const sent = variant === "other client" || variant === "distinct turn" ? [user, other] : [];
+    if (variant === "local exchange") {
+      chat.addUserMessage("s1", "/stats");
+      chat.startAssistantMessage("s1");
+      chat.setLocalExchange("s1", {
+        id: "stats",
+        command: "stats",
+        prompt: "/stats",
+        answer: [],
+        context: "",
+        saved: "unsaved",
+      });
+      chat.finishAssistantMessage("s1");
+    }
+    chat.addUserMessage("s1", prompt);
+    chat.startAssistantMessage("s1", "sail");
+    chat.appendText("s1", answer.content);
+    if (!live) chat.finishAssistantMessage("s1");
+    if (variant === "streaming split")
+      socket.deliver({
+        type: "tool_approval_request",
+        sessionId: "s1",
+        turnId: "sail",
+        toolUseId: "rope",
+        toolName: "Bash",
+        input: { command: "sail" },
+        kind: "command",
+      });
+    const tail = buffer(root).messages.at(-1)!;
+    earlier();
+    const saved = [...voyage, ...sent];
+    const omitted = variant === "unpublished" || variant === "distinct turn";
+    if (!omitted) saved.push(user, ...(variant.includes("split") ? split : [answer]));
+    const header = {
+      ...page,
+      pageId: resumeFrame(socket).pageId,
+      startIndex: 0,
+      hasMore: false,
+      totalMessages: saved.length,
+    };
+    socket.deliver({ ...header, chunkIndex: 0, messages: saved.slice(0, 100) });
+    if (live) chat.appendText("s1", " Now.");
+    socket.deliver({ ...header, chunkIndex: 100, append: true, messages: saved.slice(100) });
+    const expected = [...saved, ...(omitted ? [user, answer] : [])]
+      .slice(300)
+      .map((m) => m.content);
+    if (live) expected[expected.length - 1] += " Now.";
+    expect(
+      buffer(root)
+        .messages.slice(300)
+        .map((m) => m.content),
+    ).toEqual(expected);
+    if (!live) return;
+    expect(buffer(root).isStreaming).toBe(true);
+    expect(buffer(root).messages.at(-1)).toMatchObject({
+      id: tail.id,
+      isStreaming: true,
+      toolCalls: tail.toolCalls,
+    });
+    chat.appendText("s1", " Aye.");
+    expect(buffer(root).messages.at(-1)?.content).toBe(expected.at(-1) + " Aye.");
+  });
+}
+
+test("a turn that ends while the replacement is in transit keeps the unpublished exchange", () => {
+  const { root, socket, earlier, page } = openTail();
+  const chat = root.stores.chat.getState();
+  chat.addUserMessage("s1", "Where next?");
+  chat.startAssistantMessage("s1", "sail");
+  earlier();
+  const header = { ...page, pageId: resumeFrame(socket).pageId, startIndex: 0, hasMore: false };
+  socket.deliver({ ...header, chunkIndex: 0, messages: voyage.slice(0, 100) });
+  chat.appendText("s1", "Sail home.");
+  chat.finishAssistantMessage("s1");
+  socket.deliver({ ...header, chunkIndex: 100, append: true, messages: voyage.slice(100) });
+  expect(
+    buffer(root)
+      .messages.slice(300)
+      .map((m) => m.content),
+  ).toEqual(["Where next?", "Sail home."]);
+  expect(buffer(root).isStreaming).toBe(false);
+});
+
+test("older history cannot copy a live approval onto a previous use of the tool id", () => {
+  const { root, socket, earlier, page } = openTail();
+  const chat = root.stores.chat.getState();
+  chat.startAssistantMessage("s1", "sail");
+  chat.appendText("s1", SIRENS);
+  socket.deliver({
+    type: "tool_approval_request",
+    sessionId: "s1",
+    turnId: "sail",
+    toolUseId: "rope",
+    toolName: "Bash",
+    input: { command: "sail" },
+    kind: "command",
+  });
+  const old = {
+    ...voyage[1],
+    turnId: "previous",
+    toolCalls: [{ id: "rope", name: "Bash", input: { command: "moor" } }],
+  };
+  earlier();
+  socket.deliver({
+    ...page,
+    pageId: resumeFrame(socket).pageId,
+    startIndex: 0,
+    chunkIndex: 0,
+    hasMore: false,
+    messages: [voyage[0], old, ...voyage.slice(2)],
+  });
+  expect(buffer(root).messages[1]!.toolCalls[0]?.status).toBe("complete");
+  expect(buffer(root).messages.at(-1)!.toolCalls[0]?.status).toBe("pending_approval");
+});
+
+test("a restored approval remains on its turn shell when the replacement ends on its prompt", () => {
+  const { root, socket, earlier, page } = openTail();
+  const chat = root.stores.chat.getState();
+  chat.addUserMessage("s1", "Where next?");
+  socket.deliver({
+    type: "tool_approval_request",
+    sessionId: "s1",
+    turnId: "sail",
+    toolUseId: "rope",
+    toolName: "Bash",
+    input: { command: "sail" },
+    kind: "command",
+  });
+  const shell = buffer(root).messages.at(-1)!;
+  expect(shell.turnShell).toBe(true);
+  earlier();
+  socket.deliver({
+    ...page,
+    pageId: resumeFrame(socket).pageId,
+    startIndex: 0,
+    chunkIndex: 0,
+    totalMessages: 301,
+    hasMore: false,
+    messages: [...voyage, { role: "user", content: "Where next?", toolCalls: [] }],
+  });
+  expect(buffer(root).messages.at(-1)).toEqual(shell);
+  expect(buffer(root).messages).toHaveLength(302);
+});
+
+test("a split answer that already published its pending step displays one bound tool", () => {
+  const { root, socket, earlier, page } = openTail();
+  const chat = root.stores.chat.getState();
+  chat.addUserMessage("s1", "Where next?");
+  chat.startAssistantMessage("s1", "sail");
+  chat.appendText("s1", "Sail home.");
+  socket.deliver({
+    type: "tool_approval_request",
+    sessionId: "s1",
+    turnId: "sail",
+    toolUseId: "rope",
+    toolName: "Bash",
+    input: { command: "sail" },
+    kind: "command",
+  });
+  const pending = buffer(root).messages.at(-1)!.toolCalls;
+  earlier();
+  socket.deliver({
+    ...page,
+    pageId: resumeFrame(socket).pageId,
+    startIndex: 0,
+    chunkIndex: 0,
+    totalMessages: 303,
+    hasMore: false,
+    messages: [
+      ...voyage,
+      { role: "user", content: "Where next?", toolCalls: [] },
+      {
+        role: "assistant",
+        content: "Sail ",
+        toolCalls: [{ id: "rope", name: "Bash", input: { command: "sail" } }],
+      },
+      { role: "assistant", content: "home.", turnId: "sail", toolCalls: [] },
+    ],
+  });
+  expect(buffer(root).messages.flatMap((m) => m.toolCalls)).toEqual(pending);
+});
+
+test("a stale replacement keeps streaming into the answer ahead of a queued follow-up", () => {
+  const { root, socket, earlier, page } = openTail();
+  const chat = root.stores.chat.getState();
+  chat.addUserMessage("s1", "Where next?");
+  chat.startAssistantMessage("s1", "sail");
+  chat.appendText("s1", "Sail home.");
+  chat.addUserMessage("s1", "With what wind?");
+  earlier();
+  socket.deliver({
+    ...page,
+    pageId: resumeFrame(socket).pageId,
+    startIndex: 0,
+    chunkIndex: 0,
+    totalMessages: 301,
+    hasMore: false,
+    messages: [...voyage, { role: "user", content: "Where next?", toolCalls: [] }],
+  });
+  chat.appendText("s1", " Now.");
+  expect(
+    buffer(root)
+      .messages.slice(300)
+      .map((m) => m.content),
+  ).toEqual(["Where next?", "Sail home. Now.", "With what wind?"]);
+  expect(buffer(root).messages[299]?.content).toBe("Ithaca 299");
+});
+
+test("an older read keeps a pending card when history no longer has the attached answer", () => {
+  const { root, socket, earlier, page } = openTail();
+  socket.deliver({
+    type: "tool_approval_request",
+    sessionId: "s1",
+    turnId: "sail",
+    toolUseId: "rope",
+    toolName: "Bash",
+    input: { command: "sail" },
+    kind: "command",
+  });
+  const pending = buffer(root).messages.at(-1)!.toolCalls;
+  expect(pending[0]?.approvalTurnId).toBe("sail");
+  earlier();
+  socket.deliver({
+    ...page,
+    pageId: resumeFrame(socket).pageId,
+    startIndex: 0,
+    chunkIndex: 0,
+    totalMessages: 299,
+    hasMore: false,
+    messages: voyage.slice(0, -1),
+  });
+  expect(buffer(root).messages.flatMap((m) => m.toolCalls)).toEqual(pending);
+});

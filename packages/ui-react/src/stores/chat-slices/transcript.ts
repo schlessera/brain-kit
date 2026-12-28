@@ -543,6 +543,181 @@ function mergeLive(old: ChatMessage, m: ChatMessage): ChatMessage {
   };
 }
 
+/** Some backends publish an answer in steps, with the turn ID only on
+ * the last one. Remove the already published steps from the single live
+ * row before merging its still-growing tail. */
+function afterPublishedSteps(live: ChatMessage, steps: ChatMessage[]): ChatMessage {
+  if (!steps.length) return live;
+  const text = steps.map(drawnText).join("");
+  const thinking = steps.map((m) => m.thinking ?? "").join("");
+  const skip = {
+    text: drawnText(live).startsWith(text) ? text.length : 0,
+    thinking: live.thinking?.startsWith(thinking) ? thinking.length : 0,
+  };
+  const ids = new Set(steps.flatMap((m) => m.toolCalls.map((t) => t.id)));
+  const toolCalls = live.toolCalls.filter((t) => !ids.has(t.id));
+  const parts: MessagePart[] = [];
+  for (const part of live.parts) {
+    if (part.kind === "tool") {
+      const index = toolCalls.indexOf(live.toolCalls[part.toolIndex]!);
+      if (index >= 0) parts.push({ kind: "tool", toolIndex: index });
+    } else {
+      const remaining = part.text.slice(skip[part.kind]);
+      skip[part.kind] -= part.text.length - remaining.length;
+      if (remaining) parts.push({ ...part, text: remaining });
+    }
+  }
+  return {
+    ...live,
+    parts,
+    content: parts.flatMap((p) => (p.kind === "text" ? [p.text] : [])).join(""),
+    thinking: parts.flatMap((p) => (p.kind === "thinking" ? [p.text] : [])).join(""),
+    toolCalls,
+    askUserExchanges: live.askUserExchanges?.filter((e) => !ids.has(e.requestId)),
+  };
+}
+
+/** A range replacement is authoritative for completed turns. Only the
+ * outstanding exchange can extend it. Local commands, other clients and
+ * split answers make the old row count unreliable beyond the saved range. */
+function reconcilePage(
+  messages: ChatMessage[],
+  existing: SessionChat,
+  base: NonNullable<SessionChat["historyPage"]>,
+) {
+  const prior = existing.messages;
+  // Follow-up prompts can be drawn behind the streaming answer.
+  const liveAt = existing.isStreaming
+    ? prior.findLastIndex((m) => m.role === "assistant" && m.isStreaming)
+    : -1;
+  const live = prior[liveAt];
+  const followUps = live ? prior.slice(liveAt + 1) : [];
+  const count = Math.min(base.totalMessages - base.startIndex, live ? liveAt : prior.length);
+  const prefix = messages.slice(0, base.startIndex);
+  const next = keepDrawnMessages(
+    withKnownTurns(messages, prior),
+    { messages: [...prefix, ...prior.slice(0, count)], isStreaming: false },
+    false,
+    prefix,
+  ).messages;
+  // An answer may have ended while byte chunks were still arriving. A
+  // later full replay can settle it, but this older snapshot cannot.
+  const turns = new Set(next.flatMap((m) => (m.turnId ? [m.turnId] : [])));
+  const pending = new Set(next.flatMap((m) => (m.localExchange ? [m.localExchange.id] : [])));
+  for (let i = count; i < prior.length; i++) {
+    const row = prior[i]!;
+    if (row === live || row.role !== "assistant") continue;
+    const id = row.turnId ?? row.streamTurnId;
+    const exchange = row.localExchange;
+    if (
+      exchange
+        ? exchange.saved !== "pending" || pending.has(exchange.id)
+        : i < (base.liveFrom ?? prior.length) ||
+          (id ? turns.has(id) : next.length > base.totalMessages)
+    )
+      continue;
+    const user = prior[i - 1];
+    if (
+      user?.role === "user" &&
+      i > count &&
+      !(next.at(-1)?.role === "user" && next.at(-1)?.content === user.content)
+    )
+      next.push(user);
+    next.push(row);
+  }
+  const prompt = live ? prior[liveAt - 1] : prior.at(-1);
+  const turn = live?.turnId ?? live?.streamTurnId;
+  const last = next.at(-1);
+  const sameTurn = !!turn && turn === last?.turnId;
+  const conflict = turn && last?.turnId && turn !== last.turnId;
+  const start = next.findLastIndex((m) => m.role === "user");
+  const samePrompt =
+    !conflict &&
+    prompt?.role === "user" &&
+    start >= base.startIndex + count &&
+    next[start]!.content === prompt.content;
+  if (samePrompt) {
+    next[start] = {
+      ...next[start]!,
+      id: prompt.id,
+      timestamp: prompt.timestamp,
+      attachments: prompt.attachments,
+    };
+  }
+  if (
+    live &&
+    last?.role === "assistant" &&
+    !conflict &&
+    (sameTurn || samePrompt || next.length > base.startIndex + count)
+  ) {
+    const steps = next.slice(Math.max(start + 1, base.startIndex + count), -1);
+    const remaining = afterPublishedSteps(live, steps);
+    const match = keepDrawnMessages([last], { messages: [remaining], isStreaming: true }, false);
+    if (match.isStreaming) {
+      next[next.length - 1] = match.messages[0]!;
+      return next.concat(followUps);
+    }
+  }
+  if (prompt?.role === "user" && prior.indexOf(prompt) >= count && !samePrompt && !sameTurn)
+    next.push(prompt);
+  if (live) next.push(live, ...followUps);
+  return next;
+}
+
+/** Unlike a reconnect, an older read has no following approval replay.
+ * Preserve the existing card on its own row or the same host turn. Tool
+ * IDs alone can repeat in the newly loaded prefix. */
+function keepPageApprovals(next: ChatMessage[], prior: ChatMessage[]) {
+  for (const owner of prior) {
+    for (const card of owner.toolCalls) {
+      if (card.status !== "pending_approval") continue;
+      const turn = card.approvalTurnId ?? owner.turnId ?? owner.streamTurnId;
+      let at = next.findLastIndex((m) => m.id === owner.id);
+      if (at < 0 && turn) at = next.findLastIndex((m) => m.turnId === turn);
+      if (at < 0) {
+        // The host may not have published the answer yet. Keep only
+        // the card in a shell, without inventing transcript evidence.
+        next.push(
+          owner.turnShell
+            ? owner
+            : {
+                id: owner.id,
+                timestamp: owner.timestamp,
+                role: "assistant",
+                content: "",
+                isStreaming: false,
+                turnShell: true,
+                toolCalls: [card],
+                parts: [{ kind: "tool", toolIndex: 0 }],
+              },
+        );
+        continue;
+      }
+      // Split answers may name the turn only on the final step. Look
+      // backwards within this answer, stopping at any other turn.
+      for (let i = at; i >= 0; i--) {
+        const part = next[i]!;
+        if (part.role !== "assistant" || (i !== at && (part.turnId || part.streamTurnId))) break;
+        if (part.toolCalls.some((t) => t.id === card.id)) {
+          at = i;
+          break;
+        }
+      }
+      const row = next[at]!;
+      const index = row.toolCalls.findLastIndex((t) => t.id === card.id);
+      if (index < 0) {
+        next[at] = {
+          ...row,
+          toolCalls: [...row.toolCalls, card],
+          parts: [...row.parts, { kind: "tool", toolIndex: row.toolCalls.length }],
+        };
+      } else if (row.toolCalls[index]!.output === undefined) {
+        next[at] = { ...row, toolCalls: row.toolCalls.with(index, card) };
+      }
+    }
+  }
+}
+
 type TranscriptSliceSlice = Pick<
   ChatState,
   | "historySettles"
@@ -611,43 +786,8 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         const base = existing.historyPage;
         if (!base) return {};
         if (!replace) return { messages: [...messages, ...existing.messages], historyPage };
-        // A stale cursor brought back the authoritative log. Keep the
-        // interactive state and any live rows beyond the old published range.
-        const prefix = messages.slice(0, base.startIndex);
-        const old = {
-          messages: [...prefix, ...existing.messages],
-          isStreaming: existing.isStreaming,
-        };
-        const drawn = keepDrawnMessages(
-          withKnownTurns(messages, existing.messages),
-          old,
-          false,
-          prefix,
-        );
-        // The socket never went away. Reconciliation normally invalidates
-        // a pending card's turn until the host re-announces it. An older
-        // read has no such follow-up and cannot revoke that live binding.
-        const pending = new Map(
-          existing.messages.flatMap((m) =>
-            m.toolCalls
-              .filter((t) => t.status === "pending_approval")
-              .map((t) => [t.id, t] as const),
-          ),
-        );
-        const next = drawn.messages.map((m) =>
-          m.toolCalls.some((t) => t.status === "pending_approval" && pending.has(t.id))
-            ? {
-                ...m,
-                toolCalls: m.toolCalls.map((t) =>
-                  t.status === "pending_approval" ? (pending.get(t.id) ?? t) : t,
-                ),
-              }
-            : m,
-        );
-        const retained = new Set(next.map((m) => m.id));
-        for (const row of existing.messages.slice(base.totalMessages - base.startIndex)) {
-          if (!retained.has(row.id)) next.push(row);
-        }
+        const next = reconcilePage(messages, existing, base);
+        keepPageApprovals(next, existing.messages);
         revokeAttachmentUrls(existing.messages, next);
         return { messages: next, historyPage };
       }),

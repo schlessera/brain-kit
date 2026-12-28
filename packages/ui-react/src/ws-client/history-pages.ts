@@ -39,7 +39,11 @@ export function createHistoryPages(
     const { buffers } = chat.getState();
     const buffer = buffers[sessionId];
     if (buffer?.historyPage !== base) return;
-    const historyPage = { ...base, status, progress: partial };
+    const liveFrom =
+      status !== "loading"
+        ? undefined
+        : (base.liveFrom ?? buffer.messages.length - (buffer.messages.at(-1)?.isStreaming ? 1 : 0));
+    const historyPage = { ...base, status, progress: partial, liveFrom };
     // Update the identity guard before synchronous store subscribers run.
     if (active?.base === base) active.base = historyPage;
     chat.setState({ buffers: { ...buffers, [sessionId]: { ...buffer, historyPage } } });

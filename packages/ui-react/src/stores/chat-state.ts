@@ -501,6 +501,8 @@ export interface SessionChat {
     totalMessages: number;
     rangeDigest: string;
     progress?: { received: number; total: number };
+    /** First row still being written when the older read began. */
+    liveFrom?: number;
     status?: "loading" | "failed";
   };
   /** Turn-scoped receipts may precede the first assistant frame. Never persisted in browser storage. */
