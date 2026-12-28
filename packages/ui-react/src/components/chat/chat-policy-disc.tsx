@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
   type ComponentType,
@@ -20,6 +21,8 @@ import {
 
 export interface ChatPolicySheetProps extends ChatPolicyControlProps {
   factsResult: ChatPolicyFactsResult;
+  navigation: { request: string; scope: string; targetKey: string } | null;
+  panelId: string;
   profile: ChatProfileSlot | null;
   disc: RefObject<HTMLButtonElement | null>;
   announced: string;
@@ -40,11 +43,26 @@ export function ChatPolicyDisc({
   ...p
 }: ChatPolicyControlProps & { Sheet?: ComponentType<ChatPolicySheetProps> }) {
   const factsResult = useChatPolicyFacts();
+  const panelId = useId();
   const { facts, auth } = factsResult;
   const profile = useChatProfileSlot()?.value ?? null;
   const strict = profile?.chat.profile === "strict";
   const disc = useRef<HTMLButtonElement>(null);
-  const { open } = p.controller;
+  const { open, target, targetScope } = p.controller;
+  // The sheet may still be loading. Once a request crosses histories its
+  // selection is gone, even if the original history returns before mount.
+  const [navigation, setNavigation] = useState<ChatPolicySheetProps["navigation"]>(null);
+  const requested = target?.join(" ") ?? "";
+  const request = `${p.controller.request ?? 0}\0${requested}`;
+  const { scope } = factsResult;
+  if (!open && navigation) setNavigation(null);
+  else if (open && (navigation?.request !== request || navigation.scope !== scope))
+    setNavigation({
+      request,
+      scope,
+      targetKey:
+        navigation?.request !== request && (targetScope ?? scope) === scope ? requested : "",
+    });
   const [everOpened, setEverOpened] = useState(open);
   const [loadFailed, setLoadFailed] = useState(false);
   if (open && !everOpened) {
@@ -99,7 +117,7 @@ export function ChatPolicyDisc({
         count={facts.count}
         strict={strict}
         expanded={open}
-        controls="chat-policy-panel"
+        controls={panelId}
         onClick={() => (open ? p.controller.close() : p.controller.openAt())}
         style={p.style}
       />
@@ -123,6 +141,8 @@ export function ChatPolicyDisc({
             <Sheet
               {...p}
               factsResult={factsResult}
+              navigation={navigation}
+              panelId={panelId}
               profile={profile}
               disc={disc}
               announced={announced}

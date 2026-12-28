@@ -1770,6 +1770,34 @@ describe("the grant list reads the host again without a new line (#5215)", () =>
     await act(flushPromises);
   };
 
+  test("an already lapsed grant waits for visibility before rechecking the host", async () => {
+    const clock = ownClock();
+    const { root, gets } = pageRoot(() =>
+      Response.json({ grants: [grant({ expiresAt: AT - 1_000 })] }),
+    );
+    const previous = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    const visible = (value: string) => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value });
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    const p = panel(root);
+    try {
+      await act(flushPromises);
+      expect(gets()).toBe(1);
+      visible("hidden");
+      await step(clock, AT + RECHECK_MS);
+      await step(clock, AT + 2 * RECHECK_MS);
+      expect(gets()).toBe(1);
+      visible("visible");
+      await step(clock, AT + 2 * RECHECK_MS + 1);
+      expect(gets()).toBe(2);
+    } finally {
+      p.done();
+      if (previous) Object.defineProperty(document, "visibilityState", previous);
+      else Reflect.deleteProperty(document, "visibilityState");
+    }
+  });
+
   test("a lapse already past is read again after exactly 60 s, never sooner, and 60 s after each read that still lists it", async () => {
     const clock = ownClock();
     // The host still lists the grant a second after its lapse: a late list, or this clock ahead of the host's.

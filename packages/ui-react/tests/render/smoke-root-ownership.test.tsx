@@ -29,6 +29,7 @@ import { MaskEditor } from "../../src/components/images/mask-editor.js";
 import { ShareMenu } from "../../src/components/share/share-menu.js";
 import { DiscoveryStart } from "../../src/components/graph/graph-scene.js";
 import { ShareBlock } from "../../src/components/chat/share-block.js";
+import { subscriptionMatchesKey } from "../../src/lib/push-registration.js";
 import { PushToggle } from "../../src/components/activity/push-toggle.js";
 import { LoginScreen } from "../../src/components/connectivity/login-screen.js";
 import { PasskeyTab } from "../../src/components/settings/passkey-tab.js";
@@ -1734,6 +1735,7 @@ describe("push root ownership", () => {
     install(window, "PushManager", class {});
     install(navigator, "serviceWorker", worker);
     return {
+      install,
       subscription,
       registration,
       notifications,
@@ -1771,6 +1773,174 @@ describe("push root ownership", () => {
     await reply(owner.matching("/push/public-key").at(-1)!, { publicKey: "AQ" });
     await reply(owner.matching("/push/subscribe").at(-1)!, { ok: true });
   }
+
+  for (const mode of ["change", "visible", "unsupported", "reject"] as const) {
+    test("mounted push follows revoked permission via " + mode, async () => {
+      const platform = browser();
+      const owner = transport("ithaca");
+      const status = Object.assign(new EventTarget(), { state: "granted" });
+      platform.install(
+        navigator,
+        "permissions",
+        mode === "unsupported"
+          ? undefined
+          : {
+              query: async () => {
+                if (mode === "reject") throw new Error("unavailable");
+                return status;
+              },
+            },
+      );
+      platform.install(document, "visibilityState", "visible");
+      const view = render(panel(owner.root));
+      try {
+        await act(flushPromises);
+        await connected(owner);
+        expect(view.getByRole("switch", { checked: true })).toBeTruthy();
+        const signal = () => {
+          if (mode === "change") status.dispatchEvent(new Event("change"));
+          else document.dispatchEvent(new Event("visibilitychange"));
+        };
+        platform.notifications.permission = "denied";
+        status.state = "denied";
+        act(signal);
+        expect(view.getByText("Blocked in browser settings")).toBeTruthy();
+        platform.notifications.permission = "default";
+        status.state = "prompt";
+        act(signal);
+        expect(view.getByRole("switch", { checked: false })).toBeTruthy();
+        expect(platform.permissions).toHaveLength(0);
+        expect(owner.requests).toHaveLength(2);
+      } finally {
+        view.unmount();
+        platform.restore();
+        owner.root.dispose();
+      }
+    });
+  }
+
+  test("permission revoked before the initial query resolves needs no later event", async () => {
+    const platform = browser();
+    const owner = transport("ithaca");
+    const status = Object.assign(new EventTarget(), { state: "denied" });
+    const query = deferred<typeof status>();
+    platform.install(navigator, "permissions", { query: () => query.promise });
+    const view = render(panel(owner.root));
+    try {
+      await act(flushPromises);
+      await connected(owner);
+      expect(view.getByRole("switch", { checked: true })).toBeTruthy();
+      await act(async () => {
+        platform.notifications.permission = "denied";
+        query.resolve(status);
+        await flushPromises();
+      });
+      expect(view.queryByText("Blocked in browser settings")).toBeTruthy();
+      expect(owner.requests).toHaveLength(2);
+    } finally {
+      view.unmount();
+      platform.restore();
+      owner.root.dispose();
+    }
+  });
+
+  test("a delayed query sees a reset to prompt after an explicit grant", async () => {
+    const platform = browser("default");
+    const owner = transport("ithaca");
+    const status = Object.assign(new EventTarget(), { state: "prompt" });
+    const query = deferred<typeof status>();
+    platform.install(navigator, "permissions", { query: () => query.promise });
+    const view = render(panel(owner.root));
+    try {
+      fireEvent.click(view.getByRole("switch", { name: "Push notifications" }));
+      await act(async () => {
+        platform.notifications.permission = "granted";
+        platform.permissions[0].resolve("granted");
+        await flushPromises();
+      });
+      await reply(owner.requests[0], { publicKey: "AQ" });
+      expect(platform.creations).toHaveLength(1);
+      await act(async () => {
+        platform.notifications.permission = "default";
+        query.resolve(status);
+        await flushPromises();
+        platform.creations[0].response.resolve(platform.subscription);
+        await flushPromises();
+      });
+      expect(owner.matching("/push/subscribe")).toHaveLength(0);
+      expect(view.getByRole("switch", { checked: false }).getAttribute("aria-disabled")).not.toBe(
+        "true",
+      );
+    } finally {
+      view.unmount();
+      platform.restore();
+      owner.root.dispose();
+    }
+  });
+
+  test("a grant after revocation refreshes while the cancelled subscription is pending", async () => {
+    const platform = browser("default");
+    const owner = transport("ithaca");
+    const status = Object.assign(new EventTarget(), { state: "prompt" });
+    platform.install(navigator, "permissions", { query: async () => status });
+    const view = render(panel(owner.root));
+    try {
+      await act(flushPromises);
+      fireEvent.click(view.getByRole("switch", { name: "Push notifications" }));
+      await act(async () => {
+        platform.notifications.permission = "granted";
+        platform.permissions[0].resolve("granted");
+        await flushPromises();
+      });
+      await reply(owner.requests[0], { publicKey: "AQ" });
+      expect(platform.creations).toHaveLength(1);
+      act(() => {
+        status.state = "denied";
+        platform.notifications.permission = "denied";
+        status.dispatchEvent(new Event("change"));
+      });
+      expect(view.getByText("Blocked in browser settings")).toBeTruthy();
+      await act(async () => {
+        status.state = "granted";
+        platform.notifications.permission = "granted";
+        status.dispatchEvent(new Event("change"));
+        await flushPromises();
+      });
+      expect(owner.matching("/push/public-key")).toHaveLength(2);
+      await connected(owner);
+      await act(async () => {
+        platform.creations[0].response.resolve(platform.subscription);
+        await flushPromises();
+      });
+      expect(owner.matching("/push/subscribe")).toHaveLength(1);
+      expect(view.getByRole("switch", { checked: true }).getAttribute("aria-disabled")).not.toBe(
+        "true",
+      );
+    } finally {
+      view.unmount();
+      platform.restore();
+      owner.root.dispose();
+    }
+  });
+
+  test("VAPID key comparison uses native unpadded base64url and the fallback", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(Uint8Array.prototype, "toBase64")!;
+    const subscription = {
+      options: { applicationServerKey: new Uint8Array([251, 255]).buffer },
+    } as PushSubscription;
+    const native = spyOn(Uint8Array.prototype, "toBase64");
+    try {
+      expect(subscriptionMatchesKey(subscription, "-_8")).toBe(true);
+      expect(native).toHaveBeenCalledWith({ alphabet: "base64url", omitPadding: true });
+      native.mockRestore();
+      Reflect.deleteProperty(Uint8Array.prototype, "toBase64");
+      expect(subscriptionMatchesKey(subscription, "-_8")).toBe(true);
+      expect(subscriptionMatchesKey(subscription, "+/8=")).toBe(false);
+    } finally {
+      native.mockRestore();
+      Object.defineProperty(Uint8Array.prototype, "toBase64", descriptor);
+    }
+  });
 
   test("mounting against a different key does not remove the browser subscription", async () => {
     const platform = browser();
@@ -1833,6 +2003,39 @@ describe("push root ownership", () => {
       platform.restore();
       a.root.dispose();
       b.root.dispose();
+    }
+  });
+
+  test("permission revoked during native subscription creation wins over the late result", async () => {
+    const platform = browser("default");
+    const owner = transport("ithaca");
+    platform.install(document, "visibilityState", "visible");
+    const view = render(panel(owner.root));
+    try {
+      fireEvent.click(view.getByRole("switch", { name: "Push notifications" }));
+      // A visibility event can precede the answer from the permission dialog.
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await act(async () => {
+        platform.notifications.permission = "granted";
+        platform.permissions[0].resolve("granted");
+        await flushPromises();
+      });
+      await reply(owner.requests[0], { publicKey: "AQ" });
+      expect(platform.creations).toHaveLength(1);
+      await act(async () => {
+        platform.notifications.permission = "denied";
+        document.dispatchEvent(new Event("visibilitychange"));
+        platform.creations[0].response.resolve(platform.subscription);
+        await flushPromises();
+      });
+      expect(owner.matching("/push/subscribe")).toHaveLength(0);
+      expect(view.getByText("Blocked in browser settings")).toBeTruthy();
+    } finally {
+      view.unmount();
+      platform.restore();
+      owner.root.dispose();
     }
   });
 

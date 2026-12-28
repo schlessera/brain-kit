@@ -292,6 +292,8 @@ export function createAttachmentQueue(options: AttachmentQueueOptions) {
       if (controller.signal.aborted || !has(item.id)) return;
       if (response.status === 503) {
         update(item.id, { state: "waiting" });
+        // A selected file may only exist in this tab. A busy host must
+        // still get the pending upload if the reader switches apps.
         busyTimers.set(
           item.id,
           setTimeout(() => {

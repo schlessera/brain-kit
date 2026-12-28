@@ -1,10 +1,11 @@
 import type {
   SafetyFuturePrepared,
+  SafetySessionKey,
   SafetyHostFuturePrepared,
   SafetyHostFutureResult,
   SafetyHostFutureScopeResult,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 import {
   PolicyInnerView,
@@ -13,6 +14,7 @@ import {
   type PolicyRuleSwitch,
   type PolicyScopeOption,
 } from "@schlessera/brain-ui-kit";
+import type { BrainApi } from "../../lib/api-client.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { createSafetyReviewer, type SafetyReviewProgress } from "../../lib/safety-reviewer.js";
 
@@ -23,21 +25,27 @@ import { createSafetyReviewer, type SafetyReviewProgress } from "../../lib/safet
  * rule only; the inputs it accepted stay accepted.
  */
 
-const NO_RULES: Readonly<Record<string, HostRule>> = {};
+const NO_RULES: Readonly<Record<string, HostRule | null>> = {};
 
-/** What a host's row says about a rule saved from the panel. */
-export type HostRule =
-  /** `accepted`: the inputs the save's own decision accepted. */
-  | { state: "saved"; ruleId: string; accepted: readonly string[] }
-  | { state: "removed"; ruleId: string; accepted: readonly string[] }
-  | { state: "removing"; ruleId: string; accepted: readonly string[] }
-  | { state: "unconfirmed" };
+/** Only the save's own completed decision contributes to `accepted`. */
+type HostRule = (
+  | { state: "saved" | "removed" | "removing"; ruleId: string; accepted: readonly string[] }
+  | { state: "unconfirmed" }
+) & {
+  decision?: {
+    requestId: string;
+    stage: "partial" | "rule_saved" | "verdict_committed";
+    ids: readonly string[];
+    /** The evidence the host had recorded when it reported this stage. */
+    revision: string;
+  };
+};
 
 /**
  * A host's retained "Save rule", as the host reads it now. A review that was
  * prepared and never published saved nothing; a refused one neither. The
- * stages prepared (published or not known), partial and unknown, and a
- * publication not proved, are one: not confirmed.
+ * partial stage proves publication, not acceptance. Unproved publication
+ * or an unknown current rule still needs Check.
  */
 function hostRuleOf(result: SafetyHostFutureResult | null): HostRule | null {
   if (!result || result.stage === "refused") return null;
@@ -46,10 +54,21 @@ function hostRuleOf(result: SafetyHostFutureResult | null): HostRule | null {
   const accepted = result.stage === "verdict_committed" ? result.occurrenceIds : [];
   if (
     rule.publication === "proved" &&
-    (result.stage === "verdict_committed" || result.stage === "rule_saved")
+    (result.stage === "verdict_committed" ||
+      result.stage === "rule_saved" ||
+      result.stage === "partial")
   ) {
-    if (rule.currentRule === "present") return { state: "saved", ruleId: rule.ruleId, accepted };
-    if (rule.currentRule === "removed") return { state: "removed", ruleId: rule.ruleId, accepted };
+    const decision: HostRule["decision"] = {
+      requestId: result.requestId,
+      stage: result.stage,
+      ids: result.occurrenceIds,
+      revision: result.currentProjection.evidenceRevision,
+    };
+    if (rule.currentRule === "present")
+      return { state: "saved", ruleId: rule.ruleId, accepted, decision };
+    if (rule.currentRule === "removed")
+      return { state: "removed", ruleId: rule.ruleId, accepted, decision };
+    return { state: "unconfirmed", decision };
   }
   return { state: "unconfirmed" };
 }
@@ -59,16 +78,11 @@ function hostRuleOf(result: SafetyHostFutureResult | null): HostRule | null {
  * window focus, after a save, and on Check. Undo prepares and commits the
  * rule's removal, and reads the host's rule again.
  */
-export function useHostRules(
-  hosts: readonly string[],
-  open: boolean,
-  announce: (text: string) => void,
-) {
+export function useHostRules(open: boolean, scope: string, announce: (text: string) => void) {
   const root = useBrainUiRoot(),
     state = useStore(root.stores.safety),
     auth = useStore(root.authLock.state, (s) => s.phase);
   const session = state.identity && "sessionId" in state.identity ? state.identity : null;
-  const sessionKey = JSON.stringify(session);
   const enabled =
     open &&
     auth === "active" &&
@@ -76,41 +90,89 @@ export function useHostRules(
     !!session &&
     state.capabilities?.review === true &&
     state.capabilities.hostFutureRules === true;
-  const [rules, setRules] = useState<{ key: string; byHost: Readonly<Record<string, HostRule>> }>({
-    key: sessionKey,
+  const [rules, setRules] = useState<{
+    key: string;
+    byHost: Readonly<Record<string, HostRule | null>>;
+    reading: ReadonlySet<string>;
+    /** Hosts whose receipt is older than a save sent from here. */
+    superseded: ReadonlySet<string>;
+  }>({
+    key: scope,
     byHost: {},
+    reading: new Set(),
+    superseded: new Set(),
   });
-  // Another chat or owner reads its own rules.
-  if (rules.key !== sessionKey) setRules({ key: sessionKey, byHost: {} });
-  const byHost = rules.key === sessionKey ? rules.byHost : NO_RULES;
+  // Keep the last statuses through begin(), which temporarily clears identity.
+  // A different history or owner has its own scope, even for the same host.
+  if (rules.key !== scope)
+    setRules({ key: scope, byHost: {}, reading: new Set(), superseded: new Set() });
+  const byHost = rules.key === scope ? rules.byHost : NO_RULES;
   const set = useCallback(
-    (key: string, host: string, rule: HostRule | null) =>
+    (key: string, host: string, rule: HostRule | null | undefined, checked = false) =>
       setRules((current) => {
         if (current.key !== key) return current;
-        const next = { ...current.byHost };
-        if (rule) next[host] = rule;
-        else delete next[host];
-        return { key, byHost: next };
+        // During revalidation keep the last status. A null result is a
+        // completed read too, distinct from a request still in flight.
+        const reading = new Set(current.reading);
+        if (rule === undefined) {
+          reading.add(host);
+          return { ...current, reading };
+        }
+        reading.delete(host);
+        const superseded = new Set(current.superseded);
+        if (checked) superseded.delete(host);
+        return { key, reading, superseded, byHost: { ...current.byHost, [host]: rule } };
       }),
     [],
   );
+  // A save was sent at this host. The receipt drawn before it names an earlier
+  // rule, so it offers no Undo until a later read replaces it. The save marks
+  // it again once settled, since a read in between can predate the new rule.
+  const saved = useCallback(
+    (host: string, requestId: string) =>
+      setRules((current) =>
+        current.key !== scope ||
+        current.superseded.has(host) ||
+        current.byHost[host]?.decision?.requestId === requestId
+          ? current
+          : { ...current, superseded: new Set([...current.superseded, host]) },
+      ),
+    [scope],
+  );
   const live = useRef(new AbortController());
-  // Each read and each Undo takes a new number per host; only the latest one
-  // may write what the host's row says (#5987 review).
-  const turns = useRef(new Map<string, number>());
+  // Only the latest read or Undo for a host can update its receipt.
+  // A read overlapping a lost save must also prove that exact operation.
+  type Turn = { confirm?: (rule?: HostRule | null) => boolean };
+  const turns = useRef(new Map<string, Turn>());
   // A host's Undo in flight: no read of that host starts until it settles,
   // so a read of the rule it is removing never discards the removal.
   const undoing = useRef(new Set<string>());
   const turn = (host: string) => {
-    const next = (turns.current.get(host) ?? 0) + 1;
+    const next: Turn = {};
     turns.current.set(host, next);
-    return () => turns.current.get(host) === next;
+    return (rule?: HostRule | null) =>
+      turns.current.get(host) === next && (!next.confirm || next.confirm(rule));
   };
   useEffect(() => {
     const controller = new AbortController();
     live.current = controller;
-    return () => controller.abort();
-  }, [sessionKey, enabled]);
+    const pending = undoing.current;
+    const active = turns.current;
+    return () => {
+      controller.abort();
+      // A replacement session or read must not wait for aborted requests.
+      // Keep Check available even if a host moved off the next page.
+      for (const host of pending) set(scope, host, { state: "unconfirmed" });
+      pending.clear();
+      active.clear();
+      // Nothing is being read any more, on or off the next page.
+      setRules((current) =>
+        current.key === scope && current.reading.size
+          ? { ...current, reading: new Set() }
+          : current,
+      );
+    };
+  }, [scope, enabled, set]);
   const read = useCallback(
     (host: string) => {
       const s = root.stores.safety.getState(),
@@ -120,43 +182,36 @@ export function useHostRules(
       const key = JSON.stringify(identity),
         signal = live.current.signal,
         latest = turn(host);
+      set(scope, host, undefined);
       void root.api
         .safetyHostFutureStatus(true, { version: 1, session: identity, host }, signal)
         .then((result) => {
-          if (signal.aborted || !latest()) return;
+          if (signal.aborted) return;
           if (result && (result.host !== host || JSON.stringify(result.session) !== key))
             throw new Error("Different rule status");
-          set(key, host, hostRuleOf(result));
+          const rule = hostRuleOf(result);
+          if (latest(rule)) set(scope, host, rule, true);
         })
         .catch(() => {
-          if (!signal.aborted && latest()) set(key, host, { state: "unconfirmed" });
+          if (!signal.aborted && latest()) set(scope, host, { state: "unconfirmed" }, true);
         });
     },
-    [root, set],
+    [root, scope, set],
   );
-  const hostsKey = hosts.join("\0");
-  useEffect(() => {
-    if (!enabled) return;
-    const all = () => {
-      for (const host of hostsKey ? hostsKey.split("\0") : []) read(host);
-    };
-    all();
-    window.addEventListener("focus", all);
-    return () => window.removeEventListener("focus", all);
-  }, [enabled, hostsKey, read]);
-
   const undo = useCallback(
     async (host: string) => {
       const rule = byHost[host];
-      if (rule?.state !== "saved" || !enabled) return;
-      const key = sessionKey,
+      if (rule?.state !== "saved" || !enabled || rules.superseded.has(host)) return;
+      const key = scope,
         signal = live.current.signal,
+        overtakes = rules.reading.has(host),
         latest = turn(host);
       set(key, host, { state: "removing", ruleId: rule.ruleId, accepted: rule.accepted });
       undoing.current.add(host);
       let dispatched = false;
       try {
         const policy = await root.api.trustSettings(signal);
+        if (signal.aborted) return;
         const prepared = await root.api.trustPrepare(
           { action: "remove", ruleId: rule.ruleId },
           policy.revision,
@@ -178,21 +233,122 @@ export function useHostRules(
         // Nothing was sent before the commit: the rule is as it was.
         set(key, host, dispatched ? { state: "unconfirmed" } : rule);
       } finally {
-        undoing.current.delete(host);
+        // An older request may settle during a new Undo for the same host.
+        if (!signal.aborted) {
+          undoing.current.delete(host);
+          // This Undo discarded a read in flight, which could have found a
+          // newer rule. Read again rather than say that none is left.
+          if (overtakes) read(host);
+        }
       }
     },
-    [announce, byHost, enabled, root, sessionKey, set],
+    [announce, byHost, enabled, read, root, rules, scope, set],
   );
-  const mark = useCallback(
-    (host: string, rule: HostRule | null) => {
-      // A save's own outcome is newer than any read already in flight.
-      turn(host);
-      set(sessionKey, host, rule);
-    },
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- `turn` only reads and bumps a ref.
-    [sessionKey, set],
-  );
-  return { rules: enabled ? byHost : {}, check: read, undo, mark };
+  const unconfirmed = (host: string, requestId: string | undefined, ids: readonly string[]) => {
+    const matches = (rule?: HostRule | null) =>
+      !!rule?.decision &&
+      rule.decision.requestId === requestId &&
+      rule.decision.ids.join(" ") === ids.join(" ");
+    const current = turns.current.get(host);
+    if (current) current.confirm = matches;
+    // Focus may already have read the receipt while the save was in flight.
+    const known = Object.hasOwn(byHost, host) ? byHost[host] : null;
+    set(scope, host, known && matches(known) ? known : { state: "unconfirmed" }, true);
+  };
+  return {
+    enabled,
+    rules: enabled ? byHost : NO_RULES,
+    reading: rules.reading,
+    superseded: rules.superseded,
+    saved,
+    check: read,
+    undo,
+    unconfirmed,
+  };
+}
+
+function inputRuleStatus(
+  result: NonNullable<Awaited<ReturnType<BrainApi["safetyFutureStatus"]>>>,
+): string {
+  if (result.stage === "refused") return "Future rule refused";
+  if (result.stage === "prepared" && result.rule.publication === "not_published")
+    return "Future rule prepared but not published";
+  if (result.rule.publication !== "proved" || result.stage === "unknown")
+    return "Future rule publication unknown";
+  return `Future rule ${result.rule.currentRule}${result.stage === "partial" ? " · acceptance incomplete" : ""}`;
+}
+
+/** Pruning can erase a host. Only the individual review, addressed by the
+ * drawn input's own ID, can still say what happened to that rule. */
+export function usePrunedRules(session: SafetySessionKey | null, revision: string, ids: string[]) {
+  const root = useBrainUiRoot();
+  const key = ids.join(" ");
+  const [statuses, setStatuses] = useState<ReadonlyMap<string, string>>(new Map());
+  const source = JSON.stringify([session, revision]);
+  const [previous, setPrevious] = useState(source);
+  if (source !== previous) {
+    setPrevious(source);
+    setStatuses(new Map());
+  }
+  const drawn = useRef<readonly string[]>([]);
+  useLayoutEffect(() => {
+    drawn.current = key ? key.split(" ") : [];
+  }, [key]);
+  // One pass reads each input once. Opening, focus and new evidence start a
+  // pass. Rows that a host's receipt or "Show more" brings in later join it,
+  // so a change of rows never reads the ones already drawn again.
+  const joinPass = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (!session) return;
+    let controller = new AbortController(),
+      started = new Set<string>();
+    const read = (occurrenceId: string, signal: AbortSignal) => {
+      const publish = (text: string | null) => {
+        if (signal.aborted) return;
+        setStatuses((current) => {
+          const next = new Map(current);
+          if (text) next.set(occurrenceId, text);
+          else next.delete(occurrenceId);
+          return next;
+        });
+      };
+      void root.api
+        .safetyFutureStatus({ version: 1, session, occurrenceId }, signal)
+        .then((result) => {
+          if (
+            result &&
+            (result.occurrenceId !== occurrenceId ||
+              JSON.stringify(result.session) !== JSON.stringify(session))
+          )
+            throw new Error("Different input rule status");
+          publish(result ? inputRuleStatus(result) : null);
+        })
+        .catch(() => publish("Future rule status unavailable"));
+    };
+    const join = () => {
+      for (const id of drawn.current) {
+        if (started.has(id)) continue;
+        started.add(id);
+        read(id, controller.signal);
+      }
+    };
+    const start = () => {
+      controller.abort();
+      controller = new AbortController();
+      started = new Set();
+      join();
+    };
+    join();
+    joinPass.current = join;
+    window.addEventListener("focus", start);
+    return () => {
+      joinPass.current = null;
+      controller.abort();
+      window.removeEventListener("focus", start);
+    };
+  }, [root, session, revision]);
+  useEffect(() => joinPass.current?.(), [key]);
+  return statuses;
 }
 
 /** What the host scope covers, in words: both transports, plain http included. */
@@ -213,7 +369,6 @@ type RuleScope = "domain" | "host" | "exact";
  * Save commits exactly those reviewed bytes once.
  */
 export function RuleScreen(p: {
-  scope: string;
   host: string;
   /** The input whose own record gives the rule's selector. */
   ruleOccurrenceId: string;
@@ -228,7 +383,7 @@ export function RuleScreen(p: {
   /** The chat stays restricted whatever is accepted: a structural restriction, or one not known. */
   stays: boolean;
   outcome: SafetyReviewProgress | null;
-  report(targetScope: string, key: string, value: SafetyReviewProgress | null): void;
+  report(value: SafetyReviewProgress, requestId?: string): void;
   onBack(): void;
   /** The live region, while the phone sheet holds it. */
   live: ReactNode;
@@ -248,8 +403,8 @@ export function RuleScreen(p: {
   const [prepared, setPrepared] = useState<SafetyHostFuturePrepared | null>(null);
   const [preparedFor, setPreparedFor] = useState<RuleScope | null>(null);
   const reviewer = useRef<ReturnType<typeof createSafetyReviewer> | null>(null);
-  const key = `rule:${p.host}`;
-  const { report, scope: reportScope } = p;
+  const { report } = p;
+  const submitted = useRef<string | undefined>(undefined);
   // The reviewer outlives the screen while a save is in flight, reporting only
   // into the chat it started in.
   useEffect(() => {
@@ -257,7 +412,7 @@ export function RuleScreen(p: {
       busy = false;
     const r = createSafetyReviewer(root, (value) => {
       busy = value.stage === "pending";
-      report(reportScope, key, value);
+      report(value, submitted.current);
       if (unmounted && !busy) r.dispose();
     });
     reviewer.current = r;
@@ -266,7 +421,7 @@ export function RuleScreen(p: {
       reviewer.current = null;
       if (!busy) r.dispose();
     };
-  }, [root, report, reportScope, key]);
+  }, [root, report]);
   useEffect(() => {
     if (!domainRules) return;
     let current = true;
@@ -451,6 +606,7 @@ export function RuleScreen(p: {
               return;
             }
             if (!ready) return;
+            submitted.current = prepared.requestId;
             setCommitted(true);
             setPrepared(null);
             void reviewer.current?.commitHostRule();
@@ -468,7 +624,6 @@ export function RuleScreen(p: {
  * input. Owner-wide trust stays in Settings, so this never widens to an owner.
  */
 export function RepositoryRuleScreen(p: {
-  scope: string;
   /** The input whose verified read names the repository; the only one accepted. */
   occurrenceId: string;
   /** `github.com/<owner>/<repository>`, as the input's record names it. */
@@ -478,7 +633,7 @@ export function RepositoryRuleScreen(p: {
   /** The chat stays restricted whatever is accepted: a structural restriction, or one not known. */
   stays: boolean;
   outcome: SafetyReviewProgress | null;
-  report(targetScope: string, key: string, value: SafetyReviewProgress | null): void;
+  report(value: SafetyReviewProgress, requestId?: string): void;
   onBack(): void;
   backLabel: string;
   live: ReactNode;
@@ -489,15 +644,14 @@ export function RepositoryRuleScreen(p: {
   const [committed, setCommitted] = useState(false);
   const [retry, setRetry] = useState(0);
   const reviewer = useRef<ReturnType<typeof createSafetyReviewer> | null>(null);
-  // Never under `rule:`, which names a host's rule (#3615).
-  const key = `repository-rule:${p.occurrenceId}`;
-  const { report, scope: reportScope } = p;
+  const { report } = p;
+  const submitted = useRef<string | undefined>(undefined);
   useEffect(() => {
     let unmounted = false,
       busy = false;
     const r = createSafetyReviewer(root, (value) => {
       busy = value.stage === "pending";
-      report(reportScope, key, value);
+      report(value, submitted.current);
       if (unmounted && !busy) r.dispose();
     });
     reviewer.current = r;
@@ -506,7 +660,7 @@ export function RepositoryRuleScreen(p: {
       reviewer.current = null;
       if (!busy) r.dispose();
     };
-  }, [root, report, reportScope, key]);
+  }, [root, report]);
   useEffect(() => {
     if (committed || state.status !== "ready") return;
     let current = true;
@@ -589,6 +743,7 @@ export function RepositoryRuleScreen(p: {
               return;
             }
             if (!ready) return;
+            submitted.current = prepared.requestId;
             setCommitted(true);
             setPrepared(null);
             void reviewer.current?.commitFuture();
