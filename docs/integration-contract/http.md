@@ -22,6 +22,10 @@ to real app mounting checks and named behavior tests. Its inventory also
 accounts for internal routes, conditional static serving, HEAD dispatch and
 configured CORS preflight without promoting internal payloads to guarantees.
 
+For bounded GET reads, see [response negotiation and conditional requests](../http-api.md#response-negotiation-and-conditional-requests)
+for the optional `Accept-Encoding` and `If-None-Match` inputs, weak validators,
+and the bodyless 304 and 406 responses.
+
 The detailed stats promises below remain binding. The specification records remaining gaps; a gap does not revoke a guarantee.
 Login, passkey registration/rename and capture refuse malformed/non-object JSON with JSON 400 errors.
 Capture validates content/type/title/tags before CLI dispatch; valid object defaults and pre-handler authentication/owner checks remain binding.

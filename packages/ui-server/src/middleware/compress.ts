@@ -114,6 +114,18 @@ function concatChunks(chunks: Uint8Array[], total: number): Uint8Array<ArrayBuff
   return merged;
 }
 
+function compress(raw: Uint8Array<ArrayBuffer>, coding: Coding | undefined) {
+  if (!coding || raw.byteLength < MIN_COMPRESS_BYTES) return;
+  // HTTP deflate uses a zlib wrapper, unlike WebSocket deflate.
+  const encoded =
+    coding === "zstd"
+      ? new Uint8Array(Bun.zstdCompressSync(raw))
+      : coding === "gzip"
+        ? Bun.gzipSync(raw)
+        : new Uint8Array(deflateSync(raw));
+  if (encoded.byteLength < raw.byteLength) return encoded;
+}
+
 /** Authorize and generate the complete representation before evaluating any condition. */
 export function compressMiddleware(): MiddlewareHandler {
   return async (c, next) => {
@@ -223,6 +235,17 @@ export function compressMiddleware(): MiddlewareHandler {
     }
 
     const raw = concatChunks(chunks, total);
+    // A precondition can only replace an otherwise successful response.
+    // If identity is available, a match can still avoid compression work.
+    let encoded = identity ? undefined : compress(raw, coding);
+    if (!identity && !encoded) {
+      headers.delete("Content-Length");
+      headers.delete("Content-Type");
+      headers.delete("ETag");
+      headers.set("Cache-Control", "no-store");
+      c.res = new Response(null, { status: 406, headers });
+      return;
+    }
     if (revalidate) {
       const opaque = '"' + new Bun.CryptoHasher("sha256").update(raw).digest("hex") + '"';
       headers.set("ETag", "W/" + opaque);
@@ -235,30 +258,12 @@ export function compressMiddleware(): MiddlewareHandler {
       }
     }
 
-    if (coding && raw.byteLength >= MIN_COMPRESS_BYTES) {
-      // HTTP deflate uses a zlib wrapper, unlike WebSocket deflate.
-      const encoded =
-        coding === "zstd"
-          ? new Uint8Array(Bun.zstdCompressSync(raw))
-          : coding === "gzip"
-            ? Bun.gzipSync(raw)
-            : new Uint8Array(deflateSync(raw));
-      if (encoded.byteLength < raw.byteLength) {
-        // Hono merges the previous headers on assignment.
-        headers.set("Content-Encoding", coding);
-        headers.set("Content-Length", String(encoded.byteLength));
-        c.res = new Response(encoded, { headers });
-        return;
-      }
+    if (identity) encoded = compress(raw, coding);
+    if (encoded && coding) {
+      // Hono merges the previous headers on assignment.
+      headers.set("Content-Encoding", coding);
+      headers.set("Content-Length", String(encoded.byteLength));
     }
-    if (!identity) {
-      headers.delete("Content-Length");
-      headers.delete("Content-Type");
-      headers.delete("ETag");
-      headers.set("Cache-Control", "no-store");
-      c.res = new Response(null, { status: 406, headers });
-      return;
-    }
-    c.res = new Response(raw, { headers });
+    c.res = new Response(encoded ?? raw, { headers });
   };
 }

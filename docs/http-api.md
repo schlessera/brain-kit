@@ -327,6 +327,36 @@ also answer an unmatched authenticated GET API path with HTML; clients must
 check status and content type. Without static serving, unmatched paths use
 Hono's 404. Wildcard middleware is not an additional independent resource API.
 
+### Response negotiation and conditional requests
+
+Eligible GET responses vary on `Accept-Encoding`. For bounded JSON, text,
+JavaScript and SVG responses of 512 bytes through 4 MiB, the host may use
+zstd, gzip or deflate in that tie order, subject to the offered qualities,
+wildcards and exclusions. It only uses a coding that reduces the byte count.
+Without an offer the host sends the original bytes. If the client rules out
+identity and the host cannot supply an acceptable encoding for a negotiated
+response, it returns an empty 406 with `Cache-Control: no-store`. This check
+precedes any conditional 304, including for a body below the coding threshold.
+
+After authentication, authorization and generation of a successful response,
+the host may send a weak `ETag` over the complete unencoded bytes and
+`Cache-Control: private, no-cache` for the following bounded reads.
+
+- `/api/sessions` and `/api/providers`
+- `/api/files/wikilinks`, `/api/files/tree` and non-raw `/api/files/content`
+- Activity inbox, rollups, runs, individual runs, stats and turn timing summary
+
+`If-None-Match` accepts a list of entity tags or `*`. A weak match or wildcard
+returns an empty 304 with the same validator, cache policy and `Vary`. A stale
+tag returns the current 200 representation. A client without a usable local body
+can retry without the condition. These rules add no independent support for
+internal routes and do not change CORS permissions.
+
+The host skips revalidation on `no-store` reads and `/api/status`, whose uptime
+stays current. Authentication, principal management, reachability, cookies,
+secrets, streaming and raw or ranged transfers bypass these transformations.
+Route-specific validators and `If-Match` write semantics remain unchanged.
+
 ### Supported SDK and React dependencies
 
 The SDK's published `/push-handlers` entry defaults renewal to

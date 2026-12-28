@@ -306,6 +306,33 @@ describe("bounded API representations", () => {
     expect((await response.bytes()).length).toBe(512);
   });
 
+  test("rejects unacceptable representations before comparing validators", async () => {
+    const app = fixture();
+    for (const [url, offer] of [
+      ["/api/sessions", "*;q=0"],
+      ["/api/sessions?title=short", "gzip, identity;q=0"],
+      ["/api/providers", "identity;q=0, *;q=0"],
+    ] as const) {
+      const tag = (await app.request(url)).headers.get("etag")!;
+      expect(tag).toStartWith('W/"');
+      for (const condition of ["", tag, "*"]) {
+        const res = await app.request(url, {
+          headers: { "Accept-Encoding": offer, "If-None-Match": condition },
+        });
+        expect(res.status, condition).toBe(406);
+        expect(res.body).toBeNull();
+        expect(res.headers.has("ETag")).toBe(false);
+        expect(res.headers.get("Cache-Control")).toBe("no-store");
+        expect(res.headers.get("Vary")).toBe("Origin, Accept-Encoding");
+      }
+    }
+    const accepted = await app.request("/api/sessions", {
+      headers: { "Accept-Encoding": "gzip, identity;q=0", "If-None-Match": "*" },
+    });
+    expect(accepted.status).toBe(304);
+    expect(accepted.body).toBeNull();
+  });
+
   test("compares weak and strong lists over every authorized byte before coding", async () => {
     const app = fixture();
     const first = await app.request("/api/sessions");
