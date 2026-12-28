@@ -51,7 +51,7 @@ function page(lat = 0) {
 }
 type Replies = Record<
   string,
-  { body?: string; status?: number; location?: string; error?: string }
+  { body?: string; status?: number; location?: string; error?: string; bodyError?: string }
 >;
 const roots: string[] = [];
 afterEach(() => {
@@ -1102,5 +1102,85 @@ test("every kind of unavailable page keeps earlier results, a refusal does not",
     expect(result.stderr).toContain("HTTP " + status);
     expect(result.stdout).toBe("");
     expect(result.urls.at(-1)).toBe(route(2));
+  }
+});
+
+test("a refusal stops discovery on every kind of page, even when its body cannot be read", async () => {
+  const { run, replies, urls, guides } = matchingRegions([42, 43]);
+  const extra = sitemap.replace("tourismarea", "district");
+  replies[index] = {
+    body: `<sitemapindex><sitemap><loc>${sitemap}</loc></sitemap><sitemap><loc>${extra}</loc></sitemap></sitemapindex>`,
+  };
+  replies[extra] = { status: 410 };
+  replies[guides[1]!] = {
+    body: ld({ "@type": "SportsActivityLocation", geo: { latitude: 7, longitude: 0 } }),
+  };
+  replies[urls[0]!]!.body += link(route(2)) + link(route(3)) + children(sub(7), sub(8));
+  replies[route(2)] = replies[route(3)] = { body: page() };
+  replies[sub(7)] = replies[sub(8)] = { body: link(route(42)) };
+  const good = { ...replies };
+  replies[index] = { status: 403, bodyError: "ECONNRESET" };
+  const refused = await run("Ithaca");
+  expect(refused.stderr).toContain("(HTTP 403)");
+  expect(refused.urls).toEqual([robots, index]);
+  replies[index] = good[index]!;
+  const whole = await run("Ithaca");
+  expect(whole.code, whole.stderr).toBe(0);
+  expect(whole.discovery.counts).toMatchObject({ results: 3, subregions: 2 });
+  for (const [status, bodies] of [
+    [302, [{ bodyError: "ECONNRESET" }]],
+    [401, [{ bodyError: "ECONNRESET" }]],
+    [
+      403,
+      [
+        {},
+        { bodyError: "ECONNRESET" },
+        { bodyError: "ConnectionRefused" },
+        { bodyError: "ETIMEDOUT" },
+        { bodyError: "ZlibError" },
+        { body: "x".repeat(16 * 1024 * 1024 + 1) },
+      ],
+    ],
+    [429, [{ bodyError: "ECONNRESET" }]],
+    [451, [{ bodyError: "ECONNRESET" }]],
+  ] as const)
+    for (const body of bodies)
+      // The district map is requested on every run, so it can be refused after caching.
+      for (const url of [extra, urls[0]!, guides[0]!, route(2), sub(7)]) {
+        Object.assign(replies, good);
+        replies[url] = {
+          status,
+          location: status === 302 ? origin + "/login" : undefined,
+          ...body,
+        };
+        const label = `${status} ${JSON.stringify(body).slice(0, 40)} ${url}`;
+        const result = await run("Ithaca");
+        expect(result.code, label).toBe(1);
+        expect(result.stderr.trim(), label).toBe(
+          `Route discovery failed: Outdooractive request failed (HTTP ${status}).`,
+        );
+        expect(result.stdout, label).toBe("");
+        expect(result.urls.at(-1), label).toBe(url);
+      }
+}, 120_000);
+
+test("a missing page or a success that is cut off is unavailable, not a refusal", async () => {
+  const { run, replies } = setup();
+  replies[region] = { body: link(route(1)) + link(route(2)) + link(route(3)) };
+  replies[route(3)] = { body: page() };
+  for (const reply of [
+    { bodyError: "ECONNRESET" },
+    { body: page(), bodyError: "ETIMEDOUT" },
+    { status: 301, bodyError: "ECONNRESET" },
+    { status: 404, bodyError: "ECONNRESET" },
+    { status: 410, bodyError: "ECONNRESET" },
+    { status: 503, bodyError: "ECONNRESET" },
+  ]) {
+    replies[route(2)] = reply;
+    const label = JSON.stringify(reply).slice(-60);
+    const result = await run("Ithaca");
+    expect(result.code, label + result.stderr).toBe(0);
+    expect(result.discovery.status, label).toBe("partial");
+    expect(found(result.discovery), label).toEqual([route(1), route(3)]);
   }
 });

@@ -3416,6 +3416,19 @@ and names the timeout in place of the body). A body timeout is not retried.
 `FetchOptions.timeoutMs` gains documentation for both. A behaviour correction;
 ships in a patch.
 
+<a id="scrape-broken-error-body-1103"></a>
+
+## Status of a response whose body breaks off (#1103)
+
+`ScrapeClient.getJson`, `getPage` and `getText` now reject with the `HTTP N`
+error for every non-2xx response whose body cannot be read. Before, a
+connection reset or a decoding failure in that body replaced the status with
+the transport error. The message names the read failure in place of the body and
+the error keeps it as `cause`, for an oversized or late body too. A 2xx response
+whose body breaks off still rejects with the transport error. A request sent
+through `FetchOptions.proxy` is unchanged: curl reports no status for a transfer
+that fails. A behaviour correction; ships in a patch.
+
 <a id="browser-session-address-policy-5252"></a>
 
 ## Browser session address policy and draining close (additive, 0.45.0, #5252)
