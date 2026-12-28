@@ -385,7 +385,11 @@ geocode`. Its candidate names and bounds narrow the activity's geography
 sitemaps by travel-guide centre and exclude starts outside the matched bounds.
 A geocoder match without bounds leaves coverage partial. Only matches with
 usable bounds can verify a region when geocoding is enabled. Without geocoding,
-the place must match a region name in one of the sitemap's languages. On
+the place must match a region name in one of the sitemap's languages. Names are
+compared whole, ignoring case and accents. ä, ö and ü also match ae, oe and ue,
+and ß, ł and ø match ss, l and o. Regions under different spellings are separate
+matches. Plain ASCII input is taken as typed, so `Phaaken` does not match
+`phaeaken`. On
 `ambiguous`, ask which region and repeat with the numeric ID at the end of
 its URL as `--region-id`. An unmatched place or filter produces `empty` when
 coverage is complete.

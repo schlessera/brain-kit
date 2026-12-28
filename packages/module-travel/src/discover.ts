@@ -86,13 +86,20 @@ function options(args: string[]) {
   };
 }
 
-function normalized(name: string) {
-  return name
-    .normalize("NFKD")
-    .toLowerCase()
-    .replace(/\p{M}/gu, "")
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim();
+// An ASCII slug may drop the dots of an umlaut or expand it, so a name has at
+// most two spellings to compare whole. Each treats all its umlauts one way.
+// Decomposed letters let typed and copied names compare alike. A plain ASCII
+// spelling is never expanded or collapsed, which would guess at the original.
+const strokes: Record<string, string> = { ß: "ss", ł: "l", ø: "o" };
+function spellings(name: string) {
+  const letters = name.normalize("NFKD").toLowerCase();
+  return [letters, letters.replace(/([aou])\u0308/g, "$1e")].map((form) =>
+    form
+      .replace(/\p{M}/gu, "")
+      .replace(/[ßłø]/g, (letter) => strokes[letter]!)
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim(),
+  );
 }
 
 function inside(p: { lat: number; lon: number }, [west, south, east, north]: Bounds) {
@@ -187,8 +194,11 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
       throw new Error("Geocoding failed: " + geocoded.error?.message);
     if (geocoded.status === "no_match") return finish();
     partial ||= geocoded.status === "partial";
-    const places = geocoded.value ?? [];
-    const wanted = normalized(query.place);
+    const places = (geocoded.value ?? []).map((p) => ({
+      bounds: p.bounds,
+      spellings: spellings(p.displayName.split(",")[0]!),
+    }));
+    const wanted = spellings(query.place);
     let selected: ReturnType<typeof regionPage> | undefined;
     let bounds: Bounds[] = [];
     const seenRegions = new Set<string>(),
@@ -196,11 +206,10 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
     for (const entry of catalogue.regions) {
       const id = pageId(entry.url);
       if (seenRegions.has(id)) continue;
-      const names = entry.names.map(normalized);
-      const matching = places.filter((p) =>
-        names.includes(normalized(p.displayName.split(",")[0]!)),
-      );
-      const direct = names.includes(wanted);
+      const names = new Set(entry.names.flatMap(spellings));
+      const named = (name: string) => names.has(name);
+      const matching = places.filter((p) => p.spellings.some(named));
+      const direct = wanted.some(named);
       if (!direct && !matching.length) continue;
       seenRegions.add(id);
       // An unchosen match was not checked against the bounds on this run.

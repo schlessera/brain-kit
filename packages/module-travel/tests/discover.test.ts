@@ -1266,3 +1266,137 @@ test("a missing page or a success that is cut off is unavailable, not a refusal"
     expect(found(result.discovery), label).toEqual([route(1), route(3)]);
   }
 });
+
+/** A region page whose place slug is spelled as given, without re-encoding. */
+const spelled = (slug: string, id: number) =>
+  new URL(region.replace("/ithaca/", `/${slug}/`).replace("/42/", `/${id}/`)).href;
+
+test("a place matches the ASCII spelling of its letters, typed composed or decomposed", async () => {
+  const { run, replies } = setup();
+  const cases = [
+    // The accent-free and the expanded slug are both whole-name matches.
+    ["Schönhafen", "schoenhafen", "schonhafen"],
+    ["Zyklopenküste", "zyklopenkueste", "zyklopenkuste"],
+    ["Ääa", "aeaea", "aaa"],
+    ["Große Phäakenküste", "grosse-phaeakenkueste", "grosse-phaakenkuste"],
+    ["Äolushöhle", "aeolushoehle"],
+    ["Mała Itaka", "mala-itaka"],
+    ["Kirkes Ø", "kirkes-o"],
+    // An encoded slug keeps its own letters, so the traveler can type ASCII.
+    ["Phaeakenhoehe", "phäakenhöhe"],
+    ["Weisser Strand", "weißer-strand"],
+  ] as const;
+  const slugs = cases.flatMap(([, ...spellings]) => spellings);
+  const urls = slugs.map((slug, i) => spelled(slug, 100 + i));
+  replies[sitemap] = { body: list(urls) };
+  for (const url of urls) replies[url] = { body: link(route(1)) };
+  for (const [place, ...spellings] of cases)
+    for (const query of new Set([place, place.normalize("NFD"), place.toUpperCase()])) {
+      const result = await run(query);
+      expect(result.code, query + result.stderr).toBe(0);
+      expect(
+        result.discovery.regions.map((r: { url: string }) => r.url),
+        query,
+      ).toEqual(spellings.map((slug) => urls[slugs.indexOf(slug)]));
+      expect(result.discovery.status, query).toBe(spellings.length > 1 ? "ambiguous" : "ok");
+    }
+  // ASCII input is not expanded or collapsed, and part of a name is no match.
+  for (const query of [
+    "Aolushohle",
+    "Phaeakenhohe",
+    "Aeaa",
+    "Schoenhafe",
+    "Zyklopenk",
+    "Mala",
+    "Kirkes Oe",
+  ]) {
+    const result = await run(query);
+    expect(result.discovery, query).toMatchObject({ status: "empty", partial: false, regions: [] });
+    expect(result.urls, query).toEqual([robots]);
+  }
+});
+
+test("a transliterated translation resolves once, from the sitemap and from the cache", async () => {
+  const { run, replies, home } = setup();
+  const german = (slug: string) => `${origin}/de/wanderungen/${slug}/${slug}/42/`;
+  const entry = (...slugs: string[]) =>
+    `<url><loc>${region}</loc>${slugs
+      .map((slug) => `<link rel="alternate" hreflang="de" href="${german(slug)}"/>`)
+      .join("")}</url>`;
+  const other = spelled("phaakeninsel", 43);
+  // Both spellings of the first region, listed twice, are one region.
+  replies[sitemap] = {
+    body: `<urlset>${entry("phaeakeninsel", "phaakeninsel").repeat(2)}${area(second)}</urlset>`,
+  };
+  for (const requests of [
+    [robots, index, sitemap, region],
+    [robots, region],
+  ]) {
+    const result = await run("Phäakeninsel");
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.discovery).toMatchObject({
+      status: "ok",
+      regions: [{ name: "ithaca", url: region }],
+    });
+    expect(result.urls).toEqual([...requests, route(1), route(2)]);
+  }
+  // The cache keeps the source's spelling.
+  const file = join(
+    home,
+    ".cache/brain-kit/travel/outdooractive-5130/tourismarea-sitemap.xml.json",
+  );
+  expect(JSON.parse(readFileSync(file, "utf8"))[0].names).toEqual([
+    "ithaca",
+    "phaeakeninsel",
+    "phaakeninsel",
+  ]);
+  // Another region under the other spelling is ambiguous until one is chosen.
+  writeFileSync(
+    file,
+    JSON.stringify([
+      { url: region, names: ["ithaca", "phaeakeninsel"] },
+      { url: other, names: ["phaakeninsel"] },
+    ]),
+  );
+  replies[region]!.body += children(other);
+  const both = await run("Phäakeninsel");
+  expect(both.urls).toEqual([robots]);
+  expect(both.discovery.status).toBe("ambiguous");
+  expect(both.discovery.regions.map((r: { url: string }) => r.url)).toEqual([region, other]);
+  const picked = await run("Phäakeninsel", "--region-id", "42");
+  expect(picked.discovery.regions).toEqual([{ name: "ithaca", url: region }]);
+  expect(picked.discovery.status).toBe("partial");
+  expect(picked.urls).toEqual([robots, region, route(1), route(2)]);
+});
+
+test("a geocoded spelling matches both ASCII forms and still needs a verified centre", async () => {
+  const places = [
+    ["Schönhafen", "Schönhafen"],
+    // Only the geocoder's answer carries the letter that was typed without it.
+    ["Harbour of beauty", "Schönhafen"],
+    ["Harbour of beauty", "Schönhafen".normalize("NFD")],
+  ] as const;
+  for (const [query, answer] of places) {
+    const { run, replies, urls, guides } = matchingRegions([42, 43]);
+    const named = [spelled("schoenhafen", 42), spelled("schonhafen", 43)];
+    const at = new URL(geocode);
+    at.searchParams.set("q", query);
+    replies[at.href] = { body: JSON.stringify([{ ...bounded, display_name: answer + ", isles" }]) };
+    replies[sitemap] = { body: list(named) };
+    named.forEach((url, i) => (replies[url] = replies[urls[i]!]!));
+    const both = await run(query);
+    expect(both.code, both.stderr).toBe(0);
+    expect(both.discovery.status).toBe("ambiguous");
+    expect(both.discovery.regions.map((r: { url: string }) => r.url)).toEqual(named);
+    // A region elsewhere is dropped by its centre, whatever its spelling.
+    replies[guides[1]!] = {
+      body: ld({ "@type": "SportsActivityLocation", geo: { latitude: 7, longitude: 0 } }),
+    };
+    const one = await run(query);
+    expect(one.discovery).toMatchObject({ status: "ok", regions: [{ url: named[0] }] });
+    expect(found(one.discovery)).toEqual([route(42)]);
+    replies[guides[0]!] = { body: "<main>Back after the festival</main>" };
+    const none = await run(query);
+    expect(none.discovery).toMatchObject({ status: "partial", regions: [], candidates: [] });
+  }
+});
