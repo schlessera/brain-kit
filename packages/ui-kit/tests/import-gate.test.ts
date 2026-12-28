@@ -76,6 +76,7 @@ function fakePage(late: number) {
         handler = next;
       },
       unroute: async (_pattern: string, last: Handler) => {
+        await Bun.sleep(0);
         if (handler === last) handler = null;
       },
     },
@@ -160,11 +161,12 @@ describe("the import gate (#5921)", () => {
     page.answerAfter(stopped.promise);
     const holding = holdImport(page.ctx, page.gates, "raft", "models-tab");
     await until(() => page.asked.length === 1, "the request that confirms the hold", 1_000);
-    await stopImport(page.ctx, page.gates, page.gates.get(page.key)!);
+    const stopping = stopImport(page.ctx, page.gates, page.gates.get(page.key)!);
     stopped.resolve();
     await expect(holding).rejects.toThrow(
       "The import gate for models-tab was stopped before it took effect",
     );
+    await stopping;
     expect(page.routed()).toBe(false);
   });
 

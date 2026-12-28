@@ -157,9 +157,10 @@ export async function stopImport(
   gates: ImportGates,
   gate: ImportGate,
 ): Promise<void> {
+  // First, so that a hold still being confirmed cannot succeed meanwhile.
+  if (gates.get(ctx.page) === gate) gates.delete(ctx.page);
   clearTimeout(gate.timer);
   gate.release();
   if (gate.requests) await gate.finished;
   await ctx.page.unroute(pattern(gate.module), gate.route);
-  if (gates.get(ctx.page) === gate) gates.delete(ctx.page);
 }
