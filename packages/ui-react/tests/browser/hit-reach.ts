@@ -81,7 +81,7 @@ export const coarsePointer = () => matchMedia("(any-pointer: coarse)").matches;
 // scrollIntoView can move overflow:hidden ancestors even though a user
 // cannot scroll them. Preserve their resting offsets on each clipped axis.
 // Let the browser scroll real panels, even inside a box that clips them.
-function prepareScroll(el: HTMLElement) {
+function prepareScroll(el: Element) {
   const clips: { box: HTMLElement; left?: number; top?: number }[] = [];
   for (let box = el.parentElement; box; box = box.parentElement) {
     const { overflowX, overflowY } = getComputedStyle(box);
@@ -92,10 +92,15 @@ function prepareScroll(el: HTMLElement) {
         ...(overflowY === "hidden" ? { top: box.scrollTop } : {}),
       });
   }
-  return () => {
-    el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+  return (block: ScrollLogicalPosition = "center") => {
+    el.scrollIntoView({ block, inline: "nearest", behavior: "instant" });
     for (const { box, left, top } of clips) box.scrollTo({ left, top, behavior: "instant" });
   };
+}
+
+/** Position an individual reach probe without exposing a clipped target. */
+export function scrollForReach(el: Element, block?: ScrollLogicalPosition) {
+  prepareScroll(el)(block);
 }
 
 /**
@@ -142,7 +147,7 @@ export function probeScope(scope: ParentNode): { name: string; owners: Record<Ed
  */
 export function touchFloor(el: HTMLElement): string {
   if (el.classList.contains("bk-hit")) {
-    prepareScroll(el)();
+    scrollForReach(el);
     const r = el.getBoundingClientRect();
     if (el.style.minHeight === "44px" || r.height >= 44) return `draws a ${r.height}px box`;
     const owners = edgeOwners(el, coarsePointer() ? 44 : 0);

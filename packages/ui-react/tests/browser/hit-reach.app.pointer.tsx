@@ -40,6 +40,7 @@ import {
   edgeOwners,
   OWNED,
   probeScope,
+  scrollForReach,
   touchFloor,
 } from "./hit-reach.js";
 import { mount, reach } from "./hit-reach-scene.js";
@@ -93,7 +94,7 @@ test("a hidden box clips both controls while a scrollable panel still exposes it
 function rawReach(el: HTMLElement, label: string) {
   expect(el.classList.contains("bk-hit"), `${label}: carries the hit-area utility`).toBe(true);
   expect(el.getBoundingClientRect().height, `${label}: paint stays under 44px`).toBeLessThan(44);
-  el.scrollIntoView({ block: "center" });
+  scrollForReach(el);
   expect(
     edgeOwners(el, coarsePointer() ? 44 : 0),
     `${label}: owns each edge of its target`,
@@ -541,10 +542,10 @@ for (const width of [320, 1280]) {
       const subagent = s.host.querySelector<HTMLElement>(
         '[data-tool-call="scout"] button[class*="ml-6"]',
       )!;
+      scrollForReach(subagent);
       const mark = s.host
         .querySelector<HTMLElement>('[data-tool-call="scout"] [data-safety-indicator] > button')!
         .getBoundingClientRect();
-      subagent.scrollIntoView({ block: "center" });
       const under = document.elementFromPoint(
         mark.left + mark.width / 2,
         subagent.getBoundingClientRect().top + 1,
@@ -557,7 +558,7 @@ for (const width of [320, 1280]) {
       const policyMark = s.host.querySelector<HTMLElement>(
         '[data-tool-call="policy"] [data-safety-indicator] > button',
       )!;
-      policyMark.scrollIntoView({ block: "center" });
+      scrollForReach(policyMark);
       const pm = policyMark.getBoundingClientRect(),
         x = pm.left + pm.width / 2;
       const above = s.host.querySelector<HTMLElement>(
