@@ -27,8 +27,7 @@ worker-backed sessions.
 ## Call paths
 
 **The pool.** A production backend has no `sessionFactory`, so it never
-retains a session (`createSessionPool(runtime, Boolean(options.sessionFactory), options.log)`,
-`packages/ui-backend-pi/src/backend.ts`). `finish()` removes and
+retains a session ([`createSessionPool`](https://github.com/schlessera/brain-kit/blob/adf371ffab5da62abfd311d95a6583100b22b324/packages/ui-backend-pi/src/backend.ts#L117)). `finish()` removes and
 disposes every interactive entry when its turn ends. That makes every resume
 non-resident, and every resume opens a worker. A resumed acquisition checks
 the map, awaits `runtime.openSession` and then checks the map again. If
@@ -45,7 +44,7 @@ refuses busy. The runner re-throws that refusal to its caller unchanged
 `packages/ui-backend-pi/src/worker-session.ts`). Autonomous acquisitions
 return before the map is consulted (`runtime.newSession`, `packages/ui-backend-pi/src/session-pool.ts`).
 So the duplicate check
-(`sessions.get(created.session.sessionId)`, `packages/ui-backend-pi/src/session-pool.ts`)
+([`sessions.get(created.session.sessionId)`](https://github.com/schlessera/brain-kit/blob/adf371ffab5da62abfd311d95a6583100b22b324/packages/ui-backend-pi/src/session-pool.ts#L104))
 fires only for injected `sessionFactory` doubles, which reuse identities.
 
 **ui-server.** The interactive turn path admits one in-flight `startTurn` per

@@ -1466,12 +1466,10 @@ test("Pi handoff preparation keeps its legacy provider append without granting c
       backend: { brainPath: brain, loadExtensions: false },
       brain: createBrainAccess(brain),
       lock: toolLockFromKeyed(createKeyedLock()),
-      allowedTools: new Set(),
-      confirmPatterns: [],
       loadExtensions: false,
       sandboxNote: receivedInit.sandboxNote,
     });
-  const { loader } = await resources.build(resources.buildToolkit(caps), { caps, autonomous });
+  const { loader } = await resources.build({ caps, autonomous });
   expect(loader.getAppendSystemPrompt(), "PI_REAL_RESOURCE_LOADER_KEEPS_HANDOFF_PROMPT").toContain(
     `${autonomous.systemPromptAppend}\n\n${receivedInit.sandboxNote}`,
   );

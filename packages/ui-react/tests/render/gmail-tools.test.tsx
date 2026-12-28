@@ -18,6 +18,7 @@ import {
   act,
   cleanup,
   fireEvent,
+  isInaccessible,
   render as mount,
   within,
   type RenderResult,
@@ -42,7 +43,8 @@ import {
   GENERIC_RENDERER,
   registerBuiltinRenderers,
 } from "../../src/components/chat/renderers/index.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { openTimelineRow, timelineHeader } from "./timeline-row.js";
+import { ToolMessage } from "../tool-message.js";
 import {
   createBodyLoader,
   type BodyDetail,
@@ -287,10 +289,9 @@ function transcript(
       <Transcript />
     </Provided>,
   );
-  const entry = () => view.container.querySelector<HTMLElement>(`[data-tool-call='${STORED}']`);
   // History mounts collapsed: the run's summary row opens it, then the call's own row.
   fireEvent.click(view.getByRole("button", { name: "1 step" }));
-  fireEvent.click(entry()!.querySelector("button")!);
+  openTimelineRow(view.container, STORED, /.+/);
   return { view, root };
 }
 
@@ -340,10 +341,13 @@ describe("binding", () => {
         isError: false,
       },
     ];
-    const { view } = render(<ToolCallTimeline live toolCalls={tools} onApproval={() => {}} />);
-    const row = view.container.querySelector("[data-tool-call='l1'] button")!;
-    expect(row.textContent).not.toContain("read · ");
-    fireEvent.click(row);
+    const { view } = render(<ToolMessage live toolCalls={tools} onApproval={() => {}} />);
+    const { row, header } = timelineHeader(view.container, "l1", /^brain_google_gmail_read/);
+    expect(header.textContent).not.toContain("read · ");
+    fireEvent.click(header);
+    // A no-op click would also leave the Gmail card absent.
+    const raw = within(row).getByText((text) => text.includes(`"message_id":"${RAFT}"`));
+    expect(isInaccessible(raw), "VISIBLE_GENERIC_OUTPUT").toBe(false);
     expect(
       html(view.container.querySelector("[data-gmail-message], [data-gmail-detail]")),
     ).toBeNull();
@@ -1003,9 +1007,15 @@ describe("the tool row: effect class and view", () => {
         isError: false,
       },
     ];
-    const { view } = render(<ToolCallTimeline live toolCalls={tools} onApproval={() => {}} />);
-    const rows = [...view.container.querySelectorAll("[data-tool-call]")].map(
-      (row) => row.querySelector("button")?.textContent,
+    const { view } = render(<ToolMessage live toolCalls={tools} onApproval={() => {}} />);
+    const rows = [...view.container.querySelectorAll<HTMLElement>("[data-tool-call]")].map(
+      (row) => {
+        const name =
+          row.dataset.toolCall === "s1"
+            ? /^Gmail search “from:calypso raft” read · content view$/
+            : /^Gmail thread · 3 messages read · structured view$/;
+        return timelineHeader(view.container, row.dataset.toolCall!, name).header.textContent;
+      },
     );
     expect(rows).toEqual([
       "Gmail search“from:calypso raft”read · content view",
