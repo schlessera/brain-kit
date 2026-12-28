@@ -1567,8 +1567,8 @@ classification:
   `BRAIN_LOCK_KEY` (`export function lockKeyForTool`,
   `packages/ui-backend-claude/src/tool-policy.ts`). The parent process is
   shared across sessions, so the lock is too.
-- Pi takes its lock inside the worker (`lock: init.sharedLock`,
-  `packages/ui-backend-pi/src/worker-entry.ts`). Under `governed`, pi's tool
+- Pi takes its lock inside the worker (`createWorkerToolBindings`,
+  `packages/ui-backend-pi/src/worker-tools.ts`). Under `governed`, pi's tool
   lock must instead be the server's keyed lock, acquired over the worker RPC.
   Otherwise two pi sessions can interleave `git add` and `git commit`.
 
@@ -1697,7 +1697,7 @@ With extensions loaded every result is observed as before.
 Whether a worker loaded any is read from the worker's own loader, not only
 from its configuration (#2874). The curated default
 (`export function discoversPiExtensions`,
-`packages/ui-backend-pi/src/extension-inspection.ts`) loads none. A
+`packages/ui-backend-pi/src/extension-policy.ts`) loads none. A
 worker with discovery on counts every extension, extension load error and
 extension runner path its session holds (`export function loadedPiExtensions`,
 `packages/ui-backend-pi/src/native-session-runtime.ts`) and sends

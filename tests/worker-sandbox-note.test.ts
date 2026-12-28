@@ -214,12 +214,10 @@ async function piSessionAppend(sandboxNote: string): Promise<string[]> {
     backend: { brainPath: brain, loadExtensions: false },
     brain: createBrainAccess(brain),
     lock: toolLockFromKeyed(createKeyedLock()),
-    allowedTools: new Set(),
-    confirmPatterns: [],
     loadExtensions: false,
     sandboxNote,
   });
-  const { loader } = await resources.build(resources.buildToolkit(caps), { caps });
+  const { loader } = await resources.build({ caps });
   return loader.getAppendSystemPrompt();
 }
 

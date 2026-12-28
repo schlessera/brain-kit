@@ -136,15 +136,7 @@ export type InboxMutation =
       reraiseCondition: string;
     }
   | { kind: "heartbeat"; name: string; tickAt: number; changeCursor: number }
-  | { kind: "reserve"; reservation: InboxReservation }
-  | {
-      kind: "settle";
-      reservationId: string;
-      status: "settled" | "released";
-      observedCostUsd: number | null;
-      chargedCostUsd: number;
-      chargedTurns: number;
-    };
+  | { kind: "reserve"; reservation: InboxReservation };
 
 interface ThreadRow {
   id: string;
@@ -914,36 +906,6 @@ export class InboxStore {
             r.reservedCostUsd,
             r.reservedTurns,
             now,
-          );
-        return;
-      }
-      case "settle": {
-        assertMoney(mutation.chargedCostUsd);
-        assertTime(mutation.chargedTurns);
-        if (mutation.observedCostUsd !== null) assertMoney(mutation.observedCostUsd);
-        const row = this.db
-          .query("SELECT status, billing_mode FROM inbox_budget_reservations WHERE id = ?")
-          .get(mutation.reservationId) as {
-          status: string;
-          billing_mode: string;
-        } | null;
-        if (!row || row.status !== "active")
-          throw new Error("Reservation already settled or missing");
-        if (row.billing_mode === "subscription" && mutation.chargedCostUsd !== 0)
-          throw new Error("Subscription settlement must cost zero");
-        if (mutation.observedCostUsd !== null && mutation.chargedCostUsd < mutation.observedCostUsd)
-          throw new Error("Settlement cannot erase observed spend");
-        this.db
-          .query(
-            "UPDATE inbox_budget_reservations SET status = ?, observed_cost_usd = ?, charged_cost_usd = ?, charged_turns = ?, settled_at = ? WHERE id = ?",
-          )
-          .run(
-            mutation.status,
-            mutation.observedCostUsd,
-            mutation.chargedCostUsd,
-            mutation.chargedTurns,
-            now,
-            mutation.reservationId,
           );
         return;
       }

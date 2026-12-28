@@ -215,14 +215,6 @@ export const ALLOWLIST: AllowlistEntry[] = [
   // Only tests (or evals) import these (`kind: "test-only"`). Entries are
   // grouped by owner, so each owning issue deletes one contiguous block.
 
-  // Photo capture (#6585): the composer loads it once a set can be taken.
-  {
-    file: "packages/ui-react/src/lib/photo-sheets.ts",
-    name: "finishPhotoSet",
-    kind: "test-only",
-    reason: "nothing on screen finishes a photo set before the capture flow of #6585",
-  },
-
   // Deliberate test seams and requalification inputs: no owner.
   {
     file: "packages/ui-react/src/lib/lazy-chunk.ts",
@@ -362,12 +354,6 @@ export const ALLOWLIST: AllowlistEntry[] = [
       "invoked dynamically by packages/ui-server/src/routes/web-search.ts via optional module property",
   },
   {
-    file: "packages/ui-backend-pi/src/permission-gate.ts",
-    name: "approvalReason",
-    kind: "test-only",
-    reason: "exercised directly by tools-permission.test.ts",
-  },
-  {
     file: "packages/ui-sdk/src/classification/catalogue.ts",
     name: "CANDIDATE_KINDS",
     kind: "test-only",
@@ -423,13 +409,6 @@ export const ALLOWLIST: AllowlistEntry[] = [
       "synchronous-slots markdown wrapper for unit tests; production ChatPage uses MarkdownContentView with lazy slots",
   },
   {
-    file: "packages/ui-react/src/components/chat/tool-call-timeline.tsx",
-    name: "ToolCallTimelineCell",
-    kind: "test-only",
-    reason:
-      "synchronous-slots tool timeline wrapper for unit tests; production ChatPage uses ToolCallTimelineCellView with lazy slots",
-  },
-  {
     file: "packages/ui-react/src/components/layout/desktop-palette.tsx",
     name: "DesktopPalette",
     kind: "test-only",
@@ -473,52 +452,6 @@ export const ALLOWLIST: AllowlistEntry[] = [
     kind: "test-only",
     owner: "#915",
     reason: "staged for the schedule runner; #915 wires it into production",
-  },
-
-  // #2524 removes the unrendered timeline.
-  {
-    file: "packages/ui-react/src/components/chat/tool-call-timeline.tsx",
-    name: "ToolCallTimeline",
-    kind: "test-only",
-    owner: "#2524",
-    reason: "production never renders it; #2524 removes or wires it",
-  },
-
-  // #2525 removes ui-react helpers only tests call.
-  {
-    file: "packages/ui-react/src/components/graph/graph-form.tsx",
-    name: "SwitchRow",
-    kind: "test-only",
-    owner: "#2525",
-    reason: "only tests call it; #2525 removes it",
-  },
-  {
-    file: "packages/ui-react/src/lib/answer-delivery/tabs.ts",
-    name: "createTabHub",
-    kind: "test-only",
-    owner: "#2525",
-    reason: "only tests call it; #2525 removes it",
-  },
-  {
-    file: "packages/ui-react/src/lib/graph-helpers.ts",
-    name: "nodeSize",
-    kind: "test-only",
-    owner: "#2525",
-    reason: "only tests call it; #2525 removes it",
-  },
-  {
-    file: "packages/ui-react/src/lib/trackers.ts",
-    name: "trackerWords",
-    kind: "test-only",
-    owner: "#2525",
-    reason: "only tests call it; #2525 removes it",
-  },
-  {
-    file: "packages/ui-react/src/stores/graph-store.ts",
-    name: "clearGraphSceneCache",
-    kind: "test-only",
-    owner: "#2525",
-    reason: "only tests call it; #2525 removes it",
   },
 
   // #4682 wires or removes safety-detail pruning.

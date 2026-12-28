@@ -37,7 +37,7 @@ import type {
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { GraphPage } from "../../src/components/graph/graph-page.js";
 import { useWebSocket } from "../../src/hooks/use-websocket.js";
-import { Segmented, SwitchRow } from "../../src/components/graph/graph-form.js";
+import { Segmented, ToggleRow } from "../../src/components/graph/graph-form.js";
 import { NodeCard } from "../../src/components/graph/node-card.js";
 
 installSmokeHarness(unregisterSmokeActivityGraphDom);
@@ -840,7 +840,7 @@ describe("GraphPage lifecycle", () => {
 /* ── S7 (graph): the options form and the node card render from props ───── */
 
 describe("graph views", () => {
-  test("a segmented choice is a kit FilterRow and a switch is a named kit Toggle", () => {
+  test("a segmented choice is a kit FilterRow and a toggle row is named by its title", () => {
     const onChange = mock((_v: string) => {});
     const seg = render(
       <Segmented
@@ -858,11 +858,17 @@ describe("graph views", () => {
     expect(onChange).toHaveBeenCalledWith("both");
     seg.unmount();
     const onToggle = mock((_v: boolean) => {});
-    const sw = render(<SwitchRow checked={false} onChange={onToggle} label="Orphans" />);
-    const control = sw.getByRole("switch", { name: "Orphans" });
-    expect(control.getAttribute("aria-checked")).toBe("false");
+    const sw = render(<ToggleRow checked={false} onChange={onToggle} label="Orphans" />);
+    const control = sw.getByRole("button", { name: "Orphans" });
+    // The row is the button. Its decorative knob shows the current value.
+    expect(control.querySelector('[style*="--bk-toggle-knob-off"]')).not.toBeNull();
     fireEvent.click(control);
-    expect(onToggle).toHaveBeenCalledWith(true);
+    expect(onToggle).toHaveBeenLastCalledWith(true);
+    sw.rerender(<ToggleRow checked onChange={onToggle} label="Orphans" />);
+    const checked = sw.getByRole("button", { name: "Orphans" });
+    expect(checked.querySelector('[style*="--bk-toggle-knob-on"]')).not.toBeNull();
+    fireEvent.click(checked);
+    expect(onToggle).toHaveBeenLastCalledWith(false);
     sw.unmount();
   });
 

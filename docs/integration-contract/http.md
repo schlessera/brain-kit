@@ -30,6 +30,11 @@ Capture validates content/type/title/tags before CLI dispatch; valid object defa
 
 ### Retained turn journal reads (additive, #1652)
 
+The details response carries the same optional
+[`summary.checkpointFailure`](wire.md#retained-turn-journal-additive-1652)
+as the final journal update and history replay (#3208). The existing
+`missing` entries and partial state still apply.
+
 The three authenticated session/turn journal GET routes are specified in
 [the HTTP inventory](../http-api.md#retained-turn-journal). They resolve retained
 observations owned by that exact session and turn; callers cannot name a CAS

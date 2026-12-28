@@ -22,7 +22,8 @@ import {
 } from "../../src/components/chat/chat-policy.js";
 import { inputHost } from "../../src/components/chat/chat-policy-groups.js";
 import { createSafetyClient } from "../../src/lib/safety-client.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { timelineHeaders } from "./timeline-headers.js";
+import { ToolMessage } from "../tool-message.js";
 import { turnToolIndexBuilds } from "../../src/components/chat/turn-tool-index.js";
 import { ASK_USER_CONTRACT, visibleToolName } from "@schlessera/brain-ui-sdk/client";
 import { SAFETY_READ_CAPABILITIES } from "@schlessera/brain-ui-sdk/protocol";
@@ -780,6 +781,7 @@ test("calls under a reused ID and an ID that looks like a repeat keep distinct c
         message: "BUBBLE_DRAWS_EVERY_CALL",
       })
       .toBe(3);
+    expect(timelineHeaders(host!)).toHaveLength(3);
     const timeline = document.createElement("div");
     document.body.append(timeline);
     const extra = createRoot(timeline);
@@ -787,14 +789,11 @@ test("calls under a reused ID and an ID that looks like a repeat keep distinct c
       flushSync(() =>
         extra.render(
           <BrainUiProvider root={ui!}>
-            <ToolCallTimeline live toolCalls={calls} onApproval={noop} />
+            <ToolMessage live toolCalls={calls} onApproval={noop} />
           </BrainUiProvider>,
         ),
       );
-      expect(
-        timeline.querySelectorAll("[data-tool-call]").length,
-        "TIMELINE_DRAWS_EVERY_CALL",
-      ).toBe(3);
+      expect(timelineHeaders(timeline).length, "TIMELINE_DRAWS_EVERY_CALL").toBe(3);
     } finally {
       flushSync(() => extra.unmount());
       timeline.remove();

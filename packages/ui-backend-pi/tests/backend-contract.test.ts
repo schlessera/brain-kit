@@ -1,14 +1,24 @@
+import { PI_PIPE_MAX_BYTES } from "../src/worker-protocol";
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
+import * as crypto from "node:crypto";
+import { spyOn } from "bun:test";
+import { prepareWorkerSandbox } from "@schlessera/brain-host-runtime/internal";
 import {
-  compileConfirmPatterns,
   createKeyedLock,
   type AgentBackend,
+  type PermissionRequest,
 } from "@schlessera/brain-ui-sdk/server";
-import { DEFAULT_CONFIRM_BASH_PATTERNS } from "@schlessera/brain-ui-sdk/server";
+import {
+  emptyUsage,
+  scriptedWorkers,
+  textDelta,
+  workerTools,
+  type WorkerScript,
+} from "./helpers/scripted-worker";
 import {
   API_FAILURE_DETAIL,
   runBackendContract,
@@ -19,11 +29,10 @@ import {
   type TurnScript,
 } from "@schlessera/brain-ui-sdk/testing";
 
-import { createPiBackend, type PiSessionLike } from "../src/backend";
-import { createBrainAccess } from "../src/brain-access";
+import { createPiBackend } from "../src/backend";
 import { backendModule } from "../src/module";
-import { createSessionResources } from "../src/session-resources";
-import { toolLockFromKeyed } from "../src/tools";
+
+const worker = scriptedWorkers();
 
 const temps: string[] = [];
 function tempBrain(): string {
@@ -35,102 +44,34 @@ afterEach(() => {
   while (temps.length) rmSync(temps.pop()!, { recursive: true, force: true });
 });
 
-function piFakeSession(script: TurnScript, opts?: { hang?: boolean }): PiSessionLike {
-  const listeners = new Set<(ev: never) => void>();
-  let aborted: (() => void) | null = null;
-  return {
-    sessionId: script.sessionId,
-    subscribe(listener) {
-      listeners.add(listener as (ev: never) => void);
-      return () => listeners.delete(listener as (ev: never) => void);
-    },
-    async prompt() {
-      if (opts?.hang) {
-        await new Promise<void>((resolve) => {
-          aborted = resolve;
-        });
-        return;
-      }
-      for (const text of script.textDeltas) {
-        const ev = {
-          type: "message_update",
-          assistantMessageEvent: { type: "text_delta", delta: text, contentIndex: 0 },
-        };
-        for (const l of listeners) (l as (e: unknown) => void)(ev);
-      }
-    },
-    async abort() {
-      aborted?.();
-    },
-    getSessionStats: () => ({ cost: 0.01 }),
-    dispose() {},
-  };
-}
+let identity: ReturnType<typeof spyOn> | undefined;
+afterEach(() => identity?.mockRestore());
 
-function piHarnessBackend(script: TurnScript, hang: boolean): AgentBackend {
-  return createPiBackend({
-    brainPath: tempBrain(),
+function scripted(script: WorkerScript, id?: string): AgentBackend {
+  const backend = createPiBackend({
+    ...worker(tempBrain(), script),
     profiles: [{ id: "sonnet", label: "Sonnet", vendor: "anthropic", model: "claude-sonnet-4-6" }],
-    sessionFactory: {
-      newSession: async () => piFakeSession(script, { hang }),
-      openSession: async () => piFakeSession(script, { hang }),
-    },
   });
+  // Pi mints the session id on the host. Pin the draw for the shared
+  // contract's exact identity assertions, before it crosses the pipe.
+  if (id?.length === 36)
+    identity = spyOn(crypto, "randomUUID").mockReturnValueOnce(
+      id as ReturnType<typeof crypto.randomUUID>,
+    );
+  return backend;
 }
 
-function piHangingBackend(): AgentBackend {
-  // Unique session per acquisition so two concurrent NEW turns get distinct ids.
-  return createPiBackend({
-    brainPath: tempBrain(),
-    profiles: [{ id: "sonnet", label: "Sonnet", vendor: "anthropic", model: "claude-sonnet-4-6" }],
-    sessionFactory: {
-      newSession: async () =>
-        piFakeSession({ sessionId: `hang-${++hangCounter}`, textDeltas: [] }, { hang: true }),
-      openSession: async (sessionId) =>
-        piFakeSession({ sessionId, textDeltas: [] }, { hang: true }),
+function piEventBackend(script: TurnScript, before?: (emit: (event: unknown) => void) => void) {
+  return scripted(
+    {
+      async prompt({ event }) {
+        before?.(event);
+        for (const text of script.textDeltas) event(textDelta(text));
+        return 0.01;
+      },
     },
-  });
-}
-
-let hangCounter = 0;
-
-function piFailingSession(script: TurnScript): PiSessionLike {
-  const base = piFakeSession(script);
-  return {
-    ...base,
-    async prompt() {
-      throw new Error("provider exploded");
-    },
-  };
-}
-
-/** Emit one pi AgentSession event to every listener. */
-type Emit = (event: unknown) => void;
-
-/**
- * A session whose prompt plays `before` through its listeners, then the
- * script. pi reports a provider failure as events, not a throw (#575).
- */
-function piEventSession(script: TurnScript, before: (emit: Emit) => void): PiSessionLike {
-  const base = piFakeSession(script);
-  const listeners = new Set<Emit>();
-  return {
-    ...base,
-    subscribe(listener) {
-      const unsubscribeBase = base.subscribe(listener);
-      listeners.add(listener as Emit);
-      return () => {
-        listeners.delete(listener as Emit);
-        unsubscribeBase();
-      };
-    },
-    async prompt(...args) {
-      before((event) => {
-        for (const listener of listeners) listener(event);
-      });
-      await base.prompt(...args);
-    },
-  };
+    script.sessionId,
+  );
 }
 
 const failedAnswer = (errorMessage: string) => ({
@@ -141,35 +82,28 @@ const failedAnswer = (errorMessage: string) => ({
     content: [],
     stopReason: "error",
     errorMessage,
-    usage: {},
+    usage: emptyUsage,
   },
 });
-
-function piEventBackend(script: TurnScript, before: (emit: Emit) => void): AgentBackend {
-  return createPiBackend({
-    brainPath: tempBrain(),
-    profiles: [{ id: "sonnet", label: "Sonnet", vendor: "anthropic", model: "claude-sonnet-4-6" }],
-    sessionFactory: {
-      newSession: async () => piEventSession(script, before),
-      openSession: async () => piEventSession(script, before),
-    },
-  });
-}
 
 const harness: BackendContractHarness = {
   name: "pi",
   permission: piPermissionProbe,
-  scripted: (script) => piHarnessBackend(script, false),
-  hanging: () => piHangingBackend(),
-  failing: (script) =>
-    createPiBackend({
-      brainPath: tempBrain(),
-      profiles: [
-        { id: "sonnet", label: "Sonnet", vendor: "anthropic", model: "claude-sonnet-4-6" },
-      ],
-      sessionFactory: {
-        newSession: async () => piFailingSession(script),
-        openSession: async () => piFailingSession(script),
+  scripted: piEventBackend,
+  hanging: () =>
+    scripted({
+      async prompt({ snapshot, signal }) {
+        snapshot();
+        if (!signal.aborted)
+          await new Promise<void>((resolve) =>
+            signal.addEventListener("abort", () => resolve(), { once: true }),
+          );
+      },
+    }),
+  failing: () =>
+    scripted({
+      prompt() {
+        throw new Error("provider exploded");
       },
     }),
   apiFailure: (script) =>
@@ -188,7 +122,13 @@ const harness: BackendContractHarness = {
       });
       emit({
         type: "message_end",
-        message: { role: "assistant", model: "m", content: [], stopReason: "stop", usage: {} },
+        message: {
+          role: "assistant",
+          model: "m",
+          content: [],
+          stopReason: "stop",
+          usage: emptyUsage,
+        },
       });
     }),
   retriedFailure: (script) =>
@@ -213,117 +153,97 @@ runBackendContract(harness, { describe, test, expect });
 function piPermissionProbe(scenario: PermissionScenario): PermissionProbe {
   const brainPath = tempBrain();
   const witness = join(brainPath, "tool-body-ran");
+  // The mutation exercises the governed native writer. Only the shortcut
+  // and the destructive-command cases execute Bash.
   const toolName = scenario === "mutation" ? "write_file" : "bash";
   const input =
     scenario === "mutation"
-      ? { path: "note.md", content: "fixture" }
-      : { command: scenario === "command" ? "rm -rf notes/old" : "echo contract" };
-  const allowedTools = scenario === "command" ? [toolName] : [];
-  let starts = 0;
-  let attempts = 0;
-  const backend = createPiBackend({
-    brainPath,
-    allowedTools,
-    loadExtensions: false,
-    profiles: [{ id: "contract", label: "Contract", vendor: "anthropic", model: "contract-model" }],
-    sessionFactory: {
-      newSession: async (_profile, toolkit) => {
-        starts++;
-        if (!toolkit) throw new Error("the adapter did not supply its real toolkit");
-        // sessionFactory bypasses upstream acquisition. Build the actual
-        // production resource loader around the adapter's toolkit, so deleting
-        // its gate registration (or failing to bind this turn) breaks the test.
-        const resources = createSessionResources({
-          backend: { brainPath, loadExtensions: false },
-          brain: createBrainAccess(brainPath),
-          lock: toolLockFromKeyed(createKeyedLock()),
-          allowedTools: new Set(allowedTools),
-          confirmPatterns: compileConfirmPatterns(DEFAULT_CONFIRM_BASH_PATTERNS, () => {}),
-          loadExtensions: false,
-        });
-        const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-        process.env.PI_CODING_AGENT_DIR = join(brainPath, "agent-config");
-        let loaded: Awaited<ReturnType<typeof resources.build>>;
-        try {
-          loaded = await resources.build(toolkit, {
-            caps: {
-              location: false,
-              activity: false,
-              mask: false,
-              askUser: false,
-              askUserList: false,
-              askUserRank: false,
-            },
-          });
-        } finally {
-          if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
-          else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
-        }
-        const base = piFakeSession({ sessionId: "permission-probe", textDeltas: [] });
-        const listeners = new Set<(event: unknown) => void>();
-        return {
-          ...base,
-          subscribe(listener) {
-            listeners.add(listener as (event: unknown) => void);
-            return () => {
-              listeners.delete(listener as (event: unknown) => void);
-            };
-          },
-          async prompt() {
-            attempts++;
-            let refusal: string | undefined;
-            for (const extension of loaded.loader.getExtensions().extensions) {
-              for (const handler of extension.handlers.get("tool_call") ?? []) {
-                const decision = (await handler(
-                  { type: "tool_call", toolName, toolCallId: "probe-tool", input },
-                  {} as never,
-                )) as { block?: boolean; reason?: string } | undefined;
-                if (decision?.block) refusal = decision.reason;
-              }
-            }
-            if (refusal === undefined) {
-              const tool = toolkit.tools.find((t) => t.name === toolName);
-              if (!tool) throw new Error(`missing real tool ${toolName}`);
-              await tool.execute("probe-tool", input as never, undefined, undefined, {} as never);
-              writeFileSync(witness, "tool body executed");
-            }
-            for (const listener of listeners)
-              listener({
-                type: "tool_execution_end",
-                toolCallId: "probe-tool",
-                toolName,
-                isError: refusal !== undefined,
-                result: { content: [{ type: "text", text: refusal ?? "tool body executed" }] },
-              });
-          },
+      ? { path: "tool-body-ran", content: "Ithaca" }
+      : {
+          command:
+            scenario === "command"
+              ? "rm -rf notes/old && touch tool-body-ran"
+              : "touch tool-body-ran",
         };
+  const workerSandbox = prepareWorkerSandbox(brainPath, { profile: "governed" });
+  const workerLock = createKeyedLock();
+  let starts = 0,
+    attempts = 0;
+  const backend = createPiBackend({
+    ...worker(brainPath, {
+      ready() {
+        starts++;
       },
-      openSession: async () => {
-        throw new Error("probe does not resume");
+      async prompt(turn) {
+        const { tools, admit } = workerTools(turn);
+        const tool = tools.find((t) => t.name === toolName)!;
+        const toolCallId = "probe-tool";
+        attempts++;
+        const refusal = await admit({ toolName, toolCallId, input });
+        const result = refusal?.block
+          ? { content: [{ type: "text", text: refusal.reason }] }
+          : await tool.execute(toolCallId, input, turn.signal, undefined, {} as never);
+        turn.event({
+          type: "tool_execution_end",
+          toolCallId,
+          toolName,
+          isError: Boolean(refusal?.block),
+          result,
+        });
       },
-    },
+    }),
+    allowedTools: scenario === "command" ? [toolName] : [],
+    loadExtensions: false,
+    profiles: [
+      { id: "contract", label: "Contract", vendor: "anthropic", model: "claude-sonnet-4-6" },
+    ],
   });
   return {
-    backend,
+    backend: {
+      ...backend,
+      startTurn: (request) => backend.startTurn({ ...request, workerSandbox, workerLock }),
+    },
     toolName,
     toolUseId: "probe-tool",
     starts: () => starts,
     attempts: () => attempts,
-    effects: () => (existsSync(witness) ? 1 : 0),
+    effects() {
+      if (!existsSync(witness)) return 0;
+      if (scenario === "mutation") expect(readFileSync(witness, "utf8")).toBe("Ithaca");
+      return 1;
+    },
   };
 }
 
-test("pi executes approved restricted turns instead of rejecting them", async () => {
-  const probe = piPermissionProbe("mutation");
-  await probe.backend.startTurn({
-    prompt: "write",
-    signal: new AbortController().signal,
-    enforceAllowedTools: true,
-    bridge: { emit: () => {}, requestPermission: async () => ({ behavior: "allow" }) },
+for (const behavior of ["deny", "allow"] as const) {
+  test(`governed off-list write_file observes the host's ${behavior} decision`, async () => {
+    const probe = piPermissionProbe("mutation");
+    const requests: PermissionRequest[] = [];
+    await probe.backend.startTurn({
+      prompt: "write",
+      signal: new AbortController().signal,
+      enforceAllowedTools: true,
+      bridge: {
+        emit() {},
+        async requestPermission(request) {
+          requests.push(request);
+          return behavior === "allow" ? { behavior } : { behavior, message: "Contract denial" };
+        },
+      },
+    });
+    expect(probe.starts()).toBe(1);
+    expect(probe.attempts()).toBe(1);
+    expect(probe.effects()).toBe(behavior === "allow" ? 1 : 0);
+    expect(requests, "GOVERNED_NATIVE_WRITE_CARD").toMatchObject([
+      {
+        toolName: "write_file",
+        toolUseId: "probe-tool",
+        input: { path: "tool-body-ran", content: "Ithaca" },
+        outsideEnforcedAllowlist: true,
+      },
+    ]);
   });
-  expect(probe.starts()).toBe(1);
-  expect(probe.effects()).toBe(1);
-});
+}
 
 runBackendModuleContract(
   {
@@ -371,3 +291,9 @@ for (const scenario of ["mutation", "shortcut", "command"] as const) {
     expect(cards).toBe(0);
   });
 }
+
+test("the contract adapter reports the production autonomous and state-room capabilities", () => {
+  const backend = harness.scripted({ sessionId: "capabilities", textDeltas: [] });
+  expect(backend.capabilities).toMatchObject({ autonomous: true, restrictedAutonomous: true });
+  expect(backend.stateRoomAllowanceBytes).toBe(PI_PIPE_MAX_BYTES);
+});

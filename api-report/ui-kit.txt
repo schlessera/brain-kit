@@ -743,7 +743,9 @@ export "./brand" (./src/brand.ts)
   type BrandMaster
   type BrandRaster
   HTML_ICON_LINKS
+  HTML_THEME_COLOR_META
   type HtmlIconLink
+  THEME_COLORS
   WEB_APP_COLORS
   WEB_APP_MANIFEST_ICONS
   type WebAppManifestIcon
@@ -764,6 +766,7 @@ export "./internal" (./src/internal.ts)
   TranscriptReadingScope
   TranscriptSymbols
   canvas
+  failureNotice
   googleNoteCardName
   googleNoteSettledName
   googleReadCardName
@@ -771,6 +774,7 @@ export "./internal" (./src/internal.ts)
   googleTrainingCardName
   googleTrainingSettledName
   guardApprovalActivation
+  lostNote
   mapViewBounds
   networkAllowKeyChoice
   printThemeCss
@@ -1117,7 +1121,7 @@ signatures (every public export and the types it is made of)
   BRAND_MASTERS (packages/ui-kit/src/brand.ts)
     const BRAND_MASTERS: readonly ["mark-on-dark.svg", "mark-on-paper.svg", "mark-small-on-dark.svg", "mark-small-on-paper.svg", "mark-mono-dark.svg", "mark-mono-paper.svg", "mark-reversed.svg", "lockup-on-dark.svg", "lockup-on-paper.svg", "favicon.svg", "icon-512.svg", "apple-touch-icon.svg", "maskable-512.svg"];
   BRAND_RASTERS (packages/ui-kit/src/brand.ts)
-    const BRAND_RASTERS: readonly ["favicon.ico", "apple-touch-icon.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "social-card.png", "social-card@2x.png"];
+    const BRAND_RASTERS: readonly ["favicon.ico", "apple-touch-icon.png", "badge-96.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "social-card.png", "social-card@2x.png"];
   BarList (packages/ui-kit/src/evidence/BarList.tsx)
     export function BarList(p: BarListProps): import("react").JSX.Element;
   BarListProps (packages/ui-kit/src/evidence/BarList.tsx)
@@ -3005,6 +3009,11 @@ signatures (every public export and the types it is made of)
     const HATCH_GLYPH: "▨";
   HTML_ICON_LINKS (packages/ui-kit/src/brand.ts)
     const HTML_ICON_LINKS: readonly HtmlIconLink[];
+  HTML_THEME_COLOR_META (packages/ui-kit/src/brand.ts)
+    const HTML_THEME_COLOR_META: {
+        readonly content: "#0c0e12";
+        readonly name: "theme-color";
+    };
   HandoffAttachmentItem (packages/ui-kit/src/conversation/HandoffAttachmentList.tsx)
     export interface HandoffAttachmentItem {
         id: string;
@@ -4142,7 +4151,7 @@ signatures (every public export and the types it is made of)
         roomFor?: number;
         torch?: boolean;
         onTorch?: (on: boolean) => void;
-        onShutter: () => void;
+        onShutter: () => boolean;
         onFinish: () => void;
         onClose: (reason: OverlayCloseReason) => void;
         onReview: () => void;
@@ -4172,7 +4181,7 @@ signatures (every public export and the types it is made of)
         onOpen: () => void;
         onRemove: () => void;
         onRetry: () => void;
-        onTakeMore: () => void;
+        onTakeMore?: () => void;
     }
   PhotoSetItemStatus (packages/ui-kit/src/photos/PhotoSetItem.tsx)
     export type PhotoSetItemStatus = {
@@ -4186,7 +4195,7 @@ signatures (every public export and the types it is made of)
         mode: "review";
         photos: readonly ReviewPhoto[];
         from: "camera" | "message";
-        onCamera: () => void;
+        onCamera?: () => void;
         onDelete: (number: number) => void;
         onRetry: (number: number) => void;
     }
@@ -5129,6 +5138,11 @@ signatures (every public export and the types it is made of)
         children?: ReactNode;
         onClick?: () => void;
     }
+  THEME_COLORS (packages/ui-kit/src/brand.ts)
+    const THEME_COLORS: {
+        readonly dark: "#0c0e12";
+        readonly light: string;
+    };
   TabBar (packages/ui-kit/src/chrome/TabBar.tsx)
     export function TabBar(p: TabBarProps): import("react").JSX.Element;
   TabBarProps (packages/ui-kit/src/chrome/TabBar.tsx)

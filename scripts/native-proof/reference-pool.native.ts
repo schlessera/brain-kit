@@ -37,6 +37,7 @@ import type {
 import { createFixtureWorktrees } from "./reference-worktree-allocation.js";
 import { NativeRecoveryIndex } from "../../packages/host-runtime/src/server/native-recovery-index.js";
 import type { Database } from "bun:sqlite";
+import { finalWorktreeObservation } from "./reference-worktree-observation.js";
 import { settledWorktreeRelease } from "./reference-worktree-release.js";
 
 const MIB = 1024 ** 2,
@@ -1733,7 +1734,23 @@ if (RUN_EXTENDED) {
       production.stdout.toString(),
       "REFERENCE_WORKTREE_PRODUCTION_LAUNCH_SEES_ONLY_ITS_GRANT",
     ).toBe(`${edited.id}\nArgos waits.\n0\n0\n0\n`);
-    await journal.finish("turn-18-edit");
+    const finish = async (turnId: string, worktreeId: string) => {
+      expect(journal.worktrees(turnId), "REFERENCE_WORKTREE_FINAL_ROOT").toEqual([worktreeId]);
+      await journal.finish(turnId);
+      const row = db
+        .query("SELECT ended_at FROM turn_journal_turns WHERE turn_id=?")
+        .get(turnId) as { ended_at: number | null } | null;
+      note(
+        "worktree-final-observation",
+        finalWorktreeObservation(
+          turnId,
+          worktreeId,
+          row?.ended_at ?? null,
+          journal.details("ithaca", turnId),
+        ),
+      );
+    };
+    await finish("turn-18-edit", edited.id);
     await worktrees.closeGeneration(first.id);
     const records = async () => {
       const all: NativePoolRecord[] = [];
@@ -1800,7 +1817,16 @@ if (RUN_EXTENDED) {
       ).trim(),
       "REFERENCE_WORKTREE_NATIVE_READS",
     ).toBe("1200");
-    await journal.finish("turn-18-read");
+    // Prove the read against its own successful observation. A refused
+    // closing checkpoint cannot establish that the read changed nothing.
+    facts.delete("turn-18-read");
+    await journal.observe();
+    expect(journal.worktrees("turn-18-read"), "REFERENCE_WORKTREE_READ_COVERED").toEqual([read.id]);
+    expect(facts.get("turn-18-read"), "REFERENCE_WORKTREE_READ_OBSERVED").toMatchObject({
+      changedPaths: 0,
+      partial: false,
+    });
+    await finish("turn-18-read", read.id);
     expect(rows("turn-18-read"), "REFERENCE_WORKTREE_NATIVE_READS_NOT_JOURNALED").toEqual([]);
     await worktrees.closeGeneration(second.id);
     const readBefore = await beforeRelease(read.id);
@@ -1855,7 +1881,7 @@ if (RUN_EXTENDED) {
       ).trim(),
       "REFERENCE_WORKTREE_NATIVE_SWAPPED",
     ).toBe("SWAPPED");
-    await journal.finish("turn-18-swap");
+    await finish("turn-18-swap", swapped.id);
     await worktrees.closeGeneration(third.id);
     const swappedBefore = await beforeRelease(swapped.id);
     const swapFacts = (
@@ -2050,7 +2076,7 @@ if (RUN_EXTENDED) {
     expect(renewed, "REFERENCE_TOOLS_NATIVE_RENEW").toMatchObject({ ok: true, action: "renew" });
     tools.end("turn-18-tools");
     await worktrees.retireGeneration(toolTurn.id);
-    await journal.finish("turn-18-tools");
+    await finish("turn-18-tools", asked.worktree.id);
     await worktrees.closeGeneration(toolTurn.id);
     expect(
       (await worktrees.release({ worktreeId: asked.worktree.id, principalId: penelope.id }))

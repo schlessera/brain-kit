@@ -37,7 +37,7 @@ import {
 import { createUiDb } from "../db/client.js";
 import { createInboxStore } from "./store.js";
 import { failInboxWork, inboxIdentity } from "./actions.js";
-import { settleInboxBudgetRun } from "./budget.js";
+import { releaseInboxBudgetWithoutRun, settleInboxBudgetRun } from "./budget.js";
 import { assertInboxRecoveryReady } from "./recovery-gate.js";
 import {
   at as within,
@@ -965,10 +965,7 @@ export async function restoreInboxSnapshot(
           .all() as { run_id: string | null; id: string }[];
         for (const row of rows) {
           if (row.run_id) settleInboxBudgetRun(db, row.run_id, "released", at);
-          else
-            db.query(
-              "UPDATE inbox_budget_reservations SET status = 'released', charged_cost_usd = reserved_cost_usd, charged_turns = reserved_turns, settled_at = ? WHERE id = ?",
-            ).run(at, row.id);
+          else releaseInboxBudgetWithoutRun(db, row.id, at);
         }
         const store = createInboxStore(db, { now: () => at });
         const claims = db

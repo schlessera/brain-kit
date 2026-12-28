@@ -46,15 +46,13 @@ async function sessionAppend(
     backend: { brainPath: brain, loadExtensions: false },
     brain: createBrainAccess(brain),
     lock: toolLockFromKeyed(createKeyedLock()),
-    allowedTools: new Set(),
-    confirmPatterns: [],
     loadExtensions: false,
     ...(fixedAppend !== undefined ? { fixedAppend } : {}),
     observeAppend: (append) => {
       observed = append;
     },
   });
-  const { loader } = await resources.build(resources.buildToolkit(caps), { caps });
+  const { loader } = await resources.build({ caps });
   return { loaded: loader.getAppendSystemPrompt(), observed };
 }
 

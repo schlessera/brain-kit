@@ -1,3 +1,4 @@
+import { NativeBrainManagerError } from "@schlessera/brain-host-runtime/internal";
 import {
   createTestUiDb as createUiDb,
   openTestSqliteWriter as openSqliteWriter,
@@ -364,6 +365,7 @@ for (const phase of ["before", "after"] as const)
   });
 
 import { cpSync } from "node:fs";
+import { referenceWorktreeJournalPath } from "../src/brain/reference-worktree-journal.js";
 import { referencePoolDouble } from "./helpers/reference-pool-double.js";
 test("managed checkout receipts capture at release and turn end without per-result Git or file rows", async () => {
   const f = fixture(),
@@ -687,7 +689,7 @@ test("receipt endpoint objects use the checkout's Git object format", () => {
 
 import { createTurnScope } from "../src/brain/turn-scope.js";
 import { resolveGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
-for (const boundary of ["release", "finish"] as const)
+for (const boundary of ["release", "finish", "mixed", "lost", "storage"] as const)
   test(`checkout ${boundary} failure preserves the shared hold and other turns' workers`, async () => {
     const f = fixture(),
       brain = join(f.root, "brain"),
@@ -705,20 +707,24 @@ for (const boundary of ["release", "finish"] as const)
     const unsupported = async () => {
       throw Error("No private reader in this fixture");
     };
-    const journal = createTurnJournal(db, {
-      nativeManager: native.manager,
-      brainPath: brain,
-      dbPath,
-      objectsRoot: join(f.root, "objects"),
-      codeChanges: { maintenance },
-      referencePool: {
-        ...pool,
-        poolCheckpoint: (...args) => pool.poolCheckpoint(...args),
-        poolReadCheckpoint: unsupported,
-        poolStatCheckpoint: unsupported,
-        poolListCheckpoint: unsupported,
-      },
-    });
+    let now = Date.now();
+    const open = () =>
+      createTurnJournal(db, {
+        now: () => now,
+        nativeManager: native.manager,
+        brainPath: brain,
+        dbPath,
+        objectsRoot: join(f.root, "objects"),
+        codeChanges: { maintenance },
+        referencePool: {
+          ...pool,
+          poolCheckpoint: (...args) => pool.poolCheckpoint(...args),
+          poolReadCheckpoint: unsupported,
+          poolStatCheckpoint: unsupported,
+          poolListCheckpoint: unsupported,
+        },
+      });
+    let journal = open();
     const metadata = {
       sessionId: "ithaca",
       actor: "interactive" as const,
@@ -742,7 +748,24 @@ for (const boundary of ["release", "finish"] as const)
     const workerEvents: string[] = [],
       exited = Promise.withResolvers<number>();
     try {
-      await journal.begin("sail", metadata, () => {});
+      const restricted = boundary === "mixed" || boundary === "lost";
+      if (restricted) {
+        const refused = join(brain, "workspaces", "zeus");
+        cpSync(f.checkout, refused, { recursive: true });
+        writeFileSync(join(refused, ".gitattributes"), "*.md filter=lfs\n");
+      }
+      await journal.begin("sail", restricted ? codeMetadata : metadata, () => {});
+      if (restricted)
+        expect(journal.restrictedCheckouts("sail"), "DURABLE_CHECKOUT_RESTRICTION").toEqual([
+          "workspaces/zeus",
+        ]);
+      if (boundary === "lost")
+        await journal.writeOperation([
+          {
+            sql: "DELETE FROM turn_journal_code_failures WHERE turn_id=? AND checkout=?",
+            params: ["sail", "workspaces/zeus"],
+          },
+        ]);
       await journal.begin("other", metadata, () => {});
       await journal.attachWorktree("sail", tree.id);
       for (const id of ["sail", "other"])
@@ -772,10 +795,14 @@ for (const boundary of ["release", "finish"] as const)
       writeFileSync(join(tree.path!, "chart.md"), "Scheria\n");
       writeFileSync(join(brain, "note.md"), "Return to Ithaca\n");
       pool.poolCheckpoint = async () => {
-        throw Error("Checkout checkpoint refused");
+        throw new NativeBrainManagerError("unavailable", "Checkout checkpoint refused", "changing");
       };
+      if (boundary === "storage")
+        db.exec(
+          "CREATE TRIGGER journal.refuse_checkout_failure BEFORE INSERT ON turn_journal_code_failures BEGIN SELECT RAISE(ABORT,'SQLITE_FULL'); END",
+        );
       const error = await (
-        boundary === "finish" ? journal.finish("sail") : journal.releaseWorktree("sail", tree.id)
+        boundary !== "release" ? journal.finish("sail") : journal.releaseWorktree("sail", tree.id)
       ).then(
         () => undefined,
         (error) => error,
@@ -793,6 +820,31 @@ for (const boundary of ["release", "finish"] as const)
         "CHECKOUT_FAILURE_IMMEDIATELY_MARKS_RECEIPT_PARTIAL",
       ).toBe("partial");
       if (boundary === "release") await journal.finish("sail");
+      if (boundary === "storage") {
+        db.exec("DROP TRIGGER journal.refuse_checkout_failure");
+        expect(
+          db.query("SELECT 1 FROM turn_journal_code_failures WHERE turn_id='sail'").get(),
+        ).toBeNull();
+        expect(
+          journal.summary("sail").checkpointFailure,
+          "CHECKPOINT_REFUSED_CAUSE_WRITE",
+        ).toBeUndefined();
+        await journal.finish("other");
+        await journal.close();
+        journal = open();
+        await journal.ready;
+        expect(journal.summary("sail").state).toBe("partial");
+        expect(journal.summary("sail").checkpointFailure).toBeUndefined();
+        expect(journal.summaries(["sail"]).get("sail")?.checkpointFailure).toBeUndefined();
+        expect(journal.details("ithaca", "sail")?.summary.checkpointFailure).toBeUndefined();
+        return;
+      }
+      expect(
+        journal.summary("sail").checkpointFailure,
+        boundary === "lost"
+          ? "CHECKPOINT_RESTRICTION_LOST_BEFORE_FINISH"
+          : "CHECKOUT_FINAL_REFUSAL_ATTRIBUTION",
+      ).toMatchObject({ worktreeId: tree.id, multipleFailures: boundary !== "finish" });
       const details = journal.details("ithaca", "sail")!;
       expect(
         details.changes.map((item) => item.path),
@@ -808,6 +860,161 @@ for (const boundary of ["release", "finish"] as const)
       expect(journal.summary("other").state, "CODE_FAILURE_DOES_NOT_STOP_OTHER_TURN").toBe(
         "complete",
       );
+      const verify = (multipleFailures: boolean, label: string) => {
+        const expected = { ...details.summary.checkpointFailure!, multipleFailures };
+        expect(journal.summary("sail").checkpointFailure, label).toEqual(expected);
+        const history = journal.summaries(["sail", "other"]);
+        expect(history.get("sail")?.checkpointFailure, label).toEqual(expected);
+        expect(history.get("other")?.checkpointFailure).toBeUndefined();
+        expect(journal.details("ithaca", "sail")?.summary.checkpointFailure, label).toEqual(
+          expected,
+        );
+      };
+      const restart = async () => {
+        await journal.close();
+        journal = open();
+        await journal.ready;
+      };
+      if (boundary === "mixed") {
+        const path = "workspaces/zeus";
+        expect(details.missing.map(({ path }) => path)).toContain(path);
+        const { cause } = db
+          .query("SELECT cause FROM turn_journal_code_failures WHERE turn_id=? AND checkout=?")
+          .get("sail", path) as { cause: string };
+        await journal.writeOperation([
+          {
+            sql: "DELETE FROM turn_journal_code_failures WHERE turn_id=? AND checkout=?",
+            params: ["sail", path],
+          },
+        ]);
+        expect(journal.restrictedCheckouts("sail")).not.toContain(path);
+        verify(true, "CHECKPOINT_RESTRICTION_LOST");
+        const { summary } = db
+          .query("SELECT summary FROM turn_journal_turns WHERE turn_id=?")
+          .get("sail") as { summary: string };
+        expect(JSON.parse(summary).multipleFailures, "CHECKPOINT_RESTRICTION_RETAINED").toBe(true);
+        await restart();
+        verify(true, "CHECKPOINT_RESTRICTION_LOST_AFTER_RESTART");
+        await journal.writeOperation([
+          {
+            sql: "INSERT INTO turn_journal_code_failures VALUES (?,?,?)",
+            params: ["sail", path, cause],
+          },
+        ]);
+      }
+      await restart();
+      verify(boundary !== "finish", "DURABLE_CHECKOUT_RESTART");
+      const original = db
+        .query(
+          "SELECT checkout,cause FROM turn_journal_code_failures WHERE turn_id=? AND checkout=?",
+        )
+        .get("sail", referenceWorktreeJournalPath(tree.id, "")) as {
+        checkout: string;
+        cause: string;
+      };
+      const replace = async (cause: string) => {
+        await journal.writeOperation([
+          {
+            sql: "INSERT OR REPLACE INTO turn_journal_code_failures VALUES (?,?,?)",
+            params: ["sail", original.checkout, cause],
+          },
+        ]);
+      };
+      if (boundary === "release") {
+        const { summary } = db
+          .query("SELECT summary FROM turn_journal_turns WHERE turn_id='sail'")
+          .get() as { summary: string };
+        const setMarker = (value: string) =>
+          journal.writeOperation([
+            {
+              sql: "UPDATE turn_journal_turns SET summary=? WHERE turn_id=?",
+              params: [value, "sail"],
+            },
+          ]);
+        for (const checkoutFailureHash of [null, "truncated"]) {
+          await setMarker(JSON.stringify({ ...JSON.parse(summary), checkoutFailureHash }));
+          expect(
+            journal.summary("sail").checkpointFailure,
+            "CHECKPOINT_DAMAGED_BINDING",
+          ).toBeUndefined();
+        }
+        await setMarker(summary);
+        verify(true, "CHECKPOINT_RESTORED_BINDING");
+      }
+      if (boundary === "finish") {
+        // Even a marker that originally had no second failure must account
+        // for independent evidence added later, as during recovery.
+        await journal.writeOperation([
+          {
+            sql: "INSERT INTO turn_journal_code_failures VALUES (?,?,?)",
+            params: ["sail", "workspaces/zeus", original.cause],
+          },
+        ]);
+        verify(true, "CHECKPOINT_REPLAY_ADDITIONAL_CHECKOUT");
+        await journal.writeOperation([
+          {
+            sql: "DELETE FROM turn_journal_code_failures WHERE turn_id=? AND checkout=?",
+            params: ["sail", "workspaces/zeus"],
+          },
+        ]);
+        // Same checkout, call site and prose, but a different failure.
+        await replace(
+          JSON.stringify({ ...JSON.parse(original.cause), errorClass: "StorageError" }),
+        );
+        verify(true, "CHECKPOINT_OTHER_CAUSE_AT_SAME_ROOT");
+        await replace("{malformed");
+        verify(true, "CHECKPOINT_UNKNOWN_CAUSE_AT_SAME_ROOT");
+      }
+      // A prior release failure already set multipleFailures. In the mixed
+      // fixture the unrelated checkout remains, but cannot prove this refusal.
+      await journal.writeOperation([
+        {
+          sql: "DELETE FROM turn_journal_code_failures WHERE turn_id=? AND checkout=?",
+          params: ["sail", original.checkout],
+        },
+      ]);
+      const verifyLost = () => {
+        const label = `CHECKPOINT_DUPLICATE_LOST_${boundary}`;
+        const summary = journal.summary("sail");
+        expect(summary.state).toBe("partial");
+        expect(summary.checkpointFailure, label).toBeUndefined();
+        expect(
+          journal.summaries(["sail", "other"]).get("sail")?.checkpointFailure,
+          label,
+        ).toBeUndefined();
+        const after = journal.details("ithaca", "sail")!;
+        expect(after.summary.checkpointFailure, label).toBeUndefined();
+        expect(after.missing.some(({ path }) => path === original.checkout)).toBe(false);
+        if (boundary === "mixed")
+          expect(after.missing.map(({ path }) => path)).toContain("workspaces/zeus");
+      };
+      verifyLost();
+      await restart();
+      verifyLost();
+      await replace(original.cause);
+      verify(boundary !== "finish", "CHECKPOINT_ORIGINAL_IS_NOT_A_SECOND_FAILURE");
+      if (boundary === "finish") {
+        await journal.writeOperation([
+          {
+            sql: "UPDATE turn_journal_code_receipts SET receipt=? WHERE turn_id=?",
+            params: ["{malformed", "sail"],
+          },
+        ]);
+        await restart();
+        expect(journal.details("ithaca", "sail")!.missing).toContainEqual(
+          expect.objectContaining({
+            reason: expect.stringContaining("Retained checkout receipt is unusable"),
+          }),
+        );
+        verify(true, "CHECKPOINT_QUARANTINE_IS_INDEPENDENT");
+        await restart();
+        verify(true, "CHECKPOINT_QUARANTINE_SURVIVES_REOPEN");
+      }
+      now += 31 * 86400_000;
+      await journal.maintain();
+      expect(journal.summary("sail").checkpointFailure).toBeUndefined();
+      expect(journal.summaries(["sail"]).get("sail")?.checkpointFailure).toBeUndefined();
+      expect(journal.details("ithaca", "sail")?.summary.checkpointFailure).toBeUndefined();
     } finally {
       exited.resolve(0);
       await scope.finish("sail");
@@ -2008,7 +2215,10 @@ for (const stage of ["startup", "history", "capacity", "admission"] as const)
               return String(error);
             }
           })();
-          expect(history, "QUARANTINED_RECEIPT_SUMMARY_AND_DETAILS_STAY_READABLE").toMatchObject({
+          expect(
+            structuredClone(history),
+            "QUARANTINED_RECEIPT_SUMMARY_AND_DETAILS_STAY_READABLE",
+          ).toMatchObject({
             summary: { state: "partial" },
             details: {
               summary: { state: "partial" },

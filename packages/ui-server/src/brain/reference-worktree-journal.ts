@@ -5,7 +5,10 @@
  * worker-UID reader. Its changes feed the existing journal and scope owner;
  * the brain's checkpoints never cover a worktree.
  */
-import type { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
+import {
+  NativeBrainManagerError,
+  type createNativeBrainManagerClient,
+} from "@schlessera/brain-host-runtime/internal";
 import type { NativeJournalManager } from "./native-journal-observer.js";
 
 type Client = ReturnType<typeof createNativeBrainManagerClient>;
@@ -35,6 +38,16 @@ export interface ReferenceWorktreeCheckpointLedger {
   forget(id: string): void;
 }
 
+/** Bind the cause at the checkpoint call, never at delta, ledger or cleanup failures. */
+export class ChangingWorktreeCheckpoint extends NativeBrainManagerError {
+  constructor(
+    readonly worktreeId: string,
+    message: string,
+  ) {
+    super("unavailable", message, "changing");
+  }
+}
+
 export function referenceWorktreeJournalManager(
   pool: ReferenceWorktreeJournalPool,
   worktreeId: string,
@@ -51,7 +64,17 @@ export function referenceWorktreeJournalManager(
         unsent.add(id);
         throw error;
       }
-      const checkpoint = await pool.poolCheckpoint(id, worktreeId, signal);
+      const checkpoint = await pool
+        .poolCheckpoint(id, worktreeId, signal)
+        .catch((error: unknown) => {
+          if (
+            error instanceof NativeBrainManagerError &&
+            error.code === "unavailable" &&
+            error.checkpointRefusal === "changing"
+          )
+            throw new ChangingWorktreeCheckpoint(worktreeId, error.message);
+          throw error;
+        });
       if (checkpoint.from !== worktreeId || !checkpoint.path || !checkpoint.root)
         throw new Error("Worktree checkpoint reply does not name its worktree.");
       return {

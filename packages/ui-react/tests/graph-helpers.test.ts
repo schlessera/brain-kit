@@ -13,7 +13,6 @@ import {
   matchScene,
   mergeSubgraphs,
   mixColors,
-  nodeSize,
   radialLayout,
   topLevelDir,
 } from "../src/lib/graph-helpers.js";
@@ -99,20 +98,6 @@ describe("radialLayout", () => {
     expect([...b.keys()].sort()).toEqual([5, 9]);
     expect(a.get(5)).toEqual(b.get(5));
     expect(a.get(9)).toEqual(b.get(9));
-  });
-});
-
-describe("nodeSize", () => {
-  test("grows with degree but stays within bounds", () => {
-    const small = nodeSize(node(1));
-    const large = nodeSize(node(2, { inDegree: 45, outDegree: 10 }));
-    expect(small).toBeGreaterThanOrEqual(3);
-    expect(large).toBeGreaterThan(small);
-    expect(large).toBeLessThanOrEqual(14);
-  });
-
-  test("the virtual root is always maximal", () => {
-    expect(nodeSize(node(0, { virtual: true }))).toBe(14);
   });
 });
 

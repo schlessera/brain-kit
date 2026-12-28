@@ -1,3 +1,4 @@
+import { visibleTimeout } from "./visible-timeout.js";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import type { BrainUiRoot } from "../root.js";
 import { useBrainUiRoot, useRootStore } from "../root-context.js";
@@ -53,7 +54,7 @@ interface Known {
   /** Failed reads in a row for this sign-in: the backoff's step. */
   failures: number;
   /** The backoff's next read. */
-  retry: ReturnType<typeof setTimeout> | null;
+  retry: (() => void) | null;
   /** Mounted consumers that want the answer. */
   wanting: number;
   listeners: Set<() => void>;
@@ -66,7 +67,7 @@ const socketNow = (root: BrainUiRoot) => root.stores.connection.getState().socke
 
 /** Cancels the read in flight and the backoff's next read. */
 function halt(record: Known): void {
-  if (record.retry !== null) clearTimeout(record.retry);
+  if (record.retry !== null) record.retry();
   record.retry = null;
   if (record.read) {
     clearTimeout(record.read.deadline);
@@ -150,7 +151,7 @@ function over(root: BrainUiRoot, read: Read, owner: boolean | null): void {
     read.controller.abort();
     record.failures++;
     if (record.wanting > 0 && signedIn(root))
-      record.retry = setTimeout(
+      record.retry = visibleTimeout(
         () => {
           record.retry = null;
           drive(root);
@@ -209,7 +210,7 @@ export function useGoogleOwner(wanted: boolean, trigger?: unknown): boolean | nu
     const record = knownFor(root);
     // Asked now: the backoff's wait gives way to a read, unless one is in flight.
     if (!record.read && record.retry !== null) {
-      clearTimeout(record.retry);
+      record.retry();
       record.retry = null;
     }
     drive(root);

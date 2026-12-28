@@ -4,7 +4,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { createBrainUiRoot } from "../../../src/root.js";
 import { BrainUiProvider } from "../../../src/root-context.js";
 import { useShareIntake } from "../../../src/hooks/use-share-intake.js";
-import { getShareStore } from "../../../../ui-sdk/src/client/share-store.js";
+import { getShareStore } from "@schlessera/brain-ui-sdk/share-target";
 import { handleShareTargetRequest } from "../../../../ui-sdk/src/client/share-target-handler.js";
 import { PasskeyTab } from "../../../src/components/settings/passkey-tab.js";
 import { SHARE_STASH_TTL_MS } from "@schlessera/brain-ui-sdk/protocol";
@@ -41,23 +41,50 @@ window.addEventListener("pagehide", () => {
   if (onlineDescriptor) Object.defineProperty(navigator, "onLine", onlineDescriptor);
   else delete (navigator as { onLine?: boolean }).onLine;
 });
-// Review admission takes the native lock `brain-ui:share-review:<id>` with
-// `ifAvailable` (`holdShareReview`, src/lib/share-review.ts). A request that
-// admits the review stays open while this tab owns it; every other request
-// settles once its attempt ends: the lock was taken elsewhere, the original
-// could not be recovered for this account, or recovery failed. Counting
-// requests and settlements lets a test wait for this tab's admission decision
-// instead of a fixed window. The native lock itself is untouched.
+// A request either settles, holds the review, or queues behind another tab.
+// Count completed lists so the idle window begins after the mount scan.
+const store = getShareStore();
+const list = store.list.bind(store);
+let lists = 0;
+store.list = async () => {
+  const rows = await list();
+  lists++;
+  return rows;
+};
+const openDescriptor = Object.getOwnPropertyDescriptor(IDBFactory.prototype, "open")!;
+const openDatabase = IDBFactory.prototype.open;
+let opens = 0;
+Object.defineProperty(IDBFactory.prototype, "open", {
+  ...openDescriptor,
+  value(this: IDBFactory, ...args: Parameters<IDBFactory["open"]>) {
+    opens++;
+    return openDatabase.apply(this, args);
+  },
+});
+window.addEventListener("pagehide", () =>
+  Object.defineProperty(IDBFactory.prototype, "open", openDescriptor),
+);
+const loseQueue = new URL(location.href).searchParams.has("loseQueue");
+let abandoned = false;
 const locks = navigator.locks;
 const lockRequest = locks.request;
 const admission = { requested: 0, settled: 0 };
 Object.defineProperty(locks, "request", {
   configurable: true,
   value(this: LockManager, ...args: Parameters<LockManager["request"]>) {
-    const pending = (
-      lockRequest as (...args: Parameters<LockManager["request"]>) => Promise<unknown>
-    ).apply(this, args);
-    if (String(args[0]).startsWith("brain-ui:share-review:")) {
+    const review = String(args[0]).startsWith("brain-ui:share-review:");
+    // A lock manager with no queue. Unavailable requests complete immediately
+    // and only the next explicit attempt can observe an abandoned lock.
+    const pending =
+      loseQueue && review
+        ? Promise.resolve().then(() =>
+            args[2](abandoned ? { name: args[0], mode: "exclusive" } : null),
+          )
+        : (lockRequest as (...args: Parameters<LockManager["request"]>) => Promise<unknown>).apply(
+            this,
+            args,
+          );
+    if (review) {
       admission.requested++;
       const settle = () => {
         admission.settled++;
@@ -165,7 +192,10 @@ const fixture = {
     void intake!.confirm(ui.stores.share.getState().queue[0]!);
   },
   pending: () => pendingAdmission !== undefined,
-  admission: () => ({ ...admission }),
+  admission: () => ({ ...admission, lists, opens }),
+  abandon: () => {
+    abandoned = true;
+  },
   accept: () => {
     if (!pendingAdmission) return;
     const { requestId } = pendingAdmission;

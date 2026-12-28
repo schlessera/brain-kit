@@ -36,10 +36,14 @@ const CHECKED: Record<Exclude<CheckResult, "saved">, string> = {
 export const DraftIndicator = memo(function DraftIndicator({
   draftId,
   queued,
+  photosWaiting = 0,
+  photosFailed = false,
   online,
 }: {
   draftId: string;
   queued: readonly QueuedFile[];
+  photosWaiting?: number;
+  photosFailed?: boolean;
   online: boolean;
 }) {
   const root = useBrainUiRoot();
@@ -73,6 +77,7 @@ export const DraftIndicator = memo(function DraftIndicator({
         draft: d,
         store: { supported: s.supported, limits: s.limits },
         queued,
+        photos: { waiting: photosWaiting, failed: photosFailed },
         online,
         localFailed,
         switchNote,

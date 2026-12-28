@@ -1,6 +1,6 @@
 export { createAsrClient } from "@schlessera/brain-ui-sdk/client";
 export { resolveToolRenderer } from "../../ui-sdk/src/client/renderers.js";
-export { ToolCallTimeline } from "../src/components/chat/tool-call-timeline.js";
+export { ToolMessage } from "./tool-message.js";
 export { registerBuiltinRenderers } from "../src/components/chat/renderers/index.js";
 export { brainUiToolPack } from "../src/components/chat/renderers/brain-ui-tools.js";
 export { githubToolPack } from "../src/components/chat/renderers/github-tools.js";

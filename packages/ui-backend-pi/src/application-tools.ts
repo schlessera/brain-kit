@@ -1,8 +1,7 @@
 /**
  * The application-routing layer (#2517): each brain application operation
  * becomes a tool that sends its input to the server's authoritative
- * `applyBrain`, falling back to the legacy in-process tool of the same name
- * only when the turn has no server route. `brain_read_base` supplies the
+ * `applyBrain` or refuses without that route. `brain_read_base` supplies the
  * same-turn base a routed write needs.
  */
 import type { z } from "zod";
@@ -15,6 +14,7 @@ import {
   BRAIN_APPLICATION_DESCRIPTIONS,
   BRAIN_READ_BASE_DESCRIPTION,
   type BackendBridge,
+  type BrainApplicationOperation,
   type BrainReadBaseInput,
 } from "@schlessera/brain-ui-sdk/server";
 
@@ -23,12 +23,14 @@ import { textResult, type BrainToolKit } from "./tool-kit.js";
 
 type ApplicationSchema = (typeof brainApplicationInput.options)[number];
 
-interface LazyLegacyTool {
-  label: string;
-  create(): ToolDefinition;
-}
-
-type LegacyToolSource = readonly ToolDefinition[] | Readonly<Record<string, LazyLegacyTool>>;
+const labels: Record<BrainApplicationOperation, string> = {
+  write: "Write file",
+  edit: "Edit file",
+  staged: "Apply staged changes",
+  add: "Add to brain",
+  update: "Update brain document",
+  archive: "Archive brain document",
+};
 
 const applicationParametersCache = new WeakMap<ApplicationSchema, ToolDefinition["parameters"]>();
 
@@ -50,46 +52,32 @@ function applicationParameters(schema: ApplicationSchema): ToolDefinition["param
 }
 
 /** The routed application tools, in schema order; a direct-write roster keeps its own write and edit. */
-export function routedApplicationTools(
-  kit: BrainToolKit,
-  tools: LegacyToolSource,
-): ToolDefinition[] {
+export function routedApplicationTools(kit: BrainToolKit): ToolDefinition[] {
   const { deps } = kit;
   return brainApplicationInput.options
     .filter(
       (schema) => !deps.directWrites || !["write", "edit"].includes(schema.shape.operation.value),
     )
-    .map((schema) => routedApplicationTool(kit, schema, tools));
+    .map((schema) => routedApplicationTool(kit, schema));
 }
 
-/** One application operation's routed tool; `tools` supplies the legacy tool it replaces. */
+/** One operation on the authoritative server route. */
 export function routedApplicationTool(
   kit: BrainToolKit,
   schema: ApplicationSchema,
-  tools: LegacyToolSource,
 ): ToolDefinition {
   const { turn, bases } = kit;
   const operation = schema.shape.operation.value;
   const name = BRAIN_APPLICATION_TOOLS[operation];
-  const eagerLegacy = Array.isArray(tools) ? tools.find((t) => t.name === name) : undefined;
-  const lazyLegacy = Array.isArray(tools)
-    ? undefined
-    : (tools as Readonly<Record<string, LazyLegacyTool>>)[name];
-  let resolvedLegacy: ToolDefinition | undefined = eagerLegacy;
-  const getLegacy = () => (resolvedLegacy ??= lazyLegacy?.create());
   return {
     name,
-    label: eagerLegacy?.label ?? lazyLegacy?.label ?? "Apply staged changes",
+    label: labels[operation],
     description: BRAIN_APPLICATION_DESCRIPTIONS[operation],
     parameters: applicationParameters(schema),
-    async execute(id: string, params: Record<string, unknown>, signal, onUpdate, ctx) {
+    async execute(id: string, params: Record<string, unknown>) {
       const bridge = turn.bridge;
-      if (!bridge?.applyBrain) {
-        const legacy = getLegacy();
-        if (!legacy)
-          throw new Error("No authoritative server application route is available for this turn.");
-        return legacy.execute(id, params, signal, onUpdate, ctx);
-      }
+      if (!bridge?.applyBrain)
+        throw new Error("No authoritative server application route is available for this turn.");
       const input = { ...params, operation };
       if (
         "expectedBaseHash" in schema.shape &&
