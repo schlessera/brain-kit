@@ -239,3 +239,158 @@ describe("compressMiddleware", () => {
     expect(partial.headers.get("Content-Encoding")).toBeNull();
   });
 });
+
+describe("bounded API representations", () => {
+  const title = "π".repeat(256);
+  function fixture() {
+    const app = new Hono();
+    app.use("*", compressMiddleware());
+    app.get("*", (c) => {
+      c.header("Vary", "Origin");
+      if (c.req.header("Cookie")) c.header("Set-Cookie", "session=ithaca");
+      if (c.req.header("X-Draft")) c.header("Cache-Control", "private, no-store");
+      if (c.req.header("X-Revision")) c.header("ETag", 'W/"revision"');
+      return c.text(c.req.query("title") ?? title);
+    });
+    return app;
+  }
+
+  test("negotiates on UTF-8 bytes, including exclusions, wildcard precedence and identity", async () => {
+    const app = fixture();
+    for (const [offer, expected] of [
+      ["gzip, deflate, zstd", "zstd"],
+      ["gzip, deflate", "gzip"],
+      ["gzip;q=0.1, deflate;q=0.8", "deflate"],
+      ["*;q=0.5, zstd;q=0", "gzip"],
+      ["*;q=0, deflate;q=1", "deflate"],
+      ["gzip;q=0.3, identity;q=0.4", null],
+      ["gzip;q=0", null],
+      ["", null],
+    ] as const) {
+      const res = await app.request("/api/sessions", { headers: { "Accept-Encoding": offer } });
+      expect(res.headers.get("Vary")).toBe("Origin, Accept-Encoding");
+      expect(res.headers.get("Content-Encoding"), offer).toBe(expected);
+      const bytes = await res.bytes();
+      if (expected) expect(Number(res.headers.get("content-length"))).toBe(bytes.length);
+      const raw =
+        expected === "gzip"
+          ? Bun.gunzipSync(bytes)
+          : expected === "zstd"
+            ? Bun.zstdDecompressSync(bytes)
+            : expected === "deflate"
+              ? (await import("node:zlib")).inflateSync(bytes)
+              : bytes;
+      expect(new TextDecoder().decode(raw)).toBe(title);
+    }
+    const short = await app.request("/api/sessions?title=" + title.slice(1) + "a", {
+      headers: { "Accept-Encoding": "gzip" },
+    });
+    expect(short.headers.has("content-encoding")).toBe(false);
+    expect(
+      (await app.request("/api/sessions", { headers: { "Accept-Encoding": "*;q=0" } })).status,
+    ).toBe(406);
+    const noise = new Hono();
+    noise.use("*", compressMiddleware());
+    noise.get(
+      "/api/sessions",
+      () =>
+        new Response(
+          Uint8Array.from({ length: 512 }, (_, i) => Bun.hash.crc32(String(i * 7919)) & 255),
+          { headers: { "Content-Type": "text/plain" } },
+        ),
+    );
+    const response = await noise.request("/api/sessions", {
+      headers: { "Accept-Encoding": "gzip" },
+    });
+    expect(response.headers.has("Content-Encoding")).toBe(false);
+    expect((await response.bytes()).length).toBe(512);
+  });
+
+  test("compares weak and strong lists over every authorized byte before coding", async () => {
+    const app = fixture();
+    const first = await app.request("/api/sessions");
+    const etag = first.headers.get("ETag")!;
+    expect(etag).toStartWith('W/"');
+    const headers = { "If-None-Match": '"other,tag", ' + etag.slice(2), "Accept-Encoding": "gzip" };
+    const again = await app.request("/api/sessions", { headers });
+    expect(again.status).toBe(304);
+    expect(again.body).toBeNull();
+    for (const name of ["Vary", "ETag", "Cache-Control"])
+      expect(again.headers.get(name)).toBe(first.headers.get(name));
+    expect(again.headers.get("Cache-Control")).toBe("private, no-cache");
+    expect(again.headers.has("content-length")).toBe(false);
+    const changed = await app.request("/api/sessions?title=" + title.slice(1) + "α", { headers });
+    expect(changed.status).toBe(200);
+    expect(changed.headers.get("etag")).not.toBe(etag);
+    expect(new TextDecoder().decode(Bun.gunzipSync(await changed.bytes()))).toBe(
+      title.slice(1) + "α",
+    );
+    for (const path of [
+      "/api/providers",
+      "/api/files/tree",
+      "/api/files/content",
+      "/api/files/wikilinks",
+      "/api/activity/runs",
+    ]) {
+      expect((await app.request(path, { headers: { "If-None-Match": "*" } })).status).toBe(304);
+    }
+    const stored = await app.request("/api/sessions", { headers: { ...headers, "X-Draft": "1" } });
+    expect(stored.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(stored.headers.has("ETag")).toBe(false);
+    expect((await app.request("/api/status", { headers })).headers.has("ETag")).toBe(false);
+  });
+
+  test("leaves sensitive, range, raw and route-validated answers alone", async () => {
+    const app = fixture();
+    for (const path of [
+      "/api/vpn-check",
+      "/api/auth/passkey/list",
+      "/api/auth/principals",
+      "/api/secrets",
+      "/api/pi-auth/login/ithaca",
+      "/api/files/content?raw=1",
+      "/api/sessions",
+    ]) {
+      const cases: Record<string, string>[] =
+        path === "/api/sessions"
+          ? [{ Cookie: "ithaca" }, { Range: "bytes=0-5" }, { "X-Revision": "1" }]
+          : [{}];
+      for (const extra of cases) {
+        const res = await app.request(path, {
+          headers: new Headers({ "Accept-Encoding": "gzip", "If-None-Match": "*", ...extra }),
+        });
+        expect(res.status).toBe(200);
+        expect(res.headers.get("Content-Encoding"), path).toBeNull();
+        expect(res.headers.get("ETag")).toBe("X-Revision" in extra ? 'W/"revision"' : null);
+      }
+    }
+  });
+});
+
+test("a live text stream reaches its reader before EOF and still cancels", async () => {
+  const app = new Hono();
+  let stopped = false;
+  app.use("*", compressMiddleware());
+  app.get(
+    "/api/providers",
+    () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("Ithaca".repeat(200)));
+          },
+          cancel() {
+            stopped = true;
+          },
+        }),
+        { headers: { "Content-Type": "text/plain" } },
+      ),
+  );
+  const result = await app.request("/api/providers", { headers: { "Accept-Encoding": "gzip" } });
+  expect(result.headers.has("content-encoding")).toBe(false);
+  expect(result.headers.has("etag")).toBe(false);
+  const reader = result.body!.getReader();
+  expect((await reader.read()).value?.length).toBe(1200);
+  await reader.cancel();
+  expect(stopped).toBe(true);
+});

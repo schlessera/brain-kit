@@ -2462,7 +2462,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // supplies its own frame-ancestors directive. The one exception is a
     // successful interactive HTML preview (#1084): it carries the sandboxing
     // CSP with `frame-ancestors 'self'`, so the file viewer may frame it.
-    // Compressible HTTP responses >= 1 KiB are gzip-encoded here once headers
+    // Bounded HTTP responses negotiate content coding here once headers
     // are in place so WebSocket upgrades stay bypassed and the route inventory
     // stays unchanged.
     const compress = compressMiddleware();

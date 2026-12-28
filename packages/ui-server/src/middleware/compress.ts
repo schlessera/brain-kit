@@ -1,8 +1,9 @@
+import { deflateSync } from "node:zlib";
 import type { MiddlewareHandler } from "hono";
 
-/** Minimum uncompressed payload size (bytes) worth gzipping. */
-const MIN_COMPRESS_BYTES = 1024;
-/** Maximum uncompressed payload size (bytes) buffered for dynamic gzip. */
+/** Minimum uncompressed payload size (bytes) worth encoding. */
+const MIN_COMPRESS_BYTES = 512;
+/** Maximum uncompressed payload size (bytes) buffered for dynamic compression. */
 const MAX_COMPRESS_BYTES = 4 * 1024 * 1024;
 
 const COMPRESSIBLE_EXACT = new Set([
@@ -15,24 +16,62 @@ const COMPRESSIBLE_EXACT = new Set([
   "image/svg+xml",
 ]);
 
-/** Whether the client's `Accept-Encoding` header permits gzip. */
-function acceptsGzip(header: string | undefined): boolean {
-  if (!header) return false;
-  for (const part of header.split(",")) {
-    const [encodingRaw, ...params] = part.split(";");
-    const encoding = encodingRaw?.trim().toLowerCase();
-    if (encoding !== "gzip" && encoding !== "x-gzip") continue;
-    let q = 1;
-    for (const param of params) {
-      const trimmed = param.trim().toLowerCase();
-      if (trimmed.startsWith("q=")) {
-        const parsed = Number.parseFloat(trimmed.slice(2));
-        if (Number.isFinite(parsed)) q = parsed;
-      }
-    }
-    if (q > 0) return true;
+const codings = ["zstd", "gzip", "deflate"] as const;
+type Coding = (typeof codings)[number];
+
+// Prefer an explicitly higher quality identity. An implicit identity is
+// the fallback, even when the allowed coding has a fractional quality.
+function negotiate(header = "") {
+  const qualities = new Map<string, number>();
+  for (const part of header.toLowerCase().split(",")) {
+    const [name, ...parameters] = part.trim().split(/\s*;\s*/);
+    if (!name) continue;
+    const match = /^q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/.exec(parameters.join(";"));
+    const quality = !parameters.length ? 1 : match ? Number(match[1]) : 0;
+    qualities.set(name === "x-gzip" ? "gzip" : name, quality);
   }
-  return false;
+  const wildcard = qualities.get("*");
+  const identity = qualities.get("identity");
+  let best = 0;
+  let coding: Coding | undefined;
+  for (const candidate of codings) {
+    const q = qualities.get(candidate) ?? wildcard ?? 0;
+    if (q > best && q >= (identity ?? 0)) {
+      coding = candidate;
+      best = q;
+    }
+  }
+  return { coding, identity: identity !== undefined ? identity > 0 : wildcard !== 0 };
+}
+
+// New API routes opt in. In particular auth, passkeys, tokens, secrets,
+// account probes and share links must never be compressed or validated.
+const reads = new Set([
+  "/api/sessions",
+  "/api/providers",
+  "/api/files/wikilinks",
+  "/api/files/tree",
+  "/api/files/content",
+  "/api/activity/inbox",
+  "/api/activity/rollups",
+  "/api/activity/runs",
+  "/api/activity/stats",
+  "/api/activity/turn-timings/summary",
+]);
+
+function matches(header: string | undefined, opaque: string) {
+  if (!header) return false;
+  if (header.trim() === "*") return true;
+  // A quoted opaque value may itself contain commas. Consume whole
+  // entity tags, never search inside another tag or a malformed field.
+  const tag = /\s*(?:W\/)?("[^"]*")\s*(?:,|$)/y;
+  let found = false;
+  while (tag.lastIndex < header.length) {
+    const match = tag.exec(header);
+    if (!match) return false;
+    if (match[1] === opaque) found = true;
+  }
+  return found;
 }
 
 /** Whether a `Content-Type` header names a compressible, non-streaming media type. */
@@ -75,37 +114,36 @@ function concatChunks(chunks: Uint8Array[], total: number): Uint8Array<ArrayBuff
   return merged;
 }
 
-/**
- * Dynamic gzip compression for uncompressed compressible HTTP responses between
- * 1 KiB and 4 MiB.
- *
- * Precompressed static files served with `Content-Encoding` already set, SSE
- * streams (`text/event-stream`), WebSocket upgrades, partial or byte-rangeable
- * responses (`Accept-Ranges`, `Content-Range`, 206), responses carrying strong
- * `ETag` validators (e.g. `If-Match` optimistic concurrency), binary media
- * types, payloads above 4 MiB and `Cache-Control: no-transform` answers pass
- * through untouched without unbounded buffering.
- */
+/** Authorize and generate the complete representation before evaluating any condition. */
 export function compressMiddleware(): MiddlewareHandler {
   return async (c, next) => {
-    if (c.req.method === "HEAD" || c.req.header("upgrade")?.toLowerCase() === "websocket") {
+    const path = c.req.path;
+    const api = path.startsWith("/api/");
+    const selected = reads.has(path) || /^\/api\/activity\/runs\/[^/]+$/.test(path);
+    if (
+      c.req.method !== "GET" ||
+      c.req.header("upgrade") ||
+      c.req.header("range") !== undefined ||
+      (path === "/api/files/content" && c.req.query("raw") === "1") ||
+      (api &&
+        !selected &&
+        !/^\/api\/(?:status|models(?:\/pricing)?|brain\/[^/]+|graph\/[^/]+|sessions\/[^/]+)$/.test(
+          path,
+        ))
+    )
       return next();
-    }
-    const wantGzip = acceptsGzip(c.req.header("accept-encoding"));
     await next();
-    if (!wantGzip) return;
 
     const res = c.res;
+    if (res.status !== 200 || res.body === null) return;
+    const headers = res.headers;
     if (
-      res.status < 200 ||
-      res.status === 204 ||
-      res.status === 206 ||
-      res.status === 304 ||
-      res.body === null
-    ) {
+      headers.has("content-encoding") ||
+      headers.has("content-range") ||
+      headers.has("set-cookie") ||
+      headers.has("transfer-encoding")
+    )
       return;
-    }
-    if (res.headers.has("content-encoding") || res.headers.has("content-range")) return;
 
     // Never buffer or compress byte-rangeable transfers (e.g. raw file downloads
     // with `Accept-Ranges: bytes`): 206 ranges are uncompressed and >10 MiB raw
@@ -117,39 +155,41 @@ export function compressMiddleware(): MiddlewareHandler {
     // keeping a strong ETag across content-coding changes, and weakening it to
     // `W/` breaks `ETag -> If-Match` optimistic concurrency writes.
     const etag = res.headers.get("etag");
-    if (etag && !etag.trimStart().startsWith("W/")) return;
+    if (etag && (api || !etag.trimStart().startsWith("W/"))) return;
 
     const cacheControl = res.headers.get("cache-control");
     if (cacheControl && /\bno-transform\b/i.test(cacheControl)) return;
     if (!isCompressibleContentType(res.headers.get("content-type"))) return;
 
-    const declaredLength = res.headers.get("content-length");
-    if (declaredLength !== null) {
-      const parsed = Number(declaredLength);
-      if (Number.isFinite(parsed) && (parsed < MIN_COMPRESS_BYTES || parsed > MAX_COMPRESS_BYTES)) {
-        return;
-      }
-    }
+    const revalidate = selected && !/\bno-store\b/i.test(cacheControl ?? "");
+    const { coding, identity } = negotiate(c.req.header("accept-encoding"));
+    appendVary(headers, "Accept-Encoding");
+    if (Number(headers.get("content-length")) > MAX_COMPRESS_BYTES) return;
+    if (!revalidate && !coding && identity) return;
 
-    // Read up to MAX_COMPRESS_BYTES incrementally so unknown-length streams can
-    // never buffer unbounded memory and keep streaming + cancel semantics.
+    // Bun makes buffered response chunks available by the next microtask.
+    // Forward a pending read without waiting on a live producer. Keep the
+    // same reader and cancellation path if a chunk crosses the size limit.
     const reader = res.body.getReader();
     const chunks: Uint8Array[] = [];
     let total = 0;
-    let overflowed = false;
+    let pending: ReturnType<typeof reader.read> | undefined;
     while (true) {
-      const { done, value } = await reader.read();
+      const read = reader.read();
+      await Promise.resolve();
+      if (Bun.peek(read) === read) {
+        pending = read;
+        break;
+      }
+      const { done, value } = await read;
       if (done) break;
       if (!value || value.byteLength === 0) continue;
       chunks.push(value);
       total += value.byteLength;
-      if (total > MAX_COMPRESS_BYTES) {
-        overflowed = true;
-        break;
-      }
+      if (total > MAX_COMPRESS_BYTES) break;
     }
 
-    if (overflowed) {
+    if (pending || total > MAX_COMPRESS_BYTES) {
       let prefixIndex = 0;
       const passthrough = new ReadableStream<Uint8Array>({
         async pull(controller) {
@@ -158,7 +198,8 @@ export function compressMiddleware(): MiddlewareHandler {
             return;
           }
           while (true) {
-            const { done, value } = await reader.read();
+            const { done, value } = await (pending ?? reader.read());
+            pending = undefined;
             if (done) {
               controller.close();
               return;
@@ -182,38 +223,42 @@ export function compressMiddleware(): MiddlewareHandler {
     }
 
     const raw = concatChunks(chunks, total);
-    if (raw.byteLength < MIN_COMPRESS_BYTES) {
-      c.res = new Response(raw, {
-        status: res.status,
-        statusText: res.statusText,
-        headers: res.headers,
-      });
-      return;
+    if (revalidate) {
+      const opaque = '"' + new Bun.CryptoHasher("sha256").update(raw).digest("hex") + '"';
+      headers.set("ETag", "W/" + opaque);
+      headers.set("Cache-Control", "private, no-cache");
+      if (matches(c.req.header("if-none-match"), opaque)) {
+        headers.delete("Content-Length");
+        headers.delete("Content-Type");
+        c.res = new Response(null, { status: 304, headers });
+        return;
+      }
     }
 
-    const compressed = Bun.gzipSync(raw);
-    if (compressed.byteLength >= raw.byteLength) {
-      c.res = new Response(raw, {
-        status: res.status,
-        statusText: res.statusText,
-        headers: res.headers,
-      });
+    if (coding && raw.byteLength >= MIN_COMPRESS_BYTES) {
+      // HTTP deflate uses a zlib wrapper, unlike WebSocket deflate.
+      const encoded =
+        coding === "zstd"
+          ? new Uint8Array(Bun.zstdCompressSync(raw))
+          : coding === "gzip"
+            ? Bun.gzipSync(raw)
+            : new Uint8Array(deflateSync(raw));
+      if (encoded.byteLength < raw.byteLength) {
+        // Hono merges the previous headers on assignment.
+        headers.set("Content-Encoding", coding);
+        headers.set("Content-Length", String(encoded.byteLength));
+        c.res = new Response(encoded, { headers });
+        return;
+      }
+    }
+    if (!identity) {
+      headers.delete("Content-Length");
+      headers.delete("Content-Type");
+      headers.delete("ETag");
+      headers.set("Cache-Control", "no-store");
+      c.res = new Response(null, { status: 406, headers });
       return;
     }
-
-    const headers = new Headers(res.headers);
-    headers.set("Content-Encoding", "gzip");
-    headers.set("Content-Length", String(compressed.byteLength));
-    appendVary(headers, "Accept-Encoding");
-
-    c.res = new Response(compressed, {
-      status: res.status,
-      statusText: res.statusText,
-      headers,
-    });
-    // Hono merges route-level `c.header()` entries back in when `c.res` is reassigned.
-    c.res.headers.set("Content-Encoding", "gzip");
-    c.res.headers.set("Content-Length", String(compressed.byteLength));
-    appendVary(c.res.headers, "Accept-Encoding");
+    c.res = new Response(raw, { headers });
   };
 }

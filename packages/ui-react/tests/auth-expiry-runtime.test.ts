@@ -1121,3 +1121,147 @@ describe.skipIf(!executablePath)("auth-expiry snapshot startup (#1324)", () => {
     }
   }, 30_000);
 });
+
+test.skipIf(!executablePath)(
+  "native HTTP cache revalidates the authorized catalog across origins and account changes",
+  async () => {
+    // Routing a request with Playwright would turn the browser cache off.
+    const shell = () =>
+      Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: () => new Response("<!doctype html>", { headers: { "Content-Type": "text/html" } }),
+      });
+    const allowed = shell(),
+      denied = shell();
+    const catalog = [
+      {
+        id: SESSION,
+        title: "Winds of Aeolus",
+        createdAt: 1,
+        lastActiveAt: 2,
+        totalCostUsd: 0,
+        numTurns: 1,
+      },
+    ];
+    const backend = (await import("../../ui-server/tests/helpers/fake-backend.js")).makeFakeBackend(
+      { id: "voyage", sessions: catalog },
+    );
+    const app = await createApp({
+      config: testServerConfig(
+        { brain, db: resolve(scratch!, "catalog.db") },
+        {
+          AUTH_MODE: "proxy",
+          TRUST_PROXY: "1",
+          ALLOWED_ORIGINS: allowed.url.origin,
+        },
+      ),
+      registry: createStaticBackendRegistry([backend], backend.id),
+      observability: createRecordingObservability(),
+    });
+    const { resolveAmbientPrincipal } = await import("../../ui-server/src/db/principals.js");
+    const { principalAccount } =
+      await import("../../ui-server/src/middleware/account-partition.js");
+    seedServingDb(app.db, (db) => {
+      const owner = resolveAmbientPrincipal(db, "proxy", "Odysseus", "Odysseus");
+      db.run(
+        "INSERT INTO sessions(id,title,created_at,last_active_at,backend_id) VALUES (?,'Wind',1,2,'voyage')",
+        [SESSION],
+      );
+      db.run(
+        "INSERT INTO chat_session_owners(session_id,principal_id,principal_account,created_at) VALUES (?,?,?,1)",
+        [SESSION, owner.id, principalAccount(db, owner.id)],
+      );
+    });
+    const statuses: number[] = [];
+    let login = "Odysseus";
+    const api = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req, server) {
+        if (new URL(req.url).pathname === "/")
+          return new Response("<!doctype html>", { headers: { "Content-Type": "text/html" } });
+        if (login) req.headers.set("x-forwarded-user", login);
+        const res =
+          login === "forbidden"
+            ? new Response(null, { status: 403 })
+            : await app.fetch(req, server);
+        if (req.method === "GET") statuses.push(res.status);
+        return res;
+      },
+    });
+    try {
+      const status = await app.fetch(
+        new Request("http://localhost/api/status", {
+          headers: { "x-forwarded-user": "Odysseus", "if-none-match": "*" },
+        }),
+      );
+      expect(status.status).toBe(200);
+      expect(status.headers.has("etag")).toBe(false);
+      expect(((await status.json()) as { uptime: number }).uptime).toBeNumber();
+      const client = await Bun.build({
+        entrypoints: [resolve(import.meta.dir, "../src/lib/api-client.ts")],
+        target: "browser",
+      });
+      expect(client.success).toBe(true);
+      const source = await client.outputs[0]!.text();
+      for (const site of [api, allowed, denied]) {
+        const page = await browser!.newPage();
+        try {
+          await page.goto(site.url.origin);
+          await page.addScriptTag({
+            type: "module",
+            content: source + "\nwindow.catalogClient = createBrainApi;",
+          });
+          await page.waitForFunction("'catalogClient' in window");
+          const read = () =>
+            page.evaluate(async (base) => {
+              const create = (
+                window as unknown as {
+                  catalogClient: typeof import("../src/lib/api-client").createBrainApi;
+                }
+              ).catalogClient;
+              try {
+                const result = await create(
+                  () => base,
+                  (url, init) => fetch(url, { ...init, credentials: "include" }),
+                ).sessions();
+                return result.sessions[0]?.title;
+              } catch (error) {
+                return (error as { status?: number }).status ?? "denied";
+              }
+            }, api.url.origin + "/api");
+          statuses.length = 0;
+          login = "Odysseus";
+          catalog[0]!.title = "Winds of Aeolus";
+          if (site === denied) {
+            expect(await read()).toBe("denied");
+            continue;
+          }
+          expect(await read()).toBe("Winds of Aeolus");
+          expect(await read()).toBe("Winds of Aeolus");
+          catalog[0]!.title = "Sails of Ithaca";
+          expect(await read()).toBe("Sails of Ithaca");
+          expect(statuses).toEqual([200, 304, 200]);
+          login = "Penelope";
+          expect(await read()).toBeUndefined();
+          expect(statuses.at(-1)).toBe(200);
+          login = "";
+          expect(await read()).toBe(401);
+          if (site === api) {
+            login = "forbidden";
+            expect(await read()).toBe(403);
+          }
+        } finally {
+          await page.close();
+        }
+      }
+    } finally {
+      api.stop(true);
+      allowed.stop(true);
+      denied.stop(true);
+      await app.close();
+    }
+  },
+  120_000,
+);
