@@ -84,8 +84,7 @@ is historical. Preserve subscription billing and the selected runtime identity.
 
 Pi disables built-in tools but currently loads resources and extensions
 (`createSessionResources`, `packages/ui-backend-pi/src/session-resources.ts`)
-and gates extension calls (`createPermissionGate`,
-`packages/ui-backend-pi/src/permission-gate.ts`). Removing four curated
+and gates extension calls ([`createPermissionGate`](https://github.com/schlessera/brain-kit/blob/f5d86a44033f172f90cca1e11c6c02a0636d6bfc/packages/ui-backend-pi/src/permission-gate.ts#L212)). Removing four curated
 tools cannot prove that extensions, MCP, scratch writers or in-process code have
 no egress or write access. Both first-party runtimes owe executable evidence;
 the plan's earlier “pi is easy” claim is not a containment result.

@@ -292,7 +292,7 @@ describe("viewer: focus and speech", () => {
             picture={<img src={upright(3)} alt="" />}
             count={photos.length}
             last={photos[0] && { number: photos[0].number, src: photos[0].thumb }}
-            onShutter={nothing}
+            onShutter={() => true}
             onFinish={nothing}
             onClose={nothing}
             onReview={() => setReview(true)}
@@ -347,7 +347,7 @@ describe("viewer: focus and speech", () => {
             picture={<img src={upright(3)} alt="" />}
             count={photos.length}
             last={photos[0] && { number: photos[0].number }}
-            onShutter={nothing}
+            onShutter={() => true}
             onFinish={nothing}
             onClose={() => setAt("message")}
             onReview={nothing}

@@ -27,7 +27,7 @@ test("Pi production session acquisition builds one full roster even voice-first 
         turnContext: createTurnContext(),
       };
     };
-    const pool = createSessionPool({ newSession: make, openSession: make } as never, false);
+    const pool = createSessionPool({ newSession: make, openSession: make } as never);
     const bridge: any = { emit() {}, requestPermission: async () => ({ behavior: "allow" }) };
     if (mode === "typed") {
       bridge.proposePolicyChange = async () => {};

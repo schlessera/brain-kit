@@ -152,6 +152,29 @@ describe("success is this exact revision", () => {
     ]);
   });
 
+  test("a photo the host has not confirmed keeps it from success, also before there is a draft (#6585)", () => {
+    const d = acked(draft());
+    expect(view(d, { photos: { waiting: 2, failed: false } })).toMatchObject({
+      key: "queued",
+      state: "queued",
+      stateLabel: "Not saved yet: waiting for photos",
+      summary: "Not saved yet: 2 photos aren't stored yet. Your text is kept in this tab.",
+      facts: [{ key: "Waiting for", value: "2 photos" }],
+    });
+    expect(view(undefined, { photos: { waiting: 1, failed: false } })).toMatchObject({
+      key: "queued",
+    });
+    expect(view(d, { photos: { waiting: 1, failed: false }, online: false })).toMatchObject({
+      key: "offline",
+    });
+    expect(view(d, { photos: { waiting: 1, failed: true } })).toMatchObject({
+      key: "upload_failed",
+      state: "failed",
+      summary: "Draft not saved: 1 photo isn't stored.",
+    });
+    expect(shown(view(d, { photos: { waiting: 0, failed: false } }))).toBe("success");
+  });
+
   test("a file carried from another draft id is not bound here", () => {
     const d = acked(draft({ files: [{ file: permit, lineage: "draft-older" }] }));
     expect(view(d)).toMatchObject({ key: "detached", state: "attention" });

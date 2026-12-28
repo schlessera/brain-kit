@@ -8,6 +8,7 @@ import {
   PendingFollowUps,
   SessionStrip,
   followUpLabel,
+  photoCount,
   type PendingFollowUp,
   type PendingFollowUpEdit,
   type PendingFollowUpPlace,
@@ -31,9 +32,13 @@ const AGE_TICK_MS = 30_000;
 
 /** What a message with no words carries, so its pill and popover still say something. */
 function carried(f: StoredFollowUp): string {
+  const sets = (f.attachmentFiles ?? []).flatMap((file) => file.photoSet ?? []);
+  const images = f.attachmentCount;
+  const files = (f.fileCount ?? 0) - sets.length;
   const parts = [
-    f.attachmentCount ? `${f.attachmentCount} ${f.attachmentCount === 1 ? "image" : "images"}` : "",
-    f.fileCount ? `${f.fileCount} ${f.fileCount === 1 ? "file" : "files"}` : "",
+    ...sets.map((set) => photoCount(set.count)),
+    images ? `${images} ${images === 1 ? "image" : "images"}` : "",
+    files ? `${files} ${files === 1 ? "file" : "files"}` : "",
   ].filter(Boolean);
   return parts.join(", ");
 }

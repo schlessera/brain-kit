@@ -677,8 +677,11 @@ A host advertising `capabilities.photoSets` stores many photos as one
 attachment: a set belongs to its draft from the first photo, takes photos while
 it is open and is sent once it is finished. It is one of a message's 10
 attachments and has its own limit, `attachmentLimits.maxPhotoSetBytes`. The
-`photo-set` attachment kind, the `photoSet` summary, the limit and seven routes
-are new; no field is removed or changed. Deleting a chat now also releases its
+`photo-set` attachment kind, the `photoSet` summary, the limit and nine routes
+are new; no field is removed or changed. A set of more than four photos carries
+contact sheets, pictures that show many of its photos with their numbers
+(#6584). The agent is sent up to four of them, and one bounded entry says how to
+open a photo by its number. Deleting a chat now also releases its
 attachments, which then follow the existing seven-day cleanup. See
 [the wire component](integration-contract/wire.md#photo-sets-additive-0470-6581),
 [the HTTP API](http-api.md#photo-sets-additive-0470-6581),

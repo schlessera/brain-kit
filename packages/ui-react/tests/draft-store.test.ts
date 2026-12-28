@@ -9,6 +9,7 @@ import {
 import { draftSaveView, draftTitle, unboundDrafts } from "../src/lib/drafts.ts";
 import { parseDraft } from "../src/lib/local-work.ts";
 import type { PendingAttachment } from "../src/lib/image-attachments.ts";
+import { permitImage, photoSetFile } from "./photo-set-fixtures.ts";
 
 // Per-session drafts (#951, D52 §5): the root's draft store on its own,
 // without a host. Odysseus fixtures only.
@@ -1533,4 +1534,15 @@ test("an exact accepted provisional dialogue draft moves without adopting the in
     sessionId: null,
     text: "Independent plan.",
   });
+});
+
+test("a photo set that is new to a draft takes the place of the one that went out before", () => {
+  const { state } = store();
+  const id = state().idFor(ITHACA);
+  const permit = { file: permitImage, lineage: id };
+  const sent = photoSetFile(2);
+  state().edit(id, ITHACA, { files: [permit, { file: sent, lineage: id }] });
+  const next = { ...photoSetFile(1), fileId: "00000000-0000-4000-8000-000000006585" };
+  state().photoSetAnswered(id, ITHACA, { file: next, draft: { draftId: id, revision: 1 } }, true);
+  expect(state().drafts[id]!.files).toEqual([permit, { file: next, lineage: id }]);
 });

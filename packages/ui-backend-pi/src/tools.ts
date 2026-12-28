@@ -24,14 +24,10 @@ import {
  *   ask_user, get_current_location, query_activity, request_image_mask —
  *     bridge-backed interactive tools (registered per host capability)
  *
- * PERMISSIONS ARE NOT DECIDED HERE. The tool_call gate (permission-gate.ts)
- * fires before every tool execution — curated AND extension-registered — and
- * implements the same policy as the Claude backend: everything on the
- * allowlist runs without a round-trip, destructive bash shapes and
- * non-allowlisted tools raise an approval card. A denial surfaces as an
- * error tool result fed back to the model, so it never crashes the turn.
- * File tools use @schlessera/brain's safeResolve for repo containment; bash
- * is pinned to the repo cwd.
+ * The worker permission RPC runs before each call. The host checks
+ * ordinary grants and command confirmations. The server application
+ * route decides exact proposals, including per-use archive confirmation.
+ * A denial reaches the model as an error tool result.
  */
 
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -45,15 +41,12 @@ import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { createPiBridgeTools } from "./bridge-tools.js";
 import { brainReadBaseTool, routedApplicationTools } from "./application-tools.js";
 import {
-  brainAddTool,
-  brainArchiveTool,
   brainContextTool,
   brainGraphTool,
   brainListTool,
   brainReadManyTool,
   brainReadTool,
   brainSearchTool,
-  brainUpdateTool,
 } from "./brain-tools.js";
 import { bashTool, editFileTool, grepTool, readFileTool, writeFileTool } from "./file-tools.js";
 import { createBrainToolKit } from "./tool-kit.js";
@@ -251,11 +244,9 @@ export const TOOL_RISK: Record<string, RiskClass> = {
 };
 
 /**
- * Tools that run WITHOUT an approval card, mirroring the Claude backend's
- * DEFAULT_ALLOWED_TOOLS posture: every curated tool is auto-allowed except
- * `brain_archive` (a visibility change — see the shared confirm-pattern
- * rationale), and destructive bash shapes still confirm via
- * DEFAULT_CONFIRM_BASH_PATTERNS inside the tool_call gate.
+ * Tools that skip the ordinary grant card. Command confirmations and
+ * host-owned approvals still apply. The server confirms both brain_archive
+ * and a brain_update that sets status to archived.
  *
  * The host-owned web tools run prompt-free like Claude's WebSearch /
  * WebFetch. `subagent` stays listed for an operator who turns extension
@@ -320,7 +311,7 @@ export const PI_ASK_USER_TOOL_NAME = ASK_USER_TOOL_NAME;
 /**
  * The curated roster in its provider-facing order: the file and brain tools,
  * the host's bridge tools, then each application operation routed to the
- * server (replacing the legacy tool of the same name) and `brain_read_base`.
+ * server and `brain_read_base`.
  */
 export function createBrainTools(deps: BrainToolDeps): ToolDefinition[] {
   const kit = createBrainToolKit(deps);
@@ -341,15 +332,7 @@ export function createBrainTools(deps: BrainToolDeps): ToolDefinition[] {
       capabilities: deps.capabilities,
     }),
   ];
-  // Construct replaced legacy mutating tools only if an execution actually falls
-  // back without a server application route (#6301).
-  const routed = routedApplicationTools(kit, {
-    write_file: { label: "Write file", create: () => writeFileTool(kit) },
-    edit_file: { label: "Edit file", create: () => editFileTool(kit) },
-    brain_add: { label: "Add to brain", create: () => brainAddTool(kit) },
-    brain_update: { label: "Update brain document", create: () => brainUpdateTool(kit) },
-    brain_archive: { label: "Archive brain document", create: () => brainArchiveTool(kit) },
-  });
+  const routed = routedApplicationTools(kit);
   const readBase = brainReadBaseTool(kit);
   return [...tools, ...routed, readBase];
 }

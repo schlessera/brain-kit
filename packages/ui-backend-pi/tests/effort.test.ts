@@ -1,38 +1,39 @@
-import { expect, test } from "bun:test";
+import { savePiSession } from "../src/session-storage";
+import { scriptedWorkers } from "./helpers/scripted-worker.js";
+import * as sessions from "../src/worker-session.js";
+import { expect, spyOn, test } from "bun:test";
 import type { ThinkingLevel } from "@schlessera/brain-ui-sdk/protocol";
-import type { PiSessionLike } from "../src/backend-options.js";
 import { createPiBackend } from "../src/backend.js";
 import { makeEmptyBrain } from "./helpers.js";
 import { makeMockBridge } from "./mock-bridge.js";
 
-test("Pi sets effort before each prompt and restores current defaults on resident and reopened resumes", async () => {
+const worker = scriptedWorkers();
+
+test("Pi sets effort before each prompt and restores current defaults on same-backend and reopened resumes", async () => {
   const brain = makeEmptyBrain();
+  const persistence: (boolean | undefined)[] = [];
+  const open = sessions.openPiWorkerSession;
+  const observe = spyOn(sessions, "openPiWorkerSession").mockImplementation(async (...args) => {
+    const opened = await open(...args);
+    const set = opened.session.setThinkingLevel!;
+    opened.session.setThinkingLevel = (level, options) => {
+      persistence.push(options?.persist);
+      set(level, options);
+    };
+    return opened;
+  });
   let defaultLevel: ThinkingLevel = "medium";
-  let current: ThinkingLevel = "high";
-  const prompted: ThinkingLevel[] = [];
-  const persisted: Array<boolean | undefined> = [];
-  const session: PiSessionLike = {
-    sessionId: "effort-session",
-    get thinkingLevel() {
-      return current;
-    },
-    getAvailableThinkingLevels: () => ["off", "low", "medium", "high"],
-    setThinkingLevel(level, options) {
-      current = level;
-      persisted.push(options?.persist);
-    },
-    subscribe: () => () => {},
-    async prompt() {
-      prompted.push(current);
-    },
-    async abort() {},
-    getSessionStats: () => ({ cost: 0 }),
-    dispose() {},
-  };
-  const factory = { newSession: async () => session, openSession: async () => session };
+  const prompted: (string | undefined)[] = [],
+    resumed: boolean[] = [];
   const options = {
-    brainPath: brain.root,
-    sessionFactory: factory,
+    ...worker(brain.root, {
+      ready: () => ({ thinkingLevel: "high", levels: ["off", "low", "medium", "high"] }),
+      prompt({ init, thinkingLevel, snapshot }) {
+        resumed.push(init.resume);
+        prompted.push(thinkingLevel);
+        snapshot();
+      },
+    }),
     profiles: () => [{ id: "test", label: "Test", model: "test", thinkingLevel: defaultLevel }],
   };
   try {
@@ -45,16 +46,19 @@ test("Pi sets effort before each prompt and restores current defaults on residen
       bridge: mock.bridge,
     };
     await backend.startTurn({ ...req, thinkingLevel: "max" });
-    await backend.startTurn({ ...req, sessionId: session.sessionId });
+    const sessionId = mock.emitted.find((frame) => frame.type === "session_info")!.sessionId;
+    await backend.startTurn({ ...req, sessionId });
     defaultLevel = "low";
-    await createPiBackend(options).startTurn({ ...req, sessionId: session.sessionId });
+    await createPiBackend(options).startTurn({ ...req, sessionId });
     expect(prompted).toEqual(["high", "medium", "low"]);
-    expect(persisted).toEqual([false, false, false]);
+    expect(resumed).toEqual([false, true, true]);
+    expect(persistence).toEqual([false, false, false]);
     expect(mock.emitted.find((frame) => frame.type === "session_info")).toMatchObject({
       thinkingLevel: "max",
       effectiveThinkingLevel: "high",
     });
   } finally {
+    observe.mockRestore();
     brain.cleanup();
   }
 });
@@ -62,29 +66,29 @@ test("Pi sets effort before each prompt and restores current defaults on residen
 test("a resume without profileId resets from the actual model's current profile", async () => {
   const brain = makeEmptyBrain();
   let saved: ThinkingLevel = "low";
-  let current: ThinkingLevel = "high";
-  const prompted: ThinkingLevel[] = [];
-  const session: PiSessionLike = {
-    sessionId: "model-default-session",
-    model: { id: "second-model", provider: "test" } as PiSessionLike["model"],
-    get thinkingLevel() {
-      return current;
+  const prompted: (string | undefined)[] = [];
+  const options = worker(brain.root, {
+    ready: () => ({
+      model: { id: "second-model", provider: "test" },
+      thinkingLevel: "high",
+      levels: ["off", "low", "medium", "high"],
+    }),
+    prompt({ thinkingLevel }) {
+      prompted.push(thinkingLevel);
     },
-    getAvailableThinkingLevels: () => ["off", "low", "medium", "high"],
-    setThinkingLevel(level) {
-      current = level;
+  });
+  const sessionId = "11111111-1111-4111-8111-111111111111";
+  savePiSession(options.sessionDir, sessionId, [
+    {
+      type: "session",
+      version: 3,
+      id: sessionId,
+      cwd: brain.root,
+      timestamp: "2026-07-12T00:00:00.000Z",
     },
-    subscribe: () => () => {},
-    async prompt() {
-      prompted.push(current);
-    },
-    async abort() {},
-    getSessionStats: () => ({ cost: 0 }),
-    dispose() {},
-  };
+  ]);
   const backend = createPiBackend({
-    brainPath: brain.root,
-    sessionFactory: { newSession: async () => session, openSession: async () => session },
+    ...options,
     profiles: () => [
       { id: "first", label: "First", vendor: "test", model: "first-model", thinkingLevel: "high" },
       {
@@ -98,7 +102,7 @@ test("a resume without profileId resets from the actual model's current profile"
   });
   const { bridge } = makeMockBridge();
   const req = {
-    sessionId: session.sessionId,
+    sessionId,
     prompt: "hello",
     signal: new AbortController().signal,
     bridge,

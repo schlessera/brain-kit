@@ -27,11 +27,11 @@ export function keyReused(): DraftError {
   });
 }
 
-function tooLarge(): DraftError {
+function tooLarge(limit: number): DraftError {
   return new DraftError(413, {
     error: "ATTACHMENT_TOO_LARGE",
-    message: "Files can be up to 25 MB each.",
-    limit: ATTACHMENT_MAX_FILE_BYTES,
+    message: `Files can be up to ${limit / 1_000_000} MB each.`,
+    limit,
     bound: "file",
   });
 }
@@ -43,24 +43,25 @@ export function idempotencyKeyOf(c: Context): string {
   return key;
 }
 
-/** The upload's Content-Length, or null when it states none. Refuses an empty file and one over the per-file cap. */
-export function declaredLength(c: Context): number | null {
+/** The upload's Content-Length, or null when it states none. Refuses an empty file and one over `limit`. */
+export function declaredLength(c: Context, limit = ATTACHMENT_MAX_FILE_BYTES): number | null {
   const header = c.req.header("content-length");
   const declared = Number(header);
   if (header === undefined || !Number.isFinite(declared) || declared < 0) return null;
-  if (declared > ATTACHMENT_MAX_FILE_BYTES) throw tooLarge();
+  if (declared > limit) throw tooLarge(limit);
   if (declared === 0) throw invalid("The file is empty.");
   return declared;
 }
 
 /**
  * Read an upload's body to its end, handing each chunk to `write`. At most its
- * declared length and the per-file cap; nothing is buffered whole.
+ * declared length and `limit`; nothing is buffered whole.
  */
 export async function receiveBody(
   c: Context,
   declared: number | null,
   write: (chunk: Uint8Array) => Promise<unknown> = async () => {},
+  limit = ATTACHMENT_MAX_FILE_BYTES,
 ): Promise<{ bytes: number; sha256: string }> {
   const hash = createHash("sha256");
   let bytes = 0;
@@ -76,9 +77,9 @@ export async function receiveBody(
       throw invalid("The body is longer than its Content-Length.");
     }
     // Stop at the first byte past the cap.
-    if (bytes > ATTACHMENT_MAX_FILE_BYTES) {
+    if (bytes > limit) {
       await reader.cancel().catch(() => {});
-      throw tooLarge();
+      throw tooLarge(limit);
     }
     hash.update(value);
     await write(value);
@@ -92,10 +93,11 @@ export async function receiveFile(
   c: Context,
   declared: number | null,
   path: string,
+  limit?: number,
 ): Promise<{ bytes: number; sha256: string }> {
   const handle = await open(path, "wx", 0o600);
   try {
-    return await receiveBody(c, declared, (chunk) => handle.write(chunk));
+    return await receiveBody(c, declared, (chunk) => handle.write(chunk), limit);
   } finally {
     await handle.close();
   }

@@ -517,7 +517,7 @@ test("project settings alone cannot turn off a first-party bridge session", () =
 test("incompatible authority refuses before inference and compatible resume preserves every writer definition", () => {
   const capture = captures["authority-upgrade"]!,
     exchanges = main(capture);
-  expect(capture.qualification!.authorityRefusal).toMatchObject({
+  expect(structuredClone(capture.qualification!.authorityRefusal)).toMatchObject({
     errorClass: "session_roster_incompatible",
     message: expect.stringContaining("session_roster_incompatible"),
   });

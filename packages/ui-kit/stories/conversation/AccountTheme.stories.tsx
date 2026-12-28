@@ -75,6 +75,7 @@ function AccountTheme({
       accepted: 1,
       drafts: 1,
       tracks: 1,
+      photos: 0,
       shares: 0,
       review: false,
       unassigned: 2,

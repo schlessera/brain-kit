@@ -62,13 +62,12 @@ for (const refusal of ["aborted", "busy", "caller", "budget"] as const)
           throw original;
         },
       };
-      const pool = createSessionPool(runtime, false),
+      const pool = createSessionPool(runtime),
         id = "22222222-2222-4222-8222-222222222222";
       if (refusal === "busy")
         pool.sessions.set(id, {
           session: { sessionId: id } as PiSessionLike,
           turnContext: createTurnContext(),
-          running: true,
         });
       if (refusal === "aborted") controller.abort();
       const runner = createPiTurnRunner(pool, { brainPath: root });

@@ -15,7 +15,7 @@ import { SettingsFields } from "../../src/components/settings/module-settings-fi
 import { createModuleSettingsSession } from "../../src/components/settings/module-settings-state.js";
 import { OneTimeAgentCredentialDialog } from "../../src/components/settings/one-time-agent-credential.js";
 import { ShareMenu } from "../../src/components/share/share-menu.js";
-import { OWNED, edgeOwners } from "./hit-reach.js";
+import { OWNED, edgeOwners, scrollForReach } from "./hit-reach.js";
 import variantFixture from "../../../ui-kit/tests/visual/fixtures/module-settings.json";
 import catalogFixture from "../../../ui-kit/tests/visual/fixtures/module-settings-catalog.json";
 import type { ModuleSettingsSnapshot } from "@schlessera/brain-ui-sdk";
@@ -326,7 +326,7 @@ export function settingsButtonCases(pointer: () => "fine" | "coarse" | "mixed") 
         const s = await mount(ctx, width, theme);
         const results: boolean[] = [];
         const reaches = (el: HTMLElement) => {
-          el.scrollIntoView({ block: "center" });
+          scrollForReach(el);
           const b = el.getBoundingClientRect();
           // A disabled Button has no target to own; it still keeps its kit paint.
           const inert = el.getAttribute("aria-disabled") === "true";
@@ -342,7 +342,7 @@ export function settingsButtonCases(pointer: () => "fine" | "coarse" | "mixed") 
         };
         for (const [role, name] of controls) {
           const el = s.find(role, name).element() as HTMLElement;
-          el.scrollIntoView({ block: "center" });
+          scrollForReach(el);
           const b = el.getBoundingClientRect();
           if (role === "switch") {
             results.push(

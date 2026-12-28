@@ -29,16 +29,12 @@ export function createSessionResources(options: {
   backend: CreatePiBackendOptions;
   brain: BrainAccess;
   lock: ToolLock;
-  allowedTools: ReadonlySet<string>;
-  confirmPatterns: readonly RegExp[];
   loadExtensions: boolean;
   settingsSnapshot?: string;
   /** Settings the host fixes above project settings, such as a relayed turn's transport. */
   pinnedSettings?: Record<string, unknown>;
   /** Per-turn workers consume prepared packages; installation belongs to setup. */
   requireInstalledPackages?: boolean;
-  /** Managed workers gate tools through the outer Agent hooks and host RPC. */
-  managedToolSafety?: boolean;
   shellCwd?: string;
   directWrites?: boolean;
   nativeFileObservation?: import("./tools.js").BrainToolDeps["nativeFileObservation"];
@@ -48,7 +44,7 @@ export function createSessionResources(options: {
   fixedAppend?: string;
   observeAppend?: (append: string) => void;
 }) {
-  const { backend, brain, lock, allowedTools, confirmPatterns, loadExtensions } = options;
+  const { backend, brain, lock, loadExtensions } = options;
   const brainPath = backend.brainPath;
 
   /** A fresh per-session TurnContext and the curated tools bound to it. */
@@ -84,43 +80,15 @@ export function createSessionResources(options: {
     return { tools, turnContext };
   }
 
-  /**
-   * Worker-local resource loader: skills, context files, extensions AND the
-   * permission gate (an inline extension closing over this session's turn
-   * holder). Built per session — not shared — because the gate must reach this
-   * session's live bridge and the system-prompt append carries this session's
-   * client environment.
-   *
-   * A loader failure is FATAL for the session, not a degrade-and-continue:
-   * without the loader there is no permission gate, and running extension or
-   * curated mutating tools ungated is worse than failing the turn loudly.
-   */
+  /** Load worker resources. The outer Agent hooks own tool admission. */
   async function build(
-    toolkit: SessionToolkit,
     env: SessionEnv,
   ): Promise<{ loader: DefaultResourceLoader; settingsManager: SettingsManager }> {
     const { DefaultPackageManager, DefaultResourceLoader, SettingsManager, getAgentDir } =
       await loadPiCore();
     const agentDir = getAgentDir();
-    const buildPermissionGate = async (tools: ReadonlySet<string>) => {
-      const { createPermissionGate } = await import("./permission-gate-entry.js");
-      return createPermissionGate({
-        turn: toolkit.turnContext,
-        allowedTools: tools,
-        confirmPatterns,
-      });
-    };
     if (env.autonomous?.containment === "restricted") {
-      return restrictedResources(
-        brainPath,
-        agentDir,
-        env.autonomous,
-        options.sandboxNote,
-        options.managedToolSafety
-          ? undefined
-          : await buildPermissionGate(new Set(env.autonomous.allowedTools)),
-        options.managedToolSafety,
-      );
+      return restrictedResources(brainPath, agentDir, env.autonomous, options.sandboxNote);
     }
     const settingsManager =
       options.settingsSnapshot !== undefined
@@ -188,13 +156,7 @@ export function createSessionResources(options: {
       // Headless workers never use TUI themes or slash prompt templates.
       noThemes: true,
       noPromptTemplates: true,
-      extensionFactories: options.managedToolSafety
-        ? []
-        : [
-            await buildPermissionGate(
-              env.autonomous ? new Set(env.autonomous.allowedTools) : allowedTools,
-            ),
-          ],
+      extensionFactories: [],
       agentsFilesOverride: withCwdContextFiles,
       ...(append ? { appendSystemPromptOverride: (base: string[]) => [...base, append] } : {}),
     });

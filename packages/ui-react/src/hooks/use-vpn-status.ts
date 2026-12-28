@@ -1,7 +1,7 @@
 import { useBrainUiRoot } from "../root-context.js";
 import type { BrainUiRoot } from "../root.js";
 import { useEffect, useRef, useState } from "react";
-import { readVpnCheck } from "../lib/vpn-check.js";
+import { canPollVpn, readVpnCheck } from "../lib/vpn-check.js";
 import { type VpnStatus } from "../stores/connection-store.js";
 
 const POLL_INTERVAL = 15_000;
@@ -17,22 +17,20 @@ function validAccountKey(key: unknown): string | null {
 }
 
 async function fetchVpnStatus(root: BrainUiRoot): Promise<VpnReading> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
     const { status, accountKey } = await readVpnCheck(root, {
-      signal: controller.signal,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
     });
 
-    if (status >= 200 && status < 300)
+    // A 2xx whose body timed out, broke off or is not a JSON object proves
+    // neither a working connection nor whose account it is.
+    if (status >= 200 && status < 300 && accountKey !== undefined)
       return { status: "connected", accountKey: validAccountKey(accountKey) };
     if (status === 401) return { status: "unauthorized" };
     if (status === 403) return { status: "forbidden" };
     return { status: "unreachable" };
   } catch {
     return { status: "unreachable" };
-  } finally {
-    clearTimeout(timeout);
   }
 }
 
@@ -51,6 +49,27 @@ export function useVpnStatus(localOnly = false) {
     let recheckRequested = false;
     let disposed = false;
 
+    // An open socket disproves both a lost connection and a browser that says
+    // it is offline, as it does beside a host on the same machine. Only a
+    // probe can then name the account again, so that contradiction keeps
+    // checks going until one settles it (#6701).
+    const reconnected = () => {
+      const { wsStatus, vpnStatus } = root.stores.connection.getState();
+      return (
+        document.visibilityState !== "hidden" &&
+        wsStatus === "connected" &&
+        vpnStatus === "unreachable"
+      );
+    };
+    const mayPoll = () => canPollVpn() || reconnected();
+    const poll = () => {
+      if (mayPoll()) void check();
+    };
+    const pause = () => {
+      if (mayPoll()) return;
+      clearTimeout(timer);
+      recheckRequested = false;
+    };
     async function check() {
       if (disposed) return;
       if (inFlight) {
@@ -98,11 +117,11 @@ export function useVpnStatus(localOnly = false) {
           if (recheckRequested) {
             recheckRequested = false;
             void check();
-          } else {
+          } else if (mayPoll()) {
             const status = root.stores.connection.getState().vpnStatus;
             // Auth required but no valid session is still a reachable server.
             const reachable = status === "connected" || status === "unauthorized";
-            timer = setTimeout(check, reachable ? POLL_INTERVAL : OFFLINE_POLL_INTERVAL);
+            timer = setTimeout(poll, reachable ? POLL_INTERVAL : OFFLINE_POLL_INTERVAL);
           }
         }
       }
@@ -113,18 +132,28 @@ export function useVpnStatus(localOnly = false) {
     const recheckNow = () => void check();
     const removeRecheck = root.registerVpnRecheck(recheckNow);
     const onVisible = () => {
-      if (document.visibilityState === "visible") void check();
+      if (mayPoll()) void check();
+      else pause();
     };
-    window.addEventListener("online", recheckNow);
+    const stopWatching = root.stores.connection.subscribe((state, previous) => {
+      if (state.socketOpens !== previous.socketOpens && !canPollVpn() && reconnected())
+        void check();
+    });
+    window.addEventListener("online", poll);
+    window.addEventListener("offline", pause);
     document.addEventListener("visibilitychange", onVisible);
 
+    // The initial reachability probe and explicit user retries also work
+    // on local networks where the browser reports no internet connection.
     void check();
 
     return () => {
       disposed = true;
       clearTimeout(timer);
       removeRecheck();
-      window.removeEventListener("online", recheckNow);
+      stopWatching();
+      window.removeEventListener("online", poll);
+      window.removeEventListener("offline", pause);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [root]);

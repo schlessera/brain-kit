@@ -1,5 +1,6 @@
 import type { BrainUiServices } from "../root.js";
 import { holdsUnsaved } from "../stores/draft-state.js";
+import { photosBusy, subscribePhotos } from "./draft-photos.js";
 import { anyStagedTracks, subscribeAllTracks } from "./draft-tracks.js";
 
 /**
@@ -9,7 +10,7 @@ import { anyStagedTracks, subscribeAllTracks } from "./draft-tracks.js";
  * a change and none is busy any more, the reload fires once.
  *
  * Registered today, per root: an unsaved or unsettled session draft (#951),
- * a staged track (#1112), a live dictation (connecting, listening or
+ * a staged track (#1112), photos being taken or not stored yet (#6585), a live dictation (connecting, listening or
  * draining), nonempty voice review text and a recording on the device that
  * is opening, running or handing over its final chunk (#1012). The hook adds
  * its DOM draft probe and the shell's `isBusy`. Later work registers through
@@ -45,8 +46,9 @@ function notify(reg: Registry) {
 
 /**
  * Hold this root's update reloads while `hold.busy()` is true. Returns the
- * release, after which the hold no longer counts; releasing a busy hold is
- * itself a transition to idle and may let a pending reload fire.
+ * release, after which the hold no longer counts. Registering a hold that is
+ * already busy is itself a change, and revokes a vote that this tab was idle.
+ * Releasing a busy one is a transition to idle and may let a pending reload fire.
  */
 export function registerUpdateHold(root: BrainUiServices, hold: UpdateHold): () => void {
   const reg = registry(root);
@@ -54,6 +56,7 @@ export function registerUpdateHold(root: BrainUiServices, hold: UpdateHold): () 
   const entry = () => hold.busy();
   reg.holds.add(entry);
   const unsubscribe = hold.subscribe(() => notify(reg));
+  if (entry()) notify(reg);
   let released = false;
   return () => {
     if (released) return;
@@ -92,6 +95,11 @@ export function registerBuiltInUpdateHolds(root: BrainUiServices): void {
   registerUpdateHold(root, {
     busy: () => anyStagedTracks(root),
     subscribe: (fn) => subscribeAllTracks(root, fn),
+  });
+  // The camera is open, a photo is in this page only, or a Send waits for photos (#6585).
+  registerUpdateHold(root, {
+    busy: () => photosBusy(root),
+    subscribe: (fn) => subscribePhotos(root, fn),
   });
   // A live dictation: the session connecting, the mic listening, or the
   // transcript draining after Done. A reload would cut it off mid-word.

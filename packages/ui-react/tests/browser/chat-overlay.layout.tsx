@@ -306,3 +306,33 @@ for (const width of [1280, 1440]) {
     expect(start, "New conversation is the pane's primary action").toBeDefined();
   });
 }
+
+test("the resting reading column clears Chat policy with a classic scrollbar from 888px", async () => {
+  const { column, scroller, area } = await mount({ width: 904, height: 800 });
+  const disc = host!.querySelector<HTMLButtonElement>('button[aria-label^="Chat policy:"]')!;
+  const header = column.querySelector<HTMLElement>("[data-turn-time]")!.parentElement!;
+  scroller.dataset.classic = "";
+  style!.append(
+    document.createTextNode(`
+    [data-classic] { overflow-y: scroll; scrollbar-gutter: stable; scrollbar-width: auto; scrollbar-color: auto; }
+    [data-classic]::-webkit-scrollbar { display: block !important; width: 16px !important; }
+  `),
+  );
+  expect(scroller.offsetWidth - scroller.clientWidth, "CLASSIC_SCROLLBAR").toBe(16);
+  for (let width = 888; width <= 904; width++) {
+    host!.style.width = `${width}px`;
+    scroller.scrollTop = 0;
+    const rect = column.getBoundingClientRect();
+    const first = header.getBoundingClientRect();
+    const line = new DOMRect(rect.x, first.y, rect.width, first.height);
+    const target = disc.getBoundingClientRect();
+    expect(area.getBoundingClientRect().width).toBe(width);
+    expect(rect.width).toBe(768);
+    expect(first.height).toBeGreaterThan(0);
+    expect(target.width).toBe(44);
+    expect(
+      intersects(line, target),
+      `FIRST_LINE_CLEAR at ${width}px, starts at ${line.left}, disc ends at ${target.right}`,
+    ).toBe(false);
+  }
+});

@@ -69,8 +69,8 @@ export interface PhotoSetReviewProps extends ViewerBase {
   photos: readonly ReviewPhoto[];
   /** `camera`: the capture screen runs behind it. `message`: opened from the composer. */
   from: "camera" | "message";
-  /** Back to camera, or Take more. */
-  onCamera: () => void;
+  /** Back to camera, or Take more. Leave it out where there is no camera to go to. */
+  onCamera?: () => void;
   /** One press deletes one photo; there is no question and no undo. */
   onDelete: (number: number) => void;
   onRetry: (number: number) => void;
@@ -267,12 +267,14 @@ function Viewer(p: ViewerProps) {
                 onClick={() => p.onDelete(number)}
                 style={{ minHeight: 44 }}
               />
-              <Button
-                label={p.from === "camera" ? "Back to camera" : "Take more"}
-                block={false}
-                onClick={p.onCamera}
-                style={{ minHeight: 44 }}
-              />
+              {p.onCamera ? (
+                <Button
+                  label={p.from === "camera" ? "Back to camera" : "Take more"}
+                  block={false}
+                  onClick={p.onCamera}
+                  style={{ minHeight: 44 }}
+                />
+              ) : null}
             </div>
           ) : (
             <form className="bk-photo-viewer-acts" data-goto="" onSubmit={go}>

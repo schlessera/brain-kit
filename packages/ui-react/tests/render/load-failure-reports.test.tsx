@@ -283,9 +283,9 @@ describe("an image original's frame (ensureFrame)", () => {
     ensureFrame(root, file);
     const settledStates: (string | undefined)[] = ["ready", "none", "failed"];
     await settled(() =>
-      expect(settledStates, "the frame settled").toContain(frameOf(root, file.fileId)?.state),
+      expect(settledStates, "the frame settled").toContain(frameOf(root, file)?.state),
     );
-    return frameOf(root, file.fileId)?.state;
+    return frameOf(root, file)?.state;
   }
 
   for (const cause of [silent, missing, ...STATUSES, broken, torn]) {

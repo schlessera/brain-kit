@@ -1,3 +1,4 @@
+import { scriptedWorkers } from "./helpers/scripted-worker.js";
 /**
  * What the pi backend replays as a user message's text, for a message sent
  * with attachments and with a client environment.
@@ -15,17 +16,15 @@ import { mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
-import {
-  formatDimensionNote,
-  SessionManager,
-  type AgentSessionEvent,
-} from "@earendil-works/pi-coding-agent";
+import { formatDimensionNote, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { ClientEnvironment } from "@schlessera/brain-ui-sdk/server";
 
-import { createPiBackend, type PiSessionLike } from "../src/backend";
+import { createPiBackend } from "../src/backend";
 import { getPiHistory, stripImageNotes } from "../src/history";
 import { makeEmptyBrain } from "./helpers";
 import { makeMockBridge } from "./mock-bridge";
+
+const worker = scriptedWorkers();
 
 const PNG_1PX =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
@@ -87,42 +86,38 @@ async function replayUserText(content: unknown[]): Promise<string> {
 }
 
 describe("pi replays a user message as the text the client sent", () => {
-  test("the client environment and the attachments never reach the prompt text", async () => {
+  test("the worker receives current context and separate images, replay keeps only the user text", async () => {
     const brain = makeEmptyBrain();
     try {
       const prompts: Array<{ text: string; images: unknown[] }> = [];
-      const session: PiSessionLike = {
-        sessionId: "S",
-        subscribe: (_listener: (event: AgentSessionEvent) => void) => () => {},
-        async prompt(text, options) {
-          prompts.push({
-            text,
-            images: (options as { images?: unknown[] } | undefined)?.images ?? [],
-          });
-        },
-        async abort() {},
-        getSessionStats: () => ({ cost: 0 }),
-        dispose() {},
-      };
-      const backend = createPiBackend({
-        brainPath: brain.root,
-        sessionFactory: { newSession: async () => session, openSession: async () => session },
-      });
+      const backend = createPiBackend(
+        worker(brain.root, {
+          prompt({ text, options, snapshot }) {
+            prompts.push({ text, images: options?.images ?? [] });
+            snapshot();
+          },
+        }),
+      );
       const client: ClientEnvironment = {
         formFactor: "phone",
         viewportWidth: 390,
         locale: "en-GB",
         timeZone: "Europe/Berlin",
       };
+      const mock = makeMockBridge();
       await backend.startTurn({
         prompt: "What is in this picture?",
         attachments: [{ mediaType: "image/png", data: PNG_1PX }],
         client,
         signal: new AbortController().signal,
-        bridge: makeMockBridge().bridge,
+        bridge: mock.bridge,
       });
       expect(prompts).toHaveLength(1);
-      expect(prompts[0]!.text).toBe("What is in this picture?");
+      expect(prompts[0]!.text).toContain("phone");
+      expect(prompts[0]!.text).not.toContain(PNG_1PX);
+      const id = mock.emitted.find((frame) => frame.type === "session_info")!.sessionId;
+      const user = (await backend.getHistory!(id)).find((message) => message.role === "user");
+      expect(user?.content).toBe("What is in this picture?");
       expect(prompts[0]!.images).toHaveLength(1);
     } finally {
       brain.cleanup();

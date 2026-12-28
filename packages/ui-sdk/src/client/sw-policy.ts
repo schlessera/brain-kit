@@ -54,9 +54,24 @@ export interface ExtendableEventLike {
 /** Structural slice of ServiceWorkerGlobalScope used by this policy. */
 export interface ServiceWorkerPolicyScope {
   caches: CacheStorageLike;
-  clients: { claim(): Promise<unknown> };
+  clients: {
+    claim(): Promise<unknown>;
+    matchAll(options: { type: "window"; includeUncontrolled?: boolean }): Promise<
+      readonly {
+        id: string;
+        frameType?: string;
+        postMessage(message: unknown, transfer: Transferable[]): void;
+      }[]
+    >;
+  };
   fetch(request: Request): Promise<Response>;
   skipWaiting(): Promise<unknown>;
+  addEventListener(
+    type: "message",
+    listener: (
+      event: ExtendableEventLike & { data: { type?: string; changed?: boolean } | null },
+    ) => void,
+  ): void;
   addEventListener(type: "install", listener: () => void): void;
   addEventListener(type: "activate", listener: (event: ExtendableEventLike) => void): void;
 }
@@ -139,11 +154,85 @@ export async function purgeLegacyApiCaches({
   // cache.delete() bypasses the plugin, so the IndexedDB rows — which hold the
   // full URLs — would survive. There is no per-entry metadata API, so drop the
   // whole store: assets simply lose their timestamps and get re-tracked on the
-  // next fetch (they are build-revisioned, and cleanupOutdatedCaches handles
+  // next fetch (they are build-revisioned, and Workbox activation maintains
   // the precache), which is a cheap price for not leaving file paths on disk.
   if (purged) {
     await expiration.delete().catch(() => {});
   }
+}
+
+type AppWindow = Awaited<ReturnType<ServiceWorkerPolicyScope["clients"]["matchAll"]>>[number];
+
+async function ready(client: AppWindow, confirm: boolean): Promise<boolean> {
+  const { port1, port2 } = new MessageChannel();
+  try {
+    return await new Promise<boolean>((resolve) => {
+      const timeout = setTimeout(() => resolve(false), 2000);
+      port1.onmessage = ({ data }) => {
+        clearTimeout(timeout);
+        resolve(data?.type === (confirm ? "SKIP_WAITING" : "UPDATE_IDLE"));
+      };
+      try {
+        client.postMessage({ type: "CHECK_UPDATE", confirm }, [port2]);
+      } catch {
+        clearTimeout(timeout);
+        resolve(false);
+      }
+    });
+  } finally {
+    port1.close();
+    port2.close();
+  }
+}
+
+/** A waiting worker controls no windows yet. Include the incumbent's tabs
+ * and use a fresh reply port per client so a duplicate or late vote can
+ * never speak for another tab or another attempt. */
+function coordinateUpdate(scope: ServiceWorkerPolicyScope) {
+  const windows = async () =>
+    (await scope.clients.matchAll({ type: "window", includeUncontrolled: true })).filter(
+      (client) => client.frameType !== "nested",
+    );
+  let generation = 0;
+  let running: Promise<void> | undefined;
+  let activating = false;
+  const check = async () => {
+    const attempt = generation;
+    const tabs = await windows();
+    if (!tabs.length) return;
+    const ids = new Set(tabs.map((tab) => tab.id));
+    // Ask again after the slowest reply. A hold can begin in a tab that
+    // answered first. Also verify membership after each round.
+    for (const confirm of [false, true]) {
+      const votes = await Promise.all(tabs.map((tab) => ready(tab, confirm)));
+      if (!votes.every(Boolean)) return;
+      const current = await windows();
+      if (
+        attempt !== generation ||
+        current.length !== ids.size ||
+        current.some((tab) => !ids.has(tab.id))
+      )
+        return;
+    }
+    activating = true;
+    try {
+      await scope.skipWaiting();
+    } catch (error) {
+      activating = false;
+      throw error;
+    }
+  };
+  scope.addEventListener("message", (event) => {
+    if (activating || event.data?.type !== "CHECK_UPDATE") return;
+    // A changed hold invalidates even a confirmation already received.
+    // Concurrent requests share one bounded attempt. The page retries if
+    // a request raced this check or a client disappeared without replying.
+    if (event.data.changed) generation++;
+    running ??= check().finally(() => {
+      running = undefined;
+    });
+    event.waitUntil(running);
+  });
 }
 
 /** Register the default lifecycle, precache, API, asset and navigation policy. */
@@ -176,10 +265,7 @@ export function registerDefaultRoutes<
     maxAgeSeconds: ASSET_MAX_AGE_SECONDS,
   });
 
-  // Activate new service worker immediately on deploy
-  scope.addEventListener("install", () => {
-    void scope.skipWaiting();
-  });
+  coordinateUpdate(scope);
   scope.addEventListener("activate", (event) => {
     event.waitUntil(
       Promise.all([
@@ -189,9 +275,9 @@ export function registerDefaultRoutes<
     );
   });
 
-  // Precache the app shell (revisioned by the build) and DELETE precaches from
-  // previous builds — without this, orphaned old bundles linger in the cache and
-  // a stale client can keep running after a deploy.
+  // This removes incompatible caches left by older Workbox versions.
+  // PrecacheController.activate drops individual entries absent from the
+  // new manifest, which is why the previous worker stays active until idle.
   cleanupOutdatedCaches();
   // `share` and `share_error` must be stripped before a precache lookup. Workbox
   // only ignores `utm_*` and `fbclid` by default, so `/?share=abc` would match no
@@ -227,8 +313,9 @@ export function registerDefaultRoutes<
     }),
   );
 
-  // Navigation requests - network first, then the precached app shell, and only
-  // then the offline page.
+  // The precache route wins first, including "/" via its index.html
+  // directory index. Only other navigations try the network before the
+  // precached shell and finally the offline page.
   //
   // The shell is on disk, so an offline navigation should still boot the app:
   // it can show its own connection state, and — the reason this matters here —

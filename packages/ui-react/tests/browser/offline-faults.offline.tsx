@@ -176,6 +176,60 @@ test(
   },
 );
 
+test(
+  "a reconnected socket clears the pill while the browser still reports itself offline",
+  { timeout: 30_000 },
+  async (ctx) => {
+    const net = network(ctx, { onOpen: (s) => s.deliver(HELLO), browserOnline: false });
+    const { host, ui } = await mountGate(ctx, net);
+    const opened = net.sockets.length;
+
+    net.drop();
+    await expect
+      .poll(() => pill(host), { timeout: 12_000, interval: 100 })
+      .toBe("Connection lost — reconnecting…");
+    const before = probes(net);
+    expect(before, "no probe runs while the browser is offline and no socket is open").toBe(1);
+
+    net.recover();
+    await expect.poll(() => net.socket()!.readyState, { timeout: 10_000 }).toBe(1);
+    await expect.poll(() => pill(host), { timeout: 2_000, interval: 100 }).toBeNull();
+    expect(net.sockets.length).toBeGreaterThan(opened);
+    expect(navigator.onLine).toBe(false);
+    expect(ui.stores.connection.getState().vpnStatus).toBe("connected");
+    expect(probes(net), "one probe settles it").toBe(before + 1);
+  },
+);
+
+test("the fault network answers navigator.onLine and gives back what it found", (ctx) => {
+  const native = Object.getOwnPropertyDescriptor(navigator, "onLine");
+  ctx.onTestFinished(() => {
+    if (native) Object.defineProperty(navigator, "onLine", native);
+    else delete (navigator as { onLine?: boolean }).onLine;
+  });
+  const events: string[] = [];
+  const observe = (event: Event) => events.push(`${event.type}:${navigator.onLine}`);
+  for (const type of ["online", "offline"]) {
+    window.addEventListener(type, observe);
+    ctx.onTestFinished(() => window.removeEventListener(type, observe));
+  }
+  const inherited = navigator.onLine;
+  const first = network(ctx);
+  first.drop({ announce: true });
+  first.recover();
+  first.drop();
+  expect(navigator.onLine, "an unannounced drop leaves the browser online").toBe(true);
+  expect(events).toEqual(["offline:false", "online:true"]);
+  first.restore();
+  expect(Object.getOwnPropertyDescriptor(navigator, "onLine")).toEqual(native);
+  expect(navigator.onLine).toBe(inherited);
+
+  const own = { configurable: true, enumerable: true, get: () => false, set: undefined };
+  Object.defineProperty(navigator, "onLine", own);
+  network(ctx, {}).restore();
+  expect(Object.getOwnPropertyDescriptor(navigator, "onLine")).toEqual(own);
+});
+
 test("an auth expiry produces today's login screen", { timeout: 30_000 }, async (ctx) => {
   const net = network(ctx, { onOpen: (s) => s.deliver(HELLO) });
   const { host } = await mountGate(ctx, net);

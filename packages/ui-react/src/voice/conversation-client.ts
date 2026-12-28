@@ -689,6 +689,8 @@ export function createConversationClient(
     recovery.reset();
     state.setState({ outputRecovery: "audible" });
   }
+  // This bounded audio safety check controls whether delayed speech can
+  // play. Output can continue with the screen hidden, so its deadline must too.
   function checkRecovery() {
     clearTimeout(recoveryTimer);
     recoveryTimer = undefined;
