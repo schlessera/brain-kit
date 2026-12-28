@@ -1,5 +1,6 @@
 import type { ClientMessage, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiServices } from "../root.js";
+import { failedAsk } from "../lib/handoff.js";
 
 /** How long a sent retry waits for its receipt before it reads as unknown. */
 const RETRY_RECEIPT_WAIT_MS = 5000;
@@ -96,6 +97,8 @@ export function createTurnRetries(
         undefined,
         { requestId: msg.requestId, thinkingLevel: msg.thinkingLevel },
         msg.files,
+        // The receipt does not name the originals; the request that failed had the same ones.
+        failedAsk(buffer.messages, buffer.messages.at(-1)!.id)?.ask.attachmentFiles,
       );
       // A Retry-on destination's first message, resent, still reads as the retried one (#5692).
       if (msg.retried) chat.markRetried(sessionId, msg.requestId, msg.retried);
