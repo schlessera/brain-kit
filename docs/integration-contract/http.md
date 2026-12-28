@@ -1481,6 +1481,18 @@ name, implicit, present, leakedToWorkers }` (names only, never a value).
 builtin, credential, bound, present, refusal }`, or `null` before any read.
 No vendor is called to produce it.
 
+The host owner also receives `computeRecovery` on `GET /api/status` (#3347).
+It contains `{ unresolvedJobs, firstCause }` for open jobs whose settlement
+failed enough times to enter slow reconciliation. With no such jobs the
+count is zero and `firstCause` is null. Otherwise the earliest recorded cause
+is `{ jobId, at, site, errorClass, message }`. The timestamp is epoch
+milliseconds. The site is `budget`, `activity` or `host`. The class is
+`ComputeSettlementError` and the message names the write or verification
+that failed. Raw exception text is excluded. The field is absent if the
+owner check or diagnostic read fails. The count excludes a job as soon as
+its host settlement commits, including after a restart. This read does not
+depend on Activity detail retention.
+
 The kinds and each kind's payload are versioned separately. A payload change
 that is not purely additive bumps that kind's `schemaVersion`, and stored
 events keep the version they were written with, so a new version or a new

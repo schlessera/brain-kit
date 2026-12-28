@@ -646,8 +646,41 @@ for (const [step, on] of [
       });
       expect(h.fake.liveSandboxes()).toBe(0);
       const requests = h.fake.requests.length;
+      const recovery = async (principal = h.principal.id) => {
+        const cookie = (await generateSignedCookie("brain_ui_session", principal, SECRET)).split(
+          ";",
+        )[0]!;
+        const res = await h.app.fetch(
+          new Request("http://localhost/api/status", {
+            headers: { cookie, host: "localhost" },
+          }),
+        );
+        expect(res.status).toBe(200);
+        return ((await res.json()) as { computeRecovery?: unknown }).computeRecovery;
+      };
+      for (let i = 0; i < 7; i++) await host.drive();
+      expect(await recovery(), "OWNER_SETTLEMENT_DIAGNOSTIC").toMatchObject({
+        unresolvedJobs: 1,
+        firstCause: {
+          jobId,
+          site: step === "reservation" ? "budget" : step === "host" ? "host" : "activity",
+          errorClass: "ComputeSettlementError",
+          message: expect.any(String),
+          at: expect.any(Number),
+        },
+      });
+      const agent = seedServingDb(h.app.db, (db) =>
+        createPrincipal(db, {
+          authMethod: "delegated",
+          createdBy: h.principal.id,
+          label: "Mentor",
+          ttlSeconds: 60,
+        }),
+      );
+      expect(await recovery(agent.id), "SETTLEMENT_DIAGNOSTIC_OWNER_ONLY").toBeUndefined();
       seedServingDb(h.app.db, (db) => db.exec("DROP TRIGGER refuse_terminal"));
       await h.until(() => host.status().openJobs === 0, "automatic settlement retry");
+      expect(await recovery()).toEqual({ unresolvedJobs: 0, firstCause: null });
       expect(row()).toEqual({ settled_at: expect.any(Number) });
       expect(h.reservation(jobId)).toEqual({ status: "settled", actual_usd: null });
       expect(h.span(jobId)).toMatchObject({

@@ -2611,6 +2611,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       "/api",
       createStatusRoutes({
         getJournalRecovery: () => journal.recoveryStatus(),
+        getComputeRecovery: () => computeHost.recoveryStatus(),
         getJournalCleanup: () => journal.cleanupStatus(),
         sourceCommit: config.sourceCommit,
         getBackendAvailability: () => backendAvailability,

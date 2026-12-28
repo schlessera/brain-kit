@@ -63,6 +63,29 @@ export function setup(db: Database) {
         "UPDATE compute_hosted_jobs SET observed = ? WHERE job_id = ? AND settled_at IS NULL",
       ).run(key, jobId);
     },
+    /** First failure only, even after restart. Never mark an already settled job. */
+    recordFailure(jobId: string, site: string, at: number): boolean {
+      return db
+        .transaction(() => {
+          const inserted =
+            db
+              .query(`INSERT INTO compute_settlement_failures(job_id, site, failed_at)
+          SELECT job_id, ?, ? FROM compute_hosted_jobs WHERE job_id = ? AND settled_at IS NULL
+          ON CONFLICT(job_id) DO NOTHING RETURNING job_id`)
+              .all(site, at, jobId).length > 0;
+          // A suppressed diagnostic must not turn off retries of the diagnostic itself.
+          if (
+            db
+              .query(`SELECT 1 FROM compute_hosted_jobs j
+          LEFT JOIN compute_settlement_failures f ON f.job_id = j.job_id
+          WHERE j.job_id = ? AND j.settled_at IS NULL AND f.job_id IS NULL`)
+              .get(jobId)
+          )
+            throw new Error("Missing compute settlement diagnostic");
+          return inserted;
+        })
+        .immediate();
+    },
     /** Return the durable stamp, including when another visit settled first. */
     settled(
       row: ComputeJobRecord,

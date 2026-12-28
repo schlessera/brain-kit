@@ -1,6 +1,7 @@
 ---
 "@schlessera/brain": minor
 "@schlessera/brain-ui-server": minor
+"@schlessera/brain-ui-sdk": minor
 ---
 
-Add the owner-only `POST /api/compute/jobs/:id/abandon` endpoint for uncertain hosted jobs. Governance records the decision and reason. Cleanup continues and the actual cost stays unknown.
+Add the owner-only `POST /api/compute/jobs/:id/abandon` endpoint for uncertain hosted jobs. Governance records the decision and reason. Cleanup continues and the actual cost stays unknown. Owner status and Activity report repeated failures to settle a job.

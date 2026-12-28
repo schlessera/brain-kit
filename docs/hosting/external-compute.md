@@ -122,3 +122,11 @@ Check the Activity run for the cleanup result. If Activity already marked
 the previous writer as `interrupted`, the run keeps that outcome. Its
 `compute_settlement` event records the later job result and cleanup while
 the run's detail is retained.
+
+Repeated failures to commit or verify a reservation, Activity outcome or
+host settlement slow retries for that job. Other jobs continue. The host
+owner can check `computeRecovery` on `GET /api/status` for the number of
+affected jobs and the first recorded cause, even after restart or Activity
+pruning. When detail is available, the run also records the failure in a
+`compute_settlement_failed` event. A closed span keeps its outcome. A
+successful retry removes the job from the count without another decision.

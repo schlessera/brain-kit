@@ -22221,6 +22221,16 @@ signatures (every public export and the types it is made of)
     }
   SystemStatus (packages/ui-sdk/src/protocol.ts)
     export interface SystemStatus {
+        computeRecovery?: {
+            unresolvedJobs: number;
+            firstCause: {
+                jobId: string;
+                at: number;
+                site: "budget" | "activity" | "host";
+                errorClass: string;
+                message: string;
+            } | null;
+        };
         journalRecovery?: JournalRecoveryStatus;
         nativeRecovery?: {
             quarantinedIntents: number;

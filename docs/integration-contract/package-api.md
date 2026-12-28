@@ -3682,6 +3682,10 @@ gains the server settings `BRAIN_UI_COMPUTE_KEYS` and
 `BRAIN_UI_COMPUTE_STATE_DIR`, and `ServerConfig.compute`. The tools are
 specified in the [MCP contract](mcp.md#external-compute-bridge-tools-additive-0450-3108).
 
+**Hosted compute settlement (additive, #3347).** The UI SDK adds optional
+`SystemStatus.computeRecovery` for the
+[host owner's recovery diagnostics](http.md#hosted-compute-abandonment).
+
 **Hosted compute budget coverage (additive, #3349).** The UI SDK exports
 `BUDGET_COMPUTE_CAPABILITY` from `/protocol` and its re-exports. The shipped
 `BrainWsClient` declares it. `TurnBudgetCoverage` and receipt validation accept

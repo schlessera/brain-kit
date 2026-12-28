@@ -2721,6 +2721,17 @@ export interface JournalRecoveryStatus {
 }
 
 export interface SystemStatus {
+  /** Host owner only. Jobs still retrying after repeated settlement failures. */
+  computeRecovery?: {
+    unresolvedJobs: number;
+    firstCause: {
+      jobId: string;
+      at: number;
+      site: "budget" | "activity" | "host";
+      errorClass: string;
+      message: string;
+    } | null;
+  };
   /** Journal I/O recovery refreshed at startup and by idle maintenance; only on authenticated status. */
   journalRecovery?: JournalRecoveryStatus;
   /** Native quarantine reported at server boot; only on authenticated status. */

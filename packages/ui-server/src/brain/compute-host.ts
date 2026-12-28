@@ -60,6 +60,7 @@ import type {
   ComputeToolResult,
   ComputeToolRefusalCode,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
+import type { SystemStatus } from "@schlessera/brain-ui-sdk/protocol";
 import type { Logger } from "@opentelemetry/api-logs";
 
 import type { ActivityRuntime } from "../activity/runtime.js";
@@ -250,6 +251,8 @@ export interface ComputeHost {
   /** Shutdown: stop driving; cancel jobs whose provider has no remote expiry. */
   close(): Promise<void>;
   status(): ComputeReadiness;
+  /** Owner-only diagnostic, independent of Activity detail retention. */
+  recoveryStatus(): NonNullable<SystemStatus["computeRecovery"]>;
   /** Visit tracked jobs now (tests). */
   drive(): Promise<void>;
 }
@@ -286,6 +289,24 @@ function spanOutcome(job: ComputeJobOutput): SpanOutcome {
       return "timeout";
     default:
       return "error";
+  }
+}
+
+// Only these verified failure boundaries cross into Activity or owner status.
+// Database, embedder and vendor exception text can carry sensitive values.
+const failureMessages = {
+  budget: "Could not commit or verify the compute reservation",
+  activity: "Could not commit or verify the Activity run and rollup",
+  host: "Could not commit or verify the hosted job settlement",
+};
+type SettlementSite = keyof typeof failureMessages;
+class ComputeSettlementError extends Error {
+  constructor(readonly site: SettlementSite) {
+    super(failureMessages[site]);
+    this.name = "ComputeSettlementError";
+  }
+  causeFor(jobId: string, at: number) {
+    return { jobId, at, site: this.site, errorClass: this.name, message: this.message };
   }
 }
 
@@ -547,11 +568,11 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     caller: ComputeCaller,
     providers: Record<string, InstanceConfig>,
     env: NodeJS.ProcessEnv,
+    budget: ComputeBudget = ledger,
     hosted?: {
       sourcePolicy: Pick<EffectiveGovernancePolicy, "providers">;
       approve: (plan: ComputePlan) => Promise<"approved" | "required" | "denied">;
       recheck: () => boolean;
-      budget: ComputeBudget;
     },
   ): Promise<ComputeOps | null> {
     const internal = await coreModule();
@@ -572,7 +593,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       hosted: {
         sourcePolicy: { providers: hosted?.sourcePolicy.providers ?? [] },
         approve: hosted ? (plan) => hosted.approve(plan) : () => "denied",
-        budget: hosted?.budget ?? ledger,
+        budget,
         ...(hosted ? { recheck: () => hosted.recheck() } : {}),
       },
     });
@@ -643,6 +664,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
   async function opsForJob(
     row: JobRow,
     caller: ComputeCaller = callerOf(row),
+    budget: ComputeBudget = ledger,
   ): Promise<ComputeOps | null> {
     let instance: InstanceConfig;
     try {
@@ -651,7 +673,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       return null;
     }
     if (instance.provider) await builtin(instance.provider);
-    return opsFor(caller, { [row.instance]: instance }, credentialEnvFor(instance));
+    return opsFor(caller, { [row.instance]: instance }, credentialEnvFor(instance), budget);
   }
 
   // ---------------------------------------------------------------- Activity
@@ -769,10 +791,15 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     end: EndSpanInput,
     reservedUsd: number | null,
     job?: ComputeJobOutput,
-  ): Promise<boolean> {
+  ): Promise<SettlementSite | undefined> {
+    const activity = options.activity;
+    let interrupted = false;
     try {
-      const activity = options.activity;
-      const interrupted = activity && (await finishActivity(activity.store, row, end));
+      if (activity) interrupted = await finishActivity(activity.store, row, end);
+    } catch {
+      return "activity";
+    }
+    try {
       row.settled_at = await writes.call(
         "settled",
         row,
@@ -787,18 +814,13 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
             }
           : undefined,
       );
-      try {
-        activity?.stream.pump();
-      } catch (error) {
-        log("WARN", `compute Activity notification failed: ${String(error)}`);
-      }
-      return true;
+    } catch {
+      return "host";
+    }
+    try {
+      activity?.stream.pump();
     } catch (error) {
-      log(
-        "WARN",
-        `compute finish failed for ${row.job_id}; retried on the next visit: ${String(error)}`,
-      );
-      return false;
+      log("WARN", `compute Activity notification failed: ${String(error)}`);
     }
   }
 
@@ -810,7 +832,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
    * and tracked, so the next visit retries it. A settled row is never
    * rewritten.
    */
-  async function observe(row: JobRow, job: ComputeJobOutput): Promise<void> {
+  async function observe(row: JobRow, job: ComputeJobOutput): Promise<SettlementSite | undefined> {
     if (row.settled_at !== null) return;
     const store = options.activity?.store;
     const key = `${job.state}/${job.cleanup.state}`;
@@ -859,15 +881,11 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         job.cost.actual.coverage === "complete" ? job.cost.actual.usd : null,
         job.cost.estimate.usd,
       );
-    } catch (error) {
-      log(
-        "WARN",
-        `compute ledger settle failed for ${row.job_id}; retried on the next visit: ${String(error)}`,
-      );
-      return;
+    } catch {
+      return "budget";
     }
     const complete = job.cost.actual.coverage === "complete" && job.cost.actual.usd !== null;
-    await finishRun(
+    return finishRun(
       row,
       {
         outcome: spanOutcome(job),
@@ -893,22 +911,20 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
    * as unknown (it keeps counting at its reserved amount, never zero) before
    * the run ends. Failed ledger and Activity writes retry on the next visit.
    */
-  async function abandonRun(row: JobRow, reason: string): Promise<boolean> {
+  async function abandonRun(row: JobRow, reason: string): Promise<SettlementSite | undefined> {
     // With no readable job the ledger is the only surviving amount.
-    const reservation = db
-      .query<{ reserved_usd: number | null }, [string]>(
-        "SELECT reserved_usd FROM compute_budget_reservations WHERE job_id = ?",
-      )
-      .get(row.job_id);
-    if (!reservation) throw new Error("Missing compute reservation");
+    let reservedUsd: number | null;
     try {
-      await ledger.settle(row.job_id, null, reservation.reserved_usd);
-    } catch (error) {
-      log(
-        "WARN",
-        `compute ledger settle failed for abandoned ${row.job_id}; retried on the next visit: ${String(error)}`,
-      );
-      return false;
+      const reservation = db
+        .query<{ reserved_usd: number | null }, [string]>(
+          "SELECT reserved_usd FROM compute_budget_reservations WHERE job_id = ?",
+        )
+        .get(row.job_id);
+      if (!reservation) return "budget";
+      reservedUsd = reservation.reserved_usd;
+      await ledger.settle(row.job_id, null, reservedUsd);
+    } catch {
+      return "budget";
     }
     return finishRun(
       row,
@@ -918,13 +934,13 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         reason,
         attrs: { "brain.compute.stuck": false, "brain.compute.cost_coverage": "unknown" },
       },
-      reservation.reserved_usd,
+      reservedUsd,
     );
   }
 
   // ------------------------------------------------------------------ driver
 
-  const tracked = new Map<string, { failures: number; retryAt?: number }>();
+  const tracked = new Map<string, { failures: number; retryAt?: number; reported?: boolean }>();
   const initialDelay = options.driver?.initialDelayMs ?? 2_000;
   const maxDelay = options.driver?.maxDelayMs ?? 15_000;
   const perPass = options.driver?.visitsPerPass ?? 16;
@@ -945,24 +961,70 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
   async function visit(jobId: string): Promise<"keep" | "drop"> {
     const row = await jobRow(jobId);
     if (!row || row.settled_at !== null) return "drop";
-    const ops = await opsForJob(row);
-    if (!ops)
-      return (await abandonRun(
+    // Core records a failed budget attempt in its private receipts and still
+    // returns a job view. Observe this visit's ledger directly: cleanup and
+    // partial usage can also legitimately leave a terminal job unsettled.
+    let failed: SettlementSite | undefined;
+    const ops = await opsForJob(row, undefined, {
+      ...ledger,
+      async settle(...args) {
+        try {
+          await ledger.settle(...args);
+        } catch (error) {
+          failed = "budget";
+          throw error;
+        }
+      },
+    });
+    if (!ops) {
+      failed = await abandonRun(
         row,
         "the job's admission record cannot be read; reconcile it with brain compute reconcile",
-      ))
-        ? "drop"
-        : "keep";
-    const result = await ops.status({ job: jobId });
-    if (!result.ok) {
-      if (result.error.code === "job_unknown")
-        return (await abandonRun(row, "the job record is gone from the compute state directory"))
-          ? "drop"
-          : "keep";
-      return "keep";
+      );
+    } else {
+      const result = await ops.status({ job: jobId });
+      if (result.ok) {
+        const observed = await observe(row, result.job);
+        failed ??= observed;
+      } else if (result.error.code === "job_unknown") {
+        failed = await abandonRun(row, "the job record is gone from the compute state directory");
+      }
     }
-    await observe(row, result.job);
+    if (failed) throw new ComputeSettlementError(failed);
     return row.settled_at !== null ? "drop" : "keep";
+  }
+
+  async function reportSettlementFailure(id: string, error: ComputeSettlementError) {
+    const cause = error.causeFor(id, now());
+    try {
+      if (!(await writes.call("recordFailure", id, cause.site, cause.at))) return true;
+    } catch {
+      log("WARN", "Could not record compute settlement failure", { ...cause, retrying: true });
+      return false;
+    }
+    log("WARN", "Hosted compute settlement entered slow reconciliation", {
+      ...cause,
+      retrying: true,
+    });
+    const store = options.activity?.store;
+    if (store) {
+      const runId = COMPUTE_RUN_PREFIX + id;
+      // A completed span is immutable. The event also reaches closed runs
+      // while detail is retained. Owner status survives pruning or a failed start.
+      activityWrite("settlement failure", () =>
+        store.appendEvent(runId, "compute_settlement_failed", cause, cause.at),
+      );
+      activityWrite("stuck", () =>
+        store.patchSpan(runId, {
+          attrs: {
+            "brain.compute.stuck": true,
+            "brain.compute.uncertain": cause.message,
+            "brain.compute.reconcile_failed_at": cause.at,
+          },
+        }),
+      );
+    }
+    return true;
   }
 
   async function pass(): Promise<void> {
@@ -985,11 +1047,16 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
           if ((await visit(id)) === "keep") tracked.set(id, { failures: 0 });
         } catch (error) {
           const failures = Math.min(entry.failures + 1, maxFailures);
-          tracked.set(id, {
+          const retry = {
             failures,
+            reported: entry.reported ?? false,
             ...(failures >= maxFailures ? { retryAt: now() + maxDelay } : {}),
-          });
-          if (entry.failures < maxFailures && failures >= maxFailures) {
+          };
+          tracked.set(id, retry);
+          if (error instanceof ComputeSettlementError) {
+            if (failures >= maxFailures && !retry.reported)
+              retry.reported = await reportSettlementFailure(id, error);
+          } else if (entry.failures < maxFailures && failures >= maxFailures) {
             // Keep the reservation and retry owner until positive settlement.
             const cause =
               error instanceof Error ? `${error.name}: ${error.message}` : String(error);
@@ -1379,7 +1446,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         who,
         instance ? { [input.provider]: instance } : builtinsOnly,
         credentialEnvFor(instance),
-        { sourcePolicy: ctx.policy, approve, recheck: () => !stopped(), budget: ledgerFor(ctx) },
+        ledgerFor(ctx),
+        { sourcePolicy: ctx.policy, approve, recheck: () => !stopped() },
       );
       if (!ops)
         return refusal("compute_disabled", "@schlessera/brain is not installed on this host.");
@@ -1620,6 +1688,22 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
             .query("SELECT COUNT(*) AS n FROM compute_hosted_jobs WHERE settled_at IS NULL")
             .get() as { n: number }
         ).n,
+      };
+    },
+
+    recoveryStatus() {
+      const first = db
+        .query<{ job_id: string; site: SettlementSite; failed_at: number; total: number }, []>(
+          `SELECT j.job_id, f.site, f.failed_at, COUNT(*) OVER () AS total
+          FROM compute_hosted_jobs j JOIN compute_settlement_failures f ON j.job_id = f.job_id
+          WHERE j.settled_at IS NULL ORDER BY f.failed_at, j.job_id LIMIT 1`,
+        )
+        .get();
+      return {
+        unresolvedJobs: first?.total ?? 0,
+        firstCause: first
+          ? new ComputeSettlementError(first.site).causeFor(first.job_id, first.failed_at)
+          : null,
       };
     },
 

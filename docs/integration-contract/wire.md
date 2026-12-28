@@ -144,6 +144,13 @@ missing job, and `actualUsd` is null without a complete price. An
 [owner abandonment](http.md#hosted-compute-abandonment) always records
 `error` and unknown cost. The same Activity capability gates the event.
 
+When settlement enters slow reconciliation, Activity can also append a
+`compute_settlement_failed` event to retained run detail. The payload is
+the [compute recovery cause](http.md#hosted-compute-abandonment). This
+historical event follows the same capability and audience rules as the
+run. An open span is flagged stuck. A closed span keeps its outcome and
+attributes. Owner status reports which jobs still need settlement.
+
 The outward `action` vocabulary gains `compute_run` (a run's approval
 decision, its target the instance id), in governance events and in the
 journal's `outwardActions` rows (`JournalOutwardAction.action`). The `taint`

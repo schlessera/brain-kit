@@ -1046,8 +1046,153 @@ describe("ledger settlement", () => {
     expect(f.budgets.receipt("t-1").scopes[0]!.costUsd).toBeCloseTo(0.6);
   });
 
+  for (const [site, write] of [
+    ["budget", "UPDATE OF status ON compute_budget_reservations"],
+    ["activity", "INSERT ON activity_run_rollups"],
+    ["host", "UPDATE OF settled_at ON compute_hosted_jobs"],
+  ] as const)
+    test(`persistent ${site} failure records one cause and retries after a restart`, async () => {
+      let now = Date.UTC(2026, 6, 12, 9);
+      const logs: unknown[] = [];
+      const f = fixture({
+        config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
+        host: {
+          clock: () => now,
+          driver: { initialDelayMs: 60_000, maxDelayMs: 120_000, maxFailures: 2 },
+          log: { enabled: () => true, emit: (record: unknown) => logs.push(record) },
+        },
+      });
+      await f.begin("t-1");
+      f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+      const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+      const runId = `compute:${id}`;
+      const events = () =>
+        f.store
+          .snapshotRun(runId)
+          ?.events.filter((e) => e.eventType === "compute_settlement_failed");
+      f.db.exec(`CREATE TRIGGER refuse_settlement BEFORE ${write} BEGIN SELECT RAISE(IGNORE); END`);
+      expect(await f.host.abandon(id, async () => true)).toMatchObject({ settled: false });
+      const requests = f.fake.requests.length;
+      await f.host.drive();
+      expect(events()).toEqual([]);
+      now += 1;
+      await f.host.drive();
+      const cause = {
+        jobId: id,
+        site,
+        at: now,
+        errorClass: "ComputeSettlementError",
+        message: expect.any(String),
+      };
+      expect(events(), "SETTLEMENT_FAILURE_VISIBLE").toEqual([
+        expect.objectContaining({ payload: cause }),
+      ]);
+      // Ignoring the rollup insert leaves a closed, immutable span with no rollup.
+      expect(f.store.getSpan(runId)?.attrs["brain.compute.stuck"]).toBe(site === "budget");
+      expect(f.store.getSpan(runId)?.outcome).toBe(site === "budget" ? null : "error");
+      expect(f.store.runRollup!(runId)?.outcome ?? null).toBe(site === "host" ? "error" : null);
+      expect(f.budgets.receipt("t-1").scopes[0]!.costUsd).toBeCloseTo(0.6);
+      for (let i = 0; i < 5; i++) {
+        now += 120_000;
+        await f.host.drive();
+      }
+      expect(events()).toHaveLength(1);
+      expect(logs.filter((l) => JSON.stringify(l).includes("ComputeSettlementError"))).toEqual([
+        expect.objectContaining({
+          attributes: expect.objectContaining({ ...cause, retrying: true }),
+        }),
+      ]);
+      expect(hostRow(f, id)).toBeNull();
+      await f.host.close();
+      const second = restart(f);
+      await second.host.recover();
+      const status = () => second.host.recoveryStatus();
+      expect(status(), "DURABLE_SETTLEMENT_FAILURE").toEqual({
+        unresolvedJobs: 1,
+        firstCause: cause,
+      });
+      expect(events()).toHaveLength(1);
+      f.db.exec("DROP TRIGGER refuse_settlement");
+      await second.host.drive();
+      expect(hostRow(f, id)).toEqual(expect.any(Number));
+      expect(status()).toEqual({ unresolvedJobs: 0, firstCause: null });
+      expect(f.store.getSpan(runId)?.outcome).toBe("error");
+      expect(f.fake.requests.length).toBe(requests);
+    });
+
+  test("the owner cause retries a suppressed diagnostic write without Activity detail", async () => {
+    let now = Date.UTC(2026, 6, 12, 9);
+    const f = fixture({
+      host: {
+        clock: () => now,
+        driver: { initialDelayMs: 60_000, maxDelayMs: 120_000, maxFailures: 2 },
+      },
+    });
+    await f.begin("t-1");
+    f.db
+      .exec(`CREATE TRIGGER refuse_detail BEFORE INSERT ON activity_spans BEGIN SELECT RAISE(IGNORE); END;
+      CREATE TRIGGER refuse_diagnostic BEFORE INSERT ON compute_settlement_failures BEGIN SELECT RAISE(IGNORE); END`);
+    f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+    const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+    expect(await f.host.abandon(id, async () => true)).toMatchObject({ settled: false });
+    await f.host.drive();
+    await f.host.drive();
+    expect(hostRow(f, id)).toBeNull();
+    f.db.exec("DROP TRIGGER refuse_diagnostic");
+    now += 120_000;
+    await f.host.drive();
+    expect(f.host.recoveryStatus(), "RETRY_SETTLEMENT_DIAGNOSTIC").toMatchObject({
+      unresolvedJobs: 1,
+      firstCause: { jobId: id, site: "activity" },
+    });
+    expect(f.store.getSpan(`compute:${id}`)).toBeNull();
+    f.db.exec("DROP TRIGGER refuse_detail");
+    now += 120_000;
+    await f.host.drive();
+    expect(hostRow(f, id)).toBe(now);
+    expect(f.host.recoveryStatus().unresolvedJobs).toBe(0);
+  });
+
+  test("a missing job's failed settlement backs off without delaying a sibling", async () => {
+    let now = Date.UTC(2026, 6, 12, 9);
+    const f = fixture({
+      host: {
+        clock: () => now,
+        driver: { initialDelayMs: 60_000, maxDelayMs: 120_000, maxFailures: 2 },
+      },
+    });
+    await f.begin("t-1");
+    const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+    f.db.query("UPDATE compute_hosted_jobs SET instance_config = '{' WHERE job_id = ?").run(id);
+    f.db.exec(`CREATE TRIGGER refuse_missing BEFORE UPDATE OF status ON compute_budget_reservations
+      WHEN NEW.turn_id = 't-1' BEGIN SELECT RAISE(ABORT, '${SENTINEL}'); END`);
+    await f.host.drive();
+    await f.host.drive();
+    const events = f.store.snapshotRun(`compute:${id}`)?.events;
+    expect(
+      events?.some((e) => e.eventType === "compute_settlement_failed"),
+      "MISSING_JOB_CAUSE",
+    ).toBe(true);
+    expect(JSON.stringify(events)).not.toContain(SENTINEL);
+    expect(JSON.stringify(f.host.recoveryStatus())).not.toContain(SENTINEL);
+    f.db.exec("DROP TRIGGER refuse_missing");
+    await f.begin("t-2");
+    const other = ok(await f.host.forTurn(f.turn("t-2"))(run())).job;
+    now += 119_999;
+    for (let i = 0; i < 4; i++) await f.host.drive();
+    expect(hostRow(f, other.id)).toEqual(expect.any(Number));
+    expect(hostRow(f, id), "PENDING_SETTLEMENT_BACKOFF").toBeNull();
+    now += 1;
+    await f.host.drive();
+    expect(hostRow(f, id)).toBe(now);
+    expect(f.host.recoveryStatus()).toEqual({ unresolvedJobs: 0, firstCause: null });
+  });
+
   test("a ledger write that persisted the wrong price rolls back for retry without blocking another job", async () => {
-    const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
+    let now = Date.UTC(2026, 6, 12, 9);
+    const f = fixture({
+      host: { clock: () => now, driver: { initialDelayMs: 60_000, maxDelayMs: 120_000 } },
+    });
     await f.begin("t-1");
     f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
     const call = f.host.forTurn(f.turn("t-1"));
@@ -1070,6 +1215,7 @@ describe("ledger settlement", () => {
     expect(f.store.runRollup!(`compute:${other.id}`)?.outcome).toBe("success");
     expect(hostRow(f, id)).toBeNull();
     f.db.exec("DROP TRIGGER wrong_price");
+    now += 120_000;
     await f.host.drive();
     expect(hostRow(f, id)).toEqual(expect.any(Number));
     expect(reservation(f, id)).toEqual({ status: "settled", actual_usd: null });
@@ -1224,8 +1370,11 @@ describe("ledger settlement", () => {
   test("a ledger settle that fails keeps the job open and is retried until it commits", async () => {
     let f!: Fixture;
     let failing = true;
+    let now = Date.UTC(2026, 6, 12, 9);
     f = fixture({
       host: {
+        clock: () => now,
+        driver: { initialDelayMs: 60_000, maxDelayMs: 120_000 },
         budgets: {
           compute: {
             reserve: (
@@ -1260,6 +1409,7 @@ describe("ledger settlement", () => {
       outcome: null,
     });
     failing = false;
+    now += 120_000;
     for (let i = 0; i < 3; i++) await f.host.drive();
     expect(reservation(f, started.job.id), "HOST_SETTLE_RETRIED").toEqual({
       status: "settled",
