@@ -217,7 +217,13 @@ type PolicyView =
 // inputs. "Show more" fills the gaps without repeating any row.
 function policyPage<T>(items: readonly T[], size: number, priority: readonly T[]) {
   if (items.length <= size) return items;
-  const included = new Set(priority.slice(0, size));
+  // A highlighted item may also be pinned or up for review. Only distinct
+  // items consume a slot, so an earlier duplicate never drops a later one.
+  const included = new Set<T>();
+  for (const item of priority) {
+    if (included.size >= size) break;
+    included.add(item);
+  }
   for (const item of items) {
     if (included.size >= size) break;
     included.add(item);

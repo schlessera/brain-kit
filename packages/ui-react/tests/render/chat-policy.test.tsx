@@ -4456,3 +4456,52 @@ test("regrouped inputs from two reviews at the same host recover independently",
   expect(p.action("Refresh")).toBeNull();
   expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(2);
 });
+
+for (const action of ["host", "group", "rule"] as const) {
+  test(`a marked input counts once at the 100-input ${action} review boundary`, async () => {
+    const ids = Array.from({ length: 100 }, (_, i) => `island_${99 - i}`);
+    const records: Record<string, SafetyRecord> = {};
+    for (const [i, id] of ["accepted", ...ids].entries()) {
+      const observedAt = at + 100 - i;
+      records[id] =
+        action === "group" ? occurrence(id, { observedAt }) : fromHost(id, HARBOR, { observedAt });
+    }
+    records.done = verdict("accepted");
+    evidence({
+      records,
+      projection: { unresolvedCount: 100 },
+      hostReview: true,
+      hostFutureRules: true,
+      groupKinds: ["source_turn"],
+    });
+    const p = mount();
+    act(() => control.openAt(["island_1"]));
+    expect(p.occurrences()).toHaveLength(100);
+    expect(
+      p.occurrences().filter((state) => state === "review"),
+      "ALL_NAMED_REVIEWS_DRAWN",
+    ).toHaveLength(100);
+    expect(p.enabled(p.action("Accept 100"))).toBe(true);
+    p.press(p.action(action === "rule" ? "Always allow…" : "Accept 100"));
+    await flush();
+    await flush();
+    const path = action === "rule" ? "/future/host/prepare" : `/${action}/prepare`;
+    const prepared = requests.filter((request) => request.path.endsWith(path));
+    expect(prepared).toHaveLength(1);
+    expect(prepared[0]!.body).toMatchObject({ occurrenceIds: ids });
+  });
+}
+
+test("Back reserves a pinned and marked overview row only once at the 20-row boundary", async () => {
+  longPolicy(false, false, 21);
+  const p = mount();
+  act(() => control.openAt(Array.from({ length: 20 }, (_, i) => `island_${i}`)));
+  await flush();
+  const drawn = p.labels();
+  expect(drawn).toHaveLength(20);
+  expect(drawn).not.toContain("island-20.example");
+  p.openRow("island-19.example");
+  p.back();
+  expect(p.labels(), "DISTINCT_TARGETS_ON_BACK").toEqual(drawn);
+  await flush();
+});
