@@ -24,7 +24,6 @@ import { createSessionResources } from "./session-resources.js";
 import { createSessionRuntime } from "./native-session-runtime.js";
 import { loadPiCore } from "./pi-core.js";
 import { createWorkerToolBindings } from "./worker-tools.js";
-import { piBridgeToolNames } from "./bridge-tools.js";
 import {
   PI_PIPE_MAX_BYTES,
   PI_WORKER_STATE,
@@ -37,12 +36,7 @@ import {
   snapshotFrameBytes,
   type PiWorkerMessage,
 } from "./worker-protocol.js";
-import type {
-  CreatePiBackendOptions,
-  PiSessionLike,
-  SessionEnv,
-  SessionToolkit,
-} from "./backend-options.js";
+import type { CreatePiBackendOptions, PiSessionLike, SessionEnv } from "./backend-options.js";
 import { discoversPiExtensions } from "./extension-policy.js";
 
 interface Init {
@@ -81,7 +75,6 @@ void loadPiCore().catch(() => {});
 let session: PiSessionLike | undefined;
 let initialized = false;
 let manager: SessionManager | undefined;
-let turn: SessionToolkit;
 const controller = new AbortController();
 let nextId = 0;
 let authPath: string;
@@ -282,47 +275,8 @@ async function initialize(init: Init): Promise<void> {
     }
   };
   const buildToolkit = resources.buildToolkit;
-  resources.buildToolkit = (caps) => {
-    turn = buildToolkit(caps);
-    const bridgeNames = piBridgeToolNames(caps);
-    turn.tools = turn.tools.map((tool) =>
-      bridgeNames.has(tool.name)
-        ? {
-            ...tool,
-            execute: (id, input) => rpc("bridge", tool.name, id, input as Record<string, unknown>),
-          }
-        : tool,
-    );
-    const pressure = turnTempPressure(init.env);
-    turn.tools = turn.tools.map((tool) => ({
-      ...tool,
-      execute: async (id, input, signal, update, context) => {
-        let result: Awaited<ReturnType<typeof tool.execute>>;
-        try {
-          result = await bindings.run(id, tool.name, () =>
-            tool.execute(id, input, signal, update, context),
-          );
-        } catch (error) {
-          const message = pressure?.();
-          if (message)
-            throw new Error(
-              `${error instanceof Error ? error.message : String(error)}\n\n${message}`,
-            );
-          throw error;
-        }
-        const message = pressure?.();
-        return message
-          ? {
-              ...result,
-              content: [...(result.content ?? []), { type: "text" as const, text: message }],
-            }
-          : result;
-      },
-    }));
-    turn.turnContext.signal = controller.signal;
-    turn.turnContext.bridge = bindings.bridge;
-    return turn;
-  };
+  resources.buildToolkit = (caps) =>
+    bindings.attach(buildToolkit(caps), caps, controller.signal, turnTempPressure(init.env));
   // Capture before SessionManager.inMemory runs so v1/v2 migrations (which
   // mutate header.version to 3 in place) still emit a full snapshot (#6081).
   const initialHeader = init.entries?.[0] as { type?: unknown; version?: unknown } | undefined;

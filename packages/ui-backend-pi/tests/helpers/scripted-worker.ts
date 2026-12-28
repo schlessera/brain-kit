@@ -229,22 +229,25 @@ export const emptyUsage = {
 
 export function workerTools({ init, request, signal }: Prompt) {
   const bindings = createWorkerToolBindings(request, init);
-  const { tools, turnContext } = createSessionResources({
+  const toolkit = createSessionResources({
     backend: init.backend,
     brain: createBrainAccess(init.backend.brainPath),
     ...bindings.resources,
     loadExtensions: false,
   }).buildToolkit(init.env.caps);
-  turnContext.signal = signal;
-  turnContext.bridge = bindings.bridge;
+  const { tools } = bindings.attach(toolkit, init.env.caps, signal);
   const admit = beforePiCall(
     (name, id, input) => request("permission", name, id, input) as Promise<PermissionDecision>,
   );
   return {
-    tools: tools.map((tool): typeof tool => ({
-      ...tool,
-      execute: (id, ...args) => bindings.run(id, tool.name, () => tool.execute(id, ...args)),
-    })),
+    tools,
     admit,
+    async execute(name: string, id: string, input: Record<string, unknown>) {
+      const tool = tools.find((t) => t.name === name);
+      if (!tool) throw new Error("Missing registered worker tool " + name);
+      const refusal = await admit({ toolName: name, toolCallId: id, input });
+      if (refusal?.block) throw new Error(refusal.reason);
+      return tool.execute(id, input, signal, undefined, {} as never);
+    },
   };
 }

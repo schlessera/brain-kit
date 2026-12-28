@@ -313,13 +313,16 @@ describe("pi backend — shared working-tree safety", () => {
         { id: "B", path: "b.md", content: "BBB" },
       ];
 
+      const answers = new Map<string, unknown>();
+      const receipts = new Map<string, unknown>();
+      const submitted = new Map<string, unknown>();
       const backend = createPiBackend(
         worker(brain.root, {
           async prompt(turn) {
             const spec = specs.find((s) => s.id.toLowerCase() === turn.text[0])!;
             if (++arrived === 2) releaseBoth();
             await bothStarted;
-            const { admit } = workerTools(turn);
+            const { execute } = workerTools(turn);
             const input = {
               questions: [
                 {
@@ -333,20 +336,20 @@ describe("pi backend — shared working-tree safety", () => {
                 },
               ],
             };
-            const ask = await admit({ toolName: "ask_user", toolCallId: spec.id, input });
-            if (ask?.block) throw new Error(ask.reason);
-            await turn.request("bridge", "ask_user", spec.id, input);
-            const write = { path: spec.path, content: spec.content, expectedBaseHash: null };
-            const id = "write-" + spec.id;
-            const permit = await admit({ toolName: "write_file", toolCallId: id, input: write });
-            if (permit?.block) throw new Error(permit.reason);
-            await turn.request("apply", "write_file", id, { ...write, operation: "write" });
+            const ask = await execute("ask_user", spec.id, input);
+            answers.set(spec.id, JSON.parse(resultText(ask)));
+            const write = await execute("write_file", "write-" + spec.id, {
+              path: spec.path,
+              content: spec.content,
+            });
+            receipts.set(spec.id, JSON.parse(resultText(write)));
           },
         }),
       );
       function bridge(path: string) {
         const mock = makeMockBridge({ askUser: { answers: { Write: "Yes" } } });
-        mock.bridge.applyBrain = async (input) => {
+        mock.bridge.applyBrain = async (input, callId) => {
+          submitted.set(path, { input, callId });
           if (input.operation !== "write" || input.path !== path)
             throw new Error("Write on wrong bridge");
           writeFileSync(join(brain.root, path), input.content);
@@ -369,6 +372,20 @@ describe("pi backend — shared working-tree safety", () => {
         }),
       ]);
 
+      for (const { id, path, content } of specs) {
+        expect(answers.get(id), "WORKER_QUESTION_RESULT").toMatchObject({
+          answers: { Write: "Yes" },
+        });
+        expect(submitted.get(path), "WORKER_ROUTED_WRITE").toEqual({
+          input: { operation: "write", path, content, expectedBaseHash: null },
+          callId: "write-" + id,
+        });
+        expect(receipts.get(id), "WORKER_WRITE_RESULT").toEqual({
+          ok: true,
+          message: "saved",
+          changes: [],
+        });
+      }
       // Each turn's ask_user surfaced on its OWN bridge only.
       expect(bridgeA.askUserCalls).toHaveLength(1);
       expect(bridgeA.askUserCalls[0].requestId).toBe("A");

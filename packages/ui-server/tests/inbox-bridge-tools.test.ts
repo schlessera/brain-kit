@@ -1,3 +1,4 @@
+import { resultText } from "../../ui-backend-pi/tests/helpers.js";
 import {
   scriptedWorkers,
   workerTools,
@@ -194,19 +195,15 @@ async function attached(
       script.prompt = async (turn) => {
         reached = true;
         try {
-          const { tools, admit } = workerTools(turn);
+          const { tools, execute } = workerTools(turn);
           for (const contract of INBOX_TOOL_CONTRACTS) {
             const tool = tools.find((tool) => tool.name === contract.name);
             expect(tool).toBeDefined();
             expect(tool!.parameters).toEqual(toolInputJsonSchema(contract));
           }
           const id = "call-" + name;
-          const refusal = await admit({ toolName: name, toolCallId: id, input });
-          if (refusal?.block) throw new Error(refusal.reason);
-          const result = (await turn.request("bridge", name, id, input)) as {
-            content: { text: string }[];
-          };
-          reply = data(result.content[0]!.text);
+          const result = await execute(name, id, input);
+          reply = data(resultText(result));
         } catch (error) {
           caught = error;
         } finally {

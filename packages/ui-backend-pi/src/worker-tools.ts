@@ -6,6 +6,8 @@ import {
   type BrainApplicationResult,
 } from "@schlessera/brain-ui-sdk/server";
 import { toolLockFromKeyed, type ToolLock } from "./tools.js";
+import type { SessionCaps, SessionToolkit } from "./backend-options.js";
+import { piBridgeToolNames } from "./bridge-tools.js";
 import type { PiWorkerRpc } from "./worker-rpc.js";
 
 export type WorkerRequest = (
@@ -63,11 +65,60 @@ export function createWorkerToolBindings(
         NonNullable<BackendBridge["readBrainBase"]>
       >,
   };
+  function run<T>(id: string, name: string, body: () => T) {
+    return toolScope.run({ id, name }, body);
+  }
+
+  /** Attach the host-only executors and scope every local call to the same worker pipe. */
+  function attach(
+    turn: SessionToolkit,
+    caps: SessionCaps,
+    signal: AbortSignal,
+    pressure?: () => string | undefined,
+  ) {
+    const bridgeNames = piBridgeToolNames(caps);
+    turn.tools = turn.tools.map((tool) =>
+      bridgeNames.has(tool.name)
+        ? {
+            ...tool,
+            execute: (id, input) =>
+              rpc("bridge", tool.name, id, input as Record<string, unknown>) as ReturnType<
+                typeof tool.execute
+              >,
+          }
+        : tool,
+    );
+    turn.tools = turn.tools.map((tool) => ({
+      ...tool,
+      execute: async (id, input, signal, update, context) => {
+        let result: Awaited<ReturnType<typeof tool.execute>>;
+        try {
+          result = await run(id, tool.name, () => tool.execute(id, input, signal, update, context));
+        } catch (error) {
+          const message = pressure?.();
+          if (message)
+            throw new Error(
+              `${error instanceof Error ? error.message : String(error)}\n\n${message}`,
+            );
+          throw error;
+        }
+        const message = pressure?.();
+        return message
+          ? {
+              ...result,
+              content: [...(result.content ?? []), { type: "text" as const, text: message }],
+            }
+          : result;
+      },
+    }));
+    turn.turnContext.signal = signal;
+    turn.turnContext.bridge = bridge;
+    return turn;
+  }
   return {
     bridge,
-    run<T>(id: string, name: string, body: () => T) {
-      return toolScope.run({ id, name }, body);
-    },
+    run,
+    attach,
     resources: {
       lock,
       directWrites: init.governed,
