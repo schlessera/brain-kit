@@ -461,3 +461,38 @@ test("the merge path is recorded per PR and expedited fixes are reported (#2940)
     "Fix PR and failing main run required",
   );
 });
+
+test("preemptions are point observations alongside work and wait intervals across window boundaries", () => {
+  const event = (id: string, kind: WorkEvent["kind"], minute: number): WorkEvent => ({
+    version: 1,
+    id,
+    repository: repo,
+    at: at(minute),
+    kind,
+    worker: "worker-1",
+    task: "admission-1",
+    reason: "other",
+  });
+  const preempted = event("preemption", "preempted", 0);
+  const events = [
+    event("prior-start", "wait-started", -20),
+    event("prior-end", "wait-finished", -15),
+    event("work", "work-started", -5),
+    event("wait", "wait-started", -4),
+    preempted,
+    preempted,
+    event("outside", "preempted", 60),
+    event("ready", "wait-finished", 2),
+    event("done", "work-finished", 65),
+  ];
+  const r = summarizeThroughput([], [], events, window, reference, scenario);
+  expect(r.parallelism).toMatchObject({
+    preemptions: 1,
+    localEvents: 2,
+    completedWorkIntervals: 1,
+    recordedWorkers: { summedSeconds: 3600 },
+    waits: { other: { n: 1, median: 360 } },
+  });
+  expect(r.coverage.unmatchedCoordinationEvents).toBe(0);
+  expect(throughputMarkdown(r)).toContain("Published preemptions 1");
+});

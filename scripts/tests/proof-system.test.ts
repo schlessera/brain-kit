@@ -134,6 +134,35 @@ describe("path set", () => {
     ]);
   });
 
+  test("shared proof selection functions remain inside the ruled paths", () => {
+    // Follow the planner's actual imports so a future relocation out of the
+    // path set fails even when every changed-file result stays identical.
+    for (const [entry, symbols] of [
+      [
+        "ci-plan",
+        [
+          "changedFiles",
+          "PLAN_GIT",
+          "workspaces",
+          "workspaceImpact",
+          "packageProse",
+          "independentCandidates",
+        ],
+      ],
+      ["unit-test-consumers", ["unitImportOwners"]],
+    ] as const) {
+      const code = readFileSync(join(ROOT, `scripts/${entry}.ts`), "utf8");
+      for (const symbol of symbols) {
+        const owner = [...code.matchAll(/import\s*\{([^}]*)\}\s*from "\.\/([\w/-]+)"/g)].find((m) =>
+          m[1]!.split(",").some((s) => s.trim() === symbol),
+        );
+        expect(owner, symbol).toBeDefined();
+        const path = `scripts/${owner![2]}.ts`;
+        expect(matchProofSystemPath(path), `${symbol} lives in ${path}`).toBeDefined();
+      }
+    }
+  });
+
   test("the path-set file is the only place the globs are listed", () => {
     const set = loadPathSet();
     expect(set.paths).toEqual(JSON.parse(readFileSync(PATH_SET_FILE, "utf8")).paths);
