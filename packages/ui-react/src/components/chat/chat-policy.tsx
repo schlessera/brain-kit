@@ -200,6 +200,8 @@ type ReviewOutcome = SafetyReviewProgress & {
 };
 type Outcomes = ReadonlyMap<string, ReviewOutcome>;
 type NamedOutcome = { key: string; outcome: ReviewOutcome };
+const needsRecovery = (result?: ReviewOutcome) =>
+  result?.stage === "pending" || result?.stage === "unknown" || result?.stage === "partial";
 const outcomePriority = { pending: 4, unknown: 3, partial: 3, refused: 2, committed: 1, review: 0 };
 
 type Report = (targetScope: string, key: string, value: ReviewOutcome | null) => void;
@@ -218,8 +220,19 @@ type PolicyView =
 
 // Keep the review order, reserving places on this page for the requested
 // inputs. "Show more" fills the gaps without repeating any row.
-function policyPage<T>(items: readonly T[], size: number, priority: readonly T[]) {
+function policyPage<T>(
+  items: readonly T[],
+  size: number,
+  pinned: readonly T[],
+  marked: readonly T[],
+  recovery: readonly T[],
+  review: readonly T[] = [],
+) {
   if (items.length <= size) return items;
+  // A new mark needs its first destination. After navigation the pinned
+  // row takes that role. Keep local warnings ahead of the other highlights.
+  const destination = pinned.length ? pinned : marked.slice(0, 1);
+  const priority = [...destination, ...recovery, ...marked, ...review];
   // A highlighted item may also be pinned or up for review. Only distinct
   // items consume a slot, so an earlier duplicate never drops a later one.
   const included = new Set<T>();
@@ -382,7 +395,11 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     },
     [reportForScope, rule, scope],
   );
-  const [filter, setFilter] = useState<PolicyFilter | null>(null);
+  const [selection, setFilter] = useState<{
+    value: PolicyFilter;
+    hidden: ReadonlyMap<string, ReviewOutcome>;
+  } | null>(null);
+  const filter = selection?.value ?? null;
   const [shown, setShown] = useState(20);
   const [pinned, setPinned] = useState<string | null>(null);
   const [handled, setHandled] = useState<{
@@ -467,31 +484,48 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     row?.focus({ preventScroll: true });
     row?.scrollIntoView({ block: "nearest" });
   });
-  const visibleGroups = groups.filter((g) =>
-    filter === "rules" ? hasRule(g) : inFilter(g, filter),
-  );
-  // A live verdict can move the host out of the selected filter before a
-  // lost save is checked. Keep its receipt on the page behind the rule.
-  if (rule && viewGroup && filter === "review" && !visibleGroups.includes(viewGroup))
+  const matches = (group: PolicyGroup, value: PolicyFilter | null) =>
+    value === "rules" ? hasRule(group) : inFilter(group, value);
+  const visibleGroups = groups.filter((g) => matches(g, filter));
+  // Follow each local decision by input, including after Back or regrouping.
+  // Never let a background status read repage itself. When space runs out,
+  // reserve the newest decisions first and leave the rest on Show more.
+  const recovery = useMemo(() => {
+    const local = [...outcomeMap].filter(
+      ([key, result]) => !key.startsWith("partial:") && needsRecovery(result),
+    );
+    if (!local.length) return [];
+    const byId = new Map<string, PolicyGroup>();
+    for (const group of groups)
+      for (const { entry } of group.inputs) byId.set(entry.occurrence.id, group);
+    return local.reverse().flatMap(([, result]) =>
+      result.ids.flatMap((id) => {
+        const group = byId.get(id);
+        return group ? [{ id, group, result }] : [];
+      }),
+    );
+  }, [groups, outcomeMap]);
+  // Reveal a newly hidden warning, but respect a filter deliberately chosen
+  // after that warning appeared. Keep a completed save's receipt behind its
+  // rule screen too, even when the live verdict precedes the reply.
+  if (
+    (rule && viewGroup && filter === "review" && !visibleGroups.includes(viewGroup)) ||
+    (selection &&
+      recovery.some(
+        ({ id, group, result }) =>
+          result.stage !== "pending" &&
+          selection.hidden.get(id) !== result &&
+          !matches(group, filter),
+      ))
+  )
     setFilter(null);
-  const priority = visibleGroups.filter((g) => g.key === pinned || g === viewGroup);
-  // Moving focus to the next unresolved row must not evict the decision
-  // that just moved to Cleared. Follow its IDs across groups. Only local
-  // decisions reserve space: a background status read cannot repage itself.
-  const recovering = new Set<string>();
-  for (const [key, outcome] of outcomeMap) {
-    if (key.startsWith("partial:")) continue;
-    if (outcome.stage === "pending" || outcome.stage === "unknown" || outcome.stage === "partial")
-      for (const id of outcome.ids) recovering.add(id);
-  }
-  const recovery = recovering.size
-    ? visibleGroups.filter((g) => g.inputs.some((i) => recovering.has(i.entry.occurrence.id)))
-    : [];
-  const page = policyPage(visibleGroups, shown, [
-    ...priority,
-    ...(filter ? [] : targeted),
-    ...recovery,
-  ]);
+  const page = policyPage(
+    visibleGroups,
+    shown,
+    visibleGroups.filter((g) => g.key === pinned || g === viewGroup),
+    filter ? [] : targeted,
+    recovery.filter(({ group }) => matches(group, filter)).map(({ group }) => group),
+  );
   // A Rules response can change the page it came from. Snapshot the drawn
   // hosts at the start of a refresh, never chase replacements automatically.
   const drawnHosts = useRef<string[]>([]);
@@ -739,8 +773,6 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     }
     // No read follows an accept whose result is unknown or refused.
     const settled = outcomeMap.get(pending.outcome);
-    if (filter === "review" && (settled?.stage === "unknown" || settled?.stage === "partial"))
-      setFilter(null);
     if (
       pending.reading ||
       (settled && settled.stage !== "pending" && settled.stage !== "committed")
@@ -1059,7 +1091,10 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         onShow={show}
         byInput={byInput}
         reportForScope={reportForScope}
-        onBack={() => setView(null)}
+        onBack={() => {
+          after.current = null;
+          setView(null);
+        }}
         onNewChat={newChat}
         onTrustedSources={trustedSources}
         onRule={(ids) =>
@@ -1178,7 +1213,11 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
                 active={filter}
                 dimmed={dimmed}
                 onFilter={(next) => {
-                  setFilter(next);
+                  after.current = null;
+                  const hidden = new Map<string, ReviewOutcome>();
+                  for (const { id, group, result } of recovery)
+                    if (!matches(group, next)) hidden.set(id, result);
+                  setFilter(next ? { value: next, hidden } : null);
                   setPinned(null);
                   setShown(20);
                 }}
@@ -1422,11 +1461,14 @@ function HostDetail(p: {
   // visible up to the host ceiling, and never commit an input off the page.
   const [limit, setLimit] = useState(100);
   const [pin, setPin] = useState<{ id: string; requestKey: string } | null>(null);
-  const visible = policyPage(inputs, limit, [
-    ...inputs.filter((i) => pin?.requestKey === p.requestKey && i.entry.occurrence.id === pin.id),
-    ...inputs.filter((i) => p.targets.has(i.entry.occurrence.id)),
-    ...inputs.filter((i) => i.state === "review"),
-  ]);
+  const visible = policyPage(
+    inputs,
+    limit,
+    inputs.filter((i) => pin?.requestKey === p.requestKey && i.entry.occurrence.id === pin.id),
+    inputs.filter((i) => p.targets.has(i.entry.occurrence.id)),
+    inputs.filter((i) => needsRecovery(p.byInput.get(i.entry.occurrence.id)?.outcome)),
+    inputs.filter((i) => i.state === "review"),
+  );
   const session = state.identity && "sessionId" in state.identity ? state.identity : null;
   const readable = state.status === "ready" && !!session,
     owner = state.capabilities?.review === true && auth === "active";

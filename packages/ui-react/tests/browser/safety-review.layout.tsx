@@ -70,6 +70,7 @@ afterEach(async () => {
   hostStatusReply = undefined;
   statusBarrier = undefined;
   prepareBarrier = undefined;
+  beforeHostSave = undefined;
   commitBarrier = undefined;
   await disposeView();
   if (fixture) await commands.safetyServer({ op: "stop", id: fixture.id });
@@ -131,6 +132,7 @@ function SecurityDestination() {
 }
 let readHosts: string[] | undefined;
 let hostStatusReply: ((host: string) => Promise<Response>) | undefined;
+let beforeHostSave: (() => Promise<void>) | undefined;
 let prepareBarrier: Promise<void> | undefined;
 let commitBarrier: ((result: { status: number; body: unknown }) => Promise<void>) | undefined;
 let statusBarrier:
@@ -216,6 +218,7 @@ async function view(independentSocket = false, message = defaultMessage) {
         readHosts.push(host);
         return hostStatusReply ? hostStatusReply(host) : Response.json(null);
       }
+      if (beforeHostSave && String(url).endsWith("/future/host/commit")) await beforeHostSave();
       const result = (await patch({
         action: "request",
         path: new URL(url).pathname,
@@ -2414,74 +2417,84 @@ for (const width of [390, 1280])
   );
 
 for (const width of [390, 1280])
-  test(
-    `${width}: a lost reply on row 20 leaves both the warning and next row visible`,
-    { timeout: watchdogMs(20000) },
-    async () => {
-      await scene(width, "light");
-      await patch({ action: "add_verified" });
-      const safety = ui!.stores.safety;
-      await expect.poll(() => safety.getState().projection?.unresolvedCount).toBe(4);
-      const host = "ithaca.invalid";
-      const input = Object.values(safety.getState().records).find(
-        (r) => r.kind === "occurrence" && labelFor(r.id) === host,
-      );
-      if (input?.kind !== "occurrence") throw new Error("Missing verified input");
-      // Surround the real review with 24 other hosts, placing it last on page one.
-      const records: Record<string, SafetyRecord> = { [input.id]: input };
-      for (let i = 0; i < 25; i++) {
-        if (i === 5) continue;
-        const id = `isle_${i}`;
-        records[id] = {
-          ...input,
-          id,
-          occurrenceId: id,
-          observedAt: input.observedAt + i - 5,
-          provenance: {
-            kind: "web_origin",
-            origin: { scheme: "https", host: `isle-${i}.example`, port: 443 },
-            verifiedBy: "host_transport",
-          },
+  for (const marked of [false, true])
+    test(
+      `${width}: a lost reply on row 20 leaves both the warning and next row visible with ${marked ? 20 : 0} highlighted groups`,
+      { timeout: watchdogMs(20000) },
+      async () => {
+        await scene(width, "light");
+        await patch({ action: "add_verified" });
+        const safety = ui!.stores.safety;
+        await expect.poll(() => safety.getState().projection?.unresolvedCount).toBe(4);
+        const host = "ithaca.invalid";
+        const input = Object.values(safety.getState().records).find(
+          (r) => r.kind === "occurrence" && labelFor(r.id) === host,
+        );
+        if (input?.kind !== "occurrence") throw new Error("Missing verified input");
+        // Surround the real review with 24 other hosts, placing it last on page one.
+        const mark = { turnId: "voyage", entry: { kind: "tool", toolUseId: "tool_a" } } as const;
+        const records: Record<string, SafetyRecord> = {
+          [input.id]: marked ? { ...input, ...mark } : input,
         };
-      }
-      flushSync(() =>
-        safety.setState({
-          records,
-          projection: { ...safety.getState().projection!, unresolvedCount: 25 },
-        }),
-      );
-      readHosts = [];
-      await openPanel();
-      expect(rows().map(labelOf).at(-1)).toBe(host);
-      await openRow(host);
-      let release!: () => void;
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      commitBarrier = async () => {
-        await held;
-        throw new TypeError("Network connection lost");
-      };
-      await userEvent.click(action("Accept")!);
-      try {
-        await expect.poll(focusedRow, { timeout: watchdogMs(5000) }).toBe("isle-4.example");
-      } finally {
-        release();
-      }
-      await expect
-        .poll(() => rowNamed(host)?.textContent ?? "", { message: "LAST_ROW_KEEPS_WARNING" })
-        .toContain("result unknown");
-      expect(rows()).toHaveLength(20);
-      expect(focusedRow()).toBe("isle-4.example");
-      const next = document.activeElement!.getBoundingClientRect();
-      const bounds = panel()!.getBoundingClientRect();
-      expect(next.top).toBeGreaterThanOrEqual(Math.max(0, bounds.top) - 1);
-      expect(next.bottom).toBeLessThanOrEqual(Math.min(innerHeight, bounds.bottom) + 1);
-      await openRow(host);
-      expect(enabled(action("Refresh"))).toBe(true);
-      expect((await patch()).decisions).toHaveLength(1);
-    },
-  );
+        for (let i = 0; i < 25; i++) {
+          if (i === 5) continue;
+          const id = `isle_${i}`;
+          records[id] = {
+            ...input,
+            ...(marked && i > 5 ? mark : { entry: undefined }),
+            id,
+            occurrenceId: id,
+            observedAt: input.observedAt + i - 5,
+            provenance: {
+              kind: "web_origin",
+              origin: { scheme: "https", host: `isle-${i}.example`, port: 443 },
+              verifiedBy: "host_transport",
+            },
+          };
+        }
+        flushSync(() =>
+          safety.setState({
+            records,
+            projection: { ...safety.getState().projection!, unresolvedCount: 25 },
+          }),
+        );
+        readHosts = [];
+        if (marked) {
+          const step = marks().find((button) => reviewCount(button) === 20);
+          expect(!!step).toBe(true);
+          await openPanel(step);
+          expect(rows().filter((r) => r.hasAttribute("data-highlighted"))).toHaveLength(20);
+        } else await openPanel();
+        expect(rows().map(labelOf).at(-1)).toBe(host);
+        await openRow(host);
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        commitBarrier = async () => {
+          await held;
+          throw new TypeError("Network connection lost");
+        };
+        await userEvent.click(action("Accept")!);
+        try {
+          await expect.poll(focusedRow, { timeout: watchdogMs(5000) }).toBe("isle-4.example");
+        } finally {
+          release();
+        }
+        await expect
+          .poll(() => rowNamed(host)?.textContent ?? "", { message: "LAST_ROW_KEEPS_WARNING" })
+          .toContain("result unknown");
+        expect(rows()).toHaveLength(20);
+        expect(focusedRow()).toBe("isle-4.example");
+        const next = document.activeElement!.getBoundingClientRect();
+        const bounds = panel()!.getBoundingClientRect();
+        expect(next.top).toBeGreaterThanOrEqual(Math.max(0, bounds.top) - 1);
+        expect(next.bottom).toBeLessThanOrEqual(Math.min(innerHeight, bounds.bottom) + 1);
+        await openRow(host);
+        expect(enabled(action("Refresh"))).toBe(true);
+        expect((await patch()).decisions).toHaveLength(1);
+      },
+    );
 
 for (const width of [390, 1280])
   for (const move of [false, true])
@@ -2521,3 +2534,78 @@ for (const width of [390, 1280])
       expect(bounds.bottom).toBeLessThanOrEqual(innerHeight);
       expect(ui!.stores.ui.getState().settingsTarget).toBeNull();
     });
+
+for (const width of [390, 1280])
+  for (const stage of ["lost", "partial"] as const)
+    test(
+      `${width}: Back twice before the live verdict keeps a ${stage} rule reply reachable`,
+      { timeout: watchdogMs(20000) },
+      async () => {
+        await scene(width, "light");
+        await patch({ action: "add_verified" });
+        const safety = ui!.stores.safety;
+        await expect.poll(() => safety.getState().projection?.unresolvedCount).toBe(4);
+        await openPanel();
+        const filter = () => panel()!.querySelector<HTMLElement>('[data-filter="review"]')!;
+        await userEvent.click(filter());
+        const host = "ithaca.invalid";
+        await openRow(host);
+        await userEvent.click(action("Always allow…")!);
+        const save = () =>
+          [
+            ...(panel()?.querySelectorAll<HTMLElement>("[data-policy-rule] [role=button]") ?? []),
+          ].at(-1);
+        await expect
+          .poll(() => save()?.textContent, { timeout: watchdogMs(5000) })
+          .toBe("Save rule");
+        let send!: () => void, respond!: () => void;
+        const request = new Promise<void>((resolve) => {
+          send = resolve;
+        });
+        const reply = new Promise<void>((resolve) => {
+          respond = resolve;
+        });
+        let submitted = false;
+        beforeHostSave = () => {
+          submitted = true;
+          return request;
+        };
+        let receipt: unknown;
+        commitBarrier = async (result) => {
+          receipt = result.body;
+          await reply;
+          if (stage === "lost") throw new TypeError("Network connection lost");
+          result.body = { ...(result.body as Record<string, unknown>), stage, verdict: null };
+        };
+        try {
+          await userEvent.click(save()!);
+          await expect.poll(() => submitted).toBe(true);
+          await userEvent.click(panel()!.querySelector<HTMLElement>("[data-policy-back]")!);
+          await expect.poll(detailLabel).toBe(host);
+          await back();
+          expect(filter().getAttribute("aria-pressed")).toBe("true");
+          expect(rowNamed(host)?.dataset.policyRow).toBe("review");
+          readHosts = [];
+          send();
+          await expect
+            .poll(() => safety.getState().projection?.unresolvedCount, {
+              timeout: watchdogMs(5000),
+            })
+            .toBe(3);
+          await expect.poll(() => receipt).toMatchObject({ stage: "verdict_committed", host });
+        } finally {
+          send();
+          respond();
+        }
+        await expect
+          .poll(() => rowNamed(host)?.textContent ?? "", { message: "RECOVERY_AFTER_BACK" })
+          .toContain(stage === "lost" ? "result unknown" : "result incomplete");
+        expect(filter().getAttribute("aria-pressed")).toBe("false");
+        await openRow(host);
+        expect(enabled(action("Refresh"))).toBe(true);
+        const tick = safety.getState().refreshTick;
+        await userEvent.click(action("Refresh")!);
+        await expect.poll(() => safety.getState().refreshTick).toBe(tick + 1);
+        expect((await patch()).commits).toBe(1);
+      },
+    );

@@ -4947,27 +4947,39 @@ for (const mode of [
   });
 }
 
-for (const mode of ["lost", "filtered", "regrouped", "partial"] as const) {
+for (const mode of [
+  "lost",
+  "filtered",
+  "regrouped",
+  "partial",
+  "filtered partial",
+  "filtered rule lost",
+  "marked",
+  "marked regrouped",
+] as const) {
   test(`row 20 keeps its recovery after the verdict moves it off the page: ${mode}`, async () => {
+    const rule = mode.includes("partial") || mode === "filtered rule lost";
     const records = longPolicy(false, false, 25);
     records.island_5 = fromHost("island_5", HARBOR, { observedAt: at + 5 });
     harborRules({
       records: { ...records },
       projection: { unresolvedCount: 25 },
-      hostReview: mode === "partial",
+      hostReview: rule,
     });
     let release!: () => void;
     holdCommit = new Promise((resolve) => {
       release = resolve;
     });
     const p = mount();
-    p.open();
+    if (mode.startsWith("marked"))
+      act(() => control.openAt(Array.from({ length: 20 }, (_, i) => `island_${24 - i}`)));
+    else p.open();
     await flush();
-    if (mode === "filtered") p.press(p.q('[data-filter="review"]'));
+    if (mode.startsWith("filtered")) p.press(p.q('[data-filter="review"]'));
     expect(p.labels().at(-1)).toBe(HARBOR);
     p.openRow(HARBOR);
-    if (mode === "partial") {
-      hostRuleCommit = "partial";
+    if (rule) {
+      hostRuleCommit = mode.includes("partial") ? "partial" : "lost";
       p.press(p.action("Always allow…"));
       await flush();
       await flush();
@@ -4985,7 +4997,7 @@ for (const mode of ["lost", "filtered", "regrouped", "partial"] as const) {
       await flush();
     }
     expect(requests.at(-1)?.path).toEndWith("/commit");
-    if (mode === "regrouped")
+    if (mode.includes("regrouped"))
       records.island_5 = occurrence("island_5", {
         source: "egress_connection",
         detailPruned: true,
@@ -5000,11 +5012,11 @@ for (const mode of ["lost", "filtered", "regrouped", "partial"] as const) {
     release();
     await flush();
     await flush();
-    const name = mode === "regrouped" ? "Network input" : HARBOR;
+    const name = mode.includes("regrouped") ? "Network input" : HARBOR;
     expect(p.rows()).toHaveLength(20);
-    const warning = mode === "partial" ? "result incomplete" : "result unknown";
+    const warning = mode.includes("partial") ? "result incomplete" : "result unknown";
     expect(p.row(name)?.textContent ?? "", "RECOVERY_ON_THE_DRAWN_PAGE").toContain(warning);
-    if (mode !== "partial") {
+    if (!rule) {
       expect(
         document.activeElement === p.rowButton("island-4.example"),
         "KEEP_THE_NEXT_FOCUS",
@@ -5024,3 +5036,201 @@ for (const mode of ["lost", "filtered", "regrouped", "partial"] as const) {
     await flush();
   });
 }
+
+test("local results survive new marks, explicit filters and resolving one of several decisions", async () => {
+  const records = longPolicy(false, false, 45);
+  commitLost = true;
+  const p = mount();
+  p.open();
+  await flush();
+  const host = (i: number) => `island-${i}.example`;
+  for (const i of [43, 44]) {
+    p.acceptRow(host(i));
+    await flush();
+    await flush();
+    expect(p.enabled(p.action("Refresh"))).toBe(true);
+    records[`decision_${i}`] = verdict(`island_${i}`);
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records },
+        projection: projection({ unresolvedCount: 45 - (i - 42) }),
+      }),
+    );
+  }
+  expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(2);
+  for (const size of [19, 20, 21]) {
+    act(() => control.openAt(Array.from({ length: size }, (_, i) => `island_${i}`)));
+    await flush();
+    expect(document.activeElement === p.rowButton(host(size - 1))).toBe(true);
+    expect(p.rows()).toHaveLength(20);
+    for (const i of [43, 44])
+      expect(p.row(host(i))?.textContent ?? "", "ALL_LOCAL_WARNINGS_BEFORE_EXTRA_MARKS").toContain(
+        "result unknown",
+      );
+  }
+  p.press(p.q('[data-filter="review"]'));
+  expect(p.q("[data-policy-note]")?.textContent).toContain("Showing to review only");
+  expect(p.labels()).not.toContain(host(43));
+  await focusPanel();
+  expect(p.labels("review")).toHaveLength(20);
+  expect(statusHosts()).toHaveLength(20);
+  p.press(p.q('[data-filter="review"]'));
+  p.openRow(host(43));
+  p.press(p.action("Refresh"));
+  p.back();
+  act(() => control.openAt(Array.from({ length: 21 }, (_, i) => `island_${i}`)));
+  await flush();
+  expect(p.labels()).not.toContain(host(43));
+  expect(p.row(host(44))?.textContent).toContain("result unknown");
+  p.press(p.q("[data-policy-more]"));
+  expect(new Set(p.labels()).size).toBe(40);
+  p.press(p.q("[data-policy-more]"));
+  expect(new Set(p.labels()).size).toBe(45);
+  expect(p.row(host(43))?.textContent).not.toContain("result unknown");
+  expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(0);
+  await flush();
+});
+
+test("Back during Accept gives the next detail ownership of focus and its return row", async () => {
+  const records = longPolicy(false, false, 25);
+  commitLost = true;
+  let release!: () => void;
+  holdCommit = new Promise((resolve) => {
+    release = resolve;
+  });
+  const p = mount();
+  p.open();
+  await flush();
+  p.press(p.q('[data-filter="review"]'));
+  p.acceptRow("island-5.example");
+  await flush();
+  await flush();
+  expect(requests.at(-1)?.path).toEndWith("/commit");
+  p.back();
+  p.openRow("island-24.example");
+  const back = p.q("[data-policy-back]");
+  expect(document.activeElement === back).toBe(true);
+  act(() =>
+    root.stores.safety.setState({
+      records: { ...records, decision: verdict("island_5") },
+      projection: projection({ unresolvedCount: 24 }),
+    }),
+  );
+  release();
+  await flush();
+  await flush();
+  expect(document.activeElement === back, "NO_LATE_FOCUS_TRANSFER").toBe(true);
+  expect(p.detail()?.textContent).toContain("island-24.example");
+  p.back();
+  expect(document.activeElement === p.rowButton("island-24.example")).toBe(true);
+  expect(p.row("island-5.example")?.textContent).toContain("result unknown");
+  await flush();
+});
+
+test("a full page of local results prioritizes the new mark and most recent decisions", async () => {
+  const records = longPolicy(false, false, 45);
+  commitLost = true;
+  const p = mount();
+  // Each new press opens a distinct input, including those outside page one.
+  for (let i = 44; i >= 24; i--) {
+    act(() => control.openAt([`island_${i}`]));
+    p.press(p.action("Accept"));
+    await flush();
+    await flush();
+    expect(p.enabled(p.action("Refresh"))).toBe(true);
+    records[`decision_${i}`] = verdict(`island_${i}`);
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records },
+        projection: projection({ unresolvedCount: i }),
+      }),
+    );
+  }
+  expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(21);
+  act(() => control.openAt(Array.from({ length: 20 }, (_, i) => `island_${i}`)));
+  await flush();
+  expect(document.activeElement === p.rowButton("island-19.example")).toBe(true);
+  const warnings = () => p.rows().filter((r) => r.textContent?.includes("result unknown"));
+  expect(p.rows()).toHaveLength(20);
+  expect(warnings(), "FIRST_MARK_AND_NINETEEN_LOCAL_RESULTS").toHaveLength(19);
+  expect(p.row("island-24.example")?.textContent).toContain("result unknown");
+  expect(p.labels()).not.toContain("island-44.example");
+  await focusPanel();
+  expect(statusHosts()).toHaveLength(20);
+  p.press(p.q("[data-policy-more]"));
+  expect(new Set(p.labels()).size).toBe(40);
+  expect(warnings()).toHaveLength(21);
+  p.openRow("island-44.example");
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+  await flush();
+});
+
+test("a late verdict reveals the lost rule after Back and a stale read cannot restore a resolved warning", async () => {
+  const records = { har_new: fromHost("har_new", HARBOR), signals: fromHost("signals", SIGNALS) };
+  harborRules({ records, projection: { unresolvedCount: 2 } });
+  hostRuleCommit = "lost";
+  const p = mount();
+  p.open();
+  p.press(p.q('[data-filter="review"]'));
+  p.openRow(HARBOR);
+  p.press(p.action("Always allow…"));
+  await flush();
+  await flush();
+  p.press(save(p));
+  await flush();
+  await flush();
+  p.back();
+  p.back();
+  expect(p.row(HARBOR)?.textContent).toContain("Check");
+  expect(p.q('[data-filter="review"]')?.getAttribute("aria-pressed")).toBe("true");
+  act(() =>
+    root.stores.safety.setState({
+      records: { ...records, decision: verdict("har_new", "req_rule") },
+      projection: projection({ unresolvedCount: 1 }),
+    }),
+  );
+  await flush();
+  expect(p.row(HARBOR)?.textContent ?? "", "REVEAL_ON_LATER_VERDICT").toContain("result unknown");
+  hostRuleStatus = (host: string) => (host === HARBOR ? savedStatus(["har_new"], "partial") : null);
+  const finish = delayRuleReads();
+  await focusPanel();
+  expect(statusHosts()).toContain(HARBOR);
+  hostRuleStatus = (host: string) =>
+    host === HARBOR ? savedStatus(["har_new"], "verdict_committed") : null;
+  await focusPanel();
+  expect(statusHosts()).toContain(HARBOR);
+  await finish();
+  expect(p.row(HARBOR)?.textContent).toContain("Undo");
+  expect(p.row(HARBOR)?.textContent).not.toContain("result incomplete");
+  p.press(p.q('[data-filter="review"]'));
+  await focusPanel();
+  expect(p.labels()).toEqual([SIGNALS]);
+  expect(statusHosts()).toEqual([SIGNALS]);
+});
+
+test("a full detail keeps the unsettled input visible alongside the requested mark", async () => {
+  const records = longPolicy(false, true, 101);
+  commitLost = true;
+  const p = mount();
+  act(() => control.openAt(["island_0"]));
+  p.press(p.action("Accept"));
+  await flush();
+  await flush();
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+  act(() =>
+    root.stores.safety.setState({
+      records: { ...records, decision: verdict("island_0") },
+      projection: projection({ unresolvedCount: 100 }),
+    }),
+  );
+  act(() => control.openAt(Array.from({ length: 100 }, (_, i) => `island_${i + 1}`)));
+  await flush();
+  expect(p.occurrences()).toHaveLength(100);
+  expect(document.activeElement === p.q("[data-occurrence][data-highlighted]")).toBe(true);
+  expect(p.occurrences(), "THE_UNSETTLED_INPUT_REMAINS_VISIBLE").toContain("unknown");
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+  p.press(p.action("Refresh"));
+  expect(p.occurrences().filter((state) => state === "review")).toHaveLength(100);
+  expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
+  await flush();
+});
