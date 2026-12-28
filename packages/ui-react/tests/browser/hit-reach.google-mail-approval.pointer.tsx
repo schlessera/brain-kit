@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { ToolMessage } from "../tool-message.js";
 import { googleApproval } from "../fixtures/google-approval.js";
 import { mount } from "./hit-reach-scene.js";
 import { OWNED, edgeOwners, touchFloor } from "./hit-reach.js";
@@ -21,7 +21,7 @@ for (const width of [320, 1280])
     }));
     scene.draw(
       <div className="px-4 md:px-6">
-        <ToolCallTimeline
+        <ToolMessage
           live
           toolCalls={tools}
           onApproval={(drawn, ...args) => {

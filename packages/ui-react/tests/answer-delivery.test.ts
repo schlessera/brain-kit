@@ -14,7 +14,7 @@ import { createBrainUiRoot } from "../src/root";
 import { createAnswerDelivery, type SubmitAnswer } from "../src/lib/answer-delivery/manager";
 import { createMemoryAnswerStorage, type AnswerStorage } from "../src/lib/answer-delivery/storage";
 import type { TabCoordinator, TabMessage } from "../src/lib/answer-delivery/tabs";
-import { createTabHub } from "../src/lib/answer-delivery/tabs";
+import { createTabHub } from "./tab-hub.js";
 import {
   MAX_QUEUED_ANSWERS,
   type AnswerPayload,

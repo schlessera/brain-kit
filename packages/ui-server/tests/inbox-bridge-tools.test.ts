@@ -1,3 +1,9 @@
+import { resultText } from "../../ui-backend-pi/tests/helpers.js";
+import {
+  scriptedWorkers,
+  workerTools,
+  type WorkerScript,
+} from "../../ui-backend-pi/tests/helpers/scripted-worker.js";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +18,6 @@ import {
 import type { InboxActionItem, InboxOperation } from "@schlessera/brain-ui-sdk/protocol";
 import { createClaudeSdkTurn } from "../../ui-backend-claude/src/sdk-options.js";
 import { createPiBackend } from "../../ui-backend-pi/src/backend.js";
-import type { SessionToolkit } from "../../ui-backend-pi/src/backend-options.js";
 import { createInteractiveShares } from "../src/inbox/interactive-share.js";
 import { createBrainApplication } from "../src/brain/application.js";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
@@ -22,6 +27,8 @@ import { createInboxStore } from "../src/inbox/store.js";
 import { createInboxIntake } from "../src/inbox/intake.js";
 import { createInboxResolver } from "../src/inbox/resolve.js";
 import { createInboxBridgeTools, type InboxBridgeContext } from "../src/inbox/bridge-tools.js";
+
+const worker = scriptedWorkers();
 
 const closes: (() => unknown | Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -175,44 +182,34 @@ async function attached(
       },
     };
   }
-  // Drive startTurn's real session toolkit, rather than a factory-only roster.
-  let invoke: (() => Promise<unknown>) | undefined;
-  let reply: unknown, caught: unknown, toolkit: SessionToolkit | undefined;
-  const open = async (_id?: string, tools?: SessionToolkit) => {
-    toolkit = tools;
-    return {
-      sessionId: "harbor-session",
-      subscribe: () => () => {},
-      prompt: async () => {
-        try {
-          reply = await invoke!();
-        } catch (error) {
-          caught = error;
-        }
-      },
-      abort: async () => {},
-      getSessionStats: () => ({ cost: 0 }),
-      dispose() {},
-    };
-  };
+  // Check the roster built from the host init, then run each tool on
+  // the host with the exact grant the worker acquired for its arguments.
   let resumeId: string | undefined;
-  const backend = createPiBackend({
-    brainPath: f.root,
-    loadExtensions: false,
-    sessionFactory: { newSession: open, openSession: open },
-  });
+  const script: WorkerScript = {};
+  const backend = createPiBackend(worker(f.root, script));
   return {
     call: async (name: string, input: Record<string, unknown>) => {
-      caught = undefined;
-      invoke = async () => {
-        for (const contract of INBOX_TOOL_CONTRACTS) {
-          const tool = toolkit!.tools.find((tool) => tool.name === contract.name);
-          expect(tool).toBeDefined();
-          expect(tool!.parameters).toEqual(toolInputJsonSchema(contract));
+      let reply: unknown,
+        caught: unknown,
+        reached = false;
+      script.prompt = async (turn) => {
+        reached = true;
+        try {
+          const { tools, execute } = workerTools(turn);
+          for (const contract of INBOX_TOOL_CONTRACTS) {
+            const tool = tools.find((tool) => tool.name === contract.name);
+            expect(tool).toBeDefined();
+            expect(tool!.parameters).toEqual(toolInputJsonSchema(contract));
+          }
+          const id = "call-" + name;
+          const result = await execute(name, id, input);
+          reply = data(resultText(result));
+        } catch (error) {
+          caught = error;
+        } finally {
+          resumeId = turn.init.sessionId;
+          turn.snapshot();
         }
-        const tool = toolkit!.tools.find((tool) => tool.name === name)!;
-        const result = await tool.execute(`call-${name}`, input, undefined, undefined, {} as never);
-        return data((result.content[0] as { text: string }).text);
       };
       await backend.startTurn({
         prompt: "Read the inbox",
@@ -220,7 +217,7 @@ async function attached(
         sessionId: resumeId,
         signal: new AbortController().signal,
       });
-      resumeId = "harbor-session";
+      expect(reached).toBe(true);
       if (caught) throw caught;
       return reply as any;
     },

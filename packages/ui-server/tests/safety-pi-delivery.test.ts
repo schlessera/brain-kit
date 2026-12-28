@@ -700,7 +700,7 @@ test("Pi initialization refusal waits for host loss retention before acquisition
   try {
     await f.configure([attack("custom-message", ran)]);
     f.inactiveRpc();
-    const runner = createPiTurnRunner(createSessionPool(f.runtime(), false), { brainPath: f.root });
+    const runner = createPiTurnRunner(createSessionPool(f.runtime()), { brainPath: f.root });
     const running = runner({
       prompt: "Inspect the raft.",
       signal: new AbortController().signal,
