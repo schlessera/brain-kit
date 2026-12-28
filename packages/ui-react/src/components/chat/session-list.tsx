@@ -123,8 +123,9 @@ export interface SessionListProps {
   deletion?: {
     open(sessionId: string, trigger: HTMLElement): void;
     reason(sessionId: string): string | undefined;
-    indicator?: ReactNode;
   };
+  /** The deletion status, beside New conversation. */
+  indicator?: ReactNode;
 }
 
 const ITEM =
@@ -217,7 +218,7 @@ export const SessionList = memo(function SessionList(p: SessionListProps) {
             }}
           />
         </div>
-        {p.deletion?.indicator}
+        {p.indicator}
       </div>
 
       <div

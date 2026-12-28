@@ -7,7 +7,7 @@ import {
   type LocalDraft,
 } from "../src/stores/draft-state.ts";
 import { draftSaveView, draftTitle, unboundDrafts } from "../src/lib/drafts.ts";
-import { parseDraft } from "../src/lib/local-work.ts";
+import { parseDraft, storeDraft } from "../src/lib/local-work.ts";
 import type { PendingAttachment } from "../src/lib/image-attachments.ts";
 
 // Per-session drafts (#951, D52 §5): the root's draft store on its own,
@@ -1532,5 +1532,132 @@ test("an exact accepted provisional dialogue draft moves without adopting the in
   expect(store.getState().drafts[fresh]).toMatchObject({
     sessionId: null,
     text: "Independent plan.",
+  });
+});
+
+describe("words a voice-only chat put in an unbound draft", () => {
+  const LOOM = "dialogue:loom";
+  const heard = { chat: LOOM, text: "Unpick the shroud" };
+  function spokenStore(gone = new Set<string>()) {
+    const s = createDraftStore({
+      known: (key) => gone.has(key),
+      blocked: (key) => key !== null && gone.has(key),
+      revoke: () => {},
+    });
+    return { s, gone, state: () => s.getState() };
+  }
+
+  test("only they go with the chat, wherever later typing left them", () => {
+    const { state } = spokenStore();
+    const id = state().fresh;
+    state().edit(id, null, { text: "For Penelope:" });
+    state().edit(id, null, { text: "For Penelope: Unpick the shroud", spoken: heard });
+    state().edit(id, null, { text: "For Penelope: Unpick the shroud before dawn" });
+    state().retire(LOOM);
+    expect(state().drafts[id]).toMatchObject({ text: "For Penelope:\n\nbefore dawn" });
+    expect(state().drafts[id]!.spoken).toBeUndefined();
+  });
+
+  test("the same letters inside a typed word stay", () => {
+    const { state } = spokenStore();
+    const id = state().fresh;
+    state().edit(id, null, { text: "oar", spoken: { chat: LOOM, text: "oar" } });
+    state().edit(id, null, { text: "oar oarlock" });
+    state().retire(LOOM);
+    expect(state().drafts[id]!.text).toBe("oarlock");
+  });
+
+  test("they are known after the draft moves to a new id", () => {
+    const { state } = spokenStore();
+    const id = state().fresh;
+    state().edit(id, null, { text: heard.text, spoken: heard });
+    state().hostGone(id);
+    const moved = state().resolveId(id);
+    expect(moved).not.toBe(id);
+    expect(state().drafts[moved]!.spoken).toEqual([heard]);
+    state().retire(LOOM);
+    expect(state().drafts[moved]!.text).toBe("");
+  });
+
+  test("a chat deleted while this device was closed takes its stored words", () => {
+    const first = spokenStore();
+    const id = first.state().fresh;
+    first.state().edit(id, null, { text: `Row home\n\n${heard.text}`, spoken: heard });
+    const saved = parseDraft(JSON.parse(JSON.stringify(storeDraft(first.state().drafts[id]!))))!;
+    expect(saved.spoken).toEqual([heard]);
+    const open = spokenStore();
+    open.state().restoreLocal([saved]);
+    expect(open.state().drafts[id]!.text, "control: a live chat's words stay").toBe(saved.text);
+    const closed = spokenStore(new Set([LOOM]));
+    closed.state().restoreLocal([saved]);
+    expect(closed.state().drafts[id]!.text).toBe("Row home");
+  });
+});
+
+test("a host copy never fills the draft of a closed chat", () => {
+  const gone = new Set<string>();
+  const s = createDraftStore({ blocked: (key) => key !== null && gone.has(key), revoke: () => {} });
+  const id = s.getState().idFor(ITHACA);
+  s.getState().edit(id, ITHACA, { text: "Plug the ears" });
+  gone.add(ITHACA);
+  s.getState().restore(hostDraft({ draftId: id, text: "An older copy", revision: 2 }));
+  expect(s.getState().drafts[id]).toMatchObject({ text: "Plug the ears", conflict: null });
+});
+
+describe("work parked by a login change", () => {
+  test("both logins' words stay reachable when the account is the same", () => {
+    const { state } = store();
+    const id = state().fresh;
+    state().edit(id, null, { text: "Wax for the crew" });
+    state().switchLogin("odysseus", "odysseus-again", { account: "ithaca" });
+    // The same account's host copy arrives under the same id, and is typed into.
+    state().restore(hostDraft({ draftId: id, text: "Wax" }));
+    state().edit(id, null, { text: "Wax and rope" });
+    expect(holdsUnsaved({ ...state(), drafts: {} }), "a reload would lose what is parked").toBe(
+      true,
+    );
+    expect(state().accountVerified("sparta")).toEqual([]);
+    expect(Object.keys(state().parked)).toEqual(["odysseus"]);
+    expect(state().accountVerified("ithaca")).toEqual(["odysseus"]);
+    expect(
+      Object.values(state().drafts)
+        .map((d) => d.text)
+        .sort(),
+    ).toEqual(["Wax and rope", "Wax for the crew"]);
+    expect(state().parked).toEqual({});
+  });
+
+  test("a new chat left before the change takes no late image into the next login", () => {
+    const { state } = store();
+    const before = state().fresh;
+    state().newChat();
+    state().switchLogin("odysseus", "penelope", { account: "ithaca" });
+    state().edit(before, null, { attachments: [image("map.png")] });
+    expect(state().drafts).toEqual({});
+    // The next login's own late work is still its own.
+    const own = state().fresh;
+    state().newChat();
+    state().edit(own, null, { attachments: [image("loom.png")] });
+    expect(Object.keys(state().drafts)).toEqual([own]);
+  });
+
+  test("a chat deleted meanwhile does not come back, and the root releases what waits", () => {
+    const revoked: string[] = [];
+    const gone = new Set<string>();
+    const s = createDraftStore({
+      known: (key) => gone.has(key),
+      revoke: (url) => revoked.push(url),
+    });
+    const state = () => s.getState();
+    state().edit(state().idFor(ITHACA), ITHACA, { text: "Row", attachments: [image("oar.png")] });
+    state().edit(state().fresh, null, { text: "Sail", attachments: [image("sail.png")] });
+    state().switchLogin("odysseus", "penelope", { account: "ithaca", all: true });
+    gone.add(ITHACA);
+    state().switchLogin("penelope", "odysseus", { account: null });
+    expect(Object.values(state().drafts).map((d) => d.text)).toEqual(["Sail"]);
+    expect(revoked).toEqual(["blob:fixture/oar.png"]);
+    state().switchLogin("odysseus", "penelope", { account: "ithaca" });
+    state().release();
+    expect(revoked).toContain("blob:fixture/sail.png");
   });
 });

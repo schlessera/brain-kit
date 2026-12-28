@@ -8,6 +8,7 @@ import type { BrainUiRoot } from "../root.js";
 import { endedNotice, type DictationFailure } from "./dictation-failure.js";
 import type { ScreenWakeLock } from "./screen-wake-lock.js";
 import type { VoiceState } from "./voice-state.js";
+import { joinTake } from "../stores/draft-state.js";
 
 type VoiceStore = BrainUiRoot["stores"]["voice"];
 
@@ -106,9 +107,30 @@ export function endDictation(
   return true;
 }
 
+/** Another login: takes end, and what they heard waits in the draft they were for. */
+export function parkDictation(stores: BrainUiRoot["stores"]) {
+  const owner = owners.get(stores);
+  const { finalText, partial, reviewText } = stores.voice.getState();
+  const heard = [reviewText, finalText, partial].filter(Boolean).join(" ").trim();
+  const captures = new Set(drains.get(stores));
+  if (owner) captures.add(owner);
+  if (!heard && !captures.size) return;
+  const drafts = stores.drafts.getState();
+  const sessionId = owner?.sessionId ?? stores.chat.getState().activeSessionId;
+  if (heard && sessionId !== null) drafts.recoverTake(sessionId, heard);
+  else if (heard) {
+    const written = drafts.drafts[drafts.fresh]?.text ?? "";
+    drafts.edit(drafts.fresh, null, { text: joinTake(written, heard) });
+  }
+  for (const capture of captures) release(capture);
+  discardTake(stores);
+  stopTakes(captures);
+}
+
 /** Invalidate every matching take before stopping a client. Even a synchronous
- * close or a Done from a hook that unmounted must not publish the old buffer. */
-export function retireDictation(stores: BrainUiRoot["stores"], key: string) {
+ * close or a Done from a hook that unmounted must not publish the old buffer.
+ * While the deletion is unanswered, what was heard waits in the chat's draft. */
+export function retireDictation(stores: BrainUiRoot["stores"], key: string, confirmed: boolean) {
   const owner = owners.get(stores);
   const captures = new Set(drains.get(stores));
   if (owner) captures.add(owner);
@@ -118,16 +140,29 @@ export function retireDictation(stores: BrainUiRoot["stores"], key: string) {
     else captures.delete(capture);
   }
   if (owner ? captures.has(owner) : active || captures.size > 0) {
-    endDictation(stores.voice, false, {
-      draining: false,
-      reviewText: "",
-      dictationNotice: null,
-      providerId: null,
-      error: null,
-    });
+    const { finalText, partial, reviewText } = stores.voice.getState();
+    if (!confirmed)
+      stores.drafts
+        .getState()
+        .recoverTake(key, [reviewText, finalText, partial].filter(Boolean).join(" ").trim());
+    discardTake(stores);
   } else if (captures.size && !drains.get(stores)?.size) {
     stores.voice.getState().setDraining(false);
   }
+  stopTakes(captures);
+}
+
+/** Ends what the voice store shows, words and all. */
+const discardTake = (stores: BrainUiRoot["stores"]) =>
+  endDictation(stores.voice, false, {
+    draining: false,
+    reviewText: "",
+    dictationNotice: null,
+    providerId: null,
+    error: null,
+  });
+
+function stopTakes(captures: Iterable<Capture>) {
   for (const capture of captures) {
     capture.abort.abort();
     try {

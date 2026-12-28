@@ -129,9 +129,11 @@ function Action({ op }: { op: DeletionOperation }) {
 
 export function DeletionStatus({
   operations,
+  askable,
   returnFocus,
 }: {
   operations: DeletionOperation[];
+  askable: boolean;
   returnFocus: () => HTMLElement | null;
 }) {
   // The kit reflects its keys in the DOM. Give the same operation a stable
@@ -145,11 +147,12 @@ export function DeletionStatus({
       providers.find((p) => p.backendId === op.expected.backendId)?.label,
       keys.get(op.operationId)!,
     );
-    item.actions = (
-      <div data-chat-deletion-action="">
-        <Action op={op} />
-      </div>
-    );
+    if (askable)
+      item.actions = (
+        <div data-chat-deletion-action="">
+          <Action op={op} />
+        </div>
+      );
     return item;
   });
   const label = items.length > 1 ? "Chat deletions" : "Chat deletion";

@@ -11,6 +11,7 @@ import { createDraftApi, type DraftApi, type DraftCallResult } from "./draft-api
 import {
   bindableFiles,
   draftSessionIds,
+  spokenChats,
   draftSnapshots,
   hasContent,
   holdsSnapshots,
@@ -24,7 +25,10 @@ import {
 import { detectClientEnvironment } from "./client-environment.js";
 import { restorationOf, type MessageAttachment } from "../stores/chat-state.js";
 import type { PendingAttachment } from "./image-attachments.js";
-import { moveTracks, removeTracks, trackKey } from "./draft-tracks.js";
+import { moveTracks, parkTracks, removeTracks, trackKey, unparkTracks } from "./draft-tracks.js";
+import { parkFiles, unparkFiles } from "./draft-files.js";
+import { parkDictation } from "../voice/dictation-capture.js";
+import { readVpnCheck, validAccountKey } from "./vpn-check.js";
 import { ensureFrame, framesFor, subscribeFrames } from "./image-frames.js";
 
 /** How long a Check again may wait for the host before it counts as unreachable. */
@@ -161,6 +165,9 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   let refreshAgain = false;
   const deferredReads = new Map<string, string>();
   let principal: string | null = null;
+  /** A host has named a login on this page: the next change is another sign-in. */
+  let named = false;
+  let verifyTimer: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
   // HTTP and the socket can outlive each other. Compare the generation,
   // including when the login changes twice before an earlier call returns.
@@ -320,7 +327,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   const gated = (key?: string | null) =>
     !!key && (deletions.hidden(key) || deletions.getState().validating.has(key));
   const waiting = (d: ComposerDraft) =>
-    deferredReads.has(d.draftId) || draftSessionIds(d).some(gated);
+    deferredReads.has(d.draftId) ||
+    draftSessionIds(d).some(gated) ||
+    // Words of a closed voice chat are not saved while its deletion is unanswered.
+    spokenChats(d).some(deletions.blocked);
   function heldRead(draftId: string, key?: string | null) {
     if (!key || !gated(key)) return false;
     // Keep an id, never the text from an inconclusive lifetime. Ask
@@ -1556,6 +1566,77 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     if (refreshRetry) clearTimeout(refreshRetry.timer);
     orphanRetries.clear();
     refreshRetry = null;
+    clearTimeout(verifyTimer);
+  }
+
+  /**
+   * Another sign-in. It can be the same person: every sign-in mints a new
+   * principal. A draft with no chat has nothing to check it against, so the
+   * earlier login's leave the page's view, and are neither saved nor sent,
+   * until that login returns or a fresh probe names the same account.
+   */
+  function changeLogin(next: string | null, all: boolean) {
+    const previous = principal;
+    const orphans = [...orphanRetries.values()].map((r) => r.orphan);
+    principal = next;
+    resetCalls();
+    if (!named) {
+      named = next !== null;
+      return;
+    }
+    const { connection } = root.stores;
+    // Words still being heard are the earlier login's, as is its last edit on this device.
+    parkDictation(root.stores);
+    root.localWork?.loginChanged?.();
+    for (const send of Object.values(drafts.getState().sends))
+      if (send.sessionId === null) withdraw(send);
+    if (chat.getState().activeSessionId === null) {
+      // The empty view is the next login's; the draft it showed keeps its place for this one.
+      const { fresh } = drafts.getState();
+      chat.getState().clearMessages();
+      drafts.getState().showNewChat(fresh);
+    }
+    const account = drafts.getState().unverified ? null : connection.getState().accountKey;
+    const back = drafts.getState().switchLogin(previous, next, { account, all, orphans });
+    parkTracks(root, previous ?? "", all);
+    parkFiles(root, previous ?? "", all);
+    returned(back);
+    if (drafts.getState().unverified) void verifyAccount();
+  }
+
+  function returned(logins: readonly string[]) {
+    for (const login of logins) {
+      unparkTracks(root, login);
+      unparkFiles(root, login);
+    }
+  }
+
+  /** Which account this login is: asked after the login changed, so no earlier probe answers it. */
+  async function verifyAccount(tries = 0): Promise<void> {
+    const active = watchLogin();
+    let key: unknown;
+    try {
+      key = (await readVpnCheck(root, { signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) }))
+        .accountKey;
+    } catch {
+      /* no answer: asked again below */
+    }
+    if (!active()) return;
+    if (key === undefined) {
+      verifyTimer = setTimeout(
+        () => void verifyAccount(tries + 1),
+        RETRY_MS[Math.min(tries, RETRY_MS.length - 1)],
+      );
+      return;
+    }
+    const account = validAccountKey(key);
+    const { connection } = root.stores;
+    if (connection.getState().accountKey !== account)
+      connection.getState().setVpnStatus("connected", account);
+    // A login with no account can own nothing kept here.
+    if (account === null) return;
+    returned(drafts.getState().accountVerified(account));
+    void refresh();
   }
 
   return {
@@ -1571,7 +1652,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         else void refresh();
       }
       for (const d of Object.values(drafts.getState().drafts))
-        if (draftSessionIds(d).includes(key)) {
+        if ([...draftSessionIds(d), ...spokenChats(d)].includes(key)) {
           if (owed(d)) schedule(d.draftId, 0);
           advanceSnapshots(d.draftId);
         }
@@ -1590,10 +1671,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     /** The host's hello: whether it keeps drafts, and its limits. */
     hello(msg: Extract<ServerMessage, { type: "server_hello" }>): void {
       if (disposed) return;
-      if (principal !== (msg.principalKey ?? null)) {
-        principal = msg.principalKey ?? null;
-        resetCalls();
-      }
+      if (principal !== (msg.principalKey ?? null))
+        changeLogin(msg.principalKey ?? null, msg.capabilities?.chatDeletion !== true);
       const supported = msg.capabilities?.sessionDrafts === true;
       // Composer originals need durable drafts to bind them (#3155, design §9).
       const files =

@@ -1,7 +1,7 @@
 import { useBrainUiRoot } from "../root-context.js";
 import type { BrainUiRoot } from "../root.js";
 import { useEffect, useRef, useState } from "react";
-import { readVpnCheck } from "../lib/vpn-check.js";
+import { readVpnCheck, validAccountKey } from "../lib/vpn-check.js";
 import { type VpnStatus } from "../stores/connection-store.js";
 
 const POLL_INTERVAL = 15_000;
@@ -10,11 +10,6 @@ const OFFLINE_POLL_INTERVAL = 3_000;
 const TIMEOUT_MS = 5_000;
 
 type VpnReading = { status: VpnStatus; accountKey?: string | null };
-
-/** The host's account partition key (#1014): an opaque name, read defensively. */
-function validAccountKey(key: unknown): string | null {
-  return typeof key === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(key) ? key : null;
-}
 
 async function fetchVpnStatus(root: BrainUiRoot): Promise<VpnReading> {
   const controller = new AbortController();

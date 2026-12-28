@@ -12,6 +12,11 @@ interface VpnCheckReading {
   accountKey: unknown;
 }
 
+/** The host's account partition key (#1014): an opaque name, read defensively. */
+export function validAccountKey(key: unknown): string | null {
+  return typeof key === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(key) ? key : null;
+}
+
 /** The probe's path; the root's request exempts exactly this path. */
 export const VPN_CHECK_PATH = "/api/vpn-check";
 

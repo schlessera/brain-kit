@@ -88,6 +88,11 @@ export interface LocalWorkStatus {
 export interface LocalWork {
   /** @internal Remove a retired chat's bound copies in this account only. */
   retire?(sessionId: string): void;
+  /**
+   * @internal The login is about to change: what it typed last is written as
+   * it stands, and nothing more is until the host names the new account.
+   */
+  loginChanged?(): void;
   status: StoreApi<LocalWorkStatus>;
   restore: StoreApi<WorkRestore>;
   /** Write everything now. Resolves after the transaction commits; rejects when it could not. */
@@ -235,6 +240,9 @@ export function parseDraft(raw: unknown): LocalDraft | null {
     b && isStr(b.sessionId) && isStr(b.requestId)
       ? { sessionId: b.sessionId, requestId: b.requestId }
       : null;
+  const spoken = (Array.isArray(r.spoken) ? r.spoken : []).filter(
+    (s) => s && isStr(s.chat) && isStr(s.text) && s.text,
+  );
   return {
     draftId: r.draftId,
     sessionId: r.sessionId ?? null,
@@ -249,6 +257,7 @@ export function parseDraft(raw: unknown): LocalDraft | null {
     isStrOrNull(r.deviceConflict.sessionId)
       ? { deviceConflict: r.deviceConflict }
       : {}),
+    ...(spoken.length ? { spoken } : {}),
     ...(r.uncertain === true ? { uncertain: true } : {}),
     ...(bind ? { bind } : {}),
     ...(isStr(r.refused) && r.refused ? { refused: r.refused } : {}),
@@ -325,6 +334,7 @@ export function storeDraft(d: ComposerDraft): StoredDraft {
     editedAt: d.editedAt,
     deviceOnly: d.deviceOnly === true,
     ...(d.deviceConflict ? { deviceConflict: d.deviceConflict } : {}),
+    ...(d.spoken?.length ? { spoken: d.spoken } : {}),
     host: d.host
       ? {
           revision: d.host.revision,
@@ -590,6 +600,10 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
   let generation = 0;
   let revision = 0;
   let committedRevision = 0;
+  /** Bumped by each login change: a write begun before it never touches the next login's drafts. */
+  let logins = 0;
+  /** What the previous login last typed, as it was when the login changed. */
+  type Frozen = { drafts: Record<string, ComposerDraft>; ctx: WorkContext; revision: number };
   const receiptKey = (id: string) => `recording:accepted:${id}`;
   // A provisional commit can be redirected only while this root still knows
   // the activation's identity. Reload must not guess a lost session owner.
@@ -642,14 +656,14 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
   }
 
   /** One write of everything that changed since the last commit. */
-  async function flush(acceptance?: Acceptance): Promise<void> {
+  async function flush(acceptance?: Acceptance, frozen?: Frozen): Promise<void> {
     const writingGeneration = generation;
     const writingAccount = bound;
     try {
       await lockWork(`brain-ui:work:${writingAccount}:${scope}`, () => {
         if (writingGeneration !== generation || (acceptance && locked))
           throw new PartitionRefusedError(accountPartition(writingAccount ?? ""));
-        return flushLocked(acceptance);
+        return flushLocked(acceptance, frozen);
       });
     } catch (error) {
       if (!(error instanceof PartitionRefusedError))
@@ -657,7 +671,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       throw error;
     }
   }
-  async function flushLocked(acceptance?: Acceptance): Promise<void> {
+  async function flushLocked(acceptance?: Acceptance, frozen?: Frozen): Promise<void> {
     // A snapshot asked for and then cancelled by the root going is not a receipt.
     if (disposed) throw new Error("The work context was disposed before it was written");
     if (locked || bound === null || partition === null) {
@@ -665,7 +679,11 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       return;
     }
     if (held() !== bound) throw new PartitionRefusedError(accountPartition(bound));
-    const writingRevision = revision;
+    // Until the host names the new login's account, its words are nobody's here.
+    if (stores.drafts.getState().unverified && !frozen)
+      throw new PartitionRefusedError(accountPartition(bound));
+    const writingRevision = frozen?.revision ?? revision;
+    const writingLogin = frozen ? -1 : logins;
     const writingGeneration = generation;
     const writingAccount = bound;
     const writingPartition = partition;
@@ -673,7 +691,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       if (disposed || locked || writingGeneration !== generation)
         throw new PartitionRefusedError(accountPartition(writingAccount));
     };
-    const drafts = { ...stores.drafts.getState().drafts };
+    const drafts = { ...(frozen?.drafts ?? stores.drafts.getState().drafts) };
     if (acceptance && retiredDraft(acceptance.draft))
       throw new PartitionRefusedError(accountPartition(writingAccount));
     if (acceptance) drafts[acceptance.draft.draftId] = acceptance.draft;
@@ -718,6 +736,14 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
         next.set(id, null);
         nextCommitted.set(id, serialized);
       }
+    // An earlier login's work is out of view, not deleted.
+    for (const work of Object.values(stores.drafts.getState().parked))
+      for (const id of Object.keys(work.drafts)) {
+        const baseline = committed.get(id);
+        if (next.has(id) || baseline === undefined) continue;
+        next.set(id, null);
+        nextCommitted.set(id, baseline);
+      }
     for (const id of written.keys())
       if (!next.has(id)) {
         const baseline = committed.get(id);
@@ -728,7 +754,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
           nextCommitted.set(id, baseline!);
         } else changes.push({ delete: draftKey(id) });
       }
-    let ctx = context();
+    let ctx = frozen?.ctx ?? context();
     const waiting = deferredContext;
     if (waiting) {
       // A scheduled snapshot can precede hello or a later Check again.
@@ -1008,6 +1034,9 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     if (acceptance && retiredDraft(acceptance.draft))
       throw new PartitionRefusedError(accountPartition(writingAccount));
     committedRevision = writingRevision;
+    // The branch is safe on the device, but the drafts in view are another
+    // login's now. The old baselines stay, so the next write finds it again.
+    if (forks.length && writingLogin !== logins) return;
     const previousCommitted = committed;
     const previousVersions = versions;
     written = next;
@@ -1085,6 +1114,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
   function changed() {
     if (disposed || locked || bound === null) return;
     revision++;
+    if (stores.drafts.getState().unverified) return;
     const now = Date.now();
     // Steady typing moves the write on, but never past the longest wait.
     if (timer !== null && now - pendingSince >= LOCAL_WRITE_MAX_DELAY_MS - LOCAL_WRITE_DELAY_MS)
@@ -1102,6 +1132,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     const binding = generation;
     const initialSession = stores.chat.getState().activeSessionId;
     const login = stores.deletions.getState().loginEpoch;
+    const signIn = logins;
     await tabReady;
     if (disposed || held() !== key || binding !== generation) return false;
     const handle = partitions.open(accountPartition(key));
@@ -1121,7 +1152,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     const sessions = ctx ? contextSessions(ctx) : [];
     await stores.deletions.validate([...kept.flatMap(draftSessionIds), ...sessions], "restore");
     if (disposed || held() !== key || binding !== generation) return false;
-    if (login !== stores.deletions.getState().loginEpoch) {
+    if (login !== stores.deletions.getState().loginEpoch || signIn !== logins) {
       // The old read cannot publish, but the same account can still save new work.
       if (!warm) {
         partition = handle;
@@ -1293,6 +1324,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     const key = held();
     // The first account this page holds is the one it restores for; it never rebinds to another.
     if (locked || key === null || bound !== null || disposed) return;
+    if (stores.drafts.getState().unverified) return;
     restoreDone = bind(key)
       .then(() => {})
       .catch(() => {
@@ -1429,7 +1461,9 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       if (s.accountKey !== null && s.accountKey === bound && prev.accountKey !== bound) changed();
     }),
     stores.drafts.subscribe((s, prev) => {
-      if (s.drafts !== prev.drafts || s.fresh !== prev.fresh) changed();
+      if (prev.unverified && !s.unverified) onAccount();
+      if (s.drafts !== prev.drafts || s.fresh !== prev.fresh || (prev.unverified && !s.unverified))
+        changed();
     }),
     stores.voice.subscribe((s, prev) => {
       if (s.reviewText !== prev.reviewText) {
@@ -1457,6 +1491,19 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     status,
     restore,
     retire,
+    loginChanged() {
+      logins++;
+      if (disposed || locked || bound === null) return;
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      if (committedRevision === revision || stores.drafts.getState().unverified) return;
+      const frozen = {
+        drafts: { ...stores.drafts.getState().drafts },
+        ctx: context(),
+        revision,
+      };
+      chain = chain.then(() => flush(undefined, frozen)).catch(() => {});
+    },
     async snapshotNow() {
       if (bound === null) throw new PartitionRefusedError("account:");
       // Changes made while a transaction commits belong to this snapshot too.

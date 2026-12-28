@@ -10,7 +10,7 @@ import { createBrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { primeDictation } from "../fixtures/dictation-discovery.js";
 import { providerEnded } from "../../src/voice/dictation-capture.js";
-import { PROFILE } from "./conversation-scene.js";
+import { PROFILE, scene as voiceScene } from "./conversation-scene.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { endGoogleReadGrant } from "../../src/components/chat/google-read-grants-panel.js";
 import { SessionDrawer } from "../../src/components/chat/session-drawer.js";
@@ -96,6 +96,10 @@ async function scene(ctx: TestContext, width = 1280) {
   const model = {
     login: owner,
     signedOut: false,
+    /** An older host names the login without offering chat deletion. */
+    capable: true,
+    saves: [] as string[],
+    account: null as null | (() => Response | Promise<Response>),
     principals: null as null | ((init: RequestInit) => Promise<Response>),
     list: null as null | (() => Response | Promise<Response>),
     endGrant: null as null | (() => Promise<Response>),
@@ -122,9 +126,17 @@ async function scene(ctx: TestContext, width = 1280) {
     ] as const
   ).map(([object, key]) => ({ object, key, own: Object.getOwnPropertyDescriptor(object, key) }));
   const net = installFaultNetwork({
-    onOpen: (socket) => socket.deliver(model.voice ? voiceHello() : hello(model.login)),
+    onOpen: (socket) =>
+      socket.deliver(
+        model.voice
+          ? voiceHello()
+          : model.capable
+            ? hello(model.login)
+            : { ...hello(model.login), capabilities: { askReceipts: true } },
+      ),
     routes: (url, init) => {
       const path = url.pathname;
+      if (path.includes("/drafts/") && init.method === "PUT") model.saves.push(String(init.body));
       if (path.endsWith("/voice/session")) return model.speech?.(init);
       if (path.endsWith("/voice/overrides")) return Response.json({ overrides: [] });
       if (path.endsWith("/auth/principals") && model.principals) return model.principals(init);
@@ -175,7 +187,9 @@ async function scene(ctx: TestContext, width = 1280) {
     host.style.cssText = "position:fixed;inset:0;display:flex;flex-direction:column";
     document.body.append(host);
     const ui = createBrainUiRoot({
-      request: net.request,
+      // The fault network answers the account probe itself, and names no account.
+      request: async (url, init) =>
+        model.account && url.endsWith("/vpn-check") ? model.account() : net.request(url, init),
       storagePrefix: ephemeral ? undefined : prefix,
     });
     const renderer = createRoot(host);
@@ -200,7 +214,9 @@ async function scene(ctx: TestContext, width = 1280) {
     }
     await beforeConnect?.(ui);
     draw();
-    await expect.poll(() => ui.stores.deletions.getState().principal).toBe(model.login);
+    if (model.capable)
+      await expect.poll(() => ui.stores.deletions.getState().principal).toBe(model.login);
+    else await expect.poll(() => ui.stores.deletions.awaitingHello()).toBe(false);
     await expect.poll(() => ui.stores.sessions.getState().loaded).toBe(true);
     await frame();
     return { ui, host, dispose, draw, socket: net.socket()! };
@@ -2679,3 +2695,412 @@ test("a request arriving after the peer saw retirement starts closed and stays r
   );
   await expect.poll(() => find("[data-composer]")).toBeNull();
 });
+
+for (const sameLogin of [true, false])
+  test(
+    "an older host keeps an unanswered deletion hidden and shows it only to its login, same login = " +
+      sameLogin,
+    async (ctx) => {
+      const s = await scene(ctx);
+      await drop();
+      const id = s.posts[0]!.operationId;
+      s.dispose();
+      s.model.capable = false;
+      if (!sameLogin) s.model.login = "telemachus-phone";
+      const old = await s.tab();
+      const { deletions, sessions } = old.ui.stores;
+      const listed = () => sessions.getState().sessions.map((row) => row.id);
+      expect(listed(), "missing capability is not an answer").toEqual([control]);
+      await sessions.getState().refresh();
+      expect(listed()).toEqual([control]);
+      expect(document.body.textContent).not.toContain(marker);
+      expect(deletions.hidden(target)).toBe(true);
+      expect(
+        deletions.getState().operations.map((op) => op.operationId),
+        "only the login that asked sees the request",
+      ).toEqual(sameLogin ? [id] : []);
+      if (sameLogin) {
+        await details();
+        expect(document.body.textContent).toContain("Deletion unconfirmed");
+        expect(byText("Check now"), "an older host offers no lookup").toBeUndefined();
+        expect(byText("Retry removal")).toBeUndefined();
+        await closeDetails();
+      } else expect(indicator()).toBeNull();
+      const requests = () => s.net.requests.filter((r) => r.url.includes("/chat-deletions"));
+      expect(requests()).toHaveLength(1);
+      // The same socket's host can identify another login before it is upgraded.
+      old.socket.deliver({ ...hello("penelope-phone"), capabilities: { askReceipts: true } });
+      expect(deletions.getState().operations, "the next login sees no handle").toEqual([]);
+      expect(deletions.hidden(target)).toBe(true);
+      s.model.login = owner;
+      s.model.capable = true;
+      s.model.read = missing;
+      old.socket.deliver(hello());
+      await expect.poll(() => s.reads).toEqual([id]);
+      await expect.poll(() => deletions.hidden(target)).toBe(false);
+      await expect.poll(listed).toEqual([target, control]);
+      expect(s.posts).toHaveLength(1);
+    },
+  );
+
+/** A voice chat with no session of its own: only its opened profile names its owner. */
+async function voiceOnly(s: Awaited<ReturnType<typeof scene>>) {
+  const voice = s.ui.connection.conversation;
+  s.model.voice = true;
+  s.model.list = () =>
+    Response.json({
+      sessions: s.model.rows,
+      retainedConversations: [{ id: "oar", created_at: Date.UTC(2026, 6, 12), generation: 1 }],
+    });
+  s.socket.deliver(voiceHello());
+  await s.ui.stores.sessions.getState().refresh();
+  voice.enter();
+  voice.start();
+  const { requestId } = s.socket.frames("conversation_start").at(-1)!;
+  s.socket.deliver({ ...PROFILE, sessionId: undefined, historyOwnerId: "oar", requestId });
+  expect(voice.state.getState()).toMatchObject({ active: true, sessionId: null });
+  return voice;
+}
+
+test("reviewing a live voice-only chat says its voice ends", async (ctx) => {
+  const s = await scene(ctx);
+  await voiceOnly(s);
+  const disclosure = "Live voice for this chat ends.";
+  await review("dialogue:oar");
+  expect(find("[data-delete-review]")?.textContent).toContain(disclosure);
+  await press("Cancel");
+  await review(control);
+  expect(find("[data-delete-review]")?.textContent).not.toContain(disclosure);
+});
+
+for (const confirmed of [true, false])
+  test(
+    "a live voice-only chat closes its view when removed elsewhere, confirmed = " + confirmed,
+    async (ctx) => {
+      const s = await scene(ctx);
+      const voice = await voiceOnly(s);
+      const { chat, deletions } = s.ui.stores;
+      expect(chat.getState().activeSessionId).toBeNull();
+      if (confirmed)
+        s.socket.deliver({ type: "chat_retired", historyOwnerIds: ["oar"], generation: 2 });
+      else {
+        const operationId = crypto.randomUUID();
+        const key =
+          s.prefix + ":chat-deletions:v1:" + encodeURIComponent(owner) + ":" + operationId;
+        localStorage.setItem(
+          key,
+          JSON.stringify({
+            operationId,
+            requestedAt: Date.now(),
+            device: "this device",
+            target: { historyOwnerId: "oar" },
+            expected: { backendId: null, generation: 1 },
+          }),
+        );
+        window.dispatchEvent(new StorageEvent("storage", { key, storageArea: localStorage }));
+      }
+      expect(voice.state.getState().active).toBe(false);
+      expect(deletions.getState(), "the closed view names the voice chat").toMatchObject({
+        closedKey: "dialogue:oar",
+        closedView: confirmed ? "other" : "unconfirmed",
+      });
+      await expect.poll(() => find("[data-composer]")).toBeNull();
+      if (!confirmed) {
+        s.socket.deliver({ type: "chat_retired", historyOwnerIds: ["oar"], generation: 2 });
+        expect(deletions.getState().closedView).toBe("other");
+      }
+      await press("New chat");
+      await expect.poll(() => !!find("[data-composer]")).toBe(true);
+      expect(s.socket.frames("conversation_start")).toHaveLength(1);
+    },
+  );
+
+for (const action of ["check", "retry"] as const)
+  test(
+    "a slow reply cannot overwrite a receipt the submitter already stored – " + action,
+    async (ctx) => {
+      const s = await scene(ctx);
+      const { deletions } = s.ui.stores;
+      if (action === "check") await drop();
+      else {
+        s.model.post = (op) => receipt(op.operationId, "unknown");
+        await review();
+        await press("Delete chat");
+        await expect
+          .poll(() => deletions.getState().operations[0]?.receipt?.status)
+          .toBe("unknown");
+      }
+      const op = deletions.getState().operations[0]!;
+      const gate = Promise.withResolvers<Response>();
+      s.model.read = () => gate.promise;
+      s.model.post = () => gate.promise;
+      const calls = () => s.reads.length + s.posts.length;
+      const before = calls();
+      const asking = deletions[action](op);
+      await expect.poll(calls).toBe(before + 1);
+      const key = s.storage().find(([k]) => k.endsWith(op.operationId))![0];
+      const partial = await receipt(op.operationId, "partial").json();
+      const stored = JSON.stringify({ ...op, closed: Date.now(), receipt: partial });
+      // The peer committed its result. Its storage event has not arrived.
+      localStorage.setItem(key, stored);
+      gate.resolve(receipt(op.operationId, "pending"));
+      expect(await asking).toBe("settled");
+      expect(localStorage.getItem(key), "the durable receipt is left as the peer wrote it").toBe(
+        stored,
+      );
+      expect(deletions.getState().operations[0]).toMatchObject({
+        asking: false,
+        receipt: { status: "partial" },
+      });
+      expect(deletions.getState().operations[0]?.closed).toBeDefined();
+      s.model.read = (id) => receipt(id, "removed");
+      await deletions.check(deletions.getState().operations[0]!);
+      expect(deletions.getState().operations[0]?.receipt?.status).toBe("removed");
+    },
+  );
+
+for (const end of ["released", "retired"] as const)
+  for (const stage of ["listening", "draining"] as const)
+    test("a take interrupted by an unanswered request – " + stage + ", " + end, async (ctx) => {
+      const s = await scene(ctx);
+      const { chat, drafts, voice, connection, deletions } = s.ui.stores;
+      chat.getState().setActiveSession(target);
+      s.socket.deliver({ type: "session_history", sessionId: target, messages: [] });
+      connection.getState().setVpnStatus("connected", owner);
+      const discovery = primeDictation(s.ui, "fixture");
+      s.model.speech = () =>
+        Response.json({
+          providerId: "fixture",
+          url: "",
+          expiresAt: Date.now() + 60_000,
+          capabilities: discovery.providers[0]!.capabilities,
+        });
+      const drain = Promise.withResolvers<void>();
+      let heard: (text: string) => void = () => {};
+      let stops = 0;
+      const client = {
+        async start() {},
+        stop() {
+          stops++;
+        },
+        drainAndStop: () => drain.promise,
+      };
+      s.ui.asr.register("fixture", ({ onEvent }) => {
+        heard = (text) => {
+          onEvent({ type: "final", text, endsTurn: false });
+          onEvent({ type: "partial", text: "and sail" });
+        };
+        return client;
+      });
+      const id = drafts.getState().idFor(target);
+      drafts.getState().edit(id, target, { text: "For Penelope:" });
+      const mic = '[aria-label^="Dictate"]';
+      await expect.poll(() => !!find(mic)).toBe(true);
+      await userEvent.click(find(mic)!);
+      await expect.poll(() => voice.getState().mode).toBe("dictate");
+      heard(marker);
+      await expect.poll(() => voice.getState().finalText).toBe(marker);
+      if (stage === "draining") {
+        await expect.poll(() => !!find('[aria-label="Finish dictation"]')).toBe(true);
+        await userEvent.click(find('[aria-label="Finish dictation"]')!);
+        expect(voice.getState().draining).toBe(true);
+      }
+      const operationId = crypto.randomUUID();
+      const key = s.prefix + ":chat-deletions:v1:" + encodeURIComponent(owner) + ":" + operationId;
+      const signal = () =>
+        window.dispatchEvent(new StorageEvent("storage", { key, storageArea: localStorage }));
+      localStorage.setItem(
+        key,
+        JSON.stringify({
+          operationId,
+          requestedAt: Date.now(),
+          device: "this device",
+          target: { sessionId: target },
+          expected: { backendId: "fixture", generation: 1 },
+        }),
+      );
+      signal();
+      expect(deletions.blocked(target)).toBe(true);
+      expect(stops, "the capture ends").toBeGreaterThan(0);
+      expect(voice.getState()).toMatchObject({ mode: "idle", finalText: "", partial: "" });
+      heard("Late words");
+      providerEnded(s.ui.stores, client);
+      drain.resolve();
+      await frame();
+      expect(document.body.textContent).not.toContain(marker);
+      const words = "For Penelope: " + marker + " and sail";
+      expect(
+        drafts.getState().drafts[id]?.text,
+        "what was heard waits in the hidden chat's draft",
+      ).toBe(words);
+      if (end === "retired") {
+        s.socket.deliver(gone);
+        expect(JSON.stringify(drafts.getState().drafts)).not.toContain(marker);
+        return;
+      }
+      s.model.read = missing;
+      localStorage.removeItem(key);
+      signal();
+      await expect.poll(() => deletions.hidden(target)).toBe(false);
+      await expect.poll(() => deletions.getState().validating.has(target)).toBe(false);
+      chat.getState().setActiveSession(target);
+      await expect
+        .poll(() => find("textarea[data-composer]") as HTMLTextAreaElement | null)
+        .toHaveProperty("value", words);
+      expect(s.posts).toEqual([]);
+    });
+
+for (const closed of ["retired", "live"] as const)
+  test("an image decoded after its chat closed leaves no preview – " + closed, async (ctx) => {
+    const s = await scene(ctx);
+    const { chat, drafts } = s.ui.stores;
+    chat.getState().setActiveSession(target);
+    s.socket.deliver({ type: "session_history", sessionId: target, messages: [] });
+    await expect.poll(() => !!find('input[type="file"][accept^="image"]')).toBe(true);
+    expect(
+      drafts.getState().fileLimits,
+      "the inline path serves hosts without originals",
+    ).toBeNull();
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 64;
+    canvas.getContext("2d")!.fillRect(0, 0, 64, 64);
+    const png = await new Promise<Blob>((resolve) => canvas.toBlob((b) => resolve(b!)));
+    const decode = Promise.withResolvers<void>();
+    const native = window.createImageBitmap;
+    const bitmap = vi
+      .spyOn(window, "createImageBitmap")
+      .mockImplementation(async (...args: unknown[]) => {
+        await decode.promise;
+        return (native as (...a: unknown[]) => Promise<ImageBitmap>).apply(window, args);
+      });
+    ctx.onTestFinished(() => bitmap.mockRestore());
+    const urls: string[] = [];
+    const create = URL.createObjectURL.bind(URL);
+    const made = vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+      const url = create(blob);
+      urls.push(url);
+      return url;
+    });
+    ctx.onTestFinished(() => made.mockRestore());
+    const input = find('input[type="file"][accept^="image"]') as HTMLInputElement;
+    const files = new DataTransfer();
+    files.items.add(new File([png], "sail.png", { type: "image/png" }));
+    input.files = files.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    await expect.poll(() => bitmap.mock.calls.length).toBeGreaterThan(0);
+    if (closed === "retired") s.socket.deliver(gone);
+    decode.resolve();
+    await expect.poll(() => urls.length, { timeout: watchdogMs(10_000) }).toBeGreaterThan(0);
+    const readable = (url: string) =>
+      fetch(url).then(
+        (r) => r.ok,
+        () => false,
+      );
+    if (closed === "live") {
+      await expect
+        .poll(() => drafts.getState().drafts[drafts.getState().idFor(target)]?.attachments.length)
+        .toBe(1);
+      expect(await readable(urls.at(-1)!)).toBe(true);
+      return;
+    }
+    await expect
+      .poll(async () => (await Promise.all(urls.map(readable))).some(Boolean), {
+        message: "a refused edit releases its new preview",
+      })
+      .toBe(false);
+    expect(Object.values(drafts.getState().drafts).flatMap((d) => d.attachments)).toEqual([]);
+  });
+
+for (const moment of ["closed", "left", "unconfirmed"] as const)
+  test(
+    "a voice-only chat's last words leave the draft they were mirrored to – " + moment,
+    async (ctx) => {
+      const v = await voiceScene(ctx);
+      const { chat, drafts, deletions } = v.ui.stores;
+      chat.getState().clearMessages();
+      const id = drafts.getState().idFor(null);
+      drafts.getState().edit(id, null, { text: "Typed before the voyage" });
+      flushSync(() => v.client.enter());
+      v.opened(1, undefined, { sessionId: undefined, historyOwnerId: "oar" });
+      await expect.poll(() => !!byText("Start")).toBe(true);
+      await userEvent.click(byText("Start")!);
+      await expect.poll(() => v.client.state.getState().micOn).toBe(true);
+      await expect
+        .poll(() => v.socket.frames("conversation_audio").length, { timeout: 5000 })
+        .toBeGreaterThan(0);
+      v.input(marker, "final");
+      const text = () => drafts.getState().drafts[drafts.getState().resolveId(id)]?.text;
+      await expect.poll(text).toBe("Typed before the voyage\n\n" + marker);
+      v.deliver({
+        type: "conversation_closed",
+        conversationId: PROFILE.conversationId,
+        epoch: 1,
+        reason: "stopped",
+        requestId: v.socket.frames("conversation_start").at(-1)!.requestId as string,
+      });
+      if (moment === "left") {
+        v.client.leave();
+        chat.getState().clearMessages();
+      }
+      if (moment === "unconfirmed") {
+        const key = "dialogue:oar";
+        v.ui.connection.conversation.retire(key, false);
+        expect(text(), "an unanswered request keeps the words").toContain(marker);
+      }
+      v.deliver({ type: "chat_retired", historyOwnerIds: ["oar"], generation: 2 });
+      expect(deletions.known("dialogue:oar")).toBe(true);
+      expect(text(), "only the words the chat put there go").toBe("Typed before the voyage");
+      expect(JSON.stringify(drafts.getState())).not.toContain(marker);
+      expect(JSON.stringify(v.client.state.getState())).not.toContain(marker);
+    },
+  );
+
+for (const account of ["same", "unread"] as const)
+  test(
+    "another login never sees or sends the last one's unfinished new chat – " + account,
+    async (ctx) => {
+      const s = await scene(ctx);
+      const wax = "Wax for the crew";
+      const { chat, connection, drafts, voice } = s.ui.stores;
+      connection.getState().setVpnStatus("connected", "account-ithaca");
+      const drafting = { sessionDrafts: true, chatDeletion: true, askReceipts: true };
+      const login = (key: string) => s.socket.deliver({ ...hello(key), capabilities: drafting });
+      const answer = Promise.withResolvers<Response>();
+      s.model.account = () => answer.promise;
+      login(owner);
+      chat.getState().clearMessages();
+      await expect.poll(() => !!find("[data-composer] textarea")).toBe(true);
+      const field = () => find("[data-composer] textarea") as HTMLTextAreaElement;
+      await userEvent.fill(field(), wax);
+      voice.setState({ finalText: "and the sail" });
+      const { saves } = s.model;
+      login("penelope-phone");
+      await expect.poll(() => field().value).toBe("");
+      expect(document.body.textContent, "no Draft row or save line names it").not.toContain(wax);
+      expect(voice.getState().finalText).toBe("");
+      await userEvent.fill(field(), "Unpick the shroud");
+      await expect.poll(() => saves.join()).toContain("Unpick the shroud");
+      expect(saves.join()).not.toContain(wax);
+      if (account === "unread") {
+        answer.resolve(new Response(null, { status: 503 }));
+        await frame();
+        expect(Object.values(drafts.getState().drafts).map((d) => d.text)).toEqual([
+          "Unpick the shroud",
+        ]);
+        expect(document.body.textContent).not.toContain(wax);
+        // Its own login again needs no account check.
+        login(owner);
+        expect(Object.values(drafts.getState().drafts).map((d) => d.text)).toEqual([
+          wax + " and the sail",
+        ]);
+        await expect.poll(() => field().value).toBe(wax + " and the sail");
+        return;
+      }
+      answer.resolve(Response.json({ vpn: true, accountKey: "account-ithaca" }));
+      const mine = () =>
+        Object.values(drafts.getState().drafts).find((d) => d.text.startsWith(wax));
+      await expect.poll(() => mine()?.text).toBe(wax + " and the sail");
+      expect(field().value, "what the person typed since stays in view").toBe("Unpick the shroud");
+      await expect.poll(() => document.body.textContent).toContain(wax);
+    },
+  );

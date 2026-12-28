@@ -159,26 +159,29 @@ export function createChatDeletions(env: StoreEnvironment) {
       return false;
     }
   };
-  // Check storage once on boot, not for every streaming delta.
-  try {
-    const store = storage();
-    if (store)
-      for (let i = 0; i < store.length; i++) {
-        const key = store.key(i);
-        if (key?.startsWith(prefix)) {
-          try {
-            const op = record.safeParse(JSON.parse(store.getItem(key) ?? "null"));
-            if (op.success) awaiting.add(targetKey(op.data.target));
-          } catch {
-            /* An unreadable handle must not hide another retirement. */
+  function quarantine() {
+    try {
+      const store = storage();
+      if (store)
+        for (let i = 0; i < store.length; i++) {
+          const key = store.key(i);
+          if (key?.startsWith(prefix)) {
+            try {
+              const op = record.safeParse(JSON.parse(store.getItem(key) ?? "null"));
+              if (op.success) awaiting.add(targetKey(op.data.target));
+            } catch {
+              /* An unreadable handle must not hide another retirement. */
+            }
           }
+          if (key?.startsWith(fence) && fenced(store.getItem(key)))
+            retired.add(key.slice(fence.length));
         }
-        if (key?.startsWith(fence) && fenced(store.getItem(key)))
-          retired.add(key.slice(fence.length));
-      }
-  } catch {
-    /* Revalidate on connection. */
+    } catch {
+      /* Revalidate on connection. */
+    }
   }
+  // Check storage once on boot, not for every streaming delta.
+  quarantine();
   function blocked(key: string | null | undefined) {
     return !!key && (pending.has(key) || retired.has(key));
   }
@@ -224,6 +227,18 @@ export function createChatDeletions(env: StoreEnvironment) {
     if (!store) return;
     const stored = readOperation(store, principal, keyOf(principal, op.operationId));
     if (stored?.receipt && sameRequest(stored, op)) return stored;
+  }
+  /** The operation may already be closed by a frame. Adopt another tab's
+   * per-store facts without granting retry authority or echoing the write.
+   * A request currently in flight in this tab stays so until it ends. */
+  function adopt({ operationId }: DeletionOperation, stored: DeletionOperation) {
+    state.setState((s) => ({
+      operations: s.operations.map((op) =>
+        op.operationId === operationId
+          ? { ...op, closed: op.closed ?? stored.closed, receipt: stored.receipt }
+          : op,
+      ),
+    }));
   }
   function write(principal: string, op: DeletionOperation, create = false, received = false) {
     try {
@@ -480,15 +495,17 @@ export function createChatDeletions(env: StoreEnvironment) {
         (expected.backendId === null || parsed.data.stores.native)
       ) {
         close(key);
-        // Keep facts learned while a read was in flight. A terminal host
+        // Keep facts learned while this request was in flight. A terminal host
         // receipt still wins over any earlier or concurrent partial result.
-        if (
-          reading &&
-          latest.receipt &&
-          latest.receipt !== op.receipt &&
-          parsed.data.status !== "removed"
-        )
-          return "settled";
+        if (parsed.data.status !== "removed") {
+          if (latest.receipt && latest.receipt !== op.receipt) return "settled";
+          // The tab that stored a newer receipt can precede its storage event.
+          const stored = peerReceipt(principal, latest);
+          if (stored && JSON.stringify(stored.receipt) !== JSON.stringify(op.receipt)) {
+            adopt(latest, stored);
+            return "settled";
+          }
+        }
         verified.add(operationId);
         if (
           parsed.data.status === "removed" &&
@@ -521,12 +538,7 @@ export function createChatDeletions(env: StoreEnvironment) {
         const stored = peerReceipt(principal, latest);
         if (latest.receipt && latest.receipt !== op.receipt) return "settled";
         if (stored && !latest.receipt) {
-          change({
-            ...latest,
-            closed: stored.closed,
-            receipt: stored.receipt,
-            asking: false,
-          });
+          adopt(latest, stored);
           return "settled";
         }
         if (known(key)) close(key);
@@ -607,6 +619,9 @@ export function createChatDeletions(env: StoreEnvironment) {
   // Boot cannot wait for the socket. Hold restored work by key until the
   // first frame establishes whether this host supports deletion.
   let handshake = false;
+  // The login the last hello named. An older host names it without offering
+  // deletion, so its unanswered requests are shown with no way to ask again.
+  let login: string | null = null;
   function supportedHost() {
     if (state.getState().principal) return true;
     try {
@@ -655,16 +670,7 @@ export function createChatDeletions(env: StoreEnvironment) {
       const stored = peerReceipt(principal, held);
       if (stored) {
         if (JSON.stringify(held.receipt) === JSON.stringify(stored.receipt)) return;
-        // The operation may already be closed by a frame. Adopt the
-        // per-store facts without granting retry authority or echoing the
-        // write. Keep any request currently in flight in this tab.
-        state.setState((s) => ({
-          operations: s.operations.map((op) =>
-            op === held
-              ? { ...op, closed: op.closed ?? stored.closed, receipt: stored.receipt }
-              : op,
-          ),
-        }));
+        adopt(held, stored);
         return;
       }
       if (held.asking || held.closed) return;
@@ -692,8 +698,12 @@ export function createChatDeletions(env: StoreEnvironment) {
       msg.principalKey && msg.capabilities?.[CHAT_DELETION_CAPABILITY] ? msg.principalKey : null;
 
     const old = state.getState();
-    const changed = principal !== old.principal;
-    const switched = changed && !!old.principal;
+    const previous = login;
+    login = msg.principalKey ?? null;
+    // Handles shown without authority still belong to the login that asked.
+    const foreign = !old.principal && old.operations.length > 0 && previous !== login;
+    const changed = principal !== old.principal || foreign;
+    const switched = changed && (!!old.principal || foreign);
     // On the first capable hello, older devices have no remembered
     // capability. Include the work that socket-open could not yet check.
     const recheck = changed
@@ -720,24 +730,25 @@ export function createChatDeletions(env: StoreEnvironment) {
         notice,
       });
     }
+    // A missing capability answers nothing. Every stored request stays
+    // hidden, whichever login made it, until its host answers.
+    if (!principal) quarantine();
     if (switched || hadHandles) hooks?.refresh(switched);
-    if (!principal) {
-      if (!switched) legacy();
-      return;
-    }
-    handshake = true;
+    if (!principal && !switched) legacy();
+    if (!login) return;
+    if (principal) handshake = true;
     const operations: DeletionOperation[] = [];
     const store = storage();
     if (store) {
       try {
         try {
-          store.setItem(supported, "1");
+          if (principal) store.setItem(supported, "1");
         } catch {
           /* Reading may still work at quota. */
         }
         for (let i = 0; i < store.length; i++) {
           const key = store.key(i);
-          const op = key && readOperation(store, principal, key);
+          const op = key && readOperation(store, login, key);
           if (!op) continue;
           const held = current(op.operationId);
           operations.push(
@@ -761,6 +772,7 @@ export function createChatDeletions(env: StoreEnvironment) {
         continue;
       hold(op);
     }
+    if (!principal) return;
     if (recheck.length) void validate(recheck);
     for (const op of state.getState().operations)
       if (!op.asking && op.receipt?.status !== "removed") void ask(op, "check");
@@ -838,6 +850,8 @@ export function createChatDeletions(env: StoreEnvironment) {
     hello,
     submit,
     bind,
+    /** Both keys name one chat: the same, or joined by a correlated read or send. */
+    same: (a: string, b: string) => related(a).has(b),
     adopted(key: string) {
       if (!state.getState().validating.has(key) || blocked(key) || known(key) || awaiting.has(key))
         return;

@@ -172,6 +172,7 @@ import {
   bindableFiles,
   draftFiles as draftFilesOf,
   draftSnapshots,
+  joinTake,
   type ComposerDraft,
   type ComposerSnapshot,
   type DraftFile,
@@ -788,8 +789,7 @@ export const Composer = memo(function Composer({
     const drafts = root.stores.drafts.getState();
     const current = drafts.drafts[draftId]?.text ?? "";
     drafts.edit(draftId, sessionId, {
-      text:
-        current === "" ? heard : /\s$/.test(current) ? `${current}${heard}` : `${current} ${heard}`,
+      text: joinTake(current, heard),
     });
     setDictatedDraft(draftId);
     heardTake.current = true;

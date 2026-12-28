@@ -499,6 +499,9 @@ export function createConversationClient(
   let draftId: string | null = null;
   let draftOrigin: string | null = null;
   let savedVoice = "";
+  let voiceOwner: string | undefined;
+  /** Unsaved recognition of a chat whose deletion is unanswered: out of view, not lost. */
+  const withheld = new Map<string, Pick<ConversationClientState, "unassigned" | "recognition">>();
   // Volatile presentation evidence, never tasks or provider input. Keep a
   // bounded set of origins while projecting only the selected chat's count.
   const unassignedWorkOwners: {
@@ -635,6 +638,8 @@ export function createConversationClient(
       draftCorrelation?: string;
       composerDraftId: string | null;
       sessionId: string | null;
+      /** With no session yet: the retained voice chat it was spoken in. */
+      voiceChat?: string;
       epoch: number;
       text: string;
     }
@@ -1047,7 +1052,16 @@ export function createConversationClient(
     const prefix =
       savedVoice && old.endsWith(savedVoice) ? old.slice(0, -savedVoice.length).trimEnd() : old;
     const next = [prefix, text].filter(Boolean).join("\n\n");
-    if (next !== old) drafts.edit(id, state.getState().sessionId, { text: next });
+    const { sessionId, profile } = state.getState();
+    if (profile?.historyOwnerId) voiceOwner = profile.historyOwnerId;
+    if (next !== old)
+      drafts.edit(id, sessionId, {
+        text: next,
+        // A draft with no session names the voice chat its words are from.
+        ...(sessionId === null && voiceOwner
+          ? { spoken: { chat: `dialogue:${voiceOwner}`, text, was: savedVoice } }
+          : {}),
+      });
     const retained = root.stores.drafts.getState().drafts[id];
     state.setState({ voiceDraft: text && retained ? { id, edit: retained.edit } : null });
     savedVoice = text;
@@ -1505,6 +1519,9 @@ export function createConversationClient(
     requests.set(requestId, {
       ...noticeBinding(profile.conversationId, s.sessionId),
       sessionId: s.sessionId,
+      ...(s.sessionId === null && profile.historyOwnerId
+        ? { voiceChat: `dialogue:${profile.historyOwnerId}` }
+        : {}),
       composerDraftId: draftId,
       epoch: profile.epoch,
       text,
@@ -1651,6 +1668,8 @@ export function createConversationClient(
     draftId = null;
     draftOrigin = null;
     savedVoice = "";
+    voiceOwner = undefined;
+    withheld.clear();
     advertisedProfile = null;
     startedService = null;
     state.setState({
@@ -2233,6 +2252,7 @@ export function createConversationClient(
         const old = drafts.drafts[id]?.text ?? "";
         drafts.edit(id, request.sessionId, {
           text: [old, request.text].filter(Boolean).join("\n\n"),
+          ...(request.voiceChat ? { spoken: { chat: request.voiceChat, text: request.text } } : {}),
         });
       }
       if (message.state === "refused" || message.state === "cancelled" || message.state === "error")
@@ -2669,7 +2689,26 @@ export function createConversationClient(
         return;
       return read.key;
     },
-    retire(key: string) {
+    /** The new-chat view shows a live voice chat that this retained owner names. */
+    ownsNewChat(key: string) {
+      const { active, sessionId, profile } = state.getState();
+      return (
+        active &&
+        sessionId === null &&
+        !!profile?.historyOwnerId &&
+        key === `dialogue:${profile.historyOwnerId}`
+      );
+    },
+    /** The host did not delete this chat: its unsaved recognition is shown again. */
+    restored(key: string) {
+      const rows = withheld.get(key);
+      if (!withheld.delete(key) || !rows) return;
+      state.setState((s) => ({
+        unassigned: [...rows.unassigned, ...s.unassigned],
+        recognition: [...rows.recognition, ...s.recognition],
+      }));
+    },
+    retire(key: string, confirmed: boolean) {
       const current = state.getState();
       const same = (session: string | null | undefined) => session === key;
       const live =
@@ -2697,7 +2736,9 @@ export function createConversationClient(
       permissions.retire(key);
       awaitingSnapshot.delete(key);
       for (const [id, read] of dialogueReads.getState()) if (read.key === key) finishRead(id);
-      for (const [id, request] of requests) if (same(request.sessionId)) requests.delete(id);
+      for (const [id, request] of requests)
+        if (same(request.sessionId) || (confirmed && request.voiceChat === key))
+          requests.delete(id);
       for (const [id, binding] of contextualWork)
         if (same(binding.work.sessionId)) contextualWork.delete(id);
       state.setState((s) => {
@@ -2705,6 +2746,17 @@ export function createConversationClient(
         const { [key]: _through, ...dialogueRestoredThrough } = s.dialogueRestoredThrough;
         const keep = (row: { sessionId: string | null; conversationId: string }) =>
           !same(row.sessionId) && !(live && row.conversationId === current.profile?.conversationId);
+        if (confirmed) withheld.delete(key);
+        else {
+          const named = <T extends { sessionId: string | null; conversationId: string }>(
+            rows: T[],
+          ) => rows.filter((row) => !keep(row)).map((row) => ({ ...row, sessionId: key }));
+          const held = withheld.get(key);
+          withheld.set(key, {
+            unassigned: [...(held?.unassigned ?? []), ...named(s.unassigned)],
+            recognition: [...(held?.recognition ?? []), ...named(s.recognition)],
+          });
+        }
         return {
           dialogue,
           dialogueRestoredThrough,
@@ -2776,6 +2828,7 @@ export function createConversationClient(
       }
       draftId = root.stores.drafts.getState().idFor(sessionId);
       savedVoice = "";
+      voiceOwner = undefined;
       draftOrigin = root.stores.drafts.getState().originOf(draftId);
       const providers = root.stores.provider.getState();
       const agentProviderId = providers.available.some(

@@ -6,7 +6,14 @@ import { retireTracks } from "./draft-tracks.js";
 
 /** Only keys proven to belong to the chat are discarded. Independent
  * Activity, Inbox, recordings, saved files and handoff destinations survive. */
-export function purgeChat(root: BrainUiServices, key: string, local: boolean, confirmed: boolean) {
+export function purgeChat(
+  root: BrainUiServices,
+  key: string,
+  local: boolean,
+  confirmed: boolean,
+  /** The open view is this chat's: its session, or a voice chat that has none yet. */
+  active: boolean,
+) {
   const { chat, trackers, followUp, handoff, attachmentReads, sessions, deletions } = root.stores;
   const without = <T>(map: Record<string, T>) => {
     if (!Object.hasOwn(map, key)) return map;
@@ -15,8 +22,7 @@ export function purgeChat(root: BrainUiServices, key: string, local: boolean, co
   };
   const unbound = <T extends { sessionId?: string | null }>(map: Record<string, T>) =>
     Object.fromEntries(Object.entries(map).filter(([, v]) => v.sessionId !== key));
-  const active = chat.getState().activeSessionId === key;
-  retireDictation(root.stores, key);
+  retireDictation(root.stores, key, confirmed);
   if (handoff.getState().sheet?.sourceSessionId === key) handoff.getState().close();
   handoff.getState().setRetryOutcome(key, null);
   const rows = deletions.visible(sessions.getState().sessions);

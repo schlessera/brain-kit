@@ -242,8 +242,14 @@ export function useSessionDeletion(
     void review(id);
   }
   const status =
-    visible && principal && operations.length ? (
-      <DeletionStatus key={principal} operations={operations} returnFocus={fallback} />
+    visible && operations.length ? (
+      <DeletionStatus
+        key={principal}
+        operations={operations}
+        // An older host can say who is signed in, but not answer the request.
+        askable={!!principal}
+        returnFocus={fallback}
+      />
     ) : null;
   const backendById = useMemo(() => new Map(rows.map((row) => [row.id, row.backendId])), [rows]);
   const reason = (id: string) => {
@@ -261,10 +267,13 @@ export function useSessionDeletion(
       ? "Checking whether it was deleted"
       : "Delete this chat?";
   const retry = error === "stale" ? "Review again" : error === "offline" ? "Try again" : null;
-  const live = useStore(
-    root.connection.conversation.state,
-    (s) => s.active && !!active && s.sessionId === active.id,
-  );
+  const live = useStore(root.connection.conversation.state, (s) => {
+    if (!s.active || !active) return false;
+    // A new voice-only chat has no session: its opened profile names its owner.
+    const owner = s.profile?.historyOwnerId;
+    const key = s.sessionId ?? (owner ? "dialogue:" + owner : null);
+    return !!key && deletions.same(active.id, key);
+  });
   const confirmed = active && deletions.known(active.id);
   const outcome = checking
     ? operations.find(
@@ -372,8 +381,8 @@ export function useSessionDeletion(
     </>
   );
   return {
-    deletion: principal ? { open, reason, indicator: wide ? status : null } : undefined,
+    deletion: principal ? { open, reason } : undefined,
     overlay,
-    indicator: wide ? null : status,
+    indicator: status,
   };
 }

@@ -968,3 +968,38 @@ test("the host's older draft cannot overtake the device read released by validat
     check.resolve(Response.json({ sessions: [] }));
   }
 });
+
+describe("a login change before its account is known", () => {
+  const texts = (data: Map<string, unknown>) =>
+    [...data]
+      .filter(([k]) => k.startsWith(`${SCOPE}/draft/`))
+      .map(([, v]) => (v as { text: string }).text)
+      .sort();
+  async function change() {
+    const h = await harness();
+    const drafts = () => h.r.stores.drafts.getState();
+    const mine = drafts().fresh;
+    drafts().edit(mine, null, { text: "Wax for" });
+    await h.work.snapshotNow();
+    // Typed while the socket was away: the debounced write has not run.
+    drafts().edit(mine, null, { text: "Wax for the crew" });
+    h.work.loginChanged?.();
+    drafts().switchLogin("odysseus", "penelope", { account: "odysseus" });
+    drafts().edit(drafts().fresh, null, { text: "Unpick the shroud" });
+    return { ...h, drafts, mine };
+  }
+
+  test("keeps the first login's last words and never writes the next one's beside them", async () => {
+    const { work, data } = await change();
+    await expect(work.snapshotNow()).rejects.toBeInstanceOf(PartitionRefusedError);
+    expect(texts(data)).toEqual(["Wax for the crew"]);
+    expect(JSON.stringify([...data.values()])).not.toContain("shroud");
+  });
+
+  test("writes both once it is the same account", async () => {
+    const { work, data, drafts } = await change();
+    drafts().accountVerified("odysseus");
+    await work.snapshotNow();
+    expect(texts(data)).toEqual(["Unpick the shroud", "Wax for the crew"]);
+  });
+});

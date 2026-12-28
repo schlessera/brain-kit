@@ -29,7 +29,7 @@ export function createBrainStores(env: StoreEnvironment) {
   // Every composer's draft (D52 §5): New chat gives the new-chat view a fresh one.
   const deletions = createChatDeletions(env) satisfies StoreApi<DeletionState>;
   const handoff = createHandoffStore(env, deletions.hidden);
-  const drafts = createDraftStore({ blocked: deletions.blocked });
+  const drafts = createDraftStore({ blocked: deletions.blocked, known: deletions.known });
   const contentRenderers = createContentRendererStore(env);
   return {
     deletions,

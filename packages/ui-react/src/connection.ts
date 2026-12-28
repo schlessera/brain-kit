@@ -1,4 +1,4 @@
-import { draftSessionIds } from "./stores/draft-state.js";
+import { draftSessionIds, spokenChats } from "./stores/draft-state.js";
 import { purgeChat } from "./lib/chat-retirement.js";
 import { bindTurnClock, createTurnClock } from "./ws-client/turn-clock.js";
 import { attachTranscriptTimeline } from "./lib/transcript-timeline.js";
@@ -205,12 +205,21 @@ export function createWebSocketClient(root: BrainUiServices) {
     readOwner,
     purge(key, local, confirmed) {
       deltas.discard(key);
-      conversation.retire(key);
-      if (!confirmed) return purgeChat(root, key, local, false);
+      const { chat, drafts } = root.stores;
+      const view = chat.getState().activeSessionId;
+      const { fresh, drafts: held } = drafts.getState();
+      const active =
+        view === key ||
+        // A voice-only chat has no session: read its owner before its profile goes.
+        (view === null &&
+          (conversation.ownsNewChat(key) ||
+            (!confirmed && !!held[fresh] && spokenChats(held[fresh]).includes(key))));
+      conversation.retire(key, confirmed);
+      if (!confirmed) return purgeChat(root, key, local, false, active);
       retries.retire(key);
       services.answers.retire(key);
       services.drafts.retire(key);
-      purgeChat(root, key, local, true);
+      purgeChat(root, key, local, true, active);
       root.localWork?.retire?.(key);
     },
     refresh(switched) {
@@ -224,6 +233,7 @@ export function createWebSocketClient(root: BrainUiServices) {
     },
     resume(key) {
       if (!isActive()) return;
+      conversation.restored(key);
       restoration.validated(key);
       services.drafts.validated(key);
       services.answers.validated(key);

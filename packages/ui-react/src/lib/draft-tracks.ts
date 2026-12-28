@@ -25,6 +25,8 @@ type Entry = {
  */
 type Registry = {
   entries: Map<string, Entry>;
+  /** Queues of an earlier login (`DraftStoreState.parked`): stopped, and in no view. */
+  parked: Map<string, Map<string, Entry>>;
   watchers: Set<() => void>;
   version: number;
   snapshot: { version: number; views: StagedTracks[] } | null;
@@ -37,7 +39,14 @@ const registries = new WeakMap<object, Registry>();
 function registry(root: BrainUiServices): Registry {
   let reg = registries.get(root.stores);
   if (!reg) {
-    reg = { entries: new Map(), watchers: new Set(), version: 0, snapshot: null, leaving: null };
+    reg = {
+      entries: new Map(),
+      parked: new Map(),
+      watchers: new Set(),
+      version: 0,
+      snapshot: null,
+      leaving: null,
+    };
     registries.set(root.stores, reg);
   }
   return reg;
@@ -175,8 +184,40 @@ export function removeTracks(root: BrainUiServices, key: string, ids: readonly s
 export function disposeTracks(root: BrainUiServices): void {
   const reg = registries.get(root.stores);
   if (!reg) return;
-  for (const entry of reg.entries.values()) entry.uploads.dispose();
+  for (const entries of [reg.entries, ...reg.parked.values()])
+    for (const entry of entries.values()) entry.uploads.dispose();
   reg.entries.clear();
+  reg.parked.clear();
+  changed(reg);
+}
+
+/** Another login: a new chat's tracks (`all`: every chat's) stop and wait for theirs. */
+export function parkTracks(root: BrainUiServices, login: string, all: boolean): void {
+  const reg = registries.get(root.stores);
+  if (!reg) return;
+  const away = new Map([...reg.entries].filter(([key]) => all || key.startsWith("draft:")));
+  for (const [key, entry] of away) {
+    entry.uploads.setOnline(false);
+    reg.entries.delete(key);
+  }
+  reg.parked.set(login, away);
+  changed(reg);
+}
+
+/** Their login or its account is back: the tracks are in view and upload again. */
+export function unparkTracks(root: BrainUiServices, login: string): void {
+  const reg = registries.get(root.stores);
+  const back = reg?.parked.get(login);
+  if (!reg || !back) return;
+  reg.parked.delete(login);
+  for (const [key, entry] of back) {
+    if (reg.entries.get(key)?.uploads.files.length) {
+      entry.uploads.dispose();
+      continue;
+    }
+    reg.entries.set(key, entry);
+    entry.uploads.setOnline(true);
+  }
   changed(reg);
 }
 
