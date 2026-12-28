@@ -60,6 +60,13 @@ let assets = "";
 let passwordHash = "";
 let port = 0;
 let origin = "";
+let sessionTitle = "Winds of Aeolus";
+// Fixed, so an unchanged list has unchanged bytes.
+const listedAt = Date.now();
+/** Rewrites the live host's answer to an API read, below the browser's cache. */
+let rewrite: ((path: string, res: Response) => Response) | undefined;
+/** What the host answered to each session list read, before any rewrite. */
+const listReads: { status: number; startup: boolean; cache: string | null }[] = [];
 type Host = { app: Awaited<ReturnType<typeof createApp>>; server: ReturnType<typeof Bun.serve> };
 let host: Host | undefined;
 
@@ -129,9 +136,9 @@ async function startHost(db: string): Promise<Host> {
     listSessions: async () => [
       {
         id: SESSION,
-        title: "Winds of Aeolus",
+        title: sessionTitle,
         createdAt: 1,
-        lastActiveAt: Date.now(),
+        lastActiveAt: listedAt,
         totalCostUsd: 0,
         numTurns: 12,
       },
@@ -168,7 +175,18 @@ async function startHost(db: string): Promise<Host> {
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port,
-    fetch: app.fetch,
+    async fetch(req, server) {
+      const res = await app.fetch(req, server);
+      const path = new URL(req.url).pathname;
+      if (!res || req.method !== "GET" || !path.startsWith("/api/")) return res;
+      if (path === "/api/sessions")
+        listReads.push({
+          status: res.status,
+          startup: req.headers.get("x-brain-startup") === "1",
+          cache: res.headers.get("cache-control"),
+        });
+      return rewrite ? rewrite(path, res) : res;
+    },
     websocket: app.websocket,
   });
   port = server.port!;
@@ -1284,6 +1302,7 @@ async function startupPage(name: string) {
       hold: new URL(location.href).searchParams.has("hold"),
       pending: [] as (() => void)[],
       drop: () => {},
+      inject: (_frame: unknown) => {},
       release: () => {
         trace.hold = false;
         for (const deliver of trace.pending.splice(0)) deliver();
@@ -1301,6 +1320,8 @@ async function startupPage(name: string) {
         this.addEventListener("open", () => {
           trace.opened++;
           trace.drop = () => this.close();
+          trace.inject = (frame) =>
+            this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(frame) }));
         });
         this.addEventListener("close", () => trace.closed++);
         this.addEventListener("message", (event) => {
@@ -1334,6 +1355,8 @@ async function startupPage(name: string) {
     };
   });
   await stopHost(host);
+  rewrite = undefined;
+  listReads.length = 0;
   host = await startHost(`ithaca-${name}-${++cell}.db`);
   await signIn(page);
   return page;
@@ -1908,6 +1931,143 @@ describe.skipIf(!executablePath)("startup authority across recovery", () => {
         }
       } finally {
         gate.resolve();
+        await page.close();
+      }
+    });
+});
+
+/** Replace an answer's body, dropping what described the old one. */
+function altered(
+  res: Response,
+  body: BodyInit | null,
+  headers: Record<string, string | null> = {},
+) {
+  const next = new Headers(res.headers);
+  for (const name of ["content-length", "content-encoding", "etag"]) next.delete(name);
+  for (const [name, value] of Object.entries(headers))
+    if (value === null) next.delete(name);
+    else next.set(name, value);
+  return new Response(body, { status: res.status, headers: next });
+}
+const TRUNCATED = '{"vpn":true,"accountKey":"tru';
+const stalled = () =>
+  new ReadableStream({
+    start: (controller) => controller.enqueue(new TextEncoder().encode(TRUNCATED)),
+  });
+
+describe.skipIf(!executablePath)("inconclusive login evidence", () => {
+  for (const [failure, body, headers] of [
+    ["a truncated body", () => TRUNCATED, {}],
+    ["a body that stalls past the deadline", stalled, {}],
+    ["another service's page", () => "<!doctype html>", { "x-brain-principal": null }],
+  ] as const)
+    test(`a poll answered with ${failure} neither ends nor confirms the login`, async () => {
+      const page = await startupPage("unreadable");
+      try {
+        await page.goto(origin);
+        await until(page, "f.connected() && f.listed()===1");
+        const key = await fixture(page, (f) => f.accountKey());
+        expect(key).toBeTruthy();
+        let polls = 0;
+        const poll = async (change: typeof rewrite, answers: number) => {
+          polls = 0;
+          rewrite = (path, res) => {
+            if (path !== "/api/vpn-check") return res;
+            polls++;
+            return change ? change(path, res) : res;
+          };
+          await page.evaluate<unknown>("window.dispatchEvent(new Event('online'))");
+          // The next poll starts only after the page has applied this one.
+          while (polls < answers && (await fixture(page, (f) => f.phase())) === "active") {
+            await page.evaluate<unknown>("window.dispatchEvent(new Event('online'))");
+            await page.waitForTimeout(25);
+          }
+        };
+        const state = () =>
+          page.evaluate<unknown>("[__local.phase(),__local.vpn(),__local.accountKey()]");
+        await poll((_, res) => altered(res, body(), headers), 2);
+        expect(await state()).toEqual(["active", "connected", key]);
+        // A host that was unreachable stays so until an answer can be read.
+        await poll(() => new Response(null, { status: 503 }), 2);
+        await until(page, "f.vpn()==='unreachable'");
+        await poll((_, res) => altered(res, body(), headers), 2);
+        expect(await state()).toEqual(["active", "unreachable", key]);
+        rewrite = undefined;
+        await until(page, "f.vpn()==='connected'");
+        expect(await state()).toEqual(["active", "connected", key]);
+      } finally {
+        await page.close();
+      }
+    }, 60_000);
+
+  for (const [evidence, change] of [
+    [
+      "another login on a truncated body",
+      (res: Response) => altered(res, TRUNCATED, { "x-brain-principal": "another-login" }),
+    ],
+    [
+      "a complete answer without the login",
+      (res: Response) => {
+        res.headers.delete("x-brain-principal");
+        return res;
+      },
+    ],
+    ["a complete answer without the account", (res: Response) => altered(res, '{"vpn":true}')],
+  ] as const)
+    test(`a poll answered with ${evidence} locks the login`, async () => {
+      const page = await startupPage("changed");
+      try {
+        await page.goto(origin);
+        await until(page, "f.connected() && f.listed()===1");
+        rewrite = (path, res) => (path === "/api/vpn-check" ? change(res) : res);
+        await page.evaluate<unknown>("window.dispatchEvent(new Event('online'))");
+        await until(page, "f.phase()==='locked'");
+        expect(await page.evaluate<unknown>("__local.titles()")).toEqual([]);
+      } finally {
+        await page.close();
+      }
+    });
+
+  for (const [evidence, change, phase] of [
+    [
+      "another service's page",
+      (res: Response) => altered(res, "<!doctype html>", { "x-brain-principal": null }),
+      "active",
+    ],
+    [
+      "another service's JSON",
+      (res: Response) => altered(res, '{"status":"calm seas"}', { "x-brain-principal": null }),
+      "active",
+    ],
+    ["a truncated list", (res: Response) => altered(res, '{"sessions":[{"id"'), "active"],
+    [
+      "another login on a truncated list",
+      (res: Response) => altered(res, '{"sess', { "x-brain-principal": "another-login" }),
+      "locked",
+    ],
+    [
+      "a complete list without the login",
+      (res: Response) => altered(res, '{"sessions":[]}', { "x-brain-principal": null }),
+      "locked",
+    ],
+  ] as const)
+    test(`a session refresh answered with ${evidence} leaves the login ${phase}`, async () => {
+      const page = await startupPage("list");
+      try {
+        await page.goto(origin);
+        await until(page, "f.connected() && f.listed()===1 && !f.listLoading()");
+        rewrite = (path, res) => (path === "/api/sessions" ? change(res) : res);
+        await page.evaluate<unknown>("__local.refresh()");
+        if (phase === "locked") await until(page, "f.phase()==='locked'");
+        else {
+          expect(
+            await page.evaluate<unknown>("[__local.phase(),__local.titles(),__local.warning()]"),
+          ).toEqual(["active", ["Winds of Aeolus"], "Could not refresh sessions. Please retry."]);
+          rewrite = undefined;
+          await page.evaluate<unknown>("__local.refresh()");
+          expect(await page.evaluate<unknown>("__local.warning()")).toBeNull();
+        }
+      } finally {
         await page.close();
       }
     });

@@ -10,7 +10,13 @@ const POLL_INTERVAL = 15_000;
 const OFFLINE_POLL_INTERVAL = 3_000;
 const TIMEOUT_MS = 5_000;
 
-type VpnReading = { status: VpnStatus; principalKey?: string | null; accountKey?: string | null };
+type VpnReading = {
+  status: VpnStatus;
+  principalKey?: string | null;
+  accountKey?: string | null;
+  /** A 2xx answer whose body could not be read, so its account is unknown. */
+  unreadable?: boolean;
+};
 
 /** The host's account partition key (#1014): an opaque name, read defensively. */
 function validAccountKey(key: unknown): string | null {
@@ -27,7 +33,12 @@ async function fetchVpnStatus(root: BrainUiRoot, startup: boolean): Promise<VpnR
     });
 
     if (status >= 200 && status < 300)
-      return { status: "connected", accountKey: validAccountKey(accountKey), principalKey };
+      return {
+        status: "connected",
+        accountKey: validAccountKey(accountKey),
+        principalKey,
+        unreadable: accountKey === undefined,
+      };
     if (status === 401) return { status: "unauthorized" };
     if (status === 403) return { status: "forbidden" };
     return { status: "unreachable" };
@@ -113,6 +124,11 @@ export function useVpnStatus(localOnly = false) {
           // A locked page is unlocked only by the explicit sign-in completion,
           // never by a background poll (including another tab signing in).
           if (epoch !== root.authLock.epoch() || root.authLock.state.getState().phase !== "active")
+            return;
+          // An answer cut short says nothing about a verified login unless it
+          // names another one. It neither ends that login nor confirms it, so
+          // everything stays as it was until the next poll.
+          if (bound && result.unreadable && (!principalKey || principalKey === bound.principal))
             return;
           if (
             status === "connected" &&

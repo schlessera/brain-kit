@@ -1609,8 +1609,11 @@ in the same root and authentication epoch. Only the probe's `accountKey`
 can open the partition. Hosts without login evidence on the probe keep
 ordinary startup. After a probe establishes a login, the session list checks
 it again for each refresh and retained page, including a refresh queued
-behind an earlier read. A changed or missing marker on a replacement read
-locks that login. The response bodies are unchanged.
+behind an earlier read. An answer that names another login, or a complete
+answer that names none, locks that login. A 2xx answer whose body cannot be
+read as that route's JSON, and which names no other login, neither locks the
+login nor confirms it: the client keeps its last state and asks again. The
+response bodies are unchanged.
 
 | Auth mode | Who gets a key | Same key across sign-out and sign-in |
 | --- | --- | --- |

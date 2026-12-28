@@ -115,12 +115,19 @@ export function verifiedSessions(api: BrainApi) {
       });
       if (!current() || !response.ok)
         throw new DOMException("Session list unavailable", "AbortError");
-      if (response.headers.get("X-Brain-Principal") !== principal) {
+      const changed = () => {
         void root.authLock.expire("Login changed");
-        throw new DOMException("Account context changed", "AbortError");
-      }
+        return new DOMException("Account context changed", "AbortError");
+      };
+      const named = response.headers.get("X-Brain-Principal");
+      if (named && named !== principal) throw changed();
       const data = (await response.json()) as Awaited<ReturnType<BrainApi["sessions"]>>;
       if (!current()) throw new DOMException("Account context changed", "AbortError");
+      // Only a complete list can fail to prove the login. Anything else, such
+      // as a page from a service in between, says nothing about it.
+      if (!Array.isArray(data?.sessions))
+        throw new DOMException("Session list unavailable", "AbortError");
+      if (!named) throw changed();
       return data;
     },
   };
