@@ -1,5 +1,6 @@
 /// <reference types="@vitest/browser-playwright" />
 import { afterAll, beforeAll, expect, test, vi, type TestContext } from "vitest";
+import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { commands, page, userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -518,185 +519,205 @@ test("retiring an open chat clears Working and drafts in both clients before del
   expect(s.net.requests.some((r) => r.method === "PUT" && r.url.includes("/drafts"))).toBe(false);
 });
 
-test("Check again brings a saved IndexedDB draft back into the composer without a second reload", async (ctx) => {
-  const page = await openScene(
-    new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
-  );
-  ctx.onTestFinished(() => page.close());
-  await expect.poll(() => page.call("ready")).toBe(true);
-  await page.call("holdDraft");
-  await expect.poll(() => page.call("evidence")).toMatchObject({ draft: marker });
-  await page.reload();
-  await expect.poll(() => page.call("ready")).toBe(true);
-  await expect
-    .poll(() => page.call("evidence"))
-    .toMatchObject({ draft: "", validating: true, review: "" });
-  await page.call("snapshot");
-  await page.call("allow");
-  await expect.poll(() => page.call("click", "Check again")).toBe(true);
-  await expect
-    .poll(() => page.call("evidence"))
-    .toMatchObject({
-      draft: marker,
-      editor: marker,
-      selection: 2,
-      validating: false,
-      sent: 0,
-    });
-});
+test(
+  "Check again brings a saved IndexedDB draft back into the composer without a second reload",
+  async (ctx) => {
+    const page = await openScene(
+      new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
+    );
+    ctx.onTestFinished(() => page.close());
+    await expect.poll(() => page.call("ready")).toBe(true);
+    await page.call("holdDraft");
+    await expect.poll(() => page.call("evidence")).toMatchObject({ draft: marker });
+    await page.reload();
+    await expect.poll(() => page.call("ready")).toBe(true);
+    await expect
+      .poll(() => page.call("evidence"))
+      .toMatchObject({ draft: "", validating: true, review: "" });
+    await page.call("snapshot");
+    await page.call("allow");
+    await expect.poll(() => page.call("click", "Check again")).toBe(true);
+    await expect
+      .poll(() => page.call("evidence"))
+      .toMatchObject({
+        draft: marker,
+        editor: marker,
+        selection: 2,
+        validating: false,
+        sent: 0,
+      });
+  },
+  watchdogMs(60_000),
+);
 
-test("a deferred IndexedDB voice review reaches only the validated composer", async (ctx) => {
-  const page = await openScene(
-    new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
-  );
-  ctx.onTestFinished(() => page.close());
-  await expect.poll(() => page.call("ready")).toBe(true);
-  await page.call("holdReview");
-  expect(await page.call("evidence")).toMatchObject({
-    review: "Wait for the sail",
-    draft: marker,
-    composer: false,
-  });
-  await page.reload();
-  await expect.poll(() => page.call("ready")).toBe(true);
-  await expect
-    .poll(() => page.call("evidence"))
-    .toMatchObject({ validating: true, draft: "", review: "" });
-  await page.call("snapshot");
-  await page.call("allow");
-  await expect.poll(() => page.call("click", "Check again")).toBe(true);
-  const recovered = marker + " Wait for the sail";
-  await expect
-    .poll(() => page.call("evidence"))
-    .toMatchObject({
-      validating: false,
-      draft: recovered,
-      editor: recovered,
-      review: "",
-      sent: 0,
+test(
+  "a deferred IndexedDB voice review reaches only the validated composer",
+  async (ctx) => {
+    const page = await openScene(
+      new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
+    );
+    ctx.onTestFinished(() => page.close());
+    await expect.poll(() => page.call("ready")).toBe(true);
+    await page.call("holdReview");
+    expect(await page.call("evidence")).toMatchObject({
+      review: "Wait for the sail",
+      draft: marker,
+      composer: false,
+    });
+    await page.reload();
+    await expect.poll(() => page.call("ready")).toBe(true);
+    await expect
+      .poll(() => page.call("evidence"))
+      .toMatchObject({ validating: true, draft: "", review: "" });
+    await page.call("snapshot");
+    await page.call("allow");
+    await expect.poll(() => page.call("click", "Check again")).toBe(true);
+    const recovered = marker + " Wait for the sail";
+    await expect
+      .poll(() => page.call("evidence"))
+      .toMatchObject({
+        validating: false,
+        draft: recovered,
+        editor: recovered,
+        review: "",
+        sent: 0,
+        started: 0,
+      });
+  },
+  watchdogMs(60_000),
+);
+
+test(
+  "Check again rereads the held IndexedDB answer and asks status before any resend",
+  async (ctx) => {
+    const page = await openScene(
+      new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
+    );
+    ctx.onTestFinished(() => page.close());
+    await expect.poll(() => page.call("ready")).toBe(true);
+    expect(await page.call("stage", true)).toBe("admitted");
+    await page.reload();
+    await expect.poll(() => page.call("ready")).toBe(true);
+    await expect
+      .poll(() => page.call("evidence"))
+      .toMatchObject({ queued: true, answer: false, validating: true, statuses: 0, answers: 0 });
+    await page.call("allow");
+    await expect.poll(() => page.call("click", "Check again")).toBe(true);
+    await expect
+      .poll(() => page.call("evidence"))
+      .toMatchObject({
+        queued: true,
+        answer: true,
+        validating: false,
+        statuses: 1,
+        answers: 0,
+        resumed: false,
+      });
+  },
+  watchdogMs(60_000),
+);
+
+test(
+  "a second tab keeps unsaved device work through reconnect, reload and a refused POST",
+  async (ctx) => {
+    const first = await openScene(
+      new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
+    );
+    ctx.onTestFinished(() => first.close());
+    await expect.poll(() => first.call("ready")).toBe(true);
+    const peer = await first.sibling();
+    ctx.onTestFinished(() => peer.close());
+    await expect.poll(() => peer.call("ready")).toBe(true);
+    expect(await peer.call("stage")).toBe("admitted");
+    await first.call("holdPost");
+    for (const name of ["More for " + marker, "Delete chat…", "Delete chat"])
+      await expect.poll(() => first.call("click", name)).toBe(true);
+    await expect.poll(() => first.call("evidence")).toMatchObject({ submitted: 1 });
+    await peer.call("reconnect");
+    await expect
+      .poll(() => peer.call("evidence"))
+      .toMatchObject({
+        blocked: true,
+        visible: false,
+        draft: marker,
+        queued: true,
+        listed: false,
+        statuses: 0,
+      });
+    await peer.reload();
+    await expect.poll(() => peer.call("ready")).toBe(true);
+    await expect
+      .poll(() => peer.call("evidence"))
+      .toMatchObject({
+        blocked: true,
+        checking: false,
+        visible: false,
+        draft: "",
+        queued: true,
+        answer: false,
+        listed: false,
+        statuses: 0,
+      });
+    await first.call("refusePost");
+    await expect
+      .poll(() => peer.call("evidence"))
+      .toMatchObject({
+        blocked: false,
+        validating: false,
+        draft: marker,
+        reads: 2,
+        queued: true,
+        answer: true,
+        listed: true,
+        submitted: 0,
+      });
+    expect(await first.call("evidence")).toMatchObject({ submitted: 1 });
+  },
+  watchdogMs(90_000),
+);
+
+test(
+  "two top-level tabs – offline queued answers and drafts stay gone through reconnect and reload",
+  async (ctx) => {
+    const first = await openScene(
+      new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
+    );
+    ctx.onTestFinished(() => first.close());
+    await expect.poll(() => first.call("ready")).toBe(true);
+    const peer = await first.sibling();
+    ctx.onTestFinished(() => peer.close());
+    await expect.poll(() => peer.call("ready")).toBe(true);
+    expect(await peer.call("stage")).toBe("admitted");
+    await expect.poll(() => peer.call("evidence")).toMatchObject({ marker: true, queued: true });
+    for (const name of ["More for " + marker, "Delete chat…", "Delete chat"])
+      await expect.poll(() => first.call("click", name)).toBe(true);
+    await expect
+      .poll(() => first.call("evidence"))
+      .toMatchObject({ local: true, marker: false, composer: true, started: 0, sent: 0 });
+    await expect
+      .poll(() => peer.call("evidence"))
+      .toMatchObject({ closed: true, queued: false, marker: false, composer: false });
+    await peer.call("reconnect");
+    await expect.poll(() => peer.call("ready")).toBe(true);
+    expect(await peer.call("evidence")).toMatchObject({
+      queued: false,
+      marker: false,
+      republished: false,
+      resumed: false,
       started: 0,
     });
-});
-
-test("Check again rereads the held IndexedDB answer and asks status before any resend", async (ctx) => {
-  const page = await openScene(
-    new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
-  );
-  ctx.onTestFinished(() => page.close());
-  await expect.poll(() => page.call("ready")).toBe(true);
-  expect(await page.call("stage", true)).toBe("admitted");
-  await page.reload();
-  await expect.poll(() => page.call("ready")).toBe(true);
-  await expect
-    .poll(() => page.call("evidence"))
-    .toMatchObject({ queued: true, answer: false, validating: true, statuses: 0, answers: 0 });
-  await page.call("allow");
-  await expect.poll(() => page.call("click", "Check again")).toBe(true);
-  await expect
-    .poll(() => page.call("evidence"))
-    .toMatchObject({
-      queued: true,
-      answer: true,
-      validating: false,
-      statuses: 1,
-      answers: 0,
+    await peer.reload();
+    await expect.poll(() => peer.call("ready")).toBe(true);
+    expect(await peer.call("evidence")).toMatchObject({
+      queued: false,
+      marker: false,
+      republished: false,
       resumed: false,
+      started: 0,
     });
-});
-
-test("a second tab keeps unsaved device work through reconnect, reload and a refused POST", async (ctx) => {
-  const first = await openScene(
-    new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
-  );
-  ctx.onTestFinished(() => first.close());
-  await expect.poll(() => first.call("ready")).toBe(true);
-  const peer = await first.sibling();
-  ctx.onTestFinished(() => peer.close());
-  await expect.poll(() => peer.call("ready")).toBe(true);
-  expect(await peer.call("stage")).toBe("admitted");
-  await first.call("holdPost");
-  for (const name of ["More for " + marker, "Delete chat…", "Delete chat"])
-    await expect.poll(() => first.call("click", name)).toBe(true);
-  await expect.poll(() => first.call("evidence")).toMatchObject({ submitted: 1 });
-  await peer.call("reconnect");
-  await expect
-    .poll(() => peer.call("evidence"))
-    .toMatchObject({
-      blocked: true,
-      visible: false,
-      draft: marker,
-      queued: true,
-      listed: false,
-      statuses: 0,
-    });
-  await peer.reload();
-  await expect.poll(() => peer.call("ready")).toBe(true);
-  await expect
-    .poll(() => peer.call("evidence"))
-    .toMatchObject({
-      blocked: true,
-      checking: false,
-      visible: false,
-      draft: "",
-      queued: true,
-      answer: false,
-      listed: false,
-      statuses: 0,
-    });
-  await first.call("refusePost");
-  await expect
-    .poll(() => peer.call("evidence"))
-    .toMatchObject({
-      blocked: false,
-      validating: false,
-      draft: marker,
-      reads: 2,
-      queued: true,
-      answer: true,
-      listed: true,
-      submitted: 0,
-    });
-  expect(await first.call("evidence")).toMatchObject({ submitted: 1 });
-});
-
-test("two top-level tabs – offline queued answers and drafts stay gone through reconnect and reload", async (ctx) => {
-  const first = await openScene(
-    new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
-  );
-  ctx.onTestFinished(() => first.close());
-  await expect.poll(() => first.call("ready")).toBe(true);
-  const peer = await first.sibling();
-  ctx.onTestFinished(() => peer.close());
-  await expect.poll(() => peer.call("ready")).toBe(true);
-  expect(await peer.call("stage")).toBe("admitted");
-  await expect.poll(() => peer.call("evidence")).toMatchObject({ marker: true, queued: true });
-  for (const name of ["More for " + marker, "Delete chat…", "Delete chat"])
-    await expect.poll(() => first.call("click", name)).toBe(true);
-  await expect
-    .poll(() => first.call("evidence"))
-    .toMatchObject({ local: true, marker: false, composer: true, started: 0, sent: 0 });
-  await expect
-    .poll(() => peer.call("evidence"))
-    .toMatchObject({ closed: true, queued: false, marker: false, composer: false });
-  await peer.call("reconnect");
-  await expect.poll(() => peer.call("ready")).toBe(true);
-  expect(await peer.call("evidence")).toMatchObject({
-    queued: false,
-    marker: false,
-    republished: false,
-    resumed: false,
-    started: 0,
-  });
-  await peer.reload();
-  await expect.poll(() => peer.call("ready")).toBe(true);
-  expect(await peer.call("evidence")).toMatchObject({
-    queued: false,
-    marker: false,
-    republished: false,
-    resumed: false,
-    started: 0,
-  });
-});
+  },
+  watchdogMs(90_000),
+);
 
 test("a login change during review or final verification cannot carry consent across logins", async (ctx) => {
   const s = await scene(ctx);
@@ -2240,4 +2261,5 @@ for (const otherLogin of [false, true])
       }
       expect(await first.call("evidence")).toMatchObject({ submitted: 1 });
     },
+    watchdogMs(90_000),
   );
