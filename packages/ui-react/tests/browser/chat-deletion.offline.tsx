@@ -1694,3 +1694,17 @@ test("validating an already restored composer does not steal focus or undo later
     expect([field.selectionStart, field.selectionEnd]).toEqual([2, 6]);
   }
 });
+
+test("a closing recovery tab cannot overwrite the next view's device identity", async (ctx) => {
+  const s = await scene(ctx);
+  s.dispose();
+  const key = "brain-ui:work-tab:root:" + s.prefix;
+  const closing = createBrainUiRoot({ request: s.net.request, storagePrefix: s.prefix });
+  const tab = sessionStorage.getItem(key);
+  expect(tab).toBeTruthy();
+  closing.dispose();
+  sessionStorage.setItem(key, "pylos");
+  // Queue behind the actual claim so its callback has run before we check.
+  await navigator.locks.request(key + ":" + tab, () => {});
+  expect(sessionStorage.getItem(key), "a disposed tab cannot reclaim the new view").toBe("pylos");
+});

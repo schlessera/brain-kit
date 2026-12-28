@@ -506,7 +506,12 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
           const claim = () => {
             void navigator.locks
               .request(`brain-ui:work-tab:${scope}:${tab}`, { ifAvailable: true }, (lock) => {
-                if (!lock && !tabDisposed) {
+                // A replacement view can already own this tab's session key.
+                if (tabDisposed) {
+                  ready();
+                  return;
+                }
+                if (!lock) {
                   tab = crypto.randomUUID();
                   claim();
                   return;
@@ -516,10 +521,6 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
                   sessionStorage.setItem(`brain-ui:work-tab:${scope}`, tab);
                 } catch {
                   /* editing still works without session storage */
-                }
-                if (tabDisposed) {
-                  ready();
-                  return;
                 }
                 return new Promise<void>((release) => {
                   releaseTab = release;
