@@ -1455,6 +1455,10 @@ closure and the host's own settlement record have committed. A missing
 reservation, a changed reserved amount (including zero in place of unknown)
 or a conflicting price cannot prove settlement. The host retries
 incomplete writes, including after restart. No further owner decision is needed.
+The admission records the charge once for the original turn, session and UTC
+day. A missing, reduced or moved reservation cannot free that allowance.
+Settlement verifies the original admission time and the UTC day it determines.
+Only a verified complete price replaces the admitted amount.
 
 Abandonment ends the Activity run and its rollup with `error`. If a stale
 writer sweep already closed the run as `interrupted`, that historical outcome

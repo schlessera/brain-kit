@@ -33,8 +33,12 @@ export function requireSettledReservation(
 ) {
   const settled = db
     .query(`SELECT 1 FROM compute_budget_reservations r
+      JOIN compute_budget_charges c ON c.job_id = r.job_id
       LEFT JOIN compute_hosted_jobs j ON j.job_id = r.job_id
       WHERE r.job_id = ? AND r.status = 'settled' AND r.actual_usd IS ? AND r.reserved_usd IS ?
+        AND r.day_start = c.day_start AND r.reserved_at = c.reserved_at
+        AND r.turn_id = c.turn_id AND r.session_id IS c.session_id AND r.reserved_usd IS c.reserved_usd
+        AND r.settled_at = c.settled_at AND r.actual_usd IS c.actual_usd
         AND typeof(r.settled_at) = 'integer' AND r.settled_at >= 0
         AND (j.job_id IS NULL OR (j.turn_id = r.turn_id AND j.session_id = r.session_id))`)
     .get(jobId, actualUsd, reservedUsd);

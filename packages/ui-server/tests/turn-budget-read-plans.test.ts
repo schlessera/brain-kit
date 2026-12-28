@@ -16,7 +16,13 @@ import {
 } from "./helpers/turn-budget-history.js";
 import { queryPlan, recordStatements } from "./helpers/statement-recorder.js";
 
-const BUDGET_TABLES = ["activity_run_rollups", "turn_budget_usage", "turn_budget_days"];
+const BUDGET_TABLES = [
+  "compute_budget_charges",
+  "compute_budget_reservations",
+  "activity_run_rollups",
+  "turn_budget_usage",
+  "turn_budget_days",
+];
 const GOLDEN = JSON.parse(
   readFileSync(new URL("./fixtures/turn-budget-history.golden.json", import.meta.url), "utf8"),
 );

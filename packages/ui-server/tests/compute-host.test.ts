@@ -963,6 +963,8 @@ describe("ledger settlement", () => {
       "UPDATE compute_budget_reservations SET reserved_usd = 0, status = 'settled', settled_at = reserved_at",
     ],
     ["incomplete", "UPDATE compute_budget_reservations SET status = 'settled'"],
+    ["wrong UTC day", "UPDATE compute_budget_reservations SET day_start = 0"],
+    ["moved admission", "UPDATE compute_budget_reservations SET day_start = 0, reserved_at = 0"],
     ["wrong session", "UPDATE compute_budget_reservations SET session_id = 'sess-aeaea'"],
     ["wrong turn", "UPDATE compute_budget_reservations SET turn_id = 't-2'"],
   ] as const)
@@ -971,7 +973,7 @@ describe("ledger settlement", () => {
         config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
         host: { driver: { initialDelayMs: 60_000 } },
       });
-      await f.begin("t-1");
+      await f.begin("t-1", "sess-ogygia", 1);
       f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
       const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
       f.db.exec("CREATE TEMP TABLE saved AS SELECT * FROM compute_budget_reservations");
@@ -990,6 +992,12 @@ describe("ledger settlement", () => {
       await f.host.drive();
       expect(hostRow(f, id)).toBeNull();
       expect(f.store.getSpan(`compute:${id}`)?.outcome).toBeNull();
+      const totals = () => f.budgets.receipt("t-1").scopes.map((o) => o.costUsd);
+      expect(totals(), "RETAIN_ALL_BUDGET_SCOPES").toEqual([0.6, 0.6, 0.6]);
+      expect(code(await f.host.forTurn(f.turn("t-1"))(run())), "REFUSE_SPENDING_LOST_CHARGE").toBe(
+        "budget_exceeded",
+      );
+      expect(f.fake.created()).toBe(1);
       expect(f.db.query("SELECT * FROM compute_budget_reservations").get()).toEqual(damaged);
       f.db.exec(
         "DELETE FROM compute_budget_reservations; INSERT INTO compute_budget_reservations SELECT * FROM saved",
@@ -997,10 +1005,88 @@ describe("ledger settlement", () => {
       await f.host.drive();
       expect(hostRow(f, id)).toEqual(expect.any(Number));
       expect(reservation(f, id)).toEqual({ status: "settled", actual_usd: null });
-      expect(f.budgets.receipt("t-1").scopes[0]!.costUsd).toBeCloseTo(0.6);
+      expect(totals(), "RESTORED_CHARGE_ONCE").toEqual([0.6, 0.6, 0.6]);
       expect(f.store.runRollup!(`compute:${id}`)?.outcome).toBe("error");
       expect(f.fake.requests.length).toBe(requests);
     });
+
+  test("a missing reservation still blocks overspend after restart but leaves unrelated scopes usable", async () => {
+    const f = fixture({
+      config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
+      host: { driver: { initialDelayMs: 60_000 } },
+    });
+    await f.begin("t-1", "sess-ogygia", 1);
+    f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+    const call = f.host.forTurn(f.turn("t-1"));
+    const { id } = ok(await call(run())).job;
+    f.db.exec(
+      "CREATE TEMP TABLE saved AS SELECT * FROM compute_budget_reservations; DELETE FROM compute_budget_reservations",
+    );
+    expect(await f.host.abandon(id, async () => true)).toMatchObject({ settled: false });
+    expect(code(await call(run())), "MISSING_RESERVATION_STILL_BLOCKS").toBe("budget_exceeded");
+    await f.host.close();
+    const second = restart(f);
+    await second.host.recover();
+    await second.begin("t-2");
+    expect(second.budgets.receipt("t-2").scopes.map((o) => o.costUsd)).toEqual([null, 0.6, 0.6]);
+    await second.begin("t-3", "sess-aeaea");
+    expect(second.budgets.receipt("t-3").scopes.map((o) => o.costUsd)).toEqual([null, null, 0.6]);
+    expect(
+      (await second.budgets.compute.reserve("loom-1", "t-3", "sess-aeaea", 0.25)).verdict,
+    ).toBe("ok");
+    f.db.exec("INSERT INTO compute_budget_reservations SELECT * FROM saved");
+    await second.host.drive();
+    expect(second.budgets.receipt("t-3").scopes.map((o) => o.costUsd)).toEqual([0.25, 0.25, 0.85]);
+    expect(hostRow(f, id)).toEqual(expect.any(Number));
+    second.tick(86_400_000);
+    expect(second.budgets.receipt("t-2").scopes.map((o) => o.costUsd)).toEqual([null, 0.6, 0]);
+  });
+
+  test("settlement cannot move the admitted charge to another UTC day", async () => {
+    const f = fixture({
+      config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
+      host: { driver: { initialDelayMs: 60_000 } },
+    });
+    await f.begin("t-1");
+    f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+    const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+    f.db.exec(`CREATE TRIGGER damage_day AFTER UPDATE OF status ON compute_budget_reservations
+      BEGIN UPDATE compute_budget_reservations SET day_start = 0 WHERE job_id = NEW.job_id; END`);
+    expect(await f.host.abandon(id, async () => true), "ADMISSION_DAY_REQUIRED").toMatchObject({
+      settled: false,
+    });
+    expect(reservation(f, id)).toEqual({ status: "active", actual_usd: null });
+    expect(f.budgets.receipt("t-1").scopes.map((o) => o.costUsd)).toEqual([0.6, 0.6, 0.6]);
+    f.db.exec("DROP TRIGGER damage_day");
+    await f.host.drive();
+    expect(hostRow(f, id)).toEqual(expect.any(Number));
+    expect(f.budgets.receipt("t-1").scopes.map((o) => o.costUsd)).toEqual([0.6, 0.6, 0.6]);
+  });
+
+  test("a second writer cannot reduce the admitted charge or replace its verified price", async () => {
+    const f = fixture();
+    await f.begin("t-1");
+    await f.budgets.compute.reserve("loom-1", "t-1", "sess-ogygia", 0.6);
+    const change = (sql: string) => () => f.db.exec(`UPDATE compute_budget_charges SET ${sql}`);
+    expect(change("reserved_usd = 0"), "PROTECT_ADMISSION_AMOUNT").toThrow();
+    expect(change("actual_usd = 0, settled_at = reserved_at")).toThrow();
+    expect(await f.budgets.compute.settle("loom-1", 0.35)).toBe(true);
+    expect(change("actual_usd = 0")).toThrow();
+    f.db.exec("DELETE FROM compute_budget_reservations");
+    expect(f.budgets.receipt("t-1").scopes.map((o) => o.costUsd)).toEqual([0.35, 0.35, 0.35]);
+  });
+
+  test("a damaged admission is refused before a sandbox is allocated", async () => {
+    const f = fixture({ config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }) });
+    await f.begin("t-1");
+    f.db.exec(`CREATE TRIGGER wrong_admission AFTER INSERT ON compute_budget_reservations
+      BEGIN UPDATE compute_budget_reservations SET reserved_usd = 0 WHERE job_id = NEW.job_id; END`);
+    expect(code(await f.host.forTurn(f.turn("t-1"))(run())), "VERIFY_ADMISSION_WRITE").toBe(
+      "accounting_unavailable",
+    );
+    expect(f.fake.created()).toBe(0);
+    expect(f.budgets.receipt("t-1").scopes.map((o) => o.costUsd)).toEqual([null, null, null]);
+  });
 
   test("an unknown charge keeps the admitted amount through a damaged write and restart", async () => {
     const f = fixture({
@@ -1242,6 +1328,10 @@ describe("ledger settlement", () => {
     [
       "zero instead of unpriced",
       "UPDATE compute_budget_reservations SET reserved_usd = 0 WHERE job_id = NEW.job_id",
+    ],
+    [
+      "shifted day",
+      "UPDATE compute_budget_reservations SET day_start = 0 WHERE job_id = NEW.job_id",
     ],
     ["disappearing", "DELETE FROM compute_hosted_jobs WHERE job_id = NEW.job_id"],
     ["mismatched", "UPDATE compute_hosted_jobs SET turn_id = 't-2' WHERE job_id = NEW.job_id"],

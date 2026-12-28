@@ -302,13 +302,18 @@ export function budgetLedger(db: Database) {
     COALESCE(SUM(CASE WHEN cost_usd IS NULL AND tokens IS NOT NULL THEN 1 ELSE 0 END), 0) AS unpriced_measured
     FROM provider_relay_usage WHERE ${where}`)
       .get(value) as ProviderTotals;
-  /** Hosted compute jobs in one scope (#3108); see `ComputeTotals`. */
+  // Scope and price come from admission and its verified settlement. A
+  // damaged reservation must never move or discount that job. Include a
+  // surviving reservation on its own only if there is no corresponding charge.
   const computeTotals = (where: string, value: string | number): ComputeTotals =>
     db
-      .query(`SELECT COUNT(*) AS jobs,
-    COALESCE(SUM(amount), 0) AS cost, COUNT(amount) AS priced FROM (SELECT CASE WHEN status = 'active' THEN reserved_usd
-      ELSE COALESCE(actual_usd, reserved_usd) END AS amount FROM compute_budget_reservations WHERE ${where})`)
-      .get(value) as ComputeTotals;
+      .query(`SELECT COUNT(*) AS jobs, COALESCE(SUM(amount), 0) AS cost, COUNT(amount) AS priced FROM (
+        SELECT COALESCE(actual_usd, reserved_usd) AS amount FROM compute_budget_charges WHERE ${where}
+        UNION ALL
+        SELECT CASE WHEN status = 'active' THEN reserved_usd ELSE COALESCE(actual_usd, reserved_usd) END
+        FROM compute_budget_reservations r WHERE ${where}
+        AND NOT EXISTS (SELECT 1 FROM compute_budget_charges WHERE job_id = r.job_id))`)
+      .get(value, value) as ComputeTotals;
   const saved = (id: string): TurnBudgetReceipt => {
     const row = db.query("SELECT receipt FROM turn_budget_usage WHERE turn_id = ?").get(id) as {
       receipt: string | null;
@@ -589,6 +594,26 @@ export function budgetLedger(db: Database) {
           db.query(
             "INSERT INTO compute_budget_reservations (job_id, turn_id, session_id, day_start, reserved_usd, status, reserved_at) VALUES (?,?,?,?,?,'active',?)",
           ).run(jobId, turnId, sessionId, utcBudgetDay(now), usd, now);
+          db.query(`INSERT INTO compute_budget_charges
+            (job_id, turn_id, session_id, reserved_at, reserved_usd) VALUES (?,?,?,?,?)`).run(
+            jobId,
+            turnId,
+            sessionId,
+            now,
+            usd,
+          );
+          if (
+            !db
+              .query(`SELECT 1 FROM compute_budget_charges c
+              JOIN compute_budget_reservations r USING(job_id)
+              WHERE c.job_id = ? AND c.turn_id = ? AND c.session_id IS ? AND c.reserved_at = ?
+                AND c.reserved_usd IS ? AND c.actual_usd IS NULL AND c.settled_at IS NULL
+                AND r.turn_id = c.turn_id AND r.session_id IS c.session_id AND r.reserved_at = c.reserved_at
+                AND r.day_start = c.day_start AND r.reserved_usd IS c.reserved_usd
+                AND r.status = 'active' AND r.actual_usd IS NULL AND r.settled_at IS NULL`)
+              .get(jobId, turnId, sessionId, now, usd)
+          )
+            throw new Error("Missing or inconsistent compute budget admission");
           const after = receipt(turnId, policy, now, apify);
           db.query("UPDATE turn_budget_usage SET receipt = ? WHERE turn_id = ?").run(
             JSON.stringify(after),
@@ -620,11 +645,26 @@ export function budgetLedger(db: Database) {
             >(`UPDATE compute_budget_reservations SET status = 'settled', actual_usd = ?, settled_at = ?
             WHERE job_id = ? AND status = 'active' AND actual_usd IS NULL AND settled_at IS NULL RETURNING reserved_usd`)
             .all(actualUsd, now, jobId);
-          // Verify hosted retries inside the transaction too. Direct ledger
-          // callers without a job still have the amount before AFTER triggers.
-          if (reservedUsd !== undefined)
-            requireSettledReservation(db, jobId, actualUsd, reservedUsd);
-          else if (updated) requireSettledReservation(db, jobId, actualUsd, updated.reserved_usd);
+          // A direct caller may be repeating an earlier, different price.
+          // Preserve that write-once result. Hosted callers require an exact
+          // replay even if a trigger suppressed the outer update.
+          const original =
+            updated ??
+            db
+              .query<{ reserved_usd: number | null }, [string, number | null]>(
+                "SELECT reserved_usd FROM compute_budget_reservations WHERE job_id = ? AND status = 'settled' AND actual_usd IS ?",
+              )
+              .get(jobId, actualUsd);
+          if (!original && reservedUsd === undefined) return false;
+          db.query(`UPDATE compute_budget_charges AS c SET actual_usd = r.actual_usd, settled_at = r.settled_at
+            FROM compute_budget_reservations r WHERE r.job_id = ? AND r.job_id = c.job_id
+            AND c.settled_at IS NULL AND r.status = 'settled'`).run(jobId);
+          requireSettledReservation(
+            db,
+            jobId,
+            actualUsd,
+            reservedUsd === undefined ? original!.reserved_usd : reservedUsd,
+          );
           return !!updated;
         })
         .immediate();
