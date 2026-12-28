@@ -302,6 +302,57 @@ test("scheduled seeded collection fetches only new, incomplete and rerun attempt
   }
 });
 
+test("a seeded record outside its schema is left out alone and collected again, and relayed text is reduced", () => {
+  const f = fixture({ count: 2, headerlessDownloads: true });
+  const named = { ...seededSnapshot(12), author: "Odysseus of Ithaca" };
+  const relayed = seededSnapshot(13);
+  relayed.jobs[0]!.resourceProblem =
+    "Error: GitHub evidence unavailable (actions/jobs/131/logs): proxy.ithaca.example refused Odysseus (HTTP 502)";
+  try {
+    f.seed({ "run-12-attempt-1.json": named, "run-13-attempt-1.json": relayed });
+    const child = f.invoke(["--seed", "main", "--request-budget", "200", "--reserve", "500"]);
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    expect(f.json("collection.json").seed, "REFUSED_SEED_IS_VISIBLE").toMatchObject({
+      snapshots: 1,
+      error: "Error: Seed records refused",
+    });
+    expect(
+      f
+        .calls()
+        .filter((p) => p.includes("/jobs?"))
+        .map((p) => /runs\/(\d+)/.exec(p)![1]),
+      "ONLY_THE_REFUSED_RECORD_IS_COLLECTED_AGAIN",
+    ).toEqual(["12"]);
+    expect(f.json("run-12-attempt-1.json").author).toBeUndefined();
+    expect(f.json("run-13-attempt-1.json").jobs[0].resourceProblem, "RELAYED_TEXT_REDUCED").toBe(
+      "Error: GitHub evidence unavailable (actions/jobs/131/logs): gh: HTTP 502",
+    );
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("a collected record outside its schema is an error for that run alone and is never written", () => {
+  const f = fixture({ count: 2, conclusion: "Penelope waits at the loom", conclusionRun: 13 });
+  try {
+    const child = f.invoke();
+    expect(existsSync(join(f.out, "run-13-attempt-1.json")), "NEVER_WRITTEN").toBe(false);
+    expect(child.exitCode).toBe(1);
+    expect(child.stderr.toString()).toContain(
+      "run 13 attempt 1 — Error: Record refused by its schema: run.run.conclusion is not in its expected form",
+    );
+    expect(f.json("collection.json").errors).toEqual([
+      { run: 13, attempt: 1, error: "Error: Record refused by its schema" },
+    ]);
+    expect(f.json("run-12-attempt-1.json").run.conclusion).toBe("success");
+    expect(f.json("summary.json").collectionCoverage.missingAttempts).toEqual([
+      "odysseus/chronicle/13/1",
+    ]);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("scheduled artifact seed requests count toward the hard limit", () => {
   const f = fixture({ count: 2, headerlessDownloads: true });
   try {
@@ -326,6 +377,7 @@ test("native discovery failure retains its fixed window and writes coverage inst
       child = f.invoke();
     expect(existsSync(join(f.out, "collection.json"))).toBe(true);
     expect(child.exitCode).toBe(1);
+    expect(child.stderr.toString()).toContain("changing run inventory");
     const c = f.json("collection.json");
     expect(c.errors.some((e: any) => e.error.includes("changing run inventory"))).toBe(true);
     expect(Date.parse(c.until)).toBeLessThanOrEqual(Date.now() - 15 * 60000);
@@ -346,6 +398,163 @@ test("the retired --reservations collection is refused by name: the client-side 
       "--reservations retired with the client-side lease (#5259)",
     );
     expect(existsSync(join(f.out, "reservations.json")), "NO_RESERVATION_ARCHIVE").toBe(false);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test.each(["publish", "archive", "report", "record", "enrich"])(
+  "%s refuses --observations, which only collect can honour",
+  (mode) => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-timing-options-"));
+    try {
+      const child = Bun.spawnSync(
+        [
+          process.execPath,
+          "scripts/ci-timings.ts",
+          mode,
+          "--repo",
+          repository,
+          "--observations",
+          ...(mode === "archive" ? [] : ["--out", join(dir, "out")]),
+        ],
+        { stdout: "pipe", stderr: "pipe", env: { ...process.env, PATH: dir }, timeout: 30000 },
+      );
+      expect(child.stderr.toString(), "NAMED_REFUSAL").toContain(
+        "--observations applies to collect only",
+      );
+      expect(child.exitCode).toBe(1);
+      expect(existsSync(join(dir, "out"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+test.each(["failure", "startup_failure"])(
+  "collect records a verified empty %s attempt without failing acquisition",
+  (conclusion) => {
+    const f = fixture({ conclusion, inventory: { total_count: 0, jobs: [] } });
+    try {
+      const child = f.invoke();
+      expect(child.exitCode, child.stderr.toString()).toBe(0);
+      expect(f.json("run-12-attempt-1.json")).toMatchObject({
+        noJobs: true,
+        jobs: [],
+        problems: [],
+      });
+      expect(f.json("summary.json").coverage).toMatchObject({
+        noJobAttempts: 1,
+        incompleteAttempts: 0,
+      });
+    } finally {
+      f.cleanup();
+    }
+  },
+);
+test.each([
+  {
+    conclusion: "success",
+    inventory: { total_count: 0, jobs: [] },
+    reason: "Completed attempt has no available jobs",
+  },
+  {
+    conclusion: "failure",
+    inventory: { total_count: 1, jobs: [] },
+    reason: "Incomplete job pagination",
+  },
+  { conclusion: "failure", jobsError: true, reason: "SyntaxError" },
+])("collect names the run and explains an unavailable job inventory: %j", (config) => {
+  const f = fixture(config);
+  try {
+    const child = f.invoke();
+    expect(child.exitCode).toBe(1);
+    expect(child.stderr.toString()).toContain("run 12 attempt 1");
+    expect(child.stderr.toString()).toContain(config.reason);
+    expect(f.json("summary.json").coverage.noJobAttempts).toBe(0);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("the hourly 100-PR workload collects merge evidence within the same 200 requests before enrichment saturates", async () => {
+  const { mergeRecorder } = await import("../ci-merge-events");
+  const lines: string[] = [];
+  const head = "b".repeat(40),
+    base = "a".repeat(40);
+  const marker = mergeRecorder({
+    env: {
+      GITHUB_REPOSITORY: repository,
+      PR: "42",
+      DRY_RUN: "false",
+      GITHUB_SHA: base,
+      HEAD_SHA: head,
+      GITHUB_RUN_ID: "601",
+      GITHUB_RUN_ATTEMPT: "1",
+    },
+    now: () => Date.parse("2026-07-12T10:01:00Z"),
+    out: (line) => lines.push(line),
+  });
+  marker.admitted();
+  marker.candidate({ head, base });
+  marker.finish(0);
+  const f = fixture({ count: 24, pullCount: 100, mergeLog: lines.join("\n") });
+  try {
+    f.seed({ "run-12-attempt-1.json": seededSnapshot(12) });
+    const result = f.invoke([
+      "--seed",
+      "main",
+      "--observations",
+      "--request-budget",
+      "200",
+      "--reserve",
+      "500",
+      "--until",
+      "2026-07-12T11:00:00Z",
+    ]);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    const calls = f.calls();
+    expect(calls).toHaveLength(200);
+    expect(f.json("collection.json")).toMatchObject({
+      status: "partial",
+      requestBudget: { requests: 200, limit: 200, reserve: 500 },
+    });
+    expect(f.json("enrichment.json").expectedPRs).toHaveLength(100);
+    expect(calls.some((p) => p.includes("merge.yml/runs"))).toBe(true);
+    expect(calls.findIndex((p) => p.endsWith("actions/jobs/602/logs"))).toBeLessThan(
+      calls.findIndex((p) => p.endsWith("pulls/42")),
+    );
+    expect(f.json("event-merge-601-1-outcome.json").merge).toMatchObject({
+      reason: "merged",
+      candidateHead: head,
+    });
+    expect(f.json("summary.json").throughput.mergeDemand[0]).toMatchObject({
+      request: "merge-601-1",
+      outcome: "merged",
+      waitSeconds: 60,
+    });
+    expect(f.json("collection.json").requestBudget.stopped).toMatch(/before (pulls|issues)\//);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("merge observations retain a dispatch when the shared reserve stops the log", () => {
+  const f = fixture({ remaining: 503, mergeLog: "unreachable" });
+  try {
+    const child = f.invoke(["--observations", "--until", "2026-07-12T11:00:00Z"]);
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    expect(f.calls()).toHaveLength(4);
+    expect(f.calls().at(-1)).toContain("actions/runs/601/attempts/1/jobs");
+    expect(f.json("collection.json")).toMatchObject({
+      status: "partial",
+      requestBudget: { requests: 4, remaining: 500 },
+      observationProblems: ["merge-601-1 evidence unavailable"],
+    });
+    expect(f.json("event-merge-601-1-requested-unknown.json").merge).toMatchObject({
+      phase: "requested",
+      head: null,
+    });
   } finally {
     f.cleanup();
   }

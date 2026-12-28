@@ -1,5 +1,13 @@
 /** The server-side merge (#5259): every merge gate, writes only with the app token. */
 import { expect, test } from "bun:test";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { collectMergeEvents, mergeDemand, type MergeEvent } from "../ci-merge-events";
+import { PROOF_JOBS } from "../ci-proof";
+import { collectAttempt } from "../ci-timings";
+import { EARLY_BUILD, verifyIntegrationProof } from "../merge/integration-proof";
+import { git } from "../../packages/core/tests/git-fixture";
 import { emptyRedMain, openRed, type RedMainRecord } from "../red-main/red-main";
 import { fixProbeTitle, PROBE_RECEIPT } from "../red-main/red-main-expedite";
 import { receiptBlock, type CheckReceipt } from "../checks/check-receipt";
@@ -19,6 +27,7 @@ const HEAD = "a".repeat(40),
   BASE = "b".repeat(40),
   OLD_BASE = "1".repeat(40),
   REFRESHED = "2".repeat(40),
+  PUSHED = "3".repeat(40),
   SQUASH = "c".repeat(40),
   TREE = "d".repeat(40),
   PROOF_TREE = "e".repeat(40);
@@ -80,6 +89,10 @@ type Options = {
   conflict?: boolean;
   /** Controls how `update-branch` behaves in stale-base tests. */
   refresh?: "clean" | "tampered-parents" | "tampered-tree" | "never-lands" | "no-ci";
+  /** An author's push lands on the PR while the named write runs; `refused` makes that write fail too. */
+  push?: { during: "update-branch" | "merge"; refused?: boolean };
+  /** main already is in the head, and GitHub's recorded base never catches up. */
+  containsMain?: boolean;
 };
 function fixture(options: Options = {}) {
   const writes: string[][] = [],
@@ -98,7 +111,9 @@ function fixture(options: Options = {}) {
   let elapsed = NOW;
   const refreshedLanded = () =>
     updateRequested && options.refresh !== "never-lands" && updatePolls >= 2;
-  const currentHead = () => (refreshedLanded() ? REFRESHED : (options.liveHead ?? HEAD));
+  let pushed = false;
+  const currentHead = () =>
+    pushed ? PUSHED : refreshedLanded() ? REFRESHED : (options.liveHead ?? HEAD);
   const currentBase = () => (refreshedLanded() ? BASE : (options.recordedBase ?? BASE));
   const pull = () => {
     if (updateRequested) updatePolls++;
@@ -223,6 +238,7 @@ function fixture(options: Options = {}) {
           options.refresh === "tampered-tree" ? "f".repeat(40) : options.core ? PROOF_TREE : TREE,
       },
     }),
+    [`git/commits/${PUSHED}`]: () => ({ parents: [{ sha: HEAD }], tree: { sha: TREE } }),
     [`git/commits/${SQUASH}`]: () => ({
       parents: (options.parents ?? [BASE]).map((sha) => ({ sha })),
       tree: { sha: options.squashTree ?? (options.core ? PROOF_TREE : TREE) },
@@ -267,13 +283,14 @@ function fixture(options: Options = {}) {
           NOW,
         )
       : emptyRedMain();
+  const receiptBase = options.current === "old-base" ? OLD_BASE : BASE;
   const logs: Record<string, string> = {
     "actions/jobs/610/logs": `${PROBE_RECEIPT} ${JSON.stringify({ purpose: "fix", sha: BASE, tests: ["tests/raft.test.ts"], absent: [], exitCode: 1 })}`,
     "actions/jobs/620/logs": `${PROBE_RECEIPT} ${JSON.stringify({ purpose: "fix", sha: options.recordedBase ? REFRESHED : HEAD, tests: ["tests/raft.test.ts"], absent: [], exitCode: options.headProbe === "failure" ? 1 : 0 })}`,
     "actions/jobs/170/logs":
       options.current === "feedback"
         ? '{"cadence":"feedback"}'
-        : `BRAIN_CANDIDATE_RECEIPT ${JSON.stringify({ event: "ready_for_review", head: HEAD, base: options.current === "old-base" ? OLD_BASE : BASE })}`,
+        : `BRAIN_CANDIDATE_RECEIPT ${JSON.stringify({ event: "ready_for_review", head: HEAD, base: receiptBase, checkout: { sha: SQUASH, tree: PROOF_TREE, parents: [receiptBase, HEAD] } })}`,
     "actions/jobs/230/logs": options.fix ? '{"cadence":"feedback"}' : '{"cadence":"confirmation"}',
     "actions/jobs/290/logs": `{ "cadence": "${options.fix ? "feedback" : "confirmation"}" }`,
   };
@@ -300,6 +317,12 @@ function fixture(options: Options = {}) {
     },
     async ghWrite(...args) {
       writes.push(args);
+      const target = args.some((arg) => arg.endsWith("/update-branch")) ? "update-branch" : args[1];
+      if (options.push && target === options.push.during) {
+        pushed = true;
+        if (options.push.refused)
+          throw new Error("expected head sha didn't match current head ref");
+      }
       if (args[1] === "merge") merged = true;
       if (
         args[0] === "api" &&
@@ -341,7 +364,9 @@ function fixture(options: Options = {}) {
       options.conflict
         ? { exitCode: 1, stdout: "" }
         : { exitCode: 0, stdout: `${options.core ? PROOF_TREE : TREE}\n` },
-    isAncestor: (a, b) => (options.red ?? false) && a === BASE && b === BASE,
+    isAncestor: (a, b) =>
+      (a === BASE && b === HEAD && (options.containsMain ?? false)) ||
+      ((options.red ?? false) && a === BASE && b === BASE),
     reviewGate: async () => options.review ?? null,
     classify: () =>
       ({
@@ -1053,6 +1078,209 @@ test("a refresh commit whose parents or tree differ from the clean automatic mer
   }
 });
 
+/** The real verifier over a complete selected run 17, with a real checkout commit. `live` answers its own final reads. */
+function realProof(root: string, live: (path: string, reply: any) => any) {
+  git(root, "init", "-q");
+  const object = (type: string, text: string) => {
+    writeFileSync(join(root, "object"), text);
+    return git(root, "hash-object", "-t", type, "-w", "object").trim();
+  };
+  const stamp = "Odysseus <odysseus@example.invalid> 1783814400 +0000",
+    signed = `author ${stamp}\ncommitter ${stamp}\n\nIthaca\n`;
+  // Git reads a merge's parents and tree, so real objects stand in for the fixture's identities.
+  const empty = object("tree", ""),
+    commit = object("commit", `tree ${empty}\n${signed}`);
+  for (const [id, real] of [
+    [BASE, commit],
+    [HEAD, commit],
+    [PROOF_TREE, empty],
+  ] as const)
+    git(root, "update-ref", `refs/replace/${id}`, real);
+  const sha = object("commit", `tree ${PROOF_TREE}\nparent ${BASE}\nparent ${HEAD}\n${signed}`),
+    checkout = { sha, tree: PROOF_TREE, parents: [BASE, HEAD] };
+  const fresh = (name: string) => name === "verify" || name === "unit";
+  const results = Object.fromEntries(
+    PROOF_JOBS.map((name) => [name, fresh(name) ? "success" : "skipped"]),
+  );
+  const jobs = [
+    job("changeset", "success"),
+    job("proof", "success"),
+    job("build", "skipped"),
+    job(EARLY_BUILD.name, "skipped"),
+    ...PROOF_JOBS.map((name) => job(name === "unit" ? "unit (1)" : name, results[name]!)),
+  ].map((entry, i) => ({ ...entry, id: 1000 + i, run_id: 17, head_sha: HEAD }));
+  const actual = `[command]/usr/bin/git log -1 --format=%H\n2026-07-12T00:00:00Z ${sha}\n`;
+  const selected = {
+    selections: Object.fromEntries(PROOF_JOBS.map((name) => [name, String(fresh(name))])),
+    results,
+    retained: [],
+    unitShards: "[1]",
+  };
+  const proofLog =
+    actual +
+    `BRAIN_CANDIDATE_RECEIPT ${JSON.stringify({ event: "ready_for_review", head: HEAD, base: BASE, checkout })}\n` +
+    `BRAIN_SELECTED_PROOF_RECEIPT ${JSON.stringify(selected)}\nAll selected hosted proof passed; remaining skips are planner-intended.\n`;
+  const proof: LandIO["verifyIntegrationProof"] = (_root, repository, candidate, api) =>
+    verifyIntegrationProof(
+      root,
+      repository,
+      candidate,
+      {
+        async json(path) {
+          if (path.startsWith("actions/runs/17/")) return { total_count: jobs.length, jobs };
+          if (path === `git/commits/${sha}`)
+            return { sha, tree: { sha: PROOF_TREE }, parents: [{ sha: BASE }, { sha: HEAD }] };
+          return live(path, await api.json(path));
+        },
+        log: async (id) => (id === jobs[1]!.id ? proofLog : actual),
+      },
+      () => {},
+    );
+  return proof;
+}
+
+test("a push while the final proof is verified is head-changed, and every other stale candidate is refused", async () => {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-proof-"));
+  try {
+    const outcome = async (live: (path: string, reply: any) => any) => {
+      const f = fixture({
+        core: true,
+        current: "passed",
+        env: { ...confirmEnv, ...hosted },
+        proof: realProof(root, live),
+      });
+      const code = await runLand(f.io);
+      const line = f.outs.find((s) => s.includes('"phase":"outcome"'))!;
+      return {
+        code,
+        reason: JSON.parse(line.slice("BRAIN_MERGE_EVENT ".length)).merge.reason,
+        merges: f.writes.filter((args) => args[1] === "merge").length,
+        error: f.errs.join("\n"),
+      };
+    };
+    const pull = (change: object) => (path: string, reply: any) =>
+      path === "pulls/7" ? { ...reply, ...change } : reply;
+    expect(await outcome((_path, reply) => reply), "REAL_PROOF_MERGES").toMatchObject({
+      code: 0,
+      reason: "merged",
+      merges: 1,
+    });
+    const stale = { code: 1, merges: 0, error: expect.stringContaining("Candidate became stale") };
+    const head = { sha: PUSHED, repo: { full_name: REPO } };
+    for (const change of [{ head }, { head, draft: true }, { head, state: "closed" }])
+      expect(await outcome(pull(change)), "PUSH_DURING_FINAL_PROOF").toMatchObject({
+        ...stale,
+        reason: "head-changed",
+      });
+    for (const change of [
+      { draft: true },
+      { state: "closed" },
+      { base: { ref: "ithaca", sha: BASE, repo: { full_name: REPO } } },
+      { head: {} },
+      { head: null },
+    ])
+      expect(await outcome(pull(change)), JSON.stringify(change)).toMatchObject({
+        ...stale,
+        reason: "refused",
+      });
+    expect(
+      await outcome((path, reply) =>
+        path === "git/ref/heads/main" ? { object: { sha: OLD_BASE } } : reply,
+      ),
+      "MAIN_MOVED",
+    ).toMatchObject({ ...stale, reason: "refused" });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a push is head-changed when main also moved before the next live read", async () => {
+  const outcome = async (head: string) => {
+    const f = fixture({ core: true, current: "running", env: { ...confirmEnv, ...hosted } });
+    const { gh, sleep } = f.io;
+    let waited = false;
+    f.io.sleep = async (ms) => {
+      waited = true;
+      return sleep(ms);
+    };
+    f.io.gh = async (...args) => {
+      const reply = await gh(...args);
+      if (!waited || !args.at(-1)!.endsWith("/pulls/7")) return reply;
+      const live = JSON.parse(reply);
+      live.head.sha = head;
+      live.base.sha = OLD_BASE;
+      return JSON.stringify(live);
+    };
+    expect(await runLand(f.io)).toBe(1);
+    expect(f.writes).toEqual([]);
+    const line = f.outs.find((s) => s.includes('"phase":"outcome"'))!;
+    return JSON.parse(line.slice("BRAIN_MERGE_EVENT ".length)).merge.reason;
+  };
+  expect(await outcome(PUSHED), "PUSH_AND_STALE_BASE").toBe("head-changed");
+  expect(await outcome(HEAD), "STALE_BASE_ALONE").toBe("refused");
+});
+
+test("an author's push during the queue's own writes is recorded as head-changed, never as a refusal", async () => {
+  const outcome = async (options: Options, moveAfterFirstWait = false) => {
+    const f = fixture({ recordedBase: OLD_BASE, ...options, env: { ...confirmEnv, ...hosted } });
+    if (moveAfterFirstWait) {
+      const sleep = f.io.sleep;
+      f.io.sleep = async (ms) => {
+        await f.io.ghWrite("odysseus", "push");
+        return sleep(ms);
+      };
+    }
+    expect(await runLand(f.io)).toBe(1);
+    expect(f.outs.some((line) => line.includes('"merged":true'))).toBe(false);
+    const line = f.outs.find((s) => s.includes('"phase":"outcome"'))!;
+    return {
+      reason: JSON.parse(line.slice("BRAIN_MERGE_EVENT ".length)).merge.reason,
+      error: f.errs.join("\n"),
+    };
+  };
+  const during = "update-branch" as const;
+  expect(await outcome({ push: { during } }), "PUSH_REPLACES_REFRESH").toMatchObject({
+    reason: "head-changed",
+    error: expect.stringContaining("refresh produced unexpected commit"),
+  });
+  expect(await outcome({ push: { during, refused: true } }), "PUSH_BEFORE_REFRESH").toMatchObject({
+    reason: "head-changed",
+    error: expect.stringContaining("didn't match current head"),
+  });
+  expect(
+    await outcome({ containsMain: true, push: { during: "push" as never } }, true),
+    "PUSH_WHILE_BASE_CATCHES_UP",
+  ).toMatchObject({
+    reason: "head-changed",
+    error: expect.stringContaining("moved while waiting for base metadata"),
+  });
+  expect(
+    await outcome({ recordedBase: BASE, push: { during: "merge", refused: true } }),
+    "PUSH_BEFORE_SQUASH",
+  ).toMatchObject({
+    reason: "head-changed",
+    error: expect.stringContaining("didn't match current head"),
+  });
+  // The queue's own refresh, a wrong tree, a timeout or a failed write is not an author's push.
+  expect(await outcome({ refresh: "tampered-tree" }), "WRONG_TREE").toMatchObject({
+    reason: "refused",
+  });
+  expect(await outcome({ refresh: "never-lands" }), "TIMEOUT").toMatchObject({ reason: "refused" });
+  expect(await outcome({ containsMain: true }), "BASE_NEVER_CATCHES_UP").toMatchObject({
+    reason: "refused",
+  });
+  const failed = fixture({ recordedBase: OLD_BASE, env: { ...confirmEnv, ...hosted } });
+  failed.io.ghWrite = async () => {
+    throw new Error("HTTP 502");
+  };
+  expect(await runLand(failed.io)).toBe(1);
+  expect(
+    failed.outs.find((s) => s.includes('"phase":"outcome"')),
+    "WRITE_FAILED",
+  ).toContain('"reason":"refused"');
+  expect(failed.errs.join("\n")).toContain("HTTP 502");
+});
+
 test("stale-base branch refresh and post-refresh CI appearance waits stay bounded", async () => {
   const stalled = fixture({
     recordedBase: OLD_BASE,
@@ -1127,5 +1355,358 @@ test("a stale-base expedited red-main fix refreshes cleanly, probes main and the
     head: REFRESHED,
     updatedFrom: HEAD,
     lane: "expedited",
+  });
+});
+
+test("the workflow records actual admission, reproof and outcome on one opaque request", async () => {
+  const env = {
+    DRY_RUN: "false",
+    BRAIN_MERGE_TOKEN: "ghs_odysseus",
+    GITHUB_REPOSITORY: REPO,
+    GITHUB_SHA: OLD_BASE,
+    GITHUB_RUN_ID: "33",
+    GITHUB_RUN_ATTEMPT: "1",
+  };
+  const { io, outs } = fixture({ recordedBase: OLD_BASE, core: true, refresh: "clean", env });
+  expect(await runLand(io)).toBe(0);
+  const events = outs
+    .filter((line) => line.startsWith("BRAIN_MERGE_EVENT "))
+    .map((line) => JSON.parse(line.slice("BRAIN_MERGE_EVENT ".length)));
+  expect(events.map((e) => e.merge.reason)).toEqual(["started", "base-advanced", "merged"]);
+  for (const event of events) {
+    expect(event.merge).toMatchObject({
+      request: "merge-33-1",
+      head: HEAD,
+      base: OLD_BASE,
+      dryRun: false,
+    });
+    expect(JSON.stringify(event)).not.toContain("ghs_");
+  }
+  expect(events[1].merge).toMatchObject({ candidateHead: REFRESHED, candidateBase: BASE });
+});
+
+const hosted = {
+  GITHUB_REPOSITORY: REPO,
+  GITHUB_SHA: BASE,
+  GITHUB_RUN_ID: "34",
+  GITHUB_RUN_ATTEMPT: "1",
+};
+
+test.each([
+  { current: "feedback" as const, reason: "unknown" },
+  { current: "old-base" as const, reason: "unknown" },
+])("a new confirmation records the observed mismatch: %j", async ({ current, reason }) => {
+  const { io, outs } = fixture({ core: true, current, env: { ...confirmEnv, ...hosted } });
+  expect(await runLand(io)).toBe(0);
+  expect(outs.filter((s) => s.includes('"phase":"confirmation"'))).toHaveLength(1);
+  expect(outs.find((s) => s.includes('"phase":"confirmation"'))).toContain(`"reason":"${reason}"`);
+});
+
+async function collected(outs: string[], base = BASE) {
+  const dir = mkdtempSync(join(tmpdir(), "ithaca-merge-"));
+  const at = new Date(NOW - 30000).toISOString();
+  try {
+    const api = {
+      async json(path: string) {
+        if (path.includes("merge.yml/runs"))
+          return {
+            total_count: 1,
+            workflow_runs: [
+              {
+                id: 34,
+                run_attempt: 1,
+                event: "workflow_dispatch",
+                path: ".github/workflows/merge.yml",
+                head_branch: "main",
+                head_sha: base,
+                created_at: at,
+                status: "completed",
+                display_title: "Merge of PR 7",
+              },
+            ],
+          };
+        return { jobs: [{ id: 340, name: "merge", run_id: 34, run_attempt: 1 }] };
+      },
+      async log(id: number) {
+        expect(id).toBe(340);
+        return outs.join("\n");
+      },
+    };
+    expect(
+      await collectMergeEvents(api, REPO, dir, at, new Date(NOW + 3600000).toISOString()),
+    ).toEqual([]);
+    return await Promise.all(
+      readdirSync(dir).map((file): Promise<MergeEvent> => Bun.file(join(dir, file)).json()),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// The hourly command does not download resource logs. The candidate validation
+// step runs only for confirmation, and checks the exact head and base itself.
+async function previousCI(id: number, head: string, minutes: number, step: string) {
+  const created = new Date(NOW - minutes * 60000).toISOString();
+  const end = new Date(NOW - minutes * 60000 + 30000).toISOString();
+  const api = {
+    async json() {
+      return {
+        total_count: 1,
+        jobs: [
+          {
+            id: id * 10,
+            run_id: id,
+            run_attempt: 1,
+            name: "changeset",
+            status: "completed",
+            conclusion: "success",
+            started_at: created,
+            completed_at: end,
+            steps: [
+              {
+                number: 1,
+                name: "Plan affected fast and local checks",
+                status: "completed",
+                conclusion: "success",
+                started_at: created,
+                completed_at: end,
+              },
+              {
+                number: 2,
+                name: "Validate requested candidate before product proof",
+                status: "completed",
+                conclusion: step,
+                started_at: created,
+                completed_at: end,
+              },
+            ],
+          },
+        ],
+      };
+    },
+    async log() {
+      throw new Error("no metadata log budget");
+    },
+  };
+  return collectAttempt(
+    api,
+    REPO,
+    {
+      ...run(id),
+      name: "CI",
+      head_sha: head,
+      head_branch: "ithaca",
+      head_repository: { full_name: REPO },
+      created_at: created,
+      path: ".github/workflows/ci.yml",
+    },
+    1,
+    false,
+    new Date(NOW + 3600000).toISOString(),
+  );
+}
+
+test("a real push after a confirmed head is distinguished from current feedback without relaxing the gate", async () => {
+  const { io, outs, writes } = fixture({
+    core: true,
+    current: "feedback",
+    env: { ...confirmEnv, ...hosted },
+  });
+  expect(await runLand(io)).toBe(0);
+  expect(writes.map((args) => args[1])).toEqual(["ready", "ready", "merge"]);
+  const events = await collected(outs);
+  const old = await previousCI(15, REFRESHED, 10, "success"),
+    feedback = await previousCI(17, HEAD, 5, "skipped"),
+    fresh = await previousCI(23, HEAD, -1, "success");
+  const demand = (...snapshots: (typeof old)[]) => mergeDemand(events, 0, Infinity, snapshots)![0]!;
+  expect(demand(fresh, feedback, old)).toMatchObject({
+    confirmation: "head-changed",
+    previousConfirmation: { head: REFRESHED, run: 15, attempt: 1 },
+    outcome: "merged",
+  });
+  expect(demand(fresh, feedback).confirmation).toBe("unknown");
+  const same = await previousCI(16, HEAD, 7, "success");
+  expect(demand(old, same, feedback).confirmation).toBe("unknown");
+  same.candidate = {
+    head: HEAD,
+    base: BASE,
+    checkout: { sha: SQUASH, tree: PROOF_TREE, parents: [BASE, HEAD] },
+  };
+  expect(demand(old, same, feedback).confirmation).toBe("other");
+  same.candidate.base = OLD_BASE;
+  same.candidate.checkout.parents = [OLD_BASE, HEAD];
+  expect(demand(old, same, feedback).confirmation).toBe("unknown");
+  same.candidate.head = REFRESHED;
+  expect(demand(old, same, feedback).confirmation).toBe("unknown");
+  const duplicate = structuredClone(old);
+  duplicate.jobs[0]!.steps.push(duplicate.jobs[0]!.steps[1]!);
+  expect(demand(duplicate, feedback).confirmation).toBe("unknown");
+  for (const changed of [
+    { prs: [8] },
+    { prs: [7, 8] },
+    { headRepository: "odysseus/fork" },
+    { attribution: "unique branch" },
+    { path: ".github/workflows/contract.yml" },
+  ]) {
+    expect(demand({ ...old, run: { ...old.run, ...changed } }, feedback).confirmation).toBe(
+      "unknown",
+    );
+  }
+  expect(
+    demand({ ...old, context: { head: REFRESHED, cadence: "feedback", global: false } }, feedback)
+      .confirmation,
+  ).toBe("unknown");
+  expect(demand(old, { ...same, jobs: [] }, feedback).confirmation).toBe("unknown");
+});
+
+test.each([false, true])(
+  "expedited requests record successful and refused fresh proof after refresh=%j",
+  async (refresh) => {
+    const base = refresh ? OLD_BASE : BASE;
+    for (const headProbe of ["success", "failure"] as const) {
+      const { io, outs } = fixture({
+        fix: "test",
+        red: true,
+        headProbe,
+        ...(refresh ? { recordedBase: OLD_BASE, refresh: "clean" } : {}),
+        env: { ...EXPEDITED, ...hosted, GITHUB_SHA: base },
+      });
+      expect(await runLand(io)).toBe(headProbe === "success" ? 0 : 1);
+      expect(outs.filter((s) => s.includes('"phase":"confirmation"'))).toHaveLength(1);
+      const events = await collected(outs, base);
+      const row = mergeDemand(events, 0, Infinity)![0]!;
+      expect(row).toMatchObject({
+        head: HEAD,
+        base,
+        candidateHead: refresh ? REFRESHED : HEAD,
+        candidateBase: BASE,
+        confirmation: refresh ? "base-advanced" : "other",
+        outcome: headProbe === "success" ? "merged" : "refused",
+      });
+      expect(row.confirmationAt).toBe(events.find((e) => e.merge.phase === "confirmation")!.at);
+    }
+  },
+);
+
+test("dry runs, kept proof and failed ready writes never report a fresh confirmation", async () => {
+  for (const expedited of [false, true]) {
+    const options: Options = expedited
+      ? { fix: "test", red: true }
+      : { core: true, current: "feedback" };
+    const env = { ...(expedited ? EXPEDITED : confirmEnv), ...hosted };
+    const dry = fixture({ ...options, env: { ...env, DRY_RUN: "true" } });
+    expect(await runLand(dry.io)).toBe(0);
+    const failed = fixture({ ...options, env });
+    const write = failed.io.ghWrite;
+    failed.io.ghWrite = async (...args) => {
+      if (args[1] === "ready" && !args.includes("--undo")) throw new Error("ready refused");
+      return write(...args);
+    };
+    expect(await runLand(failed.io)).toBe(1);
+    expect(failed.errs.join(" ")).toContain("ready refused");
+    for (const result of [dry, failed])
+      expect(result.outs.some((s) => s.includes('"phase":"confirmation"'))).toBe(false);
+  }
+  const kept = fixture({ core: true, current: "passed", env: { ...confirmEnv, ...hosted } });
+  expect(await runLand(kept.io)).toBe(0);
+  expect(kept.outs.some((s) => s.includes('"phase":"confirmation"'))).toBe(false);
+});
+
+test.each([false, true])(
+  "a refreshed main base requires observed ancestry for advancement, expedited=%j",
+  async (expedited) => {
+    const { io, outs } = fixture({
+      recordedBase: OLD_BASE,
+      refresh: "clean",
+      ...(expedited ? { fix: "test", red: true } : { core: true }),
+      env: { ...(expedited ? EXPEDITED : confirmEnv), ...hosted, GITHUB_SHA: OLD_BASE },
+    });
+    const original = io.store();
+    let checks = 0;
+    io.store = () => ({
+      ...original,
+      git(args: string[]) {
+        if (
+          args[0] === "merge-base" &&
+          args[1] === "--is-ancestor" &&
+          args[2] === OLD_BASE &&
+          args[3] === BASE
+        ) {
+          checks++;
+          throw new Error("prior main tip is not an ancestor");
+        }
+        return original.git(args);
+      },
+    });
+    expect(await runLand(io)).toBe(0);
+    const events = await collected(outs, OLD_BASE);
+    // The queue's own refresh made the new head. The dispatched head's earlier
+    // confirmation cannot turn missing base history into an author's push.
+    const prior = await previousCI(15, HEAD, 10, "success");
+    for (const snapshots of [[], [prior]])
+      expect(mergeDemand(events, 0, Infinity, snapshots)![0]).toMatchObject({
+        confirmation: "unknown",
+        head: HEAD,
+        candidateHead: REFRESHED,
+        candidateBase: BASE,
+        previousConfirmation: snapshots.length ? { head: HEAD, run: 15 } : null,
+        outcome: "merged",
+      });
+    expect(checks).toBe(1);
+  },
+);
+
+test.each([false, true])(
+  "a fast-lane draft made ready for its merge records that ready request, refresh=%j",
+  async (refresh) => {
+    const options: Options = refresh ? { recordedBase: OLD_BASE, refresh: "clean" } : {};
+    const base = refresh ? OLD_BASE : BASE;
+    const env = {
+      ...hosted,
+      DRY_RUN: "false",
+      BRAIN_MERGE_TOKEN: "ghs_odysseus",
+      GITHUB_SHA: base,
+    };
+    const { io, outs, writes } = fixture({ ...options, env });
+    expect(await runLand(io)).toBe(0);
+    expect(writes.filter((args) => args[1] === "ready")).toHaveLength(1);
+    const demand = mergeDemand(await collected(outs, base), 0, Infinity)![0]!;
+    // Readiness was needed because the PR was a draft, whatever the refresh did.
+    expect(demand, "DRAFT_READY_REQUEST_RECORDED").toMatchObject({
+      confirmation: "other",
+      confirmationAt: expect.any(String),
+      candidateHead: refresh ? REFRESHED : HEAD,
+      outcome: "merged",
+    });
+    const failed = fixture({ ...options, env });
+    const write = failed.io.ghWrite;
+    failed.io.ghWrite = async (...args) => {
+      if (args[1] === "ready") throw new Error("ready refused");
+      return write(...args);
+    };
+    expect(await runLand(failed.io)).toBe(1);
+    const dry = fixture({ ...options, env: { ...env, DRY_RUN: "true" } });
+    expect(await runLand(dry.io)).toBe(0);
+    const ready = fixture({ ...options, current: "passed", env });
+    if (!refresh) expect(await runLand(ready.io)).toBe(0);
+    for (const none of [failed, dry, ready])
+      expect(none.outs.some((s) => s.includes('"phase":"confirmation"'))).toBe(false);
+  },
+);
+
+test("a second ready request in one attempt keeps the first reason and a readable log", async () => {
+  // The fixture's PR stays a draft, as when someone converts it back during the proof.
+  const { io, outs, writes } = fixture({
+    recordedBase: OLD_BASE,
+    core: true,
+    refresh: "clean",
+    env: { ...confirmEnv, ...hosted, GITHUB_SHA: OLD_BASE },
+  });
+  expect(await runLand(io)).toBe(0);
+  expect(writes.filter((args) => args[1] === "ready")).toHaveLength(2);
+  expect(outs.filter((s) => s.includes('"phase":"confirmation"'))).toHaveLength(1);
+  expect(mergeDemand(await collected(outs, OLD_BASE), 0, Infinity)![0]).toMatchObject({
+    confirmation: "base-advanced",
+    outcome: "merged",
   });
 });
