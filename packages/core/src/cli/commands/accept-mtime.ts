@@ -7,14 +7,16 @@ import { emit, parseArgs, UsageError } from "../io.js";
 const HELP = `brain accept-mtime [--revoke] [path] — acknowledge indexed mechanical edits
 
 Stops silent-edit checks for the exact indexed content of one path or all
-documents. Use --revoke to flag those edits again. Index changed files first.`;
+documents. Use --revoke to flag those edits again. Index changed files first.
+Sync shares an acknowledgement once the exact content is committed. Until then
+it exists only in the local index.`;
 
 export const acceptMtimeCommand: CoreCommand = {
-  summary: "Baseline current file mtimes so silent-edit checks stop flagging them",
+  summary: "Acknowledge indexed mechanical edits so silent-edit checks stop flagging them",
   flags: { boolean: ["revoke"], value: [] },
   helpBlock: HELP,
   async run(args, cli) {
-    const { args: pos, flags } = parseArgs(args);
+    const { args: pos, flags } = parseArgs(args, true, [], acceptMtimeCommand.flags.boolean);
     for (const key of Object.keys(flags))
       if (!["json", "human", "revoke"].includes(key))
         throw new UsageError(`Unsupported accept-mtime flag: --${key}`);
@@ -39,7 +41,7 @@ export const acceptMtimeCommand: CoreCommand = {
       }
       emit(cli.json, { accepted: changed, path: relPath ?? "(all)" }, () => {
         console.log(
-          `Accepted current mtime for ${changed} document(s)${relPath ? ` (${relPath})` : ""}.`,
+          `Acknowledged the indexed content of ${changed} document(s)${relPath ? ` (${relPath})` : ""}.`,
         );
       });
     } finally {

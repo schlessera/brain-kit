@@ -75,7 +75,7 @@ Optional fields:
 Rules that keep the corpus machine-friendly:
 
 - **Bump `updated` when you change content.** Mechanical/format-only edits may
-  skip it — then run `brain accept-mtime` to re-baseline silent-edit detection.
+  skip it — then run `brain index` and `brain accept-mtime` to acknowledge the edit.
 - **Dates stay bare `YYYY-MM-DD` scalars.** No quotes, no timestamps.
 - **Arrays stay inline** (`[a, b]`), not block lists.
 - **`status: archived` removes a doc from default search.** It is how you retire
@@ -221,7 +221,7 @@ correctness (schema, unresolved links); audit is about health.
 - **Propagation lag** — a derivative document older than the canonical source it
   derives from (configured via `taxonomy.propagation`).
 - **Silent edits** — content changed without bumping `updated`. `brain accept-mtime`
-  baselines these once you have reviewed them.
+  acknowledges their indexed content once you have reviewed them.
 - **Broken links** — a wiki-link that resolves to nothing, by the same rules
   `brain validate` uses (a `warning`).
 - **Markers** — `[TODO: …]` and `[VERIFY: …]` notes, one `info` finding per

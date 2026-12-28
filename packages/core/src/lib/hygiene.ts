@@ -512,8 +512,8 @@ export function silentEdits(db: Database, opts: { limit?: number } = {}): Silent
 }
 
 /**
- * Baseline the current file mtimes as non-suspicious, so `silentEdits` stops
- * reporting them: one indexed document's, or (no path) every document's.
+ * Acknowledge the indexed content, so `silentEdits` stops reporting it: one
+ * indexed document's, or (no path) every document's.
  * Returns how many documents changed.
  */
 export function acceptMtimes(db: Database, path?: string): number {

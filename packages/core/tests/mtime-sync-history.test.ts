@@ -399,6 +399,24 @@ test("an invalid byte does not inherit the acknowledgement of U+FFFD", async () 
   expect(existsSync(join(root, file))).toBe(true);
 });
 
+test("only accept-mtime takes --revoke, and a command that refuses it records nothing", async () => {
+  const { root } = brainWithRemote();
+  await index(root);
+  const before = git(root, "rev-parse", "HEAD");
+  for (const args of [
+    ["tags", "--apply", "--redundant", "--revoke"],
+    ["sync", "run", "--revoke"],
+    ["index", "--revoke"],
+  ]) {
+    const result = await runCliInProcess(root, [...args, "--json"]);
+    expect(result.code, args.join(" ")).toBe(1);
+    expect(result.stderr).toContain("Unknown flag: --revoke");
+  }
+  expect(state(root).operations).toEqual([]);
+  expect(git(root, "rev-parse", "HEAD")).toBe(before);
+  expect(git(root, "status", "--porcelain")).toBe("");
+});
+
 test("an ignored checkpoint file keeps acknowledgements local without failing the sync", async () => {
   const { root, remote } = brainWithRemote();
   write(root, ".gitignore", readFileSync(join(root, ".gitignore"), "utf8") + ".brain-cache/\n");

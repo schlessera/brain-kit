@@ -10,7 +10,7 @@ exports[`brain --help and every core command's --help print the snapshotted outp
 Usage: brain <command> [args] [flags]
 
 Commands:
-  accept-mtime  Baseline current file mtimes so silent-edit checks stop flagging them
+  accept-mtime  Acknowledge indexed mechanical edits so silent-edit checks stop flagging them
   add           Quick-add content to the brain
   apify         Discover, inspect and run Apify Actors under the governance policy
   archive       Archive a document (set status: archived)
@@ -66,6 +66,8 @@ Global flags:
 
 Stops silent-edit checks for the exact indexed content of one path or all
 documents. Use --revoke to flag those edits again. Index changed files first.
+Sync shares an acknowledgement once the exact content is committed. Until then
+it exists only in the local index.
 "
 ,
   },

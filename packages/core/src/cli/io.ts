@@ -27,11 +27,11 @@ export class UsageError extends Error {}
 export type Flags = Record<string, string | boolean>;
 
 /**
- * Flags that never take a value. Without this set, `--flag <arg>` would swallow
+ * Shared flags that never take a value. Without this set, `--flag <arg>` would swallow
  * the next positional (e.g. `search --include-archived agentic` loses the
  * query). Superset across all core commands.
  */
-export const BOOLEAN_FLAGS = new Set([
+const SHARED_BOOLEAN_FLAGS = new Set([
   "json",
   "human",
   "help",
@@ -83,8 +83,13 @@ export const BOOLEAN_FLAGS = new Set([
   "yes",
   "catalog",
   "regex",
-  "revoke",
 ]);
+
+/**
+ * `revoke` belongs to `accept-mtime` alone. Accepted everywhere, it would let
+ * a command that ignores it do the opposite of what was asked.
+ */
+export const BOOLEAN_FLAGS = new Set([...SHARED_BOOLEAN_FLAGS, "revoke"]);
 
 /** Flags that take a value. Used together with BOOLEAN_FLAGS to reject typos. */
 const SHARED_VALUE_FLAGS = new Set([
@@ -199,7 +204,7 @@ const SHARED_VALUE_FLAGS = new Set([
   "body-offset",
 ]);
 
-const SHARED_FLAGS = new Set<string>([...BOOLEAN_FLAGS, ...SHARED_VALUE_FLAGS]);
+const SHARED_FLAGS = new Set<string>([...SHARED_BOOLEAN_FLAGS, ...SHARED_VALUE_FLAGS]);
 
 // Only commands declaring these extra value flags accept them. Calendar flags
 // belong only to Google. A foreign value flag could swallow a verb (#4832).
@@ -223,6 +228,7 @@ export function parseArgs(
   rest: string[],
   validate = true,
   extraValues: readonly string[] = [],
+  extraBooleans: readonly string[] = [],
 ): { args: string[]; flags: Flags } {
   const args: string[] = [];
   const flags: Flags = {};
@@ -239,12 +245,18 @@ export function parseArgs(
         validate &&
         key &&
         !SHARED_FLAGS.has(key) &&
-        !(VALUE_FLAGS.has(key) && extraValues.includes(key))
+        !(VALUE_FLAGS.has(key) && extraValues.includes(key)) &&
+        !(BOOLEAN_FLAGS.has(key) && extraBooleans.includes(key))
       ) {
         throw new UsageError(`Unknown flag: --${key}`);
       }
       const next = rest[i + 1];
-      if (!BOOLEAN_FLAGS.has(key) && next !== undefined && !next.startsWith("--")) {
+      if (
+        !SHARED_BOOLEAN_FLAGS.has(key) &&
+        !extraBooleans.includes(key) &&
+        next !== undefined &&
+        !next.startsWith("--")
+      ) {
         flags[key] = next;
         i++;
       } else {
