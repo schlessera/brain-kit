@@ -37,7 +37,12 @@ import { turnToolIndex } from "./turn-tool-index.js";
 import { getToolLabel } from "./tool-views.js";
 import { registerBuiltinRenderers } from "./renderers/index.js";
 import type { ToolCall } from "../../stores/chat-store.js";
-import { RepositoryRuleScreen, RuleScreen, useHostRules } from "./chat-policy-rules.js";
+import {
+  RepositoryRuleScreen,
+  RuleScreen,
+  useHostRules,
+  usePrunedRules,
+} from "./chat-policy-rules.js";
 import {
   dayAndTime,
   groupMeta,
@@ -190,10 +195,10 @@ type ReviewOutcome = SafetyReviewProgress & {
   /** A turn's inputs of one source accepted as one decision (#6023): the group in words. */
   group?: string;
 };
-type Outcomes = Readonly<Record<string, ReviewOutcome>>;
+type Outcomes = ReadonlyMap<string, ReviewOutcome>;
 type Report = (targetScope: string, key: string, value: ReviewOutcome | null) => void;
 
-const EMPTY_OUTCOMES: Outcomes = {};
+const EMPTY_OUTCOMES: Outcomes = new Map();
 
 /** An inner view: a row's detail, the long-form restriction rules, or the chat's limits. */
 /** A repository rule's outcome key: one input's own save, never a host (#3615). */
@@ -250,12 +255,10 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     (targetScope, key, value) => {
       setOutcomes((current) => {
         const existing = current[targetScope];
-        if (value && value.stage !== "review")
-          return { ...current, [targetScope]: { ...existing, [key]: value } };
-        if (!existing || !(key in existing)) return current;
-        const nextScope = { ...existing };
-        delete nextScope[key];
-        if (Object.keys(nextScope).length === 0) {
+        const nextScope = new Map(existing);
+        if (value && value.stage !== "review") nextScope.set(key, value);
+        else if (!nextScope.delete(key)) return current;
+        if (!nextScope.size) {
           const next = { ...current };
           delete next[targetScope];
           return next;
@@ -486,7 +489,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
 
   // A save settles on the rule screen: a saved rule returns to its row, now a
   // receipt; a rule not confirmed says so on its row until Check reads it.
-  const ruleOutcomes = Object.entries(outcomeMap)
+  const ruleOutcomes = [...outcomeMap]
     .filter(
       ([key, o]) =>
         (key.startsWith("rule:") || key.startsWith(REPOSITORY_RULE)) && o.stage !== "pending",
@@ -570,7 +573,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       pending.focused = true;
     }
     // No read follows an accept whose result is unknown or refused.
-    const settled = outcomeMap[pending.outcome];
+    const settled = outcomeMap.get(pending.outcome);
     if (
       pending.reading ||
       (settled && settled.stage !== "pending" && settled.stage !== "committed")
@@ -677,7 +680,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
 
   // A row whose accept has an unknown result says so, even once its inputs moved on.
   const unsettled = (g: PolicyGroup) =>
-    Object.values(outcomeMap).some(
+    [...outcomeMap.values()].some(
       (o) =>
         (o.stage === "unknown" || o.stage === "partial") &&
         g.inputs.some((i) => o.ids.includes(i.entry.occurrence.id)),
@@ -864,7 +867,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
           0,
           counts.review + counts.blocked - view.ids.length - viewGroup.counts.blocked,
         )}
-        outcome={outcomeMap[`rule:${viewGroup.host}`] ?? null}
+        outcome={outcomeMap.get(`rule:${viewGroup.host}`) ?? null}
         stays={!!facts.structural || facts.state === "unknown"}
         report={reportRule}
         onBack={() => setView({ kind: "detail", key: viewGroup.key })}
@@ -877,7 +880,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         occurrenceId={view.ids[0]}
         repository={repositoryName(viewRead)}
         others={Math.max(0, counts.review + counts.blocked - 1)}
-        outcome={outcomeMap[`${REPOSITORY_RULE}${view.ids[0]}`] ?? null}
+        outcome={outcomeMap.get(`${REPOSITORY_RULE}${view.ids[0]}`) ?? null}
         stays={!!facts.structural || facts.state === "unknown"}
         report={reportRule}
         backLabel={sourceOf(viewGroup.inputs[0]!.entry)}
@@ -1179,6 +1182,17 @@ function HostDetail(p: {
   const session = state.identity && "sessionId" in state.identity ? state.identity : null;
   const readable = state.status === "ready" && !!session,
     owner = state.capabilities?.review === true && auth === "active";
+  const prunedRules = usePrunedRules(
+    owner &&
+      readable &&
+      (state.capabilities?.originRules || state.capabilities?.repositoryFutureRules)
+      ? session
+      : null,
+    state.revision,
+    visible.flatMap(({ entry: { occurrence } }) =>
+      occurrence.detailPruned ? [occurrence.id] : [],
+    ),
+  );
   const recordingFailed = state.projection?.reasons.includes("recording_failed");
   const recording = Boolean(state.projection?.pendingCount);
   const offer = state.capabilities?.hostReview;
@@ -1186,10 +1200,10 @@ function HostDetail(p: {
   // The review in flight or unsettled for these inputs: the group's, or one
   // input's. A committed one is done, so it never hides another in flight.
   const named = (id: string) =>
-    [p.outcomes[group.key], p.outcomes[id]].find((o) => o && o.ids.includes(id));
+    [p.outcomes.get(group.key), p.outcomes.get(id)].find((o) => o && o.ids.includes(id));
   const current = [
-    p.outcomes[group.key],
-    ...inputs.map((i) => p.outcomes[i.entry.occurrence.id]),
+    p.outcomes.get(group.key),
+    ...inputs.map((i) => p.outcomes.get(i.entry.occurrence.id)),
   ].find((o) => o && o.stage !== "committed");
   const busy = current?.stage === "pending";
   const unsettled =
@@ -1262,7 +1276,7 @@ function HostDetail(p: {
   });
   const refresh = () => {
     if (current) {
-      const key = p.outcomes[group.key] === current ? group.key : current.ids[0]!;
+      const key = p.outcomes.get(group.key) === current ? group.key : current.ids[0]!;
       p.reportForScope(p.scope, key, null);
     }
     state.refresh();
@@ -1453,7 +1467,7 @@ function HostDetail(p: {
       id: r.id,
       state: shown,
       time: dayAndTime(r.observedAt),
-      meta: [where, tool, words].filter(Boolean).join(" · ") || undefined,
+      meta: [where, tool, words, prunedRules.get(r.id)].filter(Boolean).join(" · ") || undefined,
       step,
       onShow: p.canShow(r.turnId) ? () => p.onShow(entry) : undefined,
       accept:

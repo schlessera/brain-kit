@@ -1,5 +1,6 @@
 import type {
   SafetyFuturePrepared,
+  SafetySessionKey,
   SafetyHostFuturePrepared,
   SafetyHostFutureResult,
   SafetyHostFutureScopeResult,
@@ -13,6 +14,7 @@ import {
   type PolicyRuleSwitch,
   type PolicyScopeOption,
 } from "@schlessera/brain-ui-kit";
+import type { BrainApi } from "../../lib/api-client.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { createSafetyReviewer, type SafetyReviewProgress } from "../../lib/safety-reviewer.js";
 
@@ -179,6 +181,70 @@ export function useHostRules(open: boolean, announce: (text: string) => void) {
     [sessionKey, set],
   );
   return { enabled, sessionKey, rules: enabled ? byHost : NO_RULES, check: read, undo, mark };
+}
+
+function inputRuleStatus(
+  result: NonNullable<Awaited<ReturnType<BrainApi["safetyFutureStatus"]>>>,
+): string {
+  if (result.stage === "refused") return "Future rule refused";
+  if (result.stage === "prepared" && result.rule.publication === "not_published")
+    return "Future rule prepared but not published";
+  if (result.rule.publication !== "proved" || result.stage === "unknown")
+    return "Future rule publication unknown";
+  return `Future rule ${result.rule.currentRule}${result.stage === "partial" ? " · acceptance incomplete" : ""}`;
+}
+
+/** Pruning can erase a host. Only the individual review, addressed by the
+ * drawn input's own ID, can still say what happened to that rule. */
+export function usePrunedRules(session: SafetySessionKey | null, revision: string, ids: string[]) {
+  const root = useBrainUiRoot();
+  const key = ids.join(" ");
+  const [statuses, setStatuses] = useState<ReadonlyMap<string, string>>(new Map());
+  const source = JSON.stringify([session, revision, key]);
+  const [previous, setPrevious] = useState(source);
+  if (source !== previous) {
+    setPrevious(source);
+    setStatuses(new Map());
+  }
+  useEffect(() => {
+    if (!session || !key) return;
+    let controller: AbortController | undefined;
+    const read = () => {
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
+      for (const occurrenceId of key.split(" ")) {
+        const publish = (text: string | null) => {
+          if (signal.aborted) return;
+          setStatuses((current) => {
+            const next = new Map(current);
+            if (text) next.set(occurrenceId, text);
+            else next.delete(occurrenceId);
+            return next;
+          });
+        };
+        void root.api
+          .safetyFutureStatus({ version: 1, session, occurrenceId }, signal)
+          .then((result) => {
+            if (
+              result &&
+              (result.occurrenceId !== occurrenceId ||
+                JSON.stringify(result.session) !== JSON.stringify(session))
+            )
+              throw new Error("Different input rule status");
+            publish(result ? inputRuleStatus(result) : null);
+          })
+          .catch(() => publish("Future rule status unavailable"));
+      }
+    };
+    read();
+    window.addEventListener("focus", read);
+    return () => {
+      controller?.abort();
+      window.removeEventListener("focus", read);
+    };
+  }, [root, session, revision, key]);
+  return statuses;
 }
 
 /** What the host scope covers, in words: both transports, plain http included. */

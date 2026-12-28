@@ -162,6 +162,7 @@ let holdCommit: Promise<void> | undefined;
 let newChats = 0;
 /** One host's retained "Save rule", as `/future/host/status` reads it (#5987). */
 let hostRuleStatus: unknown = null as unknown;
+let inputRuleStatus: unknown = null;
 /** What a "Save rule" commit answers: its stage, or a lost response. */
 let hostRuleCommit: "verdict_committed" | "rule_saved" | "unknown" | "lost" = "verdict_committed";
 /** What the trust-settings removal answers. */
@@ -182,6 +183,7 @@ beforeEach(() => {
   holdCommit = undefined;
   newChats = 0;
   hostRuleStatus = null;
+  inputRuleStatus = null;
   hostRuleCommit = "verdict_committed";
   removal = "committed";
   domainReply = { domain: "ithaca.example", reason: null };
@@ -382,7 +384,7 @@ beforeEach(() => {
       if (path.endsWith("/commit") && commitLost) throw new TypeError("Network connection lost");
       if (path.endsWith("/safety/reviews/host/req_harbor/commit"))
         return hostReceipt("verdict_committed");
-      if (path.endsWith("/safety/reviews/future/status")) return Response.json(null);
+      if (path.endsWith("/safety/reviews/future/status")) return Response.json(inputRuleStatus);
       if (path.endsWith("/safety/reviews/prepare"))
         return Response.json({
           version: 1,
@@ -3799,4 +3801,98 @@ test("a step first revealed mid-refresh uses the same accepted evidence as its p
   expect(view.container.querySelector("[data-occurrence]")?.textContent).toContain(
     "accepted by you",
   );
+});
+
+test("a pruned input reads only its own rule status and verifies the returned identity", async () => {
+  const options = {
+    originRules: true,
+    hostFutureRules: true,
+    records: { expired: occurrence("expired", { detailPruned: true }), other: occurrence("other") },
+  };
+  evidence(options);
+  const prepared = {
+    version: 1,
+    requestId: "req_rule",
+    session,
+    occurrenceId: "expired",
+    stage: "prepared",
+    rule: ruleReceipt("prepared", "not_published", "unknown"),
+    verdict: null,
+    currentProjection: projection(),
+  };
+  inputRuleStatus = prepared;
+  const p = mount();
+  p.open();
+  p.openRow("Web fetch");
+  await flush();
+  expect(requests, "READ_BY_OCCURRENCE_ONLY").toEqual([
+    {
+      path: "/api/sessions/ithaca/safety/reviews/future/status",
+      body: { version: 1, session, occurrenceId: "expired" },
+    },
+  ]);
+  const statuses = () =>
+    p.qa("[data-occurrence]").filter((o) => o.textContent?.includes("Future rule"));
+  expect(statuses()).toHaveLength(1);
+  expect(statuses()[0]?.textContent).toContain("Future rule prepared");
+  inputRuleStatus = {
+    ...prepared,
+    stage: "verdict_committed",
+    rule: ruleReceipt("committed", "proved", "removed"),
+  };
+  act(() => {
+    window.dispatchEvent(new Event("focus"));
+  });
+  await flush();
+  expect(statuses()[0]?.textContent).toContain("Future rule removed");
+  inputRuleStatus = { ...prepared, session: { ...session, historyGeneration: "2" } };
+  evidence({ ...options, revision: "9" });
+  await flush();
+  expect(statuses()[0]?.textContent).toContain("Future rule status unavailable");
+  evidence({ ...options, review: false });
+  expect(statuses()).toHaveLength(0);
+});
+
+for (const replacement of [{ historyOwnerId: "penelope" }, { historyGeneration: "2" }]) {
+  test(
+    "retained rows drop at the first page with a different " + Object.keys(replacement)[0],
+    async () => {
+      evidence({ records: { occ_fetch: stepInput() } });
+      const view = render(<MarkScene step />);
+      const mark = () => view.container.querySelector("[data-safety-indicator]");
+      fireEvent.click(view.container.querySelector('button[aria-label^="Chat policy:"]')!);
+      await flush();
+      const rows = () =>
+        [...view.container.querySelectorAll("[data-policy-row-label]")].map((e) => e.textContent);
+      expect(rows()).toEqual(["Web fetch"]);
+      act(() => root.stores.safety.getState().begin("return"));
+      expect(mark()).not.toBeNull();
+      const identity = { ...session, ...replacement };
+      act(() =>
+        root.stores.safety.setState({
+          identity,
+          status: "partial",
+          projection: projection({ session: identity }),
+          records: { new_input: fromHost("new_input", "ithaca.example") },
+        }),
+      );
+      expect(rows(), "ONLY_REPLACEMENT_ROWS").toEqual(["ithaca.example"]);
+      expect(mark()).toBeNull();
+      act(() => root.stores.safety.getState().disconnected());
+      expect(rows()).toEqual(["ithaca.example"]);
+      expect(mark()).toBeNull();
+    },
+  );
+}
+
+test("an occurrence ID matching a prototype name has no inherited review", async () => {
+  evidence({ records: { toString: occurrence("toString") } });
+  const p = mount();
+  p.open();
+  p.openRow("Web fetch");
+  expect(p.enabled(p.action("Accept"))).toBe(true);
+  expect(p.q('[data-occurrence] button[aria-label^="Show"]')).not.toBeNull();
+  p.press(p.action("Accept"));
+  await flush();
+  expect(requests[0]?.body).toMatchObject({ occurrenceId: "toString" });
 });

@@ -287,7 +287,13 @@ export function usePolicyRead() {
     (state.status !== "unavailable" || state.reason === "disconnected");
   const shared = useContext(RetainedRead);
   const [held, setHeld] = useState<PolicyRead | null>(null);
-  const base = allowed && held?.scope === scope ? held : null;
+  // begin() clears the projection while reconnecting. The first replacement
+  // page, even a partial one, must belong to the same history to retain rows.
+  const sameHistory =
+    !state.projection ||
+    !held?.projection ||
+    JSON.stringify(state.projection.session) === JSON.stringify(held.projection.session);
+  const base = allowed && sameHistory && held?.scope === scope ? held : null;
   const ready = state.status === "ready";
   const source = allowed ? state.records : NO_RECORDS;
   const projection = allowed ? (state.projection ?? base?.projection ?? null) : null;
@@ -381,7 +387,7 @@ export function useChatPolicyFacts() {
     state,
     allowed,
     auth,
-    scope,
+    scope: `${scope}\0${JSON.stringify(projection?.session)}`,
     openEpochs,
     complete: read.complete,
   };
