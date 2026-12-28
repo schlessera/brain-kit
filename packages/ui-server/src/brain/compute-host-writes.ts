@@ -86,6 +86,10 @@ export function readComputeActivity(
   )
     throw new Error("Inconsistent compute span identity");
 
+  // A sweep closes the writer without pricing the job. A later known
+  // amount belongs only to the recovery event, never to the interruption.
+  if (span?.outcome === "interrupted" && span.usage.costUsd != null)
+    throw new Error("Unexpected price on interrupted compute span");
   const price = end.usage?.costUsd ?? null;
   if (span && span.outcome !== null && span.outcome !== "interrupted") {
     const matches = ["cleanup", "stuck", "cost_coverage", "retained_until"].every((key) => {
@@ -117,13 +121,19 @@ export function readComputeActivity(
     const interrupted = rollup.outcome === "interrupted";
     const failure =
       end.outcome === "error" || end.outcome === "timeout" ? (end.reason ?? null) : null;
+    // The hard retention ceiling fills only a null failure_reason on
+    // uncovered runs (markDigestCoverageGap in activity/sql.ts).
+    const digestGap =
+      rollup.detailPruned &&
+      (rollup.outcome === "success" || rollup.outcome === "cancelled") &&
+      rollup.failureReason === "digest coverage gap";
     if (
       !belongs(rollup) ||
       rollup.endedAt === null ||
       rollup.detailPruned !== (span === null) ||
       (span && (span.outcome !== rollup.outcome || span.endedAt !== rollup.endedAt)) ||
       (!interrupted && rollup.outcome !== end.outcome) ||
-      rollup.failureReason !== (interrupted ? "interrupted" : failure) ||
+      (!digestGap && rollup.failureReason !== (interrupted ? "interrupted" : failure)) ||
       rollup.costUsd !== (interrupted ? null : price)
     )
       throw new Error("Inconsistent compute rollup");

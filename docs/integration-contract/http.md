@@ -1476,7 +1476,11 @@ a `compute_settlement` event with
 `{ outcome: "error", state: "abandoned", cleanup, actualUsd: null }`
 in the same transaction as the host's settlement record. The host verifies
 that exactly one complete, matching event is stored. After detail pruning
-the interrupted rollup stands alone. The host never recreates pruned detail.
+the interrupted rollup stands alone. The interruption itself stays unpriced,
+even when the later event reports a known price for another kind of job.
+The host never recreates pruned detail. The hard retention ceiling can mark
+a pruned success or cancellation with `digest coverage gap`. That marker
+preserves the job outcome and allows the pending host write to finish.
 
 The usual authentication, origin and body guards apply (401, 403, 413, 415).
 The route answers `{ error }` with 400 `INVALID_COMPUTE_ABANDON` for invalid

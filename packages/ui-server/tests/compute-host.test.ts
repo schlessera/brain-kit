@@ -1581,6 +1581,10 @@ describe("ledger settlement", () => {
     ],
     ["span cost", "UPDATE activity_spans SET cost_usd = 0 WHERE span_id = NEW.run_id"],
     [
+      "false digest gap",
+      "UPDATE activity_run_rollups SET failure_reason = 'digest coverage gap' WHERE run_id = NEW.run_id",
+    ],
+    [
       "rollup reason",
       "UPDATE activity_run_rollups SET failure_reason = 'release_failed' WHERE run_id = NEW.run_id",
     ],
@@ -2264,6 +2268,74 @@ describe("compute recovery after an Activity sweep", () => {
         "PRESERVE_EXISTING_SETTLEMENT",
       ).toEqual(prior);
       expect(second.host.status().openJobs).toBe(valid ? 0 : 1);
+    });
+
+  for (const price of [0, 0.1])
+    test(`an interrupted span cannot gain a price during recovery (${price})`, async () => {
+      const { f, id, runId, span, rollup, settlements } = await sweptJob();
+      const second = restart(f);
+      f.db.exec(`CREATE TRIGGER damage_swept_cost AFTER INSERT ON activity_events
+        WHEN NEW.event_type = 'compute_settlement' BEGIN
+          UPDATE activity_spans SET cost_usd = ${price} WHERE span_id = NEW.span_id;
+        END`);
+      expect(
+        await second.host.abandon(id, async () => true),
+        "SWEPT_SPAN_MUST_REMAIN_UNPRICED",
+      ).toMatchObject({ settled: false });
+      const requests = f.fake.requests.length;
+      await second.host.drive();
+      expect(second.host.status().openJobs).toBe(1);
+      expect(settlements()).toEqual([]);
+      expect(f.store.getSpan(runId)).toEqual(span);
+      expect(f.store.runRollup!(runId)).toEqual(rollup);
+      f.db.exec("DROP TRIGGER damage_swept_cost");
+      await second.host.drive();
+      expect(second.host.status().openJobs).toBe(0);
+      expect(settlements()?.map((e) => e.payload)).toEqual([abandonment]);
+      expect(f.store.getSpan(runId)).toEqual(span);
+      expect(f.fake.requests.length).toBe(requests);
+    });
+
+  for (const outcome of ["success", "cancelled"] as const)
+    test(`recovery accepts the hard retention ceiling's digest marker after ${outcome}`, async () => {
+      const f = fixture({
+        config: summary({ "boat-small": { hourlyCeilingUsd: 0.6, retainOnRelease: true } }),
+        host: { driver: { initialDelayMs: 60_000 } },
+      });
+      await f.begin("t-1");
+      const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run({ argv: ["sleep", "30"] }))).job;
+      const runId = `compute:${id}`;
+      f.db.exec(`CREATE TRIGGER refuse_stamp BEFORE UPDATE OF settled_at ON compute_hosted_jobs
+        BEGIN SELECT RAISE(IGNORE); END`);
+      if (outcome === "cancelled") await f.host.cancelTurn("t-1", "The ship is leaving");
+      else f.tick(60_000);
+      await f.host.drive();
+      const rollup = f.store.runRollup!(runId)!;
+      expect(rollup).toMatchObject({ outcome, failureReason: null, detailPruned: false });
+      expect(f.host.status().openJobs).toBe(1);
+      await f.host.close();
+      const requests = f.fake.requests.length;
+      const day = 86_400_000;
+      const pruned = f.store.prune({
+        digestFloorAt: 0,
+        detailRetentionMs: 7 * day,
+        hardCeilingMs: 90 * day,
+        now: rollup.endedAt! + 91 * day,
+      });
+      expect(pruned.runsPruned).toBe(1);
+      const saved = f.store.runRollup!(runId);
+      expect(saved).toEqual({
+        ...rollup,
+        detailPruned: true,
+        failureReason: "digest coverage gap",
+      });
+      f.db.exec("DROP TRIGGER refuse_stamp");
+      const second = restart(f);
+      await second.host.recover();
+      expect(second.host.status().openJobs, "RECOVER_DIGEST_GAP_ROLLUP").toBe(0);
+      expect(second.store.snapshotRun(runId)).toBeNull();
+      expect(second.store.runRollup!(runId)).toEqual(saved);
+      expect(f.fake.requests.length).toBe(requests);
     });
 
   test("a pruned interrupted run settles from its retained rollup without recreating detail", async () => {
