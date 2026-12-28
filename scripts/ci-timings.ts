@@ -1,4 +1,11 @@
 /** CI timing collection, explicit local-event publication and the durable archive. Logs are data; no candidate code is executed. */
+import {
+  collectObservations,
+  validCapture,
+  validEscape,
+  type CollisionCapture,
+  type EscapeObservation,
+} from "./ci-observations";
 import { publishEvents } from "./ci-event-publish";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -910,7 +917,11 @@ async function readOperationalData(dir: string): Promise<{
   reservations: ReservationArchive[];
   redMain: RedMainArchive[];
   coordinator: CoordinatorObservation[];
+  captures?: CollisionCapture[];
+  escapes?: EscapeObservation[];
 }> {
+  const captures: CollisionCapture[] = [],
+    escapes: EscapeObservation[] = [];
   const pulls: PullObservation[] = [],
     events: WorkEvent[] = [];
   const acquisitions: LifecycleAcquisition[] = [],
@@ -927,6 +938,18 @@ async function readOperationalData(dir: string): Promise<{
       reservations.push(...children.reservations);
       redMain.push(...children.redMain);
       coordinator.push(...children.coordinator);
+      captures.push(...(children.captures ?? []));
+      escapes.push(...(children.escapes ?? []));
+    } else if (/^collision-[\w-]+\.json$/.test(entry.name)) {
+      const row = await Bun.file(path).json();
+      if (row.version !== 1 || !validCapture(row))
+        throw new Error("Invalid collision capture or version");
+      captures.push(row);
+    } else if (/^escape-\d+-\d+\.json$/.test(entry.name)) {
+      const row = await Bun.file(path).json();
+      if (row.version !== 1 || !validEscape(row))
+        throw new Error("Invalid escape observation or version");
+      escapes.push(row);
     } else if (/^pull-\d+\.json$/.test(entry.name)) pulls.push(await Bun.file(path).json());
     else if (/^event-[\w-]+\.json$/.test(entry.name))
       events.push(validateWorkEvent(await Bun.file(path).json()));
@@ -935,7 +958,16 @@ async function readOperationalData(dir: string): Promise<{
     else if (entry.name === RED_MAIN_ARCHIVE) redMain.push(await Bun.file(path).json());
     else if (COORDINATOR_FILE.test(entry.name)) coordinator.push(await Bun.file(path).json());
   }
-  return { pulls: newestPulls(pulls), events, acquisitions, reservations, redMain, coordinator };
+  return {
+    pulls: newestPulls(pulls),
+    events,
+    acquisitions,
+    reservations,
+    redMain,
+    coordinator,
+    captures,
+    escapes,
+  };
 }
 function newestPulls(pulls: PullObservation[]): PullObservation[] {
   const unique = new Map<string, PullObservation>();
@@ -984,6 +1016,8 @@ export async function archiveInputs(
       reservations: rows.reservations as ReservationArchive[],
       redMain: rows["red-main"] as RedMainArchive[],
       coordinator: rows.coordinator as CoordinatorObservation[],
+      captures: rows.collision as CollisionCapture[],
+      escapes: rows.escape as EscapeObservation[],
     },
   };
 }
@@ -1097,6 +1131,8 @@ async function writeReport(
         ...operational.reservations,
         ...operational.redMain,
         ...operational.coordinator,
+        ...(operational.captures ?? []),
+        ...(operational.escapes ?? []),
       ].map((s) => s.repository),
     ).size > 1
   )
@@ -1300,9 +1336,14 @@ if (import.meta.main) {
       mode = args.shift();
     const options = new Map<string, string>();
     let resources = false,
+      observations = false,
       redMain = false;
     while (args.length) {
       const flag = args.shift()!;
+      if (flag === "--observations") {
+        observations = true;
+        continue;
+      }
       if (flag === "--resources") {
         resources = true;
         continue;
@@ -1497,6 +1538,7 @@ if (import.meta.main) {
         requestedRun: options.get("--run") ?? null,
         expected: [] as { run: number; attempts: number }[],
         resourcesRequested: resources,
+        observationProblems: [] as string[],
         errors,
         requestBudget: api.budget,
         seed: null as Awaited<ReturnType<typeof seedTimings>> | null,
@@ -1504,6 +1546,13 @@ if (import.meta.main) {
       await Bun.write(join(dir, "collection.json"), JSON.stringify(collection, null, 2) + "\n");
       const collectionArchive = join(dir, "collections", collection.id, "collection.json");
       await Bun.write(collectionArchive, JSON.stringify(collection, null, 2) + "\n");
+      if (observations)
+        collection.observationProblems = await collectObservations(
+          api,
+          repository,
+          dir,
+          collection.id,
+        );
       if (options.has("--seed")) {
         if (!since) throw new Error("Seeding requires --since");
         collection.seed = await seedTimings(
@@ -1709,7 +1758,7 @@ if (import.meta.main) {
       }
     } else
       throw new Error(
-        "usage: bun scripts/ci-timings.ts collect|enrich|report|record|publish|archive [--since ISO --until ISO] [--run ID] [--resources] [--seed DEFAULT_BRANCH] [--request-budget N --reserve N] [--red-main] [--event JSON] [--scenario JSON] [--history REF] [--from-archive REMOTE] [--dir DIR] [--branch DEFAULT_BRANCH] [--repo owner/repo] [--out DIR]",
+        "usage: bun scripts/ci-timings.ts collect|enrich|report|record|publish|archive [--since ISO --until ISO] [--run ID] [--resources] [--seed DEFAULT_BRANCH] [--request-budget N --reserve N] [--red-main] [--observations] [--event JSON] [--scenario JSON] [--history REF] [--from-archive REMOTE] [--dir DIR] [--branch DEFAULT_BRANCH] [--repo owner/repo] [--out DIR]",
       );
   } catch (error) {
     console.error(error);

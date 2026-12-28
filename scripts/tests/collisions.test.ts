@@ -274,3 +274,35 @@ test("arguments", () => {
   ])
     expect(() => parseArgs(bad)).toThrow("Usage");
 });
+
+test("hourly collision evidence keeps graph and head identities, including repeated pairs", async () => {
+  const { captureCollisions } = await import("../ci-observations");
+  const { root, prs } = fixture();
+  const calls: string[] = [];
+  const api = {
+    async json(path: string) {
+      calls.push(path);
+      return [prs.rowers, prs.suitors, prs.sails].map((p) => ({
+        number: p.number,
+        base: { sha: p.base },
+        head: { sha: p.head },
+      }));
+    },
+    async log() {
+      throw new Error("no logs");
+    },
+  };
+  const c = await captureCollisions(
+    api,
+    "odysseus/chronicle",
+    root,
+    "hour-one",
+    "2026-07-12T10:00:00Z",
+  );
+  expect(calls).toEqual(["pulls?state=open&per_page=21"]);
+  expect(c).toMatchObject({ graph: prs.rowers.base, problem: null, id: "hour-one" });
+  expect(c.heads[0]).toEqual({ number: 101, head: prs.rowers.head, base: prs.rowers.base });
+  expect(c.pairs).toContainEqual({ left: 101, right: 102, kind: "textual" });
+  expect(c.pairs).toContainEqual({ left: 101, right: 104, kind: "closure" });
+  expect(JSON.stringify(c)).not.toContain("oars.ts");
+});

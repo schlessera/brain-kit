@@ -4,6 +4,12 @@
  * selection or merging. Downloaded artifacts are parsed as data; nothing in
  * them is executed, and only exact normalized filenames are extracted.
  */
+import {
+  validCapture,
+  validEscape,
+  type CollisionCapture,
+  type EscapeObservation,
+} from "./ci-observations";
 import { createHash } from "node:crypto";
 import { lstat, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -20,6 +26,8 @@ export const ARCHIVE_KINDS = [
   "run",
   "pull",
   "coordinator",
+  "collision",
+  "escape",
   "event",
   "collection",
   "enrichment",
@@ -33,6 +41,8 @@ export const ARCHIVE_VERSIONS: Record<ArchiveKind, readonly number[]> = {
   run: [1, 2],
   pull: [1],
   coordinator: [1],
+  collision: [1],
+  escape: [1],
   event: [1],
   collection: [1],
   enrichment: [1],
@@ -71,6 +81,8 @@ const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(va
 
 /** The normalized kind a file name carries, or null for summaries and other non-records. */
 export function kindOfFile(name: string): ArchiveKind | null {
+  if (/^collision-[\w-]+\.json$/.test(name)) return "collision";
+  if (/^escape-\d+-\d+\.json$/.test(name)) return "escape";
   if (/^run-\d+-attempt-\d+\.json$/.test(name)) return "run";
   if (/^pull-\d+\.json$/.test(name)) return "pull";
   if (/^coordinator-\d+-attempt-\d+\.json$/.test(name)) return "coordinator";
@@ -95,6 +107,8 @@ const SPECS: Record<
   run: { at: (r) => r.run?.createdAt, key: (r) => `${r.run.id}/${r.run.attempt}` },
   pull: { at: (r) => r.createdAt, key: (r) => String(r.number) },
   coordinator: { at: (r) => r.createdAt, key: (r) => `${r.run}/${r.attempt}` },
+  collision: { at: (r) => r.at, key: (r) => r.id },
+  escape: { at: (r) => r.at, key: (r) => `${r.run}/${r.attempt}` },
   event: { at: (r) => r.at, key: (r) => r.id },
   collection: { at: (r) => r.collectedAt, key: (r) => r.id, list: "expected" },
   enrichment: { at: (r) => r.collectedAt, key: (r) => digest(r) },
@@ -125,6 +139,10 @@ export function screenRecord(kind: ArchiveKind, value: unknown, repository: stri
   try {
     if (!stamp(SPECS[kind].at(r))) return "invalid timestamp";
     if (kind === "run") deduplicate([r as TimingSnapshot]);
+    else if (kind === "collision" && !validCapture(r as CollisionCapture))
+      return "invalid collision capture";
+    else if (kind === "escape" && !validEscape(r as EscapeObservation))
+      return "invalid escape observation";
     else if (kind === "event") validateWorkEvent(r);
     else if (
       kind === "pull" &&
@@ -273,6 +291,8 @@ export function parseMonthFile(
   for (const row of rows) {
     if (!ARCHIVE_VERSIONS[kind].includes(row?.version))
       throw new Error(`Unknown ${kind} version ${JSON.stringify(row?.version)} in ${path}`);
+    if ((kind === "escape" || kind === "collision") && screenRecord(kind, row, repository))
+      throw new Error(`Invalid ${kind} in ${path}`);
     if (row.repository !== repository)
       throw new Error(`Archive ${path} belongs to another repository`);
     if (match[4] && dayOf(kind, row) !== `${match[1]}-${match[4]}`)
@@ -603,7 +623,7 @@ export async function retainedArtifacts(
 }
 
 const ARTIFACT_ENTRY =
-  /^(?:run-\d+-attempt-\d+|pull-\d+|coordinator-\d+-attempt-\d+|event-[\w-]+|collection|enrichment|reservations|red-main)\.json$|^collections\/[\w-]{1,100}\/collection\.json$/;
+  /^(?:run-\d+-attempt-\d+|pull-\d+|coordinator-\d+-attempt-\d+|event-[\w-]+|collision-[\w-]+|escape-\d+-\d+|collection|enrichment|reservations|red-main)\.json$|^collections\/[\w-]{1,100}\/collection\.json$/;
 
 /** Downloads one artifact and screens its normalized records. Only exact record paths are extracted. */
 export async function artifactBatch(

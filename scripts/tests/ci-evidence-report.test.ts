@@ -432,6 +432,7 @@ test("the weekly report's numbers match a manual recomputation of the same windo
   });
   expect(r.coverage.unknowns.map((u) => u.field)).toEqual([
     "escapeClasses",
+    "collisions",
     "reservationDemand",
     "reservation",
   ]);
@@ -694,4 +695,52 @@ test("only the subscriber delivery job can write issue comments", () => {
     "ci-evidence-report.yml: only delivery may write issue comments after report generation",
   );
   expect(reportWorkflowProblems(workflow.replace("needs: report", "needs: other"))).not.toEqual([]);
+});
+
+test("escape evidence is an explicit audit of the exact attempt, never a mechanism inference", async () => {
+  const { auditRows, collectObservations } = await import("../ci-observations");
+  const data = inputs(world());
+  const opts = { cadence: "weekly" as const, until: UNTIL, now: NOW };
+  const missing = evidenceReport(data, opts).escapeClasses!;
+  expect(missing).toHaveLength(1);
+  expect(missing[0]).toMatchObject({ escape: "unknown", unknown: "no matching audit" });
+  const main = missing[0]!.run;
+  const link = `[${main}](https://github.com/${repository}/actions/runs/${main})`;
+  const proof = `[345](https://github.com/${repository}/actions/runs/345)`;
+  const rows = auditRows(
+    repository,
+    42,
+    UNTIL,
+    `| #42 | ${link} | ${proof} | no | yes | here | **inherited-red** — harness-change |
+#43 receipt ${proof} | ${link} | no | full | here | unsupported`,
+  );
+  expect(rows).toMatchObject([
+    { run: main, attempt: 1, escape: "inherited-red" },
+    { run: 345, escape: "unknown", unknown: "unsupported class" },
+  ]);
+  data.operational.escapes = rows;
+  expect(evidenceReport(data, opts).escapeClasses).toEqual([rows[0]!]);
+  rows[0]!.attempt++;
+  expect(evidenceReport(data, opts).escapeClasses).toEqual(missing);
+  const dir = mkdtempSync(join(tmpdir(), "evidence-"));
+  dirs.push(dir);
+  const calls: string[] = [];
+  const api = {
+    async json(path: string) {
+      calls.push(path);
+      throw new Error("not archived");
+    },
+    async log() {
+      throw new Error("no logs");
+    },
+  };
+  const problems = await collectObservations(api, "schlessera/brain-kit", dir, "hour");
+  expect(calls).toHaveLength(3);
+  expect(problems).toHaveLength(2);
+  const capture = await Bun.file(join(dir, "collision-hour.json")).json();
+  expect(capture.problem).toBe("inventory");
+  data.operational.captures = [{ ...capture, at: "2026-07-12T03:00:00Z" }];
+  expect(evidenceReport(data, opts).coverage.failedAcquisitions).toContainEqual(
+    expect.objectContaining({ reason: "inventory" }),
+  );
 });

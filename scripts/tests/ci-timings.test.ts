@@ -266,6 +266,7 @@ test("collection workflow reads trusted code with a read-only token and no candi
     workflow.replace("--red-main", "--resources --red-main"),
     // Red-main evidence (#2953) is part of every scheduled collection.
     workflow.replace(" --red-main", ""),
+    workflow.replace(" --observations", ""),
   ]) {
     expect(timingWorkflowProblems(unsafe)).toContain(
       "ci-timings.yml: timing collection requires seeded acquisition, a hard budget/reserve and no scheduled resource logs",

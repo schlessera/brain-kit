@@ -1492,7 +1492,7 @@ export function timingWorkflowProblems(text: string): string[] {
   const collection = steps.find((s) => s.run?.includes("bun scripts/ci-timings.ts collect"));
   if (
     !collection?.run?.includes(
-      'bun scripts/ci-timings.ts collect --repo "$TIMING_REPO" --since "$since" --seed "$TIMING_DEFAULT_BRANCH" --request-budget 200 --reserve 500 --red-main',
+      'bun scripts/ci-timings.ts collect --repo "$TIMING_REPO" --since "$since" --seed "$TIMING_DEFAULT_BRANCH" --request-budget 200 --reserve 500 --red-main --observations',
     ) ||
     /--resources\b/.test(collection.run) ||
     collection.env?.TIMING_DEFAULT_BRANCH !== "${{ github.event.repository.default_branch }}"

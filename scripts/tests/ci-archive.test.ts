@@ -789,3 +789,48 @@ test("mixed layout joins are order independent and conflicting identities refuse
     parseMonthFile("2026-07/run/12.json", JSON.stringify([{ ...older, version: 9 }]), repository),
   ).toThrow("Unknown run version 9");
 });
+
+test("overlapping evidence archives keep each capture but count an audited escape once", async () => {
+  const f = setup(),
+    one = f.clone("one");
+  const capture = {
+    version: 1,
+    repository,
+    at: at(60),
+    id: "hour1",
+    graph: sha,
+    heads: [
+      { number: 42, head: sha, base: tree },
+      { number: 43, head: merge, base: tree },
+    ],
+    pairs: [{ left: 42, right: 43, kind: "textual" }],
+    problem: null,
+  };
+  const audit = {
+    version: 1,
+    repository,
+    at: at(60),
+    run: 2,
+    attempt: 1,
+    escape: "inherited-red",
+    evidence: `https://github.com/${repository}/issues/2934#issuecomment-42`,
+    unknown: null,
+  };
+  const files = { "collision-hour1.json": capture, "escape-2-1.json": audit };
+  f.add(1, at(60), hour(60, files));
+  f.add(
+    2,
+    at(120),
+    hour(120, { ...files, "collision-hour2.json": { ...capture, id: "hour2", at: at(120) } }),
+  );
+  const store = new GitArchiveStore(one);
+  const result = await compactArtifacts({ store, api: f.api(), repository, branch: "main" });
+  expect(result.refused).toEqual([]);
+  const { rows } = await readArchive(store, repository);
+  expect(rows.collision?.map((c) => c.id)).toEqual(["hour1", "hour2"]);
+  expect(rows.escape).toEqual([audit]);
+  for (const kind of ["collision", "escape"])
+    expect(() => parseMonthFile(`2026-07/${kind}.json`, '[{"version":99}]', repository)).toThrow(
+      `Unknown ${kind} version`,
+    );
+});

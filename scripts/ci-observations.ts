@@ -1,0 +1,202 @@
+/** Read-only, bounded observations for the hourly collector. No log or author text. */
+import { join } from "node:path";
+import { collisions, type OpenPr } from "./github/collisions";
+import type { TimingAPI } from "./ci-timings";
+import { DEFAULT_REPO } from "./lib/gh";
+
+const positive = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) > 0;
+const sha = (s: unknown): s is string => typeof s === "string" && /^[0-9a-f]{40}$/.test(s);
+const limit = 20;
+export interface CollisionCapture {
+  version: 1;
+  repository: string;
+  id: string;
+  at: string;
+  graph: string | null;
+  heads: { number: number; head: string; base: string }[];
+  pairs: { left: number; right: number; kind: "textual" | "path" | "closure" | "unknown" }[];
+  problem: "inventory" | "truncated" | "graph" | "comparison" | null;
+}
+
+export async function captureCollisions(
+  api: TimingAPI,
+  repository: string,
+  root: string,
+  id: string,
+  at: string,
+): Promise<CollisionCapture> {
+  const capture: CollisionCapture = {
+    version: 1,
+    repository,
+    id,
+    at,
+    graph: null,
+    heads: [],
+    pairs: [],
+    problem: "inventory",
+  };
+  try {
+    const list = await api.json(`pulls?state=open&per_page=${limit + 1}`);
+    if (!Array.isArray(list)) return capture;
+    const prs: OpenPr[] = list.slice(0, limit).map((p) => {
+      if (!positive(p.number) || !sha(p.head?.sha) || !sha(p.base?.sha))
+        throw new Error("Invalid PR");
+      return { number: p.number, base: p.base.sha, head: p.head.sha, draft: p.draft === true };
+    });
+    capture.heads = prs.map(({ number, head, base }) => ({ number, head, base }));
+    capture.problem = "comparison";
+    const result = await collisions({ root, fetch: true, listPrs: () => prs });
+    capture.graph = result.graph.commit;
+    capture.pairs = result.collisions.map((c) => ({
+      left: c.prs[0]!.number,
+      right: c.prs[1]!.number,
+      kind: c.kind,
+    }));
+    capture.problem =
+      list.length > limit
+        ? "truncated"
+        : result.graph.status === "unknown"
+          ? "graph"
+          : result.prs.some((p) => p.reason) || capture.pairs.some((p) => p.kind === "unknown")
+            ? "comparison"
+            : null;
+  } catch {
+    /* Keep the failed stage, never raw git or API diagnostics. */
+  }
+  return capture;
+}
+
+const classes = [
+  "bypassed-confirmation",
+  "selection-miss",
+  "harness-change",
+  "confirmed-then-flaked",
+  "inherited-red",
+  "unknown",
+] as const;
+export interface EscapeObservation {
+  version: 1;
+  repository: string;
+  at: string;
+  run: number;
+  attempt: number;
+  escape: (typeof classes)[number];
+  evidence: string;
+  unknown: "unsupported class" | "audit inconclusive" | null;
+}
+const audits = [
+  { comment: 6574310830, count: 49 },
+  { comment: 8139903519, count: 25 },
+];
+
+/** Both published ledgers explicitly review first automatic main attempts.
+ * Read only the main-run cell, never proof links or the failure mechanism. */
+export function auditRows(
+  repository: string,
+  comment: number,
+  at: string,
+  body: string,
+): EscapeObservation[] {
+  const rows: EscapeObservation[] = [];
+  const evidence = `https://github.com/${repository}/issues/2934#issuecomment-${comment}`;
+  for (const line of body.split(/\r?\n/)) {
+    if (!/^\|?\s*#\d+\b/.test(line)) continue;
+    const old = line.startsWith("|");
+    const cells = line
+      .replace(/^\||\|$/g, "")
+      .split("|")
+      .map((c) => c.trim());
+    if (cells.length !== (old ? 7 : 6)) continue;
+    const main = cells[old ? 1 : 0]!.match(/\[(\d+)\]\(([^)]+)\)/);
+    if (
+      !main ||
+      main[2] !== `https://github.com/${repository}/actions/runs/${main[1]}` ||
+      !positive(Number(main[1]))
+    )
+      continue;
+    const label = old ? cells[6]!.match(/^\*\*([\w-]+)\*\*/)?.[1] : cells[5];
+    const known = classes.find((k) => k === label);
+    rows.push({
+      version: 1,
+      repository,
+      at,
+      run: Number(main[1]),
+      attempt: 1,
+      escape: known ?? "unknown",
+      evidence,
+      unknown: !known ? "unsupported class" : known === "unknown" ? "audit inconclusive" : null,
+    });
+  }
+  return rows;
+}
+
+export function validEscape(r: EscapeObservation) {
+  return (
+    positive(r.run) &&
+    positive(r.attempt) &&
+    classes.includes(r.escape) &&
+    (r.escape === "unknown"
+      ? ["unsupported class", "audit inconclusive"].includes(r.unknown ?? "")
+      : r.unknown === null) &&
+    typeof r.evidence === "string" &&
+    r.evidence.startsWith(`https://github.com/${r.repository}/issues/2934#issuecomment-`) &&
+    /^\d+$/.test(r.evidence.split("#issuecomment-")[1]!)
+  );
+}
+export function validCapture(c: CollisionCapture) {
+  return (
+    /^[\w-]{1,100}$/.test(c.id) &&
+    (sha(c.graph) || (c.graph === null && c.problem !== null)) &&
+    [null, "inventory", "truncated", "graph", "comparison"].includes(c.problem) &&
+    Array.isArray(c.heads) &&
+    c.heads.length <= limit &&
+    c.heads.every((p) => positive(p.number) && sha(p.head) && sha(p.base)) &&
+    Array.isArray(c.pairs) &&
+    c.pairs.length <= (limit * (limit - 1)) / 2 &&
+    c.pairs.every(
+      (p) =>
+        p.left !== p.right &&
+        [p.left, p.right].every((n) => c.heads.some((h) => h.number === n)) &&
+        ["textual", "path", "closure", "unknown"].includes(p.kind),
+    )
+  );
+}
+
+export async function collectObservations(
+  api: TimingAPI,
+  repository: string,
+  dir: string,
+  id: string,
+  root = process.cwd(),
+) {
+  const capture = await captureCollisions(api, repository, root, id, new Date().toISOString());
+  await Bun.write(join(dir, `collision-${id}.json`), JSON.stringify(capture));
+  const problems: string[] = [];
+  // The comment IDs belong only to the project repository, never a fork.
+  if (repository === DEFAULT_REPO)
+    for (const { comment, count } of audits) {
+      let rows: EscapeObservation[];
+      try {
+        const source = await api.json(`issues/comments/${comment}`);
+        if (
+          source.id !== comment ||
+          source.html_url !== `https://github.com/${repository}/issues/2934#issuecomment-${comment}`
+        )
+          throw new Error("Audit identity");
+        rows = auditRows(
+          repository,
+          comment,
+          new Date(source.created_at).toISOString(),
+          source.body,
+        );
+        if (rows.length !== count || new Set(rows.map((r) => r.run)).size !== count)
+          throw new Error("Audit incomplete");
+      } catch {
+        problems.push(`escape audit ${comment} unavailable or incomplete`);
+        continue;
+      }
+      for (const row of rows)
+        await Bun.write(join(dir, `escape-${row.run}-${row.attempt}.json`), JSON.stringify(row));
+    }
+  return problems;
+}

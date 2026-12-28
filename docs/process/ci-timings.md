@@ -170,6 +170,25 @@ occupancy. Mixed repositories and conflicting identities are refused.
 Measurement files are ignored local artifacts under `tmp/`; do not commit raw
 GitHub payloads or full logs.
 
+## Collision and escape evidence
+
+The hourly `collect --observations` option uses the same request budget as
+run collection. One open-PR page bounds comparison to 20 heads. The collector
+fetches missing Git objects without checking out candidate code. It retains
+the graph commit, head and base SHAs and collision kinds, discarding paths
+and diagnostics. The clean checkout can detect textual conflicts without
+TypeScript. An unavailable import graph leaves closure comparisons unknown.
+Each collection ID identifies one snapshot, including failed acquisitions.
+
+Two more reads on the project repository load the
+[49-attempt audit](https://github.com/schlessera/brain-kit/issues/2934#issuecomment-6574310830)
+and the [25-attempt extension](https://github.com/schlessera/brain-kit/issues/2934#issuecomment-8139903519).
+Both review first automatic main attempts. Each normalized row records the
+publication time and source comment. Acquisition problems are recorded on
+the collection manifest. Publication dates do not date the underlying runs.
+The report joins by run and attempt, keeping unavailable evidence unknown.
+These records never supply failure classifications for the Phase B gate.
+
 ## Durable archive
 
 `.github/workflows/ci-evidence-archive.yml` runs daily at 02:17 UTC and on
@@ -281,7 +300,8 @@ Each report has these sections, all computed from the archive for its window:
 | `epochs` | First-main green per [proof-policy epoch](ci-throughput.md#proof-policy-epochs) the window touches. |
 | `redMain` | Red-main incidents open at any time in the window, with time to green, those still open at its end, and the ones first observed in it. |
 | `families` | The ten failing test families most often named by those incidents, the ten most-suspected flaky families with probe outcomes, first-main failed job categories and failure classifications. |
-| `escapeClasses` | Always `null` until an archived source exists ([#4043](https://github.com/schlessera/brain-kit/issues/4043)). |
+| `escapeClasses` | First-main failures joined to the exact audited run and attempt. Missing, unsupported or conflicting attribution stays unknown. |
+| `collisions` | Captures, partial acquisitions and pair observations including repeats. No captures means unknown. |
 | `runnerSlotWait` | [Runner-slot wait](ci-throughput.md#runner-slot-wait) over the attempts created in the window. |
 | `localContention` | Published work and wait events in the window; `null` when none were published. |
 | `activity` | Run attempts and merges per UTC day. A day with a missing collection hour reports `null` counts and the observed numbers as `observedRunAttempts` and `observedMerges`. |

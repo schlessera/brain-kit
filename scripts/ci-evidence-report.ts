@@ -476,8 +476,48 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
       expired: expired(Date.parse(c.createdAt)),
     });
 
+  const captures = (op.captures ?? []).filter((c) => inWindow(c.at));
+  for (const c of captures)
+    if (c.problem)
+      failed.push({
+        source: `collision capture ${c.id}`,
+        at: c.at,
+        reason: c.problem,
+        expired: false,
+      });
+  for (const c of collections.filter((c) => inWindow(c.collectedAt)))
+    for (const reason of c.observationProblems ?? [])
+      failed.push({ source: "observations", at: c.collectedAt, reason, expired: false });
+  const audited = op.escapes ?? [];
+  const escapes = throughput.prs.flatMap((p) => {
+    if (p.firstMainOutcome !== "failure" || !p.firstMain) return [];
+    const { run, attempt } = p.firstMain;
+    const matches = audited.filter((a) => a.run === run && a.attempt === attempt);
+    const row = matches[0];
+    return [
+      row && matches.every((a) => a.escape === row.escape)
+        ? row
+        : {
+            run,
+            attempt,
+            escape: "unknown",
+            unknown: row ? "conflicting audits" : "no matching audit",
+            evidence: null,
+          },
+    ];
+  });
   const unknowns: { field: string; reason: string }[] = [
-    { field: "escapeClasses", reason: "no archived escape-class source; acquisition is #4043" },
+    ...(!audited.length || escapes.some((e) => e.escape === "unknown")
+      ? [
+          {
+            field: "escapeClasses",
+            reason: "first-main failures without conclusive audited attribution stay unknown",
+          },
+        ]
+      : []),
+    ...(!captures.length
+      ? [{ field: "collisions", reason: "no collision capture in the window" }]
+      : []),
     {
       field: "reservationDemand",
       reason:
@@ -596,7 +636,14 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
           .map((k) => [k, classifications.filter((e) => e.classification === k).length]),
       ),
     },
-    escapeClasses: null,
+    escapeClasses: audited.length || escapes.length ? escapes : null,
+    collisions: captures.length
+      ? {
+          captures: captures.length,
+          partial: captures.filter((c) => c.problem).length,
+          pairs: captures.flatMap((c) => c.pairs).length,
+        }
+      : null,
     runnerSlotWait: wait,
     localContention: contention.length
       ? {
@@ -769,7 +816,18 @@ export function evidenceMarkdown(r: EvidenceReport): string {
     "",
     "## Escape classes",
     "",
-    "Unknown: no archived escape-class source yet (#4043).",
+    ...(r.escapeClasses?.length
+      ? r.escapeClasses.map(
+          (e) =>
+            `- Run ${e.run}, attempt ${e.attempt} — ${e.evidence ? `[${e.escape}](${e.evidence})` : e.escape}${e.unknown ? ` (${e.unknown})` : ""}`,
+        )
+      : ["No audited failures observed. Unobserved attribution is unknown."]),
+    "",
+    "## Collision observations",
+    "",
+    r.collisions
+      ? `${r.collisions.captures} captures, ${r.collisions.partial} partial or failed, ${r.collisions.pairs} pair observations including repeats and unknowns.`
+      : "Unknown. No captures in this window.",
     "",
     "## Runner-slot wait",
     "",

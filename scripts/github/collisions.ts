@@ -13,19 +13,9 @@
  *   bun scripts/github/collisions.ts [--json] [--pr <n> | --paths <glob...>] [--no-fetch] [--repo owner/name]
  */
 import { spawnSync } from "node:child_process";
-import {
-  changedFiles,
-  planUnitChecks,
-  workspaces,
-  type CheckPlan,
-  type Workspace,
-} from "../ci-plan";
-import {
-  discoverUnitImports,
-  unitImportOwners,
-  type UnitImportGraph,
-} from "../unit-test-consumers";
-import { gitResult } from "../lib/git";
+import type { CheckPlan, Workspace } from "../ci-plan";
+import type { UnitImportGraph } from "../unit-test-consumers";
+import { gitResult, changedFiles } from "../lib/git";
 
 export interface OpenPr {
   number: number;
@@ -161,6 +151,10 @@ function closureOf(
   packages: Workspace[],
   graph: UnitImportGraph,
 ): Closure {
+  const { planUnitChecks }: typeof import("../ci-plan") = require("../ci-plan");
+  const {
+    unitImportOwners,
+  }: typeof import("../unit-test-consumers") = require("../unit-test-consumers");
   const plan = planUnitChecks(changed, packages, root, graph);
   // Universal fallback owners (unresolved imports) join every selection, so they
   // are common to all PRs and not evidence of overlap; owners here are only the
@@ -189,6 +183,10 @@ export async function collisions(options: CollisionOptions): Promise<CollisionRe
     graphReason: string | undefined,
     packages: Workspace[] = [];
   try {
+    // A clean measurement checkout can still trial-merge heads without the
+    // TypeScript graph builder. Missing closures must stay unknown.
+    const { workspaces } = await import("../ci-plan");
+    const { discoverUnitImports } = await import("../unit-test-consumers");
     packages = workspaces(root);
     graph = (options.buildGraph ?? discoverUnitImports)(root);
   } catch (error) {
