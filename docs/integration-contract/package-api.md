@@ -707,6 +707,14 @@ and `SessionCatalog.recordMessageSource`'s optional effort argument gains
 `attachmentFiles?: MessageAttachment[]` (an `AttachmentFile` with an optional
 `inline` flag), which the host records so replay can reproduce the block.
 
+## Photo sets (additive, 0.47.0, #6581)
+
+`@schlessera/brain-ui-sdk/protocol` exports the photo-set constants and types
+and `@schlessera/brain-ui-sdk/schemas` the five validators listed in
+[the wire component](wire.md#photo-sets-additive-0470-6581). `AttachmentKind`
+gains `"photo-set"`; `AttachmentFile` gains optional `photoSet` and
+`AttachmentLimits` optional `maxPhotoSetBytes`.
+
 ## Outgoing snapshot bubbles (additive, 0.45.0, #3155)
 
 `BrainUiConnection.drafts` (the `connection` of a `createBrainUiRoot` root)
@@ -837,6 +845,65 @@ The semantic `IconName` gains `pen`, `arrow`, `ellipse`, `text`, `undo`,
 `redo`, `erase`, `zoom-in`, `zoom-out` and `fit` for the markup toolbar and
 zoom controls. No existing key, glyph or component changes. This ships in a
 minor.
+
+## UI-kit photo capture and photo sets
+
+`@schlessera/brain-ui-kit` exports the presentational parts of taking many
+photos in a row (#6583). They hold no camera, network or draft logic: the live
+picture is a slot, every state is a prop and every action a callback. The
+caller owns the counts, the image URLs and the photos' numbers. A number
+belongs to one photo for the life of its set, so a deleted photo leaves a gap.
+The approved wording is built in.
+
+- `PhotoCapture` (`PhotoCaptureProps`): the camera screen. `camera`
+  (`PhotoCaptureCamera`: `"starting" | "ready" | "blocked" | "missing" |
+  "busy" | "stopped"`) chooses between `picture` and the state's text and
+  actions. `count`, `status`, `last` (`{ number, src? }`), `failures`, `full`,
+  `catchingUp`, `roomFor` and `torch` describe the set. At most one notice
+  shows, the first that applies: the set is full, the host's space is full, a
+  photo failed, the phone is catching up, little room is left (`roomFor` from
+  20 down). `full` or a `host-full` failure turns the shutter off. Callbacks:
+  `onShutter` (once per press), `onFinish`, `onClose(reason)`, `onReview`,
+  `onRetry`, `onStartCamera`, `onOpenCameraApp` and `onTorch(on)`. The torch is
+  offered only when `torch` is given.
+- `PhotoSetViewer` (`PhotoSetViewerProps`): one viewer for both sides of
+  sending, with `open`, `photos` in ascending number order, `selected`,
+  `onSelect(number)` and `onClose(reason)`. `mode: "review"`
+  (`PhotoSetReviewProps`, `ReviewPhoto`) adds `from` (`"camera" | "message"`),
+  `onCamera`, `onDelete(number)` and `onRetry(number)`; `mode: "sent"`
+  (`PhotoSetSentProps`, `SentPhoto`) adds `size`, `onReload(number)` and
+  optional `onLoadError(number)`. When `selected` is not in `photos`, the next
+  higher number is shown, or the last one. Only the shown photo and the two
+  beside it load `src`, and only thumbnails in and near the visible strip load
+  `thumb`, whatever the size of the set.
+- `PhotoSetItem` (`PhotoSetItemProps`): the set in the composer, at one height
+  for any `count`. `status` (`PhotoSetItemStatus`) says what the set waits for,
+  `failures` what did not upload, `lost` the numbers a reload lost, and `added`
+  how many photos the capture screen that just closed took. Callbacks:
+  `onOpen`, `onRemove` (after a question inside the item when the set has
+  several photos), `onRetry` and `onTakeMore`.
+- Shared types: `PhotoSetStatus` (the capture screen's status line; `"stored"`
+  only after the host confirmed every photo), `PhotoState` (one photo's own
+  state), `PhotoFailure` and `PhotoFailureReason` (`"not-uploaded" |
+  "host-full" | "not-stored" | "not-processed"`). `photoCount(count)` gives
+  "1 photo" or "12 photos".
+- Screen-reader announcements belong to these components and the caller adds
+  none. `PhotoCapture` says each new photo (a higher `last.number`), camera
+  state, notice and loss of connection once, and the deletion of the only photo
+  (`count` from 1 to 0 while it is open, or as it opens); `PhotoSetViewer` a
+  changed photo, any other deletion, a missing photo and a failure while it is
+  open; `PhotoSetItem` a failure, and the photos added when `added` becomes a
+  number. Each surface says one failed photo once; what is already there when it
+  opens describes the dialog instead.
+
+A sent set is an `AttachmentRow` with its optional `preview` (`{ src?, stack? }`):
+`src` takes the placeholder's place, `stack` draws the edges of several
+pictures behind it. A row without `preview` is unchanged. `ImageEditorFrame`
+takes optional `capture` (`ImageEditorFrameCapture`: `status`, `actions`,
+`notice`, `describedBy`, `closeRef`, `returnFocus`), the layout of the capture
+screen and the viewer: it pads every safe area and puts the controls in a column
+beside the picture in short landscape. The image editors do not pass it. `IconName` gains `camera`,
+`camera-off` and `torch`.
 
 ## UI-kit GitHub components and untrusted text (additive, 0.45.0, #3800)
 

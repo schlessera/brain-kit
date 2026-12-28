@@ -195,6 +195,7 @@ import {
   ATTACHMENT_MAX_FILES,
   ATTACHMENT_MAX_FILE_BYTES,
   ATTACHMENT_MAX_TOTAL_BYTES,
+  PHOTO_SET_MAX_BYTES,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { createActivityRoutes } from "./routes/activity.js";
 import { createGovernanceRoutes } from "./routes/governance.js";
@@ -2220,6 +2221,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         maxFileBytes: ATTACHMENT_MAX_FILE_BYTES,
         maxTotalBytes: ATTACHMENT_MAX_TOTAL_BYTES,
         poolBytes: config.attachmentPoolBytes,
+        maxPhotoSetBytes: PHOTO_SET_MAX_BYTES,
       },
       brainPath: config.brainPath,
       registry,
@@ -3249,6 +3251,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         instanceId: attachmentInstanceId,
         waitForBoot: () => attachmentsReady,
         readable: attachmentReadable,
+        log: observability.logger("attachments"),
       }),
     );
     // Only where server_hello advertises attachmentReads (#3589).

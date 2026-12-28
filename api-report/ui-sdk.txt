@@ -361,12 +361,26 @@ export "." (./src/index.ts)
   type NetworkTurnTally
   OUTPUT_SPEEDS
   type OutputSpeed
+  PHOTO_SETS_CAPABILITY
+  PHOTO_SET_MAX_BYTES
+  PHOTO_SET_MAX_NUMBER
   PILL_LABEL_MAX_CHARS
   PROFILE_UNAVAILABLE_REASONS
   PROTOCOL_REV
   PROTOCOL_REV_ASK_RECEIPTS
   PROTOCOL_REV_CLIENT_ECHO
   type PasskeySummary
+  type PhotoSetClosedReason
+  type PhotoSetCreateRequest
+  type PhotoSetErrorCode
+  type PhotoSetErrorResponse
+  type PhotoSetPhoto
+  type PhotoSetPhotoResponse
+  type PhotoSetPhotosResponse
+  type PhotoSetResponse
+  type PhotoSetSpace
+  type PhotoSetState
+  type PhotoSetSummary
   type PricingRoute
   type ProfileUnavailableReason
   type PromptPrefixFingerprint
@@ -1349,6 +1363,9 @@ export "./client" (./src/client/index.ts)
   type NetworkTurnTally
   OUTPUT_SPEEDS
   type OutputSpeed
+  PHOTO_SETS_CAPABILITY
+  PHOTO_SET_MAX_BYTES
+  PHOTO_SET_MAX_NUMBER
   PILL_LABEL_MAX_CHARS
   POLICY_CHANGE_REVIEW_SCHEMA
   PROFILE_UNAVAILABLE_REASONS
@@ -1359,6 +1376,17 @@ export "./client" (./src/client/index.ts)
   PROTOCOL_REV_ASK_RECEIPTS
   PROTOCOL_REV_CLIENT_ECHO
   type PasskeySummary
+  type PhotoSetClosedReason
+  type PhotoSetCreateRequest
+  type PhotoSetErrorCode
+  type PhotoSetErrorResponse
+  type PhotoSetPhoto
+  type PhotoSetPhotoResponse
+  type PhotoSetPhotosResponse
+  type PhotoSetResponse
+  type PhotoSetSpace
+  type PhotoSetState
+  type PhotoSetSummary
   type PlaceFrame
   type PlaceFrameHeight
   type PlaceFramePin
@@ -2453,12 +2481,26 @@ export "./protocol" (./src/protocol.ts)
   type NetworkTurnTally
   OUTPUT_SPEEDS
   type OutputSpeed
+  PHOTO_SETS_CAPABILITY
+  PHOTO_SET_MAX_BYTES
+  PHOTO_SET_MAX_NUMBER
   PILL_LABEL_MAX_CHARS
   PROFILE_UNAVAILABLE_REASONS
   PROTOCOL_REV
   PROTOCOL_REV_ASK_RECEIPTS
   PROTOCOL_REV_CLIENT_ECHO
   type PasskeySummary
+  type PhotoSetClosedReason
+  type PhotoSetCreateRequest
+  type PhotoSetErrorCode
+  type PhotoSetErrorResponse
+  type PhotoSetPhoto
+  type PhotoSetPhotoResponse
+  type PhotoSetPhotosResponse
+  type PhotoSetResponse
+  type PhotoSetSpace
+  type PhotoSetState
+  type PhotoSetSummary
   type PricingRoute
   type ProfileUnavailableReason
   type PromptPrefixFingerprint
@@ -2887,6 +2929,11 @@ export "./schemas" (./src/schemas.ts)
   parseTrustGithub
   parseTrustOrigin
   parseTrustTunnel
+  photoSetPhotoResponseSchema
+  photoSetPhotoSchema
+  photoSetPhotosResponseSchema
+  photoSetResponseSchema
+  photoSetSummarySchema
   queueAddRequestSchema
   queueAddResultSchema
   queuedFollowUpViewSchema
@@ -3791,6 +3838,9 @@ export "./server" (./src/server/index.ts)
   OSM_ATTRIBUTION
   OUTPUT_SPEEDS
   type OutputSpeed
+  PHOTO_SETS_CAPABILITY
+  PHOTO_SET_MAX_BYTES
+  PHOTO_SET_MAX_NUMBER
   PILL_LABEL_MAX_CHARS
   POLICY_CHANGE_REVIEW_SCHEMA
   PROFILE_UNAVAILABLE_REASONS
@@ -3803,6 +3853,17 @@ export "./server" (./src/server/index.ts)
   type PasskeySummary
   type PermissionDecision
   type PermissionRequest
+  type PhotoSetClosedReason
+  type PhotoSetCreateRequest
+  type PhotoSetErrorCode
+  type PhotoSetErrorResponse
+  type PhotoSetPhoto
+  type PhotoSetPhotoResponse
+  type PhotoSetPhotosResponse
+  type PhotoSetResponse
+  type PhotoSetSpace
+  type PhotoSetState
+  type PhotoSetSummary
   type PolicyChangeInput
   type PolicyChangeReview
   type PricingRoute
@@ -6286,15 +6347,17 @@ signatures (every public export and the types it is made of)
         reader: AttachmentReader;
         trackRejected?: true;
         track?: SharedFileMeta;
+        photoSet?: PhotoSetSummary;
     }
   AttachmentKind (packages/ui-sdk/src/protocol.ts)
-    export type AttachmentKind = "pdf" | "text" | "track" | "image" | "document" | "archive" | "binary";
+    export type AttachmentKind = "pdf" | "text" | "track" | "image" | "document" | "archive" | "photo-set" | "binary";
   AttachmentLimits (packages/ui-sdk/src/protocol.ts)
     export interface AttachmentLimits {
         maxFiles: number;
         maxFileBytes: number;
         maxTotalBytes: number;
         poolBytes: number;
+        maxPhotoSetBytes?: number;
     }
   AttachmentReadEntry (packages/ui-sdk/src/protocol.ts)
     export interface AttachmentReadEntry {
@@ -16941,7 +17004,7 @@ signatures (every public export and the types it is made of)
   HANDOFF_UNANSWERED_NOTE (packages/ui-sdk/src/protocol.ts)
     const HANDOFF_UNANSWERED_NOTE: "An earlier question in the original chat is still unanswered. It was not carried over; ask it again here if it still matters.";
   HOST_STOP_CAUSES (packages/ui-sdk/src/protocol.ts)
-    const HOST_STOP_CAUSES: readonly ["safety_recording", "change_journal", "approval_record", "inbox_share", "egress_record"];
+    const HOST_STOP_CAUSES: readonly ["safety_recording", "change_journal", "approval_record", "inbox_share", "egress_record", "photo_set"];
   HOST_STOP_OUTCOME_DETAIL_PREFIX (packages/ui-sdk/src/protocol.ts)
     const HOST_STOP_OUTCOME_DETAIL_PREFIX: "host_stop:";
   HOST_TIMEOUT_OUTCOME_DETAIL (packages/ui-sdk/src/protocol.ts)
@@ -18192,6 +18255,12 @@ signatures (every public export and the types it is made of)
         actions: VisibleOutwardAction[];
         opaque?: true;
     }
+  PHOTO_SETS_CAPABILITY (packages/ui-sdk/src/protocol.ts)
+    const PHOTO_SETS_CAPABILITY: "photoSets";
+  PHOTO_SET_MAX_BYTES (packages/ui-sdk/src/protocol.ts)
+    const PHOTO_SET_MAX_BYTES: 150000000;
+  PHOTO_SET_MAX_NUMBER (packages/ui-sdk/src/protocol.ts)
+    const PHOTO_SET_MAX_NUMBER: 9999;
   PILL_LABEL_MAX_CHARS (packages/ui-sdk/src/protocol.ts)
     const PILL_LABEL_MAX_CHARS: 32;
   POLICY_CHANGE_REVIEW_SCHEMA (packages/ui-sdk/src/tool-contracts/policy.ts)
@@ -18300,6 +18369,82 @@ signatures (every public export and the types it is made of)
     }
   PermissionScenario (packages/ui-sdk/src/testing/index.ts)
     export type PermissionScenario = "mutation" | "shortcut" | "command";
+  PhotoSetClosedReason (packages/ui-sdk/src/protocol.ts)
+    export type PhotoSetClosedReason = "finished" | "held" | "sent" | "removed";
+  PhotoSetCreateRequest (packages/ui-sdk/src/protocol.ts)
+    export interface PhotoSetCreateRequest {
+        sessionId: string | null;
+    }
+  PhotoSetErrorCode (packages/ui-sdk/src/protocol.ts)
+    export type PhotoSetErrorCode = "PHOTO_SET_FULL" | "PHOTO_SET_CLOSED" | "PHOTO_SET_EMPTY" | "PHOTO_SET_OPEN" | "PHOTO_NUMBER_TAKEN" | "PHOTO_DELETED" | "PHOTO_NOT_FOUND";
+  PhotoSetErrorResponse (packages/ui-sdk/src/protocol.ts)
+    export type PhotoSetErrorResponse = {
+        error: "PHOTO_SET_FULL";
+        message: string;
+        limit: number;
+        bound: "photoSet";
+    } | {
+        error: "PHOTO_SET_CLOSED";
+        message: string;
+        reason: PhotoSetClosedReason;
+    } | {
+        error: "PHOTO_SET_EMPTY";
+        message: string;
+    } | {
+        error: "PHOTO_SET_OPEN";
+        message: string;
+    } | {
+        error: "PHOTO_NUMBER_TAKEN";
+        message: string;
+        lastNumber: number;
+    } | {
+        error: "PHOTO_DELETED";
+        message: string;
+        number: number;
+    } | {
+        error: "PHOTO_NOT_FOUND";
+        message: string;
+        number: number;
+    };
+  PhotoSetPhoto (packages/ui-sdk/src/protocol.ts)
+    export interface PhotoSetPhoto {
+        number: number;
+        name: string;
+        bytes: number;
+        sha256: string;
+        width: number;
+        height: number;
+        capturedAt: number | null;
+    }
+  PhotoSetPhotoResponse (packages/ui-sdk/src/protocol.ts)
+    export interface PhotoSetPhotoResponse extends PhotoSetResponse {
+        photo: PhotoSetPhoto;
+    }
+  PhotoSetPhotosResponse (packages/ui-sdk/src/protocol.ts)
+    export interface PhotoSetPhotosResponse extends PhotoSetResponse {
+        photos: PhotoSetPhoto[];
+        deleted: number[];
+    }
+  PhotoSetResponse (packages/ui-sdk/src/protocol.ts)
+    export interface PhotoSetResponse {
+        file: AttachmentFile;
+        draft: DraftRef | null;
+        space: PhotoSetSpace | null;
+    }
+  PhotoSetSpace (packages/ui-sdk/src/protocol.ts)
+    export interface PhotoSetSpace {
+        bytes: number;
+        bound: "photoSet" | "total" | "pool";
+    }
+  PhotoSetState (packages/ui-sdk/src/protocol.ts)
+    export type PhotoSetState = "open" | "finished";
+  PhotoSetSummary (packages/ui-sdk/src/protocol.ts)
+    export interface PhotoSetSummary {
+        state: PhotoSetState;
+        count: number;
+        bytes: number;
+        lastNumber: number;
+    }
   PlaceFrame (packages/ui-sdk/src/places.ts)
     export interface PlaceFrame {
         bbox: [
@@ -23502,6 +23647,16 @@ signatures (every public export and the types it is made of)
     export function parseTrustTunnel(input: string): z.output<typeof tunnel>;
   parseWebToolInput (packages/ui-sdk/src/tool-contracts/web.ts)
     export function parseWebToolInput(name: WebToolName, input: unknown): WebToolParse;
+  photoSetPhotoResponseSchema (packages/ui-sdk/src/schemas.ts)
+    const photoSetPhotoResponseSchema: z.ZodType<PhotoSetPhotoResponse>;
+  photoSetPhotoSchema (packages/ui-sdk/src/schemas.ts)
+    const photoSetPhotoSchema: z.ZodType<PhotoSetPhoto>;
+  photoSetPhotosResponseSchema (packages/ui-sdk/src/schemas.ts)
+    const photoSetPhotosResponseSchema: z.ZodType<PhotoSetPhotosResponse>;
+  photoSetResponseSchema (packages/ui-sdk/src/schemas.ts)
+    const photoSetResponseSchema: z.ZodType<PhotoSetResponse>;
+  photoSetSummarySchema (packages/ui-sdk/src/track-schemas.ts)
+    const photoSetSummarySchema: z.ZodType<import("./protocol.js").PhotoSetSummary>;
   planPlaces (packages/ui-sdk/src/places.ts)
     export function planPlaces(places: ReadonlyArray<MapPlace>): PlacePlan;
   prepare (packages/geo/src/coastline.ts) recorded in api-report/geo.txt

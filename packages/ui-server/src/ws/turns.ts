@@ -296,7 +296,7 @@ export interface TurnFields {
   /** The draft revision the current turn's message was sent from; replaced on dequeue. */
   draftRef?: DraftRef;
   /** Composer originals the current turn's message sent; their message references are written at acceptance (#3153). */
-  attachmentFileIds?: string[];
+  attachmentFiles?: import("../attachments/context.js").MessageAttachment[];
   /** Host-orchestrated work the CURRENT turn runs, if any; replaced on dequeue. */
   work?: HostWork;
   /**

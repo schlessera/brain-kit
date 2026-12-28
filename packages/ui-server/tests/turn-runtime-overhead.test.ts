@@ -196,6 +196,8 @@ describe("turn runtime overhead optimizations (#6206)", () => {
         {
           attachments: () => new Map([[fileId, row]]),
           attachmentRef: () => true,
+          photos: () => [],
+          photoSetsUnchanged: () => true,
         },
         [{ fileId, kind: "attachment" as const }],
         { draftId: "draft-1" },

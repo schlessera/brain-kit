@@ -124,6 +124,10 @@ interface SchemaProtocol {
   draftAttachmentSchema: P.DraftAttachment;
   draftSchema: P.Draft;
   draftSaveResponseSchema: P.DraftSaveResponse;
+  photoSetPhotoSchema: P.PhotoSetPhoto;
+  photoSetPhotoResponseSchema: P.PhotoSetPhotoResponse;
+  photoSetPhotosResponseSchema: P.PhotoSetPhotosResponse;
+  photoSetResponseSchema: P.PhotoSetResponse;
   sessionRecoverySchema: P.SessionRecovery;
   serverTextDeltaSchema: P.ServerTextDelta;
   serverThinkingDeltaSchema: P.ServerThinkingDelta;
@@ -289,6 +293,7 @@ interface ReExportedProtocol {
   safetyUpdateSchema: P.SafetyUpdate;
   safetyCapabilitiesSchema: P.SafetyCapabilities;
   attachmentFileSchema: P.AttachmentFile;
+  photoSetSummarySchema: P.PhotoSetSummary;
   sharedFileMetaSchema: P.SharedFileMeta;
   TrustRuleSchema: TrustRule;
   TrustedSourcesSchema: TrustRule[];

@@ -9,6 +9,7 @@ import { JournalCapacityError } from "../../brain/journal-objects.js";
 import { JournalStorageUnavailable } from "../../brain/journal-accounting.js";
 import { SafetyRecordingUnavailable } from "../../governance/safety-store.js";
 import { googleChatMarked } from "../../google/authority.js";
+import { PhotoSetChanged } from "../drafts.js";
 import { withTurnScope } from "../frames.js";
 import { handoffInherits } from "../handoff-links.js";
 import { failureClass } from "../session-run/outcome.js";
@@ -203,6 +204,15 @@ export function emitTurnError(
           failure: { errorClass, message: err.message },
           ...correlation,
         },
+        turn,
+      ),
+    );
+  } else if (err instanceof PhotoSetChanged) {
+    report("ATTACHMENT_REJECTED", err.message);
+    host.sendToTurnAudience(
+      turn.principalId,
+      withTurnScope(
+        { type: "error", code: "ATTACHMENT_REJECTED", message: err.message, ...correlation },
         turn,
       ),
     );

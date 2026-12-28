@@ -1,18 +1,29 @@
+import type { Logger } from "@opentelemetry/api-logs";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { Hono, type Context } from "hono";
 import {
   ATTACHMENT_MAX_FILE_BYTES,
   SHARE_MAX_CONCURRENT_INTAKE,
-  type AttachmentErrorResponse,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AppEnv } from "../app-env.js";
 import { DraftAuthError, DraftError, type AwaitableDraftStore } from "../drafts/store.js";
 import { sanitizeFileName } from "../share/staging.js";
 import { detectKind } from "./detect.js";
 import { attachmentRoot, readVerified } from "./files.js";
-import { attachmentPath, FILE_ID, type NewAttachment } from "./store.js";
+import {
+  attachmentNotFound,
+  declaredLength,
+  DRAFT_ID,
+  idempotencyKeyOf,
+  invalid,
+  originalChanged,
+  originalResponse,
+  receiveFile,
+} from "./http.js";
+import { createPhotoSetRoutes } from "./photo-routes.js";
+import { attachmentPath, FILE_ID, type AttachmentRow, type NewAttachment } from "./store.js";
 
 /**
  * The neutral composer-upload route and its read-back (#3153,
@@ -22,8 +33,6 @@ import { attachmentPath, FILE_ID, type NewAttachment } from "./store.js";
  * principal inside its own transaction.
  */
 
-const DRAFT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-const IDEMPOTENCY_KEY = /^[A-Za-z0-9._:-]{1,128}$/;
 const MEDIA_TYPE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,60}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,60}$/;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/gu;
 const FORMAT = /\p{Cf}/gu;
@@ -58,14 +67,6 @@ const TRACK_EXT = {
   kml: "application/vnd.google-earth.kml+xml",
   geojson: "application/geo+json",
 } as const;
-
-function fail(status: 404 | 413, body: AttachmentErrorResponse): DraftError {
-  return new DraftError(status, body);
-}
-
-function invalid(message: string): DraftError {
-  return new DraftError(400, { error: "ATTACHMENT_INVALID", message });
-}
 
 function truncateBytes(value: string, max: number): string {
   let out = "";
@@ -107,12 +108,13 @@ interface AttachmentRoutesDeps {
    * chat whose sent message names it (`attachmentReadableBy`). False, and a read that throws, answer as an unknown id.
    */
   readable(fileId: string, principalId: string): boolean;
+  log?: Logger;
 }
 
 export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv> {
   const { brainRoot, store } = deps;
   const app = new Hono<AppEnv>();
-  let inFlight = 0;
+  const intake = { inFlight: 0 };
 
   const run =
     (handler: (c: Context<AppEnv>, principalId: string) => Promise<Response>) =>
@@ -137,9 +139,7 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
     run(async (c, principalId) => {
       const draftId = c.req.param("draftId") ?? "";
       if (!DRAFT_ID.test(draftId)) throw invalid("The draft id is malformed.");
-      const idempotencyKey = c.req.header("idempotency-key");
-      if (!idempotencyKey || !IDEMPOTENCY_KEY.test(idempotencyKey))
-        throw invalid("Send an Idempotency-Key of 1–128 letters, digits or ._:-");
+      const idempotencyKey = idempotencyKeyOf(c);
       for (const header of Object.keys(c.req.header())) {
         const lower = header.toLowerCase();
         if (
@@ -152,20 +152,9 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
       }
       const name = nameHint(c);
       const media = mediaHint(c);
-      const declared = Number(c.req.header("content-length"));
-      const hasLength =
-        c.req.header("content-length") !== undefined && Number.isFinite(declared) && declared >= 0;
-      if (hasLength && declared > ATTACHMENT_MAX_FILE_BYTES) {
-        throw fail(413, {
-          error: "ATTACHMENT_TOO_LARGE",
-          message: "Files can be up to 25 MB each.",
-          limit: ATTACHMENT_MAX_FILE_BYTES,
-          bound: "file",
-        });
-      }
-      if (hasLength && declared === 0) throw invalid("The file is empty.");
-      if (inFlight >= SHARE_MAX_CONCURRENT_INTAKE) return c.json({ error: "busy" }, 503);
-      inFlight += 1;
+      const declared = declaredLength(c);
+      if (intake.inFlight >= SHARE_MAX_CONCURRENT_INTAKE) return c.json({ error: "busy" }, 503);
+      intake.inFlight += 1;
       let reservationId: string | undefined;
       let committed = false;
       const fileId = crypto.randomUUID();
@@ -177,45 +166,13 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
         // Count waiting requests against the intake limit, but keep both untouched.
         await deps.waitForBoot();
         ({ reservationId } = await store.reserveAttachment(principalId, draftId, {
-          bytes: hasLength ? declared : ATTACHMENT_MAX_FILE_BYTES,
+          bytes: declared ?? ATTACHMENT_MAX_FILE_BYTES,
           instanceId: deps.instanceId,
         }));
         root = await attachmentRoot(brainRoot);
         await mkdir(partialDir(), { mode: 0o755 });
         const temp = join(partialDir(), "upload");
-        const handle = await open(temp, "wx", 0o600);
-        const hash = createHash("sha256");
-        let size = 0;
-        try {
-          const reader = c.req.raw.body?.getReader();
-          while (reader) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            size += value.byteLength;
-            // The reservation is the declared length: a longer body is refused
-            // before its extra bytes reach the disk uncharged.
-            if (hasLength && size > declared) {
-              await reader.cancel().catch(() => {});
-              throw invalid("The body is longer than its Content-Length.");
-            }
-            // Stop at the first byte past the cap; nothing is buffered whole.
-            if (size > ATTACHMENT_MAX_FILE_BYTES) {
-              await reader.cancel().catch(() => {});
-              throw fail(413, {
-                error: "ATTACHMENT_TOO_LARGE",
-                message: "Files can be up to 25 MB each.",
-                limit: ATTACHMENT_MAX_FILE_BYTES,
-                bound: "file",
-              });
-            }
-            hash.update(value);
-            await handle.write(value);
-          }
-        } finally {
-          await handle.close();
-        }
-        if (size === 0) throw invalid("The file is empty.");
-        const sha256 = hash.digest("hex");
+        const { bytes: size, sha256 } = await receiveFile(c, declared, temp);
         // Detection reads the stored bytes back, bounded by the cap above.
         const bytes = await readFile(temp);
         const incoming = truncateBytes(
@@ -286,7 +243,7 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
         committed = !result.replay;
         return c.json(result.file, result.replay ? 200 : 201);
       } finally {
-        inFlight -= 1;
+        intake.inFlight -= 1;
         if (reservationId)
           await Promise.resolve(store.releaseReservation(reservationId)).catch(() => {});
         if (root && !committed) {
@@ -306,46 +263,47 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
     }
   };
 
+  /** The stored original the caller may read. Anyone else is told what an unknown id is told. */
+  const readableRow = async (fileId: string, principalId: string): Promise<AttachmentRow> => {
+    if (!FILE_ID.test(fileId)) throw attachmentNotFound();
+    await store.settled?.();
+    const row = store.attachments([fileId]).get(fileId);
+    // A live reference keeps an original; an unreferenced file reads as absent.
+    if (!row || row.state !== "stored" || !store.attachmentReferenced(fileId))
+      throw attachmentNotFound();
+    // Only its uploader's account, or one that may act on a chat naming it, reads it; anyone else is told it is
+    // unknown, before a byte is read or its digest is checked (#5948).
+    if (!readable(fileId, principalId)) throw attachmentNotFound();
+    return row;
+  };
+
   app.get(
     "/attachments/:fileId",
     run(async (c, principalId) => {
-      const fileId = c.req.param("fileId") ?? "";
-      const notFound = () =>
-        fail(404, {
-          error: "ATTACHMENT_NOT_FOUND",
-          message: "No attachment with this id is available on this host.",
-        });
-      if (!FILE_ID.test(fileId)) throw notFound();
-      await store.settled?.();
-      const row = store.attachments([fileId]).get(fileId);
-      // A live reference keeps an original; an unreferenced file reads as absent.
-      if (!row || row.state !== "stored" || !store.attachmentReferenced(fileId)) throw notFound();
-      // Only its uploader's account, or one that may act on a chat naming it, reads it; anyone else is told it is
-      // unknown, before a byte is read or its digest is checked (#5948).
-      if (!readable(fileId, principalId)) throw notFound();
+      const row = await readableRow(c.req.param("fileId") ?? "", principalId);
+      // A photo set has no bytes of its own: its photos are read one by one.
+      if (row.photo_set) throw attachmentNotFound();
       const read = await readVerified(brainRoot, row);
       if (!read.ok) {
-        if (read.reason === "missing") throw notFound();
-        return c.json(
-          {
-            error: "ATTACHMENT_CHANGED",
-            message: "The original changed since it was stored. Nothing of it is served.",
-          },
-          409,
-        );
+        if (read.reason === "missing") throw attachmentNotFound();
+        return originalChanged(c);
       }
       const preview = row.kind === "image" && row.reader === "image";
-      return new Response(new Blob([read.bytes as Uint8Array<ArrayBuffer>]), {
-        status: 200,
-        headers: {
-          "Content-Type": preview ? row.media_type : "application/octet-stream",
-          "Content-Length": String(read.bytes.byteLength),
-          "Content-Disposition": `${preview ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(row.stored_name)}`,
-          "X-Content-Type-Options": "nosniff",
-          "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
-          "Cache-Control": "no-store",
-        },
-      });
+      return originalResponse(read.bytes, row.stored_name, preview ? row.media_type : null);
+    }),
+  );
+
+  app.route(
+    "/",
+    createPhotoSetRoutes({
+      brainRoot,
+      store,
+      instanceId: deps.instanceId,
+      waitForBoot: deps.waitForBoot,
+      ...(deps.log ? { log: deps.log } : {}),
+      intake,
+      run,
+      readableRow,
     }),
   );
 

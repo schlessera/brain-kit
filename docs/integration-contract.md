@@ -100,6 +100,14 @@ See [the wire component](integration-contract/wire.md#network-tallies-per-turn-a
 and [the package API](integration-contract/package-api.md#network-tallies-per-turn-additive-0470-6570).
 This ships in a minor.
 
+## Photo capture and photo sets in the UI kit
+
+`@schlessera/brain-ui-kit` exports `PhotoCapture`, `PhotoSetViewer` and
+`PhotoSetItem`: the camera screen for many photos in a row, the review and
+viewer of a photo set, and the set's one composer item (#6583). They are
+presentational; no tool, wire or storage contract changes with them.
+See [the package API](integration-contract/package-api.md#ui-kit-photo-capture-and-photo-sets).
+
 ## Standing recipient rule from a Network card (additive, 0.46.0, #5687)
 
 A tainted interactive `Network` card may offer "Always allow this host"
@@ -662,6 +670,20 @@ directs. The new environment input is `BRAIN_UI_ATTACHMENT_POOL_BYTES`. See
 On such a host the React package uploads images as originals too and sends
 each frame with `ChatImageAttachment.fileId` naming its original (#3155); a
 legacy draft image and a host without the flag keep the inline-only path.
+
+## Photo sets (additive, 0.47.0, #6581)
+
+A host advertising `capabilities.photoSets` stores many photos as one
+attachment: a set belongs to its draft from the first photo, takes photos while
+it is open and is sent once it is finished. It is one of a message's 10
+attachments and has its own limit, `attachmentLimits.maxPhotoSetBytes`. The
+`photo-set` attachment kind, the `photoSet` summary, the limit and seven routes
+are new; no field is removed or changed. Deleting a chat now also releases its
+attachments, which then follow the existing seven-day cleanup. See
+[the wire component](integration-contract/wire.md#photo-sets-additive-0470-6581),
+[the HTTP API](http-api.md#photo-sets-additive-0470-6581),
+[package API](integration-contract/package-api.md#photo-sets-additive-0470-6581)
+and [the decision](decisions/photo-capture.md).
 
 ## Outgoing snapshot list (additive, 0.45.0, #3588)
 

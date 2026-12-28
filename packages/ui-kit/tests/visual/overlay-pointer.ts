@@ -206,11 +206,15 @@ export const destinationMotion: BrowserCommand<[string, unknown], void> = async 
   await writeFile(resolve(directory, `${label}.json`), JSON.stringify(state, null, 2));
 };
 
+/** One number is the bottom inset. */
+type SafeArea = number | { top?: number; right?: number; bottom?: number; left?: number };
 /** Exercise Chromium's real env() values, rather than replacing CSS geometry. */
-export const destinationSafeArea: BrowserCommand<[number], void> = async (ctx, bottom) => {
+export const destinationSafeArea: BrowserCommand<[SafeArea], void> = async (ctx, area) => {
   const session = await ctx.page.context().newCDPSession(ctx.page);
   try {
-    await session.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom } });
+    await session.send("Emulation.setSafeAreaInsetsOverride", {
+      insets: typeof area === "number" ? { bottom: area } : area,
+    });
   } finally {
     await session.detach();
   }
@@ -224,7 +228,7 @@ declare module "vitest/browser" {
       label: string,
     ): Promise<{ same: boolean; stable: boolean }>;
     destinationMotion(label: string, state: unknown): Promise<void>;
-    destinationSafeArea(bottom: number): Promise<void>;
+    destinationSafeArea(area: SafeArea): Promise<void>;
   }
 }
 

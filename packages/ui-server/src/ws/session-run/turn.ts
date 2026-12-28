@@ -1,4 +1,5 @@
 import { emitTurnError } from "../bridge.js";
+import { requireUnchangedPhotoSets } from "../drafts.js";
 import { refuseUnlinkedHandoff } from "../handoff-links.js";
 import { hostStopOf } from "../host-stop.js";
 import type { QueuedFollowUp } from "../turns.js";
@@ -266,6 +267,7 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
   turn.backendStarted = false;
   try {
     const admission = await admitGovernedTurn(run);
+    await requireUnchangedPhotoSets(host, run.current, turn.sessionId);
     if (confirmAdmission(run) === "revoked") throw new AdmissionRevoked();
     const budget = host.budgets && held.governedHold ? createTurnBudget(run) : undefined;
     const { prompt, bridge } = await openTurnBridge(run, admission, budget);

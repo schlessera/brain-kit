@@ -1,12 +1,14 @@
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, readdir, realpath, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readdir, realpath, rename, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { ATTACHMENT_DIR, ATTACHMENT_MAX_FILE_BYTES } from "@schlessera/brain-ui-sdk/protocol";
+import { imageHeader } from "@schlessera/brain-common/internal/image-header";
 import { safeResolve } from "../files/walker.js";
 import { detectKind } from "./detect.js";
-import { FILE_ID, type AttachmentRow, type NewAttachment } from "./store.js";
+import { photoName, photoNumber, type FoundPhoto } from "./photo-sets.js";
+import { FILE_ID, PHOTO_SET_NAME, type AttachmentRow, type NewAttachment } from "./store.js";
 
 /**
  * The filesystem half of composer originals (#3153). The originals live at
@@ -176,7 +178,98 @@ export async function listAttachmentDirs(
   return { published, partials };
 }
 
-/** Describe a published directory with no record so it can be adopted and charged. */
+/** A JPEG's size as displayed, or null when the bytes are not a JPEG that states one. */
+export function jpegSize(bytes: Uint8Array): { width: number; height: number } | null {
+  const header = imageHeader(bytes);
+  return header?.format === "jpeg" && header.width > 0 && header.height > 0
+    ? { width: header.width, height: header.height }
+    : null;
+}
+
+/** The set's own directory, checked to be a plain one directly under the root. */
+async function photoSetDir(root: string, setId: string): Promise<string> {
+  const dir = join(root, setId);
+  const info = await lstat(dir);
+  if (!FILE_ID.test(setId) || info.isSymbolicLink() || !info.isDirectory())
+    throw new Error("A photo set's directory is not a plain directory.");
+  return dir;
+}
+
+/** Move one received photo to its place in the set, whole and read-only, in one operation. */
+export async function publishPhoto(
+  root: string,
+  setId: string,
+  number: number,
+  received: string,
+): Promise<void> {
+  await mkdir(join(root, setId), { recursive: true, mode: 0o755 });
+  await chmod(received, 0o444);
+  await rename(received, join(await photoSetDir(root, setId), photoName(number)));
+}
+
+/** Remove one photo's file, and the set's directory with its last one. A file that is already gone is fine. */
+export async function unlinkPhoto(root: string, setId: string, number: number): Promise<void> {
+  try {
+    const dir = await photoSetDir(root, setId);
+    await rm(join(dir, photoName(number)), { force: true });
+    await rmdir(dir);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+  }
+}
+
+/** The plain files in a set's directory. */
+export async function photoSetFiles(root: string, setId: string): Promise<string[]> {
+  return (await readdir(await photoSetDir(root, setId), { withFileTypes: true }))
+    .filter((entry) => entry.isFile())
+    .map((entry) => entry.name);
+}
+
+/**
+ * Give a file that no photo of the set accounts for a directory of its own
+ * and describe it, so it is adopted and charged as any other orphan. Null
+ * when it cannot be described; it then stays in the new directory, as an
+ * unrecognized one does.
+ */
+export async function separateStray(
+  brainRoot: string,
+  setId: string,
+  name: string,
+): Promise<NewAttachment | null> {
+  const root = await attachmentRoot(brainRoot);
+  const fileId = crypto.randomUUID();
+  await mkdir(join(root, fileId), { mode: 0o755 });
+  await rename(join(await photoSetDir(root, setId), name), join(root, fileId, name));
+  return describeOrphan(brainRoot, fileId);
+}
+
+/** The photos of a directory that holds nothing but a photo set's files, or null for any other. */
+async function describePhotos(dir: string, names: readonly string[]): Promise<FoundPhoto[] | null> {
+  const found: FoundPhoto[] = [];
+  for (const name of names) {
+    const number = photoNumber(name);
+    if (number === null) return null;
+    const file = await open(join(dir, name), constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const { size } = await file.stat();
+      if (size === 0 || size > ATTACHMENT_MAX_FILE_BYTES) return null;
+      const bytes = await file.readFile();
+      const pixels = jpegSize(bytes);
+      if (!pixels) return null;
+      const sha256 = createHash("sha256").update(bytes).digest("hex");
+      found.push({ number, bytes: bytes.byteLength, sha256, ...pixels });
+    } finally {
+      await file.close();
+    }
+  }
+  return found;
+}
+
+/**
+ * Describe a published directory with no record so it can be adopted and
+ * charged: one original, or the photos of a set (#6581). Anything else is null.
+ */
 export async function describeOrphan(
   brainRoot: string,
   fileId: string,
@@ -184,6 +277,26 @@ export async function describeOrphan(
   const root = await attachmentRoot(brainRoot);
   const dir = join(root, fileId);
   const entries = (await readdir(dir, { withFileTypes: true })).filter((e) => e.isFile());
+  if (entries.length > 1) {
+    const foundPhotos = await describePhotos(
+      dir,
+      entries.map((entry) => entry.name),
+    );
+    if (!foundPhotos) return null;
+    return {
+      fileId,
+      storedName: PHOTO_SET_NAME,
+      incomingName: null,
+      bytes: foundPhotos.reduce((sum, photo) => sum + photo.bytes, 0),
+      sha256: "",
+      mediaType: "image/jpeg",
+      kind: "photo-set",
+      reader: "none",
+      trackRejected: false,
+      track: null,
+      foundPhotos,
+    };
+  }
   if (entries.length !== 1) return null;
   const name = entries[0]!.name;
   const stat = await lstat(join(dir, name));

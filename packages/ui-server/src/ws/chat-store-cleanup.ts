@@ -15,6 +15,7 @@
  * Policy: docs/decisions/chat-history-deletion.md.
  */
 import type { Database } from "bun:sqlite";
+import { releaseMessageRefs, setRefs } from "../attachments/store.js";
 import {
   identitiesOf,
   recordChatCleanup,
@@ -186,9 +187,13 @@ function scrub(db: Database, lifecycleId: string, store: HostChatStore, at: numb
       );
       run(
         db,
-        "UPDATE session_drafts SET text='',attachment_ids='[]',size_bytes=0 WHERE draft_id IN (?)",
+        "UPDATE session_drafts SET text='',attachment_ids='[]',file_ids='[]',outgoing_snapshots='[]',size_bytes=0 WHERE draft_id IN (?)",
         drafts,
       );
+      // The chat's originals: one no other chat or draft references starts its seven-day clock now (#6581).
+      for (const session of ids.sessions) releaseMessageRefs(db, session, at);
+      for (const draft of drafts)
+        for (const owner of ["draft", "outgoing"] as const) setRefs(db, owner, draft, [], at);
       run(db, "DELETE FROM session_draft_attachments WHERE draft_id IN (?)", drafts);
       run(
         db,
@@ -199,7 +204,17 @@ function scrub(db: Database, lifecycleId: string, store: HostChatStore, at: numb
       return (
         count(
           db,
-          "SELECT COUNT(*) AS n FROM session_drafts WHERE draft_id IN (?) AND (text!='' OR attachment_ids!='[]' OR deleted_at IS NULL)",
+          "SELECT COUNT(*) AS n FROM session_drafts WHERE draft_id IN (?) AND (text!='' OR attachment_ids!='[]' OR file_ids!='[]' OR outgoing_snapshots!='[]' OR deleted_at IS NULL)",
+          drafts,
+        ) +
+        count(
+          db,
+          "SELECT COUNT(*) AS n FROM attachment_refs WHERE owner='message' AND owner_id IN (?)",
+          ids.sessions,
+        ) +
+        count(
+          db,
+          "SELECT COUNT(*) AS n FROM attachment_refs WHERE owner IN ('draft','outgoing') AND owner_id IN (?)",
           drafts,
         ) +
         count(

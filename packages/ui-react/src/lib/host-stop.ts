@@ -13,6 +13,7 @@ const BECAUSE: Record<HostStopCause, string> = {
   approval_record: "it couldn't save an approval's outcome",
   inbox_share: "it couldn't link this chat's inbox shares",
   egress_record: "it couldn't record the turn's network requests",
+  photo_set: "the message's photo set was changed while it was being sent",
 };
 
 /** The status row of a host-stopped turn; `null` is a cause this client does not know. */
@@ -24,7 +25,9 @@ export function hostStopNoticeCopy(cause: HostStopCause | null): { tag: string; 
       ? "Check any partial work before you continue."
       : cause === "safety_recording"
         ? "Try again. If it happens again, start a new chat or report it."
-        : "Try again.";
+        : cause === "photo_set"
+          ? "Finish the set, then send the message again."
+          : "Try again.";
   return {
     tag: "Stopped by the host",
     body: cause

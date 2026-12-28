@@ -95,6 +95,7 @@
         "tests/visual/pending-follow-ups.visual.tsx",
         "tests/visual/palette-reasons.visual.tsx",
         "tests/visual/status-indicator-targets.visual.tsx",
+        "tests/visual/photo-targets.visual.tsx",
         "../ui-react/tests/browser/desktop-navigation.pointer.tsx",
         "../ui-react/tests/browser/keyboard-hints.pointer.tsx",
         "../ui-react/tests/browser/navigation-reach.targets.pointer.tsx",
@@ -163,7 +164,8 @@
         "tests/visual/session-strip.visual.tsx",
         "tests/visual/pending-follow-ups.visual.tsx",
         "tests/visual/palette-reasons.visual.tsx",
-        "tests/visual/status-indicator-targets.visual.tsx"
+        "tests/visual/status-indicator-targets.visual.tsx",
+        "tests/visual/photo-targets.visual.tsx"
       ]
     },
     "dictation": {

@@ -5,6 +5,7 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { resolveChatFiles } from "../../tracks/read.js";
 import { type MessageAttachment } from "../../attachments/context.js";
+import { envelopeBytes } from "../../attachments/photo-sets.js";
 import { resolveAttachmentRefs } from "../../attachments/resolve.js";
 import { estimateDecodedBase64Bytes, validateAttachments } from "../attachments.js";
 import { startHandoff } from "../handoff.js";
@@ -42,7 +43,10 @@ export const handleChatMessageFrame: ClientMessageHandler<"chat_message"> = asyn
       host.brainPath,
       host.drafts ?? undefined,
       msg.attachmentRefs,
-      { ...(msg.draftRef ? { draftId: msg.draftRef.draftId } : {}) },
+      {
+        ...(msg.draftRef ? { draftId: msg.draftRef.draftId } : {}),
+        ...(msg.requestId ? { requestId: msg.requestId } : {}),
+      },
       attachmentResult.attachments,
     );
     // One envelope, images included: an image frame of an attached original
@@ -50,7 +54,7 @@ export const handleChatMessageFrame: ClientMessageHandler<"chat_message"> = asyn
     const frames = attachmentResult.attachments.filter((a) => !a.fileId);
     const bytes =
       files.reduce((n, f) => n + f.bytes, 0) +
-      attachmentFiles.reduce((n, f) => n + f.bytes, 0) +
+      envelopeBytes(attachmentFiles) +
       frames.reduce((n, f) => n + estimateDecodedBase64Bytes(f.data), 0);
     if (
       files.length + attachmentFiles.length + frames.length > SHARE_MAX_FILES ||
