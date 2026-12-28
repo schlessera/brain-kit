@@ -619,6 +619,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       sequence: number;
       sessionId: string | null;
       ordinaryWorkspaces: boolean;
+      restrictedCheckout?: true;
       finalCheckpoint?: {
         changing: string;
         multipleFailures: boolean;
@@ -1005,6 +1006,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
               .get(turnId, path)
           )
             throw error;
+          // The restriction is known even if its own row is lost before finish.
+          active.get(turnId)!.restrictedCheckout = true;
           continue;
         }
         // Exclusion changes only after the receipt and its pack are durable.
@@ -1287,7 +1290,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       turn.finalCheckpoint = {
         changing: error.worktreeId,
         checkoutFailureHash: finalCheckoutFailures.get(error),
-        multipleFailures: failures.has(turnId),
+        multipleFailures: failures.has(turnId) || turn.restrictedCheckout === true,
       };
     const reason =
       error instanceof JournalCapacityError ? "journal_capacity" : "journal_unavailable";
@@ -2719,14 +2722,34 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             });
             // Keep the preallocated partial/ended marker independent of any
             // extra storage. A failed diagnostic write leaves the cause unknown.
-            if (checkpoint)
-              await write([
-                statement(
-                  "UPDATE turn_journal_turns SET summary=? WHERE turn_id=? AND state='partial' AND ended_at IS NOT NULL",
-                  JSON.stringify(checkpoint),
-                  turnId,
-                ),
-              ]).catch(() => {});
+            if (checkpoint) {
+              // Count the same independent failures as replay, including
+              // read-only checkout restrictions that never called fail().
+              // Losing their detail later cannot make this a sole refusal.
+              const retained = diagnostic(() => {
+                const row = db
+                  .query("SELECT * FROM turn_journal_turns WHERE turn_id=?")
+                  .get(turnId) as TurnRow | null;
+                if (!row) return;
+                const projected = checkpointFailures(
+                  [{ ...row, summary: JSON.stringify(checkpoint) }],
+                  codeReceiptTablesExist(db),
+                ).get(turnId);
+                if (projected)
+                  return JSON.stringify({
+                    ...checkpoint,
+                    multipleFailures: projected.multipleFailures,
+                  });
+              });
+              if (retained)
+                await write([
+                  statement(
+                    "UPDATE turn_journal_turns SET summary=? WHERE turn_id=? AND state='partial' AND ended_at IS NOT NULL",
+                    retained,
+                    turnId,
+                  ),
+                ]).catch(() => {});
+            }
             step?.();
             step = timing?.("finish_collect");
             await collectObjects();

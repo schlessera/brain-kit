@@ -657,7 +657,11 @@ test("only an unavailable changing pool checkpoint carries the Unix refusal disc
   const root = mkdtempSync(join(tmpdir(), "ithaca-checkpoint-")),
     socketPath = join(root, "manager.sock");
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  const checks = { reservation: null, verifySource: async () => ({ readOnly: false }) };
+  const checks = {
+    reservation: null,
+    occupied: () => false,
+    verifySource: async () => ({ readOnly: false }),
+  };
   let error = await poolCheckpointError(
     { code: "changing", message: "Ithaca" },
     { refusalCount: 1, checkpointEvidenceComplete: true },

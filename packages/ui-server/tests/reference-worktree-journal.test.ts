@@ -707,6 +707,55 @@ test("final pool checkpoint refusal keeps a partial journal and exact retained a
   }
 });
 
+test("a closing checkpoint retains independent missing observations after detail loss", async () => {
+  const f = await fixture();
+  try {
+    const checkpoint = f.pool.poolCheckpoint;
+    for (const turn of ["memory", "missing", "saved"]) {
+      f.pool.poolCheckpoint = checkpoint;
+      await f.begin(turn);
+      const tree = await f.worktree();
+      await f.journal.attachWorktree(turn, tree.id);
+      const path = "claude-memory://ithaca.md";
+      await f.journal.writeOperation([
+        turn === "missing"
+          ? {
+              sql: "UPDATE turn_journal_turns SET missing=? WHERE turn_id=?",
+              params: [JSON.stringify([{ path, reason: "memory_persistence_unconfirmed" }]), turn],
+            }
+          : {
+              sql: "INSERT INTO turn_journal_claude_memory VALUES (?,?, '/memory','1','2','ithaca.md',NULL,NULL,?)",
+              params: [turn, path, turn === "saved" ? "saved" : "pending"],
+            },
+      ]);
+      f.pool.poolCheckpoint = async () => {
+        throw new NativeBrainManagerError("unavailable", "Ithaca", "changing");
+      };
+      await f.journal.finish(turn);
+      const expected = f.journal.summary(turn).checkpointFailure;
+      expect(expected?.multipleFailures, "CHECKPOINT_SIBLING_AT_FINISH").toBe(turn !== "saved");
+      await f.journal.writeOperation([
+        { sql: "DELETE FROM turn_journal_claude_memory WHERE turn_id=?", params: [turn] },
+        { sql: "UPDATE turn_journal_turns SET missing='[]' WHERE turn_id=?", params: [turn] },
+      ]);
+      const verify = () => {
+        const label = `CHECKPOINT_SIBLING_LOST_${turn}`;
+        expect(f.journal.summary(turn).checkpointFailure, label).toEqual(expected);
+        expect(f.journal.summaries([turn]).get(turn)?.checkpointFailure, label).toEqual(expected);
+        expect(f.journal.details("ithaca", turn)?.summary.checkpointFailure, label).toEqual(
+          expected,
+        );
+      };
+      verify();
+      await f.restart();
+      await f.journal.ready;
+      verify();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
 test("generic, capacity, mid-turn and mixed failures never qualify as a sole final refusal", async () => {
   const f = await fixture();
   try {

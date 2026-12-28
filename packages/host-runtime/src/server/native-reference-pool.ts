@@ -92,30 +92,31 @@ interface CheckpointReservation {
   emergencyConsumed: boolean;
   identities: number;
   maxIdentities: number;
-  occupied: (mode: "inspect" | "reserve") => boolean;
   headroom: (operation: "ledger-inspect" | "ledger") => Promise<number | null>;
 }
 
-/** Same preconditions for a new reservation and for diagnosing a refused one. */
+/** A retained reservation keeps its charge, but still needs a free destination. */
 async function checkCheckpointReservation(
-  input: CheckpointReservation,
+  input: CheckpointReservation | null,
   mode: "inspect" | "reserve",
+  occupied: () => boolean,
 ) {
-  if (input.emergencyConsumed)
+  if (input?.emergencyConsumed)
     throw new NativeBrainManagerError(
       "capacity",
       "Reference pool recovery consumed its emergency allocation; admission refuses until it is rearmed.",
     );
-  if (input.identities >= input.maxIdentities)
+  if (input && input.identities >= input.maxIdentities)
     throw new NativeBrainManagerError(
       "capacity",
       "Reference pool retained identities reached their configured bound; nothing was admitted.",
     );
-  if (input.occupied(mode))
+  if (occupied())
     throw new NativeBrainManagerError(
       "unknown",
       "Unrecorded reference pool storage occupies this identity.",
     );
+  if (!input) return;
   const headroom = await input.headroom(mode === "inspect" ? "ledger-inspect" : "ledger");
   if (headroom !== null && headroom < 0)
     throw new NativeBrainManagerError(
@@ -145,6 +146,7 @@ export async function poolCheckpointError(
   >,
   checks: {
     reservation: CheckpointReservation | null;
+    occupied: () => boolean;
     verifySource: () => Promise<{ readOnly: boolean }>;
     signal?: AbortSignal;
   },
@@ -154,7 +156,7 @@ export async function poolCheckpointError(
   if (refusalCount !== 1 || !checkpointEvidenceComplete) return unknown;
   try {
     checks.signal?.throwIfAborted();
-    if (checks.reservation) await checkCheckpointReservation(checks.reservation, "inspect");
+    await checkCheckpointReservation(checks.reservation, "inspect", checks.occupied);
     if ((await checks.verifySource()).readOnly !== false) return unknown;
     checks.signal?.throwIfAborted();
     return new NativeBrainManagerError("unavailable", message, code);
@@ -971,6 +973,101 @@ export function referencePoolMount(
   return mounted[0]!;
 }
 
+type CheckpointRequest = { id: string; from: string };
+
+/** The pool's checkpoint operation, including the refusal path before any snapshot or charge. */
+export function createPoolCheckpoint({
+  intents,
+  forgotten,
+  measure,
+  directory,
+  maxIdentities,
+  emergencyConsumed,
+  headroom,
+  verifyRoot,
+  checkpointRecord,
+  createCheckpoint,
+}: {
+  intents: ReadonlyMap<string, PoolIntent>;
+  forgotten: ReadonlySet<string>;
+  measure(
+    signal?: AbortSignal,
+  ): Promise<ReturnType<typeof referencePoolAccounting> & { observation: PoolObservation }>;
+  directory: { path: string; dev: bigint; ino: bigint };
+  maxIdentities: number;
+  emergencyConsumed(): boolean;
+  headroom(operation: "ledger-inspect" | "ledger", signal?: AbortSignal): Promise<number | null>;
+  verifyRoot(intent: PoolIntent, signal?: AbortSignal): Promise<{ readOnly: boolean }>;
+  checkpointRecord(intent: PoolIntent, signal?: AbortSignal): Promise<NativePoolCheckpoint>;
+  createCheckpoint(
+    request: CheckpointRequest,
+    generation: string | null,
+    signal?: AbortSignal,
+  ): Promise<NativePoolCheckpoint>;
+}) {
+  return async function checkpoint(
+    request: CheckpointRequest,
+    signal?: AbortSignal,
+  ): Promise<NativePoolCheckpoint> {
+    const existing = intents.get(request.id);
+    if (existing && (existing.purpose !== "checkpoint" || existing.from !== request.from))
+      throw new NativeBrainManagerError(
+        "invalid",
+        "An existing reference pool identity cannot change its purpose or source.",
+      );
+    if (
+      (existing && ["deleting", "deleted", "reclaimed"].includes(existing.state)) ||
+      forgotten.has(request.id)
+    )
+      throw new NativeBrainManagerError(
+        "released",
+        "This reference pool identity was released; it cannot be recreated.",
+      );
+    if (existing?.state === "sealed") return checkpointRecord(existing, signal);
+    const worktree = intents.get(request.from);
+    if (!worktree || worktree.purpose !== "worktree" || worktree.state !== "writable")
+      throw new NativeBrainManagerError(
+        "unknown",
+        "A worktree checkpoint requires one retained writable worktree root.",
+      );
+    const measured = await measure(signal),
+      refreshed = intents.get(request.id);
+    if (refreshed?.state === "sealed") return checkpointRecord(refreshed, signal);
+    // A retained reservation already charged its allowance. Only a new
+    // identity needs admission. Reconciliation sees subvolumes only, so
+    // neither path can infer a free destination from the census.
+    const destination = join(directory.path, request.id);
+    const reservation: CheckpointReservation | null = refreshed
+      ? null
+      : {
+          accounting: measured.accounting,
+          emergencyConsumed: emergencyConsumed(),
+          identities: intents.size,
+          maxIdentities,
+          headroom: (operation) => headroom(operation, signal),
+        };
+    if (measured.refusal)
+      throw await poolCheckpointError(measured.refusal, measured, {
+        reservation,
+        occupied: () => {
+          // ENOENT alone can also mean the roots directory disappeared.
+          const parent = lstatSync(directory.path, { bigint: true });
+          return (
+            !parent.isDirectory() ||
+            parent.dev !== directory.dev ||
+            parent.ino !== directory.ino ||
+            lstatSync(destination, { throwIfNoEntry: false }) !== undefined
+          );
+        },
+        verifySource: () => verifyRoot(intents.get(request.from)!, signal),
+        signal,
+      });
+    if (reservation)
+      await checkCheckpointReservation(reservation, "reserve", () => existsSync(destination));
+    return createCheckpoint(request, reservation ? measured.observation.generation : null, signal);
+  };
+}
+
 export async function createNativeReferencePool(context: ReferencePoolContext) {
   const { pool } = context;
   const privateRoot = join(pool.storePath, ".reference-native"),
@@ -1174,7 +1271,8 @@ export async function createNativeReferencePool(context: ReferencePoolContext) {
     }
     trusted(path, mode);
   }
-  const rootsDirId = String(statSync(roots, { bigint: true }).ino);
+  const { dev, ino } = statSync(roots, { bigint: true });
+  const rootsDirId = String(ino);
   for (const directory of [roots, views, accessRoot])
     if (
       statSync(directory, { bigint: true }).dev !== statSync(pool.storePath, { bigint: true }).dev
@@ -2422,57 +2520,12 @@ export async function createNativeReferencePool(context: ReferencePoolContext) {
    * snapshot shares every extent with the worktree; its deltas feed the
    * worktree's own journal observer, never the brain's.
    */
-  async function checkpoint(
-    request: { id: string; from: string },
+  async function createCheckpoint(
+    request: CheckpointRequest,
+    generation: string | null,
     signal?: AbortSignal,
   ): Promise<NativePoolCheckpoint> {
-    const existing = intents.get(request.id);
-    if (existing && (existing.purpose !== "checkpoint" || existing.from !== request.from))
-      throw new NativeBrainManagerError(
-        "invalid",
-        "An existing reference pool identity cannot change its purpose or source.",
-      );
-    if (
-      (existing && ["deleting", "deleted", "reclaimed"].includes(existing.state)) ||
-      forgotten.has(request.id)
-    )
-      throw new NativeBrainManagerError(
-        "released",
-        "This reference pool identity was released; it cannot be recreated.",
-      );
-    if (existing?.state === "sealed") return checkpointRecord(existing, signal);
-    const worktree = intents.get(request.from);
-    if (!worktree || worktree.purpose !== "worktree" || worktree.state !== "writable")
-      throw new NativeBrainManagerError(
-        "unknown",
-        "A worktree checkpoint requires one retained writable worktree root.",
-      );
-    const measured = await measure(signal),
-      refreshed = intents.get(request.id);
-    if (refreshed?.state === "sealed") return checkpointRecord(refreshed, signal);
-    // A retained reservation already charged its allowance. Only a new
-    // identity needs admission, but either path needs the verified source.
-    const reservation: CheckpointReservation | null = refreshed
-      ? null
-      : {
-          accounting: measured.accounting,
-          emergencyConsumed,
-          identities: intents.size,
-          maxIdentities: pool.maxIdentities,
-          occupied: (mode) =>
-            mode === "inspect"
-              ? lstatSync(rootPath(request.id), { throwIfNoEntry: false }) !== undefined
-              : existsSync(rootPath(request.id)),
-          headroom: async (operation) => (await physical(signal, operation)).headroomBytes,
-        };
-    if (measured.refusal)
-      throw await poolCheckpointError(measured.refusal, measured, {
-        reservation,
-        verifySource: () => verifyRoot(intents.get(request.from)!, signal),
-        signal,
-      });
-    if (reservation) {
-      await checkCheckpointReservation(reservation, "reserve");
+    if (generation !== null) {
       await commit(
         {
           version: 1,
@@ -2488,7 +2541,7 @@ export async function createNativeReferencePool(context: ReferencePoolContext) {
           reason: null,
           view: null,
           access: null,
-          reservedGeneration: measured.observation.generation,
+          reservedGeneration: generation,
         },
         false,
       );
@@ -2822,7 +2875,18 @@ export async function createNativeReferencePool(context: ReferencePoolContext) {
     withdraw,
     list,
     rearm: ensureEmergency,
-    checkpoint,
+    checkpoint: createPoolCheckpoint({
+      intents,
+      forgotten,
+      measure,
+      directory: { path: roots, dev, ino },
+      maxIdentities: pool.maxIdentities,
+      emergencyConsumed: () => emergencyConsumed,
+      headroom: async (operation, signal) => (await physical(signal, operation)).headroomBytes,
+      verifyRoot,
+      checkpointRecord,
+      createCheckpoint,
+    }),
     checkpointPath,
     deltaRoots,
     accessOpen,

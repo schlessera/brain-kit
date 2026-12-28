@@ -1,10 +1,28 @@
 import { expect, test } from "bun:test";
 import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+  renameSync,
+  statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createNativeBrainManagerClient } from "../src/server/native-brain-manager-client";
+import {
+  NativeBrainManagerError,
   nativeManagerRequest,
+  REFERENCE_POOL_CHECKPOINT_BYTES,
   NATIVE_CONTROL_BYTES,
 } from "../src/server/native-brain-manager-protocol";
-import { validateNativeBrainManagerConfig } from "../src/server/native-brain-manager";
 import {
+  serveNativeBrainRequests,
+  validateNativeBrainManagerConfig,
+} from "../src/server/native-brain-manager";
+import {
+  createPoolCheckpoint,
   parsePoolObservation,
   poolCheckpointError,
   referencePoolAccounting,
@@ -353,6 +371,126 @@ test("deleted roots keep their measured owner charge until squota shows it gone"
   expect(accounting.chargedBytes).toBeGreaterThan(40 * MIB);
 });
 
+// Use the very operation the pool exposes to the manager. Only the volume
+// measurements and snapshot backend are doubles. The destination and Unix
+// transport are real, and the fixture never starts a native helper.
+for (const retained of [false, true])
+  test(`pool checkpoint propagates the actual measurement refusal (retained: ${retained})`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "ithaca-checkpoint-"));
+    const socketPath = join(root, "manager.sock");
+    const id = VIEW;
+    const source = intent(SECOND, "257", "writable", ID);
+    const intents = new Map([[SECOND, source]]);
+    if (retained)
+      intents.set(id, {
+        ...intent(id, null, "reserved", SECOND),
+        purpose: "checkpoint",
+        allowanceBytes: REFERENCE_POOL_CHECKPOINT_BYTES,
+      });
+    const before = structuredClone(intents);
+    const observed = observation([{ id: SECOND, rootId: "257", referenced: MIB }], 16 * MIB, MIB);
+    observed.stable = false;
+    const calls: string[] = [];
+    const directory = join(root, "roots");
+    mkdirSync(directory);
+    const { dev, ino } = statSync(directory, { bigint: true });
+    const checkpoint = createPoolCheckpoint({
+      intents,
+      forgotten: new Set(),
+      directory: { path: directory, dev, ino },
+      maxIdentities: retained ? intents.size : limits().maxIdentities,
+      emergencyConsumed: () => false,
+      async measure() {
+        calls.push("measure");
+        return { observation: observed, ...account(observed, [...intents.values()]) };
+      },
+      async headroom(operation) {
+        calls.push(operation);
+        return 0;
+      },
+      async verifyRoot(worktree) {
+        calls.push(worktree.id);
+        return { readOnly: false };
+      },
+      async checkpointRecord() {
+        throw Error("No sealed checkpoint in this fixture");
+      },
+      async createCheckpoint(request, generation) {
+        calls.push(`create:${generation}`);
+        mkdirSync(join(directory, request.id));
+        throw Error("Snapshot backend reached");
+      },
+    });
+    const server = serveNativeBrainRequests(socketPath, {
+      async run(request, signal) {
+        if (request.operation !== "poolCheckpoint") throw Error("Unexpected operation");
+        return Response.json(await checkpoint(request, signal));
+      },
+    });
+    try {
+      const client = createNativeBrainManagerClient({ socketPath });
+      const refused = async () => {
+        calls.length = 0;
+        const error = await client.poolCheckpoint(id, SECOND).then(
+          () => {
+            throw Error("Expected a changing measurement");
+          },
+          (error: NativeBrainManagerError) => error,
+        );
+        expect(error).toBeInstanceOf(NativeBrainManagerError);
+        expect(error.code).toBe("unavailable");
+        expect(intents).toEqual(before);
+        expect(calls).not.toContain("ledger");
+        return error;
+      };
+      const destination = join(directory, id);
+      // Stable measurements continue to charge new identities exactly once.
+      observed.stable = true;
+      await expect(checkpoint({ id, from: SECOND })).rejects.toThrow("Snapshot backend reached");
+      expect(calls, "CHECKPOINT_STABLE_RESERVATION").toEqual(
+        retained ? ["measure", "create:null"] : ["measure", "ledger", "create:40"],
+      );
+      rmSync(destination, { recursive: true });
+      observed.stable = false;
+      const clean = await refused();
+      expect(clean.checkpointRefusal, `CHECKPOINT_PRODUCTION_PROPAGATION_${retained}`).toBe(
+        "changing",
+      );
+      expect(calls).toEqual(retained ? ["measure", SECOND] : ["measure", "ledger-inspect", SECOND]);
+      for (const kind of ["file", "directory", "dangling", "missing", "replaced", "unreadable"]) {
+        if (kind === "file") writeFileSync(destination, "Ithaca");
+        if (kind === "directory") mkdirSync(destination);
+        if (kind === "dangling") symlinkSync("absent", destination);
+        if (kind === "missing") renameSync(directory, join(root, "parked"));
+        if (kind === "replaced") mkdirSync(directory);
+        if (kind === "unreadable") {
+          rmSync(directory, { recursive: true });
+          symlinkSync("roots", directory);
+        }
+        const mixed = await refused();
+        expect(mixed.message).toBe(clean.message);
+        expect(
+          mixed.checkpointRefusal,
+          `CHECKPOINT_DESTINATION_${retained}_${kind}`,
+        ).toBeUndefined();
+        expect(calls).toEqual(["measure"]);
+        if (kind === "file" && retained) {
+          observed.stable = true;
+          calls.length = 0;
+          await expect(checkpoint({ id, from: SECOND })).rejects.toMatchObject({ code: "EEXIST" });
+          expect(calls).toEqual(["measure", "create:null"]);
+          expect(intents).toEqual(before);
+          observed.stable = false;
+        }
+        if (["file", "directory", "dangling"].includes(kind))
+          rmSync(destination, { recursive: true });
+      }
+    } finally {
+      await server.stop(true);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
 async function changingRefusal(
   observed: PoolObservation,
   records: PoolIntent[],
@@ -378,9 +516,9 @@ async function changingRefusal(
           emergencyConsumed: false,
           identities: records.length,
           maxIdentities: limits().maxIdentities,
-          occupied: () => false,
           headroom: async () => null,
         },
+    occupied: () => false,
     verifySource: async () => ({ readOnly: false }),
   });
   expect(error.code).toBe("unavailable");
@@ -537,17 +675,17 @@ test("a changing checkpoint needs every applicable admission check, without rese
             emergencyConsumed: fault === "emergency",
             identities: fault === "identities" ? 2 : 1,
             maxIdentities: 2,
-            occupied: () => {
-              actions.push("destination");
-              if (fault === "unreadable") throw Error("Cannot verify destination");
-              return fault === "occupied";
-            },
             headroom: async (mode) => {
               actions.push(mode);
               if (fault === "ledger") throw Error("Unreadable ledger");
               return fault === "dedicated" ? null : fault === "headroom" ? -1 : 0;
             },
           },
+      occupied: () => {
+        actions.push("destination");
+        if (fault === "unreadable") throw Error("Cannot verify destination");
+        return fault === "occupied";
+      },
       verifySource: async () => {
         actions.push("source");
         if (fault === "identity") throw Error("Source changed");
@@ -562,7 +700,7 @@ test("a changing checkpoint needs every applicable admission check, without rese
     );
     expect(actions, "CHECKPOINT_DIAGNOSTIC_NEVER_REGISTERS_HEADROOM").not.toContain("ledger");
     if (fault === "exact") expect(actions).toEqual(["destination", "ledger-inspect", "source"]);
-    if (reserved) expect(actions).toEqual(["source"]);
+    if (reserved) expect(actions).toEqual(["destination", "source"]);
   }
 });
 
@@ -578,6 +716,7 @@ test("only an otherwise valid changing pool measurement can qualify a checkpoint
     expect(result.refusal?.code, "POOL_STATUS_KEEPS_FIRST_REFUSAL").toBe("changing");
     const error = await poolCheckpointError(result.refusal!, result, {
       reservation: null,
+      occupied: () => false,
       verifySource: async () => ({ readOnly: false }),
     });
     expect(error.code).toBe("unavailable");

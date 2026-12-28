@@ -38,21 +38,24 @@ accounting refusal, a failed admission check or an unverifiable prerequisite
 suppresses this attribution. New checkpoints require a free identity,
 sufficient backing headroom and the full physical checkpoint reserve.
 An existing reservation has already been charged. Both paths require a
-verified writable source, a protected emergency file with its full measured
-allocation at the data profile's replication factor, and verified quota
+free destination in the verified roots directory, a verified writable
+source, a protected emergency file with its full measured allocation
+at the data profile's replication factor, and verified quota
 limits and combined membership for every live or still dropping pool root.
 These diagnostic checks leave admission and accounting unchanged. The object has
 `cause: "changing"`, `phase: "final"`, the host's `turnId`, logical UUID
 `worktreeId`, closing `observedAt` in epoch milliseconds and boolean
 `multipleFailures`. The latter flags additional capture failures or missing
-observations, including retained checkout restrictions. The final checkpoint
-may also have a checkout failure record for its own worktree. Only an
-exact duplicate of the original refusal is counted once. A replacement
-cause, including quarantine on recovery, counts separately. Loss of the
-record needed to confirm that duplicate makes the diagnostic unavailable,
-even when another failure is already known. The final update and history
-replay use the same rule. Earlier updates, legacy or expired records and
-unavailable or malformed detail may omit it.
+observations, including retained checkout restrictions. The closing record
+retains that flag even if the separate evidence for an additional failure
+is later lost. Replay also checks any other evidence still present.
+The final checkpoint may also have a checkout failure record for its own
+worktree. Only an exact duplicate of the original refusal is counted once.
+A replacement cause, including quarantine on recovery, counts separately.
+Losing the record needed to confirm that duplicate makes the diagnostic
+unavailable, even when another failure is already known. The final update
+and history replay use the same rule. Earlier updates, legacy or expired
+records and unavailable or malformed detail may omit it.
 Absence gives no cause. The journal remains partial and keeps its broad
 failure class. These facts never enter provider history.
 

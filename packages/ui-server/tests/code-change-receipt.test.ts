@@ -689,7 +689,7 @@ test("receipt endpoint objects use the checkout's Git object format", () => {
 
 import { createTurnScope } from "../src/brain/turn-scope.js";
 import { resolveGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
-for (const boundary of ["release", "finish", "mixed", "storage"] as const)
+for (const boundary of ["release", "finish", "mixed", "lost", "storage"] as const)
   test(`checkout ${boundary} failure preserves the shared hold and other turns' workers`, async () => {
     const f = fixture(),
       brain = join(f.root, "brain"),
@@ -748,15 +748,23 @@ for (const boundary of ["release", "finish", "mixed", "storage"] as const)
     const workerEvents: string[] = [],
       exited = Promise.withResolvers<number>();
     try {
-      if (boundary === "mixed") {
+      const restricted = boundary === "mixed" || boundary === "lost";
+      if (restricted) {
         const refused = join(brain, "workspaces", "zeus");
         cpSync(f.checkout, refused, { recursive: true });
         writeFileSync(join(refused, ".gitattributes"), "*.md filter=lfs\n");
       }
-      await journal.begin("sail", boundary === "mixed" ? codeMetadata : metadata, () => {});
-      if (boundary === "mixed")
+      await journal.begin("sail", restricted ? codeMetadata : metadata, () => {});
+      if (restricted)
         expect(journal.restrictedCheckouts("sail"), "DURABLE_CHECKOUT_RESTRICTION").toEqual([
           "workspaces/zeus",
+        ]);
+      if (boundary === "lost")
+        await journal.writeOperation([
+          {
+            sql: "DELETE FROM turn_journal_code_failures WHERE turn_id=? AND checkout=?",
+            params: ["sail", "workspaces/zeus"],
+          },
         ]);
       await journal.begin("other", metadata, () => {});
       await journal.attachWorktree("sail", tree.id);
@@ -833,7 +841,9 @@ for (const boundary of ["release", "finish", "mixed", "storage"] as const)
       }
       expect(
         journal.summary("sail").checkpointFailure,
-        "CHECKOUT_FINAL_REFUSAL_ATTRIBUTION",
+        boundary === "lost"
+          ? "CHECKPOINT_RESTRICTION_LOST_BEFORE_FINISH"
+          : "CHECKOUT_FINAL_REFUSAL_ATTRIBUTION",
       ).toMatchObject({ worktreeId: tree.id, multipleFailures: boundary !== "finish" });
       const details = journal.details("ithaca", "sail")!;
       expect(
@@ -865,8 +875,33 @@ for (const boundary of ["release", "finish", "mixed", "storage"] as const)
         journal = open();
         await journal.ready;
       };
-      if (boundary === "mixed")
-        expect(details.missing.map(({ path }) => path)).toContain("workspaces/zeus");
+      if (boundary === "mixed") {
+        const path = "workspaces/zeus";
+        expect(details.missing.map(({ path }) => path)).toContain(path);
+        const { cause } = db
+          .query("SELECT cause FROM turn_journal_code_failures WHERE turn_id=? AND checkout=?")
+          .get("sail", path) as { cause: string };
+        await journal.writeOperation([
+          {
+            sql: "DELETE FROM turn_journal_code_failures WHERE turn_id=? AND checkout=?",
+            params: ["sail", path],
+          },
+        ]);
+        expect(journal.restrictedCheckouts("sail")).not.toContain(path);
+        verify(true, "CHECKPOINT_RESTRICTION_LOST");
+        const { summary } = db
+          .query("SELECT summary FROM turn_journal_turns WHERE turn_id=?")
+          .get("sail") as { summary: string };
+        expect(JSON.parse(summary).multipleFailures, "CHECKPOINT_RESTRICTION_RETAINED").toBe(true);
+        await restart();
+        verify(true, "CHECKPOINT_RESTRICTION_LOST_AFTER_RESTART");
+        await journal.writeOperation([
+          {
+            sql: "INSERT INTO turn_journal_code_failures VALUES (?,?,?)",
+            params: ["sail", path, cause],
+          },
+        ]);
+      }
       await restart();
       verify(boundary !== "finish", "DURABLE_CHECKOUT_RESTART");
       const original = db
@@ -907,6 +942,21 @@ for (const boundary of ["release", "finish", "mixed", "storage"] as const)
         verify(true, "CHECKPOINT_RESTORED_BINDING");
       }
       if (boundary === "finish") {
+        // Even a marker that originally had no second failure must account
+        // for independent evidence added later, as during recovery.
+        await journal.writeOperation([
+          {
+            sql: "INSERT INTO turn_journal_code_failures VALUES (?,?,?)",
+            params: ["sail", "workspaces/zeus", original.cause],
+          },
+        ]);
+        verify(true, "CHECKPOINT_REPLAY_ADDITIONAL_CHECKOUT");
+        await journal.writeOperation([
+          {
+            sql: "DELETE FROM turn_journal_code_failures WHERE turn_id=? AND checkout=?",
+            params: ["sail", "workspaces/zeus"],
+          },
+        ]);
         // Same checkout, call site and prose, but a different failure.
         await replace(
           JSON.stringify({ ...JSON.parse(original.cause), errorClass: "StorageError" }),
