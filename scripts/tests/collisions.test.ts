@@ -291,7 +291,7 @@ test("arguments", () => {
 });
 
 test("hourly collision evidence keeps graph and head identities, including repeated pairs", async () => {
-  const { captureCollisions } = await import("../ci-observations");
+  const { captureCollisions, validCapture } = await import("../ci-observations");
   const { root, prs } = fixture();
   const calls: string[] = [];
   const api = {
@@ -320,9 +320,11 @@ test("hourly collision evidence keeps graph and head identities, including repea
   expect(c.pairs).toContainEqual({ left: 101, right: 102, kind: "textual" });
   expect(c.pairs).toContainEqual({ left: 101, right: 104, kind: "closure" });
   expect(JSON.stringify(c)).not.toContain("oars.ts");
+  expect(validCapture(c), "PRODUCED_CAPTURE_IS_ARCHIVABLE").toBe(true);
 });
 
 test("clean no-install collection measures closures and leaves unwitnessed comparisons unknown", async () => {
+  const { validCapture } = await import("../ci-observations");
   const { root, prs } = fixture();
   const dir = join(dirname(root), "clean");
   cpSync(join(import.meta.dir, ".."), join(dir, "scripts"), {
@@ -349,7 +351,9 @@ test("clean no-install collection measures closures and leaves unwitnessed compa
       },
     );
     expect(child.exitCode, child.stderr.toString()).toBe(0);
-    return JSON.parse(child.stdout.toString());
+    const row = JSON.parse(child.stdout.toString());
+    expect(validCapture(row), "PRODUCED_CAPTURE_IS_ARCHIVABLE").toBe(true);
+    return row;
   };
   const before = state(root);
   expect(capture([])).toMatchObject({ problem: null, pairs: [] });

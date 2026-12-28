@@ -844,3 +844,180 @@ test("overlapping evidence archives keep each capture but count an audited escap
       `Unknown ${kind} version`,
     );
 });
+
+test("hourly evidence admits only its named fields at every level, on compaction and on both report readers", async () => {
+  const f = setup(),
+    one = f.clone("one");
+  const capture = {
+    version: 1,
+    repository,
+    at: at(60),
+    id: "hour1",
+    graph: sha,
+    comparison: "built",
+    heads: [
+      { number: 42, head: sha, base: tree },
+      { number: 43, head: merge, base: tree },
+    ],
+    pairs: [{ left: 42, right: 43, kind: "textual" }],
+    problem: null,
+  };
+  const audit = {
+    version: 1,
+    repository,
+    at: at(60),
+    run: 2,
+    attempt: 1,
+    escape: "inherited-red",
+    evidence: `https://github.com/${repository}/issues/2934#issuecomment-42`,
+    unknown: null,
+  };
+  const manifest = {
+    ...collection("collection-60", 60, []),
+    observationProblems: [
+      "merge workflow inventory unavailable",
+      "merge-601-1 evidence unavailable",
+    ],
+  };
+  const failed = { ...run(3, "push", 4, 60), noJobs: true, jobs: [] };
+  const extra = { author: "Odysseus of Ithaca", rawLog: "unbounded log text" };
+  const refused = {
+    "collision-top.json": { ...capture, ...extra },
+    "collision-head.json": { ...capture, heads: [{ ...capture.heads[0], ...extra }], pairs: [] },
+    "collision-pair.json": { ...capture, pairs: [{ ...capture.pairs[0], ...extra }] },
+    "collision-date.json": { ...capture, at: "Jul 12 2026 (Odysseus wrote this)" },
+    "escape-2-1.json": { ...audit, ...extra },
+    "escape-3-1.json": { ...audit, at: "Jul 12 2026 (Odysseus wrote this)" },
+    "escape-4-1.json": { ...audit, evidence: audit.evidence + "4".repeat(100) },
+    "collection.json": { ...manifest, observationProblems: ["log line by Odysseus"] },
+    "run-3-attempt-1.json": { ...failed, noJobs: "log line by Odysseus" },
+  };
+  const { directoryBatch } = await import("../ci-archive");
+  const bad = join(f.root, "bad");
+  mkdirSync(bad);
+  for (const [name, row] of Object.entries(refused))
+    writeFileSync(join(bad, name), JSON.stringify(row));
+  const screened = await directoryBatch(bad, repository);
+  expect(
+    screened.records.map(({ row }) => row),
+    "NO_UNNAMED_FIELD_ARCHIVED",
+  ).toEqual([]);
+  expect(screened.refused.map((r) => r.key).sort()).toEqual(Object.keys(refused).sort());
+
+  // The same screen on the artifact path: only the exact rows reach the data ref.
+  f.add(1, at(60), {
+    ...refused,
+    "collision-hour1.json": capture,
+    "escape-2-1-42.json": audit,
+    "collections/collection-60/collection.json": manifest,
+    "run-3-attempt-1.json": failed,
+  });
+  const store = new GitArchiveStore(one);
+  await compactArtifacts({ store, api: f.api(), repository, branch: "main" });
+  const { rows } = await readArchive(store, repository);
+  expect(rows.collision).toEqual([capture]);
+  expect(rows.escape).toEqual([audit]);
+  expect(rows.collection).toEqual([manifest]);
+  expect(rows.run).toEqual([failed]);
+  expect(JSON.stringify(rows)).not.toContain("Odysseus");
+  for (const [kind, row] of [
+    ["collision", refused["collision-head.json"]],
+    ["escape", refused["escape-2-1.json"]],
+  ] as const)
+    expect(() => parseMonthFile(`2026-07/${kind}.json`, JSON.stringify([row]), repository)).toThrow(
+      `Invalid ${kind}`,
+    );
+  // The local report reader applies the same schema.
+  const script = resolve(import.meta.dir, "../ci-timings.ts");
+  for (const name of ["collision-pair.json", "escape-2-1.json"] as const) {
+    const out = join(f.root, `local-${name}`);
+    mkdirSync(out);
+    writeFileSync(join(out, name), JSON.stringify(refused[name]));
+    const child = Bun.spawnSync(
+      [process.execPath, script, "report", "--repo", repository, "--out", out],
+      { cwd: one, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(child.exitCode, name).toBe(1);
+    expect(child.stderr.toString()).toMatch(/Invalid (collision capture|escape observation)/);
+  }
+});
+
+test("a repeated observation in another property order is the same observation, a changed one is refused", () => {
+  const audit = {
+    version: 1,
+    repository,
+    at: at(60),
+    run: 2,
+    attempt: 1,
+    escape: "unknown",
+    evidence: `https://github.com/${repository}/issues/2934#issuecomment-42`,
+    unknown: "audit inconclusive",
+  };
+  const file = new MonthFile("escape");
+  expect(file.add(audit)).toBeNull();
+  expect(file.add(Object.fromEntries(Object.entries(audit).reverse())), "SAME_ROW").toBeNull();
+  expect(file.add({ ...audit, unknown: "unsupported class" })).toBe(
+    "conflicting immutable escape identity",
+  );
+  expect([...file.rows.values()]).toEqual([audit]);
+});
+
+test("every acquisition problem the collectors report can be archived with its manifest", async () => {
+  const { auditRows, collectObservations, validProblems } = await import("../ci-observations");
+  const { collectMergeEvents } = await import("../ci-merge-events");
+  const { DEFAULT_REPO } = await import("../lib/gh");
+  const root = mkdtempSync(join(tmpdir(), "odysseus-problems-"));
+  dirs.push(root);
+  const merge = {
+    id: 5,
+    run_attempt: 11,
+    event: "workflow_dispatch",
+    path: ".github/workflows/merge.yml",
+    head_branch: "main",
+    head_sha: sha,
+    created_at: at(0),
+    status: "completed",
+    display_title: "Merge of PR 7",
+  };
+  let conflicting = false;
+  const api = {
+    async json(path: string) {
+      if (path.includes("merge.yml/runs"))
+        return { total_count: 3, workflow_runs: [merge, { ...merge, display_title: "Ithaca" }] };
+      const id = Number(path.split("/").at(-1));
+      if (!conflicting || !path.startsWith("issues/")) throw new Error("log by Odysseus");
+      const count = id === 6574310830 ? 49 : 25;
+      const body = Array.from({ length: count }, (_, i) => {
+        const run = i ? count * 1000 + i : 452;
+        const link = `[${run}](https://github.com/${DEFAULT_REPO}/actions/runs/${run})`;
+        return `#7 ${link} | no | no | yes | ledger | ${count === 49 ? "inherited-red" : "selection-miss"}`;
+      }).join("\n");
+      expect(auditRows(DEFAULT_REPO, id, at(0), body)).toHaveLength(count);
+      return {
+        id,
+        created_at: at(0),
+        html_url: `https://github.com/${DEFAULT_REPO}/issues/2934#issuecomment-${id}`,
+        body,
+      };
+    },
+    async log() {
+      throw new Error("log by Odysseus");
+    },
+  };
+  const problems = await collectMergeEvents(api, repository, root, at(-60), at(60));
+  problems.push(...(await collectObservations(api, DEFAULT_REPO, root, "hour1")));
+  conflicting = true;
+  problems.push(...(await collectObservations(api, DEFAULT_REPO, root, "hour2")));
+  expect(new Set(problems)).toEqual(
+    new Set([
+      "partial merge inventory",
+      "merge 5 attempt limit",
+      ...Array.from({ length: 10 }, (_, i) => `merge-5-${i + 1} evidence unavailable`),
+      "unrecognized merge dispatch",
+      "escape audit 6574310830 unavailable or incomplete",
+      "escape audit 8139903519 unavailable or incomplete",
+      "conflicting escape audits for run 452 attempt 1",
+    ]),
+  );
+  for (const problem of problems) expect(validProblems([problem]), problem).toBe(true);
+});

@@ -8,6 +8,13 @@ import { git } from "./lib/git";
 const positive = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) > 0;
 const sha = (s: unknown): s is string => typeof s === "string" && /^[0-9a-f]{40}$/.test(s);
 const limit = 20;
+const instant = (s: unknown) =>
+  typeof s === "string" &&
+  /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(s) &&
+  Number.isFinite(Date.parse(s));
+/** Archived rows are durable. An unnamed field could carry a person or a log. */
+const only = (row: object, fields: readonly string[]) =>
+  Object.keys(row).every((field) => fields.includes(field));
 export interface CollisionCapture {
   version: 1;
   repository: string;
@@ -141,6 +148,8 @@ export function auditRows(
 
 export function validEscape(r: EscapeObservation) {
   return (
+    only(r, ["version", "repository", "at", "run", "attempt", "escape", "evidence", "unknown"]) &&
+    instant(r.at) &&
     positive(r.run) &&
     positive(r.attempt) &&
     classes.includes(r.escape) &&
@@ -149,11 +158,23 @@ export function validEscape(r: EscapeObservation) {
       : r.unknown === null) &&
     typeof r.evidence === "string" &&
     r.evidence.startsWith(`https://github.com/${r.repository}/issues/2934#issuecomment-`) &&
-    /^\d+$/.test(r.evidence.split("#issuecomment-")[1]!)
+    /^\d{1,20}$/.test(r.evidence.slice(r.evidence.indexOf("#issuecomment-") + 14))
   );
 }
 export function validCapture(c: CollisionCapture) {
   return (
+    only(c, [
+      "version",
+      "repository",
+      "id",
+      "at",
+      "graph",
+      "comparison",
+      "heads",
+      "pairs",
+      "problem",
+    ]) &&
+    instant(c.at) &&
     /^[\w-]{1,100}$/.test(c.id) &&
     (c.comparison === undefined ||
       ["built", "limited", "unknown", "unneeded"].includes(c.comparison)) &&
@@ -161,15 +182,35 @@ export function validCapture(c: CollisionCapture) {
     [null, "inventory", "truncated", "graph", "comparison"].includes(c.problem) &&
     Array.isArray(c.heads) &&
     c.heads.length <= limit &&
-    c.heads.every((p) => positive(p.number) && sha(p.head) && sha(p.base)) &&
+    c.heads.every(
+      (p) =>
+        only(p, ["number", "head", "base"]) && positive(p.number) && sha(p.head) && sha(p.base),
+    ) &&
     Array.isArray(c.pairs) &&
     c.pairs.length <= (limit * (limit - 1)) / 2 &&
     c.pairs.every(
       (p) =>
+        only(p, ["left", "right", "kind"]) &&
         p.left !== p.right &&
         [p.left, p.right].every((n) => c.heads.some((h) => h.number === n)) &&
         ["textual", "path", "closure", "unknown"].includes(p.kind),
     )
+  );
+}
+
+/** The collection manifest is archived too. Its observation problems are these
+ * messages from this collector and `collectMergeEvents`, never upstream text. */
+export function validProblems(value: unknown) {
+  return (
+    value === undefined ||
+    (Array.isArray(value) &&
+      value.every(
+        (problem) =>
+          typeof problem === "string" &&
+          /^(?:partial merge inventory|unrecognized merge dispatch|merge workflow inventory unavailable|merge \d{1,16} attempt limit|merge-\d{1,16}-\d{1,7} evidence unavailable|escape audit \d{1,20} unavailable or incomplete|conflicting escape audits for run \d{1,16} attempt \d{1,7})$/.test(
+            problem,
+          ),
+      ))
   );
 }
 

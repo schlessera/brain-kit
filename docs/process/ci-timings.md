@@ -201,6 +201,13 @@ months after the report window. The report joins by exact run and attempt,
 keeping unavailable or conflicting evidence unknown.
 These records never supply failure classifications for the Phase B gate.
 
+Both kinds have closed schemas. `validCapture` and `validEscape`
+(`scripts/ci-observations.ts`) refuse any field they do not name, at every
+level including each head and pair, and any timestamp that is not an exact UTC
+instant. Compaction and both report readers apply them, so an author, title or
+log cannot enter the durable archive beside the evidence. The observation
+problems in the collection manifest are limited to the collector's own messages.
+
 ## Merge queue observations
 
 `collect --observations` also reads a page of up to 100 merge dispatches,

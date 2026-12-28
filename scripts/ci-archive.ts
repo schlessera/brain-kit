@@ -7,6 +7,7 @@
 import {
   validCapture,
   validEscape,
+  validProblems,
   type CollisionCapture,
   type EscapeObservation,
 } from "./ci-observations";
@@ -77,6 +78,13 @@ const stamp = (value: unknown): value is string =>
   typeof value === "string" && Number.isFinite(Date.parse(value));
 const positive = (value: unknown): value is number =>
   Number.isSafeInteger(value) && Number(value) > 0;
+/** Content with every object's properties sorted, for comparing immutable rows. */
+const canonical = (value: unknown) =>
+  JSON.stringify(value, (_key, part) =>
+    part && typeof part === "object" && !Array.isArray(part)
+      ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : part,
+  );
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 /** The normalized kind a file name carries, or null for summaries and other non-records. */
@@ -138,8 +146,11 @@ export function screenRecord(kind: ArchiveKind, value: unknown, repository: stri
   if (r.repository !== repository) return "repository differs";
   try {
     if (!stamp(SPECS[kind].at(r))) return "invalid timestamp";
-    if (kind === "run") deduplicate([r as TimingSnapshot]);
-    else if (kind === "collision" && !validCapture(r as CollisionCapture))
+    if (kind === "run") {
+      deduplicate([r as TimingSnapshot]);
+      if (r.noJobs !== undefined && (r.noJobs !== true || r.jobs.length))
+        return "invalid empty job inventory";
+    } else if (kind === "collision" && !validCapture(r as CollisionCapture))
       return "invalid collision capture";
     else if (kind === "escape" && !validEscape(r as EscapeObservation))
       return "invalid escape observation";
@@ -164,7 +175,8 @@ export function screenRecord(kind: ArchiveKind, value: unknown, repository: stri
         !Array.isArray(r.expected) ||
         !r.expected.every(
           (e: Row) => positive(e?.run) && positive(e.attempts) && Object.keys(e).length === 2,
-        ))
+        ) ||
+        !validProblems(r.observationProblems))
     )
       return "invalid collection manifest";
     else if (kind === "reservations") {
@@ -227,6 +239,7 @@ function mergeTwo(kind: ArchiveKind, old: Row, row: Row): Row {
       return { ...old, [list]: [...entries.values()] };
     }
     default:
+      if (canonical(old) === canonical(row)) return old;
       throw new Error(`conflicting immutable ${kind} identity`);
   }
 }
