@@ -18,6 +18,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tempDirs } from "../../tests/helpers/temp";
 import { until } from "../../tests/helpers/until";
+import { receiptIn, type PrintedReceipt } from "./printed-receipts";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const executablePath = [
@@ -160,11 +161,8 @@ describe.skipIf(!executablePath || process.platform !== "linux")(
           output.split("\n").filter((line) => /\(fail\)|has been closed|Target closed/.test(line)),
           "STOPPED_WORKER_FALLOUT",
         ).toEqual([]);
-        type Printed = { event: string; name: string; failed?: string; signal?: string | null };
-        const printed: Printed[] = stdout
-          .split("\n")
-          .filter((line) => line.startsWith("BRAIN_CHECK_COMMAND "))
-          .map((line) => JSON.parse(line.slice("BRAIN_CHECK_COMMAND ".length)));
+        type Printed = Omit<PrintedReceipt, "id">;
+        const printed = stdout.split("\n").flatMap((line) => receiptIn(line) ?? []);
         expect(
           printed.map(({ event, name, failed, signal }): Printed => ({
             event,
@@ -172,7 +170,7 @@ describe.skipIf(!executablePath || process.platform !== "linux")(
             failed,
             signal,
           })),
-          "STOP_RECEIPT_IN_JOB_OUTPUT",
+          `STOP_RECEIPT_IN_JOB_OUTPUT\n${output}`,
         ).toEqual([
           { event: "start", name: "browser worker" },
           { event: "start", name: "failing sibling" },

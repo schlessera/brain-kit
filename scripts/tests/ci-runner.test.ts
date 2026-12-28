@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { until } from "../../tests/helpers/until";
+import { watchdogMs } from "../test-deadlines";
 import {
   chmodSync,
   existsSync,
@@ -14,6 +15,7 @@ import { join } from "node:path";
 import { runCommands, stopFallout, verificationCommands, type Command } from "../ci-runner";
 import { planChecks } from "../ci-plan";
 import { positivePid, readPositivePid } from "../../tests/helpers/atomic-file";
+import { receiptIn } from "./printed-receipts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -481,24 +483,10 @@ test("the runner prints a stop receipt naming the stopped command and the failed
     printed.mockRestore();
     signalled.mockRestore();
   }
-  type Printed = {
-    index: number;
-    event: string;
-    id: string;
-    name: string;
-    failed?: string;
-    signal?: string | null;
-  };
-  const receipts: Printed[] = events.flatMap((line, index) =>
-    line.startsWith("BRAIN_CHECK_COMMAND ")
-      ? [
-          {
-            index,
-            ...(JSON.parse(line.slice("BRAIN_CHECK_COMMAND ".length)) as Omit<Printed, "index">),
-          },
-        ]
-      : [],
-  );
+  const receipts = events.flatMap((line, index) => {
+    const receipt = receiptIn(line);
+    return receipt ? [{ index, ...receipt }] : [];
+  });
   const stop = receipts.find((receipt) => receipt.event === "stop");
   expect(stop, "STOP_RECEIPT_NAMES_BOTH").toMatchObject({
     id: receipts.find((receipt) => receipt.event === "start" && receipt.name === "running")!.id,
@@ -518,6 +506,60 @@ test("the runner prints a stop receipt naming the stopped command and the failed
     "the sibling's failure comes first",
   ).toBeLessThan(receipts.indexOf(stop!));
   expect(stop!.index, "STOP_RECEIPT_BEFORE_SIGNAL").toBeLessThan(events.indexOf("signal SIGTERM"));
+});
+
+test("a start receipt is found when a running command has not ended its line (#6617)", async () => {
+  const dir = fixture();
+  const wait = (file: string) =>
+    `for (let left = ${watchdogMs(10_000)}; !existsSync(${JSON.stringify(file)}); left--) {
+      if (!left) throw new Error("no ${file}");
+      Bun.sleepSync(1);
+    }`;
+  // What `bun test` does with its version line: the text in one write, the line end in the next.
+  const first = `import { existsSync, writeFileSync, writeSync } from "node:fs";
+    writeSync(1, "bun test v0.0.0 (0000000)");
+    writeFileSync("unterminated", "");
+    ${wait("second-started")}
+    writeSync(1, "\\n");`;
+  const commands = [
+    { name: "first", argv: [process.execPath, "-e", first] },
+    {
+      name: "second",
+      argv: [process.execPath, "-e", `require("node:fs").writeFileSync("second-started", "");`],
+    },
+  ];
+  const script = join(dir, "coordinator.ts");
+  // Holds the runner between the two lines it prints for "second" until "first" has written.
+  writeFileSync(
+    script,
+    `import { existsSync } from "node:fs";
+    import { runCommands } from ${JSON.stringify(join(import.meta.dir, "../ci-runner.ts"))};
+    const log = console.log;
+    console.log = (line) => {
+      log(line);
+      if (line !== "Checking second") return;
+      ${wait("unterminated")}
+    };
+    await runCommands(${JSON.stringify(commands)}, ${JSON.stringify(dir)});`,
+  );
+  const child = Bun.spawn([process.execPath, script], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+  const [code, stdout, stderr] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  expect(code, `${stdout}\n${stderr}`).toBe(0);
+  expect(stdout, "the receipt follows the unterminated line").toContain(
+    'bun test v0.0.0 (0000000)BRAIN_CHECK_COMMAND {"at":',
+  );
+  expect(
+    stdout
+      .split("\n")
+      .flatMap((line) => receiptIn(line) ?? [])
+      .filter(({ event }) => event === "start")
+      .map(({ name }) => name),
+    `START_RECEIPT_AFTER_UNTERMINATED_LINE\n${stdout}`,
+  ).toEqual(["first", "second"]);
 });
 
 test("what a stopped command prints after its stop receipt is fallout, and the failure that stopped it is not (#5043)", async () => {
@@ -551,13 +593,9 @@ test("what a stopped command prints after its stop receipt is fallout, and the f
   const [code, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);
   expect(code).toBe(1);
   const lines = stdout.trimEnd().split("\n");
+  const printed = lines.map(receiptIn);
   const receipt = (event: string) =>
-    lines.findIndex(
-      (line) =>
-        line.startsWith("BRAIN_CHECK_COMMAND ") &&
-        line.includes(`"event":"${event}"`) &&
-        line.includes('"name":"running"'),
-    );
+    printed.findIndex((receipt) => receipt?.event === event && receipt.name === "running");
   expect(receipt("stop"), "STOP_RECEIPT_PRINTED").toBeGreaterThan(-1);
   expect(lines.indexOf("(fail) running: printed after SIGTERM")).toBeGreaterThan(receipt("stop"));
   expect(receipt("interrupted")).toBeGreaterThan(
