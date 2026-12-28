@@ -607,13 +607,15 @@ export function budgetLedger(db: Database) {
     settleCompute(jobId: string, actualUsd: number | null, now: number): boolean {
       return db
         .transaction(() => {
-          const { changes } = db
-            .query(`UPDATE compute_budget_reservations SET status = 'settled', actual_usd = ?, settled_at = ?
-            WHERE job_id = ? AND status = 'active' AND actual_usd IS NULL AND settled_at IS NULL`)
-            .run(actualUsd, now, jobId);
+          // A trigger can write a row while suppressing this update.
+          const updated =
+            db
+              .query(`UPDATE compute_budget_reservations SET status = 'settled', actual_usd = ?, settled_at = ?
+            WHERE job_id = ? AND status = 'active' AND actual_usd IS NULL AND settled_at IS NULL RETURNING job_id`)
+              .all(actualUsd, now, jobId).length > 0;
           // Roll back a mismatched write while the original reservation is intact.
-          if (changes) requireSettledReservation(db, jobId, actualUsd);
-          return changes > 0;
+          if (updated) requireSettledReservation(db, jobId, actualUsd);
+          return updated;
         })
         .immediate();
     },

@@ -67,15 +67,17 @@ export function setup(db: Database) {
     ): number {
       return db
         .transaction(() => {
-          const { changes } = db
-            .query(
-              "UPDATE compute_hosted_jobs SET settled_at = ? WHERE job_id = ? AND settled_at IS NULL",
-            )
-            .run(at, row.job_id);
+          // Count only the outer update. Bun 1.4.2 includes trigger writes in run().changes.
+          const updated =
+            db
+              .query(
+                "UPDATE compute_hosted_jobs SET settled_at = ? WHERE job_id = ? AND settled_at IS NULL RETURNING job_id",
+              )
+              .all(at, row.job_id).length > 0;
           // A sweep's historical outcome is immutable. Append the actual job
           // result exactly once, in the same commit as the retry marker.
           if (interrupted) {
-            if (changes)
+            if (updated)
               createActivityStore(db).appendEvent(
                 row.run_id,
                 "compute_settlement",
@@ -112,7 +114,7 @@ export function setup(db: Database) {
             stamp == null ||
             !Number.isSafeInteger(stamp) ||
             stamp < 0 ||
-            (changes && stamp !== at)
+            (updated && stamp !== at)
           )
             throw new Error("Missing or inconsistent hosted compute settlement");
           requireSettledReservation(db, row.job_id, actualUsd);

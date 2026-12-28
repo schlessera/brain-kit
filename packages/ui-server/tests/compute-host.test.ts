@@ -1080,23 +1080,47 @@ describe("ledger settlement", () => {
     });
 
   test("a concurrent host settlement preserves the original stamp and needs no retry", async () => {
-    const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
+    const created = Date.UTC(2026, 6, 12, 9);
+    let now = created;
+    const f = fixture({ host: { clock: () => now, driver: { initialDelayMs: 60_000 } } });
     await f.begin("t-1");
     f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
     const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
     f.db.exec(`CREATE TRIGGER concurrent_host BEFORE UPDATE OF settled_at ON compute_hosted_jobs
-      WHEN NEW.settled_at <> NEW.created_at BEGIN
-        UPDATE compute_hosted_jobs SET settled_at = NEW.created_at WHERE job_id = NEW.job_id;
+      WHEN NEW.settled_at = NEW.created_at + 2 BEGIN
+        UPDATE compute_hosted_jobs SET settled_at = NEW.created_at + 1 WHERE job_id = NEW.job_id;
         SELECT RAISE(IGNORE);
       END`);
+    now += 2;
     expect(await f.host.abandon(id, async () => true), "CONCURRENT_HOST_SETTLED").toMatchObject({
       settled: true,
     });
-    const { created_at } = f.db
-      .query("SELECT created_at FROM compute_hosted_jobs WHERE job_id = ?")
-      .get(id) as { created_at: number };
-    expect(hostRow(f, id)).toBe(created_at);
+    expect(hostRow(f, id), "FIRST_HOST_STAMP").toBe(created + 1);
     expect(f.host.status().openJobs).toBe(0);
+  });
+
+  test("a concurrent budget settlement preserves the first charge and reports no direct write", async () => {
+    const f = fixture();
+    await f.begin("t-1");
+    const id = "loom-1";
+    await f.budgets.compute.reserve(id, "t-1", "sess-ogygia", 0.6);
+    f.tick(2);
+    f.db
+      .exec(`CREATE TRIGGER concurrent_budget BEFORE UPDATE OF settled_at ON compute_budget_reservations
+      WHEN NEW.settled_at = NEW.reserved_at + 2 BEGIN
+        UPDATE compute_budget_reservations SET settled_at = NEW.reserved_at + 1,
+          status = 'settled', actual_usd = NEW.actual_usd WHERE job_id = NEW.job_id;
+        SELECT RAISE(IGNORE);
+      END`);
+    expect(await f.budgets.compute.settle(id, 0.35), "CONCURRENT_BUDGET_SETTLED").toBe(false);
+    expect(await f.budgets.compute.settle(id, null)).toBe(false);
+    expect(
+      f.db
+        .query(
+          "SELECT actual_usd, settled_at - reserved_at AS delta FROM compute_budget_reservations WHERE job_id = ?",
+        )
+        .get(id),
+    ).toEqual({ actual_usd: 0.35, delta: 1 });
   });
 
   test("a ledger settle that fails keeps the job open and is retried until it commits", async () => {
