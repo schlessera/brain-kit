@@ -7,7 +7,7 @@ import {
   importArrived,
   releaseImport,
   stopImport,
-  type ImportGate,
+  type ImportGates,
 } from "./import-gate.ts";
 
 /**
@@ -228,7 +228,7 @@ declare module "vitest/browser" {
   }
 }
 
-const importGates = new WeakMap<object, ImportGate>();
+const importGates: ImportGates = new WeakMap();
 /**
  * The first real chunk each lazy pane loads: Files' viewer, Settings' default
  * Models tab, and the approval card a reattached chat draws (#6534).
@@ -246,8 +246,7 @@ export const destinationImportGate: BrowserCommand<
   number
 > = async (ctx, owner, pane, action) => {
   if (action === "hold") {
-    if (importGates.has(ctx.page)) throw new Error("An import gate is already installed");
-    importGates.set(ctx.page, await holdImport(ctx, owner, importModules[pane]));
+    await holdImport(ctx, importGates, owner, importModules[pane]);
     return 0;
   }
   const gate = importGates.get(ctx.page);
@@ -260,10 +259,7 @@ export const destinationImportGate: BrowserCommand<
     throw new Error(`The import gate holds ${gate.module}, not ${importModules[pane]}`);
   if (action === "arrived") await importArrived(ctx, gate);
   if (action === "release") releaseImport(gate);
-  if (action === "stop") {
-    await stopImport(ctx, gate);
-    importGates.delete(ctx.page);
-  }
+  if (action === "stop") await stopImport(ctx, importGates, gate);
   return gate.requests;
 };
 

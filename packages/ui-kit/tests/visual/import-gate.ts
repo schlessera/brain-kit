@@ -13,10 +13,13 @@ export interface ImportGate {
   since: number;
   release(): void;
   finished: Promise<void>;
+  route: Parameters<GateContext["page"]["route"]>[1];
   timer?: ReturnType<typeof setTimeout>;
 }
 
 type GateContext = Pick<BrowserCommandContext, "page" | "frame">;
+/** The one gate a page may have, by page. Each command keeps its own. */
+export type ImportGates = WeakMap<object, ImportGate>;
 
 const pattern = (module: string) => `**/${module}.*`;
 
@@ -27,17 +30,24 @@ const pattern = (module: string) => `**/${module}.*`;
  * it. A chunk asked for in the task in which it returned can then skip the
  * gate, and the test waits for a request that never comes (#5921). So the hold
  * is confirmed first: it returns once a request of that document was routed.
+ *
+ * The page has its gate from the first step on, so a second hold is refused
+ * and a `stop` finds it while the hold is still being confirmed.
  */
 export async function holdImport(
   ctx: GateContext,
+  gates: ImportGates,
   owner: string,
   module: string,
 ): Promise<ImportGate> {
+  const other = gates.get(ctx.page);
+  if (other) throw new Error(`An import gate is already installed by ${other.owner}`);
   let release!: () => void;
   let finished!: () => void;
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
+  const check = `/import-gate-check/${module}.check`;
   const gate: ImportGate = {
     owner,
     module,
@@ -47,22 +57,23 @@ export async function holdImport(
     finished: new Promise<void>((resolve) => {
       finished = resolve;
     }),
+    route: async (route) => {
+      if (new URL(route.request().url()).pathname === check) {
+        await route.fulfill({ status: 204, headers: { "x-import-gate": "routed" } });
+        return;
+      }
+      gate.requests++;
+      try {
+        await held;
+        await route.continue();
+      } finally {
+        finished();
+      }
+    },
   };
-  const check = `/import-gate-check/${module}.check`;
-  await ctx.page.route(pattern(module), async (route) => {
-    if (new URL(route.request().url()).pathname === check) {
-      await route.fulfill({ status: 204, headers: { "x-import-gate": "routed" } });
-      return;
-    }
-    gate.requests++;
-    try {
-      await held;
-      await route.continue();
-    } finally {
-      finished();
-    }
-  });
+  gates.set(ctx.page, gate);
   try {
+    await ctx.page.route(pattern(module), gate.route);
     const frame = await ctx.frame();
     for (let tries = 0; tries < 100; tries++) {
       const routed = await frame.evaluate(async (path) => {
@@ -75,7 +86,7 @@ export async function holdImport(
     }
     throw new Error(`The import gate never took effect: ${module} would not be held`);
   } catch (error) {
-    await ctx.page.unroute(pattern(module));
+    await stopImport(ctx, gates, gate);
     throw error;
   }
 }
@@ -131,9 +142,14 @@ export function releaseImport(gate: ImportGate): void {
 }
 
 /** Lets the module through now and removes the gate. */
-export async function stopImport(ctx: GateContext, gate: ImportGate): Promise<void> {
+export async function stopImport(
+  ctx: GateContext,
+  gates: ImportGates,
+  gate: ImportGate,
+): Promise<void> {
   clearTimeout(gate.timer);
   gate.release();
   if (gate.requests) await gate.finished;
-  await ctx.page.unroute(pattern(gate.module));
+  await ctx.page.unroute(pattern(gate.module), gate.route);
+  if (gates.get(ctx.page) === gate) gates.delete(ctx.page);
 }

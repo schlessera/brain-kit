@@ -7,7 +7,7 @@ import {
   importArrived,
   releaseImport,
   stopImport,
-  type ImportGate,
+  type ImportGates,
 } from "./import-gate.ts";
 
 const fixtureOwner = /^[a-z0-9-]+$/;
@@ -70,7 +70,7 @@ declare module "vitest/browser" {
   }
 }
 
-const importGates = new WeakMap<object, ImportGate>();
+const importGates: ImportGates = new WeakMap();
 
 /** Exercise the actual cold lazy import, independently of the data/DOM poll. */
 export const moduleSettingsImportGate: BrowserCommand<
@@ -79,11 +79,7 @@ export const moduleSettingsImportGate: BrowserCommand<
 > = async (ctx, owner, action) => {
   if (!fixtureOwner.test(owner)) throw new Error("Invalid module settings fixture owner");
   if (action === "hold") {
-    if (importGates.has(ctx.page))
-      throw new Error(
-        `Module import gate is already installed by ${importGates.get(ctx.page)!.owner}`,
-      );
-    importGates.set(ctx.page, await holdImport(ctx, owner, "modules-tab"));
+    await holdImport(ctx, importGates, owner, "modules-tab");
     return 0;
   }
   const gate = importGates.get(ctx.page);
@@ -95,10 +91,7 @@ export const moduleSettingsImportGate: BrowserCommand<
     throw new Error(`Module import gate belongs to ${gate.owner}, not ${owner}`);
   if (action === "arrived") await importArrived(ctx, gate);
   if (action === "release") releaseImport(gate);
-  if (action === "stop") {
-    await stopImport(ctx, gate);
-    importGates.delete(ctx.page);
-  }
+  if (action === "stop") await stopImport(ctx, importGates, gate);
   return gate.requests;
 };
 declare module "vitest/browser" {
