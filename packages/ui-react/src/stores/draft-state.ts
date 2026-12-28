@@ -11,6 +11,7 @@ import {
   type DraftSnapshot,
   type DraftSnapshotState,
   type DraftSnapshotWrite,
+  type PhotoSetResponse,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { PendingAttachment } from "../lib/image-attachments.js";
 import { attachmentFromDraft, mintDraftId } from "../lib/drafts.js";
@@ -603,6 +604,16 @@ export interface DraftStoreState {
   deleting(draftId: string, on: boolean): void;
   /** The host no longer stores these originals for this draft (#4566): they read as needing to be chosen again. */
   filesGone(draftId: string, fileIds: readonly string[]): void;
+  /**
+   * @internal The host answered for the draft's photo set (#6585): its record changed, not the
+   * reader's content, so nothing is owed. `moved`: the call moved the draft one revision on.
+   */
+  photoSetAnswered(
+    draftId: string,
+    sessionId: string | null,
+    answer: Pick<PhotoSetResponse, "file" | "draft">,
+    moved: boolean,
+  ): void;
   /** The host deleted the draft (DELETE acknowledged): it is gone here too. */
   removed(draftId: string): void;
   /**
@@ -987,6 +998,20 @@ export function createDraftStore(
           },
         };
       });
+    }
+
+    /** The host holds a tombstone of this id: a new chat that has it gets another one, as a session does. */
+    function renew(draftId: string) {
+      if (get().fresh !== draftId) return;
+      const fresh = mintDraftId();
+      set(({ links: l }) => ({
+        fresh,
+        links: { ...l, successors: plus(l.successors, draftId, fresh) },
+      }));
+    }
+    function dropGone(draftId: string) {
+      drop(draftId);
+      renew(draftId);
     }
 
     /** Forget a draft that holds nothing, unless the host or a send still needs it. */
@@ -2290,6 +2315,41 @@ export function createDraftStore(
         });
       },
 
+      photoSetAnswered(requested, requestedSession, { file, draft }, moved) {
+        const bound = draft?.draftId ?? requested;
+        const { draftId, sessionId } = resolveTarget(bound, requestedSession);
+        const d = get().drafts[draftId] ?? blank(draftId, sessionId, now());
+        const files = draftFiles(d);
+        const known = files.some((f) => f.file.fileId === file.fileId);
+        if (!known && !draft) return;
+        let { host } = d;
+        // Exactly the next revision is this call's own. Any other holds another device's change too: the
+        // next save finds that out.
+        if (moved && draft && draftId === bound && draft.revision === (host?.revision ?? 0) + 1) {
+          const fileIds = [...new Set([...(host?.fileIds ?? []), file.fileId])];
+          host = host
+            ? { ...host, revision: draft.revision, fileIds, updatedAt: now() }
+            : {
+                revision: draft.revision,
+                // The host made the draft for the set alone: what is typed here is still to be saved.
+                edit: hasContent(d) || holdsSnapshots(d) ? -1 : d.edit,
+                sessionId,
+                attachmentIds: [],
+                fileIds,
+                updatedAt: now(),
+              };
+        }
+        put({
+          ...d,
+          host,
+          files: known
+            ? files.map((f) => (f.file.fileId === file.fileId ? { ...f, file } : f))
+            : // A message has one set: the one it had went out with another message.
+              [...files.filter((f) => !f.file.photoSet), { file, lineage: bound }],
+          ...(known ? {} : { editedAt: now() }),
+        });
+      },
+
       removed(draftId) {
         const d = get().drafts[draftId];
         if (!d) return;
@@ -2335,12 +2395,13 @@ export function createDraftStore(
 
       hostGone(draftId) {
         const d = get().drafts[draftId];
-        if (!d) return;
+        // Its text was cleared here before, and its id stayed with the new chat.
+        if (!d) return renew(draftId);
         if (!hasContent(d)) {
           if (held(draftId)) put({ ...d, host: null, uploads: new Map() });
           else if (d.deviceConflict)
             rotate({ ...d, host: null, uploads: new Map(), savingSince: null }, d.sessionId);
-          else drop(draftId);
+          else dropGone(draftId);
           return;
         }
         if (d.host && isClean(d) && !held(draftId)) {
@@ -2351,7 +2412,7 @@ export function createDraftStore(
               { ...d, text: "", attachments: [], files: [], host: null, uploads: new Map() },
               d.sessionId,
             );
-          else drop(draftId);
+          else dropGone(draftId);
           return;
         }
         // Dirty content is never lost. The host's tombstone stops this id

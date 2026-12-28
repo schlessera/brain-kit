@@ -2,6 +2,7 @@ import { retireDictation } from "../voice/dictation-capture.js";
 import type { BrainUiServices } from "../root.js";
 import { revokeAttachmentUrls } from "../stores/chat-slices/buffers.js";
 import { retireFiles } from "./draft-files.js";
+import { retirePhotos } from "./draft-photos.js";
 import { retireTracks } from "./draft-tracks.js";
 
 /** Only keys proven to belong to the chat are discarded. Independent
@@ -82,5 +83,6 @@ export function purgeChat(
   followUp.getState().retire(key);
   attachmentReads.setState((s) => ({ reads: without(s.reads), loaded: without(s.loaded) }));
   retireFiles(root, key);
+  retirePhotos(root, key);
   retireTracks(root, key);
 }

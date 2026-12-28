@@ -25,6 +25,7 @@ const facts = (path: SendPath, over: Partial<Omit<SendHoldFacts, "path">> = {}):
   path,
   tracks: { failed: false, pending: false },
   queued: { blocking: false, pending: false },
+  photos: { blocking: false, pending: false },
   draft: draft(),
   answer: false,
   ...over,
@@ -135,6 +136,44 @@ const rows: Array<[string, SendHoldFacts, SendHold]> = [
     "snapshot: files marked not attached",
     facts("snapshot", { draft: draft({ foreignFiles: true, hasFiles: true }) }),
     blocked(S.unattachedFiles),
+  ],
+  [
+    "snapshot: photos on their way hold the message, unlike a queued file",
+    facts("snapshot", { photos: { blocking: false, pending: true } }),
+    PENDING,
+  ],
+  [
+    "snapshot: a photo that was not stored",
+    facts("snapshot", { photos: { blocking: "unstoredPhoto", pending: false } }),
+    blocked(S.unstoredPhoto),
+  ],
+  [
+    "snapshot: a photo it waited for that could not be processed",
+    facts("snapshot", { photos: { blocking: "spoiledPhoto", pending: false } }),
+    blocked(S.spoiledPhoto),
+  ],
+  [
+    "held: a photo it waited for that could not be processed",
+    facts("held", { photos: { blocking: "spoiledPhoto", pending: false } }),
+    blocked(S.spoiledPhoto),
+  ],
+  [
+    "snapshot: a message that has to wait for the last one says so before its photos are ready",
+    facts("snapshot", {
+      photos: { blocking: false, pending: true },
+      draft: draft({ waitsForLastMessage: true }),
+    }),
+    blocked(S.lastMessage),
+  ],
+  [
+    "direct: photos on their way hold the message",
+    facts("direct", { photos: { blocking: false, pending: true } }),
+    PENDING,
+  ],
+  [
+    "direct: a photo that was not stored",
+    facts("direct", { photos: { blocking: "unstoredPhoto", pending: true } }),
+    blocked(S.unstoredPhoto),
   ],
   [
     "direct: a pending track waits before a file refusal",

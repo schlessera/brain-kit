@@ -1,5 +1,6 @@
 import { draftSessionIds, spokenChats } from "./stores/draft-state.js";
 import { purgeChat } from "./lib/chat-retirement.js";
+import { photoChats } from "./lib/draft-photos.js";
 import { bindTurnClock, createTurnClock } from "./ws-client/turn-clock.js";
 import { attachTranscriptTimeline } from "./lib/transcript-timeline.js";
 import { createConversationClient } from "./voice/conversation-client.js";
@@ -199,6 +200,7 @@ export function createWebSocketClient(root: BrainUiServices) {
       ...Object.values(drafts.getState().drafts).flatMap(draftSessionIds),
       ...services.answers.held().flatMap((a) => (a.sessionId ? [a.sessionId] : [])),
       ...(voice ? [voice] : []),
+      ...photoChats(root),
       ...deletions.getState().validating,
     ];
   };

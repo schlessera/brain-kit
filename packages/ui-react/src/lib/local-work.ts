@@ -60,6 +60,15 @@ interface WorkContext {
    * names only, never bytes. A reload cannot finish them, so it names them.
    */
   uploading?: Array<{ draftId: string; sessionId: string | null; names: string[] }>;
+  /** Photos of a draft's photo set that only this page has (#6585): their numbers, never bytes. */
+  photos?: LostPhotos[];
+}
+
+/** Numbers of photos of a draft that no host confirmed. */
+interface LostPhotos {
+  draftId: string;
+  sessionId: string | null;
+  numbers: number[];
 }
 
 /** What a view reports at the moment a snapshot is taken. */
@@ -76,6 +85,39 @@ export interface WorkRestore {
    * until dismissed. Only after a cold restore; optional for older callers.
    */
   uploads?: Array<{ draftId: string; sessionId: string | null; names: string[] }>;
+  /**
+   * Photos that went with the page before the host had them (#6585). They stay in every snapshot
+   * until the draft's photo set takes them over, the message goes out or the note is dismissed
+   * (`takeLostPhotos`). An account lock lets go of photos as well.
+   */
+  photos?: LostPhotos[];
+}
+
+const lostFor =
+  (draftId: string, sessionId: string | null) =>
+  (lost: LostPhotos): boolean =>
+    lost.draftId === draftId || (sessionId !== null && lost.sessionId === sessionId);
+
+/** The numbers of the photos that were lost for this draft, none when there are none. */
+export const lostPhotos = (
+  photos: WorkRestore["photos"],
+  draftId: string,
+  sessionId: string | null,
+): number[] | undefined => photos?.find(lostFor(draftId, sessionId))?.numbers;
+
+/** Reads what was lost for this draft, once. */
+export function takeLostPhotos(
+  work: Pick<LocalWork, "restore"> | null,
+  draftId: string,
+  sessionId: string | null,
+): number[] | undefined {
+  const photos = work?.restore.getState().photos;
+  const numbers = lostPhotos(photos, draftId, sessionId);
+  if (numbers)
+    work!.restore.setState({
+      photos: photos!.filter((lost) => !lostFor(draftId, sessionId)(lost)),
+    });
+  return numbers;
 }
 
 export interface LocalWorkStatus {
@@ -312,6 +354,17 @@ function parseContext(raw: unknown): WorkContext | null {
           )
           .filter((v) => v.names.length > 0)
       : undefined,
+    photos: Array.isArray(r.photos)
+      ? r.photos.flatMap((v) => {
+          const numbers =
+            v && isStr(v.draftId) && Array.isArray(v.numbers)
+              ? v.numbers.filter((n) => Number.isSafeInteger(n) && n > 0)
+              : [];
+          return numbers.length
+            ? [{ draftId: v.draftId, sessionId: isStr(v.sessionId) ? v.sessionId : null, numbers }]
+            : [];
+        })
+      : undefined,
   };
 }
 
@@ -381,6 +434,9 @@ interface LocalWorkOptions {
   restoreAllTracks?: (views: NonNullable<WorkContext["stagedTracks"]>) => void;
   /** Composer files still uploading, by draft (#3155): names only. */
   uploading?: () => NonNullable<WorkContext["uploading"]>;
+  /** Photos only this page has, by draft (#6585). */
+  photos?: () => LostPhotos[];
+  watchPhotos?: (fn: () => void) => () => void;
   /** Calls back on every change to the root's upload queues. */
   watchUploads?: (fn: () => void) => () => void;
   /**
@@ -430,12 +486,14 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
   function filterContext(ctx: WorkContext, exclude: (key: string) => boolean): WorkContext {
     const clear = ctx.sessionId && exclude(ctx.sessionId);
     const uploading = ctx.uploading?.filter((u) => !u.sessionId || !exclude(u.sessionId));
+    const photos = ctx.photos?.filter((lost) => !lost.sessionId || !exclude(lost.sessionId));
     const stagedTracks = ctx.stagedTracks?.filter(
       (t) => !t.key.startsWith("session:") || !exclude(t.key.slice(8)),
     );
     if (
       !clear &&
       uploading?.length === ctx.uploading?.length &&
+      photos?.length === ctx.photos?.length &&
       stagedTracks?.length === ctx.stagedTracks?.length
     )
       return ctx;
@@ -453,6 +511,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
           }
         : ctx),
       uploading,
+      ...(photos?.length ? { photos } : { photos: undefined }),
       stagedTracks,
     };
   }
@@ -462,7 +521,9 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
   function contextSessions(ctx: WorkContext) {
     return [
       ...(ctx.sessionId ? [ctx.sessionId] : []),
-      ...(ctx.uploading ?? []).flatMap((u) => (u.sessionId ? [u.sessionId] : [])),
+      ...[...(ctx.uploading ?? []), ...(ctx.photos ?? [])].flatMap((u) =>
+        u.sessionId ? [u.sessionId] : [],
+      ),
       ...(ctx.stagedTracks ?? []).flatMap((t) =>
         t.key.startsWith("session:") ? [t.key.slice(8)] : [],
       ),
@@ -490,6 +551,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     restore.setState({
       scroll: r.scroll?.sessionId === sessionId ? null : r.scroll,
       uploads: r.uploads?.filter((u) => u.sessionId !== sessionId),
+      photos: r.photos?.filter((lost) => lost.sessionId !== sessionId),
     });
     // A snapshot which already captured the old draft finishes first. Use
     // the same cross-tab lock and read the actual committed rows inside it.
@@ -651,6 +713,8 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     };
     const uploading = [...(options.uploading?.() ?? []), ...(restore.getState().uploads ?? [])];
     if (uploading.length) ctx.uploading = uploading;
+    const photos = [...(options.photos?.() ?? []), ...(restore.getState().photos ?? [])];
+    if (photos.length) ctx.photos = photos;
     for (const probe of probes) Object.assign(ctx, probe());
     return filterContext(ctx, closed);
   }
@@ -773,6 +837,10 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
           uploading: [
             ...(saved.uploading ?? []).filter((u) => u.sessionId && keep(u.sessionId)),
             ...(ctx.uploading ?? []),
+          ],
+          photos: [
+            ...(saved.photos ?? []).filter((lost) => lost.sessionId && keep(lost.sessionId)),
+            ...(ctx.photos ?? []),
           ],
           stagedTracks: [
             ...(ctx.stagedTracks ?? []),
@@ -1111,10 +1179,49 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     return run;
   }
 
-  function changed() {
+  /**
+   * Lost photos are named in the chat they were taken in. A new chat is known by its draft only: they
+   * go when that is sent or deleted, and with none stored the new chat on screen names them.
+   */
+  function placeLostPhotos(before: Record<string, ComposerDraft>) {
+    const { photos } = restore.getState();
+    const { drafts, fresh, resolveId, unverified } = stores.drafts.getState();
+    // Whose new chat this is comes with the account.
+    if (!photos?.length || unverified) return;
+    const next = photos.flatMap((lost) => {
+      let draftId = resolveId(lost.draftId);
+      if (lost.sessionId === null && !drafts[draftId] && draftId !== fresh) {
+        if (before[draftId]) return [];
+        if (!drafts[fresh]) draftId = fresh;
+      }
+      return draftId === lost.draftId ? [lost] : [{ ...lost, draftId }];
+    });
+    if (next.length !== photos.length || next.some((lost, i) => lost !== photos[i]))
+      restore.setState({ photos: next });
+  }
+
+  let photosKnown = new Set<string>();
+  /** A new photo is written at once: nothing else could name it if the page went before the next write. */
+  function photosChanged() {
+    const now = new Set(
+      options.photos?.().flatMap(({ draftId, numbers }) => numbers.map((n) => `${draftId} ${n}`)),
+    );
+    const taken = [...now].some((photo) => !photosKnown.has(photo));
+    photosKnown = now;
+    changed(taken);
+  }
+
+  function changed(atOnce = false) {
     if (disposed || locked || bound === null) return;
     revision++;
     if (stores.drafts.getState().unverified) return;
+    if (atOnce) {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      status.setState({ pending: true });
+      void enqueue().catch(() => {});
+      return;
+    }
     const now = Date.now();
     // Steady typing moves the write on, but never past the longest wait.
     if (timer !== null && now - pendingSince >= LOCAL_WRITE_MAX_DELAY_MS - LOCAL_WRITE_DELAY_MS)
@@ -1198,6 +1305,13 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     stores.drafts
       .getState()
       .restoreLocal(kept.filter((d) => !retiredDraft(d) && !deferredDrafts.has(d.draftId)));
+    // A new chat whose first photo was still on its way has no draft here. The host may have
+    // stored that photo since, so the new-chat view goes on under the same id.
+    const unsaved = ctx?.photos?.find((lost) => lost.sessionId === null);
+    if (unsaved) {
+      const { drafts, fresh, openUnbound } = stores.drafts.getState();
+      if (!drafts[unsaved.draftId] && !hasContent(drafts[fresh])) openUnbound(unsaved.draftId);
+    }
     const drafts = stores.drafts.getState();
     // Track each stored baseline. A draft this root adopts may be replaced
     // or removed; a valid conflicting session draft remains untouched.
@@ -1318,6 +1432,11 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
         ],
       });
     }
+    const { photos } = ctx;
+    if (photos?.length) {
+      restore.setState((s) => ({ photos: [...(s.photos ?? []), ...photos] }));
+      placeLostPhotos({});
+    }
   }
 
   function onAccount() {
@@ -1427,6 +1546,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
             ...ctx,
             reviewText: selected ? ctx.reviewText : "",
             uploading: ctx.uploading?.filter((u) => u.sessionId && live.has(u.sessionId)),
+            photos: ctx.photos?.filter((lost) => lost.sessionId && live.has(lost.sessionId)),
             stagedTracks: ctx.stagedTracks?.filter(
               (v) => v.key.startsWith("session:") && live.has(v.key.slice(8)),
             ),
@@ -1462,8 +1582,14 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     }),
     stores.drafts.subscribe((s, prev) => {
       if (prev.unverified && !s.unverified) onAccount();
-      if (s.drafts !== prev.drafts || s.fresh !== prev.fresh || (prev.unverified && !s.unverified))
-        changed();
+      const known = prev.unverified && !s.unverified;
+      if (s.drafts === prev.drafts && s.fresh === prev.fresh && !known) return;
+      // Another login's drafts are out of view, not gone.
+      placeLostPhotos(s.parked === prev.parked ? prev.drafts : {});
+      changed();
+    }),
+    restore.subscribe((s, prev) => {
+      if (s.photos !== prev.photos) changed();
     }),
     stores.voice.subscribe((s, prev) => {
       if (s.reviewText !== prev.reviewText) {
@@ -1479,6 +1605,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     }),
     options.watchTracks(changed),
     ...(options.watchUploads ? [options.watchUploads(changed)] : []),
+    ...(options.watchPhotos ? [options.watchPhotos(photosChanged)] : []),
   ];
   const onDom = () => changed();
   if (typeof document !== "undefined") {
@@ -1725,7 +1852,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       deferredDrafts.clear();
       deferredContext = null;
       writtenContext = "";
-      restore.setState({ selection: null, focusId: null, scroll: null, uploads: [] });
+      restore.setState({ selection: null, focusId: null, scroll: null, uploads: [], photos: [] });
       status.setState({ pending: false });
     },
     async quiesce() {
