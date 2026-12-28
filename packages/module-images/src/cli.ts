@@ -144,7 +144,9 @@ Shape (--aspect and --resolution work on every model):
 
 Editing:
   --ref <path>            Reference image, or a video clip (.mp4, .mov, .webm) on Nano
-                          Banana 3 and the 3.1 Flash models; repeatable
+                          Banana 3 and the 3.1 Flash models. Repeatable. Clips beyond
+                          the shared 12 MiB inline budget are uploaded separately.
+                          If cleanup fails, Google deletes the upload after 48 hours.
   --mask <path>           PNG matching the first --ref. At least one pixel must be fully
                           transparent to mark what may change. Nano Banana 3 uses a hard
                           mask (base 512x512 to 2048x2048, at most 8:1). OpenAI uses alpha.
@@ -156,7 +158,7 @@ Editing:
 Iterating (Gemini):
   --keep                  Store this answer at Google (up to 55 days on the paid tier, 1 on
                           the free one) so it can be continued; reports its interactionId.
-                          Without it, nothing is stored (store: false)
+                          Without it, the interaction is not stored (store: false)
   --continue <id>         Continue a kept interaction instead of sending the image again.
                           Add --keep to continue it again later. No --format svg
 

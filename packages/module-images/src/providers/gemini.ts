@@ -22,7 +22,13 @@ import { markupProblem } from "../markup.js";
 import { staticSvgProblem } from "../svg.js";
 import { smallerRasters } from "../svg-rasters.js";
 import { embedGoogleFonts } from "../svg-fonts.js";
-import { INLINE_VIDEO_MAX_BYTES, isVideo, uploadVideo, type UploadedVideo } from "../video.js";
+import {
+  INLINE_VIDEO_MAX_BYTES,
+  isVideo,
+  uploadVideo,
+  withRetainedClips,
+  type UploadedVideo,
+} from "../video.js";
 import {
   estimateUpscaleCost,
   MAX_UPSCALE_INPUTS,
@@ -466,22 +472,23 @@ export const geminiProvider: Provider = {
     const send = providerRelayFetch("gemini", "GEMINI_API_KEY") ?? fetch;
     const uploads: UploadedVideo[] = [];
     const retained: string[] = [];
-    let res: Awaited<ReturnType<typeof providerCall>>;
-    try {
-      for (const block of input as Record<string | symbol, unknown>[]) {
-        const clip = block[TO_UPLOAD] as ImageInput | undefined;
-        if (!clip) continue;
-        const uploaded = await uploadVideo(clip, resolveEnv().geminiBaseUrl, apiKey, send);
-        uploads.push(uploaded);
-        delete block[TO_UPLOAD];
-        block.uri = uploaded.uri;
-      }
-      res = await sendInteraction();
-    } finally {
-      // Nothing this call uploaded outlives it, or the note says what did.
-      for (const uploaded of uploads) {
-        const left = await uploaded.remove();
-        if (left) retained.push(left);
+    async function interactWithUploads() {
+      try {
+        for (const block of input as Record<string | symbol, unknown>[]) {
+          const clip = block[TO_UPLOAD] as ImageInput | undefined;
+          if (!clip) continue;
+          const uploaded = await uploadVideo(clip, resolveEnv().geminiBaseUrl, apiKey, send);
+          uploads.push(uploaded);
+          delete block[TO_UPLOAD];
+          block.uri = uploaded.uri;
+        }
+        return await sendInteraction();
+      } finally {
+        // Wait for the response before cleanup, even when the request fails.
+        for (const uploaded of uploads) {
+          const left = await uploaded.remove();
+          if (left) retained.push(left);
+        }
       }
     }
     async function sendInteraction() {
@@ -510,80 +517,85 @@ export const geminiProvider: Provider = {
       });
     }
 
-    if (!res.ok) {
-      let message = `${res.status} ${res.statusText}`;
-      try {
-        const body = jsonBody(res) as { error?: { message?: string; status?: string } };
-        if (body.error?.message) message = body.error.message;
-      } catch {
-        /* non-JSON error body */
+    try {
+      const res = await interactWithUploads();
+      if (!res.ok) {
+        let message = `${res.status} ${res.statusText}`;
+        try {
+          const body = jsonBody(res) as { error?: { message?: string; status?: string } };
+          if (body.error?.message) message = body.error.message;
+        } catch {
+          /* non-JSON error body */
+        }
+        throw new ImageProviderError(
+          `Gemini: ${message}${res.status === 429 ? " (rate limit or quota — RESOURCE_EXHAUSTED)" : ""}`,
+          { retryable: res.status === 429 || res.status >= 500, status: res.status },
+        );
       }
-      throw new ImageProviderError(
-        `Gemini: ${message}${res.status === 429 ? " (rate limit or quota — RESOURCE_EXHAUSTED)" : ""}`,
-        { retryable: res.status === 429 || res.status >= 500, status: res.status },
-      );
-    }
 
-    const body = jsonBody(res) as InteractionResponse;
-    const { images, text } = extract(body);
+      const body = jsonBody(res) as InteractionResponse;
+      const { images, text } = extract(body);
 
-    // A refusal comes back as HTTP 200 with no image part, so a status-code
-    // check alone silently yields nothing.
-    if (images.length === 0) {
-      const why = body.errors
-        ?.map((e) => e.message ?? e.code)
-        .filter(Boolean)
-        .join("; ");
-      throw new ImageProviderError(
-        `Gemini returned no image${body.status ? ` (status: ${body.status})` : ""}` +
-          `${why ? ` — ${why}` : ""}${text ? ` — model said: ${text}` : ""}`,
-        { retryable: false },
-      );
-    }
-
-    const decoded: { data: Uint8Array; mime: string }[] = images.map((image) => ({
-      data: Uint8Array.from(Buffer.from(image.data, "base64")),
-      mime: image.mime_type ?? "image/jpeg",
-    }));
-    const notes = text ? [text] : [];
-    notes.push(...retained);
-    for (const image of decoded) {
-      // Any part labelled as SVG is checked, however Google spells the type,
-      // and is written as image/svg+xml: an unknown label never skips the check.
-      if (!/svg/i.test(image.mime)) continue;
-      const checked = await staticLayeredSvg(image.data, model);
-      image.data = checked.data;
-      image.mime = "image/svg+xml";
-      if (checked.dropped.length) {
-        notes.push(`web font not embedded, text falls back: ${checked.dropped.join("; ")}`);
+      // A refusal comes back as HTTP 200 with no image part, so a status-code
+      // check alone silently yields nothing.
+      if (images.length === 0) {
+        const why = body.errors
+          ?.map((e) => e.message ?? e.code)
+          .filter(Boolean)
+          .join("; ");
+        throw new ImageProviderError(
+          `Gemini returned no image${body.status ? ` (status: ${body.status})` : ""}` +
+            `${why ? ` — ${why}` : ""}${text ? ` — model said: ${text}` : ""}`,
+          { retryable: false },
+        );
       }
-      if (checked.note) notes.push(checked.note);
-    }
 
-    return {
-      images: decoded,
-      provider: "gemini",
-      model,
-      // The reported tokens price every answer they cover, thinking included:
-      // measured on 2026-12-10, a 1K image thought 209 tokens at minimal and
-      // 1,639 at high, a third over the per-image price (#5783). Without them
-      // one image falls back to the published per-image price, and several
-      // (layers, an SVG and its preview) stay unknown (#5782).
-      // An upscale without them is priced at its tier, an upper bound (#5785).
-      costUsd:
-        geminiCostFromUsage(model, body.usage) ??
-        (upscaleTo
-          ? estimateUpscaleCost(images.length, upscaleTo)
-          : images.length === 1
-            ? estimateGeminiCost(model, req.resolution)
-            : undefined),
-      costIsEstimate: true,
-      usage: body.usage,
-      note: notes.length ? notes.join(" — ") : undefined,
-      // Only a stored interaction can be continued, so only it is reported.
-      interactionId: req.keep && body.id ? body.id : undefined,
-      grounding: req.search ? grounding(body) : undefined,
-    };
+      const decoded: { data: Uint8Array; mime: string }[] = images.map((image) => ({
+        data: Uint8Array.from(Buffer.from(image.data, "base64")),
+        mime: image.mime_type ?? "image/jpeg",
+      }));
+      const notes = text ? [text] : [];
+      notes.push(...retained);
+      for (const image of decoded) {
+        // Any part labelled as SVG is checked, however Google spells the type,
+        // and is written as image/svg+xml: an unknown label never skips the check.
+        if (!/svg/i.test(image.mime)) continue;
+        const checked = await staticLayeredSvg(image.data, model);
+        image.data = checked.data;
+        image.mime = "image/svg+xml";
+        if (checked.dropped.length) {
+          notes.push(`web font not embedded, text falls back: ${checked.dropped.join("; ")}`);
+        }
+        if (checked.note) notes.push(checked.note);
+      }
+
+      return {
+        images: decoded,
+        provider: "gemini",
+        model,
+        // The reported tokens price every answer they cover, thinking included:
+        // measured on 2026-12-10, a 1K image thought 209 tokens at minimal and
+        // 1,639 at high, a third over the per-image price (#5783). Without them
+        // one image falls back to the published per-image price, and several
+        // (layers, an SVG and its preview) stay unknown (#5782).
+        // An upscale without them is priced at its tier, an upper bound (#5785).
+        costUsd:
+          geminiCostFromUsage(model, body.usage) ??
+          (upscaleTo
+            ? estimateUpscaleCost(images.length, upscaleTo)
+            : images.length === 1
+              ? estimateGeminiCost(model, req.resolution)
+              : undefined),
+        costIsEstimate: true,
+        usage: body.usage,
+        note: notes.length ? notes.join(" — ") : undefined,
+        // Only a stored interaction can be continued, so only it is reported.
+        interactionId: req.keep && body.id ? body.id : undefined,
+        grounding: req.search ? grounding(body) : undefined,
+      };
+    } catch (error) {
+      throw withRetainedClips(error, retained);
+    }
   },
 };
 

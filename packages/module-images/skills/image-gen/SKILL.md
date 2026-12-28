@@ -233,8 +233,11 @@ reference:
 brain image "a poster of the moment the ship leaves the harbour" --ref clips/departure.mp4
 ```
 
-It goes to Nano Banana 3; `.mp4`, `.mov` and `.webm` work. A large clip takes
-longer, because it is uploaded to Google first, and is deleted after the call.
+Nano Banana 3 accepts `.mp4`, `.mov` and `.webm`. Clips that exceed the 12 MiB
+inline budget shared with the other references are uploaded to Google first.
+The command tries to delete them after the call, including on failure. If it
+reports a retained clip, tell the user which file remains and that Google
+deletes it after 48 hours.
 
 ## Grounding in current facts
 

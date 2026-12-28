@@ -192,8 +192,8 @@ is converted to exact pixels on its 16-pixel grid inside the 0.65-8.3MP band, up
 
 ## Iterating on a Gemini answer
 
-Every Gemini request sends `store: false`, so nothing stays at Google: by
-default the Interactions API stores each request and answer, images included,
+Unless you pass `--keep`, the module sends `store: false` for Gemini
+interactions. By default the Interactions API stores each request and answer, images included,
 for 55 days on the paid tier and 1 day on the free tier
 ([Google's retention rules](https://aistudio.google.com/docs/interactions#data-storage-retention)).
 `--keep` stores one answer and reports its `interactionId` in `--json` and on
@@ -210,10 +210,13 @@ answer was not kept.
 the 3.1 Flash and Flash Lite models, which Google's guide lists for
 video-to-image; Pro and the OpenAI models take none, so routing keeps a clip
 off them. The model reads the clip as context for a new image: a thumbnail, a
-poster, a still of a moment. A clip up to 12 MB is sent inline; a larger one is
-uploaded through the Gemini Files API, sent by its URI and deleted once the
-call is over. A clip cannot be the image a mask, a markup layer, an SVG or an
-upscale works on.
+poster, a still of a moment. Clips share a 12 MiB inline budget with the
+other references. A clip that does not fit is uploaded through the Gemini
+Files API and sent by its URI. This upload is separate from `--keep`. The
+command tries to delete each upload even if processing or generation fails.
+If deletion fails, the result or error names the file and explains that
+Google deletes it after 48 hours. A clip cannot be the image a mask, a
+markup layer, an SVG or an upscale works on.
 
 ## Grounding in Google Search
 
