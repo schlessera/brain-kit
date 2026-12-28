@@ -43,7 +43,9 @@ export function PushToggle() {
     ) {
       return;
     }
+    let observed = Notification.permission;
     const refresh = async (permission = Notification.permission) => {
+      observed = permission;
       checking.current?.abort();
       const check = new AbortController();
       checking.current = check;
@@ -51,7 +53,11 @@ export function PushToggle() {
         // A pending browser subscription may still resolve after revocation.
         // Its result must not rebind the revoked endpoint or change the switch.
         if (permission === "default" && acting.current?.prompting) return;
-        acting.current?.controller.abort();
+        if (acting.current) {
+          acting.current.controller.abort();
+          acting.current = null;
+          setBusy(false);
+        }
         setState(permission === "denied" ? "blocked" : "not-asked");
         return;
       }
@@ -72,8 +78,10 @@ export function PushToggle() {
       if (document.visibilityState === "visible") void refresh();
     };
     let status: PermissionStatus | undefined;
+    const permissionOf = (result: PermissionStatus) =>
+      result.state === "prompt" ? "default" : result.state;
     const changed = () => {
-      if (status) void refresh(status.state === "prompt" ? "default" : status.state);
+      if (status) void refresh(permissionOf(status));
     };
     document.addEventListener("visibilitychange", visible);
     void refresh();
@@ -83,6 +91,9 @@ export function PushToggle() {
         if (controller.signal.aborted) return;
         status = result;
         status.addEventListener("change", changed);
+        // A change before the subscription has no event left to deliver.
+        const current = permissionOf(status);
+        if (current !== observed) void refresh(current);
       })
       .catch(() => {
         /* The visibility check also works without the Permissions API. */

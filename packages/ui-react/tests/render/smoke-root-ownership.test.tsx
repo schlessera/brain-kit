@@ -1797,6 +1797,76 @@ describe("push root ownership", () => {
     });
   }
 
+  test("permission revoked before the initial query resolves needs no later event", async () => {
+    const platform = browser();
+    const owner = transport("ithaca");
+    const status = Object.assign(new EventTarget(), { state: "denied" });
+    const query = deferred<typeof status>();
+    platform.install(navigator, "permissions", { query: () => query.promise });
+    const view = render(panel(owner.root));
+    try {
+      await act(flushPromises);
+      await connected(owner);
+      expect(view.getByRole("switch", { checked: true })).toBeTruthy();
+      await act(async () => {
+        platform.notifications.permission = "denied";
+        query.resolve(status);
+        await flushPromises();
+      });
+      expect(view.queryByText("Blocked in browser settings")).toBeTruthy();
+      expect(owner.requests).toHaveLength(2);
+    } finally {
+      view.unmount();
+      platform.restore();
+      owner.root.dispose();
+    }
+  });
+
+  test("a grant after revocation refreshes while the cancelled subscription is pending", async () => {
+    const platform = browser("default");
+    const owner = transport("ithaca");
+    const status = Object.assign(new EventTarget(), { state: "prompt" });
+    platform.install(navigator, "permissions", { query: async () => status });
+    const view = render(panel(owner.root));
+    try {
+      await act(flushPromises);
+      fireEvent.click(view.getByRole("switch", { name: "Push notifications" }));
+      await act(async () => {
+        platform.notifications.permission = "granted";
+        platform.permissions[0].resolve("granted");
+        await flushPromises();
+      });
+      await reply(owner.requests[0], { publicKey: "AQ" });
+      expect(platform.creations).toHaveLength(1);
+      act(() => {
+        status.state = "denied";
+        platform.notifications.permission = "denied";
+        status.dispatchEvent(new Event("change"));
+      });
+      expect(view.getByText("Blocked in browser settings")).toBeTruthy();
+      await act(async () => {
+        status.state = "granted";
+        platform.notifications.permission = "granted";
+        status.dispatchEvent(new Event("change"));
+        await flushPromises();
+      });
+      expect(owner.matching("/push/public-key")).toHaveLength(2);
+      await connected(owner);
+      await act(async () => {
+        platform.creations[0].response.resolve(platform.subscription);
+        await flushPromises();
+      });
+      expect(owner.matching("/push/subscribe")).toHaveLength(1);
+      expect(view.getByRole("switch", { checked: true }).getAttribute("aria-disabled")).not.toBe(
+        "true",
+      );
+    } finally {
+      view.unmount();
+      platform.restore();
+      owner.root.dispose();
+    }
+  });
+
   test("VAPID key comparison uses native unpadded base64url and the fallback", () => {
     const descriptor = Object.getOwnPropertyDescriptor(Uint8Array.prototype, "toBase64")!;
     const subscription = {
