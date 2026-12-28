@@ -79,7 +79,7 @@ afterAll(tearDown);
 describe.skipIf(!executablePath)("mounted parallel sessions", () => {
   test("a composer resize behind Files offers the unseen end of the turn without scrolling", async () => {
     const run = runs.find(wide)!;
-    const { page, context } = await device(run);
+    const { page, context, approvals } = await device(run);
     const prompt = "Hold: Steer for Ithaca";
     try {
       await send(run, page, prompt);
@@ -95,6 +95,27 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
       await press(run, tab(/^Files/));
       await release(prompt);
       await until(page, `${tracker}?.state === "done"`);
+      // The result marks the tracker done before the final journal updates
+      // and idle. Those still commit transcript entries and can legitimately
+      // re-tail the chat. Measure a viewport-only change after this turn.
+      const turnId = await probe(
+        page,
+        (p) => p.views().find((v) => v.sessionId === p.activeSessionId())?.turnId,
+      );
+      await untilCondition(
+        () =>
+          approvals.some(
+            ({ event, frame }) =>
+              event === "framereceived" &&
+              frame.type === "status" &&
+              frame.status === "idle" &&
+              frame.sessionId === id &&
+              frame.turnId === turnId &&
+              frame.hostTurnComplete === true,
+          ),
+        "the host finished the tracked turn behind Files",
+      );
+      await until(page, `p.recoveryReads()[${JSON.stringify(id)}]?.complete === true`);
       await page.getByText("Landed: Steer for Ithaca").first().waitFor({ state: "attached" });
 
       const resize = (pixels: number) =>
