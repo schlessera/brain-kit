@@ -209,7 +209,7 @@ test("NATIVE_EVENT_FIRST_FAILURE: shutdown cannot overwrite the original malform
 test("the retained namespace control waits for the queued index before reporting the original failure", () => {
   const { path, log } = fixture();
   const error =
-    "NativeBrainManagerError: Native manager outcome is unknown; reconcile the same checkpoint identity.";
+    "NativeBrainManagerError: Native manager outcome is unknown; reconcile the same checkpoint identity. AbortError [ABORT_ERR]: The operation was aborted";
   const failure = "NATIVE_AUTOMATIC_INDEX_COMPLETED: " + error;
   const append = (row: object) => appendFileSync(path, JSON.stringify(row) + "\n");
   append({ kind: "automatic_index_started", ordinal: 1, at: 1 });

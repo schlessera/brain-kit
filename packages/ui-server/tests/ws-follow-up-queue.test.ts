@@ -121,7 +121,7 @@ describe("session_queue", () => {
     const last = client.frames("session_queue").at(-1);
     expect(last.sessionId).toBe(SESSION);
     expect(ids(last)).toEqual(["req-winds", "req-bag", "req-cyclopes"]);
-    expect(last.followUps[0]).toMatchObject({
+    expect(structuredClone(last.followUps[0])).toMatchObject({
       text: "Ask Aeolus about the winds",
       queuedAt: expect.any(Number),
       id: expect.any(String),

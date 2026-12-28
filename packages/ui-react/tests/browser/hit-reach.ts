@@ -78,6 +78,31 @@ export const OWNED: Record<Edge, string> = {
 /** Whether the native pointer premise extends `.bk-hit` targets. */
 export const coarsePointer = () => matchMedia("(any-pointer: coarse)").matches;
 
+// scrollIntoView can move overflow:hidden ancestors even though a user
+// cannot scroll them. Preserve their resting offsets on each clipped axis.
+// Let the browser scroll real panels, even inside a box that clips them.
+function prepareScroll(el: Element) {
+  const clips: { box: HTMLElement; left?: number; top?: number }[] = [];
+  for (let box = el.parentElement; box; box = box.parentElement) {
+    const { overflowX, overflowY } = getComputedStyle(box);
+    if (overflowX === "hidden" || overflowY === "hidden")
+      clips.push({
+        box,
+        ...(overflowX === "hidden" ? { left: box.scrollLeft } : {}),
+        ...(overflowY === "hidden" ? { top: box.scrollTop } : {}),
+      });
+  }
+  return (block: ScrollLogicalPosition = "center") => {
+    el.scrollIntoView({ block, inline: "nearest", behavior: "instant" });
+    for (const { box, left, top } of clips) box.scrollTo({ left, top, behavior: "instant" });
+  };
+}
+
+/** Position an individual reach probe without exposing a clipped target. */
+export function scrollForReach(el: Element, block?: ScrollLogicalPosition) {
+  prepareScroll(el)(block);
+}
+
 /**
  * Every enabled interactive element inside `scope`, each with the floor its
  * own target is held to: 44 for a `.bk-hit` control under a coarse pointer,
@@ -102,8 +127,10 @@ export function probeScope(scope: ParentNode): { name: string; owners: Record<Ed
     })
     // A control nested inside another control is probed through its owner.
     .filter((el, _, all) => !all.some((other) => other !== el && other.contains(el)));
-  return controls.map((el) => {
-    el.scrollIntoView({ block: "center", inline: "nearest" });
+  // Snapshot shared ancestors before the first control can move any of them.
+  const scrolls = controls.map(prepareScroll);
+  return controls.map((el, index) => {
+    scrolls[index]!();
     return {
       name: describeHit(el),
       owners: edgeOwners(el, coarse && el.classList.contains("bk-hit") ? 44 : 0),
@@ -120,7 +147,7 @@ export function probeScope(scope: ParentNode): { name: string; owners: Record<Ed
  */
 export function touchFloor(el: HTMLElement): string {
   if (el.classList.contains("bk-hit")) {
-    el.scrollIntoView({ block: "center", inline: "nearest" });
+    scrollForReach(el);
     const r = el.getBoundingClientRect();
     if (el.style.minHeight === "44px" || r.height >= 44) return `draws a ${r.height}px box`;
     const owners = edgeOwners(el, coarsePointer() ? 44 : 0);

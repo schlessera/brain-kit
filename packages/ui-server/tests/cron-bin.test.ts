@@ -174,7 +174,7 @@ describe("brain-ui-cron subprocess", () => {
       .query("SELECT status, error_message FROM cron_runs WHERE job_name = ?")
       .get("odysseus-google-wrapper") as { status: string; error_message: string } | null;
     db.close();
-    expect(row, `CRON_RUN_RECORDS_THE_NAMED_CAUSE: ${errors}`).toMatchObject({
+    expect(structuredClone(row), `CRON_RUN_RECORDS_THE_NAMED_CAUSE: ${errors}`).toMatchObject({
       status: "error",
       error_message: expect.stringContaining(cause),
     });

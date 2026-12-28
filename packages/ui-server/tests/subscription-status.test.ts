@@ -683,7 +683,7 @@ describe("/api/status's subscription", () => {
     );
     try {
       const warning = (await status(app)).subscription;
-      expect(warning).toMatchObject({
+      expect(structuredClone(warning)).toMatchObject({
         mintedAt: null,
         expiresAt: null,
         expiryWarning: {
