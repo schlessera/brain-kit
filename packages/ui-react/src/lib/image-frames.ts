@@ -57,7 +57,7 @@ export const isFramedImage = (file: Pick<AttachmentFile, "kind" | "reader">): bo
 const isFramed = (file: AttachmentFile): boolean => isFramedImage(file) || !!file.photoSet;
 
 /** Whether a frame is a picture the user attached, and may be shown as one. A photo set's frames are not. */
-export const isPicture = (frame: ChatImageAttachment): boolean =>
+const isPicture = (frame: ChatImageAttachment): boolean =>
   frame.photo === undefined && frame.sheet === undefined;
 
 /** An image never changes; a photo set does, and each version of it has frames of its own. */

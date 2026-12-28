@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
+import type { AttachmentFile } from "@schlessera/brain-ui-sdk/protocol";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
+import { photoSetFile } from "./photo-set-fixtures.js";
 
 class Socket {
   static instances: Socket[] = [];
@@ -51,12 +53,18 @@ function setup(storage: Storage | null = null) {
   root.stores.chat.getState().setActiveSession("s1");
   return { root, socket };
 }
-function failed(root: BrainUiRoot) {
+function failed(root: BrainUiRoot, attachmentFiles?: AttachmentFile[]) {
   root.connection.handleServerMessage({
     type: "session_history",
     sessionId: "s1",
     messages: [
-      { role: "user", content: "Original", attachmentCount: 2, toolCalls: [] },
+      {
+        role: "user",
+        content: "Original",
+        attachmentCount: 2,
+        toolCalls: [],
+        ...(attachmentFiles ? { attachmentFiles } : {}),
+      },
       {
         role: "assistant",
         content: "Partial",
@@ -90,6 +98,24 @@ test("double tap sends one retained-request handle and acceptance appends a dist
   expect(messages[2]).toMatchObject({ content: "Original", attachmentCount: 2 });
   expect(messages[1].failure).toBeDefined();
   expect(messages[3].isStreaming).toBe(true);
+});
+
+test("an accepted retry of a message with a photo set shows the set again (#6586)", () => {
+  const { root, socket } = setup();
+  const set = photoSetFile(37);
+  failed(root, [set]);
+  root.connection.retryTurn("failed-turn");
+  socket.deliver({
+    type: "retry_receipt",
+    sessionId: "s1",
+    requestId: socket.frames().find((f) => f.type === "retry_turn")!.requestId,
+    state: "accepted",
+    text: "Original",
+    attachmentCount: 2,
+  });
+  // The receipt counts the pictures and names no original.
+  const retried = root.stores.chat.getState().buffers.s1.messages[2]!;
+  expect(retried).toMatchObject({ role: "user", attachmentFiles: [set] });
 });
 
 test("a known future reset refuses a retry without sending, then admits the original handle at expiry", () => {
