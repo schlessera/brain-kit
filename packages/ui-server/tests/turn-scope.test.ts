@@ -1,4 +1,5 @@
 import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
+import { until } from "../../../tests/helpers/until";
 import { watchdogMs } from "../../../scripts/test-deadlines";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { expect, test } from "bun:test";
@@ -484,7 +485,11 @@ test("true voice stops without a grant and preserves partial work", async () => 
 pathlib.Path("voice-note").write_text("Ithaca")
 while True: time.sleep(1)`,
     ]);
-    await wait(() => Bun.file(join(f.brain, "voice-note")).size > 0);
+    await until(
+      () => Bun.file(join(f.brain, "voice-note")).size > 0,
+      "the worker to write voice-note",
+      12_000,
+    );
     f.scope.toolCall("voyage", "loom");
     await child.exited;
     expect(f.receipt()).toMatchObject({ state: "voice_stopped", cap: 1, frozen: true });
@@ -1059,7 +1064,11 @@ test("failed freeze or resume stops the real worker, retains work and exposes an
 pathlib.Path("partial-note").write_text("Ithaca")
 while True: time.sleep(1)`,
       ]);
-      await wait(() => Bun.file(join(f.brain, "partial-note")).size > 0);
+      await until(
+        () => Bun.file(join(f.brain, "partial-note")).size > 0,
+        "the worker to write partial-note",
+        12_000,
+      );
       if (failure === "freeze")
         child.freeze = () => {
           throw Error("Freeze could not be confirmed");
@@ -1119,7 +1128,11 @@ while True:
     os.write(fd,b"x")
     time.sleep(0.02)`,
       ]);
-      await wait(() => Bun.file(join(f.brain, "heartbeat")).size > 0);
+      await until(
+        () => Bun.file(join(f.brain, "heartbeat")).size > 0,
+        "the worker to write heartbeat",
+        12_000,
+      );
       if (failCapture) {
         // Actual non-root CAS publication fails on this owned read-only store.
         // The worker must stay stopped after the observation window ends.
@@ -1193,7 +1206,11 @@ while True:
           captureWitness!.before,
         );
         const before = Bun.file(join(f.brain, "heartbeat")).size;
-        await wait(() => Bun.file(join(f.brain, "heartbeat")).size > before);
+        await until(
+          () => Bun.file(join(f.brain, "heartbeat")).size > before,
+          "the resumed worker to write another heartbeat",
+          12_000,
+        );
         expect(resumes, "SCOPE_PRODUCTIVE_OBSERVATION_RESUMES_ONLY_TEMPORARY_HOLD").toBe(1);
         expect(f.journal.summary("voyage").scope!.receipts).toEqual([]);
       }
