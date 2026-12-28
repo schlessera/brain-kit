@@ -1,3 +1,5 @@
+import { createTurnContext } from "../../src/turn-context.js";
+import { createWorkerToolBindings, type WorkerRequest } from "../../src/worker-tools.js";
 import { Agent } from "@earendil-works/pi-agent-core";
 import type { PermissionDecision } from "@schlessera/brain-ui-sdk/server";
 import { installPiToolSafety, type PiToolSafety } from "../../src/tool-safety.js";
@@ -36,7 +38,7 @@ export function beforePiCall(permission: PiToolSafety["permission"]) {
     } as never)) ?? undefined;
 }
 
-/** Only the permission method is exercised here. The other RPCs require a running worker. */
+/** The worker and host have separate contexts. Permission and execution use the same RPC grants. */
 export function permissionRpc(
   options: Pick<PiWorkerRpcContext, "turn" | "allowedTools" | "confirmPatterns">,
   profile: "governed" | "strict" = "governed",
@@ -46,19 +48,20 @@ export function permissionRpc(
     ...options,
     workerSandbox: { profile },
     grants: new Map(),
+    receipts: { applications: new Map(), persist() {} },
     executed: () => ({}),
     admitTool() {},
     live() {},
   } as unknown as PiWorkerRpcContext);
-  return beforePiCall(
+  const request: WorkerRequest = (method, toolName, toolCallId, input) =>
+    dispatch({ type: "rpc", id: ++id, method, toolName, toolCallId, input });
+  const worker = createWorkerToolBindings(request, {
+    env: { autonomous: options.turn.autonomous },
+  });
+  const workerTurn = { ...createTurnContext(), signal: options.turn.signal, bridge: worker.bridge };
+  const admit = beforePiCall(
     (toolName, toolCallId, input) =>
-      dispatch({
-        type: "rpc",
-        id: ++id,
-        method: "permission",
-        toolName,
-        toolCallId,
-        input,
-      }) as Promise<PermissionDecision>,
+      request("permission", toolName, toolCallId, input) as Promise<PermissionDecision>,
   );
+  return Object.assign(admit, { workerTurn, run: worker.run });
 }

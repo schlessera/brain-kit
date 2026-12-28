@@ -549,7 +549,7 @@ for (const mode of ["claude-cached-card", "pi-final-commit"] as const) {
         const tool = bashTool(
           createBrainToolKit({
             brain: createBrainAccess(f.root),
-            turn,
+            turn: handler.workerTurn,
             exec: {},
             lock: {
               async withKey(_key, body) {
@@ -687,7 +687,7 @@ for (const mode of ["in-process", "worker-rpc"] as const) {
         const tool = bashTool(
           createBrainToolKit({
             brain: createBrainAccess(f.root),
-            turn,
+            turn: handler.workerTurn,
             exec: {},
             lock: {
               async withKey(_key, body) {
@@ -951,7 +951,7 @@ for (const backend of ["claude-cached-card", "pi-post-card"] as const) {
           const tool = bashTool(
             createBrainToolKit({
               brain: createBrainAccess(f.root),
-              turn,
+              turn: handler.workerTurn,
               exec: {},
               lock: {
                 async withKey(_key, body) {

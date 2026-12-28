@@ -195,7 +195,7 @@ describe("worker permission RPC", () => {
     ]);
   });
 
-  test("default brain_read_base executes in-process without an approval card", async () => {
+  test("default brain_read_base consumes its grant without an approval card", async () => {
     const brain = makeEmptyBrain();
     try {
       const turn = createTurnContext();
@@ -215,12 +215,14 @@ describe("worker permission RPC", () => {
       expect(mock.permissionCalls).toHaveLength(0);
       const tools = createBrainTools({
         brain: createBrainAccess(brain.root),
-        turn,
+        turn: handler.workerTurn,
         lock: toolLockFromKeyed(createKeyedLock()),
       });
-      const result = await tools
-        .find((tool) => tool.name === "brain_read_base")!
-        .execute("base", input, undefined, undefined, CTX);
+      const result = await handler.run("base", "brain_read_base", () =>
+        tools
+          .find((tool) => tool.name === "brain_read_base")!
+          .execute("base", input, undefined, undefined, CTX),
+      );
       expect(JSON.parse(resultText(result))).toMatchObject({
         content: "Odysseus returns.\n",
         expectedBaseHash: "a".repeat(64),
@@ -532,7 +534,7 @@ describe("worker permission RPC", () => {
       const tools = toolMap(
         createBrainTools({
           brain: createBrainAccess(brain.root),
-          turn,
+          turn: handler.workerTurn,
           // Records the key and does not run the body: the command is never
           // executed, only classified.
           lock: {

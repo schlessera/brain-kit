@@ -5,29 +5,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import * as host from "@schlessera/brain-host-runtime/internal";
-import { createKeyedLock, type PermissionDecision } from "@schlessera/brain-ui-sdk/server";
+import { type PermissionDecision } from "@schlessera/brain-ui-sdk/server";
 import { createBrainAccess } from "../../src/brain-access.js";
 import type { CreatePiBackendOptions, SessionEnv } from "../../src/backend-options.js";
 import { createSessionResources } from "../../src/session-resources.js";
-import { toolLockFromKeyed } from "../../src/tools.js";
+import { createWorkerToolBindings, type WorkerRequest } from "../../src/worker-tools.js";
 import { sendPipe, type PiWorkerMessage } from "../../src/worker-protocol.js";
 import { beforePiCall } from "./permission-rpc.js";
 
 type Init = {
   sandboxNote: string;
+  governed?: boolean;
+  sharedLock?: boolean;
   sessionId: string;
   backend: CreatePiBackendOptions;
   env: SessionEnv;
   entries?: unknown[];
   resume: boolean;
 };
-type Rpc = Extract<PiWorkerMessage, { type: "rpc" }>;
-type Request = (
-  method: Rpc["method"],
-  name: string,
-  id: string,
-  input: Rpc["input"],
-) => Promise<unknown>;
 interface Prompt {
   init: Init;
   text: string;
@@ -36,14 +31,14 @@ interface Prompt {
   thinkingLevel?: string;
   event(value: unknown): void;
   snapshot(): void;
-  request: Request;
+  request: WorkerRequest;
 }
 export interface WorkerScript {
   error?: string;
   launch?(): Promise<void>;
   ready?(
     init: Init,
-    request: Request,
+    request: WorkerRequest,
   ): void | Partial<
     Pick<Extract<PiWorkerMessage, { type: "ready" }>, "cost" | "model" | "thinkingLevel" | "levels">
   >;
@@ -52,7 +47,7 @@ export interface WorkerScript {
   stop?(): void;
 }
 
-function peer(script: WorkerScript) {
+export function scriptedWorkerPeer(script: WorkerScript) {
   const stdout = new PassThrough(),
     stderr = new PassThrough();
   const exited = Promise.withResolvers<number>();
@@ -62,7 +57,7 @@ function peer(script: WorkerScript) {
     init: Init,
     thinkingLevel: string | undefined;
   const send = (value: unknown) => sendPipe(stdout, value);
-  const request: Request = (method, toolName, toolCallId, input) => {
+  const request: WorkerRequest = (method, toolName, toolCallId, input) => {
     const answer = Promise.withResolvers<unknown>();
     pending.set(++next, answer);
     send({ type: "rpc", id: next, method, toolName, toolCallId, input });
@@ -194,7 +189,7 @@ export function scriptedWorkers() {
         const current = scripts.get(options.brainPath);
         if (!current) throw new Error("Unexpected worker launch");
         await current.launch?.();
-        return peer(current);
+        return scriptedWorkerPeer(current);
       });
       restore = () => {
         launch.mockRestore();
@@ -225,26 +220,23 @@ export const emptyUsage = {
 };
 
 export function workerTools({ init, request, signal }: Prompt) {
+  const bindings = createWorkerToolBindings(request, init);
   const { tools, turnContext } = createSessionResources({
     backend: init.backend,
     brain: createBrainAccess(init.backend.brainPath),
-    lock: toolLockFromKeyed(createKeyedLock()),
+    ...bindings.resources,
     loadExtensions: false,
   }).buildToolkit(init.env.caps);
   turnContext.signal = signal;
-  turnContext.bridge = {
-    emit() {
-      throw new Error("A worker cannot emit host frames");
-    },
-    requestPermission() {
-      throw new Error("Use the worker permission RPC");
-    },
-    commitToolAdmission: async (id, name, input) => {
-      await request("admission", name, id, input);
-    },
-  };
+  turnContext.bridge = bindings.bridge;
   const admit = beforePiCall(
     (name, id, input) => request("permission", name, id, input) as Promise<PermissionDecision>,
   );
-  return { tools, admit };
+  return {
+    tools: tools.map((tool): typeof tool => ({
+      ...tool,
+      execute: (id, ...args) => bindings.run(id, tool.name, () => tool.execute(id, ...args)),
+    })),
+    admit,
+  };
 }

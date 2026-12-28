@@ -365,20 +365,20 @@ async function execute(
       signal: f.controller.signal,
       commandPolicy: policy,
     };
-    piRun = () =>
-      bashTool(
-        createBrainToolKit({
-          brain: createBrainAccess(f.root),
-          turn,
-          exec: {},
-          lock: { withKey: async (_key, body) => body() },
-        }),
-      ).execute(id, input, f.controller.signal, undefined, {} as never);
     const handler = permissionRpc({
       turn,
       allowedTools: new Set(options.phase === "approval" && !options.explicit ? [] : ["bash"]),
       confirmPatterns: [],
     });
+    piRun = () =>
+      bashTool(
+        createBrainToolKit({
+          brain: createBrainAccess(f.root),
+          turn: handler.workerTurn,
+          exec: {},
+          lock: { withKey: async (_key, body) => body() },
+        }),
+      ).execute(id, input, f.controller.signal, undefined, {} as never);
     allowed = !(await handler({ toolName: "bash", toolCallId: id, input }))?.block;
   } else {
     const wiring = createPermissionWiring({
@@ -497,7 +497,7 @@ for (const mode of ["in-process-lock", "rpc-lock", "rpc-final"] as const)
           const tool = bashTool(
             createBrainToolKit({
               brain: createBrainAccess(f.root),
-              turn,
+              turn: handler.workerTurn,
               exec: {},
               lock: {
                 async withKey(_key, body) {
@@ -717,18 +717,13 @@ test("Pi in-process Bash runs after a sibling write starts under its execution l
       admissionSafety: f.safety,
     };
     const turn = { ...createTurnContext(), bridge, signal: f.controller.signal };
-    const decision = await decidePiToolPermission(
-      { turn, allowedTools: new Set(["bash"]), confirmPatterns: [] },
-      "bash",
-      input,
-      id,
-    );
-    expect(decision.behavior).toBe("allow");
+    const handler = permissionRpc({ turn, allowedTools: new Set(["bash"]), confirmPatterns: [] });
+    expect(await handler({ toolName: "bash", toolCallId: id, input })).toBeUndefined();
     const reply = await raceSiblingWrite(f, (reserve) => {
       const tool = bashTool(
         createBrainToolKit({
           brain: createBrainAccess(f.root),
-          turn,
+          turn: handler.workerTurn,
           exec: {},
           lock: {
             async withKey(_key, body) {
@@ -2789,29 +2784,23 @@ for (const route of ["allowed", "rpc"] as const)
         requestPermission: async () => ({ behavior: "allow" }),
       };
       const turn = { ...createTurnContext(), bridge, signal: f.controller.signal };
-      if (route === "rpc")
-        bridge.commitToolAdmission = async () => {
-          waited = true;
-          await Promise.resolve();
-          tool.abort();
-        };
       const marker = join(f.root, "cancelled-tool-spawned");
+      const input = { command: `printf Ithaca > '${marker}'` };
+      const handler = permissionRpc({ turn, allowedTools: new Set(["bash"]), confirmPatterns: [] });
+      if (route === "rpc")
+        expect(
+          await handler({ toolName: "bash", toolCallId: "cancel-tool", input }),
+        ).toBeUndefined();
       let denied = false;
       try {
         await bashTool(
           createBrainToolKit({
             brain: createBrainAccess(f.root),
-            turn,
+            turn: route === "rpc" ? handler.workerTurn : turn,
             exec: {},
             lock: { withKey: async (_key, body) => body() },
           }),
-        ).execute(
-          "cancel-tool",
-          { command: `printf Ithaca > '${marker}'` },
-          tool.signal,
-          undefined,
-          {} as never,
-        );
+        ).execute("cancel-tool", input, tool.signal, undefined, {} as never);
       } catch {
         denied = true;
       }
