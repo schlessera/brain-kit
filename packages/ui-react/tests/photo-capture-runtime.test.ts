@@ -494,6 +494,27 @@ describe.skipIf(!executablePath)("after a reload", () => {
     });
   }, 60_000);
 
+  test("the draft does not count as saved while a photo of it is still uploading", async () => {
+    await withPhone(async ({ page, hold, release }) => {
+      const indicator = (saved: string) => page.locator(`[data-draft-save="${saved}"]`).waitFor();
+      hold(/PUT .*\/photos\/1$/);
+      await openCamera(page);
+      await take(page, 1);
+      await finish(page).click();
+      await indicator("queued");
+      release();
+      await indicator("saved");
+      hold(/PUT .*\/photos\/2$/);
+      await page.getByRole("button", { name: /^Attach/ }).click();
+      await page.getByText("Add to your 1 photo").click();
+      await take(page, 2);
+      await finish(page).click();
+      await indicator("queued");
+      release();
+      await indicator("saved");
+    });
+  }, 60_000);
+
   test("the browser asks before it lets go of a photo that is still uploading, and the photo is named afterwards", async () => {
     await withPhone(async ({ page, hold }) => {
       await openCamera(page);

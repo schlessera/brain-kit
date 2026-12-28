@@ -567,6 +567,41 @@ describe("photos the page closed on (#6585)", () => {
     expect(context()!.photos).toBeUndefined();
   });
 
+  test("a new one is written at once, so a page that goes right after the press can still name it", async () => {
+    let photos: (typeof LOST)[] = [];
+    let photosChanged = () => {};
+    const { work, data, calls } = await harness(
+      {},
+      {
+        photos: () => photos,
+        watchPhotos: (fn) => {
+          photosChanged = fn;
+          return () => {};
+        },
+      },
+    );
+    await work.snapshotNow();
+    /** Everything but a timer. */
+    const settled = async () => {
+      for (let i = 0; i < 50; i++) await Promise.resolve();
+      return data.get(`${SCOPE}/context`);
+    };
+    photos = [{ ...LOST, numbers: [13] }];
+    photosChanged();
+    expect(await settled()).toMatchObject({ photos: [{ numbers: [13] }] });
+    photos = [LOST];
+    photosChanged();
+    expect(await settled()).toMatchObject({ photos: [LOST] });
+    // Its progress and its end can wait: the next page asks the host which ones it has.
+    const written = calls.write + calls.mutate.length;
+    photosChanged();
+    photos = [];
+    photosChanged();
+    await settled();
+    expect(calls.write + calls.mutate.length).toBe(written);
+    expect(work.status.getState().pending).toBe(true);
+  });
+
   test("the next page hands them to their draft, once", async () => {
     const first = await harness({}, { photos: () => [LOST] });
     await first.work.snapshotNow();

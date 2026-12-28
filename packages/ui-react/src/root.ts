@@ -430,12 +430,8 @@ export function createRoot(
       },
       uploading: () => uploadingNames(services),
       photos: () => unstoredPhotos(services),
-      watchUploads: (fn) => {
-        const stops = [subscribeAllFiles(services, fn), subscribePhotos(services, fn)];
-        return () => {
-          for (const stop of stops) stop();
-        };
-      },
+      watchPhotos: (fn) => subscribePhotos(services, fn),
+      watchUploads: (fn) => subscribeAllFiles(services, fn),
     });
   }
   services.authLock = authLock = createAuthLock(services, {

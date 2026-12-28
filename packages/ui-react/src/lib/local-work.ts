@@ -423,7 +423,8 @@ interface LocalWorkOptions {
   uploading?: () => NonNullable<WorkContext["uploading"]>;
   /** Photos only this page has, by draft (#6585). */
   photos?: () => LostPhotos[];
-  /** Calls back on every change to the root's upload queues or photos. */
+  watchPhotos?: (fn: () => void) => () => void;
+  /** Calls back on every change to the root's upload queues. */
   watchUploads?: (fn: () => void) => () => void;
   /**
    * The client holds another account than the one this page restored for:
@@ -1021,9 +1022,27 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       restore.setState({ photos: next });
   }
 
-  function changed() {
+  let photosKnown = new Set<string>();
+  /** A new photo is written at once: nothing else could name it if the page went before the next write. */
+  function photosChanged() {
+    const now = new Set(
+      options.photos?.().flatMap(({ draftId, numbers }) => numbers.map((n) => `${draftId} ${n}`)),
+    );
+    const taken = [...now].some((photo) => !photosKnown.has(photo));
+    photosKnown = now;
+    changed(taken);
+  }
+
+  function changed(atOnce = false) {
     if (disposed || locked || bound === null) return;
     revision++;
+    if (atOnce) {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      status.setState({ pending: true });
+      void enqueue().catch(() => {});
+      return;
+    }
     const now = Date.now();
     // Steady typing moves the write on, but never past the longest wait.
     if (timer !== null && now - pendingSince >= LOCAL_WRITE_MAX_DELAY_MS - LOCAL_WRITE_DELAY_MS)
@@ -1237,6 +1256,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     }),
     options.watchTracks(changed),
     ...(options.watchUploads ? [options.watchUploads(changed)] : []),
+    ...(options.watchPhotos ? [options.watchPhotos(photosChanged)] : []),
   ];
   const onDom = () => changed();
   if (typeof document !== "undefined") {

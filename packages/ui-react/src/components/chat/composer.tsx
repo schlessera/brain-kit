@@ -2058,6 +2058,8 @@ export const Composer = memo(function Composer({
               <DraftIndicator
                 draftId={draftId}
                 queued={queuedFiles}
+                photosWaiting={photos?.waiting ?? 0}
+                photosFailed={photos?.send === "failed"}
                 online={browserOnline && wsStatus === "connected"}
               />
             }
