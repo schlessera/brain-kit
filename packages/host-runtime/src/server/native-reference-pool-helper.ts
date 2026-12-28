@@ -142,13 +142,14 @@ elif command=="qgroup-remove":
  try: fcntl.ioctl(fd,QGROUP_CREATE,struct.pack("<QQ",0,int(sys.argv[3])))
  finally: os.close(fd)
  print(json.dumps({"removed":sys.argv[3]}))
-elif command=="ledger":
+elif command in ("ledger","ledger-inspect"):
  # One flock-serialized ledger per physical backing filesystem. Every
  # participating consumer records the unbacked bytes it may still draw.
  path,consumer,unbacked,floor,backing=sys.argv[2],sys.argv[3],int(sys.argv[4]),int(sys.argv[5]),sys.argv[6]
  directory=os.path.dirname(path); dirfd=opendir(directory)
  try:
-  fcntl.flock(dirfd,fcntl.LOCK_EX)
+  inspect=command=="ledger-inspect"
+  fcntl.flock(dirfd,fcntl.LOCK_SH|fcntl.LOCK_NB if inspect else fcntl.LOCK_EX)
   entries={}
   try: fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
   except FileNotFoundError: fd=None
@@ -165,13 +166,17 @@ elif command=="ledger":
   if len(entries)>256: raise RuntimeError("headroom ledger exceeded its fixed bound")
   others=sum(item["unbackedBytes"] for key,item in entries.items() if key!=consumer)
   floors=max([floor]+[item["floorBytes"] for key,item in entries.items() if key!=consumer])
-  entries[consumer]={"unbackedBytes":unbacked,"floorBytes":floor}
-  temporary=path+".tmp"
-  if os.path.lexists(temporary): os.unlink(temporary)
-  fd=os.open(temporary,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
-  try: os.write(fd,json.dumps({"version":1,"entries":entries},sort_keys=True).encode()); os.fsync(fd)
-  finally: os.close(fd)
-  os.rename(temporary,path); os.fsync(dirfd)
+  # Diagnostics must not publish a new charge or touch a pending replacement.
+  if inspect:
+   if consumer not in entries: raise RuntimeError("unverified headroom ledger consumer")
+  else:
+   entries[consumer]={"unbackedBytes":unbacked,"floorBytes":floor}
+   temporary=path+".tmp"
+   if os.path.lexists(temporary): os.unlink(temporary)
+   fd=os.open(temporary,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600)
+   try: os.write(fd,json.dumps({"version":1,"entries":entries},sort_keys=True).encode()); os.fsync(fd)
+   finally: os.close(fd)
+   os.rename(temporary,path); os.fsync(dirfd)
   space=os.statvfs(backing); available=space.f_bavail*space.f_frsize
   print(json.dumps({"device":str(os.stat(path).st_dev),"availableBytes":available,"otherBytes":others,"floorBytes":floors,"headroomBytes":available-floors-others-unbacked}))
  finally: os.close(dirfd)

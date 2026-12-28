@@ -702,7 +702,7 @@ test("an admission refusal retains its filesystem cause in the error and Activit
     }
     const failure = frames().find((frame) => frame.type === "error");
     expect(called, "REFUSED_ADMISSION_NEVER_STARTS_BACKEND").toBe(false);
-    expect(failure, "ADMISSION_CAUSE_REACHES_ERROR").toMatchObject({
+    expect(structuredClone(failure), "ADMISSION_CAUSE_REACHES_ERROR").toMatchObject({
       code: "JOURNAL_UNAVAILABLE",
       message: expect.stringContaining(
         "Native journal ignore rules require a bounded regular file.",

@@ -1,3 +1,4 @@
+import { visibleInterval } from "../lib/visible-interval.js";
 import { useEffect, useState } from "react";
 
 /**
@@ -50,7 +51,7 @@ export function useSoftKeyboard(): SoftKeyboard {
     // While the keyboard is up, the composer's value can also change with no
     // event at all: an accepted send clears it, a suggestion fills it. A
     // light poll catches those, and runs only while the keyboard is up.
-    let poll: ReturnType<typeof setInterval> | undefined;
+    let poll: (() => void) | undefined;
     let disposed = false;
     const sync = () => {
       if (disposed) return;
@@ -58,9 +59,9 @@ export function useSoftKeyboard(): SoftKeyboard {
       setState((current) =>
         current.open === next.open && current.composerLines === next.composerLines ? current : next,
       );
-      if (next.open && poll === undefined) poll = setInterval(sync, POLL_MS);
+      if (next.open && poll === undefined) poll = visibleInterval(sync, POLL_MS, true);
       if (!next.open && poll !== undefined) {
-        clearInterval(poll);
+        poll();
         poll = undefined;
       }
     };
@@ -76,7 +77,7 @@ export function useSoftKeyboard(): SoftKeyboard {
     sync();
     return () => {
       disposed = true;
-      if (poll !== undefined) clearInterval(poll);
+      if (poll !== undefined) poll();
       document.removeEventListener("focusin", later);
       document.removeEventListener("focusout", later);
       document.removeEventListener("input", sync);

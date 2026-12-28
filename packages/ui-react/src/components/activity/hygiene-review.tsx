@@ -1,3 +1,4 @@
+import { visibleTimeout } from "../../lib/visible-timeout.js";
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { z } from "zod";
 import type {
@@ -212,15 +213,15 @@ export function useHygieneReview() {
   useEffect(() => {
     if (!supported || !online || !selecting) return;
     let stopped = false;
-    let timer: ReturnType<typeof setTimeout>;
+    let stopTimer: () => void;
     const poll = async () => {
       await refresh();
-      if (!stopped) timer = setTimeout(() => void poll(), 250);
+      if (!stopped) stopTimer = visibleTimeout(() => void poll(), 250);
     };
-    timer = setTimeout(() => void poll(), 250);
+    stopTimer = visibleTimeout(() => void poll(), 250);
     return () => {
       stopped = true;
-      clearTimeout(timer);
+      stopTimer();
     };
   }, [supported, online, selecting, refresh]);
   return {

@@ -4,7 +4,6 @@ import { createBrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { useShareIntake } from "../../src/hooks/use-share-intake.js";
 import { handleShareTargetRequest } from "../../../ui-sdk/src/client/share-target-handler.js";
-import { persistShareClaim } from "../../src/lib/share-intake.js";
 import { fileToAttachment } from "../../src/lib/image-attachments.js";
 
 // Real hook, transport and stores. Only the backend's announcement timing is
@@ -35,7 +34,7 @@ const proof = {
     form.set("text", `Penelope keeps the original loom plan. ${new URL(location.href).searchParams.get("scenario")}`);
     form.set("files", await image("loom.png", "#2266aa"));
     const response = await handleShareTargetRequest(new Request(`${location.origin}/share-target`, { method: "POST", body: form }));
-    persistShareClaim(new URL(response.headers.get("Location")!).searchParams.get("share")!);
+    return response.headers.get("Location");
   },
   confirm: () => { void intake.confirm(root.stores.share.getState().queue[0]!); },
   async sendB() {

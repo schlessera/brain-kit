@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +9,7 @@ import type {
   InboxItem,
   InboxThread,
 } from "@schlessera/brain-ui-sdk/protocol";
+import { createActivityStore } from "../src/activity/store.js";
 import { createUiDb } from "../src/db/client.js";
 import {
   createInboxStore,
@@ -725,46 +726,51 @@ describe("durable inbox store", () => {
         facts,
       },
     ]);
-    expect(() =>
-      store.commit([
-        {
-          kind: "settle",
-          reservationId: "reservation",
-          status: "settled",
-          observedCostUsd: 0.6,
-          chargedCostUsd: 0.5,
-          chargedTurns: 2,
-        },
-      ]),
-    ).toThrow("erase observed");
-    now += DAY; // Settlement retains the day on which admission happened.
-    store.commit([
-      {
-        kind: "settle",
-        reservationId: "reservation",
-        status: "settled",
-        observedCostUsd: 0.6,
-        chargedCostUsd: 0.6,
-        chargedTurns: 2,
+    const activity = createActivityStore(db, {
+      pricing: {
+        resolve: () => ({
+          input: 0.003,
+          output: 0.003,
+          cacheRead: 0.003,
+          cacheWrite: 0.003,
+          estimate: false,
+          source: "snapshot",
+        }),
       },
-    ]);
-    expect(() =>
-      store.commit([
-        {
-          kind: "settle",
-          reservationId: "reservation",
-          status: "released",
-          observedCostUsd: null,
-          chargedCostUsd: 0,
-          chargedTurns: 0,
+    });
+    activity.startSpan({
+      spanId: "run",
+      runId: "run",
+      name: "Odysseus triage",
+      kind: "turn",
+      origin: "autonomous",
+      startedAt: now,
+      attrs: {
+        "brain.billing_mode": "api",
+        "gen_ai.usage.per_model": {
+          "fixture-model": {
+            inputTokens: 200,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheCreationTokens: 0,
+          },
         },
-      ]),
-    ).toThrow("already settled");
+      },
+    });
+    now += DAY; // Settlement retains the day on which admission happened.
+    const clock = spyOn(Date, "now").mockReturnValue(now);
+    try {
+      activity.endSpan("run", { outcome: "success" });
+      activity.rollupRun("run");
+    } finally {
+      clock.mockRestore();
+    }
     store.commit([
       {
         kind: "reserve",
         reservation: {
           ...reservation("subscription"),
+          runId: "run-subscription",
           billingMode: "subscription",
           reservedCostUsd: 0,
           localDay: "2026-01-02",
@@ -781,6 +787,7 @@ describe("durable inbox store", () => {
       status: "settled",
       local_day: "2026-01-01",
       observed_cost_usd: 0.6,
+      observed_billing_mode: "api",
       charged_cost_usd: 0.6,
       settled_at: now,
     });

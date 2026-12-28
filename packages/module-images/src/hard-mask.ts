@@ -38,13 +38,8 @@ function maskAlpha(
   }
 }
 
-/**
- * Why Nano Banana 3 cannot take this mask on this first reference, or null
- * when it can. Routing calls it to keep such a request off Nano Banana 3, and
- * the provider calls it again for a direct caller; neither pays for a request
- * the API would refuse.
- */
-export function hardMaskProblem(mask: ImageInput, base: ImageInput | undefined): string | null {
+/** Limits on the base that only apply to Nano Banana 3. */
+export function hardMaskBaseProblem(base: ImageInput | undefined): string | null {
   if (!base) return "--mask applies to the first --ref image; add one with --ref.";
   const baseName = base.label ?? "the first --ref image";
   const header = imageHeader(base.data);
@@ -61,16 +56,31 @@ export function hardMaskProblem(mask: ImageInput, base: ImageInput | undefined):
       `between 512x512 and 2048x2048 pixels, at most 8:1.`
     );
   }
+  return null;
+}
+
+/** A mask every provider must be able to use, even on a base outside Google's limits. */
+export function maskProblem(mask: ImageInput, base: ImageInput | undefined): string | null {
+  if (!base) return "--mask applies to the first --ref image; add one with --ref.";
   const read = maskAlpha(mask);
   if (typeof read === "string") return read;
   const name = mask.label ?? "the mask";
-  if (read.width !== header.width || read.height !== header.height) {
+  // An unrecognized base header still rules out Nano Banana 3. Leave other
+  // base formats to OpenAI, but always check the mask itself.
+  const header = imageHeader(base.data);
+  if (header && (read.width !== header.width || read.height !== header.height)) {
+    const baseName = base.label ?? "the first --ref image";
     return `${name} is ${read.width}x${read.height} but ${baseName} is ${header.width}x${header.height}; the mask must match the first --ref exactly.`;
   }
   if (!read.alpha.includes(0)) {
     return `${name} has no fully transparent pixel, so nothing may change; make the area to edit transparent.`;
   }
   return null;
+}
+
+/** The Gemini provider also checks direct callers that bypass routing. */
+export function hardMaskProblem(mask: ImageInput, base: ImageInput | undefined): string | null {
+  return hardMaskBaseProblem(base) ?? maskProblem(mask, base);
 }
 
 /** The mask as Nano Banana 3 reads it: white where alpha is 0, black elsewhere. */

@@ -67,8 +67,11 @@ inspecting CI on a PR live in the `work-issue` skill's
 taking its lease or preparing builds. Ordinary commands have only loopback;
 commands selected by `runtimeBuildSelection` also get the route-free browser indicator.
 Nested commands reuse isolation only after checking interfaces, routes and hidden
-managed settings. Mixed ordinary/browser/Docker selections run separately, with
-separate reports merged into the requested JUnit and timing paths. `/etc/claude-code` is covered, inherited provider credentials are
+managed settings. Mixed ordinary/browser/Docker selections run separately. Their
+JUnit reports merge into the requested output. Each batch reads the caller's
+`--timings` inputs unchanged unless `--update-timings` requests an aggregate
+in the first timing file. Additional timing files stay input-only.
+`/etc/claude-code` is covered, inherited provider credentials are
 removed, and HOME/config storage is private. Setup uses unprivileged namespaces
 when UID and GID match. Supplementary groups may display as the overflow group
 inside that namespace; the kernel still uses the caller’s real supplementary

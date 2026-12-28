@@ -9,7 +9,13 @@ import { resolvePrincipal, isUsablePrincipal } from "../src/db/principals";
 import { join } from "node:path";
 import { createEffectiveSafety } from "../src/governance/effective-safety";
 import { createPermissionWiring } from "../../ui-backend-claude/src/permission-hooks";
-import { decidePiToolPermission } from "../../ui-backend-pi/src/permission-gate";
+import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
+import { permissionRpc } from "../../ui-backend-pi/tests/helpers/permission-rpc";
+import { executeFixtureBash } from "../../ui-backend-pi/tests/helpers/command-effect-probe";
+import { createBrainAccess } from "../../ui-backend-pi/src/brain-access";
+import { bashTool } from "../../ui-backend-pi/src/file-tools";
+import { createBrainToolKit } from "../../ui-backend-pi/src/tool-kit";
+import { toolLockFromKeyed } from "../../ui-backend-pi/src/tools";
 import { createTurnContext } from "../../ui-backend-pi/src/turn-context";
 import { createGovernanceWrites } from "../src/governance/event-writes";
 import * as held from "./fixtures/held-publication-writer";
@@ -59,31 +65,38 @@ async function admit(
   assertion: string,
 ) {
   const command = "git push https://github.com/odysseus/voyage.git main";
-  const decision = await decidePiToolPermission(
-    {
-      turn: {
-        ...createTurnContext(),
-        signal: new AbortController().signal,
-        bridge: {
-          emit() {},
-          admissionSafety: safety,
-          requestPermission: async () => ({ behavior: "deny", message: "Odysseus declines." }),
+  const id = crypto.randomUUID(),
+    input = { command };
+  const signal = new AbortController().signal;
+  const dispatched: string[] = [];
+  const handler = permissionRpc({
+    turn: {
+      ...createTurnContext(),
+      signal,
+      bridge: {
+        emit() {},
+        admissionSafety: safety,
+        shellNetwork: {
+          begin(call) {
+            dispatched.push(call);
+          },
+          discard() {},
+          end: () => null,
         },
-        commandPolicy: {
-          hash: null,
-          deny: [],
-          confirm: [],
-          outwardAllow: [{ command: "^git push ", remotes: ["github.com/odysseus/*"], index: 0 }],
-          taint: () => f.writes.taint("voyage", "ithaca"),
-        },
+        requestPermission: async () => ({ behavior: "deny", message: "Odysseus declines." }),
       },
-      allowedTools: new Set(["bash"]),
-      confirmPatterns: [],
+      commandPolicy: {
+        hash: null,
+        deny: [],
+        confirm: [],
+        outwardAllow: [{ command: "^git push ", remotes: ["github.com/odysseus/*"], index: 0 }],
+        taint: () => f.writes.taint("voyage", "ithaca"),
+      },
     },
-    "bash",
-    { command },
-    crypto.randomUUID(),
-  );
+    allowedTools: new Set(["bash"]),
+    confirmPatterns: [],
+  });
+  const decision = await handler({ toolName: "bash", toolCallId: id, input });
   const bin = join(f.root, "bin"),
     marker = join(f.root, "outward-effect");
   mkdirSync(bin, { recursive: true });
@@ -91,15 +104,19 @@ async function admit(
     mode: 0o755,
   });
   const before = existsSync(marker) ? readFileSync(marker, "utf8") : "";
-  if (decision.behavior === "allow") {
-    const child = Bun.spawn(["/bin/sh", "-c", command], {
-      cwd: f.root,
-      env: { PATH: bin },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    expect(await child.exited, await new Response(child.stderr).text()).toBe(0);
+  if (!decision?.block) {
+    if (!existsSync(join(bin, "bash"))) symlinkSync(Bun.which("bash")!, join(bin, "bash"));
+    const tool = bashTool(
+      createBrainToolKit({
+        brain: createBrainAccess(f.root),
+        turn: handler.workerTurn,
+        exec: {},
+        lock: toolLockFromKeyed(createKeyedLock()),
+      }),
+    );
+    await executeFixtureBash(bin, signal, tool, id, input);
   }
+  expect(dispatched, "RECOVERY_REQUIRES_FINAL_PI_ADMISSION").toEqual(expected ? [id] : []);
   expect((existsSync(marker) ? readFileSync(marker, "utf8") : "") !== before, assertion).toBe(
     expected,
   );

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { memo, useMemo, type CSSProperties } from "react";
 import { TextButton } from "@schlessera/brain-ui-kit";
 import { ChevronDown, ChevronRight, Layers } from "../icons.js";
 import { useBrainUiRoot } from "../../root-context.js";
@@ -25,89 +25,6 @@ function useBackendId(): string {
  * answer text above and below it. */
 const SUMMARY_ROW =
   "flex min-w-0 items-center any-pointer-coarse:has-[[data-safety-indicator]]:py-[8px]";
-
-export function ToolCallTimelineView({
-  toolCalls,
-  onApproval,
-  live = false,
-  turnId,
-  slots,
-}: {
-  toolCalls: ToolCall[];
-  onApproval: ApprovalHandler;
-  /** Parent message still streaming — keep the timeline open while work runs. */
-  live?: boolean;
-  turnId?: string;
-  slots: ChatSlots;
-}) {
-  const root = useBrainUiRoot();
-  // Collapse the whole run to a summary row once the turn is over. History
-  // messages mount collapsed; a live timeline collapses when streaming ends.
-  const [collapsed, setCollapsed] = useState(!live);
-  const backendId = useBackendId();
-  const prevLive = useRef(live);
-  useEffect(() => {
-    if (prevLive.current && !live) setCollapsed(true);
-    prevLive.current = live;
-  }, [live]);
-
-  // A restored card the host closed (#1072) stays open too: it is read-only,
-  // and says why, so it must not fold into the summary row.
-  const hasPending = toolCalls.some(
-    (t) => t.policyChange || awaitsDecision(t) || (t.restored && t.readOnly),
-  );
-  const effectiveCollapsed = collapsed && !hasPending && !live;
-  const rendererRev = slots.useEnsureRenderers(root.renderers, toolCalls, !effectiveCollapsed);
-
-  if (toolCalls.length === 0) return null;
-
-  if (effectiveCollapsed) {
-    return (
-      <div className={SUMMARY_ROW}>
-        <TimelineSummaryRow
-          toolCalls={toolCalls}
-          backendId={backendId}
-          rendererRev={rendererRev}
-          onExpand={() => setCollapsed(false)}
-          onPreload={slots.preloadToolCallEntry}
-        />
-        <ToolSafetyIndicator turnId={turnId} toolCalls={toolCalls} />
-      </div>
-    );
-  }
-
-  const { ToolCallEntry } = slots;
-  return (
-    <div>
-      {!live && !hasPending && (
-        <TextButton
-          tone="meta"
-          label="Hide steps"
-          glyph={<ChevronDown />}
-          onClick={() => setCollapsed(true)}
-          style={{ marginBottom: 4 }}
-        />
-      )}
-      <div className="relative ml-1 border-l-2 border-border/40 pl-4 space-y-1.5">
-        {toolCalls.map((tool, index) => (
-          <ToolCallEntry
-            key={
-              toolCalls.findIndex((t) => t.id === tool.id) === index
-                ? `id:${tool.id}`
-                : `repeat:${index}:${tool.id}`
-            }
-            toolCall={tool}
-            backendId={backendId}
-            onApproval={onApproval}
-            turnId={turnId}
-            slots={slots}
-            rendererRev={rendererRev}
-          />
-        ))}
-      </div>
-    </div>
-  );
-}
 
 /** Flat message slots keep a card mounted when recovered text splits its run. */
 export const ToolCallTimelineCellView = memo(function ToolCallTimelineCellView({

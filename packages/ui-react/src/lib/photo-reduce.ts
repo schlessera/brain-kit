@@ -10,6 +10,7 @@
  *
  * Capture mode imports this module on demand. Nothing in the initial bundle may.
  */
+import { askWorker } from "./canvas-worker.js";
 
 export interface PhotoPreset {
   /** Longest side of the result in pixels. A smaller photo keeps its size. */
@@ -27,7 +28,7 @@ export interface PhotoPreset {
  */
 export const PHOTO_PRESET: Readonly<PhotoPreset> = { maxEdge: 2576, quality: 0.75, sharpen: 1 };
 
-interface ReducedPhoto {
+export interface ReducedPhoto {
   /** The JPEG. It carries no EXIF data: no position, no camera, no time. */
   blob: Blob;
   width: number;
@@ -38,6 +39,8 @@ interface ReducedPhoto {
    * of an image, or now for a video frame. `null` when the image does not say.
    */
   capturedAt: number | null;
+  /** A small copy, where one was asked for and could be made. */
+  copy?: Blob;
 }
 
 const PROBLEMS = {
@@ -57,10 +60,11 @@ export class PhotoReduceError extends Error {
   }
 }
 
-type Rendered = { blob: Blob; width: number; height: number } | "unreadable" | "blank";
+type Rendered = { blob: Blob; width: number; height: number; copy?: Blob } | "unreadable" | "blank";
 
 /**
- * Scales, sharpens and encodes `image`, and closes it.
+ * Scales, sharpens and encodes `image`, and closes it. With a `copyEdge` the
+ * result has a small copy as well, see {@link reducePhoto}.
  *
  * The worker gets this function as source text, so it may use nothing from
  * this module: only its arguments and what every worker has.
@@ -68,6 +72,7 @@ type Rendered = { blob: Blob; width: number; height: number } | "unreadable" | "
 async function render(
   image: ImageBitmap,
   { maxEdge, quality, sharpen }: PhotoPreset,
+  copyEdge: number,
   createCanvas: (width: number, height: number) => OffscreenCanvas | HTMLCanvasElement,
 ): Promise<Rendered> {
   const scale = Math.min(1, maxEdge / Math.max(image.width, image.height));
@@ -127,66 +132,62 @@ async function render(
     context.putImageData(picture, 0, 0);
   }
 
-  const type = "image/jpeg";
-  const blob =
-    "convertToBlob" in canvas
-      ? await canvas.convertToBlob({ type, quality })
-      : await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, quality));
-  if (!blob?.size || blob.type !== type) throw new Error("no JPEG encoder");
-  return { blob, width, height };
+  const encode = async (from: OffscreenCanvas | HTMLCanvasElement, quality: number) => {
+    const type = "image/jpeg";
+    const blob =
+      "convertToBlob" in from
+        ? await from.convertToBlob({ type, quality })
+        : await new Promise<Blob | null>((resolve) => from.toBlob(resolve, type, quality));
+    if (!blob?.size || blob.type !== type) throw new Error("no JPEG encoder");
+    return blob;
+  };
+  const blob = await encode(canvas, quality);
+  if (!copyEdge) return { blob, width, height };
+
+  // Browsers halve a picture before they fit it to a smaller size. From an exact half they draw it as
+  // from the photo itself; from another size up to 2 of 100 letters more or less can be read (#6673).
+  const longest = Math.max(width, height);
+  const smaller = longest / 2 >= copyEdge ? 0.5 : Math.min(1, copyEdge / longest);
+  const small = createCanvas(
+    Math.max(1, Math.round(width * smaller)),
+    Math.max(1, Math.round(height * smaller)),
+  );
+  try {
+    const pen = small.getContext("2d") as typeof context;
+    pen.imageSmoothingQuality = "high";
+    pen.drawImage(canvas, 0, 0, small.width, small.height);
+    // As above: without memory for it, this canvas stays empty and would come out black.
+    if (!pen.getImageData(0, 0, 1, 1).data[3]) throw new Error("nothing was drawn");
+    return { blob, width, height, copy: await encode(small, 0.85) };
+  } catch {
+    // The photo is what counts. It can be read again for a copy.
+    return { blob, width, height };
+  }
 }
 
 const workerSource = () => `const render = ${render.toString()};
-onmessage = async ({ data: { image, preset } }) => {
+onmessage = async ({ data: { image, preset, copyEdge } }) => {
   try {
     const bitmap = image instanceof Blob ? await createImageBitmap(image) : image;
-    postMessage(await render(bitmap, preset, (width, height) => new OffscreenCanvas(width, height)));
+    const createCanvas = (width, height) => new OffscreenCanvas(width, height);
+    postMessage(await render(bitmap, preset, copyEdge, createCanvas));
   } catch {
     postMessage(null);
   }
 };`;
 
-/** Only stops a worker that hangs: a 48-megapixel photo on a slow phone takes far less. */
-const WORKER_DEADLINE_MS = 60_000;
-
-/** The worker's answer, or `null` when it could not give one. */
-async function renderInWorker(
+async function renderOnPage(
   image: Blob | ImageBitmap,
   preset: PhotoPreset,
-): Promise<Rendered | null> {
-  if (typeof OffscreenCanvas === "undefined") return null;
-  const url = URL.createObjectURL(new Blob([workerSource()], { type: "text/javascript" }));
-  let worker: Worker | undefined;
-  let deadline: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const running = (worker = new Worker(url));
-    return await new Promise((resolve) => {
-      deadline = setTimeout(() => resolve(null), WORKER_DEADLINE_MS);
-      running.onmessage = ({ data }: MessageEvent<Rendered | null>) => resolve(data);
-      running.onerror = (event) => {
-        event.preventDefault();
-        resolve(null);
-      };
-      running.postMessage({ image, preset });
-    });
-  } catch {
-    // A content security policy can refuse the worker. The page does the work.
-    return null;
-  } finally {
-    clearTimeout(deadline);
-    worker?.terminate();
-    URL.revokeObjectURL(url);
-  }
-}
-
-async function renderOnPage(image: Blob | ImageBitmap, preset: PhotoPreset): Promise<Rendered> {
+  copyEdge: number,
+): Promise<Rendered> {
   let bitmap: ImageBitmap;
   try {
     bitmap = image instanceof Blob ? await createImageBitmap(image) : image;
   } catch {
     return "unreadable";
   }
-  return render(bitmap, preset, (width, height) =>
+  return render(bitmap, preset, copyEdge, (width, height) =>
     Object.assign(document.createElement("canvas"), { width, height }),
   );
 }
@@ -196,12 +197,18 @@ let lastPhoto: Promise<unknown> = Promise.resolve();
 /**
  * Reduces a photo, or the frame a video shows at the moment of the call.
  *
+ * With a `copyEdge`, the result has a small copy, from which the photo can be
+ * drawn with a longest side of up to that: half the photo's width and height, or
+ * `copyEdge` itself where half is less. It is made from the reduced picture
+ * before that is encoded, so the photo is not decoded a second time.
+ *
  * Rejects with a {@link PhotoReduceError}. A black or incomplete picture is
- * such an error, never a result.
+ * such an error, never a result. A missing copy is not one.
  */
 export async function reducePhoto(
   source: Blob | HTMLVideoElement,
   preset: PhotoPreset = PHOTO_PRESET,
+  copyEdge = 0,
 ): Promise<ReducedPhoto> {
   let image: Blob | ImageBitmap;
   let capturedAt: number | null;
@@ -219,17 +226,21 @@ export async function reducePhoto(
 
   const photo = lastPhoto.then(async () => {
     try {
-      const inWorker = await renderInWorker(image, preset);
+      const inWorker = await askWorker<Rendered>(workerSource(), { image, preset, copyEdge });
       // The page also gets the last word on a photo the worker could not read.
       if (inWorker && typeof inWorker === "object") return inWorker;
-      return await renderOnPage(image, preset);
+      return await renderOnPage(image, preset, copyEdge);
     } catch (cause) {
       throw new PhotoReduceError("failed", { cause });
     } finally {
       if (!(image instanceof Blob)) image.close();
     }
   });
-  lastPhoto = photo.catch(() => {});
+  // Only the turn is kept for the next photo. The result is the caller's alone to hold.
+  lastPhoto = photo.then(
+    () => {},
+    () => {},
+  );
   const result = await photo;
   if (typeof result === "string") throw new PhotoReduceError(result);
   return { ...result, bytes: result.blob.size, capturedAt };

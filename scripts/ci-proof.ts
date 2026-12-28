@@ -396,6 +396,7 @@ export async function completeUnitReport(
     join(root, "tmp", prefix + "unit-report.xml"),
     "--timings",
     join(root, "tmp", prefix + "unit-timings.json"),
+    "--update-timings",
   ];
   if (dockerDrivers) {
     const direct =

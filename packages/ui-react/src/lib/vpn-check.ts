@@ -15,6 +15,15 @@ interface VpnCheckReading {
 /** The probe's path; the root's request exempts exactly this path. */
 export const VPN_CHECK_PATH = "/api/vpn-check";
 
+/** Automatic checks, including failed socket handshakes. Boot and manual
+ * retries can still reach a local host on a network without internet. */
+export function canPollVpn(): boolean {
+  return (
+    (typeof document === "undefined" || document.visibilityState !== "hidden") &&
+    (typeof navigator === "undefined" || navigator.onLine !== false)
+  );
+}
+
 /**
  * Ask `/api/vpn-check` through the root's request, which exempts exactly this
  * path from the signed-out abort and the 401 session expiry. A 401 or 403 is

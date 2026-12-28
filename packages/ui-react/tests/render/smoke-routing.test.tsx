@@ -241,7 +241,11 @@ function installConnectionFetch(vpnResponses: Array<number | Promise<Response>>)
       if (response === undefined) {
         throw new Error(`Unexpected VPN check ${vpnChecks}`);
       }
-      return typeof response === "number" ? new Response(null, { status: response }) : response;
+      if (typeof response !== "number") return response;
+      // The host names itself on every success. An empty one proves nothing.
+      return response === 200
+        ? Response.json({ vpn: true })
+        : new Response(null, { status: response });
     }
     if (url.includes("/api/auth/methods")) {
       return Response.json({ password: true, passkey: false });
@@ -299,7 +303,7 @@ describe("push re-registration", () => {
       const url = String(input);
       if (url.includes("/api/vpn-check")) {
         vpnChecks++;
-        return new Response(null, { status: 200 });
+        return Response.json({ vpn: true });
       }
       if (url.includes("/api/push/subscribe")) {
         pushAttempts++;
@@ -778,6 +782,11 @@ describe("useHashRoutes", () => {
 });
 
 class FakeServiceWorker extends EventTarget {
+  readonly messages: unknown[] = [];
+  postMessage(message: unknown) {
+    this.messages.push(message);
+  }
+
   state: ServiceWorkerState = "installing";
 
   install(): void {
@@ -869,6 +878,7 @@ describe("useServiceWorkerUpdates", () => {
       serviceWorker.worker.install();
       serviceWorker.takeControl();
     });
+    expect(serviceWorker.worker.messages).toEqual([{ type: "CHECK_UPDATE", changed: false }]);
     expect(reloads).toBe(0);
 
     rerender({ isBusy: false });

@@ -1091,7 +1091,7 @@ test("a turn admitted during an existing hold receives its shared interval", asy
     f.scope.workerStarted("loom", worker());
     const cause = voyage.find((hold) => hold.toolUseId === "shell-late-admission")!;
     const participant = loom.find((hold) => hold.holdId === cause.holdId);
-    expect(participant, "LATE_ADMISSION_JOINS_THE_EXISTING_HOLD").toMatchObject({
+    expect(structuredClone(participant), "LATE_ADMISSION_JOINS_THE_EXISTING_HOLD").toMatchObject({
       stoppedAt: expect.any(Number),
       otherTurnsStopped: 1,
     });

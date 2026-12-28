@@ -15,7 +15,7 @@ import { ThemeToggle } from "../../src/components/layout/theme.js";
 import { SlidePanel } from "../../src/components/layout/slide-panel.js";
 import { SearchPanel } from "../../src/components/quick-actions/search-modal.js";
 import { ZoomViewer } from "../../src/components/viewer/zoom-viewer.js";
-import { OWNED, edgeOwners } from "./hit-reach.js";
+import { OWNED, edgeOwners, scrollForReach } from "./hit-reach.js";
 
 const noop = () => {};
 const galleryNames = [
@@ -155,7 +155,7 @@ async function ringBeforeClose(el: HTMLElement) {
 /** #3252: a reaching Button keeps its kit paint and, under a coarse pointer,
  * owns each edge of its 44px target, probed 1px inside. */
 function reaches(el: HTMLElement, pointer: string) {
-  el.scrollIntoView({ block: "center" });
+  scrollForReach(el);
   return (
     el.classList.contains("bk-hit") &&
     el.style.minHeight !== "44px" &&
@@ -165,7 +165,7 @@ function reaches(el: HTMLElement, pointer: string) {
 }
 function target(el: HTMLElement, pointer: string) {
   if (el.classList.contains("bk-hit")) return reaches(el, pointer);
-  el.scrollIntoView({ block: "center" });
+  scrollForReach(el);
   const r = el.getBoundingClientRect();
   const floor = el.matches('.bk-icon-btn[data-size="sm"]') && pointer === "fine" ? 28 : 44;
   const hit = [r.left + 2, r.right - 2].every((x) =>

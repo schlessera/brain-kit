@@ -88,6 +88,7 @@ export function gitEpochSource(cwd: string, ref: string): EpochSource {
             proofSystem: classify(commit.parents[0]!, commit.sha, {
               cwd,
               pathSet: pathSetAt(commit.parents[0]!),
+              report: true,
             }).proofSystem,
           };
         } catch (error) {

@@ -16,6 +16,7 @@ import {
 } from "../ui-react/tests/browser/mermaid-proof-command.ts";
 import { consumerParityViewport } from "./tests/visual/consumer-parity-viewport.ts";
 import { artifactParityRoute } from "./tests/visual/artifact-parity-route.ts";
+import { photoHost, photoRequests } from "../ui-react/tests/browser/photo-host-command.ts";
 import { storageServer } from "../ui-react/tests/browser/storage-server-command.ts";
 import { safetyServer } from "../ui-react/tests/browser/safety-server-command.ts";
 import { policyServer } from "../ui-react/tests/browser/policy-server-command.ts";
@@ -343,6 +344,8 @@ const layoutProject = (name: "ui-react-layout-a" | "ui-react-layout-b") =>
           dictationMotion,
           policyServer,
           storageServer,
+          photoHost,
+          photoRequests,
           hygieneLoop,
           hygieneServer,
           hygieneLifecycle,

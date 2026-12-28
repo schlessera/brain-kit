@@ -1,8 +1,7 @@
 /**
  * Parallel-session + native-followUp behaviour for the pi backend (no LLM).
  *
- * These drive createPiBackend through the @internal sessionFactory seam with
- * controllable fake pi sessions, exercising the rev-2 startTurn contract:
+ * These drive createPiBackend through controllable worker pipes, exercising the rev-2 startTurn contract:
  *   (a) two sessions stream concurrently, frames demux by sessionId
  *   (b) a second turn on a RUNNING session rejects BackendBusyError, and the
  *       session is usable again once that turn drains
@@ -16,7 +15,14 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 
-import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { until } from "../../../tests/helpers/until";
+import {
+  expectNoRunningTurn,
+  scriptedWorkers,
+  textDelta,
+  workerTools,
+  type WorkerScript,
+} from "./helpers/scripted-worker.js";
 import {
   BackendBusyError,
   BackendRequestError,
@@ -26,27 +32,17 @@ import {
 } from "@schlessera/brain-ui-sdk/server";
 import { GIT_LOCK_KEY } from "@schlessera/brain-ui-sdk/internal";
 
-import { createPiBackend, type PiSessionLike, type SessionToolkit } from "../src/backend";
+import { createPiBackend } from "../src/backend";
 import { createBrainAccess } from "../src/brain-access";
 import { createBrainTools, toolLockFromKeyed } from "../src/tools";
 import { createTurnContext } from "../src/turn-context";
 import { makeEmptyBrain, resultText } from "./helpers";
 import { makeMockBridge } from "./mock-bridge";
 
+const worker = scriptedWorkers();
+
 const CTX = {} as never;
 const settle = () => new Promise((r) => setTimeout(r, 15));
-/** Wait until each session's turn has reached its prompt: it has acquired, subscribed and emitted session_info. */
-async function prompted(...controls: Array<{ promptCalls: unknown[] }>) {
-  for (let spins = 0; controls.some((c) => c.promptCalls.length === 0); spins++) {
-    if (spins === 5_000)
-      throw new Error(
-        `${controls.filter((c) => c.promptCalls.length === 0).length} session(s) never reached their prompt`,
-      );
-    await new Promise((r) => setTimeout(r, 1));
-  }
-  expect(controls.map((c) => c.promptCalls.length)).toEqual(controls.map(() => 1));
-}
-
 /** A bridge whose frames land in a shared array (so tests demux by sessionId). */
 function sharedBridge(frames: ServerMessage[]): BackendBridge {
   return {
@@ -55,209 +51,143 @@ function sharedBridge(frames: ServerMessage[]): BackendBridge {
   };
 }
 
-/**
- * A fake pi session under full test control: emit text deltas on demand, hang or
- * complete the initial prompt, and observe every prompt() call (text + options).
- * A prompt carrying `streamingBehavior` (a follow-up/steer) always resolves
- * immediately, mirroring pi's queue-within-turn behaviour.
- */
-function makeControllableSession(sessionId: string) {
-  const listeners = new Set<(ev: AgentSessionEvent) => void>();
-  const promptCalls: Array<{ text: string; opts?: { streamingBehavior?: string } }> = [];
-  let shouldHang = false;
-  let pending: (() => void) | null = null;
-  let disposed = false;
-
-  const session: PiSessionLike = {
-    sessionId,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    prompt(text, opts) {
-      promptCalls.push({ text, opts });
-      if (opts?.streamingBehavior) return Promise.resolve(); // queued follow-up/steer
-      if (shouldHang) return new Promise<void>((res) => (pending = res));
-      return Promise.resolve();
-    },
-    async abort() {
-      pending?.();
-      pending = null;
-    },
-    getSessionStats: () => ({ cost: 0 }),
-    dispose() {
-      disposed = true;
-    },
-  };
-
-  return {
-    session,
-    control: {
-      promptCalls,
-      setHang: (v: boolean) => (shouldHang = v),
-      release: () => {
-        pending?.();
-        pending = null;
-      },
-      emitText(text: string) {
-        const ev = {
-          type: "message_update",
-          assistantMessageEvent: { type: "text_delta", delta: text, contentIndex: 0 },
-        } as unknown as AgentSessionEvent;
-        for (const l of listeners) l(ev);
-      },
-      get disposed() {
-        return disposed;
-      },
-    },
-  };
-}
-
 describe("pi backend — parallel sessions", () => {
   test("(a) two sessions stream concurrently; frames demux by sessionId", async () => {
     const brain = makeEmptyBrain();
-    try {
-      const a = makeControllableSession("A");
-      const b = makeControllableSession("B");
-      a.control.setHang(true);
-      b.control.setHang(true);
-      const queue = [a.session, b.session];
-      const backend = createPiBackend({
-        brainPath: brain.root,
-        sessionFactory: {
-          newSession: async () => queue.shift()!,
-          openSession: async () => queue.shift()!,
+    const frames: ServerMessage[] = [];
+    const streams = new Map<string, Parameters<NonNullable<WorkerScript["prompt"]>>[0]>();
+    const finish = Promise.withResolvers<void>();
+    const backend = createPiBackend(
+      worker(brain.root, {
+        async prompt(turn) {
+          streams.set(turn.text[0]!, turn);
+          await finish.promise;
         },
-      });
-
-      const frames: ServerMessage[] = [];
-      const turnA = backend.startTurn({
-        prompt: "a",
+      }),
+    );
+    const turns = ["a", "b"].map((prompt) =>
+      backend.startTurn({
+        prompt,
         signal: new AbortController().signal,
         bridge: sharedBridge(frames),
-      });
-      const turnB = backend.startTurn({
-        prompt: "b",
-        signal: new AbortController().signal,
-        bridge: sharedBridge(frames),
-      });
-      await prompted(a.control, b.control); // both acquire, subscribe, emit session_info, park on prompt
-
-      // Interleave emissions across the two live sessions.
-      a.control.emitText("a1");
-      b.control.emitText("b1");
-      a.control.emitText("a2");
-      b.control.emitText("b2");
-      a.control.release();
-      b.control.release();
-      await Promise.all([turnA, turnB]);
-
-      const combined = frames
-        .filter((f) => f.type === "text_delta")
-        .map((f) => `${f.sessionId}:${(f as { text: string }).text}`);
-      // Emitted order proves the two turns advanced concurrently, not serially.
-      expect(combined).toEqual(["A:a1", "B:b1", "A:a2", "B:b2"]);
-
-      for (const id of ["A", "B"]) {
-        expect(frames.filter((f) => f.type === "session_info").map((f) => f.sessionId)).toContain(
-          id,
+      }),
+    );
+    try {
+      await until(() => streams.size === 2);
+      const a = streams.get("a")!,
+        b = streams.get("b")!;
+      expect(a.init.sessionId).not.toBe(b.init.sessionId);
+      for (const [turn, text] of [
+        [a, "a1"],
+        [b, "b1"],
+        [a, "a2"],
+        [b, "b2"],
+      ] as const) {
+        turn.event(textDelta(text));
+        await until(() =>
+          frames.some((frame) => frame.type === "text_delta" && frame.text === text),
         );
-        expect(frames.filter((f) => f.type === "result").map((f) => f.sessionId)).toContain(id);
       }
-    } finally {
-      brain.cleanup();
-    }
-  });
-
-  test("(b) second turn on a running session rejects BusyError, then recovers", async () => {
-    const brain = makeEmptyBrain();
-    try {
-      const s = makeControllableSession("S");
-      s.control.setHang(true);
-      const backend = createPiBackend({
-        brainPath: brain.root,
-        sessionFactory: {
-          newSession: async () => s.session,
-          openSession: async () => s.session,
-        },
-      });
-
-      const c1 = new AbortController();
-      const mock1 = makeMockBridge();
-      const turn1 = backend.startTurn({ prompt: "1", signal: c1.signal, bridge: mock1.bridge });
-      await prompted(s.control);
-      expect(mock1.emitted.find((f) => f.type === "session_info")?.sessionId).toBe("S");
-
-      const mock2 = makeMockBridge();
-      await expect(
-        backend.startTurn({
-          prompt: "2",
-          sessionId: "S",
-          signal: new AbortController().signal,
-          bridge: mock2.bridge,
-        }),
-      ).rejects.toBeInstanceOf(BackendBusyError);
-      expect(mock2.emitted).toHaveLength(0);
-
-      // Drain turn 1.
-      s.control.setHang(false);
-      c1.abort();
-      await turn1;
-
-      // The same session accepts a fresh turn now that it is idle.
-      const mock3 = makeMockBridge();
-      await backend.startTurn({
-        prompt: "3",
-        sessionId: "S",
-        signal: new AbortController().signal,
-        bridge: mock3.bridge,
-      });
-      expect(mock3.emitted.filter((f) => f.type === "result").map((f) => f.sessionId)).toEqual([
-        "S",
+      finish.resolve();
+      await Promise.all(turns);
+      const ids = [a.init.sessionId, b.init.sessionId];
+      expect(
+        frames.filter((f) => f.type === "text_delta").map((f) => [f.sessionId, f.text]),
+      ).toEqual([
+        [ids[0], "a1"],
+        [ids[1], "b1"],
+        [ids[0], "a2"],
+        [ids[1], "b2"],
       ]);
+      for (const type of ["session_info", "result"] as const)
+        expect(frames.flatMap((f) => (f.type === type ? [f.sessionId] : [])).sort()).toEqual(
+          [...ids].sort(),
+        );
     } finally {
+      finish.resolve();
+      await Promise.allSettled(turns);
       brain.cleanup();
     }
   });
 
-  test("(c) followUp injects into the running turn; rejects when not running", async () => {
+  test("(b, c) a running session rejects a rival, queues follow-up and reopens after disposal", async () => {
     const brain = makeEmptyBrain();
-    try {
-      const f = makeControllableSession("F");
-      f.control.setHang(true);
-      const backend = createPiBackend({
-        brainPath: brain.root,
-        sessionFactory: {
-          newSession: async () => f.session,
-          openSession: async () => f.session,
+    const controller = new AbortController();
+    const followUps: unknown[] = [];
+    const started = Promise.withResolvers<string>();
+    const opened: boolean[] = [];
+    const cleanup: string[] = [];
+    const backend = createPiBackend(
+      worker(brain.root, {
+        async prompt({ init, signal, snapshot }) {
+          opened.push(init.resume);
+          snapshot();
+          started.resolve(init.sessionId);
+          if (!init.resume)
+            await new Promise<void>((resolve) =>
+              signal.addEventListener("abort", () => resolve(), { once: true }),
+            );
         },
-      });
-
-      const c = new AbortController();
-      const mock = makeMockBridge();
-      const turn = backend.startTurn({ prompt: "start", signal: c.signal, bridge: mock.bridge });
-      await prompted(f.control);
-      expect(mock.emitted.find((m) => m.type === "session_info")?.sessionId).toBe("F");
-
-      // Follow-up lands in the running turn via streamingBehavior "followUp".
-      await backend.followUp!({ sessionId: "F", prompt: "more please" });
-      const followCall = f.control.promptCalls.find((p) => p.text === "more please");
-      expect(followCall).toBeDefined();
-      expect(followCall?.opts?.streamingBehavior).toBe("followUp");
-
-      // Unknown session → BackendRequestError, nothing delivered.
+        followUp(text, opts) {
+          followUps.push([text, opts?.streamingBehavior]);
+        },
+        stop() {
+          cleanup.push("stop");
+        },
+        onDispose(id, resume) {
+          cleanup.push(`dispose ${resume ? "resume" : "new"} ${id}`);
+        },
+      }),
+    );
+    const first = makeMockBridge();
+    const active = backend.startTurn({
+      prompt: "start",
+      signal: controller.signal,
+      bridge: first.bridge,
+    });
+    try {
+      const sessionId = await started.promise;
+      expect(first.emitted.find((f) => f.type === "session_info")?.sessionId).toBe(sessionId);
+      const next = makeMockBridge();
+      const request = {
+        sessionId,
+        prompt: "resume",
+        signal: new AbortController().signal,
+        bridge: next.bridge,
+      };
+      await expect(backend.startTurn(request)).rejects.toBeInstanceOf(BackendBusyError);
+      expect(next.emitted).toHaveLength(0);
+      await backend.followUp!({ sessionId, prompt: "more please" });
       await expect(backend.followUp!({ sessionId: "nope", prompt: "x" })).rejects.toBeInstanceOf(
         BackendRequestError,
       );
-
-      // Drain the turn, then a follow-up on the now-idle session rejects too.
-      f.control.setHang(false);
-      c.abort();
-      await turn;
-      await expect(backend.followUp!({ sessionId: "F", prompt: "y" })).rejects.toBeInstanceOf(
-        BackendRequestError,
-      );
+      expect(followUps).toEqual([["more please", "followUp"]]);
+      expect(cleanup).toEqual([]);
+      controller.abort();
+      await active;
+      expect(first.emitted.filter((f) => f.type === "result")).toEqual([
+        expect.objectContaining({ sessionId, outcome: "cancelled" }),
+      ]);
+      expect(cleanup, "CANCELLED_TURN_DISPOSES_SESSION_AFTER_STOP").toEqual([
+        "stop",
+        `dispose new ${sessionId}`,
+      ]);
+      await expectNoRunningTurn(backend, sessionId, "CANCELLED_SESSION_NOT_RETAINED");
+      await backend.startTurn(request);
+      expect(next.emitted.filter((f) => f.type === "result")).toEqual([
+        expect.objectContaining({ sessionId, outcome: "success" }),
+      ]);
+      expect(opened).toEqual([false, true]);
+      expect(cleanup, "RESUMED_TURN_DISPOSES_ITS_OWN_SESSION_AFTER_STOP").toEqual([
+        "stop",
+        `dispose new ${sessionId}`,
+        "stop",
+        `dispose resume ${sessionId}`,
+      ]);
+      await expectNoRunningTurn(backend, sessionId, "RESUMED_SESSION_NOT_RETAINED");
     } finally {
+      controller.abort();
+      await active;
       brain.cleanup();
     }
   });
@@ -275,12 +205,18 @@ describe("pi backend — shared working-tree safety", () => {
       const turnA = createTurnContext();
       turnA.bridge = makeMockBridge().bridge; // allow
       const toolsA = Object.fromEntries(
-        createBrainTools({ brain: access, turn: turnA, lock }).map((t) => [t.name, t]),
+        createBrainTools({ brain: access, turn: turnA, lock, directWrites: true }).map((t) => [
+          t.name,
+          t,
+        ]),
       );
       const turnB = createTurnContext();
       turnB.bridge = makeMockBridge().bridge; // allow
       const toolsB = Object.fromEntries(
-        createBrainTools({ brain: access, turn: turnB, lock }).map((t) => [t.name, t]),
+        createBrainTools({ brain: access, turn: turnB, lock, directWrites: true }).map((t) => [
+          t.name,
+          t,
+        ]),
       );
 
       // Hold the CONTESTED file's key so writes targeting it park.
@@ -392,65 +328,52 @@ describe("pi backend — shared working-tree safety", () => {
         { id: "B", path: "b.md", content: "BBB" },
       ];
 
-      function makeToolSession(
-        spec: { id: string; path: string; content: string },
-        toolkit: SessionToolkit,
-      ): PiSessionLike {
-        const writeTool = toolkit.tools.find((t) => t.name === "write_file")!;
-        const askTool = toolkit.tools.find((t) => t.name === "ask_user")!;
-        return {
-          sessionId: spec.id,
-          subscribe: () => () => {},
-          async prompt() {
+      const answers = new Map<string, unknown>();
+      const receipts = new Map<string, unknown>();
+      const submitted = new Map<string, unknown>();
+      const backend = createPiBackend(
+        worker(brain.root, {
+          async prompt(turn) {
+            const spec = specs.find((s) => s.id.toLowerCase() === turn.text[0])!;
             if (++arrived === 2) releaseBoth();
             await bothStarted;
-            // A bridge-backed call proves this session's tools reach THIS
-            // turn's bridge (write_file no longer round-trips — approvals
-            // live in the tool_call gate).
-            await askTool.execute(
-              spec.id,
-              {
-                questions: [
-                  {
-                    question: `Write ${spec.path}?`,
-                    header: "Write",
-                    options: [
-                      { label: "Yes", description: "proceed" },
-                      { label: "No", description: "stop" },
-                    ],
-                    multiSelect: false,
-                  },
-                ],
-              },
-              undefined,
-              undefined,
-              CTX,
-            );
-            await writeTool.execute(
-              spec.id,
-              { path: spec.path, content: spec.content },
-              undefined,
-              undefined,
-              CTX,
-            );
+            const { execute } = workerTools(turn);
+            const input = {
+              questions: [
+                {
+                  question: "Write " + spec.path + "?",
+                  header: "Write",
+                  options: [
+                    { label: "Yes", description: "proceed" },
+                    { label: "No", description: "stop" },
+                  ],
+                  multiSelect: false,
+                },
+              ],
+            };
+            const ask = await execute("ask_user", spec.id, input);
+            answers.set(spec.id, JSON.parse(resultText(ask)));
+            const write = await execute("write_file", "write-" + spec.id, {
+              path: spec.path,
+              content: spec.content,
+            });
+            receipts.set(spec.id, JSON.parse(resultText(write)));
           },
-          async abort() {},
-          getSessionStats: () => ({ cost: 0 }),
-          dispose() {},
+        }),
+      );
+      function bridge(path: string) {
+        const mock = makeMockBridge({ askUser: { answers: { Write: "Yes" } } });
+        mock.bridge.applyBrain = async (input, callId) => {
+          submitted.set(path, { input, callId });
+          if (input.operation !== "write" || input.path !== path)
+            throw new Error("Write on wrong bridge");
+          writeFileSync(join(brain.root, path), input.content);
+          return { ok: true, message: "saved", changes: [] };
         };
+        return mock;
       }
-
-      const queue = [...specs];
-      const backend = createPiBackend({
-        brainPath: brain.root,
-        sessionFactory: {
-          newSession: async (_p, toolkit) => makeToolSession(queue.shift()!, toolkit!),
-          openSession: async (_id, toolkit) => makeToolSession(queue.shift()!, toolkit!),
-        },
-      });
-
-      const bridgeA = makeMockBridge({ askUser: { answers: { Write: "Yes" } } });
-      const bridgeB = makeMockBridge({ askUser: { answers: { Write: "Yes" } } });
+      const bridgeA = bridge("a.md"),
+        bridgeB = bridge("b.md");
       await Promise.all([
         backend.startTurn({
           prompt: "a",
@@ -464,6 +387,20 @@ describe("pi backend — shared working-tree safety", () => {
         }),
       ]);
 
+      for (const { id, path, content } of specs) {
+        expect(answers.get(id), "WORKER_QUESTION_RESULT").toMatchObject({
+          answers: { Write: "Yes" },
+        });
+        expect(submitted.get(path), "WORKER_ROUTED_WRITE").toEqual({
+          input: { operation: "write", path, content, expectedBaseHash: null },
+          callId: "write-" + id,
+        });
+        expect(receipts.get(id), "WORKER_WRITE_RESULT").toEqual({
+          ok: true,
+          message: "saved",
+          changes: [],
+        });
+      }
       // Each turn's ask_user surfaced on its OWN bridge only.
       expect(bridgeA.askUserCalls).toHaveLength(1);
       expect(bridgeA.askUserCalls[0].requestId).toBe("A");

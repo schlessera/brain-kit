@@ -219,7 +219,13 @@ function UpdateGuard({ reload }: { reload: () => void }) {
 /** A browser that has an update waiting: the test installs it and lets it take control. */
 class WaitingWorker extends EventTarget {
   controller: object | null = {};
-  readonly worker = Object.assign(new EventTarget(), { state: "installing" });
+  private check: unknown;
+  readonly worker = Object.assign(new EventTarget(), {
+    state: "installing",
+    postMessage: (message: unknown) => {
+      this.check = message;
+    },
+  });
   readonly registration = Object.assign(new EventTarget(), { installing: this.worker });
   async register() {
     return this.registration;
@@ -227,8 +233,10 @@ class WaitingWorker extends EventTarget {
   takeover() {
     this.worker.state = "installed";
     this.worker.dispatchEvent(new Event("statechange"));
+    if (!this.check) throw new Error("Missing worker readiness request");
     this.controller = this.worker;
     this.dispatchEvent(new Event("controllerchange"));
+    return this.check;
   }
 }
 
@@ -1004,9 +1012,11 @@ for (const width of [390, 1280] as const)
     test(`${width}: an update waits while A holds a staged track and B is in view; it reloads once the track is ${ending}`, async (ctx) => {
       const mode = pointer();
       const waiting = new WaitingWorker();
+      const previous = Object.getOwnPropertyDescriptor(navigator, "serviceWorker");
       Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: waiting });
       ctx.onTestFinished(() => {
-        delete (navigator as { serviceWorker?: unknown }).serviceWorker;
+        if (previous) Object.defineProperty(navigator, "serviceWorker", previous);
+        else Reflect.deleteProperty(navigator, "serviceWorker");
       });
       let reloads = 0;
       const s = await mount(ctx, width, 800, "dark", { reload: () => reloads++ });
@@ -1019,7 +1029,7 @@ for (const width of [390, 1280] as const)
         .poll(() => s.ui.stores.chat.getState().activeSessionId, { message: "B is in view" })
         .toBe(RAFT.id);
       expect(removeTrack(), "B's composer has no track").toBeNull();
-      waiting.takeover();
+      expect(waiting.takeover()).toEqual({ type: "CHECK_UPDATE", changed: false });
       await settle(s, 4);
       expect(reloads, "A's staged track would be lost").toBe(0);
 

@@ -22,7 +22,7 @@
 ## Why each qualifies
 
 The path is the same for all six. Pi's worker forwards the call as a `bridge` RPC (`rpc("bridge", tool.name`,
-`packages/ui-backend-pi/src/worker-entry.ts`) and waits for its answer. The host runs it (`async function bridgeCall`,
+`packages/ui-backend-pi/src/worker-tools.ts`) and waits for its answer. The host runs it (`async function bridgeCall`,
 `packages/ui-backend-pi/src/worker-rpc.ts`) through `handleGoogleTool`
 (`packages/ui-sdk/src/server/bridge-tools/google.ts`) into the Gmail host (`export function createGoogleToolsHost`,
 `packages/ui-server/src/google/host.ts`). It takes no lock and reports no file phase, so the call proves `host_bridge`

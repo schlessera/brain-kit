@@ -19,6 +19,7 @@ import {
   PolicyInnerView,
   PolicyPlaceholderRow,
   PolicySpend,
+  TextButton,
   type ChatPolicyUnknown,
   type PolicyDetailAction,
   type PolicyDetailReason,
@@ -40,7 +41,7 @@ import {
   RepositoryRuleScreen,
   RuleScreen,
   useHostRules,
-  type HostRule,
+  usePrunedRules,
 } from "./chat-policy-rules.js";
 import {
   dayAndTime,
@@ -193,21 +194,64 @@ type ReviewOutcome = SafetyReviewProgress & {
   host: string | null;
   /** A turn's inputs of one source accepted as one decision (#6023): the group in words. */
   group?: string;
+  /** A rule save's host, independent of the current grouping of its inputs. */
+  ruleHost?: string | null;
+  ruleRequest?: string;
 };
-type Outcomes = Readonly<Record<string, ReviewOutcome>>;
+type Outcomes = ReadonlyMap<string, ReviewOutcome>;
+type NamedOutcome = { key: string; outcome: ReviewOutcome };
+const needsRecovery = (result?: ReviewOutcome) =>
+  result?.stage === "pending" || result?.stage === "unknown" || result?.stage === "partial";
+/** A decision made here, not a partial save that a status read discovered. */
+const isLocal = (key: string) => !key.startsWith("partial:");
+const outcomePriority = { pending: 4, unknown: 3, partial: 3, refused: 2, committed: 1, review: 0 };
+
 type Report = (targetScope: string, key: string, value: ReviewOutcome | null) => void;
 
-const EMPTY_OUTCOMES: Outcomes = {};
+const EMPTY_OUTCOMES: Outcomes = new Map();
+const PARTIAL_RULE =
+  "The rule was saved. Acceptance is incomplete. Refresh to see the current result.";
 
 /** An inner view: a row's detail, the long-form restriction rules, or the chat's limits. */
-/** A repository rule's outcome key: one input's own save, never a host (#3615). */
-const REPOSITORY_RULE = "repository-rule:";
 type PolicyView =
-  | { kind: "detail"; key: string }
+  | { kind: "detail"; key: string; fromMark?: boolean }
   /** A host's rule screen, with the inputs its detail drew that can be accepted. */
-  | { kind: "rule"; key: string; ids: readonly string[] }
+  | { kind: "rule"; key: string; ids: readonly string[]; host: string | null; outcome: string }
   | { kind: "exact" }
   | { kind: "limits" };
+
+// Keep the review order, reserving places on this page for the requested
+// inputs. "Show more" fills the gaps without repeating any row.
+function policyPage<T>(
+  items: readonly T[],
+  size: number,
+  pinned: readonly T[],
+  marked: readonly T[],
+  recovery: readonly T[],
+  review?: readonly T[],
+) {
+  if (items.length <= size) return items;
+  // A new mark needs its first destination. After navigation the pinned
+  // row takes that role. Keep local warnings ahead of the other highlights.
+  const destination = pinned.length ? pinned : marked.slice(0, 1);
+  const priority = [...destination, ...recovery, ...marked, ...(review ?? [])];
+  // A highlighted item may also be pinned or up for review. Only distinct
+  // items consume a slot, so an earlier duplicate never drops a later one.
+  const included = new Set<T>();
+  for (const item of priority) {
+    if (included.size >= size) break;
+    included.add(item);
+  }
+  for (const item of items) {
+    if (included.size >= size) break;
+    included.add(item);
+  }
+  // A decision names the inputs it draws. Where all it needs fits in one page,
+  // rows drawn only for navigation come on top of it, never in place of it.
+  const decision = review && new Set([...recovery, ...review]);
+  if (decision && decision.size <= size) for (const item of decision) included.add(item);
+  return items.filter((item) => included.has(item));
+}
 
 /** The disc, its panel and the one live region that announces a state change. */
 export function ChatPolicyControl(p: ChatPolicyControlProps) {
@@ -242,12 +286,10 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     (targetScope, key, value) => {
       setOutcomes((current) => {
         const existing = current[targetScope];
-        if (value && value.stage !== "review")
-          return { ...current, [targetScope]: { ...existing, [key]: value } };
-        if (!existing || !(key in existing)) return current;
-        const nextScope = { ...existing };
-        delete nextScope[key];
-        if (Object.keys(nextScope).length === 0) {
+        const nextScope = new Map(existing);
+        if (value && value.stage !== "review") nextScope.set(key, value);
+        else if (!nextScope.delete(key)) return current;
+        if (!nextScope.size) {
           const next = { ...current };
           delete next[targetScope];
           return next;
@@ -263,23 +305,18 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       // A rule saved from the panel, likewise (#5987).
       if (
         value?.stage === "committed" &&
-        (key.startsWith("rule:") || key.startsWith(REPOSITORY_RULE)) &&
+        key.startsWith("rule:") &&
         targetScope === scopeNow.current
       )
         say("Rule saved");
     },
     [say],
   );
-  const reportRule = useCallback(
-    (targetScope: string, key: string, value: SafetyReviewProgress | null) =>
-      reportForScope(targetScope, key, value ? { ...value, ids: [], host: null } : null),
-    [reportForScope],
-  );
   const strict = profile?.chat.profile === "strict";
   const heading = useRef<HTMLHeadingElement>(null),
     initial = useRef<HTMLElement | null>(null);
   const showing = useRef(false);
-  const { open, target } = p.controller;
+  const { open } = p.controller;
 
   const messages = useChatStore((s) => activeChat(s).messages);
   const index = turnToolIndex(messages);
@@ -344,29 +381,76 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   // Which view is open, the one filter, and how many rows are drawn. All
   // three start afresh each time the panel opens.
   const [view, setView] = useState<PolicyView | null>(null);
-  const [filter, setFilter] = useState<PolicyFilter | null>(null);
+  const hostRules = useHostRules(open, scope, say);
+  // Each rule screen owns one save. A later prepare at the same host
+  // cannot replace an earlier result, even if its inputs have moved.
+  const nextRule = useRef(0);
+  const rule = view?.kind === "rule" ? view : null;
+  const { saved } = hostRules;
+  const reportRule = useCallback(
+    (value: SafetyReviewProgress, requestId?: string) => {
+      if (!rule) return;
+      // Sent, and again once settled: a read in between can predate the save.
+      if (rule.host && requestId) saved(rule.host, requestId);
+      // Prepare and Save both report pending. Only a submitted save owns
+      // these inputs when the owner leaves the screen before its reply.
+      const ids =
+        (value.stage === "pending" && requestId) ||
+        value.stage === "partial" ||
+        value.stage === "unknown"
+          ? rule.ids
+          : [];
+      reportForScope(scope, rule.outcome, {
+        ...value,
+        ids,
+        host: null,
+        ruleHost: rule.host,
+        ruleRequest: requestId,
+        // A combined host save is partial only after proved publication.
+        message: rule.host && value.stage === "partial" ? PARTIAL_RULE : value.message,
+      });
+    },
+    [reportForScope, rule, saved, scope],
+  );
+  const [selection, setFilter] = useState<{
+    value: PolicyFilter;
+    hidden: ReadonlyMap<string, ReviewOutcome>;
+  } | null>(null);
+  const filter = selection?.value ?? null;
   const [shown, setShown] = useState(20);
-  const [handled, setHandled] = useState<string | null>(null);
-  const targetKey = target?.join(" ") ?? "";
-  // Each request is handled once, the same mark pressed again included.
-  const requestKey = `${p.controller.request ?? 0}\0${targetKey}`;
+  const [pinned, setPinned] = useState<string | null>(null);
+  const [handled, setHandled] = useState<ChatPolicySheetProps["navigation"]>(null);
+  const request = p.navigation?.request ?? "";
+  const targetKey = p.navigation?.targetKey ?? "";
+  const requestKey = `${scope}\0${request}`;
   if (!open && (view || filter || shown !== 20 || handled !== null)) {
     setView(null);
     setFilter(null);
     setShown(20);
     setHandled(null);
+    setPinned(null);
   }
   const targets = useMemo(() => new Set(targetKey ? targetKey.split(" ") : []), [targetKey]);
   const targeted = groups.filter((g) => g.inputs.some((i) => targets.has(i.entry.occurrence.id)));
+  const markedKey = targeted.length === 1 ? targeted[0]!.key : null;
+  const markedDetail = markedKey
+    ? { kind: "detail" as const, key: markedKey, fromMark: true }
+    : null;
   // A step mark's inputs: one row opens straight into its detail, several
   // open the overview with those rows highlighted and drawn.
-  if (open && handled !== requestKey) {
-    setHandled(requestKey);
+  if (open && handled !== p.navigation) {
+    setHandled(p.navigation);
     setFilter(null);
-    setView(targeted.length === 1 ? { kind: "detail", key: targeted[0]!.key } : null);
-    // The targeted rows are drawn, so Back from a detail finds its row.
-    const last = Math.max(-1, ...targeted.map((g) => groups.indexOf(g)));
-    if (last >= 0) setShown((n) => Math.max(n, Math.ceil((last + 1) / 20) * 20));
+    // Limits and the restriction explanation contain no input selection.
+    // They stay open and read the active chat's own facts on a switch.
+    if (handled?.request !== request || view?.kind === "detail" || view?.kind === "rule")
+      setView(markedDetail);
+    setShown(20);
+    setPinned(null);
+  } else if (open && view?.kind === "detail" && view.fromMark && view.key !== markedKey) {
+    // A retained input can move while its former host survives. Only the
+    // detail opened by this mark follows it, never one chosen afterwards.
+    setView(markedDetail);
   }
   const viewGroup =
     view?.kind === "detail" || view?.kind === "rule"
@@ -378,17 +462,17 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       ? repositoryReadOf(viewGroup.inputs.find((i) => i.entry.occurrence.id === view.ids[0])?.entry)
       : null;
   // A row that no longer exists (another chat, a sign-out) has no detail.
-  if ((view?.kind === "detail" || view?.kind === "rule") && !viewGroup) setView(null);
+  if (((view?.kind === "detail" && !view.fromMark) || view?.kind === "rule") && !viewGroup)
+    setView(null);
 
-  // Rules saved from the panel (#5987), read for every host, so the rules
-  // count and filter cover them all, not only the drawn page.
-  const hostRules = useHostRules(
-    groups.flatMap((g) => (g.host ? [g.host] : [])),
-    open,
-    say,
-  );
-  const ruleOf = (g: PolicyGroup): HostRule | undefined =>
-    g.host ? hostRules.rules[g.host] : undefined;
+  // Publication can still be in flight when the inputs have moved, or
+  // when a blocked host had no input to accept in the first place.
+  const savingHosts = new Set<string>();
+  for (const result of outcomeMap.values())
+    if (result.stage === "pending" && result.ruleRequest && result.ruleHost)
+      savingHosts.add(result.ruleHost);
+  const ruleOf = (g: PolicyGroup) =>
+    g.host && Object.hasOwn(hostRules.rules, g.host) ? hostRules.rules[g.host] : undefined;
   const hasRule = (g: PolicyGroup) => {
     const rule = ruleOf(g);
     return rule?.state === "saved" || rule?.state === "removing" || rule?.state === "unconfirmed";
@@ -396,17 +480,118 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   const ruleCount = groups.filter(hasRule).length;
 
   const rows = useRef(new Map<string, HTMLElement>());
-  const visibleGroups = groups.filter((g) =>
-    filter === "rules" ? hasRule(g) : inFilter(g, filter),
+  // The kit replaces a row's main button with Check or Undo as a rule
+  // arrives. Only transfer focus lost in this commit, never a later press.
+  const replaced = useRef<{ key: string; requestKey: string } | null>(null);
+  useLayoutEffect(() => {
+    const lost = replaced.current;
+    replaced.current = null;
+    if (
+      !lost ||
+      lost.requestKey !== requestKey ||
+      !open ||
+      view ||
+      document.activeElement !== document.body
+    )
+      return;
+    const row = rows.current.get(lost.key) ?? (filter === "rules" ? heading.current : null);
+    row?.focus({ preventScroll: true });
+    row?.scrollIntoView({ block: "nearest" });
+  });
+  const matches = (group: PolicyGroup, value: PolicyFilter | null) =>
+    value === "rules" ? hasRule(group) : inFilter(group, value);
+  const visibleGroups = groups.filter((g) => matches(g, filter));
+  // Follow each local decision by input, including after Back or regrouping.
+  // Never let a background status read repage itself. When space runs out,
+  // reserve the newest decisions first and leave the rest on Show more.
+  const recovery = useMemo(() => {
+    const local = [...outcomeMap].filter(([key, result]) => isLocal(key) && needsRecovery(result));
+    if (!local.length) return [];
+    const byId = new Map<string, PolicyGroup>();
+    for (const group of groups)
+      for (const { entry } of group.inputs) byId.set(entry.occurrence.id, group);
+    return local.reverse().flatMap(([, result]) =>
+      result.ids.flatMap((id) => {
+        const group = byId.get(id);
+        return group ? [{ id, group, result }] : [];
+      }),
+    );
+  }, [groups, outcomeMap]);
+  // Reveal a newly hidden warning, but respect a filter deliberately chosen
+  // after that warning appeared. Keep a completed save's receipt behind its
+  // rule screen too, even when the live verdict precedes the reply.
+  if (
+    (rule && viewGroup && filter === "review" && !visibleGroups.includes(viewGroup)) ||
+    (selection &&
+      recovery.some(
+        ({ id, group, result }) =>
+          result.stage !== "pending" &&
+          selection.hidden.get(id) !== result &&
+          !matches(group, filter),
+      ))
+  )
+    setFilter(null);
+  const page = policyPage(
+    visibleGroups,
+    shown,
+    visibleGroups.filter((g) => g.key === pinned || g === viewGroup),
+    filter ? [] : targeted,
+    recovery.filter(({ group }) => matches(group, filter)).map(({ group }) => group),
   );
-  const page = visibleGroups.slice(0, shown);
-  const firstTargeted = targeted.length > 1 ? page.find((g) => targeted.includes(g)) : undefined;
+  // A status response can change any page by resolving a retained warning.
+  // Refresh for navigation and new evidence, never for a change in the rows
+  // selected by that very response. Focus always snapshots the current page.
+  const drawnHosts = useRef<string[]>([]);
+  const hosts = page.flatMap((g) => (g.host ? [g.host] : []));
+  useLayoutEffect(() => {
+    drawnHosts.current = hosts;
+  });
+  const [pageRequest, setPageRequest] = useState(0);
+  const hostOrder = useMemo(() => groups.map((g) => g.host).join("\0"), [groups]);
+  const { enabled, check } = hostRules;
+  // Counts retain earlier results. Which hosts have been checked this pass
+  // is separate, so even a previously empty status can be checked again.
+  const [checked, setChecked] = useState<ReadonlySet<string>>(new Set());
+  // Opening, focus and new evidence start a pass. A filter, "Show more" or a
+  // mark reads the rows it draws, but keeps what this pass already checked.
+  const pass = useRef<string | null>(null);
+  useEffect(() => {
+    const evidence = enabled ? `${scope}\0${hostOrder}` : null;
+    const readPage = (fresh: boolean) => {
+      const batch = drawnHosts.current;
+      setChecked((previous) => new Set([...(fresh ? [] : previous), ...batch]));
+      batch.forEach(check);
+    };
+    const fresh = pass.current !== evidence;
+    pass.current = evidence;
+    if (evidence === null) return;
+    readPage(fresh);
+    const focused = () => readPage(true);
+    window.addEventListener("focus", focused);
+    return () => window.removeEventListener("focus", focused);
+  }, [enabled, scope, requestKey, pageRequest, shown, hostOrder, check]);
+  const unchecked = enabled
+    ? groups.flatMap((g) => (g.host && !checked.has(g.host) ? [g.host] : []))
+    : [];
+  const checking =
+    enabled && groups.some((g) => g.host && checked.has(g.host) && hostRules.reading.has(g.host));
+  const incomplete = unchecked.length > 0 || checking;
+  const checkMore = () => {
+    const batch = unchecked.slice(0, 20);
+    setChecked((previous) => new Set([...previous, ...batch]));
+    batch.forEach(check);
+  };
+  const dimmed = facts.state === "unknown";
+  const firstTargeted =
+    !view && targeted.length ? page.find((g) => targeted.includes(g)) : undefined;
   const highlightNode = useRef<HTMLElement | null>(null);
+  const lostMark = useRef<string | null>(null);
   // A new callback for each target, so the kit attaches it afresh: the first
   // occurrence it gives it to, in drawn order, is the one focused.
   const highlightRef = useMemo(() => {
     let assigned = false;
     return (node: HTMLLIElement | null) => {
+      if (!node && document.activeElement === highlightNode.current) lostMark.current = requestKey;
       if (!node || assigned) return;
       assigned = true;
       highlightNode.current = node;
@@ -414,10 +599,10 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       initial.current = node;
     };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- a new callback for each request is the point: the kit attaches it afresh.
-  }, [requestKey]);
+  }, [requestKey, markedKey]);
   // Opened from a mark, focus starts on its input: the occurrence in a
   // detail, or the first highlighted row. Read by the panel once it is placed.
-  const focusDetail = view?.kind === "detail" && targeted.length === 1;
+  const focusDetail = view?.kind === "detail" && view.key === markedKey;
   const wantsFocus = focusDetail || !!firstTargeted;
   useLayoutEffect(() => {
     initial.current = focusDetail
@@ -429,19 +614,30 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         : null;
   });
 
-  // A mark pressed while the panel is already open moves focus to its input.
-  const openedWith = useRef<string | null>(null);
+  // A retained overview has no row buttons during a refresh. Start at the
+  // heading and reveal the mark once its button mounts, unless the owner
+  // has moved focus, left the overview or changed history in the meantime.
+  const openedWith = useRef<{ request: string; waiting: boolean } | null>(null);
   useLayoutEffect(() => {
     if (!open) {
       openedWith.current = null;
       return;
     }
-    if (openedWith.current === null) {
-      openedWith.current = requestKey;
-      return;
+    const last = openedWith.current;
+    if (last?.request !== requestKey) {
+      const waiting = !!firstTargeted && dimmed;
+      openedWith.current = { request: requestKey, waiting };
+      // The panel places focus on first open. Repeat presses are ours.
+      if (!last) return;
+      if (waiting) {
+        heading.current?.focus();
+        return;
+      }
+    } else {
+      if (!last.waiting || dimmed) return;
+      last.waiting = false;
+      if (view || document.activeElement !== heading.current) return;
     }
-    if (openedWith.current === requestKey) return;
-    openedWith.current = requestKey;
     const node = focusDetail
       ? highlightNode.current
       : firstTargeted
@@ -455,63 +651,45 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
 
   // Back from a row's detail or rule screen returns focus to that row,
   // wherever the view was opened from.
-  const detailOf = useRef<string | null>(null);
+  const detailOf = useRef<{ key: string; requestKey: string } | null>(null);
   useLayoutEffect(() => {
     const was = detailOf.current;
-    detailOf.current = view?.kind === "detail" || view?.kind === "rule" ? view.key : null;
-    if (was && !view) rows.current.get(was)?.focus({ preventScroll: true });
-  }, [view]);
+    const restoreMark = lostMark.current === requestKey;
+    lostMark.current = null;
+    detailOf.current =
+      view?.kind === "detail" || view?.kind === "rule" ? { key: view.key, requestKey } : null;
+    if (was?.requestKey !== requestKey) return;
+    if (restoreMark && was.key !== markedKey && initial.current?.isConnected) {
+      initial.current.focus({ preventScroll: true });
+      initial.current.scrollIntoView({ block: "nearest" });
+    } else if (!view) rows.current.get(was.key)?.focus();
+  });
 
   // A save settles on the rule screen: a saved rule returns to its row, now a
   // receipt; a rule not confirmed says so on its row until Check reads it.
-  const ruleOutcomes = Object.entries(outcomeMap)
-    .filter(
-      ([key, o]) =>
-        (key.startsWith("rule:") || key.startsWith(REPOSITORY_RULE)) && o.stage !== "pending",
-    )
-    .map(([key, o]) => `${key}\0${o.stage}`)
-    .join("\n");
-  const seenRules = useRef("");
+  const seenRules = useRef(new WeakSet<ReviewOutcome>());
+  const seenPartial = useRef(new Set<string>());
   useEffect(() => {
-    if (ruleOutcomes === seenRules.current) return;
-    const before = new Set(seenRules.current.split("\n"));
-    seenRules.current = ruleOutcomes;
-    for (const line of ruleOutcomes ? ruleOutcomes.split("\n") : []) {
-      if (before.has(line)) continue;
-      const [key, stage] = line.split("\0") as [string, string];
-      // A repository save closes its own screen once committed; its screen says
-      // when it is not confirmed. It never reads a host's rule status.
-      if (key.startsWith(REPOSITORY_RULE)) {
-        const id = key.slice(REPOSITORY_RULE.length);
-        if (stage === "committed")
-          setView((v) => (v?.kind === "rule" && v.ids[0] === id ? null : v));
-        continue;
+    for (const [key, outcome] of outcomeMap) {
+      if (!key.startsWith("rule:") || seenRules.current.has(outcome)) continue;
+      seenRules.current.add(outcome);
+      const { stage, ruleHost, ruleRequest } = outcome;
+      if (stage === "committed")
+        setView((v) => (v?.kind === "rule" && v.outcome === key ? null : v));
+      // A repository rule never reads a host's status. Partial means
+      // publication was proved, but the input decision did not complete.
+      if (!ruleHost) continue;
+      if (stage === "partial" && ruleRequest) {
+        const token = `${scope}\0${ruleHost}\0${ruleRequest}`;
+        // A partial discovered by Check is already the current read.
+        if (seenPartial.current.has(token)) continue;
+        seenPartial.current.add(token);
       }
-      const host = key.slice("rule:".length);
-      if (stage === "committed") {
-        hostRules.check(host);
-        setView((v) => (v?.kind === "rule" && v.key === `host:${host}` ? null : v));
-      } else if (stage === "unknown" || stage === "partial")
-        hostRules.mark(host, { state: "unconfirmed" });
+      if (stage === "committed" || stage === "partial") hostRules.check(ruleHost);
+      else if (stage === "unknown") hostRules.unconfirmed(ruleHost, ruleRequest, outcome.ids);
     }
-  }, [ruleOutcomes, hostRules]);
+  }, [outcomeMap, hostRules, scope]);
 
-  // Focus after a committed accept: the detail closes, and focus moves to the
-  // next row with inputs to review, or to the heading when none is left. A
-  // live verdict can settle the inputs before the commit's own refresh, which
-  // then redraws the rows: the target is kept, and focus restored if that read
-  // dropped it, until the refresh after the commit has settled.
-  const after = useRef<{
-    key: string;
-    /** The outcome this accept reports under. */
-    outcome: string;
-    ids: readonly string[];
-    closed: boolean;
-    order: string[];
-    tick: number;
-    focused: boolean;
-    reading: boolean;
-  } | null>(null);
   const reviewIds = useMemo(
     () =>
       new Set(
@@ -521,12 +699,121 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       ),
     [groups],
   );
+  const decisions = useMemo(
+    () =>
+      new Map(
+        entries.flatMap(({ occurrence, decision }) =>
+          decision ? [[occurrence.id, BigInt(decision.sequence)] as const] : [],
+        ),
+      ),
+    [entries],
+  );
+  const confirmed = useRef(new Set<string>());
+  const { refresh: refreshEvidence } = state;
+  // Check or a fresh panel can be the first to learn that publication
+  // succeeded. Retain the named decision just once per receipt, so another
+  // status read cannot replay it after the owner has used Refresh.
+  useEffect(() => {
+    const byRequest = new Map<string, NamedOutcome>();
+    for (const [key, outcome] of outcomeMap) {
+      if (outcome.ruleRequest && outcome.ruleHost)
+        byRequest.set(`${outcome.ruleHost}\0${outcome.ruleRequest}`, { key, outcome });
+    }
+    for (const [host, receipt] of Object.entries(hostRules.rules)) {
+      if (!receipt?.decision) continue;
+      const { requestId, stage, ids, revision } = receipt.decision;
+      const request = `${host}\0${requestId}`;
+      const prior = byRequest.get(request);
+      if (
+        prior &&
+        (prior.outcome.stage === "pending" ||
+          (isLocal(prior.key) && prior.outcome.ids.join(" ") !== ids.join(" ")))
+      )
+        continue;
+      // A verdict for the same input under another request does not
+      // settle this operation. Only its own completed receipt does.
+      if (stage === "verdict_committed" || stage === "rule_saved") {
+        if (prior) {
+          // The host recorded the decision before this evidence did. Keep the
+          // warning, which holds every Accept, and read the evidence once.
+          // That read would cancel a review in flight: wait for it to settle.
+          if (ids.some((id) => reviewIds.has(id))) {
+            const token = `${scope}\0${request}`;
+            const busy = [...outcomeMap.values()].some((o) => o.stage === "pending");
+            if (!busy && !confirmed.current.has(token)) {
+              confirmed.current.add(token);
+              refreshEvidence();
+            }
+            continue;
+          }
+          // A recovered save returns to the same receipt as a direct reply.
+          // Leave a newer rule screen or another detail alone.
+          setView((v) => (v?.kind === "rule" && v.outcome === prior.key ? null : v));
+          reportForScope(scope, prior.key, null);
+        }
+        continue;
+      }
+      // The host keeps "partial" for good: no later request completes this one.
+      // A verdict it had already recorded when it said so came from another
+      // request, so that input is accepted and nothing about it is open. A
+      // verdict newer than this status proves nothing: it can be this save's
+      // own. A save made here keeps its result until the owner refreshes.
+      const local = !!prior && isLocal(prior.key);
+      const open = local
+        ? ids
+        : ids.filter((id) => {
+            const decided = decisions.get(id);
+            return decided === undefined || decided > BigInt(revision);
+          });
+      const key = prior?.key ?? `partial:${request}`;
+      if (!open.length) {
+        if (prior) reportForScope(scope, key, null);
+        continue;
+      }
+      const token = `${scope}\0${request}`;
+      const narrowed = prior && !local && prior.outcome.ids.join(" ") !== open.join(" ");
+      if (seenPartial.current.has(token) && !narrowed) continue;
+      seenPartial.current.add(token);
+      reportForScope(scope, key, {
+        stage: "partial",
+        message: PARTIAL_RULE,
+        host: null,
+        ruleHost: host,
+        ruleRequest: requestId,
+        ids: open,
+      });
+    }
+  }, [scope, hostRules.rules, outcomeMap, reportForScope, reviewIds, decisions, refreshEvidence]);
+
+  // Focus after a committed accept: the detail closes, and focus moves to the
+  // next row with inputs to review, or to the heading when none is left. A
+  // live verdict can settle the inputs before the commit's own refresh, which
+  // then redraws the rows: the target is kept, and focus restored if that read
+  // dropped it, until the refresh after the commit has settled.
+  const after = useRef<{
+    key: string;
+    requestKey: string;
+    /** The outcome this accept reports under. */
+    outcome: string;
+    ids: readonly string[];
+    closed: boolean;
+    order: string[];
+    tick: number;
+    focused: boolean;
+    reading: boolean;
+  } | null>(null);
   useLayoutEffect(() => {
     const pending = after.current;
     if (!pending) return;
+    if (pending.requestKey !== requestKey) {
+      after.current = null;
+      return;
+    }
     if (state.refreshTick > pending.tick && state.status !== "ready") pending.reading = true;
     if (state.status !== "ready" || pending.ids.some((id) => reviewIds.has(id))) return;
-    if (!pending.closed && view?.kind === "detail" && view.key === pending.key) {
+    // A detail opened by this request follows a marked input as provenance
+    // expires. Keep the original key only for finding the next row in order.
+    if (!pending.closed && view?.kind === "detail" && (view.key === pending.key || view.fromMark)) {
       pending.closed = true;
       setView(null);
       return;
@@ -539,17 +826,34 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         pending.order.slice(pending.order.indexOf(pending.key) + 1).find((k) => toReview.has(k)) ??
         groups.find((g) => toReview.has(g.key))?.key;
       const row = next ? rows.current.get(next) : undefined;
+      // Keep this destination even if a late result also needs a place
+      // on the page or takes the owner out of the review-only filter.
+      if (next) setPinned(next);
+      if (next && !row) {
+        setFilter(null);
+        return;
+      }
       (row ?? heading.current)?.focus({ preventScroll: false });
       pending.focused = true;
     }
     // No read follows an accept whose result is unknown or refused.
-    const settled = outcomeMap[pending.outcome];
+    const settled = outcomeMap.get(pending.outcome);
     if (
       pending.reading ||
       (settled && settled.stage !== "pending" && settled.stage !== "committed")
     )
       after.current = null;
-  }, [groups, reviewIds, state.status, state.refreshTick, view, outcomeMap]);
+  }, [
+    groups,
+    reviewIds,
+    state.status,
+    state.refreshTick,
+    view,
+    outcomeMap,
+    pinned,
+    filter,
+    requestKey,
+  ]);
   useEffect(() => {
     if (!open) after.current = null;
   }, [open]);
@@ -557,14 +861,17 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   const show = (entry: SafetyEvidence) => {
     showing.current = true;
     p.controller.close();
-    p.onShow(entry.occurrence.turnId, entry.occurrence.id); // The sheet returns focus in a microtask after it closes; the reveal has focused the input by then.
+    // Placement follows the first drawn step even if the host withheld
+    // attribution because another step used the same ID.
+    const { turnId, id, entry: tool } = entry.occurrence;
+    p.onShow(turnId, id, tool && index.get(turnId)?.firstStep.get(tool.toolUseId));
     setTimeout(() => {
       showing.current = false;
     }, 0);
   };
   const trustedSources = () => {
     p.controller.close();
-    root.stores.ui.getState().openSettings("security");
+    root.stores.ui.getState().openSettings("security", "trust");
   };
   const newChat = () => {
     p.controller.close();
@@ -581,7 +888,6 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         : allowed && (state.status === "loading" || state.status === "partial")
           ? "reading"
           : "unavailable";
-  const dimmed = facts.state === "unknown";
   // The band's Review opens the largest group to review; the first such row on a tie.
   const firstToReview = groups.reduce<PolicyGroup | undefined>(
     (best, g) => (g.counts.review > (best?.counts.review ?? 0) ? g : best),
@@ -634,40 +940,90 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
                 : facts.reason;
   const bandAction =
     facts.state === "review" && firstToReview
-      ? () => setView({ kind: "detail", key: firstToReview.key })
+      ? () => {
+          after.current = null;
+          setPageRequest((n) => n + 1);
+          setFilter(null);
+          setPinned(firstToReview.key);
+          setView({ kind: "detail", key: firstToReview.key });
+        }
       : facts.state === "restricted" && facts.newChatGuidance
         ? newChat
         : unknown === "unavailable" && facts.canRefresh
           ? state.refresh
           : undefined;
 
-  // A row whose accept has an unknown result says so, even once its inputs moved on.
-  const unsettled = (g: PolicyGroup) =>
-    Object.values(outcomeMap).some(
-      (o) =>
-        (o.stage === "unknown" || o.stage === "partial") &&
-        g.inputs.some((i) => o.ids.includes(i.entry.occurrence.id)),
-    );
+  // An occurrence can move from a host to a source row as provenance
+  // expires. Both views resolve the same named inputs within this history,
+  // keeping the original review key so Refresh clears exactly that result.
+  const byInput = useMemo(() => {
+    const index = new Map<string, NamedOutcome>();
+    for (const [key, outcome] of outcomeMap) {
+      if (!outcome.ids.length) continue;
+      for (const id of outcome.ids) {
+        const prior = index.get(id);
+        if (!prior || outcomePriority[outcome.stage] > outcomePriority[prior.outcome.stage])
+          index.set(id, { key, outcome });
+      }
+    }
+    return index;
+  }, [outcomeMap]);
+  const unsettled = (g: PolicyGroup) => {
+    for (const input of g.inputs) {
+      const result = byInput.get(input.entry.occurrence.id)?.outcome;
+      // On the row, Check is the recovery for an unknown publication while
+      // the inputs still wait at that host. A live verdict or a partial save
+      // needs the input's own Refresh, even if the host is unchanged.
+      if (
+        result?.stage === "unknown" &&
+        result.ruleHost &&
+        result.ruleHost === g.host &&
+        input.state === "review" &&
+        ruleOf(g)?.state === "unconfirmed"
+      )
+        continue;
+      if (result?.stage === "unknown" || result?.stage === "partial") return result;
+    }
+  };
+  // The detail and its rule screen can be reached without the row's Check,
+  // from the band, a mark or Back. A save that names no input, or an input
+  // recorded after it, still belongs to that host's unknown publication.
+  const unknownRule = (g: PolicyGroup): NamedOutcome | undefined => {
+    if (!g.host || (ruleOf(g)?.state !== "unconfirmed" && !hostRules.superseded.has(g.host)))
+      return undefined;
+    for (const [key, outcome] of outcomeMap)
+      if (outcome.stage === "unknown" && outcome.ruleHost === g.host) return { key, outcome };
+  };
+  const unconfirmedRow = (host: string) => ({
+    state: "unconfirmed" as const,
+    meta: "Rule not confirmed",
+    action: {
+      label: "Check",
+      ariaLabel: `Check the rule for ${host}`,
+      onPress: () => hostRules.check(host),
+    },
+  });
   // A settled host with a rule saved from the panel is a receipt: Undo, or
   // Check while the rule is not confirmed (#5987).
   const rowOf = (
     g: PolicyGroup,
   ): Pick<Parameters<typeof PolicyHostRow>[0], "state" | "meta" | "action"> => {
-    const meta = unsettled(g)
-      ? `${groupMeta(g, turnOf(g))} · result unknown`
-      : groupMeta(g, turnOf(g));
+    const result = unsettled(g);
+    const meta =
+      groupMeta(g, turnOf(g)) +
+      (result ? (result.stage === "partial" ? " · result incomplete" : " · result unknown") : "");
+    // A receipt action replaces the detail opener. Keep Refresh reachable
+    // until the review settles, then show the rule's receipt again.
+    if (result) return { state: g.state, meta };
+    if (g.host && savingHosts.has(g.host))
+      return { state: g.state, meta: `${meta} · saving the rule…` };
     const rule = ruleOf(g);
     const settledRow = g.counts.review === 0 && g.counts.arriving === 0;
-    if (rule?.state === "unconfirmed")
-      return {
-        state: "unconfirmed",
-        meta: "Rule not confirmed",
-        action: {
-          label: "Check",
-          ariaLabel: `Check the rule for ${g.host}`,
-          onPress: () => hostRules.check(g.host!),
-        },
-      };
+    if (rule?.state === "unconfirmed") return unconfirmedRow(g.host!);
+    if (rule && hostRules.superseded.has(g.host!))
+      return hostRules.reading.has(g.host!) || checked.has(g.host!)
+        ? { state: g.state, meta: `${meta} · checking the rule…` }
+        : unconfirmedRow(g.host!);
     if (rule?.state === "removed") {
       // What the rule accepted stays accepted: its save's own decision, and
       // every input it trusted at admission since (Q3 on #5914).
@@ -703,11 +1059,20 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     return { state: g.state, meta };
   };
   const allHosts = visibleGroups.every((g) => g.host);
-  const word = filter === "review" ? "to review" : filter;
-  const note = filter
-    ? visibleGroups.length
+  const filteredNote = (active: PolicyFilter) => {
+    if (active === "rules") {
+      if (!enabled) return "Rule status unavailable.";
+      if (!visibleGroups.length)
+        return incomplete ? "No rules found yet." : "No rules in this chat.";
+    }
+    const word =
+      active === "review" ? "to review" : active === "rules" && incomplete ? "known rules" : active;
+    return visibleGroups.length
       ? `Showing ${word} only · ${plural(visibleGroups.length, allHosts ? "host" : "row")}`
-      : `Nothing ${word} in this chat.`
+      : `Nothing ${word} in this chat.`;
+  };
+  const note = filter
+    ? filteredNote(filter)
     : groups.length === 0 && unknown === "reading"
       ? "Reading…"
       : groups.length === 0 && (facts.state === "review" || facts.state === "recording")
@@ -720,7 +1085,15 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       {groups.length || note ? (
         <PolicyHostList
           note={note}
-          onShowAll={filter ? () => setFilter(null) : undefined}
+          onShowAll={
+            filter
+              ? () => {
+                  after.current = null;
+                  setPageRequest((n) => n + 1);
+                  setFilter(null);
+                }
+              : undefined
+          }
           more={
             visibleGroups.length > page.length
               ? {
@@ -736,7 +1109,11 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
                   key={`${scope}:${g.key}`}
                   ref={(node) => {
                     if (node) rows.current.set(g.key, node);
-                    else rows.current.delete(g.key);
+                    else {
+                      if (rows.current.get(g.key) === document.activeElement)
+                        replaced.current = { key: g.key, requestKey };
+                      rows.current.delete(g.key);
+                    }
                     // Set while the panel commits: the phone sheet reads it in its own layout effect.
                     if (node && g === firstTargeted) initial.current = node;
                   }}
@@ -744,7 +1121,11 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
                   label={g.host ?? sourceOf(g.inputs[0]!.entry)}
                   highlighted={targets.size > 0 && targeted.includes(g)}
                   dimmed={dimmed}
-                  onOpen={() => setView({ kind: "detail", key: g.key })}
+                  onOpen={() => {
+                    after.current = null;
+                    setPinned(g.key);
+                    setView({ kind: "detail", key: g.key });
+                  }}
                 />
               ))
             : !groups.length && unknown === "reading"
@@ -787,6 +1168,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         group={viewGroup}
         ready={complete && state.status === "ready"}
         targets={targets}
+        requestKey={requestKey}
         highlightRef={highlightRef}
         toolName={toolName}
         stepOf={stepOf}
@@ -794,14 +1176,31 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         attribution={(entry) => unknownAttribution(attribution, entry)}
         canShow={p.canShow}
         onShow={show}
-        outcomes={outcomeMap}
+        byInput={byInput}
+        savingRule={!!viewGroup.host && savingHosts.has(viewGroup.host)}
+        unknownRule={unknownRule(viewGroup)}
+        checkingRule={
+          ruleOf(viewGroup)?.state === "unconfirmed" && hostRules.reading.has(viewGroup.host!)
+        }
         reportForScope={reportForScope}
-        onBack={() => setView(null)}
+        onBack={() => {
+          after.current = null;
+          setView(null);
+        }}
         onNewChat={newChat}
         onTrustedSources={trustedSources}
-        onRule={(ids) => setView({ kind: "rule", key: viewGroup.key, ids })}
+        onRule={(ids) =>
+          setView({
+            kind: "rule",
+            key: viewGroup.key,
+            ids,
+            host: viewGroup.host,
+            outcome: `rule:${++nextRule.current}`,
+          })
+        }
         onCommit={(key, outcome, ids) => {
           after.current = {
+            requestKey,
             key,
             outcome,
             ids,
@@ -816,8 +1215,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       />
     ) : view?.kind === "rule" && viewGroup?.host ? (
       <RuleScreen
-        key={`${scope}:rule:${viewGroup.key}`}
-        scope={scope}
+        key={`${scope}:${view.outcome}`}
         host={viewGroup.host}
         ruleOccurrenceId={viewGroup.inputs[0]!.entry.occurrence.id}
         exact={describe(viewGroup.inputs[0]!.entry, null).destination ?? viewGroup.host}
@@ -827,7 +1225,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
           0,
           counts.review + counts.blocked - view.ids.length - viewGroup.counts.blocked,
         )}
-        outcome={outcomeMap[`rule:${viewGroup.host}`] ?? null}
+        outcome={outcomeMap.get(view.outcome) ?? null}
         stays={!!facts.structural || facts.state === "unknown"}
         report={reportRule}
         onBack={() => setView({ kind: "detail", key: viewGroup.key })}
@@ -835,12 +1233,11 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       />
     ) : view?.kind === "rule" && viewGroup && viewRead ? (
       <RepositoryRuleScreen
-        key={`${scope}:rule:${viewGroup.key}`}
-        scope={scope}
+        key={`${scope}:${view.outcome}`}
         occurrenceId={view.ids[0]}
         repository={repositoryName(viewRead)}
         others={Math.max(0, counts.review + counts.blocked - 1)}
-        outcome={outcomeMap[`${REPOSITORY_RULE}${view.ids[0]}`] ?? null}
+        outcome={outcomeMap.get(view.outcome) ?? null}
         stays={!!facts.structural || facts.state === "unknown"}
         report={reportRule}
         backLabel={sourceOf(viewGroup.inputs[0]!.entry)}
@@ -876,7 +1273,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     <>
       {liveIn === "page" && live}
       <ChatPolicyPanel
-        id="chat-policy-panel"
+        id={p.panelId}
         open={open}
         phone={p.phone}
         anchor={disc}
@@ -885,7 +1282,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         strict={strict}
         title={facts.starting ? "Starting recording" : undefined}
         headingRef={heading}
-        initialFocus={wantsFocus ? initial : undefined}
+        initialFocus={firstTargeted && dimmed ? heading : wantsFocus ? initial : undefined}
         returnFocus={() => (showing.current ? null : disc.current)}
         band={{
           unknown,
@@ -898,16 +1295,46 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         }}
         filters={
           total > 0 ? (
-            <PolicyFilters
-              total={total}
-              counts={{ ...counts, rules: ruleCount }}
-              active={filter}
-              dimmed={dimmed}
-              onFilter={(next) => {
-                setFilter(next);
-                setShown(20);
-              }}
-            />
+            <div
+              role="group"
+              aria-labelledby={incomplete ? `${p.panelId}-rule-progress` : undefined}
+            >
+              <PolicyFilters
+                total={total}
+                counts={{ ...counts, rules: ruleCount }}
+                active={filter}
+                dimmed={dimmed}
+                onFilter={(next) => {
+                  after.current = null;
+                  setPageRequest((n) => n + 1);
+                  const hidden = new Map<string, ReviewOutcome>();
+                  for (const { id, group, result } of recovery)
+                    if (!matches(group, next)) hidden.set(id, result);
+                  setFilter(next ? { value: next, hidden } : null);
+                  setPinned(null);
+                  setShown(20);
+                }}
+              />
+              {incomplete && (
+                <p
+                  data-rule-progress=""
+                  id={`${p.panelId}-rule-progress`}
+                  className="m-0 px-3 text-xs text-muted-foreground"
+                >
+                  Rule count incomplete ·{" "}
+                  {checking
+                    ? "Checking hosts…"
+                    : plural(unchecked.length, "host") + " left to check"}
+                </p>
+              )}
+              {unchecked.length > 0 && (
+                <TextButton
+                  data-check-rules=""
+                  label={`Check rules for ${plural(Math.min(20, unchecked.length), "more host")} (${unchecked.length} left)`}
+                  onClick={checkMore}
+                />
+              )}
+            </div>
           ) : undefined
         }
         list={list}
@@ -1080,6 +1507,7 @@ function HostDetail(p: {
   /** A complete read is held: what is drawn from now on is fixed. */
   ready: boolean;
   targets: ReadonlySet<string>;
+  requestKey: string;
   highlightRef: (node: HTMLLIElement | null) => void;
   toolName(entry: SafetyEvidence): string | null | undefined;
   /** The input's step, as the transcript labels it. */
@@ -1089,7 +1517,12 @@ function HostDetail(p: {
   attribution(entry: SafetyEvidence): "id" | "turn" | undefined;
   canShow(turnId: string): boolean;
   onShow(entry: SafetyEvidence): void;
-  outcomes: Outcomes;
+  byInput: ReadonlyMap<string, NamedOutcome>;
+  savingRule: boolean;
+  /** The host's rule save whose publication is unknown. */
+  unknownRule?: NamedOutcome;
+  /** That publication is being read again. */
+  checkingRule: boolean;
   reportForScope: Report;
   onBack(): void;
   onNewChat(): void;
@@ -1122,36 +1555,78 @@ function HostDetail(p: {
   const reviewer = useDetailReviewer(p.scope, group.key, p.reportForScope);
   const kept = group.inputs.filter((i) => drawn.has(i.entry.occurrence.id));
   const inputs = kept.length ? kept : group.inputs;
+  // Bound even a single very large group. Keep the whole named decision
+  // visible up to the host ceiling, whichever rows a mark or a pin adds, and
+  // never commit an input off the page.
+  const [limit, setLimit] = useState(100);
+  const [pin, setPin] = useState<{ id: string; requestKey: string } | null>(null);
+  const visible = policyPage(
+    inputs,
+    limit,
+    inputs.filter((i) => pin?.requestKey === p.requestKey && i.entry.occurrence.id === pin.id),
+    inputs.filter((i) => p.targets.has(i.entry.occurrence.id)),
+    // As on the overview, a result that only a status read discovered never
+    // moves the rows. The detail says it, and "Show more" reaches its input.
+    inputs.filter((i) => {
+      const result = p.byInput.get(i.entry.occurrence.id);
+      return !!result && isLocal(result.key) && needsRecovery(result.outcome);
+    }),
+    inputs.filter((i) => i.state === "review"),
+  );
   const session = state.identity && "sessionId" in state.identity ? state.identity : null;
   const readable = state.status === "ready" && !!session,
     owner = state.capabilities?.review === true && auth === "active";
+  const prunedRules = usePrunedRules(
+    owner &&
+      readable &&
+      (state.capabilities?.originRules || state.capabilities?.repositoryFutureRules)
+      ? session
+      : null,
+    state.revision,
+    visible.flatMap(({ entry: { occurrence } }) =>
+      occurrence.detailPruned ? [occurrence.id] : [],
+    ),
+  );
   const recordingFailed = state.projection?.reasons.includes("recording_failed");
   const recording = Boolean(state.projection?.pendingCount);
   const offer = state.capabilities?.hostReview;
 
-  // The review in flight or unsettled for these inputs: the group's, or one
-  // input's. A committed one is done, so it never hides another in flight.
-  const named = (id: string) =>
-    [p.outcomes[group.key], p.outcomes[id]].find((o) => o && o.ids.includes(id));
-  const current = [
-    p.outcomes[group.key],
-    ...inputs.map((i) => p.outcomes[i.entry.occurrence.id]),
-  ].find((o) => o && o.stage !== "committed");
+  const named = useCallback((id: string) => p.byInput.get(id)?.outcome, [p.byInput]);
+  // Several formerly separate decisions may now share a detail. Show
+  // pending work first and leave each unsettled result recoverable in turn.
+  let active: NamedOutcome | undefined;
+  for (const i of inputs) {
+    const item = p.byInput.get(i.entry.occurrence.id);
+    if (
+      item &&
+      (!active || outcomePriority[item.outcome.stage] > outcomePriority[active.outcome.stage])
+    )
+      active = item;
+  }
+  // A pending decision keeps its own state. Otherwise the host's unknown
+  // save holds the whole detail, as Check does on its row.
+  if (p.unknownRule && active?.outcome.stage !== "pending" && !needsRecovery(active?.outcome))
+    active = p.unknownRule;
+  const current = active?.outcome;
   const busy = current?.stage === "pending";
   const unsettled =
     current &&
     (current.stage === "unknown" || current.stage === "refused" || current.stage === "partial");
 
-  const review = inputs.filter((i) => i.state === "review");
+  const review = visible.filter((i) => i.state === "review");
+  const reviewCount = inputs.filter((i) => i.state === "review").length;
+  const wholeReview = review.length === reviewCount;
   const arriving = inputs.filter((i) => i.state === "arriving");
   const blocked = inputs.filter((i) => i.state === "blocked");
   const reviewIds = review.map((i) => i.entry.occurrence.id);
-  const perHost = !!group.host && !!offer && review.length > 0 && review.length <= offer.maxInputs;
+  const perHost =
+    wholeReview && !!group.host && !!offer && review.length > 0 && review.length <= offer.maxInputs;
   // A turn's inputs of one source: each is accepted on its own, from its own row,
   // and, where the host takes them as one decision, together (#6023).
   const perInput = !group.host && inputs.length > 1;
   const perGroup =
     perInput &&
+    wholeReview &&
     !!offer?.groupKinds?.includes("source_turn") &&
     review.length > 1 &&
     review.length <= offer.maxInputs;
@@ -1160,12 +1635,11 @@ function HostDetail(p: {
   const single = review.find((i) => p.targets.has(i.entry.occurrence.id)) ?? review[0];
   const first = inputs[0]!.entry;
   const accept = () => {
-    if (perHost) {
-      p.onCommit(group.key, group.key, reviewIds);
-      reviewer.current?.accept(group.key, reviewIds, group.host);
-    } else if (perGroup) {
-      p.onCommit(group.key, group.key, reviewIds);
-      reviewer.current?.accept(group.key, reviewIds, null, groupWords);
+    if (perHost || perGroup) {
+      // A later review at the same host may name entirely new inputs.
+      const key = `${group.key}\0${reviewIds.join(" ")}`;
+      p.onCommit(group.key, key, reviewIds);
+      reviewer.current?.accept(key, reviewIds, group.host, perGroup ? groupWords : undefined);
     } else if (single) {
       const id = single.entry.occurrence.id;
       p.onCommit(group.key, id, [id]);
@@ -1174,38 +1648,50 @@ function HostDetail(p: {
   };
   // One input of a group, from its row. The detail stays open while others
   // are left to review; the last one closes it, as an accept of the row does.
-  const refocus = useRef<string | null>(null);
+  const refocus = useRef<{ id: string; requestKey: string } | null>(null);
   const acceptOne = (id: string) => {
-    if (review.every((i) => i.entry.occurrence.id === id)) p.onCommit(group.key, id, [id]);
-    else refocus.current = id;
+    if (wholeReview && review.every((i) => i.entry.occurrence.id === id))
+      p.onCommit(group.key, id, [id]);
+    else refocus.current = { id, requestKey: p.requestKey };
     reviewer.current?.accept(id, [id], null);
   };
+  // An input of a group can be accepted from its row exactly when the
+  // detail would offer an Accept that is not disabled.
+  const acceptsOne =
+    perInput && !busy && !unsettled && readable && owner && !recordingFailed && !recording;
   const detailNode = useRef<HTMLDivElement>(null);
   // Continue from the accepted input after the read. At the end of the list,
   // prefer the nearest earlier Accept. A pointer press must never scroll the panel.
   useLayoutEffect(() => {
-    const id = refocus.current;
-    if (!id || busy || !readable) return;
-    refocus.current = null;
+    const pending = refocus.current;
+    if (!pending || pending.requestKey !== p.requestKey || busy || !readable) return;
     const view = detailNode.current?.closest("[data-policy-view]");
     if (!view) return;
-    const index = inputs.findIndex((i) => i.entry.occurrence.id === id);
-    const rows = [...view.querySelectorAll("[data-occurrence]")];
-    const buttons = rows.map((row) =>
-      row.querySelector<HTMLButtonElement>("[data-occurrence-accept]:not([disabled])"),
-    );
+    // Search the decision's full order. The next Accept may not be mounted.
+    const index = inputs.findIndex((i) => i.entry.occurrence.id === pending.id);
+    const available = (i: PolicyInput) =>
+      i.state === "review" && named(i.entry.occurrence.id)?.stage !== "committed";
+    const next =
+      acceptsOne &&
+      (inputs.slice(index + 1).find(available) ?? inputs.slice(0, index).findLast(available));
+    if (next && !visible.includes(next)) {
+      setPin({ id: next.entry.occurrence.id, requestKey: p.requestKey });
+      return;
+    }
+    refocus.current = null;
     const target =
-      buttons.slice(index + 1).find(Boolean) ??
-      buttons.slice(0, index + 1).findLast(Boolean) ??
-      view.querySelector<HTMLElement>("[data-policy-back]");
+      (next
+        ? view
+            .querySelectorAll("[data-occurrence]")
+            [visible.indexOf(next)]?.querySelector<HTMLButtonElement>(
+              "[data-occurrence-accept]:not([disabled])",
+            )
+        : null) ?? view.querySelector<HTMLElement>("[data-policy-back]");
     target?.focus({ preventScroll: true });
     if (target?.matches(":focus-visible")) target.scrollIntoView({ block: "nearest" });
-  });
+  }, [acceptsOne, busy, inputs, named, p.requestKey, readable, visible]);
   const refresh = () => {
-    if (current) {
-      const key = p.outcomes[group.key] === current ? group.key : current.ids[0]!;
-      p.reportForScope(p.scope, key, null);
-    }
+    if (active) p.reportForScope(p.scope, active.key, null);
     state.refresh();
   };
   const trusted: PolicyDetailAction = {
@@ -1223,33 +1709,42 @@ function HostDetail(p: {
   const repositoryRule =
     !!repository && state.capabilities?.repositoryFutureRules === true && owner && readable;
   const acceptable =
-    review.length && !recording && !recordingFailed && review.length <= (offer?.maxInputs ?? 0)
+    wholeReview &&
+    review.length &&
+    !recording &&
+    !recordingFailed &&
+    review.length <= (offer?.maxInputs ?? 0)
       ? reviewIds
       : [];
-  const always: PolicyDetailAction = {
-    label: "Always allow…",
-    look: "rule",
-    ariaLabel: `Always allow ${repository ? repositoryName(repository) : group.host}…`,
-    onPress: () => p.onRule(repositoryRule ? [single!.entry.occurrence.id] : acceptable),
-  };
+  const saving: PolicyDetailAction = { label: "Saving rule…", disabled: true, onPress: () => {} };
+  const always: PolicyDetailAction = p.savingRule
+    ? saving
+    : {
+        label: "Always allow…",
+        look: "rule",
+        ariaLabel: `Always allow ${repository ? repositoryName(repository) : group.host}…`,
+        onPress: () => p.onRule(repositoryRule ? [single!.entry.occurrence.id] : acceptable),
+      };
   const link = rules || repositoryRule ? always : trusted;
 
   let reason: PolicyDetailReason | undefined,
     primary: PolicyDetailAction | undefined,
     secondary: PolicyDetailAction | undefined;
-  // An input of a group can be accepted from its row exactly when the
-  // detail would offer an Accept that is not disabled.
-  const acceptsOne =
-    perInput && !busy && !unsettled && readable && owner && !recordingFailed && !recording;
   // Keep the action column through the decision and its follow-up read.
   // The read clears the session temporarily, so only acceptsOne can enable it.
   const refreshing = fixed && owner && (state.status === "loading" || state.status === "partial");
   const showAccept = perInput && (acceptsOne || busy || unsettled || refreshing);
-  if (busy) primary = { label: "Accepting…", disabled: true, onPress: () => {} };
+  if (busy)
+    primary = current.ruleRequest
+      ? saving
+      : { label: "Accepting…", disabled: true, onPress: () => {} };
   else if (unsettled) {
     reason = {
       kind: current!.stage === "refused" ? "unavailable" : "unknown",
-      text: current!.message,
+      text:
+        current!.stage === "unknown" && current!.ruleHost
+          ? "Couldn't confirm the rule was saved. Refresh to see where it stands; it will not be sent again."
+          : current!.message,
     };
     if (readable) primary = { label: "Refresh", look: "plain", onPress: refresh };
   } else if (!readable)
@@ -1268,7 +1763,10 @@ function HostDetail(p: {
           ? "Only the authenticated owner can accept inputs."
           : "This host has not enabled safety reviews. These inputs stay restricted.",
     };
-  else if (recordingFailed) {
+  else if (p.checkingRule) {
+    reason = { kind: "unknown", text: "Checking whether the earlier rule was saved…" };
+    primary = { label: "Checking…", disabled: true, onPress: () => {} };
+  } else if (recordingFailed) {
     reason = {
       kind: "blocked",
       text: "Recording failed. This chat stays restricted, whatever you accept here.",
@@ -1338,7 +1836,7 @@ function HostDetail(p: {
     secondary = undefined;
   }
 
-  const occurrences: PolicyOccurrence[] = inputs.map(({ entry, state: s }) => {
+  const occurrences: PolicyOccurrence[] = visible.map(({ entry, state: s }) => {
     const r = entry.occurrence,
       o = named(r.id);
     // An input of a group accepted on its own is accepted once its decision is
@@ -1373,7 +1871,9 @@ function HostDetail(p: {
       shown === "accepting"
         ? "accepting"
         : shown === "unknown"
-          ? "result unknown"
+          ? o?.stage === "partial"
+            ? "result incomplete"
+            : "result unknown"
           : s === "arriving"
             ? "arriving"
             : s === "blocked"
@@ -1390,7 +1890,7 @@ function HostDetail(p: {
       id: r.id,
       state: shown,
       time: dayAndTime(r.observedAt),
-      meta: [where, tool, words].filter(Boolean).join(" · ") || undefined,
+      meta: [where, tool, words, prunedRules.get(r.id)].filter(Boolean).join(" · ") || undefined,
       step,
       onShow: p.canShow(r.turnId) ? () => p.onShow(entry) : undefined,
       accept:
@@ -1442,14 +1942,14 @@ function HostDetail(p: {
     });
 
   const counted = [
-    ...(review.length ? [`${review.length} to review`] : []),
+    ...(reviewCount ? [`${reviewCount} to review`] : []),
     ...(arriving.length ? ["Arriving"] : []),
     ...(blocked.length ? [`${blocked.length} blocked`] : []),
   ];
   const status = busy
     ? `Accepting ${current!.ids.length}`
-    : current?.stage === "unknown"
-      ? `${current.ids.length} unknown`
+    : (current?.stage === "unknown" || current?.stage === "partial") && current.ids.length
+      ? `${current.ids.length} ${current.stage === "partial" ? "incomplete" : "unknown"}`
       : counted.length
         ? counted.join(" · ")
         : "Cleared";
@@ -1482,6 +1982,13 @@ function HostDetail(p: {
         secondary={secondary}
         highlightRef={p.highlightRef}
       />
+      {visible.length < inputs.length && (
+        <TextButton
+          data-more-inputs=""
+          label={`Show ${plural(Math.min(100, inputs.length - visible.length), "more input")} (${inputs.length - visible.length} left)`}
+          onClick={() => setLimit(limit + 100)}
+        />
+      )}
     </PolicyInnerView>
   );
 }

@@ -1,9 +1,10 @@
+import { permissionRpc } from "./helpers/permission-rpc.js";
 /**
  * The Google note rule in the pi backend's gate (#5126): a direct write and
  * the shell ask the host's `googleNoteRule` on the input that will run, in the
- * host admission the governed worker's RPC and the in-process binding share;
+ * host admission the governed worker uses;
  * a refusal is the deny the model is told. Routed brain writes meet the rule
- * on the server's application route instead, so the in-process gate leaves
+ * on the server's application route instead, so the worker RPC leaves
  * them to it. The input that runs is the input checked (review F2): an
  * approval that edits the call is checked as edited.
  *
@@ -17,7 +18,7 @@ import { join } from "node:path";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { createBrainAccess } from "../src/brain-access.js";
 import { editFileTool, writeFileTool } from "../src/file-tools.js";
-import { createPermissionGate, decidePiToolPermission } from "../src/permission-gate.js";
+import { decidePiToolPermission } from "../src/permission-gate.js";
 import { createBrainToolKit } from "../src/tool-kit.js";
 import { createTurnContext } from "../src/turn-context.js";
 import { DEFAULT_PI_ALLOWED_TOOLS, toolLockFromKeyed } from "../src/tools.js";
@@ -122,18 +123,14 @@ describe("the pi gate asks the host's note rule", () => {
     expect(decision, "PI_NOTE_RULE_EDIT_DENIED").toEqual({ behavior: "deny", message: REFUSAL });
   });
 
-  test("the in-process gate leaves a routed brain write to the server's application route", async () => {
+  test("the worker RPC leaves a routed brain write to the server's application route", async () => {
     const { turn, asked } = turnWith(async () => REFUSAL, {
       applyBrain: async () => ({ ok: true, message: "", changes: [] }),
     });
-    let handler: ((event: unknown) => Promise<unknown>) | undefined;
-    (createPermissionGate(options(turn)) as unknown as { factory(pi: unknown): void }).factory({
-      on: (_event: string, listener: (event: unknown) => Promise<unknown>) => {
-        handler = listener;
-      },
-    } as never);
-    const answer = await handler!({
-      type: "tool_call",
+    const answer = await permissionRpc(
+      options(turn),
+      "strict",
+    )({
       toolCallId: "toolu_raft",
       toolName: "write_file",
       input: { path: "notes/voyage.md", content: "the letter" },
