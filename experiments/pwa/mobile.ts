@@ -29,6 +29,7 @@ export async function mobile(port: number) {
   const proxy = createServer((client) => {
     const host = connect(port, "127.0.0.1");
     let upgraded = false;
+    const pending = { up: [] as Buffer[], down: [] as Buffer[] };
     for (const socket of [client, host]) {
       sockets.add(socket);
       socket.setNoDelay(true);
@@ -64,11 +65,15 @@ export async function mobile(port: number) {
         const part = data.subarray(offset, offset + 1460);
         const now = performance.now();
         next[dir] = Math.max(now, next[dir]) + part.length / rate;
+        // Rounded delays can fire out of order by a millisecond. Each timer
+        // releases the oldest part, so the byte stream stays in order.
+        pending[dir].push(part);
         setTimeout(
           () => {
+            const oldest = pending[dir].shift()!;
             if (!to.destroyed) {
-              count[field] += part.length;
-              to.write(part);
+              count[field] += oldest.length;
+              to.write(oldest);
             }
           },
           Math.ceil(40 + next[dir] - now),
