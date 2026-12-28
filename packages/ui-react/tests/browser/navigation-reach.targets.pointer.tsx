@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { scrollForReach } from "./hit-reach.js";
 import {
   DESKTOP,
   PALETTE_ROWS,
@@ -35,7 +36,7 @@ for (const width of DESKTOP)
       const rows = findRows();
       for (const row of rows) {
         // The list scrolls on a short palette, as a thumb would scroll it.
-        row.scrollIntoView({ block: "nearest" });
+        scrollForReach(row, "nearest");
         await settle(s, 1);
         const r = rect(row);
         const name = row.textContent ?? "";

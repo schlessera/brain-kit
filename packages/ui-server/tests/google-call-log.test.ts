@@ -2221,7 +2221,7 @@ test("a draft save whose read-back Google answered 503 logs that status on its l
     tool: "brain_google_gmail_draft",
     input: { action: "create", to: ["penelope@example.com"], subject: "Ithaca", body: "The ship." },
   });
-  expect(refused, "DRAFT_READBACK_REFUSED").toMatchObject({
+  expect(structuredClone(refused), "DRAFT_READBACK_REFUSED").toMatchObject({
     ok: false,
     draft_id: expect.any(String),
   });

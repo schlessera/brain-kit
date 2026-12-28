@@ -185,7 +185,7 @@ describe("google home ancestry", () => {
     const own = dir();
     if (statSync(own).uid !== 0) {
       const another = check(join(own, "google"), root, { uid: statSync(own).uid + 1 });
-      expect(another).toMatchObject({
+      expect(structuredClone(another)).toMatchObject({
         ok: false,
         reason: "home_ancestor_unsafe",
         detail: expect.stringContaining(`owned by uid ${statSync(own).uid}`),

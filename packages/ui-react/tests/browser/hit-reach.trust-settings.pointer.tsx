@@ -1,5 +1,6 @@
 import { expect, inject, test } from "vitest";
 import { commands, page } from "vitest/browser";
+import { scrollForReach } from "./hit-reach.js";
 import { reach } from "./hit-reach-scene.js";
 import { button, trustScene } from "./trust-settings-fixture.js";
 
@@ -13,7 +14,7 @@ for (const width of [320, 1280])
       if (inject("railPointer") === "fine") await button("Add origin").click();
       else {
         const node = button("Add origin").element();
-        node.scrollIntoView({ block: "center" });
+        scrollForReach(node);
         const r = node.getBoundingClientRect();
         await commands.rankTap({ x: r.x + r.width / 2, y: r.y + r.height / 2 });
       }
