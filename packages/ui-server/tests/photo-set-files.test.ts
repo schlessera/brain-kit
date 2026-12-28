@@ -21,7 +21,14 @@ import { mapBounded, photoNumbers, verifyOriginals } from "../src/attachments/ve
 import { createUiDb } from "../src/db/client";
 import { createPrincipal } from "../src/db/principals";
 import { createDraftStore } from "../src/drafts/store";
-import { addPhoto, digestOf, jpeg, openSet } from "./helpers/photo-set-fixture";
+import {
+  addPhoto,
+  addSheet,
+  digestOf,
+  jpeg,
+  openSet,
+  sheetJpeg,
+} from "./helpers/photo-set-fixture";
 import { seedServingDb } from "./helpers/serving-seed.js";
 
 // A photo set's files (#6581): restart, cleanup, boot reconciliation and the
@@ -253,3 +260,75 @@ for (const [numbers, text] of [
   test(`${numbers.length} broken photos read "${text}"`, () => {
     expect(photoNumbers(numbers)).toBe(text);
   });
+
+// Contact sheets (#6584).
+
+const FIVE = [1, 2, 3, 4, 5];
+
+test("boot keeps recorded contact sheets and removes a sheet file without a record", async () => {
+  const { brain, store, owner, dir, setOf } = setup();
+  const id = setOf(...FIVE);
+  addSheet(store, owner, id, 1, [1, 2, 3], { brain });
+  addSheet(store, owner, id, 2, [4, 5], { brain });
+  // The host stopped after the photo and its sheet left the record, before their files went.
+  store.deletePhoto(owner, id, 5);
+  expect(readdirSync(dir(id))).toContain("sheet-002.jpg");
+  expect(await reconcileAttachments(brain, store, "second")).toEqual({ adopted: [], missing: [] });
+  expect(readdirSync(dir(id)).sort()).toEqual([
+    "photo-001.jpg",
+    "photo-002.jpg",
+    "photo-003.jpg",
+    "photo-004.jpg",
+    "sheet-001.jpg",
+  ]);
+});
+
+test("a set's directory without a record is adopted with its photos, and its contact sheets go", async () => {
+  const { brain, store, dir } = setup();
+  const id = "0d155e05-0000-4000-8000-000000000003";
+  mkdirSync(dir(id), { recursive: true });
+  for (const number of FIVE) writeFileSync(join(dir(id), `photo-00${number}.jpg`), jpeg("deck"));
+  writeFileSync(join(dir(id), "sheet-001.jpg"), sheetJpeg(FIVE));
+  expect((await reconcileAttachments(brain, store, "second")).adopted).toEqual([id]);
+  const { count, bytes, sheets } = store.photoSet(id)!.file.photoSet!;
+  expect({ count, bytes, sheets }).toEqual({
+    count: 5,
+    bytes: 5 * jpeg("deck").length,
+    sheets: undefined,
+  });
+  expect(readdirSync(dir(id))).not.toContain("sheet-001.jpg");
+});
+
+test("contact sheets without a photo are no set, and stay where they are", async () => {
+  const { brain, store, dir } = setup();
+  const id = "0d155e05-0000-4000-8000-000000000004";
+  mkdirSync(dir(id), { recursive: true });
+  for (const number of [1, 2])
+    writeFileSync(join(dir(id), `sheet-00${number}.jpg`), sheetJpeg([number]));
+  expect((await reconcileAttachments(brain, store, "second")).adopted).toEqual([]);
+  expect(readdirSync(dir(id)).sort()).toEqual(["sheet-001.jpg", "sheet-002.jpg"]);
+});
+
+test("the check before a send finds a broken contact sheet, and names the photos first", async () => {
+  const { brain, store, owner, dir, setOf } = setup();
+  const id = setOf(...FIVE);
+  addSheet(store, owner, id, 1, FIVE, { brain });
+  const check = () =>
+    verifyOriginals(join(brain, ATTACHMENT_DIR), store, [...store.attachments([id]).values()]);
+  expect(await check()).toEqual([{ ok: true }]);
+  writeFileSync(join(dir(id), "sheet-001.jpg"), sheetJpeg([1, 2, 3, 4, 6]));
+  expect(await check()).toEqual([{ ok: false, reason: "changed", photos: [] }]);
+  rmSync(join(dir(id), "photo-004.jpg"));
+  expect(await check()).toEqual([{ ok: false, reason: "missing", photos: [4] }]);
+});
+
+test("a set that is removed takes the record of its contact sheets with it", async () => {
+  const context = setup();
+  const { brain, clock, store, owner, setOf, db } = context;
+  const id = setOf(...FIVE);
+  addSheet(store, owner, id, 1, FIVE, { brain });
+  save(context, 1, []);
+  clock.now += ATTACHMENT_GRACE_MS + 1;
+  expect(await sweepAttachments(brain, store)).toEqual([id]);
+  expect(db.query("SELECT COUNT(*) AS n FROM photo_set_sheets").get()).toEqual({ n: 0 });
+});

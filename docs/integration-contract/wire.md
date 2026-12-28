@@ -3154,7 +3154,8 @@ host. The routes are in the
   is `{ state: "open" | "finished", count, bytes, lastNumber }`. `path` is the
   set's directory, `.brain-ui/attachments/<fileId>`, and each photo is a file
   in it named by its number, `photo-007.jpg`. `sha256` covers the photos'
-  numbers and digests, so it changes with any of them.
+  numbers and digests, and those of its contact sheets, so it changes with any
+  of them.
 - **`bytes` of a set stays within 1 to 25000000**, the range an earlier
   client's schema requires. `photoSet.bytes` is the size. A client that adds up
   file sizes leaves a set out.
@@ -3162,7 +3163,8 @@ host. The routes are in the
   one set. Its bytes count against `maxPhotoSetBytes` and not against
   `maxTotalBytes`; the host's draft storage and attachment pool charge every
   byte. There is no limit on the number of photos besides the highest number,
-  9999.
+  9999. Contact sheets are part of `photoSet.bytes`, the storage and the pool,
+  and not of `maxPhotoSetBytes`.
 - **Open and finished.** Photos are added and deleted only while the set is
   open. A draft revision may list it in either state. A snapshot takes only a
   finished set (409 `PHOTO_SET_OPEN`), and while a snapshot or a sent message
@@ -3182,20 +3184,62 @@ host. The routes are in the
   `ATTACHMENT_REJECTED` and nothing is recorded as sent. A queued message
   leaves the queue (`session_queue.dropped`). An agent that has already started
   is stopped, and its turn ends with `outcomeDetail: "host_stop:photo_set"`.
+- **Contact sheets (additive, #6584).** The client draws them when the set is
+  finished: grids of photos in number order, each photo with its number, for a
+  set of more than `PHOTO_SET_INLINE_PHOTOS` (4) photos. A sheet is a JPEG of
+  at most `PHOTO_SHEET_MAX_EDGE` (1568) pixels a side and
+  `PHOTO_SHEET_MAX_BYTES` (2000000) bytes, a file `sheet-001.jpg` in the set's
+  directory. `PhotoSetSummary.sheets?` is `{ count, photosPerSheet }`. A
+  finished set has a sheet for every photo or no sheet: the host takes out a
+  sheet with the first change to one of its photos. A set without sheets can
+  still be sent. How large a photo is drawn, and why, is in the
+  [decision](../decisions/photo-contact-sheets.md).
+- **Frames of a set (additive, #6584).** `ChatImageAttachment.fileId` may name
+  the message's set. The frame then carries exactly one of `photo`, the number
+  of the photo it was prepared from, and `sheet`, the number of the contact
+  sheet it is. A sheet's frame holds the stored bytes: the host checks them
+  against its record. A frame that names no stored photo or sheet, or the same
+  one twice, is refused with `ATTACHMENT_REJECTED`. The general limits stay: 4
+  frames and 8,000,000 bytes per message, whatever they show.
+- **A set's frames are not the user's pictures.** The host records on the
+  message's set which frames were its own, as `photoSet.inline: { photos,
+  sheets }`, and a replayed message carries it in `attachmentFiles`.
+  `SessionHistoryMessage.attachmentCount` counts every frame, so a client takes
+  the length of both lists off it. `QueuedFollowUpView.attachmentCount` and
+  `ServerRetryReceipt.attachmentCount` leave them out already.
 - **What the provider receives.** The set's one entry in the
   `<brain-attachments>` block: `kind: "photo-set"`, `path` its directory,
-  `bytes` the photos' true total. Retry and handoff carry the same entry.
+  `bytes` the true total. Since #6584 it also has `photos` (how many),
+  `missing` (the numbers up to the highest without a photo, as ranges:
+  `"3, 7-9"`, at most 20 ranges and then `"and 12 more"`, or `"none"`),
+  `contact_sheets: { files, photos_per_sheet }` when there are any, and
+  `inline`, which names the sheets or photos sent as images with this message
+  (`"contact sheets 1-4"`, `"photos 1-3"`, or `"none"`). The guidance above it
+  gains one line on how to open a photo by its number. The entry does not grow
+  with the number of photos: with 200, block and guidance stay under 2,048
+  bytes. Retry carries the same entry and the same frames. A handoff carries
+  the entry with `inline: "none"` and no frame. A message recorded before #6584
+  keeps its own wording, and one without a set reads as it did.
+- **An opened photo (additive, #6584).** The agent opens a photo with its
+  backend's file tool: `Read` on Claude, `read_file` on Pi, which now answers
+  with an image for a JPEG, PNG, GIF or WebP file and as before for any other.
+  Both pass the model at most 2,000 pixels a side, so a stored photo of
+  2,576×1,932 arrives as 2,000×1,500. The tools' names, descriptions and
+  parameters are unchanged.
 - **Draft revisions.** The first photo and a reopening each move the draft
   exactly one revision on. `PhotoSetResponse.draft` carries the revision, so a
   client that knew the one before it can take it over without a conflict.
 
 The SDK publishes `PHOTO_SETS_CAPABILITY`, `PHOTO_SET_MAX_BYTES`,
-`PHOTO_SET_MAX_NUMBER`, the `PhotoSetState`, `PhotoSetSummary`, `PhotoSetPhoto`,
+`PHOTO_SET_MAX_NUMBER`, `PHOTO_SET_INLINE_PHOTOS`, `PHOTO_SHEET_MAX_BYTES`,
+`PHOTO_SHEET_MAX_EDGE`, the `PhotoSetState`, `PhotoSetSummary`, `PhotoSetPhoto`,
 `PhotoSetSpace`, `PhotoSetResponse`, `PhotoSetCreateRequest`,
-`PhotoSetPhotoResponse`, `PhotoSetPhotosResponse`, `PhotoSetClosedReason`,
+`PhotoSetPhotoResponse`, `PhotoSetPhotosResponse`, `PhotoSetSheet`,
+`PhotoSetSheetResponse`, `PhotoSetClosedReason`,
 `PhotoSetErrorCode` and `PhotoSetErrorResponse` types, and
 `photoSetSummarySchema`, `photoSetPhotoSchema`, `photoSetResponseSchema`,
-`photoSetPhotoResponseSchema` and `photoSetPhotosResponseSchema`.
+`photoSetPhotoResponseSchema`, `photoSetPhotosResponseSchema`,
+`photoSetSheetSchema` and `photoSetSheetResponseSchema`.
 
 <a id="attachment-reads-additive-0450-3589"></a>
 

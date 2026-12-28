@@ -7,12 +7,13 @@ import {
   photoSetPhotoResponseSchema,
   photoSetPhotosResponseSchema,
   photoSetResponseSchema,
+  photoSetSheetResponseSchema,
 } from "@schlessera/brain-ui-sdk/schemas";
 import { ATTACHMENT_DIR } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createPrincipal } from "../src/db/principals";
 import { httpContractApp } from "./helpers/http-contract-app";
-import { CAPTURED_AT, digestOf, jpeg } from "./helpers/photo-set-fixture";
+import { CAPTURED_AT, digestOf, jpeg, sheetJpeg } from "./helpers/photo-set-fixture";
 import { seedServingDb } from "./helpers/serving-seed.js";
 
 // The photo-set routes through a real composition root (#6581). Each claim
@@ -67,6 +68,12 @@ async function boot() {
       headers: { "idempotency-key": key, "content-type": "image/jpeg" },
       body,
     });
+  const putSheet = (
+    setId: string,
+    number: number,
+    photos: readonly number[] | string,
+    body: BodyInit = sheetJpeg(photos as number[]),
+  ) => call(`/attachments/${setId}/sheets/${number}?photos=${photos}`, { method: "PUT", body });
   /** A set that holds photos `numbers`. */
   const setOf = async (...numbers: number[]) => {
     const { file } = photoSetResponseSchema.parse(await (await create()).json());
@@ -74,7 +81,7 @@ async function boot() {
     return file.fileId;
   };
   const dir = (setId: string) => join(t.brainPath, ATTACHMENT_DIR, setId);
-  return { t, call, create, put, setOf, dir };
+  return { t, call, create, put, putSheet, setOf, dir };
 }
 
 const refusal = async (response: Response): Promise<Record<string, unknown>> => {
@@ -275,4 +282,127 @@ test("a reloaded draft lists its unfinished set", async () => {
   expect(draft.files).toMatchObject([
     { fileId: id, photoSet: { state: "open", count: 2, lastNumber: 2 } },
   ]);
+});
+
+// Contact sheets (#6584).
+
+const FIVE = [1, 2, 3, 4, 5];
+
+test("a contact sheet is stored with its set and reads back as it was", async () => {
+  const { call, putSheet, setOf, dir } = await boot();
+  const id = await setOf(...FIVE);
+  const body = sheetJpeg(FIVE);
+  const stored = await putSheet(id, 1, FIVE);
+  expect(stored.status).toBe(201);
+  const sheet = {
+    number: 1,
+    name: "sheet-001.jpg",
+    bytes: body.length,
+    sha256: digestOf(body),
+    width: 1568,
+    height: 1568,
+    photos: FIVE,
+  };
+  expect(photoSetSheetResponseSchema.parse(await stored.json())).toMatchObject({
+    sheet,
+    file: { photoSet: { state: "open", sheets: { count: 1, photosPerSheet: 5 } } },
+  });
+  const path = join(dir(id), "sheet-001.jpg");
+  expect(readFileSync(path)).toEqual(Buffer.from(body));
+  expect(statSync(path).mode & 0o777).toBe(0o444);
+  const listed = await (await call(`/attachments/${id}/photos`)).json();
+  expect(photoSetPhotosResponseSchema.parse(listed).sheets).toEqual([sheet]);
+  const read = await call(`/attachments/${id}/sheets/1`);
+  expect(read.headers.get("content-type")).toBe("image/jpeg");
+  expect(new Uint8Array(await read.arrayBuffer())).toEqual(body);
+  expect(await refusal(await call(`/attachments/${id}/sheets/2`))).toEqual({
+    status: 404,
+    error: "PHOTO_SHEET_NOT_FOUND",
+    number: 2,
+  });
+});
+
+test("deleting a photo and finishing again leaves no contact sheet that shows it", async () => {
+  const { call, putSheet, setOf, dir } = await boot();
+  const id = await setOf(...FIVE, 6);
+  await putSheet(id, 1, [1, 2, 3]);
+  await putSheet(id, 2, [4, 5, 6]);
+  const post = (action: string) => call(`/attachments/${id}/${action}`, { method: "POST" });
+  await post("finish");
+  await post("reopen");
+  const sheetFiles = () => readdirSync(dir(id)).filter((name) => name.startsWith("sheet"));
+  expect(sheetFiles().sort()).toEqual(["sheet-001.jpg", "sheet-002.jpg"]);
+  await call(`/attachments/${id}/photos/2`, { method: "DELETE" });
+  expect(sheetFiles()).toEqual(["sheet-002.jpg"]);
+  // Finished before new sheets came: none is left that shows only some of the photos.
+  expect(await (await post("finish")).json()).not.toHaveProperty("file.photoSet.sheets");
+  expect(sheetFiles()).toEqual([]);
+
+  await post("reopen");
+  await putSheet(id, 1, [1, 3, 4]);
+  await putSheet(id, 2, [5, 6]);
+  expect(await (await post("finish")).json()).toMatchObject({
+    file: { photoSet: { sheets: { count: 2, photosPerSheet: 3 } } },
+  });
+  expect(readFileSync(join(dir(id), "sheet-001.jpg"))).toEqual(Buffer.from(sheetJpeg([1, 3, 4])));
+});
+
+test("a new grid removes the files of the contact sheets it replaces", async () => {
+  const { putSheet, setOf, dir } = await boot();
+  const id = await setOf(...FIVE);
+  await putSheet(id, 1, [1, 2]);
+  await putSheet(id, 2, [3, 4]);
+  await putSheet(id, 3, [5]);
+  await putSheet(id, 1, [1, 2, 3]);
+  await putSheet(id, 2, [4, 5]);
+  expect(
+    readdirSync(dir(id))
+      .filter((name) => name.startsWith("sheet"))
+      .sort(),
+  ).toEqual(["sheet-001.jpg", "sheet-002.jpg"]);
+});
+
+test("reopening drops a contact sheet whose file was altered, so finishing again takes a new one", async () => {
+  const { call, putSheet, setOf, dir } = await boot();
+  const id = await setOf(...FIVE);
+  await putSheet(id, 1, FIVE);
+  await call(`/attachments/${id}/finish`, { method: "POST" });
+  const path = join(dir(id), "sheet-001.jpg");
+  chmodSync(path, 0o644);
+  writeFileSync(path, sheetJpeg([1, 2, 3, 4, 6]));
+  expect(await refusal(await call(`/attachments/${id}/sheets/1`))).toMatchObject({
+    error: "ATTACHMENT_CHANGED",
+  });
+  const reopened = await call(`/attachments/${id}/reopen`, { method: "POST" });
+  expect(await reopened.json()).not.toHaveProperty("file.photoSet.sheets");
+  expect(existsSync(path)).toBe(false);
+});
+
+test("a contact sheet that is no sheet is refused, and leaves nothing behind", async () => {
+  const { t, putSheet, setOf, dir } = await boot();
+  const id = await setOf(...FIVE);
+  const invalid = { status: 400, error: "ATTACHMENT_INVALID" };
+  for (const response of [
+    await putSheet(id, 1, FIVE, jpeg("wide", 1569, 100)),
+    await putSheet(id, 1, FIVE, "not a picture"),
+    await putSheet(id, 1, "", sheetJpeg(FIVE)),
+    await putSheet(id, 1, "2,1", sheetJpeg(FIVE)),
+    await putSheet(id, 1, "1,1", sheetJpeg(FIVE)),
+    await putSheet(id, 1, "one", sheetJpeg(FIVE)),
+    await putSheet(id, 0, FIVE),
+  ])
+    expect(await refusal(response)).toEqual(invalid);
+  expect(await refusal(await putSheet(id, 1, FIVE, new Uint8Array(2_000_001)))).toEqual({
+    status: 413,
+    error: "ATTACHMENT_TOO_LARGE",
+    limit: 2_000_000,
+    bound: "file",
+  });
+  expect(await refusal(await putSheet(id, 1, [1, 9]))).toEqual({
+    status: 409,
+    error: "PHOTO_SHEET_STALE",
+    number: 9,
+  });
+  expect(readdirSync(dir(id))).toHaveLength(5);
+  expect(readdirSync(join(t.brainPath, ATTACHMENT_DIR))).toEqual([id]);
 });

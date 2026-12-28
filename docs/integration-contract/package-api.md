@@ -710,10 +710,11 @@ and `SessionCatalog.recordMessageSource`'s optional effort argument gains
 ## Photo sets (additive, 0.47.0, #6581)
 
 `@schlessera/brain-ui-sdk/protocol` exports the photo-set constants and types
-and `@schlessera/brain-ui-sdk/schemas` the five validators listed in
+and `@schlessera/brain-ui-sdk/schemas` the seven validators listed in
 [the wire component](wire.md#photo-sets-additive-0470-6581). `AttachmentKind`
-gains `"photo-set"`; `AttachmentFile` gains optional `photoSet` and
-`AttachmentLimits` optional `maxPhotoSetBytes`.
+gains `"photo-set"`; `AttachmentFile` gains optional `photoSet`,
+`AttachmentLimits` optional `maxPhotoSetBytes` and, for a set's frames (#6584),
+`ChatImageAttachment` optional `photo` and `sheet`.
 
 ## Outgoing snapshot bubbles (additive, 0.45.0, #3155)
 

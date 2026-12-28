@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createUiDb } from "../src/db/client";
 import { createPrincipal } from "../src/db/principals";
 import { createDraftStore, type DraftStoreOptions } from "../src/drafts/store";
-import { addPhoto, openSet, refused } from "./helpers/photo-set-fixture";
+import { addPhoto, addSheet, openSet, refused } from "./helpers/photo-set-fixture";
 import { seedServingDb } from "./helpers/serving-seed.js";
 
 // What a photo set accepts and refuses (#6581), at the store: limits with
@@ -484,4 +484,152 @@ test("a photo whose chat is deleted during its upload is refused, and creates no
   ).toEqual({ status: 410, error: "DRAFT_CHAT_RETIRED" });
   expect(store.list(owner).drafts).toEqual([]);
   expect(store.photos(fileId)).toEqual([]);
+});
+
+/** A set of photos `numbers` with contact sheets of `sheets`, still open. */
+function setWithSheets(numbers: number[], ...sheets: number[][]) {
+  const t = setup();
+  const { fileId } = openSet(t.store, t.owner).file;
+  for (const number of numbers) addPhoto(t.store, t.owner, fileId, number);
+  sheets.forEach((photos, index) => addSheet(t.store, t.owner, fileId, index + 1, photos));
+  const shown = () => t.store.sheets(fileId).map((sheet) => [sheet.number, ...sheet.photos]);
+  const summary = () => t.store.photoSet(fileId)!.file.photoSet!;
+  return { ...t, fileId, shown, summary };
+}
+
+test("a finished set keeps contact sheets that show every photo, and is charged for them", () => {
+  const { db, store, owner, fileId, summary } = setWithSheets([1, 2, 3, 5, 6], [1, 2, 3], [5, 6]);
+  const photos = store.photos(fileId).reduce((sum, photo) => sum + photo.bytes, 0);
+  const sheets = store.sheets(fileId).reduce((sum, sheet) => sum + sheet.bytes, 0);
+  store.finishPhotoSet(owner, fileId);
+  expect(summary()).toMatchObject({
+    count: 5,
+    bytes: photos + sheets,
+    sheets: { count: 2, photosPerSheet: 3 },
+  });
+  expect(sheets).toBeGreaterThan(0);
+  expect(charged(db)).toBe(photos + sheets);
+});
+
+for (const [what, sheets] of [
+  ["miss a photo", [[1, 2, 3], [4]]],
+  [
+    "are not in number order",
+    [
+      [4, 5],
+      [1, 2, 3],
+    ],
+  ],
+  ["hold more on the last than on the first", [[1], [2, 3, 4, 5]]],
+  ["hold different numbers of photos", [[1, 2], [3], [4, 5]]],
+] as const)
+  test(`finishing drops contact sheets that ${what}`, () => {
+    const { store, owner, fileId, shown, summary } = setWithSheets(
+      [1, 2, 3, 4, 5],
+      ...sheets.map((photos) => [...photos]),
+    );
+    expect(shown()).toHaveLength(sheets.length);
+    store.finishPhotoSet(owner, fileId);
+    expect(shown()).toEqual([]);
+    expect(summary().sheets).toBeUndefined();
+    expect(summary().bytes).toBe(store.photos(fileId).reduce((sum, photo) => sum + photo.bytes, 0));
+  });
+
+test("a set of four photos keeps no contact sheet", () => {
+  const { store, owner, fileId, shown } = setWithSheets([1, 2, 3, 4], [1, 2, 3, 4]);
+  store.finishPhotoSet(owner, fileId);
+  expect(shown()).toEqual([]);
+});
+
+test("deleting a photo takes exactly the contact sheet that shows it out of the record", () => {
+  const { store, owner, fileId, shown } = setWithSheets([1, 2, 3, 4, 5], [1, 2, 3], [4, 5]);
+  store.deletePhoto(owner, fileId, 5);
+  expect(shown()).toEqual([[1, 1, 2, 3]]);
+});
+
+test("a contact sheet replaces the one of its number and every one that shows one of its photos", () => {
+  const { store, owner, fileId, shown } = setWithSheets(
+    [1, 2, 3, 4, 5, 6, 7, 8],
+    [1, 2],
+    [3, 4],
+    [5, 6],
+    [7, 8],
+  );
+  addSheet(store, owner, fileId, 1, [1, 2, 3]);
+  expect(shown()).toEqual([
+    [1, 1, 2, 3],
+    [3, 5, 6],
+    [4, 7, 8],
+  ]);
+});
+
+test("what a contact sheet replaces leaves the record before its own file is written", () => {
+  const { store, owner, fileId, shown } = setWithSheets([1, 2, 3, 4, 5], [1, 2, 3], [4, 5]);
+  store.replaceSheet(owner, fileId, { number: 1, photos: [1, 2, 3], bytes: 9 });
+  expect(shown()).toEqual([[2, 4, 5]]);
+});
+
+test("a contact sheet with a photo the set doesn't have is refused", () => {
+  const { store, owner, fileId, shown } = setWithSheets([1, 2, 3, 4, 5]);
+  store.deletePhoto(owner, fileId, 4);
+  for (const number of [4, 6])
+    expect(refused(() => addSheet(store, owner, fileId, 1, [1, number]))).toEqual({
+      status: 409,
+      error: "PHOTO_SHEET_STALE",
+      number,
+    });
+  expect(shown()).toEqual([]);
+});
+
+test("a finished set takes no contact sheet", () => {
+  const { store, owner, fileId } = setWithSheets([1, 2, 3, 4, 5], [1, 2, 3, 4, 5]);
+  store.finishPhotoSet(owner, fileId);
+  expect(refused(() => addSheet(store, owner, fileId, 1, [1, 2, 3, 4, 5]))).toMatchObject({
+    error: "PHOTO_SET_CLOSED",
+    reason: "finished",
+  });
+});
+
+test("a set full of photos still takes its contact sheets, and the room for photos doesn't count them", () => {
+  const { store, owner } = setup();
+  const { fileId } = openSet(store, owner).file;
+  for (let number = 1; number <= 6; number++)
+    addPhoto(store, owner, fileId, number, { bytes: 25 * MB - 1 });
+  const { file, space } = addSheet(store, owner, fileId, 1, [1, 2, 3, 4, 5, 6], { bytes: 2 * MB });
+  expect(space).toEqual({ bytes: 6, bound: "photoSet" });
+  expect(file.photoSet!.bytes).toBe(152 * MB - 6);
+});
+
+test("contact sheets count against the host's draft storage and its pool", () => {
+  for (const [options, error] of [
+    [{ limits: { maxTotalBytes: 6 * MB } }, "DRAFT_CAPACITY"],
+    [{ attachmentPoolBytes: 6 * MB }, "ATTACHMENT_CAPACITY"],
+  ] as const) {
+    const { store, owner } = setup(options);
+    const { fileId } = openSet(store, owner).file;
+    for (let number = 1; number <= 5; number++)
+      addPhoto(store, owner, fileId, number, { bytes: MB });
+    expect(
+      refused(() => addSheet(store, owner, fileId, 1, [1, 2, 3, 4, 5], { bytes: MB + 1 })),
+    ).toMatchObject({ status: 507, error });
+    addSheet(store, owner, fileId, 1, [1, 2, 3, 4, 5], { bytes: MB });
+  }
+});
+
+test("reopening keeps the contact sheets, without those whose file is broken", () => {
+  const { store, owner, fileId, shown } = setWithSheets([1, 2, 3, 4, 5], [1, 2, 3], [4, 5]);
+  store.finishPhotoSet(owner, fileId);
+  store.reopenPhotoSet(owner, fileId);
+  expect(shown()).toHaveLength(2);
+  store.finishPhotoSet(owner, fileId);
+  store.reopenPhotoSet(owner, fileId, [1]);
+  expect(shown()).toEqual([[2, 4, 5]]);
+});
+
+test("a changed contact sheet changes the set's digest", () => {
+  const { store, owner, fileId } = setWithSheets([1, 2, 3, 4, 5], [1, 2, 3, 4, 5]);
+  const digest = () => store.photoSet(fileId)!.file.sha256;
+  const before = digest();
+  addSheet(store, owner, fileId, 1, [1, 2, 3, 4]);
+  expect(digest()).not.toBe(before);
 });

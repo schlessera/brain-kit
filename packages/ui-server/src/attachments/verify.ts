@@ -1,6 +1,6 @@
 import type { AwaitableDraftStore } from "../drafts/store.js";
 import { verifyAttachmentFile } from "./files.js";
-import { photoName } from "./photo-sets.js";
+import { photoName, sheetName } from "./photo-sets.js";
 import type { AttachmentRow } from "./store.js";
 
 /** Files read from disk at once while one message's originals are checked. */
@@ -9,7 +9,10 @@ const VERIFY_CONCURRENCY = 4;
 /** Numbers one refusal lists before it only counts the rest. */
 const NAMED_PHOTOS = 10;
 
-/** What checking one original found. `photos` names a set's broken ones; `reason` is then the first one's. */
+/**
+ * What checking one original found. For a set `photos` names the broken photos, none when only its contact sheets
+ * are; `reason` is then the first broken file's.
+ */
 type OriginalCheck = { ok: true } | { ok: false; reason: "missing" | "changed"; photos?: number[] };
 
 /** Run `fn` over `items` with at most `limit` running at once. Results keep the items' order. */
@@ -32,44 +35,51 @@ export async function mapBounded<T, R>(
 
 /**
  * Check every original against its record: size and digest, a photo set's
- * photos each on their own (#6581). All of them share one bounded pool, so a
+ * photos and contact sheets each on their own (#6581, #6584). All of them share one bounded pool, so a
  * message of many photos never opens them all at once. Answers in `rows` order.
  */
 export async function verifyOriginals(
   root: string,
-  store: Pick<AwaitableDraftStore, "photos">,
+  store: Pick<AwaitableDraftStore, "photos" | "sheets">,
   rows: readonly AttachmentRow[],
 ): Promise<OriginalCheck[]> {
   const files: Array<{
     index: number;
-    /** The photo's number, when the file is one of a set. */
-    number: number | null;
+    /** The photo's number, or "sheet", when the file is one of a set. */
+    part: number | "sheet" | null;
     file: Parameters<typeof verifyAttachmentFile>[1];
   }> = [];
   rows.forEach((row, index) => {
-    if (!row.photo_set) files.push({ index, number: null, file: row });
-    else
+    if (!row.photo_set) files.push({ index, part: null, file: row });
+    else {
+      const add = (part: number | "sheet", name: string, file: { bytes: number; sha256: string }) =>
+        files.push({ index, part, file: { ...file, file_id: row.file_id, stored_name: name } });
       for (const photo of store.photos(row.file_id))
-        if (!photo.deleted)
-          files.push({
-            index,
-            number: photo.number,
-            file: { ...photo, file_id: row.file_id, stored_name: photoName(photo.number) },
-          });
+        if (!photo.deleted) add(photo.number, photoName(photo.number), photo);
+      for (const sheet of store.sheets(row.file_id)) add("sheet", sheetName(sheet.number), sheet);
+    }
   });
   const checks = await mapBounded(files, VERIFY_CONCURRENCY, ({ file }) =>
     verifyAttachmentFile(root, file),
   );
   const results = rows.map((): OriginalCheck => ({ ok: true }));
-  files.forEach(({ index, number }, at) => {
+  files.forEach(({ index, part }, at) => {
     const check = checks[at]!;
     if (check.ok) return;
-    const before = results[index]!;
-    if (number === null) results[index] = check;
-    else if (before.ok) results[index] = { ...check, photos: [number] };
-    else before.photos!.push(number);
+    if (part === null) results[index] = check;
+    else {
+      let set = results[index]!;
+      if (set.ok) set = results[index] = { ...check, photos: [] };
+      if (part !== "sheet") set.photos!.push(part);
+    }
   });
   return results;
+}
+
+/** What of a set is broken, for the owner: its photos by number, or else its overview, and the verb for it. */
+export function brokenParts(photos: readonly number[]): { what: string; verb: "is" | "are" } {
+  if (!photos.length) return { what: "its overview", verb: "is" };
+  return { what: photoNumbers(photos), verb: photos.length === 1 ? "is" : "are" };
 }
 
 /** "photo 7", "photos 7 and 9", or the first ten and how many more. */

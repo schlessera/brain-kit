@@ -3,6 +3,7 @@ import type { Database } from "bun:sqlite";
 import {
   ATTACHMENT_MAX_FILE_BYTES,
   ATTACHMENT_UNBOUND_TTL_MS,
+  PHOTO_SET_INLINE_PHOTOS,
   PHOTO_SET_MAX_BYTES,
   type AttachmentFile,
   type DraftRef,
@@ -10,6 +11,8 @@ import {
   type PhotoSetPhoto,
   type PhotoSetPhotoResponse,
   type PhotoSetResponse,
+  type PhotoSetSheet,
+  type PhotoSetSheetResponse,
   type PhotoSetSpace,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { DraftError } from "../drafts/errors.js";
@@ -30,12 +33,19 @@ import {
 /**
  * Photo sets (#6581, docs/decisions/photo-capture.md): many photos stored as
  * one attachment. The set is one `attachment_files` row, so references, pool
- * accounting, handoff and cleanup need nothing of their own; `photo_sets` and
- * `photo_set_photos` hold what only a set has.
+ * accounting, handoff and cleanup need nothing of their own; `photo_sets`,
+ * `photo_set_photos` and `photo_set_sheets` hold what only a set has.
  *
  * A set is bound to its draft in the transaction that stores its first photo.
  * From then on it is an attachment of a saved draft, which the one-hour cleanup
  * of unbound uploads never touches.
+ *
+ * Contact sheets (#6584) are pictures the client makes of the photos. A sheet is
+ * recorded only while every photo it shows is stored: deleting a photo takes the
+ * sheets that show it out of the record in the same transaction. Finishing keeps
+ * the sheets only when together they show every photo. So a finished set never
+ * has a sheet with a deleted photo, wherever the host stops. A sheet's file that
+ * has no record is a leftover and is removed.
  */
 
 /** One row of `photo_set_photos`. A deleted photo keeps its number and its key. */
@@ -48,6 +58,16 @@ interface PhotoRow {
   height: number;
   captured_at: number | null;
   deleted: 0 | 1;
+}
+
+/** One row of `photo_set_sheets`, with its photos as numbers. */
+interface SheetRow {
+  number: number;
+  photos: number[];
+  bytes: number;
+  sha256: string;
+  width: number;
+  height: number;
 }
 
 /** What the route hands over once a photo's bytes are published. */
@@ -90,15 +110,32 @@ export interface PhotoSetStore {
     setId: string,
     photo: NewPhoto,
   ): { response: PhotoSetPhotoResponse; replay: boolean };
-  /** Delete one photo. Its number stays used. Deleting it again succeeds. */
+  /** Delete one photo, and the record of the sheets that show it. Its number stays used. Deleting it again succeeds. */
   deletePhoto(principalId: string, setId: string, number: number): PhotoSetResponse;
+  /**
+   * Check a contact sheet of an open set and take out of the record what it replaces: the sheet of its number and
+   * every sheet that shows one of its photos. Run before its file is published, so no record names other bytes.
+   */
+  replaceSheet(
+    principalId: string,
+    setId: string,
+    sheet: Pick<SheetRow, "number" | "photos" | "bytes">,
+  ): void;
+  /** Record a published contact sheet. */
+  commitSheet(principalId: string, setId: string, sheet: SheetRow): PhotoSetSheetResponse;
+  /** Close the set. It keeps its contact sheets only when they show every photo. */
   finishPhotoSet(principalId: string, setId: string): PhotoSetResponse;
-  /** Open a finished set of a live draft again, moving that draft one revision on. */
-  reopenPhotoSet(principalId: string, setId: string): PhotoSetResponse;
+  /**
+   * Open a finished set of a live draft again, moving that draft one revision on. `broken` names the contact sheets
+   * whose files no longer match: they leave the record, so finishing again takes new ones.
+   */
+  reopenPhotoSet(principalId: string, setId: string, broken?: readonly number[]): PhotoSetResponse;
   /** Read side: the set as its routes answer it, or null when no stored set has this id. */
   photoSet(setId: string): PhotoSetResponse | null;
   /** Read side: every photo ever stored in a set, deleted ones included, in number order. */
   photos(setId: string): PhotoRow[];
+  /** Read side: the recorded contact sheets of a set, in number order. */
+  sheets(setId: string): SheetRow[];
 }
 
 /** The draft store's own checks and limits, on its connection and inside its transaction. */
@@ -130,6 +167,21 @@ export function photoNumber(name: string): number | null {
   return number > 0 && photoName(number) === name ? number : null;
 }
 
+/** `sheet-001.jpg`. */
+export function sheetName(number: number): string {
+  return `sheet-${String(number).padStart(3, "0")}.jpg`;
+}
+
+/** The number a contact sheet's file name carries, or null for any other name. */
+export function sheetNumber(name: string): number | null {
+  const number = Number(/^sheet-(\d{3,4})\.jpg$/.exec(name)?.[1] ?? 0);
+  return number > 0 && sheetName(number) === name ? number : null;
+}
+
+export function toSheet(row: SheetRow): PhotoSetSheet {
+  return { ...row, name: sheetName(row.number) };
+}
+
 export function toPhoto(row: PhotoRow): PhotoSetPhoto {
   return {
     number: row.number,
@@ -142,6 +194,31 @@ export function toPhoto(row: PhotoRow): PhotoSetPhoto {
   };
 }
 
+/** Runs of numbers one message's entry lists before it only counts the numbers after them. */
+const LISTED_RUNS = 20;
+
+/** "3, 7-9", "none", or the first ${LISTED_RUNS} runs and how many numbers follow: the text never grows with the set. */
+export function numberRuns(numbers: readonly number[]): string {
+  const runs: [first: number, last: number][] = [];
+  for (const number of numbers) {
+    const run = runs.at(-1);
+    if (run && run[1] === number - 1) run[1] = number;
+    else runs.push([number, number]);
+  }
+  const rest = runs.slice(LISTED_RUNS).reduce((n, [first, last]) => n + last - first + 1, 0);
+  const listed = runs
+    .slice(0, LISTED_RUNS)
+    .map(([first, last]) => (first === last ? String(first) : `${first}-${last}`));
+  return (rest ? [...listed, `and ${rest} more`] : listed).join(", ") || "none";
+}
+
+/** The numbers up to the highest one used that have no photo now, deleted or never stored. */
+export function missingNumbers(photos: readonly Pick<PhotoRow, "number" | "deleted">[]): number[] {
+  const stored = new Set(photos.filter((photo) => !photo.deleted).map((photo) => photo.number));
+  const last = photos.at(-1)?.number ?? 0;
+  return Array.from({ length: last }, (_, index) => index + 1).filter((n) => !stored.has(n));
+}
+
 /** The bytes one message's attachments share: a photo set has a limit of its own. */
 export function envelopeBytes(files: readonly Pick<AttachmentFile, "kind" | "bytes">[]): number {
   return files.reduce((sum, file) => sum + (file.kind === "photo-set" ? 0 : file.bytes), 0);
@@ -151,6 +228,14 @@ export function photoNotFound(number: number): DraftError {
   return new DraftError(404, {
     error: "PHOTO_NOT_FOUND",
     message: `This photo set has no photo ${number}.`,
+    number,
+  });
+}
+
+export function sheetNotFound(number: number): DraftError {
+  return new DraftError(404, {
+    error: "PHOTO_SHEET_NOT_FOUND",
+    message: `This photo set has no contact sheet ${number}.`,
     number,
   });
 }
@@ -170,17 +255,59 @@ function readPhotos(db: Database, setId: string): PhotoRow[] {
     .all(setId) as PhotoRow[];
 }
 
+function readSheets(db: Database, setId: string): SheetRow[] {
+  const rows = db
+    .query(
+      "SELECT number, photos, bytes, sha256, width, height FROM photo_set_sheets WHERE file_id = ? ORDER BY number",
+    )
+    .all(setId) as (Omit<SheetRow, "photos"> & { photos: string })[];
+  return rows.map((row) => ({ ...row, photos: JSON.parse(row.photos) as number[] }));
+}
+
+/** Take sheets out of a set's record. */
+function forgetSheets(db: Database, setId: string, which: (sheet: SheetRow) => boolean): void {
+  for (const { number } of readSheets(db, setId).filter(which))
+    db.query("DELETE FROM photo_set_sheets WHERE file_id = ? AND number = ?").run(setId, number);
+}
+
+const storedPhotos = (db: Database, setId: string) =>
+  readPhotos(db, setId).filter((photo) => !photo.deleted);
+
+const bytesOf = (files: readonly { bytes: number }[]) =>
+  files.reduce((sum, file) => sum + file.bytes, 0);
+
 /**
- * Write the set's size and digest from its stored photos. The pool, the draft
- * storage and every listing read them from the set's own row, so each change of
- * a set's content ends here, in the same transaction.
+ * Whether the sheets are a whole overview of the photos: numbered from 1, showing every photo once and in order,
+ * as many on each as on the first and no more on the last.
+ */
+function showEveryPhoto(sheets: readonly SheetRow[], photos: readonly PhotoRow[]): boolean {
+  return (
+    photos.length > PHOTO_SET_INLINE_PHOTOS &&
+    sheets.every(
+      ({ number, photos: shown }, index) =>
+        number === index + 1 &&
+        (index < sheets.length - 1
+          ? shown.length === sheets[0]!.photos.length
+          : shown.length <= sheets[0]!.photos.length),
+    ) &&
+    sheets.flatMap((sheet) => sheet.photos).join() === photos.map((photo) => photo.number).join()
+  );
+}
+
+/**
+ * Write the set's size and digest from its stored photos and sheets. The pool,
+ * the draft storage and every listing read them from the set's own row, so each
+ * change of a set's content ends here, in the same transaction.
  */
 function recount(db: Database, setId: string): void {
-  const stored = readPhotos(db, setId).filter((photo) => !photo.deleted);
+  const stored = storedPhotos(db, setId);
+  const sheets = readSheets(db, setId);
   const digest = createHash("sha256");
   for (const photo of stored) digest.update(`${photo.number}:${photo.sha256}\n`);
+  for (const sheet of sheets)
+    digest.update(`sheet ${sheet.number}:${sheet.sha256}:${sheet.photos.join()}\n`);
   db.query("UPDATE attachment_files SET bytes = ?, sha256 = ? WHERE file_id = ?").run(
-    stored.reduce((sum, photo) => sum + photo.bytes, 0),
+    bytesOf(stored) + bytesOf(sheets),
     digest.digest("hex"),
     setId,
   );
@@ -295,7 +422,10 @@ export function createPhotoSetStore(host: PhotoSetHost): PhotoSetStore {
 
   function space(set: AttachmentRow): PhotoSetSpace {
     const rooms: PhotoSetSpace[] = [
-      { bytes: PHOTO_SET_MAX_BYTES - set.bytes, bound: "photoSet" },
+      {
+        bytes: PHOTO_SET_MAX_BYTES - bytesOf(storedPhotos(db, set.file_id)),
+        bound: "photoSet",
+      },
       { bytes: limits.maxTotalBytes - host.draftStorageBytes(), bound: "total" },
       { bytes: limits.poolBytes - poolCharged(db), bound: "pool" },
     ];
@@ -422,14 +552,21 @@ export function createPhotoSetStore(host: PhotoSetHost): PhotoSetStore {
         lastNumber: set.photo_set!.last_number,
       });
     if (!set.ever_referenced) checkPlace(set.draft_id, set.photo_set!.session_id, at);
-    if (set.bytes + photo.bytes > PHOTO_SET_MAX_BYTES)
+    // Photos alone: a full set still has its contact sheets made.
+    if (bytesOf(photos.filter((row) => !row.deleted)) + photo.bytes > PHOTO_SET_MAX_BYTES)
       throw new DraftError(413, {
         error: "PHOTO_SET_FULL",
         message: "This photo set is full. Its stored photos stay.",
         limit: PHOTO_SET_MAX_BYTES,
         bound: "photoSet",
       });
-    if (host.draftStorageBytes() + photo.bytes > limits.maxTotalBytes)
+    checkRoom(photo.bytes, reserve);
+    return null;
+  }
+
+  /** Refuse bytes the host's draft storage or its attachment pool has no room for. */
+  function checkRoom(bytes: number, reserve: number): void {
+    if (host.draftStorageBytes() + bytes > limits.maxTotalBytes)
       throw new DraftError(507, {
         error: "DRAFT_CAPACITY",
         message: "This host's draft storage is full.",
@@ -437,8 +574,24 @@ export function createPhotoSetStore(host: PhotoSetHost): PhotoSetStore {
         bound: "total",
       });
     if (poolCharged(db) + reserve > limits.poolBytes) throw host.poolFull();
-    return null;
   }
+
+  /** The set, when it can take this sheet now. */
+  function admitSheet(principalId: string, setId: string, sheet: Pick<SheetRow, "photos">): void {
+    requireOpen(ownSet(principalId, setId));
+    const stored = new Set(storedPhotos(db, setId).map((photo) => photo.number));
+    const gone = sheet.photos.find((number) => !stored.has(number));
+    if (gone !== undefined)
+      throw new DraftError(409, {
+        error: "PHOTO_SHEET_STALE",
+        message: `The contact sheet shows photo ${gone}, which this set doesn't have.`,
+        number: gone,
+      });
+  }
+
+  /** Whether `sheet` takes the place of `other`: it has its number, or shows a photo it shows. */
+  const replaces = (sheet: Pick<SheetRow, "number" | "photos">) => (other: SheetRow) =>
+    other.number === sheet.number || other.photos.some((number) => sheet.photos.includes(number));
 
   return {
     createPhotoSet(principalId, draftId, input) {
@@ -546,9 +699,43 @@ export function createPhotoSetStore(host: PhotoSetHost): PhotoSetStore {
             db.query(
               "UPDATE photo_set_photos SET deleted = 1 WHERE file_id = ? AND number = ?",
             ).run(setId, number);
+            forgetSheets(db, setId, (sheet) => sheet.photos.includes(number));
             recount(db, setId);
           }
           return answer(setId);
+        })
+        .immediate();
+    },
+
+    replaceSheet(principalId, setId, sheet) {
+      db.transaction(() => {
+        admitSheet(principalId, setId, sheet);
+        forgetSheets(db, setId, replaces(sheet));
+        recount(db, setId);
+        checkRoom(sheet.bytes, sheet.bytes);
+      }).immediate();
+    },
+
+    commitSheet(principalId, setId, sheet) {
+      return db
+        .transaction(() => {
+          admitSheet(principalId, setId, sheet);
+          forgetSheets(db, setId, replaces(sheet));
+          db.query(
+            `INSERT INTO photo_set_sheets (file_id, number, photos, bytes, sha256, width, height, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          ).run(
+            setId,
+            sheet.number,
+            JSON.stringify(sheet.photos),
+            sheet.bytes,
+            sheet.sha256,
+            sheet.width,
+            sheet.height,
+            host.now(),
+          );
+          recount(db, setId);
+          return { ...answer(setId), sheet: toSheet(sheet) };
         })
         .immediate();
     },
@@ -565,13 +752,17 @@ export function createPhotoSetStore(host: PhotoSetHost): PhotoSetStore {
                 message: "A photo set without photos can't be finished.",
               });
             db.query("UPDATE photo_sets SET state = 'finished' WHERE file_id = ?").run(setId);
+            if (!showEveryPhoto(readSheets(db, setId), storedPhotos(db, setId))) {
+              forgetSheets(db, setId, () => true);
+              recount(db, setId);
+            }
           }
           return answer(setId);
         })
         .immediate();
     },
 
-    reopenPhotoSet(principalId, setId) {
+    reopenPhotoSet(principalId, setId, broken = []) {
       return db
         .transaction(() => {
           const set = ownSet(principalId, setId);
@@ -580,6 +771,10 @@ export function createPhotoSetStore(host: PhotoSetHost): PhotoSetStore {
           host.liveDraft(set.draft_id);
           if (reason) {
             db.query("UPDATE photo_sets SET state = 'open' WHERE file_id = ?").run(setId);
+            if (broken.length) {
+              forgetSheets(db, setId, (sheet) => broken.includes(sheet.number));
+              recount(db, setId);
+            }
             advanceDraft(set.draft_id, principalId, host.now());
           }
           return answer(setId);
@@ -593,6 +788,10 @@ export function createPhotoSetStore(host: PhotoSetHost): PhotoSetStore {
 
     photos(setId) {
       return readPhotos(db, setId);
+    },
+
+    sheets(setId) {
+      return readSheets(db, setId);
     },
   };
 }

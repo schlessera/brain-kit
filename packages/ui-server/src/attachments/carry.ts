@@ -5,11 +5,11 @@ import {
   type ChatAttachmentReference,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AwaitableDraftStore } from "../drafts/store.js";
-import type { MessageAttachment } from "./context.js";
+import { toMessageFile, withFrames, type MessageAttachment } from "./context.js";
 import { attachmentRoot } from "./files.js";
 import { envelopeBytes } from "./photo-sets.js";
-import { FILE_ID, toAttachmentFile, type AttachmentRow } from "./store.js";
-import { photoNumbers, verifyOriginals } from "./verify.js";
+import { FILE_ID, type AttachmentRow } from "./store.js";
+import { brokenParts, verifyOriginals } from "./verify.js";
 
 /**
  * Whether a turn on `backendId` is offered the host's `read_attachment` (#3154): the two first-party backends, as
@@ -63,7 +63,7 @@ export async function resolveCarriedAttachments(input: {
   store:
     | Pick<
         AwaitableDraftStore,
-        "attachments" | "attachmentRef" | "attachmentUploadedBy" | "photos" | "settled"
+        "attachments" | "attachmentRef" | "attachmentUploadedBy" | "photos" | "sheets" | "settled"
       >
     | undefined;
   refs: readonly ChatAttachmentReference[] | undefined;
@@ -123,7 +123,7 @@ export async function resolveCarriedAttachments(input: {
   const broken = rows.flatMap((row, index) => {
     const check = checks[index]!;
     if (check.ok) return [];
-    return [check.photos ? `${shown(row)} (${photoNumbers(check.photos)})` : shown(row)];
+    return [check.photos ? `${shown(row)} (${brokenParts(check.photos).what})` : shown(row)];
   });
   if (broken.length)
     throw Error(
@@ -137,17 +137,17 @@ export async function resolveCarriedAttachments(input: {
   );
   if (refused) throw Error(refused);
   // No image frame travels with a carried original: the agent has its path, as for an image past the frame budget.
-  return rows.map((row) => asCarried(toAttachmentFile(row)));
+  return rows.map((row) => asCarried(toMessageFile(row, store)));
 }
 
 /**
- * An original as a handoff destination's message carries it: no image frame travels with it, and a track travels as
+ * An original as a handoff destination's message carries it: no image frame of it or of its photos travels, and a track travels as
  * its path only, since its parsed summary would put coordinates in the prompt before any provider mask applies. The
  * agent reads it through `read_attachment`, which applies them. A Retry of that message replays the same shape.
  */
 export function asCarried(file: AttachmentFile): MessageAttachment {
   const { track: _track, ...rest } = file;
-  return { ...rest, ...(file.kind === "image" ? { inline: false } : {}) };
+  return withFrames(rest, []);
 }
 
 /**
