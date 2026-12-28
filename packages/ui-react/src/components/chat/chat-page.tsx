@@ -1196,6 +1196,10 @@ export function ChatPage() {
     return () => observer.disconnect();
   }, [hasMessages]);
 
+  // A tracker for this session clears only once its latest turn is
+  // actually on screen (D52 §4); selecting the session is not enough.
+  const checkSeen = useTrackerSeen(scrollRef, showScrollButton);
+
   // Tray growth removes space from the bottom, never from the reading
   // target. Keep the previous scroll position if native anchoring moves it
   // during that resize; ordinary user scrolling still sets the new anchor.
@@ -1208,6 +1212,7 @@ export function ChatPage() {
         ?.getBoundingClientRect().height ?? 0;
     let tray = trayHeight();
     let height = el.clientHeight;
+    let width = el.clientWidth;
     let top = el.scrollTop;
     const remember = () => {
       if (el.clientHeight === height) top = el.scrollTop;
@@ -1217,8 +1222,15 @@ export function ChatPage() {
       const nextTray = trayHeight();
       if (nextHeight < height && nextTray > tray) el.scrollTop = top;
       tray = nextTray;
-      height = nextHeight;
       top = el.scrollTop;
+      if (nextHeight === height && el.clientWidth === width) return;
+      height = nextHeight;
+      width = el.clientWidth;
+      // A growing composer can hide the last line without a scroll event.
+      // Refresh tailing and the disc without moving the reader. A change to
+      // the disc also rechecks seen after that render commits.
+      trackScroll(el);
+      checkSeen();
     });
     el.addEventListener("scroll", remember, { passive: true });
     observer.observe(el);
@@ -1226,7 +1238,7 @@ export function ChatPage() {
       observer.disconnect();
       el.removeEventListener("scroll", remember);
     };
-  }, [hasMessages]);
+  }, [hasMessages, trackScroll, checkSeen]);
 
   // Probe the device inventory once on mount so the FIRST message already
   // carries the camera/microphone facts (enumerateDevices is async).
@@ -1401,10 +1413,6 @@ export function ChatPage() {
     activeReadingKey,
     entries,
   ]);
-
-  // A tracker for this session clears only once its latest turn is
-  // actually on screen (D52 §4); selecting the session is not enough.
-  useTrackerSeen(scrollRef, showScrollButton);
 
   // D52 R1: this session's tracker has a latest turn the replayed history
   // does not link (no message carries its host turn id), or the host cannot

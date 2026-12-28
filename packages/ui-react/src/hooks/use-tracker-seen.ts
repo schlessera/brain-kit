@@ -71,13 +71,14 @@ export function observeTrackerSeen(
 
 /**
  * Run the seen observer after every committed render of the transcript, on
- * every scroll and whenever the document becomes visible. It writes only
+ * every scroll and whenever the document becomes visible. The returned
+ * listener checks the latest commit on transcript resize too. It writes only
  * the tracker's `seen` marker; it never changes the view.
  */
 export function useTrackerSeen(
   transcript: RefObject<HTMLElement | null>,
   scrollDisc: boolean,
-): void {
+): () => void {
   const root = useBrainUiRoot();
   // Evidence arriving while the reader is already at the bottom (the
   // envelope naming the turn, a result) is a new chance to see it. It is
@@ -150,4 +151,5 @@ export function useTrackerSeen(
       scrolled.current = null;
     };
   }, [onEvent]);
+  return onEvent;
 }

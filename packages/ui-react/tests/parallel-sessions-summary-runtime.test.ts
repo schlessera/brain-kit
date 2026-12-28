@@ -77,6 +77,65 @@ afterEach(settleCase);
 afterAll(tearDown);
 
 describe.skipIf(!executablePath)("mounted parallel sessions", () => {
+  test("a composer resize behind Files offers the unseen end of the turn without scrolling", async () => {
+    const run = runs.find(wide)!;
+    const { page, context } = await device(run);
+    const prompt = "Hold: Steer for Ithaca";
+    try {
+      await send(run, page, prompt);
+      await until(page, "p.activeSessionId() !== null && p.streaming(p.activeSessionId())");
+      const id = (await probe(page, (p) => p.activeSessionId()))!;
+      const tracker = `p.views().find((v) => v.sessionId === ${JSON.stringify(id)})`;
+      await newChat(run, page);
+      await until(page, `${tracker}?.state === "running"`);
+      await openTracker(run, page, id);
+      await until(page, `p.activeSessionId() === ${JSON.stringify(id)}`);
+      await page.getByText("Day 40: the wax held, and the crew rowed on.").first().waitFor();
+      const tab = (name: RegExp) => page.getByRole("tab", { name }).locator("visible=true").first();
+      await press(run, tab(/^Files/));
+      await release(prompt);
+      await until(page, `${tracker}?.state === "done"`);
+      await page.getByText("Landed: Steer for Ithaca").first().waitFor({ state: "attached" });
+
+      const resize = (pixels: number) =>
+        page.evaluate(async (growth) => {
+          const scroller = document.querySelector("[data-reading-column]")!.parentElement!;
+          const top = scroller.scrollTop;
+          const frame = document.querySelector<HTMLElement>("div[data-composer]")!;
+          frame.style.paddingBottom = `${growth}px`;
+          // Let layout and ResizeObserver run. Never scroll the transcript.
+          await new Promise<void>((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => done())),
+          );
+          return {
+            moved: scroller.scrollTop !== top,
+            gap: scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+          };
+        }, pixels);
+      expect(await resize(24)).toEqual({ moved: false, gap: 24 });
+      await press(run, tab(/^Chat/));
+      expect(
+        await probe(page, (p) => p.views().find((v) => v.sessionId === p.activeSessionId())),
+      ).toMatchObject({
+        state: "done",
+        cleared: false,
+      });
+      const disc = button(page, "Scroll to latest");
+      expect(await disc.isVisible(), "the finished turn is 24 px below the viewport").toBe(true);
+      await press(run, disc);
+      await until(page, `${tracker}?.cleared === true`);
+      await disc.waitFor({ state: "hidden" });
+      // With the original 24px of padding still in place, straddle the
+      // ordinary following threshold in both directions.
+      for (const gap of [19, 20, 19]) {
+        expect(await resize(24 + gap)).toEqual({ moved: false, gap });
+        await disc.waitFor({ state: gap >= 20 ? "visible" : "hidden" });
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const run of runs) {
     test(`${run.name}: Actor approvals offer once, always and deny with the full input`, async () => {
       for (const choice of ["Allow once", "Always allow", "Deny"] as const) {
