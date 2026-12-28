@@ -265,6 +265,25 @@ async function openOperations() {
   await click($("[data-google-operations-toggle]"));
 }
 
+describe("GooglePolicyControls: reviewed enable and disable (#6015)", () => {
+  for (const enabled of [false, true]) {
+    test(`only proposes ${enabled ? "turning Google off" : "turning Gmail on"} and holds during review`, async () => {
+      const props = policyProps({ editable: enabled, enabled });
+      await render(<GooglePolicyControls {...props} />);
+      const button = named(enabled ? "Turn Google off" : "Turn Gmail on");
+      await click(button);
+      await click(button);
+      await click(named("Deny", group("read")));
+      expect(proposed(props), "GOOGLE_SWITCH_ONE_BOOLEAN_ONLY").toEqual([{ enabled: !enabled }]);
+      await render(
+        <GooglePolicyControls {...props} pending="enabled" review={<p>Review this change</p>} />,
+      );
+      expect($("[data-google-policy-pending=enabled]").textContent).toContain("Review this change");
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+    });
+  }
+});
+
 describe("GooglePolicyControls: modes", () => {
   test("Calendar and Gmail share the default read control", async () => {
     await render(<GooglePolicyControls {...policyProps()} />);
@@ -2561,7 +2580,7 @@ describe("GoogleSettingsSection", () => {
       "Create that home before the server starts: a directory of its own, mode 0700, owned by the user the server runs as.",
       "Restart the server.",
       "Connect your account from the host's shell: brain google connect <address>.",
-      "Turn Google on in your policy: add a google block to context/policies/governance.md.",
+      "Return here, choose Turn Gmail on and review the policy change.",
     ]);
     expect($("[data-google-setup-key]").textContent, "SECTION_NOT_SET_UP_KEY").toBe(
       "The token key lives only in the server's environment. If you lose it, you connect the account again.",
@@ -2644,7 +2663,7 @@ describe("GoogleSettingsSection", () => {
       $$("[data-google-policy-off]").map((notice) => notice.textContent),
       "SECTION_OFF_COPY",
     ).toEqual([
-      "Google is off in your policy. Brain doesn't use this account until your policy turns it on.To turn it on, commit a google block with enabled: true to context/policies/governance.md in your brain's repository, sync the brain, and approve the incoming policy change.",
+      "Google is off in your policy. Brain doesn't use this account until your policy turns it on.Once connected, choose Turn Gmail on below to review the change. You can also commit a google block with enabled: true to context/policies/governance.md in your brain's repository, sync the brain, and approve the incoming policy change.",
     ]);
     expect(
       [

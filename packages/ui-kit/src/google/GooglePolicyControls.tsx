@@ -69,15 +69,17 @@ import {
  *   says it is unavailable, the controls are busy, "Proposing…" shows under
  *   the key, and the controls' one status region announces it
  *   (`RequestScope`). No prop releases it, an equal policy drawn again
- *   included. While `pending` names a key, or `editable` is false, every
- *   control holds too, and the container's `review` is drawn under that key.
+ *   included. While `pending` names a key every control holds too, and
+ *   the container's `review` is drawn under that key.
  *
  * When an approved removal drops the row that held focus, focus goes to the
  * next entry's Remove, else the previous one, else the list's heading.
  */
 export interface GooglePolicyControlsProps {
   policy: GooglePolicyView;
-  /** False when nothing can be proposed (an invalid policy file, or not the owner); `readOnlyReason` says why. */
+  /** Current policy state when a switch is available. Omit to hide the switch. */
+  enabled?: boolean;
+  /** False holds modes, operations and lists. A connected owner can still propose turning Gmail on. */
   editable?: boolean;
   readOnlyReason?: string;
   /** The key whose proposal awaits the owner's review. */
@@ -114,7 +116,8 @@ const block: CSSProperties = { display: "flex", flexDirection: "column", gap: 8,
 export function GooglePolicyControls(p: GooglePolicyControlsProps) {
   const editable = p.editable !== false;
   const request = useRequestHold<GooglePolicyField>();
-  const held = !editable || Boolean(p.pending) || request.held !== null;
+  const busy = Boolean(p.pending) || request.held !== null;
+  const held = !editable || busy;
   const propose = (field: GooglePolicyField, edit: GooglePolicyEdit) =>
     request.hold(field, () => p.onPropose(edit));
   const pendingNote = (field: GooglePolicyField) =>
@@ -146,6 +149,27 @@ export function GooglePolicyControls(p: GooglePolicyControlsProps) {
           <Label text={HEADING_TEXT} icon="policy" />
         </div>
         <p style={EXPLAINER}>{EXPLAINER_TEXT}</p>
+        {p.enabled !== undefined ? (
+          <div style={{ ...block, alignItems: "flex-start" }}>
+            <p style={note}>
+              {p.enabled
+                ? "Turning Google off stops all Google services in this policy without disconnecting the account."
+                : "Start with Gmail only for the connected account. This clears operation overrides and Gmail recipients. All reads and changes start denied."}
+            </p>
+            <Button
+              label={p.enabled ? "Turn Google off" : "Turn Gmail on"}
+              tone="ghost"
+              size="sm"
+              block={false}
+              reach
+              ariaDisabled={busy}
+              onClick={() => {
+                if (!busy) propose("enabled", { enabled: !p.enabled });
+              }}
+            />
+          </div>
+        ) : null}
+        {pendingNote("enabled")}
         {!editable ? (
           <div data-google-policy-readonly="">
             <Callout

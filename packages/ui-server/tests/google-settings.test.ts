@@ -9,7 +9,7 @@
  * network. Keyless and offline.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { Hono } from "hono";
@@ -28,6 +28,7 @@ import type { AppEnv } from "../src/app-env.js";
 import { createUiDb } from "../src/db/client.js";
 import { createPolicyProposals } from "../src/brain/policy-proposal.js";
 import type { OwnerPolicyJournal } from "../src/brain/owner-policy-reviews.js";
+import { runCli } from "../../core/tests/cli-harness.js";
 import { connectGoogleOAuth } from "../../core/src/lib/google/oauth.js";
 import { createGoogleTokenReader } from "@schlessera/brain-common/internal/google-token";
 import { googleWorkerMasks } from "../src/google/home.js";
@@ -175,7 +176,7 @@ function mcp(list: Step[] = []) {
 }
 
 /** The real policy writer, with a journal that admits a write only inside a begun user window. */
-function writer() {
+function writer(cred: ReturnType<typeof credential>) {
   const db = createUiDb(":memory:");
   cleanups.push(() => db.close());
   const active = new Set<string>(),
@@ -202,6 +203,7 @@ function writer() {
     recordEvent: () => undefined,
   });
   const edits = createGooglePolicyEdits({
+    credential: cred,
     root: brain,
     proposals,
     journal,
@@ -246,7 +248,7 @@ function settings(
   });
   // A check a read started by itself (#6014) settles before the tools host and the fake stop: none outlives its test.
   cleanups.push(() => until(() => !endpoints.checking(), "the endpoint check to settle"));
-  const written = writer();
+  const written = writer(cred);
   const edits = options.edits ?? written.edits;
   const windows = written.windows;
   let principal: { id: string } | null = { id: "odysseus" };
@@ -332,6 +334,131 @@ function liveCredential(onLoad: (phase: "initial" | "retry") => void = () => {})
   });
   return { home, cred, refreshes: () => refreshes };
 }
+
+describe("Google policy switches (#6015)", () => {
+  const change = (s: ReturnType<typeof settings>, enabled: boolean, baseHash: string | null) =>
+    s.post("/api/google/policy", { edit: { enabled }, baseHash });
+  const decision = (p: GooglePolicyProposalRead) =>
+    `/api/google/policy/${p.turn_id}/${p.request_id}`;
+
+  test("a real token proposes the identity and strictest Gmail defaults, written only after approval", async () => {
+    rmSync(path);
+    const live = liveCredential();
+    await seedGoogleToken(live.home, undefined, "penelope@example.com");
+    const s = settings({ credential: live.cred });
+    const answer = await change(s, true, null);
+    expect(answer.status, "GOOGLE_ENABLE_PROPOSAL").toBe(200);
+    const p = (await answer.json()) as GooglePolicyProposalRead;
+    expect(p.review.state).toBe("pending");
+    expect(p.review.frontmatterDiff, "GOOGLE_ENABLE_VERIFIED_ADDRESS").toContain(
+      "penelope@example.com",
+    );
+    expect(p.review.rationale).not.toContain("@");
+    expect([existsSync(path), s.windows], "GOOGLE_ENABLE_WAITS").toEqual([false, []]);
+    expect((await (await s.post(decision(p), { approve: true })).json()).state).toBe("updated");
+    const result = await runCli(brain, ["policy", "check", "--json"]);
+    expect(result.code, result.stderr).toBe(0);
+    const checked = JSON.parse(result.stdout);
+    expect(checked.status).toBe("valid");
+    expect(checked.effective.google, "GOOGLE_ENABLE_DENIES_ALL").toMatchObject({
+      enabled: true,
+      account: "penelope@example.com",
+      services: ["gmail"],
+      modes: { read: "deny", reversible: "deny", irreversible: "deny" },
+      gmail: { send_to: [] },
+      standalone: { reversible: "deny" },
+    });
+    expect(live.refreshes()).toBe(0);
+    expect(s.fake.requests).toHaveLength(0);
+  });
+
+  test("the account cannot come from the request or an unavailable or malformed identity", async () => {
+    rmSync(path);
+    const s = settings();
+    for (const edit of [
+      { enabled: true, account: "penelope@example.com" },
+      { enabled: "true" },
+      { enabled: true, services: ["calendar"] },
+    ]) {
+      expect(
+        (await s.post("/api/google/policy", { edit, baseHash: null })).status,
+        "GOOGLE_ENABLE_NO_FREE_TEXT",
+      ).toBe(400);
+    }
+    for (const account of [
+      RESTRICTED,
+      { account: null },
+      { account: { email: "Odysseus", subject: null } },
+    ]) {
+      s.cred.set(account);
+      const refused = await change(s, true, null);
+      expect(refused.status, "GOOGLE_ENABLE_REQUIRES_CONNECTION").toBe(409);
+      expect(await refused.json()).toMatchObject({ code: "google_unavailable" });
+    }
+    expect(existsSync(path)).toBe(false);
+  });
+
+  test("enabling a disabled policy drops prior admissions but preserves limits, privacy and other keys", async () => {
+    const prior = POLICY.replace("enabled: true", "enabled: false")
+      .replace("odysseus@Example.COM", "telemachus@example.com")
+      .replace("gmail.trash: deny", "gmail.modify: allow")
+      .replace(
+        "  gmail:",
+        "  standalone: { reversible: allow }\n  limits: { items_per_call: 2 }\n  gmail:\n    max_recipients: 3",
+      );
+    writeFileSync(path, prior);
+    const s = settings();
+    const response = await change(s, true, sha(prior));
+    expect(response.status, "GOOGLE_ENABLE_EXISTING_PROPOSAL").toBe(200);
+    const p = (await response.json()) as GooglePolicyProposalRead;
+    expect(readFileSync(path, "utf8")).toBe(prior);
+    expect((await (await s.post(decision(p), { approve: true })).json()).state).toBe("updated");
+    const written = readFileSync(path, "utf8");
+    const google = parseGovernancePolicy(Buffer.from(written)).effective.google;
+    expect(google.operations, "GOOGLE_ENABLE_NO_OLD_OVERRIDES").toEqual({});
+    expect(google, "GOOGLE_ENABLE_RESET_AUTHORITY").toMatchObject({
+      account: ODYSSEUS,
+      enabled: true,
+      services: ["gmail"],
+      modes: { read: "deny", reversible: "deny", irreversible: "deny" },
+      gmail: { send_to: [], max_recipients: 3, hidden_labels: ["Label_7"] },
+      standalone: { reversible: "deny" },
+      limits: { items_per_call: 2 },
+    });
+    expect(written).toContain("# Providers stay with the household.");
+  });
+
+  test("an enable request cannot reset an active policy", async () => {
+    const s = settings();
+    expect((await change(s, true, sha(POLICY))).status, "GOOGLE_ENABLE_NO_RESET_WHILE_ON").toBe(
+      409,
+    );
+    expect(readFileSync(path, "utf8")).toBe(POLICY);
+  });
+
+  test("turning Google off reviews just enabled, even without a token, and honors decline", async () => {
+    const s = settings({
+      credential: credential({ state: "unavailable", reason: "token_missing", account: null }),
+    });
+    for (const approve of [false, true]) {
+      const answer = await change(s, false, sha(POLICY));
+      expect(answer.status, "GOOGLE_DISABLE_PROPOSAL").toBe(200);
+      const p = (await answer.json()) as GooglePolicyProposalRead;
+      expect(p.review.sections).toEqual(["google.enabled"]);
+      expect(p.review.frontmatterDiff, "GOOGLE_DISABLE_DIFF").toContain("enabled: false");
+      expect(readFileSync(path, "utf8"), "GOOGLE_DISABLE_WAITS").toBe(POLICY);
+      const result = await s.post(decision(p), { approve });
+      expect(result.status).toBe(200);
+      if (!approve) expect(readFileSync(path, "utf8"), "GOOGLE_DISABLE_DECLINED").toBe(POLICY);
+    }
+    const before = parseGovernancePolicy(Buffer.from(POLICY)).effective.google;
+    expect(parseGovernancePolicy(readFileSync(path)).effective.google).toEqual({
+      ...before,
+      enabled: false,
+    });
+    expect(s.cred.asked.status).toEqual([]);
+  });
+});
 
 describe("Google Settings with the real token session (#6031)", () => {
   for (const lost of ["initial", "retry"] as const) {

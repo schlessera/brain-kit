@@ -1078,6 +1078,61 @@ describe("the section's read", () => {
 });
 
 describe("policy controls", () => {
+  for (const enabled of [false, true]) {
+    test(`Google ${enabled ? "disable" : "enable"} sends only the switch, then waits for review (#6015)`, async () => {
+      const shown = status();
+      shown.policy.enabled = enabled;
+      if (!enabled) {
+        shown.policy.hash = null;
+        shown.policy.account = null;
+        shown.policy.services = [];
+      }
+      answer("GET /api/google/status", () => ({ body: shown }));
+      answer("POST /api/google/policy", () => ({ body: PROPOSAL }));
+      answer("POST /api/google/policy/settings-google-1/google-1", () => ({
+        body: review("updated"),
+      }));
+      const s = mount();
+      await flush();
+      const before = sent.length;
+      await s.click(s.named(enabled ? "Turn Google off" : "Turn Gmail on"));
+      expect(after(before), "GOOGLE_SWITCH_NO_ACCOUNT").toEqual([
+        [
+          "POST",
+          "/api/google/policy",
+          { edit: { enabled: !enabled }, baseHash: shown.policy.hash },
+        ],
+      ]);
+      expect(s.$("[data-google-policy-pending=enabled] [data-google-review]")).toBeTruthy();
+      const proposed = sent.length;
+      await s.click(s.named("Approve and write"));
+      expect(after(proposed), "GOOGLE_SWITCH_REVIEW_ONLY").toEqual([
+        ["POST", "/api/google/policy/settings-google-1/google-1", { approve: true }],
+        ["GET", "/api/google/status"],
+      ]);
+    });
+  }
+
+  test("Google enable is absent without an available connection or valid policy (#6015)", async () => {
+    for (const shown of [
+      status({ state: "unavailable", reason: "token_missing", email: null }),
+      status({ email: null }),
+      status(),
+    ]) {
+      shown.policy.enabled = false;
+      if (shown.account.email) shown.policy.valid = false;
+      answer("GET /api/google/status", () => ({ body: shown }));
+      const s = mount();
+      await flush();
+      const buttons = [...s.view.container.querySelectorAll("button, [role=button]")].map(
+        (el) => el.textContent,
+      );
+      expect(buttons, "GOOGLE_ENABLE_NOT_OFFERED").not.toContain("Turn Gmail on");
+      expect(buttons).not.toContain("Turn Google off");
+      cleanup();
+    }
+  });
+
   test("a mode proposes the complete modes object for review, and nothing else; Approve and write is the only write", async () => {
     answer("POST /api/google/policy", () => ({ body: PROPOSAL }));
     answer("POST /api/google/policy/settings-google-1/google-1", () => ({

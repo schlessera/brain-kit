@@ -2841,6 +2841,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     const googleSettingsOwner = (id: string) =>
       googlePrincipalKind(resolvePrincipal(db, id), authMode, Date.now()) === "owner";
     const googlePolicyEdits = createGooglePolicyEdits({
+      credential: google,
       root: config.brainPath,
       proposals: policyProposals,
       journal,

@@ -3212,8 +3212,18 @@ is 401, any other principal is 403, and a failure is a scoped 503
   and `null` for any other state. Live tools the allow-list does not name are
   never reported. The names are the allow-list's own, never Google's
   text. The status read keeps the last check's lists.
-- **Policy edits** never write policy. `edit` is the complete new value of
-  one key (`GOOGLE_POLICY_EDIT_SCHEMA`, `@schlessera/brain-ui-sdk/tool-contracts`):
+- **Policy edits** propose a change for review. The strict `edit` union
+  (`GOOGLE_POLICY_EDIT_SCHEMA`, `@schlessera/brain-ui-sdk/tool-contracts`)
+  accepts `{ enabled: boolean }` (additive, #6015). It accepts no address or
+  other field alongside the switch. Enabling takes the validated address
+  from a fresh local credential read and proposes `services: [gmail]`.
+  It sets all three class modes and `standalone.reversible` to `deny`,
+  removes operation overrides and empties `gmail.send_to`, including on
+  re-enable. Hidden labels, limits and other settings stay in place.
+  Disabling changes only `enabled` and needs no token. Asking for the
+  current state returns 409 `unchanged`. Enabling without an available
+  connection and valid address returns 409 `google_unavailable`.
+  Each other edit supplies one complete value, either
   `{ modes }` (all three class modes), `{ operations }` (the whole override
   map with an empty map removing the key), `{ send_to }`, `{ hidden_labels }`
   or `{ invite }`, each passing the policy schema's rule for its key.

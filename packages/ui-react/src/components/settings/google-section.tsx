@@ -203,7 +203,7 @@ function checkWords(
  *   draws the kit's not-set-up card, which links the hosting guide; the kit
  *   then draws none of the rest. While a valid policy turns Google off, the
  *   kit says so on the account card, and the policy controls stay in place,
- *   held, with that reason: Settings never writes the first `google` block.
+ *   held, with that reason. A connected owner can propose enabling Gmail.
  * - **A check this screen did not start.** While the status says an endpoint
  *   check runs that this screen did not ask for, the section reads the
  *   status again on a bounded backoff (`checkingPollDelay`), only while it
@@ -698,6 +698,10 @@ export function GoogleSection({
   // Off in the policy (#6014): a valid policy with no `google` block, or one whose `enabled` is not true. A policy
   // file that doesn't validate is its own state: the policy in force may still turn Google on.
   const off = read ? read.policy.valid && !read.policy.enabled : false;
+  // A mismatch with a disabled policy still identifies a connection. Enabling replaces
+  // the old address with the one the host verifies at proposal time.
+  const connected =
+    account?.email && (account.state === "available" || account.reason === "account_mismatch");
   // The kit's restricted state, which draws no children (`GoogleSettingsSection`).
   const restricted = Boolean(account?.revocation);
   const voice = read?.voice.account
@@ -780,7 +784,7 @@ export function GoogleSection({
             >
               <LazyGooglePolicyControls
                 policy={policyView(read.policy)}
-                // Held, in place, while Google is off: Settings never writes the first `google` block (#6014).
+                {...(read.policy.valid && (!off || connected) ? { enabled: !off } : {})}
                 editable={read.policy.valid && !off}
                 {...(!read.policy.valid
                   ? { readOnlyReason: POLICY_INVALID_REASON }

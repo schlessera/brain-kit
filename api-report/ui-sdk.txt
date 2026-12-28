@@ -14000,6 +14000,8 @@ signatures (every public export and the types it is made of)
     }>;
   GOOGLE_POLICY_EDIT_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
     const GOOGLE_POLICY_EDIT_SCHEMA: z.ZodUnion<readonly [z.ZodObject<{
+        enabled: z.ZodBoolean;
+    }, z.core.$strict>, z.ZodObject<{
         modes: z.ZodObject<{
             irreversible: z.ZodEnum<{
                 ask: "ask";
