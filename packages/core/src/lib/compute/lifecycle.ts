@@ -796,27 +796,36 @@ export class JobDriver {
     } else {
       job.cost.actual = { usd: null, coverage: "unknown", source: "none" };
     }
-    if (this.deps.budget) {
-      try {
-        // The ledger takes one amount: a partial lower bound settled as the
-        // actual cost would release the rest of the reservation, so anything
-        // short of complete settles as unknown.
-        await this.deps.budget.settle(
-          job.id,
-          job.cost.actual.coverage === "complete" ? job.cost.actual.usd : null,
-        );
-        this.note({ step: "settle", phase: "outcome", outcome: "settled" });
-      } catch (error) {
-        this.note({
-          step: "settle",
-          phase: "outcome",
-          outcome: "failed",
-          detail: (error as Error).message,
-        });
-        return false;
-      }
-    }
-    job.reservation.settled = true;
+    await settleReservation(job, this.deps.budget, this.deps.clock);
     return false;
   }
+}
+
+/** Settle under the job lock. The caller persists the outcome, including failed attempts. */
+export async function settleReservation(
+  job: ComputeJobRecord,
+  budget: ComputeBudget | undefined,
+  clock: ComputeClock,
+): Promise<void> {
+  if (budget) {
+    try {
+      // The ledger takes one amount: a partial lower bound settled as the
+      // actual cost would release the rest of the reservation, so anything
+      // short of complete settles as unknown.
+      await budget.settle(
+        job.id,
+        job.cost.actual.coverage === "complete" ? job.cost.actual.usd : null,
+      );
+      receipt(job, clock.now(), { step: "settle", phase: "outcome", outcome: "settled" });
+    } catch (error) {
+      receipt(job, clock.now(), {
+        step: "settle",
+        phase: "outcome",
+        outcome: "failed",
+        detail: (error as Error).message,
+      });
+      return;
+    }
+  }
+  job.reservation.settled = true;
 }

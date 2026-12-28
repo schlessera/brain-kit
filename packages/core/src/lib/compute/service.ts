@@ -28,7 +28,13 @@ import {
   sameCaller,
   wantsRetain,
 } from "./admission.js";
-import { JobDriver, callProvider, type DriveMode, type LifecycleDeps } from "./lifecycle.js";
+import {
+  JobDriver,
+  callProvider,
+  settleReservation,
+  type DriveMode,
+  type LifecycleDeps,
+} from "./lifecycle.js";
 import { acquireLock, tryLock, type HeldLock } from "./lock.js";
 import { computeBrainKey, existingComputeStateDir, resolveComputeStateDir } from "./state-dir.js";
 import { ComputeJobStore, newComputeJobId, receipt } from "./store.js";
@@ -494,6 +500,25 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
     if (!held) return { job, blocked: null };
     try {
       const fresh = jobStore.read(job.id) ?? job;
+      // After owner abandonment, only the host ledger remains if there is
+      // no sandbox or cleanup already completed. Do this under the same lock
+      // on later visits too. Any pending release still needs the pinned target.
+      if (
+        options.budget &&
+        fresh.caller.kind === "hosted" &&
+        fresh.state === "abandoned" &&
+        fresh.terminal?.state === "abandoned" &&
+        fresh.cleanup.state !== "pending" &&
+        fresh.cleanup.state !== "release_failed"
+      ) {
+        if (!fresh.reservation.settled) {
+          fresh.cost.actual = { usd: null, coverage: "unknown", source: "none" };
+          await settleReservation(fresh, options.budget, clock);
+          fresh.updatedAt = clock.now();
+          jobStore.write(fresh);
+        }
+        return { job: fresh, blocked: null };
+      }
       const found = await target(fresh);
       if ("blocked" in found) return { job: fresh, blocked: found.blocked };
       return {

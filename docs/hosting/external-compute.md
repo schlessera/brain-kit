@@ -113,4 +113,8 @@ If reconciliation cannot resolve a hosted job, the signed-in owner can
 with `POST /api/compute/jobs/:id/abandon` and a JSON `reason`. Keep secrets
 out of the reason. Governance records it with the owner login. The host
 continues cleanup, records the actual cost as unknown and keeps counting
-any reserved amount. Check the Activity run for the cleanup result.
+any reserved amount. When an allocation left no known sandbox, the host
+can settle locally without a provider credential. Cleanup remains unknown.
+A known sandbox still needs its provider for release. If a budget or terminal
+Activity write fails, the host retries it, including after restart. Check
+the Activity run for the cleanup result.

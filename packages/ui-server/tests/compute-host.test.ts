@@ -1368,3 +1368,123 @@ test("abandonment recovers an Activity root whose initial write failed", async (
   });
   expect(f.store.runRollup!(`compute:${id}`)?.outcome).toBe("error");
 });
+
+describe("hosted abandonment without credentials", () => {
+  const reservation = (f: Fixture, id: string) =>
+    f.db
+      .query(
+        "SELECT status, reserved_usd, actual_usd FROM compute_budget_reservations WHERE job_id = ?",
+      )
+      .get(id);
+  async function lostAllocation() {
+    const credentials: Record<string, string> = { BOAT_CI_KEY: SENTINEL };
+    const f = fixture({
+      config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
+      credentials,
+      host: { driver: { initialDelayMs: 60_000 } },
+    });
+    await f.begin("t-1");
+    f.fake.failNext("create", { status: 409, code: "idempotency_key_reused" });
+    const { id, state } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+    expect(state).toBe("uncertain");
+    expect(f.fake.liveSandboxes()).toBe(0);
+    delete credentials.BOAT_CI_KEY;
+    return { f, id, requests: f.fake.requests.length };
+  }
+
+  test("a lost allocation settles locally at unknown cost without a sandbox or key", async () => {
+    const { f, id, requests } = await lostAllocation();
+    expect(await f.host.abandon(id, async () => false)).toBe("conflict");
+    expect(reservation(f, id)).toMatchObject({ status: "active" });
+    expect(await f.host.abandon(id, async () => true), "LOCAL_ABANDON_SETTLED").toEqual({
+      jobId: id,
+      state: "abandoned",
+      cleanup: "unknown",
+      settled: true,
+    });
+    expect(reservation(f, id)).toEqual({ status: "settled", reserved_usd: 0.6, actual_usd: null });
+    expect(f.budgets.receipt("t-1").scopes[0]!.costUsd).toBeCloseTo(0.6);
+    expect(f.store.getSpan(`compute:${id}`)).toMatchObject({
+      outcome: "error",
+      attrs: {
+        "brain.compute.stuck": false,
+        "brain.compute.cleanup": "unknown",
+        "brain.compute.cost_coverage": "unknown",
+      },
+    });
+    expect(f.store.runRollup!(`compute:${id}`)?.costUsd).toBeNull();
+    expect(await f.host.abandon(id, async () => true)).toBe("conflict");
+    await f.host.drive();
+    expect(f.fake.requests.length).toBe(requests);
+  });
+
+  test("restart retries a failed local settlement without looking up a credential or calling Boat", async () => {
+    const { f, id, requests } = await lostAllocation();
+    f.db.exec(
+      "CREATE TRIGGER refuse_settlement BEFORE UPDATE ON compute_budget_reservations BEGIN SELECT RAISE(ABORT, 'ledger unavailable'); END",
+    );
+    expect(await f.host.abandon(id, async () => true)).toMatchObject({
+      state: "abandoned",
+      settled: false,
+    });
+    expect(reservation(f, id)).toMatchObject({ status: "active" });
+    expect(f.store.getSpan(`compute:${id}`)?.outcome).toBeNull();
+    await f.host.close();
+    f.db.exec("DROP TRIGGER refuse_settlement");
+    const shared = {
+      db: f.db,
+      dirs: { base: f.base, brain: f.brain, state: f.state },
+      vendor: { fake: f.fake, clock: f.vendorClock },
+    };
+    // A recovering host without the ledger cannot declare the job settled.
+    const unavailable = computeFixture({ ...shared, budgets: false, credentials: {} });
+    fixtures.unshift(unavailable);
+    await unavailable.host.recover();
+    expect(unavailable.host.status().openJobs, "MISSING_LEDGER_REMAINS_OPEN").toBe(1);
+    expect(reservation(f, id)).toMatchObject({ status: "active" });
+    await unavailable.host.close();
+
+    let reads = 0;
+    const second = computeFixture({
+      ...shared,
+      host: {
+        credential() {
+          reads++;
+          throw new Error("credential store unavailable");
+        },
+      },
+    });
+    fixtures.unshift(second);
+    await second.host.recover();
+    expect(reservation(f, id), "RESTART_SETTLES_WITHOUT_PROVIDER").toEqual({
+      status: "settled",
+      reserved_usd: 0.6,
+      actual_usd: null,
+    });
+    expect(second.store.runRollup!(`compute:${id}`)?.outcome).toBe("error");
+    expect(await second.budgets.compute.settle(id, null)).toBe(false);
+    expect([reads, f.fake.requests.length]).toEqual([0, requests]);
+  });
+
+  test("a known sandbox still waits for its credential and confirmed release", async () => {
+    const credentials: Record<string, string> = { BOAT_CI_KEY: SENTINEL };
+    const f = fixture({ credentials, host: { driver: { initialDelayMs: 60_000 } } });
+    await f.begin("t-1");
+    f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+    const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+    delete credentials.BOAT_CI_KEY;
+    expect(await f.host.abandon(id, async () => true)).toMatchObject({
+      state: "releasing",
+      settled: false,
+    });
+    await f.host.drive();
+    expect(f.fake.liveSandboxes()).toBe(1);
+    expect(reservation(f, id)).toMatchObject({ status: "active" });
+    expect(f.store.getSpan(`compute:${id}`)?.outcome).toBeNull();
+    credentials.BOAT_CI_KEY = SENTINEL;
+    await f.host.drive();
+    expect(f.fake.liveSandboxes()).toBe(0);
+    expect(reservation(f, id)).toMatchObject({ status: "settled", actual_usd: null });
+    expect(f.store.getSpan(`compute:${id}`)?.attrs["brain.compute.cleanup"]).toBe("released");
+  });
+});

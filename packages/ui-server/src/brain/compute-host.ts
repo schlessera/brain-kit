@@ -410,8 +410,13 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
   function credentialEnvFor(instance: InstanceConfig | undefined): NodeJS.ProcessEnv {
     const name = instance ? keyEnvOf(instance) : null;
     if (!instance || !name || !boundNames(instance.provider!).has(name)) return {};
-    const value = credential(name);
-    return value ? { [name]: value } : {};
+    // Resolve only when core needs the provider. Local settlement after
+    // abandonment must work even when the credential store is unavailable.
+    return {
+      get [name]() {
+        return credential(name);
+      },
+    };
   }
 
   /** Every bound credential value, for redaction of anything a provider echoed. */
@@ -603,7 +608,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       return reserved.verdict;
     },
     async settle(jobId, actualUsd) {
-      await options.budgets?.compute.settle(jobId, actualUsd);
+      if (!options.budgets) throw new Error("this host has no budget ledger");
+      await options.budgets.compute.settle(jobId, actualUsd);
     },
   });
   const ledger = ledgerFor();
