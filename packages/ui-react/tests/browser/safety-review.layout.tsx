@@ -261,6 +261,15 @@ const labelOf = (r: HTMLElement) => r.querySelector("[data-policy-row-label]")?.
 const rowNamed = (label: string) => rows().find((r) => labelOf(r) === label) ?? null;
 const rowButton = (label: string) =>
   rowNamed(label)?.querySelector<HTMLButtonElement>("button.bk-policy-row-main") ?? null;
+/**
+ * The row that has the focus, by its label. Read it, not `rowButton`, for a row
+ * to come: while the panel reads the inputs again its rows have no button.
+ */
+const focusedRow = () => {
+  const button = document.activeElement?.closest("button.bk-policy-row-main");
+  const row = button?.closest<HTMLElement>("[data-policy-row]");
+  return row ? labelOf(row) : null;
+};
 const reviewRows = () => rows().filter((r) => r.dataset.policyRow === "review");
 const detail = () => panel()?.querySelector<HTMLElement>("[data-policy-detail]") ?? null;
 const detailLabel = () =>
@@ -444,18 +453,21 @@ for (const width of [320, 1280])
       expect(state.commits, "ONE_EXPLICIT_VERDICT").toBe(1);
       expect(state.decisions).toHaveLength(1);
       await expect.poll(() => reviewRows().length, { timeout: 5000 }).toBe(2);
+      await expect.poll(focusedRow, { message: "FOCUS_MOVES_TO_NEXT_ROW" }).toBe(order[1]!);
+      // The panel may still be about to read the inputs again after the verdict.
       await expect
-        .poll(() => document.activeElement, { message: "FOCUS_MOVES_TO_NEXT_ROW" })
-        .toBe(rowButton(order[1]!));
-      expect(
-        rowNamed(order[0]!)!.querySelector("[data-policy-row-meta]")!.textContent,
-        "THE_ACCEPTED_ROW_SAYS_SO",
-      ).toContain("accepted by you");
-      expect(
-        panel()!.querySelector('[data-filter="cleared"]')!.getAttribute("aria-label"),
-        "ACCEPTED_COUNT",
-      ).toBe("1 cleared");
-      expect(disc.getAttribute("aria-label")).toBe("Chat policy: 2 inputs to review");
+        .poll(() => rowNamed(order[0]!)?.querySelector("[data-policy-row-meta]")?.textContent, {
+          message: "THE_ACCEPTED_ROW_SAYS_SO",
+        })
+        .toContain("accepted by you");
+      await expect
+        .poll(() => panel()!.querySelector('[data-filter="cleared"]')?.getAttribute("aria-label"), {
+          message: "ACCEPTED_COUNT",
+        })
+        .toBe("1 cleared");
+      await expect
+        .poll(() => disc.getAttribute("aria-label"))
+        .toBe("Chat policy: 2 inputs to review");
       await page.screenshot({
         element: panel()!,
         path: `../../.vitest-attachments/safety-review/${theme}-${width}.png`,
@@ -501,8 +513,8 @@ test("a step mark opens the panel at its inputs; a resolved step opens at its ac
       .filter((l) => labels.includes(l)),
   );
   await expect
-    .poll(() => document.activeElement, { message: "MARK_FOCUSES_ITS_FIRST_ROW" })
-    .toBe(rowButton(highlighted()[0]!));
+    .poll(() => highlighted().indexOf(focusedRow()!), { message: "MARK_FOCUSES_ITS_FIRST_ROW" })
+    .toBe(0);
   expect(document.querySelector("[data-safety-details]"), "NO_PER_STEP_DIALOG").toBeNull();
   for (const [index, label] of labels.entries()) {
     await accept(label);
