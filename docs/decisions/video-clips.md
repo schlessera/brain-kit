@@ -4,9 +4,8 @@
 Part of the photo capture epic
 ([#6579](https://github.com/schlessera/brain-kit/issues/6579)). Six clips and 30
 questions with known answers were run through five ways to show a clip to an
-agent. This record holds what that settled for whoever builds clip capture. It
-does not decide that clip capture is built: [the choices that stay
-open](#what-stays-open) are the maintainer's.
+agent. This record holds what that settled, and [the maintainer's rulings of the
+same day](#rulings) on what is built from it.
 
 ## What the measurement settled
 
@@ -151,30 +150,44 @@ Support data is from MDN and from the WebKit and Chromium sources, read
   readable at 1 Mbps already, which shows only that these clips cannot find the
   limit.
 
-## What stays open
+## Rulings
 
-Choices for the maintainer, each with the recommendation from this measurement:
+The bold sentences are the maintainer's, 2026-12-28. The text after each says
+what follows from it.
 
-1. **Whether to build it.** Recommended: yes, as its own epic after photo
-   capture, as V2 with an overview.
-2. **What cuts the frames.** Reading a clip on the host is an "external
-   conversion", which [chat-attachments.md](chat-attachments.md#reading-contents)
-   excludes, so it needs a ruling as [the Word reader](docx-reader.md) did.
-   Recommended: the optional Chrome that `packages/ui-render-puppeteer` already
-   runs without network. The runs here used headless Chromium. A host without it
-   keeps the overview. The alternatives are ffmpeg as WebAssembly, which decoded
-   four times faster than real time but is published under the GPL, and a native
-   ffmpeg, which every self-hoster would have to install and which was not
-   measured.
-3. **Sound.** Recommended: none in the first version. A transcript needs a
-   speech interface that returns times, and `SavedAudioTranscription`
-   (`packages/ui-sdk/src/server/speech.ts`) returns text only.
-4. **Length.** Recommended: at most 60 seconds at 2.5 Mbps, confirmed on two real
-   phones before release.
+- **R1. Clip capture is built, as V2 with an overview,** in its own epic after
+  photo capture.
+- **R2. The host cuts the frames with an installed ffmpeg.** This amends "no
+  external conversion" in [chat-attachments.md](chat-attachments.md#reading-contents)
+  for this one use, as [docx-reader.md](docx-reader.md) did for Word files.
+  brain-kit calls the program and never ships it. There is no second decoder and
+  no interface for one. A host without ffmpeg does not offer clip recording and
+  says why. A clip attached there as a file stays a plain attachment.
+- **R3. Sound is part of the first version, as a transcript with times.** The
+  host takes the sound out of the clip, so the speech provider gets no picture.
+  `SavedAudioTranscription` (`packages/ui-sdk/src/server/speech.ts`) returns text
+  only and has to return times first. Where no provider can do that, the clip
+  counts as silent, and the owner and the agent are both told.
+- **R4. A clip is at most 60 seconds, at 2.5 Mbps.** With sound that is about
+  20 MB, under the existing 25,000,000-byte limit. Two real phones confirm the
+  bit rate before release.
+
+ffmpeg was measured after the ruling: Debian 13's 7.1.6, two cores, no network,
+the same six clips. All 36 frames fetched by their time were the right ones. One
+frame took 0.07 to 0.10 s, two seconds of frames 0.3 to 0.4 s, and an overview of
+a 40-second clip 1.4 s. The sound of a 34-second clip became 0.1 MB in 0.3 s. A
+random file and a playlist renamed to `.mp4` were refused. A cut-off file was
+decoded up to the cut and still reported success, so the exit code alone does
+not show that a clip is whole. The package adds up to 480 MB to an image, less
+where Chromium is already installed. Clips from a real recorder were not tested.
 
 ## Why not the others
 
-- **V1, a storyboard from the phone.** It needs no decoder on the host. It
+- **Chrome or a WebAssembly ffmpeg as the frame cutter.** The optional Chrome of
+  `packages/ui-render-puppeteer` served all runs above, but starts a browser per
+  request and depends on its build for H.264. The WebAssembly build is 32 MB and
+  published under the GPL, so the project would have to maintain its own.
+- **V1, a storyboard from the phone.** It needs no decoder on the host, but it
   uploads more, and what the picker drops is gone.
 - **V2 without an overview.** Correct on every question about the picture, but
   it took 31% more image tokens in total, and the agent starts blind.
