@@ -3357,6 +3357,14 @@ unaffected.
 
 A host that answers `POST /api/chat-deletions` ([HTTP API](../http-api.md#explicit-chat-deletion-additive-3230))
 sends `server_hello.capabilities.chatDeletion: true` (`CHAT_DELETION_CAPABILITY`).
+On reconnect, `server_hello.runningSessionIds?: string[]` can identify
+currently running native turns of this exact login (#3231). The host checks
+ownership and retirement before including a session. A same-login client
+can keep that active editor focused without interrupting text composition.
+The list cannot clear any outstanding restriction. Missing, malformed or
+omitted evidence proves nothing. Other retained work waits for a fresh
+owned listing or history before it can resume.
+
 When an owner's chat is retired, the host ends that chat's live conversation
 epochs (`conversation_closed`, reason `stopped`; nothing earlier sent to a
 provider is rewritten, and a later conversation needs a new identity and an
@@ -4178,7 +4186,9 @@ or handoff. Existing native ID/epoch/admission guards remain unchanged.
 UI-only `dialogue:` key; that key is never submitted as a backend session ID.
 Opening retained history alone runs no task. Changed engine/destination still
 requires the ordinary disclosure and Start. Operational restore advances history
-generations; old cursors fail and generation changes invalidate capture consent.
+generations. Old cursors fail and generation changes invalidate capture consent.
+The opted-in list can report the current `generation` for both kinds of chat
+([HTTP contract](http.md#current-generation-in-the-opted-in-session-list-additive-3231)).
 
 Migration `071_session_dialogue.sql` adds operational owners, source mappings,
 records and aliases, independent of `brain.db` and native provider history.

@@ -399,6 +399,7 @@ export function createConversationClient(
   let generation = 0;
   let disposed = false;
   let requested = false;
+  let waitingStart: string | undefined;
   let closedNotice = "";
   let openingId: string | undefined;
   // Capture callbacks and opening ownership have different lifetimes: hiding
@@ -1074,6 +1075,7 @@ export function createConversationClient(
     ready = false;
     setConsent(false);
     requested = false;
+    waitingStart = undefined;
     state.setState({
       connection: lost ? "Speech lost" : "Reconnecting",
       notice:
@@ -1223,6 +1225,11 @@ export function createConversationClient(
       root.stores.connection.getState().wsStatus !== "connected"
     )
       return;
+    const sessionId = state.getState().sessionId;
+    const scope = sessionId ? { sessionId, historyOwnerId: historyOwnerFor(sessionId) } : {};
+    const deletions = root.stores.deletions;
+    waitingStart = deletions.validatingFrame(scope);
+    if (waitingStart || deletions.fencedFrame(scope)) return;
     const advertised = state.getState().conversationProfile;
     if (!advertised || agreedEntry !== entryLifetime || agreedDisclosure === undefined) return;
     if (requireCurrentDisclosure()) return;
@@ -1253,7 +1260,7 @@ export function createConversationClient(
     openingId = crypto.randomUUID();
     openingEntry = entryLifetime;
     const persona = startPersona();
-    send({
+    const sent = send({
       type: "conversation_start",
       disclosed: advertised,
       ...(s.conversationProfiles.length ? { providerId: advertised.providerId } : {}),
@@ -1270,6 +1277,10 @@ export function createConversationClient(
           ? { sessionId: s.sessionId }
           : {}),
     });
+    if (!sent) {
+      requested = false;
+      openingId = undefined;
+    }
   }
   async function capture() {
     const profile = scope();
@@ -1589,6 +1600,7 @@ export function createConversationClient(
     setConsent(false, "idle");
     ready = false;
     requested = false;
+    waitingStart = undefined;
     openingId = undefined;
     // Retire the source before cutting playback: no old identity is sent on a new principal socket.
     state.setState({ active: false, profile: null });
@@ -2541,6 +2553,12 @@ export function createConversationClient(
   const unwatchProvider = root.stores.provider.subscribe(() => {
     requireCurrentDisclosure();
   });
+  const unwatchValidation = root.stores.deletions.subscribe((next, previous) => {
+    if (!waitingStart || next.validating.has(waitingStart)) return;
+    const key = waitingStart;
+    waitingStart = undefined;
+    if (previous.principal === next.principal && !root.stores.deletions.blocked(key)) startEpoch();
+  });
   const unwatchConnection = root.stores.connection.subscribe((next, previous) => {
     if (next.wsStatus !== previous.wsStatus && next.wsStatus !== "connected") {
       // Old cursors can't include offline arrivals. A reconnect refresh
@@ -2865,6 +2883,7 @@ export function createConversationClient(
       unwatchChat();
       unwatchDrafts();
       unwatchProvider();
+      unwatchValidation();
       unwatchConnection();
       unwatchAuth();
       playback.dispose();

@@ -26,6 +26,8 @@ export async function endGoogleReadGrant(
   sessionId: string,
   grantId: string,
 ): Promise<void> {
+  if (root.stores.deletions.blocked(sessionId)) return;
+  const principal = root.stores.deletions.getState().principal;
   const chat = root.stores.chat;
   const view = chat.getState().googleReadGrants[sessionId];
   if (view?.ending.includes(grantId) || view?.ended.some((row) => row.id === grantId)) return;
@@ -38,7 +40,12 @@ export async function endGoogleReadGrant(
   } catch (reason) {
     refused = { reason };
   }
-  if (root.authLock.epoch() !== signIn) return;
+  if (
+    root.authLock.epoch() !== signIn ||
+    principal !== root.stores.deletions.getState().principal ||
+    root.stores.deletions.blocked(sessionId)
+  )
+    return;
   if (refused) {
     const { reason } = refused;
     const failure = readFailure(reason);
@@ -204,12 +211,18 @@ function getGrantListSchema() {
 }
 
 function refreshGoogleReadGrants(root: BrainUiRoot, sessionId: string): void {
+  if (root.stores.deletions.blocked(sessionId)) return;
+  const principal = root.stores.deletions.getState().principal;
   const reads = booksOf(root).latestReads;
   const revision = (reads.get(sessionId) ?? 0) + 1;
   reads.set(sessionId, revision);
   const signIn = root.authLock.epoch();
   const signedOut = watchSignIn(root.authLock);
-  const latest = () => reads.get(sessionId) === revision && root.authLock.epoch() === signIn;
+  const latest = () =>
+    reads.get(sessionId) === revision &&
+    root.authLock.epoch() === signIn &&
+    principal === root.stores.deletions.getState().principal &&
+    !root.stores.deletions.blocked(sessionId);
   const failed = (failure: ReadFailure) => {
     root.stores.chat.getState().markGoogleReadGrantsUnverified(sessionId);
     if (!signedOut()) reportReadFailure(root, sessionId, failure);

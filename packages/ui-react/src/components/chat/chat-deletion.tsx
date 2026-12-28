@@ -166,7 +166,9 @@ export function useSessionDeletion(
       const session = sessions.getState().sessions.find((row) => row.id === id);
       if (!session || deletions.blocked(id)) return refuse("unavailable");
       const generation =
-        root.connection.conversation.state.getState().dialogue[id]?.generation ?? 1;
+        session.generation ??
+        root.connection.conversation.state.getState().dialogue[id]?.generation ??
+        1;
       const snapshot: Review = {
         principal,
         session,

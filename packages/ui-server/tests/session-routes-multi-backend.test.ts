@@ -186,6 +186,24 @@ test("retained host-only metadata pages without fabricating native sessions and 
   );
   for (let i = 0; i < 403; i++) insert.run(`ithaca-${String(i).padStart(4, "0")}`, "odysseus", i);
   insert.run("other-owner", "penelope", 0);
+  insert.run("ithaca-bound", "odysseus", 0);
+  db.run("UPDATE dialogue_owners SET generation=4 WHERE principal_id='odysseus'");
+  db.run("UPDATE dialogue_owners SET session_id='odysseus-ship' WHERE id='ithaca-bound'");
+  setBackendsForTests([
+    makeFakeBackend({
+      id: "fixture",
+      sessions: [
+        {
+          id: "odysseus-ship",
+          title: "Ship",
+          createdAt: 1,
+          lastActiveAt: 2,
+          totalCostUsd: 0,
+          numTurns: 1,
+        },
+      ],
+    }),
+  ]);
   const app = new Hono<AppEnv>();
   app.use("*", async (c, next) => {
     c.set("principal", {
@@ -207,7 +225,9 @@ test("retained host-only metadata pages without fabricating native sessions and 
   for (const query of ["/sessions", "/sessions?includeRetainedConversations=false"]) {
     const response = await app.request(query);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ sessions: [] });
+    const body = await response.json();
+    expect(body.sessions[0].generation).toBeUndefined();
+    expect(body.retainedConversations).toBeUndefined();
   }
   const ids: string[] = [];
   let cursor: string | undefined;
@@ -217,8 +237,10 @@ test("retained host-only metadata pages without fabricating native sessions and 
     );
     expect(response.status).toBe(200);
     const page = await response.json();
-    expect(page.sessions).toEqual([]);
+    expect(page.sessions.map((session: { id: string }) => session.id)).toEqual(["odysseus-ship"]);
+    expect(page.sessions[0].generation, "restored native generation").toBe(4);
     expect(page.retainedConversations.length).toBeLessThanOrEqual(200);
+    expect(page.retainedConversations[0].generation, "restored owner generation").toBe(4);
     ids.push(...page.retainedConversations.map((r: { id: string }) => r.id));
     cursor = page.retainedAfter;
   } while (cursor);

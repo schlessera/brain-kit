@@ -101,6 +101,25 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
       host.log.emit({ severityText: "INFO", body: "client connected" });
       const { coordinator, catalog } = host;
 
+      // Only a turn of this very login can keep its existing editor
+      // active across a reconnect. Never disclose another login's ids or
+      // treat a missing ownership or lifecycle check as positive evidence.
+      const runningSessionIds: string[] = [];
+      if (host.chatDeletion && catalog.chatRetired && catalog.sessionOwnedBy) {
+        for (const turn of coordinator.running) {
+          const sessionId = turn.sessionId;
+          if (!sessionId || turn.principalId !== principal.id || turn.lastResult !== null) continue;
+          try {
+            if (
+              !catalog.chatRetired({ sessionId }) &&
+              catalog.sessionOwnedBy(sessionId, principal.id) === true
+            )
+              runningSessionIds.push(sessionId);
+          } catch {
+            // Omit this hint. The client will check the chat independently.
+          }
+        }
+      }
       const livePersona = host.conversations?.livePersona(principal);
       // Per-host review (#5979) only where this principal may review at all.
       const hostReview = host.safetyHistory
@@ -112,6 +131,7 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
         type: "server_hello",
         protocolRev: PROTOCOL_REV,
         principalKey: answerQueueKey(principal.id),
+        ...(runningSessionIds.length ? { runningSessionIds } : {}),
         ...(host.safetyHistory
           ? {
               safetyCapabilities:

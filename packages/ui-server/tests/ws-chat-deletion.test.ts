@@ -167,6 +167,22 @@ test("deletion refuses a running turn, then a resume held across retirement publ
     status: "refused",
     reason: "busy",
   });
+  const reconnect = async (principalId: string) => {
+    const frames: ServerMessage[] = [];
+    await createWsHandlers(w.host, resolvePrincipal(w.db, principalId)!).onOpen(
+      undefined as never,
+      {
+        send: (d: string) => frames.push(JSON.parse(d)),
+        close: () => {},
+      },
+    );
+    const first = frames[0];
+    return first?.type === "server_hello" ? first.runningSessionIds : undefined;
+  };
+  expect(await reconnect(w.owner.id), "same login receives fresh running session evidence").toEqual(
+    ["voyage"],
+  );
+  expect(await reconnect(w.other)).toBeUndefined();
   w.finish();
   await until(() => !w.host.coordinator.isTurnActive());
   await w.host.failureReplay.wait("voyage");

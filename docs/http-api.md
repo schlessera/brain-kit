@@ -780,7 +780,7 @@ So does every other route that names a session (additive, #5939): another
 account's chat gets what an unknown id gets on that route
 ([contract](integration-contract/http.md#every-session-route-answers-only-the-chats-account-additive-5939)).
 
-**GET /api/sessions.** Optional `includeRetainedConversations=true` adds the caller's account's host-only conversation metadata in `retainedConversations` (#3963) (`id`, `created_at`), without fabricating backend sessions or tasks. At most 200 metadata rows are returned; `retainedAfter` is the exclusive ID cursor for the next page. Omit it for the first page. Dialogue itself uses the separately negotiated bounded WebSocket history protocol. Returns `{ sessions: ChatSession[],
+**GET /api/sessions.** Optional `includeRetainedConversations=true` adds the caller's account's host-only conversation metadata in `retainedConversations` (#3963) (`id`, `created_at`, `generation`), without fabricating backend sessions or tasks. The same opt-in includes the current dialogue `generation` on native session rows (1 before any history owner exists). Older hosts may omit it. Read it again before confirming deletion, as a backup restore advances existing generations. At most 200 metadata rows are returned; `retainedAfter` is the exclusive ID cursor for the next page. Omit it for the first page. Dialogue itself uses the separately negotiated bounded WebSocket history protocol. Returns `{ sessions: ChatSession[],
 unavailableBackends?: string[] }`, newest lastActiveAt first. Each session has
 id, nullable title, createdAt, lastActiveAt, totalCostUsd, numTurns and
 backendId. Stored nonzero accounting supplements a backend's zero figures.

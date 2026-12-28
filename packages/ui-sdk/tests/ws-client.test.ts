@@ -409,6 +409,23 @@ describe("a Google approval this client cannot read (#5478)", () => {
 });
 
 describe("server_hello", () => {
+  test("a malformed running-session hint is discarded without losing the hello", () => {
+    const seen: unknown[] = [];
+    const { socket, errors } = setup({
+      server_hello: (frame: { runningSessionIds?: string[] }) => seen.push(frame.runningSessionIds),
+    });
+    for (const runningSessionIds of [["ithaca"], ["ithaca", null], "ithaca", undefined]) {
+      socket.deliver({
+        type: "server_hello",
+        protocolRev: PROTOCOL_REV,
+        capabilities: { chatDeletion: true },
+        runningSessionIds,
+      });
+    }
+    expect(seen).toEqual([["ithaca"], undefined, undefined, undefined]);
+    expect(errors).toEqual([]);
+  });
+
   test("is captured, so protocolRev stops being advisory", () => {
     const { client, socket } = setup({});
     expect(client.protocolRev).toBeNull();

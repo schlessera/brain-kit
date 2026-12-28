@@ -2244,3 +2244,121 @@ describe("check again (#3155, rev 5 §1)", () => {
     expect(host.calls.length).toBe(before);
   });
 });
+
+describe("retired chat draft recovery", () => {
+  const hello = {
+    type: "server_hello",
+    protocolRev: 5,
+    principalKey: "odysseus",
+    capabilities: { sessionDrafts: true, chatDeletion: true },
+  };
+  const secret = "Penelope hid the oar";
+  for (const cause of [
+    "missing during validation",
+    "explicit retirement",
+    "ordinary tombstone",
+  ] as const) {
+    test(cause + " cannot republish dirty words as an unbound draft", async () => {
+      const host = fakeHost();
+      const history = Promise.withResolvers<Response>();
+      let retired = false;
+      const writes: unknown[] = [];
+      const { ui, socket, drafts } = boot({
+        ...host,
+        async request(url, init) {
+          const path = new URL(url).pathname;
+          if (path === "/api/sessions")
+            return Response.json({
+              sessions: cause === "explicit retirement" ? [{ id: ITHACA }] : [],
+            });
+          if (path === "/api/sessions/" + ITHACA) return history.promise;
+          if (retired && init?.method === "PUT") {
+            const body = JSON.parse(String(init.body));
+            writes.push(body.sessionId);
+            if (body.sessionId === ITHACA && cause === "explicit retirement")
+              return Response.json({ error: "DRAFT_CHAT_RETIRED" }, { status: 410 });
+          }
+          return host.request(url, init);
+        },
+      });
+      socket.deliver(hello);
+      const id = drafts().idFor(ITHACA);
+      drafts().edit(id, ITHACA, { text: "Sail home" });
+      await until(() => drafts().drafts[id]?.host?.revision === 1);
+      retired = true;
+      host.rows.set(id, { ...host.rows.get(id)!, deleted: true });
+      drafts().edit(id, ITHACA, { text: secret });
+      const checking =
+        cause === "missing during validation" ? ui.stores.deletions.validate([ITHACA]) : undefined;
+      if (checking) socket.deliver(hello);
+      await clock.advance(SAVE_PAUSE);
+      history.resolve(Response.json({ error: "SESSION_NOT_FOUND" }, { status: 404 }));
+      await checking;
+      await clock.advance(FIRST_RETRY + SAVE_PAUSE);
+      expect(writes, "No unbound PUT after " + cause).toEqual(checking ? [] : [ITHACA]);
+      expect(ui.stores.deletions.known(ITHACA), "retire the bound chat").toBe(true);
+      expect(JSON.stringify(drafts())).not.toContain(secret);
+      expect([...host.rows.values()].some((row) => row.text === secret)).toBe(false);
+    });
+  }
+
+  test("a missing dirty draft stays bound on an empty history and recovers after a positive listing", async () => {
+    const host = fakeHost();
+    let listed = false;
+    const { ui, socket, drafts } = boot({
+      ...host,
+      async request(url, init) {
+        const path = new URL(url).pathname;
+        if (path === "/api/sessions")
+          return Response.json({ sessions: listed ? [{ id: ITHACA }] : [] });
+        if (path === "/api/sessions/" + ITHACA) return Response.json({ id: ITHACA, messages: [] });
+        return host.request(url, init);
+      },
+    });
+    socket.deliver(hello);
+    const id = drafts().idFor(ITHACA);
+    drafts().edit(id, ITHACA, { text: "Return to Ithaca" });
+    await until(() => drafts().drafts[id]?.host?.revision === 1);
+    host.rows.set(id, { ...host.rows.get(id)!, deleted: true });
+    drafts().edit(id, ITHACA, { text: secret });
+    await clock.advance(SAVE_PAUSE + FIRST_RETRY);
+    expect(drafts().drafts[id]).toMatchObject({ sessionId: ITHACA, text: secret });
+    expect(ui.stores.deletions.getState().validating.has(ITHACA)).toBe(true);
+    expect([...host.rows.values()].some((row) => row.text === secret)).toBe(false);
+    listed = true;
+    await ui.stores.deletions.validate([ITHACA]);
+    await until(() =>
+      [...host.rows.values()].some((row) => row.text === secret && row.sessionId === null),
+    );
+    expect(ui.stores.deletions.known(ITHACA)).toBe(false);
+  });
+
+  test("a retired image upload never reaches the follow-up save", async () => {
+    const host = fakeHost();
+    const { ui, socket, drafts } = boot({
+      ...host,
+      async request(url, init) {
+        if (new URL(url).pathname.endsWith("/attachments"))
+          return Response.json({ error: "DRAFT_CHAT_RETIRED" }, { status: 410 });
+        return host.request(url, init);
+      },
+    });
+    socket.deliver(hello);
+    const id = drafts().idFor(ITHACA);
+    drafts().edit(id, ITHACA, {
+      text: secret,
+      attachments: [
+        {
+          attachment: { data: "iVBORw0KGgo=", mediaType: "image/png" },
+          previewUrl: "blob:fixture/map",
+          bytes: 8,
+          name: "map.png",
+        },
+      ],
+    });
+    await clock.advance(SAVE_PAUSE + FIRST_RETRY);
+    expect(ui.stores.deletions.known(ITHACA)).toBe(true);
+    expect(drafts().drafts[id]).toBeUndefined();
+    expect(host.calls.filter((call) => call.startsWith("PUT"))).toEqual([]);
+  });
+});

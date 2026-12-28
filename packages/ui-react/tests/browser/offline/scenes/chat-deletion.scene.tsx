@@ -136,7 +136,7 @@ defineScene({
       local: text().includes("Chat deleted from this brain"),
       queued: JSON.stringify(await root.answerStorage!.load()).includes(marker),
       resumed: !!socket?.sent.some((frame) => String(frame.data).includes(marker)),
-      started: socket?.frames("conversation_open").length,
+      started: net.sockets.flatMap((s) => s.frames("conversation_start")).length,
       sent: socket?.frames("chat_message").length,
       composer: !!document.querySelector("[data-composer]"),
     };

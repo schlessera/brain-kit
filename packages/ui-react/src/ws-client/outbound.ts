@@ -30,13 +30,15 @@ export function createOutbound(
 ) {
   return function send(msg: ClientMessage): boolean {
     if (root.authLock.state.getState().phase !== "active") return false;
-    const scope = msg as { sessionId?: string };
+    const scope = msg as { sessionId?: string; historyOwnerId?: string };
+    const owner = scope.sessionId ? deps.historyOwnerFor(scope.sessionId) : undefined;
+    const target = owner ? { ...scope, historyOwnerId: owner } : scope;
     const deletions = root.stores.deletions;
     if (
-      deletions.fencedFrame(scope) ||
-      (scope.sessionId &&
-        deletions.getState().validating.has(scope.sessionId) &&
-        msg.type !== "session_resume")
+      deletions.fencedFrame(target) ||
+      (msg.type !== "session_resume" &&
+        msg.type !== "dialogue_read" &&
+        deletions.validatingFrame(target))
     )
       return false;
     const socket = deps.socket();

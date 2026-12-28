@@ -1,3 +1,4 @@
+import { draftSessionIds } from "./stores/draft-state.js";
 import { purgeChat } from "./lib/chat-retirement.js";
 import { bindTurnClock, createTurnClock } from "./ws-client/turn-clock.js";
 import { attachTranscriptTimeline } from "./lib/transcript-timeline.js";
@@ -44,16 +45,33 @@ export function createWebSocketClient(root: BrainUiServices) {
   const turnClock = createTurnClock(send);
   const unbindTurnClock = bindTurnClock(root.stores, turnClock);
 
+  // An open transport alone cannot validate a login. On reconnect
+  // wait for its first frame before exposing a connected socket to stores.
+  let awaitingHello = false;
   const lease = createSocketLease({
     url: () => root.wsUrl(),
     disposed: () => disposed,
     active: isActive,
     noteSocketCreated: () => root.stores.connection.getState().noteSocketCreated(),
     onMessage: (message) => {
+      if (awaitingHello) {
+        awaitingHello = false;
+        const principal = root.stores.deletions.getState().principal;
+        const live =
+          message.type === "server_hello" &&
+          message.principalKey === principal &&
+          message.capabilities?.chatDeletion
+            ? message.runningSessionIds
+            : undefined;
+        handleStatusChange("connected", live);
+      }
       turnClock.frame(message);
       inbound.handleServerMessage(message);
     },
-    onStatusChange: (status) => handleStatusChange(status),
+    onStatusChange: (status) => {
+      awaitingHello = status === "connected" && !!root.stores.deletions.getState().principal;
+      if (!awaitingHello) handleStatusChange(status);
+    },
     onClose: (close) => handleSocketClose(root, close, services.trackers),
     onProtocolError: (err) => {
       root.stores.connection
@@ -147,7 +165,22 @@ export function createWebSocketClient(root: BrainUiServices) {
     )
       root.stores.deletions.setState({ closedView: null, closedKey: null });
   });
+  const retainedKeys = () => {
+    const { chat, drafts, trackers, deletions } = root.stores;
+    const voice = conversation.state.getState().sessionId;
+    return [
+      ...(chat.getState().activeSessionId ? [chat.getState().activeSessionId!] : []),
+      ...Object.keys(chat.getState().buffers),
+      ...Object.keys(chat.getState().turnRetries),
+      ...Object.keys(trackers.getState().records),
+      ...Object.values(drafts.getState().drafts).flatMap(draftSessionIds),
+      ...services.answers.held().flatMap((a) => (a.sessionId ? [a.sessionId] : [])),
+      ...(voice ? [voice] : []),
+      ...deletions.getState().validating,
+    ];
+  };
   const detachDeletions = root.stores.deletions.attach({
+    retainedKeys,
     purge(key, local, confirmed) {
       deltas.discard(key);
       retries.retire(key);
@@ -198,21 +231,20 @@ export function createWebSocketClient(root: BrainUiServices) {
     },
   });
 
-  function handleStatusChange(status: ConnectionStatus): void {
+  function handleStatusChange(status: ConnectionStatus, running?: string[]): void {
     // Install each gate before the socket-open subscribers can resume a
     // held send. Other sessions are independently released as reads return.
     if (status === "connected") {
-      const { chat, drafts, trackers, deletions } = root.stores;
-      void deletions.validate([
-        ...Object.keys(chat.getState().buffers),
-        ...Object.keys(chat.getState().turnRetries),
-        ...Object.keys(trackers.getState().records),
-        ...Object.values(drafts.getState().drafts).flatMap((d) =>
-          d.sessionId ? [d.sessionId] : [],
-        ),
-        ...services.answers.held().flatMap((a) => (a.sessionId ? [a.sessionId] : [])),
-        ...deletions.getState().validating,
-      ]);
+      const { deletions, chat } = root.stores;
+      const active = chat.getState().activeSessionId;
+      // Revalidating a live editor makes the browser blur it and commit
+      // an IME composition. A fresh same-login running turn is already
+      // positive evidence. It never clears an earlier fence or lost POST.
+      const live =
+        active && running?.includes(active) && !deletions.getState().validating.has(active)
+          ? active
+          : null;
+      void deletions.validate(retainedKeys().filter((key) => key !== live));
     }
     root.stores.connection.getState().setWsStatus(status);
     if (status !== "connected") {

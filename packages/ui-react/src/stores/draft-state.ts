@@ -614,6 +614,13 @@ export const hasContent = (
 ): boolean =>
   Boolean(d && (d.text.length > 0 || d.attachments.length > 0 || (d.files?.length ?? 0) > 0));
 
+/** Every binding that can give a draft content from a particular chat. */
+export function draftSessionIds(d: ComposerDraft): string[] {
+  return [d.sessionId, d.host?.sessionId, d.bind?.sessionId, d.deviceConflict?.sessionId].filter(
+    (id): id is string => !!id,
+  );
+}
+
 /** The draft's content is the revision the host acknowledged. */
 const isClean = (d: ComposerDraft): boolean => d.host !== null && d.host.edit === d.edit;
 
@@ -1116,13 +1123,7 @@ export function createDraftStore(
           sends = { ...s.sends };
         const ids = new Set([handed(s.links, sessionId)]);
         for (const d of Object.values(drafts)) {
-          if (
-            d.sessionId !== sessionId &&
-            d.bind?.sessionId !== sessionId &&
-            d.host?.sessionId !== sessionId &&
-            d.deviceConflict?.sessionId !== sessionId
-          )
-            continue;
+          if (!draftSessionIds(d).includes(sessionId)) continue;
           ids.add(d.draftId);
           release(d.attachments, []);
           delete drafts[d.draftId];

@@ -63,6 +63,7 @@ export type Review = {
 };
 type Hooks = {
   purge(key: string, local: boolean, confirmed: boolean): void;
+  retainedKeys(): string[];
   refresh(switched?: boolean): void;
   resume(key: string): void;
 };
@@ -75,6 +76,7 @@ export interface DeletionState {
   /** A closed active chat in another tab has no composer. */
   closedView: "closed" | "removed" | "other" | "unconfirmed" | null;
   validating: ReadonlySet<string>;
+  previousLogin: ReadonlySet<string>;
 }
 
 const targetKey = (target: ChatDeletionRequest["target"]) =>
@@ -100,6 +102,7 @@ export function createChatDeletions(env: StoreEnvironment) {
     notice: null,
     closedView: null,
     validating: new Set(),
+    previousLogin: new Set(),
   }));
   let hooks: Hooks | undefined;
   const checks = new Map<string, Promise<void>>();
@@ -153,19 +156,24 @@ export function createChatDeletions(env: StoreEnvironment) {
   function blocked(key: string | null | undefined) {
     return !!key && (pending.has(key) || retired.has(key));
   }
-  function fencedFrame(frame: {
-    sessionId?: string;
-    historyOwnerId?: string;
-    ownerId?: string;
-    sourceSessionId?: string;
-  }) {
-    const owner = frame.historyOwnerId ?? frame.ownerId;
-    return (
-      blocked(frame.sessionId) ||
-      blocked(frame.sourceSessionId) ||
-      !!(owner && blocked(`dialogue:${owner}`))
-    );
+  function frameKey(
+    frame: {
+      sessionId?: string;
+      historyOwnerId?: string;
+      ownerId?: string;
+      sourceSessionId?: string;
+    },
+    matches: (key: string) => boolean,
+  ) {
+    for (const key of [frame.sessionId, frame.sourceSessionId]) if (key && matches(key)) return key;
+    for (const owner of [frame.historyOwnerId, frame.ownerId])
+      if (owner && matches("dialogue:" + owner)) return "dialogue:" + owner;
+    return undefined;
   }
+  type Scope = Parameters<typeof frameKey>[0];
+  const fencedFrame = (frame: Scope) => !!frameKey(frame, blocked);
+  const validatingFrame = (frame: Scope) =>
+    frameKey(frame, (key) => state.getState().validating.has(key));
   function visible(rows: ListedSession[]) {
     return rows
       .filter((s) => !awaiting.has(s.id) && !blocked(s.id) && !known(s.id))
@@ -199,7 +207,9 @@ export function createChatDeletions(env: StoreEnvironment) {
     if (!state.getState().validating.has(key)) return;
     const validating = new Set(state.getState().validating);
     validating.delete(key);
-    state.setState({ validating });
+    const previousLogin = new Set(state.getState().previousLogin);
+    previousLogin.delete(key);
+    state.setState({ validating, previousLogin });
   }
   function close(key: string, confirmed: boolean, local: boolean) {
     if (confirmed) {
@@ -262,7 +272,12 @@ export function createChatDeletions(env: StoreEnvironment) {
       });
       if (response.status === 404 && (await response.json()).error === SESSION_NOT_FOUND)
         return "retired";
-      if (response.status === 200 && (await response.json()).id === key) return "live";
+      // Unknown and foreign histories have the same empty 200 as each
+      // other. Only actual history or the owned list proves availability.
+      if (response.status === 200) {
+        const body = await response.json();
+        if (body.id === key && Array.isArray(body.messages) && body.messages.length) return "live";
+      }
     } catch {
       /* An unreachable host proves neither state. */
     }
@@ -444,7 +459,7 @@ export function createChatDeletions(env: StoreEnvironment) {
     const changed = principal !== old.principal;
     const switched = changed && !!old.principal;
     const recheck = switched
-      ? [...old.validating]
+      ? [...new Set([...old.validating, ...(hooks?.retainedKeys() ?? [])])]
       : [...awaiting].filter((key) => old.validating.has(key));
     const hidden = awaiting.size > 0;
     awaiting.clear();
@@ -457,7 +472,8 @@ export function createChatDeletions(env: StoreEnvironment) {
       state.setState({
         ...state.getInitialState(),
         principal,
-        validating: switched ? new Set() : old.validating,
+        validating: switched ? new Set(recheck) : old.validating,
+        previousLogin: switched ? new Set(recheck) : old.previousLogin,
         notice,
       });
     }
@@ -494,6 +510,9 @@ export function createChatDeletions(env: StoreEnvironment) {
       }
     }
     for (const op of operations) {
+      // A reconnect in this tab is not a lost POST. A still outstanding
+      // first submission can return an authoritative refusal.
+      if (op.asking && inFlight.has(op.operationId)) continue;
       const key = targetKey(op.target);
       pending.set(key, op.operationId);
       close(key, known(key), true);
@@ -528,8 +547,6 @@ export function createChatDeletions(env: StoreEnvironment) {
     return keys;
   }
   function checkLifetime(key: string, listing: Promise<Set<string>>) {
-    const held = checks.get(key);
-    if (held) return held;
     const call = listing.then(async (rows) => {
       if (checks.get(key) !== call) return;
       const result = known(key)
@@ -561,14 +578,19 @@ export function createChatDeletions(env: StoreEnvironment) {
     }
     if (!enabled) return;
     state.setState((s) => ({ validating: new Set([...s.validating, ...candidates]) }));
-    const listing = liveSessions();
-    await Promise.all(candidates.map((key) => checkLifetime(key, listing)));
+    // Draft recovery can join a reconnect check. Share both its verdict and
+    // its outstanding read, with a single list for newly encountered keys.
+    let listing: Promise<Set<string>> | undefined;
+    await Promise.all(
+      candidates.map((key) => checks.get(key) ?? checkLifetime(key, (listing ??= liveSessions()))),
+    );
   }
   return Object.assign(state, {
     blocked,
     known,
     visible,
     fencedFrame,
+    validatingFrame,
     retire,
     hello,
     submit,

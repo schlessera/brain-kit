@@ -8,6 +8,7 @@ import type { ChatDeletionRequest, ChatDeletionOutcome } from "@schlessera/brain
 import { createBrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
+import { endGoogleReadGrant } from "../../src/components/chat/google-read-grants-panel.js";
 import { SessionDrawer } from "../../src/components/chat/session-drawer.js";
 import { installFaultNetwork } from "./offline/fault-network.ts";
 import { openScene } from "./offline/scene.ts";
@@ -31,7 +32,8 @@ const hello = (principalKey = owner) => ({
   principalKey,
 });
 const gone = { type: "chat_retired", sessionId: target, historyOwnerIds: ["oar"], generation: 2 };
-const row = (id: string, title: string) => ({
+const row = (id: string, title: string, generation = 1) => ({
+  generation,
   id,
   title,
   backendId: "fixture",
@@ -90,6 +92,10 @@ async function scene(ctx: TestContext, width = 1280) {
   const model = {
     login: owner,
     signedOut: false,
+    list: null as null | (() => Response | Promise<Response>),
+    endGrant: null as null | (() => Promise<Response>),
+    grants: null as null | (() => Response | Promise<Response>),
+    voice: false,
     rows: [row(target, marker), row(control, "Telemachus returns")],
     post: (_request: ChatDeletionRequest): Response | Promise<Response> => {
       throw new TypeError("reply lost");
@@ -110,7 +116,7 @@ async function scene(ctx: TestContext, width = 1280) {
     ] as const
   ).map(([object, key]) => ({ object, key, own: Object.getOwnPropertyDescriptor(object, key) }));
   const net = installFaultNetwork({
-    onOpen: (socket) => socket.deliver(hello(model.login)),
+    onOpen: (socket) => socket.deliver(model.voice ? voiceHello() : hello(model.login)),
     routes: (url, init) => {
       const path = url.pathname;
       if (path.endsWith("/auth/principals"))
@@ -119,7 +125,10 @@ async function scene(ctx: TestContext, width = 1280) {
           : Response.json({
               principals: [{ id: model.login, label: "Odysseus", kind: "owner", is_own: true }],
             });
-      if (path.endsWith("/sessions")) return Response.json({ sessions: model.rows });
+      if (path.endsWith("/sessions"))
+        return model.list?.() ?? Response.json({ sessions: model.rows });
+      if (path.endsWith("/google/read-grants/end") && model.endGrant) return model.endGrant();
+      if (path.endsWith("/google/read-grants") && model.grants) return model.grants();
       if (path.includes("/sessions/")) return model.history(path.split("/").at(-1)!);
       if (path.endsWith("/chat-deletions")) {
         const body = JSON.parse(String(init.body)) as ChatDeletionRequest;
@@ -481,7 +490,7 @@ test("retiring an open chat clears Working and drafts in both clients before del
     expect(chat.getState().buffers[target]).toBeUndefined();
     expect(JSON.stringify(drafts.getState())).not.toContain(marker);
     expect(ui.connection.send({ type: "session_resume", sessionId: target })).toBe(false);
-    expect(socket.frames("conversation_open")).toHaveLength(0);
+    expect(socket.frames("conversation_start")).toHaveLength(0);
   }
   await frame();
   expect(document.body.textContent).not.toContain(marker);
@@ -623,7 +632,7 @@ test("the current voice chat closes without authorizing another provider transfe
   find("textarea[data-composer]")!.focus();
   await userEvent.keyboard("{Enter}");
   expect(s.socket.frames("chat_message")).toHaveLength(0);
-  expect(s.socket.frames("conversation_open")).toHaveLength(0);
+  expect(s.net.sockets.flatMap((socket) => socket.frames("conversation_start"))).toHaveLength(0);
 });
 
 test("an unavailable recovery store stops before POST, with equal reachable phone actions", async (ctx) => {
@@ -652,3 +661,285 @@ test("an unavailable recovery store stops before POST, with equal reachable phon
   expect(indicator()).toBeNull();
   expect(s.ui.stores.deletions.blocked(target)).toBe(false);
 });
+
+function voiceHello() {
+  return {
+    ...hello(),
+    capabilities: {
+      chatDeletion: true,
+      liveConversation: true,
+      conversationPause: true,
+      sessionDialogue: true,
+    },
+    conversationProfile: {
+      providerId: "gpt-live",
+      capabilities: {
+        nonblockingWork: "supported",
+        manualEndpoint: "supported",
+        finalTranscript: "unproven",
+        remoteOutputCancelAck: "unproven",
+        exactPermissionSpeech: "unproven",
+        echoIsolatedInput: "unproven",
+        outputWordAlignment: "unproven",
+      },
+      disclosure: {
+        voiceService: "Odysseus voice fixture",
+        destinations: ["Audio and transcripts: fixture voice API."],
+      },
+    },
+  };
+}
+
+for (const retained of [true, false]) {
+  test(
+    "validation gates voice and resumes a disclosed Start once for " +
+      (retained ? "a history owner" : "a native session"),
+    async (ctx) => {
+      const s = await scene(ctx);
+      const { chat, deletions } = s.ui.stores;
+      const voice = s.ui.connection.conversation;
+      const key = retained ? "dialogue:" + target : target;
+      if (retained) chat.getState().setHistoryOwner(key, target);
+      chat.getState().setActiveSession(key);
+      s.model.voice = true;
+      s.socket.deliver(voiceHello());
+      voice.enter();
+      expect(voice.state.getState().disclosureOpen).toBe(true);
+      voice.start();
+      expect(
+        s.socket.frames("conversation_start"),
+        "the disclosed Start reaches the socket",
+      ).toHaveLength(1);
+      const gate = Promise.withResolvers<void>();
+      let listed = !retained;
+      s.model.list = async () => {
+        await gate.promise;
+        return Response.json({
+          sessions: retained ? [] : s.model.rows,
+          retainedConversations: retained && listed ? [{ id: target, created_at: 1 }] : [],
+        });
+      };
+      s.net.drop();
+      s.net.recover();
+      s.ui.connection.reconnectNow();
+      await expect
+        .poll(() => s.net.socket() !== s.socket && voice.state.getState().available)
+        .toBe(true);
+      const socket = s.net.socket()!;
+      expect(deletions.getState().validating.has(key)).toBe(true);
+      expect(
+        socket.frames("conversation_start"),
+        "no provider transfer during validation",
+      ).toHaveLength(0);
+      if (retained) {
+        expect(
+          s.ui.connection.send({ type: "chat_message", historyOwnerId: target, text: marker }),
+          "no direct history-owner write",
+        ).toBe(false);
+        expect(
+          s.ui.connection.send({ type: "chat_message", sessionId: key, text: marker }),
+          "no aliased history-owner write",
+        ).toBe(false);
+      }
+      const validated = deletions.validate([key]);
+      gate.resolve();
+      await validated;
+      if (retained) {
+        expect(socket.frames("conversation_start"), "missing retained owner waits").toHaveLength(0);
+        listed = true;
+        await deletions.validate([key]);
+      }
+      await expect.poll(() => deletions.getState().validating.has(key)).toBe(false);
+      expect(
+        socket.frames("conversation_start"),
+        "validated voice resumes exactly once",
+      ).toHaveLength(1);
+      expect(socket.frames("conversation_start")[0]).toMatchObject(
+        retained ? { historyOwnerId: target } : { sessionId: target },
+      );
+      await deletions.validate([key]);
+      expect(socket.frames("conversation_start")).toHaveLength(1);
+      socket.deliver({ ...gone, historyOwnerIds: [target] });
+      await deletions.validate([key]);
+      expect(voice.state.getState().active).toBe(false);
+      expect(socket.frames("conversation_start")).toHaveLength(1);
+    },
+  );
+}
+
+test("a refused deletion still pending through reconnect preserves the draft and row", async (ctx) => {
+  const s = await scene(ctx);
+  const { chat, drafts, deletions } = s.ui.stores;
+  chat.getState().setActiveSession(target);
+  const id = drafts.getState().idFor(target);
+  drafts.getState().edit(id, target, { text: marker });
+  const gate = Promise.withResolvers<Response>();
+  s.model.post = () => gate.promise;
+  await review();
+  await press("Delete chat");
+  await expect.poll(() => s.posts.length).toBe(1);
+  s.socket.deliver(hello());
+  gate.resolve(Response.json({ error: "CHAT_DELETION_REFUSED", reason: "busy" }, { status: 409 }));
+  await expect.poll(() => document.body.textContent).toContain("Can't delete yet");
+  await press("Close");
+  expect(drafts.getState().drafts[id]?.text, "busy refusal kept the original draft").toBe(marker);
+  expect(chat.getState().activeSessionId).toBe(target);
+  expect(find('[data-session="ithaca"]')).not.toBeNull();
+  expect(deletions.getState().closedView).toBeNull();
+  expect(deletions.getState().operations).toEqual([]);
+  expect(s.posts).toHaveLength(1);
+});
+
+test("Review again reads the current restored generation before sending", async (ctx) => {
+  const s = await scene(ctx);
+  s.model.post = () =>
+    Response.json({ error: "CHAT_DELETION_REFUSED", reason: "stale" }, { status: 409 });
+  await review();
+  await press("Delete chat");
+  await expect.poll(current).toBe("Review again");
+  s.model.rows = [row(target, marker, 4)];
+  s.model.post = (op) => receipt(op.operationId, "removed");
+  await press("Review again");
+  await press("Delete chat");
+  await expect.poll(() => s.posts.length).toBe(2);
+  expect(
+    s.posts.map((p) => p.expected.generation),
+    "review used the restored generation",
+  ).toEqual([1, 4]);
+});
+
+test("an empty history cannot expose a previous login's active chat or draft", async (ctx) => {
+  const s = await scene(ctx);
+  const { chat, drafts, deletions } = s.ui.stores;
+  chat.getState().setActiveSession(target);
+  chat.getState().addUserMessage(target, marker);
+  drafts.getState().edit(drafts.getState().idFor(target), target, { text: marker });
+  const held = Promise.withResolvers<Response>();
+  s.model.list = () => held.promise.then((r) => r.clone());
+  const old = deletions.validate([target]);
+  s.model.login = "telemachus";
+  s.model.rows = [row(control, "Telemachus returns")];
+  s.model.list = null;
+  s.socket.deliver(hello(s.model.login));
+  held.resolve(Response.json({ sessions: [row(target, marker)] }));
+  await old;
+  await frame();
+  await frame();
+  expect(document.body.innerText, "previous login is absent after the empty 200").not.toContain(
+    marker,
+  );
+  expect(find("textarea[data-composer]"), "old login's composer is unmounted").toBeNull();
+  expect(deletions.getState().validating.has(target)).toBe(true);
+  expect(find('[data-session="pylos"]')).not.toBeNull();
+  expect(deletions.known(target)).toBe(false);
+  expect(s.ui.connection.send({ type: "chat_message", sessionId: target, text: marker })).toBe(
+    false,
+  );
+});
+
+test("a held validation makes the transcript and composer inaccessible to keys and assistive technology", async (ctx) => {
+  const s = await scene(ctx);
+  const { chat, deletions } = s.ui.stores;
+  chat.getState().setActiveSession(target);
+  chat.getState().addUserMessage(target, marker);
+  await frame();
+  const gate = Promise.withResolvers<void>();
+  s.model.list = async () => {
+    await gate.promise;
+    return Response.json({ sessions: s.model.rows });
+  };
+  const check = deletions.validate([target]);
+  await expect.poll(() => !!byText("Check again")).toBe(true);
+  const field = find("textarea[data-composer]")!;
+  const button = byText("Check again")!;
+  button.focus();
+  field.focus();
+  expect(document.activeElement, "masked composer cannot take focus").toBe(button);
+  expect(field.closest("[inert]")).not.toBeNull();
+  await userEvent.keyboard("{Shift>}{Tab}{/Shift}");
+  expect(document.activeElement?.closest("[inert]")).toBeNull();
+  gate.resolve();
+  await check;
+  await frame();
+  expect(field.closest("[inert]")).toBeNull();
+  field.focus();
+  expect(document.activeElement).toBe(field);
+});
+
+test("a read-grant reply after retirement cannot recreate its records", async (ctx) => {
+  const s = await scene(ctx);
+  const gate = Promise.withResolvers<void>();
+  let asked = false;
+  s.model.grants = async () => {
+    asked = true;
+    await gate.promise;
+    return Response.json({ grants: [] });
+  };
+  const { chat } = s.ui.stores;
+  chat.getState().setActiveSession(target);
+  s.socket.deliver({
+    type: "session_history",
+    sessionId: target,
+    messages: [{ role: "user", content: marker, toolCalls: [] }],
+  });
+  await expect.poll(() => asked).toBe(true);
+  s.socket.deliver(gone);
+  gate.resolve();
+  await frame();
+  await frame();
+  expect(chat.getState().googleReadGrants[target], "late grant list stays gone").toBeUndefined();
+});
+
+test("an unopened retained history must be reviewed again if its generation changes during confirmation", async (ctx) => {
+  const s = await scene(ctx);
+  let generation = 3;
+  s.model.list = () =>
+    Response.json({
+      sessions: s.model.rows,
+      retainedConversations: [{ id: target, created_at: Date.UTC(2026, 6, 12), generation }],
+    });
+  await s.ui.stores.sessions.getState().refresh();
+  await review("dialogue:" + target);
+  generation++;
+  await press("Delete chat");
+  await expect.poll(current).toBe("Review again");
+  expect(s.posts).toHaveLength(0);
+  s.model.post = (op) => receipt(op.operationId, "removed");
+  await press("Review again");
+  await press("Delete chat");
+  await expect.poll(() => s.posts.length).toBe(1);
+  expect(s.posts[0]).toMatchObject({
+    target: { historyOwnerId: target },
+    expected: { generation, backendId: null },
+  });
+});
+
+for (const status of [200, 503]) {
+  test(
+    "a grant end returning " + status + " after retirement leaves the chat cleared",
+    async (ctx) => {
+      const s = await scene(ctx);
+      const gate = Promise.withResolvers<Response>();
+      s.model.endGrant = () => gate.promise;
+      const state = s.ui.stores.chat;
+      const ending = endGoogleReadGrant(s.ui, target, "oar");
+      expect(state.getState().googleReadGrants[target]?.ending).toContain("oar");
+      s.socket.deliver(gone);
+      gate.resolve(Response.json({ ended: status === 200 }, { status }));
+      await ending;
+      expect(state.getState().googleReadGrants[target]).toBeUndefined();
+      state.getState().setNetworkGrants(target, []);
+      state.getState().setGoogleReadGrants(target, []);
+      expect(
+        state.getState().networkGrants[target],
+        "late network grant writes stay gone",
+      ).toBeUndefined();
+      expect(
+        state.getState().googleReadGrants[target],
+        "late Google grant writes stay gone",
+      ).toBeUndefined();
+      state.getState().setGoogleReadGrants(control, []);
+      expect(state.getState().googleReadGrants[control]?.verified).toBe(true);
+    },
+  );
+}

@@ -1039,7 +1039,7 @@ export function createBrainApi(
     sessions: (retainedAfter?: string) =>
       fetchJson<{
         unavailableBackends?: string[];
-        retainedConversations?: { id: string; created_at: number }[];
+        retainedConversations?: { id: string; created_at: number; generation?: number }[];
         retainedAfter?: string;
         sessions: Array<{
           id: string;
@@ -1050,6 +1050,7 @@ export function createBrainApi(
           numTurns: number;
           backendId?: string;
           historyOwnerId?: string;
+          generation?: number;
           handoffFrom?: {
             sessionId: string;
             title: string | null;
@@ -1061,6 +1062,7 @@ export function createBrainApi(
         }>;
       }>(
         `/sessions?includeRetainedConversations=true${retainedAfter ? `&retainedAfter=${encodeURIComponent(retainedAfter)}` : ""}`,
+        { cache: "no-store" },
       ),
 
     /** Whether a brain-relative path exists and what it is; for handoff references (#61). */

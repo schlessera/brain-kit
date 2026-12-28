@@ -74,6 +74,7 @@ export function createSessionListStore(
             totalCostUsd: 0,
             numTurns: 0,
             historyOwnerId: h.id,
+            ...(h.generation !== undefined ? { generation: h.generation } : {}),
           })),
         ]);
         onList?.(sessions);

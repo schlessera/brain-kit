@@ -22,24 +22,16 @@ export function ChatLifetime({ children }: { children: ReactNode }) {
   const sessionId = useRootStore("chat", (s) => s.activeSessionId);
   const closed = useRootStore("deletions", (s) => (!sessionId ? s.closedView : null));
   const validating = useRootStore("deletions", (s) => !!sessionId && s.validating.has(sessionId));
-  const hidden = closed === "other" || closed === "unconfirmed";
+  const previous = useRootStore("deletions", (s) => !!sessionId && s.previousLogin.has(sessionId));
+  const hidden = previous || closed === "other" || closed === "unconfirmed";
   return (
     <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
       {!hidden && (
         <div
           className="flex min-w-0 flex-1 flex-col overflow-hidden"
+          inert={validating}
           aria-busy={validating}
           style={validating ? { opacity: 0, pointerEvents: "none" } : undefined}
-          onKeyDownCapture={
-            validating
-              ? (e) => {
-                  if (e.key !== "Tab") {
-                    e.preventDefault();
-                    e.stopPropagation();
-                  }
-                }
-              : undefined
-          }
         >
           {children}
         </div>

@@ -850,8 +850,17 @@ records, verdicts, gaps and generations are not rewritten
 own, and those another owner login started, including one whose login has
 since been pruned. An agent, ambient or system principal still lists only its
 own. A history whose stored ownership evidence is corrupt or contradictory is
-listed for nobody. The shape, paging and `retainedAfter` cursor are unchanged
+listed for nobody. Paging and the `retainedAfter` cursor are unchanged
 ([wire](wire.md#retained-voice-history-belongs-to-its-account-additive-0450-3963)).
+
+### Current generation in the opted-in session list (additive, #3231)
+
+With `includeRetainedConversations=true`, both native sessions and retained
+conversations can include `generation`, the current positive integer used
+by deletion review. A native session without a dialogue owner starts at 1.
+Restore advances existing generations. Refresh the list for review and again
+before submission. A change requires new consent. Older hosts may omit the
+field. The unqualified list is unchanged.
 
 <a id="session-reads-answer-only-the-chats-account-additive-5939"></a>
 

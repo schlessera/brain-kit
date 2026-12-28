@@ -304,8 +304,8 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     else {
       const scope = msg as { sessionId?: string; ownerId?: string };
       if (deletions.fencedFrame(scope)) return;
-      const key = scope.sessionId ?? (scope.ownerId ? "dialogue:" + scope.ownerId : null);
-      if (key && deletions.getState().validating.has(key)) {
+      const key = deletions.validatingFrame(scope);
+      if (key) {
         const opens = root.stores.connection.getState().socketOpens;
         deletions.defer(key, () => {
           if (opens === root.stores.connection.getState().socketOpens) handleServerMessage(msg);

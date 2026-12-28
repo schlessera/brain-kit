@@ -1205,7 +1205,7 @@ export function createChatStore(
       ...createStatusSlice(ctx, persistence),
       ...createSessionSlice(ctx, persistence, provider, composerDrafts, blocked),
       ...createMessagesSlice(ctx),
-      ...createApprovalsSlice(ctx),
+      ...createApprovalsSlice(ctx, blocked),
       ...createAskUserSlice(ctx),
       ...createStreamingSlice(ctx),
       ...createTranscriptSlice(ctx),
