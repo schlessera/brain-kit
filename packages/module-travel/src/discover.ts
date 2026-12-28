@@ -112,7 +112,7 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
   await client.rateLimiter.acquire(new URL(indexUrl).hostname);
   const rules = await robots.forUrl(indexUrl);
   const check = (url: string) => {
-    if (!rules.loaded || !rules.contentSignals)
+    if (!rules.loaded || !rules.recognized || !rules.contentSignals)
       throw new Error("Outdooractive robots.txt could not be verified.");
     if (!rules.isAllowed(url, userAgent))
       throw new Error("Outdooractive robots.txt disallows this discovery request.");

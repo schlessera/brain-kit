@@ -405,6 +405,9 @@ run reports `status: "ambiguous"` even when capped. Check `partial` separately.
 The human output also marks incomplete region lists.
 See the [JSON contract](../../docs/integration-contract/cli.md).
 
+Discovery stops before any catalogue or geocoder request when robots.txt is
+missing, unavailable, an error page or without a user-agent group.
+
 Only geography sitemap URLs, region page URLs and names are cached for seven
 days under `~/.cache/brain-kit/travel`, outside the brain. Each sitemap expires
 independently. A timeout on one leaves partial coverage and the next run

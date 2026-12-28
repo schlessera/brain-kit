@@ -94,7 +94,7 @@ function signalLookup(robotsUrl: string, body: string) {
     });
   }
   const origin = new URL(robotsUrl).origin;
-  return (url: string, userAgent: string): ContentSignals => {
+  const lookup = (url: string, userAgent: string): ContentSignals => {
     const signals: Record<string, "yes" | "no"> = Object.create(null);
     if (!URL.canParse(url) || new URL(url).origin !== origin) return signals;
     for (const rules of groups.get(token(userAgent || "*")) ?? groups.get("*") ?? []) {
@@ -107,6 +107,8 @@ function signalLookup(robotsUrl: string, body: string) {
     }
     return signals;
   };
+  // Markup can quote robots rules without being a robots.txt.
+  return { lookup, recognized: groups.size > 0 && !/^\s*</.test(body) };
 }
 
 /** What a robots.txt fetch concluded, before any URL is tested against it. */
@@ -114,6 +116,12 @@ export interface RobotsRules {
   /** True when `isAllowed` may be trusted; false when the fetch failed. */
   loaded: boolean;
   isAllowed(url: string, userAgent: string): boolean;
+  /**
+   * True when the body is plain text with at least one user-agent group and
+   * directive. An error page served with a 200 is loaded but not recognized.
+   * Informational, for callers that must verify a policy. Never affects access.
+   */
+  recognized?: boolean;
   /** Declared content uses for this URL and agent. Does not grant access. */
   contentSignals?(url: string, userAgent: string): ContentSignals;
   /** Crawl-delay in ms for this user agent, or undefined when unset. */
@@ -123,6 +131,7 @@ export interface RobotsRules {
 /** Rules that permit everything — a 404, or a fetch we could not complete. */
 const ALLOW_ALL: RobotsRules = {
   loaded: false,
+  recognized: false,
   contentSignals: () => ({}),
   isAllowed: () => true,
   crawlDelayMs: () => undefined,
@@ -130,9 +139,11 @@ const ALLOW_ALL: RobotsRules = {
 
 function parse(robotsUrl: string, body: string): RobotsRules {
   const parsed = robotsParser(robotsUrl, body);
+  const signals = signalLookup(robotsUrl, body);
   return {
     loaded: true,
-    contentSignals: signalLookup(robotsUrl, body),
+    recognized: signals.recognized,
+    contentSignals: signals.lookup,
     isAllowed(url, userAgent) {
       // The library returns undefined when it has no opinion (no matching
       // group, unparseable URL). No opinion means allowed.

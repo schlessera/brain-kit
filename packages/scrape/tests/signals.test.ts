@@ -54,3 +54,23 @@ test("a malformed-only declaration leaves the wildcard refusal in force", async 
   expect(rules.contentSignals?.(origin, "Troy")).toEqual({ search: "yes" });
   expect(rules.contentSignals?.(origin, "Scheria")).toEqual({});
 });
+
+test("only a parsed policy group is recognized, without changing access", async () => {
+  for (const [body, recognized] of [
+    ["User-agent: *\nDisallow: /ships/", true],
+    ["User-agent: *\nDisallow:", true],
+    ["User-agent: *\nContent-Signal: ai-input=yes", true],
+    ["<!doctype html>\n<title>Unavailable</title>", false],
+    ["\n<html><pre>\nUser-agent: *\nAllow: /\n</pre></html>", false],
+    ['{"error": "unavailable"}', false],
+    ["Service unavailable: try later", false],
+    ["Disallow: /", false],
+    ["", false],
+  ] as const) {
+    const cache = new RobotsCache({ fetcher: async () => ({ status: 200, body }) });
+    const rules = await cache.forUrl(origin);
+    expect(rules.recognized, body).toBe(recognized);
+    expect(rules.loaded, body).toBe(body !== "");
+    expect(rules.isAllowed(origin + "/ithaca", "Ithaca"), body).toBe(true);
+  }
+});

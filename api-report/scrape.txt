@@ -227,6 +227,7 @@ signatures (every public export and the types it is made of)
     export interface RobotsRules {
         loaded: boolean;
         isAllowed(url: string, userAgent: string): boolean;
+        recognized?: boolean;
         contentSignals?(url: string, userAgent: string): ContentSignals;
         crawlDelayMs(userAgent: string): number | undefined;
     }

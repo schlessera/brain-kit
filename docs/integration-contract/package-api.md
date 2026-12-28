@@ -3355,6 +3355,12 @@ No applicable signals, unavailable rules or a different origin yield an empty
 map. Check `loaded` separately. The lookup is informational and never changes
 `isAllowed`, pacing or request policy.
 
+The optional `RobotsRules.recognized` is true when a loaded body is plain text
+with at least one user-agent group and directive. An HTML error page or other
+unrecognizable HTTP 200 body gives false, as do unavailable rules. It is also
+informational. `isAllowed` keeps permitting what no rule disallows, so a caller
+that must verify a policy before a request checks `recognized` itself.
+
 <a id="robots-txt-cache-lifetime-additive-0450-4813"></a>
 
 ## Robots.txt cache lifetime (additive, 0.45.0, #4813)

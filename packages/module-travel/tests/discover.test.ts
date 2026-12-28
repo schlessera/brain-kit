@@ -703,3 +703,19 @@ test("a malformed named signal cannot hide a wildcard AI refusal", async () => {
   expect(result.stderr).toContain("Content-Signal refuses");
   expect(result.stdout).toBe("");
 });
+
+test("an error page served as robots.txt stops before any catalogue or geocoder request", async () => {
+  const { run, replies } = setup(true);
+  for (const body of [
+    "<!doctype html><title>Unavailable</title><p>Back: soon</p>",
+    "<html><pre>\nUser-agent: *\nAllow: /\n</pre></html>",
+    "Service unavailable: try later",
+  ]) {
+    replies[robots] = { body };
+    const result = await run("Ithaca");
+    expect(result.urls).toEqual([robots]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("could not be verified");
+    expect(result.stdout).toBe("");
+  }
+});
