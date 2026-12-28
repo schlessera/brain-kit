@@ -247,6 +247,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   let deleting = false;
   /** The photos the host has are being read. */
   let listing = false;
+  /** The set's deleted numbers as the host last listed them. */
+  let deletedThere: readonly number[] = [];
   let strays = 0;
   /** The set went out with its message, and photos that are only here did not. */
   let wentWithout = false;
@@ -535,7 +537,9 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     if (answer.ok) {
       photo.step = "stored";
       photo.refusals = 0;
-      release(photo);
+      // Stored, and deleted by another device before this answer came.
+      if (deletedThere.includes(number)) drop(photo);
+      else release(photo);
       answered(answer.value, "photo", first);
       return "settled";
     }
@@ -548,6 +552,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     }
     if (body.error === "PHOTO_NUMBER_TAKEN" && body.lastNumber !== undefined) {
       renumber(body.lastNumber);
+      // The photo that has the number is not shown here yet.
+      if (!listing) void list();
       return "settled";
     }
     if (body.error === "PHOTO_DELETED") {
@@ -628,6 +634,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         return false;
       }
       setId = made.value.file.fileId;
+      deletedThere = [];
       if (!made.value.draft) return true;
       // The draft has this set already, from another device or tab: its photos stay, and these join them.
       answered(made.value, "set");
@@ -785,15 +792,20 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       }
       if (answer.ok) {
         const { photos: onHost, deleted } = answer.value;
+        deletedThere = deleted;
         const before = new Map(photos.map((p) => [p.number, p]));
         const named = new Set(onHost.map((p) => p.number));
         photos = [
           ...onHost.map(({ number, bytes }) =>
             Object.assign(before.get(number) ?? stored(number), { bytes }),
           ),
-          // Taken on this page since: the list may be older than they are.
+          // Taken on this page since: the list may be older than they are. One still on its way
+          // stays whatever the list says of its number: only its own answer tells whose that was.
           ...photos.filter(
-            (p) => !named.has(p.number) && p.key !== "" && !deleted.includes(p.number),
+            (p) =>
+              !named.has(p.number) &&
+              p.key !== "" &&
+              (p.step !== "stored" || !deleted.includes(p.number)),
           ),
         ].sort((a, b) => a.number - b.number);
         unlisted = null;

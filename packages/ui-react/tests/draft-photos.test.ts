@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test, vi } from "bun:test";
 import type {
   AttachmentFile,
+  Draft,
   DraftSaveRequest,
   PhotoSetResponse,
   ServerMessage,
@@ -39,6 +40,8 @@ const AEAEA = "odysseus-aeaea";
 const PHOTO = 500_000;
 /** `SAVE_DELAY_MS` in draft-client.ts. */
 const SAVE_DELAY = 800;
+/** The first of `RETRY_MS` there. */
+const SAVE_RETRY = 2_000;
 
 const turn = async () => {
   for (let i = 0; i < 12; i++) await new Promise<void>((resolve) => setImmediate(resolve));
@@ -78,7 +81,11 @@ function createHost() {
     conflicts: 0,
     hold: new Map<string, Gate>(),
     refuse: new Map<string, number>(),
+    /** Saves the host stores and whose answer never arrives, each once. */
+    lose: new Set<string>(),
   };
+  /** The answer each save got, by its idempotency key. */
+  const saves = new Map<string, { revision: number; updatedAt: number }>();
   const setOf = (setId: string) => {
     for (const [draftId, d] of drafts)
       if (d.set?.fileId === setId) return { draftId, d, set: d.set };
@@ -114,10 +121,14 @@ function createHost() {
   const draftApi: DraftApi = {
     list: async () => ({ ok: true, value: { drafts: [] } }),
     get: async () => ({ ok: false, status: 404, body: {} }),
-    async save(draftId, ifMatch, _key, body: DraftSaveRequest) {
+    async save(draftId, ifMatch, key, body: DraftSaveRequest) {
       const name = `save ${JSON.stringify(body.text)}`;
       host.calls.push(name);
       await host.hold.get(name)?.wait;
+      const status = host.refuse.get(name);
+      if (status) return { ok: false, status, body: {} };
+      const before = saves.get(key);
+      if (before) return { ok: true, value: before };
       const d = drafts.get(draftId) ?? { revision: 0, text: "", fileIds: [] };
       if (d.revision !== ifMatch) {
         host.conflicts++;
@@ -129,7 +140,10 @@ function createHost() {
         text: body.text,
         fileIds: body.fileIds ?? [],
       });
-      return { ok: true, value: { revision: d.revision, updatedAt: 1_000 + d.revision } };
+      const value = { revision: d.revision, updatedAt: 1_000 + d.revision };
+      saves.set(key, value);
+      if (host.lose.delete(name)) return { ok: false, status: 0, body: {} };
+      return { ok: true, value };
     },
     upload: async () => ({ ok: true, value: { attachmentId: "att-1" } }),
     remove: async () => ({ ok: true, value: null }),
@@ -375,6 +389,74 @@ describe("saves beside photos", () => {
     await turn();
     expect(s.host.calls.slice(1)).toEqual(["create", "PUT 1"]);
     expect(s.host.conflicts).toBe(0);
+  });
+
+  test("the first photo waits until a save without an answer is known to be stored", async () => {
+    const s = scene();
+    s.host.lose.add('save "List every label"');
+    s.type(ITHACA, "List every label");
+    await s.photograph(ITHACA, 1);
+    // A change elsewhere in the page asks the waiting photo to look again.
+    s.type(AEAEA, "Which jars are cracked?");
+    await turn();
+    expect(s.host.calls, "the host may have that save").toEqual(['save "List every label"']);
+
+    vi.advanceTimersByTime(SAVE_RETRY);
+    await turn();
+    expect(s.host.calls.filter((call) => !call.includes("jars"))).toEqual([
+      'save "List every label"',
+      'save "List every label"',
+      "create",
+      "PUT 1",
+    ]);
+    s.type(ITHACA, "List every label with its pier.");
+    await s.typingPause();
+    expect(s.host.conflicts).toBe(0);
+    expect(s.host.drafts.get(s.id(ITHACA))).toMatchObject({
+      revision: 3,
+      text: "List every label with its pier.",
+      fileIds: [photoSetOf(s.draft(ITHACA))!.fileId],
+    });
+  });
+
+  test("opening finished photos again waits for such a save as well", async () => {
+    const s = scene();
+    const photos = await s.photograph(ITHACA, 1);
+    photos.close();
+    await turn();
+    s.host.lose.add('save "List every label"');
+    s.type(ITHACA, "List every label");
+    await s.photograph(ITHACA, 1);
+    expect(s.host.calls.slice(-2)).toEqual(["finish", 'save "List every label"']);
+    vi.advanceTimersByTime(SAVE_RETRY);
+    await turn();
+    expect(s.host.calls.slice(-3)).toEqual(['save "List every label"', "reopen", "PUT 2"]);
+    s.type(ITHACA, "List every label with its pier.");
+    await s.typingPause();
+    expect(s.host.conflicts).toBe(0);
+    expect(s.host.drafts.get(s.id(ITHACA))!.text).toBe("List every label with its pier.");
+  });
+
+  test.each([413, 503])("a save the host refuses with %d holds no photo back", async (status) => {
+    const s = scene();
+    s.host.refuse.set('save "List every label"', status);
+    s.type(ITHACA, "List every label");
+    await s.photograph(ITHACA, 1);
+    expect(s.host.calls).toEqual(['save "List every label"', "create", "PUT 1"]);
+  });
+
+  test("a photo stops waiting for a save that is not tried again", async () => {
+    const s = scene();
+    s.host.refuse.set('save "List every label"', 502);
+    s.type(ITHACA, "List every label");
+    await s.photograph(ITHACA, 1);
+    expect(s.host.calls, "a proxy that gave up proves nothing").toEqual([
+      'save "List every label"',
+    ]);
+    // Another device changed the draft: the owner chooses first.
+    s.drafts.getState().conflictWith(s.id(ITHACA), { revision: 7 } as Draft, true);
+    await turn();
+    expect(s.host.calls.slice(1)).toEqual(["create", "PUT 1"]);
   });
 
   test("calls that wait for the same save move the draft one after another", async () => {

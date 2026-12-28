@@ -45,6 +45,8 @@ function createHost(start: { stored?: number; finished?: boolean } = {}) {
   const stored = new Map<number, { key: string; takenAt: number | null }>();
   for (let n = 1; n <= (start.stored ?? 0); n++)
     stored.set(n, { key: `before-${n}`, takenAt: null });
+  /** The keys of deleted photos: the host knows a photo by its key, not by its number. */
+  const gone = new Set<string>();
   const host = {
     stored,
     deleted: new Set<number>(),
@@ -58,6 +60,14 @@ function createHost(start: { stored?: number; finished?: boolean } = {}) {
     hold: new Map<string, Gate>(),
     /** Calls the host carries out, whose answer never arrives. */
     lose: new Set<string>(),
+    /** Calls the host carries out at once, and answers when the test says so. */
+    late: new Map<string, Gate>(),
+    /** Another device deletes a photo. */
+    drop(number: number) {
+      gone.add(stored.get(number)!.key);
+      stored.delete(number);
+      host.deleted.add(number);
+    },
     space: 1_000_000_000,
     /** Another page sent the set (`sent`), or its message waits for the agent (`held`). */
     out: null as "sent" | "held" | null,
@@ -84,6 +94,7 @@ function createHost(start: { stored?: number; finished?: boolean } = {}) {
     const refusal = host.refuse.get(name);
     if (refusal) return { ok: false as const, status: refusal.status, body: refusal.body ?? {} };
     const value = route();
+    await host.late.get(name)?.wait;
     if (host.lose.delete(name)) return { ok: false as const, status: 0, body: {} };
     return value && typeof value === "object" && "status" in value
       ? (value as unknown as { ok: false; status: number; body: Record<string, unknown> })
@@ -100,6 +111,7 @@ function createHost(start: { stored?: number; finished?: boolean } = {}) {
         // The next message has no set yet.
         if (host.out) {
           stored.clear();
+          host.deleted.clear();
           Object.assign(host, {
             out: null,
             finished: false,
@@ -112,8 +124,9 @@ function createHost(start: { stored?: number; finished?: boolean } = {}) {
     put: (_set, number, { key, capturedAt }) =>
       call(`PUT ${number}`, () => {
         if (host.finished || host.out) return closed();
+        if (gone.has(key)) return { ok: false, status: 410, body: { error: "PHOTO_DELETED" } };
         const had = stored.get(number);
-        if (had && had.key !== key)
+        if (had ? had.key !== key : host.deleted.has(number))
           return {
             ok: false,
             status: 409,
@@ -126,8 +139,7 @@ function createHost(start: { stored?: number; finished?: boolean } = {}) {
     remove: (_set, number) =>
       call(`DELETE ${number}`, () => {
         if (host.finished) return closed();
-        stored.delete(number);
-        host.deleted.add(number);
+        host.drop(number);
         return answer();
       }),
     reopen: () =>
@@ -544,7 +556,11 @@ describe("the way to the host", () => {
     await turn();
     expect([...s.host.stored.keys()].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5]);
     expect(s.host.stored.get(4)!.key).toBe("another phone");
-    expect(s.state()).toMatchObject({ count: 4, last: { number: 5 }, status: { state: "stored" } });
+    expect(s.state()).toMatchObject({ count: 5, last: { number: 5 }, status: { state: "stored" } });
+    expect(
+      s.state().photos.map((p) => p.number),
+      "the other phone's photo is shown as well",
+    ).toEqual([1, 2, 3, 4, 5]);
   });
 
   test("a draft that was sent before its first photo was stored hands the photo to its successor", async () => {
@@ -611,7 +627,10 @@ describe("the way to the host", () => {
   );
 
   test("a photo taken for a finished set that was sent meanwhile starts the next one", async () => {
-    const s = scene({ host: createHost({ stored: 3, finished: true }), found: true });
+    const host = createHost({ stored: 3, finished: true });
+    // The number of a deleted photo is free again in the next set.
+    host.drop(1);
+    const s = scene({ host, found: true });
     await turn();
     s.capture.open();
     s.host.out = "sent";
@@ -683,6 +702,53 @@ describe("deleting", () => {
     await turn();
     expect(s.host.calls.filter((call) => call.endsWith(" 2"))).toEqual([]);
     expect([...s.host.stored.keys()]).toEqual([1, 3]);
+  });
+
+  for (const { answer, lost } of [
+    { answer: "arrives late", lost: false },
+    { answer: "never arrives", lost: true },
+  ])
+    test(`a photo another device deleted goes with its picture when the answer to its upload ${answer}`, async () => {
+      const s = scene();
+      s.capture.open();
+      await s.press();
+      const upload = gate();
+      s.host.late.set("PUT 2", upload);
+      if (lost) s.host.lose.add("PUT 2");
+      await s.press();
+      s.host.drop(2);
+      s.capture.seen(s.host.file());
+      await turn();
+      expect(s.host.calls, "the page knows before its upload is answered").toContain("list");
+      upload.open();
+      await turn();
+      vi.advanceTimersByTime(1_000);
+      await turn();
+      expect(s.state()).toMatchObject({ count: 1, status: { state: "stored" } });
+      expect(s.state().photos.map((p) => p.number)).toEqual([1]);
+      expect([...s.host.stored.keys()]).toEqual([1]);
+      expect(liveUrls()).toBe(0);
+    });
+
+  test("a photo that is only here stays when another device deleted its own photo with that number", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    s.connect(false);
+    await s.press();
+    s.host.stored.set(2, { key: "another phone", takenAt: null });
+    s.host.lastNumber = 2;
+    s.host.drop(2);
+    const upload = gate();
+    s.host.hold.set("PUT 2", upload);
+    s.connect(true);
+    s.capture.seen(s.host.file());
+    await turn();
+    upload.open();
+    await turn();
+    expect([...s.host.stored.keys()]).toEqual([1, 3]);
+    expect(s.state()).toMatchObject({ count: 2, last: { number: 3 }, status: { state: "stored" } });
+    expect(liveUrls()).toBe(0);
   });
 
   test("a removed set leaves the draft only after its first upload was answered", async () => {
