@@ -1186,6 +1186,7 @@ export const Composer = memo(function Composer({
     });
     if (hold.kind === "pending") {
       heldSendOrigin.current = { draftId, at: sentAt };
+      photosFor(root, draftId)?.capture?.prepare();
       setHeldSend(true);
       return;
     }
@@ -1467,7 +1468,7 @@ export const Composer = memo(function Composer({
         pending: tracks.some(trackPending),
       },
       queued: queuedHold(root, draftIdRef.current, sessionId),
-      photos: photosHold(root, draftIdRef.current),
+      photos: photosHold(root, draftIdRef.current, true),
       draft: draftHold(root, root.stores.drafts.getState().drafts[draftIdRef.current]),
       answer: false,
     });
@@ -2142,6 +2143,7 @@ export const Composer = memo(function Composer({
                     sessionId={sessionId}
                     field={() => frameRef.current?.querySelector("textarea") ?? null}
                     attach={() => frameRef.current?.querySelector<HTMLElement>(ATTACH) ?? null}
+                    onFailed={(sentence) => setAttachErrors([sentence])}
                   />
                 </LazyChunkBoundary>
               ) : undefined

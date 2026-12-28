@@ -144,8 +144,18 @@ const rows: Array<[string, SendHoldFacts, SendHold]> = [
   ],
   [
     "snapshot: a photo that was not stored",
-    facts("snapshot", { photos: { blocking: true, pending: false } }),
+    facts("snapshot", { photos: { blocking: "unstoredPhoto", pending: false } }),
     blocked(S.unstoredPhoto),
+  ],
+  [
+    "snapshot: a photo it waited for that could not be processed",
+    facts("snapshot", { photos: { blocking: "spoiledPhoto", pending: false } }),
+    blocked(S.spoiledPhoto),
+  ],
+  [
+    "held: a photo it waited for that could not be processed",
+    facts("held", { photos: { blocking: "spoiledPhoto", pending: false } }),
+    blocked(S.spoiledPhoto),
   ],
   [
     "snapshot: a message that has to wait for the last one says so before its photos are ready",
@@ -162,7 +172,7 @@ const rows: Array<[string, SendHoldFacts, SendHold]> = [
   ],
   [
     "direct: a photo that was not stored",
-    facts("direct", { photos: { blocking: true, pending: true } }),
+    facts("direct", { photos: { blocking: "unstoredPhoto", pending: true } }),
     blocked(S.unstoredPhoto),
   ],
   [

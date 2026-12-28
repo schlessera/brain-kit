@@ -224,6 +224,60 @@ describe.skipIf(!executablePath)("a message with photos", () => {
   }, 60_000);
 });
 
+describe.skipIf(!executablePath)("a photo that can't be processed", () => {
+  test("is named in the message when it was the only one and Finish came first", async () => {
+    await withPhone(async (scene) => {
+      const { page, calls } = scene;
+      await openCamera(page);
+      await page.evaluate(() => photosPage.spoil());
+      await take(page, 1);
+      await finish(page).click();
+      await item(page).waitFor();
+      await page.evaluate(() => photosPage.spoiledShow());
+      const note = page
+        .getByRole("alert")
+        .filter({ hasText: "Photo 1 didn't work. Take it again." });
+      await note.waitFor();
+      expect(await item(page).count(), "no photo is left").toBe(0);
+      expect(calls, "the host never heard of it").toEqual([]);
+      await note.getByRole("button", { name: "Dismiss" }).click();
+      await note.waitFor({ state: "detached" });
+
+      await openCamera(page);
+      await take(page, 1);
+      await line(page).getByText("1 photo · all stored").waitFor();
+    });
+  }, 60_000);
+
+  test("stops a Send that waits for it, and the message goes without it when Send is pressed again", async () => {
+    await withPhone(async ({ page }) => {
+      await openCamera(page);
+      await take(page, 1);
+      await line(page).getByText("1 photo · all stored").waitFor();
+      await page.evaluate(() => photosPage.spoil());
+      await take(page, 2);
+      await finish(page).click();
+      const before = turns.length;
+      await field(page).fill("Which jars are cracked?");
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await page.getByText("sends when 1 photo is stored").waitFor();
+      await page.evaluate(() => photosPage.spoiledShow());
+      await page
+        .getByText("Your draft is kept. A photo didn't work. Take it again, or send without it.")
+        .waitFor();
+      await item(page)
+        .getByRole("button", { name: "Open 1 photo" })
+        .getByText("Photo 2 didn't work")
+        .waitFor();
+      expect(await field(page).inputValue()).toBe("Which jars are cracked?");
+      expect(turns.length, "nothing went out").toBe(before);
+
+      const turn = await send(page, "Which jars are cracked?");
+      expect(given(turn)).toEqual([expect.objectContaining({ photos: 1 })]);
+    });
+  }, 60_000);
+});
+
 describe.skipIf(!executablePath)("taking photos", () => {
   test("the shutter takes five more photos while the first one's upload has no answer", async () => {
     await withPhone(async (scene) => {

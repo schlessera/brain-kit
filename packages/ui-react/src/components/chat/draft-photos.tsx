@@ -5,6 +5,7 @@ import {
   PhotoSetViewer,
   type PhotoSetItemStatus,
 } from "@schlessera/brain-ui-kit";
+import { failureNotice } from "@schlessera/brain-ui-kit/internal";
 import { photoSetOf, removePhotos } from "../../lib/draft-photos.js";
 import { formatBytes } from "../../lib/format-bytes.js";
 import { captureFor } from "../../lib/photo-capture-root.js";
@@ -17,6 +18,8 @@ interface DraftPhotosProps {
   /** The message field, and the button that opens the attach menu. */
   field: () => HTMLElement | null;
   attach: () => HTMLElement | null;
+  /** The camera is closed, and none of its photos worked. */
+  onFailed: (sentence: string) => void;
 }
 
 /**
@@ -59,6 +62,7 @@ function Photos({
   remove,
   field,
   attach,
+  onFailed,
 }: DraftPhotosProps & { capture: PhotoCapture; remove: () => void }) {
   const s = useSyncExternalStore(capture.subscribe, capture.state);
   const { show } = capture;
@@ -93,6 +97,14 @@ function Photos({
       window.removeEventListener("pagehide", capture.stopCamera);
     };
   }, [capture, s.open]);
+
+  const none = !s.open && s.count === 0 ? failureNotice(s.failures)?.text : undefined;
+  useEffect(() => {
+    if (!none) return;
+    onFailed(none);
+    remove();
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- said once; the callbacks are new on every render.
+  }, [none]);
 
   const openReview = (from: "camera" | "message") => {
     const failed = s.photos.find((p) => s.failures.some((f) => f.number === p.number));

@@ -161,7 +161,7 @@ function settle(root: BrainUiServices, reg: Registry) {
   for (const entry of [...reg.entries]) {
     const { capture } = entry;
     if (capture) {
-      const { open, count, set } = capture.state();
+      const { open, count, set, failures } = capture.state();
       if (open) {
         // A message that is still being made does not go out by itself.
         entry.held = null;
@@ -177,7 +177,9 @@ function settle(root: BrainUiServices, reg: Registry) {
         continue;
       }
       if (left) capture.dropped();
-      if (count === 0) {
+      // Without a photo there is nothing to keep, but for the note that one didn't work: the message's
+      // view tells it, then lets go of this.
+      if (count === 0 && !failures.length) {
         removePhotos(root, entry.draftId);
         continue;
       }
@@ -193,7 +195,7 @@ function release(root: BrainUiServices, reg: Registry, entry: DraftPhotos, held:
     path: "snapshot",
     tracks: { failed: false, pending: false },
     queued: queuedHold(root, draftId, sessionId),
-    photos: photosHold(root, draftId),
+    photos: photosHold(root, draftId, true),
     draft: draftHold(root, drafts.drafts[draftId]),
     answer: false,
   });
@@ -326,10 +328,24 @@ export function holdSend(
   settle(root, reg);
 }
 
-/** What the photos of a message mean for its Send. */
-export function photosHold(root: BrainUiServices, draftId: string): SendHoldFacts["photos"] {
+/**
+ * What the photos of a message mean for its Send. `waited`: Send was pressed before and waits for
+ * them. A photo that could not be processed since then stops it, as nobody has seen the message
+ * without that photo.
+ */
+export function photosHold(
+  root: BrainUiServices,
+  draftId: string,
+  waited = false,
+): SendHoldFacts["photos"] {
   const state = photosFor(root, draftId)?.capture?.state();
-  if (state?.count) return { blocking: state.send === "failed", pending: state.send === "waiting" };
+  if (waited && state?.failures.some((f) => f.reason === "not-processed"))
+    return { blocking: "spoiledPhoto", pending: false };
+  if (state?.count)
+    return {
+      blocking: state.send === "failed" && "unstoredPhoto",
+      pending: state.send === "waiting",
+    };
   const drafts = root.stores.drafts.getState();
   const set = photoSetOf(drafts.drafts[drafts.resolveId(draftId)]);
   return { blocking: false, pending: set?.photoSet?.state === "open" };

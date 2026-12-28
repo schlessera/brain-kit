@@ -257,6 +257,8 @@ function scene() {
   const { drafts } = root.stores;
   /** The camera of each draft, as the capture screen would run it. */
   const cameras = new Map<string | null, () => PhotoCameraState>();
+  /** Photos taken now are processed when `open` is called, and that fails. */
+  let spoiling: Gate | null = null;
   /** What `captureFor` does, but for the camera, the picture processing and the calls. */
   const capture = (sessionId: string | null, draftId = drafts.getState().idFor(sessionId)) =>
     captureOf(root, draftId, sessionId, (entry, link) => {
@@ -281,13 +283,18 @@ function scene() {
             take: async () => new Blob(["full size"]),
           };
         },
-        reduce: async () => ({
-          blob: new Blob(["reduced"]),
-          width: 4,
-          height: 3,
-          bytes: PHOTO,
-          capturedAt: null,
-        }),
+        reduce: async () => {
+          const spoiled = spoiling;
+          await spoiled?.wait;
+          if (spoiled) throw new Error("This photo came out black.");
+          return {
+            blob: new Blob(["reduced"]),
+            width: 4,
+            height: 3,
+            bytes: PHOTO,
+            capturedAt: null,
+          };
+        },
         thumb: async () => "data:thumb",
         finish: host.finish,
         draft: {
@@ -312,6 +319,8 @@ function scene() {
     drafts,
     capture,
     camera: (sessionId: string) => cameras.get(sessionId)!(),
+    /** The next photos can't be processed. That shows when the answer is opened. */
+    spoil: () => (spoiling = gate()),
     id: (sessionId: string | null) =>
       drafts.getState().resolveId(drafts.getState().idFor(sessionId)),
     draft: (sessionId: string | null) =>
@@ -601,6 +610,40 @@ describe("Send while photos are on their way", () => {
     });
   });
 
+  test.each<[string, number]>([
+    ["its only photo", 0],
+    ["the last of three photos", 2],
+  ])(
+    "it is refused when %s can't be processed, and may go without it then",
+    async (_which, stored) => {
+      const s = scene();
+      s.type(ITHACA, "List every label");
+      const photos = await s.photograph(ITHACA, stored);
+      const spoiled = s.spoil();
+      photos.shutter();
+      await turn();
+      photos.close();
+      const outcome = send(s, ITHACA);
+      await turn();
+      expect(outcome, "a photo is still processed").toEqual({ sent: [], refused: [] });
+
+      spoiled.open();
+      await turn();
+      expect(outcome).toEqual({
+        sent: [],
+        refused: ["Your draft is kept. A photo didn't work. Take it again, or send without it."],
+      });
+      expect(s.draft(ITHACA)!.text).toBe("List every label");
+      const { summary, capture } = photosFor(s.root, s.id(ITHACA))!;
+      expect(summary).toMatchObject({ count: stored, held: false });
+      expect(capture!.state().failures).toEqual([{ number: stored + 1, reason: "not-processed" }]);
+      expect(photosHold(s.root, s.id(ITHACA)), "it can be sent now").toEqual({
+        blocking: false,
+        pending: false,
+      });
+    },
+  );
+
   test("it waits for the connection", async () => {
     const s = scene();
     const overview = gate();
@@ -619,6 +662,24 @@ describe("Send while photos are on their way", () => {
 });
 
 describe("when the photos leave the message", () => {
+  test("the only photo is named when it can't be processed after Finish, until its message has told that", async () => {
+    const s = scene();
+    const spoiled = s.spoil();
+    const photos = await s.photograph(ITHACA, 1);
+    photos.close();
+    spoiled.open();
+    await turn();
+    expect(photosFor(s.root, s.id(ITHACA))!.capture!.state()).toMatchObject({
+      count: 0,
+      failures: [{ number: 1, reason: "not-processed" }],
+    });
+    expect(photosBusy(s.root), "nothing of it is left to lose").toBe(false);
+    removePhotos(s.root, s.id(ITHACA));
+    await turn();
+    expect(photosFor(s.root, s.id(ITHACA))).toBeUndefined();
+    expect(s.host.calls, "the host never heard of it").toEqual([]);
+  });
+
   test("deleting the only photo takes the set out of the message, and the next photo starts a new one", async () => {
     const s = scene();
     s.type(ITHACA, "List every label");

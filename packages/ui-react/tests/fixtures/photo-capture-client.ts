@@ -49,8 +49,18 @@ URL.revokeObjectURL = (url) => {
 const takePhoto = ImageCapture.prototype.takePhoto;
 /** The camera takes a still and has no picture yet. */
 let slow = false;
+/** The next pictures are none, which shows once `go` is called. */
+let spoiled: { wait: Promise<void>; go: () => void } | null = null;
 ImageCapture.prototype.takePhoto = async function (...how) {
   if (slow) return new Promise<Blob>(() => {});
+  if (spoiled) {
+    const { wait } = spoiled;
+    const noPicture = new Blob(["no picture"], { type: "image/jpeg" });
+    // The processing reads the start of the file first.
+    noPicture.slice = () =>
+      Object.assign(new Blob(), { arrayBuffer: () => wait.then(() => new ArrayBuffer(0)) });
+    return noPicture;
+  }
   return seen(await takePhoto.apply(this, how));
 };
 // What the camera did when the page went: read by the next page.
@@ -85,6 +95,16 @@ const photosPage = {
   },
   slowCamera: () => {
     slow = true;
+  },
+  /** The camera's next pictures can't be read. The page finds out when `spoiledShow` is called. */
+  spoil: () => {
+    let go = () => {};
+    const wait = new Promise<void>((resolve) => (go = resolve));
+    spoiled = { wait, go };
+  },
+  spoiledShow: () => {
+    spoiled?.go();
+    spoiled = null;
   },
   urls: () => ({ now: urls.size, most: mostUrls }),
   /** Full-size pictures that something on this page still holds. Needs `--expose-gc`. */
