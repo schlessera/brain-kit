@@ -1063,6 +1063,44 @@ describe("ledger settlement", () => {
     expect(f.budgets.receipt("t-1").scopes.map((o) => o.costUsd)).toEqual([0.6, 0.6, 0.6]);
   });
 
+  test("upgrading preserves active, unpriced and priced charges in each budget scope", async () => {
+    const f = fixture();
+    await f.begin("t-1");
+    for (const id of ["loom-1", "loom-2", "loom-3"])
+      await f.budgets.compute.reserve(id, "t-1", "sess-ogygia", 0.5);
+    await f.budgets.compute.settle("loom-2", null);
+    await f.budgets.compute.settle("loom-3", 0.25);
+    f.db.exec("DROP TABLE compute_budget_charges");
+    f.db.exec(
+      await Bun.file(
+        new URL("../migrations/138_compute_budget_charges.sql", import.meta.url),
+      ).text(),
+    );
+    const totals = () => f.budgets.receipt("t-1").scopes.map((o) => o.costUsd);
+    expect(totals(), "BACKFILL_ADMITTED_CHARGES").toEqual([1.25, 1.25, 1.25]);
+    expect(await f.budgets.compute.settle("loom-1", 0.25)).toBe(true);
+    expect(await f.budgets.compute.settle("loom-3", null)).toBe(false);
+    f.db.exec("DELETE FROM compute_budget_reservations");
+    expect(totals(), "SURVIVING_UPGRADED_CHARGES").toEqual([1, 1, 1]);
+  });
+
+  test("a changed settlement time rolls back the charge and retries the original reservation", async () => {
+    const f = fixture();
+    await f.begin("t-1");
+    await f.budgets.compute.reserve("loom-1", "t-1", "sess-ogygia", 0.6);
+    f.db.exec(`CREATE TRIGGER damage_stamp AFTER UPDATE OF status ON compute_budget_reservations
+      BEGIN UPDATE compute_budget_reservations SET settled_at = NEW.settled_at + 1 WHERE job_id = NEW.job_id; END`);
+    await expect(
+      f.budgets.compute.settle("loom-1", 0.35),
+      "VERIFY_CHARGE_TIMESTAMP",
+    ).rejects.toThrow();
+    expect(reservation(f, "loom-1")).toEqual({ status: "active", actual_usd: null });
+    expect(f.budgets.receipt("t-1").scopes.map((o) => o.costUsd)).toEqual([0.6, 0.6, 0.6]);
+    f.db.exec("DROP TRIGGER damage_stamp");
+    expect(await f.budgets.compute.settle("loom-1", 0.35)).toBe(true);
+    expect(f.budgets.receipt("t-1").scopes.map((o) => o.costUsd)).toEqual([0.35, 0.35, 0.35]);
+  });
+
   test("a second writer cannot reduce the admitted charge or replace its verified price", async () => {
     const f = fixture();
     await f.begin("t-1");
@@ -1429,6 +1467,10 @@ describe("ledger settlement", () => {
           `UPDATE activity_spans SET attrs = json_set(attrs, '$."brain.compute.${attr}"', ${value}) WHERE span_id = NEW.run_id`,
         ] as const,
     ),
+    [
+      "wrong observation",
+      "UPDATE compute_hosted_jobs SET observed = 'succeeded/retained' WHERE job_id = NEW.job_id",
+    ],
     ["disappearing", "DELETE FROM compute_hosted_jobs WHERE job_id = NEW.job_id"],
     ["mismatched", "UPDATE compute_hosted_jobs SET turn_id = 't-2' WHERE job_id = NEW.job_id"],
     ["uncommitted", "UPDATE compute_hosted_jobs SET settled_at = NULL WHERE job_id = NEW.job_id"],

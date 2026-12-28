@@ -233,7 +233,7 @@ export function setup(db: Database) {
     },
     /** Return the durable stamp, including when another visit settled first. */
     settled(
-      row: ComputeJobRecord,
+      row: ComputeJobRecord & { observed: string | null },
       at: number,
       actualUsd: number | null,
       reservedUsd: number | null,
@@ -254,7 +254,7 @@ export function setup(db: Database) {
           const saved = db
             .query(`SELECT settled_at FROM compute_hosted_jobs
           WHERE job_id = ? AND run_id = ? AND principal_id = ? AND session_id = ? AND turn_id = ?
-            AND tool_use_id IS ? AND instance = ? AND instance_config = ? AND created_at = ?`)
+            AND tool_use_id IS ? AND instance = ? AND instance_config = ? AND created_at = ? AND observed IS ?`)
             .get(
               row.job_id,
               row.run_id,
@@ -265,6 +265,7 @@ export function setup(db: Database) {
               row.instance,
               row.instance_config,
               row.created_at,
+              row.observed,
             ) as { settled_at: number | null } | null;
           const stamp = saved?.settled_at;
           if (

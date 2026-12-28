@@ -656,9 +656,11 @@ export function budgetLedger(db: Database) {
               )
               .get(jobId, actualUsd);
           if (!original && reservedUsd === undefined) return false;
-          db.query(`UPDATE compute_budget_charges AS c SET actual_usd = r.actual_usd, settled_at = r.settled_at
+          // A direct update must persist our timestamp. A competing writer
+          // owns the timestamp only if it settled before our update.
+          db.query(`UPDATE compute_budget_charges AS c SET actual_usd = r.actual_usd, settled_at = COALESCE(?, r.settled_at)
             FROM compute_budget_reservations r WHERE r.job_id = ? AND r.job_id = c.job_id
-            AND c.settled_at IS NULL AND r.status = 'settled'`).run(jobId);
+            AND c.settled_at IS NULL AND r.status = 'settled'`).run(updated ? now : null, jobId);
           requireSettledReservation(
             db,
             jobId,
