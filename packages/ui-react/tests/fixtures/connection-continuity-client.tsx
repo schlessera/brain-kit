@@ -17,7 +17,7 @@ const queueReceipts = new Map<string, number>();
 let queueReceiptOverflow = false;
 const NativeSocket = WebSocket;
 const backoff = reconnectClock();
-let connectionAttempts = 0;
+let connectionAttempts = 0, helloAt = 0;
 const observePreparation = (window as unknown as { __observeContinuityPreparation?: boolean }).__observeContinuityPreparation === true;
 type PreparationFrame = { socket: number; direction: "sent" | "received"; type: string; sessionId?: string; turnId?: string; detail?: string; append?: boolean };
 const preparationFrames: PreparationFrame[] = [];
@@ -38,6 +38,7 @@ class ObservedSocket extends NativeSocket {
     if (recording) socketIds.set(this, socket);
     this.addEventListener("message", event => {
       const frame = JSON.parse(event.data);
+      if(frame.type==="server_hello") helloAt=Date.now();
       frames.push({ at: Date.now(), type: frame.type, sessionId: frame.sessionId, turnId: frame.turnId,
         status: frame.status, text: frame.text?.slice(-240), followUps: frame.followUps, started: frame.started, dropped: frame.dropped });
       if (frames.length > 256) frames.shift();
@@ -113,6 +114,7 @@ try {
     __continuity: {
       backoff,
       connectionAttempts: () => connectionAttempts,
+      sinceHello:()=>Date.now()-helloAt,
       handshakeFailures: () => root.stores.connection.getState().handshakeFailures,
       diagnostic: () => {
         const chat = root.stores.chat.getState();

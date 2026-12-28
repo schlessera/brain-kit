@@ -269,7 +269,7 @@ must be preserved, and `server_hello.protocolRev` announces the revision.
 ## Speaking the protocol
 
 `@schlessera/brain-ui-sdk/client` exports `BrainUiClient`: socket lifecycle
-(1s-doubling backoff to 30s, `reconnectNow`), validated inbound frames,
+(one 150 ms retry on an established foreground 1006 close, then 1s doubling to 30s, `reconnectNow`), validated inbound frames,
 `server_hello` capture, `turnId` echo on turn-scoped replies, and an optional
 `onClose` report with the close code, reason, and whether that attempt ever
 opened. It has no React, no DOM beyond `WebSocket`, and takes a `socketFactory`

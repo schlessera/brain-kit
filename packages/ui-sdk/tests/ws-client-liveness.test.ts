@@ -394,13 +394,13 @@ describe("an open socket that says nothing", () => {
 describe("one live socket and sends that throw (#5250)", () => {
   test("a re-entrant connect retires the earlier socket and cancels a pending retry", async () => {
     const { client, sockets, openWithHello } = harness();
-    // The host drops the socket: a retry is now scheduled one second out.
+    // The host drops the socket: a fast retry is now scheduled.
     sockets[0]!.readyState = 3;
     sockets[0]!.onclose?.({ code: 1006, reason: "" } as CloseEvent);
     client.connect();
     expect(sockets).toHaveLength(2);
     openWithHello(sockets[1]!);
-    // The retry was due in one second; two pass, well inside the idle probe.
+    // The retry was due in 150 ms; two seconds pass, well inside the idle probe.
     await clock.advance(2_000);
     expect(sockets, "CONNECT_CANCELS_A_PENDING_RECONNECT").toHaveLength(2);
     // Connecting again while open closes the open socket instead of keeping both.
@@ -448,4 +448,24 @@ describe("one live socket and sends that throw (#5250)", () => {
     expect(events.filter((event) => event.type === "probe")).toEqual([]);
     client.close();
   });
+});
+
+test("one 150 ms retry, then bounded backoff through failed handshakes and rapid hello/drop cycles", async () => {
+  const { client, sockets, openWithHello } = harness();
+  const original = sockets[0]!;
+  for (const [n, delay] of [150, 1000, 2000, 4000, 8000, 16000, 30000, 30000, 150].entries()) {
+    const current = sockets[n]!;
+    if (n > 1) openWithHello(current);
+    if (n === 8) await clock.advance(1000);
+    current.close(1006);
+    await clock.advance(0);
+    original.onerror?.();
+    original.onclose?.({ code: 1006, reason: "" } as CloseEvent);
+    expect(clock.timers.size).toBe(1);
+    await clock.advance(delay - 1);
+    expect(sockets).toHaveLength(n + 1);
+    await clock.advance(1);
+    expect(sockets).toHaveLength(n + 2);
+  }
+  client.close();
 });
