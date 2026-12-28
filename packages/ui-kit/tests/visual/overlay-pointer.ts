@@ -235,12 +235,14 @@ declare module "vitest/browser" {
 const importGates: ImportGates = new WeakMap();
 /**
  * The first real chunk each lazy pane loads: Files' viewer, Settings' default
- * Models tab, and the approval card a reattached chat draws (#6534).
+ * Models tab, the approval card a reattached chat draws (#6534), and the
+ * command palette (#6599).
  */
 const importModules = {
   files: "file-viewer",
   settings: "models-tab",
   approval: "tool-permission-card",
+  palette: "desktop-palette-body",
 } as const;
 type DestinationPane = keyof typeof importModules;
 

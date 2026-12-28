@@ -20,10 +20,24 @@ import { useBrainUiRoot } from "../../root-context.js";
 import { useMediaQuery } from "../../hooks/use-media-query.js";
 import { useDesktopRoutes } from "./desktop-routes.js";
 
-export function DesktopPaletteBody({ open }: { open: boolean }) {
+/** What an opening collected before this component could be drawn (#6599). */
+export interface HeldPalette {
+  /** The text typed in the meantime. */
+  query: string;
+  /** What had the focus at the opening. */
+  opener: HTMLElement | null;
+}
+
+export function DesktopPaletteBody({
+  open,
+  held = null,
+}: {
+  open: boolean;
+  held?: HeldPalette | null;
+}) {
   const setPaletteOpen = useUIStore((s) => s.setPaletteOpen);
   const root = useBrainUiRoot();
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(open && held ? held.query : "");
   const [selected, setSelected] = useState(0);
   const boxRef = useRef<HTMLDivElement>(null);
   const eligible = useMediaQuery("(min-width: 480px)");
@@ -193,7 +207,7 @@ export function DesktopPaletteBody({ open }: { open: boolean }) {
       label="Command palette"
       data-palette=""
       onClose={dismiss}
-      returnFocus={restoreFocus}
+      returnFocus={restoreFocus && held ? () => held.opener : restoreFocus}
       onAfterClose={onAfterClose}
     >
       <div ref={boxRef} onKeyDown={onKeyDown}>

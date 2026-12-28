@@ -78,6 +78,7 @@
         "../ui-react/tests/browser/session-drafts.pointer.tsx",
         "../ui-react/tests/browser/overlay-stacking.pointer.tsx",
         "../ui-react/tests/browser/framed-diagram-controls.pointer.tsx",
+        "../ui-react/tests/browser/palette-cold-open.pointer.tsx",
         "../ui-react/tests/browser/navigation-reach.keyboard.pointer.tsx",
         "../ui-react/tests/browser/navigation-reach.inventory.pointer.tsx"
       ]

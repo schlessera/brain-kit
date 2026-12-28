@@ -1,10 +1,11 @@
-import { useEffect, useState, type ComponentType } from "react";
+import { useEffect, useState, useSyncExternalStore, type ComponentType } from "react";
 import { Button, Overlay } from "@schlessera/brain-ui-kit";
 import { useUIStore } from "../../stores/ui-store.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { useMediaQuery } from "../../hooks/use-media-query.js";
 import { openModal } from "../../lib/destination-start.js";
 import { eagerLazyChunk, isStaleChunk, markReload } from "../../lib/lazy-chunk.js";
+import type { HeldPalette } from "./desktop-palette-body.js";
 import { ErrorBoundary } from "./error-boundary.js";
 
 /**
@@ -17,10 +18,16 @@ import { ErrorBoundary } from "./error-boundary.js";
  * `AppShell` renders it outside `PageBoundary`: a stale or offline chunk
  * reports the failure in an overlay instead of crashing the shell and wiping
  * active transcripts or drafts.
+ *
+ * Until the chunk is there, an opened palette already owns the keyboard: a
+ * modal dialog with only the query field takes the focus, so the keys pressed
+ * after ⌘K are the query and never reach the field underneath, whose Enter may
+ * send a message (#6599). It is not painted (`theme.css`).
  */
 export function createLazyDesktopPalette(
-  load: () => Promise<{ default: ComponentType<{ open: boolean }> }> = () =>
-    import("./desktop-palette-body.js").then((m) => ({ default: m.DesktopPaletteBody })),
+  load: () => Promise<{
+    default: ComponentType<{ open: boolean; held?: HeldPalette | null }>;
+  }> = () => import("./desktop-palette-body.js").then((m) => ({ default: m.DesktopPaletteBody })),
 ) {
   const LazyDesktopPaletteBody = eagerLazyChunk(load);
 
@@ -29,6 +36,21 @@ export function createLazyDesktopPalette(
     const root = useBrainUiRoot();
     const [everOpened, setEverOpened] = useState(open);
     const [loadFailed, setLoadFailed] = useState(false);
+    const loaded = useSyncExternalStore(
+      LazyDesktopPaletteBody.subscribe,
+      LazyDesktopPaletteBody.isLoaded,
+      LazyDesktopPaletteBody.isLoaded,
+    );
+    // Kept after the palette closes: the closing render still names the opener.
+    const [held, setHeld] = useState<HeldPalette | null>(null);
+    const [prevOpen, setPrevOpen] = useState(false);
+    if (prevOpen !== open) {
+      setPrevOpen(open);
+      if (open)
+        setHeld(
+          loaded ? null : { query: "", opener: document.activeElement as HTMLElement | null },
+        );
+    }
     // Below 480 there is no palette. The shell clears a programmatic open
     // itself instead of leaving it to the deferred body, whose chunk may not
     // have loaded yet (or cannot load offline): until then the store would
@@ -64,7 +86,8 @@ export function createLazyDesktopPalette(
 
     if (!everOpened) return null;
     const closePalette = () => root.stores.ui.getState().setPaletteOpen(false);
-    return (
+    const waiting = open && eligible && !loaded && !loadFailed;
+    const errorBoundary = (
       <ErrorBoundary
         resetKeys={[open]}
         onError={(error) => {
@@ -94,6 +117,7 @@ export function createLazyDesktopPalette(
                   : "Command palette couldn't open"
               }
               onClose={dismissError}
+              returnFocus={held ? () => held.opener : true}
             >
               <p className="text-sm text-muted-foreground">
                 {stale
@@ -132,8 +156,35 @@ export function createLazyDesktopPalette(
           );
         }}
       >
-        <LazyDesktopPaletteBody open={open} />
+        <LazyDesktopPaletteBody open={open} held={held} />
       </ErrorBoundary>
+    );
+    return (
+      <>
+        <Overlay
+          open={waiting}
+          variant="dialog"
+          placement="top"
+          size="lg"
+          label="Loading the command palette"
+          data-palette-held=""
+          onClose={closePalette}
+          // Has no effect under the palette or its error dialog: a modal makes the rest inert.
+          returnFocus={() => held?.opener ?? null}
+        >
+          <input
+            type="text"
+            autoComplete="off"
+            aria-label="Search places, questions and commands"
+            value={held?.query ?? ""}
+            onChange={(e) => {
+              const query = e.target.value;
+              setHeld((current) => current && { ...current, query });
+            }}
+          />
+        </Overlay>
+        {errorBoundary}
+      </>
     );
   };
 }

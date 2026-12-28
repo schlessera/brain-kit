@@ -827,6 +827,8 @@ a.bk-plink:focus-visible {
   overflow: hidden;
 }
 .bk-overlay[data-palette] .bk-overlay-body { padding: 0; }
+/* It only holds the keyboard until the palette's chunk has loaded (#6599). */
+.bk-overlay[data-palette-held] { opacity: 0; }
 
 /* An img SVG receives the host's color scheme, but never its print media.
  * Match the app theme selector so explicit dark wins only on screen. */
