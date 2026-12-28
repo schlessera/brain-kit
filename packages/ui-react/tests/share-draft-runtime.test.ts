@@ -3,6 +3,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { Browser, Page } from "playwright";
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
+import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { until as untilCondition } from "../../../tests/helpers/until.js";
 import { makeFakeBackend } from "../../ui-server/tests/helpers/fake-backend.js";
 import type { SessionChat } from "../src/stores/chat-state.js";
@@ -33,11 +34,11 @@ beforeAll(async () => {
       req.bridge.emit({ type: "result", sessionId, isError: false, durationMs: 1, numTurns: 1 });
     },
   });
-  // Browser bundles resolve the SDK's default dist exports, not its Bun source condition.
+  // Browser bundles resolve the SDK and kit default dist exports.
   host = await startRuntimeHost({
     file: "share-draft-runtime.test.ts",
     executablePath,
-    packages: ["ui-sdk"],
+    packages: ["ui-sdk", "ui-kit"],
     scratchPrefix: "odysseus-share-draft-",
     client: join(import.meta.dir, "fixtures/share-draft-client.tsx"),
     page: '<!doctype html><div id="app"></div><script src="/client.js"></script>',
@@ -72,7 +73,7 @@ async function action<T>(page: Page, method: string): Promise<T> {
   ) as Promise<T>;
 }
 async function until(page: Page, predicate: string) {
-  await page.waitForFunction(`window.shareDraft && (${predicate})`, undefined, { timeout: 8000 });
+  await page.waitForFunction(`window.shareDraft && (${predicate})`, undefined, { timeout: watchdogMs(8000) });
 }
 async function waiting(sessionId: string) {
   await untilCondition(() => gates.has(sessionId), `Backend did not reach ${sessionId}`, 8_000);
@@ -96,6 +97,12 @@ for (const scenario of ["same draft", "new chat B", "existing conversation"] as 
     });
     try {
       const page = await context.newPage();
+      // This test holds the host announcement while a second draft is
+      // prepared. Keep that deliberate delay inside the ten-second admission
+      // window even when a loaded runner stalls between browser commands.
+      const now = Date.now();
+      await page.clock.install({ time: now });
+      await page.clock.pauseAt(now + 60_000);
       const start = prompts.length;
       page.on("websocket", (socket) =>
         socket.on("framereceived", ({ payload }) => {
