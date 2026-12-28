@@ -347,8 +347,6 @@ describe("operational state boot refusal (#1649)", () => {
             "--bind",
             f.state,
             mounted,
-            "--proc",
-            "/proc",
             "--dev",
             "/dev",
             process.execPath,
