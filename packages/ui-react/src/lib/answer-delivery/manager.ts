@@ -852,7 +852,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
    * browser's own login ended, so everything goes. Without it only this tab's
    * login did, and a newer login in another tab keeps its answers.
    */
-  async function logout(device = true): Promise<void> {
+  async function logout(device: boolean = true): Promise<void> {
     const mine = claimed;
     epoch++;
     for (const entry of [...entries.values()]) signOut(entry);
