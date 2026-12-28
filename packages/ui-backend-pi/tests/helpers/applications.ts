@@ -1,3 +1,4 @@
+import { expect } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,7 @@ import { createPiBackend } from "../../src/backend.js";
 import { createBrainAccess } from "../../src/brain-access.js";
 import { DEFAULT_PI_ALLOWED_TOOLS, createBrainTools, toolLockFromKeyed } from "../../src/tools.js";
 import { createTurnContext } from "../../src/turn-context.js";
+import { resultText } from "../helpers.js";
 import { makeMockBridge } from "../mock-bridge.js";
 import { permissionRpc } from "./permission-rpc.js";
 
@@ -74,7 +76,13 @@ export function applications(root: string, mock = makeMockBridge()) {
       if (input.path) await run("brain_read_base", "base-" + id, { path: input.path });
       const result = await run(name, id, input);
       await indexBatch.barrier();
-      return result.details as BrainApplicationResult;
+      // Assert the model's receipt first. The writer and internal details
+      // can both be correct even when the response loses its text.
+      const text = resultText(result);
+      expect(text, `${name} must return its receipt to the model`).toBe(
+        JSON.stringify(result.details),
+      );
+      return JSON.parse(text) as BrainApplicationResult;
     },
     search: (query: string) => run("brain_search", "search", { query }),
     permissionCalls: mock.permissionCalls,

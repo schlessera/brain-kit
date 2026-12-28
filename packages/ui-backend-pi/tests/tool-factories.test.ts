@@ -306,7 +306,8 @@ test("Pi sends the exact application input and call id for each brain mutation",
     const tool = routed.find((t) => t.name === name)!;
     expect(tool.label).toBe(label);
     const id = "voyage-" + i;
-    await tool.execute(id, input, undefined, undefined, CTX);
+    const result = await tool.execute(id, input, undefined, undefined, CTX);
+    expect(JSON.parse(resultText(result))).toEqual({ ok: true, message: "Recorded", changes: [] });
     expect(calls.splice(0)).toEqual([[{ ...input, operation }, id]]);
   }
 });
