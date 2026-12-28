@@ -537,22 +537,27 @@ test("a REST read of the previous failure cannot erase the focus handoff for a c
 
 for (const width of [320, 1280])
   for (const completion of ["fix", "check", "dismiss", "later"] as const)
-    test(`${width}: delayed final ${completion} delivers completion to both devices without reload`, async (ctx) => {
-      await scene(
-        ctx,
-        { remaining: 1, category: completion === "check" ? "manual" : "broken-link" },
-        width,
-      );
-      expect(
-        await commands.hygieneServer({
-          op: "native",
-          id: fixture!.id,
+    test(
+      `${width}: delayed final ${completion} delivers completion to both devices without reload`,
+      async (ctx) => {
+        await scene(
+          ctx,
+          { remaining: 1, category: completion === "check" ? "manual" : "broken-link" },
           width,
-          theme: "dark",
-          completion,
-        }),
-      ).toMatchObject({ completion, width, state: "complete", operations: 1 });
-    });
+        );
+        expect(
+          await commands.hygieneServer({
+            op: "native",
+            id: fixture!.id,
+            width,
+            theme: "dark",
+            completion,
+          }),
+        ).toMatchObject({ completion, width, state: "complete", operations: 1 });
+      },
+      // Both devices load the app before the held selection, then one reloads.
+      watchdogMs(60_000),
+    );
 
 for (const stop of ["pause", "offline", "unsupported", "unmount"] as const)
   test(`transient selection refresh stops on ${stop}, including an outstanding read`, async (ctx) => {
