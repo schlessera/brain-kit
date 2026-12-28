@@ -1,3 +1,4 @@
+import { permissionRpc } from "../../ui-backend-pi/tests/helpers/permission-rpc.js";
 /** Real FULL SQLite writers, causal admission views, and Claude/Pi host boundaries (#4636). */
 import {
   createTestUiDb as createUiDb,
@@ -20,7 +21,6 @@ import { createPermissionWiring } from "../../ui-backend-claude/src/permission-h
 import { MUTATING_TOOL_MATCHER } from "../../ui-backend-claude/src/tool-policy";
 import { createBrainAccess } from "../../ui-backend-pi/src/brain-access";
 import { bashTool } from "../../ui-backend-pi/src/file-tools";
-import { createPermissionGate } from "../../ui-backend-pi/src/permission-gate";
 import { createBrainToolKit } from "../../ui-backend-pi/src/tool-kit";
 import { createTurnContext } from "../../ui-backend-pi/src/turn-context";
 import {
@@ -537,25 +537,19 @@ for (const mode of ["claude-cached-card", "pi-final-commit"] as const) {
             taint: () => f.writes.taint("voyage", "ithaca"),
           },
         };
-        const gate = createPermissionGate({
+        const handler = permissionRpc({
           turn,
           allowedTools: new Set(["bash"]),
           confirmPatterns: [],
         });
-        let handler: ((event: unknown) => Promise<{ block?: boolean } | undefined>) | undefined;
-        (typeof gate === "function" ? gate : gate.factory)({
-          on(name: string, callback: unknown) {
-            if (name === "tool_call") handler = callback as typeof handler;
-          },
-        } as never);
         const id = "two-siblings-pi";
         const input = { command: PUSH_COMMAND };
-        expect(await handler!({ toolName: "bash", toolCallId: id, input })).toBeUndefined();
+        expect(await handler({ toolName: "bash", toolCallId: id, input })).toBeUndefined();
 
         const tool = bashTool(
           createBrainToolKit({
             brain: createBrainAccess(f.root),
-            turn,
+            turn: handler.workerTurn,
             exec: {},
             lock: {
               async withKey(_key, body) {
@@ -667,18 +661,12 @@ for (const mode of ["in-process", "worker-rpc"] as const) {
       expect(f.state().reasons).toContain("recording_pending");
 
       if (mode === "in-process") {
-        const gate = createPermissionGate({
+        const handler = permissionRpc({
           turn,
           allowedTools: new Set(["bash"]),
           confirmPatterns: [],
         });
-        let handler: ((event: unknown) => Promise<{ block?: boolean } | undefined>) | undefined;
-        (typeof gate === "function" ? gate : gate.factory)({
-          on(name: string, callback: unknown) {
-            if (name === "tool_call") handler = callback as typeof handler;
-          },
-        } as never);
-        const gateCall = handler!({ toolName: "bash", toolCallId: id, input });
+        const gateCall = handler({ toolName: "bash", toolCallId: id, input });
         await Promise.race([gateCall, waiting.promise]);
         expect(requests, "PI_NO_CARD_BEFORE_SETTLEMENT").toHaveLength(0);
 
@@ -699,7 +687,7 @@ for (const mode of ["in-process", "worker-rpc"] as const) {
         const tool = bashTool(
           createBrainToolKit({
             brain: createBrainAccess(f.root),
-            turn,
+            turn: handler.workerTurn,
             exec: {},
             lock: {
               async withKey(_key, body) {
@@ -939,24 +927,18 @@ for (const backend of ["claude-cached-card", "pi-post-card"] as const) {
               taint: () => f.writes.taint("voyage", "ithaca"),
             },
           };
-          const gate = createPermissionGate({
+          const handler = permissionRpc({
             turn,
             allowedTools: new Set(["bash"]),
             confirmPatterns: [],
           });
-          let handler: ((event: unknown) => Promise<{ block?: boolean } | undefined>) | undefined;
-          (typeof gate === "function" ? gate : gate.factory)({
-            on(name: string, callback: unknown) {
-              if (name === "tool_call") handler = callback as typeof handler;
-            },
-          } as never);
           const id = `pi-invalid-${invalidation}`;
           const input = { command: PUSH_COMMAND };
 
           // Start with a pre-existing sibling so Pi exercises its post-settlement baseline.
           holdActive = true;
           releaseSibling = await f.holdSibling();
-          const gateCall = handler!({ toolName: "bash", toolCallId: id, input });
+          const gateCall = handler({ toolName: "bash", toolCallId: id, input });
           await Promise.race([gateCall, waiting.promise]);
           holdActive = false;
           const finish = releaseSibling;
@@ -969,7 +951,7 @@ for (const backend of ["claude-cached-card", "pi-post-card"] as const) {
           const tool = bashTool(
             createBrainToolKit({
               brain: createBrainAccess(f.root),
-              turn,
+              turn: handler.workerTurn,
               exec: {},
               lock: {
                 async withKey(_key, body) {
@@ -1091,22 +1073,14 @@ for (const mode of ["claude-cached-card", "pi-initial-wait"] as const) {
             taint: () => f.writes.taint("voyage", "ithaca"),
           },
         };
-        const gate = createPermissionGate({
+        const handler = permissionRpc({
           turn,
           allowedTools: new Set(["bash"]),
           confirmPatterns: [],
         });
-        let handler:
-          | ((event: unknown) => Promise<{ block?: boolean; reason?: string } | undefined>)
-          | undefined;
-        (typeof gate === "function" ? gate : gate.factory)({
-          on(name: string, callback: unknown) {
-            if (name === "tool_call") handler = callback as typeof handler;
-          },
-        } as never);
         releaseSibling = await f.holdSibling();
         const startedAt = performance.now();
-        const result = await handler!({
+        const result = await handler({
           toolName: "bash",
           toolCallId: "pi-deadline-refusal",
           input: { command: PUSH_COMMAND },

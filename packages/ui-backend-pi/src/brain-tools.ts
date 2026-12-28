@@ -1,14 +1,12 @@
 /**
  * The curated brain tools (#2517): the read paths of the brain MCP surface
  * (`brain_search`, `brain_context`, `brain_read`, `brain_list`,
- * `brain_graph`) and the legacy in-process writers (`brain_add`,
- * `brain_update`, `brain_archive`), one named factory each.
+ * `brain_graph`, `brain_read_many`), one named factory each.
  */
 import { Type } from "typebox";
 import { readFileSync } from "fs";
 
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { BRAIN_LOCK_KEY } from "@schlessera/brain-ui-sdk/server";
 import type { LineSearchMode, SearchOptions } from "@schlessera/brain/internal";
 
 import { loadBrainInternal } from "./brain-access.js";
@@ -16,7 +14,6 @@ import {
   clip,
   MAX_OUTPUT_BYTES,
   MAX_READ_BYTES,
-  PI_BRAIN_UPDATE_TOOL_NAME,
   textResult,
   type BrainToolKit,
 } from "./tool-kit.js";
@@ -650,148 +647,6 @@ export function brainGraphTool(kit: BrainToolKit): ToolDefinition {
       // JSON document would not parse, and every returned edge keeps its
       // endpoint nodes.
       return textResult(JSON.stringify(fitGraph(edges, nodes)), { count: edges.length });
-    },
-  } satisfies ToolDefinition;
-}
-
-/** `brain_add`: capture new content under the brain-docs lock key. */
-export function brainAddTool(kit: BrainToolKit): ToolDefinition {
-  const { brain, lock } = kit;
-  return {
-    name: "brain_add",
-    label: "Add to brain",
-    description:
-      "Capture content into the brain (classifies, writes a markdown file, reindexes). " +
-      "Prefer this over write_file for new notes.",
-    parameters: Type.Object({
-      content: Type.String({ description: "The note content (first line becomes the title)." }),
-      type: Type.Optional(Type.String({ description: "Explicit document type." })),
-      title: Type.Optional(Type.String({ description: "Explicit title." })),
-      tags: Type.Optional(Type.Array(Type.String(), { description: "Tags." })),
-    }),
-    async execute(
-      _id: string,
-      params: { content: string; type?: string; title?: string; tags?: string[] },
-    ) {
-      // brain.add writes a markdown file and reindexes — brain-docs key.
-      return lock.withKey(BRAIN_LOCK_KEY, async () => {
-        const outcome = await brain.add({
-          content: params.content,
-          type: params.type,
-          title: params.title,
-          tags: params.tags,
-        });
-        const warn = outcome.indexed ? "" : ` (warning: reindex failed — ${outcome.indexError})`;
-        return textResult(`${outcome.action}: ${outcome.path}${warn}`, outcome);
-      });
-    },
-  } satisfies ToolDefinition;
-}
-
-/** `brain_update`: frontmatter and appended content under the brain-docs lock key. */
-export function brainUpdateTool(kit: BrainToolKit): ToolDefinition {
-  const { brain, lock } = kit;
-  return {
-    name: PI_BRAIN_UPDATE_TOOL_NAME,
-    label: "Update brain document",
-    description:
-      "Update an existing brain document: set frontmatter fields (summary, status, " +
-      "relevance, tags, deadline, next_review) and/or append a markdown section to the " +
-      "body. Bumps the `updated` field and reindexes. Setting status to archived also " +
-      "demotes a primary or unset relevance to historical, as brain_archive does, " +
-      "including a primary passed in the same call. Does not create files — use " +
-      "brain_add for that.",
-    parameters: Type.Object({
-      path: Type.String({ description: "Repo-relative document path." }),
-      summary: Type.Optional(Type.String({ description: "New one-line summary." })),
-      status: Type.Optional(
-        Type.String({ description: "New status: active, archived, or draft." }),
-      ),
-      relevance: Type.Optional(
-        Type.String({ description: "New relevance: primary, secondary, or historical." }),
-      ),
-      tags: Type.Optional(
-        Type.Array(Type.String(), { description: "Tags (replaces existing tags)." }),
-      ),
-      deadline: Type.Optional(
-        Type.String({ description: "Deadline date (ISO 8601), or empty string to remove." }),
-      ),
-      next_review: Type.Optional(
-        Type.String({ description: "Next review date (ISO 8601), or empty string to remove." }),
-      ),
-      append_content: Type.Optional(
-        Type.String({ description: "Markdown appended to the end of the document body." }),
-      ),
-    }),
-    async execute(
-      _id: string,
-      params: {
-        path: string;
-        summary?: string;
-        status?: string;
-        relevance?: string;
-        tags?: string[];
-        deadline?: string;
-        next_review?: string;
-        append_content?: string;
-      },
-    ) {
-      const status =
-        params.status === "active" || params.status === "archived" || params.status === "draft"
-          ? params.status
-          : undefined;
-      if (params.status !== undefined && status === undefined) {
-        throw new Error(`Invalid status "${params.status}" — use active, archived, or draft.`);
-      }
-      const relevance =
-        params.relevance === "primary" ||
-        params.relevance === "secondary" ||
-        params.relevance === "historical"
-          ? params.relevance
-          : undefined;
-      if (params.relevance !== undefined && relevance === undefined) {
-        throw new Error(
-          `Invalid relevance "${params.relevance}" — use primary, secondary, or historical.`,
-        );
-      }
-      // Write + reindex — brain-docs key, like the other document writers.
-      return lock.withKey(BRAIN_LOCK_KEY, async () => {
-        const outcome = await brain.update({
-          path: params.path,
-          summary: params.summary,
-          status,
-          relevance,
-          tags: params.tags,
-          deadline: params.deadline,
-          nextReview: params.next_review,
-          appendContent: params.append_content,
-        });
-        return textResult(JSON.stringify(outcome, null, 2), outcome);
-      });
-    },
-  } satisfies ToolDefinition;
-}
-
-/** `brain_archive`: archive one document under the brain-docs lock key. */
-export function brainArchiveTool(kit: BrainToolKit): ToolDefinition {
-  const { brain, lock } = kit;
-  return {
-    name: "brain_archive",
-    label: "Archive brain document",
-    description:
-      "Archive a brain document: sets status to archived, sets a primary or unset relevance " +
-      "to historical, moves projects/active/ files to projects/archive/, and reindexes. " +
-      "Requires user approval (an archived document drops out of search and briefings). " +
-      "Use dry_run to preview.",
-    parameters: Type.Object({
-      path: Type.String({ description: "Repo-relative document path." }),
-      dry_run: Type.Optional(Type.Boolean({ description: "Preview without changing anything." })),
-    }),
-    async execute(_id: string, params: { path: string; dry_run?: boolean }) {
-      return lock.withKey(BRAIN_LOCK_KEY, async () => {
-        const outcome = await brain.archive(params.path, params.dry_run ?? false);
-        return textResult(JSON.stringify(outcome, null, 2), outcome);
-      });
     },
   } satisfies ToolDefinition;
 }

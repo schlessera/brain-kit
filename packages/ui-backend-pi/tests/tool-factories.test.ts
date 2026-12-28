@@ -17,14 +17,11 @@ import {
 } from "../src/application-tools";
 import type { BrainAccess } from "../src/brain-access";
 import {
-  brainAddTool,
-  brainArchiveTool,
   brainContextTool,
   brainGraphTool,
   brainListTool,
   brainReadTool,
   brainSearchTool,
-  brainUpdateTool,
 } from "../src/brain-tools";
 import { bashTool, editFileTool, grepTool, readFileTool, writeFileTool } from "../src/file-tools";
 import { createBrainToolKit, type BrainToolKit } from "../src/tool-kit";
@@ -70,14 +67,11 @@ function stubBrain(): BrainAccess {
       warnings: ["keyless"],
     }),
     context: record("context", "Ithaca, home of Odysseus."),
-    add: record("add", { action: "created", path: "notes/penelope.md", indexed: true }),
     list: record("list", [{ path: "notes/ithaca.md", title: "Ithaca" }]),
     graph: record("graph", {
       edges: [{ source: "notes/ithaca.md", target: "notes/troy.md", resolved: true }],
       nodes: [{ path: "notes/ithaca.md" }, { path: "notes/troy.md" }],
     }),
-    update: record("update", { path: "notes/ithaca.md", changed: ["summary"] }),
-    archive: record("archive", { path: "notes/ithaca.md", archived: true }),
   } as unknown as BrainAccess;
 }
 
@@ -276,31 +270,50 @@ test("brainGraphTool traverses both directions unless one is named", async () =>
   ]);
 });
 
-test("brainAddTool captures content under the brain-docs lock", async () => {
-  expect(resultText(await run(brainAddTool(kit()), { content: "Penelope weaves." }))).toBe(
-    "created: notes/penelope.md",
+test("Pi sends the exact application input and call id for each brain mutation", async () => {
+  const routed = routedApplicationTools(
+    kit(
+      {},
+      {
+        async applyBrain(input, id) {
+          calls.push([input, id]);
+          return { ok: true, message: "Recorded", changes: [] };
+        },
+      },
+    ),
   );
-  expect(calls).toEqual([
-    ["add", { content: "Penelope weaves.", type: undefined, title: undefined, tags: undefined }],
-  ]);
-});
-
-test("brainUpdateTool refuses an unknown status before writing", async () => {
-  await expect(
-    run(brainUpdateTool(kit()), { path: "notes/ithaca.md", status: "lost" }),
-  ).rejects.toThrow('Invalid status "lost"');
-  expect(calls).toEqual([]);
-  await run(brainUpdateTool(kit()), { path: "notes/ithaca.md", summary: "Home." });
-  expect(calls[0]![1]).toMatchObject({ path: "notes/ithaca.md", summary: "Home." });
-});
-
-test("brainArchiveTool archives for real unless asked to preview", async () => {
-  await run(brainArchiveTool(kit()), { path: "notes/ithaca.md" });
-  expect(calls).toEqual([["archive", "notes/ithaca.md", false]]);
+  const path = "notes/ithaca.md";
+  const expectedBaseHash = "d".repeat(64);
+  const content = "Penelope weaves.";
+  const cases = [
+    ["brain_add", "Add to brain", "add", { content }],
+    ["brain_add", "Add to brain", "add", { content, target: path, expectedBaseHash }],
+    [
+      "brain_update",
+      "Update brain document",
+      "update",
+      { path, expectedBaseHash, summary: "Home." },
+    ],
+    ["brain_archive", "Archive brain document", "archive", { path, expectedBaseHash }],
+    [
+      "brain_archive",
+      "Archive brain document",
+      "archive",
+      { path, expectedBaseHash, dry_run: true },
+    ],
+  ] as const;
+  for (const [i, [name, label, operation, input]] of cases.entries()) {
+    const tool = routed.find((t) => t.name === name)!;
+    expect(tool.label).toBe(label);
+    const id = "voyage-" + i;
+    const result = await tool.execute(id, input, undefined, undefined, CTX);
+    expect(JSON.parse(resultText(result))).toEqual({ ok: true, message: "Recorded", changes: [] });
+    expect(calls.splice(0)).toEqual([[{ ...input, operation }, id]]);
+  }
 });
 
 test("routedApplicationTools route every operation, except write and edit on a direct-write roster", () => {
-  expect(routedApplicationTools(kit(), []).map((tool) => tool.name)).toEqual([
+  expect(routedApplicationTools(kit()).map((tool) => tool.name)).toEqual([
     "write_file",
     "edit_file",
     "apply_staged_changes",
@@ -308,7 +321,7 @@ test("routedApplicationTools route every operation, except write and edit on a d
     "brain_update",
     "brain_archive",
   ]);
-  expect(routedApplicationTools(kit({ directWrites: true }), []).map((tool) => tool.name)).toEqual([
+  expect(routedApplicationTools(kit({ directWrites: true })).map((tool) => tool.name)).toEqual([
     "apply_staged_changes",
     "brain_add",
     "brain_update",
@@ -316,7 +329,7 @@ test("routedApplicationTools route every operation, except write and edit on a d
   ]);
 });
 
-test("routedApplicationTool sends its input to the server with the same-turn base, and falls back without a route", async () => {
+test("routedApplicationTool sends its input to the server with the same-turn base, and refuses without a route", async () => {
   const inputs: unknown[] = [];
   const tools = kit(
     {},
@@ -327,7 +340,7 @@ test("routedApplicationTool sends its input to the server with the same-turn bas
       },
     },
   );
-  const edit = routedApplicationTools(tools, []).find((tool) => tool.name === "edit_file")!;
+  const edit = routedApplicationTools(tools).find((tool) => tool.name === "edit_file")!;
   await expect(
     run(edit, { path: "notes/ithaca.md", old_string: "sails", new_string: "is" }),
   ).rejects.toThrow("Read brain_read_base or read_file first");
@@ -343,16 +356,12 @@ test("routedApplicationTool sends its input to the server with the same-turn bas
     },
   ]);
   const plain = kit();
-  const legacy = brainAddTool(plain);
-  const add = routedApplicationTools(plain, [legacy]).find((tool) => tool.name === "brain_add")!;
-  expect(add.label).toBe(legacy.label);
-  expect(resultText(await run(add, { content: "Penelope weaves." }))).toBe(
-    "created: notes/penelope.md",
-  );
+  for (const tool of routedApplicationTools(plain)) {
+    await expect(run(tool, {})).rejects.toThrow("No authoritative server application route");
+  }
   const staged = routedApplicationTool(
     plain,
     (await import("@schlessera/brain-ui-sdk/server")).brainApplicationInput.options[2],
-    [],
   );
   await expect(run(staged, { files: [] })).rejects.toThrow(
     "No authoritative server application route",

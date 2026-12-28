@@ -1,14 +1,16 @@
+import { scriptedWorkers, workerTools } from "../../ui-backend-pi/tests/helpers/scripted-worker.js";
 import { mockWorkerHostForSdkStream } from "../../ui-backend-claude/tests/helpers/worker-host.js";
 import { expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as claude from "../../ui-backend-claude/src/backend.js";
-import * as pi from "../../ui-backend-pi/src/backend.js";
 import { createFixtureApp } from "./helpers/native-app-fixture.js";
 import { testServerConfig } from "./helpers/test-config.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import { MIN_BRAIN_CLI_VERSION } from "../src/brain/client";
+
+const worker = scriptedWorkers();
 mockWorkerHostForSdkStream();
 
 for (const backendId of ["claude", "pi"] as const)
@@ -33,8 +35,7 @@ for (const backendId of ["claude", "pi"] as const)
     process.env.BRAIN_UI_EXEC_WRAPPER = b.path;
     const binary = join(root, "claude");
     writeFileSync(binary, '#!/bin/sh\necho "9.9.9 (Claude Code)"\n', { mode: 0o755 });
-    const makeClaude = claude.createClaudeBackend,
-      makePi = pi.createPiBackend;
+    const makeClaude = claude.createClaudeBackend;
     const queryFn = (() => ({
       initializationResult: async () => ({}),
       getSettings: async () => ({ effective: {}, sources: [] }),
@@ -57,39 +58,6 @@ for (const backendId of ["claude", "pi"] as const)
     })) as never;
     const claudeFactory = spyOn(claude, "createClaudeBackend").mockImplementation((options) =>
       makeClaude({ ...options, queryFn }),
-    );
-    const piFactory = spyOn(pi, "createPiBackend").mockImplementation((options) =>
-      makePi({
-        ...options,
-        sessionFactory: {
-          async newSession(_profile, toolkit) {
-            return {
-              sessionId: "odysseus",
-              subscribe: () => () => {},
-              async prompt() {
-                const result = await toolkit!.tools
-                  .find((t) => t.name === "bash")!
-                  .execute(
-                    "host-exec",
-                    { command: "echo Ithaca" },
-                    undefined,
-                    undefined,
-                    {} as never,
-                  );
-                expect(result.content).toEqual([
-                  { type: "text", text: expect.stringContaining("Ithaca") },
-                ]);
-              },
-              abort: async () => {},
-              dispose() {},
-              getSessionStats: () => ({ cost: 0 }),
-            };
-          },
-          async openSession() {
-            throw new Error("new turns only");
-          },
-        },
-      }),
     );
     const apps: Awaited<ReturnType<typeof createFixtureApp>>[] = [];
     const failures: unknown[] = [];
@@ -116,6 +84,22 @@ for (const backendId of ["claude", "pi"] as const)
           },
         );
         config.exec = exec;
+        if (backendId === "pi")
+          worker(brain, {
+            async prompt(turn) {
+              const { tools, admit } = workerTools(turn);
+              const input = { command: "echo Ithaca" };
+              const id = "host-exec";
+              const refusal = await admit({ toolName: "bash", toolCallId: id, input });
+              if (refusal?.block) throw new Error(refusal.reason);
+              const result = await tools
+                .find((t) => t.name === "bash")!
+                .execute(id, input, turn.signal, undefined, {} as never);
+              expect(result.content).toEqual([
+                { type: "text", text: expect.stringContaining("Ithaca") },
+              ]);
+            },
+          });
         apps.push(
           await createFixtureApp({
             config,
@@ -163,7 +147,6 @@ for (const backendId of ["claude", "pi"] as const)
       const cleanup = [
         ...apps.reverse().map((app) => () => app.close()),
         () => claudeFactory.mockRestore(),
-        () => piFactory.mockRestore(),
         () => {
           if (old === undefined) delete process.env.BRAIN_UI_EXEC_WRAPPER;
           else process.env.BRAIN_UI_EXEC_WRAPPER = old;

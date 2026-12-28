@@ -8,7 +8,6 @@ import {
   type SessionRecoveryPendingKind,
   type SessionRecoveryUnavailable,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { clockTime } from "./format-time.js";
 
 /**
  * Trackers for work left running (D52 §4, #948): the pure part. A tracker is
@@ -647,74 +646,6 @@ export function compareTrackers(a: TrackerView, b: TrackerView): number {
 
 /** `done` and `cancelled` beyond this leave the pill row; their Sessions row still says unseen (D52 §4). */
 export const SETTLED_TRACKER_CAP = 24;
-
-function age(ms: number): string {
-  const minutes = Math.floor(Math.max(0, ms) / 60_000);
-  if (minutes < 1) return "<1m";
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
-}
-
-const FAILED_WORD: Partial<Record<ActivitySpanOutcome, string>> = {
-  error: "failed",
-  interrupted: "interrupted",
-  timeout: "timed out",
-};
-
-const CANT_CHECK_LINE: Record<TrackerCantCheck, string | null> = {
-  host_unreachable: "host unreachable",
-  host_too_old: "host too old",
-  session_not_found: "session not found",
-  unauthorized: null,
-};
-
-/**
- * The printed words for one tracker (D52 §4): the pill's state word and its
- * second line. Times come only from the host's `startedAt` / `endedAt`;
- * without them nothing is printed.
- */
-export function trackerWords(
-  view: TrackerView,
-  now: number,
-): { word: string; detail: string | null } {
-  switch (view.state) {
-    case "needs_you":
-      return { word: "needs you", detail: view.pendingKind };
-    case "failed":
-      return {
-        word: FAILED_WORD[view.outcome!] ?? "failed",
-        detail: view.endedAt !== null ? `ended ${clockTime(view.endedAt)}` : null,
-      };
-    case "unconfirmed":
-      return { word: "unconfirmed", detail: "didn't hear back" };
-    case "running":
-      return {
-        word: view.startedAt !== null ? `running · ${age(now - view.startedAt)}` : "running",
-        detail: null,
-      };
-    case "queued":
-      return { word: view.queueNote ? "queued · busy" : "queued", detail: view.queueNote };
-    case "unknown":
-      return { word: "unknown", detail: "host can't confirm the latest turn" };
-    case "cant_check":
-      return {
-        word: "can't check",
-        detail: view.cantCheck ? CANT_CHECK_LINE[view.cantCheck] : null,
-      };
-    case "done":
-      return {
-        word: view.endedAt !== null ? `done · ${age(now - view.endedAt)}` : "done",
-        detail: view.endedAt !== null ? `finished ${clockTime(view.endedAt)}` : null,
-      };
-    case "cancelled":
-      return {
-        word: view.outcome === "denied" ? "denied" : "cancelled",
-        detail: view.endedAt !== null ? `ended ${clockTime(view.endedAt)}` : null,
-      };
-  }
-}
 
 // --- Stored set ---------------------------------------------------------
 
