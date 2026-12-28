@@ -15,14 +15,27 @@ const operation = z
       .refine(
         (path) =>
           !path.includes("\0") &&
+          !/[\ud800-\udfff]/u.test(path) &&
           path.split("/").every((part) => part && part !== "." && part !== ".."),
       ),
     hash: z.string().regex(/^[0-9a-f]{64}$/),
     kind: z.enum(["accept", "revoke"]),
     observed: z.array(z.string().uuid()),
   })
-  .strict();
-const schema = z.object({ version: z.literal(1), operations: z.array(operation) }).strict();
+  .strict()
+  .refine(({ kind, id, observed }) =>
+    kind === "revoke"
+      ? observed.length === 0
+      : observed.every((value, i) => value !== id && (!i || observed[i - 1]! < value)),
+  );
+const operations = z.array(operation);
+const schema = z.object({ version: z.literal(1), operations }).strict();
+
+export function validatedOperations(rows: MtimeOperation[]): MtimeOperation[] {
+  const result = operations.safeParse(rows);
+  if (!result.success) throw new Error(`Invalid operations for ${MTIME_FILE}`);
+  return result.data;
+}
 
 export function parseCheckpoint(text: string): MtimeOperation[] {
   try {
@@ -45,6 +58,17 @@ export function unionOperations(...sources: MtimeOperation[][]): MtimeOperation[
       byId.set(id, op);
     }
   }
+  for (const op of byId.values()) {
+    for (const id of op.observed) {
+      const revoked = byId.get(id);
+      // A sparse peer may omit a record. If present its meaning must agree.
+      if (
+        revoked &&
+        (revoked.kind !== "revoke" || revoked.path !== op.path || revoked.hash !== op.hash)
+      )
+        throw new Error(`Invalid observation in ${MTIME_FILE}`);
+    }
+  }
   return [...byId.keys()].sort().map((id) => byId.get(id)!);
 }
 
@@ -62,8 +86,18 @@ export function checkpointAt(root: string, revision: string): string | null {
   if (!entry.stdout) return null;
   const blob = /^100(?:644|755) blob ([a-f0-9]+)\s/.exec(entry.stdout);
   if (!blob) throw new Error(`${revision}:${MTIME_FILE} must be a regular file`);
-  const result = git(root, ["cat-file", "blob", blob[1]], true);
-  if (result.code !== 0) throw new Error(`Cannot read ${revision}:${MTIME_FILE}: ${result.stderr}`);
+  return checkpointBlob(root, blob[1]!);
+}
+
+export function checkpointBlob(root: string, id: string): string {
+  let result;
+  try {
+    result = git(root, ["cat-file", "blob", id], { raw: true, strictUtf8: true });
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    throw new Error(`Invalid UTF-8 in ${MTIME_FILE}`);
+  }
+  if (result.code !== 0) throw new Error(`Cannot read ${MTIME_FILE}: ${result.stderr}`);
   return result.stdout;
 }
 

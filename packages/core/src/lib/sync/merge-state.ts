@@ -12,6 +12,9 @@
 
 import { existsSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { matchesAnyPattern } from "../tool-leftovers.js";
+import type { MtimeOperation } from "../mtime-operations.js";
+import { MTIME_FILE } from "../mtime-checkpoint.js";
+import { stageCheckpointUnion, stagedParentUnion } from "./mtime.js";
 import { DERIVED_CACHES, SENSITIVE_PATTERNS } from "./assess.js";
 import { git, gitPath, isAncestor, refExists, unmergedPaths } from "./git.js";
 
@@ -195,6 +198,12 @@ function incoming(root: string, kind: "merge" | "squash"): string[] {
   return shas;
 }
 
+/** SQUASH_MSG lists the entire incoming history, newest first. Only the
+ * tip is a checkpoint input, just as it would be in a normal merge. */
+function checkpointParents(kind: "merge" | "squash", shas: string[]): string[] {
+  return kind === "squash" ? shas.slice(0, 1) : shas;
+}
+
 function nulSeparated(root: string, args: string[]): string[] {
   return git(root, args, true).stdout.split("\0").filter(Boolean);
 }
@@ -207,10 +216,11 @@ function nulSeparated(root: string, args: string[]): string[] {
  * the whole index, so it is refused while the index stages a secret-shaped
  * path at other than origin/main's version, or any path the merge does not
  * bring in (work staged beside it, which no merge of origin/main put there).
- * Two kinds of path are exempt from that last check: a file the sync's own
+ * Exceptions to that last check include a file the sync's own
  * resolution wrote beside a conflicted one, still staged as it wrote it
  * (`rememberResolvedExtras`), and the derived caches, which post-sync
- * rewrites and commits whatever the merge carries.
+ * rewrites and commits whatever the merge carries. The checkpoint is
+ * also allowed if staged as the exact union of the parent checkpoints.
  */
 export function foreignReason(root: string, kind: "merge" | "squash"): string | null {
   const shas = incoming(root, kind);
@@ -250,7 +260,11 @@ export function foreignReason(root: string, kind: "merge" | "squash"): string | 
   }
   const own = resolvedExtras(root, kind);
   const stray = staged.filter(
-    (path) => !brought.has(path) && !own.has(path) && !DERIVED_CACHES.has(path),
+    (path) =>
+      !brought.has(path) &&
+      !own.has(path) &&
+      !DERIVED_CACHES.has(path) &&
+      !(path === MTIME_FILE && stagedParentUnion(root, checkpointParents(kind, shas))),
   );
   if (stray.length > 0)
     return `the index stages ${stray.join(", ")} beside the ${kind}, which does not bring it in; unstage it before the ${kind} is committed`;
@@ -278,7 +292,11 @@ export interface Conclusion {
  * `state` defaults to the repository's state now. A stash leftover left
  * unresolved is remembered (`rememberStash`), so a later call still finds it.
  */
-export function conclude(root: string, state: PendingState = pendingState(root)): Conclusion {
+export function conclude(
+  root: string,
+  state: PendingState = pendingState(root),
+  snapshot?: MtimeOperation[],
+): Conclusion {
   const { kind } = state;
   if (kind === "blocked")
     return { outcome: "blocked", kind, detail: `a ${state.blocker} is in progress` };
@@ -321,6 +339,11 @@ export function conclude(root: string, state: PendingState = pendingState(root))
 
   const foreign = foreignReason(root, kind);
   if (foreign) return { outcome: "blocked", kind, detail: foreign };
+  try {
+    stageCheckpointUnion(root, checkpointParents(kind, incoming(root, kind)), snapshot);
+  } catch (error) {
+    return { outcome: "failed", kind, detail: (error as Error).message };
+  }
   const committed = git(root, ["commit", "--no-edit"]);
   if (committed.code !== 0)
     return { outcome: "failed", kind, detail: committed.stderr || committed.stdout };

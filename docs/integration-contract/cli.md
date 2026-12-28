@@ -1544,9 +1544,13 @@ covers the attempted snapshot, including merged operations. It excludes
 later local writes, which remain pending for the next sync. A failed
 capture can report zero. The boundary describes the entire snapshot.
 `none` means no verified commit of that snapshot, `local` a verified local
-commit, and `remote` a successful push or matching fetched main. The usual
-failure exit and reason apply. A failed export or commit leaves the previous
-checkpoint in place. A rejected push leaves the new commit local.
+commit, and `remote` a successful push or a freshly fetched main that
+contains the entire snapshot. This also applies if an unrelated conflict
+stops sync before a push. The usual failure exit and reason apply. A failed
+export or commit leaves the previous checkpoint committed. A rejected push
+leaves a new commit local. A retry can finish an interrupted export when
+the staged and working bytes both match the intended checkpoint. Sync
+refuses to overwrite a different staged version.
 
 On a hosted sync the worker's mirror is intermediate. A refused local
 publication reports `none`. A successful local publication followed by a
@@ -1572,9 +1576,19 @@ Version 1 is UTF-8 compact JSON followed by LF, with keys in the order shown.
 Only explicit operations are stored. Operations sort by ID and observed IDs
 are sorted and unique. Sync takes one consistent database snapshot, writes
 atomically, and unions committed records by ID across pulls and conflicts.
-Different payloads for one ID or unsupported data fail the checkpoint.
-A fetched checkpoint participates even if a clone has no database and a
-local commit omitted the file. Revocations remain indefinitely.
+Malformed UTF-8, different payloads for one ID and unsupported data fail
+the checkpoint. An accept cannot observe itself. Each observed ID present
+in the union must identify a revoke of the same path and hash.
+
+Both full sync and `brain sync pull` validate incoming records before moving
+HEAD. A pull preserves the committed union even without a database, including
+when one side omits the file. If a fast-forward would drop an operation,
+sync holds both parents until it can commit their union. An interrupted merge
+can recover from the parents after resolving any other conflicts. Before
+committing a resolution, sync checks for conflicting IDs in pending local
+operations. A standalone pull or conclusion leaves these database writes
+for the next full sync. Revocations remain
+indefinitely.
 An acceptance must cover every revocation for that exact path and hash.
 Neither clocks nor omission determine the outcome. Erasing the database can
 lose subsequent accepts and revocations. No document, permission or review

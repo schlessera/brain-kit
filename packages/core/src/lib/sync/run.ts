@@ -726,8 +726,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
     steps.stash.push(settled);
     if (settled.failed.length > 0) return finish("failed", stashFailure(settled));
     exporting = true;
-    snapshot = captureOperations(root);
-    checkpoint.operations = snapshot.length;
+    snapshot = captureOperations(root, checkpoint);
     exporting = false;
     const pendingAtStart = pendingState(root);
     let commitAfterPull = false;
@@ -763,7 +762,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
         pending.unmerged.length === 0
       ) {
         concludedPending = true;
-        const done = await timed("conclude", () => conclude(root, pending));
+        const done = await timed("conclude", () => conclude(root, pending, snapshot));
         steps.conclude.push(done);
         if (done.outcome !== "committed")
           return finish(
@@ -773,7 +772,9 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
       }
 
       pulls++;
-      const pulled = await timed("pull", () => pull(root, env.pullStrategy));
+      const pulled = await timed("pull", () =>
+        pull(root, env.pullStrategy, { snapshot, report: checkpoint }),
+      );
       steps.pull.push(pulled);
       if (pulled.status === "fetch-failed" || pulled.status === "merge-failed") {
         return finish(
@@ -792,7 +793,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
             "a conflict no strategy resolves; the merge is left in progress",
           );
         }
-        const done = await timed("conclude", () => conclude(root));
+        const done = await timed("conclude", () => conclude(root, undefined, snapshot));
         steps.conclude.push(done);
         if (done.outcome !== "committed" && done.outcome !== "unstaged") {
           return finish(

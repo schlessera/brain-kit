@@ -1,5 +1,13 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test";
-import { chmodSync, existsSync, readFileSync, rmSync, symlinkSync, utimesSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
 import { openDatabase } from "../src/lib/db";
@@ -14,9 +22,11 @@ import { withoutSigningForEach } from "./git-fixture";
 import {
   brainWithRemote,
   cleanupFixtures,
+  commitAndPush,
   envFor,
   FIELD_NOTE,
   git,
+  gitMayFail,
   judgeWith,
   otherClone,
   prePushHook,
@@ -368,3 +378,268 @@ test("repair detection keeps local operations when the committed checkpoint reus
   expect(flagged).toContain("me/identity.md");
   expect(state(root).operations).toEqual(local);
 });
+
+async function revokedHistory() {
+  const brain = brainWithRemote();
+  await index(brain.root);
+  await cli(brain.root, "accept-mtime", FIELD_NOTE);
+  await sync(brain.root);
+  const stale = readFileSync(join(brain.root, file), "utf8");
+  await cli(brain.root, "accept-mtime", "--revoke", FIELD_NOTE);
+  await sync(brain.root);
+  const valid = readFileSync(join(brain.root, file), "utf8");
+  return { brain, stale, valid, peer: otherClone(brain) };
+}
+
+test("pull rejects bad incoming data before moving HEAD and can fetch a correction", async () => {
+  const { brain, peer, valid } = await revokedHistory();
+  const root = brain.root;
+  const before = git(root, "rev-parse", "HEAD");
+  const conflicting = JSON.parse(valid);
+  conflicting.operations.find((op: { kind: string }) => op.kind === "revoke").kind = "accept";
+  for (const bad of [JSON.stringify(conflicting), '{"version":42,"operations":[]}']) {
+    commitAndPush(peer, { [file]: bad }, "Conflicting voyage record");
+    const result = await syncJson(root, "run");
+    expect(result.code).toBe(1);
+    expect(result.body.reason).toContain(file);
+    expect(git(root, "rev-parse", "HEAD")).toBe(before);
+    expect(readFileSync(join(root, file), "utf8")).toBe(valid);
+    rmSync(indexDbPath(root));
+    await index(root);
+    expect(state(root).flagged).toContain(FIELD_NOTE);
+  }
+  commitAndPush(peer, { [file]: valid }, "Restore the voyage record");
+  expect((await sync(root)).checkpoint).toEqual({ operations: 2, boundary: "remote" });
+});
+
+for (const indexed of [true, false]) {
+  test(`standalone pull preserves committed tombstones through rebuild (indexed: ${indexed})`, async () => {
+    const { brain, peer, stale, valid } = await revokedHistory();
+    const root = indexed ? brain.root : clone(brain, "unindexed");
+    if (indexed) await cli(root, "accept-mtime", other);
+    commitAndPush(peer, { [file]: stale }, "Replay the log");
+    const pulled = await syncJson(root, "pull");
+    expect(pulled.code, JSON.stringify(pulled.body)).toBe(0);
+    expect(git(root, "show", "HEAD:" + file)).toBe(valid.trim());
+    if (indexed) expect(state(root).operations).toHaveLength(3);
+    rmSync(indexDbPath(root), { force: true });
+    await index(root);
+    expect(state(root).flagged).toContain(FIELD_NOTE);
+    expect(state(root).operations).toHaveLength(2);
+  });
+}
+
+test("a rejected integration commit leaves the old checkpoint recoverable without a database", async () => {
+  const { brain, peer, stale, valid } = await revokedHistory();
+  const root = clone(brain, "unindexed");
+  commitAndPush(peer, { [file]: stale }, "Replay the log");
+  const hook = ".git/hooks/pre-commit";
+  write(root, hook, "#!/bin/sh\nexit 1\n");
+  chmodSync(join(root, hook), 0o755);
+  const refused = await syncJson(root, "run");
+  expect(refused.code).toBe(1);
+  expect(git(root, "show", "HEAD:" + file)).toBe(valid.trim());
+  expect(refused.body.checkpoint).toEqual({ operations: 2, boundary: "local" });
+  expect(existsSync(indexDbPath(root))).toBe(false);
+  rmSync(join(root, hook));
+  expect((await sync(root)).checkpoint).toEqual({ operations: 2, boundary: "remote" });
+  expect(git(brain.remote, "show", "main:" + file)).toBe(valid.trim());
+});
+
+for (const replay of [true, false]) {
+  test(`unrelated merge conflict reports fetched durability and retains tombstones on resume (replay: ${replay})`, async () => {
+    const { brain, peer, stale, valid } = await revokedHistory();
+    const root = clone(brain, "unindexed");
+    const script = "scripts/backup.sh";
+    write(root, script, "#!/bin/sh\necho mast\n");
+    git(root, "commit", "-qam", "Mast");
+    commitAndPush(
+      peer,
+      { [file]: replay ? stale : valid, [script]: "#!/bin/sh\necho raft\n" },
+      "Raft",
+    );
+    const paused = await syncJson(root, "run");
+    expect(paused.code).toBe(3);
+    expect(paused.body.checkpoint).toEqual({
+      operations: 2,
+      boundary: replay ? "local" : "remote",
+    });
+    expect(existsSync(indexDbPath(root))).toBe(false);
+    write(root, script, "#!/bin/sh\necho mast raft\n");
+    git(root, "add", script);
+    const retry = await syncJson(root, "run");
+    expect(retry.code, JSON.stringify(retry.body)).toBe(0);
+    expect(git(brain.remote, "show", "main:" + file)).toBe(valid.trim());
+    await index(root);
+    expect(state(root).flagged).toContain(FIELD_NOTE);
+  });
+}
+
+test("an explicit fetch target prevents a stale remote-tracking ref from proving publication", async () => {
+  const { brain, peer, stale, valid } = await revokedHistory();
+  git(brain.root, "config", "--unset-all", "remote.origin.fetch");
+  commitAndPush(peer, { [file]: stale }, "Omit the revocation");
+  const run = await sync(brain.root);
+  expect(run.checkpoint).toEqual({ operations: 2, boundary: "remote" });
+  expect(git(brain.remote, "show", "main:" + file)).toBe(valid.trim());
+});
+
+test("sync resumes an identical staged first export but preserves different owner staging", async () => {
+  const { root, remote } = brainWithRemote();
+  await index(root);
+  await cli(root, "accept-mtime", FIELD_NOTE);
+  const bytes = JSON.stringify({ version: 1, operations: state(root).operations }) + "\n";
+  const separate = '{"version":1,"operations":[]}\n';
+  write(root, file, separate);
+  git(root, "add", file);
+  write(root, file, bytes);
+  const refused = await syncJson(root, "run");
+  expect(refused.code).toBe(1);
+  expect(git(root, "show", ":" + file)).toBe(separate.trim());
+  expect(readFileSync(join(root, file), "utf8")).toBe(bytes);
+  git(root, "add", file);
+  const retry = await syncJson(root, "run");
+  expect(retry.code, JSON.stringify(retry.body)).toBe(0);
+  expect(git(remote, "show", "main:" + file)).toBe(bytes.trim());
+});
+
+test("a revoke cannot claim observations or change the saved snapshot", async () => {
+  const { brain, valid } = await revokedHistory();
+  const malformed = JSON.parse(valid);
+  const revoke = {
+    ...malformed.operations.find((op: { kind: string }) => op.kind === "revoke"),
+    id: crypto.randomUUID(),
+  };
+  revoke.observed = [revoke.id];
+  malformed.operations.push(revoke);
+  write(brain.root, file, JSON.stringify(malformed));
+  expect((await syncJson(brain.root, "run")).code).toBe(1);
+  expect(git(brain.remote, "show", "main:" + file)).toBe(valid.trim());
+});
+
+test("invalid UTF-8 is refused in working, staged and incoming checkpoints before it can change paths", async () => {
+  const { brain, peer, valid } = await revokedHistory();
+  const root = brain.root;
+  const data = Buffer.from(valid);
+  data[data.indexOf(FIELD_NOTE)] = 0xff;
+  writeFileSync(join(root, file), data);
+  const failed = await syncJson(root, "run");
+  expect(failed.code).toBe(1);
+  expect(failed.body.reason).toContain("UTF-8");
+  expect(readFileSync(join(root, file))).toEqual(data);
+  git(root, "add", file);
+  write(root, file, valid);
+  const staged = await syncJson(root, "run");
+  expect(staged.code).toBe(1);
+  expect(staged.body.reason).toContain("UTF-8");
+  git(root, "restore", "--staged", file);
+  writeFileSync(join(peer, file), data);
+  git(peer, "commit", "-qam", "Damaged record");
+  git(peer, "push", "-q", "origin", "main");
+  const pull = await syncJson(root, "pull");
+  expect(pull.code).toBe(1);
+  expect(pull.body.reason).toContain("UTF-8");
+  expect(git(root, "show", "HEAD:" + file)).toBe(valid.trim());
+});
+
+test("resume after writing a pull union before git add preserves the committed revocation", async () => {
+  const { brain, peer, stale, valid } = await revokedHistory();
+  const root = clone(brain, "unindexed");
+  commitAndPush(peer, { [file]: stale }, "Replay the log");
+  git(root, "fetch", "-q", "origin");
+  git(root, "merge", "--no-ff", "--no-commit", "origin/main");
+  expect(git(root, "show", ":" + file)).toBe(stale.trim());
+  write(root, file, valid);
+  expect((await sync(root)).checkpoint).toEqual({ operations: 2, boundary: "remote" });
+  expect(git(brain.remote, "show", "main:" + file)).toBe(valid.trim());
+});
+
+test("resuming a conflicted pull does not overwrite the owner's unstaged resolution", async () => {
+  const { brain, peer, stale, valid } = await revokedHistory();
+  const root = clone(brain, "unindexed");
+  const extra = { ...parseCheckpoint(stale)[0], id: crypto.randomUUID(), path: other };
+  const local = JSON.stringify({ version: 1, operations: [...parseCheckpoint(valid), extra] });
+  write(root, file, local);
+  git(root, "commit", "-qam", "Add the second log");
+  commitAndPush(peer, { [file]: stale }, "Replay the log");
+  git(root, "fetch", "-q", "origin");
+  expect(gitMayFail(root, "merge", "--no-edit", "origin/main")).toBe(1);
+  const generated = readFileSync(join(root, file), "utf8");
+  const owner = valid + "\n";
+  write(root, file, owner);
+  const refused = await syncJson(root, "run");
+  expect(refused.code).toBe(1);
+  expect(readFileSync(join(root, file), "utf8")).toBe(owner);
+  expect(git(root, "ls-files", "-u", file)).not.toBe("");
+  write(root, file, generated);
+  expect((await sync(root)).checkpoint).toEqual({ operations: 3, boundary: "remote" });
+});
+
+test("a refused merge can retry a restaged checkpoint absent from the incoming diff", async () => {
+  const { brain, peer, stale, valid } = await revokedHistory();
+  const root = clone(brain, "unindexed");
+  write(root, file, stale);
+  git(root, "commit", "-qam", "Omit the revocation");
+  commitAndPush(peer, { "scripts/backup.sh": "#!/bin/sh\necho raft\n" }, "Update the script");
+  const hook = ".git/hooks/pre-commit";
+  write(root, hook, "#!/bin/sh\nexit 1\n");
+  chmodSync(join(root, hook), 0o755);
+  const refused = await syncJson(root, "run");
+  expect(refused.code).toBe(1);
+  expect(git(root, "show", ":" + file)).toBe(valid.trim());
+  rmSync(join(root, hook));
+  expect((await sync(root)).checkpoint).toEqual({ operations: 2, boundary: "remote" });
+  expect(git(brain.remote, "show", "main:" + file)).toBe(valid.trim());
+});
+
+test("capture refuses a malformed local operation before committing it", async () => {
+  const { root } = brainWithRemote();
+  await index(root);
+  await cli(root, "accept-mtime", "--revoke", FIELD_NOTE);
+  const db = openDatabase(indexDbPath(root));
+  try {
+    db.run("UPDATE mtime_operations SET observed=json_array(id)");
+  } finally {
+    db.close();
+  }
+  const before = git(root, "rev-parse", "HEAD");
+  const refused = await syncJson(root, "run");
+  expect(refused.code).toBe(1);
+  expect(refused.body.reason).toContain(file);
+  expect(git(root, "rev-parse", "HEAD")).toBe(before);
+  expect(existsSync(join(root, file))).toBe(false);
+});
+
+test("a rejected push still reports a fetched main containing every operation in another order", async () => {
+  const { brain, peer, valid } = await revokedHistory();
+  const reversed = JSON.stringify({ version: 1, operations: parseCheckpoint(valid).reverse() });
+  commitAndPush(peer, { [file]: reversed }, "Reorder the log");
+  prePushHook(brain.root, "exit 1");
+  const failed = await syncJson(brain.root, "run");
+  expect(failed.code).toBe(1);
+  expect(failed.body.checkpoint).toEqual({ operations: 2, boundary: "remote" });
+  expect(git(brain.remote, "show", "main:" + file)).toBe(reversed);
+});
+
+for (const verb of ["run", "conclude"]) {
+  test(`sync ${verb} preserves local operations when an interrupted merge reuses a pending ID`, async () => {
+    const brain = brainWithRemote();
+    const root = brain.root;
+    await index(root);
+    await cli(root, "accept-mtime", FIELD_NOTE);
+    const pending = state(root).operations;
+    const incoming = JSON.stringify({
+      version: 1,
+      operations: [{ ...pending[0], kind: "revoke" }],
+    });
+    commitAndPush(otherClone(brain), { [file]: incoming }, "Conflicting voyage record");
+    git(root, "fetch", "-q", "origin");
+    git(root, "merge", "--no-ff", "--no-commit", "origin/main");
+    const before = git(root, "rev-parse", "HEAD");
+    const refused = await syncJson(root, verb);
+    expect(refused.code).toBe(1);
+    expect(git(root, "rev-parse", "HEAD")).toBe(before);
+    expect(git(root, "show", ":" + file)).toBe(incoming);
+    expect(state(root).operations).toEqual(pending);
+  });
+}

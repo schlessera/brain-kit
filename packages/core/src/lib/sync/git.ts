@@ -14,6 +14,8 @@ const SYNC_REMOTE_TIMEOUT_MS = 120_000;
 interface GitOptions {
   /** Keep raw stdout (e.g. NUL-separated `-z` output) without trimming. */
   raw?: boolean;
+  /** Fail instead of replacing invalid bytes in identity-bearing blobs. */
+  strictUtf8?: boolean;
   /** Watchdog timeout in milliseconds. Remote `fetch`/`push` default to `SYNC_REMOTE_TIMEOUT_MS`. */
   timeoutMs?: number;
 }
@@ -85,7 +87,11 @@ export function git(
     env: inheritedEnv({ GIT_TERMINAL_PROMPT: "0" }),
     ...(timeout !== undefined ? { timeout } : {}),
   });
-  const stdoutText = proc.stdout ? new TextDecoder().decode(proc.stdout) : "";
+  const stdoutText = proc.stdout
+    ? new TextDecoder("utf-8", { fatal: opts.strictUtf8, ignoreBOM: opts.strictUtf8 }).decode(
+        proc.stdout,
+      )
+    : "";
   const stderrText = proc.stderr ? new TextDecoder().decode(proc.stderr).trim() : "";
   const signal = proc.signalCode ?? undefined;
   const signalNumber = signal ? (osConstants.signals as Record<string, number>)[signal] : undefined;
