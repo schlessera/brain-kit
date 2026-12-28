@@ -1,4 +1,5 @@
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { openDatabase } from "../db.js";
@@ -134,7 +135,8 @@ function committedOperations(root: string, fetched: boolean): MtimeOperation[] {
 }
 
 /** Take the single SQLite snapshot before any commit (including conclusion
- * of an interrupted merge). HEAD may be the only copy on an unindexed clone. */
+ * of an interrupted merge). HEAD may be the only copy on an unindexed clone.
+ * It holds every local operation, also those `publishable` withholds. */
 export function captureOperations(root: string): MtimeOperation[] {
   const local = unionOperations(committed(root, "HEAD"));
   const path = indexDbPath(root);
@@ -147,6 +149,76 @@ export function captureOperations(root: string): MtimeOperation[] {
   }
 }
 
+const identity = (op: MtimeOperation) => JSON.stringify([op.path, op.hash]);
+
+/**
+ * The operations of `snapshot` that may enter a commit. The index also covers
+ * Markdown that Git ignores or has not committed, and a path or a content
+ * hash alone can reveal it. So an operation is published only when HEAD
+ * tracks that path with that exact content, or `known` already names the
+ * pair: a revocation always follows the acceptance it withdraws. The others
+ * stay in the local index, and a later sync publishes them once this holds.
+ */
+function publishable(
+  root: string,
+  snapshot: MtimeOperation[],
+  known: MtimeOperation[],
+): MtimeOperation[] {
+  const public_ = new Set(known.map(identity));
+  if (snapshot.every((op) => public_.has(identity(op)))) return snapshot;
+  const tracked = trackedFiles(root);
+  return snapshot.filter((op) => {
+    const key = identity(op);
+    if (public_.has(key)) return true;
+    const blob = tracked.get(op.path);
+    if (!blob || !holdsContent(root, op, blob)) return false;
+    public_.add(key);
+    return true;
+  });
+}
+
+/** The blob of each regular file HEAD tracks. */
+function trackedFiles(root: string): Map<string, string> {
+  const files = new Map<string, string>();
+  if (!refExists(root, "HEAD")) return files;
+  const tree = git(root, ["ls-tree", "-r", "-z", "HEAD"], true);
+  if (tree.code !== 0) throw new Error(`Cannot list the files of HEAD: ${tree.stderr}`);
+  for (const record of tree.stdout.split("\0")) {
+    const entry = /^100(?:644|755) blob ([0-9a-f]+)\t([\s\S]+)$/.exec(record);
+    if (entry) files.set(entry[2]!, entry[1]!);
+  }
+  return files;
+}
+
+/** Whether `blob` is the committed form of the content `op` names. */
+function holdsContent(root: string, op: MtimeOperation, blob: string): boolean {
+  const sha256 = (data: Uint8Array | string) => createHash("sha256").update(data).digest("hex");
+  const path = join(root, op.path);
+  if (lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
+    const bytes = readFileSync(path);
+    if (sha256(bytes) === op.hash) {
+      const id = createHash(blob.length === 64 ? "sha256" : "sha1")
+        .update(`blob ${bytes.length}\0`)
+        .update(bytes)
+        .digest("hex");
+      if (id === blob) return true;
+      // Git may store another form of the file, such as other line endings.
+      const filtered = git(root, ["hash-object", "--stdin", `--path=${op.path}`], {
+        stdin: bytes,
+      });
+      return filtered.code === 0 && filtered.stdout === blob;
+    }
+  }
+  // Edited since, while HEAD still has the acknowledged content.
+  try {
+    const stored = git(root, ["cat-file", "blob", blob], { raw: true, strictUtf8: true });
+    return stored.code === 0 && sha256(stored.stdout) === op.hash;
+  } catch (error) {
+    if (error instanceof TypeError) return false; // Not UTF-8: no other proof.
+    throw error;
+  }
+}
+
 /** Describe every operation this sync would publish, and the best commit
  * that alone holds them all. */
 export function reportCheckpoint(
@@ -156,7 +228,7 @@ export function reportCheckpoint(
   fetched: boolean,
 ): void {
   const known = committedOperations(root, fetched);
-  const attempted = unionOperations(known, snapshot);
+  const attempted = unionOperations(known, publishable(root, snapshot, known));
   const holdsAll = (revision: string) =>
     unionOperations(committed(root, revision)).length === attempted.length;
   report.operations = attempted.length;
@@ -304,9 +376,10 @@ export function resolveCheckpoint(root: string, unmerged: string[], resuming = f
 }
 
 /**
- * Commit the union of what is committed, what the working file adds and
- * `snapshot`. A fast-forward or a clean Git merge can omit operations just as
- * a conflicted merge can. Returns the union, for the next call.
+ * Commit the union of what is committed, what the working file adds and what
+ * of `snapshot` may be published. A fast-forward or a clean Git merge can omit
+ * operations just as a conflicted merge can. Returns the snapshot with the
+ * committed operations added, for the next call.
  */
 export function commitCheckpoint(
   root: string,
@@ -316,11 +389,14 @@ export function commitCheckpoint(
 ): MtimeOperation[] {
   reportCheckpoint(root, snapshot, report, fetched);
   const head = checkpointAt(root, "HEAD");
+  // The owner keeps the file out of Git, so its operations stay local too.
+  if (head === null && git(root, ["check-ignore", "-q", "--", MTIME_FILE]).code === 0)
+    return snapshot;
   const old = workingFile(root);
   const known = committedOperations(root, fetched);
   const operations = unionOperations(
     known,
-    snapshot,
+    publishable(root, snapshot, known),
     old === null || old === head ? [] : parseCheckpoint(old),
   );
   const carried = unionOperations(snapshot, operations);

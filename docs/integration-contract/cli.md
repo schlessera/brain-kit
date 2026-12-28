@@ -1542,7 +1542,8 @@ hit or miss at every k, with `hit_at` null exactly for the `no-answer` class.
 when checkpointing operations or reporting an export failure. The count
 covers the attempted snapshot, including operations merged or still to be
 merged from the fetched main. It excludes later local writes, which remain
-pending for the next sync. A failed capture can report zero. The boundary describes the
+pending for the next sync, and [operations withheld](#withheld-operations)
+from Git. A failed capture can report zero. The boundary describes the
 entire snapshot.
 `none` means no verified commit of that snapshot, `local` a verified local
 commit, and `remote` a successful push or a freshly fetched main that
@@ -1558,6 +1559,18 @@ On a hosted sync the worker's mirror is intermediate. A refused local
 publication reports `none`. A successful local publication followed by a
 failed outward push reports `local` for the worker's committed snapshot.
 The mirror push alone cannot establish `remote`.
+
+<a id="withheld-operations"></a>
+
+The index also covers Markdown that Git ignores or that is not committed yet.
+Sync publishes an operation only when `HEAD` tracks its path with exactly the
+acknowledged content, after any Git filter, or when committed checkpoints
+already name that path and hash. The second rule lets a revocation follow a
+published acceptance. Every other operation, with its path and hash, stays in
+the local index: it works there, no commit names it, and deleting the
+database loses it. A later sync publishes it once the content is committed.
+Where Git ignores the checkpoint file itself and `HEAD` lacks it, all
+operations stay local and the boundary is `none`.
 
 The tracked file is `.brain-cache/mtime-acknowledgements.json`. It lists
 documents of every folder, so it is in the directory that

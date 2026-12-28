@@ -23,6 +23,9 @@ withoutSigningForEach();
 afterEach(cleanupFixtures);
 
 const SCRIPT = "scripts/backup.sh";
+const PRIVATE = "notes/calypso-secret.md";
+const SECRET_NOTE =
+  "---\ntitle: Calypso\ntype: note\ncreated: 2026-01-10\nupdated: 2026-01-10\n---\n\nThe raft is hidden.\n";
 
 const remoteOps = (remote: string) => parseCheckpoint(git(remote, "show", "main:" + file));
 const headOps = (root: string) => parseCheckpoint(git(root, "show", "HEAD:" + file));
@@ -36,6 +39,89 @@ function hook(root: string, name: string, body: string): string {
   chmodSync(path, 0o755);
   return path;
 }
+
+// ---- what may leave this clone -------------------------------------------
+
+test("a Git-ignored note stays searchable, and its path and hash never enter a commit", async () => {
+  const { root, remote } = brainWithRemote();
+  write(root, ".gitignore", readFileSync(join(root, ".gitignore"), "utf8") + PRIVATE + "\n");
+  git(root, "commit", "-qam", "Keep the hidden shore local");
+  write(root, PRIVATE, SECRET_NOTE);
+  await index(root);
+  await cli(root, "accept-mtime", PRIVATE);
+  await cli(root, "accept-mtime", "--revoke", PRIVATE);
+  await cli(root, "accept-mtime");
+  const secret = state(root).operations.filter((op) => op.path === PRIVATE);
+  expect(secret).toHaveLength(3);
+  const run = await syncJson(root, "run");
+  expect(run.code, JSON.stringify(run.body)).toBe(0);
+  const history = git(remote, "log", "-p", "main");
+  expect(history).not.toContain(secret[0]!.path + '"');
+  expect(history).not.toContain(secret[0]!.hash);
+  expect(remoteOps(remote).some((op) => op.path === FIELD_NOTE)).toBe(true);
+  expect(run.body.checkpoint).toEqual({
+    operations: remoteOps(remote).length,
+    boundary: "remote",
+  });
+  // The acknowledgement still works here.
+  expect(state(root).operations.filter((op) => op.path === PRIVATE)).toEqual(secret);
+  expect(state(root).flagged).not.toContain(PRIVATE);
+});
+
+test("an acknowledgement waits for its exact bytes to be committed, then follows them", async () => {
+  const { root, remote } = brainWithRemote();
+  await index(root);
+  const committed = readFileSync(join(root, FIELD_NOTE), "utf8");
+  // An uncommitted draft of a tracked note, marked so that Git never lists it.
+  write(root, FIELD_NOTE, committed + "\nHidden draft.\n");
+  git(root, "update-index", "--skip-worktree", FIELD_NOTE);
+  await index(root);
+  await cli(root, "accept-mtime", FIELD_NOTE);
+  await sync(root);
+  expect(git(remote, "ls-tree", "main", "--", file)).toBe("");
+  expect(state(root).operations).toHaveLength(1);
+  // Once the draft is committed, the same sync publishes its acknowledgement.
+  git(root, "update-index", "--no-skip-worktree", FIELD_NOTE);
+  git(root, "commit", "-qam", "Publish the draft");
+  await sync(root);
+  expect(remoteOps(remote)).toEqual(state(root).operations);
+  // A new note is committed and acknowledged in one sync.
+  write(root, "notes/raft.md", SECRET_NOTE);
+  await index(root);
+  await cli(root, "accept-mtime", "notes/raft.md");
+  await sync(root);
+  expect(remoteOps(remote).some((op) => op.path === "notes/raft.md")).toBe(true);
+});
+
+test("a tracked note that Git's filters rewrite still publishes its acknowledgement", async () => {
+  const { root, remote } = brainWithRemote();
+  write(root, ".gitattributes", "health/*.md text eol=crlf\n");
+  write(root, FIELD_NOTE, readFileSync(join(root, FIELD_NOTE), "utf8").replaceAll("\n", "\r\n"));
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "Windows line endings");
+  await index(root);
+  await cli(root, "accept-mtime", FIELD_NOTE);
+  await sync(root);
+  expect(remoteOps(remote)).toEqual(state(root).operations);
+});
+
+test("a revocation of a published acknowledgement is published after the note is untracked", async () => {
+  const { root, remote } = brainWithRemote();
+  await index(root);
+  await cli(root, "accept-mtime", FIELD_NOTE);
+  await sync(root);
+  await cli(root, "accept-mtime", "--revoke", FIELD_NOTE);
+  git(root, "rm", "-q", "--cached", FIELD_NOTE);
+  write(root, ".gitignore", readFileSync(join(root, ".gitignore"), "utf8") + FIELD_NOTE + "\n");
+  git(root, "add", ".gitignore");
+  git(root, "commit", "-qm", "Keep the shore local from now on");
+  await sync(root);
+  expect(
+    remoteOps(remote)
+      .map((op) => op.kind)
+      .sort(),
+  ).toEqual(["accept", "revoke"]);
+});
 
 // ---- F16, F17: loss that a comparison of two tips cannot see --------------
 
@@ -250,6 +336,17 @@ test("a refused integration commit reports the whole attempted union as unrecove
   expect(refused.body.report).toContain("Mechanical-edit checkpoint: none (2 operations)");
   rmSync(refusing);
   expect((await sync(root)).checkpoint).toEqual({ operations: 2, boundary: "remote" });
+});
+
+test("an ignored checkpoint file keeps acknowledgements local without failing the sync", async () => {
+  const { root, remote } = brainWithRemote();
+  write(root, ".gitignore", readFileSync(join(root, ".gitignore"), "utf8") + ".brain-cache/\n");
+  git(root, "commit", "-qam", "Keep the caches local");
+  await index(root);
+  await cli(root, "accept-mtime", FIELD_NOTE);
+  expect((await sync(root)).checkpoint).toEqual({ operations: 1, boundary: "none" });
+  expect(git(remote, "ls-tree", "main", "--", file)).toBe("");
+  expect(state(root).operations).toHaveLength(1);
 });
 
 test("a view that hides the repository is indexed without a checkpoint warning", async () => {

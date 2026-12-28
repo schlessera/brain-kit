@@ -20,7 +20,8 @@ brain index --force   # rebuilds the derived index from the markdown
 The [one recovery exception](decisions/mechanical-edit-checkpoints.md) covers
 acknowledgements of mechanical edits. Sync commits them to
 `.brain-cache/mtime-acknowledgements.json`. Deleting the database loses any
-later local acknowledgements or revocations. This
+later local acknowledgements or revocations. It also loses those of gitignored
+or uncommitted markdown, whose paths and hashes sync never writes to Git. This
 affects silent-edit warnings only.
 
 - **Never write to `brain.db` directly.** Create or edit markdown (or call

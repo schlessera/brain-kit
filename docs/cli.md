@@ -180,6 +180,10 @@ when checkout dates differ. They keep pending local operations if the
 database still exists. Erasing it loses later operations, so a warning can
 return or an uncommitted revocation can be lost. After a concurrent
 revocation, sync before intentionally acknowledging the edit again.
+
+Acknowledgements of gitignored markdown, and of content you have not
+committed, stay in the local index. Sync writes neither their paths nor their
+hashes to Git, so they do not reach another device or survive its deletion.
 See the [checkpoint format](integration-contract/cli.md#mechanical-edit-checkpoints).
 
 ## Graph
