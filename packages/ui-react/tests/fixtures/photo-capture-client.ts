@@ -47,7 +47,10 @@ URL.revokeObjectURL = (url) => {
   revokeUrl(url);
 };
 const takePhoto = ImageCapture.prototype.takePhoto;
+/** The camera takes a still and has no picture yet. */
+let slow = false;
 ImageCapture.prototype.takePhoto = async function (...how) {
+  if (slow) return new Promise<Blob>(() => {});
   return seen(await takePhoto.apply(this, how));
 };
 // What the camera did when the page went: read by the next page.
@@ -79,6 +82,9 @@ const photosPage = {
   asked: () => asked,
   refuse: (name: string) => {
     refusal = name;
+  },
+  slowCamera: () => {
+    slow = true;
   },
   urls: () => ({ now: urls.size, most: mostUrls }),
   /** Full-size pictures that something on this page still holds. Needs `--expose-gc`. */

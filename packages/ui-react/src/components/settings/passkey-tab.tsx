@@ -206,6 +206,7 @@ export function PasskeyTab({ active }: { active: boolean }) {
         summary.accepted ||
         summary.drafts ||
         summary.tracks ||
+        summary.photos ||
         summary.shares ||
         summary.review ||
         summary.unassigned ||

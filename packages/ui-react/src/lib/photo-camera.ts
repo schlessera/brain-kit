@@ -231,6 +231,8 @@ export function createPhotoCamera({ changed, stopping }: PhotoCameraOptions): Ph
     },
     show(next) {
       if (video === next) return;
+      // The view went first: its last picture still serves the presses the camera owes when it stops.
+      if (!next && live) return;
       video?.removeEventListener("loadeddata", loaded);
       if (video) video.srcObject = null;
       video = next;

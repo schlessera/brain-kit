@@ -39,6 +39,10 @@ interface PhotoDraft {
   removed(setId: string): boolean;
   /** The host does not keep the set for this draft any more. */
   gone(setId: string): void;
+  /** Another page sent the set with its message. The photos it went without go on in the next one. */
+  sent(setId: string): void;
+  /** The host says this draft was sent or deleted: what is written from now on has another one. */
+  deleted(draftId: string): void;
 }
 
 /** Whether the host can be reached now. */
@@ -133,6 +137,12 @@ export interface PhotoCapture {
   discard(): Promise<void>;
   /** What the draft says of the set. Another device may have changed it. */
   seen(set: AttachmentFile): void;
+  /**
+   * The message does not list the set any more. The host is asked for every
+   * photo that is only here, the refused ones as well: it says whether the set
+   * was sent or removed.
+   */
+  dropped(): void;
   /** Numbers of the photos that live only in this page. */
   unstored(): number[];
   dispose(): void;
@@ -193,6 +203,8 @@ const failureOf = (step: Step) =>
 const passes = (status: number) =>
   status === 408 || status === 425 || status === 429 || status >= 500;
 const CLOSED_FOR_GOOD = new Set(["held", "sent", "removed"]);
+/** Another page sent the message. The owner removed nothing. */
+const wentOut = (reason: string | undefined) => reason === "held" || reason === "sent";
 
 export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   const { api, reduce, draft, link, photoUrl, maxBytes, now = Date.now } = options;
@@ -236,6 +248,10 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   /** The photos the host has are being read. */
   let listing = false;
   let strays = 0;
+  /** The set went out with its message, and photos that are only here did not. */
+  let wentWithout = false;
+  /** The set whose photos were asked for again, as the message did not list it any more. */
+  let askedOf: string | null = null;
   let discarded = false;
   let pause: ReturnType<typeof setTimeout> | undefined;
   let pauseMs = FIRST_PAUSE_MS;
@@ -431,10 +447,12 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     const source = await camera.take().catch(() => null);
     taking = false;
     // Without a picture the camera has stopped, and its last picture served the press.
-    if (!source || !presses || camera.state !== "ready") return;
-    presses--;
-    accept(source, now());
-    changed();
+    // Presses since then are for the camera that runs now.
+    if (source && presses && camera.state === "ready") {
+      presses--;
+      accept(source, now());
+      changed();
+    }
     void take();
   }
 
@@ -500,9 +518,13 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
 
   /**
    * Sends one photo and records the answer. `unknown`: the host may have it.
-   * `gone`: it does not keep this set for the draft.
+   * `gone`: it does not keep this set for the draft. `sent`: the set went out
+   * with its message, without this photo.
    */
-  async function send(photo: Photo, first = false): Promise<"settled" | "unknown" | "gone"> {
+  async function send(
+    photo: Photo,
+    first = false,
+  ): Promise<"settled" | "unknown" | "gone" | "sent"> {
     const { number, key, blob, takenAt: capturedAt } = photo;
     photo.busy = true;
     photo.step = "uploading";
@@ -551,6 +573,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         if (status !== 503 && status >= 500) return "unknown";
       }
     } else {
+      if (wentOut(body.reason)) return "sent";
       photo.step = "not-stored";
       if (status === 404 || status === 410 || CLOSED_FOR_GOOD.has(body.reason ?? "")) return "gone";
     }
@@ -570,7 +593,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
         if (setId && bound) {
           const opened = await api.reopen(setId);
           if (opened.ok) return answered(opened.value, "set", true);
-          if (opened.status !== 0 && !passes(opened.status)) return lose();
+          if (opened.status !== 0 && !passes(opened.status)) return lose(opened.body.reason);
           wait();
           unknown = true;
         } else {
@@ -578,11 +601,11 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
           const photo = toSend();
           if (!photo) return;
           const sent = await send(photo, true);
-          if (sent === "gone") {
+          if (sent === "settled") return;
+          if (sent !== "unknown") {
             setId = null;
             return stray();
           }
-          if (sent === "settled") return;
           unknown = true;
         }
         // The draft may have moved on already: no save of it goes out before that is known.
@@ -613,8 +636,10 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     }
     const { status } = made;
     if (status === 507) refuse("host-full");
-    else if (status === 410) stray();
-    else if (status === 0 || passes(status)) wait();
+    else if (status === 410) {
+      draft.deleted(target.draftId);
+      stray();
+    } else if (status === 0 || passes(status)) wait();
     else refuse("not-stored");
     return false;
   }
@@ -630,15 +655,42 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   }
 
   /** The host does not keep the set for this draft any more. */
-  function lose() {
+  function lose(reason?: string) {
     if (!setId) return;
+    if (wentOut(reason) && present().some((p) => p.step !== "stored")) {
+      wentWithout = true;
+      return;
+    }
     refuse("not-stored");
     wanted = false;
     draft.gone(setId);
   }
 
+  /**
+   * The message went out from another page without the photos that are only
+   * here. They become a set of their own, in the message that is written next.
+   */
+  function moveOn() {
+    draft.sent(setId!);
+    wentWithout = false;
+    strays = 0;
+    setId = null;
+    bound = finished = false;
+    unlisted = null;
+    lost = [];
+    newest = { lastNumber: 0, held: 0 };
+    openedAt = 1;
+    for (const photo of [...photos]) if (photo.deleted || photo.step === "stored") drop(photo);
+    for (const photo of photos) {
+      if (photo.blob) photo.step = "waiting";
+      photo.refusals = 0;
+    }
+    renumber(0);
+  }
+
   async function upload(photo: Photo) {
-    if ((await send(photo)) === "gone") lose();
+    const sent = await send(photo);
+    if (sent === "gone" || sent === "sent") lose(sent);
     work();
     changed();
   }
@@ -659,7 +711,7 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     else if (answer.status === 0 || passes(answer.status)) wait();
     else {
       drop(photo);
-      lose();
+      lose(reason);
     }
     work();
     changed();
@@ -679,7 +731,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     if (answer.ok) answered(answer.value, "set");
     else if (attempt.signal.aborted) {
       // It went on without us or not: the next change of the set finds out.
-    } else if (answer.status === 404 || CLOSED_FOR_GOOD.has(answer.body.reason ?? "")) lose();
+    } else if (answer.status === 404 || CLOSED_FOR_GOOD.has(answer.body.reason ?? ""))
+      lose(answer.body.reason);
     else wait();
     work();
     changed();
@@ -688,6 +741,11 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   /** Starts whatever can start now. Every end of a call comes back here. */
   function work() {
     if (ended.signal.aborted || discarded || moving || !reachable()) return;
+    if (wentWithout) {
+      // A photo that is still out may have been in time for the message.
+      if (photos.some((p) => p.busy)) return;
+      moveOn();
+    }
     const deletion = toDelete();
     if (finished ? deletion || toSend() : !bound && toSend()) {
       if (!photos.some((p) => p.busy)) void move();
@@ -714,11 +772,17 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
 
   async function list() {
     listing = true;
+    const of = setId;
     while (!ended.signal.aborted) {
       await reached();
       if (ended.signal.aborted) return;
-      const answer = await api.list(setId!);
+      const answer = await api.list(of!);
       if (ended.signal.aborted) return;
+      // The photos have a new set since, and it lists only what this page put there.
+      if (setId !== of) {
+        listing = false;
+        return;
+      }
       if (answer.ok) {
         const { photos: onHost, deleted } = answer.value;
         const before = new Map(photos.map((p) => [p.number, p]));
@@ -886,6 +950,17 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
       const { count: held, lastNumber, state } = photoSet;
       const same = held === newest.held && lastNumber === newest.lastNumber;
       if (!same || finished !== (state === "finished")) void list();
+    },
+    dropped() {
+      if (askedOf === setId) return;
+      askedOf = setId;
+      for (const photo of present()) {
+        if (!photo.blob || !failureOf(photo.step)) continue;
+        photo.step = "waiting";
+        photo.refusals = 0;
+      }
+      resume();
+      changed();
     },
     unstored: () =>
       present()

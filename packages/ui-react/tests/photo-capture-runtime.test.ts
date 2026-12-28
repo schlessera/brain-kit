@@ -85,18 +85,23 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(() => host?.close());
 
-async function withPhone(run: (scene: Scene) => Promise<void>): Promise<void> {
-  const own = { calls: [], held: null, waiting: [], signedOut: false } as typeof current;
-  current = own;
+async function openPhone() {
   const context = await host.browser.newContext({
     viewport: { width: 390, height: 844 },
     isMobile: true,
     hasTouch: true,
   });
+  const page = await context.newPage();
+  await page.goto(host.origin);
+  await page.waitForFunction(() => photosPage.ready());
+  return { context, page };
+}
+
+async function withPhone(run: (scene: Scene) => Promise<void>): Promise<void> {
+  const own = { calls: [], held: null, waiting: [], signedOut: false } as typeof current;
+  current = own;
+  const { context, page } = await openPhone();
   try {
-    const page = await context.newPage();
-    await page.goto(host.origin);
-    await page.waitForFunction(() => photosPage.ready());
     await run({
       context,
       page,
@@ -323,6 +328,58 @@ describe.skipIf(!executablePath)("taking photos", () => {
       expect(await item(page).count()).toBe(0);
       await page.evaluate((id) => photosPage.show(id), ithaca);
       await item(page).getByText("3 photos", { exact: true }).waitFor();
+    });
+  }, 60_000);
+
+  test("a press the camera has not answered yet is still a photo when another chat is opened", async () => {
+    await withPhone(async ({ page }) => {
+      await send(page, "The ships are in.");
+      await page.waitForFunction(() => photosPage.session() !== null);
+      const ithaca = (await page.evaluate(() => photosPage.session()))!;
+      await openCamera(page);
+      await take(page, 1);
+      await page.evaluate(() => photosPage.slowCamera());
+      await shutter(page).click();
+      await page.evaluate(() => photosPage.show(null));
+      await page.waitForFunction((id) => photosPage.set(id)?.count === 2, ithaca);
+      const { fileId } = (await page.evaluate((id) => photosPage.set(id), ithaca))!;
+      const sizes = (await onHost(page, fileId)).photos.map((p) => p.bytes);
+      expect(sizes[1], "the picture the camera showed last").toBeGreaterThan(sizes[0]! / 10);
+    });
+  }, 60_000);
+
+  test("a photo the message went without, as another device sent it, is in the chat's next message", async () => {
+    await withPhone(async ({ page, hold, release }) => {
+      await send(page, "The ships are in.");
+      await page.waitForFunction(() => photosPage.session() !== null);
+      const ithaca = (await page.evaluate(() => photosPage.session()))!;
+      await openCamera(page);
+      await take(page, 1);
+      await line(page).getByText("1 photo · all stored").waitFor();
+      hold(/PUT .*\/photos\/2$/);
+      await take(page, 2);
+      await finish(page).click();
+      const first = (await set(page))!.fileId;
+
+      const { context: elsewhere, page: other } = await openPhone();
+      try {
+        await other.evaluate((id) => photosPage.show(id), ithaca);
+        await item(other).getByText("1 photo", { exact: true }).waitFor();
+        const sent = await send(other, "Which jar is this?");
+        expect(given(sent)).toEqual([expect.objectContaining({ photos: 1 })]);
+      } finally {
+        await elsewhere.close();
+      }
+
+      release();
+      await page.waitForFunction(
+        (id) => ![undefined, id].includes(photosPage.set()?.fileId),
+        first,
+      );
+      await item(page).getByText("1 photo", { exact: true }).waitFor();
+      expect(given(await send(page, "And this one?"))).toEqual([
+        expect.objectContaining({ photos: 1 }),
+      ]);
     });
   }, 60_000);
 });

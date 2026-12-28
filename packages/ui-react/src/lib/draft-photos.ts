@@ -169,12 +169,14 @@ function settle(root: BrainUiServices, reg: Registry) {
       }
       const drafts = root.stores.drafts.getState();
       const d = drafts.drafts[drafts.resolveId(entry.draftId)];
-      // Sent, removed or deleted, here or on another device.
+      // Sent, removed or deleted, here or on another device. Which one, the host
+      // tells the photos that are still on their way: a message sent without them leaves them here.
       const left = set && !draftFiles(d).some((f) => f.file.fileId === set);
-      if (entry.gone || (left && (!d || !unstored(entry).length))) {
+      if (entry.gone || (left && !unstored(entry).length)) {
         forget(root, reg, entry);
         continue;
       }
+      if (left) capture.dropped();
       if (count === 0) {
         removePhotos(root, entry.draftId);
         continue;
@@ -245,6 +247,7 @@ interface PhotoDraftLink {
   removed(setId: string): boolean;
   remove(setId: string): void;
   gone(): void;
+  sent(setId: string): void;
 }
 
 /** @internal The capture of this draft's photos, made once. */
@@ -274,6 +277,12 @@ export function captureOf(
     },
     gone() {
       entry.gone = true;
+    },
+    sent(setId) {
+      reg.left.add(setId);
+      // Send was pressed for the message that is out already.
+      entry.held = null;
+      entry.gone = false;
     },
   });
   entry.capture = capture;

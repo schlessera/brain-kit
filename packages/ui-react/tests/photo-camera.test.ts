@@ -171,6 +171,22 @@ test("closing reads the last picture, stops the track and takes the video off it
   });
 });
 
+test("a video that leaves the page before the camera stops still gives its last picture", async () => {
+  const { camera, video, stopping } = await running();
+  camera.show(null);
+  camera.stop();
+  expect(stopping).toEqual([video]);
+  expect(video.srcObject).toBeNull();
+
+  const next = new Video();
+  camera.show(next as unknown as HTMLVideoElement);
+  camera.start();
+  answers[1]!.give(new Track());
+  await turn();
+  expect(next.srcObject).not.toBeNull();
+  expect(video.srcObject, "the old view shows nothing any more").toBeNull();
+});
+
 test("a track the phone ends reads as stopped until the owner continues", async () => {
   const { camera, track } = await running();
   track.dispatchEvent(new Event("ended"));

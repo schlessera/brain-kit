@@ -51,6 +51,15 @@ const gate = (): Gate => {
   return { open, wait };
 };
 
+class Refusal extends Error {
+  constructor(
+    readonly status: number,
+    readonly body: Record<string, string>,
+  ) {
+    super(body.error);
+  }
+}
+
 /** The draft and photo-set routes, for any number of drafts. */
 function createHost() {
   interface HostDraft {
@@ -58,6 +67,8 @@ function createHost() {
     text: string;
     fileIds: string[];
     set?: { fileId: string; numbers: Set<number>; lastNumber: number; finished: boolean };
+    /** Another page sent the message, or removed it: the draft is a tombstone, and its set takes no photo. */
+    out?: "sent" | "removed";
   }
   const drafts = new Map<string, HostDraft>();
   const host = {
@@ -93,7 +104,12 @@ function createHost() {
     await host.hold.get(name)?.wait;
     const status = host.refuse.get(name);
     if (status) return { ok: false as const, status, body: {} };
-    return { ok: true as const, value: route() };
+    try {
+      return { ok: true as const, value: route() };
+    } catch (error) {
+      if (!(error instanceof Refusal)) throw error;
+      return { ok: false as const, status: error.status, body: error.body };
+    }
   }
   const draftApi: DraftApi = {
     list: async () => ({ ok: true, value: { drafts: [] } }),
@@ -122,7 +138,8 @@ function createHost() {
   const photoApi = {
     create: (draftId) =>
       call("create", () => {
-        const d = drafts.get(draftId) ?? { revision: 0, text: "", fileIds: [] };
+        const d: HostDraft = drafts.get(draftId) ?? { revision: 0, text: "", fileIds: [] };
+        if (d.out) throw new Refusal(410, { error: "DRAFT_GONE" });
         if (!d.set || !d.fileIds.includes(d.set.fileId))
           d.set = {
             fileId: crypto.randomUUID(),
@@ -136,6 +153,7 @@ function createHost() {
     put: (setId, number) =>
       call(`PUT ${number}`, () => {
         const { draftId, d, set } = setOf(setId);
+        if (d.out) throw new Refusal(409, { error: "PHOTO_SET_CLOSED", reason: d.out });
         if (!d.fileIds.includes(setId)) {
           d.fileIds = [...d.fileIds, setId];
           d.revision++;
@@ -220,9 +238,9 @@ function scene() {
   root.stores.connection.setState({ wsStatus: "connected" });
   const { drafts } = root.stores;
   /** The camera of each draft, as the capture screen would run it. */
-  const cameras = new Map<string, () => PhotoCameraState>();
+  const cameras = new Map<string | null, () => PhotoCameraState>();
   /** What `captureFor` does, but for the camera, the picture processing and the calls. */
-  const capture = (sessionId: string, draftId = drafts.getState().idFor(sessionId)) =>
+  const capture = (sessionId: string | null, draftId = drafts.getState().idFor(sessionId)) =>
     captureOf(root, draftId, sessionId, (entry, link) => {
       let state: PhotoCameraState = "off";
       cameras.set(sessionId, () => state);
@@ -259,6 +277,7 @@ function scene() {
           alone: (run) => draftGate(root)(entry.draftId, entry.sessionId, run),
           answered: (answer, moved) =>
             drafts.getState().photoSetAnswered(entry.draftId, entry.sessionId, answer, moved),
+          deleted: (id) => drafts.getState().hostGone(id),
         },
         link: {
           online: () => root.stores.connection.getState().wsStatus === "connected",
@@ -275,13 +294,14 @@ function scene() {
     drafts,
     capture,
     camera: (sessionId: string) => cameras.get(sessionId)!(),
-    id: (sessionId: string) => drafts.getState().resolveId(drafts.getState().idFor(sessionId)),
-    draft: (sessionId: string) =>
+    id: (sessionId: string | null) =>
+      drafts.getState().resolveId(drafts.getState().idFor(sessionId)),
+    draft: (sessionId: string | null) =>
       drafts.getState().drafts[drafts.getState().resolveId(drafts.getState().idFor(sessionId))],
-    type: (sessionId: string, text: string) =>
+    type: (sessionId: string | null, text: string) =>
       drafts.getState().edit(drafts.getState().idFor(sessionId), sessionId, { text }),
     /** Opens the camera and takes `count` photos. */
-    async photograph(sessionId: string, count: number) {
+    async photograph(sessionId: string | null, count: number) {
       takePhotos(root, drafts.getState().idFor(sessionId), sessionId);
       const set = capture(sessionId);
       for (let i = 0; i < count; i++) {
@@ -289,6 +309,13 @@ function scene() {
         await turn();
       }
       return set;
+    },
+    /** Another page sends the message of this chat, or removes it. */
+    elsewhere(sessionId: string | null, out: "sent" | "removed") {
+      const id = drafts.getState().resolveId(drafts.getState().idFor(sessionId));
+      host.drafts.get(id)!.out = out;
+      /** The host's list of drafts arrives without it. */
+      return () => drafts.getState().hostGone(id);
     },
     async typingPause() {
       vi.advanceTimersByTime(SAVE_DELAY);
@@ -299,7 +326,7 @@ function scene() {
 type Scene = ReturnType<typeof scene>;
 
 /** Presses Send, as the composer does for a message with photos that are not ready. */
-function send(s: Scene, sessionId: string, effort?: "high") {
+function send(s: Scene, sessionId: string | null, effort?: "high") {
   const outcome = { sent: [] as string[], refused: [] as string[] };
   holdSend(s.root, s.id(sessionId), sessionId, {
     choices: { at: 0, source: "typed", ...(effort ? { thinkingLevel: effort } : {}) },
@@ -520,6 +547,85 @@ describe("when the photos leave the message", () => {
     s.drafts.getState().edit(s.id(ITHACA), ITHACA, { files: [] });
     expect(photosFor(s.root, s.id(ITHACA))).toBeUndefined();
   });
+});
+
+describe("when another page sends or removes the message", () => {
+  /** One photo is stored with the text; the second one's upload has no answer yet. */
+  async function halfStored(sessionId: string | null) {
+    const s = scene();
+    s.type(sessionId, "List every label");
+    await s.typingPause();
+    const photos = await s.photograph(sessionId, 1);
+    const second = gate();
+    s.host.hold.set("PUT 2", second);
+    photos.shutter();
+    await turn();
+    photos.close();
+    const outcome = send(s, sessionId);
+    await turn();
+    return { s, photos, second, outcome, set: photoSetOf(s.draft(sessionId))!.fileId };
+  }
+
+  test.each([
+    ["A chat", "known", "before", ITHACA],
+    ["A chat", "known", "after", ITHACA],
+    ["A chat", "known", "only from", ITHACA],
+    ["A new chat", "known", "before", null],
+    ["A new chat", "known", "after", null],
+    ["A new chat", "known", "only from", null],
+  ] as const)(
+    "%s: the photos its message went without are in the next one (%s %s the upload's answer)",
+    async (_chat, _known, news, sessionId) => {
+      const { s, second, outcome, set } = await halfStored(sessionId);
+      const listed = s.elsewhere(sessionId, "sent");
+      if (news === "before") listed();
+      second.open();
+      await turn();
+      if (news === "after") listed();
+      vi.advanceTimersByTime(1_000);
+      await turn();
+
+      const next = photoSetOf(s.draft(sessionId))!;
+      expect(next.fileId).not.toBe(set);
+      expect(next.photoSet).toMatchObject({ state: "finished", count: 1, lastNumber: 1 });
+      expect(s.draft(sessionId)!.text, "the text went out with the other photos").toBe("");
+      expect(photosFor(s.root, s.id(sessionId))!.summary).toMatchObject({ count: 1, waiting: 0 });
+      expect(outcome, "Send was for the message that is out").toEqual({ sent: [], refused: [] });
+      expect(s.host.conflicts).toBe(0);
+      expect(livePictures()).toBe(0);
+    },
+  );
+
+  test("photos of a removed message go, the one on its way as well", async () => {
+    const { s, second } = await halfStored(ITHACA);
+    s.elsewhere(ITHACA, "removed")();
+    second.open();
+    await turn();
+    expect(photosFor(s.root, s.id(ITHACA))).toBeUndefined();
+    expect(photoSetOf(s.draft(ITHACA))).toBeUndefined();
+    expect(livePictures()).toBe(0);
+  });
+
+  test.each([
+    ["sent", 1],
+    ["removed", undefined],
+  ] as const)(
+    "a photo the host refused before is asked for again once the message is %s",
+    async (out, count) => {
+      const s = scene();
+      const photos = await s.photograph(ITHACA, 1);
+      s.host.refuse.set("PUT 2", 507);
+      photos.shutter();
+      await turn();
+      photos.close();
+      expect(photos.state().failures).toEqual([{ number: 2, reason: "host-full" }]);
+      s.host.refuse.clear();
+      s.elsewhere(ITHACA, out)();
+      await turn();
+      expect(photosFor(s.root, s.id(ITHACA))?.summary.count).toBe(count);
+      expect(photoSetOf(s.draft(ITHACA))?.photoSet!.count).toBe(count);
+    },
+  );
 });
 
 describe("photos that only this page has", () => {

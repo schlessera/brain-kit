@@ -888,6 +888,17 @@ export function createDraftStore(
       });
     }
 
+    /** Forget a draft the host holds a tombstone of. A new chat gets another id then, as a session does. */
+    function dropGone(draftId: string) {
+      drop(draftId);
+      if (get().fresh !== draftId) return;
+      const fresh = mintDraftId();
+      set(({ links: l }) => ({
+        fresh,
+        links: { ...l, successors: plus(l.successors, draftId, fresh) },
+      }));
+    }
+
     /** Forget a draft that holds nothing, unless the host or a send still needs it. */
     function settle(draftId: string) {
       const d = get().drafts[draftId];
@@ -1965,7 +1976,8 @@ export function createDraftStore(
           host,
           files: known
             ? files.map((f) => (f.file.fileId === file.fileId ? { ...f, file } : f))
-            : [...files, { file, lineage: bound }],
+            : // A message has one set: the one it had went out with another message.
+              [...files.filter((f) => !f.file.photoSet), { file, lineage: bound }],
           ...(known ? {} : { editedAt: now() }),
         });
       },
@@ -2020,7 +2032,7 @@ export function createDraftStore(
           if (held(draftId)) put({ ...d, host: null, uploads: new Map() });
           else if (d.deviceConflict)
             rotate({ ...d, host: null, uploads: new Map(), savingSince: null }, d.sessionId);
-          else drop(draftId);
+          else dropGone(draftId);
           return;
         }
         if (d.host && isClean(d) && !held(draftId)) {
@@ -2031,7 +2043,7 @@ export function createDraftStore(
               { ...d, text: "", attachments: [], files: [], host: null, uploads: new Map() },
               d.sessionId,
             );
-          else drop(draftId);
+          else dropGone(draftId);
           return;
         }
         // Dirty content is never lost. The host's tombstone stops this id

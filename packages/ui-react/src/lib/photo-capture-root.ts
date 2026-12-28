@@ -77,6 +77,7 @@ export function captureFor(
           root.stores.drafts
             .getState()
             .photoSetAnswered(entry.draftId, entry.sessionId, answer, moved),
+        deleted: (id) => root.stores.drafts.getState().hostGone(id),
       },
       link: hostLink(root),
       photoUrl: (setId, number) => `${photosUrl(root, setId)}/${number}`,

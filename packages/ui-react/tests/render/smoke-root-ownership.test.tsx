@@ -1361,6 +1361,28 @@ describe("authentication and passkey root ownership", () => {
     });
   }
 
+  test.each(["recordings", "accepted", "drafts", "tracks", "photos", "shares"] as const)(
+    "Sign out asks first when %s are all it would delete",
+    async (kind) => {
+      const { root } = transport("ithaca");
+      const nothing = await root.localWorkFlow.loss();
+      const loss = spyOn(root.localWorkFlow, "loss").mockResolvedValue({ ...nothing, [kind]: 1 });
+      const signOut = spyOn(root.localWorkFlow, "signOut").mockResolvedValue(undefined);
+      const view = render(security(root));
+      try {
+        fireEvent.click(view.getByRole("button", { name: /^Sign out/ }));
+        await act(flushPromises);
+        expect(view.getByRole("dialog", { name: "Sign out of Brain?" })).toBeTruthy();
+        expect(signOut).not.toHaveBeenCalled();
+      } finally {
+        view.unmount();
+        loss.mockRestore();
+        signOut.mockRestore();
+        root.dispose();
+      }
+    },
+  );
+
   test("password login, branding and methods belong to the displayed root", async () => {
     const a = transport("alpha");
     const b = transport("beta");
