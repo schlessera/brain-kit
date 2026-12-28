@@ -1594,8 +1594,8 @@ Version 1 is UTF-8 compact JSON followed by LF, with keys in the order shown.
 Only explicit operations are stored. Operations sort by ID and observed IDs
 are sorted and unique. Sync takes one consistent database snapshot, writes
 atomically, and unions committed records by ID across pulls and conflicts.
-Malformed UTF-8, different payloads for one ID and unsupported data fail
-the checkpoint. An accept cannot observe itself. Each observed ID present
+Malformed UTF-8, different payloads for one ID and unsupported data make a
+checkpoint [invalid](#invalid-checkpoints). An accept cannot observe itself. Each observed ID present
 in the union must identify a revoke of the same path and hash.
 
 Both full sync and `brain sync pull` validate incoming records before moving
@@ -1610,15 +1610,42 @@ indefinitely.
 
 The union covers the two heads, their merge base and every version committed
 since, so two heads with the same stale copy cannot discard a revocation,
-whatever their JSON formatting. An invalid or contradictory version that a
-later commit replaced is left out. `brain sync commit` commits the union of
+whatever their JSON formatting or the owner's Git diff settings. An invalid or contradictory version that a
+later commit replaced loses only what is invalid or contradicts the heads. `brain sync commit` commits the union of
 the edited file and those versions, without pending database operations, and
 only restores the file when the edit adds nothing. An invalid edit fails
 that commit. No sync verb pushes a `HEAD` that lacks an operation its history
 holds: `brain sync push` reports `rejected` with the reason in `detail`, and
-a full sync repairs `HEAD` first. A merge that sync or `brain sync conclude`
+a full sync repairs `HEAD` first. Nor does one push a `HEAD` that gives an
+ID another meaning than the remote does. A merge that sync or `brain sync conclude`
 commits is imported into an existing database, so a later acceptance
 observes its revocations.
+
+<a id="invalid-checkpoints"></a>
+
+Acknowledgements that cannot be read hold back only themselves. The content
+still commits, integrates and pushes. `brain sync run` then ends `failed`
+with exit 1 and a `reason` that includes `checkpoint: ` and the cause, unless
+a conflict already ended it `needs-judgment`. A successful `brain sync pull`
+keeps its status and exit code and puts the cause in `reason`. This covers:
+
+- An index that cannot be opened or read, or whose operations are invalid or
+  contradict `HEAD`. Sync never changes it for that reason. The report counts
+  the committed operations with the boundary `none`. Rebuild the index with
+  `brain index`, deleting a file that is not a database first. Operations
+  recorded only in it are lost.
+- An invalid checkpoint in `HEAD` that the fetched main has too, or that only
+  this clone committed. Its bytes stay as they are, since they can be a newer
+  format. Correct or delete the file and sync again: the valid versions behind
+  it supply what the correction lacks. A clone never pushes an invalid version
+  the remote does not have, so in that case content waits too.
+- An invalid edit of the working file. It stays uncommitted.
+
+When the fetched main has corrected an invalid checkpoint in `HEAD`, sync
+takes the correction and restores to it any operation of the earlier valid
+versions that it lacks. Sync still refuses, before moving `HEAD`, an invalid
+or contradictory version that arrives from the remote, and an invalid `HEAD`
+that both sides changed: choosing between them needs its owner.
 
 An acceptance must cover every revocation for that exact path and hash.
 Neither clocks nor omission determine the outcome. Erasing the database can

@@ -18,13 +18,15 @@
 import { closeSync, existsSync, mkdirSync, openSync, readSync } from "fs";
 import { dirname, resolve } from "path";
 
-import { MTIME_FILE } from "../mtime-checkpoint.js";
+import { InvalidCheckpoint, MTIME_FILE } from "../mtime-checkpoint.js";
 import {
   captureOperations,
   commitCheckpoint,
   reportCheckpoint,
+  unusableHead,
   type CheckpointReport,
 } from "./mtime.js";
+import type { MtimeOperation } from "../mtime-operations.js";
 import type { MediaPolicy } from "../media.js";
 import { syncMediaCounts } from "../media-review.js";
 import type { Taxonomy } from "../taxonomy.js";
@@ -656,7 +658,9 @@ function postSyncFailure(post: PostSyncResult, listed: ReadonlySet<string>): str
  * 6. `post-sync`.
  *
  * A TRACK file holding conflict markers is never committed: it is left as an
- * unresolved leftover, the rest syncs, and the run ends `needs-judgment`. A
+ * unresolved leftover, the rest syncs, and the run ends `needs-judgment`.
+ * Acknowledgements that cannot be read hold back only themselves: the content
+ * syncs, and the run ends `failed`. A
  * step that fails — a commit or the `.gitignore` commit, a post-sync step,
  * heads left apart, dirt no leftover names, or a step that throws — ends it
  * `failed`.
@@ -673,13 +677,23 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
     push: [],
     postSync: [],
   };
-  let snapshot: ReturnType<typeof captureOperations> = [];
+  let snapshot: MtimeOperation[] = [];
+  let uncaptured: string | null = null;
+  let unexported: string | null = null;
   const checkpoint: CheckpointReport = { operations: 0, boundary: "none" };
   let exporting = false;
   let captured = false;
   const persist = () => {
     exporting = true;
-    snapshot = commitCheckpoint(root, snapshot, checkpoint, steps.pull.length > 0);
+    try {
+      snapshot = commitCheckpoint(root, snapshot, checkpoint, steps.pull.length > 0);
+      unexported = null;
+    } catch (error) {
+      // An edit of the file that is not a checkpoint stays the owner's, and
+      // uncommitted. It is no reason to hold back the content.
+      if (!(error instanceof InvalidCheckpoint)) throw error;
+      unexported = error.message;
+    }
     exporting = false;
   };
   let lastAssess: AssessFixEnvelope | null = null;
@@ -700,23 +714,29 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
   };
 
   const finish = (status: RunStatus, reason?: string): RunEnvelope => {
+    let withheld = uncaptured;
     const files = lastAssess?.files ?? [];
     const media = syncMediaCounts(root, env.media, files, new Date());
     // Taken from the refs as they are now: a merge may have committed the
     // union, or refused it, since the last export. A failed export has
     // reported what it attempted.
     if (captured && !exporting) {
+      const fetched = steps.pull.some((pulled) => pulled.status !== "fetch-failed");
       try {
-        reportCheckpoint(
-          root,
-          snapshot,
-          checkpoint,
-          steps.pull.some((pulled) => pulled.status !== "fetch-failed"),
-        );
+        withheld ??= unusableHead(root, fetched ? ORIGIN_MAIN : undefined);
+        reportCheckpoint(root, snapshot, checkpoint, fetched);
       } catch {
         // An invalid fetched checkpoint is the reason the run gives. Keep
         // the last report, which described the local commits.
       }
+    }
+    // Content synced, or stopped for its own reason. The run did not complete
+    // while acknowledgements are held back, and no commit holds them all.
+    if (uncaptured !== null) checkpoint.boundary = "none";
+    withheld ??= unexported;
+    if (withheld !== null) {
+      if (status === "complete") status = "failed";
+      reason = [reason, `checkpoint: ${withheld}`].filter(Boolean).join("; ");
     }
     const envelope: RunEnvelope = {
       status,
@@ -754,7 +774,9 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
       return `the .gitignore lines could not be checked: ${assessed.fixed.failed}`;
     if (assessed.fixed.committed?.status === "failed")
       return `the .gitignore commit failed: ${assessed.fixed.committed.reason}`;
-    const committed = await timed("commit", () => commitTracked(env, assessed.files));
+    // `persist` alone commits the checkpoint, or left it for the owner.
+    const content = assessed.files.filter((file) => file.path !== MTIME_FILE);
+    const committed = await timed("commit", () => commitTracked(env, content));
     steps.commit.push(committed);
     for (const path of committed.conflicted) {
       const text = readHead(root, path)?.head ?? null;
@@ -781,7 +803,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
     steps.stash.push(settled);
     if (settled.failed.length > 0) return finish("failed", stashFailure(settled));
     exporting = true;
-    snapshot = captureOperations(root);
+    ({ operations: snapshot, problem: uncaptured } = captureOperations(root));
     exporting = false;
     captured = true;
     const pendingAtStart = pendingState(root);

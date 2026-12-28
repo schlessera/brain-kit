@@ -181,6 +181,10 @@ database still exists. Erasing it loses later operations, so a warning can
 return or an uncommitted revocation can be lost. After a concurrent
 revocation, sync before intentionally acknowledging the edit again.
 
+A damaged index or checkpoint does not stop notes from syncing. The run ends
+as failed and names the cause until you rebuild the index or correct the
+[checkpoint](integration-contract/cli.md#invalid-checkpoints).
+
 Acknowledgements of gitignored markdown, and of content you have not
 committed, stay in the local index. Sync writes neither their paths nor their
 hashes to Git, so they do not reach another device or survive its deletion.

@@ -37,6 +37,9 @@ const operation = z
 const operations = z.array(operation);
 const schema = z.object({ version: z.literal(1), operations }).strict();
 
+/** The checkpoint itself is unusable, as opposed to a Git command that failed. */
+export class InvalidCheckpoint extends Error {}
+
 export function validatedOperations(rows: MtimeOperation[]): MtimeOperation[] {
   const result = operations.safeParse(rows);
   if (!result.success) throw new Error(`Invalid operations for ${MTIME_FILE}`);
@@ -47,7 +50,7 @@ export function parseCheckpoint(text: string): MtimeOperation[] {
   try {
     return schema.parse(JSON.parse(text)).operations;
   } catch {
-    throw new Error(`Invalid or unsupported ${MTIME_FILE}`);
+    throw new InvalidCheckpoint(`Invalid or unsupported ${MTIME_FILE}`);
   }
 }
 
@@ -60,7 +63,7 @@ export function unionOperations(...sources: MtimeOperation[][]): MtimeOperation[
       const op = { id, path, hash, kind, observed: [...new Set(observed)].sort() };
       const previous = byId.get(id);
       if (previous && JSON.stringify(op) !== JSON.stringify(previous))
-        throw new Error(`Conflicting operation ID in ${MTIME_FILE}`);
+        throw new InvalidCheckpoint(`Conflicting operation ID in ${MTIME_FILE}`);
       byId.set(id, op);
     }
   }
@@ -72,7 +75,7 @@ export function unionOperations(...sources: MtimeOperation[][]): MtimeOperation[
         revoked &&
         (revoked.kind !== "revoke" || revoked.path !== op.path || revoked.hash !== op.hash)
       )
-        throw new Error(`Invalid observation in ${MTIME_FILE}`);
+        throw new InvalidCheckpoint(`Invalid observation in ${MTIME_FILE}`);
     }
   }
   return [...byId.keys()].sort().map((id) => byId.get(id)!);
@@ -91,7 +94,7 @@ export function checkpointAt(root: string, revision: string): string | null {
     throw new Error(`Cannot inspect ${revision} for ${MTIME_FILE}: ${entry.stderr}`);
   if (!entry.stdout) return null;
   const blob = /^100(?:644|755) blob ([a-f0-9]+)\s/.exec(entry.stdout);
-  if (!blob) throw new Error(`${revision}:${MTIME_FILE} must be a regular file`);
+  if (!blob) throw new InvalidCheckpoint(`${revision}:${MTIME_FILE} must be a regular file`);
   return checkpointBlob(root, blob[1]!);
 }
 
@@ -101,7 +104,7 @@ export function checkpointBlob(root: string, id: string): string {
     result = git(root, ["cat-file", "blob", id], { raw: true, strictUtf8: true });
   } catch (error) {
     if (!(error instanceof TypeError)) throw error;
-    throw new Error(`Invalid UTF-8 in ${MTIME_FILE}`);
+    throw new InvalidCheckpoint(`Invalid UTF-8 in ${MTIME_FILE}`);
   }
   if (result.code !== 0) throw new Error(`Cannot read ${MTIME_FILE}: ${result.stderr}`);
   return result.stdout;

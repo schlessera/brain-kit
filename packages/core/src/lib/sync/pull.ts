@@ -51,6 +51,7 @@ export interface PullEnvelope {
   mergedCaches: string[];
   /** The pending state this pull finished before it merged, if any. */
   concluded: PendingKind | null;
+  /** Why it failed or, when it did not, why acknowledgements did not follow. */
   reason?: string;
 }
 
@@ -563,10 +564,11 @@ export function pull(
   const remoteAhead = countCommits(root, `HEAD..${ORIGIN_MAIN}`);
   const before = git(root, ["rev-parse", "HEAD"]).stdout;
   let integrated;
+  let unapplied: string | null = null;
   try {
     const snapshot = checkIncoming(root, operations);
     integrated = pullOriginMain(root, strategy, snapshot);
-    if (INTEGRATED.has(integrated.pass.status)) importPulledOperations(root, before);
+    if (INTEGRATED.has(integrated.pass.status)) unapplied = importPulledOperations(root, before);
   } catch (error) {
     return {
       status: "merge-failed",
@@ -579,7 +581,8 @@ export function pull(
     };
   }
   const { pass, concluded } = integrated;
-  const { status, conflicts, mergedCaches, reason } = pass;
+  const { status, conflicts, mergedCaches } = pass;
+  const reason = pass.reason ?? unapplied ?? undefined;
   moveIncomingLegacyCaches(root, before, status);
   return {
     status,
