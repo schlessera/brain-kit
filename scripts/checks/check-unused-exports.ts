@@ -417,13 +417,6 @@ export const ALLOWLIST: AllowlistEntry[] = [
       "synchronous-slots markdown wrapper for unit tests; production ChatPage uses MarkdownContentView with lazy slots",
   },
   {
-    file: "packages/ui-react/src/components/chat/tool-call-timeline.tsx",
-    name: "ToolCallTimelineCell",
-    kind: "test-only",
-    reason:
-      "synchronous-slots tool timeline wrapper for unit tests; production ChatPage uses ToolCallTimelineCellView with lazy slots",
-  },
-  {
     file: "packages/ui-react/src/components/layout/desktop-palette.tsx",
     name: "DesktopPalette",
     kind: "test-only",
@@ -467,15 +460,6 @@ export const ALLOWLIST: AllowlistEntry[] = [
     kind: "test-only",
     owner: "#915",
     reason: "staged for the schedule runner; #915 wires it into production",
-  },
-
-  // #2524 removes the unrendered timeline.
-  {
-    file: "packages/ui-react/src/components/chat/tool-call-timeline.tsx",
-    name: "ToolCallTimeline",
-    kind: "test-only",
-    owner: "#2524",
-    reason: "production never renders it; #2524 removes or wires it",
   },
 
   // #2525 removes ui-react helpers only tests call.

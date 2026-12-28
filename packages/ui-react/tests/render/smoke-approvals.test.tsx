@@ -23,7 +23,7 @@ import type { ActivityRunDetail } from "@schlessera/brain-ui-sdk/protocol";
 import { RunDetail } from "../../src/components/activity/activity-run-detail.js";
 import { SpanEventBlock } from "../../src/components/activity/span-bits.js";
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { ToolMessage } from "../tool-message.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { MessageBubble } from "../../src/components/chat/message-bubble.js";
 import type { ToolCall } from "../../src/stores/chat-store.js";
@@ -68,7 +68,7 @@ describe("approval cards follow rememberability (#147)", () => {
       [UNKEPT, false],
       [COMMAND, false],
     ] as const) {
-      const view = render(<ToolCallTimeline toolCalls={[tool]} onApproval={() => {}} />);
+      const view = render(<ToolMessage toolCalls={[tool]} onApproval={() => {}} />);
       expect(view.queryByRole("button", { name: /^Always allow/ }) !== null).toBe(offered);
       // Allow and Deny are never what this changes.
       expect(view.getByRole("button", { name: /^Allow/ })).toBeTruthy();
@@ -1199,7 +1199,7 @@ for (const location of ["main", "subagent"] as const) {
       const view = render(
         <BrainUiProvider root={root}>
           {location === "main" ? (
-            <ToolCallTimeline toolCalls={[permissionTool]} onApproval={onApproval} />
+            <ToolMessage toolCalls={[permissionTool]} onApproval={onApproval} />
           ) : (
             <PermissionSubagentView spanId={span.spanId} onApproval={onApproval} />
           )}
@@ -1279,7 +1279,7 @@ for (const location of ["main", "subagent"] as const) {
       return (
         <>
           {location === "main" ? (
-            <ToolCallTimeline live toolCalls={calls} onApproval={decide} />
+            <ToolMessage live toolCalls={calls} onApproval={decide} />
           ) : (
             <PermissionSubagentView spanId={span.spanId} onApproval={decide} />
           )}
@@ -1346,7 +1346,7 @@ test("duplicate main and subagent controls send the original request once and sh
     const calls = useChatStore((s) => activeChat(s).messages.at(-1)?.toolCalls ?? []);
     return (
       <>
-        <ToolCallTimeline live toolCalls={calls} onApproval={decide} />
+        <ToolMessage live toolCalls={calls} onApproval={decide} />
         <PermissionSubagentView spanId={span.spanId} onApproval={decide} />
         <textarea data-composer aria-label="continue" />
       </>
@@ -1648,7 +1648,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
   /**
    * Wire delivery retains the causing step independently of the synthetic card id.
    * `"transcript"` draws the last message the way the chat page does (`MessageBubble`, each step in a
-   * `ToolCallTimelineCell`); `"main"` draws the bare timeline. With `composer`, the chat's composer
+   * `ToolCallTimelineCellView`); `"main"` draws just its tool run in an assistant message. With `composer`, the chat's composer
    * follows, where focus goes once the card is answered. With `chat`, the owner has that saved chat
    * open (#5392): its frames carry its id and its answers name it, as `ChatPage.handleToolApproval`
    * does; without, the draft. `reconnect` closes the socket under the page and connects again;
@@ -1736,7 +1736,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
       const calls = last?.toolCalls ?? [];
       const surface =
         location === "main" ? (
-          <ToolCallTimeline live toolCalls={calls} onApproval={decide} />
+          <ToolMessage live toolCalls={calls} onApproval={decide} />
         ) : location === "transcript" ? (
           last ? (
             <MessageBubble
@@ -2180,7 +2180,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
       const calls = useChatStore((s) => activeChat(s).messages.at(-1)?.toolCalls ?? []);
       return (
         <>
-          <ToolCallTimeline live toolCalls={calls} onApproval={decide} />
+          <ToolMessage live toolCalls={calls} onApproval={decide} />
           <textarea data-composer aria-label="continue" />
         </>
       );
@@ -2324,7 +2324,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
       const calls = useChatStore((s) => activeChat(s).messages.at(-1)?.toolCalls ?? []);
       return (
         <>
-          <ToolCallTimeline live toolCalls={calls} onApproval={decide} />
+          <ToolMessage live toolCalls={calls} onApproval={decide} />
           <textarea data-composer aria-label="continue" />
         </>
       );

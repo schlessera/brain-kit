@@ -15,7 +15,7 @@ import { ApprovalCard, approvalOutcome } from "../../src/components/activity/app
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
 import { SubagentView } from "../../src/components/chat/subagent-view.js";
 import { ToolPermissionCard } from "../../src/components/chat/tool-permission-card.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { ToolMessage } from "../tool-message.js";
 import { googleCalendarApprovalProps } from "../../src/components/chat/google-calendar-approval.js";
 import { calendarApprovalTime } from "../../src/components/chat/renderers/calendar-mapping.js";
 import { googleMailApprovalProps } from "../../src/components/chat/google-mail-approval.js";
@@ -176,7 +176,7 @@ function scene(
         />
       );
     return timeline ? (
-      <ToolCallTimeline live toolCalls={calls} onApproval={reply} />
+      <ToolMessage live toolCalls={calls} onApproval={reply} />
     ) : (
       <ToolPermissionCard toolCall={calls[0]!} onApproval={reply} />
     );
@@ -609,7 +609,7 @@ function socketScene(
         </>
       );
     return surface === "timeline" ? (
-      <ToolCallTimeline live toolCalls={calls} onApproval={reply} />
+      <ToolMessage live toolCalls={calls} onApproval={reply} />
     ) : calls[0] ? (
       <ToolPermissionCard toolCall={calls[0]} onApproval={reply} />
     ) : null;
@@ -2742,7 +2742,7 @@ test.each([
     function View() {
       const messages = useChatStore((s) => activeChat(s).messages);
       return (
-        <ToolCallTimeline
+        <ToolMessage
           live
           toolCalls={messages.flatMap((m) => m.toolCalls)}
           onApproval={() => false}

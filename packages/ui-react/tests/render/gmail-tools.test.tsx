@@ -42,7 +42,7 @@ import {
   GENERIC_RENDERER,
   registerBuiltinRenderers,
 } from "../../src/components/chat/renderers/index.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { ToolMessage } from "../tool-message.js";
 import {
   createBodyLoader,
   type BodyDetail,
@@ -340,7 +340,7 @@ describe("binding", () => {
         isError: false,
       },
     ];
-    const { view } = render(<ToolCallTimeline live toolCalls={tools} onApproval={() => {}} />);
+    const { view } = render(<ToolMessage live toolCalls={tools} onApproval={() => {}} />);
     const row = view.container.querySelector("[data-tool-call='l1'] button")!;
     expect(row.textContent).not.toContain("read · ");
     fireEvent.click(row);
@@ -1003,7 +1003,7 @@ describe("the tool row: effect class and view", () => {
         isError: false,
       },
     ];
-    const { view } = render(<ToolCallTimeline live toolCalls={tools} onApproval={() => {}} />);
+    const { view } = render(<ToolMessage live toolCalls={tools} onApproval={() => {}} />);
     const rows = [...view.container.querySelectorAll("[data-tool-call]")].map(
       (row) => row.querySelector("button")?.textContent,
     );

@@ -5,7 +5,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { ToolMessage } from "../tool-message.js";
 import { SubagentView } from "../../src/components/chat/subagent-view.js";
 import { activeChat, useChatStore, type ToolCall } from "../../src/stores/chat-store.js";
 import type { RendererPack } from "@schlessera/brain-ui-sdk/client";
@@ -103,7 +103,7 @@ test("a renderer that throws from its header falls back to the generic view and 
     call("broken", "odyssey_rigging", { mode: "summary" }),
     call("after", "odyssey_rigging", { mode: "fine" }),
   ];
-  mount(({ calls }) => <ToolCallTimeline live toolCalls={calls} onApproval={() => {}} />, calls);
+  mount(({ calls }) => <ToolMessage live toolCalls={calls} onApproval={() => {}} />, calls);
   expect(headers()).toHaveLength(3);
   const [before, broken, after] = headers();
   expect(before!.textContent).toContain("Read");
@@ -124,7 +124,7 @@ test("a detail view that throws on expand falls back for that row only", async (
     call("broken", "odyssey_rigging", { mode: "output" }),
     call("after", "odyssey_rigging", { mode: "fine" }),
   ];
-  mount(({ calls }) => <ToolCallTimeline live toolCalls={calls} onApproval={() => {}} />, calls);
+  mount(({ calls }) => <ToolMessage live toolCalls={calls} onApproval={() => {}} />, calls);
   const [broken, after] = headers();
   await userEvent.click(after!);
   await expect
@@ -145,7 +145,7 @@ test("a detail view that throws on expand falls back for that row only", async (
 test("the boundary resets when the tool call updates, and reports once per row", () => {
   const errors = vi.spyOn(console, "error").mockImplementation(() => {});
   const render = mount(
-    ({ calls }) => <ToolCallTimeline live toolCalls={calls} onApproval={() => {}} />,
+    ({ calls }) => <ToolMessage live toolCalls={calls} onApproval={() => {}} />,
     [
       call(
         "rig",
@@ -186,7 +186,7 @@ for (const location of ["main", "subagent"] as const) {
     function View() {
       const calls = useChatStore((s) => activeChat(s).messages.at(-1)?.toolCalls ?? none);
       return location === "main" ? (
-        <ToolCallTimeline live toolCalls={calls} onApproval={onApproval} />
+        <ToolMessage live toolCalls={calls} onApproval={onApproval} />
       ) : (
         <SubagentView spanId={parent.spanId} onApproval={onApproval} />
       );

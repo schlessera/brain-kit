@@ -8,7 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { activeChat, useChatStore } from "../../src/stores/chat-store.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { ToolMessage } from "../tool-message.js";
 import { replyToToolApproval } from "../../src/lib/tool-approval.js";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
@@ -238,7 +238,7 @@ async function scene(width = 320, theme = "dark", zoom = 1, mode = "", rejectRec
           aria-label="Message"
           style={{ width: "100%", boxSizing: "border-box" }}
         />
-        <ToolCallTimeline
+        <ToolMessage
           live
           toolCalls={calls}
           onApproval={(drawn, allow, always) =>
@@ -817,7 +817,7 @@ test("publication diagnostics retain a missed completion after a successful host
   expect(failure).toBeInstanceOf(Error);
   const message = (failure as Error).message;
   expect(message).toContain('"stage":"publication-failed"');
-  expect(message).toContain("DOM: Writing the policy");
+  expect(message).toMatch(/^DOM: .*Writing the policy/m);
   const timelineLine = message
     .split("\n")
     .find((line) => line.startsWith("Timeline (browser milliseconds from scene start): "))!;

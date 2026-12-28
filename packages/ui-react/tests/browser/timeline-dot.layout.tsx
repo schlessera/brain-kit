@@ -4,7 +4,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { ToolMessage } from "../tool-message.js";
 import type { ToolCall } from "../../src/stores/chat-store.js";
 import type { RendererPack } from "@schlessera/brain-ui-sdk/client";
 
@@ -79,7 +79,7 @@ function mount(width: number, calls: ToolCall[], css = "") {
   flushSync(() =>
     renderer!.render(
       <BrainUiProvider root={root!}>
-        <ToolCallTimeline live toolCalls={calls} onApproval={() => {}} />
+        <ToolMessage live toolCalls={calls} onApproval={() => {}} />
       </BrainUiProvider>,
     ),
   );

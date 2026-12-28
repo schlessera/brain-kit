@@ -18,7 +18,7 @@ import { act, cleanup, fireEvent, render as renderDom } from "@testing-library/r
 import type { ClientMessage, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { PolicyChangeReview } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { useStore } from "zustand";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { ToolMessage } from "../tool-message.js";
 import { PolicyChangeCard } from "../../src/components/chat/policy-change-card.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider, useBrainUiRoot } from "../../src/root-context.js";
@@ -92,7 +92,7 @@ function Live() {
   );
   // The transcript slot the chat draws a policy card in, as the layout proof renders it.
   return message ? (
-    <ToolCallTimeline live toolCalls={message.toolCalls} onApproval={() => true} />
+    <ToolMessage live toolCalls={message.toolCalls} onApproval={() => true} />
   ) : null;
 }
 
@@ -384,7 +384,7 @@ test("an answer on the policy card that lands after the host raised another prop
       s.buffers.s1?.messages.findLast((m) => m.role === "assistant"),
     );
     return message ? (
-      <ToolCallTimeline
+      <ToolMessage
         live
         toolCalls={message.toolCalls}
         onApproval={(drawn, ok, always) =>

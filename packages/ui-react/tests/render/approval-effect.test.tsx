@@ -13,7 +13,7 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { cleanup, fireEvent, render } from "@testing-library/react";
 
 import { ApprovalCard } from "../../src/components/activity/approval-card.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { ToolMessage } from "../tool-message.js";
 import type { ToolCall } from "../../src/stores/chat-store.js";
 
 afterEach(cleanup);
@@ -46,7 +46,7 @@ describe("the effect of a confirmed command, on the card", () => {
   });
 
   test("the transcript's card shows it", () => {
-    const view = render(<ToolCallTimeline toolCalls={[pending()]} onApproval={() => {}} />);
+    const view = render(<ToolMessage toolCalls={[pending()]} onApproval={() => {}} />);
     const panel = view.container.textContent ?? "";
     expect(panel).toContain(EFFECT);
   });
@@ -64,7 +64,7 @@ describe("the effect of a confirmed command, on the card", () => {
     );
     expect(card.container.textContent).not.toContain("not auto-allowed");
     cleanup();
-    const transcript = render(<ToolCallTimeline toolCalls={[grant]} onApproval={() => {}} />);
+    const transcript = render(<ToolMessage toolCalls={[grant]} onApproval={() => {}} />);
     expect(transcript.container.textContent).not.toContain("not auto-allowed");
   });
 
@@ -72,11 +72,11 @@ describe("the effect of a confirmed command, on the card", () => {
     // Pending first, so the line is on screen; then decided, and the details
     // reopened by hand — the entry collapses on a decision, and a collapsed
     // entry would hide the line whether or not the pending guard held.
-    const view = render(<ToolCallTimeline live toolCalls={[pending()]} onApproval={() => {}} />);
+    const view = render(<ToolMessage live toolCalls={[pending()]} onApproval={() => {}} />);
     expect(view.container.textContent ?? "").toContain(EFFECT);
 
     view.rerender(
-      <ToolCallTimeline live toolCalls={[pending({ status: "approved" })]} onApproval={() => {}} />,
+      <ToolMessage live toolCalls={[pending({ status: "approved" })]} onApproval={() => {}} />,
     );
     const header = view.container.querySelector("button");
     if (!header) throw new Error("no entry header to reopen the details with");
@@ -115,7 +115,7 @@ describe("a tainted session's destination card", () => {
   });
 
   test("the transcript's card says the same and offers no always-allow", () => {
-    const view = render(<ToolCallTimeline toolCalls={[network]} onApproval={() => {}} />);
+    const view = render(<ToolMessage toolCalls={[network]} onApproval={() => {}} />);
     const panel = view.container.textContent ?? "";
     expect(panel).toContain("aeaea.example:443");
     expect(panel).toContain(COPY);

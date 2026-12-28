@@ -6,7 +6,7 @@ import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { GoogleReadAnsweredTurn } from "../../src/components/chat/google-read-answered.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { ToolMessage } from "../tool-message.js";
 import { activeChat, useChatStore, type ToolCall } from "../../src/stores/chat-store.js";
 import { replyToToolApproval } from "../../src/lib/tool-approval.js";
 import { googleApproval } from "../fixtures/google-approval.js";
@@ -100,7 +100,7 @@ for (const width of [320, 1280])
         return (
           <div className="px-4 md:px-6">
             <div className="mx-auto max-w-3xl">
-              <ToolCallTimeline
+              <ToolMessage
                 live
                 toolCalls={messages.flatMap((m) => m.toolCalls)}
                 onApproval={decide}
@@ -200,11 +200,7 @@ test("Calendar invitation in the timeline sends only an exact, current card", as
     const messages = useChatStore((s) => activeChat(s).messages);
     return (
       <>
-        <ToolCallTimeline
-          live
-          toolCalls={messages.flatMap((m) => m.toolCalls)}
-          onApproval={reply}
-        />
+        <ToolMessage live toolCalls={messages.flatMap((m) => m.toolCalls)} onApproval={reply} />
         <GoogleReadAnsweredTurn turnId="turn-ithaca" />
       </>
     );

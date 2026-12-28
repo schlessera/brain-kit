@@ -86,7 +86,7 @@ if (!childMode) {
       // `file-text`. Asserting on the summary instead would pass with an empty
       // registry, which is how this test failed to guard anything before.
       const markup = renderToStaticMarkup(
-        <harness.ToolCallTimeline toolCalls={[toolCall]} onApproval={() => {}} live />,
+        <harness.ToolMessage toolCalls={[toolCall]} onApproval={() => {}} live />,
       );
       expect(markup).toContain("lucide-file-plus");
       expect(markup).not.toContain("lucide-file-text");
@@ -165,7 +165,7 @@ if (!childMode) {
     // in the real registry, and this is the only place that would catch it.
     const strictTimeline = render(
       <React.StrictMode>
-        <harness.ToolCallTimeline toolCalls={[]} onApproval={() => {}} />
+        <harness.ToolMessage toolCalls={[]} onApproval={() => {}} />
       </React.StrictMode>,
     );
     const strictDictation = renderHook(() => harness.useDictation(), {

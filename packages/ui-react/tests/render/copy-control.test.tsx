@@ -13,12 +13,12 @@ import type { ActivityRunDetail, ActivityRunRollup } from "@schlessera/brain-ui-
 import { RunDetail } from "../../src/components/activity/activity-run-detail.js";
 import { SpanEventBlock } from "../../src/components/activity/span-bits.js";
 import { ClampedPre, KeyValueView } from "../../src/components/chat/tool-views.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { ToolMessage } from "../tool-message.js";
 import { COPY_OVERLAY_CLASS } from "../../src/components/chat/copy-button.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import { useActivityStore } from "../../src/stores/activity-store.js";
-import type { ToolCall } from "../../src/stores/chat-store.js";
+import { useChatStore, type ToolCall } from "../../src/stores/chat-store.js";
 
 const realClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
 
@@ -213,19 +213,25 @@ describe("ClampedPre", () => {
     // active session and backend, which would resolve `Bash` to the generic
     // renderer (#3720).
     const root = createBrainUiRoot({ storage: null });
-    const view = render(
-      <BrainUiProvider root={root}>
-        <ToolCallTimeline toolCalls={[tool]} onApproval={() => {}} live />
-      </BrainUiProvider>,
-    );
+    const previous = useChatStore.getState();
     try {
-      fireEvent.click(view.getByText("ls"));
-      const buttons = view.getAllByRole("button", { name: "Copy output" });
-      expect(buttons).toHaveLength(1);
-      fireEvent.click(buttons[0]!);
-      expect(copied).toEqual([text]);
+      useChatStore.setState({ activeSessionId: "s1", backendIds: { s1: "pi" } });
+      const view = render(
+        <BrainUiProvider root={root}>
+          <ToolMessage toolCalls={[tool]} onApproval={() => {}} live />
+        </BrainUiProvider>,
+      );
+      try {
+        fireEvent.click(view.getByText("ls"));
+        const buttons = view.getAllByRole("button", { name: "Copy output" });
+        expect(buttons).toHaveLength(1);
+        fireEvent.click(buttons[0]!);
+        expect(copied).toEqual([text]);
+      } finally {
+        view.unmount();
+      }
     } finally {
-      view.unmount();
+      useChatStore.setState(previous, true);
       root.dispose();
     }
   });

@@ -22,7 +22,7 @@ import {
 } from "../../src/components/chat/chat-policy.js";
 import { inputHost } from "../../src/components/chat/chat-policy-groups.js";
 import { createSafetyClient } from "../../src/lib/safety-client.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { ToolMessage } from "../tool-message.js";
 import { turnToolIndexBuilds } from "../../src/components/chat/turn-tool-index.js";
 import { ASK_USER_CONTRACT, visibleToolName } from "@schlessera/brain-ui-sdk/client";
 import { SAFETY_READ_CAPABILITIES } from "@schlessera/brain-ui-sdk/protocol";
@@ -787,7 +787,7 @@ test("calls under a reused ID and an ID that looks like a repeat keep distinct c
       flushSync(() =>
         extra.render(
           <BrainUiProvider root={ui!}>
-            <ToolCallTimeline live toolCalls={calls} onApproval={noop} />
+            <ToolMessage live toolCalls={calls} onApproval={noop} />
           </BrainUiProvider>,
         ),
       );
