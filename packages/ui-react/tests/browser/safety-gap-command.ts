@@ -81,14 +81,20 @@ export const safetyGapChats: BrowserCommand<[], SafetyGapChats> = async (ctx) =>
   // load directly.
   const html = `<html data-theme="dark"><body style="margin:0"><div id="scene" class="bg-background text-foreground" style="height:100vh;display:flex;flex-direction:column"></div><script>window.__safetyGapUrl=${JSON.stringify(url)};window.__vitest_browser_runner__={wrapDynamicImport:load=>load()}</script><script type="module" src="/@fs${resolve("../ui-react/tests/browser/safety-gap-scene.tsx")}"></script></body></html>`;
   const diagnostics: string[] = [];
+  const app = new URL(url).origin;
   context.on("page", (page) => {
     page.on("pageerror", (e) => diagnostics.push(e.message));
     page.on("console", (m) => {
-      if (m.type() === "error") diagnostics.push(m.text());
+      if (m.type() !== "error") return;
+      // Chromium's resource error text omits the failing URL (#6555).
+      // Distinguish the two servers without recording query parameters.
+      const source = m.location().url;
+      const target = URL.canParse(source) ? new URL(source) : null;
+      const server = target?.origin === origin ? "vite" : target?.origin === app ? "host" : null;
+      diagnostics.push(target && server ? `${m.text()} (${server} ${target.pathname})` : m.text());
     });
   });
   try {
-    const app = new URL(url).origin;
     await context.route("**/*", async (route) => {
       const target = new URL(route.request().url());
       if (target.origin !== origin && target.origin !== app) {
