@@ -179,9 +179,9 @@ export { DEFAULT_LIST_LIMIT, listLimitSchema, MAX_LIST_LIMIT };
 
 interface ContextInput {
   query: string;
-  maxTokens: number;
-  includeIdentity: boolean;
-  includeCurrentFocus: boolean;
+  maxTokens?: number;
+  includeIdentity?: boolean;
+  includeCurrentFocus?: boolean;
   /** Paths the briefing may draw on (#3644); absent or empty, every path not excluded. */
   include?: readonly string[];
   /** Paths the briefing never draws on; an exclusion wins over an inclusion. */

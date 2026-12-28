@@ -64,3 +64,18 @@ test("grep honors status and ignores document ranking flags", async () => {
   expect(output.matches.map((m: { path: string }) => m.path)).toEqual([archived]);
   expect(output.warnings).toEqual([]);
 });
+
+test("empty scoped context starts with coverage even under --json", async () => {
+  const cli = await runCli(root, ["context", "raft", "--include", "nothing/", "--json"]);
+  expect(cli).toEqual({
+    code: 0,
+    stdout: [
+      "### Coverage",
+      "Scoped briefing: ranked excerpts within a budget, not an inventory of the scope.",
+      "- Scope: include nothing/",
+      "- Excerpts: 0",
+      "",
+    ].join("\n"),
+    stderr: "",
+  });
+});
