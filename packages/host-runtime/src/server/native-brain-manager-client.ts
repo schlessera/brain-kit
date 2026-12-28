@@ -268,6 +268,11 @@ export function createNativeBrainManagerClient(input: {
           typeof result.message === "string"
             ? result.message
             : "Native manager refused the operation.",
+          request.operation === "poolCheckpoint" &&
+            result.code === "unavailable" &&
+            result.checkpointRefusal === "changing"
+            ? "changing"
+            : undefined,
         );
       }
       return response;

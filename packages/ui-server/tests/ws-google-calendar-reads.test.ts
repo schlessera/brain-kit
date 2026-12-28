@@ -96,7 +96,7 @@ for (const backend of ["pi", "claude"] as const) {
         },
       },
     );
-    expect(results[0], "CALENDAR_EVENTS_STRUCTURED").toMatchObject({
+    expect(structuredClone(results[0]), "CALENDAR_EVENTS_STRUCTURED").toMatchObject({
       ok: true,
       result: {
         kind: "events",
@@ -307,7 +307,7 @@ for (const backend of ["pi", "claude"] as const) {
         },
       },
     );
-    expect(results[0]).toMatchObject({
+    expect(structuredClone(results[0])).toMatchObject({
       ok: true,
       result: { calendars: [{ calendar: expect.stringMatching(/^cal_/) }] },
     });
@@ -400,7 +400,7 @@ for (const backend of ["pi", "claude"] as const)
         },
       },
     );
-    expect(results, "CALENDAR_APPROVED").toMatchObject([
+    expect(structuredClone(results), "CALENDAR_APPROVED").toMatchObject([
       {
         ok: true,
         effect: "irreversible",
