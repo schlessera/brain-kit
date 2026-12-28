@@ -1608,7 +1608,11 @@ no access. The client matches each pending read and socket against the probe
 in the same root and authentication epoch. Only the probe's `accountKey`
 can open the partition. Hosts without login evidence on the probe keep
 ordinary startup. After a probe establishes a login, the session list checks
-it again for each refresh and retained page, including a refresh queued
+it again for each refresh and retained page with `X-Brain-Login: 1`. That
+opt-in applies to `/api/sessions` only. It adds the same `X-Brain-Principal`
+but keeps the list's `private, no-cache` revalidation, and the weak validator
+then covers the login too, so a 304 never confirms a list stored for another
+login. The check applies to every such read, including a refresh queued
 behind an earlier read. An answer that names another login, or a complete
 answer that names none, locks that login. A 2xx answer whose body cannot be
 read as that route's JSON, and which names no other login, neither locks the

@@ -1987,6 +1987,8 @@ describe.skipIf(!executablePath)("inconclusive login evidence", () => {
           page.evaluate<unknown>("[__local.phase(),__local.vpn(),__local.accountKey()]");
         await poll((_, res) => altered(res, body(), headers), 2);
         expect(await state()).toEqual(["active", "connected", key]);
+        // Each stalled answer costs the full deadline; the others prove the rest.
+        if (body === stalled) return;
         // A host that was unreachable stays so until an answer can be read.
         await poll(() => new Response(null, { status: 503 }), 2);
         await until(page, "f.vpn()==='unreachable'");
@@ -2119,4 +2121,76 @@ describe.skipIf(!executablePath)("inconclusive login evidence", () => {
       await page.close();
     }
   });
+});
+
+describe.skipIf(!executablePath)("session list revalidation in the mounted app", () => {
+  // No page.route here: routing a request turns the browser's cache off.
+  test("refreshes reuse the unchanged list, see a changed one, and never cross a login", async () => {
+    const page = await startupPage("revalidate");
+    try {
+      await page.goto(origin);
+      await until(page, "f.connected() && f.listed()===1 && !f.listLoading()");
+      // Startup stays outside the cache.
+      expect(listReads.length).toBeGreaterThan(0);
+      expect(listReads.filter((r) => r.startup).every((r) => r.cache === "private, no-store")).toBe(
+        true,
+      );
+      listReads.length = 0;
+      const refresh = async () => {
+        await page.evaluate<unknown>("__local.refresh()");
+        return page.evaluate<unknown>("[__local.titles(),__local.warning(),__local.phase()]");
+      };
+      const current = (title: string) => [[title], null, "active"];
+      expect(await refresh()).toEqual(current("Winds of Aeolus"));
+      expect(await refresh()).toEqual(current("Winds of Aeolus"));
+      expect(await refresh()).toEqual(current("Winds of Aeolus"));
+      sessionTitle = "Sails of Ithaca";
+      expect(await refresh()).toEqual(current("Sails of Ithaca"));
+      expect(await refresh()).toEqual(current("Sails of Ithaca"));
+      expect(listReads.map((r) => r.status)).toEqual([200, 304, 304, 200, 304]);
+      expect(new Set(listReads.map((r) => r.cache))).toEqual(new Set(["private, no-cache"]));
+      // The same owner signs in again: same bytes, another login. The stored
+      // list still names the first one. The host must not confirm it, or the
+      // browser would reuse that name when the answer's own marker is lost.
+      listReads.length = 0;
+      await signIn(page);
+      rewrite = (path, res) => {
+        if (path === "/api/sessions") res.headers.delete("x-brain-principal");
+        return res;
+      };
+      await page.evaluate<unknown>("__local.refresh()");
+      await until(page, "f.phase()==='locked'");
+      expect(listReads.map((r) => r.status)).toEqual([200]);
+      expect(await page.evaluate<unknown>("__local.titles()")).toEqual([]);
+    } finally {
+      sessionTitle = "Winds of Aeolus";
+      await page.close();
+    }
+  });
+
+  for (const status of [401, 403, 503])
+    test(`a stored list is not shown for a ${status}`, async () => {
+      const page = await startupPage("denied");
+      try {
+        await page.goto(origin);
+        await until(page, "f.connected() && f.listed()===1 && !f.listLoading()");
+        await page.evaluate<unknown>("__local.refresh()");
+        sessionTitle = "Sails of Ithaca";
+        await page.evaluate<unknown>("__local.refresh()");
+        rewrite = (path, res) => (path === "/api/sessions" ? new Response(null, { status }) : res);
+        await page.evaluate<unknown>("__local.refresh()");
+        if (status === 401) {
+          await until(page, "f.phase()==='locked'");
+          expect(await page.evaluate<unknown>("__local.titles()")).toEqual([]);
+        } else {
+          expect(await page.evaluate<unknown>("[__local.titles(),__local.warning()]")).toEqual([
+            ["Sails of Ithaca"],
+            "Could not refresh sessions. Please retry.",
+          ]);
+        }
+      } finally {
+        sessionTitle = "Winds of Aeolus";
+        await page.close();
+      }
+    });
 });

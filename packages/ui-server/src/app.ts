@@ -2582,8 +2582,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     for (const path of ["/api/vpn-check", "/api/sessions"])
       app.use(path, async (c, next) => {
         const principal = c.get("principal");
-        if (principal && c.req.method === "GET" && c.req.header("X-Brain-Startup") === "1") {
-          c.header("Cache-Control", "private, no-store");
+        const startup = c.req.header("X-Brain-Startup") === "1";
+        // A later list refresh names its login too, and stays revalidatable.
+        const refresh = path === "/api/sessions" && c.req.header("X-Brain-Login") === "1";
+        if (principal && c.req.method === "GET" && (startup || refresh)) {
+          if (startup) c.header("Cache-Control", "private, no-store");
           c.header("X-Brain-Principal", answerQueueKey(principal.id));
         }
         await next();

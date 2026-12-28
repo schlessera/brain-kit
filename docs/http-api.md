@@ -342,7 +342,8 @@ response, it returns an empty 406 with `Cache-Control: no-store`. This check
 precedes any conditional 304, including for a body below the coding threshold.
 
 After authentication, authorization and generation of a successful response,
-the host may send a weak `ETag` over the complete unencoded bytes and
+the host may send a weak `ETag` over the complete unencoded bytes, and over
+the login when the response names one in `X-Brain-Principal`, with
 `Cache-Control: private, no-cache` for the following bounded reads.
 
 - `/api/sessions` and `/api/providers`

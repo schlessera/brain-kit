@@ -454,6 +454,28 @@ describe("bounded API representations", () => {
     expect((await app.request("/api/status", { headers })).headers.has("ETag")).toBe(false);
   });
 
+  test("a validator issued to one login never confirms the list for another", async () => {
+    let login: string | undefined = "ithaca-login";
+    const app = new Hono();
+    app.use("*", compressMiddleware());
+    app.get("/api/sessions", (c) => {
+      if (login) c.header("X-Brain-Principal", login);
+      return c.text(title);
+    });
+    const read = (etag?: string) =>
+      app.request("/api/sessions", { headers: etag ? { "If-None-Match": etag } : {} });
+    const mine = (await read()).headers.get("ETag")!;
+    const again = await read(mine);
+    expect(again.status).toBe(304);
+    expect(again.headers.get("X-Brain-Principal")).toBe(login);
+    login = "another-login";
+    const theirs = await read(mine);
+    expect(theirs.status).toBe(200);
+    expect(await theirs.text()).toBe(title);
+    login = undefined;
+    expect((await read(mine)).status).toBe(200);
+  });
+
   test("leaves sensitive, range, raw and route-validated answers alone", async () => {
     const app = fixture();
     for (const path of [

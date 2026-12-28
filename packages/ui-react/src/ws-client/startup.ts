@@ -109,8 +109,10 @@ export function verifiedSessions(api: BrainApi) {
       const path = cursor ? catalogue + "&retainedAfter=" + encodeURIComponent(cursor) : catalogue;
       const response = await root.request(path, {
         signal: work?.signal,
-        headers: { "X-Brain-Startup": "1" },
-        cache: "no-store",
+        // Always revalidated. The host's validator covers the login as well as
+        // the list, so a stored list is reused only for the login it names.
+        headers: { "X-Brain-Login": "1" },
+        cache: "no-cache",
         redirect: "error",
       });
       if (!current() || !response.ok)

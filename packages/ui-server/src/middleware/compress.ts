@@ -255,7 +255,12 @@ export function compressMiddleware(): MiddlewareHandler {
       return;
     }
     if (revalidate) {
-      const opaque = '"' + new Bun.CryptoHasher("sha256").update(raw).digest("hex") + '"';
+      // A representation that names its login is confirmed only for that login,
+      // whether or not the 304 still carries the name. JSON holds no raw NUL.
+      const login = headers.get("X-Brain-Principal");
+      const hash = new Bun.CryptoHasher("sha256");
+      if (login) hash.update(login + "\0");
+      const opaque = '"' + hash.update(raw).digest("hex") + '"';
       headers.set("ETag", "W/" + opaque);
       headers.set("Cache-Control", "private, no-cache");
       if (matches(c.req.header("if-none-match"), opaque)) {
