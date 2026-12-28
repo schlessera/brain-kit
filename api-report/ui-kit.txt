@@ -339,6 +339,7 @@ export "." (./src/index.ts)
   type IconName
   type IconProps
   ImageEditorFrame
+  type ImageEditorFrameCapture
   type ImageEditorFrameProps
   type InkTone
   InlineToast
@@ -448,6 +449,20 @@ export "." (./src/index.ts)
   type PendingFollowUpPlace
   PendingFollowUps
   type PendingFollowUpsProps
+  PhotoCapture
+  type PhotoCaptureCamera
+  type PhotoCaptureProps
+  type PhotoFailure
+  type PhotoFailureReason
+  PhotoSetItem
+  type PhotoSetItemProps
+  type PhotoSetItemStatus
+  type PhotoSetReviewProps
+  type PhotoSetSentProps
+  type PhotoSetStatus
+  PhotoSetViewer
+  type PhotoSetViewerProps
+  type PhotoState
   PlaceList
   type PlaceListProps
   type PlaceListRow
@@ -507,6 +522,7 @@ export "." (./src/index.ts)
   type RelatedFileItem
   RelatedFiles
   type RelatedFilesProps
+  type ReviewPhoto
   type RunState
   type RunToolState
   SCENARIO_DASH
@@ -528,6 +544,7 @@ export "." (./src/index.ts)
   type SearchResultCardProps
   SecretCaptureCard
   type SecretCaptureCardProps
+  type SentPhoto
   SessionStrip
   type SessionStripProps
   SideRail
@@ -706,6 +723,7 @@ export "." (./src/index.ts)
   networkRuleConfirmText
   overCapMessage
   percentLabel
+  photoCount
   policyBandAction
   policyBandTitle
   projectionReasonText
@@ -1086,6 +1104,10 @@ signatures (every public export and the types it is made of)
         tone?: AttachmentTone;
         thumbSize?: number;
         waveBars?: number;
+        preview?: {
+            src?: string;
+            stack?: boolean;
+        };
         onClick?: () => void;
     }
   AttachmentTone (packages/ui-kit/src/types.ts)
@@ -3128,6 +3150,7 @@ signatures (every public export and the types it is made of)
   ICONS (packages/ui-kit/src/primitives/Icon.tsx)
     const ICONS: {
         readonly "calendar-ok": import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
+        readonly "camera-off": import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
         readonly "changes-requested": import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
         readonly "folder-open": import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
         readonly "hidden-copy": import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
@@ -3158,6 +3181,7 @@ signatures (every public export and the types it is made of)
         readonly bookmark: import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
         readonly brain: import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
         readonly calendar: import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
+        readonly camera: import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
         readonly cancel: import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
         readonly capability: import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
         readonly chat: import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
@@ -3233,6 +3257,7 @@ signatures (every public export and the types it is made of)
         readonly sunrise: import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
         readonly text: import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
         readonly thread: import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
+        readonly torch: import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
         readonly trash: import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
         readonly trust: import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
         readonly undo: import("react").ForwardRefExoticComponent<Omit<import("lucide-react").LucideProps, "ref"> & import("react").RefAttributes<SVGSVGElement>>;
@@ -3280,6 +3305,15 @@ signatures (every public export and the types it is made of)
     }
   ImageEditorFrame (packages/ui-kit/src/images/ImageEditorFrame.tsx)
     export function ImageEditorFrame(p: ImageEditorFrameProps): import("react").JSX.Element;
+  ImageEditorFrameCapture (packages/ui-kit/src/images/ImageEditorFrame.tsx)
+    export interface ImageEditorFrameCapture {
+        status: ReactNode;
+        actions?: ReactNode;
+        notice?: ReactNode;
+        describedBy?: string;
+        closeRef?: Ref<HTMLButtonElement>;
+        returnFocus?: OverlayProps["returnFocus"];
+    }
   ImageEditorFrameProps (packages/ui-kit/src/images/ImageEditorFrame.tsx)
     export interface ImageEditorFrameProps {
         open: boolean;
@@ -3295,6 +3329,7 @@ signatures (every public export and the types it is made of)
         initialFocus?: RefObject<HTMLElement | null>;
         stageRef?: Ref<HTMLDivElement>;
         stagePadding?: number;
+        capture?: ImageEditorFrameCapture;
         [data: `data-${string}`]: string | undefined;
     }
   InkTone (packages/ui-kit/src/types.ts)
@@ -4086,6 +4121,96 @@ signatures (every public export and the types it is made of)
         name: string | null;
         email: string | null;
     };
+  PhotoCapture (packages/ui-kit/src/photos/PhotoCapture.tsx)
+    export function PhotoCapture(p: PhotoCaptureProps): import("react").JSX.Element;
+  PhotoCaptureCamera (packages/ui-kit/src/photos/PhotoCapture.tsx)
+    export type PhotoCaptureCamera = "starting" | "ready" | "blocked" | "missing" | "busy" | "stopped";
+  PhotoCaptureProps (packages/ui-kit/src/photos/PhotoCapture.tsx)
+    export interface PhotoCaptureProps {
+        open: boolean;
+        camera: PhotoCaptureCamera;
+        picture: ReactNode;
+        count: number;
+        status?: PhotoSetStatus;
+        last?: {
+            number: number;
+            src?: string;
+        };
+        failures?: readonly PhotoFailure[];
+        full?: boolean;
+        catchingUp?: boolean;
+        roomFor?: number;
+        torch?: boolean;
+        onTorch?: (on: boolean) => void;
+        onShutter: () => void;
+        onFinish: () => void;
+        onClose: (reason: OverlayCloseReason) => void;
+        onReview: () => void;
+        onRetry: () => void;
+        onStartCamera: () => void;
+        onOpenCameraApp: () => void;
+        returnFocus?: OverlayProps["returnFocus"];
+    }
+  PhotoFailure (packages/ui-kit/src/photos/photo-set.ts)
+    export interface PhotoFailure {
+        number: number;
+        reason: PhotoFailureReason;
+    }
+  PhotoFailureReason (packages/ui-kit/src/photos/photo-set.ts)
+    export type PhotoFailureReason = "not-uploaded" | "host-full" | "not-stored" | "not-processed";
+  PhotoSetItem (packages/ui-kit/src/photos/PhotoSetItem.tsx)
+    export function PhotoSetItem(p: PhotoSetItemProps): import("react").JSX.Element;
+  PhotoSetItemProps (packages/ui-kit/src/photos/PhotoSetItem.tsx)
+    export interface PhotoSetItemProps {
+        count: number;
+        preview?: string;
+        size: string;
+        status?: PhotoSetItemStatus;
+        failures?: readonly PhotoFailure[];
+        lost?: readonly number[];
+        added?: number;
+        onOpen: () => void;
+        onRemove: () => void;
+        onRetry: () => void;
+        onTakeMore: () => void;
+    }
+  PhotoSetItemStatus (packages/ui-kit/src/photos/PhotoSetItem.tsx)
+    export type PhotoSetItemStatus = {
+        state: "uploading" | "offline" | "checking";
+        photos: number;
+    } | {
+        state: "preparing";
+    };
+  PhotoSetReviewProps (packages/ui-kit/src/photos/PhotoSetViewer.tsx)
+    export interface PhotoSetReviewProps extends ViewerBase {
+        mode: "review";
+        photos: readonly ReviewPhoto[];
+        from: "camera" | "message";
+        onCamera: () => void;
+        onDelete: (number: number) => void;
+        onRetry: (number: number) => void;
+    }
+  PhotoSetSentProps (packages/ui-kit/src/photos/PhotoSetViewer.tsx)
+    export interface PhotoSetSentProps extends ViewerBase {
+        mode: "sent";
+        photos: readonly SentPhoto[];
+        size: string;
+        onLoadError?: (number: number) => void;
+        onReload: (number: number) => void;
+    }
+  PhotoSetStatus (packages/ui-kit/src/photos/photo-set.ts)
+    export type PhotoSetStatus = {
+        state: "stored";
+    } | {
+        state: "uploading" | "offline" | "checking" | "not-uploaded" | "not-stored";
+        photos: number;
+    };
+  PhotoSetViewer (packages/ui-kit/src/photos/PhotoSetViewer.tsx)
+    export function PhotoSetViewer(p: PhotoSetViewerProps): import("react").JSX.Element | null;
+  PhotoSetViewerProps (packages/ui-kit/src/photos/PhotoSetViewer.tsx)
+    export type PhotoSetViewerProps = PhotoSetReviewProps | PhotoSetSentProps;
+  PhotoState (packages/ui-kit/src/photos/photo-set.ts)
+    export type PhotoState = "stored" | "uploading" | "offline" | "checking" | Exclude<PhotoFailureReason, "not-processed">;
   PlaceList (packages/ui-kit/src/blocks/PlaceMap.tsx)
     export function PlaceList(p: PlaceListProps): import("react").JSX.Element;
   PlaceListProps (packages/ui-kit/src/blocks/PlaceMap.tsx)
@@ -4498,6 +4623,10 @@ signatures (every public export and the types it is made of)
     }
   Response (packages/ui-kit/src/google/GoogleCalendarApprovalCard.tsx)
     type Response = "accepted" | "tentative" | "declined";
+  ReviewPhoto (packages/ui-kit/src/photos/PhotoSetViewer.tsx)
+    export interface ReviewPhoto extends ViewedPhoto {
+        state?: PhotoState;
+    }
   RunState (packages/ui-kit/src/types.ts)
     export type RunState = "running" | "waiting" | "done" | "failed" | "stopped";
   RunToolState (packages/ui-kit/src/types.ts)
@@ -4625,6 +4754,10 @@ signatures (every public export and the types it is made of)
         } | null;
         onStore: (value: string) => Promise<void>;
         onDecline: () => void;
+    }
+  SentPhoto (packages/ui-kit/src/photos/PhotoSetViewer.tsx)
+    export interface SentPhoto extends ViewedPhoto {
+        missing?: boolean;
     }
   SessionStrip (packages/ui-kit/src/chrome/SessionStrip.tsx)
     export function SessionStrip(p: SessionStripProps): import("react").JSX.Element | null;
@@ -5321,6 +5454,20 @@ signatures (every public export and the types it is made of)
     export type ValueTone = Tone | InkTone;
   ViewState (packages/ui-kit/src/types.ts)
     export type ViewState = "ready" | "loading" | "empty" | "error";
+  ViewedPhoto (packages/ui-kit/src/photos/PhotoSetViewer.tsx)
+    interface ViewedPhoto {
+        number: number;
+        src: string;
+        thumb: string;
+    }
+  ViewerBase (packages/ui-kit/src/photos/PhotoSetViewer.tsx)
+    interface ViewerBase {
+        open: boolean;
+        selected: number;
+        onSelect: (number: number) => void;
+        onClose: (reason: OverlayCloseReason) => void;
+        returnFocus?: OverlayProps["returnFocus"];
+    }
   VoiceControlButton (packages/ui-kit/src/voice/VoiceControlButton.tsx)
     export function VoiceControlButton(p: VoiceControlButtonProps): import("react").JSX.Element;
   VoiceControlButtonProps (packages/ui-kit/src/voice/VoiceControlButton.tsx)
@@ -5592,6 +5739,8 @@ signatures (every public export and the types it is made of)
     export function overCapMessage(bytes: number, maxBytes?: number): string;
   percentLabel (packages/ui-kit/src/storage/capacity-geometry.ts)
     export function percentLabel(fraction: number): string;
+  photoCount (packages/ui-kit/src/photos/photo-set.ts)
+    const photoCount: (count: number) => string;
   policyBandAction (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
     export function policyBandAction(state: ChatPolicyState, unknown?: ChatPolicyUnknown): "Review" | "New chat" | "Refresh" | null;
   policyBandTitle (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)

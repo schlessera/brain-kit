@@ -492,7 +492,11 @@ export { TextButton, type TextButtonProps } from "./primitives/TextButton.js";
 export { StorageMap, type StorageMapItem, type StorageMapProps } from "./storage/StorageMap.js";
 
 /* The image editors (#3983): the shared frame, and the markup editor's parts. */
-export { ImageEditorFrame, type ImageEditorFrameProps } from "./images/ImageEditorFrame.js";
+export {
+  ImageEditorFrame,
+  type ImageEditorFrameCapture,
+  type ImageEditorFrameProps,
+} from "./images/ImageEditorFrame.js";
 export {
   MarkupEditor,
   MARKUP_CLOSED,
@@ -543,6 +547,33 @@ export {
   type TextMark,
 } from "./images/markup.js";
 export { markupBytesLabel } from "./images/markup-bytes.js";
+
+/* Photo capture (#6583): the capture screen, the viewer and the set in the message. */
+export {
+  PhotoCapture,
+  type PhotoCaptureCamera,
+  type PhotoCaptureProps,
+} from "./photos/PhotoCapture.js";
+export {
+  PhotoSetViewer,
+  type PhotoSetReviewProps,
+  type PhotoSetSentProps,
+  type PhotoSetViewerProps,
+  type ReviewPhoto,
+  type SentPhoto,
+} from "./photos/PhotoSetViewer.js";
+export {
+  PhotoSetItem,
+  type PhotoSetItemProps,
+  type PhotoSetItemStatus,
+} from "./photos/PhotoSetItem.js";
+export {
+  photoCount,
+  type PhotoFailure,
+  type PhotoFailureReason,
+  type PhotoSetStatus,
+  type PhotoState,
+} from "./photos/photo-set.js";
 
 /* GitHub objects: presentational, props and callbacks only (#3800). */
 export { GitHubStateChip, type GitHubStateChipProps } from "./github/GitHubStateChip.js";

@@ -100,6 +100,14 @@ See [the wire component](integration-contract/wire.md#network-tallies-per-turn-a
 and [the package API](integration-contract/package-api.md#network-tallies-per-turn-additive-0470-6570).
 This ships in a minor.
 
+## Photo capture and photo sets in the UI kit
+
+`@schlessera/brain-ui-kit` exports `PhotoCapture`, `PhotoSetViewer` and
+`PhotoSetItem`: the camera screen for many photos in a row, the review and
+viewer of a photo set, and the set's one composer item (#6583). They are
+presentational; no tool, wire or storage contract changes with them.
+See [the package API](integration-contract/package-api.md#ui-kit-photo-capture-and-photo-sets).
+
 ## Standing recipient rule from a Network card (additive, 0.46.0, #5687)
 
 A tainted interactive `Network` card may offer "Always allow this host"

@@ -679,10 +679,10 @@ for (const theme of ["dark", "light"] as const)
               ? start
               : null;
           if (cold) {
-            await commands.destinationImportGate(ctx.task.id, cold, "hold");
             ctx.onTestFinished(async () => {
               await commands.destinationImportGate(ctx.task.id, cold, "stop");
             });
+            await commands.destinationImportGate(ctx.task.id, cold, "hold");
           }
           // The Settings pane's sections are short at 1440, so its viewport is too.
           const s = await mount(
@@ -877,6 +877,24 @@ for (const width of [320, 900] as const) {
     // Reloaded from the same route: an empty srcdoc would win over src and blank the file.
     expect(frame!.getAttribute("srcdoc"), "no srcdoc replaces the file").toBeNull();
     expect(frame!.getAttribute("src"), "the same file again").toBe(src);
+  });
+}
+
+// The import gate itself (#5921). A document asks for a module once, so a hold
+// that comes after that can never be reached: the wait says so at once instead
+// of running into the test's timeout. One project is enough for a command.
+if (inject("railPointer") === "fine") {
+  test("a chunk that loaded before its hold fails the wait and says so", async (ctx) => {
+    await modelsTab.ready();
+    ctx.onTestFinished(async () => {
+      await commands.destinationImportGate(ctx.task.id, "settings", "stop");
+    });
+    await commands.destinationImportGate(ctx.task.id, "settings", "hold");
+    await expect(
+      commands.destinationImportGate(ctx.task.id, "settings", "arrived"),
+    ).rejects.toThrow(
+      /^The import gate held nothing: models-tab has loaded, requested \d+ ms before the hold$/,
+    );
   });
 }
 

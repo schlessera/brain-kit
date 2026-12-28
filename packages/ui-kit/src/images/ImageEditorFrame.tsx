@@ -12,6 +12,11 @@
  * The mask editor's frame moved here unchanged; its layout values are the
  * ones it had in ui-react (12px insets and gaps, a 14px header, a 44px close
  * control).
+ *
+ * `capture` opts into the camera layout (#6583): the photo capture screen and
+ * the photo set viewer. It adds a status line, a header slot and a notice
+ * slot, pads every safe area, and turns the toolbar into a right-hand column
+ * on a short landscape screen. The editors do not pass it and are unchanged.
  */
 
 import {
@@ -23,9 +28,25 @@ import {
   type RefObject,
 } from "react";
 
-import { Overlay, type OverlayCloseReason } from "../chrome/Overlay.js";
+import { Overlay, type OverlayCloseReason, type OverlayProps } from "../chrome/Overlay.js";
 import { Icon } from "../primitives/Icon.js";
 import { accent, color } from "../var-tokens.js";
+
+/** The camera layout's own slots (#6583). */
+export interface ImageEditorFrameCapture {
+  /** The line under the title, in place of `subtitle`. */
+  status: ReactNode;
+  /** Controls beside the close control, such as the torch. */
+  actions?: ReactNode;
+  /** At most one notice: above the toolbar, or in the header row in landscape. */
+  notice?: ReactNode;
+  /** Ids of the text that describes the dialog when it opens. */
+  describedBy?: string;
+  /** The close control, for focus. */
+  closeRef?: Ref<HTMLButtonElement>;
+  /** Where focus goes on close; the opener by default (`Overlay`). */
+  returnFocus?: OverlayProps["returnFocus"];
+}
 
 export interface ImageEditorFrameProps {
   open: boolean;
@@ -58,6 +79,12 @@ export interface ImageEditorFrameProps {
   stageRef?: Ref<HTMLDivElement>;
   /** Stage padding; the mask editor's is 12px, the markup canvas fills the stage. */
   stagePadding?: number;
+  /**
+   * Opts into the camera layout. Its focus order is stage, toolbar, notice,
+   * header controls, close; `subtitle*`, `error` and `stagePadding` belong to
+   * the editor layout and are not drawn.
+   */
+  capture?: ImageEditorFrameCapture;
   [data: `data-${string}`]: string | undefined;
 }
 
@@ -91,6 +118,57 @@ function ImageEditorFrameView({ stageRef, ...p }: ImageEditorFrameProps) {
       {p.subtitle}
     </>
   ) : null;
+
+  const close = (
+    // raw-button: kit — The photograph chrome's 20px close glyph, drawn as it was in the mask editor.
+    <button
+      ref={p.capture?.closeRef}
+      type="button"
+      className="bk-editor-close"
+      aria-label={p.closeLabel}
+      onClick={() => p.onClose("close-button")}
+      data-bk-editor-close=""
+    >
+      <Icon icon="dismiss" size={20} />
+    </button>
+  );
+
+  if (p.capture) {
+    return (
+      <Overlay
+        open={p.open}
+        variant="fullscreen"
+        theme="dark"
+        labelledBy={titleId}
+        describedBy={p.capture.describedBy}
+        onClose={p.onClose}
+        initialFocus={p.initialFocus}
+        returnFocus={p.capture.returnFocus}
+        {...data}
+      >
+        {/* The focus order is this order; the grid places the areas (#6580 §8). */}
+        <div className="bk-capture-frame" data-bk-image-editor="capture">
+          <div className="bk-capture-title">
+            <h2 id={titleId}>{p.title}</h2>
+            <div className="bk-capture-status">{p.capture.status}</div>
+          </div>
+          <div ref={stageRef} className="bk-capture-stage" data-bk-editor-stage="">
+            {p.children}
+          </div>
+          <div className="bk-capture-bar" data-bk-editor-toolbar="">
+            {p.toolbar}
+          </div>
+          {p.capture.notice ? (
+            <div className="bk-capture-notice-slot">{p.capture.notice}</div>
+          ) : null}
+          <div className="bk-capture-acts">
+            {p.capture.actions}
+            {close}
+          </div>
+        </div>
+      </Overlay>
+    );
+  }
 
   return (
     <Overlay
@@ -160,16 +238,7 @@ function ImageEditorFrameView({ stageRef, ...p }: ImageEditorFrameProps) {
               </button>
             ) : null}
           </div>
-          {/* raw-button: kit — The photograph chrome's 20px close glyph, drawn as it was in the mask editor. */}
-          <button
-            type="button"
-            className="bk-editor-close"
-            aria-label={p.closeLabel}
-            onClick={() => p.onClose("close-button")}
-            data-bk-editor-close=""
-          >
-            <Icon icon="dismiss" size={20} />
-          </button>
+          {close}
         </div>
 
         <div

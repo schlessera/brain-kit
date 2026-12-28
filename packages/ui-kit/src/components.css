@@ -271,6 +271,9 @@
   /* A storage tool's running stripe holds still (#4545); "Working…" beside it
    * carries the state. Two classes, because the stripe is declared below. */
   .bk-tool-row .bk-tool-stripe { animation: none; }
+  /* The capture screen confirms a press without its flash (#6583): the new
+   * photo wears a still ring. */
+  .bk-capture-last[data-fresh] { border-color: var(--bk-color-ink); box-shadow: 0 0 0 2px var(--bk-color-ink); }
 
   /* The app's Tailwind transitions (`transition-colors` on a tool step's row,
    * `transition-opacity` on a copy reveal, `transition-transform` on a
@@ -1851,6 +1854,10 @@ html:has(dialog.bk-overlay[open]:modal) { overflow: hidden; }
   /* The markup editor (#3983): a zoom from a control (+, −, Fit, arrow-key
    * pan) eases; a pinch, a wheel and a drag follow the pointer directly. */
   .bk-markup-view[data-ease] { transition: transform 160ms ease-out; }
+  /* The capture screen (#6583) answers a press with a flash of the picture and
+   * of the shutter. The reduce block has what replaces it. */
+  .bk-capture-picture[data-flash] { filter: brightness(1.5) contrast(.8); }
+  .bk-capture-shutter[data-state="pressed"] > .bk-capture-shutter-disc { width: 46px; height: 46px; }
   .bk-overlay[data-bk-overlay="dialog"][data-placement="top"] .bk-overlay-surface { animation: bk-overlay-fade 150ms ease-out; }
   @media (min-width: 900px) {
     .bk-overlay[data-bk-overlay="dialog"][data-placement="center"] .bk-overlay-surface { animation: bk-overlay-card 150ms ease-out; }
@@ -3326,4 +3333,252 @@ button.bk-cal-row { cursor: pointer; }
     grid-template-columns: minmax(0, 3fr) minmax(0, 2fr) minmax(4ch, auto);
     grid-template-areas: "host by count";
   }
+}
+
+/* ── Photo capture, viewer and set (#6583, design on #6580) ──────────────
+ * The camera layout of `ImageEditorFrame`. The markup's order is the focus
+ * order; the grid places the areas. Every safe area is padding of the screen. */
+.bk-capture-frame {
+  display: grid;
+  height: 100%;
+  box-sizing: border-box;
+  grid-template: "title acts" auto "stage stage" minmax(0, 1fr) "notice notice" auto "bar bar" auto / minmax(0, 1fr) auto;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.bk-capture-title { grid-area: title; align-self: center; min-width: 0; padding: 8px 0 8px 16px; }
+.bk-capture-title h2 { margin: 0; font: 600 14px/20px "Plus Jakarta Sans", sans-serif; color: var(--bk-color-ink); }
+.bk-capture-status { font: 400 13px/20px "Plus Jakarta Sans", sans-serif; font-variant-numeric: tabular-nums; }
+.bk-photo-status { display: inline-flex; align-items: center; gap: 6px; }
+.bk-photo-status > svg { flex: none; }
+.bk-capture-acts { grid-area: acts; display: flex; align-items: center; gap: 8px; padding: 8px; }
+.bk-capture-torch {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--bk-color-edge);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--bk-color-ink);
+  cursor: pointer;
+}
+.bk-capture-torch[aria-pressed="true"] { background: var(--bk-color-ink); border-color: var(--bk-color-ink); color: var(--bk-color-canvas); }
+.bk-capture-stage { grid-area: stage; position: relative; display: flex; min-width: 0; min-height: 0; overflow: hidden; }
+/* The whole frame of the picture, from the top: what is seen is what is stored. */
+.bk-capture-picture { position: absolute; inset: 0; }
+.bk-capture-picture > * { display: block; width: 100%; height: 100%; object-fit: contain; object-position: 50% 0; }
+.bk-capture-text {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  max-width: 340px;
+  max-height: 100%;
+  margin: auto;
+  padding: 12px 20px;
+  overflow-y: auto;
+  text-align: center;
+}
+.bk-capture-text h3 { margin: 4px 0 0; font: 400 19px/26px "DM Serif Text", Georgia, serif; color: var(--bk-color-ink); }
+.bk-capture-text p { margin: 8px 0 0; font: 400 14px/21px "Plus Jakarta Sans", sans-serif; color: var(--bk-color-ink-mute); text-wrap: pretty; }
+.bk-capture-text-glyph {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 48px;
+  height: 48px;
+  border: 1px solid var(--bk-color-edge);
+  border-radius: 14px;
+  background: var(--bk-color-surface);
+  color: var(--bk-color-ink-mute);
+}
+.bk-capture-text-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 8px; }
+.bk-capture-notice-slot { grid-area: notice; min-width: 0; padding: 8px 12px 0; }
+.bk-capture-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--bk-color-edge);
+  border-radius: 10px;
+  background: var(--bk-color-surface);
+  font: 400 13px/18px "Plus Jakarta Sans", sans-serif;
+  color: var(--bk-color-ink);
+}
+.bk-capture-notice-text { flex: 1; min-width: 0; }
+.bk-capture-bar { grid-area: bar; min-width: 0; padding: 14px 16px 16px; }
+.bk-capture-controls { display: grid; grid-template: "last shutter finish" 72px / 1fr auto 1fr; align-items: center; }
+.bk-capture-shutter {
+  grid-area: shutter;
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 72px;
+  height: 72px;
+  margin: 0;
+  padding: 0;
+  border: 4px solid var(--bk-color-ink);
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.bk-capture-shutter-disc {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: var(--bk-color-ink);
+  color: var(--bk-color-canvas);
+}
+.bk-capture-shutter[data-state="waiting"] { border-color: var(--bk-color-ink-mute); }
+.bk-capture-shutter[data-state="waiting"] > .bk-capture-shutter-disc { background: var(--bk-color-ink-mute); }
+.bk-capture-shutter[data-state="off"] { border-color: var(--bk-color-edge); cursor: not-allowed; }
+.bk-capture-shutter[data-state="off"] > .bk-capture-shutter-disc { background: var(--bk-color-edge); }
+.bk-capture-finish { grid-area: finish; justify-self: end; }
+.bk-photo-thumb {
+  appearance: none;
+  box-sizing: border-box;
+  width: 52px;
+  height: 52px;
+  margin: 0;
+  padding: 0;
+  border: 2px solid var(--bk-color-edge);
+  border-radius: 10px;
+  background: var(--bk-color-raised);
+  overflow: hidden;
+  cursor: pointer;
+}
+.bk-photo-thumb > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.bk-photo-thumb[aria-checked="true"] { border-color: var(--bk-color-ink); }
+.bk-capture-last { grid-area: last; position: relative; width: 56px; height: 56px; }
+.bk-photo-number, .bk-photo-failed { position: absolute; background: color-mix(in srgb, var(--bk-color-canvas) 85%, transparent); color: var(--bk-color-ink); }
+.bk-photo-number { left: 0; bottom: 0; padding: 1px 5px; border-radius: 0 6px 0 0; font: 600 11px/15px "JetBrains Mono", ui-monospace, monospace; }
+.bk-photo-failed { right: 0; top: 0; display: flex; padding: 2px; border-radius: 0 0 0 6px; color: var(--bk-gold-ink); }
+.bk-capture-torch:focus-visible, .bk-capture-shutter:focus-visible, .bk-capture-last:focus-visible, .bk-photo-goto > input:focus-visible { outline: 2px solid var(--bk-focus-ring); outline-offset: 2px; }
+/* A strip clips a ring outside its thumbnails; a sealed inner line keeps it apart from the selected border. */
+.bk-photo-strip .bk-photo-thumb:focus-visible { outline: 2px solid var(--bk-focus-ring); outline-offset: -4px; }
+
+.bk-photo-stage { position: absolute; inset: 0; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+.bk-photo-stage[data-zoomed] { cursor: grab; }
+.bk-photo-slot { position: absolute; inset: 0; display: flex; }
+.bk-photo-slot > img { display: block; width: 100%; height: 100%; object-fit: contain; object-position: 50% 0; transform-origin: 0 0; }
+.bk-photo-viewer-bar { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.bk-photo-strip { overflow: auto hidden; scrollbar-width: none; }
+.bk-photo-strip-track { position: relative; height: 52px; }
+.bk-photo-strip .bk-photo-thumb { position: absolute; }
+.bk-photo-viewer-acts { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0; }
+.bk-photo-goto { display: flex; align-items: center; gap: 8px; font: 400 14px/20px "Plus Jakarta Sans", sans-serif; color: var(--bk-color-ink); }
+.bk-photo-goto > input {
+  box-sizing: border-box;
+  width: 64px;
+  height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--bk-color-edge);
+  border-radius: 10px;
+  background: var(--bk-color-surface);
+  color: var(--bk-color-ink);
+  font: 600 16px/1 "JetBrains Mono", ui-monospace, monospace;
+  text-align: center;
+}
+
+/* A phone on its side: the controls form a right-hand column and the notice
+ * takes the header row. `use-short-landscape.ts` states the same query. */
+@media (orientation: landscape) and (max-height: 480px) {
+  .bk-capture-frame { grid-template: "title notice acts bar" auto "stage stage stage bar" minmax(0, 1fr) / auto minmax(0, 1fr) auto auto; }
+  .bk-capture-notice-slot { align-self: center; padding: 8px 0 8px 16px; }
+  .bk-capture-bar { padding: 12px 12px 12px 8px; }
+  .bk-capture-controls { grid-template: "finish" 44px "shutter" 1fr "last" 56px / 84px; height: 100%; justify-items: center; }
+  .bk-capture-finish { justify-self: center; }
+  .bk-capture-text { max-width: 460px; gap: 6px; padding-block: 4px; }
+  .bk-capture-text-glyph { display: none; }
+  .bk-photo-viewer-bar { width: 168px; height: 100%; }
+  .bk-photo-strip { flex: 1; min-height: 0; overflow: hidden auto; }
+  .bk-photo-strip-track { height: auto; }
+  .bk-photo-viewer-acts { flex-direction: column-reverse; align-items: stretch; gap: 8px; }
+  .bk-photo-viewer-acts[data-goto] { flex-direction: row; align-items: center; gap: 0; }
+  .bk-photo-goto > span { display: none; }
+}
+
+.bk-preview-thumb { position: relative; z-index: 0; display: block; flex: none; }
+.bk-preview-thumb > img, .bk-preview-thumb-none {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--bk-color-edge);
+  border-radius: 8px;
+  background: var(--bk-color-raised);
+  object-fit: cover;
+}
+.bk-preview-thumb > .bk-preview-thumb-none { display: flex; align-items: center; justify-content: center; }
+.bk-preview-thumb[data-stack] { margin-right: 6px; }
+.bk-preview-thumb[data-stack]::before, .bk-preview-thumb[data-stack]::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border: 1px solid var(--bk-color-edge);
+  border-radius: 8px;
+  background: var(--bk-color-raised);
+}
+.bk-preview-thumb[data-stack]::before { transform: translate(6px, -6px); }
+.bk-preview-thumb[data-stack]::after { transform: translate(3px, -3px); }
+
+.bk-photo-set, .bk-photo-set-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.bk-photo-set {
+  position: relative;
+  box-sizing: border-box;
+  padding-right: 4px;
+  border: 1px solid var(--bk-color-edge);
+  border-radius: 12px;
+  background: var(--bk-color-surface);
+}
+.bk-photo-set-ask { flex: 1; min-width: 0; }
+.bk-photo-set-open {
+  appearance: none;
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 14px;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 64px;
+  margin: 0;
+  padding: 10px 8px 10px 12px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--bk-color-ink);
+  font: inherit;
+  text-align: left;
+  --hv-bg: var(--bk-color-raised);
+}
+button.bk-photo-set-open { cursor: pointer; }
+.bk-photo-set-open .bk-preview-thumb[data-stack] { margin-right: 0; }
+.bk-photo-set-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.bk-photo-set-text > b { font: 600 14px/20px "Plus Jakarta Sans", sans-serif; }
+.bk-photo-set-line { font: 400 12.5px/18px "Plus Jakarta Sans", sans-serif; color: var(--bk-color-ink-mute); overflow-wrap: anywhere; }
+.bk-photo-set-action { flex: none; padding: 0 4px; }
+.bk-photo-set-note { flex: 1 0 100%; box-sizing: border-box; margin: 0; padding: 0 12px 12px 70px; font: 400 12.5px/18px "Plus Jakarta Sans", sans-serif; color: var(--bk-color-ink-mute); }
+.bk-photo-set-confirm { display: flex; gap: 16px; padding-right: 8px; }
+@media (max-width: 480px) {
+  .bk-photo-set-confirm { flex: 1 0 100%; justify-content: flex-end; padding: 0 12px 14px; }
 }
