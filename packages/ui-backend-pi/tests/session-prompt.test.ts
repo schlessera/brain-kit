@@ -3,21 +3,14 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { TURN_TEMP_RULE } from "@schlessera/brain-common/internal/worker-areas";
+import { OUTER_SANDBOX } from "../../../tests/helpers/outer-sandbox";
 const root = resolve(import.meta.dir, "../../..");
 test("resumed real Pi requests retain system and prior bytes while changed facts use owned new-tail context", async () => {
   const scratch = mkdtempSync(join(tmpdir(), "pi-session-prefix-"));
   try {
     const child = Bun.spawn(
       [
-        "bwrap",
-        "--unshare-net",
-        "--bind",
-        "/",
-        "/",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
+        ...OUTER_SANDBOX,
         process.execPath,
         "--preload",
         join(root, "scripts/test-network-child-preload.ts"),

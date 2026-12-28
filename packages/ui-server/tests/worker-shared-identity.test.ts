@@ -11,6 +11,7 @@ import {
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { operationalStateMasks } from "../src/brain/operational-state.js";
+import { OUTER_SANDBOX } from "../../../tests/helpers/outer-sandbox.js";
 
 // The private namespace projects this owned fixture outside HOST_MASKS and /tmp.
 // An ambient parent mask must not make the database control pass.
@@ -48,15 +49,7 @@ print(json.dumps({"uid":os.getuid(),"controlOwner":os.stat(sys.argv[2]).st_uid,"
       const target = "/opt/odysseus-identity";
       const child = Bun.spawnSync(
         [
-          "bwrap",
-          "--unshare-net",
-          "--bind",
-          "/",
-          "/",
-          "--proc",
-          "/proc",
-          "--dev",
-          "/dev",
+          ...OUTER_SANDBOX,
           "--tmpfs",
           "/opt",
           "--bind",
