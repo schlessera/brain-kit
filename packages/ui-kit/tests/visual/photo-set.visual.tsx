@@ -436,6 +436,12 @@ describe("the set in the message", () => {
     await expect.poll(() => heard.slice(1)).toEqual(["alert: Photo 9 didn't upload."]);
   });
 
+  test("offline, what Finish added says that the rest waits for the connection", async () => {
+    draw(item({ status: { state: "offline", photos: 3 } }));
+    draw(item({ status: { state: "offline", photos: 3 }, added: 12 }));
+    await expect.poll(() => heard).toEqual(["status: 12 photos added. 3 waiting for connection."]);
+  });
+
   test("Escape keeps the set, and focus goes back to ✕", async () => {
     calls.onRemove.mockClear();
     draw(item());

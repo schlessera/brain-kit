@@ -83,15 +83,16 @@ export function PhotoSetItem(p: PhotoSetItemProps) {
     said,
   );
   const [arrival, sayArrival] = useAnnouncer("status", true);
-  const pending = p.status && "photos" in p.status ? p.status.photos : 0;
-  const waiting = useRef(pending);
+  const pending = p.status && "photos" in p.status ? p.status : undefined;
+  const rest = pending?.photos
+    ? ` ${pending.photos} ${pending.state === "offline" ? "waiting for connection" : "still uploading"}.`
+    : "";
+  const waiting = useRef(rest);
   useLayoutEffect(() => {
-    waiting.current = pending;
-  }, [pending]);
+    waiting.current = rest;
+  }, [rest]);
   useEffect(() => {
-    if (!p.added) return;
-    const rest = waiting.current ? ` ${waiting.current} still uploading.` : "";
-    sayArrival(`${photoCount(p.added)} added.${rest}`);
+    if (p.added) sayArrival(`${photoCount(p.added)} added.${waiting.current}`);
   }, [p.added, sayArrival]);
 
   // Focus enters the question on Keep and goes back to ✕ after it.

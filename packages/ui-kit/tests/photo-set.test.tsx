@@ -72,6 +72,16 @@ describe("one notice for the failed photos", () => {
     );
     expect(failureNotice(failed("not-stored", 9, 11))!.retry).toBe(false);
   });
+
+  test("several photos that did not work ask to be taken again, without Retry", () => {
+    const notice = failureNotice(failed("not-processed", 9, 11))!;
+    expect(notice.text).toBe("2 photos didn't work. Take them again.");
+    expect(notice.retry).toBeFalsy();
+    // One that can be sent again keeps the notice about the upload, and Retry.
+    expect(
+      failureNotice([...failed("not-processed", 9), ...failed("not-uploaded", 11)]),
+    ).toMatchObject({ text: "2 photos didn't upload.", retry: true });
+  });
 });
 
 test("the note about lost photos names one, a range, or each of them", () => {

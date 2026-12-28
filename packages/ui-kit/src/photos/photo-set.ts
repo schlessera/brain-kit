@@ -98,6 +98,12 @@ export interface PhotoNoticeText {
 export function failureNotice(failures: readonly PhotoFailure[]): PhotoNoticeText | null {
   const first = failures[0];
   if (!first) return null;
+  if (failures.length > 1 && failures.every((f) => f.reason === "not-processed"))
+    return {
+      icon: "stopped",
+      tone: "red",
+      text: `${failures.length} photos didn't work. Take them again.`,
+    };
   if (failures.length > 1)
     return {
       icon: "stopped",
