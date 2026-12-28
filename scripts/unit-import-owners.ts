@@ -1,4 +1,4 @@
-import type { UnitImportGraph } from "../unit-test-consumers";
+import type { UnitImportGraph } from "./unit-test-consumers";
 
 /** Cycles are finite; helpers need not themselves be runnable test files. */
 export function unitImportOwners(

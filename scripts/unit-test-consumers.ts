@@ -14,11 +14,12 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import ts from "typescript";
 import type { CheckPlan, Workspace } from "./ci-plan";
 import { git } from "./lib/git";
-import { unitImportOwners } from "./lib/unit-import-owners";
-export { unitImportOwners };
+import { unitImportOwners } from "./unit-import-owners";
 import { parseSource, resolveRuntime, resolveTypeOnly } from "./lib/plan-sources";
 import { hasAsciiStringEscape, hasAsciiUnicodeEscape, leadingImportsEnd } from "./lib/source";
 import { discoverTests, TEST_ROOTS, TOOLING_ROOT } from "./test-shards";
+
+export { unitImportOwners };
 
 export interface UnitIndirectInput {
   /** Exact call/template expression: a source edit invalidates its declaration. */

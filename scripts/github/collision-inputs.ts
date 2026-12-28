@@ -5,7 +5,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { discoverTests, TEST_ROOTS } from "../test-shards";
 import { independentCandidates, workspaceImpact, workspaces } from "../ci-workspaces";
-import { unitImportOwners } from "../lib/unit-import-owners";
+import { unitImportOwners } from "../unit-import-owners";
 
 export function collisionInputs(root: string) {
   root = realpathSync(root);
