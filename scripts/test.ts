@@ -214,20 +214,20 @@ export async function testCommandBatches(
   }
   const paths = testPaths(argv);
   const { discoverTests } = await import("./test-shards");
-  const files = paths.flatMap((path) => {
-    const absolute = resolve(cwd, path);
-    const stat = statSync(absolute, { throwIfNoEntry: false });
-    if (stat?.isDirectory()) {
-      // Bun treats a bare directory as a substring even when it exists.
-      if (isAbsolute(path) || path.startsWith("."))
-        return discoverTests(absolute, ["."]).map((file) => resolve(absolute, file));
-    } else if (stat) return [absolute];
-    // Bun path substrings are OR selections, not filenames. Discover their
-    // matches before splitting, without forwarding a filter to another batch.
-    return discoverTests(cwd, ["."])
-      .filter((file) => file.includes(path))
-      .map((file) => resolve(cwd, file));
-  });
+  // Bun switches the entire selection to exact paths if any one is explicit.
+  // Otherwise even existing files and directories are substring filters.
+  const explicit = paths.some((path) => isAbsolute(path) || /^\.{1,2}(?:\/|$)/.test(path));
+  const files = explicit
+    ? paths.flatMap((path) => {
+        const absolute = resolve(cwd, path);
+        const stat = statSync(absolute, { throwIfNoEntry: false });
+        if (stat?.isDirectory())
+          return discoverTests(absolute, ["."]).map((file) => resolve(absolute, file));
+        return stat ? [absolute] : [];
+      })
+    : discoverTests(cwd, ["."])
+        .filter((file) => paths.some((path) => file.includes(path)))
+        .map((file) => resolve(cwd, file));
   const browser = (file: string) =>
     runtimeBrowserSelection(resolve(import.meta.dir, ".."), cwd, [file]).length > 0;
   const kind = (file: string) =>

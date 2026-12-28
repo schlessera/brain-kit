@@ -314,7 +314,16 @@ test("mixed substring selections run each match once and keep ordinary files out
     const extra = "tests/chat-focus-extra.test.ts";
     const browser = "packages/ui-react/tests/chat-focus-runtime.test.ts";
     const sibling = "tests-other/sibling.test.ts";
-    for (const file of [ordinary, driver, extra, browser, sibling, "other/unrelated.test.ts"])
+    const sameName = "packages/ithaca/" + ordinary;
+    for (const file of [
+      ordinary,
+      driver,
+      extra,
+      browser,
+      sibling,
+      sameName,
+      "other/unrelated.test.ts",
+    ])
       write(
         file,
         `import {test} from "bun:test";test("${file}",()=>console.log("MATCHED_FILE ${file}"));`,
@@ -329,28 +338,50 @@ test("mixed substring selections run each match once and keep ordinary files out
         (match) => match[1]!,
       );
     };
-    for (const args of [
-      ["chat-focus", ordinary, driver],
-      ["tests", driver],
+    for (const { args, matches } of [
+      { args: [ordinary, driver], matches: [ordinary, sameName, driver] },
+      {
+        args: ["chat-focus", ordinary, driver],
+        matches: [ordinary, driver, extra, browser, sameName],
+      },
+      { args: ["tests", driver], matches: [ordinary, driver, extra, browser, sibling, sameName] },
     ]) {
       const expected = run(args).sort();
-      expect(expected).toEqual(
-        [ordinary, driver, extra, browser, ...(args[0] === "tests" ? [sibling] : [])].sort(),
-      );
+      expect(expected).toEqual(matches.sort());
       const batches = await testCommandBatches(args, root);
       expect(
         batches.flatMap((batch) => run(batch.argv)).sort(),
         "SUBSTRING_MATCHES_RUN_EXACTLY_ONCE",
       ).toEqual(expected);
-      expect(batches).toHaveLength(3);
+      expect(batches).toHaveLength(matches.includes(browser) ? 3 : 2);
       expect(
         batches.find((batch) => batch.docker)!.argv,
         "DOCKER_BATCH_HAS_ONLY_ITS_EXACT_DRIVER",
       ).toEqual([join(root, driver)]);
-      expect(batches.find((batch) => batch.browser)!.argv).toEqual([join(root, browser)]);
+      expect(batches.find((batch) => batch.browser)?.argv).toEqual(
+        matches.includes(browser) ? [join(root, browser)] : undefined,
+      );
     }
-    for (const directory of ["./tests", join(root, "tests")]) {
-      const batches = await testCommandBatches([directory, driver], root);
+    // One explicit path makes Bun resolve every positional as a path.
+    for (const args of [
+      ["./" + ordinary, driver],
+      [join(root, ordinary), driver],
+      [ordinary, "./" + driver],
+    ]) {
+      const batches = await testCommandBatches(args, root);
+      expect(run(args).sort()).toEqual([ordinary, driver].sort());
+      expect(
+        batches.flatMap((batch) => run(batch.argv)).sort(),
+        "EXPLICIT_FILE_STAYS_EXACT",
+      ).toEqual([ordinary, driver].sort());
+    }
+    for (const args of [
+      ["./tests", driver],
+      [join(root, "tests"), driver],
+      ["tests", "./" + driver],
+    ]) {
+      const batches = await testCommandBatches(args, root);
+      expect(run(args).sort()).toEqual([ordinary, extra, driver].sort());
       expect(
         batches.flatMap((batch) => run(batch.argv)).sort(),
         "EXPLICIT_DIRECTORY_STAYS_EXACT",
