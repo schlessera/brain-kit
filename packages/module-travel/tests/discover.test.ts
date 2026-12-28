@@ -818,8 +818,10 @@ test("conflicting guide IDs are refused before either centre is requested", asyn
     expect(result.stdout).toBe("");
   }
   replies[region] = {
-    body: '<!-- regionId: 46 --><script>regionId: 45; x = {"regionId": "045"}</script>' +
-      link(guide) + routes,
+    body:
+      '<!-- regionId: 46 --><script>regionId: 45; x = {"regionId": "045"}</script>' +
+      link(guide) +
+      routes,
   };
   const repeated = await run("Ithaca");
   expect(repeated.code, repeated.stderr).toBe(0);
@@ -896,7 +898,9 @@ test("alternate names must belong to the same page before they can match a place
     expect(ithaki.discovery.status).toBe("partial");
     expect(ithaki.discovery.counts.results).toBe(2);
   }
-  replies[sitemap] = { body: `<urlset><url><loc>${region}</loc><link rel="alternate"/></url></urlset>` };
+  replies[sitemap] = {
+    body: `<urlset><url><loc>${region}</loc><link rel="alternate"/></url></urlset>`,
+  };
   expect((await run("Ithaki")).discovery.status).toBe("partial");
   replies[sitemap] = entry(greek);
   const repaired = await run("Ithaki");

@@ -70,7 +70,12 @@ function signalLookup(robotsUrl: string, body: string) {
     const signal = field === "content-signal";
     const pattern = signal ? value.match(/^\/\S*/)?.[0] : undefined;
     const values = new Map<string, "yes" | "no">();
-    for (const pair of signal ? value.slice(pattern?.length ?? 0).toLowerCase().split(",") : []) {
+    for (const pair of signal
+      ? value
+          .slice(pattern?.length ?? 0)
+          .toLowerCase()
+          .split(",")
+      : []) {
       const match = pair.trim().match(/^([a-z][a-z0-9._-]*)\s*=\s*(yes|no)$/);
       if (match && values.get(match[1]) !== "no") {
         values.set(match[1], match[2] === "yes" ? "yes" : "no");

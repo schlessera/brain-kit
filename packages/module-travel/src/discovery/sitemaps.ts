@@ -112,11 +112,7 @@ function parseXml(
       location = "";
       variants = [];
     }
-    if (
-      stack.length === 3 &&
-      tag.local === "link" &&
-      tag.attributes.rel?.value === "alternate"
-    )
+    if (stack.length === 3 && tag.local === "link" && tag.attributes.rel?.value === "alternate")
       variants.push(tag.attributes.href?.value ?? "");
   });
   const text = (s: string) => {
