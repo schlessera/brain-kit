@@ -880,6 +880,24 @@ for (const width of [320, 900] as const) {
   });
 }
 
+// The import gate itself (#5921). A document asks for a module once, so a hold
+// that comes after that can never be reached: the wait says so at once instead
+// of running into the test's timeout. One project is enough for a command.
+if (inject("railPointer") === "fine") {
+  test("a chunk that loaded before its hold fails the wait and says so", async (ctx) => {
+    await modelsTab.ready();
+    await commands.destinationImportGate(ctx.task.id, "settings", "hold");
+    ctx.onTestFinished(async () => {
+      await commands.destinationImportGate(ctx.task.id, "settings", "stop");
+    });
+    await expect(
+      commands.destinationImportGate(ctx.task.id, "settings", "arrived"),
+    ).rejects.toThrow(
+      /^The import gate held nothing: models-tab has loaded, requested \d+ ms before the hold$/,
+    );
+  });
+}
+
 // A chord still reaches a destination behind a modal, but focus stays in the
 // modal: the one-time credential dialog over Settings, and over Chat, where
 // the composer would otherwise take it. Pure keyboard: run once in rail-fine (#5189).

@@ -2,6 +2,13 @@
 import type { BrowserCommand } from "vitest/node";
 import { mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
+import {
+  holdImport,
+  importArrived,
+  releaseImport,
+  stopImport,
+  type ImportGate,
+} from "./import-gate.ts";
 
 const fixtureOwner = /^[a-z0-9-]+$/;
 
@@ -63,16 +70,7 @@ declare module "vitest/browser" {
   }
 }
 
-type ImportGate = {
-  owner: string;
-  arrived: Promise<void>;
-  release(): void;
-  finished: Promise<void>;
-  requests: number;
-  timer?: ReturnType<typeof setTimeout>;
-};
 const importGates = new WeakMap<object, ImportGate>();
-const moduleImportPattern = "**/modules-tab.*";
 
 /** Exercise the actual cold lazy import, independently of the data/DOM poll. */
 export const moduleSettingsImportGate: BrowserCommand<
@@ -85,34 +83,7 @@ export const moduleSettingsImportGate: BrowserCommand<
       throw new Error(
         `Module import gate is already installed by ${importGates.get(ctx.page)!.owner}`,
       );
-    let arrived!: () => void;
-    let release!: () => void;
-    let finished!: () => void;
-    const gate: ImportGate = {
-      owner,
-      arrived: new Promise<void>((resolve) => {
-        arrived = resolve;
-      }),
-      release: () => release(),
-      finished: new Promise<void>((resolve) => {
-        finished = resolve;
-      }),
-      requests: 0,
-    };
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    importGates.set(ctx.page, gate);
-    await ctx.page.route(moduleImportPattern, async (route) => {
-      gate.requests++;
-      arrived();
-      try {
-        await held;
-        await route.continue();
-      } finally {
-        finished();
-      }
-    });
+    importGates.set(ctx.page, await holdImport(ctx, owner, "modules-tab"));
     return 0;
   }
   const gate = importGates.get(ctx.page);
@@ -122,17 +93,10 @@ export const moduleSettingsImportGate: BrowserCommand<
   }
   if (gate.owner !== owner)
     throw new Error(`Module import gate belongs to ${gate.owner}, not ${owner}`);
-  if (action === "arrived") await gate.arrived;
-  if (action === "release") {
-    // Longer than the unchanged 1000ms DOM poll. Removing the import await
-    // must fail that poll even on an otherwise idle, cached Vite server.
-    gate.timer = setTimeout(gate.release, 1200);
-  }
+  if (action === "arrived") await importArrived(ctx, gate);
+  if (action === "release") releaseImport(gate);
   if (action === "stop") {
-    clearTimeout(gate.timer);
-    gate.release();
-    if (gate.requests) await gate.finished;
-    await ctx.page.unroute(moduleImportPattern);
+    await stopImport(ctx, gate);
     importGates.delete(ctx.page);
   }
   return gate.requests;
