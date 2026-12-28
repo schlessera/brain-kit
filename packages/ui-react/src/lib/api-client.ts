@@ -1060,7 +1060,7 @@ export function createBrainApi(
           label?: string;
         }>;
       }>(
-        `/sessions?includeRetainedConversations=true${retainedAfter ? `&retainedAfter=${encodeURIComponent(retainedAfter)}` : ""}`,
+        `/sessions?includeRetainedConversations=true${retainedAfter ? `&retainedAfter=${encodeURIComponent(retainedAfter)}&retainedOnly=true` : ""}`,
       ),
 
     /** Whether a brain-relative path exists and what it is; for handoff references (#61). */

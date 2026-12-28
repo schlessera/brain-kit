@@ -850,7 +850,12 @@ records, verdicts, gaps and generations are not rewritten
 own, and those another owner login started, including one whose login has
 since been pruned. An agent, ambient or system principal still lists only its
 own. A history whose stored ownership evidence is corrupt or contradictory is
-listed for nobody. The shape, paging and `retainedAfter` cursor are unchanged
+listed for nobody. A page scans up to 200 rows at a time, skipping fully retired
+batches internally. Only a visible ID can be the exclusive `retainedAfter`
+cursor. With `retainedOnly=true`, the server skips native discovery and returns
+`sessions: []` without backend warnings. This requires
+`includeRetainedConversations=true` (otherwise HTTP 400). Clients keep the
+first page’s sessions and warnings even if an older server repeats them
 ([wire](wire.md#retained-voice-history-belongs-to-its-account-additive-0450-3963)).
 
 <a id="session-reads-answer-only-the-chats-account-additive-5939"></a>
