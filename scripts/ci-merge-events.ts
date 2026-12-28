@@ -1,6 +1,6 @@
 /** Measurement only. Hosted merge jobs print bounded events and never write metrics. */
 import { join } from "node:path";
-import type { TimingAPI } from "./ci-timings";
+import type { TimingAPI, TimingSnapshot } from "./ci-timings";
 import type { WorkEvent } from "./ci-throughput";
 import { seconds } from "./ci-timing-stats";
 
@@ -8,7 +8,7 @@ const MARKER = "BRAIN_MERGE_EVENT ";
 const reasons = {
   requested: ["dispatch"],
   admitted: ["started"],
-  confirmation: ["base-advanced", "head-changed", "other"],
+  confirmation: ["base-advanced", "head-changed", "other", "unknown"],
   outcome: ["merged", "would-merge", "refused", "head-changed"],
 } as const;
 type Phase = keyof typeof reasons;
@@ -116,8 +116,7 @@ export function mergeRecorder(io: {
     moved: () => {
       moved = true;
     },
-    confirmation: (reason: "base-advanced" | "head-changed" | "other") =>
-      emit("confirmation", reason),
+    confirmation: (reason: (typeof reasons.confirmation)[number]) => emit("confirmation", reason),
     finish: (code: number) =>
       emit(
         "outcome",
@@ -226,7 +225,79 @@ export async function collectMergeEvents(
   return problems;
 }
 
-export function mergeDemand(events: WorkEvent[], since: number, until: number) {
+/** Read the latest observed confirmation before admission from the same
+ * normalized jobs the hourly collector already retains. A push runs feedback
+ * with candidate validation skipped. It cannot replace an older confirmation.
+ * Never use branch-name attribution, a later ready run or an ambiguous step. */
+function priorConfirmation(snapshots: TimingSnapshot[], admitted: MergeEvent) {
+  const cutoff = Date.parse(admitted.at);
+  const candidates = snapshots
+    .filter(
+      ({ repository, run }) =>
+        repository === admitted.repository &&
+        run.path === ".github/workflows/ci.yml" &&
+        run.event === "pull_request" &&
+        run.prs.includes(admitted.pr) &&
+        Date.parse(run.createdAt) < cutoff,
+    )
+    .sort((a, b) => b.run.id - a.run.id || b.run.attempt - a.run.attempt);
+  for (const { run, jobs, problems, candidate, context, evidenceProblem } of candidates) {
+    if (
+      run.headRepository !== admitted.repository ||
+      run.prs.length !== 1 ||
+      run.attribution !== "run payload" ||
+      !sha(run.head) ||
+      (context && context.head !== run.head) ||
+      problems.length ||
+      evidenceProblem
+    )
+      return null;
+    const metadata = jobs.filter((j) => j.name === "changeset");
+    const job = metadata[0];
+    if (
+      !job ||
+      metadata.length !== 1 ||
+      job.execution !== "observed" ||
+      !Array.isArray(job.steps) ||
+      !(Date.parse(job.completedAt ?? "") >= Date.parse(run.createdAt)) ||
+      !(Date.parse(job.completedAt ?? "") < cutoff)
+    )
+      return null;
+    const steps = job.steps.filter(
+      (s) => s.name === "Validate requested candidate before product proof",
+    );
+    if (steps.length !== 1) return null;
+    const result = steps[0]!.conclusion;
+    if (
+      result === "skipped" &&
+      job.conclusion === "success" &&
+      !candidate &&
+      (!context || ["draft", "feedback"].includes(context.cadence))
+    )
+      continue;
+    if (
+      result !== "success" ||
+      (context && context.cadence !== "confirmation") ||
+      (candidate &&
+        (candidate.head !== run.head ||
+          !sha(candidate.base) ||
+          !sha(candidate.checkout?.sha) ||
+          !sha(candidate.checkout?.tree) ||
+          JSON.stringify(candidate.checkout?.parents) !==
+            JSON.stringify([candidate.base, run.head])))
+    )
+      return null;
+    return { run: run.id, attempt: run.attempt, head: run.head, base: candidate?.base ?? null };
+  }
+  return null;
+}
+
+export function mergeDemand(
+  events: WorkEvent[],
+  since: number,
+  until: number,
+  snapshots: TimingSnapshot[] = [],
+) {
   const groups = new Map<string, MergeEvent[]>();
   for (const e of events)
     if (e.kind === "merge") {
@@ -248,26 +319,48 @@ export function mergeDemand(events: WorkEvent[], since: number, until: number) {
     const at = Date.parse(first.at);
     if (at < since || at >= until) continue;
     const head = items.find((e) => e.merge.head !== null)?.merge.head ?? null;
-    const conflict = items.some(
-      (e) =>
-        e.pr !== first.pr ||
-        e.merge.dryRun !== first.merge.dryRun ||
-        e.merge.base !== first.merge.base ||
-        (e.merge.head !== null && e.merge.head !== head),
-    );
+    const candidate = outcome?.merge ?? confirmation?.merge;
+    const phases = [requested, admitted, confirmation, outcome].filter((e): e is MergeEvent => !!e);
+    const conflict =
+      phases.some((e, i) => i > 0 && Date.parse(e.at) < Date.parse(phases[i - 1]!.at)) ||
+      items.some(
+        (e) =>
+          e.repository !== first.repository ||
+          e.pr !== first.pr ||
+          e.merge.dryRun !== first.merge.dryRun ||
+          e.merge.base !== first.merge.base ||
+          (e.merge.head !== null && e.merge.head !== head) ||
+          (e.merge.candidateHead !== null &&
+            (e.merge.candidateHead !== candidate?.candidateHead ||
+              e.merge.candidateBase !== candidate?.candidateBase)),
+      );
+    let reason = conflict ? null : (confirmation?.merge.reason ?? null);
+    const previousConfirmation =
+      reason === "unknown" && admitted && candidate?.candidateHead
+        ? priorConfirmation(snapshots, admitted)
+        : null;
+    if (previousConfirmation && candidate) {
+      if (previousConfirmation.head !== candidate.candidateHead) reason = "head-changed";
+      else if (previousConfirmation.base)
+        reason = previousConfirmation.base !== candidate.candidateBase ? "base-advanced" : "other";
+    }
     rows.push({
       request,
       pr: first.pr,
       dryRun: first.merge.dryRun,
       head: conflict ? null : head,
-      base: first.merge.base,
+      base: conflict ? null : first.merge.base,
+      candidateHead: conflict ? null : (candidate?.candidateHead ?? null),
+      candidateBase: conflict ? null : (candidate?.candidateBase ?? null),
       requestedAt: requested?.at ?? null,
       admittedAt: conflict ? null : (admitted?.at ?? null),
       waitSeconds:
         !first.merge.dryRun && !conflict && requested && admitted
           ? seconds(requested.at, admitted.at)
           : null,
-      confirmation: conflict ? null : (confirmation?.merge.reason ?? null),
+      confirmationAt: conflict ? null : (confirmation?.at ?? null),
+      confirmation: reason,
+      previousConfirmation,
       outcome: conflict ? "unknown" : (outcome?.merge.reason ?? "unknown"),
       finishedAt: conflict ? null : (outcome?.at ?? null),
     });

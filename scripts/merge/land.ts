@@ -348,9 +348,9 @@ async function evaluateLand(
           gates,
           staleBase,
           recordedBase: initial.recordedBase,
+          recorder,
           setHead: (head) => {
             expectedHead = head;
-            recorder.candidate({ ...desired, head });
           },
           cleanTree,
         },
@@ -512,6 +512,7 @@ type Landing = {
 type ExpeditedLanding = Landing & {
   staleBase: boolean;
   recordedBase: string;
+  recorder: ReturnType<typeof mergeRecorder>;
   setHead(head: string): void;
   cleanTree(candidate: Candidate, message: string): string;
 };
@@ -587,6 +588,7 @@ async function landExpedited(
     updatedFrom = desired.head;
     desired = await refreshStaleBase(io, ctx, desired, preTree!);
     setHead(desired.head);
+    landing.recorder.candidate(desired);
     pass("refreshed PR branch cleanly onto main's tip");
   }
   await updateRedMain(
@@ -623,6 +625,7 @@ async function landExpedited(
   if (!(await api.json(`pulls/${desired.pr}`)).draft)
     await io.ghWrite("pr", "ready", String(desired.pr), "--repo", repository, "--undo");
   await io.ghWrite("pr", "ready", String(desired.pr), "--repo", repository);
+  landing.recorder.confirmation(staleBase ? "base-advanced" : "other");
   let evidence: Awaited<ReturnType<typeof expeditedEvidence>> | undefined;
   for (const started = io.now(); ; await io.sleep(POLL_MS)) {
     if (io.now() - started >= CONFIRM_WAIT_MS)
@@ -928,7 +931,7 @@ async function currentConfirmation(
   desired: Candidate,
   live: () => Promise<Candidate>,
   initial: { id: number; run_attempt: number; status: string },
-  mismatch: (reason: "base-advanced" | "head-changed") => void,
+  olderBase: () => void,
 ) {
   for (const start = io.now(); ; await io.sleep(PROOF_POLL_MS)) {
     const inventory = await api.json(
@@ -941,17 +944,19 @@ async function currentConfirmation(
         .filter((line) => line.includes("BRAIN_CANDIDATE_RECEIPT "));
       if (lines.length !== 1) return false;
       if (candidateReceipt(lines[0]!, desired)) return true;
-      // The gate already parsed this receipt. Only explicit identities distinguish
-      // why a new confirmation is needed, never the prose of a refusal.
+      // This run was selected by exact head. A different head here contradicts
+      // its run, so only an older base can be established on this path.
       const prior = JSON.parse(lines[0]!.split("BRAIN_CANDIDATE_RECEIPT ")[1]!);
-      if (/^[a-f0-9]{40}$/.test(prior.head) && prior.head !== desired.head)
-        mismatch("head-changed");
-      else if (
-        prior.head === desired.head &&
+      if (
         /^[a-f0-9]{40}$/.test(prior.base) &&
-        prior.base !== desired.base
+        prior.base !== desired.base &&
+        candidateReceipt(lines[0]!, { ...desired, base: prior.base }) &&
+        Array.isArray(prior.checkout?.parents) &&
+        prior.checkout.parents.length === 2 &&
+        prior.checkout.parents[0] === prior.base &&
+        prior.checkout.parents[1] === desired.head
       )
-        mismatch("base-advanced");
+        olderBase();
       return false;
     }
     if (initial.status === "completed" || job?.conclusion === "skipped") return false;
@@ -974,9 +979,7 @@ async function requestConfirmation(
   live: () => Promise<Candidate>,
   newlyRefreshed = false,
 ) {
-  let reason: "head-changed" | "base-advanced" | "other" = newlyRefreshed
-    ? "base-advanced"
-    : "other";
+  let reason: "base-advanced" | "unknown" = newlyRefreshed ? "base-advanced" : "unknown";
   await waitForContract(io, api, desired, live, newlyRefreshed);
   const previous = await latestIntegrationRun(api, "ci.yml", desired);
   const repository = desired.repository.replace("https://github.com/", "");
@@ -985,8 +988,8 @@ async function requestConfirmation(
     !newlyRefreshed &&
     !draft &&
     previous &&
-    (await currentConfirmation(io, api, desired, live, previous, (r) => {
-      reason = r;
+    (await currentConfirmation(io, api, desired, live, previous, () => {
+      reason = "base-advanced";
     }));
   if (!keep) {
     if (!sameCandidate(await live(), desired))

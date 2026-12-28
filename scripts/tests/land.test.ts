@@ -1,5 +1,10 @@
 /** The server-side merge (#5259): every merge gate, writes only with the app token. */
 import { expect, test } from "bun:test";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { collectMergeEvents, mergeDemand, type MergeEvent } from "../ci-merge-events";
+import { collectAttempt } from "../ci-timings";
 import { emptyRedMain, openRed, type RedMainRecord } from "../red-main/red-main";
 import { fixProbeTitle, PROBE_RECEIPT } from "../red-main/red-main-expedite";
 import { receiptBlock, type CheckReceipt } from "../checks/check-receipt";
@@ -267,13 +272,14 @@ function fixture(options: Options = {}) {
           NOW,
         )
       : emptyRedMain();
+  const receiptBase = options.current === "old-base" ? OLD_BASE : BASE;
   const logs: Record<string, string> = {
     "actions/jobs/610/logs": `${PROBE_RECEIPT} ${JSON.stringify({ purpose: "fix", sha: BASE, tests: ["tests/raft.test.ts"], absent: [], exitCode: 1 })}`,
     "actions/jobs/620/logs": `${PROBE_RECEIPT} ${JSON.stringify({ purpose: "fix", sha: options.recordedBase ? REFRESHED : HEAD, tests: ["tests/raft.test.ts"], absent: [], exitCode: options.headProbe === "failure" ? 1 : 0 })}`,
     "actions/jobs/170/logs":
       options.current === "feedback"
         ? '{"cadence":"feedback"}'
-        : `BRAIN_CANDIDATE_RECEIPT ${JSON.stringify({ event: "ready_for_review", head: HEAD, base: options.current === "old-base" ? OLD_BASE : BASE })}`,
+        : `BRAIN_CANDIDATE_RECEIPT ${JSON.stringify({ event: "ready_for_review", head: HEAD, base: receiptBase, checkout: { sha: SQUASH, tree: PROOF_TREE, parents: [receiptBase, HEAD] } })}`,
     "actions/jobs/230/logs": options.fix ? '{"cadence":"feedback"}' : '{"cadence":"confirmation"}',
     "actions/jobs/290/logs": `{ "cadence": "${options.fix ? "feedback" : "confirmation"}" }`,
   };
@@ -1157,28 +1163,229 @@ test("the workflow records actual admission, reproof and outcome on one opaque r
   expect(events[1].merge).toMatchObject({ candidateHead: REFRESHED, candidateBase: BASE });
 });
 
+const hosted = {
+  GITHUB_REPOSITORY: REPO,
+  GITHUB_SHA: BASE,
+  GITHUB_RUN_ID: "34",
+  GITHUB_RUN_ATTEMPT: "1",
+};
+
 test.each([
-  { current: "feedback" as const, reason: "other" },
+  { current: "feedback" as const, reason: "unknown" },
   { current: "old-base" as const, reason: "base-advanced" },
-  { current: "passed" as const, reason: "head-changed" },
 ])("a new confirmation records the observed mismatch: %j", async ({ current, reason }) => {
-  const { io, outs } = fixture({
-    core: true,
-    current,
-    env: {
-      ...confirmEnv,
-      GITHUB_REPOSITORY: REPO,
-      GITHUB_SHA: BASE,
-      GITHUB_RUN_ID: "34",
-      GITHUB_RUN_ATTEMPT: "1",
-    },
-  });
-  if (reason === "head-changed") {
-    const gh = io.gh;
-    io.gh = async (...args) =>
-      (await gh(...args)).replace(`"head":"${HEAD}","base"`, `"head":"${REFRESHED}","base"`);
-  }
+  const { io, outs } = fixture({ core: true, current, env: { ...confirmEnv, ...hosted } });
   expect(await runLand(io)).toBe(0);
   expect(outs.filter((s) => s.includes('"phase":"confirmation"'))).toHaveLength(1);
   expect(outs.find((s) => s.includes('"phase":"confirmation"'))).toContain(`"reason":"${reason}"`);
+});
+
+async function collected(outs: string[], base = BASE) {
+  const dir = mkdtempSync(join(tmpdir(), "ithaca-merge-"));
+  const at = new Date(NOW - 30000).toISOString();
+  try {
+    const api = {
+      async json(path: string) {
+        if (path.includes("merge.yml/runs"))
+          return {
+            total_count: 1,
+            workflow_runs: [
+              {
+                id: 34,
+                run_attempt: 1,
+                event: "workflow_dispatch",
+                path: ".github/workflows/merge.yml",
+                head_branch: "main",
+                head_sha: base,
+                created_at: at,
+                status: "completed",
+                display_title: "Merge of PR 7",
+              },
+            ],
+          };
+        return { jobs: [{ id: 340, name: "merge", run_id: 34, run_attempt: 1 }] };
+      },
+      async log(id: number) {
+        expect(id).toBe(340);
+        return outs.join("\n");
+      },
+    };
+    expect(
+      await collectMergeEvents(api, REPO, dir, at, new Date(NOW + 3600000).toISOString()),
+    ).toEqual([]);
+    return await Promise.all(
+      readdirSync(dir).map((file): Promise<MergeEvent> => Bun.file(join(dir, file)).json()),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// The hourly command does not download resource logs. The candidate validation
+// step runs only for confirmation, and checks the exact head and base itself.
+async function previousCI(id: number, head: string, minutes: number, step: string) {
+  const created = new Date(NOW - minutes * 60000).toISOString();
+  const end = new Date(NOW - minutes * 60000 + 30000).toISOString();
+  const api = {
+    async json() {
+      return {
+        total_count: 1,
+        jobs: [
+          {
+            id: id * 10,
+            run_id: id,
+            run_attempt: 1,
+            name: "changeset",
+            status: "completed",
+            conclusion: "success",
+            started_at: created,
+            completed_at: end,
+            steps: [
+              {
+                number: 1,
+                name: "Plan affected fast and local checks",
+                status: "completed",
+                conclusion: "success",
+                started_at: created,
+                completed_at: end,
+              },
+              {
+                number: 2,
+                name: "Validate requested candidate before product proof",
+                status: "completed",
+                conclusion: step,
+                started_at: created,
+                completed_at: end,
+              },
+            ],
+          },
+        ],
+      };
+    },
+    async log() {
+      throw new Error("no metadata log budget");
+    },
+  };
+  return collectAttempt(
+    api,
+    REPO,
+    {
+      ...run(id),
+      name: "CI",
+      head_sha: head,
+      head_branch: "ithaca",
+      head_repository: { full_name: REPO },
+      created_at: created,
+      path: ".github/workflows/ci.yml",
+    },
+    1,
+    false,
+    new Date(NOW + 3600000).toISOString(),
+  );
+}
+
+test("a real push after a confirmed head is distinguished from current feedback without relaxing the gate", async () => {
+  const { io, outs, writes } = fixture({
+    core: true,
+    current: "feedback",
+    env: { ...confirmEnv, ...hosted },
+  });
+  expect(await runLand(io)).toBe(0);
+  expect(writes.map((args) => args[1])).toEqual(["ready", "ready", "merge"]);
+  const events = await collected(outs);
+  const old = await previousCI(15, REFRESHED, 10, "success"),
+    feedback = await previousCI(17, HEAD, 5, "skipped"),
+    fresh = await previousCI(23, HEAD, -1, "success");
+  const demand = (...snapshots: (typeof old)[]) => mergeDemand(events, 0, Infinity, snapshots)![0]!;
+  expect(demand(fresh, feedback, old)).toMatchObject({
+    confirmation: "head-changed",
+    previousConfirmation: { head: REFRESHED, run: 15, attempt: 1 },
+    outcome: "merged",
+  });
+  expect(demand(fresh, feedback).confirmation).toBe("unknown");
+  const same = await previousCI(16, HEAD, 7, "success");
+  expect(demand(old, same, feedback).confirmation).toBe("unknown");
+  same.candidate = {
+    head: HEAD,
+    base: BASE,
+    checkout: { sha: SQUASH, tree: PROOF_TREE, parents: [BASE, HEAD] },
+  };
+  expect(demand(old, same, feedback).confirmation).toBe("other");
+  same.candidate.base = OLD_BASE;
+  same.candidate.checkout.parents = [OLD_BASE, HEAD];
+  expect(demand(old, same, feedback).confirmation).toBe("base-advanced");
+  same.candidate.head = REFRESHED;
+  expect(demand(old, same, feedback).confirmation).toBe("unknown");
+  const duplicate = structuredClone(old);
+  duplicate.jobs[0]!.steps.push(duplicate.jobs[0]!.steps[1]!);
+  expect(demand(duplicate, feedback).confirmation).toBe("unknown");
+  for (const changed of [
+    { prs: [8] },
+    { prs: [7, 8] },
+    { headRepository: "odysseus/fork" },
+    { attribution: "unique branch" },
+    { path: ".github/workflows/contract.yml" },
+  ]) {
+    expect(demand({ ...old, run: { ...old.run, ...changed } }, feedback).confirmation).toBe(
+      "unknown",
+    );
+  }
+  expect(
+    demand({ ...old, context: { head: REFRESHED, cadence: "feedback", global: false } }, feedback)
+      .confirmation,
+  ).toBe("unknown");
+  expect(demand(old, { ...same, jobs: [] }, feedback).confirmation).toBe("unknown");
+});
+
+test.each([false, true])(
+  "expedited requests record successful and refused fresh proof after refresh=%j",
+  async (refresh) => {
+    const base = refresh ? OLD_BASE : BASE;
+    for (const headProbe of ["success", "failure"] as const) {
+      const { io, outs } = fixture({
+        fix: "test",
+        red: true,
+        headProbe,
+        ...(refresh ? { recordedBase: OLD_BASE, refresh: "clean" } : {}),
+        env: { ...EXPEDITED, ...hosted, GITHUB_SHA: base },
+      });
+      expect(await runLand(io)).toBe(headProbe === "success" ? 0 : 1);
+      expect(outs.filter((s) => s.includes('"phase":"confirmation"'))).toHaveLength(1);
+      const events = await collected(outs, base);
+      const row = mergeDemand(events, 0, Infinity)![0]!;
+      expect(row).toMatchObject({
+        head: HEAD,
+        base,
+        candidateHead: refresh ? REFRESHED : HEAD,
+        candidateBase: BASE,
+        confirmation: refresh ? "base-advanced" : "other",
+        outcome: headProbe === "success" ? "merged" : "refused",
+      });
+      expect(row.confirmationAt).toBe(events.find((e) => e.merge.phase === "confirmation")!.at);
+    }
+  },
+);
+
+test("dry runs, kept proof and failed ready writes never report a fresh confirmation", async () => {
+  for (const expedited of [false, true]) {
+    const options: Options = expedited
+      ? { fix: "test", red: true }
+      : { core: true, current: "feedback" };
+    const env = { ...(expedited ? EXPEDITED : confirmEnv), ...hosted };
+    const dry = fixture({ ...options, env: { ...env, DRY_RUN: "true" } });
+    expect(await runLand(dry.io)).toBe(0);
+    const failed = fixture({ ...options, env });
+    const write = failed.io.ghWrite;
+    failed.io.ghWrite = async (...args) => {
+      if (args[1] === "ready" && !args.includes("--undo")) throw new Error("ready refused");
+      return write(...args);
+    };
+    expect(await runLand(failed.io)).toBe(1);
+    expect(failed.errs.join(" ")).toContain("ready refused");
+    for (const result of [dry, failed])
+      expect(result.outs.some((s) => s.includes('"phase":"confirmation"'))).toBe(false);
+  }
+  const kept = fixture({ core: true, current: "passed", env: { ...confirmEnv, ...hosted } });
+  expect(await runLand(kept.io)).toBe(0);
+  expect(kept.outs.some((s) => s.includes('"phase":"confirmation"'))).toBe(false);
 });

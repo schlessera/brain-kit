@@ -532,15 +532,23 @@ export function evidenceReport(inputs: ReportInputs, options: EvidenceOptions) {
         ]
       : []),
     ...(!throughput.mergeDemand ||
-    throughput.mergeDemand.some((m) => !m.requestedAt || !m.admittedAt || m.outcome === "unknown")
+    throughput.mergeDemand.some(
+      (m) => !m.requestedAt || !m.admittedAt || m.outcome === "unknown" || !m.candidateHead,
+    )
       ? [
           {
             field: "mergeDemand",
-            reason: "missing dispatch, admission or outcome evidence stays unknown",
+            reason: "missing dispatch, admission, candidate or outcome evidence stays unknown",
           },
         ]
       : []),
   ];
+  if (throughput.mergeDemand?.some((m) => m.confirmation === "unknown"))
+    unknowns.push({
+      field: "reconfirmation",
+      reason:
+        "a fresh confirmation lacks an observed reason or sufficient prior candidate evidence",
+    });
   if (!red) unknowns.push({ field: "redMain", reason: "no red-main history in the archive" });
   if (!throughput.epochs || throughput.epochs.status !== "derived")
     unknowns.push({
@@ -853,7 +861,7 @@ export function evidenceMarkdown(r: EvidenceReport): string {
     ...(r.mergeDemand
       ? r.mergeDemand.map(
           (m) =>
-            `- ${m.request} (${m.dryRun ? "dry run" : "merge"}, PR #${m.pr}) — ${m.outcome}, dispatch to admission ${m.waitSeconds === null ? "unknown" : m.waitSeconds + " s"}, confirmation reason ${m.confirmation ?? "unobserved"}.`,
+            `- ${m.request} (${m.dryRun ? "dry run" : "merge"}, PR #${m.pr}) — ${m.outcome}, dispatch head/base ${m.head ?? "unknown"}/${m.base ?? "unknown"}, candidate head/base ${m.candidateHead ?? "unknown"}/${m.candidateBase ?? "unknown"}, dispatch to admission ${m.waitSeconds === null ? "unknown" : m.waitSeconds + " s"}, confirmation reason ${m.confirmation ?? "unobserved"}.`,
         )
       : ["Unknown. No merge events observed."]),
     "",

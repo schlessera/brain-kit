@@ -670,7 +670,7 @@ export function summarizeThroughput(
       incidentRate: null,
       note: "No incident records does not establish no incidents. Green-main discordance is not a diagnosed escaped defect; same-source recovery is not a diagnosed flaky test.",
     },
-    mergeDemand: mergeDemand(events, since, until),
+    mergeDemand: mergeDemand(events, since, until, snapshots),
     parallelism: {
       ciJobs: concurrency(jobIntervals, window),
       distinctPRVerification: concurrency([...byPR.values()].flatMap(mergeIntervals), window),

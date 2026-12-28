@@ -217,11 +217,27 @@ run can have a request and no admission, or an admission and no outcome.
 The `mergeDemand` report preserves these unknowns. Refusal describes the
 gate command's result, which alone cannot establish the state of a squash.
 
-The dispatch head input and workflow SHA stay paired across observations.
-A fresh confirmation also records its actual candidate head and base, with
-`base-advanced` for a refresh or an older base receipt, `head-changed` for
-a different head receipt and `other` when neither is established.
-No event authorizes a merge or establishes historical demand.
+The dispatch head input and workflow SHA stay paired as `head` and `base`.
+The separate `candidateHead` and `candidateBase` come from the outcome,
+or from the fresh confirmation if the job was interrupted. A clean branch
+refresh can change both. The report never substitutes the dispatch pair for
+a missing candidate. Conflicting candidate pairs or out-of-order phases
+leave the outcome unknown.
+
+Both ordinary and expedited merges record `confirmationAt` after a successful
+ready request. A dry run, a failed write or reused proof emits no such marker.
+A refresh or an observed older base receipt gives `base-advanced`. An
+expedited request without refresh is `other`. An ordinary request with no
+direct evidence starts as `unknown`. At report time, `priorConfirmation`
+(`scripts/ci-merge-events.ts`) checks existing hourly CI job inventories
+from before admission. Only a successful candidate validation step on an
+unambiguously attributed same-repository PR run identifies a prior confirmed
+head. Draft and push feedback with the step skipped do not replace it.
+A different head gives `head-changed`. For the same head a recorded base
+identifies `base-advanced` or `other`. The report includes the prior run,
+attempt and observed identities. Incomplete or contradictory evidence
+leaves the reason unknown. New evidence can refine a report without rewriting
+any marker, adding API calls or changing merge decisions.
 
 ## Durable archive
 

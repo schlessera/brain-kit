@@ -222,7 +222,13 @@ test("merge requests join only their own observations, preserving refused, dry, 
       out: (line) => lines.push(`${since} ${line}`),
     });
     recorder.admitted();
-    if (id === 1) recorder.confirmation("other");
+    if (id !== 2)
+      recorder.candidate({
+        head: id === 1 ? "c".repeat(40) : head,
+        base: id === 1 ? "d".repeat(40) : base,
+      });
+    if (id === 1) recorder.confirmation("base-advanced");
+    if (id === 3) recorder.confirmation("other");
     if (id === 2) recorder.moved();
     if (id !== 3) recorder.finish(id === 2 ? 1 : 0);
     events.set(id, lines);
@@ -250,9 +256,9 @@ test("merge requests join only their own observations, preserving refused, dry, 
   };
   expect(await collectMergeEvents(api, repository, one.dir, since, until)).toEqual([]);
   const result = await publishEvents(one);
-  expect(result.added).toBe(13);
+  expect(result.added).toBe(14);
   expect(await collectMergeEvents(api, repository, one.dir, since, until)).toEqual([]);
-  expect(await publishEvents(one)).toEqual({ added: 0, existing: 13, head: result.head });
+  expect(await publishEvents(one)).toEqual({ added: 0, existing: 14, head: result.head });
   const { rows } = await readArchive(new GitArchiveStore(one.root), repository);
   const observed = rows.event as import("../ci-throughput").WorkEvent[];
   const demand = mergeDemand(observed, Date.parse(since), Date.parse(until))!;
@@ -263,7 +269,37 @@ test("merge requests join only their own observations, preserving refused, dry, 
     ["would-merge", null],
     ["unknown", null],
   ]);
-  expect(demand[0]).toMatchObject({ head, base, confirmation: "other", request: "merge-1-1" });
+  expect(demand[0]).toMatchObject({
+    head,
+    base,
+    candidateHead: "c".repeat(40),
+    candidateBase: "d".repeat(40),
+    confirmation: "base-advanced",
+    request: "merge-1-1",
+  });
+  expect(demand[1]).toMatchObject({
+    candidateHead: null,
+    candidateBase: null,
+    confirmationAt: null,
+  });
+  expect(demand[2]).toMatchObject({
+    candidateHead: head,
+    candidateBase: base,
+    confirmation: "other",
+    outcome: "unknown",
+  });
+  expect(demand[3]).toMatchObject({ candidateHead: head, candidateBase: base, confirmation: null });
+  const contradictory = observed.map((e) =>
+    e.id === "merge-1-1-outcome" ? { ...e, merge: { ...e.merge!, candidateHead: head } } : e,
+  );
+  expect(mergeDemand(contradictory, 0, Infinity)![0]).toMatchObject({
+    candidateHead: null,
+    candidateBase: null,
+    outcome: "unknown",
+    confirmation: null,
+  });
+  const reversed = observed.map((e) => (e.id === "merge-1-1-outcome" ? { ...e, at: since } : e));
+  expect(mergeDemand(reversed, 0, Infinity)![0]!.outcome).toBe("unknown");
   expect(demand[4]!.admittedAt).toBeNull();
   expect(mergeDemand([], 0, Infinity)).toBeNull();
   const first = observed[0]!;

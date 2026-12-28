@@ -822,3 +822,82 @@ test("weekly reports split repeated collision kinds from unknown comparisons and
   data.operational.captures = [{ ...capture, heads: [], pairs: [], problem: null }];
   expect(weekly().coverage.unknowns.some((u) => u.field === "collisions")).toBe(false);
 });
+
+test("weekly demand distinguishes the dispatch pair, confirmed candidate and unavailable evidence", async () => {
+  const { mergeRecorder } = await import("../ci-merge-events");
+  const events: object[] = [];
+  const recorder = mergeRecorder({
+    env: {
+      GITHUB_REPOSITORY: repository,
+      PR: "45",
+      DRY_RUN: "false",
+      GITHUB_SHA: sha(11),
+      HEAD_SHA: sha(12),
+      GITHUB_RUN_ID: "21",
+      GITHUB_RUN_ATTEMPT: "1",
+    },
+    out: (line) => events.push(JSON.parse(line.slice("BRAIN_MERGE_EVENT ".length))),
+    now: () => ms("2026-07-11T06:30:00Z"),
+  });
+  recorder.admitted();
+  recorder.candidate({ head: sha(45), base: sha(44) });
+  recorder.confirmation("base-advanced");
+  recorder.finish(0);
+  const pushed = mergeRecorder({
+    env: {
+      GITHUB_REPOSITORY: repository,
+      PR: "44",
+      DRY_RUN: "false",
+      GITHUB_SHA: sha(43),
+      HEAD_SHA: sha(44),
+      GITHUB_RUN_ID: "22",
+      GITHUB_RUN_ATTEMPT: "1",
+    },
+    out: (line) => events.push(JSON.parse(line.slice("BRAIN_MERGE_EVENT ".length))),
+    now: () => ms("2026-07-10T06:30:00Z"),
+  });
+  pushed.admitted();
+  pushed.candidate({ head: sha(44), base: sha(43) });
+  pushed.confirmation("unknown");
+  pushed.finish(1);
+  const { clone } = await archived(world({ events }));
+  const loaded = await archiveInputs("origin", repository, archiveSince(UNTIL), UNTIL, clone);
+  const options = { cadence: "weekly" as const, until: UNTIL, now: NOW, epochSource: history(PRS) };
+  const r = evidenceReport(loaded, options);
+  expect(r.mergeDemand![0]).toMatchObject({
+    head: sha(12),
+    base: sha(11),
+    candidateHead: sha(45),
+    candidateBase: sha(44),
+    confirmation: "base-advanced",
+    confirmationAt: "2026-07-11T06:30:00.000Z",
+    outcome: "merged",
+  });
+  const md = evidenceMarkdown(r);
+  expect(md).toContain(`dispatch head/base ${sha(12)}/${sha(11)}`);
+  expect(md).toContain(`candidate head/base ${sha(45)}/${sha(44)}`);
+  expect(r.mergeDemand![1]).toMatchObject({ confirmation: "unknown", outcome: "refused" });
+  expect(r.coverage.unknowns.map((u) => u.field)).toContain("reconfirmation");
+  const prior = run(430, "pull_request", sha(10), 44, "2026-07-10T05:30:00Z", "success");
+  const job = prior.jobs[0]!;
+  const step = {
+    number: 1,
+    name: "Validate requested candidate before product proof",
+    conclusion: "success",
+    seconds: 1,
+  };
+  const row = {
+    ...prior,
+    jobs: [{ ...job, name: "changeset", category: "changeset", steps: [step] }],
+  };
+  const batch = { records: [{ kind: "run" as const, row }], refused: [], sources: [] };
+  const store = new GitArchiveStore(clone);
+  expect((await publishBatch(store, repository, batch)).refused).toEqual([]);
+  expect((await publishBatch(store, repository, batch)).refused).toEqual([]);
+  const updated = await archiveInputs("origin", repository, archiveSince(UNTIL), UNTIL, clone);
+  const late = evidenceReport(updated, options);
+  expect(late.mergeDemand![1]).toMatchObject({ confirmation: "head-changed", outcome: "refused" });
+  expect(late.mergeDemand).toHaveLength(2);
+  expect(late.coverage.unknowns.map((u) => u.field)).not.toContain("reconfirmation");
+  expect(evidenceMarkdown(late)).toContain("confirmation reason head-changed");
+});
