@@ -37,6 +37,8 @@ root.stores.connection.subscribe((now, before) => {
 Object.assign(window, {
   __local: {
     observed: () => observed,
+    listLoading: () => root.stores.sessions.getState().loading,
+    refresh: () => root.stores.sessions.getState().refresh(),
     warning: () => root.stores.sessions.getState().warning,
     titles: () => root.stores.sessions.getState().sessions.map(s=>s.title),
     deliveries: () => Object.keys(root.stores.chat.getState().deliveries),
@@ -44,13 +46,14 @@ Object.assign(window, {
     lastClose: () => root.stores.connection.getState().lastCloseCode,
     revoked: () => root.authLock.state.getState().revoked,
     settleReplies: () => root.answers.start(),
-    seedReply: async () => {
+    savedReplies: async () => (await root.answerStorage!.load()).length,
+    seedReply: async (expired = false) => {
       await root.answers.start();
       const probe = await fetch("/api/vpn-check", { headers: { "X-Brain-Startup":"1" } });
-      await root.answerStorage!.put({
+      for (let i=0; i<(expired ? 16 : 1); i++) await root.answerStorage!.put({
         v:1, principalKey: probe.headers.get("X-Brain-Principal")!,
-        submissionId:"voyage-submission", requestId:"voyage-request", sessionId:"ithaca", turnId:"sail",
-        sent:false, submittedAt:Date.now(), payload:{kind:"ask_user",answers:{Port:"Ithaca"}},
+        submissionId:expired ? `voyage-submission-${i}` : "voyage-submission", requestId:`voyage-request-${i}`, sessionId:"ithaca", turnId:"sail",
+        sent:false, submittedAt:Date.now() - (expired ? 24 * 60 * 60 * 1000 : 0), payload:{kind:"ask_user",answers:{Port:"Ithaca"}},
       });
     },
     acknowledged: () => Object.values(root.stores.drafts.getState().drafts).some(d => d.host?.snapshots?.some(s => s.state==="dispatched")),

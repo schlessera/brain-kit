@@ -8,12 +8,12 @@ const initial = new WeakMap<BrainApi, ReturnType<typeof prepare>>();
 // A replacement must prove the same login even after the provisional
 // transport has been discarded. A later sign-in owns a different epoch.
 const verified = new WeakMap<
-  BrainUiServices,
-  { epoch: number; account: string; principal: string }
+  BrainApi,
+  { root: BrainUiServices; epoch: number; account: string; principal: string; catalogue: string }
 >();
 export function verifiedLogin(root: BrainUiServices) {
-  const login = verified.get(root);
-  return login?.epoch === root.authLock.epoch() ? login : undefined;
+  const login = verified.get(root.api);
+  return login?.root === root && login.epoch === root.authLock.epoch() ? login : undefined;
 }
 
 // Even an offline gate or one using a custom transport owns queue admission.
@@ -76,8 +76,54 @@ export function initialSocket(root: BrainUiServices) {
   return initial.get(root.api)?.socket();
 }
 
-export function initialSessions(api: BrainApi) {
-  return initial.get(api)?.sessions();
+// Claim only the provisional body once. Every refresh queued under this
+// login, including a coalesced follow-up and all retained pages, must still
+// prove it. Capture the guard when queued so cancellation cannot downgrade
+// a waiting refresh to an ordinary, unverified GET.
+export function verifiedSessions(api: BrainApi) {
+  const login = verified.get(api);
+  if (!login || verifiedLogin(login.root) !== login) return;
+  const { root, account, principal, catalogue } = login;
+  const work = initial.get(api)?.claimCatalogue();
+  const current = () => {
+    const state = root.stores.connection.getState();
+    const flow = root.localWorkFlow.state.getState();
+    return (
+      !work?.signal.aborted &&
+      verifiedLogin(root) === login &&
+      root.authLock.state.getState().phase === "active" &&
+      !flow.signingIn &&
+      !flow.signingOut &&
+      !flow.reloadingAfterSignIn &&
+      state.accountKey === account &&
+      state.vpnStatus === "connected" &&
+      root.backendUrl(SESSION_PATH) === catalogue
+    );
+  };
+  return {
+    current,
+    async read(cursor?: string) {
+      const result = cursor ? undefined : await work?.pending;
+      if (!current()) throw new DOMException("Account context changed", "AbortError");
+      if (result && work?.available() && result.principal === principal) return result.data;
+      const path = cursor ? catalogue + "&retainedAfter=" + encodeURIComponent(cursor) : catalogue;
+      const response = await root.request(path, {
+        signal: work?.signal,
+        headers: { "X-Brain-Startup": "1" },
+        cache: "no-store",
+        redirect: "error",
+      });
+      if (!current() || !response.ok)
+        throw new DOMException("Session list unavailable", "AbortError");
+      if (response.headers.get("X-Brain-Principal") !== principal) {
+        void root.authLock.expire("Login changed");
+        throw new DOMException("Account context changed", "AbortError");
+      }
+      const data = (await response.json()) as Awaited<ReturnType<BrainApi["sessions"]>>;
+      if (!current()) throw new DOMException("Account context changed", "AbortError");
+      return data;
+    },
+  };
 }
 
 // A delayed probe must not retain an unbounded decoded catalogue. Only this
@@ -135,7 +181,6 @@ function prepare(root: BrainUiServices) {
   let adopted = false,
     cancelled = false;
   let discarded = false;
-  let claimed = false;
   const recovery = new AbortController();
   const current = () =>
     !cancelled &&
@@ -230,39 +275,13 @@ function prepare(root: BrainUiServices) {
       if (!current() || !key || !principal) return cancel();
       account = key;
       expected = principal;
-      verified.set(root, { epoch, account: key, principal });
+      verified.set(root.api, { root, epoch, account: key, principal, catalogue });
       if (login && login !== principal) discard();
     },
-    sessions() {
-      if (claimed || !matched()) return;
-      claimed = true;
+    claimCatalogue() {
       const pending = metadata;
       metadata = undefined;
-      // Capture the login for the whole chain. A continuation can race a
-      // cookie change just as the first replacement GET can.
-      return async (cursor?: string) => {
-        const result = cursor ? undefined : await pending;
-        if (!matched()) throw new DOMException("Account context changed", "AbortError");
-        if (!discarded && result && result.principal === expected) return result.data;
-        const path = cursor
-          ? catalogue + "&retainedAfter=" + encodeURIComponent(cursor)
-          : catalogue;
-        const response = await root.request(path, {
-          signal: recovery.signal,
-          headers: { "X-Brain-Startup": "1" },
-          cache: "no-store",
-          redirect: "error",
-        });
-        if (!matched() || !response.ok)
-          throw new DOMException("Session list unavailable", "AbortError");
-        if (response.headers.get("X-Brain-Principal") !== expected) {
-          void root.authLock.expire("Login changed");
-          throw new DOMException("Account context changed", "AbortError");
-        }
-        const data = (await response.json()) as Awaited<ReturnType<BrainApi["sessions"]>>;
-        if (!matched()) throw new DOMException("Account context changed", "AbortError");
-        return data;
-      };
+      return { pending, signal: recovery.signal, available: () => !discarded && matched() };
     },
     socket() {
       if (discarded || adopted || !matched()) return;

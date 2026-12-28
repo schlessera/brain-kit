@@ -1711,6 +1711,79 @@ describe.skipIf(!executablePath)("startup authority across recovery", () => {
       }
     });
 
+  for (const change of ["same", "other", "cancel"] as const)
+    test(`coalesced catalogue refresh retains the verified login, ${change}`, async () => {
+      const page = await startupPage("coalesced");
+      const release = Promise.withResolvers<void>();
+      const captured = Promise.withResolvers<void>();
+      let reads = 0;
+      await page.route("**/api/sessions?**", async (route) => {
+        const first = ++reads === 1;
+        const response = await route.fetch();
+        if (first) {
+          captured.resolve();
+          await release.promise;
+        }
+        await route
+          .fulfill({
+            response,
+            json: { sessions: first ? [] : [{ id: "ithaca", title: "Refreshed" }] },
+          })
+          .catch(() => {});
+      });
+      try {
+        await page.goto(origin);
+        await captured.promise;
+        await until(page, "f.connected() && f.listLoading()");
+        await page.evaluate<unknown>("window.followUp = __local.refresh(); void 0");
+        if (change === "other") await signIn(page);
+        if (change === "cancel") await page.evaluate<unknown>("__local.dispose()");
+        release.resolve();
+        await page.evaluate<unknown>("window.followUp");
+        expect(await page.evaluate<unknown>("__local.titles()")).toEqual(
+          change === "same" ? ["Refreshed"] : [],
+        );
+        if (change === "other") {
+          await until(page, "f.phase()==='locked'");
+        }
+        expect(reads).toBe(change === "cancel" ? 1 : 2);
+      } finally {
+        release.resolve();
+        await page.close();
+      }
+    });
+
+  test("expired foreign answers release storage only after the new login is admitted", async () => {
+    const page = await startupPage("expired");
+    const release = Promise.withResolvers<void>();
+    try {
+      await page.goto(origin);
+      await until(page, "f.connected() && f.listed()===1");
+      await page.evaluate<unknown>("__local.seedReply(true)");
+      await signIn(page);
+      await page.route("**/api/vpn-check", async (route) => {
+        const response = await route.fetch();
+        await release.promise;
+        await route.fulfill({ response });
+      });
+      await page.reload();
+      await until(page, "window.__wire.hellos===1");
+      expect(await page.evaluate<unknown>("__local.savedReplies()")).toBe(16);
+      release.resolve();
+      await until(page, "f.connected() && f.listed()===1");
+      await page.evaluate<unknown>("__local.settleReplies()");
+      expect(await page.evaluate<unknown>("__local.savedReplies()")).toBe(0);
+      expect(
+        await page.evaluate<unknown>(
+          "[__local.deliveries(),__local.heldReplies(),__wire.sent.filter(m=>m.type==='ask_answer_status')]",
+        ),
+      ).toEqual([[], 0, []]);
+    } finally {
+      release.resolve();
+      await page.close();
+    }
+  });
+
   for (const channel of ["pagination", "replacement", "reconnect"] as const)
     test(`a new login cookie during ${channel} cannot inherit the first account context`, async () => {
       const page = await startupPage("cookie");

@@ -114,6 +114,9 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
 
   const entries = new Map<string, Entry>();
   const byRequest = new Map<string, string>();
+  // The Web Lock may be granted before the owner's final broadcast. Keep
+  // authority only for the exact mirror still on screen, never a new answer.
+  const awaitingRemoval = new WeakMap<AnswerDelivery, { principalKey: string; epoch: number }>();
   /** Cancelled submissions still owed a status reply (Cancel sending). */
   const cancelled = new Map<string, QueuedAnswer>();
   /** Answers refused admission, kept so `Try again` can resubmit them. */
@@ -223,11 +226,23 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       // A newer entry with the same id does not authorize this continuation.
       if (entries.get(submissionId) !== entry) return;
       if (!fresh) {
+        const mirror = chat.getState().deliveries[entry.item.requestId];
+        if (
+          mirror?.mirror &&
+          mirror.submissionId === submissionId &&
+          admitted(entry.item.principalKey)
+        )
+          awaitingRemoval.set(mirror, { principalKey: entry.item.principalKey, epoch });
         entry.removed = true;
         forget(entry);
         return;
       }
-      if (!admitted(fresh.principalKey)) {
+      if (
+        !admitted(fresh.principalKey) ||
+        fresh.principalKey !== entry.item.principalKey ||
+        fresh.requestId !== entry.item.requestId ||
+        fresh.sessionId !== entry.item.sessionId
+      ) {
         forget(entry);
         return;
       }
@@ -489,6 +504,32 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     transmit(entry.item);
   }
 
+  // Under the admission lock, reclaim expired records from other logins
+  // without claiming, displaying or broadcasting them. They have no local
+  // expiry timer. Recheck on submit as well as restore for long-lived tabs.
+  async function loadHeld(store: AnswerStorage): Promise<unknown[]> {
+    const held: unknown[] = [];
+    for (const raw of await store.load()) {
+      const item = parseQueuedAnswer(raw);
+      if (
+        item &&
+        !disposed &&
+        login() &&
+        !admitted(item.principalKey) &&
+        now() - item.submittedAt >= MAX_REPLAY_AGE_MS
+      ) {
+        try {
+          await store.remove(item.submissionId);
+          continue;
+        } catch {
+          // A failed deletion still consumes space. Retry on the next load.
+        }
+      }
+      held.push(raw);
+    }
+    return held;
+  }
+
   // ---------------------------------------------------------------- inputs
 
   /**
@@ -558,7 +599,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       // device holds, and an unreadable record is still held until removed.
       let held: unknown[];
       try {
-        held = await store.load();
+        held = await loadHeld(store);
       } catch {
         return "notSaved" as const;
       }
@@ -817,7 +858,13 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         const item = parseQueuedAnswer(message.item);
         if (!item || !admitted(item.principalKey)) return;
         if (known) {
-          if (!known.owned) known.item = item;
+          if (
+            !known.owned &&
+            known.item.requestId === item.requestId &&
+            known.item.sessionId === item.sessionId &&
+            known.item.principalKey === item.principalKey
+          )
+            known.item = item;
           return;
         }
         const entry = track(item, false);
@@ -831,6 +878,9 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         const entry = entries.get(id);
         if (
           entry?.owned ||
+          (entry &&
+            (entry.item.requestId !== message.delivery.requestId ||
+              entry.item.sessionId !== message.delivery.sessionId)) ||
           (options.activePrincipal && (!entry || !admitted(entry.item.principalKey)))
         )
           return;
@@ -843,12 +893,27 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       }
       case "removed": {
         const entry = entries.get(message.submissionId);
-        if (options.activePrincipal && (!entry || !admitted(entry.item.principalKey))) return;
-        if (entry && !entry.owned) {
+        const current = chat.getState().deliveries[message.requestId];
+        const proof = current && awaitingRemoval.get(current);
+        if (
+          entry?.owned ||
+          (entry &&
+            (entry.item.requestId !== message.requestId || !admitted(entry.item.principalKey)))
+        )
+          return;
+        if (!entry && (!proof || proof.epoch !== epoch || !admitted(proof.principalKey))) return;
+        if (
+          message.delivery &&
+          (message.delivery.requestId !== message.requestId ||
+            message.delivery.submissionId !== message.submissionId ||
+            message.delivery.sessionId !== current?.sessionId)
+        )
+          return;
+        if (entry) {
           entry.removed = true;
           forget(entry);
         }
-        if (message.delivery && !entry?.owned) {
+        if (message.delivery && current?.mirror && current.submissionId === message.submissionId) {
           chat
             .getState()
             .setDelivery(message.requestId, { ...message.delivery, mirror: true, focus: false });
@@ -899,7 +964,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         // that principal, including with an empty first-visit value.
         principal ??= storedPrincipal;
       }
-      raws = await exclusive(() => store.load());
+      raws = await exclusive(() => loadHeld(store));
     } catch {
       // Unreadable for now. Nothing is restored, a Submit still tries the
       // store itself (and says Not saved if it fails), and the next

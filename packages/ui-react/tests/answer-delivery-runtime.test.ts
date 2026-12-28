@@ -1312,6 +1312,60 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
     }
   });
 
+  test("two tabs: a delayed cancellation reaches the mirror after an empty takeover read", async () => {
+    const { context, net } = await newContext();
+    const b = await context.newPage();
+    try {
+      const a = await openPage(context);
+      const requestId = await ask(a, "ask_user");
+      await b.goto(`${origin}/?takeover=b`);
+      await b.waitForFunction(
+        "window.__answers?.connected() && window.__answers.activeCardRequestIds().length===1",
+      );
+      net.mode = "refuse";
+      net.cut();
+      await a.waitForFunction("!window.__answers.connected()");
+      await answer(a, "ask_user");
+      await waitForState(a, requestId, "queued");
+      await waitForState(b, requestId, "queued");
+      await b.evaluate((id) => {
+        const api = (
+          window as unknown as {
+            __answers: {
+              deliveries(): Record<string, { submissionId: string }>;
+              takeover: import("./fixtures/answer-takeover-control").TakeoverControl;
+            };
+          }
+        ).__answers;
+        api.takeover.arm(id, api.deliveries()[id]!.submissionId, true);
+      }, requestId);
+      await a.getByRole("button", { name: "Cancel sending" }).click();
+      await waitForState(a, requestId, "cancelled");
+      await b.waitForFunction(
+        "window.__answers.takeover.status().takeoverDone && window.__answers.takeover.status().removedCaptured",
+      );
+      expect(await b.evaluate<string>("window.__answers.takeover.status().error")).toBe("");
+      await b.evaluate<unknown>("window.__answers.takeover.releaseAll()");
+      expect(
+        await b.evaluate<unknown>(
+          "Object.values(window.__answers.deliveries()).map(d => [d.state,d.mirror])",
+        ),
+      ).toEqual([["cancelled", true]]);
+      expect(net.frames.filter((f) => f.dir === "up" && f.type === "ask_user_response")).toEqual(
+        [],
+      );
+    } finally {
+      try {
+        const result = await b
+          .evaluate<{ restored: boolean } | undefined>("window.__answers?.takeover?.dispose()")
+          .catch(() => undefined);
+        if (result) expect(result.restored).toBe(true);
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
   test("two tabs: a forgotten takeover cannot regress the host's answered outcome", async () => {
     let contextDeadline: ReturnType<typeof setTimeout> | undefined;
     const { context, net } = await newContext(false, (owned) => {

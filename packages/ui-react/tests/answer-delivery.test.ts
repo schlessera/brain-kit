@@ -57,6 +57,7 @@ async function harness(
     tabs?: ReturnType<ReturnType<typeof createTabHub>["tab"]> | null;
     now?: { t: number };
     start?: boolean;
+    activePrincipal?: () => string | null;
   } = {},
 ) {
   const root = createBrainUiRoot({ storage: null });
@@ -78,6 +79,7 @@ async function harness(
     chat: root.stores.chat,
     storage,
     tabs: options.tabs ?? null,
+    activePrincipal: options.activePrincipal,
     transport: {
       send: (m) => {
         if (!net.ready || !net.open) return false;
@@ -1179,6 +1181,121 @@ describe("principals and peers", () => {
     expect(h.delivery()?.state).toBe("update");
     expect(h.sent).toEqual([]);
   });
+});
+
+describe("verified queue admission", () => {
+  for (const timing of ["restore", "submit", "failed deletion"] as const)
+    test(`reclaims expired foreign answers without exposing them at ${timing}`, async () => {
+      const storage = createMemoryAnswerStorage();
+      const clock = { t: T0 };
+      for (let i = 0; i < 16; i++)
+        await storage.put({
+          v: 1,
+          submissionId: `voyage-${i}`,
+          principalKey: "principal-penelope",
+          sessionId: "s1",
+          turnId: "turn-1",
+          payload: PAYLOADS.ask_user,
+          submittedAt: i === 15 ? T0 + 1 : T0,
+          sent: false,
+          requestId: `other-${i}`,
+        });
+      if (timing !== "submit") clock.t += REPLAY_AGE;
+      let refused = timing === "failed deletion";
+      const hub = createTabHub();
+      const events: TabMessage[] = [];
+      const observer = hub.tab();
+      const tabs = hub.tab();
+      observer.subscribe((message) => events.push(message));
+      const h = await harness({
+        tabs,
+        now: clock,
+        activePrincipal: () => "principal-odysseus",
+        storage: {
+          ...storage,
+          async remove(id) {
+            if (refused) throw new Error("storage unavailable");
+            return storage.remove(id);
+          },
+        },
+      });
+      try {
+        expect(h.queue.held()).toEqual([]);
+        expect(h.root.stores.chat.getState().deliveries).toEqual({});
+        expect(events).toEqual([]);
+        expect(storage.records.size).toBe(timing === "restore" ? 1 : 16);
+        if (timing !== "restore") {
+          expect(await h.submit()).toBe("refused");
+          expect(h.delivery()).toMatchObject({ state: "full", full: "count" });
+          expect(storage.records.size).toBe(16);
+          clock.t = T0 + REPLAY_AGE;
+          refused = false;
+        }
+        expect(await h.submit()).toBe("admitted");
+        expect(storage.records.size).toBe(2);
+        expect(storage.records.has("voyage-15")).toBe(true);
+        expect(h.sent).toEqual([]);
+        expect(h.queue.held().map((entry) => entry.requestId)).toEqual(["req-1"]);
+        expect(JSON.stringify(events)).not.toContain("principal-penelope");
+      } finally {
+        h.queue.dispose();
+        h.root.dispose();
+        tabs.dispose();
+        observer.dispose();
+      }
+    });
+
+  for (const outcome of ["same", "other", "new submission", "cleared"] as const)
+    test(`delayed cancellation after takeover updates only the matching verified mirror, ${outcome}`, async () => {
+      const storage = createMemoryAnswerStorage();
+      const hub = createTabHub();
+      const owner = hub.tab(),
+        mirror = hub.tab();
+      let delayed!: Extract<TabMessage, { type: "removed" }>;
+      let login = "principal-odysseus";
+      const a = await harness({
+        storage,
+        activePrincipal: () => "principal-odysseus",
+        tabs: {
+          ...owner,
+          post(message) {
+            if (message.type === "removed") delayed = message;
+            else owner.post(message);
+          },
+        },
+      });
+      const b = await harness({ storage, tabs: mirror, activePrincipal: () => login });
+      try {
+        await a.submit();
+        await flush();
+        expect(b.delivery()).toMatchObject({ state: "queued", mirror: true });
+        await a.queue.cancel("req-1");
+        await flush();
+        expect(b.queue.held()).toEqual([]);
+        expect(a.delivery()?.state).toBe("cancelled");
+        if (outcome === "other") login = "principal-penelope";
+        if (outcome === "new submission") {
+          expect(await a.submit()).toBe("admitted");
+          await flush();
+        }
+        if (outcome === "cleared") owner.post({ type: "cleared" });
+        const before = b.delivery();
+        owner.post({ ...delayed, requestId: "foreign" });
+        expect(b.delivery("foreign")).toBeUndefined();
+        owner.post(delayed);
+        if (outcome === "same")
+          expect(b.delivery()).toMatchObject({ state: "cancelled", mirror: true });
+        else expect(b.delivery()).toBe(before);
+        expect(b.sent).toEqual([]);
+      } finally {
+        a.queue.dispose();
+        b.queue.dispose();
+        a.root.dispose();
+        b.root.dispose();
+        owner.dispose();
+        mirror.dispose();
+      }
+    });
 });
 
 describe("two tabs", () => {
