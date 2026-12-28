@@ -2013,7 +2013,10 @@ for (const stage of ["startup", "history", "capacity", "admission"] as const)
               return String(error);
             }
           })();
-          expect(history, "QUARANTINED_RECEIPT_SUMMARY_AND_DETAILS_STAY_READABLE").toMatchObject({
+          expect(
+            structuredClone(history),
+            "QUARANTINED_RECEIPT_SUMMARY_AND_DETAILS_STAY_READABLE",
+          ).toMatchObject({
             summary: { state: "partial" },
             details: {
               summary: { state: "partial" },

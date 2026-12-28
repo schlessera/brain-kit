@@ -4028,7 +4028,7 @@ test("host draft create shows no read card for its read-back, with a card or wit
         body: "The ship is ready.",
       },
     });
-    expect(result, `WRITE_READBACK_VERIFIED ${mode}`).toMatchObject({
+    expect(structuredClone(result), `WRITE_READBACK_VERIFIED ${mode}`).toMatchObject({
       ok: true,
       result: { fingerprint: expect.any(String) },
     });
@@ -4071,7 +4071,7 @@ test("host draft read-back under a credential reconnected since the write goes t
       if (wrote && when === "before the read-back") f!.status.connectedAt = "2026-07-12T10:00:00Z";
     });
     const result = await f.call(create);
-    expect(result, `READBACK_RECONNECTED_VERIFIED ${when}`).toMatchObject({
+    expect(structuredClone(result), `READBACK_RECONNECTED_VERIFIED ${when}`).toMatchObject({
       ok: true,
       result: { fingerprint: expect.any(String) },
     });
@@ -4557,7 +4557,7 @@ test("host draft whose write request's token names no credential binds nothing: 
   const f = fixture("allow", { approvals: true });
   f.unidentified();
   const result = await f.call(CREATE_ITHACA);
-  expect(result, "WRITER_UNNAMED_VERIFIED").toMatchObject({
+  expect(structuredClone(result), "WRITER_UNNAMED_VERIFIED").toMatchObject({
     ok: true,
     result: { fingerprint: expect.any(String) },
   });

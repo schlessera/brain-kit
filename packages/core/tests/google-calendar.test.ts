@@ -117,7 +117,7 @@ test("Calendar reads resolve secondary handles and cursors in new invocations, w
   ).toBe("The loom");
   const args = ["events", "--calendar", handle, ...range];
   const page = await calendar(args);
-  expect(page.data.events[0]).toMatchObject({
+  expect(structuredClone(page.data.events[0])).toMatchObject({
     calendar: handle,
     start,
     end,

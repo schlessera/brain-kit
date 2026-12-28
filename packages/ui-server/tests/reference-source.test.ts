@@ -455,15 +455,15 @@ describe("validation, refresh and stale fallback", () => {
       repository: PUBLIC,
       revision: "main",
     });
+    expect(stale.refreshedAt, "REFERENCE_SOURCE_FAILED_REFRESH_KEEPS_TIMESTAMP").toBe(
+      first.refreshedAt,
+    );
+    expect(read(stale)).toBe(`${PUBLIC}@${"1".repeat(40)}`);
     expect(stale, "REFERENCE_SOURCE_STALE_FALLBACK").toMatchObject({
       stale: true,
       commit: "1".repeat(40),
       error: expect.stringContaining("fixture fetch failed"),
     });
-    expect(stale.refreshedAt, "REFERENCE_SOURCE_FAILED_REFRESH_KEEPS_TIMESTAMP").toBe(
-      first.refreshedAt,
-    );
-    expect(read(stale)).toBe(`${PUBLIC}@${"1".repeat(40)}`);
   });
 
   test("expired validation refuses cached bytes when the fresh check cannot succeed", async () => {
