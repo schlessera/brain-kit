@@ -17,6 +17,8 @@ interface Cell {
     | "update-held"
     | "update-tabs"
     | "update-close"
+    | "update-late-hold"
+    | "update-uncontrolled"
     | "cold"
     | "reauth"
     | "unsupported"
@@ -233,11 +235,76 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
       };
       await open(page);
       const closing = cell.scenario === "update-close";
+      const late = cell.scenario === "update-late-hold";
+      const uncontrolled = cell.scenario === "update-uncontrolled";
       const other =
-        cell.scenario === "update-tabs" || closing ? await context.newPage() : undefined;
+        cell.scenario === "update-tabs" || closing || late || uncontrolled
+          ? await context.newPage()
+          : undefined;
+      if (other && late)
+        // Hold this tab's confirmation until the first tab, which has already
+        // confirmed, opens busy work. A tenth of a second later is well inside
+        // the worker's two-second wait, so only that work can stop the update.
+        await other.addInitScript(() => {
+          const voyage = new BroadcastChannel("voyage");
+          navigator.serviceWorker.addEventListener("message", (event) => {
+            if (event.data?.type !== "CHECK_UPDATE" || !event.data.confirm) return;
+            if (sessionStorage.released) return;
+            event.stopImmediatePropagation();
+            const port = event.ports[0]!;
+            voyage.onmessage = () => {
+              sessionStorage.released = "yes";
+              setTimeout(() => port.postMessage({ type: "SKIP_WAITING" }), 100);
+            };
+            voyage.postMessage("asked");
+          });
+        });
       if (other) await open(other, closing);
-      const held = other ?? page;
-      if (cell.scenario !== "update" && !closing) await held.locator("textarea").fill("Ithaca");
+      if (late)
+        await page.evaluate(() => {
+          const voyage = new BroadcastChannel("voyage");
+          let confirmed = false;
+          let asked = false;
+          const begin = () => {
+            if (!confirmed || !asked || sessionStorage.working) return;
+            sessionStorage.working = "yes";
+            const scope = globalThis as unknown as { beginWork(): () => void; endWork(): void };
+            scope.endWork = scope.beginWork();
+            voyage.postMessage("working");
+          };
+          voyage.onmessage = () => {
+            asked = true;
+            begin();
+          };
+          // The guard's own listener was added first, so it has voted by now.
+          navigator.serviceWorker.addEventListener("message", (event) => {
+            if (event.data?.type !== "CHECK_UPDATE" || !event.data.confirm) return;
+            confirmed = true;
+            begin();
+          });
+        });
+      if (other && uncontrolled) {
+        const session = await context.newCDPSession(other);
+        await Promise.all([
+          other.waitForEvent("load"),
+          session.send("Page.reload", { ignoreCache: true }),
+        ]);
+        await other.locator("textarea").waitFor();
+        assert.equal(
+          await other.evaluate(() => navigator.serviceWorker.controller),
+          null,
+          "a forced reload leaves the tab uncontrolled",
+        );
+        await other.evaluate(() => {
+          sessionStorage.loads = "1";
+          navigator.serviceWorker.addEventListener("controllerchange", () => {
+            sessionStorage.changes = String(Number(sessionStorage.changes ?? 0) + 1);
+          });
+        });
+      }
+      const held = late ? page : (other ?? page);
+      if (cell.scenario !== "update" && !closing && !late)
+        await held.locator("textarea").fill("Ithaca");
       version++;
       await page.evaluate(() => {
         const now = Date.now();
@@ -248,20 +315,27 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
         .waitForFunction(() => sessionStorage.found === "yes")
         .catch(() => assert.fail("online did not trigger updatefound"));
       if (cell.scenario !== "update") {
+        if (late) {
+          await other!.waitForFunction(() => sessionStorage.released);
+          await other!.waitForTimeout(500);
+        }
         await held.waitForFunction(() => sessionStorage.checked || sessionStorage.changes);
         assert.equal(
           await held.evaluate(async () => (await navigator.serviceWorker.ready).waiting?.state),
           "installed",
           "a busy or silent tab must keep v2 waiting",
         );
+        // An uncontrolled tab reads no worker cache, so its neighbour is asked.
         assert.equal(
-          await held.evaluate(
+          await (uncontrolled ? page : held).evaluate(
             async (path) => (await import(/* @vite-ignore */ path)).default,
             "/voyage-v1.js",
           ),
           "Ithaca",
         );
         if (closing) await held.close();
+        else if (late)
+          await held.evaluate(() => (globalThis as unknown as { endWork(): void }).endWork());
         else await held.locator("textarea").fill("");
       }
       for (const tab of context.pages()) {

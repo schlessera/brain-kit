@@ -148,8 +148,12 @@ export function useServiceWorkerUpdates({
     serviceWorker.addEventListener("message", onMessage);
     document.addEventListener("freeze", onFreeze);
     document.addEventListener("resume", onResume);
+    // A force-reloaded tab has no controller, yet the waiting worker asks it
+    // too and its takeover claims it. Only with neither is this a first install.
+    const replaces = (registration: ServiceWorkerRegistration) =>
+      !!serviceWorker.controller || !!registration.active;
     const onInstalled = (worker: ServiceWorker) => {
-      if (!serviceWorker.controller || waiting === worker) return;
+      if (waiting === worker) return;
       updateReadyRef.current = true;
       waiting = worker;
       checkTabs();
@@ -162,8 +166,8 @@ export function useServiceWorkerUpdates({
     const hadControllerOnMount = serviceWorker.controller !== null;
     const onControllerChange = () => {
       // A first install never reloads. Only an update over an existing
-      // controller (either already controlling at mount or observed installing
-      // over a controller) arms the update-takeover reload (#4477).
+      // worker (either already controlling at mount or observed installing
+      // over an active worker) arms the update-takeover reload (#4477).
       if (!updateReadyRef.current && !hadControllerOnMount) return;
       waiting = null;
       clearTimeout(retry);
@@ -171,15 +175,16 @@ export function useServiceWorkerUpdates({
     };
     serviceWorker.addEventListener("controllerchange", onControllerChange);
 
-    const trackInstalling = (worker: ServiceWorker | null) => {
+    const trackInstalling = (registration: ServiceWorkerRegistration) => {
+      const worker = registration.installing;
       if (!worker || trackedWorkers.has(worker)) return;
-      if (worker.state === "installed" && serviceWorker.controller) {
+      if (worker.state === "installed" && replaces(registration)) {
         onInstalled(worker);
         return;
       }
       trackedWorkers.add(worker);
       const onStateChange = () => {
-        if (worker.state === "installed" && serviceWorker.controller) {
+        if (worker.state === "installed" && replaces(registration)) {
           onInstalled(worker);
         }
       };
@@ -215,11 +220,11 @@ export function useServiceWorkerUpdates({
       .register("/service-worker.js")
       .then((registration) => {
         if (disposed) return;
-        if (registration.waiting && serviceWorker.controller) {
+        if (registration.waiting && replaces(registration)) {
           onInstalled(registration.waiting);
         }
-        trackInstalling(registration.installing);
-        const onUpdateFound = () => trackInstalling(registration.installing);
+        trackInstalling(registration);
+        const onUpdateFound = () => trackInstalling(registration);
         registration.addEventListener("updatefound", onUpdateFound);
         registrationListener = { registration, onUpdateFound };
       })

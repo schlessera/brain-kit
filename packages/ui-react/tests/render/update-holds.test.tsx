@@ -9,13 +9,14 @@ import { registerUpdateHoldsDom, unregisterUpdateHoldsDom } from "./update-holds
 registerUpdateHoldsDom();
 
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, render, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { AsrClient, AsrEvent, VoiceSessionResponse } from "@schlessera/brain-ui-sdk/client";
 
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import type { BrainApi } from "../../src/lib/api-client.js";
+import { LocalWorkDialog } from "../../src/components/voice/local-work-dialog.js";
 import { useDictation } from "../../src/voice/use-dictation.js";
 import { registerUpdateHold, useServiceWorkerUpdates } from "../../src/index.js";
 import { primeDictation } from "../fixtures/dictation-discovery.js";
@@ -114,8 +115,11 @@ function voiceRoot() {
  * dictation beside it under the same root. An existing controller makes the
  * next install an update rather than a first install.
  */
-async function mountGuard(root: BrainUiRoot) {
-  serviceWorker.controller = {} as ServiceWorker;
+async function mountGuard(
+  root: BrainUiRoot,
+  controller: ServiceWorker | null = {} as ServiceWorker,
+) {
+  serviceWorker.controller = controller;
   let reloads = 0;
   const hook = renderHook(
     () => {
@@ -857,3 +861,54 @@ test("input revokes an idle reply after a programmatic clear without an input ev
   expect(request).toHaveBeenCalledWith({ type: "CHECK_UPDATE", changed: true });
   expect(readiness(true)).toBe("UPDATE_BUSY");
 });
+
+test("work that begins busy revokes a confirmed vote as it registers its hold", async () => {
+  const { root } = voiceRoot();
+  const request = spyOn(serviceWorker.worker, "postMessage");
+  await mountGuard(root);
+  serviceWorker.worker.install();
+  expect(readiness(false)).toBe("UPDATE_IDLE");
+  expect(readiness(true)).toBe("SKIP_WAITING");
+  request.mockClear();
+  const idle = registerUpdateHold(root, { busy: () => false, subscribe: () => () => {} });
+  expect(request, "an idle hold changes nothing").not.toHaveBeenCalled();
+  const dialog = render(
+    <BrainUiProvider root={root}>
+      <LocalWorkDialog title="Keep Ithaca's logbook" onCancel={() => {}}>
+        <button type="button">Keep it</button>
+      </LocalWorkDialog>
+    </BrainUiProvider>,
+  );
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledWith({ type: "CHECK_UPDATE", changed: true });
+  expect(readiness(true)).toBe("UPDATE_BUSY");
+  dialog.unmount();
+  idle();
+  expect(readiness(true)).toBe("SKIP_WAITING");
+});
+
+for (const phase of ["waiting", "installed", "installing"] as const)
+  test(`a force-reloaded tab votes on a worker ${phase} at registration and reloads after takeover`, async () => {
+    const { root } = voiceRoot();
+    const field = emptyComposer();
+    const worker = serviceWorker.worker;
+    if (phase !== "installing") worker.install();
+    Object.assign(serviceWorker.registration, {
+      active: new FakeServiceWorker(),
+      ...(phase === "waiting" ? { installing: null, waiting: worker } : {}),
+    });
+    const { reloads } = await mountGuard(root, null);
+    if (phase === "installing") worker.install();
+    expect(readiness(false)).toBe("UPDATE_IDLE");
+    expect(readiness(true)).toBe("SKIP_WAITING");
+    field.value = "Twenty trees for the raft";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(readiness(true)).toBe("UPDATE_BUSY");
+    act(() => serviceWorker.takeControl());
+    expect(reloads()).toBe(0);
+    act(() => {
+      field.value = "";
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(reloads()).toBe(1);
+  });
