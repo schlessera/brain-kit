@@ -146,7 +146,6 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
 
   /** The recorded sheets of a set whose files no longer match their record. */
   async function brokenSheets(setId: string): Promise<number[]> {
-    await store.settled?.();
     const root = await attachmentRoot(brainRoot);
     const broken: number[] = [];
     for (const sheet of store.sheets(setId)) {
@@ -325,7 +324,10 @@ export function createPhotoSetRoutes(deps: PhotoSetRoutesDeps): Hono<AppEnv> {
     run(async (c, principalId) => {
       const setId = setIdOf(c);
       return locks.withLock(setId, async () => {
-        const broken = await brokenSheets(setId).catch(() => []);
+        await store.settled?.();
+        // Reading the sheets costs more than the answer: only a set that reopens for this caller is read.
+        const reopens = store.photoSetReopens(principalId, setId);
+        const broken = reopens ? await brokenSheets(setId).catch(() => []) : [];
         const set = await store.reopenPhotoSet(principalId, setId, broken);
         await dropOldSheets(setId);
         return c.json(set);

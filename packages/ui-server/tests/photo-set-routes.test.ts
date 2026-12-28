@@ -11,6 +11,7 @@ import {
 } from "@schlessera/brain-ui-sdk/schemas";
 import { ATTACHMENT_DIR, ATTACHMENT_POOL_DEFAULT_BYTES } from "@schlessera/brain-ui-sdk/protocol";
 
+import * as files from "../src/attachments/files";
 import * as routes from "../src/attachments/routes";
 import { createPrincipal } from "../src/db/principals";
 import { httpContractApp } from "./helpers/http-contract-app";
@@ -41,17 +42,32 @@ async function boot() {
   const { id } = seedServingDb(t.app.db, (seeding) =>
     createPrincipal(seeding, { authMethod: "password", label: "Odysseus phone", ttlSeconds: 3600 }),
   );
-  const cookie = (await generateSignedCookie("brain_ui_session", id, SECRET)).split(";")[0]!;
-  const call = (path: string, init: RequestInit = {}) =>
-    t.fetch(`/api${path}`, {
-      ...init,
-      headers: {
-        ...(init.headers as Record<string, string>),
-        cookie,
-        origin: "http://localhost",
-        host: "localhost",
-      },
-    });
+  const as = async (principalId: string) => {
+    const signed = await generateSignedCookie("brain_ui_session", principalId, SECRET);
+    const cookie = signed.split(";")[0]!;
+    return (path: string, init: RequestInit = {}) =>
+      t.fetch(`/api${path}`, {
+        ...init,
+        headers: {
+          ...(init.headers as Record<string, string>),
+          cookie,
+          origin: "http://localhost",
+          host: "localhost",
+        },
+      });
+  };
+  const call = await as(id);
+  /** A call from Mentor, whose account did not upload the sets. */
+  const mentor = await as(
+    seedServingDb(t.app.db, (seeding) =>
+      createPrincipal(seeding, {
+        authMethod: "delegated",
+        label: "Mentor",
+        createdBy: id,
+        ttlSeconds: 3600,
+      }),
+    ).id,
+  );
   const create = (sessionId: unknown = null, draft = DRAFT) =>
     call(`/drafts/${draft}/photo-set`, {
       method: "POST",
@@ -83,7 +99,7 @@ async function boot() {
   };
   const setOf = (...numbers: number[]) => setIn(DRAFT, ...numbers);
   const dir = (setId: string) => join(t.brainPath, ATTACHMENT_DIR, setId);
-  return { t, call, create, put, putSheet, setIn, setOf, dir };
+  return { t, call, mentor, create, put, putSheet, setIn, setOf, dir };
 }
 
 const refusal = async (response: Response): Promise<Record<string, unknown>> => {
@@ -378,6 +394,41 @@ test("reopening drops a contact sheet whose file was altered, so finishing again
   const reopened = await call(`/attachments/${id}/reopen`, { method: "POST" });
   expect(await reopened.json()).not.toHaveProperty("file.photoSet.sheets");
   expect(existsSync(path)).toBe(false);
+});
+
+test("no contact sheet is read to reopen a set for another account, or one that doesn't reopen", async () => {
+  const { t, call, mentor, putSheet, setOf } = await boot();
+  const id = await setOf(...FIVE);
+  await putSheet(id, 1, FIVE);
+  await call(`/attachments/${id}/finish`, { method: "POST" });
+  const read = spyOn(files, "verifyAttachmentFile");
+  cleanups.push(() => read.mockRestore());
+  const reopen = (caller: typeof call) => caller(`/attachments/${id}/reopen`, { method: "POST" });
+  expect(await refusal(await reopen(mentor))).toEqual({
+    status: 404,
+    error: "ATTACHMENT_NOT_FOUND",
+  });
+  expect(read).toHaveBeenCalledTimes(0);
+  // Its owner's reopening reads the one sheet, and repeating it on the open set reads none.
+  expect((await reopen(call)).status).toBe(200);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect((await reopen(call)).status).toBe(200);
+  expect(read).toHaveBeenCalledTimes(1);
+  // A sent set does not reopen for its owner either.
+  await call(`/attachments/${id}/finish`, { method: "POST" });
+  seedServingDb(t.app.db, (db) =>
+    db
+      .query(
+        "INSERT INTO attachment_refs (file_id, owner, owner_id, created_at) VALUES (?, 'message', 'sent', 0)",
+      )
+      .run(id),
+  );
+  expect(await refusal(await reopen(call))).toEqual({
+    status: 409,
+    error: "PHOTO_SET_CLOSED",
+    reason: "sent",
+  });
+  expect(read).toHaveBeenCalledTimes(1);
 });
 
 test("a contact sheet that is no sheet is refused, and leaves nothing behind", async () => {

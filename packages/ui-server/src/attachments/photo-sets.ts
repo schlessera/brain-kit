@@ -130,6 +130,8 @@ export interface PhotoSetStore {
    * whose files no longer match: they leave the record, so finishing again takes new ones.
    */
   reopenPhotoSet(principalId: string, setId: string, broken?: readonly number[]): PhotoSetResponse;
+  /** Read side: whether reopening changes the set. Refuses a caller and a set exactly as `reopenPhotoSet` does. */
+  photoSetReopens(principalId: string, setId: string): boolean;
   /** Read side: the set as its routes answer it, or null when no stored set has this id. */
   photoSet(setId: string): PhotoSetResponse | null;
   /** Read side: every photo ever stored in a set, deleted ones included, in number order. */
@@ -418,6 +420,18 @@ export function createPhotoSetStore(host: PhotoSetHost): PhotoSetStore {
     if (!set?.photo_set || set.state !== "stored" || !attachmentUploadedBy(db, setId, principalId))
       throw attachmentNotFound();
     return set;
+  }
+
+  /** The caller's own set when reopening it is allowed, and whether it is finished, so that reopening changes it. */
+  function reopening(
+    principalId: string,
+    setId: string,
+  ): { set: AttachmentRow; finished: boolean } {
+    const set = ownSet(principalId, setId);
+    const reason = closed(set);
+    if (reason && reason !== "finished") throw closedError(reason);
+    host.liveDraft(set.draft_id);
+    return { set, finished: reason === "finished" };
   }
 
   function space(set: AttachmentRow): PhotoSetSpace {
@@ -769,11 +783,8 @@ export function createPhotoSetStore(host: PhotoSetHost): PhotoSetStore {
     reopenPhotoSet(principalId, setId, broken = []) {
       return db
         .transaction(() => {
-          const set = ownSet(principalId, setId);
-          const reason = closed(set);
-          if (reason && reason !== "finished") throw closedError(reason);
-          host.liveDraft(set.draft_id);
-          if (reason) {
+          const { set, finished } = reopening(principalId, setId);
+          if (finished) {
             db.query("UPDATE photo_sets SET state = 'open' WHERE file_id = ?").run(setId);
             if (broken.length) {
               forgetSheets(db, setId, (sheet) => broken.includes(sheet.number));
@@ -784,6 +795,10 @@ export function createPhotoSetStore(host: PhotoSetHost): PhotoSetStore {
           return answer(setId);
         })
         .immediate();
+    },
+
+    photoSetReopens(principalId, setId) {
+      return reopening(principalId, setId).finished;
     },
 
     photoSet(setId) {

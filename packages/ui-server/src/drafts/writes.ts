@@ -76,6 +76,7 @@ export function createDraftWrites(
     attachmentUploadedBy: reads.attachmentUploadedBy,
     attachmentInventory: reads.attachmentInventory,
     attachmentReads: reads.attachmentReads,
+    photoSetReopens: reads.photoSetReopens,
     photoSet: reads.photoSet,
     photos: reads.photos,
     sheets: reads.sheets,
