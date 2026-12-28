@@ -56,9 +56,38 @@ export async function primeClientEnvironment(force = false): Promise<void> {
   }
 }
 
+/** What the browser says about the camera without asking the owner; it stays current. */
+let cameraPermission: PermissionStatus | undefined;
+
+/**
+ * Finds out whether the browser already says no to the camera (#6585). It is
+ * asked for when the attach menu opens, because the Camera row has to know at
+ * the tap: only a tap may open the phone's camera app.
+ */
+export async function primeCameraAccess(): Promise<void> {
+  await Promise.all([
+    primeClientEnvironment(),
+    // Not every browser knows this permission by name.
+    (async () => {
+      cameraPermission ??= await navigator.permissions.query({ name: "camera" as PermissionName });
+    })().catch(() => {}),
+  ]);
+}
+
+/** False when the browser has no camera to give, or already says that it is blocked. */
+export function cameraOffered(): boolean {
+  return (
+    typeof navigator !== "undefined" &&
+    typeof navigator.mediaDevices?.getUserMedia === "function" &&
+    mediaKinds?.camera !== false &&
+    cameraPermission?.state !== "denied"
+  );
+}
+
 /** @internal Test seam — drops the cached device inventory. */
 export function resetClientEnvironmentCache(): void {
   mediaKinds = undefined;
+  cameraPermission = undefined;
   probing = false;
   deviceListenerBound = false;
 }
