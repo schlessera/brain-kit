@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { generateSignedCookie } from "hono/cookie";
@@ -9,8 +9,9 @@ import {
   photoSetResponseSchema,
   photoSetSheetResponseSchema,
 } from "@schlessera/brain-ui-sdk/schemas";
-import { ATTACHMENT_DIR } from "@schlessera/brain-ui-sdk/protocol";
+import { ATTACHMENT_DIR, ATTACHMENT_POOL_DEFAULT_BYTES } from "@schlessera/brain-ui-sdk/protocol";
 
+import * as routes from "../src/attachments/routes";
 import { createPrincipal } from "../src/db/principals";
 import { httpContractApp } from "./helpers/http-contract-app";
 import { CAPTURED_AT, digestOf, jpeg, sheetJpeg } from "./helpers/photo-set-fixture";
@@ -51,8 +52,8 @@ async function boot() {
         host: "localhost",
       },
     });
-  const create = (sessionId: unknown = null) =>
-    call(`/drafts/${DRAFT}/photo-set`, {
+  const create = (sessionId: unknown = null, draft = DRAFT) =>
+    call(`/drafts/${draft}/photo-set`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ sessionId }),
@@ -74,14 +75,15 @@ async function boot() {
     photos: readonly number[] | string,
     body: BodyInit = sheetJpeg(photos as number[]),
   ) => call(`/attachments/${setId}/sheets/${number}?photos=${photos}`, { method: "PUT", body });
-  /** A set that holds photos `numbers`. */
-  const setOf = async (...numbers: number[]) => {
-    const { file } = photoSetResponseSchema.parse(await (await create()).json());
+  /** A set of `draft` that holds photos `numbers`. */
+  const setIn = async (draft: string, ...numbers: number[]) => {
+    const { file } = photoSetResponseSchema.parse(await (await create(null, draft)).json());
     for (const number of numbers) expect((await put(file.fileId, number)).status).toBe(201);
     return file.fileId;
   };
+  const setOf = (...numbers: number[]) => setIn(DRAFT, ...numbers);
   const dir = (setId: string) => join(t.brainPath, ATTACHMENT_DIR, setId);
-  return { t, call, create, put, putSheet, setOf, dir };
+  return { t, call, create, put, putSheet, setIn, setOf, dir };
 }
 
 const refusal = async (response: Response): Promise<Record<string, unknown>> => {
@@ -405,4 +407,45 @@ test("a contact sheet that is no sheet is refused, and leaves nothing behind", a
   });
   expect(readdirSync(dir(id))).toHaveLength(5);
   expect(readdirSync(join(t.brainPath, ATTACHMENT_DIR))).toEqual([id]);
+});
+
+test("of two sets' contact sheets that arrive together, the one without room leaves no record and no file", async () => {
+  // Both are found to have room before either is recorded.
+  const both = Promise.withResolvers<void>();
+  let admitted = 0;
+  const mount = routes.createAttachmentRoutes;
+  const router = spyOn(routes, "createAttachmentRoutes").mockImplementation((deps) =>
+    mount({
+      ...deps,
+      store: {
+        ...deps.store,
+        async replaceSheet(...args) {
+          await deps.store.replaceSheet(...args);
+          if (++admitted === 2) both.resolve();
+          await both.promise;
+        },
+      },
+    }),
+  );
+  cleanups.push(() => router.mockRestore());
+  const { t, call, putSheet, setIn, dir } = await boot();
+  const sets = [await setIn(DRAFT, ...FIVE), await setIn("draft-ogygia", ...FIVE)];
+  // Another upload holds what the pool has left, but for one sheet and a byte.
+  const room = sheetJpeg(FIVE).length + 1;
+  seedServingDb(t.app.db, (db) =>
+    db
+      .query(
+        `INSERT INTO attachment_reservations (reservation_id, bytes, instance_id, draft_id, created_at)
+         SELECT 'penelope', ? - SUM(bytes), 'test', 'draft-loom', 0 FROM attachment_files`,
+      )
+      .run(ATTACHMENT_POOL_DEFAULT_BYTES - room),
+  );
+  const answers = await Promise.all(sets.map((id) => putSheet(id, 1, FIVE)));
+  expect(answers.map((answer) => answer.status).sort()).toEqual([201, 507]);
+  const refused = answers.findIndex((answer) => answer.status === 507);
+  expect(await refusal(answers[refused]!)).toMatchObject({ error: "ATTACHMENT_CAPACITY" });
+  const listed = await (await call(`/attachments/${sets[refused]}/photos`)).json();
+  expect(listed).toMatchObject({ sheets: [], file: { photoSet: { state: "open", count: 5 } } });
+  expect(readdirSync(dir(sets[refused]!)).filter((name) => name.startsWith("sheet"))).toEqual([]);
+  expect(readdirSync(dir(sets[1 - refused]!))).toContain("sheet-001.jpg");
 });

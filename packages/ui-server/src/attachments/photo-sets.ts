@@ -121,7 +121,7 @@ export interface PhotoSetStore {
     setId: string,
     sheet: Pick<SheetRow, "number" | "photos" | "bytes">,
   ): void;
-  /** Record a published contact sheet. */
+  /** Record a published contact sheet, if the host still has room for it. */
   commitSheet(principalId: string, setId: string, sheet: SheetRow): PhotoSetSheetResponse;
   /** Close the set. It keeps its contact sheets only when they show every photo. */
   finishPhotoSet(principalId: string, setId: string): PhotoSetResponse;
@@ -576,8 +576,19 @@ export function createPhotoSetStore(host: PhotoSetHost): PhotoSetStore {
     if (poolCharged(db) + reserve > limits.poolBytes) throw host.poolFull();
   }
 
-  /** The set, when it can take this sheet now. */
-  function admitSheet(principalId: string, setId: string, sheet: Pick<SheetRow, "photos">): void {
+  /** Whether `sheet` takes the place of `other`: it has its number, or shows a photo it shows. */
+  const replaces = (sheet: Pick<SheetRow, "number" | "photos">) => (other: SheetRow) =>
+    other.number === sheet.number || other.photos.some((number) => sheet.photos.includes(number));
+
+  /**
+   * Take what this sheet replaces out of the record, or refuse the sheet. Run before its file is published and again
+   * when it is recorded: in between, another set can take the room.
+   */
+  function admitSheet(
+    principalId: string,
+    setId: string,
+    sheet: Pick<SheetRow, "number" | "photos" | "bytes">,
+  ): void {
     requireOpen(ownSet(principalId, setId));
     const stored = new Set(storedPhotos(db, setId).map((photo) => photo.number));
     const gone = sheet.photos.find((number) => !stored.has(number));
@@ -587,11 +598,10 @@ export function createPhotoSetStore(host: PhotoSetHost): PhotoSetStore {
         message: `The contact sheet shows photo ${gone}, which this set doesn't have.`,
         number: gone,
       });
+    forgetSheets(db, setId, replaces(sheet));
+    recount(db, setId);
+    checkRoom(sheet.bytes, sheet.bytes);
   }
-
-  /** Whether `sheet` takes the place of `other`: it has its number, or shows a photo it shows. */
-  const replaces = (sheet: Pick<SheetRow, "number" | "photos">) => (other: SheetRow) =>
-    other.number === sheet.number || other.photos.some((number) => sheet.photos.includes(number));
 
   return {
     createPhotoSet(principalId, draftId, input) {
@@ -708,19 +718,13 @@ export function createPhotoSetStore(host: PhotoSetHost): PhotoSetStore {
     },
 
     replaceSheet(principalId, setId, sheet) {
-      db.transaction(() => {
-        admitSheet(principalId, setId, sheet);
-        forgetSheets(db, setId, replaces(sheet));
-        recount(db, setId);
-        checkRoom(sheet.bytes, sheet.bytes);
-      }).immediate();
+      db.transaction(() => admitSheet(principalId, setId, sheet)).immediate();
     },
 
     commitSheet(principalId, setId, sheet) {
       return db
         .transaction(() => {
           admitSheet(principalId, setId, sheet);
-          forgetSheets(db, setId, replaces(sheet));
           db.query(
             `INSERT INTO photo_set_sheets (file_id, number, photos, bytes, sha256, width, height, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,

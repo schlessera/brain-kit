@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createUiDb } from "../src/db/client";
 import { createPrincipal } from "../src/db/principals";
 import { createDraftStore, type DraftStoreOptions } from "../src/drafts/store";
-import { addPhoto, addSheet, openSet, refused } from "./helpers/photo-set-fixture";
+import { addPhoto, addSheet, digestOf, openSet, refused } from "./helpers/photo-set-fixture";
 import { seedServingDb } from "./helpers/serving-seed.js";
 
 // What a photo set accepts and refuses (#6581), at the store: limits with
@@ -615,6 +615,34 @@ test("contact sheets count against the host's draft storage and its pool", () =>
     addSheet(store, owner, fileId, 1, [1, 2, 3, 4, 5], { bytes: MB });
   }
 });
+
+for (const [what, options, error] of [
+  ["draft storage", { limits: { maxTotalBytes: 11 * MB } }, "DRAFT_CAPACITY"],
+  ["pool", { attachmentPoolBytes: 11 * MB }, "ATTACHMENT_CAPACITY"],
+] as const)
+  test(`contact sheets of two sets that arrive together never pass the host's ${what}`, () => {
+    const { db, store, owner } = setup(options);
+    const [first, second] = [DRAFT, "draft-ogygia"].map((draft) => {
+      const { fileId } = openSet(store, owner, draft).file;
+      for (let number = 1; number <= 5; number++)
+        addPhoto(store, owner, fileId, number, { bytes: MB });
+      return fileId;
+    }) as [string, string];
+    // Ten photos leave room for one sheet, and each set asks before the other's is recorded.
+    const sheet = { number: 1, photos: [1, 2, 3, 4, 5], bytes: MB };
+    for (const setId of [first, second]) store.replaceSheet(owner, setId, sheet);
+    const commit = (setId: string) =>
+      store.commitSheet(owner, setId, {
+        ...sheet,
+        sha256: digestOf(setId),
+        width: 1568,
+        height: 1568,
+      });
+    commit(first);
+    expect(refused(() => commit(second))).toMatchObject({ status: 507, error });
+    expect(store.sheets(second)).toEqual([]);
+    expect(charged(db)).toBe(11 * MB);
+  });
 
 test("reopening keeps the contact sheets, without those whose file is broken", () => {
   const { store, owner, fileId, shown } = setWithSheets([1, 2, 3, 4, 5], [1, 2, 3], [4, 5]);
