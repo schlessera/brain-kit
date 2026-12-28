@@ -3275,6 +3275,7 @@ signatures (every public export and the types it is made of)
             };
             loadDialogue: (key: string, older?: boolean) => void;
             mute(): void;
+            ownsNewChat(key: string): boolean;
             permissions: {
                 clear(): void;
                 dispose(): void;
@@ -3296,8 +3297,9 @@ signatures (every public export and the types it is made of)
             };
             receive: (message: import("./hooks/websocket-handlers/types.js").ConversationFrame) => void;
             recoverOutput(): void;
+            restored(key: string): void;
             resume(): void;
-            retire(key: string): void;
+            retire(key: string, confirmed: boolean): void;
             reviewUnassigned(): boolean;
             start(): void;
             state: import("zustand").StoreApi<import("./voice/conversation-client.js").ConversationClientState>;
