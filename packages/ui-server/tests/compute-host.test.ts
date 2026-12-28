@@ -1013,6 +1013,83 @@ describe("ledger settlement", () => {
       expect(f.fake.requests.length).toBe(requests);
     });
 
+  async function olderPeer(price: number | null, calls: string[]) {
+    const core = await import("@schlessera/brain/internal");
+    return {
+      core: async () => ({
+        ...core,
+        createComputeOps(options: Parameters<typeof core.createComputeOps>[0]) {
+          // The previous peer called the budget with two arguments under
+          // the job lock, before returning its provider-priced view.
+          const budget = options.hosted!.budget;
+          return core.createComputeOps({
+            ...options,
+            hosted: {
+              ...options.hosted!,
+              budget: {
+                ...budget,
+                settle(jobId) {
+                  calls.push(jobId);
+                  return (
+                    budget.settle as (id: string, usd: number | null) => void | Promise<void>
+                  )(jobId, price);
+                },
+              },
+            },
+          });
+        },
+      }),
+    };
+  }
+
+  for (const ceiling of [0.6, null])
+    for (const reboot of [false, true])
+      test(`older peer retries an unknown price after failed publication (ceiling=${ceiling}, restart=${reboot})`, async () => {
+        let blocked = true;
+        const calls: string[] = [];
+        const peer = await olderPeer(null, calls);
+        const f = fixture({
+          config: summary({ "boat-small": { hourlyCeilingUsd: ceiling } }),
+          host: { driver: { initialDelayMs: 60_000 }, ...peer },
+          beforePublish() {
+            if (
+              blocked &&
+              f.db.query("SELECT 1 FROM compute_budget_reservations WHERE status = 'settled'").get()
+            )
+              throw new Error("publication refused");
+          },
+        });
+        await f.begin("t-1");
+        f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+        const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+        await expect(f.host.abandon(id, async () => true)).rejects.toThrow("publication refused");
+        const saved = () =>
+          f.db.query("SELECT * FROM compute_budget_reservations WHERE job_id = ?").get(id);
+        const first = saved();
+        expect(first).toMatchObject({ status: "settled", actual_usd: null, reserved_usd: ceiling });
+        expect(hostRow(f, id)).toBeNull();
+        expect(f.store.getSpan(`compute:${id}`)?.outcome).toBeNull();
+        const requests = f.fake.requests.length;
+        blocked = false;
+        if (reboot) await f.host.close();
+        const next = reboot ? restart(f, peer) : f;
+        if (reboot) await next.host.recover();
+        else await next.host.drive();
+        expect(calls).toEqual([id, id]);
+        expect(hostRow(f, id), "LEGACY_NULL_COST_REPLAY").toEqual(expect.any(Number));
+        expect(saved()).toEqual(first);
+        expect(f.budgets.receipt("t-1").scopes.map((o) => o.costUsd)).toEqual([
+          ceiling,
+          ceiling,
+          ceiling,
+        ]);
+        expect(f.store.runRollup!(`compute:${id}`)).toMatchObject({
+          outcome: "error",
+          costUsd: null,
+        });
+        expect(f.fake.requests).toHaveLength(requests);
+      });
+
   for (const price of [0, 0.1])
     test(`an older core cannot charge ${price} before the host observes abandonment`, async () => {
       const f = fixture({
@@ -1028,34 +1105,8 @@ describe("ledger settlement", () => {
         settled: false,
       });
       await f.host.close();
-      const core = await import("@schlessera/brain/internal");
       const calls: string[] = [];
-      const second = restart(f, {
-        core: async () => ({
-          ...core,
-          createComputeOps(options: Parameters<typeof core.createComputeOps>[0]) {
-            // The previous peer called the budget with two arguments under
-            // the job lock, before returning its provider-priced view.
-            const budget = options.hosted!.budget;
-            return core.createComputeOps({
-              ...options,
-              hosted: {
-                ...options.hosted!,
-                budget: {
-                  ...budget,
-                  settle(jobId) {
-                    calls.push(jobId);
-                    return (budget.settle as (id: string, usd: number) => void | Promise<void>)(
-                      jobId,
-                      price,
-                    );
-                  },
-                },
-              },
-            });
-          },
-        }),
-      });
+      const second = restart(f, await olderPeer(price, calls));
       second.tick(60_000);
       await second.host.recover();
       expect(calls).toEqual([id]);

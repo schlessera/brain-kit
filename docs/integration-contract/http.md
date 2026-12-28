@@ -1465,7 +1465,9 @@ Only a verified complete price replaces the admitted amount. Hosted
 abandonment always keeps the price unknown, including when an older CLI
 reconciles the shared pool and publishes a provider reading. A provider
 price supplied by an older core peer before the result arrives is subject to
-the same rule. Hosted run, status, cancel and collect results keep
+the same rule. When an earlier peer omits the reservation on an unknown
+price, the host verifies the retry against the charge recorded at admission,
+including a null reservation. Hosted run, status, cancel and collect results keep
 `settled: false` until the host commits its own settlement. If the optional
 core package cannot load during recovery, the host keeps the job open and
 retries cleanup when core becomes available. A failed read of an existing

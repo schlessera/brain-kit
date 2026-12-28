@@ -657,7 +657,18 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       // Older peers pass only two arguments and can price abandonment
       // before returning the view to observe(). Under their owner lock,
       // verify the terminal record before accepting any provider reading.
-      if (reservedUsd === undefined && actualUsd !== null) {
+      if (reservedUsd === undefined && actualUsd === null) {
+        // Unknown actual spend still has an original reservation, possibly
+        // itself null. The admission charge survives failed publication,
+        // including a failed first publish with no job file to read.
+        const charge = db
+          .query<{ reserved_usd: number | null }, [string]>(
+            "SELECT reserved_usd FROM compute_budget_charges WHERE job_id = ?",
+          )
+          .get(jobId);
+        if (!charge) throw new ComputeSettlementError("budget");
+        reservedUsd = charge.reserved_usd;
+      } else if (reservedUsd === undefined) {
         try {
           const record = JSON.parse(readFileSync(jobFile(jobId), "utf8"));
           if (
