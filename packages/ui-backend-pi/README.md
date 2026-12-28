@@ -221,8 +221,12 @@ has no running turn (the host then queues the message as the next turn instead).
 **Shared-repo safety.** Authoritative applications use the server route's
 contention keys and recheck exact authority under the write lock before writing
 and indexing. The legacy `writeLock` option supplies a shared whole lock to that
-route. Worker tools retain their local contention keys; each turn has separate
-writable scratch, and `bash` cannot stage or mutate the read-only brain.
+route. Worker tools use their local contention keys or, when the host supplies
+a shared lock, request those keys over the worker pipe. The host sets the
+30-second wait limit and the turn's priority. An interactive waiter triggers
+the autonomous holder's configured yield checkpoint (20 seconds by default)
+before cancellation. The host retains outstanding locks until worker exit.
+Strict turns have separate writable scratch and a read-only brain.
 Permission decisions precede execution and locking.
 
 ## Curated tools, permissions & risk classes

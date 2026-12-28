@@ -1,170 +1,138 @@
-import { permissionRpc } from "./helpers/permission-rpc";
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createKeyedLock, type StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
-import type { PiSessionLike } from "../src/backend-options.js";
-import { createBrainAccess } from "../src/brain-access.js";
-import { createSessionResources } from "../src/session-resources.js";
-import { createSessionPool } from "../src/session-pool.js";
-import { createPiTurnRunner } from "../src/turn-runner.js";
-import { toolLockFromKeyed } from "../src/tools.js";
+import {
+  createKeyedLock,
+  type ServerMessage,
+  type StartTurnRequest,
+} from "@schlessera/brain-ui-sdk/server";
+import { createPiBackend } from "../src/backend.js";
+import { scriptedWorkers, workerTools } from "./helpers/scripted-worker.js";
 
-test("Pi's real toolkit and runner checkpoint before abort, drain the actual writer, then admit interactive work", async () => {
-  const root = mkdtempSync(join(tmpdir(), "brain-pi-yield-"));
-  const callbacks = new Map<number, { at: number; fn: () => void }>();
-  let time = 0,
-    sequence = 0,
-    signals = 0,
-    writes = 0;
-  const lock = createKeyedLock({
-    now: () => time,
-    setTimeout: (fn, ms) => {
-      const id = ++sequence;
-      callbacks.set(id, { at: time + ms, fn });
-      return id as unknown as ReturnType<typeof setTimeout>;
-    },
-    clearTimeout: (id) => {
-      callbacks.delete(id as unknown as number);
-    },
-  });
-  let held!: () => void, releaseBody!: () => void;
-  const acquired = new Promise<void>((resolve) => {
-    held = resolve;
-  });
-  const body = new Promise<void>((resolve) => {
-    releaseBody = resolve;
-  });
-  const brain = createBrainAccess(root);
-  const resources = createSessionResources({
-    backend: { brainPath: root, loadExtensions: false },
-    brain,
-    directWrites: true,
-    lock: toolLockFromKeyed(lock),
-    nativeFileObservation: async (phase) => {
-      if (phase !== "write_check") return;
-      writes++;
-      if (writes === 1) {
-        held();
-        await body;
-      }
-    },
-    loadExtensions: false,
-  });
-  let sessions = 0,
-    interactive = "pending";
-  const pool = createSessionPool({
-    async newSession(_profile, env) {
-      const toolkit = resources.buildToolkit(env.caps);
-      let abort!: () => void;
-      const cancelled = new Promise<void>((resolve) => {
-        abort = resolve;
-      });
-      const session: PiSessionLike = {
-        sessionId: `session-${++sessions}`,
-        subscribe: () => () => {},
-        async prompt() {
-          const input = { path: "harbor.md", content: "Odysseus " + (env.autonomous ? 1 : 2) };
-          const admit = permissionRpc({
-            turn: toolkit.turnContext,
-            allowedTools: new Set(["write_file"]),
-            confirmPatterns: [],
+const worker = scriptedWorkers();
+
+for (const yieldAfterMs of [undefined, 7_000]) {
+  test(`Pi shared worker lock checkpoints at ${yieldAfterMs ?? 20_000} ms, drains the cancelled writer before admitting interactive work`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "brain-pi-yield-"));
+    const path = "harbor.md",
+      target = join(root, path);
+    const callbacks = new Map<number, { at: number; fn: () => void }>();
+    let time = 0,
+      sequence = 0;
+    const lock = createKeyedLock({
+      now: () => time,
+      setTimeout: (fn, ms) => {
+        const id = ++sequence;
+        callbacks.set(id, { at: time + ms, fn });
+        return id as unknown as ReturnType<typeof setTimeout>;
+      },
+      clearTimeout: (id) => {
+        callbacks.delete(id as unknown as number);
+      },
+    });
+    const held = Promise.withResolvers<void>(),
+      queued = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>(),
+      drain = Promise.withResolvers<void>();
+    const acquire = lock.acquire.bind(lock);
+    lock.acquire = (key, options) => {
+      const waiting = lock.locked;
+      const grant = acquire(key, options);
+      if (waiting) queued.resolve();
+      return grant;
+    };
+    const events: string[] = [],
+      results: ServerMessage[] = [];
+    let writer: Promise<void> | undefined, foregroundId: string | undefined;
+    const autonomousInput = { path, content: "Odysseus 1" };
+    const backend = createPiBackend(
+      worker(root, {
+        async prompt(turn) {
+          const autonomous = Boolean(turn.init.env.autonomous);
+          if (!autonomous) foregroundId = turn.init.sessionId;
+          const first = autonomous && !writer;
+          const aborted = Promise.withResolvers<void>(),
+            refused = Promise.withResolvers<void>();
+          if (first)
+            turn.signal.addEventListener(
+              "abort",
+              () => {
+                events.push("abort");
+                aborted.resolve();
+              },
+              { once: true },
+            );
+          const { tools, admit } = workerTools({
+            ...turn,
+            async request(method, name, id, input) {
+              if (method === "fileObservation") events.push(String(input.phase));
+              if (method === "lock")
+                events.push(autonomous ? "background lock" : "foreground lock");
+              if (method !== "unlock" || !first) return turn.request(method, name, id, input);
+              // The file has been written. Pause its final RPC while the interactive worker queues.
+              held.resolve();
+              await aborted.promise;
+              try {
+                return await turn.request(method, name, id, input);
+              } finally {
+                // The SDK may finish its prompt before the tool unwinds. Keep the
+                // worker alive until the cancelled call actually leaves withKey.
+                refused.resolve();
+                await drain.promise;
+              }
+            },
           });
+          const input = autonomous ? autonomousInput : { path, content: "Odysseus 2" };
           const decision = await admit({ toolName: "write_file", toolCallId: "call", input });
           if (decision?.block) {
-            if (!env.autonomous) interactive = "denied";
+            events.push(decision.reason!);
             return;
           }
-          const tool = toolkit.tools.find((candidate) => candidate.name === "write_file")!;
-          const work = tool.execute("call", input, undefined, undefined, {} as never).then(
-            () => {
-              if (!env.autonomous) interactive = "executed";
-            },
-            () => {
-              if (!env.autonomous) interactive = "denied";
-            },
-          );
-          // Mirror the SDK abort race: the prompt stops before its tool body.
-          await Promise.race([work, cancelled]);
+          const tool = tools.find((t) => t.name === "write_file")!;
+          const work = tool.execute("call", input, turn.signal, undefined, {} as never);
+          if (first) {
+            writer = work.then(
+              () => {
+                events.push("unexpected unlock");
+              },
+              (error) => {
+                events.push(error.message);
+              },
+            );
+            await Promise.race([writer, refused.promise]);
+          } else {
+            await work;
+            events.push(autonomous ? "recovered" : "interactive");
+          }
         },
-        abort: async () => {
-          abort();
+        stop() {
+          stopped.resolve();
+          return writer;
         },
-        getSessionStats: () => ({ cost: 0 }),
-        dispose() {},
-      };
-      return { session, turnContext: toolkit.turnContext };
-    },
-    openSession: async () => {
-      throw new Error("fixture does not resume");
-    },
-  });
-  const start = createPiTurnRunner(pool, { brainPath: root });
-  const hostAbort = new AbortController();
-  const request: StartTurnRequest = {
-    prompt: "Odysseus",
-    signal: hostAbort.signal,
-    bridge: {
-      emit: () => {},
-      checkpointPermission: () => {},
-      requestPermission: async () => ({ behavior: "deny", message: "No grant surface" }),
-    },
-  };
-  let autonomousFinished = false;
-  const autonomous = start({
-    ...request,
-    enforceAllowedTools: true,
-    noGrantSurface: true,
-    autonomous: {
-      origin: "autonomous",
-      persistence: "none",
-      allowedTools: ["write_file"],
-      systemPromptAppend: "",
-      onYield: () => {
-        signals++;
-        expect(lock.locked).toBe(true);
+      }),
+    );
+    const hostAbort = new AbortController();
+    const request: StartTurnRequest = {
+      prompt: "Odysseus",
+      signal: hostAbort.signal,
+      workerLock: lock,
+      workerSandbox: {
+        profile: "governed",
+        brain: root,
+        restricted: false,
+        areas: [],
+        scratchAliasesRemoved: [],
       },
-    },
-  }).then(() => {
-    autonomousFinished = true;
-  });
-  await acquired;
-  const foreground = start(request);
-  // The queued foreground registers its yield and wait timers on the fake clock.
-  for (let spins = 0; callbacks.size < 2; spins++) {
-    if (spins === 5_000)
-      throw new Error(`the queued foreground registered ${callbacks.size} of 2 timers`);
-    await Bun.sleep(1);
-  }
-  expect([...callbacks.values()].map((timer) => timer.at).sort()).toEqual([20_000, 30_000]);
-  try {
-    time = 20_000;
-    for (const [id, timer] of callbacks)
-      if (timer.at <= time) {
-        callbacks.delete(id);
-        timer.fn();
-      }
-    await Bun.sleep(0);
-    expect(lock.locked).toBe(true);
-    expect(interactive).toBe("pending");
-    expect(autonomousFinished).toBe(false);
-    releaseBody();
-    await Bun.sleep(0);
-    time = 30_000;
-    for (const [id, timer] of callbacks)
-      if (timer.at <= time) {
-        callbacks.delete(id);
-        timer.fn();
-      }
-    await foreground;
-    expect(interactive).toBe("executed");
-    expect(signals).toBe(1);
-    await autonomous;
-    expect(lock.locked).toBe(false);
-    expect(readFileSync(join(root, "harbor.md"), "utf8")).toBe("Odysseus 2");
-    expect(pool.sessions.size).toBe(0);
-    const recovery: StartTurnRequest = {
+      bridge: {
+        emit: (frame) => {
+          if (frame.type === "result") results.push(frame);
+        },
+        checkpointPermission() {},
+        requestPermission: async () => ({ behavior: "deny", message: "No grant surface" }),
+      },
+    };
+    const background: StartTurnRequest = {
       ...request,
       enforceAllowedTools: true,
       noGrantSurface: true,
@@ -173,19 +141,81 @@ test("Pi's real toolkit and runner checkpoint before abort, drain the actual wri
         persistence: "none",
         allowedTools: ["write_file"],
         systemPromptAppend: "",
-        completedToolCalls: [
-          { toolName: "write_file", input: { path: "harbor.md", content: "Odysseus 1" } },
-        ],
+        yieldAfterMs,
+        onYield: (key) => {
+          events.push("checkpoint " + key);
+        },
       },
     };
-    await start(recovery);
-    expect(writes).toBe(2);
-    await start({ ...recovery, autonomous: { ...recovery.autonomous!, completedToolCalls: [] } });
-    expect(writes).toBe(3);
-  } finally {
-    releaseBody();
-    hostAbort.abort();
-    await Promise.allSettled([autonomous, foreground]);
-    rmSync(root, { recursive: true, force: true });
-  }
-});
+    const autonomous = backend.startTurn(background);
+    let foreground: Promise<void> | undefined;
+    try {
+      await Promise.race([held.promise, autonomous]);
+      expect(events).toEqual(["background lock"]);
+      expect(readFileSync(target, "utf8")).toBe("Odysseus 1");
+      foreground = backend.startTurn(request);
+      await Promise.race([queued.promise, foreground]);
+      const threshold = yieldAfterMs ?? 20_000;
+      expect(
+        [...callbacks.values()].map((timer) => timer.at).sort((a, b) => a - b),
+        "HOST_SHARED_LOCK_YIELD_AND_TIMEOUT",
+      ).toEqual([threshold, 30_000]);
+      time = threshold;
+      for (const [id, timer] of callbacks)
+        if (timer.at <= time) {
+          callbacks.delete(id);
+          timer.fn();
+        }
+      await Promise.race([stopped.promise, autonomous, foreground]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(events).toEqual([
+        "background lock",
+        "foreground lock",
+        "checkpoint path:" + target,
+        "abort",
+      ]);
+      expect(results).toEqual([]);
+      expect(lock.heldKeys).toEqual(["path:" + target]);
+      expect(readFileSync(target, "utf8")).toBe("Odysseus 1");
+      drain.resolve();
+      await Promise.all([autonomous, foreground]);
+      expect(events.slice(4)).toEqual([
+        "Pi worker RPC refused: turn is inactive, cancelled or revoked.",
+        "write_check",
+        "write_end",
+        "interactive",
+      ]);
+      expect(results).toHaveLength(2);
+      expect(results).toContainEqual(expect.objectContaining({ outcome: "cancelled" }));
+      expect(results).toContainEqual(
+        expect.objectContaining({ sessionId: foregroundId, outcome: "success" }),
+      );
+      expect(lock.locked).toBe(false);
+      expect(callbacks.size).toBe(0);
+      expect(readFileSync(target, "utf8")).toBe("Odysseus 2");
+      await expect(
+        backend.followUp!({ sessionId: foregroundId!, prompt: "Ithaca" }),
+      ).rejects.toThrow("No running turn");
+      await backend.startTurn({
+        ...background,
+        autonomous: {
+          ...background.autonomous!,
+          completedToolCalls: [{ toolName: "write_file", input: autonomousInput }],
+        },
+      });
+      expect(events.at(-1)).toContain("already completed before yielding");
+      expect(readFileSync(target, "utf8")).toBe("Odysseus 2");
+      await backend.startTurn({
+        ...background,
+        autonomous: { ...background.autonomous!, completedToolCalls: [] },
+      });
+      expect(events.slice(-2)).toEqual(["background lock", "recovered"]);
+      expect(readFileSync(target, "utf8")).toBe("Odysseus 1");
+    } finally {
+      drain.resolve();
+      hostAbort.abort();
+      await Promise.allSettled([autonomous, foreground]);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+}

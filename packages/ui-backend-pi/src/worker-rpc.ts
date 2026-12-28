@@ -41,7 +41,7 @@ import {
 } from "@schlessera/brain-ui-sdk/server";
 
 import { syncPiAuth } from "./session-storage.js";
-import type { TurnContext } from "./turn-context.js";
+import { toolLockAdmission, type TurnContext } from "./turn-context.js";
 import { piOutputStatus, type PiWorkerMessage } from "./worker-protocol.js";
 import type { PiWorkerReceipts } from "./worker-receipts.js";
 import type { CallExecution } from "./worker-session.js";
@@ -158,7 +158,7 @@ async function lock(
   let release: (() => void) | undefined,
     transferred = false;
   try {
-    release = await workerLock.acquire(key, { signal: turnContext.signal ?? undefined });
+    release = await workerLock.acquire(key, toolLockAdmission(turnContext));
     for (const pending of pendingPiAdmission(turnContext, msg.toolName, msg.toolCallId))
       await pending;
 

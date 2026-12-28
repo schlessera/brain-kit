@@ -12,7 +12,7 @@ import {
 
 import type { BrainAccess } from "./brain-access.js";
 import type { BrainToolDeps, ToolLock } from "./tools.js";
-import type { TurnContext } from "./turn-context.js";
+import { toolLockAdmission, type TurnContext } from "./turn-context.js";
 
 export const MAX_READ_BYTES = 100_000;
 export const MAX_OUTPUT_BYTES = 30_000;
@@ -57,13 +57,7 @@ export function createBrainToolKit(deps: BrainToolDeps): BrainToolKit {
   const lock: ToolLock = {
     withKey: (key, body) => {
       const pending = turn.pendingMutations;
-      const work = deps.lock.withKey(key, body, {
-        signal: turn.signal ?? undefined,
-        priority: turn.autonomous ? "autonomous" : "interactive",
-        onYield: turn.autonomous?.onYield,
-        yieldAfterMs: turn.autonomous?.yieldAfterMs,
-        timeoutMs: 30_000,
-      });
+      const work = deps.lock.withKey(key, body, toolLockAdmission(turn));
       pending?.add(work);
       void work.then(
         () => pending?.delete(work),

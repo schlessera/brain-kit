@@ -15,6 +15,7 @@ import type {
   AutonomousTurnOptions,
   BackendBridge,
   DeploymentCapability,
+  KeyedLockAcquireOptions,
 } from "@schlessera/brain-ui-sdk/server";
 
 import type { TurnTempAccess } from "@schlessera/brain-ui-sdk/server";
@@ -79,5 +80,16 @@ export function createTurnContext(): TurnContext {
     signal: null,
     enforceAllowedTools: false,
     noGrantSurface: false,
+  };
+}
+
+/** The host derives shared-lock admission from its turn, never from worker-supplied options. */
+export function toolLockAdmission(turn: TurnContext): KeyedLockAcquireOptions {
+  return {
+    signal: turn.signal ?? undefined,
+    priority: turn.autonomous ? "autonomous" : "interactive",
+    onYield: turn.autonomous?.onYield,
+    yieldAfterMs: turn.autonomous?.yieldAfterMs,
+    timeoutMs: 30_000,
   };
 }

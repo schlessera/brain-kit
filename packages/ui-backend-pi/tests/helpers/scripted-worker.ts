@@ -44,7 +44,7 @@ export interface WorkerScript {
   >;
   prompt?(turn: Prompt): Promise<number | void> | void;
   followUp?(text: string, options: Prompt["options"]): void;
-  stop?(): void;
+  stop?(): void | Promise<void>;
 }
 
 export function scriptedWorkerPeer(script: WorkerScript) {
@@ -150,11 +150,12 @@ export function scriptedWorkerPeer(script: WorkerScript) {
   });
   const kill = () => {
     if (stdout.writableEnded) return;
-    script.stop?.();
+    const stopped = script.stop?.();
     controller.abort();
     stdout.end();
     stderr.end();
-    exited.resolve(0);
+    if (stopped) void stopped.then(() => exited.resolve(0), exited.reject);
+    else exited.resolve(0);
   };
   return {
     stdin,
@@ -189,7 +190,14 @@ export function scriptedWorkers() {
         const current = scripts.get(options.brainPath);
         if (!current) throw new Error("Unexpected worker launch");
         await current.launch?.();
-        return scriptedWorkerPeer(current);
+        const brain = options.brainPath;
+        return Object.assign(scriptedWorkerPeer(current), {
+          observeFile: host.createWorkerFileObserver({
+            brain,
+            configurationRoot: brain,
+            areas: [],
+          }),
+        });
       });
       restore = () => {
         launch.mockRestore();
