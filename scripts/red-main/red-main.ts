@@ -24,9 +24,10 @@ const MAX_SUSPECTS = 200,
 // failures stay conservatively real until the lost history's window expires.
 const MAX_RECORD_CHARS = 64_000;
 const SHA = /^[a-f0-9]{40}$/;
-/** `changeset` is the metadata/lint gate; it always runs and widens no selection. */
+/** The metadata and aggregate gates run on every main push and widen no selection. */
 export const CATEGORIES = [
   "changeset",
+  "aggregate",
   "verify",
   "pack",
   "unit",

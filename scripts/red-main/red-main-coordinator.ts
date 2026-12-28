@@ -116,6 +116,7 @@ export async function updateRecord(
 }
 
 function jobCategory(name: string): Category | null {
+  if (name === "integrated or exhaustive proof") return "aggregate";
   const base = name.split(" ")[0]!;
   // The run's one workspace build (#5257), `build (early)` on a main push (#5808), is the compile
   // the pack job used to start with; a broken build skips every consumer, so it counts as pack's
@@ -131,11 +132,16 @@ async function runFailures(
   jobs: Job[],
 ): Promise<FailureEvidence[]> {
   const out: FailureEvidence[] = [];
+  let aggregateFailed = false;
   for (const job of jobs.filter(
     (job) => job.conclusion === "failure" || job.conclusion === "timed_out",
   )) {
     const category = jobCategory(job.name);
     if (!category) continue;
+    if (category === "aggregate") {
+      aggregateFailed = true;
+      continue;
+    }
     const setup = job.steps?.some(
       (step) => SETUP_STEP.test(step.name) && step.conclusion === "failure",
     );
@@ -170,6 +176,10 @@ async function runFailures(
         inClosure: io.inClosure(run.head_sha, { test: null, category }),
       });
   }
+  // The aggregate repeats failures of selected jobs. Only an unexplained
+  // failure of the gate itself is global, regardless of inventory order.
+  if (aggregateFailed && !out.length)
+    out.push({ test: null, category: "aggregate", signature: "unknown", inClosure: true });
   return out;
 }
 
@@ -414,7 +424,10 @@ async function handleMainRun(io: CoordinatorIO, run: WorkflowRun) {
   const start = io.read().redMain;
   // Detection uses the record as it stood before this run's own result.
   if (start.open) await detectLanded(io, start, run);
-  if (run.conclusion === "success") {
+  // A cancelled workflow can still contain completed, failed proof (#4439).
+  const evidence = await runFailures(io, run, jobs);
+  if (!evidence.length) {
+    if (run.conclusion !== "success") return;
     const metadata = jobs.find((job) => job.name === "changeset");
     const included = metadata ? includedRedSet(await io.log(metadata.id)) : null;
     if (start.open && coversRedSet(start, included)) {
@@ -431,9 +444,7 @@ async function handleMainRun(io: CoordinatorIO, run: WorkflowRun) {
     }
     return;
   }
-  if (run.conclusion !== "failure") return;
-  const evidence = await runFailures(io, run, jobs),
-    now = await io.now();
+  const now = await io.now();
   const real: RedFailure[] = [],
     suspects: FailureEvidence[] = [];
   for (const failure of evidence) {
