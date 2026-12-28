@@ -1,4 +1,4 @@
-import { applications } from "./helpers/applications.js";
+import { applications } from "./helpers/pi-application-fixture.js";
 /**
  * Keyless behavioral & guard proofs for Wave 5 Pi backend turn-latency optimizations (#6300, #6301).
  */

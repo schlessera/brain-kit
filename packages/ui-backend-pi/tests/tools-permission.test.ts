@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { applications } from "./helpers/applications.js";
+import { applications } from "./helpers/pi-application-fixture.js";
 import { scriptedWorkers, type WorkerScript } from "./helpers/scripted-worker.js";
 import { openPiWorkerSession } from "../src/worker-session.js";
 import { INTERACTIVE_SESSION_CAPS } from "../src/backend-options.js";

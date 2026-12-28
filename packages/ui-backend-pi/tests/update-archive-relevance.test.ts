@@ -1,4 +1,4 @@
-import { applications } from "./helpers/applications.js";
+import { applications } from "./helpers/pi-application-fixture.js";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "fs";
 import { join } from "path";
