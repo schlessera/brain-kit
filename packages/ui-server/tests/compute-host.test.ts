@@ -18,7 +18,7 @@ import {
 } from "@schlessera/brain-host-runtime/internal";
 
 import type { ComputeHostOptions } from "../src/brain/compute-host.js";
-import { createActivityStore } from "../src/activity/store.js";
+import { createActivityStore, summarizeRollups } from "../src/activity/store.js";
 import { resolveComputeConfig } from "../src/config/env.js";
 import { computeFixture, SENTINEL, summary } from "./helpers/compute-host-fixture.js";
 
@@ -2671,6 +2671,25 @@ describe("ledger settlement", () => {
       "UPDATE activity_run_rollups SET failure_reason = 'release_failed' WHERE run_id = NEW.run_id",
     ],
     ["rollup price", "UPDATE activity_run_rollups SET cost_usd = 0 WHERE run_id = NEW.run_id"],
+    ...[0, 0.3].map(
+      (price) =>
+        [
+          `effective price ${price}`,
+          `UPDATE activity_run_rollups SET effective_cost_usd = ${price} WHERE run_id = NEW.run_id`,
+        ] as const,
+    ),
+    [
+      "billing mode",
+      "UPDATE activity_run_rollups SET billing_mode = 'subscription' WHERE run_id = NEW.run_id",
+    ],
+    [
+      "pricing estimate",
+      "UPDATE activity_run_rollups SET pricing_estimate = 0 WHERE run_id = NEW.run_id",
+    ],
+    [
+      "span billing",
+      `UPDATE activity_spans SET attrs = json_set(attrs, '$."brain.billing_mode"', 'subscription') WHERE span_id = NEW.run_id`,
+    ],
     ...[
       ["cleanup", "'release_failed'"],
       ["stuck", "json('true')"],
@@ -3412,13 +3431,19 @@ describe("compute recovery after an Activity sweep", () => {
       expect(second.host.status().openJobs).toBe(valid ? 0 : 1);
     });
 
-  for (const price of [0, 0.1])
-    test(`an interrupted span cannot gain a price during recovery (${price})`, async () => {
+  for (const [table, column, price] of [
+    ["activity_spans", "cost_usd", 0],
+    ["activity_spans", "cost_usd", 0.1],
+    ["activity_run_rollups", "cost_usd", 0.3],
+    ["activity_run_rollups", "effective_cost_usd", 0],
+    ["activity_run_rollups", "effective_cost_usd", 0.3],
+  ] as const)
+    test(`an interrupted run cannot gain a price during recovery (${table} ${column} ${price})`, async () => {
       const { f, id, runId, span, rollup, settlements } = await sweptJob();
       const second = restart(f);
       f.db.exec(`CREATE TRIGGER damage_swept_cost AFTER INSERT ON activity_events
         WHEN NEW.event_type = 'compute_settlement' BEGIN
-          UPDATE activity_spans SET cost_usd = ${price} WHERE span_id = NEW.span_id;
+          UPDATE ${table} SET ${column} = ${price} WHERE run_id = NEW.span_id;
         END`);
       expect(
         await second.host.abandon(id, async () => true),
@@ -3556,6 +3581,72 @@ describe("compute recovery after an Activity sweep", () => {
     expect(await second.budgets.compute.settle(id, null)).toBe(false);
     expect(record()).toEqual(price);
   });
+
+  for (const phase of ["incomplete", "abandoned", "priced", "interrupted", "pruned"] as const)
+    test(`replay preserves conflicting effective cost until repair (${phase})`, async () => {
+      const priced = phase === "priced";
+      const swept = phase === "interrupted" || phase === "pruned";
+      const f = fixture({
+        host: { driver: { initialDelayMs: 60_000 } },
+        config: summary({ "boat-small": { retainOnRelease: priced, hourlyCeilingUsd: 0.6 } }),
+      });
+      await f.begin("t-1");
+      if (!priced) f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+      const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run({ argv: ["sleep", "30"] }))).job;
+      const runId = `compute:${id}`;
+      const store = createActivityStore(f.db, { writer: "after-restart" });
+      if (swept) expect(store.sweepStale(60_000, Date.now() + 120_000)).toBe(1);
+      const block =
+        phase === "incomplete" ? "outcome ON activity_spans" : "settled_at ON compute_hosted_jobs";
+      f.db.exec(`CREATE TRIGGER blocked BEFORE UPDATE OF ${block} BEGIN SELECT RAISE(IGNORE); END`);
+      if (priced) {
+        f.tick(60_000);
+        await f.host.drive();
+      } else expect(await f.host.abandon(id, async () => true)).toMatchObject({ settled: false });
+      await f.host.close();
+      f.db.exec("DROP TRIGGER blocked");
+      if (phase === "pruned") {
+        const now = Date.now() + 120_000;
+        expect(
+          store.prune({ digestFloorAt: now, detailRetentionMs: 0, hardCeilingMs: 0, now })
+            .runsPruned,
+        ).toBe(1);
+      }
+      const requests = f.fake.requests.length;
+      const clean = store.runRollup!(runId)!;
+      expect(clean.effectiveCostUsd).toBeNull();
+      if (priced) expect(clean.costUsd).toBeGreaterThan(0);
+      else expect(clean.costUsd).toBeNull();
+      const setPrice = (price: number | null) =>
+        f.db
+          .query("UPDATE activity_run_rollups SET effective_cost_usd=? WHERE run_id=?")
+          .run(price, runId);
+      setPrice(swept ? 0.3 : 0);
+      const damaged = store.runRollup!(runId)!;
+      const before = store.getSpan(runId);
+      const second = restart(f);
+      await second.host.recover();
+      expect(second.host.status().openJobs, "REJECT_EFFECTIVE_COST_REPLAY").toBe(1);
+      expect(store.runRollup!(runId)).toEqual(damaged);
+      expect(store.getSpan(runId)?.outcome).toBe(before?.outcome);
+      expect(
+        store.snapshotRun(runId)?.events.some((e) => e.eventType === "compute_settlement"),
+      ).toBeFalsy();
+      setPrice(null);
+      await second.host.drive();
+      expect(second.host.status().openJobs).toBe(0);
+      const final = store.runRollup!(runId)!;
+      expect(final).toMatchObject({
+        costUsd: clean.costUsd,
+        effectiveCostUsd: null,
+        outcome: swept ? "interrupted" : priced ? "success" : "error",
+      });
+      expect(summarizeRollups([final])).toMatchObject({
+        unpricedRuns: 1,
+        unpricedListCostRuns: priced ? 0 : 1,
+      });
+      expect(f.fake.requests).toHaveLength(requests);
+    });
 
   test("a suppressed Activity end can finish the incomplete rollup on retry", async () => {
     const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });

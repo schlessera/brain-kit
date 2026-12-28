@@ -94,10 +94,25 @@ export function readComputeActivity(
   )
     throw new Error("Inconsistent compute span identity");
 
-  // A sweep closes the writer without pricing the job. A later known
-  // amount belongs only to the recovery event, never to the interruption.
-  if (span?.outcome === "interrupted" && span.usage.costUsd != null)
-    throw new Error("Unexpected price on interrupted compute span");
+  // A provider charge is a direct cost. Compute has no inference billing
+  // mode, so even a known charge cannot establish an effective token price.
+  // Check this before allowing an unfinished rollup to be filled on retry.
+  if (
+    span?.attrs["brain.billing_mode"] != null ||
+    (rollup &&
+      (rollup.effectiveCostUsd !== null ||
+        rollup.billingMode !== null ||
+        rollup.pricingEstimate !== null))
+  )
+    throw new Error("Unexpected inference pricing on compute run");
+  // Only a completed job can price its span. After a sweep, a later
+  // known amount belongs to the recovery event, never the interruption.
+  if (
+    span &&
+    (span.outcome === null || span.outcome === "interrupted") &&
+    span.usage.costUsd != null
+  )
+    throw new Error("Unexpected price on unfinished or interrupted compute span");
   const price = end.usage?.costUsd ?? null;
   if (span && span.outcome !== null && span.outcome !== "interrupted") {
     const matches = ["cleanup", "stuck", "cost_coverage", "retained_until"].every((key) => {

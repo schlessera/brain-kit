@@ -1489,7 +1489,11 @@ from an earlier snapshot.
 
 Abandonment ends the Activity run and its rollup with `error`. A retry
 checks the retained reason, cleanup, stuck flag, cost coverage and price
-against the terminal job. Conflicting history stays intact and keeps the
+against the terminal job. A verified provider charge appears only as a direct
+cost. Compute has no inference billing mode or pricing estimate. Its rollup
+keeps `effectiveCostUsd` null, including after a sweep or pruning. Both
+costs remain null for abandonment. The host checks these facts on replay
+and when committing settlement. Conflicting history stays intact and keeps the
 job open. If a stale writer sweep already closed the run as `interrupted`,
 that historical outcome stands. While detail is retained, Activity appends
 a `compute_settlement` event with
