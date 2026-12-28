@@ -39,7 +39,8 @@
  */
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import type { Database } from "bun:sqlite";
-import { posix } from "node:path";
+import { readFileSync } from "node:fs";
+import { join, posix } from "node:path";
 import { z } from "zod";
 
 import { isEnvName, PROTECTED_TIER_A } from "@schlessera/brain-common/internal/protected-paths";
@@ -596,6 +597,14 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     });
   }
 
+  // The host state root is trusted. Job IDs can also come from damaged
+  // ledger rows, so never interpret one as a path.
+  function jobFile(jobId: string): string {
+    if (!options.stateDir || !/^[a-zA-Z0-9_-]+$/.test(jobId))
+      throw new ComputeSettlementError("visit");
+    return join(options.stateDir, "jobs", jobId, "job.json");
+  }
+
   /**
    * The host ledger behind core's `ComputeBudget`. Without one, or without
    * the turn's frozen admission, accounting is unavailable and nothing
@@ -633,6 +642,27 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     },
     async settle(jobId, actualUsd, reservedUsd) {
       if (!options.budgets) throw new Error("this host has no budget ledger");
+      // Older peers pass only two arguments and can price abandonment
+      // before returning the view to observe(). Under their owner lock,
+      // verify the terminal record before accepting any provider reading.
+      if (reservedUsd === undefined && actualUsd !== null) {
+        try {
+          const record = JSON.parse(readFileSync(jobFile(jobId), "utf8"));
+          if (
+            record?.schema !== 1 ||
+            record.id !== jobId ||
+            record.caller?.kind !== "hosted" ||
+            !record.terminal ||
+            record.state !== record.terminal.state ||
+            !(record.reservation?.usd === null || Number.isFinite(record.reservation?.usd))
+          )
+            throw new ComputeSettlementError("budget");
+          reservedUsd = record.reservation.usd;
+          if (record.terminal.state === "abandoned") actualUsd = null;
+        } catch {
+          throw new ComputeSettlementError("budget");
+        }
+      }
       // Zero changes can mean a replay, a missing reservation or a suppressed write.
       if (!(await options.budgets.compute.settle(jobId, actualUsd, reservedUsd, orphan))) {
         computeHostWrites.requireSettledReservation(db, jobId, actualUsd, reservedUsd);
@@ -818,6 +848,11 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         actual: { usd: null, coverage: "unknown", source: "none" },
       };
     if (row.settled_at !== null) return;
+    // A shell may have settled the core record without a host ledger.
+    // Every early return, including a failed observation, is still pending
+    // for the turn until the host stamp commits.
+    const coreSettled = job.settled;
+    job.settled = false;
     const store = options.activity?.store;
     const key = `${job.state}/${job.cleanup.state}`;
     const changed = row.observed !== key;
@@ -859,7 +894,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         }
       }
     }
-    if (!job.settled || !job.terminal) return;
+    if (!coreSettled || !job.terminal) return;
     // Core settled the reservation through the ledger it was given. A process
     // without this host's ledger (a shell reconcile over a shared pool) settles
     // the job without it, so the host settles here too; the ledger keeps the
@@ -874,7 +909,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       return "budget";
     }
     const complete = job.cost.actual.coverage === "complete" && job.cost.actual.usd !== null;
-    return finishRun(
+    const failure = await finishRun(
       row,
       {
         outcome: spanOutcome(job),
@@ -893,6 +928,8 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       job.cost.estimate.usd,
       job,
     );
+    job.settled = row.settled_at !== null;
+    return failure;
   }
 
   /**
@@ -1528,7 +1565,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
                 }),
               );
             await observe(row, result.job);
-          }
+          } else result.job.settled = false;
         }
         return redact(result);
       } catch (error) {

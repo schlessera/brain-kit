@@ -1011,6 +1011,149 @@ describe("ledger settlement", () => {
       expect(f.fake.requests.length).toBe(requests);
     });
 
+  for (const price of [0, 0.1])
+    test(`an older core cannot charge ${price} before the host observes abandonment`, async () => {
+      const f = fixture({
+        config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
+        host: { driver: { initialDelayMs: 60_000 } },
+      });
+      await f.begin("t-1");
+      f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+      const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+      f.fake.failNext("delete", { status: 403, code: "forbidden" });
+      expect(await f.host.abandon(id, async () => true)).toMatchObject({
+        cleanup: "release_failed",
+        settled: false,
+      });
+      await f.host.close();
+      const core = await import("@schlessera/brain/internal");
+      const calls: string[] = [];
+      const second = restart(f, {
+        core: async () => ({
+          ...core,
+          createComputeOps(options: Parameters<typeof core.createComputeOps>[0]) {
+            // The previous peer called the budget with two arguments under
+            // the job lock, before returning its provider-priced view.
+            const budget = options.hosted!.budget;
+            return core.createComputeOps({
+              ...options,
+              hosted: {
+                ...options.hosted!,
+                budget: {
+                  ...budget,
+                  settle(jobId) {
+                    calls.push(jobId);
+                    return (budget.settle as (id: string, usd: number) => void | Promise<void>)(
+                      jobId,
+                      price,
+                    );
+                  },
+                },
+              },
+            });
+          },
+        }),
+      });
+      second.tick(60_000);
+      await second.host.recover();
+      expect(calls).toEqual([id]);
+      expect(reservation(f, id), "LEGACY_CALLBACK_UNKNOWN_PRICE").toEqual({
+        status: "settled",
+        actual_usd: null,
+      });
+      expect(f.budgets.receipt("t-1").scopes.map((o) => o.costUsd)).toEqual([0.6, 0.6, 0.6]);
+      expect(hostRow(f, id)).toEqual(expect.any(Number));
+      expect(f.store.runRollup!(`compute:${id}`)?.costUsd).toBeNull();
+      expect(f.fake.liveSandboxes()).toBe(0);
+    });
+
+  for (const tool of [
+    "brain_compute_status",
+    "brain_compute_cancel",
+    "brain_compute_collect",
+  ] as const)
+    test(`${tool} reports pending until CLI-reconciled abandonment commits on the host`, async () => {
+      const f = fixture({
+        config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
+        host: { driver: { initialDelayMs: 60_000 } },
+      });
+      await f.begin("t-1");
+      f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+      const call = f.host.forTurn(f.turn("t-1"));
+      const { id } = ok(await call(run())).job;
+      f.db.exec(`CREATE TRIGGER blocked BEFORE UPDATE OF status ON compute_budget_reservations
+        BEGIN SELECT RAISE(IGNORE); END`);
+      expect(await f.host.abandon(id, async () => true)).toMatchObject({ settled: false });
+      // Reconcile through the real service without a hosted ledger.
+      const { createComputeService } = await import("@schlessera/brain/internal");
+      const cli = createComputeService({
+        root: f.brain,
+        stateDir: f.state,
+        config: {
+          compute: {
+            providers: {
+              "boat-small": {
+                provider: "boat",
+                apiKeyEnv: "BOAT_CI_KEY",
+                lease: { maxSeconds: 3600 },
+                maxConcurrent: 2,
+                hourlyCeilingUsd: 0.6,
+              },
+            },
+          },
+        } as never,
+        env: { BOAT_CI_KEY: SENTINEL },
+        clock: { now: () => f.vendorClock.now },
+        fetch: f.fake.fetch,
+      });
+      await cli.reconcile();
+      expect((await Bun.file(`${f.state}/jobs/${id}/job.json`).json()).reservation.settled).toBe(
+        true,
+      );
+      const requests = f.fake.requests.length;
+      const read = async () => ok(await call(job(tool, id))).job;
+      expect(await read(), "CLI_HOST_SETTLEMENT_REQUIRED").toMatchObject({ settled: false });
+      expect(reservation(f, id)).toEqual({ status: "active", actual_usd: null });
+      expect(hostRow(f, id)).toBeNull();
+      f.db.exec(`DROP TRIGGER blocked;
+        CREATE TRIGGER blocked BEFORE UPDATE OF settled_at ON compute_hosted_jobs
+        BEGIN SELECT RAISE(IGNORE); END`);
+      expect(await read(), "HOST_STAMP_REQUIRED").toMatchObject({ settled: false });
+      expect(reservation(f, id)).toEqual({ status: "settled", actual_usd: null });
+      expect(hostRow(f, id)).toBeNull();
+      f.db.exec("DROP TRIGGER blocked");
+      await f.host.drive();
+      expect(await read()).toMatchObject({ settled: true, cost: { actual: { usd: null } } });
+      expect(hostRow(f, id)).toEqual(expect.any(Number));
+      expect(f.store.runRollup!(`compute:${id}`)?.outcome).toBe("error");
+      expect(f.fake.requests).toHaveLength(requests);
+    });
+
+  test("a run returning a terminal job still needs the host stamp", async () => {
+    let current = true;
+    const f = fixture({
+      host: { driver: { initialDelayMs: 60_000 } },
+      beforePublish() {
+        current = false;
+      },
+    });
+    await f.begin("t-1");
+    f.db.exec(`CREATE TRIGGER blocked BEFORE UPDATE OF settled_at ON compute_hosted_jobs
+      BEGIN SELECT RAISE(IGNORE); END`);
+    const call = f.host.forTurn(f.turn("t-1", { isCurrent: () => current }));
+    const result = ok(await call(run()));
+    expect(result.job.state).toBe("cancelled");
+    expect(result.job, "RUN_HOST_STAMP_REQUIRED").toMatchObject({ settled: false });
+    expect(reservation(f, result.job.id)).toMatchObject({ status: "settled" });
+    f.db.exec("DROP TRIGGER blocked");
+    await f.host.drive();
+    expect(
+      ok(await f.host.forTurn(f.turn("t-2"))(job("brain_compute_status", result.job.id))).job,
+    ).toMatchObject({
+      settled: true,
+    });
+  });
+
   for (const [coverage, usd, swept] of [
     ["complete", 0, false],
     ["complete", 0.1, true],
