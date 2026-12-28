@@ -3,6 +3,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { initContext } from "../src/lib/context";
+import { repairDetection } from "../src/lib/hygiene-repair";
 import { parseCheckpoint } from "../src/lib/mtime-checkpoint";
 import type { MtimeOperation } from "../src/lib/mtime-operations";
 import { runCliInProcess } from "./cli-in-process-runner";
@@ -269,6 +271,41 @@ for (const verb of ["run", "push"]) {
     }
   });
 }
+
+// ---- F20: restoring against the local operations --------------------------
+
+test("restore refuses an observation that names a different local operation", async () => {
+  const { root } = brainWithRemote();
+  await index(root);
+  await cli(root, "accept-mtime", other);
+  const local = state(root).operations;
+  await cli(root, "accept-mtime", "--revoke", FIELD_NOTE);
+  const hash = state(root).operations.find((op) => op.path === FIELD_NOTE)!.hash;
+  await sync(root);
+  const known = state(root).operations;
+  const sparse: MtimeOperation = {
+    id: "00000000-0000-4000-8000-000000000002",
+    path: "me/identity.md",
+    hash,
+    kind: "accept",
+    observed: [local[0]!.id],
+  };
+  const good = git(root, "rev-parse", "HEAD");
+  write(root, file, encode([sparse]));
+  git(root, "commit", "-qam", "Sparse voyage record");
+  const result = await runCliInProcess(root, ["index", "--force", "--json"]);
+  expect(result.code).toBe(0);
+  expect(result.stderr).toContain("Could not restore mechanical-edit acknowledgements");
+  expect(state(root).operations).toEqual(known);
+  const detection = await repairDetection(await initContext({ root }), new Date("2026-07-12"));
+  const flagged = detection.candidates
+    .filter((c) => c.category === "silent-edit")
+    .map((c) => c.path);
+  expect(flagged).toContain(FIELD_NOTE);
+  expect(flagged).toContain("me/identity.md");
+  git(root, "reset", "-q", "--hard", good);
+  await sync(root);
+});
 
 // ---- F22 to F24: concluding and reporting ---------------------------------
 

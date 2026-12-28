@@ -1633,7 +1633,9 @@ operations. Suppression uses only the exact path and indexed hash, regardless
 of checkout mtime. Deleting the database loses a later acceptance (the edit
 can be flagged again) or a later revocation (a committed acceptance can
 apply again). An unreadable or invalid checkpoint produces a warning on
-stderr. Document indexing continues with the existing local operations and
+stderr. So does one whose observed ID names anything but a revocation of the
+same path and hash in the database: no operation of it is kept.
+Document indexing continues with the existing local operations and
 the usual JSON counters. The private hygiene repair index also preserves
 local operations when a checkpoint conflicts with them.
 

@@ -25,21 +25,38 @@ export function readOperations(db: Database): MtimeOperation[] {
   return rows.map((row) => ({ ...row, observed: JSON.parse(row.observed) }));
 }
 
+/** Add operations from outside this database. All or none: a reused ID, or an
+ * observation that names anything but a revoke of the same path and hash once
+ * the two sets are combined, leaves the database as it was. */
 export function mergeOperations(db: Database, operations: MtimeOperation[]): void {
   if (!operations.length) return;
   db.transaction(() => {
-    const insert = db.query(
-      "INSERT INTO mtime_operations (id,path,hash,kind,observed) VALUES (?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
-    );
-    const same = db.query(
-      "SELECT 1 FROM mtime_operations WHERE id=? AND path=? AND hash=? AND kind=? AND observed=?",
-    );
-    for (const op of operations) {
-      const row = [op.id, op.path, op.hash, op.kind, JSON.stringify(op.observed)];
-      if (!insert.run(...row).changes && !same.get(...row))
-        throw new Error("Conflicting mechanical-edit operation ID");
-    }
+    insertOperations(db, operations);
+    // Either side of a bad pair can be the one just added.
+    const invalid = db
+      .query(
+        `SELECT 1 FROM mtime_operations a, json_each(a.observed) seen
+         JOIN mtime_operations r ON r.id = seen.value
+         WHERE r.kind <> 'revoke' OR r.path <> a.path OR r.hash <> a.hash LIMIT 1`,
+      )
+      .get();
+    if (invalid) throw new Error("Invalid observation in mechanical-edit operations");
   }).immediate();
+}
+
+function insertOperations(db: Database, operations: MtimeOperation[]): void {
+  if (!operations.length) return;
+  const insert = db.query(
+    "INSERT INTO mtime_operations (id,path,hash,kind,observed) VALUES (?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+  );
+  const same = db.query(
+    "SELECT 1 FROM mtime_operations WHERE id=? AND path=? AND hash=? AND kind=? AND observed=?",
+  );
+  for (const op of operations) {
+    const row = [op.id, op.path, op.hash, op.kind, JSON.stringify(op.observed)];
+    if (!insert.run(...row).changes && !same.get(...row))
+      throw new Error("Conflicting mechanical-edit operation ID");
+  }
 }
 
 /** One write transaction binds the indexed hash, observed tombstones and
@@ -78,7 +95,7 @@ export function recordMtimes(
             : [];
         operations.push({ id: randomUUID(), path: row.path, hash: row.hash, kind, observed });
       }
-      mergeOperations(db, operations);
+      insertOperations(db, operations);
       return operations.length;
     })
     .immediate();
