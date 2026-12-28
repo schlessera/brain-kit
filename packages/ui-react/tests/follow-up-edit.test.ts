@@ -7,6 +7,7 @@ import { FOLLOW_UP_EDIT_HOLD_MS } from "@schlessera/brain-ui-sdk/protocol";
 import { MAX_PROMPT_CHARS } from "@schlessera/brain-ui-sdk/schemas";
 import type { BrainUiRoot } from "../src/root.js";
 import { pendingView } from "../src/components/chat/composer-row.js";
+import { noticeText } from "../src/stores/follow-up-notice.js";
 import { S, Socket, bag, busy, closeRoots, pending, users, winds } from "./follow-up-root.js";
 
 afterEach(() => {
@@ -23,6 +24,7 @@ const hello = (socket: Socket, extra: Record<string, unknown> = {}) =>
 const queue = (socket: Socket, followUps: object[], change: object = {}) =>
   socket.deliver({ type: "session_queue", sessionId: S, followUps, ...change });
 const store = (root: BrainUiRoot) => root.stores.followUp.getState();
+const notice = (root: BrainUiRoot, session = S) => noticeText(store(root).notices[session]);
 const edit = (root: BrainUiRoot) => store(root).edits[S];
 const edits = (root: BrainUiRoot) => root.connection.followUpEdits;
 /** What was asked about an edit, without the ids every frame repeats. */
@@ -542,9 +544,7 @@ describe("a connection that closes or refuses", () => {
     edits(root).cancel(S);
     edits(root).begin(S, bag.id, bag.text);
     expect(edit(root)).toBeUndefined();
-    expect(store(root).notice?.text).toBe(
-      `“${bag.text}” was not changed. The app is not connected.`,
-    );
+    expect(notice(root)).toBe(`“${bag.text}” was not changed. The app is not connected.`);
   });
 
   test("a save whose frame may have been refused is asked about, and not offered again before", () => {

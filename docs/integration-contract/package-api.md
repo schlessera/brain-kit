@@ -77,7 +77,7 @@ Its [shared scope and versioning policy](../integration-contract.md) apply to ev
   and its focus, reads as `aria-disabled`, and ignores presses.
 - `@schlessera/brain-ui-react`: the connection adds
   `withdrawFollowUp(sessionId, followUpId, label)`. The follow-up store adds
-  `deletable`, `removing`, `notice` and the actions that change them, and its
+  `deletable`, `removing`, `notices` and the actions that change them, and its
   `reconnect` takes an optional third argument.
 
 Wire shape: [wire.md](wire.md#changing-a-pending-follow-up-additive-0470-6568).
