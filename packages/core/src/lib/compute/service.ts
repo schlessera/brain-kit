@@ -634,7 +634,9 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
         } catch (error) {
           owner?.release();
           if (options.budget)
-            await Promise.resolve(options.budget.settle(id, null)).catch(() => {});
+            await Promise.resolve(options.budget.settle(id, null, job.reservation.usd)).catch(
+              () => {},
+            );
           throw error;
         }
       } finally {

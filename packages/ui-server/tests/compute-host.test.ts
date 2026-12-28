@@ -957,6 +957,11 @@ describe("ledger settlement", () => {
       "priced",
       "UPDATE compute_budget_reservations SET status = 'settled', settled_at = reserved_at, actual_usd = 0",
     ],
+    ["reduced before settlement", "UPDATE compute_budget_reservations SET reserved_usd = 0"],
+    [
+      "reduced on replay",
+      "UPDATE compute_budget_reservations SET reserved_usd = 0, status = 'settled', settled_at = reserved_at",
+    ],
     ["incomplete", "UPDATE compute_budget_reservations SET status = 'settled'"],
     ["wrong session", "UPDATE compute_budget_reservations SET session_id = 'sess-aeaea'"],
     ["wrong turn", "UPDATE compute_budget_reservations SET turn_id = 't-2'"],
@@ -996,6 +1001,50 @@ describe("ledger settlement", () => {
       expect(f.store.runRollup!(`compute:${id}`)?.outcome).toBe("error");
       expect(f.fake.requests.length).toBe(requests);
     });
+
+  test("an unknown charge keeps the admitted amount through a damaged write and restart", async () => {
+    const f = fixture({
+      config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
+      host: { driver: { initialDelayMs: 60_000 } },
+    });
+    await f.begin("t-1");
+    f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+    const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+    f.db.exec(`CREATE TRIGGER damage_charge AFTER UPDATE OF status ON compute_budget_reservations
+      BEGIN UPDATE compute_budget_reservations SET reserved_usd = 0 WHERE job_id = NEW.job_id; END`);
+    expect(await f.host.abandon(id, async () => true), "ADMITTED_CHARGE_REQUIRED").toMatchObject({
+      settled: false,
+    });
+    const requests = f.fake.requests.length;
+    expect(reservation(f, id)).toEqual({ status: "active", actual_usd: null });
+    expect(f.budgets.receipt("t-1").scopes[0]!.costUsd, "RESERVATION_ROLLED_BACK").toBeCloseTo(0.6);
+    expect(f.store.getSpan(`compute:${id}`)?.outcome).toBeNull();
+    expect(hostRow(f, id)).toBeNull();
+    await f.host.close();
+    f.db.exec("DROP TRIGGER damage_charge");
+    await restart(f).host.recover();
+    expect(hostRow(f, id)).toEqual(expect.any(Number));
+    expect(reservation(f, id)).toEqual({ status: "settled", actual_usd: null });
+    expect(f.budgets.receipt("t-1").scopes[0]!.costUsd).toBeCloseTo(0.6);
+    expect(f.fake.requests.length).toBe(requests);
+  });
+
+  test("orphan recovery rolls back a write that loses the surviving charge", async () => {
+    const f = fixture();
+    await f.begin("t-1");
+    await f.budgets.compute.reserve("loom-1", "t-1", "sess-ogygia", 0.6);
+    f.db.exec(`CREATE TRIGGER damage_orphan AFTER UPDATE OF status ON compute_budget_reservations
+      BEGIN UPDATE compute_budget_reservations SET reserved_usd = NULL WHERE job_id = NEW.job_id; END`);
+    await f.host.recover();
+    expect(reservation(f, "loom-1"), "ORPHAN_CHARGE_REQUIRED").toEqual({
+      status: "active",
+      actual_usd: null,
+    });
+    f.db.exec("DROP TRIGGER damage_orphan");
+    await f.host.recover();
+    expect(reservation(f, "loom-1")).toEqual({ status: "settled", actual_usd: null });
+    expect(f.budgets.receipt("t-1").scopes[0]!.costUsd).toBeCloseTo(0.6);
+  });
 
   test("a ledger write that persisted the wrong price rolls back for retry without blocking another job", async () => {
     const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
@@ -1044,6 +1093,10 @@ describe("ledger settlement", () => {
   });
 
   for (const [failure, write] of [
+    [
+      "zero instead of unpriced",
+      "UPDATE compute_budget_reservations SET reserved_usd = 0 WHERE job_id = NEW.job_id",
+    ],
     ["disappearing", "DELETE FROM compute_hosted_jobs WHERE job_id = NEW.job_id"],
     ["mismatched", "UPDATE compute_hosted_jobs SET turn_id = 't-2' WHERE job_id = NEW.job_id"],
     ["uncommitted", "UPDATE compute_hosted_jobs SET settled_at = NULL WHERE job_id = NEW.job_id"],

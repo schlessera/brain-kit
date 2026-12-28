@@ -831,6 +831,7 @@ export async function settleReservation(
       await budget.settle(
         job.id,
         job.cost.actual.coverage === "complete" ? job.cost.actual.usd : null,
+        job.reservation.usd,
       );
       receipt(job, clock.now(), { step: "settle", phase: "outcome", outcome: "settled" });
     } catch (error) {

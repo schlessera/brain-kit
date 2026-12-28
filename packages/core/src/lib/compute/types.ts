@@ -236,7 +236,8 @@ export interface ComputePlan {
  * The host's budget ledger. `reserve` runs under the admission lock with the
  * estimate (`null` when no ceiling is configured, so only existing budget
  * blocks apply); a throw refuses with `accounting_unavailable`. `settle` runs
- * once cleanup has settled, with the actual cost or `null` when unknown.
+ * once cleanup has settled, with the actual cost or `null` when unknown
+ * and the original reservation for the ledger to verify.
  * Standalone has no ledger: the reservation is recorded, not enforced.
  */
 export interface ComputeBudget {
@@ -245,7 +246,7 @@ export interface ComputeBudget {
     usd: number | null,
     caller: ComputeCaller,
   ): Promise<"ok" | "exceeded"> | "ok" | "exceeded";
-  settle(jobId: string, actualUsd: number | null): Promise<void> | void;
+  settle(jobId: string, actualUsd: number | null, reservedUsd: number | null): Promise<void> | void;
 }
 
 export interface ComputeClock {

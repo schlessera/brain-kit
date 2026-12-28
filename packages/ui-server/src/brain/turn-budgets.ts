@@ -604,18 +604,28 @@ export function budgetLedger(db: Database) {
         .immediate();
     },
     /** Settle a hosted compute reservation once; a second settle changes nothing. No active turn is needed. */
-    settleCompute(jobId: string, actualUsd: number | null, now: number): boolean {
+    settleCompute(
+      jobId: string,
+      actualUsd: number | null,
+      now: number,
+      reservedUsd?: number | null,
+    ): boolean {
       return db
         .transaction(() => {
           // A trigger can write a row while suppressing this update.
-          const updated =
-            db
-              .query(`UPDATE compute_budget_reservations SET status = 'settled', actual_usd = ?, settled_at = ?
-            WHERE job_id = ? AND status = 'active' AND actual_usd IS NULL AND settled_at IS NULL RETURNING job_id`)
-              .all(actualUsd, now, jobId).length > 0;
-          // Roll back a mismatched write while the original reservation is intact.
-          if (updated) requireSettledReservation(db, jobId, actualUsd);
-          return updated;
+          const [updated] = db
+            .query<
+              { reserved_usd: number | null },
+              [number | null, number, string]
+            >(`UPDATE compute_budget_reservations SET status = 'settled', actual_usd = ?, settled_at = ?
+            WHERE job_id = ? AND status = 'active' AND actual_usd IS NULL AND settled_at IS NULL RETURNING reserved_usd`)
+            .all(actualUsd, now, jobId);
+          // Verify hosted retries inside the transaction too. Direct ledger
+          // callers without a job still have the amount before AFTER triggers.
+          if (reservedUsd !== undefined)
+            requireSettledReservation(db, jobId, actualUsd, reservedUsd);
+          else if (updated) requireSettledReservation(db, jobId, actualUsd, updated.reserved_usd);
+          return !!updated;
         })
         .immediate();
     },
@@ -946,8 +956,12 @@ export function createTurnBudgets(
           apifyReading(turnId, now),
         );
       },
-      settle(jobId: string, actualUsd: number | null): Promise<boolean> {
-        return call("settleCompute", jobId, actualUsd, clock());
+      settle(
+        jobId: string,
+        actualUsd: number | null,
+        reservedUsd?: number | null,
+      ): Promise<boolean> {
+        return call("settleCompute", jobId, actualUsd, clock(), reservedUsd);
       },
     },
     /**

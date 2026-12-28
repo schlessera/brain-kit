@@ -613,11 +613,11 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       }
       return reserved.verdict;
     },
-    async settle(jobId, actualUsd) {
+    async settle(jobId, actualUsd, reservedUsd) {
       if (!options.budgets) throw new Error("this host has no budget ledger");
       // Zero changes can mean a replay, a missing reservation or a suppressed write.
-      if (!(await options.budgets.compute.settle(jobId, actualUsd))) {
-        computeHostWrites.requireSettledReservation(db, jobId, actualUsd);
+      if (!(await options.budgets.compute.settle(jobId, actualUsd, reservedUsd))) {
+        computeHostWrites.requireSettledReservation(db, jobId, actualUsd, reservedUsd);
       }
     },
   });
@@ -767,6 +767,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
   async function finishRun(
     row: JobRow,
     end: EndSpanInput,
+    reservedUsd: number | null,
     job?: ComputeJobOutput,
   ): Promise<boolean> {
     try {
@@ -777,6 +778,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         row,
         now(),
         end.usage?.costUsd ?? null,
+        reservedUsd,
         interrupted
           ? {
               outcome: end.outcome,
@@ -855,6 +857,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       await ledger.settle(
         row.job_id,
         job.cost.actual.coverage === "complete" ? job.cost.actual.usd : null,
+        job.cost.estimate.usd,
       );
     } catch (error) {
       log(
@@ -880,6 +883,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         },
         ...(complete ? { usage: { costUsd: job.cost.actual.usd! } } : {}),
       },
+      job.cost.estimate.usd,
       job,
     );
   }
@@ -890,8 +894,15 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
    * the run ends. Failed ledger and Activity writes retry on the next visit.
    */
   async function abandonRun(row: JobRow, reason: string): Promise<boolean> {
+    // With no readable job the ledger is the only surviving amount.
+    const reservation = db
+      .query<{ reserved_usd: number | null }, [string]>(
+        "SELECT reserved_usd FROM compute_budget_reservations WHERE job_id = ?",
+      )
+      .get(row.job_id);
+    if (!reservation) throw new Error("Missing compute reservation");
     try {
-      await ledger.settle(row.job_id, null);
+      await ledger.settle(row.job_id, null, reservation.reserved_usd);
     } catch (error) {
       log(
         "WARN",
@@ -899,12 +910,16 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       );
       return false;
     }
-    return finishRun(row, {
-      outcome: "error",
-      endedAt: now(),
-      reason,
-      attrs: { "brain.compute.stuck": false, "brain.compute.cost_coverage": "unknown" },
-    });
+    return finishRun(
+      row,
+      {
+        outcome: "error",
+        endedAt: now(),
+        reason,
+        attrs: { "brain.compute.stuck": false, "brain.compute.cost_coverage": "unknown" },
+      },
+      reservation.reserved_usd,
+    );
   }
 
   // ------------------------------------------------------------------ driver
@@ -1518,12 +1533,12 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       // between reserving and recording it) settles as unknown: it keeps
       // counting at its reserved amount, never zero. No run is admitting yet.
       const orphans = db
-        .query(`SELECT job_id FROM compute_budget_reservations WHERE status = 'active'
+        .query(`SELECT job_id, reserved_usd FROM compute_budget_reservations WHERE status = 'active'
         AND job_id NOT IN (SELECT job_id FROM compute_hosted_jobs)`)
-        .all() as Array<{ job_id: string }>;
-      for (const { job_id } of orphans) {
+        .all() as Array<{ job_id: string; reserved_usd: number | null }>;
+      for (const { job_id, reserved_usd } of orphans) {
         try {
-          await ledger.settle(job_id, null);
+          await ledger.settle(job_id, null, reserved_usd);
         } catch (error) {
           log(
             "WARN",

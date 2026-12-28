@@ -1452,7 +1452,8 @@ known sandbox and retries unfinished cleanup. The ledger records unknown
 actual cost and preserves any reserved amount for budgeting. The host reports
 `settled: true` only after cleanup, a matching budget settlement, Activity
 closure and the host's own settlement record have committed. A missing
-reservation or a conflicting price cannot prove settlement. The host retries
+reservation, a changed reserved amount (including zero in place of unknown)
+or a conflicting price cannot prove settlement. The host retries
 incomplete writes, including after restart. No further owner decision is needed.
 
 Abandonment ends the Activity run and its rollup with `error`. If a stale
