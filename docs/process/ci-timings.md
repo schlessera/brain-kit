@@ -310,6 +310,15 @@ bun scripts/ci-evidence-report.ts --cadence daily --repo odysseus/chronicle \
   --from-archive origin --out tmp/ci-evidence [--until 2026-07-13T00:00:00Z] [--history origin/main]
 ```
 
+Proof-policy epochs classify test deadlines with the workspace TypeScript
+parser when installed. On the clean Ubuntu runner, only epoch reporting can
+fall back to the compiler shipped with `tsc` on PATH. The runner parses both
+Git blobs as data and uses the same registration visitor
+(`deadlinesInTree`, `scripts/proof-system.ts`). An unavailable or incompatible
+compiler leaves the boundary unknown. No workflow installs dependencies for
+the report. A known boundary alone cannot establish incident attribution or
+repair acquisition gaps.
+
 The digest covers the UTC day before `--until`, and the weekly report the seven
 days before it. `--until` defaults to the start of the current UTC day and must
 fall on a whole hour. The command writes `digest.json` and `digest.md`, or
