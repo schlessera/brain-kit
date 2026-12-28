@@ -27,6 +27,7 @@ import type { Database } from "bun:sqlite";
 import { checkGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
 import { geminiEmbeddingRecipient } from "../../providers/embeddings/gemini.js";
 
+import { restoreCheckpoint } from "../mtime-checkpoint.js";
 import { runGraphPrecompute, runGraphPrecomputeIfChanged } from "../graph/precompute.js";
 import { indexAssets, indexCoversAssets } from "./assets.js";
 import { planFtsTokenizer } from "./fts.js";
@@ -217,6 +218,12 @@ async function runIndex(db: Database, options: IndexOptions): Promise<IndexStats
 
 async function runPipeline(run: IndexRun, options: IndexOptions): Promise<IndexStats> {
   // --- scan ---------------------------------------------------------------
+  // A damaged checkpoint must not prevent a rebuild of the documents.
+  try {
+    restoreCheckpoint(run.db, run.root);
+  } catch (error) {
+    run.warn(`  Could not restore mechanical-edit acknowledgements: ${(error as Error).message}`);
+  }
   const existingDocs = loadExistingDocs(run.db);
   // The full-text table follows search.language; a rebuild has every
   // document written again below, in the persist transaction.

@@ -162,6 +162,26 @@ when its artifact is null.
 | `scratch clean\|prune` | Empty the scratch area (`.brain/scratch/`), or prune unlinked files to 7 days and 1 GB, preserving retained conversation links | `{action, removed: [{path, bytes, reason}], failed: [{path, reason}], bytes, files}`; exit 2 when a file could not be removed; `prune` also reports `{pinned: {files, bytes}, overageBytes, pinError?}` and accepts `--pins-file <path>`; all prune callers honor managed pin data under `.brain/`. Missing/corrupt managed pins suspend deletion (exit 2); pinned overage is reported. `clean` explicitly removes pinned files too. `render`, `image`, `okf export` and the UI's mask tool prune after writing there, and the chat server prunes hourly |
 | `briefing` ⚖ | Mechanical daily briefing: deadlines, reviews due, silent edits | Explicit `--json` returns `{ text, calendar? }` with today’s primary calendar when enabled and available. Remove that flag to keep local text, including in a pipe. No LLM is involved. the `/whatsup` skill layers interpretation on top. Opens with a `> **Warning:**` line for each `brain audit` finding about the focus document (review overdue, over its `canonicalPolicy` budget, past-dated lines). Overdue Reviews lists the 5 oldest, then `… and N more (brain audit)`; `--limit-reviews <n>` changes the cap. **Upkeep** always shows the current audit must-fix count (errors plus warnings, including enabled module checks; informational TODO/VERIFY findings do not count). When `context/hygiene/last-run.md` or `open.md` exists, it also gives the last content-hygiene run, its age (`(overdue)` past 10 days) and the number of open entries |
 
+### Acknowledging a mechanical edit
+
+After a mechanical change such as normalizing tags, run `brain index`, then
+`brain accept-mtime notes/mast.md`. Omitting the path acknowledges every
+indexed file with a modification time. Tag maintenance already acknowledges
+its own rewrites. To undo an acknowledgement, use
+`brain accept-mtime --revoke notes/mast.md`. These commands affect only
+silent-edit warnings in hygiene and briefing. Editing the bytes or moving
+the document makes the old acknowledgement inapplicable.
+
+Run `brain sync` before deleting the database or moving to another device.
+Check the mechanical-edit checkpoint in the report. A local commit protects
+this clone, and a remote checkpoint can be recovered in a fresh clone.
+`brain index` and `brain index --force` read the committed checkpoint, even
+when checkout dates differ. They keep pending local operations if the
+database still exists. Erasing it loses later operations, so a warning can
+return or an uncommitted revocation can be lost. After a concurrent
+revocation, sync before intentionally acknowledging the edit again.
+See the [checkpoint format](integration-contract/cli.md#mechanical-edit-checkpoints).
+
 ## Graph
 
 | Command | Does | Notes |

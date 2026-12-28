@@ -222,3 +222,104 @@ test("unsupported versions and conflicting IDs cannot overwrite a good checkpoin
     expect(state(root).operations).toEqual([op]);
   }
 });
+
+test("rebuild and a fresh clone recover the committed snapshot only, by exact path and bytes", async () => {
+  const brain = brainWithRemote();
+  const { root } = brain;
+  await index(root);
+  await cli(root, "accept-mtime", FIELD_NOTE);
+  await cli(root, "accept-mtime", "me/identity.md");
+  await sync(root);
+  const known = state(root).operations;
+  await cli(root, "accept-mtime", "--revoke", FIELD_NOTE);
+  await cli(root, "accept-mtime", other);
+  const pending = state(root).operations;
+  await index(root);
+  expect(state(root).operations).toEqual(pending);
+  expect(state(root).flagged).toContain(FIELD_NOTE);
+  expect(state(root).flagged).not.toContain(other);
+
+  // A crash after atomic publication but before commit must not move
+  // the rebuild boundary. Leave the unpublished bytes in the working tree.
+  write(root, file, JSON.stringify({ version: 1, operations: pending }) + "\n");
+  rmSync(indexDbPath(root));
+  await index(root, "2026-07-11");
+  expect(state(root).flagged).not.toContain(FIELD_NOTE);
+  expect(state(root).flagged).toContain(other);
+  expect(state(root).operations).toEqual(known);
+  const fresh = clone(brain, "fresh");
+  await index(fresh, "2026-07-10");
+  expect(state(fresh).operations).toEqual(known);
+  expect(state(fresh).flagged).not.toContain(FIELD_NOTE);
+  expect(state(fresh).flagged).toContain(other);
+  const original = readFileSync(join(fresh, FIELD_NOTE), "utf8");
+  write(fresh, FIELD_NOTE, original + "\nRow at dawn.\n");
+  write(fresh, "health/other-shore.md", original);
+  rmSync(join(fresh, ".brain-index"), { recursive: true });
+  await index(fresh, "2026-07-10");
+  expect(state(fresh).flagged).toContain(FIELD_NOTE);
+  expect(state(fresh).flagged).toContain("health/other-shore.md");
+  expect(state(fresh).flagged).not.toContain("me/identity.md");
+});
+
+test("two clones rebuild the same causal state despite skewed clocks, replay and re-acceptance", async () => {
+  const brain = brainWithRemote();
+  const west = clone(brain, "west");
+  const east = clone(brain, "east");
+  await index(west);
+  await index(east, "2026-07-11");
+  try {
+    setSystemTime(new Date("2026-07-12T23:00:00Z"));
+    await cli(west, "accept-mtime", FIELD_NOTE);
+    await sync(west);
+    const stale = readFileSync(join(west, file), "utf8");
+    setSystemTime(new Date("2026-07-12T01:00:00Z"));
+    await cli(east, "accept-mtime", "--revoke", FIELD_NOTE);
+    await cli(east, "accept-mtime", other);
+    await sync(east);
+    await sync(west);
+    const revoked = state(west).operations;
+    expect(revoked).toHaveLength(3);
+    const fresh = clone(brain, "third");
+    await cli(fresh, "index");
+    expect(state(fresh).operations).toEqual(revoked);
+    for (const root of [west, east]) {
+      rmSync(join(root, ".brain-index"), { recursive: true });
+      await index(root, root === west ? "2026-07-12" : "2026-07-11");
+      expect(state(root).operations).toEqual(revoked);
+      expect(state(root).flagged).toContain(FIELD_NOTE);
+      expect(state(root).flagged).not.toContain(other);
+    }
+    write(west, file, stale);
+    await sync(west);
+    expect(state(west).flagged).toContain(FIELD_NOTE);
+    await cli(east, "accept-mtime", FIELD_NOTE);
+    await sync(east);
+    await sync(west);
+    const accepted = state(east).operations;
+    expect(accepted).toHaveLength(4);
+    for (const root of [west, east]) {
+      rmSync(join(root, ".brain-index"), { recursive: true });
+      await index(root, root === west ? "2026-07-12" : "2026-07-11");
+      expect(state(root).operations).toEqual(accepted);
+      expect(state(root).flagged).not.toContain(FIELD_NOTE);
+      expect(state(root).flagged).not.toContain(other);
+    }
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("an invalid committed checkpoint warns without disabling document indexing", async () => {
+  const { root } = brainWithRemote();
+  write(root, file, '{"version":42,"operations":[]}\n');
+  git(root, "add", file);
+  git(root, "commit", "-qm", "Unsupported checkpoint format");
+  const result = await runCliInProcess(root, ["index", "--force", "--json"]);
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stderr).toContain("Could not restore mechanical-edit acknowledgements");
+  expect(result.stderr).toContain(file);
+  expect(JSON.parse(result.stdout).total).toBeGreaterThan(0);
+  expect(state(root).operations).toEqual([]);
+  expect(state(root).flagged).toContain(FIELD_NOTE);
+});

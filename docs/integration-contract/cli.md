@@ -1575,6 +1575,17 @@ for that exact path and hash. Neither clocks nor omission determine the
 outcome. Erasing the database can lose subsequent accepts and revocations.
 No document, permission or review state depends on this file.
 
+Both `brain index` on a fresh clone and `brain index --force` restore
+`accept-mtime` operations from the checkpoint committed at `HEAD`. An
+uncommitted working copy cannot advance that boundary. Restoration adds
+operations, including tombstones and observed IDs, to any local pending
+operations. Suppression uses only the exact path and indexed hash, regardless
+of checkout mtime. Deleting the database loses a later acceptance (the edit
+can be flagged again) or a later revocation (a committed acceptance can
+apply again). An unreadable or invalid checkpoint produces a warning on
+stderr. Document indexing continues with the existing local operations and
+the usual JSON counters.
+
 #### `brain index` counters
 
 Each counter describes this run, not the index as a whole, and they do not

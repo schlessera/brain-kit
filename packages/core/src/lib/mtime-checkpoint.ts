@@ -1,5 +1,8 @@
+import type { Database } from "bun:sqlite";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
-import type { MtimeOperation } from "./mtime-operations.js";
+import { mergeOperations, type MtimeOperation } from "./mtime-operations.js";
 import { git } from "./sync/git.js";
 
 export const MTIME_FILE = ".mtime-acknowledgements.json";
@@ -62,4 +65,13 @@ export function checkpointAt(root: string, revision: string): string | null {
   const result = git(root, ["cat-file", "blob", blob[1]], true);
   if (result.code !== 0) throw new Error(`Cannot read ${revision}:${MTIME_FILE}: ${result.stderr}`);
   return result.stdout;
+}
+
+/** An interrupted export may have published a complete file before the Git
+ * commit failed. Only HEAD establishes recovery. Replaying into an existing
+ * database is additive, including for the private hygiene projection. */
+export function restoreCheckpoint(db: Database, root: string): void {
+  if (!existsSync(join(root, ".git"))) return;
+  const text = checkpointAt(root, "HEAD");
+  if (text !== null) mergeOperations(db, unionOperations(parseCheckpoint(text)));
 }
