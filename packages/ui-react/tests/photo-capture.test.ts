@@ -1103,6 +1103,33 @@ describe("a set found in the draft", () => {
     expect(s.state().send).toBe("ready");
   });
 
+  test("a photo that another device deletes while this page reads it back does not end the set", async () => {
+    const s = scene({ host: createHost({ stored: 6 }), found: true });
+    await turn();
+    s.host.refuse.set("finish", { status: 404, body: { error: "PHOTO_NOT_FOUND", number: 2 } });
+    s.capture.prepare();
+    s.host.drop(2);
+    await turn();
+    expect(s.draft.gone).toEqual([]);
+    expect(s.state()).toMatchObject({ count: 6, send: "waiting" });
+    s.host.refuse.clear();
+    vi.advanceTimersByTime(1_000);
+    await turn();
+    expect(s.host.calls).toEqual(["list", "finish", "finish", "list"]);
+    expect(s.state().photos.map((p) => p.number)).toEqual([1, 3, 4, 5, 6]);
+    expect(s.state().send).toBe("ready");
+  });
+
+  test("a set the host no longer has when it is finished is gone from the message", async () => {
+    const s = scene({ host: createHost({ stored: 6 }), found: true });
+    await turn();
+    s.host.refuse.set("finish", { status: 404, body: { error: "ATTACHMENT_NOT_FOUND" } });
+    s.capture.prepare();
+    await turn();
+    expect(s.host.calls).toEqual(["list", "finish"]);
+    expect(s.draft.gone).toEqual([s.host.setId]);
+  });
+
   test("a finished set is opened again for another photo, with the draft held, and finished again", async () => {
     const s = scene({ host: createHost({ stored: 5, finished: true }), found: true });
     await turn();

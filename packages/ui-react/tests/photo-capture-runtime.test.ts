@@ -554,6 +554,28 @@ describe.skipIf(!executablePath)("after a reload", () => {
     });
   }, 60_000);
 
+  test("the rest is finished when another device deletes a photo while this page reads the set back", async () => {
+    await withPhone(async ({ page, hold, waiting, release }) => {
+      await openCamera(page);
+      await take(page, 1, 6);
+      await line(page).getByText("6 photos · all stored").waitFor();
+      const { fileId } = (await set(page))!;
+      await page.waitForFunction(() => photosPage.saved());
+      await page.reload();
+      await item(page).getByText("6 photos", { exact: true }).waitFor();
+      hold(/GET .*\/photos\/3$/);
+      await field(page).fill("List every label.");
+      const before = turns.length;
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+      await until(() => waiting() === 1, "the third photo to be read back");
+      const photo = `${host.origin}/api/attachments/${fileId}/photos/3`;
+      expect((await page.request.delete(photo)).ok()).toBe(true);
+      release();
+      await until(() => turns.length > before, "the agent's turn", 20_000);
+      expect(given(turns[before]!)).toEqual([expect.objectContaining({ photos: 5, missing: "3" })]);
+    });
+  }, 60_000);
+
   test("a new chat names its first photo when that was on its way, in every page until it is dismissed", async () => {
     await withPhone(async ({ page, hold }) => {
       page.on("dialog", (dialog) => void dialog.accept());

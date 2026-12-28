@@ -789,6 +789,9 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     if (answer.ok) answered(answer.value, "set");
     else if (attempt.signal.aborted) {
       // It went on without us or not: the next change of the set finds out.
+    } else if (answer.body.error === "PHOTO_NOT_FOUND") {
+      // Another device deleted a photo since they were listed. The next attempt lists them again.
+      wait();
     } else if (answer.status === 404 || CLOSED_FOR_GOOD.has(answer.body.reason ?? ""))
       lose(answer.body.reason);
     else wait();
