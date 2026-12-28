@@ -121,10 +121,12 @@ function harness(
   const statuses: string[] = [];
   const events: LivenessEvent[] = [];
   const hellos: number[] = [];
+  const closes: number[] = [];
   const client = new BrainUiClient({
     url: "ws://test/ws",
     ...(liveness ? { liveness } : {}),
     onStatusChange: (s) => statuses.push(s),
+    onClose: ({ code }) => closes.push(code),
     onLiveness: (e) => events.push(e),
     onHello: (h) => hellos.push(h.protocolRev),
     handlers: { onAny: () => {} },
@@ -141,8 +143,54 @@ function harness(
   };
   client.connect();
   openWithHello(sockets[0]!);
-  return { client, sockets, statuses, events, hellos, openWithHello };
+  return { client, sockets, statuses, events, hellos, openWithHello, closes };
 }
+
+for (const immediate of [false, true])
+  test(`explicit close forgets login and pending turns before reconnect, immediate=${immediate}`, async () => {
+    const { client, sockets, statuses, closes } = harness();
+    const old = sockets[0]!;
+    const hello = (principalKey: string) => ({
+      type: "server_hello",
+      protocolRev: 5,
+      capabilities: { askReceipts: true },
+      principalKey,
+    });
+    old.deliver(hello("odysseus"));
+    old.deliver({
+      type: "tool_approval_request",
+      toolUseId: "t1",
+      toolName: "Write",
+      input: {},
+      sessionId: "ithaca",
+      turnId: "voyage",
+    });
+    expect(client.principalKey).toBe("odysseus");
+    client.close();
+    old.deliver(hello("obsolete"));
+    expect(client.principalKey).toBeNull();
+    expect(client.protocolRev).toBeNull();
+    expect(client.hello).toBe("pending");
+    expect(client.capabilities).toEqual({});
+    if (!immediate) {
+      await clock.advance(1000);
+      expect(statuses.at(-1)).toBe("disconnected");
+      expect(closes).toEqual([1000]);
+      expect(sockets).toHaveLength(1);
+    }
+    client.connect();
+    const next = sockets[1]!;
+    next.open();
+    next.deliver(hello("penelope"));
+    await clock.advance(1000);
+    old.onclose?.({ code: 1008, reason: "revoked" } as CloseEvent);
+    expect(closes).toEqual(immediate ? [] : [1000]);
+    expect(statuses.at(-1)).toBe("connected");
+    expect(client.principalKey).toBe("penelope");
+    expect(client.send({ type: "tool_approval", toolUseId: "t1" } as never)).toBe(false);
+    expect(next.frames("tool_approval")).toEqual([]);
+    expect(sockets).toHaveLength(2);
+  });
 
 describe("the client hello", () => {
   test("declares receipt support", () => {

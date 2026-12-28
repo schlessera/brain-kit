@@ -294,7 +294,7 @@ export class BrainUiClient {
   constructor(private readonly options: BrainUiClientOptions) {}
 
   get isConnected(): boolean {
-    return this.ws?.readyState === 1;
+    return !this.closed && this.ws?.readyState === 1;
   }
 
   /**
@@ -322,10 +322,7 @@ export class BrainUiClient {
       this.retired.add(prior);
       this.ws = null;
       this.stopLiveness();
-      this.protocolRev = null;
-      this.capabilities = {};
-      this.principalKey = null;
-      this.turnByRequest.clear();
+      this.clearHandshake();
       try {
         prior.close();
       } catch {
@@ -352,7 +349,7 @@ export class BrainUiClient {
       }, this.options.liveness?.connectMs ?? CONNECT_TIMEOUT_MS);
 
       ws.onopen = () => {
-        if (!current()) return;
+        if (this.closed || !current()) return;
         if (this.connectTimer) clearTimeout(this.connectTimer);
         // A host speaks first (its hello, or any frame from one too old to
         // send it). An open socket that delivers nothing at all within the
@@ -404,7 +401,7 @@ export class BrainUiClient {
         this.scheduleIdleCheck();
       };
       ws.onmessage = (evt: MessageEvent) => {
-        if (current()) this.receive(evt.data);
+        if (!this.closed && current()) this.receive(evt.data);
       };
       ws.onclose = (event) => {
         if (!current()) return;
@@ -422,13 +419,7 @@ export class BrainUiClient {
           this.reconnectAttempt = 0;
         }
         const fast = established && event.code === 1006 && this.foreground && !this.recoveringDrop;
-        this.hello = "pending";
-        // A new connection re-negotiates: the old hello does not describe it.
-        this.protocolRev = null;
-        this.capabilities = {};
-        this.principalKey = null;
-        // Pending exchanges do not survive a reconnect; the host drains them.
-        this.turnByRequest.clear();
+        this.clearHandshake();
         this.options.onClose?.({ code: event.code, reason: event.reason, opened });
         if (this.ws !== ws) return;
         this.options.onStatusChange?.("disconnected");
@@ -523,7 +514,7 @@ export class BrainUiClient {
    * caller that just staged an upload needs to know it did not go out.
    */
   send(msg: ClientMessage): boolean {
-    if (this.ws?.readyState !== 1) return false;
+    if (this.closed || this.ws?.readyState !== 1) return false;
     const { frame, settles, unbound } = this.withTurnId(msg);
     if (unbound && this.hostRequiresEcho()) {
       this.options.onUnboundReply?.(msg);
@@ -636,6 +627,14 @@ export class BrainUiClient {
     return ASK_ANSWERS.has(msg.type) && this.supportsAskReceipts;
   }
 
+  private clearHandshake(): void {
+    this.protocolRev = null;
+    this.capabilities = {};
+    this.principalKey = null;
+    this.hello = "pending";
+    this.turnByRequest.clear();
+  }
+
   close(): void {
     this.closed = true;
     this.stopLiveness();
@@ -645,8 +644,10 @@ export class BrainUiClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    // Clear authority now, even when the browser posts close in a later task.
+    // Keep this socket identifiable until then, unless connect replaces it.
+    this.clearHandshake();
     this.ws?.close();
-    this.ws = null;
   }
 
   /**
@@ -743,11 +744,7 @@ export class BrainUiClient {
     this.stopLiveness();
     this.retired.add(stale);
     this.ws = null;
-    this.protocolRev = null;
-    this.capabilities = {};
-    this.principalKey = null;
-    this.hello = "pending";
-    this.turnByRequest.clear();
+    this.clearHandshake();
     try {
       stale.close(STALE_SOCKET_CLOSE_CODE, reason);
     } catch {
