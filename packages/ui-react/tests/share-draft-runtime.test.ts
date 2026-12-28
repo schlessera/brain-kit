@@ -73,7 +73,9 @@ async function action<T>(page: Page, method: string): Promise<T> {
   ) as Promise<T>;
 }
 async function until(page: Page, predicate: string) {
-  await page.waitForFunction(`window.shareDraft && (${predicate})`, undefined, { timeout: watchdogMs(8000) });
+  await page.waitForFunction(`window.shareDraft && (${predicate})`, undefined, {
+    timeout: watchdogMs(8000),
+  });
 }
 async function waiting(sessionId: string) {
   await untilCondition(() => gates.has(sessionId), `Backend did not reach ${sessionId}`, 8_000);
