@@ -102,10 +102,10 @@ function createHost(start: { stored?: number; finished?: boolean } = {}) {
       ? (value as unknown as { ok: false; status: number; body: Record<string, unknown> })
       : { ok: true as const, value };
   }
-  const closed = () => ({
+  const closed = (reason: string = host.out ?? "finished") => ({
     ok: false,
     status: 409,
-    body: { error: "PHOTO_SET_CLOSED", reason: host.out ?? "finished" },
+    body: { error: "PHOTO_SET_CLOSED", reason },
   });
   const api = {
     create: (draftId, sessionId) =>
@@ -138,9 +138,11 @@ function createHost(start: { stored?: number; finished?: boolean } = {}) {
         host.lastNumber = Math.max(host.lastNumber, number);
         return answer();
       }),
-    remove: (_set, number) =>
+    remove: (set, number) =>
       call(`DELETE ${number}`, () => {
-        if (host.finished) return closed();
+        // The message with that set went out, and the next one has its own.
+        if (set !== host.setId) return closed("sent");
+        if (host.finished || host.out) return closed();
         host.drop(number);
         return answer();
       }),
@@ -1050,6 +1052,48 @@ describe("deleting", () => {
     expect([...s.host.stored.keys()]).toEqual([1, 3]);
     expect(s.state()).toMatchObject({ count: 2, last: { number: 3 }, status: { state: "stored" } });
     expect(liveUrls()).toBe(0);
+  });
+
+  test("a photo another device has with the number of one that was deleted on its way here is shown", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press();
+    const upload = gate();
+    s.host.hold.set("PUT 2", upload);
+    await s.press();
+    s.host.stored.set(2, { key: "another phone", takenAt: null });
+    s.host.lastNumber = 2;
+    s.capture.remove(2);
+    s.capture.seen(s.host.file());
+    await turn();
+    expect(s.state().count, "it may be the photo that was deleted here").toBe(1);
+    upload.open();
+    await turn();
+    expect(s.state()).toMatchObject({ count: 2, status: { state: "stored" } });
+    expect(s.state().photos.map((p) => p.number)).toEqual([1, 2]);
+    expect(liveUrls()).toBe(0);
+  });
+
+  test("a deletion for the set that was sent does not end the next one when its answer comes late", async () => {
+    const s = scene({ host: createHost({ stored: 3 }), found: true });
+    await turn();
+    const deletion = gate();
+    s.host.hold.set("DELETE 3", deletion);
+    s.capture.open();
+    s.capture.remove(3);
+    // Another device deletes the same photo, and the page hears of it first.
+    s.host.drop(3);
+    s.capture.seen(s.host.file());
+    await turn();
+    s.host.out = "sent";
+    await s.press();
+    await turn();
+    deletion.open();
+    await turn();
+    expect(s.draft.sent).toEqual([SET_ID]);
+    expect(s.draft.gone).toEqual([]);
+    expect(s.state()).toMatchObject({ count: 1, failures: [], status: { state: "stored" } });
+    expect([...s.host.stored.keys()]).toEqual([1]);
   });
 
   test("a removed set leaves the draft only after its first upload was answered", async () => {

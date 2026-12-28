@@ -527,7 +527,11 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
     photo.blob = null;
   };
   const drop = (photo: Photo) => {
-    if (photo.step !== "stored") givenUp = Math.min(givenUp, photo.number);
+    if (photo.step !== "stored") {
+      givenUp = Math.min(givenUp, photo.number);
+      // A list shows it in place of another device's photo with that number.
+      recount = true;
+    }
     release(photo);
     photos = photos.filter((p) => p !== photo);
   };
@@ -802,7 +806,8 @@ export function createPhotoCapture(options: PhotoCaptureOptions): PhotoCapture {
   /** Starts whatever can start now. Every end of a call comes back here. */
   function work() {
     if (ended.signal.aborted || discarded || moving || !reachable()) return;
-    const quiet = !photos.some((p) => p.busy);
+    // A photo that is being deleted may have left the list already.
+    const quiet = !deleting && !photos.some((p) => p.busy);
     if (wentWithout) {
       // A photo that is still out may have been in time for the message.
       if (!quiet) return;
