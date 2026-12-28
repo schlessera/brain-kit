@@ -538,6 +538,98 @@ test("reachability skips hidden and offline polls, with one immediate probe on r
   }
 });
 
+test("a socket that opens while the browser reports offline settles a lost connection", async () => {
+  let reads = 0;
+  let up = true;
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async (url) => {
+      if (!url.endsWith("/api/vpn-check")) return Response.json({});
+      reads++;
+      if (!up) throw new TypeError("Failed to fetch");
+      return Response.json({ vpn: true, accountKey: "odysseus-ithaca" });
+    },
+  });
+  const page = pageState();
+  const clock = controlledClock();
+  const view = renderHook(() => useVpnStatus(), {
+    wrapper: ({ children }) => <BrainUiProvider root={root}>{children}</BrainUiProvider>,
+  });
+  const connection = root.stores.connection;
+  const status = () => [connection.getState().vpnStatus, connection.getState().accountKey, reads];
+  const later = async (ms: number) => {
+    act(() => clock.advance(ms));
+    await settle();
+  };
+  // The order the connection reports them in.
+  const open = async () => {
+    act(() => {
+      connection.getState().setWsStatus("connected");
+      connection.getState().noteSocketOpen();
+    });
+    await settle();
+  };
+  const lose = () =>
+    act(() => {
+      connection.getState().setWsStatus("disconnected");
+      connection.getState().setVpnStatus("unreachable");
+    });
+  try {
+    await settle();
+    page.online(false);
+    await open();
+    await later(30_000);
+    expect(status(), "a good connection is not checked offline").toEqual([
+      "connected",
+      "odysseus-ithaca",
+      1,
+    ]);
+
+    lose();
+    await later(30_000);
+    expect(reads, "nor a lost one with no socket").toBe(1);
+    await open();
+    await later(30_000);
+    expect(status(), "the open socket gets one check").toEqual(["connected", "odysseus-ithaca", 2]);
+
+    // The first check fails, so the contradiction stands until the next one.
+    lose();
+    up = false;
+    await open();
+    expect(status()).toEqual(["unreachable", "odysseus-ithaca", 3]);
+    page.online(false);
+    up = true;
+    await later(3_000);
+    expect(status()).toEqual(["connected", "odysseus-ithaca", 4]);
+
+    // Hidden, it waits for the return.
+    lose();
+    page.visible(false);
+    await open();
+    await later(30_000);
+    expect(reads, "a hidden page does not check").toBe(4);
+    page.visible(true);
+    await settle();
+    expect(status()).toEqual(["connected", "odysseus-ithaca", 5]);
+
+    // The socket goes again before the retry: checks stop with it.
+    lose();
+    up = false;
+    await open();
+    lose();
+    await later(30_000);
+    expect(reads).toBe(6);
+
+    view.unmount();
+    await open();
+    expect(reads, "nothing listens after unmount").toBe(6);
+    expect(clock.pending()).toBe(0);
+  } finally {
+    page.restore();
+    root.dispose();
+  }
+});
+
 test("native deadlines still fail reachability and guidance, and disposal aborts a pending read", async () => {
   const signals: AbortSignal[] = [];
   const root = createBrainUiRoot({

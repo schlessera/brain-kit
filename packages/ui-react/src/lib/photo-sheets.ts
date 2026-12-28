@@ -29,6 +29,12 @@ import { ensureFrame } from "./image-frames.js";
  * a row it can't (docs/decisions/photo-contact-sheets.md).
  */
 const SHEET_MAX_COLUMNS = 5;
+/** The fewest, and so the largest tile. */
+const SHEET_MIN_COLUMNS = 2;
+/** Between two photos, in pixels. */
+const GAP = 6;
+/** The longest side a photo gets on any sheet. A copy has to be at least that large. */
+export const SHEET_PHOTO_MAX_EDGE = Math.floor(PHOTO_SHEET_MAX_EDGE / SHEET_MIN_COLUMNS) - GAP;
 
 interface SheetPlan {
   /** 1 for the first. */
@@ -47,7 +53,7 @@ interface SheetPlan {
  */
 export function planSheets(photos: readonly number[]): SheetPlan[] {
   if (photos.length <= PHOTO_SET_INLINE_PHOTOS) return [];
-  let columns = 2;
+  let columns = SHEET_MIN_COLUMNS;
   while (columns < SHEET_MAX_COLUMNS && photos.length > MAX_IMAGES_PER_MESSAGE * columns ** 2)
     columns++;
   const perSheet = columns ** 2;
@@ -66,6 +72,7 @@ interface SheetTile {
 interface Drawing {
   tiles: readonly SheetTile[];
   columns: number;
+  gap: number;
   maxEdge: number;
   maxBytes: number;
 }
@@ -85,11 +92,10 @@ interface DrawnSheet {
  * this module: only its arguments and what every worker has.
  */
 async function draw(
-  { tiles, columns, maxEdge, maxBytes }: Drawing,
+  { tiles, columns, gap, maxEdge, maxBytes }: Drawing,
   createCanvas: (width: number, height: number) => OffscreenCanvas | HTMLCanvasElement,
 ): Promise<DrawnSheet> {
   const tile = Math.floor(maxEdge / columns);
-  const gap = 6;
   const width = tile * Math.min(columns, tiles.length);
   const height = tile * Math.ceil(tiles.length / columns);
   const canvas = createCanvas(width, height);
@@ -158,6 +164,7 @@ export async function drawSheet(tiles: readonly SheetTile[], columns: number): P
   const drawing: Drawing = {
     tiles,
     columns,
+    gap: GAP,
     maxEdge: PHOTO_SHEET_MAX_EDGE,
     maxBytes: PHOTO_SHEET_MAX_BYTES,
   };
@@ -181,10 +188,12 @@ const REFUSED_FOR_SPACE = 507;
  * unless the host has it already, so calling again after a failure or a change
  * draws only what is missing.
  *
- * `photos` are pictures of the set that this page still holds, by number. The
- * others are read from the host. A set whose sheets can't be drawn, or for
- * which the host has no room, is finished without them: the agent is then told
- * that there are none, and still opens photos by number.
+ * `copies` are small copies of photos of the set, by number, with a longest side
+ * of at least {@link SHEET_PHOTO_MAX_EDGE} unless the photo is smaller. The sheets
+ * are drawn from them, and the other photos are read from the host. A copy is never sent as one of up to four
+ * photos: those go as the host stores them. A set whose sheets can't be drawn, or
+ * for which the host has no room, is finished without them: the agent is then
+ * told that there are none, and still opens photos by number.
  *
  * Any other failure leaves the set open and is returned: status 0 when the host
  * did not answer or `signal` aborted, else the host's refusal.
@@ -192,7 +201,7 @@ const REFUSED_FOR_SPACE = 507;
 export async function finishPhotoSet(
   root: BrainUiServices,
   setId: string,
-  { photos: held, signal }: { photos?: ReadonlyMap<number, Blob>; signal?: AbortSignal } = {},
+  { copies, signal }: { copies?: ReadonlyMap<number, Blob>; signal?: AbortSignal } = {},
 ): Promise<DraftCallResult<PhotoSetResponse>> {
   const set = `/attachments/${encodeURIComponent(setId)}`;
   type Failure = Extract<DraftCallResult<never>, { ok: false }>;
@@ -234,9 +243,9 @@ export async function finishPhotoSet(
     if (sheets.some((s) => s.number === sheet.number && String(s.photos) === shown)) continue;
     const tiles: SheetTile[] = [];
     for (const number of sheet.photos) {
-      const photo = held?.get(number);
-      if (photo) {
-        tiles.push({ number, photo });
+      const copy = copies?.get(number);
+      if (copy) {
+        tiles.push({ number, photo: copy });
         continue;
       }
       const read = await call(`/photos/${number}`, (r) => r.blob(), {}, PICTURE_TIMEOUT_MS);
@@ -272,7 +281,7 @@ export async function finishPhotoSet(
       finished.value.file,
       photos.length > PHOTO_SET_INLINE_PHOTOS
         ? drawn
-        : new Map(photos.map(({ number }) => [number, held?.get(number)])),
+        : new Map(photos.map(({ number }) => [number, undefined])),
     );
   return finished;
 }

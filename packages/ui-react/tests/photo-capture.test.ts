@@ -173,12 +173,18 @@ function createHost(start: { stored?: number; finished?: boolean } = {}) {
         };
       }),
   } as PhotoSetApi;
-  const finish = () =>
-    call("finish", () => {
+  /** The copies each finish was given, as `number: text`. */
+  const copies: string[][] = [];
+  const finish = async (_set: string, given: ReadonlyMap<number, Blob>) => {
+    copies.push(
+      await Promise.all([...given].map(async ([n, copy]) => `${n}: ${await copy.text()}`)),
+    );
+    return call("finish", () => {
       host.finished = true;
       return answer();
     });
-  return Object.assign(host, { api, finish });
+  };
+  return Object.assign(host, { api, finish, copies });
 }
 
 interface SceneOptions {
@@ -223,6 +229,7 @@ function scene({
   };
   const live = new Set<Blob>();
   let clock = 1_000;
+  let taken = 0;
   const capture = createPhotoCapture({
     api: {
       ...host.api,
@@ -260,7 +267,8 @@ function scene({
         const done = (ok = true) => {
           if (!ok) return reject(new Error("black"));
           const blob = new Blob(["reduced"]);
-          resolve({ blob, width: 4, height: 3, bytes: PHOTO, capturedAt: null });
+          const copy = new Blob([`shot ${++taken}`]);
+          resolve({ blob, width: 4, height: 3, bytes: PHOTO, capturedAt: null, copy });
         };
         if (manual?.processing) reducing.push({ source, done });
         else done();
@@ -335,6 +343,9 @@ describe("taking photos", () => {
     const times = taken.map(([, photo]) => photo.takenAt!);
     expect(times).toEqual(times.toSorted((a, b) => a - b));
     expect(s.host.calls.at(-1)).toBe("finish");
+    expect(s.host.copies, "the overview needs no download").toEqual([
+      taken.map(([number]) => `${number}: shot ${number}`),
+    ]);
     expect(s.state()).toMatchObject({
       open: false,
       camera: "off",
@@ -640,6 +651,11 @@ describe("the way to the host", () => {
       s.state().photos.map((p) => p.number),
       "the other phone's photo is shown as well",
     ).toEqual([1, 2, 3, 4, 5]);
+    s.capture.close();
+    await turn();
+    expect(s.host.copies, "each under its new number, and none for the other phone's").toEqual([
+      ["1: shot 1", "2: shot 2", "3: shot 3", "5: shot 4"],
+    ]);
   });
 
   test.each(["arrives last", "never arrives"])(
@@ -1136,6 +1152,21 @@ describe("a set found in the draft", () => {
     await turn();
     expect(s.host.finished).toBe(true);
     expect(s.state()).toMatchObject({ count: 13, added: 1, send: "ready" });
+    expect(s.host.copies, "only of the photo this page took").toEqual([["13: shot 1"]]);
+  });
+
+  test("a set that was finished and gets another photo has the copies of all of them", async () => {
+    const s = scene();
+    s.capture.open();
+    await s.press(5);
+    s.capture.close();
+    await turn();
+    s.capture.open();
+    await s.press();
+    s.capture.close();
+    await turn();
+    const copies = range(1, 6).map((n) => `${n}: shot ${n}`);
+    expect(s.host.copies).toEqual([copies.slice(0, 5), copies]);
   });
 
   test("pressing Send finishes it without the camera", async () => {
