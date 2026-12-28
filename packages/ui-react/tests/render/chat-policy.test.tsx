@@ -178,6 +178,7 @@ afterAll(unregisterChatPolicyDom);
 afterEach(cleanup);
 afterEach(() => root.dispose());
 beforeEach(() => {
+  shownInChat.length = 0;
   requests = [];
   holdPrepare = undefined;
   commitLost = false;
@@ -3204,7 +3205,6 @@ const WORKSPACE_SEARCH = "Search result · files in a workspace";
 
 test("the drill-in shows each input with its step label, as untrusted text, and Show in chat, and accepts one input on its own", async () => {
   searches();
-  shownInChat.length = 0;
   const p = mount();
   p.open();
   p.openRow(WORKSPACE_SEARCH);
@@ -3628,16 +3628,16 @@ test("Trust this repository stays on a verified read grouped with another read o
   expect(prepares.at(-1)?.body).toMatchObject({ occurrenceId: "occ_read" });
 });
 
-function longPolicy(accepted: boolean, sameHost = false) {
+function longPolicy(accepted: boolean, sameHost = false, size = 1000) {
   const records: Record<string, SafetyRecord> = {};
-  for (let i = 0; i < 1000; i++) {
+  for (let i = 0; i < size; i++) {
     const id = `island_${i}`;
     records[id] = fromHost(id, sameHost ? HARBOR : `island-${i}.example`, { observedAt: at + i });
     if (accepted) records[`v_${i}`] = verdict(id);
   }
   evidence({
     records,
-    projection: { unresolvedCount: accepted ? 0 : 1000 },
+    projection: { unresolvedCount: accepted ? 0 : size },
     hostFutureRules: true,
   });
   return records;
@@ -3679,24 +3679,168 @@ for (const accepted of [true, false]) {
   });
 }
 
-test("rule reads on open and focus are limited to mounted hosts, including the late target", async () => {
-  longPolicy(false);
-  const p = mount();
-  act(() => control.openAt(["island_1"]));
-  await flush();
-  const hosts = () =>
-    requests
-      .filter((r) => r.path.endsWith("/future/host/status"))
-      .map((r) => (r.body as { host: string }).host);
-  expect(hosts().length, "BOUNDED_READS_ON_OPEN").toBeLessThanOrEqual(20);
-  expect(hosts().sort()).toEqual(p.labels().sort());
-  expect(hosts()).toContain("island-1.example");
+const statusHosts = () =>
+  requests
+    .filter((r) => r.path.endsWith("/future/host/status"))
+    .map((r) => (r.body as { host: string }).host);
+
+async function focusPanel() {
   requests = [];
   act(() => {
     window.dispatchEvent(new Event("focus"));
   });
   await flush();
-  expect(hosts().sort(), "ONLY_DRAWN_ON_FOCUS").toEqual(p.labels().sort());
+}
+
+test("a Rules refresh cannot read replacement pages as saved rules disappear", async () => {
+  longPolicy(true, false, 80);
+  hostRuleStatus = (host: string) => ({ ...savedStatus([], "rule_saved"), host });
+  const p = mount();
+  p.open();
+  await flush();
+  for (let i = 0; i < 3; i++) {
+    requests = [];
+    p.press(p.q("[data-check-rules]"));
+    await flush();
+    expect(statusHosts()).toHaveLength(20);
+  }
+  expect(p.q('[data-filter="rules"]')?.getAttribute("aria-label")).toBe("80 rules");
+  p.press(p.q('[data-filter="rules"]'));
+  await flush();
+  hostRuleStatus = null;
+  for (let remaining = 60; remaining >= 0; remaining -= 20) {
+    const drawn = p.labels();
+    await focusPanel();
+    expect(statusHosts().length, "ONE_DRAWN_PAGE_PER_FOCUS").toBe(20);
+    expect(statusHosts().sort()).toEqual(drawn.sort());
+    expect(p.labels()).toHaveLength(Math.min(20, remaining));
+  }
+  // With no visible rules, every host is still reachable without leaving Rules.
+  hostRuleStatus = (host: string) => ({ ...savedStatus([], "rule_saved"), host });
+  await focusPanel();
+  expect(statusHosts()).toHaveLength(0);
+  p.press(p.q("[data-check-rules]"));
+  await flush();
+  expect(statusHosts().length, "NO_AUTOMATIC_REPLAY_OF_THE_EXPLICIT_BATCH").toBe(20);
+  expect(p.labels().length).toBe(20);
+});
+
+test("a Rules refresh of the same history recovers the drawn host after begin", async () => {
+  const records = longPolicy(true, false, 25);
+  hostRuleStatus = (host: string) =>
+    host === "island-24.example" ? { ...savedStatus([], "rule_saved"), host } : null;
+  const p = mount();
+  p.open();
+  await flush();
+  p.press(p.q('[data-filter="rules"]'));
+  await flush();
+  requests = [];
+  act(() => root.stores.safety.getState().begin("refresh"));
+  expect(statusHosts()).toHaveLength(0);
+  evidence({ records, projection: { unresolvedCount: 0 }, hostFutureRules: true });
+  await flush();
+  expect(statusHosts(), "RECHECK_THE_HELD_RULES_PAGE").toEqual(["island-24.example"]);
+  expect(p.labels()).toEqual(["island-24.example"]);
+});
+
+for (const trigger of ["reopen", "focus", "refresh"]) {
+  test(`a Rules ${trigger} lets the owner recheck every off-page status in bounded batches`, async () => {
+    const records = longPolicy(true, false, 25);
+    const offPage = Array.from({ length: 5 }, (_, i) => `island-${i}.example`);
+    hostRuleStatus = (host: string) => {
+      const index = offPage.indexOf(host);
+      if (index < 1) return null;
+      return {
+        ...savedStatus(
+          [],
+          index === 2 ? "unknown" : "rule_saved",
+          index === 1 ? "removed" : "present",
+        ),
+        host,
+      };
+    };
+    const p = mount();
+    p.open();
+    await flush();
+    p.press(p.q("[data-check-rules]"));
+    await flush();
+    expect(p.q("[data-check-rules]")).toBeNull();
+    expect(p.q('[data-filter="rules"]')?.getAttribute("aria-label")).toBe("3 rules");
+    hostRuleStatus = (host: string) =>
+      offPage.includes(host) ? { ...savedStatus([], "rule_saved"), host } : null;
+    requests = [];
+    if (trigger === "focus") await focusPanel();
+    if (trigger === "reopen") {
+      act(() => control.close());
+      p.open();
+    }
+    if (trigger === "refresh") {
+      act(() => root.stores.safety.getState().begin("refresh"));
+      evidence({ records, projection: { unresolvedCount: 0 }, hostFutureRules: true });
+    }
+    await flush();
+    expect(statusHosts().length).toBe(20);
+    expect(p.q("[data-check-rules]")?.textContent ?? "", "RECHECK_ALL_OFF_PAGE_STATES").toContain(
+      "5 more hosts",
+    );
+    requests = [];
+    p.press(p.q("[data-check-rules]"));
+    await flush();
+    expect(statusHosts().sort()).toEqual(offPage.sort());
+    expect(p.q('[data-filter="rules"]')?.getAttribute("aria-label")).toBe("5 rules");
+    p.press(p.q('[data-filter="rules"]'));
+    await flush();
+    expect(p.labels().sort()).toEqual(offPage);
+  });
+}
+
+test("a repeated multi-group mark takes focus away from an unrelated open detail", async () => {
+  longPolicy(false, false, 45);
+  const p = mount();
+  const ids = ["island_0", "island_1"];
+  act(() => control.openAt(ids));
+  await flush();
+  p.openRow("island-44.example");
+  act(() => control.openAt(ids));
+  expect(p.detail()).toBeNull();
+  expect(document.activeElement === p.rowButton("island-1.example"), "MARK_SUPERSEDES_BACK").toBe(
+    true,
+  );
+  await flush();
+});
+
+test("a late input's Accept mounts the next unresolved input outside the detail page", async () => {
+  const records: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 120; i++) {
+    const id = `sail_${i}`;
+    records[id] = occurrence(id, { observedAt: at + i * 1000 });
+  }
+  evidence({ records, projection: { unresolvedCount: 120 } });
+  const p = mount();
+  act(() => control.openAt(["sail_1"]));
+  p.press(p.q("[data-highlighted] [data-occurrence-accept]"));
+  await flush();
+  await flush();
+  expect(p.occurrences()).toHaveLength(100);
+  expect(document.activeElement?.hasAttribute("data-occurrence-accept")).toBe(true);
+  p.press(
+    document
+      .activeElement!.closest("[data-occurrence]")!
+      .querySelector('button[aria-label^="Show"]'),
+  );
+  expect(shownInChat, "FOLLOW_LOGICAL_INPUT_ORDER").toEqual(["sail_0"]);
+});
+
+test("rule reads on open and focus are limited to mounted hosts, including the late target", async () => {
+  longPolicy(false);
+  const p = mount();
+  act(() => control.openAt(["island_1"]));
+  await flush();
+  expect(statusHosts().length, "BOUNDED_READS_ON_OPEN").toBeLessThanOrEqual(20);
+  expect(statusHosts().sort()).toEqual(p.labels().sort());
+  expect(statusHosts()).toContain("island-1.example");
+  await focusPanel();
+  expect(statusHosts().sort(), "ONLY_DRAWN_ON_FOCUS").toEqual(p.labels().sort());
 });
 
 test("accepting a late target reveals the following unresolved row beyond the page", async () => {

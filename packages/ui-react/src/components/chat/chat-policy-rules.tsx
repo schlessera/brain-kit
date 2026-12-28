@@ -61,12 +61,11 @@ function hostRuleOf(result: SafetyHostFutureResult | null): HostRule | null {
  * window focus, after a save, and on Check. Undo prepares and commits the
  * rule's removal, and reads the host's rule again.
  */
-export function useHostRules(open: boolean, announce: (text: string) => void) {
+export function useHostRules(open: boolean, scope: string, announce: (text: string) => void) {
   const root = useBrainUiRoot(),
     state = useStore(root.stores.safety),
     auth = useStore(root.authLock.state, (s) => s.phase);
   const session = state.identity && "sessionId" in state.identity ? state.identity : null;
-  const sessionKey = JSON.stringify(session);
   const enabled =
     open &&
     auth === "active" &&
@@ -78,12 +77,13 @@ export function useHostRules(open: boolean, announce: (text: string) => void) {
     key: string;
     byHost: Readonly<Record<string, HostRule | null>>;
   }>({
-    key: sessionKey,
+    key: scope,
     byHost: {},
   });
-  // Another chat or owner reads its own rules.
-  if (rules.key !== sessionKey) setRules({ key: sessionKey, byHost: {} });
-  const byHost = rules.key === sessionKey ? rules.byHost : NO_RULES;
+  // Keep the last statuses through begin(), which temporarily clears identity.
+  // A different history or owner has its own scope, even for the same host.
+  if (rules.key !== scope) setRules({ key: scope, byHost: {} });
+  const byHost = rules.key === scope ? rules.byHost : NO_RULES;
   const set = useCallback(
     (key: string, host: string, rule: HostRule | null) =>
       setRules((current) => {
@@ -109,7 +109,7 @@ export function useHostRules(open: boolean, announce: (text: string) => void) {
     const controller = new AbortController();
     live.current = controller;
     return () => controller.abort();
-  }, [sessionKey, enabled]);
+  }, [scope, enabled]);
   const read = useCallback(
     (host: string) => {
       const s = root.stores.safety.getState(),
@@ -125,19 +125,19 @@ export function useHostRules(open: boolean, announce: (text: string) => void) {
           if (signal.aborted || !latest()) return;
           if (result && (result.host !== host || JSON.stringify(result.session) !== key))
             throw new Error("Different rule status");
-          set(key, host, hostRuleOf(result));
+          set(scope, host, hostRuleOf(result));
         })
         .catch(() => {
-          if (!signal.aborted && latest()) set(key, host, { state: "unconfirmed" });
+          if (!signal.aborted && latest()) set(scope, host, { state: "unconfirmed" });
         });
     },
-    [root, set],
+    [root, scope, set],
   );
   const undo = useCallback(
     async (host: string) => {
       const rule = byHost[host];
       if (rule?.state !== "saved" || !enabled) return;
-      const key = sessionKey,
+      const key = scope,
         signal = live.current.signal,
         latest = turn(host);
       set(key, host, { state: "removing", ruleId: rule.ruleId, accepted: rule.accepted });
@@ -169,18 +169,18 @@ export function useHostRules(open: boolean, announce: (text: string) => void) {
         undoing.current.delete(host);
       }
     },
-    [announce, byHost, enabled, root, sessionKey, set],
+    [announce, byHost, enabled, root, scope, set],
   );
   const mark = useCallback(
     (host: string, rule: HostRule | null) => {
       // A save's own outcome is newer than any read already in flight.
       turn(host);
-      set(sessionKey, host, rule);
+      set(scope, host, rule);
     },
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- `turn` only reads and bumps a ref.
-    [sessionKey, set],
+    [scope, set],
   );
-  return { enabled, sessionKey, rules: enabled ? byHost : NO_RULES, check: read, undo, mark };
+  return { enabled, rules: enabled ? byHost : NO_RULES, check: read, undo, mark };
 }
 
 function inputRuleStatus(

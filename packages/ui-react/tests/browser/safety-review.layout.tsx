@@ -1962,6 +1962,33 @@ for (const width of [390, 1024])
     await back();
     expect(rows().length).toBeLessThanOrEqual(20);
     expect(focusedRow()).toBe("ithaca.example");
+    if (width >= 480) {
+      // The same mark now spans two late groups. Repeating it from another
+      // detail must supersede that detail's usual Back focus.
+      const other = records.sail_150!;
+      if (other.kind !== "occurrence") throw new Error("Missing second target");
+      flushSync(() =>
+        ui!.stores.safety.setState({
+          records: {
+            ...records,
+            sail_150: { ...other, turnId: "voyage", entry: { kind: "tool", toolUseId: "tool_a" } },
+          },
+        }),
+      );
+      const multi = marks().find((b) =>
+        b.parentElement?.dataset.occurrences?.split(" ").includes("sail_0"),
+      )!;
+      multi.focus();
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(focusedRow).toBe("sail-150.example");
+      await openRow("sail-999.example");
+      multi.focus();
+      await userEvent.keyboard("{Enter}");
+      await expect
+        .poll(focusedRow, { message: "MULTI_MARK_SUPERSEDES_BACK" })
+        .toBe("sail-150.example");
+      expect(rows().length).toBeLessThanOrEqual(20);
+    }
   });
 
 for (const width of [390, 1280])
