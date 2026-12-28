@@ -1,3 +1,4 @@
+import { visibleInterval } from "../../../lib/visible-interval.js";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { createStore } from "zustand/vanilla";
 import type {
@@ -74,7 +75,7 @@ function createEvidence(root: BrainUiRoot) {
     // is in flight may follow what that read predates (a finished measurement,
     // a refocus after the owner's access changed), so it is not answered by it.
     again: Promise<void> | null = null;
-  let timer: ReturnType<typeof setInterval> | null = null,
+  let stopPolling: (() => void) | null = null,
     unwatch: (() => void) | null = null,
     disconnect: (() => void) | null = null;
   function clear() {
@@ -106,24 +107,19 @@ function createEvidence(root: BrainUiRoot) {
       owner = ++generation,
       withHistory = histories > 0;
     controller = request;
-    const deadline = setTimeout(() => request.abort(), 10_000);
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]);
     state.setState({ loading: true, epoch });
-    const guidanceRead = api.guidance(request.signal);
+    const guidanceRead = api.guidance(signal);
     // Inventory names the volumes; it is read only when there is pressure to name.
     const inventoryRead = guidanceRead.then((value) =>
-      Array.isArray(value?.capacities) && value.capacities.length
-        ? api.status(request.signal)
-        : null,
+      Array.isArray(value?.capacities) && value.capacities.length ? api.status(signal) : null,
     );
     active = Promise.allSettled([
       guidanceRead,
-      withHistory ? api.history(request.signal) : Promise.resolve(null),
+      withHistory ? api.history(signal) : Promise.resolve(null),
       inventoryRead,
       withHistory
-        ? readStorageTimeline(
-            (since) => api.events(since, request.signal),
-            state.getState().timeline,
-          )
+        ? readStorageTimeline((since) => api.events(since, signal), state.getState().timeline)
         : Promise.resolve(null),
     ])
       .then(([guidance, history, status, timeline]) => {
@@ -180,7 +176,6 @@ function createEvidence(root: BrainUiRoot) {
         state.setState(next);
       })
       .finally(() => {
-        clearTimeout(deadline);
         if (owner !== generation) return;
         controller = null;
         active = null;
@@ -214,9 +209,8 @@ function createEvidence(root: BrainUiRoot) {
           }
         });
         // This only refreshes server evidence. There is no browser warning or reminder policy.
-        timer = setInterval(foreground, 60_000);
+        stopPolling = visibleInterval(foreground, 60_000, true);
         window.addEventListener("focus", foreground);
-        document.addEventListener("visibilitychange", foreground);
       }
       // Trigger a refresh for the first subscriber, any history-bearing view,
       // an explicit authority re-check (e.g. `#/settings/storage` deep-link
@@ -240,14 +234,13 @@ function createEvidence(root: BrainUiRoot) {
         if (history) histories--;
         if (!users) {
           clear();
-          if (timer) clearInterval(timer);
-          timer = null;
+          stopPolling?.();
+          stopPolling = null;
           unwatch?.();
           unwatch = null;
           disconnect?.();
           disconnect = null;
           window.removeEventListener("focus", foreground);
-          document.removeEventListener("visibilitychange", foreground);
         }
       };
     },

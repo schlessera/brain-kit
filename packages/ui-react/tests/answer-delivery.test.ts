@@ -379,6 +379,42 @@ describe("submitting online", () => {
     expect(h.answers()).toHaveLength(1);
   });
 
+  test("receipt checks pause while hidden without extending the submission lifetime", async () => {
+    const h = await harness();
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const now = Object.getOwnPropertyDescriptor(performance, "now");
+    const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    Object.defineProperty(globalThis, "document", { configurable: true, value: page });
+    Object.defineProperty(performance, "now", { configurable: true, value: () => h.clock.t });
+    try {
+      h.connect();
+      await h.submit();
+      page.visibilityState = "hidden";
+      page.dispatchEvent(new Event("visibilitychange"));
+      h.advance(2 * RECEIPT_WAIT);
+      expect(h.net.probes).toBe(0);
+      expect(h.statuses()).toHaveLength(0);
+      page.visibilityState = "visible";
+      page.dispatchEvent(new Event("visibilitychange"));
+      h.advance(0);
+      expect(h.net.probes).toBe(1);
+      expect(h.statuses()).toHaveLength(1);
+      expect(h.answers()).toHaveLength(1);
+      page.visibilityState = "hidden";
+      page.dispatchEvent(new Event("visibilitychange"));
+      h.advance(REPLAY_AGE - 2 * RECEIPT_WAIT);
+      expect(h.delivery()?.state).toBe("expired");
+      expect(h.statuses()).toHaveLength(1);
+    } finally {
+      h.queue.dispose();
+      h.root.dispose();
+      if (previous) Object.defineProperty(globalThis, "document", previous);
+      else Reflect.deleteProperty(globalThis, "document");
+      if (now) Object.defineProperty(performance, "now", now);
+      else Reflect.deleteProperty(performance, "now");
+    }
+  });
+
   test("no receipt in 5 s: probe the socket and ask again, same submission", async () => {
     const h = await harness();
     h.connect();

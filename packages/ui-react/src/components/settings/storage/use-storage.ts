@@ -1,3 +1,4 @@
+import { visibleTimeout } from "../../../lib/visible-timeout.js";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import type {
@@ -383,7 +384,7 @@ export function useStorage(root: BrainUiRoot) {
     if (!receipt || !running(receipt.state)) return;
     const controller = new AbortController(),
       id = receipt.review.id,
-      timer = setTimeout(() => {
+      stopTimer = visibleTimeout(() => {
         void api
           .receipt(id, controller.signal)
           .then((next) => {
@@ -397,7 +398,7 @@ export function useStorage(root: BrainUiRoot) {
           });
       }, 500);
     return () => {
-      clearTimeout(timer);
+      stopTimer();
       controller.abort();
     };
   }, [api, receipt, setReceipt, applyReceipt]);
@@ -500,7 +501,7 @@ export function useStorage(root: BrainUiRoot) {
     if (!maintenanceReceipt || !running(maintenanceReceipt.state)) return;
     const controller = new AbortController(),
       id = maintenanceReceipt.id,
-      timer = setTimeout(() => {
+      stopTimer = visibleTimeout(() => {
         void api
           .maintenanceReceipt(id, controller.signal)
           .then((next) => {
@@ -514,7 +515,7 @@ export function useStorage(root: BrainUiRoot) {
           });
       }, 750);
     return () => {
-      clearTimeout(timer);
+      stopTimer();
       controller.abort();
     };
   }, [api, maintenanceReceipt]);

@@ -6,6 +6,7 @@ import {
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { BrainUiRoot } from "../root.js";
 import { useBrainUiRoot } from "../root-context.js";
+import { visibleTimeout } from "./visible-timeout.js";
 import { ApiRequestError, requestJson } from "./api-client.js";
 
 /*
@@ -267,7 +268,7 @@ interface ChatUndo {
   /** A Gmail write's result came after the read in flight left: one more read follows it once it settles. */
   trailing: boolean;
   undos: Map<string, Hold>;
-  timer: ReturnType<typeof setTimeout> | null;
+  timer: (() => void) | null;
   /** Consecutive checks for a pending host result. */
   runningChecks: number;
   /** A failed listing may recover. Do not retry a refusal of access. */
@@ -310,7 +311,7 @@ function update(chat: ChatUndo, patch: Partial<GoogleUndoView>) {
 
 /** While the listing is visible, refresh at expiry or while the host still has a pending result. */
 function schedule(chat: ChatUndo) {
-  if (chat.timer) clearTimeout(chat.timer);
+  chat.timer?.();
   chat.timer = null;
   const inverses = chat.view.listing?.inverses ?? [];
   if (chat.listeners.size === 0 || (chat.view.unverified && !chat.retryListing)) return;
@@ -347,7 +348,7 @@ function schedule(chat: ChatUndo) {
     wait = wait === null ? recheck : Math.min(wait, recheck);
   }
   if (wait === null) return;
-  chat.timer = setTimeout(
+  chat.timer = visibleTimeout(
     () => {
       chat.timer = null;
       const at = Date.now();
@@ -625,7 +626,7 @@ export function useGoogleUndo(
       return () => {
         chat.listeners.delete(listener);
         if (chat.listeners.size > 0) return;
-        if (chat.timer) clearTimeout(chat.timer);
+        chat.timer?.();
         chat.timer = null;
         // Nothing shows the chat's undo now: a read in flight is abandoned, so
         // whatever shows it next reads afresh instead of joining it.

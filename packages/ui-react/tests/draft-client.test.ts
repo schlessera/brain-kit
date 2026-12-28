@@ -489,6 +489,38 @@ function boot(
   return { ui, socket, drafts: () => ui.stores.drafts.getState() };
 }
 
+test("draft list retries stop while hidden and recover once on return", async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const page = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  Object.defineProperty(globalThis, "document", { configurable: true, value: page });
+  try {
+    const host = fakeHost();
+    const reads = () => host.calls.filter((call) => call === "GET /drafts").length;
+    host.setDown(true);
+    const { ui } = boot(host);
+    await clock.advance(FIRST_RETRY - 1);
+    expect(reads()).toBe(1);
+    page.visibilityState = "hidden";
+    page.dispatchEvent(new Event("visibilitychange"));
+    await clock.advance(8 * FIRST_RETRY);
+    expect(reads()).toBe(1);
+    host.setDown(false);
+    page.visibilityState = "visible";
+    page.dispatchEvent(new Event("visibilitychange"));
+    await clock.advance(0);
+    expect(reads()).toBe(2);
+    await clock.advance(8 * FIRST_RETRY);
+    expect(reads()).toBe(2);
+    ui.dispose();
+    page.dispatchEvent(new Event("visibilitychange"));
+    await clock.advance(0);
+    expect(reads()).toBe(2);
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, "document", descriptor);
+    else Reflect.deleteProperty(globalThis, "document");
+  }
+});
+
 describe("saving", () => {
   test("host deletion refresh never uploads a rotated device-only transcript", async () => {
     const host = fakeHost();

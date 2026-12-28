@@ -320,4 +320,11 @@ defineScene({
   requests() {
     return requests;
   },
+  recheck() {
+    ui.recheckVpn();
+  },
+  connection() {
+    const { vpnStatus, accountKey } = ui.stores.connection.getState();
+    return [vpnStatus, accountKey];
+  },
 });

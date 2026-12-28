@@ -24,20 +24,29 @@ const nextBeat = (intervalMs: number, after: number) =>
  * its beats, taken before the step, would wait the whole step out.
  */
 const due = (cadence: Cadence, t: number) => (t < cadence.shown ? t : cadence.next);
+const hidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
+function visibilityChanged() {
+  if (hidden()) schedule();
+  else {
+    if (timer) clearTimeout(timer);
+    tick(true);
+  }
+}
 function schedule() {
   if (timer) clearTimeout(timer);
   timer = null;
-  if (listeners.size === 0) return;
+  if (listeners.size === 0 || hidden()) return;
   const t = Date.now();
   const at = Math.min(...[...listeners.values()].map((l) => due(l, t)));
   timer = setTimeout(tick, Math.max(0, at - t));
 }
 
-function tick() {
+function tick(refresh = false) {
   timer = null;
+  if (hidden()) return;
   const t = Date.now();
   for (const [listener, cadence] of listeners) {
-    if (due(cadence, t) > t) continue;
+    if (!refresh && due(cadence, t) > t) continue;
     // The next beat stays on the cadence's grid; one missed whole is not owed.
     cadence.next = nextBeat(cadence.intervalMs, t);
     cadence.shown = t;
@@ -66,10 +75,14 @@ export function useNow(intervalMs = 1000): number {
     // immediately instead of waiting a full interval with the stale timestamp.
     const next = pausedRef.current ? t : nextBeat(intervalMs, t);
     pausedRef.current = false;
+    if (!listeners.size && typeof document !== "undefined")
+      document.addEventListener("visibilitychange", visibilityChanged);
     listeners.set(setNow, { intervalMs, next, shown: t });
     schedule();
     return () => {
       listeners.delete(setNow);
+      if (!listeners.size && typeof document !== "undefined")
+        document.removeEventListener("visibilitychange", visibilityChanged);
       schedule();
     };
   }, [intervalMs]);
