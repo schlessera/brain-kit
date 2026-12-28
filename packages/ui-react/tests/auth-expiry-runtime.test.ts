@@ -2122,6 +2122,51 @@ describe.skipIf(!executablePath)("inconclusive login evidence", () => {
     }
   }, 60_000);
 
+  // A long outage leaves no check pending, so only the returning socket can
+  // start one. A verified login's socket opens before it is connected.
+  test("an offline page checks once when its host returns after a long outage", async () => {
+    const page = await startupPage("long-outage");
+    // The same database, so the page's login survives the restart.
+    const db = `ithaca-long-outage-${cell}.db`;
+    try {
+      await page.goto(origin);
+      await until(page, "f.connected() && f.listed()===1");
+      const key = await fixture(page, (f) => f.accountKey());
+      expect(key).toBeTruthy();
+      const probes: number[] = [];
+      page.on("request", (request) => {
+        if (request.url().endsWith("/api/vpn-check")) probes.push(Date.now());
+      });
+      await page.evaluate<unknown>(`(() => {
+        Object.defineProperty(navigator, "onLine", { configurable: true, get: () => false });
+        window.dispatchEvent(new Event("offline"));
+      })()`);
+      const opens = await page.evaluate<number>("__local.opens()");
+
+      await stopHost(host);
+      host = undefined;
+      await until(page, "f.vpn()==='unreachable'", 30_000);
+      // Past the offline cadence of 3 s: no check is due.
+      await page.waitForTimeout(3_500);
+      const before = probes.length;
+      const state = () =>
+        page.evaluate<unknown>("[__local.phase(),__local.vpn(),__local.accountKey()]");
+      expect(await state()).toEqual(["active", "unreachable", key]);
+
+      host = await startHost(db);
+      await until(page, "f.connected()", 45_000);
+      await until(page, "f.vpn()==='connected'");
+      expect(await state()).toEqual(["active", "connected", key]);
+      expect(await page.evaluate<number>("__local.opens()")).toBe(opens + 1);
+      await page.waitForTimeout(3_500);
+      expect(probes.length - before, "one check settles it").toBe(1);
+      expect(await page.evaluate<unknown>("navigator.onLine")).toBe(false);
+    } finally {
+      host ??= await startHost(db);
+      await page.close();
+    }
+  }, 120_000);
+
   for (const [evidence, change] of [
     [
       "another login on a truncated body",

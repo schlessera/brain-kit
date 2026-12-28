@@ -193,8 +193,12 @@ export function useVpnStatus(localOnly = false) {
       else pause();
     };
     const stopWatching = root.stores.connection.subscribe((state, previous) => {
-      if (state.socketOpens !== previous.socketOpens && !canPollVpn() && reconnected())
-        void check();
+      // The open is counted once the socket is connected, or before that when
+      // a verified login still waits for its first frame.
+      const opened =
+        state.socketOpens !== previous.socketOpens ||
+        (previous.wsStatus !== "connected" && previous.awaitingFirstFrame);
+      if (opened && !canPollVpn() && reconnected()) void check();
     });
     window.addEventListener("online", poll);
     window.addEventListener("offline", pause);
