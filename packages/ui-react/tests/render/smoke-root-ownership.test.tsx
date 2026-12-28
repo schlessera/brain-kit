@@ -1822,6 +1822,40 @@ describe("push root ownership", () => {
     }
   });
 
+  test("a delayed query sees a reset to prompt after an explicit grant", async () => {
+    const platform = browser("default");
+    const owner = transport("ithaca");
+    const status = Object.assign(new EventTarget(), { state: "prompt" });
+    const query = deferred<typeof status>();
+    platform.install(navigator, "permissions", { query: () => query.promise });
+    const view = render(panel(owner.root));
+    try {
+      fireEvent.click(view.getByRole("switch", { name: "Push notifications" }));
+      await act(async () => {
+        platform.notifications.permission = "granted";
+        platform.permissions[0].resolve("granted");
+        await flushPromises();
+      });
+      await reply(owner.requests[0], { publicKey: "AQ" });
+      expect(platform.creations).toHaveLength(1);
+      await act(async () => {
+        platform.notifications.permission = "default";
+        query.resolve(status);
+        await flushPromises();
+        platform.creations[0].response.resolve(platform.subscription);
+        await flushPromises();
+      });
+      expect(owner.matching("/push/subscribe")).toHaveLength(0);
+      expect(view.getByRole("switch", { checked: false }).getAttribute("aria-disabled")).not.toBe(
+        "true",
+      );
+    } finally {
+      view.unmount();
+      platform.restore();
+      owner.root.dispose();
+    }
+  });
+
   test("a grant after revocation refreshes while the cancelled subscription is pending", async () => {
     const platform = browser("default");
     const owner = transport("ithaca");

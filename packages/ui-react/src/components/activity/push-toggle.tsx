@@ -21,6 +21,7 @@ export function PushToggle() {
   const root = useBrainUiRoot();
   const api = root.api;
   const lifetime = useRef(new AbortController());
+  const observed = useRef<NotificationPermission | null>(null);
   const checking = useRef<AbortController | null>(null);
   const acting = useRef<{ controller: AbortController; prompting: boolean } | null>(null);
   const [state, setState] = useState<PushState>("unsupported");
@@ -43,9 +44,8 @@ export function PushToggle() {
     ) {
       return;
     }
-    let observed = Notification.permission;
     const refresh = async (permission = Notification.permission) => {
-      observed = permission;
+      observed.current = permission;
       checking.current?.abort();
       const check = new AbortController();
       checking.current = check;
@@ -93,7 +93,7 @@ export function PushToggle() {
         status.addEventListener("change", changed);
         // A change before the subscription has no event left to deliver.
         const current = permissionOf(status);
-        if (current !== observed) void refresh(current);
+        if (current !== observed.current) void refresh(current);
       })
       .catch(() => {
         /* The visibility check also works without the Permissions API. */
@@ -130,6 +130,9 @@ export function PushToggle() {
       const permission = await Notification.requestPermission();
       action.prompting = false;
       if (signal.aborted) return;
+      // A slow initial query must compare against the prompt's answer too:
+      // permission can be reset to its starting value before it resolves.
+      observed.current = permission;
       if (permission === "denied") {
         setState("blocked");
         return;
