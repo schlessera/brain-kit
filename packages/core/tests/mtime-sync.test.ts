@@ -3,6 +3,8 @@ import { chmodSync, existsSync, readFileSync, rmSync, symlinkSync, utimesSync } 
 import { join } from "node:path";
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
 import { openDatabase } from "../src/lib/db";
+import { initContext } from "../src/lib/context";
+import { repairDetection } from "../src/lib/hygiene-repair";
 import { silentEdits } from "../src/lib/hygiene";
 import { parseCheckpoint, unionOperations } from "../src/lib/mtime-checkpoint";
 import { readOperations } from "../src/lib/mtime-operations";
@@ -341,4 +343,28 @@ test("a clone without a database cannot push a checkpoint deletion over remote t
   expect(git(fresh, "show", "HEAD:" + file)).toBe(bytes);
   await index(fresh);
   expect(state(fresh).flagged).toContain(FIELD_NOTE);
+});
+
+test("repair detection keeps local operations when the committed checkpoint reuses an ID", async () => {
+  const { root } = brainWithRemote();
+  await index(root);
+  await cli(root, "accept-mtime", FIELD_NOTE);
+  await sync(root);
+  const local = state(root).operations;
+  write(
+    root,
+    file,
+    JSON.stringify({ version: 1, operations: [{ ...local[0], kind: "revoke" }] }) + "\n",
+  );
+  git(root, "commit", "-qam", "Conflicting voyage record");
+  const result = await runCliInProcess(root, ["index", "--force", "--json"]);
+  expect(result.code).toBe(0);
+  expect(result.stderr).toContain("Conflicting mechanical-edit operation ID");
+  const detection = await repairDetection(await initContext({ root }), new Date("2026-07-12"));
+  const flagged = detection.candidates
+    .filter((c) => c.category === "silent-edit")
+    .map((c) => c.path);
+  expect(flagged).not.toContain(FIELD_NOTE);
+  expect(flagged).toContain("me/identity.md");
+  expect(state(root).operations).toEqual(local);
 });

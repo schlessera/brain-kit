@@ -124,6 +124,10 @@ interface Projection {
 async function openProjection(brain: BrainContext): Promise<Projection> {
   const db = openDatabase(":memory:");
   try {
+    // Seed local operations first, as in an ordinary index. Checkpoint
+    // restoration then rolls back a conflicting import, preserving the
+    // owner's operations and the rest of the detection pass.
+    const projection = { db, baselines: acceptedBaselines(brain, db) };
     // Nothing on this path reads the graph tables: detection reads documents,
     // links and tags, and module checks read the on-disk index. Nor does it
     // prune the tracked caches against this private index.
@@ -135,7 +139,6 @@ async function openProjection(brain: BrainContext): Promise<Projection> {
       graph: false,
       pruneCaches: false,
     });
-    const projection = { db, baselines: acceptedBaselines(brain, db) };
     applyBaselines(projection);
     return projection;
   } catch (e) {
