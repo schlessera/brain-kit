@@ -76,18 +76,22 @@ export function createFollowUpEdits(
       ...(sent ? {} : { owed: true }),
       ...(how === "ask" ? { asking: true } : {}),
     });
+    if (sent && how === "ask") store().editAsked(sessionId);
     return sent;
   }
 
-  /** Say what is still to be said about an edit by then: nothing, if nobody typed or waits. */
-  function later(sessionId: string, last: Hold, ms: number): void {
+  /**
+   * Say what is still to be said about an edit by then: nothing, if nobody typed
+   * or waits. What it last asked for may have been `refused`: it is asked again.
+   */
+  function later(sessionId: string, last: Hold, ms: number, refused = false): void {
     clearTimeout(last.timer);
     last.timer = setTimeout(() => {
       last.timer = undefined;
-      if (store().edits[sessionId]?.state === "saving") {
-        if (hold(sessionId, "ask")) store().editAsked(sessionId);
-      } else if (last.typed) hold(sessionId, "renew");
-      else if (last.asking) hold(sessionId, "ask");
+      // Asking for the text says that the edit goes on, too.
+      if (store().edits[sessionId]?.state === "saving" || (refused && last.asking))
+        hold(sessionId, "ask");
+      else if (last.typed) hold(sessionId, "renew");
     }, ms);
   }
 
@@ -186,7 +190,7 @@ export function createFollowUpEdits(
       const last = holds.get(edit.editId);
       if (!last || edit.left) continue;
       if (last.typedAt && Date.now() - last.typedAt < 2 * EDIT_RENEW_MS) last.typed = true;
-      later(sessionId, last, LIMITED_MS);
+      later(sessionId, last, LIMITED_MS, true);
     }
   }
 
@@ -194,9 +198,8 @@ export function createFollowUpEdits(
   function reported(sessionId: string): void {
     const edit = store().edits[sessionId];
     if (edit && !edit.left) {
-      if (edit.lost === "ask") {
-        if (hold(sessionId, "ask")) store().editAsked(sessionId);
-      } else if (holds.get(edit.editId)?.owed) hold(sessionId, "renew");
+      if (edit.lost === "ask") hold(sessionId, "ask");
+      else if (holds.get(edit.editId)?.owed) hold(sessionId, "renew");
     }
     prune();
   }

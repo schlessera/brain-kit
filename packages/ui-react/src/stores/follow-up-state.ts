@@ -7,11 +7,13 @@ import {
   editDirty,
   editReported,
   editTextArrived,
+  editWaits,
   leftBehind,
   openEdit,
   type FollowUpEdit,
 } from "./follow-up-edit.js";
 import { inOrder, moves, movesReported, type FollowUpMove } from "./follow-up-move.js";
+import { noticeText, withRefused, type RefusedChange } from "./follow-up-notice.js";
 import type {
   FollowUpPosition,
   MessageSource,
@@ -119,15 +121,12 @@ export interface FollowUpState {
   removing: Record<string, Removal>;
   /** Moves in flight per session, in the order they were asked for (#6569). */
   moving: Record<string, FollowUpMove[]>;
-  /** Why the last change was refused, until the reader dismisses it or moves on. */
-  notice: {
-    sessionId: string;
-    /** The follow-up, when it is about one. */
-    id?: string;
-    text: string;
-    /** The move it is about, when it is about one. */
-    moveId?: string;
-  } | null;
+  /**
+   * The changes that were refused in each session, or may have been (`noticeText`),
+   * until the reader dismisses them or moves on there. One leaves when the host
+   * has made it after all, or its follow-up is gone.
+   */
+  notices: Record<string, RefusedChange[]>;
   /** The open edit of each session's follow-ups, one at a time (#6571). */
   edits: Record<string, FollowUpEdit>;
   /**
@@ -159,8 +158,6 @@ export interface FollowUpState {
   beginRemoval(sessionId: string, id: string, label: string): boolean;
   /** A deletion was refused, or never reached the host. One nobody here asked for is not news. */
   refuseRemoval(id: string, reason: string): void;
-  /** A refusal that names no follow-up may be any deletion in flight: none of them happened. */
-  refuseRemovals(reason: string): void;
   /**
    * The reader moved a follow-up. The list shows the new order from now on,
    * until the host has answered. Returns the id to ask under, or null when there
@@ -169,9 +166,14 @@ export interface FollowUpState {
   beginMove(sessionId: string, id: string, to: FollowUpPosition, label: string): string | null;
   /** A move was refused, or never reached the host. The list goes back to the host's order. */
   refuseMove(sessionId: string, moveId: string | undefined, reason: string): void;
-  /** A refusal that names no follow-up may be any move in flight. */
-  refuseMoves(reason: string): void;
-  dismissNotice(): void;
+  /**
+   * A refusal that names no follow-up may be any change asked for on this
+   * connection, in any session. All its deletions and moves are given up on, and
+   * one is blamed only when it was the only change. The words for `openSessionId`
+   * are announced last, because only the open session's announcement is heard.
+   */
+  refuseUnnamed(reason: string, openSessionId?: string | null): void;
+  dismissNotice(sessionId: string): void;
   /**
    * The reader opened an editor. Null when there is nothing to edit: the host
    * does not hold it or takes no new text, or another edit's text is unsaved.
@@ -182,7 +184,7 @@ export interface FollowUpState {
   savingEdit(sessionId: string): void;
   /** A save did not happen, and why. The draft stays. */
   editProblem(sessionId: string, problem: string): void;
-  /** The host is being asked about an opening or a save it may never have got. */
+  /** The host is being asked for the whole text: by an opening, or about one or a save it may never have got. */
   editAsked(sessionId: string): void;
   /** The whole text an edit asked for. It ends one whose save had been made, its answer lost. */
   editText(frame: ServerFollowUpText): void;
@@ -202,6 +204,13 @@ const sameText = (
 ) => (mine.textVersion ?? 0) === (theirs.textVersion ?? 0);
 
 const NO_ANSWER = "The connection closed before the host answered.";
+
+const refusedMove = ({ id, moveId, label }: FollowUpMove) => ({
+  id,
+  moveId,
+  label,
+  what: "moved" as const,
+});
 
 function without<T>(map: Record<string, T>, key: string): Record<string, T> {
   const { [key]: _gone, ...rest } = map;
@@ -274,8 +283,8 @@ export function createFollowUpStore() {
      * frame may have been another one, so the host can still answer these.
      */
     let doubted: Record<string, Removal> = {};
-    /** The moves given up on the same way, until the reader asks for another. */
-    let doubtedMoves: FollowUpMove[] = [];
+    /** Each session's moves given up on the same way, until the reader asks for another there. */
+    let doubtedMoves: Record<string, FollowUpMove[]> = {};
     const announce = (sessionId: string, text: string): FollowUpAnnouncement => ({
       sessionId,
       text,
@@ -302,19 +311,27 @@ export function createFollowUpStore() {
       });
     };
 
-    /** The words of a change that was refused, shown until dismissed and announced once. */
-    const refused = (
-      id: string,
-      { sessionId, label }: Pick<Removal, "sessionId" | "label">,
-      reason: string,
-      what: string = "was not deleted",
-      moveId?: string,
-    ) => {
-      const text = `“${label}” ${what}. ${reason}`;
+    /** Changes that were refused, or may have been: shown until dismissed, and announced once. */
+    const refused = (sessionId: string, ...changes: RefusedChange[]) => {
+      const { notices } = get();
       return {
-        notice: { sessionId, id, text, ...(moveId ? { moveId } : {}) },
-        announcement: announce(sessionId, text),
+        notices: { ...notices, [sessionId]: withRefused(notices[sessionId], changes) },
+        announcement: announce(sessionId, noticeText(changes)!),
       };
+    };
+
+    /** Take back what a session says about changes that are no longer in doubt. */
+    const settleNotice = (sessionId: string, settled: (change: RefusedChange) => boolean) => {
+      const { notices } = get();
+      const changes = notices[sessionId];
+      if (changes?.some(settled))
+        set({
+          notices: withSession(
+            notices,
+            sessionId,
+            changes.filter((change) => !settled(change)),
+          ),
+        });
     };
 
     /** Write one session's moves in flight, and the order they leave. */
@@ -361,7 +378,7 @@ export function createFollowUpStore() {
      * by the first report after it: still listed means it was not deleted.
      */
     const settleRemovals = (frame: ServerSessionQueue) => {
-      const { removing, notice } = get();
+      const { removing } = get();
       const gone = new Set((frame.dropped ?? []).map((entry) => entry.id));
       const listed = new Set(frame.followUps.map((entry) => entry.id));
       const lost = Object.entries(removing).filter(
@@ -374,7 +391,7 @@ export function createFollowUpStore() {
         });
       for (const id of gone) delete doubted[id];
       // A refusal that named nothing was guessed to be about this one.
-      if (notice?.id && gone.has(notice.id)) set({ notice: null });
+      settleNotice(frame.sessionId, (change) => gone.has(change.id));
       for (const [id] of lost) if (listed.has(id)) get().refuseRemoval(id, NO_ANSWER);
     };
 
@@ -386,7 +403,7 @@ export function createFollowUpStore() {
       deletable: false,
       removing: {},
       moving: {},
-      notice: null,
+      notices: {},
       edits: {},
       waiting: {},
 
@@ -402,7 +419,7 @@ export function createFollowUpStore() {
           local,
           announce(sessionId, "Follow-up queued"),
         );
-        set({ notice: null });
+        get().dismissNotice(sessionId);
       },
 
       markAccepted(requestId) {
@@ -463,8 +480,13 @@ export function createFollowUpStore() {
           : undefined;
         const asked = state.moving[sessionId] ?? [];
         const { open, unsure } = movesReported(asked, frame);
+        // The list shows the draft of a follow-up the agent has taken, not the
+        // follow-up, so the other rows are numbered without it.
+        const taken = edit?.left === undefined ? undefined : edit.id;
         const placeIn = (list: readonly { id: string }[]) =>
-          list.findIndex((entry) => entry.id === frame.moved?.id);
+          list
+            .filter((entry) => entry.id !== taken)
+            .findIndex((entry) => entry.id === frame.moved?.id);
         const place = placeIn(inOrder(frame.followUps, open));
         const wasShown = (requestId?: string, id?: string) =>
           (state.pending[sessionId] ?? []).some(
@@ -510,16 +532,16 @@ export function createFollowUpStore() {
         settleRemovals(frame);
         if (unsure)
           set(
-            refused(
-              unsure.id,
-              { ...unsure, sessionId },
-              NO_ANSWER,
-              "may not have been moved",
-              unsure.moveId,
-            ),
+            refused(sessionId, {
+              ...unsure,
+              what: "moved",
+              certain: false,
+              reason: NO_ANSWER,
+            }),
           );
         // A refusal that named nothing was guessed to be about this one.
-        else if (frame.moved && get().notice?.moveId === frame.moved.moveId) set({ notice: null });
+        else if (frame.moved)
+          settleNotice(sessionId, (change) => change.moveId === frame.moved!.moveId);
         if (!frame.started) return null;
         const started = frame.started;
         const own = mine && sameText(mine, started);
@@ -579,11 +601,14 @@ export function createFollowUpStore() {
       },
 
       beginRemoval(sessionId, id, label) {
-        const { deletable, removing, pending } = get();
+        const { deletable, removing, pending, notices } = get();
         const held = pending[sessionId]?.some((entry) => entry.id === id && entry.confirmed);
         if (!deletable || !held || removing[id]) return false;
         delete doubted[id];
-        set({ removing: { ...removing, [id]: { sessionId, label } }, notice: null });
+        set({
+          removing: { ...removing, [id]: { sessionId, label } },
+          notices: without(notices, sessionId),
+        });
         return true;
       },
 
@@ -591,64 +616,105 @@ export function createFollowUpStore() {
         const { [id]: asked, ...removing } = get().removing;
         const removal = asked ?? doubted[id];
         delete doubted[id];
-        if (removal) set({ removing, ...refused(id, removal, reason) });
-      },
-
-      refuseRemovals(reason) {
-        const { removing } = get();
-        for (const id of Object.keys(removing)) get().refuseRemoval(id, reason);
-        doubted = { ...doubted, ...removing };
+        if (removal)
+          set({
+            removing,
+            ...refused(removal.sessionId, {
+              id,
+              label: removal.label,
+              what: "deleted",
+              certain: true,
+              reason,
+            }),
+          });
       },
 
       beginMove(sessionId, id, to, label) {
-        const { deletable, removing, reported, moving } = get();
+        const { deletable, removing, reported, moving, notices } = get();
         const asked = moving[sessionId] ?? [];
         const queue = inOrder(reported[sessionId] ?? [], asked);
         if (!deletable || removing[id] || !moves(queue, { id, to })) return null;
         const moveId = crypto.randomUUID();
-        doubtedMoves = [];
-        putMoves(sessionId, [...asked, { id, moveId, to, label }], { notice: null });
+        doubtedMoves = without(doubtedMoves, sessionId);
+        putMoves(sessionId, [...asked, { id, moveId, to, label }], {
+          notices: without(notices, sessionId),
+        });
         return moveId;
       },
 
       refuseMove(sessionId, moveId, reason) {
         const asked = get().moving[sessionId] ?? [];
         const named = (entry: FollowUpMove) => entry.moveId === moveId;
-        const move = asked.find(named) ?? doubtedMoves.find(named);
+        const inDoubt = doubtedMoves[sessionId] ?? [];
+        const move = asked.find(named) ?? inDoubt.find(named);
         if (!move) return;
-        doubtedMoves = doubtedMoves.filter((entry) => entry !== move);
+        doubtedMoves[sessionId] = inDoubt.filter((entry) => entry !== move);
         putMoves(
           sessionId,
           asked.filter((entry) => entry !== move),
-          refused(move.id, { ...move, sessionId }, reason, "was not moved", moveId),
+          refused(sessionId, { ...refusedMove(move), certain: true, reason }),
         );
       },
 
-      refuseMoves(reason) {
-        for (const [sessionId, asked] of Object.entries(get().moving)) {
-          if (asked.length === 1) get().refuseMove(sessionId, asked[0]!.moveId, reason);
-          else {
-            // Which of them it was is not known, and the host may still make the others.
-            const text = `Some follow-ups may not have been moved. ${reason}`;
-            const announcement = announce(sessionId, text);
-            putMoves(sessionId, [], { notice: { sessionId, text }, announcement });
-          }
-          doubtedMoves = [...doubtedMoves, ...asked];
+      refuseUnnamed(reason, openSessionId) {
+        const { removing, moving, edits } = get();
+        // What an earlier connection left open waits for its session's next report.
+        const deletions = Object.entries(removing).filter(([, removal]) => !removal.lost);
+        const asked = [
+          ...deletions.map(([id, { sessionId, label }]) => ({
+            sessionId,
+            change: { id, label, what: "deleted" as const },
+          })),
+          ...Object.entries(moving).flatMap(([sessionId, moves]) =>
+            moves
+              .filter((move) => !move.lost)
+              .map((move) => ({ sessionId, change: refusedMove(move) })),
+          ),
+        ];
+        // An edit asks again by itself (`limited`), but it can be what was refused.
+        const certain = asked.length + Object.values(edits).filter(editWaits).length === 1;
+        doubted = { ...doubted, ...Object.fromEntries(deletions) };
+        set({
+          removing: Object.fromEntries(
+            Object.entries(removing).filter(([, removal]) => removal.lost),
+          ),
+        });
+        for (const [sessionId, moves] of Object.entries(moving)) {
+          const given = moves.filter((move) => !move.lost);
+          if (!given.length) continue;
+          doubtedMoves[sessionId] = given;
+          putMoves(
+            sessionId,
+            moves.filter((move) => move.lost),
+          );
         }
+        const sessions = [...new Set(asked.map(({ sessionId }) => sessionId))];
+        for (const sessionId of sessions.sort(
+          (a, b) => Number(a === openSessionId) - Number(b === openSessionId),
+        ))
+          set(
+            refused(
+              sessionId,
+              ...asked
+                .filter((entry) => entry.sessionId === sessionId)
+                .map(({ change }) => ({ ...change, certain, reason })),
+            ),
+          );
       },
 
-      dismissNotice() {
-        set({ notice: null });
+      dismissNotice(sessionId) {
+        const { notices } = get();
+        if (notices[sessionId]) set({ notices: without(notices, sessionId) });
       },
 
       beginEdit(sessionId, id, label) {
-        const { deletable, removing, pending, edits } = get();
+        const { deletable, removing, pending, edits, notices } = get();
         const entry = pending[sessionId]?.find((e) => e.id === id && e.confirmed);
         const open = edits[sessionId];
         if (!deletable || !entry?.editable || removing[id] || (open && editDirty(open)))
           return null;
         const edit = openEdit(entry, label);
-        putEdit(sessionId, edit, { notice: null });
+        putEdit(sessionId, edit, { notices: without(notices, sessionId) });
         return edit;
       },
 
@@ -662,7 +728,8 @@ export function createFollowUpStore() {
       savingEdit(sessionId) {
         const edit = get().edits[sessionId];
         if (!edit || edit.state !== "editing" || edit.left) return;
-        const { problem: _answered, ...rest } = edit;
+        // The host answers in order: once it has answered the save, no text is due.
+        const { problem: _answered, asking: _before, ...rest } = edit;
         putEdit(sessionId, { ...rest, state: "saving", sent: edit.draft });
       },
 
@@ -678,14 +745,20 @@ export function createFollowUpStore() {
 
       editAsked(sessionId) {
         const edit = get().edits[sessionId];
-        if (edit && edit.state !== "editing") putEdit(sessionId, { ...edit, lost: "asked" });
+        if (!edit) return;
+        const again = edit.lost || edit.state === "saving";
+        putEdit(sessionId, { ...edit, asking: true, ...(again ? { lost: "asked" } : {}) });
       },
 
       editText(frame) {
-        const edit = get().edits[frame.sessionId];
-        if (!edit || edit.editId !== frame.editId || edit.left) return;
+        const asked = get().edits[frame.sessionId];
+        if (!asked || asked.editId !== frame.editId || asked.left) return;
+        const { asking: _answered, ...edit } = asked;
         const next = editTextArrived(edit, frame);
-        if (next === edit) return;
+        if (next === edit) {
+          putEdit(frame.sessionId, edit);
+          return;
+        }
         const said = next?.changed
           ? "Its text was changed somewhere else in the meantime."
           : next?.problem;
@@ -717,7 +790,13 @@ export function createFollowUpStore() {
           putEdit(
             sessionId,
             null,
-            refused(edit.id, { sessionId, label: edit.label }, message, "was not changed"),
+            refused(sessionId, {
+              id: edit.id,
+              label: edit.label,
+              what: "changed",
+              certain: true,
+              reason: message,
+            }),
           );
       },
 
@@ -732,7 +811,7 @@ export function createFollowUpStore() {
         refreshing = new Set(Object.keys(get().pending));
         // Their answers went with the connection they were asked on.
         doubted = {};
-        doubtedMoves = [];
+        doubtedMoves = {};
         set((state) => ({
           deletable,
           removing: Object.fromEntries(
@@ -747,7 +826,9 @@ export function createFollowUpStore() {
           edits: Object.fromEntries(
             Object.entries(state.edits).map(([id, edit]) => [
               id,
-              edit.state === "editing" ? edit : { ...edit, lost: "ask" as const },
+              edit.state === "editing"
+                ? { ...edit, asking: undefined }
+                : { ...edit, lost: "ask" as const },
             ]),
           ),
         }));
@@ -756,7 +837,7 @@ export function createFollowUpStore() {
       reset() {
         refreshing.clear();
         doubted = {};
-        doubtedMoves = [];
+        doubtedMoves = {};
         // An entry the host had reported was accepted, so its previews are the
         // entry's alone. One it never reported is still the composer's draft.
         const state = get();
@@ -775,7 +856,7 @@ export function createFollowUpStore() {
           announcement: null,
           removing: {},
           moving: {},
-          notice: null,
+          notices: {},
           edits: {},
           waiting: {},
         });
