@@ -71,6 +71,9 @@ if (mode === "full") {
   // Omit the 2nd fixture parameter so Vitest 4 never rejects non-destructured args.
   aroundAll(async (runSuite) => {
     const fileName = () => expect.getState().testPath ?? currentFileName;
+    // The real mouse belongs to the page, so it is still where the previous file
+    // left it and hovers whatever this file draws there (#6622).
+    await commands.parkPointer();
     const baselineViewport = await commands.browserIsolationSnapshot();
     const fileLocal = snapshotStorage(localStorage);
     const fileSession = snapshotStorage(sessionStorage);

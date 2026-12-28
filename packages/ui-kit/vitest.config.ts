@@ -54,6 +54,7 @@ import {
   browserIsolationSnapshot,
   browserIsolationCheckViewport,
   browserIsolationRestoreMotion,
+  parkPointer,
 } from "./tests/visual/browser-isolation-command.ts";
 import { chromiumTextArgs } from "./tests/visual/chromium-text-args.ts";
 
@@ -95,7 +96,6 @@ import { rankTap, rankTouch } from "./tests/visual/rank-pointer.ts";
 import { sheetInput } from "./tests/visual/sheet-pointer.ts";
 import {
   overlayMouse,
-  parkPointer,
   destinationPaint,
   destinationMotion,
   destinationSafeArea,
@@ -155,6 +155,7 @@ const sharedTestBase = () => ({
       browserIsolationSnapshot,
       browserIsolationCheckViewport,
       browserIsolationRestoreMotion,
+      parkPointer,
     },
     // A screenshot mismatch writes its reference, actual and diff images
     // to `<root>/<attachmentsDir>/<spec dir relative to root>`. A
@@ -285,7 +286,6 @@ const railProject = (mode: "fine" | "coarse" | "mixed") =>
           buttonPointer,
           focusCapture,
           overlayMouse,
-          parkPointer,
           destinationPaint,
           destinationMotion,
           destinationSafeArea,
@@ -340,7 +340,6 @@ const layoutProject = (name: "ui-react-layout-a" | "ui-react-layout-b") =>
           mermaidScreenComparison,
           buttonCapture,
           overlayMouse,
-          parkPointer,
           dictationMotion,
           policyServer,
           storageServer,
@@ -500,7 +499,6 @@ export default mergeConfig(
                 ghostTrace,
                 canvasEncodingLoad,
                 dictationMotion,
-                parkPointer,
               },
               // Chromium's own web-test mode retains native encoding without
               // waiting for idle periods that can exceed a functional poll (#940).

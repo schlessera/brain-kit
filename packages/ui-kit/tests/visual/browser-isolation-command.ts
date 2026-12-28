@@ -50,10 +50,39 @@ export const browserIsolationRestoreMotion: BrowserCommand<
   await ctx.page.emulateMedia({ reducedMotion });
 };
 
+/**
+ * Move the real mouse to a page corner outside the test frame. The mouse
+ * belongs to the page, not the frame, so an earlier file's click leaves it
+ * over whatever a later capture draws there, and that control paints its
+ * hover state into the screenshot (#5011).
+ */
+export const parkPointer: BrowserCommand<[]> = async (ctx) => {
+  const bounds = await (await ctx.frame()).frameElement().then((element) => element.boundingBox());
+  const viewport = ctx.page.viewportSize();
+  if (!bounds || !viewport)
+    throw new Error("Parking the pointer needs a painted test frame and a page viewport");
+  const corners = [
+    [viewport.width - 1, viewport.height - 1],
+    [0, 0],
+    [viewport.width - 1, 0],
+    [0, viewport.height - 1],
+  ] as const;
+  const outside = corners.find(
+    ([x, y]) =>
+      x < bounds.x || x >= bounds.x + bounds.width || y < bounds.y || y >= bounds.y + bounds.height,
+  );
+  if (!outside)
+    throw new Error(
+      "The test frame covers every page corner; there is nowhere outside it to park the pointer",
+    );
+  await ctx.page.mouse.move(outside[0], outside[1]);
+};
+
 declare module "vitest/browser" {
   interface BrowserCommands {
     browserIsolationSnapshot(): Promise<ViewportSize>;
     browserIsolationCheckViewport(expected: ViewportSize): Promise<ViewportIsolationResult>;
     browserIsolationRestoreMotion(reducedMotion: "reduce" | "no-preference"): Promise<void>;
+    parkPointer(): Promise<void>;
   }
 }
