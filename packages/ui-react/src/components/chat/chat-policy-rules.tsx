@@ -5,7 +5,7 @@ import type {
   SafetyHostFutureResult,
   SafetyHostFutureScopeResult,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 import {
   PolicyInnerView,
@@ -247,50 +247,70 @@ export function usePrunedRules(session: SafetySessionKey | null, revision: strin
   const root = useBrainUiRoot();
   const key = ids.join(" ");
   const [statuses, setStatuses] = useState<ReadonlyMap<string, string>>(new Map());
-  const source = JSON.stringify([session, revision, key]);
+  const source = JSON.stringify([session, revision]);
   const [previous, setPrevious] = useState(source);
   if (source !== previous) {
     setPrevious(source);
     setStatuses(new Map());
   }
+  const drawn = useRef<readonly string[]>([]);
+  useLayoutEffect(() => {
+    drawn.current = key ? key.split(" ") : [];
+  }, [key]);
+  // One pass reads each input once. Opening, focus and new evidence start a
+  // pass. Rows that a host's receipt or "Show more" brings in later join it,
+  // so a change of rows never reads the ones already drawn again.
+  const joinPass = useRef<(() => void) | null>(null);
   useEffect(() => {
-    if (!session || !key) return;
-    let controller: AbortController | undefined;
-    const read = () => {
-      controller?.abort();
-      controller = new AbortController();
-      const { signal } = controller;
-      for (const occurrenceId of key.split(" ")) {
-        const publish = (text: string | null) => {
-          if (signal.aborted) return;
-          setStatuses((current) => {
-            const next = new Map(current);
-            if (text) next.set(occurrenceId, text);
-            else next.delete(occurrenceId);
-            return next;
-          });
-        };
-        void root.api
-          .safetyFutureStatus({ version: 1, session, occurrenceId }, signal)
-          .then((result) => {
-            if (
-              result &&
-              (result.occurrenceId !== occurrenceId ||
-                JSON.stringify(result.session) !== JSON.stringify(session))
-            )
-              throw new Error("Different input rule status");
-            publish(result ? inputRuleStatus(result) : null);
-          })
-          .catch(() => publish("Future rule status unavailable"));
+    if (!session) return;
+    let controller = new AbortController(),
+      started = new Set<string>();
+    const read = (occurrenceId: string, signal: AbortSignal) => {
+      const publish = (text: string | null) => {
+        if (signal.aborted) return;
+        setStatuses((current) => {
+          const next = new Map(current);
+          if (text) next.set(occurrenceId, text);
+          else next.delete(occurrenceId);
+          return next;
+        });
+      };
+      void root.api
+        .safetyFutureStatus({ version: 1, session, occurrenceId }, signal)
+        .then((result) => {
+          if (
+            result &&
+            (result.occurrenceId !== occurrenceId ||
+              JSON.stringify(result.session) !== JSON.stringify(session))
+          )
+            throw new Error("Different input rule status");
+          publish(result ? inputRuleStatus(result) : null);
+        })
+        .catch(() => publish("Future rule status unavailable"));
+    };
+    const join = () => {
+      for (const id of drawn.current) {
+        if (started.has(id)) continue;
+        started.add(id);
+        read(id, controller.signal);
       }
     };
-    read();
-    window.addEventListener("focus", read);
-    return () => {
-      controller?.abort();
-      window.removeEventListener("focus", read);
+    const start = () => {
+      controller.abort();
+      controller = new AbortController();
+      started = new Set();
+      join();
     };
-  }, [root, session, revision, key]);
+    join();
+    joinPass.current = join;
+    window.addEventListener("focus", start);
+    return () => {
+      joinPass.current = null;
+      controller.abort();
+      window.removeEventListener("focus", start);
+    };
+  }, [root, session, revision]);
+  useEffect(() => joinPass.current?.(), [key]);
   return statuses;
 }
 

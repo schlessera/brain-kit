@@ -202,6 +202,8 @@ type Outcomes = ReadonlyMap<string, ReviewOutcome>;
 type NamedOutcome = { key: string; outcome: ReviewOutcome };
 const needsRecovery = (result?: ReviewOutcome) =>
   result?.stage === "pending" || result?.stage === "unknown" || result?.stage === "partial";
+/** A decision made here, not a partial save that a status read discovered. */
+const isLocal = (key: string) => !key.startsWith("partial:");
 const outcomePriority = { pending: 4, unknown: 3, partial: 3, refused: 2, committed: 1, review: 0 };
 
 type Report = (targetScope: string, key: string, value: ReviewOutcome | null) => void;
@@ -496,9 +498,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   // Never let a background status read repage itself. When space runs out,
   // reserve the newest decisions first and leave the rest on Show more.
   const recovery = useMemo(() => {
-    const local = [...outcomeMap].filter(
-      ([key, result]) => !key.startsWith("partial:") && needsRecovery(result),
-    );
+    const local = [...outcomeMap].filter(([key, result]) => isLocal(key) && needsRecovery(result));
     if (!local.length) return [];
     const byId = new Map<string, PolicyGroup>();
     for (const group of groups)
@@ -1491,7 +1491,12 @@ function HostDetail(p: {
     limit,
     inputs.filter((i) => pin?.requestKey === p.requestKey && i.entry.occurrence.id === pin.id),
     inputs.filter((i) => p.targets.has(i.entry.occurrence.id)),
-    inputs.filter((i) => needsRecovery(p.byInput.get(i.entry.occurrence.id)?.outcome)),
+    // As on the overview, a result that only a status read discovered never
+    // moves the rows. The detail says it, and "Show more" reaches its input.
+    inputs.filter((i) => {
+      const result = p.byInput.get(i.entry.occurrence.id);
+      return !!result && isLocal(result.key) && needsRecovery(result.outcome);
+    }),
     inputs.filter((i) => i.state === "review"),
   );
   const session = state.identity && "sessionId" in state.identity ? state.identity : null;

@@ -5616,3 +5616,71 @@ test("leaving a rule prepare before Save keeps ordinary Accept available", async
     await flush();
   }
 });
+
+/** 120 inputs of one turn whose source detail has expired, and six settled hosts. */
+function expiredInputs() {
+  const records: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 120; i++) {
+    const id = `old_${i}`;
+    records[id] = occurrence(id, {
+      source: "egress_connection",
+      detailPruned: true,
+      observedAt: at + i,
+    });
+    records[`v_${i}`] = verdict(id);
+  }
+  for (let i = 0; i < 6; i++) {
+    records[`isle_${i}`] = fromHost(`isle_${i}`, `isle-${i}.example`, { observedAt: at + 200 + i });
+    records[`isle_v_${i}`] = verdict(`isle_${i}`);
+  }
+  return records;
+}
+const inputReads = () =>
+  requests
+    .filter(({ path }) => path.endsWith("/safety/reviews/future/status"))
+    .map(({ body }) => (body as { occurrenceId: string }).occurrenceId);
+
+test("one focus reads each drawn expired input once while partial receipts arrive one by one", async () => {
+  harborRules({ records: expiredInputs(), projection: { unresolvedCount: 0 } });
+  const p = mount();
+  p.open();
+  await flush();
+  p.openRow("Network input");
+  await flush();
+  expect(p.occurrences()).toHaveLength(100);
+  expect(inputReads()).toHaveLength(100);
+  hostRuleStatus = (host: string) => {
+    const i = Number(/isle-(\d)/.exec(host)![1]);
+    return { ...savedStatus([`old_${i}`], "partial"), host };
+  };
+  const waiting: (() => void)[] = [];
+  const read = root.api.safetyHostFutureStatus;
+  root.api.safetyHostFutureStatus = async (...args) => {
+    const result = await read(...args);
+    await new Promise<void>((resolve) => waiting.push(resolve));
+    return result;
+  };
+  await focusPanel();
+  expect(waiting).toHaveLength(6);
+  for (const release of waiting) {
+    release();
+    await flush();
+    await flush();
+  }
+  root.api.safetyHostFutureStatus = read;
+  expect(p.detail()?.textContent).toContain("The rule was saved");
+  expect(p.occurrences()).toHaveLength(100);
+  expect(inputReads().length, "ONE_READ_PER_DRAWN_INPUT").toBe(100);
+  expect(new Set(inputReads()).size).toBe(100);
+  // More rows read only what they add. The next focus reads what is drawn.
+  requests = [];
+  p.press(p.q("[data-more-inputs]"));
+  await flush();
+  expect(inputReads().sort(), "ONLY_THE_ADDED_INPUTS").toEqual(
+    Array.from({ length: 20 }, (_, i) => `old_${i}`).sort(),
+  );
+  await focusPanel();
+  await flush();
+  expect(new Set(inputReads()).size).toBe(120);
+  expect(inputReads()).toHaveLength(120);
+});

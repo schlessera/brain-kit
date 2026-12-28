@@ -2804,3 +2804,94 @@ for (const width of [390, 1280]) {
       .toBe(true);
   });
 }
+
+for (const width of [390, 1280]) {
+  test(
+    `${width}: one focus reads 100 drawn expired inputs once as receipts arrive`,
+    { timeout: watchdogMs(30000) },
+    async () => {
+      const { safety, input } = await boundaryReview(width, null);
+      const records: Record<string, SafetyRecord> = {};
+      for (let i = 0; i < 126; i++) {
+        const expired = i < 120,
+          id = expired ? `old_${i}` : `isle_${i - 120}`;
+        records[id] = {
+          ...input,
+          entry: undefined,
+          id,
+          occurrenceId: id,
+          observedAt: input.observedAt + i,
+          detailPruned: expired,
+          provenance: expired
+            ? null
+            : {
+                kind: "web_origin",
+                origin: { scheme: "https", host: `isle-${i - 120}.example`, port: 443 },
+                verifiedBy: "host_transport",
+              },
+        };
+      }
+      flushSync(() =>
+        safety.setState({
+          records,
+          projection: { ...safety.getState().projection!, unresolvedCount: 126 },
+        }),
+      );
+      const reads: string[] = [];
+      statusBarrier = async (body, result) => {
+        reads.push(String(body.occurrenceId));
+        result.status = 200;
+        result.body = null;
+      };
+      await openPanel();
+      await openRow(labelFor("old_0"));
+      const drawn = () => detail()!.querySelectorAll("[data-occurrence]").length;
+      await expect.poll(() => reads.length, { timeout: watchdogMs(10000) }).toBe(100);
+      expect(drawn()).toBe(100);
+      const waiting: (() => void)[] = [];
+      hostStatusReply = async (name) => {
+        const i = Number(/isle-(\d)/.exec(name)?.[1]);
+        await new Promise<void>((resolve) => waiting.push(resolve));
+        return Response.json({
+          version: 1,
+          requestId: `req_${i}`,
+          session: safety.getState().identity,
+          host: name,
+          occurrenceIds: [`old_${i}`],
+          stage: "partial",
+          rule: {
+            version: 1,
+            requestId: `req_${i}`,
+            operationId: `op_${i}`,
+            stage: "committed",
+            publication: "proved",
+            ruleId: `rule_${i}`,
+            publishedTrustRevision: "1",
+            currentRule: "present",
+            enforcement: "enforced",
+            reason: null,
+          },
+          verdict: null,
+          currentProjection: safety.getState().projection,
+        });
+      };
+      reads.length = 0;
+      window.dispatchEvent(new Event("focus"));
+      await expect.poll(() => waiting.length).toBe(6);
+      for (const release of waiting) {
+        release();
+        await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+      }
+      await expect.poll(() => detail()?.textContent).toContain("The rule was saved");
+      await expect
+        .poll(() => reads.length, { timeout: watchdogMs(10000) })
+        .toBeGreaterThanOrEqual(100);
+      // Every read started by a receipt reaches the barrier behind this one.
+      await patch();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(reads.length, "ONE_READ_PER_DRAWN_INPUT").toBe(100);
+      expect(new Set(reads).size).toBe(100);
+      expect(drawn()).toBe(100);
+    },
+  );
+}
