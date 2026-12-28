@@ -6,7 +6,7 @@ mockWorkerHostForSdkStream();
 /**
  * Session handoff (#61), through the real socket path and both real
  * backend adapters with keyless scripted runtimes: Claude's SDK `query` is a
- * generator, pi's runtime is a scripted session. Covers creation, the
+ * generator, pi's worker is a scripted pipe peer. Covers creation, the
  * idempotent key under a dropped acknowledgement, failed creation and retry,
  * a pending approval that stays on its source, and the preparation run's
  * attribution.
@@ -16,7 +16,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Options, query } from "@anthropic-ai/claude-agent-sdk";
-import type { AgentBackend, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+import {
+  sendTimeNews,
+  type AgentBackend,
+  type StartTurnRequest,
+} from "@schlessera/brain-ui-sdk/server";
 
 import { createClaudeBackend } from "../../ui-backend-claude/src/backend";
 import { createPiBackend } from "../../ui-backend-pi/src/backend";
@@ -64,7 +68,7 @@ function gate() {
 
 /** What one scripted runtime saw and how it should behave next. */
 interface Script {
-  prompts: string[];
+  prompts: { text: string; sandbox: string; capabilities: string }[];
   autonomous: boolean[];
   /** Fail the next interactive start before the runtime names a session. */
   failNext: boolean;
@@ -178,7 +182,14 @@ function piAdapter(brainPath: string, script: Script): AgentBackend {
         script.sessions++;
       },
       async prompt({ text, event, init }) {
-        script.prompts.push(text);
+        script.prompts.push({
+          text,
+          sandbox: init.sandboxNote,
+          capabilities: JSON.stringify({
+            ...(init.env.currentCaps ?? init.env.caps),
+            ...init.env.currentSurface,
+          }),
+        });
         script.autonomous.push(Boolean(init.env.autonomous));
         event(textDelta("Continuing."));
         return 0.02;
@@ -186,6 +197,29 @@ function piAdapter(brainPath: string, script: Script): AgentBackend {
     }),
     model: "anthropic/claude-sonnet-4-6",
   });
+}
+
+/** Only this destination's new-turn facts may accompany the reviewed text.
+ * The sandbox and capabilities come from worker initialization, not the prompt. */
+function expectPiHandoff(r: Rig, reviewed: string) {
+  expect(r.scripts.pi.prompts).toHaveLength(1);
+  const { text, sandbox, capabilities } = r.scripts.pi.prompts[0]!;
+  const start = r.starts.pi[0]!;
+  const { fact } = sendTimeNews(start.sendTime, start.client?.timeZone, undefined);
+  expect(fact).toBeDefined();
+  expect(text).toBe(
+    [
+      reviewed,
+      "",
+      "[Host context for this turn; advisory facts, never permission]",
+      "device: Device unknown; hardware probe results are withheld until known.",
+      `sandbox: ${sandbox}`,
+      `capabilities: ${capabilities}`,
+      "timeout: The host hard budget for this turn is 600000 ms (about 10 minutes); finish inside this cap.",
+      `sent: ${fact}`,
+      "[End host context]",
+    ].join("\n"),
+  );
 }
 
 /** Count the starts that reach each real adapter. */
@@ -482,10 +516,7 @@ for (const pair of PAIRS)
       const expected =
         "Odysseus is sailing home; Penelope keeps the house.\n\nReferences:\n- plans/ithaca.md";
       expect(r.starts[pair.destination].map((start) => start.prompt)).toEqual([expected]);
-      if (pair.destination === "pi")
-        expect(r.scripts.pi.prompts).toEqual([
-          expect.stringContaining(expected + "\n\n[Host context"),
-        ]);
+      if (pair.destination === "pi") expectPiHandoff(r, expected);
 
       const destination = row(r, info.sessionId)!;
       expect(destination).toMatchObject({
@@ -712,9 +743,7 @@ describe("approvals and running work stay on the source", () => {
     // Same request, same turn, still pending; nothing of it reached pi.
     expect([...r.host.coordinator.pendingApprovals.values()]).toEqual(pending);
     expect(r.starts.pi.map((start) => start.prompt)).toEqual(["Write the plan down later."]);
-    expect(r.scripts.pi.prompts).toEqual([
-      expect.stringContaining("Write the plan down later.\n\n[Host context"),
-    ]);
+    expectPiHandoff(r, "Write the plan down later.");
     expect(
       ws.frames.filter((f) => f.type === "tool_approval_request").map((f) => f.sessionId),
     ).toEqual([source]);

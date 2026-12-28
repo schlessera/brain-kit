@@ -14,6 +14,7 @@ import { sendPipe, type PiWorkerMessage } from "../../src/worker-protocol.js";
 import { beforePiCall } from "./permission-rpc.js";
 
 type Init = {
+  sandboxNote: string;
   sessionId: string;
   backend: CreatePiBackendOptions;
   env: SessionEnv;
