@@ -1447,9 +1447,9 @@ describe("verified queue admission", () => {
         expect(owners(storage)).toEqual([PENELOPE]);
         expect(await storage.getPrincipalKey()).toBe(PENELOPE);
       } else {
-        // It never proved a login, so its sign-out covers the device, as before.
+        // Another tab's login is the recorded one. Only this tab's answers go.
         await ended;
-        expect(owners(storage)).toEqual([]);
+        expect(owners(storage)).toEqual([PENELOPE]);
         expect(await storage.getPrincipalKey()).toBe(PENELOPE);
       }
       h.queue.dispose();
@@ -1457,6 +1457,45 @@ describe("verified queue admission", () => {
       tab.dispose();
       other.dispose();
     });
+
+  for (const lost of [
+    "another tab's sign-out",
+    "a login record that could not be written",
+  ] as const)
+    test(`ending this tab's login after ${lost} spares a newer login, also when repeated`, async () => {
+      const storage = createMemoryAnswerStorage();
+      using t = await twoLogins(storage, {
+        ...storage,
+        async setPrincipalKey(key) {
+          if (lost.startsWith("a login")) throw new Error("storage unavailable");
+          return storage.setPrincipalKey(key);
+        },
+      });
+      t.a.connect();
+      await settled(t.a);
+      t.b.connect();
+      await settled(t.b);
+      if (lost.startsWith("another")) await t.b.queue.logout(false);
+      t.b.connect();
+      await settled(t.b);
+      expect(await t.b.submit()).toBe("admitted");
+      await storage.put(saved(PENELOPE, "own"));
+      for (let i = 0; i < 2; i++) {
+        await t.a.queue.logout(false);
+        expect(owners(storage)).toEqual([ODYSSEUS]);
+        expect(t.b.queue.held()).toHaveLength(1);
+      }
+    });
+
+  test("a tab that never proved a login clears the device when it signs out", async () => {
+    const storage = createMemoryAnswerStorage();
+    await storage.put(saved(PENELOPE, "old"));
+    const h = await harness({ storage });
+    await h.queue.logout(false);
+    expect(owners(storage)).toEqual([]);
+    h.queue.dispose();
+    h.root.dispose();
+  });
 
   for (const failure of ["the login record", "one deletion"] as const)
     test(`a failure to write ${failure} keeps the old answers until it can be repeated`, async () => {

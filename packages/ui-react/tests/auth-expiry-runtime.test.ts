@@ -1923,6 +1923,78 @@ describe.skipIf(!executablePath)("startup authority across recovery", () => {
       }
     }, 60_000);
 
+  for (const socket of ["open", "down"] as const)
+    test(`a failed sign-out in an old tab keeps a newer login's answers after another tab revoked its device, socket ${socket}`, async () => {
+      const name = `revoked-${socket}`;
+      await (await startupPage(name)).close();
+      const db = `ithaca-${name}-${cell}.db`;
+      const context = await browser!.newContext({ viewport: { width: 900, height: 700 } });
+      const [old, fresh] = [await context.newPage(), await context.newPage()];
+      const login = (page: Page) => page.evaluate<string>("__wire.login");
+      try {
+        await traceWire(old);
+        await traceWire(fresh);
+        await signIn(old);
+        await old.goto(origin);
+        await until(old, "f.connected() && f.listed()===1");
+        const first = await login(old);
+
+        // Another tab signs in, revokes its own device in Settings and signs in again.
+        await signIn(fresh);
+        await fresh.goto(`${origin}/?devices`);
+        await until(fresh, "f.connected()");
+        const second = await login(fresh);
+        fresh.on("dialog", (dialog) => void dialog.accept());
+        await fresh
+          .getByRole("button", { name: /^Revoke / })
+          .first()
+          .waitFor();
+        if (socket === "down") {
+          // Only the socket is lost, as behind a proxy that refuses the upgrade.
+          // The page then clears the answers and says so to the other tabs. With
+          // its socket up the host's 1008 locks it first.
+          await fresh.evaluate<unknown>(
+            "window.WebSocket = class extends EventTarget { constructor(){super();} close(){} send(){} }; __wire.drop()",
+          );
+          await until(fresh, "!f.connected()");
+        }
+        await fresh
+          .getByRole("button", { name: /^Revoke / })
+          .first()
+          .click();
+        await fresh.locator('input[type="password"]').waitFor();
+        await loginForm(fresh);
+        await until(fresh, "f.connected()");
+        const third = await login(fresh);
+        expect(new Set([first, second, third]).size).toBe(3);
+
+        // The host goes down. The new login's answer waits on the device.
+        await stopHost(host);
+        host = undefined;
+        await until(fresh, "!f.connected()");
+        await until(old, "!f.connected()");
+        expect(await fresh.evaluate<unknown>("__local.submitOwn('own-request')")).toEqual([
+          "admitted",
+          null,
+        ]);
+        expect(await fresh.evaluate<unknown>("__local.savedOwners()")).toEqual([third]);
+        expect(await old.evaluate<unknown>("__local.phase()"), "still in use").toBe("active");
+        const reload = old.waitForEvent("framenavigated", { timeout: 20_000 }).catch(() => null);
+        await old.evaluate<unknown>("void __local.signOut()");
+        await reload;
+        expect(await fresh.evaluate<unknown>("__local.savedOwners()")).toEqual([third]);
+
+        // The saved answer still belongs to a valid login, and goes out with it.
+        host = await startHost(db);
+        await fresh.goto(origin);
+        await until(fresh, "f.connected()");
+        expect(await login(fresh)).toBe(third);
+        await until(fresh, "__wire.sent.some(m => m.requestId==='own-request')");
+      } finally {
+        await context.close();
+      }
+    }, 60_000);
+
   for (const channel of ["pagination", "replacement", "reconnect"] as const)
     test(`a new login cookie during ${channel} cannot inherit the first account context`, async () => {
       const page = await startupPage("cookie");

@@ -130,6 +130,9 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
    * device's newest under the admission lock. Null until then.
    */
   let claimed: string | null = null;
+  // The last login a hello proved here. It outlives `claimed`, so a tab that
+  // may no longer clear the device still knows which answers are its own.
+  let proved: string | null = null;
   let disposed = false;
   let started: Promise<void> | null = null;
   /** start() has finished, so a Submit need not wait for it. */
@@ -853,7 +856,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
    * login did, and a newer login in another tab keeps its answers.
    */
   async function logout(device: boolean = true): Promise<void> {
-    const mine = claimed;
+    const mine = proved;
     epoch++;
     for (const entry of [...entries.values()]) signOut(entry);
     cancelled.clear();
@@ -895,7 +898,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       for (const entry of [...entries.values()]) {
         if (entry.item.principalKey !== key) signOut(entry);
       }
-      principal = key;
+      principal = proved = key;
       // On every hello, even for a known login: another tab may have signed in
       // between, and the cookie of the newest hello decides.
       if (storage) void claimDevice(storage, key);

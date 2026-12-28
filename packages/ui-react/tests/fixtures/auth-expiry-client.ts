@@ -4,6 +4,7 @@ import { watchMicrophone } from "../browser/offline/fake-microphone.ts";
 import { trackKey, tracksFor } from "../../src/lib/draft-tracks.ts";
 import { updateHeld } from "../../src/lib/update-holds.ts";
 import { createElement, useEffect } from "react";
+import { DevicesAgentsTab } from "../../src/components/settings/devices-agents-tab.tsx";
 import { useRootStore } from "../../src/root-context.tsx";
 import { createRoot } from "react-dom/client";
 import { BrainUiProvider, ChatPage, ConnectionGate, createBrainUiRoot } from "../../src/index.ts";
@@ -23,7 +24,10 @@ const mount = document.getElementById("app");
 if (!mount) throw new Error("Local work fixture mount is missing");
 createRoot(mount).render(createElement(BrainUiProvider, { root, children: createElement(ConnectionGate, { children: createElement("div", {style:{display:"flex",flexDirection:"column",height:"100%"}},
   createElement("button", {id:"fixture-record", onClick:()=>void root.recordings!.start()}, "Start local recording"),
-  createElement(SessionTitle), createElement(ChatPage)) }) }));
+  createElement(SessionTitle),
+  // `?devices` shows the real list of signed-in devices beside the chat.
+  new URL(location.href).searchParams.has("devices") ? createElement(DevicesAgentsTab, { active: true }) : null,
+  createElement(ChatPage)) }) }));
 
 const draft = () => {
   const drafts = root.stores.drafts.getState();
