@@ -1,7 +1,14 @@
+import { NativeBrainManagerError } from "@schlessera/brain-host-runtime/internal";
+import {
+  serverTurnJournalSchema,
+  turnJournalSummarySchema,
+} from "@schlessera/brain-ui-sdk/schemas";
+import type { TurnJournalSummary } from "@schlessera/brain-ui-sdk/protocol";
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { finalWorktreeObservation } from "../../../scripts/native-proof/reference-worktree-observation.js";
 import { createUiDb } from "../src/db/client.js";
 import { createTurnJournal } from "../src/brain/turn-journal.js";
 import {
@@ -17,7 +24,7 @@ import { createStatusRoutes } from "../src/routes/health.js";
 
 type Facts = { changedPaths: number; observedBytes: number; partial: boolean };
 
-async function fixture() {
+async function fixture(now?: () => number) {
   const root = mkdtempSync(join(tmpdir(), "worktree-journal-odysseus-")),
     brain = join(root, "brain"),
     path = join(root, "ui.db");
@@ -30,21 +37,26 @@ async function fixture() {
   };
   const db = createUiDb(path);
   const ledger = new Set<string>();
-  const journal = createTurnJournal(db, {
-    referenceCheckpoints: { record: (id) => ledger.add(id), forget: (id) => ledger.delete(id) },
-    nativeManager: native.manager,
-    brainPath: brain,
-    dbPath: path,
-    objectsRoot: join(root, "objects"),
-    referencePool: {
-      poolCheckpoint: (...args) => pool.poolCheckpoint(...args),
-      poolDelta: (...args) => pool.poolDelta(...args),
-      poolRelease: (...args) => pool.poolRelease(...args),
-      poolReadCheckpoint: unsupported,
-      poolStatCheckpoint: unsupported,
-      poolListCheckpoint: unsupported,
-    },
-  });
+  const updates: TurnJournalSummary[] = [];
+  const openJournal = () =>
+    createTurnJournal(db, {
+      now,
+      changed: (_turn, _session, summary) => updates.push(summary),
+      referenceCheckpoints: { record: (id) => ledger.add(id), forget: (id) => ledger.delete(id) },
+      nativeManager: native.manager,
+      brainPath: brain,
+      dbPath: path,
+      objectsRoot: join(root, "objects"),
+      referencePool: {
+        poolCheckpoint: (...args) => pool.poolCheckpoint(...args),
+        poolDelta: (...args) => pool.poolDelta(...args),
+        poolRelease: (...args) => pool.poolRelease(...args),
+        poolReadCheckpoint: unsupported,
+        poolStatCheckpoint: unsupported,
+        poolListCheckpoint: unsupported,
+      },
+    });
+  let journal = openJournal();
   const stopped = new Map<string, Error>(),
     facts = new Map<string, Facts>();
   journal.onObservation((turnId, value) => facts.set(turnId, value));
@@ -87,7 +99,14 @@ async function fixture() {
     root,
     brain,
     db,
-    journal,
+    get journal() {
+      return journal;
+    },
+    updates,
+    async restart() {
+      await journal.close();
+      journal = openJournal();
+    },
     native,
     pool,
     begin,
@@ -610,6 +629,239 @@ test("finish_worktrees never attributes another active turn's worktree", async (
     });
     expect(steps, "OTHER_TURNS_WORKTREES_HAVE_NO_FINISH_STEP").not.toContain("finish_worktrees");
     expect(f.journal.worktrees("turn-other")).toEqual([tree.id]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("final pool checkpoint refusal keeps a partial journal and exact retained attribution", async () => {
+  let now = Date.now();
+  const f = await fixture(() => now),
+    turnId = "turn-ithaca";
+  try {
+    const tree = await f.worktree();
+    await f.begin(turnId);
+    await f.journal.attachWorktree(turnId, tree.id);
+    writeFileSync(join(tree.path!, "odyssey", "book-1.md"), "Unobserved.\n");
+    const checkpoint = f.pool.poolCheckpoint;
+    let refused = 0;
+    f.pool.poolCheckpoint = async (...args) => {
+      if (refused++ === 0) throw new NativeBrainManagerError("unavailable", "Ithaca", "changing");
+      return checkpoint(...args);
+    };
+    await f.journal.finish(turnId);
+    expect(f.journal.summary(turnId).state, "REFERENCE_WORKTREE_FINAL_CAPTURE_PARTIAL").toBe(
+      "partial",
+    );
+    expect(refused).toBe(1);
+    expect(f.stopped.get(turnId)?.message).toContain("Ithaca");
+    expect(f.journal.worktrees(turnId)).toEqual([]);
+    expect(f.facts.get(turnId)?.partial).toBe(true);
+    expect(f.rows(turnId)).toEqual([]);
+    const row = f.db
+      .query("SELECT ended_at,failure FROM turn_journal_turns WHERE turn_id=?")
+      .get(turnId) as { ended_at: number; failure: string };
+    expect(row.failure).toBe("journal_unavailable");
+    expect(row.ended_at).toBeGreaterThan(0);
+    const expected: NonNullable<TurnJournalSummary["checkpointFailure"]> = {
+      cause: "changing",
+      phase: "final",
+      turnId,
+      worktreeId: tree.id,
+      observedAt: row.ended_at,
+      multipleFailures: false,
+    };
+    const summary = f.journal.summary(turnId);
+    expect(summary.checkpointFailure, "REFERENCE_WORKTREE_FINAL_CAUSE").toEqual(expected);
+    expect(f.updates.at(-1)).toEqual(summary);
+    expect(
+      serverTurnJournalSchema.parse({
+        type: "turn_journal",
+        sessionId: "ithaca",
+        turnId,
+        journal: summary,
+      }).journal.checkpointFailure,
+    ).toEqual(expected);
+    for (const override of [
+      { cause: "unavailable" },
+      { worktreeId: "/ithaca" },
+      { phase: "other" },
+      { turnId: "" },
+      { observedAt: -1 },
+      { multipleFailures: undefined },
+    ])
+      expect(
+        turnJournalSummarySchema.parse({
+          ...summary,
+          checkpointFailure: { ...expected, ...override },
+        }).checkpointFailure,
+      ).toBeUndefined();
+    await f.restart();
+    expect(f.journal.summaries([turnId]).get(turnId)).toEqual(summary);
+    expect(f.journal.details("ithaca", turnId)?.summary).toEqual(summary);
+    now += 31 * 86400_000;
+    await f.journal.maintain();
+    expect(f.journal.summary(turnId).state).toBe("unknown");
+    expect(f.journal.summary(turnId).checkpointFailure).toBeUndefined();
+  } finally {
+    await f.close();
+  }
+});
+
+test("a closing checkpoint retains independent missing observations after detail loss", async () => {
+  const f = await fixture();
+  try {
+    const checkpoint = f.pool.poolCheckpoint;
+    for (const turn of ["memory", "missing", "saved"]) {
+      f.pool.poolCheckpoint = checkpoint;
+      await f.begin(turn);
+      const tree = await f.worktree();
+      await f.journal.attachWorktree(turn, tree.id);
+      const path = "claude-memory://ithaca.md";
+      await f.journal.writeOperation([
+        turn === "missing"
+          ? {
+              sql: "UPDATE turn_journal_turns SET missing=? WHERE turn_id=?",
+              params: [JSON.stringify([{ path, reason: "memory_persistence_unconfirmed" }]), turn],
+            }
+          : {
+              sql: "INSERT INTO turn_journal_claude_memory VALUES (?,?, '/memory','1','2','ithaca.md',NULL,NULL,?)",
+              params: [turn, path, turn === "saved" ? "saved" : "pending"],
+            },
+      ]);
+      f.pool.poolCheckpoint = async () => {
+        throw new NativeBrainManagerError("unavailable", "Ithaca", "changing");
+      };
+      await f.journal.finish(turn);
+      const expected = f.journal.summary(turn).checkpointFailure;
+      expect(expected?.multipleFailures, "CHECKPOINT_SIBLING_AT_FINISH").toBe(turn !== "saved");
+      await f.journal.writeOperation([
+        { sql: "DELETE FROM turn_journal_claude_memory WHERE turn_id=?", params: [turn] },
+        { sql: "UPDATE turn_journal_turns SET missing='[]' WHERE turn_id=?", params: [turn] },
+      ]);
+      const verify = () => {
+        const label = `CHECKPOINT_SIBLING_LOST_${turn}`;
+        expect(f.journal.summary(turn).checkpointFailure, label).toEqual(expected);
+        expect(f.journal.summaries([turn]).get(turn)?.checkpointFailure, label).toEqual(expected);
+        expect(f.journal.details("ithaca", turn)?.summary.checkpointFailure, label).toEqual(
+          expected,
+        );
+      };
+      verify();
+      await f.restart();
+      await f.journal.ready;
+      verify();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test("a closing checkpoint retains incomplete configuration after detail loss and restart", async () => {
+  const f = await fixture(),
+    turn = "turn-18-read";
+  try {
+    const tree = await f.worktree();
+    await f.begin(turn);
+    await f.journal.attachWorktree(turn, tree.id);
+    writeFileSync(join(f.brain, "brain.config.ts"), 'import("./" + selectRoute() + ".json");\n');
+    f.pool.poolCheckpoint = async () => {
+      throw new NativeBrainManagerError("unavailable", "Ithaca", "changing");
+    };
+    await f.journal.finish(turn);
+    const before = f.journal.details("ithaca", turn)!;
+    const { ended_at, summary } = f.db
+      .query("SELECT ended_at,summary FROM turn_journal_turns WHERE turn_id=?")
+      .get(turn) as { ended_at: number; summary: string };
+    expect(before.summary.configurationCoverage).toBe("incomplete");
+    expect(before.missing).toContainEqual({
+      path: "brain.config.ts",
+      reason: "configuration_inputs_not_fully_identified",
+    });
+    const expected: NonNullable<TurnJournalSummary["checkpointFailure"]> = {
+      cause: "changing",
+      phase: "final",
+      turnId: turn,
+      worktreeId: tree.id,
+      observedAt: ended_at,
+      multipleFailures: true,
+    };
+    expect(before.summary.checkpointFailure, "CHECKPOINT_CONFIGURATION_AT_FINISH").toEqual(
+      expected,
+    );
+    expect(f.updates.at(-1)).toEqual(before.summary);
+
+    await f.journal.writeOperation([
+      {
+        sql: "UPDATE turn_journal_turns SET configuration_set=NULL WHERE turn_id=?",
+        params: [turn],
+      },
+    ]);
+    await f.restart();
+    await f.journal.ready;
+    const after = f.journal.details("ithaca", turn)!;
+    expect(after.summary.configurationCoverage).toBe("unknown");
+    expect(after.missing).toEqual([{ path: ".", reason: "journal_unavailable" }]);
+    expect(
+      () => finalWorktreeObservation(turn, tree.id, ended_at, after),
+      "CHECKPOINT_CONFIGURATION_MIXED_PARTIAL",
+    ).toThrow("REFERENCE_WORKTREE_FINAL_OBSERVATION_POLICY");
+    expect(after.summary.checkpointFailure, "CHECKPOINT_CONFIGURATION_LOST").toEqual(expected);
+    expect(JSON.parse(summary).multipleFailures, "CHECKPOINT_CONFIGURATION_RETAINED").toBe(true);
+    expect(f.journal.summary(turn)).toEqual(after.summary);
+    expect(f.journal.summaries([turn]).get(turn)).toEqual(after.summary);
+  } finally {
+    await f.close();
+  }
+});
+
+test("generic, capacity, mid-turn and mixed failures never qualify as a sole final refusal", async () => {
+  const f = await fixture();
+  try {
+    const checkpoint = f.pool.poolCheckpoint;
+    const expected = new Map<string, TurnJournalSummary>();
+    for (const turn of ["unavailable", "capacity", "mid", "mixed", "reverse"]) {
+      f.pool.poolCheckpoint = checkpoint;
+      await f.begin(turn);
+      const tree = await f.worktree();
+      await f.journal.attachWorktree(turn, tree.id);
+      if (turn === "mixed" || turn === "reverse")
+        await f.journal.attachWorktree(turn, (await f.worktree()).id);
+      f.pool.poolCheckpoint = async (_id, from) => {
+        const changing =
+          turn === "mid" ||
+          (turn === "mixed" && from === tree.id) ||
+          (turn === "reverse" && from !== tree.id);
+        throw new NativeBrainManagerError(
+          turn === "capacity" ? "capacity" : "unavailable",
+          "Ithaca",
+          changing ? "changing" : undefined,
+        );
+      };
+      if (turn === "mid") await f.journal.observe();
+      await f.journal.finish(turn);
+      const summary = f.journal.summary(turn);
+      expect(summary.state).toBe("partial");
+      if (turn === "mixed" || turn === "reverse")
+        expect(
+          summary.checkpointFailure?.multipleFailures,
+          "REFERENCE_WORKTREE_MIXED_FAILURES",
+        ).toBe(true);
+      else expect(summary.checkpointFailure).toBeUndefined();
+      expected.set(turn, summary);
+    }
+    const checkReplay = () => {
+      const history = f.journal.summaries([...expected.keys()]);
+      for (const [turn, summary] of expected) {
+        expect(f.journal.summary(turn)).toEqual(summary);
+        expect(history.get(turn)).toEqual(summary);
+        expect(f.journal.details("ithaca", turn)?.summary).toEqual(summary);
+      }
+    };
+    checkReplay();
+    await f.restart();
+    await f.journal.ready;
+    checkReplay();
   } finally {
     await f.close();
   }

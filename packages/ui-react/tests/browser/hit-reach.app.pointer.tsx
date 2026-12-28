@@ -39,6 +39,7 @@ import {
   edgeOwners,
   OWNED,
   probeScope,
+  scrollForReach,
   touchFloor,
 } from "./hit-reach.js";
 import { mount, reach } from "./hit-reach-scene.js";
@@ -47,11 +48,52 @@ const noop = () => {};
 const offline = async () => Response.json({});
 const button = (name: string) => page.getByRole("button", { name, exact: true });
 
+test("a hidden box clips both controls while a scrollable panel still exposes its control", async (ctx) => {
+  const scene = await mount(ctx, 320, offline);
+  const control = { display: "block", width: 120, height: 32, margin: "16px" } as const;
+  scene.draw(
+    <>
+      <div style={{ height: 144, overflow: "hidden" }}>
+        <div style={{ height: 200 }} />
+        <button className="bk-hit" style={control}>
+          Sail
+        </button>
+        <button className="bk-hit" style={control}>
+          Row
+        </button>
+      </div>
+      <div style={{ overflow: "hidden" }}>
+        <div style={{ height: 144, overflow: "auto" }}>
+          <div style={{ height: 200 }} />
+          <button className="bk-hit" style={control}>
+            Steer
+          </button>
+        </div>
+      </div>
+    </>,
+  );
+  const [sail, row, steer] = scene.host.querySelectorAll("button");
+  const box = sail!.parentElement!;
+  const resting = box.scrollTop;
+  expect(row!.getBoundingClientRect().top).toBeGreaterThan(box.getBoundingClientRect().bottom);
+  expect.soft(touchFloor(sail!), "HIDDEN_TARGET_CANNOT_MEET_FLOOR").not.toBe("met");
+  expect.soft(box.scrollTop, "FLOOR_PRESERVES_CLIP").toBe(resting);
+  const clipped = probeScope(scene.host).filter(
+    ({ owners }) => JSON.stringify(owners) !== JSON.stringify(OWNED),
+  );
+  expect(
+    clipped.map(({ name }) => name),
+    "HIDDEN_EDGES_AT_REST",
+  ).toEqual(['button "Sail"', 'button "Row"']);
+  expect(box.scrollTop, "EDGE_PROBES_PRESERVE_CLIP").toBe(resting);
+  expect(touchFloor(steer!), "SCROLLABLE_TARGET_MEETS_FLOOR").toBe("met");
+});
+
 /** A raw control migrated to `.bk-hit` keeps its own paint under 44px. */
 function rawReach(el: HTMLElement, label: string) {
   expect(el.classList.contains("bk-hit"), `${label}: carries the hit-area utility`).toBe(true);
   expect(el.getBoundingClientRect().height, `${label}: paint stays under 44px`).toBeLessThan(44);
-  el.scrollIntoView({ block: "center" });
+  scrollForReach(el);
   expect(
     edgeOwners(el, coarsePointer() ? 44 : 0),
     `${label}: owns each edge of its target`,
@@ -503,10 +545,10 @@ for (const width of [320, 1280]) {
       const subagent = s.host.querySelector<HTMLElement>(
         '[data-tool-call="scout"] button[class*="ml-6"]',
       )!;
+      scrollForReach(subagent);
       const mark = s.host
         .querySelector<HTMLElement>('[data-tool-call="scout"] [data-safety-indicator] > button')!
         .getBoundingClientRect();
-      subagent.scrollIntoView({ block: "center" });
       const under = document.elementFromPoint(
         mark.left + mark.width / 2,
         subagent.getBoundingClientRect().top + 1,
@@ -519,7 +561,7 @@ for (const width of [320, 1280]) {
       const policyMark = s.host.querySelector<HTMLElement>(
         '[data-tool-call="policy"] [data-safety-indicator] > button',
       )!;
-      policyMark.scrollIntoView({ block: "center" });
+      scrollForReach(policyMark);
       const pm = policyMark.getBoundingClientRect(),
         x = pm.left + pm.width / 2;
       const above = s.host.querySelector<HTMLElement>(

@@ -286,7 +286,7 @@ for (const backend of ["pi", "claude"] as const)
         results.push(
           await call(calendarRespond, { ...rsvp, event: await calendarTargetHandle(call) }),
         );
-        expect(results, "CALENDAR_FOUR_CALLS").toMatchObject(
+        expect(structuredClone(results), "CALENDAR_FOUR_CALLS").toMatchObject(
           ["create", "update", "delete", "respond"].map((action) => ({
             ok: true,
             operation: "calendar.event." + action,

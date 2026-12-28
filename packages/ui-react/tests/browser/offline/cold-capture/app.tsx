@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { BrainUiProvider } from "../../../../src/root-context.js";
 import { createBrainUiRoot } from "../../../../src/root.js";
 import { ConnectionGate } from "../../../../src/components/connectivity/connection-gate.js";
+import { scrollForReach } from "../../hit-reach.js";
 import { AUDIO_FIXTURES, generateWav } from "../audio-fixtures.js";
 import { watchMicrophone } from "../fake-microphone.js";
 import {
@@ -131,6 +132,7 @@ async function seedGap() {
   return wav.size;
 }
 defineScene({
+  scrollForReach,
   async seed() {
     const key = ui.stores.connection.getState().accountKey;
     if (!key) throw new Error("The online seed needs authenticated account authority");

@@ -2,7 +2,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-import { deadlineClientError, deadlineKillEnded } from "./native-release-observation.js";
+import { deadlineClientError, deadlineOutcome } from "./native-release-observation.js";
 import { ownedCleanupComplete } from "./verify-owned-remove.js";
 
 function requireFact(value: unknown, name: string): asserts value {
@@ -25,15 +25,11 @@ export function verifyIndexReleaseReproduction(directory: string, exitCode: numb
         JSON.stringify(["/usr/local/bin/bun", "--no-env-file", "test", "--timeout", "30000"]) &&
       row.argv?.[5] === "/repo/scripts/native-proof/hosted-app.test.ts",
   );
+  const prefix = "error: NATIVE_AUTOMATIC_INDEX_COMPLETED: ";
+  const assertions = test?.stderr?.split("\n").filter((line: string) => line.startsWith(prefix));
+  const reported = assertions?.[0]?.slice(prefix.length);
   requireFact(
-    test?.code === 1 &&
-      test.stderr
-        .split("\n")
-        .some(
-          (line: string) =>
-            line.startsWith("error: NATIVE_AUTOMATIC_INDEX_COMPLETED: NativeBrainManagerError: ") &&
-            deadlineClientError(line),
-        ),
+    test?.code === 1 && assertions?.length === 1 && deadlineClientError(reported),
     "EXACT_HOSTED_ASSERTION",
   );
   // Every control case must pass; the original hosted case is the only failure.
@@ -75,14 +71,12 @@ export function verifyIndexReleaseReproduction(directory: string, exitCode: numb
   );
   const events = lines(join(run, "events.jsonl"));
   const failure = events.find((row) => row.kind === "automatic_index_failed" && row.ordinal === 1);
+  requireFact(failure?.error === reported, "EVENT_MISMATCH");
   requireFact(
-    deadlineClientError(failure?.error) &&
-      events.some(
-        (row) =>
-          row.kind === "automatic_index_finished" &&
-          row.ordinal === 2 &&
-          row.wallAt > failure.wallAt,
-      ),
+    events.some(
+      (row) =>
+        row.kind === "automatic_index_finished" && row.ordinal === 2 && row.wallAt > failure.wallAt,
+    ),
     "FAILED_FIRST_RECOVERED_SECOND",
   );
   const candidates = readdirSync(join(run, "native-release"))
@@ -122,7 +116,7 @@ export function verifyIndexReleaseReproduction(directory: string, exitCode: numb
       ),
     "NAMESPACE_ONLY_CORRELATION",
   );
-  requireFact(deadlineKillEnded(evidence.signals), "CONNECTION_ABORT");
+  requireFact(deadlineOutcome(failure.error, evidence.signals), "CONNECTION_ABORT");
   const operations = lines(join(run, "native-operations.jsonl"));
   const sameRoot = operations.filter(
     (row) =>

@@ -234,6 +234,50 @@ test("a replay reads and parses each saved receipt once", async () => {
   ).toBe(1);
 });
 
+test("checkpoint replay counts independent configuration evidence in one batch", async () => {
+  const f = await fixture();
+  const ids = ["incomplete", "empty", "legacy"];
+  for (const [i, id] of ids.entries()) {
+    // The marker alone records only the refused checkpoint. Replay must
+    // still consider a retained set or its legacy per-turn equivalent.
+    const set = configurationSet(id === "empty" ? [] : ["brain.config.ts"]);
+    if (id !== "legacy")
+      f.ledger.write(() =>
+        f.db
+          .query("INSERT INTO turn_journal_configuration_sets (hash,paths,count) VALUES (?,?,?)")
+          .run(set.hash, JSON.stringify(set.paths), set.paths.length),
+      );
+    f.turn(id, i, {
+      state: "partial",
+      failure: "journal_unavailable",
+      summary: JSON.stringify({ changing: crypto.randomUUID(), multipleFailures: false }),
+      configurationSet: id === "legacy" ? undefined : set.hash,
+    });
+    if (id === "legacy")
+      f.ledger.write(() =>
+        f.db
+          .query("UPDATE turn_journal_turns SET steering_inventory_missing=? WHERE turn_id=?")
+          .run(JSON.stringify(set.paths), id),
+      );
+  }
+  const { result, statements } = statementsDuring(f.db, () =>
+    f.host.prepareHistory("ithaca", f.history(ids)),
+  );
+  expect(
+    statements.filter((sql) => /\bturn_journal_configuration_sets\b/.test(sql)),
+    "CHECKPOINT_CONFIGURATION_BATCH_READ",
+  ).toHaveLength(1);
+  for (const id of ids) {
+    const replay = result.find((message) => message.turnId === id)?.journal;
+    expect(
+      replay?.checkpointFailure?.multipleFailures,
+      `CHECKPOINT_CONFIGURATION_REPLAY_${id}`,
+    ).toBe(id !== "empty");
+    expect(replay).toEqual(f.journal.summary(id));
+    expect(f.journal.details("ithaca", id)?.summary).toEqual(replay);
+  }
+});
+
 test("the replayed journal of every kind of turn is what the per-turn reads return", async () => {
   const f = await fixture();
   // An active turn, recorded through the journal itself.
