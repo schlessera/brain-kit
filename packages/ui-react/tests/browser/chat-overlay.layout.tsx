@@ -123,6 +123,17 @@ async function mount(size: Size) {
     host.style.height = `${composer.getBoundingClientRect().height + 110}px`;
   }
   await nextFrame();
+  // A chat opens on its latest messages. Reveal the rest, so the transcript
+  // overflows at every size and starts at its first message.
+  await expect.poll(() => column.querySelector(".chat-message-body")).not.toBeNull();
+  for (;;) {
+    const earlier = [...column.querySelectorAll<HTMLElement>('[role="button"]')].find((button) =>
+      button.textContent?.includes("earlier message"),
+    );
+    if (!earlier) break;
+    flushSync(() => earlier.click());
+    await nextFrame();
+  }
   // ChatPage initially tails. Drive its real listener to reveal the scroll
   // disc, leaving the first message at the resting scroll position.
   scroller.scrollTop = 0;
