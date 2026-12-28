@@ -1401,8 +1401,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         marker.multipleFailures ||
         row.missing !== "[]" ||
         row.failure.trim() !== "journal_unavailable";
-      if (typeof marker.checkoutFailureHash === "string")
+      if (marker.checkoutFailureHash !== undefined) {
+        if (
+          typeof marker.checkoutFailureHash !== "string" ||
+          !/^[0-9a-f]{64}$/.test(marker.checkoutFailureHash)
+        )
+          continue;
         duplicates.set(row.turn_id, marker.checkoutFailureHash);
+      }
       result.set(row.turn_id, {
         cause: "changing",
         phase: "final",
@@ -1411,7 +1417,9 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         observedAt: row.ended_at,
         multipleFailures,
       });
-      if (!multipleFailures)
+      // A prior failure can settle the count, but cannot establish that the
+      // checkout record supporting this diagnostic still exists.
+      if (!multipleFailures || duplicates.has(row.turn_id))
         candidates.push({
           turnId: row.turn_id,
           checkout: referenceWorktreeJournalPath(marker.changing, ""),

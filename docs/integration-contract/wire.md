@@ -49,9 +49,10 @@ observations, including retained checkout restrictions. The final checkpoint
 may also have a checkout failure record for its own worktree. Only an
 exact duplicate of the original refusal is counted once. A replacement
 cause, including quarantine on recovery, counts separately. Loss of the
-record needed to confirm that duplicate makes the diagnostic unavailable.
-The final update and history replay use the same rule. Earlier updates,
-legacy or expired records and unavailable or malformed detail may omit it.
+record needed to confirm that duplicate makes the diagnostic unavailable,
+even when another failure is already known. The final update and history
+replay use the same rule. Earlier updates, legacy or expired records and
+unavailable or malformed detail may omit it.
 Absence gives no cause. The journal remains partial and keeps its broad
 failure class. These facts never enter provider history.
 

@@ -365,6 +365,7 @@ for (const phase of ["before", "after"] as const)
   });
 
 import { cpSync } from "node:fs";
+import { referenceWorktreeJournalPath } from "../src/brain/reference-worktree-journal.js";
 import { referencePoolDouble } from "./helpers/reference-pool-double.js";
 test("managed checkout receipts capture at release and turn end without per-result Git or file rows", async () => {
   const f = fixture(),
@@ -868,18 +869,44 @@ for (const boundary of ["release", "finish", "mixed", "storage"] as const)
         expect(details.missing.map(({ path }) => path)).toContain("workspaces/zeus");
       await restart();
       verify(boundary !== "finish", "DURABLE_CHECKOUT_RESTART");
-      if (boundary === "finish") {
-        const original = db
-          .query("SELECT checkout,cause FROM turn_journal_code_failures WHERE turn_id='sail'")
-          .get() as { checkout: string; cause: string };
-        const replace = async (cause: string) => {
-          await journal.writeOperation([
+      const original = db
+        .query(
+          "SELECT checkout,cause FROM turn_journal_code_failures WHERE turn_id=? AND checkout=?",
+        )
+        .get("sail", referenceWorktreeJournalPath(tree.id, "")) as {
+        checkout: string;
+        cause: string;
+      };
+      const replace = async (cause: string) => {
+        await journal.writeOperation([
+          {
+            sql: "INSERT OR REPLACE INTO turn_journal_code_failures VALUES (?,?,?)",
+            params: ["sail", original.checkout, cause],
+          },
+        ]);
+      };
+      if (boundary === "release") {
+        const { summary } = db
+          .query("SELECT summary FROM turn_journal_turns WHERE turn_id='sail'")
+          .get() as { summary: string };
+        const setMarker = (value: string) =>
+          journal.writeOperation([
             {
-              sql: "INSERT OR REPLACE INTO turn_journal_code_failures VALUES (?,?,?)",
-              params: ["sail", original.checkout, cause],
+              sql: "UPDATE turn_journal_turns SET summary=? WHERE turn_id=?",
+              params: [value, "sail"],
             },
           ]);
-        };
+        for (const checkoutFailureHash of [null, "truncated"]) {
+          await setMarker(JSON.stringify({ ...JSON.parse(summary), checkoutFailureHash }));
+          expect(
+            journal.summary("sail").checkpointFailure,
+            "CHECKPOINT_DAMAGED_BINDING",
+          ).toBeUndefined();
+        }
+        await setMarker(summary);
+        verify(true, "CHECKPOINT_RESTORED_BINDING");
+      }
+      if (boundary === "finish") {
         // Same checkout, call site and prose, but a different failure.
         await replace(
           JSON.stringify({ ...JSON.parse(original.cause), errorClass: "StorageError" }),
@@ -887,21 +914,36 @@ for (const boundary of ["release", "finish", "mixed", "storage"] as const)
         verify(true, "CHECKPOINT_OTHER_CAUSE_AT_SAME_ROOT");
         await replace("{malformed");
         verify(true, "CHECKPOINT_UNKNOWN_CAUSE_AT_SAME_ROOT");
-        await journal.writeOperation([
-          {
-            sql: "DELETE FROM turn_journal_code_failures WHERE turn_id=?",
-            params: ["sail"],
-          },
-        ]);
-        await restart();
+      }
+      // A prior release failure already set multipleFailures. In the mixed
+      // fixture the unrelated checkout remains, but cannot prove this refusal.
+      await journal.writeOperation([
+        {
+          sql: "DELETE FROM turn_journal_code_failures WHERE turn_id=? AND checkout=?",
+          params: ["sail", original.checkout],
+        },
+      ]);
+      const verifyLost = () => {
+        const label = `CHECKPOINT_DUPLICATE_LOST_${boundary}`;
+        const summary = journal.summary("sail");
+        expect(summary.state).toBe("partial");
+        expect(summary.checkpointFailure, label).toBeUndefined();
         expect(
-          journal.summary("sail").checkpointFailure,
-          "CHECKPOINT_DUPLICATE_LOST",
+          journal.summaries(["sail", "other"]).get("sail")?.checkpointFailure,
+          label,
         ).toBeUndefined();
-        expect(journal.summaries(["sail"]).get("sail")?.checkpointFailure).toBeUndefined();
-        expect(journal.details("ithaca", "sail")?.summary.checkpointFailure).toBeUndefined();
-        await replace(original.cause);
-        verify(false, "CHECKPOINT_ORIGINAL_IS_NOT_A_SECOND_FAILURE");
+        const after = journal.details("ithaca", "sail")!;
+        expect(after.summary.checkpointFailure, label).toBeUndefined();
+        expect(after.missing.some(({ path }) => path === original.checkout)).toBe(false);
+        if (boundary === "mixed")
+          expect(after.missing.map(({ path }) => path)).toContain("workspaces/zeus");
+      };
+      verifyLost();
+      await restart();
+      verifyLost();
+      await replace(original.cause);
+      verify(boundary !== "finish", "CHECKPOINT_ORIGINAL_IS_NOT_A_SECOND_FAILURE");
+      if (boundary === "finish") {
         await journal.writeOperation([
           {
             sql: "UPDATE turn_journal_code_receipts SET receipt=? WHERE turn_id=?",

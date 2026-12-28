@@ -14,9 +14,12 @@ export function finalWorktreeObservation(
     endedAt !== null &&
     Number.isSafeInteger(endedAt) &&
     endedAt >= 0 &&
-    summary?.observedAt === endedAt
+    summary?.observedAt === endedAt &&
+    summary.configurationCoverage !== "incomplete" &&
+    Array.isArray(details.missing)
   ) {
-    if (summary.state === "complete" && !failure)
+    // A complete capture can still report unrelated missing observations.
+    if (summary.state === "complete" && failure === undefined && details.missing.length === 0)
       return { turnId, worktreeId, state: "complete" as const };
     if (
       summary.state === "partial" &&

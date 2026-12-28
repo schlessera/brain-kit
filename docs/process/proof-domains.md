@@ -257,7 +257,10 @@ After each edit, read, swap and tools turn finishes,
 requires the ended turn and its closing timestamp. The receipt reports
 complete or explicitly qualified partial. Only a sole structured changing
 checkpoint refusal for that turn, worktree and final observation can qualify.
-Missing attribution, another failure or an unrelated missing entry fails the
-case. The read has a successful covered observation of its own. Preserve the
+A complete receipt requires an empty missing list. A qualified partial
+requires exactly the journal's own unavailable marker and the matching
+checkpoint attribution. Another failure, an unrelated missing entry or
+incomplete configuration coverage fails either check.
+The read has a successful covered observation of its own. Preserve the
 independent worker, row, scope and release assertions and the native guards.
 See the [ruling](../decisions/final-worktree-observation.md).
