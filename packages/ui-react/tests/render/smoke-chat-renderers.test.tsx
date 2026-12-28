@@ -21,7 +21,8 @@ import { trackKey, tracksFor } from "../../src/lib/draft-tracks.js";
 import { describe, expect, test } from "bun:test";
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { MarkdownContent } from "../../src/components/chat/markdown-content.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { timelineHeader, openTimelineRow, visibleElement } from "./timeline-row.js";
+import { ToolMessage } from "../tool-message.js";
 import { AskUserCard } from "../../src/components/chat/ask-user-card.js";
 import { ZoomViewer } from "../../src/components/viewer/zoom-viewer.js";
 import type { ToolCall } from "../../src/stores/chat-store.js";
@@ -49,7 +50,7 @@ describe("MarkdownContent", () => {
   });
 });
 
-describe("ToolCallTimeline", () => {
+describe("assistant message tool runs", () => {
   const completedRead: ToolCall = {
     id: "tool-1",
     name: "Read",
@@ -59,25 +60,43 @@ describe("ToolCallTimeline", () => {
     output: "file contents here",
   };
 
-  test("non-live completed run mounts as the collapsed summary row only", () => {
-    const { getByRole, queryByText, baseElement } = render(
-      <ToolCallTimeline toolCalls={[completedRead]} onApproval={() => {}} />,
+  test("a manually expanded run collapses when streaming ends and retains its mounted step", () => {
+    const draw = (live: boolean) => (
+      <ToolMessage live={live} toolCalls={[completedRead]} onApproval={() => {}} />
     );
-    // Summary row present…
-    expect(getByRole("button").textContent).toContain("1 step");
-    // …and the per-entry detail subtree is NOT mounted: no tool label, no
-    // input JSON, no output.
-    expect(queryByText("Read")).toBeNull();
+    const view = render(draw(false));
+    fireEvent.click(view.getByRole("button", { name: /1 step/ }));
+    const entry = view.getByText("Read");
+    const { header } = timelineHeader(view.container, completedRead.id, /^Read/);
+    expect(header.contains(entry)).toBe(true);
+    view.rerender(draw(true));
+    expect(timelineHeader(view.container, completedRead.id, /^Read/).header).toBe(header);
+    expect(view.queryByRole("button", { name: "Hide steps" })).toBeNull();
+    expect(view.queryByRole("button", { name: /1 step/ })).toBeNull();
+    expect(view.getByText("Read")).toBe(entry);
+    view.rerender(draw(false));
+    expect(view.getByRole("button", { name: /1 step/ })).toBeTruthy();
+    expect(view.getByText("Read")).toBe(entry);
+    expect(entry.closest("[hidden]")).toBeTruthy();
+  });
+
+  test("a completed run initially exposes only the summary row", () => {
+    const { getByRole, queryByText, baseElement } = render(
+      <ToolMessage toolCalls={[completedRead]} onApproval={() => {}} />,
+    );
+    expect(getByRole("button", { name: /1 step/ })).toBeTruthy();
+    // The production parent keeps the step mounted behind the summary.
+    expect(queryByText("Read")?.closest("[hidden]")).toBeTruthy();
     expect(baseElement.textContent).not.toContain("file_path");
     expect(baseElement.textContent).not.toContain("file contents here");
   });
 
-  test("expanding the summary row mounts the per-tool entries", () => {
-    const { getByRole, getByText } = render(
-      <ToolCallTimeline toolCalls={[completedRead]} onApproval={() => {}} />,
+  test("expanding the summary row reveals the per-tool entries", () => {
+    const view = render(<ToolMessage toolCalls={[completedRead]} onApproval={() => {}} />);
+    fireEvent.click(view.getByRole("button", { name: /1 step/ }));
+    expect(timelineHeader(view.container, completedRead.id, /^Read/).header.textContent).toContain(
+      "Read",
     );
-    fireEvent.click(getByRole("button"));
-    expect(getByText("Read")).toBeTruthy();
   });
 });
 
@@ -107,11 +126,8 @@ describe("contract-bound tool renderers", () => {
   }
 
   function expandAll(result: ReturnType<typeof render>) {
-    fireEvent.click(result.getByRole("button"));
-    const header = result
-      .getAllByRole("button")
-      .find((button) => button.textContent?.includes("Location"))!;
-    fireEvent.click(header);
+    fireEvent.click(result.getByRole("button", { name: /1 step/ }));
+    return openTimelineRow(result.container, "tool-loc", /Location/);
   }
 
   const geometry = {
@@ -150,17 +166,18 @@ describe("contract-bound tool renderers", () => {
       return Response.json(geometry);
     }) as typeof fetch;
     const result = render(
-      <ToolCallTimeline toolCalls={[locationCall(JSON.stringify(fix))]} onApproval={() => {}} />,
+      <ToolMessage toolCalls={[locationCall(JSON.stringify(fix))]} onApproval={() => {}} />,
     );
-    expandAll(result);
-    const text = result.baseElement.textContent ?? "";
+    const row = expandAll(result);
+    const text = row.textContent ?? "";
     expect(text).toContain("Vathy");
     expect(text).toContain("38.3653, 20.7169");
     expect(text).toContain("\u00b142 m");
     // The raw JSON is gone: the reader sees the card, not the wire format.
     expect(text).not.toContain('"accuracyMeters"');
     // The pin is drawn by the kit's MapView from the payload's coordinates.
-    expect(result.baseElement.querySelector("svg")).toBeTruthy();
+    visibleElement(row, "[data-map-dot]");
+    visibleElement(row, 'svg[preserveAspectRatio="none"]');
 
     // One request, for the envelope of every box the map can draw, with the
     // width scaled by the same 1.5 the box is (the server's tolerance and tier
@@ -198,37 +215,40 @@ describe("contract-bound tool renderers", () => {
       throw new TypeError("Failed to fetch");
     }) as unknown as typeof fetch;
     const result = render(
-      <ToolCallTimeline toolCalls={[locationCall(JSON.stringify(fix))]} onApproval={() => {}} />,
+      <ToolMessage toolCalls={[locationCall(JSON.stringify(fix))]} onApproval={() => {}} />,
     );
-    expandAll(result);
+    const row = expandAll(result);
     await act(flushPromises);
     expect(result.baseElement.textContent).toContain("Vathy");
-    expect(result.baseElement.querySelector("svg")).toBeTruthy();
+    visibleElement(row, "[data-map-dot]");
+    visibleElement(row, 'svg[preserveAspectRatio="none"]');
     expect(result.baseElement.textContent).not.toContain("OpenStreetMap");
   });
 
   test("a denial keeps its message instead of blanking the row", () => {
     const result = render(
-      <ToolCallTimeline
+      <ToolMessage
         toolCalls={[locationCall("User denied the geolocation request.", true)]}
         onApproval={() => {}}
       />,
     );
-    expandAll(result);
-    expect(result.baseElement.textContent).toContain("User denied the geolocation request.");
+    const row = expandAll(result);
+    expect(visibleElement(row, "pre").textContent).toContain(
+      "User denied the geolocation request.",
+    );
   });
 
   test("a payload the schema rejects falls back to the raw output", () => {
     // A server that changed the payload shape must not blank the row — the
     // call still happened, and its output is the only thing left to show.
     const result = render(
-      <ToolCallTimeline
+      <ToolMessage
         toolCalls={[locationCall(JSON.stringify({ ...fix, latitude: "38.3653" }))]}
         onApproval={() => {}}
       />,
     );
-    expandAll(result);
-    expect(result.baseElement.textContent).toContain('"latitude"');
+    const row = expandAll(result);
+    expect(visibleElement(row, "pre").textContent).toContain('"latitude"');
   });
 });
 

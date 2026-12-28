@@ -294,10 +294,7 @@ test("createSessionRuntime pins getCacheWarmingMode to off even after setCacheWa
     backend,
     brain: createBrainAccess(brain),
     lock: toolLockFromKeyed(createKeyedLock()),
-    allowedTools: new Set<string>(),
-    confirmPatterns: [],
     loadExtensions: false,
-    managedToolSafety: true,
   });
   const runtime = createSessionRuntime({
     backend,

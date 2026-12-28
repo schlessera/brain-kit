@@ -41,7 +41,7 @@ export function createSessionRuntime(options: {
   async function load(toolkit: ReturnType<typeof resources.buildToolkit>, env: SessionEnv) {
     let loaded: Awaited<ReturnType<typeof resources.build>>;
     try {
-      loaded = await resources.build(toolkit, env);
+      loaded = await resources.build(env);
     } catch {
       return refusePiInput(options.toolSafety);
     }

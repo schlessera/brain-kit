@@ -16,14 +16,13 @@ import {
   parseTrackerSet,
   serializeTrackerSet,
   trackerEventsForFrame,
-  trackerWords,
   type TrackerEvidence,
   type TrackerRecord,
   type TrackerView,
 } from "../src/lib/trackers";
 
 // The tracker model of D52 §4 (#948), pure: merging live frames and recovery
-// envelopes, the state table, its words and the stored set. Odysseus's
+// envelopes, the state table and the stored set. Odysseus's
 // voyage supplies the sessions.
 
 const SID = "odysseus-sirens";
@@ -325,10 +324,6 @@ describe("recovery envelopes (rules 1, 2 and 5)", () => {
     );
     expect(e.rolledBack).toBe(true);
     expect(view(e).state).toBe("unknown");
-    expect(trackerWords(view(e), 0)).toEqual({
-      word: "unknown",
-      detail: "host can't confirm the latest turn",
-    });
   });
 
   test("a rollback also drops what was pending before it", () => {
@@ -380,10 +375,7 @@ describe("recovery envelopes (rules 1, 2 and 5)", () => {
     e = live(e, frames.queued("req-4", "Queue is holding 9 MB across 3 messages (limit 32 MB)."));
     const queued = view(e, {}, false, "Queue is holding 9 MB across 3 messages (limit 32 MB).");
     expect(queued.state).toBe("queued");
-    expect(trackerWords(queued, 0)).toEqual({
-      word: "queued · busy",
-      detail: "Queue is holding 9 MB across 3 messages (limit 32 MB).",
-    });
+    expect(queued.queueNote).toBe("Queue is holding 9 MB across 3 messages (limit 32 MB).");
     // A snapshot that still counts only r3 is older than what the frames showed.
     e = applySnapshot(
       e,
@@ -475,14 +467,12 @@ describe("recovery envelopes (rules 1, 2 and 5)", () => {
     const unauthorized = applyUnavailable(pending, "unauthorized");
     expect(view(unauthorized)).toMatchObject({ state: "cant_check", cantCheck: "unauthorized" });
     expect(unauthorized.pending).toEqual([]);
-    const words = (reason: Parameters<typeof applyUnavailable>[1]) =>
-      trackerWords(view(applyUnavailable(emptyEvidence(), reason)), 0);
-    expect(words("session_not_found")).toEqual({
-      word: "can't check",
-      detail: "session not found",
-    });
-    expect(words("host_too_old")).toEqual({ word: "can't check", detail: "host too old" });
-    expect(words("host_unreachable")).toEqual({ word: "can't check", detail: "host unreachable" });
+    for (const reason of ["session_not_found", "host_too_old", "host_unreachable"] as const) {
+      expect(view(applyUnavailable(emptyEvidence(), reason))).toMatchObject({
+        state: "cant_check",
+        cantCheck: reason,
+      });
+    }
   });
 
   test("a host without recovery reads can't check · host too old until live frames prove otherwise", () => {
@@ -491,7 +481,7 @@ describe("recovery envelopes (rules 1, 2 and 5)", () => {
       unconfirmed: false,
       queueNote: null,
     });
-    expect(trackerWords(none, 0)).toEqual({ word: "can't check", detail: "host too old" });
+    expect(none).toMatchObject({ state: "cant_check", cantCheck: "host_too_old" });
     const proven = deriveTrackerView(record(), live(emptyEvidence(), frames.info("turn-1")), {
       recoverySupported: false,
       unconfirmed: false,
@@ -501,10 +491,10 @@ describe("recovery envelopes (rules 1, 2 and 5)", () => {
   });
 });
 
-describe("states and words (D52 §4's table)", () => {
+describe("tracker states (D52 §4's table)", () => {
   const at = (h: number, m: number) => new Date(2026, 6, 12, h, m).getTime();
 
-  test("each terminal outcome has its word, and times come only from the host", () => {
+  test("each terminal outcome has its state, and times come only from the host", () => {
     const terminal = (outcome: SessionRecoveryLatest["outcome"], endedAt: number | null) =>
       view(
         applySnapshot(
@@ -518,46 +508,32 @@ describe("states and words (D52 §4's table)", () => {
           }),
         ),
       );
-    expect(trackerWords(terminal("success", at(9, 41)), at(9, 45))).toEqual({
-      word: "done · 4m",
-      detail: "finished 09:41",
-    });
-    expect(trackerWords(terminal("success", null), at(9, 45))).toEqual({
-      word: "done",
-      detail: null,
-    });
-    expect(trackerWords(terminal("error", at(9, 41)), 0)).toEqual({
-      word: "failed",
-      detail: "ended 09:41",
-    });
-    expect(trackerWords(terminal("interrupted", at(9, 41)), 0).word).toBe("interrupted");
-    expect(trackerWords(terminal("timeout", at(9, 41)), 0).word).toBe("timed out");
-    expect(trackerWords(terminal("cancelled", at(9, 2)), 0)).toEqual({
-      word: "cancelled",
-      detail: "ended 09:02",
-    });
-    expect(trackerWords(terminal("denied", at(9, 2)), 0)).toEqual({
-      word: "denied",
-      detail: "ended 09:02",
-    });
+    for (const [outcome, state] of [
+      ["success", "done"],
+      ["error", "failed"],
+      ["interrupted", "failed"],
+      ["timeout", "failed"],
+      ["cancelled", "cancelled"],
+      ["denied", "cancelled"],
+    ] as const) {
+      expect(terminal(outcome, at(9, 41))).toMatchObject({ outcome, state, endedAt: at(9, 41) });
+    }
+    expect(terminal("success", null)).toMatchObject({ state: "done", endedAt: null });
     const running = view(
       applySnapshot(
         emptyEvidence(),
         envelope(1, { turnId: "turn-1", state: "running", startedAt: at(9, 39) }),
       ),
     );
-    expect(trackerWords(running, at(9, 41))).toEqual({ word: "running · 2m", detail: null });
-    expect(trackerWords(view(live(emptyEvidence(), frames.info("turn-1"))), at(9, 41))).toEqual({
-      word: "running",
-      detail: null,
+    expect(running).toMatchObject({ state: "running", startedAt: at(9, 39) });
+    expect(view(live(emptyEvidence(), frames.info("turn-1")))).toMatchObject({
+      state: "running",
+      startedAt: null,
     });
   });
 
   test("a send with no acceptance proof is unconfirmed", () => {
-    expect(trackerWords(view(emptyEvidence(), {}, true), 0)).toEqual({
-      word: "unconfirmed",
-      detail: "didn't hear back",
-    });
+    expect(view(emptyEvidence(), {}, true).state).toBe("unconfirmed");
   });
 
   test("order is needs you, failed, unconfirmed, running, queued, unknown, can't check, done, cancelled; then newest revision, then most recently left", () => {

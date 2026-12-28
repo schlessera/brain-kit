@@ -600,6 +600,13 @@ export function settleInboxBudgetRun(
   return true;
 }
 
+/** A reservation without a run has no receipt. Retain the full allowance on recovery. */
+export function releaseInboxBudgetWithoutRun(db: Database, id: string, now: number): void {
+  db.query(
+    "UPDATE inbox_budget_reservations SET status = 'released', charged_cost_usd = reserved_cost_usd, charged_turns = reserved_turns, settled_at = ? WHERE id = ?",
+  ).run(now, id);
+}
+
 /** Runs before recovered items are made ready and before any new admission. */
 export function reconcileInboxBudgets(db: Database, now = Date.now()): number {
   return db
@@ -612,9 +619,7 @@ export function reconcileInboxBudgets(db: Database, now = Date.now()): number {
       for (const row of rows) {
         if (row.run_id && settleInboxBudgetRun(db, row.run_id, "released", now)) recovered++;
         else if (!row.run_id) {
-          db.query(
-            "UPDATE inbox_budget_reservations SET status = 'released', charged_cost_usd = reserved_cost_usd, charged_turns = reserved_turns, settled_at = ? WHERE id = ?",
-          ).run(now, row.id);
+          releaseInboxBudgetWithoutRun(db, row.id, now);
           recovered++;
         }
       }
