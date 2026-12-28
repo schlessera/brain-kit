@@ -220,6 +220,10 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
       const draftA = `Hold: Then bind me to the mast ${tag}`;
       const pc = `Hold: Row on to Thrinacia ${tag}`;
       const state = (id: string) => `p.views().find((v) => v.sessionId === ${JSON.stringify(id)})`;
+      // Announcements keep the label they first spoke. Before the session
+      // list supplies the host title, the label falls back to the prompt.
+      const listed = (id: string) =>
+        `p.listedTitle(${JSON.stringify(id)}) === ${JSON.stringify(titles.get(id))}`;
       try {
         // A streams in the session in view: nothing is tracked while it is watched.
         await send(run, a.page, pa);
@@ -288,13 +292,8 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
         expect((await drawn(run, a.page)).sort(), "both drawn").toEqual([A, B].sort());
         await neverDone(run, a.page, [A, B]);
 
-        // B fails unwatched: failed, and announced once. The announcement is
-        // labelled from the session list, so wait until the list has read B's
-        // host title; before that the label falls back to B's first prompt.
-        await until(
-          a.page,
-          `p.listedTitle(${JSON.stringify(B)}) === ${JSON.stringify(titles.get(B))}`,
-        );
+        // B's failure and A's running age both use the listed titles.
+        await until(a.page, `${listed(A)} && ${listed(B)}`);
         // B's recovery reads from here on answer only after the clock moves,
         // as a slow read under load does (#3414): the fake clock also runs
         // the read's timeout, so the fast-forward below cuts B's read short.
@@ -436,6 +435,7 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
           .waitFor({ state: "attached" });
         await scrollUp(run, a.page);
         await disc.waitFor();
+        await until(a.page, listed(C));
         await release(pc);
         await until(a.page, `${state(C)}?.state === "done"`);
         await a.page
