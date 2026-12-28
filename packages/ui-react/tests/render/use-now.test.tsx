@@ -18,6 +18,7 @@ import { RunLanes } from "../../src/components/activity/run-lanes.js";
 import type { ChatMessage } from "../../src/stores/chat-store.js";
 import type { ActivitySpan } from "@schlessera/brain-ui-sdk/protocol";
 import { useNow } from "../../src/hooks/use-now.js";
+import { visibleTimeout } from "../../src/lib/visible-timeout.js";
 
 beforeAll(registerDom);
 afterAll(unregisterDom);
@@ -480,5 +481,40 @@ test("native deadlines still fail reachability and guidance, and disposal aborts
   } finally {
     timeout.mockRestore();
     root.dispose();
+  }
+});
+
+test("chained polls pause without replaying missed attempts or shortening a backoff", () => {
+  const page = pageState();
+  const clock = controlledClock();
+  let calls = 0;
+  let stop = () => {};
+  const poll = () => {
+    calls++;
+    stop = visibleTimeout(poll, 500);
+  };
+  try {
+    page.visible(false);
+    stop = visibleTimeout(poll, 500);
+    expect(clock.pending()).toBe(0);
+    clock.advance(100);
+    page.visible(true);
+    clock.advance(399);
+    expect(calls).toBe(0);
+    clock.advance(1);
+    expect(calls).toBe(1);
+    page.visible(false);
+    expect(clock.pending()).toBe(0);
+    clock.advance(60_000);
+    page.visible(true);
+    clock.advance(0);
+    expect(calls).toBe(2);
+    page.visible(false);
+    stop();
+    page.visible(true);
+    expect(clock.pending()).toBe(0);
+  } finally {
+    stop();
+    page.restore();
   }
 });

@@ -8,6 +8,7 @@
  * soft keyboard is open, and keeps keyboard `a` on the narrowest choice a card
  * draws, printed on that choice (#5579).
  */
+import { visibleInterval } from "../../lib/visible-interval.js";
 import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import {
   ApprovalStack,
@@ -188,8 +189,7 @@ export function ChatApprovalStack({
   // Live waiting-time clock (1 s) while any card is waiting.
   useEffect(() => {
     if (totalCount === 0) return;
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
+    return visibleInterval(() => setNow(Date.now()), 1000, true);
   }, [totalCount]);
 
   // Arming expiration timer: wake as soon as the next armed card finishes arming.

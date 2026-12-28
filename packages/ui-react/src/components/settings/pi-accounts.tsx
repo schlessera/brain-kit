@@ -1,3 +1,4 @@
+import { visibleTimeout } from "../../lib/visible-timeout.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -47,11 +48,11 @@ export function PiAccountsSection({
     },
     [root],
   );
-  const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pollTimer = useRef<(() => void) | null>(null);
 
   function stopPolling() {
     if (pollTimer.current) {
-      clearTimeout(pollTimer.current);
+      pollTimer.current();
       pollTimer.current = null;
     }
   }
@@ -158,11 +159,11 @@ export function PiAccountsSection({
       } catch {
         if (!current()) return;
         // Transient poll failure: keep trying until the flow expires.
-        pollTimer.current = setTimeout(tick, delayMs);
+        pollTimer.current = visibleTimeout(tick, delayMs);
         return;
       }
     };
-    pollTimer.current = setTimeout(tick, delayMs);
+    pollTimer.current = visibleTimeout(tick, delayMs);
     return () => {
       disposed = true;
       stopPolling();

@@ -1,3 +1,4 @@
+import { visibleTimeout } from "./visible-timeout.js";
 import {
   COMPOSER_FILES_CAPABILITY,
   type ChatImageAttachment,
@@ -128,7 +129,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   /** Drafts whose refused snapshot list is being read again: no save goes out meanwhile. */
   /** The edit each re-read belongs to: a newer edit is saved as itself, and ends the re-read. */
   const reconciling = new Map<string, number>();
-  const reconcileTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const reconcileTimers = new Map<string, () => void>();
   /** Idempotency keys per draft for the save in flight: a retry of the same body reuses it. */
   const saveKeys = new Map<string, { body: string; key: string }>();
   /**
@@ -161,6 +162,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   const key = () => crypto.randomUUID();
   const live = () => !disposed && drafts.getState().supported === true;
 
+  // A pending save can be the only copy of an edit outside memory. Let
+  // writes and their retries finish even if the user switches away.
   function schedule(draftId: string, delay = SAVE_DELAY_MS) {
     if (!live()) return;
     clearTimeout(timers.get(draftId));
@@ -705,7 +708,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       if (again && !disposed && drafts.getState().drafts[draftId]?.edit === edit) {
         reconcileTimers.set(
           draftId,
-          setTimeout(
+          visibleTimeout(
             () => {
               reconcileTimers.delete(draftId);
               if (reconciling.get(draftId) === edit) reconcile(draftId, edit, tries + 1);
@@ -747,7 +750,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
 
   function endReconcile(draftId: string) {
     reconciling.delete(draftId);
-    clearTimeout(reconcileTimers.get(draftId));
+    reconcileTimers.get(draftId)?.();
     reconcileTimers.delete(draftId);
   }
 
@@ -1718,7 +1721,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     dispose(): void {
       disposed = true;
       refusals.clear();
-      for (const timer of reconcileTimers.values()) clearTimeout(timer);
+      for (const stop of reconcileTimers.values()) stop();
       reconcileTimers.clear();
       recoveries.clear();
       for (const timer of timers.values()) clearTimeout(timer);

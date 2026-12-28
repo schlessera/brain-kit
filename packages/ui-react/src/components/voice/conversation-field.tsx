@@ -1,3 +1,4 @@
+import { visibleInterval } from "../../lib/visible-interval.js";
 import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent } from "react";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -105,8 +106,18 @@ function useConnectedSeconds(running: boolean) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     if (!running) return;
-    const tick = setInterval(() => setSeconds((n) => n + 1), 1000);
-    return () => clearInterval(tick);
+    let sampledAt = performance.now();
+    const update = () => {
+      const elapsed = Math.floor((performance.now() - sampledAt) / 1000);
+      if (elapsed < 1) return;
+      sampledAt += elapsed * 1000;
+      setSeconds((n) => n + elapsed);
+    };
+    const stop = visibleInterval(update, 1000, true);
+    return () => {
+      stop();
+      update();
+    };
   }, [running]);
   return seconds;
 }
@@ -119,8 +130,11 @@ function useLevel(read: (() => number) | null) {
   });
   useEffect(() => {
     if (!read) return;
-    const sample = setInterval(() => setSampled({ read, value: Math.round(read() * 20) / 20 }), 80);
-    return () => clearInterval(sample);
+    return visibleInterval(
+      () => setSampled({ read, value: Math.round(read() * 20) / 20 }),
+      80,
+      true,
+    );
   }, [read]);
   return read && sampled.read === read ? sampled.value : 0;
 }
