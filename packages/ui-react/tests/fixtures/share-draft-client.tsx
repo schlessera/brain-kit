@@ -37,6 +37,9 @@ const proof = {
     const response = await handleShareTargetRequest(new Request(`${location.origin}/share-target`, { method: "POST", body: form }));
     persistShareClaim(new URL(response.headers.get("Location")!).searchParams.get("share")!);
   },
+  // The socket reconnected to another sign-in, and the host has not said which account it is.
+  unverified: () => root.stores.drafts.setState({ unverified: true }),
+  verified: () => root.stores.drafts.setState({ unverified: false }),
   confirm: () => { void intake.confirm(root.stores.share.getState().queue[0]!); },
   async sendB() {
     const chat = root.stores.chat.getState();

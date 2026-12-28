@@ -754,6 +754,8 @@ export function createRecordingStore(options: RecordingStoreOptions): RecordingS
     `${options.root.apiBase()}/voice/recordings/${encodeURIComponent(id)}/transcription`;
   const online = () =>
     options.root.stores.connection.getState().wsStatus === "connected" &&
+    // After another sign-in, the partition is the earlier login's until the host answers.
+    !options.root.stores.drafts.getState().unverified &&
     options.root.authLock?.state.getState().phase === "active";
   async function updateTranscription(
     partition: PartitionId,
@@ -1643,6 +1645,7 @@ export function createRecordingStore(options: RecordingStoreOptions): RecordingS
       unwatchSignOut();
       unwatchAccount();
       unwatchInventory();
+      unwatchLogin();
       unwatchAuth();
       invalidators.delete(invalidate);
       channel?.close();
@@ -1703,6 +1706,9 @@ export function createRecordingStore(options: RecordingStoreOptions): RecordingS
     )
       return;
     recoverTranscriptions();
+  });
+  const unwatchLogin = options.root.stores.drafts.subscribe((next, previous) => {
+    if (previous.unverified && !next.unverified) recoverTranscriptions();
   });
   let unwatchAuth = () => {};
   scan();

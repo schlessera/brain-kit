@@ -111,7 +111,7 @@ interface DraftClientOptions {
 export function createDraftClient(root: BrainUiServices, options: DraftClientOptions) {
   const drafts = root.stores.drafts;
   const chat = root.stores.chat;
-  const api = options.api ?? createDraftApi(root.apiBase, root.request);
+  const calls = options.api ?? createDraftApi(root.apiBase, root.request);
   let disposed = false;
   /** Drafts with a call in flight: one at a time per draft. */
   const busy = new Set<string>();
@@ -167,6 +167,11 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   let principal: string | null = null;
   /** A host has named a login on this page: the next change is another sign-in. */
   let named = false;
+  /**
+   * The account of that login. The connection store's key follows the cookie,
+   * which another tab can replace while this page's socket is down.
+   */
+  let account: string | null = null;
   let verifyTimer: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
   // HTTP and the socket can outlive each other. Compare the generation,
@@ -175,6 +180,48 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     const own = generation;
     return () => !disposed && own === generation;
   }
+
+  /** Learn the current login's account while its own socket is up. */
+  function noteAccount() {
+    const { wsStatus, accountKey } = root.stores.connection.getState();
+    if (named && account === null && wsStatus === "connected" && !drafts.getState().unverified)
+      account = accountKey;
+  }
+
+  /** The account the browser's cookie names now; undefined with no answer. */
+  async function probeAccount(): Promise<string | null | undefined> {
+    try {
+      const { accountKey } = await readVpnCheck(root, {
+        signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+      });
+      return accountKey === undefined ? undefined : validAccountKey(accountKey);
+    } catch {
+      return undefined;
+    }
+  }
+
+  // While the socket is down nothing says whose cookie a call would carry:
+  // ask first, and leave the call unanswered unless it is still this login's.
+  function own<A extends unknown[], T>(call: (...args: A) => Promise<DraftCallResult<T>>) {
+    return (...args: A): Promise<DraftCallResult<T>> => {
+      if (!named || root.stores.connection.getState().wsStatus === "connected")
+        return call(...args);
+      const active = watchLogin();
+      return probeAccount().then((key) =>
+        active() && account !== null && key === account
+          ? call(...args)
+          : { ok: false, status: 0, body: {} },
+      );
+    };
+  }
+  const api: DraftApi = {
+    list: own(calls.list),
+    get: own(calls.get),
+    save: own(calls.save),
+    upload: own(calls.upload),
+    remove: own(calls.remove),
+    bind: own(calls.bind),
+  };
 
   const key = () => crypto.randomUUID();
   const live = () => !disposed && drafts.getState().supported === true;
@@ -1436,6 +1483,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   const unsubscribeConnection = root.stores.connection.subscribe((state, prev) => {
     if (prev.wsStatus === "connected" && state.wsStatus !== "connected")
       holdPending("disconnected");
+    noteAccount();
     if (prev.wsStatus !== "connected" && state.wsStatus === "connected") advanceAll();
   });
   // A new chat's snapshot sends only from its own view: it waits until shown.
@@ -1582,9 +1630,9 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     resetCalls();
     if (!named) {
       named = next !== null;
+      noteAccount();
       return;
     }
-    const { connection } = root.stores;
     // Words still being heard are the earlier login's, as is its last edit on this device.
     parkDictation(root.stores);
     root.localWork?.loginChanged?.();
@@ -1596,12 +1644,31 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       chat.getState().clearMessages();
       drafts.getState().showNewChat(fresh);
     }
-    const account = drafts.getState().unverified ? null : connection.getState().accountKey;
+    const known = drafts.getState().parked[next ?? ""]?.account ?? null;
     const back = drafts.getState().switchLogin(previous, next, { account, all, orphans });
     parkTracks(root, previous ?? "", all);
     parkFiles(root, previous ?? "", all);
     returned(back);
-    if (drafts.getState().unverified) void verifyAccount();
+    account = known;
+    if (known !== null) return showAccount(known);
+    // After the frame that named the login: a probe begun during it would be the earlier login's.
+    const current = watchLogin();
+    queueMicrotask(() => {
+      if (current()) void verifyAccount();
+    });
+  }
+
+  function showAccount(key: string | null) {
+    const { connection } = root.stores;
+    if (connection.getState().accountKey !== key)
+      connection.getState().setVpnStatus("connected", key);
+  }
+
+  /** A frame's login: its hello's, or none on a host too old to name one. */
+  function login(msg: ServerMessage) {
+    const next = msg.type === "server_hello" ? msg : undefined;
+    if (disposed || principal === (next?.principalKey ?? null)) return;
+    changeLogin(next?.principalKey ?? null, next?.capabilities?.chatDeletion !== true);
   }
 
   function returned(logins: readonly string[]) {
@@ -1614,13 +1681,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   /** Which account this login is: asked after the login changed, so no earlier probe answers it. */
   async function verifyAccount(tries = 0): Promise<void> {
     const active = watchLogin();
-    let key: unknown;
-    try {
-      key = (await readVpnCheck(root, { signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) }))
-        .accountKey;
-    } catch {
-      /* no answer: asked again below */
-    }
+    const key = await probeAccount();
     if (!active()) return;
     if (key === undefined) {
       verifyTimer = setTimeout(
@@ -1629,13 +1690,13 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       );
       return;
     }
-    const account = validAccountKey(key);
-    const { connection } = root.stores;
-    if (connection.getState().accountKey !== account)
-      connection.getState().setVpnStatus("connected", account);
+    account = key;
+    showAccount(key);
     // A login with no account can own nothing kept here.
-    if (account === null) return;
-    returned(drafts.getState().accountVerified(account));
+    if (key === null) return;
+    returned(drafts.getState().accountVerified(key));
+    // Nothing else sends what came due before this answer.
+    advanceAll();
     void refresh();
   }
 
@@ -1668,11 +1729,14 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         for (const map of [failures, refusals, recoveries, saveKeys, unanswered]) map.delete(id);
       }
     },
+    /** Whether a host has named a login here: a later socket may be another one's. */
+    named: () => named,
+    /** The login a new socket named, before anything is sent on it. */
+    login,
     /** The host's hello: whether it keeps drafts, and its limits. */
     hello(msg: Extract<ServerMessage, { type: "server_hello" }>): void {
       if (disposed) return;
-      if (principal !== (msg.principalKey ?? null))
-        changeLogin(msg.principalKey ?? null, msg.capabilities?.chatDeletion !== true);
+      login(msg);
       const supported = msg.capabilities?.sessionDrafts === true;
       // Composer originals need durable drafts to bind them (#3155, design §9).
       const files =
@@ -1695,6 +1759,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       void refresh();
       for (const d of Object.values(drafts.getState().drafts)) if (owed(d)) schedule(d.draftId, 0);
       if (drafts.getState().outgoingFull) void recheckFull();
+      // Due under a login or a host that could not send it until this answer.
+      advanceAll();
     },
 
     /**

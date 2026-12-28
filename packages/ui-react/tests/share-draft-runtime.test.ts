@@ -200,3 +200,41 @@ for (const scenario of ["same draft", "new chat B", "existing conversation"] as 
   };
   test.skipIf(!executablePath)(name, runShareScenario, 30_000);
 }
+
+test.skipIf(!executablePath)(
+  "a confirmed share waits while the new sign-in's account is unknown, and resumes for the same account",
+  async () => {
+    const context = await browser.newContext();
+    try {
+      const page = await context.newPage();
+      const start = prompts.length;
+      const uploads: string[] = [];
+      page.on("request", (r) => {
+        if (r.method() !== "GET") uploads.push(new URL(r.url()).pathname);
+      });
+      await page.goto(`${origin}/?scenario=${encodeURIComponent("another sign-in")}`);
+      await until(page, "window.shareDraft.connected()");
+      await action(page, "stash");
+      await until(page, "window.shareDraft.state().queue === 1");
+      await action(page, "unverified");
+      await action(page, "confirm");
+      await until(page, "window.shareDraft.state().error?.startsWith('Waiting for connection')");
+      expect(uploads, "nothing of the share leaves for an unknown account").toEqual([]);
+      expect(prompts).toHaveLength(start);
+
+      await action(page, "verified");
+      await until(page, "window.shareDraft.state().draft?.messages.length === 2");
+      await waiting(`odysseus-share-${start + 1}`);
+      expect(prompts[start]!.text).toContain("Penelope keeps the original loom plan.");
+      expect(uploads).toHaveLength(1);
+      await release(`odysseus-share-${start + 1}`);
+      await until(page, "window.shareDraft.state().queue === 0");
+    } finally {
+      for (const release of gates.values()) release();
+      gates.clear();
+      await Promise.all([...app.wsHost.turnTasks]);
+      await context.close();
+    }
+  },
+  30_000,
+);

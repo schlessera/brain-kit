@@ -1,5 +1,5 @@
 import { useOpenSession } from "./use-open-session.js";
-import { useBrainUiRoot } from "../root-context.js";
+import { useBrainUiRoot, useRootStore } from "../root-context.js";
 import { useCallback, useEffect, useRef } from "react";
 import { type ShareIntakeResult } from "@schlessera/brain-ui-sdk/protocol";
 import { readShareLaunchParams, type StoredShare } from "@schlessera/brain-ui-sdk/share-target";
@@ -71,11 +71,16 @@ export function useShareIntake(): {
   const root = useBrainUiRoot();
   const openSession = useOpenSession();
   const canUpload = useCallback(
-    () => root.stores.connection.getState().wsStatus === "connected" && navigator.onLine !== false,
+    () =>
+      root.stores.connection.getState().wsStatus === "connected" &&
+      // After another sign-in, `accountKey` is the earlier login's until the host answers.
+      !root.stores.drafts.getState().unverified &&
+      navigator.onLine !== false,
     [root],
   );
   const reviewSession = useRef<ShareReviewSession | null>(null);
   const wsStatus = useConnectionStore((state) => state.wsStatus);
+  const unverified = useRootStore("drafts", (state) => state.unverified);
   const busy = useShareStore((state) => state.busy);
   const queue = useShareStore((state) => state.queue);
   const account = useConnectionStore((state) => state.accountKey);
@@ -403,8 +408,7 @@ export function useShareIntake(): {
     const connectionChanged = () => {
       const session = reviewSession.current;
       if (!session || session.controller.signal.aborted) return;
-      const online =
-        root.stores.connection.getState().wsStatus === "connected" && navigator.onLine !== false;
+      const online = canUpload();
       const active = session.activeUpload;
       if (!online && active) {
         session.waiting = active.record;
@@ -429,7 +433,7 @@ export function useShareIntake(): {
       window.removeEventListener("online", connectionChanged);
       window.removeEventListener("offline", connectionChanged);
     };
-  }, [root, wsStatus, busy, queue, confirm, setError]);
+  }, [root, wsStatus, unverified, busy, queue, confirm, canUpload, setError]);
 
   const dismiss = useCallback(
     (record: StoredShare) => {

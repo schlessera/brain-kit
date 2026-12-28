@@ -59,6 +59,8 @@ export function createWebSocketClient(root: BrainUiServices) {
       if (lease.client()?.hello === "absent") root.stores.deletions.legacy();
       if (awaitingHello) {
         awaitingHello = false;
+        // Connected is when due work leaves: the earlier login's goes first.
+        services.drafts.login(message);
         const principal = root.stores.deletions.getState().principal;
         const live =
           message.type === "server_hello" &&
@@ -72,7 +74,7 @@ export function createWebSocketClient(root: BrainUiServices) {
       inbound.handleServerMessage(message);
     },
     onStatusChange: (status) => {
-      awaitingHello = status === "connected" && !!root.stores.deletions.getState().principal;
+      awaitingHello = status === "connected" && services.drafts.named();
       if (!awaitingHello) handleStatusChange(status);
     },
     onClose: (close) => handleSocketClose(root, close, services.trackers),
