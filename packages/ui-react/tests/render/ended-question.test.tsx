@@ -16,6 +16,7 @@ registerEndedQuestionDom();
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render as renderDom, within } from "@testing-library/react";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
+import { sendReask } from "../../src/components/chat/reask-send.js";
 import { MessageBubble } from "../../src/components/chat/message-bubble.js";
 import type { ComponentProps } from "react";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
@@ -145,7 +146,7 @@ function Live({ handlers }: { handlers: Handlers }) {
   );
 }
 
-function start(kind: Kind) {
+function start(kind: Kind, reask?: (text: string) => unknown) {
   const calls = { submit: 0, cancel: 0, reask: [] as string[] };
   const handlers = {
     onAskUserSubmit: () => {
@@ -164,6 +165,7 @@ function start(kind: Kind) {
       calls.cancel++;
     },
     onAskUserReask: (text: string) => {
+      if (reask) return reask(text);
       calls.reask.push(text);
     },
   };
@@ -218,6 +220,32 @@ const submitButton = (view: ReturnType<typeof renderDom>) =>
 
 for (const kind of Object.keys(REQUESTS) as Kind[]) {
   describe(kind, () => {
+    test("Send as message keeps the unsent answer until a first frame", () => {
+      const sent: unknown[] = [];
+      const { view, send } = start(kind, (text) =>
+        sendReask(root.stores, "s1", text, (message) => {
+          sent.push(message);
+          return true;
+        }),
+      );
+      DRAFTS[kind].enter(view);
+      timeOut(send);
+      fireEvent.click(submitButton(view));
+      const button = () => view.getByRole("button", { name: "Send as message" });
+      act(() =>
+        root.stores.connection.setState({ wsStatus: "connected", awaitingFirstFrame: true }),
+      );
+      fireEvent.click(button());
+      expect(sent).toHaveLength(0);
+      expect(root.stores.chat.getState().deliveries["req-1"]?.sentAsMessage).toBeFalsy();
+      act(() =>
+        root.stores.connection.setState({ awaitingFirstFrame: false, chatRequestAck: true }),
+      );
+      fireEvent.click(button());
+      expect(sent).toHaveLength(1);
+      expect(root.stores.chat.getState().deliveries["req-1"]?.sentAsMessage).toBe(true);
+    });
+
     test("the ended card keeps the draft; only an explicit Send as message sends it, once", async () => {
       const { view, calls, send } = start(kind);
       DRAFTS[kind].enter(view);

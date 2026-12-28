@@ -1,7 +1,7 @@
 import { useBrainUiRoot } from "../root-context.js";
 import type { BrainUiRoot } from "../root.js";
 import { useEffect, useRef, useState } from "react";
-import { beginStartup } from "../ws-client/startup.js";
+import { beginStartup, verifiedLogin } from "../ws-client/startup.js";
 import { readVpnCheck } from "../lib/vpn-check.js";
 import { type VpnStatus } from "../stores/connection-store.js";
 
@@ -52,7 +52,7 @@ export function useVpnStatus(localOnly = false) {
     let inFlight = false;
     let recheckRequested = false;
     let disposed = false;
-    const startup = local.current ? undefined : beginStartup(root);
+    const startup = beginStartup(root, local.current);
     let initial = true;
     let lostNetwork = false;
     const offline = () => {
@@ -70,11 +70,13 @@ export function useVpnStatus(localOnly = false) {
       const epoch = root.authLock.epoch();
       const opensAtStart = root.stores.connection.getState().socketOpens;
       try {
-        const result = await fetchVpnStatus(root, initial && !!startup);
+        const bound = verifiedLogin(root);
+        const result = await fetchVpnStatus(root, (initial && !!startup) || !!bound);
         const { accountKey, principalKey } = result;
         const status = initial && lostNetwork ? "unreachable" : result.status;
         if (initial) {
           initial = false;
+          if (startup?.cancelled()) return;
           const flow = root.localWorkFlow.state.getState();
           if (
             startup &&
@@ -112,6 +114,14 @@ export function useVpnStatus(localOnly = false) {
           // never by a background poll (including another tab signing in).
           if (epoch !== root.authLock.epoch() || root.authLock.state.getState().phase !== "active")
             return;
+          if (
+            status === "connected" &&
+            bound &&
+            (bound.account !== accountKey || bound.principal !== principalKey)
+          ) {
+            if (!socketOpenedDuringCheck) await root.authLock.expire("Login changed");
+            return;
+          }
           if (status === "unauthorized") {
             await root.authLock.expire();
             if (disposed || root.authLock.state.getState().phase !== "active") return;

@@ -21,7 +21,7 @@ import { answerLocationRequest } from "./ws-client/location.js";
 import { createOutbound } from "./ws-client/outbound.js";
 import { createReconnectHealing } from "./ws-client/reconnect.js";
 import { createRestorationDriver } from "./ws-client/restoration.js";
-import { initialSocket } from "./ws-client/startup.js";
+import { initialSocket, verifiedLogin, hasConnectionGate } from "./ws-client/startup.js";
 import { createSocketLease } from "./ws-client/socket-lease.js";
 import { createTurnRetries } from "./ws-client/turn-retry.js";
 import { pendingApprovals } from "./stores/chat-state.js";
@@ -51,8 +51,23 @@ export function createWebSocketClient(root: BrainUiServices) {
     active: isActive,
     noteSocketCreated: () => root.stores.connection.getState().noteSocketCreated(),
     onMessage: (message) => {
+      const bound = verifiedLogin(root);
+      if (
+        bound &&
+        (root.stores.connection.getState().accountKey !== bound.account ||
+          (message.type === "server_hello" && message.principalKey !== bound.principal))
+      ) {
+        void root.authLock.expire("Login changed");
+        disconnect();
+        return;
+      }
+      if (waitingForLogin) {
+        waitingForLogin = false;
+        handleStatusChange("connected", true);
+      }
       turnClock.frame(message);
       inbound.handleServerMessage(message);
+      services.frameSeen();
       // Publish readiness after the hello handlers install this generation's
       // request, draft and upload capabilities. A legacy first frame works too.
       if (
@@ -174,10 +189,20 @@ export function createWebSocketClient(root: BrainUiServices) {
     },
   });
 
-  function handleStatusChange(status: ConnectionStatus): void {
+  let waitingForLogin = false;
+  function handleStatusChange(status: ConnectionStatus, verified = false): void {
+    // An open transport cannot authorize replay of a prior login's session.
+    // Count it for stale network polls, but defer the connected callbacks.
+    waitingForLogin = status === "connected" && !verified && !!verifiedLogin(root);
+    if (waitingForLogin) {
+      root.stores.connection.setState({ awaitingFirstFrame: true });
+      root.stores.connection.getState().noteSocketOpen();
+      return;
+    }
     root.stores.connection.setState({
       wsStatus: status,
-      awaitingFirstFrame: status === "connected" && lease.client()?.hello === "pending",
+      awaitingFirstFrame:
+        status === "connected" && (verified || lease.client()?.hello === "pending"),
     });
     if (status !== "connected") {
       services.socketDown();
@@ -185,7 +210,7 @@ export function createWebSocketClient(root: BrainUiServices) {
     }
     if (status === "connected") {
       inbound.resetTurns();
-      root.stores.connection.getState().noteSocketOpen();
+      if (!verified) root.stores.connection.getState().noteSocketOpen();
       retries.connected();
     }
     // A status change can be followed by a history replay that rewrites the
@@ -205,6 +230,14 @@ export function createWebSocketClient(root: BrainUiServices) {
 
   /** Acquire a connection lease. Several consumers may share one root safely. */
   function connect(): () => void {
+    // Standalone ChatPage consumers have no account probe. Their first
+    // explicit lease still restores the device queue on an offline reload.
+    if (
+      !disposed &&
+      !hasConnectionGate(root) &&
+      root.stores.connection.getState().vpnStatus === "checking"
+    )
+      services.startStandalone();
     return lease.acquire(disconnect);
   }
 

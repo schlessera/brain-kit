@@ -796,14 +796,18 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     return false;
   }
 
+  function readyToSend(): boolean {
+    const { wsStatus, awaitingFirstFrame } = root.stores.connection.getState();
+    return (
+      wsStatus === "connected" &&
+      !awaitingFirstFrame &&
+      root.authLock.state.getState().phase === "active"
+    );
+  }
+
   /** Whether a snapshot of this draft may send now: connected, and a new chat's only from its own view. */
   function canDispatch(d: ComposerDraft): boolean {
-    if (
-      root.stores.connection.getState().wsStatus !== "connected" ||
-      root.stores.connection.getState().awaitingFirstFrame ||
-      root.authLock.state.getState().phase !== "active"
-    )
-      return false;
+    if (!readyToSend()) return false;
     // A conversation still being restored takes no message yet (#1328): it waits, never fails.
     if (d.sessionId !== null && restorationOf(chat.getState())?.sessionId === d.sessionId)
       return false;
@@ -1521,6 +1525,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
 
     /** Send again: the same snapshot, under a new request id. */
     resend(requestId: string): boolean {
+      if (!readyToSend()) return false;
       const store = drafts.getState();
       const nextRequestId = crypto.randomUUID();
       const held = store.sends[requestId];
@@ -1616,6 +1621,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
      * so the swap never needs a free slot; only then is the new one sent.
      */
     resendSnapshot(requestId: string): boolean {
+      if (!readyToSend()) return false;
       const store = drafts.getState();
       const send = store.sends[requestId];
       if (!send?.snapshotId || send.state !== "unconfirmed") return false;
@@ -1708,6 +1714,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
 
     /** Send on a paused snapshot (a hold restored after reload): only now, and only by this tap. */
     sendPaused(draftId: string, snapshotId: string): void {
+      if (!readyToSend()) return;
       const d = drafts.getState().drafts[draftId];
       const s = d && draftSnapshots(d).find((x) => x.snapshotId === snapshotId);
       if (!d || !s || s.state !== "held" || !s.paused) return;

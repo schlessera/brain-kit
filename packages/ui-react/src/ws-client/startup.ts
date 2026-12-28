@@ -5,6 +5,24 @@ import type { BrainApi } from "../lib/api-client.js";
 // At most one upgrade and one catalogue per root. No SDK, liveness probes,
 // retries or application callbacks until the gate admits a lease.
 const initial = new WeakMap<BrainApi, ReturnType<typeof prepare>>();
+// A replacement must prove the same login even after the provisional
+// transport has been discarded. A later sign-in owns a different epoch.
+const verified = new WeakMap<
+  BrainUiServices,
+  { epoch: number; account: string; principal: string }
+>();
+export function verifiedLogin(root: BrainUiServices) {
+  const login = verified.get(root);
+  return login?.epoch === root.authLock.epoch() ? login : undefined;
+}
+
+// Even an offline gate or one using a custom transport owns queue admission.
+// A root which has had a gate never falls back to standalone device authority.
+const gated = new WeakSet<BrainUiServices>();
+export function hasConnectionGate(root: BrainUiServices) {
+  return gated.has(root);
+}
+
 const native = new WeakSet<BrainApi>();
 const MAX_PENDING_BYTES = 1024 * 1024;
 const MAX_PENDING_FRAMES = 64;
@@ -18,7 +36,9 @@ export function cancelStartup(root: BrainUiServices) {
   initial.get(root.api)?.cancel();
 }
 
-export function beginStartup(root: BrainUiServices) {
+export function beginStartup(root: BrainUiServices, localOnly: boolean) {
+  gated.add(root);
+  if (localOnly) return;
   const state = root.stores.connection.getState();
   const flow = root.localWorkFlow.state.getState();
   if (
@@ -96,8 +116,12 @@ function prepare(root: BrainUiServices) {
   const url = root.wsUrl();
   const catalogue = root.backendUrl(SESSION_PATH);
   const epoch = root.authLock.epoch();
-  const socket = new WebSocket(url);
+  let resolve!: () => void;
+  const ready = new Promise<void>((done) => {
+    resolve = done;
+  });
   const request = new AbortController();
+  const socket = new WebSocket(url);
   let metadata: ReturnType<typeof readSessions> | undefined = readSessions(
     catalogue,
     request.signal,
@@ -110,7 +134,9 @@ function prepare(root: BrainUiServices) {
   let login: string | undefined;
   let adopted = false,
     cancelled = false;
-  const ready = Promise.withResolvers<void>();
+  let discarded = false;
+  let claimed = false;
+  const recovery = new AbortController();
   const current = () =>
     !cancelled &&
     root.authLock.epoch() === epoch &&
@@ -137,15 +163,23 @@ function prepare(root: BrainUiServices) {
         cancel();
     }),
   ];
-  window.addEventListener("offline", cancel);
-  const timeout = setTimeout(cancel, 5000);
+  window.addEventListener("offline", discard);
+  const timeout = setTimeout(discard, 5000);
   function cancel() {
     if (cancelled) return;
     cancelled = true;
-    clearTimeout(timeout);
-    window.removeEventListener("offline", cancel);
+    recovery.abort();
     for (const stop of stops) stop();
     initial.delete(root.api);
+    discard();
+  }
+  // Socket failure invalidates speculative work, not the probe's authority.
+  // A refresh already waiting on this read must still get one verified retry.
+  function discard() {
+    if (discarded) return;
+    discarded = true;
+    clearTimeout(timeout);
+    window.removeEventListener("offline", discard);
     request.abort();
     metadata = undefined;
     if (!adopted) {
@@ -153,9 +187,20 @@ function prepare(root: BrainUiServices) {
       socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
       socket.close();
     }
-    ready.resolve();
+    resolve();
   }
-  socket.onclose = socket.onerror = cancel;
+  socket.onclose = (event) => {
+    if (open && event.code === 1008 && current()) {
+      const connection = root.stores.connection.getState();
+      connection.recordWsClose(true, event.code);
+      void root.authLock.expire(event.reason);
+      // A cold page has no work to snapshot or lock. Invalidate the held
+      // probe explicitly so it cannot make this revoked login active.
+      if (connection.vpnStatus === "checking") connection.setVpnStatus("unauthorized");
+      cancel();
+    } else discard();
+  };
+  // The close event that follows an error carries the actual refusal code.
   socket.onopen = (event) => {
     open = event;
   };
@@ -166,43 +211,75 @@ function prepare(root: BrainUiServices) {
       event.data.length > MAX_PENDING_BYTES ||
       (bytes += new TextEncoder().encode(event.data).length) > MAX_PENDING_BYTES
     )
-      return cancel();
+      return discard();
     if (!frames.length) {
       const parsed = parseServerMessage(event.data);
       if (!parsed.ok || parsed.message.type !== "server_hello" || !parsed.message.principalKey)
-        return cancel();
+        return discard();
       login = parsed.message.principalKey;
-      if (expected && login !== expected) return cancel();
-      ready.resolve();
+      if (expected && login !== expected) return discard();
+      resolve();
     }
     frames.push(event);
   };
 
   return {
     cancel,
+    cancelled: () => cancelled,
     validate(key: string | null | undefined, principal: string | null | undefined) {
-      if (!current() || !key || !principal || (login && login !== principal)) return cancel();
+      if (!current() || !key || !principal) return cancel();
       account = key;
       expected = principal;
+      verified.set(root, { epoch, account: key, principal });
+      if (login && login !== principal) discard();
     },
     sessions() {
-      if (!metadata || !matched()) return;
+      if (claimed || !matched()) return;
+      claimed = true;
       const pending = metadata;
       metadata = undefined;
-      return pending.then((result) => {
+      // Capture the login for the whole chain. A continuation can race a
+      // cookie change just as the first replacement GET can.
+      return async (cursor?: string) => {
+        const result = cursor ? undefined : await pending;
         if (!matched()) throw new DOMException("Account context changed", "AbortError");
-        return result && result.principal === expected ? result.data : root.api.sessions();
-      });
+        if (!discarded && result && result.principal === expected) return result.data;
+        const path = cursor
+          ? catalogue + "&retainedAfter=" + encodeURIComponent(cursor)
+          : catalogue;
+        const response = await root.request(path, {
+          signal: recovery.signal,
+          headers: { "X-Brain-Startup": "1" },
+          cache: "no-store",
+          redirect: "error",
+        });
+        if (!matched() || !response.ok)
+          throw new DOMException("Session list unavailable", "AbortError");
+        if (response.headers.get("X-Brain-Principal") !== expected) {
+          void root.authLock.expire("Login changed");
+          throw new DOMException("Account context changed", "AbortError");
+        }
+        const data = (await response.json()) as Awaited<ReturnType<BrainApi["sessions"]>>;
+        if (!matched()) throw new DOMException("Account context changed", "AbortError");
+        return data;
+      };
     },
     socket() {
-      if (adopted || !matched()) return;
-      return ready.promise.then(() => {
-        if (!matched() || !open || !expected || login !== expected || socket.readyState !== 1)
+      if (discarded || adopted || !matched()) return;
+      return ready.then(() => {
+        if (
+          discarded ||
+          !matched() ||
+          !open ||
+          !expected ||
+          login !== expected ||
+          socket.readyState !== 1
+        )
           return;
         // Only the first SDK connection may adopt. Replay synchronously in
         // the next microtask, before another native message task can arrive.
         return (target: string) => {
-          if (adopted || target !== url || !matched()) return new WebSocket(target);
+          if (discarded || adopted || target !== url || !matched()) return new WebSocket(target);
           adopted = true;
           queueMicrotask(() => {
             if (!matched()) {

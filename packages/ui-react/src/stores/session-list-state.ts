@@ -49,13 +49,14 @@ export function createSessionListStore(
       const mine = ++latest;
       set({ loading: true });
       try {
-        const data = await (initialSessions(env.api) ?? env.api.sessions());
+        const sessions = initialSessions(env.api) ?? env.api.sessions;
+        const data = await sessions();
         // Merged by id: each row's id is its React key, so a page that
         // repeats a conversation must not draw it twice.
         const retained = new Map((data.retainedConversations ?? []).map((h) => [h.id, h]));
         let cursor = data.retainedAfter;
         while (cursor && mine === latest) {
-          const next = await env.api.sessions(cursor);
+          const next = await sessions(cursor);
           for (const h of next.retainedConversations ?? [])
             if (!retained.has(h.id)) retained.set(h.id, h);
           if (next.retainedAfter === cursor) throw new Error("Repeated history cursor");

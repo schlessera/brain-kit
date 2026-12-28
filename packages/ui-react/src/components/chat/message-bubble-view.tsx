@@ -138,7 +138,7 @@ export interface MessageBubbleProps {
     annotations?: Record<string, AskUserAnnotation>,
   ) => void;
   onAskUserCancel: (requestId: string) => void;
-  onAskUserReask?: (text: string) => void;
+  onAskUserReask?: (text: string) => unknown;
   onAskUserFormSubmit?: (
     requestId: string,
     answers: AskUserFormAnswers,
@@ -486,7 +486,7 @@ function AssistantContent({
     annotations?: Record<string, AskUserAnnotation>,
   ) => void;
   onAskUserCancel: (requestId: string) => void;
-  onAskUserReask?: (text: string) => void;
+  onAskUserReask?: (text: string) => unknown;
   onAskUserFormSubmit?: (
     requestId: string,
     answers: AskUserFormAnswers,

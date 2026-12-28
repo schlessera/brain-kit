@@ -37,6 +37,22 @@ root.stores.connection.subscribe((now, before) => {
 Object.assign(window, {
   __local: {
     observed: () => observed,
+    warning: () => root.stores.sessions.getState().warning,
+    titles: () => root.stores.sessions.getState().sessions.map(s=>s.title),
+    deliveries: () => Object.keys(root.stores.chat.getState().deliveries),
+    heldReplies: () => root.answers.held().length,
+    lastClose: () => root.stores.connection.getState().lastCloseCode,
+    revoked: () => root.authLock.state.getState().revoked,
+    settleReplies: () => root.answers.start(),
+    seedReply: async () => {
+      await root.answers.start();
+      const probe = await fetch("/api/vpn-check", { headers: { "X-Brain-Startup":"1" } });
+      await root.answerStorage!.put({
+        v:1, principalKey: probe.headers.get("X-Brain-Principal")!,
+        submissionId:"voyage-submission", requestId:"voyage-request", sessionId:"ithaca", turnId:"sail",
+        sent:false, submittedAt:Date.now(), payload:{kind:"ask_user",answers:{Port:"Ithaca"}},
+      });
+    },
     acknowledged: () => Object.values(root.stores.drafts.getState().drafts).some(d => d.host?.snapshots?.some(s => s.state==="dispatched")),
     opens: () => root.stores.connection.getState().socketOpens,
     listed: () => root.stores.sessions.getState().sessions.length,

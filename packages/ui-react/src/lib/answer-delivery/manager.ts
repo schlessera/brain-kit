@@ -68,6 +68,9 @@ interface AnswerDeliveryOptions {
   /** null: a single tab, which owns everything it knows. */
   tabs: TabCoordinator | null;
   transport: DeliveryTransport;
+  /** A gated root returns null until verified. Only standalone pages may
+   * return undefined to restore their saved login while offline. */
+  activePrincipal?: () => string | null | undefined;
   /** A stored record failed validation and was dropped. */
   onCorruptRecord?: () => void;
   now?: () => number;
@@ -103,6 +106,11 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   const newId = options.newId ?? (() => crypto.randomUUID());
   let storage = options.storage;
   const tabs = options.tabs;
+  const login = () => {
+    const key = options.activePrincipal?.();
+    return key === undefined ? principal : key;
+  };
+  const admitted = (key: string) => !options.activePrincipal || login() === key;
 
   const entries = new Map<string, Entry>();
   const byRequest = new Map<string, string>();
@@ -216,6 +224,10 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       if (entries.get(submissionId) !== entry) return;
       if (!fresh) {
         entry.removed = true;
+        forget(entry);
+        return;
+      }
+      if (!admitted(fresh.principalKey)) {
         forget(entry);
         return;
       }
@@ -487,6 +499,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
    */
   async function submit(input: SubmitAnswer): Promise<"admitted" | "refused" | "ignored"> {
     if (disposed) return "ignored";
+    if (options.activePrincipal?.() === null && !transport.ready()) return "refused";
     if (!loaded) await start();
     if (disposed) return "ignored";
     const { requestId } = input;
@@ -516,7 +529,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       });
       return "refused" as const;
     };
-    const key = transport.principalKey() ?? principal;
+    const key = options.activePrincipal ? login() : (transport.principalKey() ?? principal);
     // A host known not to do receipts cannot take this answer now. Kept on
     // the device it survives `Reload app` (and replays, status first, once
     // the host is updated); with nowhere to keep it, say Update needed
@@ -797,12 +810,12 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   }
 
   function onTabMessage(message: TabMessage): void {
-    if (disposed) return;
+    if (disposed || (options.activePrincipal && !login())) return;
     switch (message.type) {
       case "item": {
         const known = entries.get(message.item.submissionId);
         const item = parseQueuedAnswer(message.item);
-        if (!item) return;
+        if (!item || !admitted(item.principalKey)) return;
         if (known) {
           if (!known.owned) known.item = item;
           return;
@@ -816,7 +829,11 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       case "delivery": {
         const id = message.delivery.submissionId;
         const entry = entries.get(id);
-        if (entry?.owned) return;
+        if (
+          entry?.owned ||
+          (options.activePrincipal && (!entry || !admitted(entry.item.principalKey)))
+        )
+          return;
         chat.getState().setDelivery(message.delivery.requestId, {
           ...message.delivery,
           mirror: true,
@@ -826,6 +843,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       }
       case "removed": {
         const entry = entries.get(message.submissionId);
+        if (options.activePrincipal && (!entry || !admitted(entry.item.principalKey))) return;
         if (entry && !entry.owned) {
           entry.removed = true;
           forget(entry);
@@ -857,6 +875,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
 
   /** Load what this device kept. Safe to call more than once. */
   function start(): Promise<void> {
+    if (disposed || options.activePrincipal?.() === null) return Promise.resolve();
     started ??= (async () => {
       await restore();
       loaded = true;
@@ -899,7 +918,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         if (typeof id === "string") void storage.remove(id).catch(() => {});
         continue;
       }
-      if (entries.has(item.submissionId)) continue;
+      if (!admitted(item.principalKey) || entries.has(item.submissionId)) continue;
       const entry = track(item, false);
       if (now() - item.submittedAt >= MAX_REPLAY_AGE_MS) {
         entry.owned = true;

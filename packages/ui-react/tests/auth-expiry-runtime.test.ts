@@ -1291,6 +1291,7 @@ async function startupPage(name: string) {
       legacy: false,
       overflow: location.search.includes("overflow"),
       mismatch: location.search.includes("mismatch"),
+      foreign: location.search.includes("foreign"),
     };
     Object.assign(window, { __wire: trace });
     window.WebSocket = class extends WebSocket {
@@ -1309,7 +1310,7 @@ async function startupPage(name: string) {
           const inject = (data: string) =>
             this.dispatchEvent(new MessageEvent("message", { data }));
           const deliver = () => {
-            if (frame.type === "server_hello" && first && trace.mismatch)
+            if (frame.type === "server_hello" && ((first && trace.mismatch) || trace.foreign))
               frame.principalKey = "another-login";
             if (frame.type !== "server_hello" || !trace.legacy) inject(JSON.stringify(frame));
             if (frame.type === "server_hello" && first) {
@@ -1572,4 +1573,269 @@ describe.skipIf(!executablePath)("provisional startup isolation", () => {
       await page.close();
     }
   });
+});
+
+describe.skipIf(!executablePath)("startup authority across recovery", () => {
+  test("a provisional 1008 supersedes an earlier successful probe", async () => {
+    const page = await startupPage("revoked");
+    const probe = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await page.route("**/api/vpn-check", async (route) => {
+      const response = await route.fetch();
+      probe.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    try {
+      await page.goto(origin);
+      await probe.promise;
+      await until(page, "window.__wire.hellos===1");
+      const ids = host!.app.db.query("SELECT id FROM principals WHERE kind='owner'").all() as {
+        id: string;
+      }[];
+      host!.app.wsHost.revokePrincipals(
+        ids.map(({ id }) => id),
+        1008,
+        "Principal revoked",
+      );
+      await until(page, "window.__wire.closed===1");
+      release.resolve();
+      await until(page, "f.vpn()!=='checking'");
+      expect(
+        await page.evaluate<unknown>(
+          "[__local.vpn(),__local.lastClose(),__local.revoked(),__local.accountKey(),__local.opens(),__local.observed()]",
+        ),
+      ).toEqual(["unauthorized", 1008, true, null, 0, []]);
+      expect(await page.locator("#fixture-record").count()).toBe(0);
+    } finally {
+      release.resolve();
+      await page.close();
+    }
+  });
+
+  test("a 1008 after the probe locks the account before a held greeting can replay", async () => {
+    const page = await startupPage("late-revocation");
+    try {
+      await page.goto(origin + "/?hold");
+      await until(page, "f.vpn()==='connected' && window.__wire.pending.length>0");
+      const ids = host!.app.db.query("SELECT id FROM principals WHERE kind='owner'").all() as {
+        id: string;
+      }[];
+      host!.app.wsHost.revokePrincipals(
+        ids.map(({ id }) => id),
+        1008,
+        "Principal revoked",
+      );
+      await until(page, "window.__wire.closed===1 && f.phase()==='locked'");
+      await page.evaluate<unknown>("__wire.release()");
+      expect(
+        await page.evaluate<unknown>(
+          "[__local.lastClose(),__local.revoked(),__local.opens(),__local.observed(),__wire.opened,__wire.sent]",
+        ),
+      ).toEqual([1008, true, 0, [], 1, []]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  for (const reason of ["mismatch", "overflow", "close", "timeout"])
+    test(`claimed catalogue recovers after provisional ${reason}`, async () => {
+      const page = await startupPage("claimed");
+      const release = Promise.withResolvers<void>();
+      let reads = 0;
+      await page.route("**/api/sessions?**", async (route) => {
+        if (++reads === 1) await release.promise;
+        if (!page.isClosed()) await route.continue().catch(() => {});
+      });
+      try {
+        await page.goto(origin + "/?hold&" + reason);
+        await until(
+          page,
+          "f.vpn()==='connected' && window.__wire.pending.length>0 && document.querySelector('#fixture-record')",
+        );
+        if (reason === "close") await page.evaluate<unknown>("__wire.drop()");
+        if (reason !== "timeout") await page.evaluate<unknown>("__wire.release()");
+        else {
+          await until(page, "window.__wire.closed===1");
+          await page.evaluate<unknown>("__wire.release()");
+        }
+        await until(page, "f.connected() && (f.listed() || f.warning())");
+        expect(await page.evaluate<unknown>("[__local.titles(),__local.warning()]")).toEqual([
+          ["Winds of Aeolus"],
+          null,
+        ]);
+        expect(reads).toBe(2);
+      } finally {
+        release.resolve();
+        await page.close();
+      }
+    });
+
+  for (const channel of ["catalogue", "replacement", "reconnect"])
+    test(`an unverified ${channel} cannot populate the original login`, async () => {
+      const page = await startupPage("foreign");
+      let reads = 0;
+      if (channel === "catalogue")
+        await page.route("**/api/sessions?**", async (route) => {
+          const response = await route.fetch();
+          reads++;
+          await route.fulfill({
+            response,
+            headers: { ...response.headers(), "x-brain-principal": "another-login" },
+            json: { sessions: [{ id: "ithaca", title: "Other login" }] },
+          });
+        });
+      try {
+        await page.goto(origin + (channel === "replacement" ? "/?mismatch&foreign" : ""));
+        if (channel === "reconnect") {
+          await until(page, "f.connected() && f.listed()===1");
+          await page.evaluate<unknown>("__wire.foreign=true; __wire.sent=[]; __wire.drop()");
+        }
+        await until(
+          page,
+          channel === "catalogue"
+            ? "f.listed()>0 || f.phase()==='locked'"
+            : "f.phase()==='locked' || (window.__wire.hellos===2 && f.connected())",
+        );
+        expect(await page.evaluate<unknown>("__local.titles()")).not.toContain("Other login");
+        expect(await page.evaluate<unknown>("__local.phase()")).toBe("locked");
+        if (channel === "catalogue") expect(reads).toBe(2);
+        else
+          expect(
+            await page.evaluate<unknown>(
+              "__wire.sent.filter(m=>m.type==='session_resume'||m.type==='chat_message')",
+            ),
+          ).toEqual([]);
+      } finally {
+        await page.close();
+      }
+    });
+
+  for (const channel of ["pagination", "replacement", "reconnect"] as const)
+    test(`a new login cookie during ${channel} cannot inherit the first account context`, async () => {
+      const page = await startupPage("cookie");
+      const release = Promise.withResolvers<void>();
+      let reads = 0;
+      if (channel === "pagination")
+        await page.route("**/api/sessions?**", async (route) => {
+          const first = ++reads === 1;
+          const response = await route.fetch();
+          if (first) await release.promise;
+          await route.fulfill({
+            response,
+            json: first
+              ? { sessions: [], retainedAfter: "ithaca" }
+              : { sessions: [], retainedConversations: [{ id: "ithaca", created_at: 1 }] },
+          });
+        });
+      const login = () =>
+        page.evaluate(async () => {
+          const response = await fetch("/api/vpn-check", { headers: { "X-Brain-Startup": "1" } });
+          return response.headers.get("X-Brain-Principal");
+        });
+      try {
+        const before = await login();
+        await page.goto(origin + (channel === "replacement" ? "/?hold&mismatch" : ""));
+        await until(
+          page,
+          channel === "replacement"
+            ? "f.vpn()==='connected' && window.__wire.pending.length>0"
+            : "f.connected() && window.__wire.hellos===1",
+        );
+        await signIn(page);
+        expect(before).toBeTruthy();
+        expect((await login()) !== before).toBe(true);
+        await page.evaluate<unknown>("__wire.sent=[]");
+        if (channel === "pagination") release.resolve();
+        else
+          await page.evaluate<unknown>(
+            channel === "replacement" ? "__wire.release()" : "__wire.drop()",
+          );
+        await until(
+          page,
+          "f.phase()==='locked' || f.listed()>0 && " +
+            (channel === "pagination" ? "true" : "window.__wire.hellos===2 && f.connected()"),
+        );
+        expect(await page.evaluate<unknown>("__local.phase()")).toBe("locked");
+        expect(await page.evaluate<unknown>("__local.titles()")).toEqual([]);
+        expect(
+          await page.evaluate<unknown>(
+            "__wire.sent.filter(m=>m.type==='session_resume'||m.type==='chat_message')",
+          ),
+        ).toEqual([]);
+        if (channel === "pagination") expect(reads).toBe(2);
+      } finally {
+        release.resolve();
+        await page.close();
+      }
+    });
+
+  test("startup works without Promise.withResolvers and disposes every socket", async () => {
+    const page = await startupPage("compat");
+    await page.addInitScript(() =>
+      Object.defineProperty(Promise, "withResolvers", { value: undefined }),
+    );
+    try {
+      await page.goto(origin);
+      await until(page, "f.connected() && f.listed()===1");
+      await page.evaluate<unknown>("__local.dispose()");
+      await until(page, "window.__wire.closed>=1");
+      expect(await page.evaluate<unknown>("[__wire.opened,__wire.closed]")).toEqual([1, 1]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  for (const login of ["same", "other", "denied"])
+    test(`persisted answers wait for the authenticated login, ${login}`, async () => {
+      const page = await startupPage("queue");
+      const gate = Promise.withResolvers<void>();
+      try {
+        await page.goto(origin);
+        await until(page, "f.connected() && f.listed()===1");
+        await page.evaluate<unknown>("__local.seedReply()");
+        if (login === "other") await signIn(page);
+        await page.route("**/api/vpn-check", async (route) => {
+          const response = await route.fetch();
+          await gate.promise;
+          if (login === "denied") await route.fulfill({ status: 401 });
+          else await route.fulfill({ response });
+        });
+        await page.reload();
+        await until(page, "window.__wire.hellos===1");
+        const saved = await page.evaluate<unknown>(
+          "[__local.heldReplies(),__local.deliveries(),__local.accountKey()]",
+        );
+        expect(saved).toEqual([0, [], null]);
+        expect(
+          await page.evaluate(async () =>
+            (await navigator.locks.query()).held?.some((lock) =>
+              lock.name?.endsWith(":voyage-submission"),
+            ),
+          ),
+        ).toBe(false);
+        gate.resolve();
+        if (login === "same") {
+          await until(page, "f.connected()");
+          await until(
+            page,
+            "window.__wire.sent.some(m=>m.type==='ask_answer_status'&&m.submissionId==='voyage-submission')",
+          );
+        } else {
+          await until(
+            page,
+            login === "denied" ? "f.vpn()==='unauthorized'" : "f.connected() && f.listed()===1",
+          );
+          if (login === "other") await page.evaluate<unknown>("__local.settleReplies()");
+          expect(
+            await page.evaluate<unknown>(
+              "[__local.heldReplies(),__local.deliveries(),__wire.sent.filter(m=>m.type==='ask_answer_status')]",
+            ),
+          ).toEqual([0, [], []]);
+        }
+      } finally {
+        gate.resolve();
+        await page.close();
+      }
+    });
 });

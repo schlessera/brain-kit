@@ -125,7 +125,15 @@ test("only an explicitly confirmed share resumes after an interrupted upload, re
   await expect.poll(() => h.uploads[0]!.signal.aborted).toBe(true);
   expect(h.sent).toHaveLength(0);
   await expect.poll(() => h.host.textContent).toContain("waiting for connection");
-  h.root.stores.connection.getState().setWsStatus("connected");
+  flushSync(() =>
+    h.root.stores.connection.setState({ wsStatus: "connected", awaitingFirstFrame: true }),
+  );
+  // Flush the mounted hook's reconnect effect before releasing the greeting.
+  await new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  );
+  expect(h.uploads).toHaveLength(1);
+  h.root.stores.connection.setState({ awaitingFirstFrame: false });
   await expect.poll(() => h.uploads.length).toBe(2);
   expect(await h.uploads[1]!.original).toBe(trackOriginal());
   h.ready(1);

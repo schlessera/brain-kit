@@ -1879,12 +1879,12 @@ export const Composer = memo(function Composer({
             // live, offline disables it and keeps the draft. While dictation
             // captures, the voice field stands in for all of it.
             state={
-              wsStatus === "connected" &&
-              (awaitingFirstFrame ||
-                restorePhase !== null ||
-                sessionProfile.saving ||
-                sessionProfile.awaitingDraftFacts ||
-                (outgoingFull !== null && !isStreaming))
+              awaitingFirstFrame ||
+              (wsStatus === "connected" &&
+                (restorePhase !== null ||
+                  sessionProfile.saving ||
+                  sessionProfile.awaitingDraftFacts ||
+                  (outgoingFull !== null && !isStreaming)))
                 ? // The kit's disabled send, with its own reason (#1328).
                   "offline"
                 : wsStatus === "connected"
