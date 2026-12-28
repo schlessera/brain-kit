@@ -18,6 +18,7 @@ import {
   sizeViewport,
 } from "./harness.js";
 import { TEXT, wait, settled, fixture, tap, button, expand } from "./recordings-tray-scene.js";
+import { showHeldMessages } from "./transcript-window.js";
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 
 // The recordings tray and local recording sheet at every width and theme: copy,
@@ -45,6 +46,7 @@ for (const theme of ["dark", "light"])
       // the reading column rather than counting parents from a message.
       const column = c.host.querySelector<HTMLElement>(`[${READING_COLUMN_ATTR}]`)!;
       const scroller = column.parentElement!;
+      await showHeldMessages(column);
       expect(getComputedStyle(scroller).overflowY, "the transcript owns scrolling").toBe("auto");
       expect(
         scroller.scrollHeight - scroller.clientHeight,

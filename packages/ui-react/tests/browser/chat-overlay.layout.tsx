@@ -6,6 +6,7 @@ import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { READING_COLUMN_ATTR } from "../../src/lib/client-environment.js";
+import { showHeldMessages } from "./transcript-window.js";
 
 // A real ChatPage, including its composer and scroll listener. Only its
 // transports are fixtures: no backend, credentials or external resources.
@@ -126,14 +127,7 @@ async function mount(size: Size) {
   // A chat opens on its latest messages. Reveal the rest, so the transcript
   // overflows at every size and starts at its first message.
   await expect.poll(() => column.querySelector(".chat-message-body")).not.toBeNull();
-  for (;;) {
-    const earlier = [...column.querySelectorAll<HTMLElement>('[role="button"]')].find((button) =>
-      button.textContent?.includes("earlier message"),
-    );
-    if (!earlier) break;
-    flushSync(() => earlier.click());
-    await nextFrame();
-  }
+  await showHeldMessages(column);
   // ChatPage initially tails. Drive its real listener to reveal the scroll
   // disc, leaving the first message at the resting scroll position.
   scroller.scrollTop = 0;
