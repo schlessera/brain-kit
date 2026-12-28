@@ -504,7 +504,6 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
       for (const record of consistent)
         highWater[record.lifecycleId] = scoped.highWaterSeq[record.lifecycleId]!;
     const base: Omit<ServerActivitySnapshot, "spans" | "events"> = {
-      lifecycles: consistent,
       type: "activity_snapshot",
       view: sub.view,
       ...(sub.sessionId ? { sessionId: sub.sessionId } : {}),
@@ -517,6 +516,7 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
     const wireSpans = spans.map(toWireSpan);
     const frames: ServerActivitySnapshot[] = [
       {
+        lifecycles: consistent,
         ...base,
         spans: wireSpans.slice(0, SNAPSHOT_SPAN_CHUNK),
         events: events.slice(0, SNAPSHOT_EVENT_CHUNK).map(toWireEvent),
