@@ -3049,6 +3049,22 @@ two apps in one process keep separate wrappers. A configuration without
 Neither ever spawns unwrapped because the field is absent. A relative wrapper
 path now refuses at `resolveServerConfig()` instead of failing each spawn.
 
+## Service worker handover (breaking, #2569)
+
+`registerDefaultRoutes` in `@schlessera/brain-ui-sdk/sw-policy` no longer
+calls `skipWaiting()` at install. A waiting worker coordinates with
+`useServiceWorkerUpdates` and activates early only after every open app tab
+confirms it is idle. A missing reply defers takeover. The browser can still
+activate normally when all old clients close. Existing reload holds remain.
+
+Pass the real worker global as before. Custom `ServiceWorkerPolicyScope`
+implementations and test doubles must provide the `message` listener
+overload with `waitUntil` and `clients.matchAll` for window clients. Include
+uncontrolled windows on request because the waiting worker has no controlled
+tabs yet. Forward each client's stable id and `postMessage` transfer list.
+Remove any separate install-time activation and pair with the matching page
+hook. Older pages without a responder may need to close before updating.
+
 ## Service worker notifications
 
 The `@schlessera/brain-ui-sdk/push-handlers` entry exports

@@ -29,6 +29,7 @@ afterEach(() => {
 afterAll(unregisterUpdateHoldsDom);
 
 class FakeServiceWorker extends EventTarget {
+  postMessage() {}
   state: ServiceWorkerState = "installing";
   install(): void {
     this.state = "installed";

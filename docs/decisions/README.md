@@ -13,6 +13,7 @@ somebody already learn the hard way?*
 
 | Record | What it decides |
 | --- | --- |
+| [worker-handover.md](worker-handover.md) | Why service worker activation waits for every app tab to be idle (#2569). |
 | [apify-actor-approval.md](apify-actor-approval.md) | Actor-scoped approve once/always/deny, credential-extraction scanning, shared Apify/turn spending and module availability; supersedes qualified-build admission. |
 | [github-actions-ci.md](github-actions-ci.md) | GitHub Actions as the sole CI provider, with preserved automatic/local guarantees and safe fork execution. |
 | [ci-utility.md](ci-utility.md) | Complete affected hosted proof, cheap local feedback and concurrent ready-PR scheduling without removing tests or blocking unrelated merges. |

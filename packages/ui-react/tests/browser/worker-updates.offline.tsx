@@ -13,3 +13,15 @@ test("online discovers a deploy and reloads an idle app exactly once", async () 
     }),
   ).toContain("passed");
 }, 45_000);
+
+for (const scenario of ["update-held", "update-tabs", "update-close"] as const) {
+  test(
+    scenario + " preserves the v1-only chunk until all open tabs can reload",
+    async () => {
+      expect(
+        await commands.coldCapture({ scenario, width: 390, theme: "light", pointer: "coarse" }),
+      ).toContain("passed");
+    },
+    45000,
+  );
+}

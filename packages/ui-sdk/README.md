@@ -258,8 +258,15 @@ subscription renewal; its optional second argument sets `subscribeUrl` and
 Workbox in the deployment shell: the shell injects its registrars, strategies,
 expiration classes and precache manifest. It purges legacy API bodies and
 Workbox expiration metadata, keeps `/api` network-only ahead of the asset
-cache, and falls back from navigation network to the precached shell to the
-offline page.
+cache, and serves the precached root first. Other navigations try the
+network, then the cached shell, then the offline page.
+
+Use the matching React `useServiceWorkerUpdates` hook. Let the waiting
+worker coordinate activation with every app tab. Calling `skipWaiting()`
+on install would evict chunks still needed by a busy page. A custom scope
+must forward worker messages and `clients.matchAll`, including the incumbent
+worker's clients and their message ports. The real worker global already
+supplies these capabilities.
 
 ## Versioning
 

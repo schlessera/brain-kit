@@ -105,7 +105,51 @@ export function useServiceWorkerUpdates({
       reloadPendingRef.current = false;
       doReload();
     };
+    // The waiting worker asks every tab, then requests a second confirmation
+    // from all of them. A local change only starts (or invalidates) a round.
+    let waiting: ServiceWorker | null = null;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let held = false;
+    let suspended = false;
+    const checkTabs = (changed = false) => {
+      clearTimeout(retry);
+      if (disposed || !waiting || waiting.state !== "installed") return;
+      held = busy() || suspended;
+      waiting.postMessage({ type: "CHECK_UPDATE", changed });
+      // There is no client-closed event. While an update is actually waiting,
+      // one visible survivor can retry after a silent tab closes.
+      if (document.visibilityState === "visible" && !suspended) {
+        retry = setTimeout(() => checkTabs(), 5000);
+      }
+    };
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type !== "CHECK_UPDATE" || !event.ports[0]) return;
+      const port = event.ports[0];
+      const idle = !disposed && !suspended && !busy();
+      port.postMessage({
+        type: idle ? (event.data.confirm ? "SKIP_WAITING" : "UPDATE_IDLE") : "UPDATE_BUSY",
+      });
+      port.close();
+    };
+    const onFreeze = () => {
+      suspended = true;
+      checkTabs(true);
+    };
+    const onResume = () => {
+      suspended = false;
+      checkTabs();
+    };
+    serviceWorker.addEventListener("message", onMessage);
+    document.addEventListener("freeze", onFreeze);
+    document.addEventListener("resume", onResume);
+    const onInstalled = (worker: ServiceWorker) => {
+      if (!serviceWorker.controller || waiting === worker) return;
+      updateReadyRef.current = true;
+      waiting = worker;
+      checkTabs();
+    };
     tryReloadRef.current = () => {
+      if (waiting && held !== (busy() || suspended)) checkTabs(true);
       if (reloadPendingRef.current) reloadWhenIdle();
     };
 
@@ -115,6 +159,8 @@ export function useServiceWorkerUpdates({
       // controller (either already controlling at mount or observed installing
       // over a controller) arms the update-takeover reload (#4477).
       if (!updateReadyRef.current && !hadControllerOnMount) return;
+      waiting = null;
+      clearTimeout(retry);
       reloadWhenIdle();
     };
     serviceWorker.addEventListener("controllerchange", onControllerChange);
@@ -122,13 +168,13 @@ export function useServiceWorkerUpdates({
     const trackInstalling = (worker: ServiceWorker | null) => {
       if (!worker || trackedWorkers.has(worker)) return;
       if (worker.state === "installed" && serviceWorker.controller) {
-        updateReadyRef.current = true;
+        onInstalled(worker);
         return;
       }
       trackedWorkers.add(worker);
       const onStateChange = () => {
         if (worker.state === "installed" && serviceWorker.controller) {
-          updateReadyRef.current = true;
+          onInstalled(worker);
         }
       };
       worker.addEventListener("statechange", onStateChange);
@@ -150,7 +196,11 @@ export function useServiceWorkerUpdates({
       }
     };
     const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") void checkForUpdate();
+      clearTimeout(retry);
+      if (document.visibilityState === "visible") {
+        checkTabs();
+        void checkForUpdate();
+      }
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("online", checkForUpdate);
@@ -160,7 +210,7 @@ export function useServiceWorkerUpdates({
       .then((registration) => {
         if (disposed) return;
         if (registration.waiting && serviceWorker.controller) {
-          updateReadyRef.current = true;
+          onInstalled(registration.waiting);
         }
         trackInstalling(registration.installing);
         const onUpdateFound = () => trackInstalling(registration.installing);
@@ -173,6 +223,10 @@ export function useServiceWorkerUpdates({
 
     return () => {
       disposed = true;
+      clearTimeout(retry);
+      serviceWorker.removeEventListener("message", onMessage);
+      document.removeEventListener("freeze", onFreeze);
+      document.removeEventListener("resume", onResume);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("online", checkForUpdate);
       serviceWorker.removeEventListener("controllerchange", onControllerChange);

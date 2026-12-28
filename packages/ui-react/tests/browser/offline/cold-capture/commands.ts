@@ -14,6 +14,9 @@ import type { Page } from "playwright";
 interface Cell {
   scenario:
     | "update"
+    | "update-held"
+    | "update-tabs"
+    | "update-close"
     | "cold"
     | "reauth"
     | "unsupported"
@@ -118,6 +121,7 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
   const files = await bundles();
   let online = true;
   let version = 1;
+  const updating = cell.scenario.startsWith("update");
   const server: Server = createServer((req, res) => {
     const path = new URL(req.url!, "http://localhost").pathname;
     if (!online && path === "/api/vpn-check") {
@@ -148,10 +152,15 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
       );
       return;
     }
-    if (cell.scenario === "update") {
+    if (updating) {
       if (path === "/service-worker.js") {
         res.setHeader("Content-Type", "text/javascript");
-        res.end(files.get("/worker.js")!.body + "\n// version " + version);
+        res.end("self.voyage = " + (version === 1) + ";\n" + files.get("/worker.js")!.body);
+        return;
+      }
+      if (path === "/voyage-v1.js" && version === 1) {
+        res.setHeader("Content-Type", "text/javascript");
+        res.end('export default "Ithaca"');
         return;
       }
       if (path === "/app.js") {
@@ -202,16 +211,33 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
         Object.defineProperty(window, "MediaRecorder", { value: undefined });
       });
     let page = await context.newPage();
-    if (cell.scenario === "update") {
-      await page.goto(origin);
-      await page.waitForFunction(() => !!navigator.serviceWorker.controller);
-      await page.evaluate(async () => {
-        const registration = await navigator.serviceWorker.ready;
-        registration.addEventListener("updatefound", () => (sessionStorage.found = "yes"));
-        navigator.serviceWorker.addEventListener("controllerchange", () => {
-          sessionStorage.changes = String(Number(sessionStorage.changes ?? 0) + 1);
+    if (updating) {
+      const open = async (tab: Page, silent = false) => {
+        await tab.addInitScript((silent) => {
+          navigator.serviceWorker.addEventListener("message", (event) => {
+            if (event.data?.type !== "CHECK_UPDATE") return;
+            sessionStorage.checked = "yes";
+            if (silent) event.stopImmediatePropagation();
+          });
+        }, silent);
+        await tab.goto(origin);
+        await tab.waitForFunction(() => !!navigator.serviceWorker.controller);
+        await tab.locator("textarea").waitFor();
+        await tab.evaluate(async () => {
+          const registration = await navigator.serviceWorker.ready;
+          registration.addEventListener("updatefound", () => (sessionStorage.found = "yes"));
+          navigator.serviceWorker.addEventListener("controllerchange", () => {
+            sessionStorage.changes = String(Number(sessionStorage.changes ?? 0) + 1);
+          });
         });
-      });
+      };
+      await open(page);
+      const closing = cell.scenario === "update-close";
+      const other =
+        cell.scenario === "update-tabs" || closing ? await context.newPage() : undefined;
+      if (other) await open(other, closing);
+      const held = other ?? page;
+      if (cell.scenario !== "update" && !closing) await held.locator("textarea").fill("Ithaca");
       version++;
       await page.evaluate(() => {
         const now = Date.now();
@@ -221,12 +247,33 @@ export const coldCapture: BrowserCommand<[Cell], string> = async (ctx, cell) => 
       await page
         .waitForFunction(() => sessionStorage.found === "yes")
         .catch(() => assert.fail("online did not trigger updatefound"));
-      await page.waitForFunction(() => Number(sessionStorage.loads) >= 2);
-      await page.locator("textarea").waitFor();
-      assert.deepEqual(await page.evaluate(() => [sessionStorage.changes, sessionStorage.loads]), [
-        "1",
-        "2",
-      ]);
+      if (cell.scenario !== "update") {
+        await held.waitForFunction(() => sessionStorage.checked || sessionStorage.changes);
+        assert.equal(
+          await held.evaluate(async () => (await navigator.serviceWorker.ready).waiting?.state),
+          "installed",
+          "a busy or silent tab must keep v2 waiting",
+        );
+        assert.equal(
+          await held.evaluate(
+            async (path) => (await import(/* @vite-ignore */ path)).default,
+            "/voyage-v1.js",
+          ),
+          "Ithaca",
+        );
+        if (closing) await held.close();
+        else await held.locator("textarea").fill("");
+      }
+      for (const tab of context.pages()) {
+        await tab.waitForFunction(() => Number(sessionStorage.loads) >= 2, undefined, {
+          timeout: 15000,
+        });
+        await tab.locator("textarea").waitFor();
+        assert.deepEqual(await tab.evaluate(() => [sessionStorage.changes, sessionStorage.loads]), [
+          "1",
+          "2",
+        ]);
+      }
       assert.deepEqual(egress, []);
       return "online update passed";
     }

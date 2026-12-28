@@ -21318,9 +21318,23 @@ signatures (every public export and the types it is made of)
         caches: CacheStorageLike;
         clients: {
             claim(): Promise<unknown>;
+            matchAll(options: {
+                type: "window";
+                includeUncontrolled?: boolean;
+            }): Promise<readonly {
+                id: string;
+                frameType?: string;
+                postMessage(message: unknown, transfer: Transferable[]): void;
+            }[]>;
         };
         fetch(request: Request): Promise<Response>;
         skipWaiting(): Promise<unknown>;
+        addEventListener(type: "message", listener: (event: ExtendableEventLike & {
+            data: {
+                type?: string;
+                changed?: boolean;
+            } | null;
+        }) => void): void;
         addEventListener(type: "install", listener: () => void): void;
         addEventListener(type: "activate", listener: (event: ExtendableEventLike) => void): void;
     }
