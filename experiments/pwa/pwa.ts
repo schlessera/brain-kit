@@ -5,6 +5,10 @@ import { tmpdir } from "node:os";
 import { createStaticBackendRegistry } from "@schlessera/brain-ui-server";
 import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createFixtureBrain } from "../../scripts/captures/core-fixture";
+import {
+  FAKE_INDEX_SOURCE,
+  installFakeBrain,
+} from "../../packages/ui-server/tests/helpers/fake-brain-cli";
 import { createFixtureApp } from "../../packages/ui-server/tests/helpers/native-app-fixture";
 import { testServerConfig } from "../../packages/ui-server/tests/helpers/test-config";
 import { makeFakeBackend, resultFrame } from "../../packages/ui-server/tests/helpers/fake-backend";
@@ -71,7 +75,10 @@ async function trial(variant: keyof typeof bundles, expand: boolean) {
   const before = variant === "before";
   const dir = mkdtempSync(join(scratch, "trial-")),
     brain = join(dir, "brain");
-  await createFixtureBrain(process.cwd(), brain);
+  await createFixtureBrain(process.cwd(), brain, { linkDependencies: false });
+  installFakeBrain(brain, {
+    body: `if (args[0] === "index") ${FAKE_INDEX_SOURCE} else console.log(JSON.stringify(args[0] === "module" ? {enabled:[],available:[]} : {}));`,
+  });
   await Bun.write(join(assets, "client.js"), bundles[variant]);
   const transcript: SessionHistoryMessage[] = Array.from({ length: 40 }, (_, i) => ({
     role: i % 2 ? "assistant" : "user",

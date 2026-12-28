@@ -17,24 +17,26 @@ test("simultaneous cold reads share bootstrap, keep successes and fall back only
           return Response.json({
             sections: {
               sessions: { status: 200, body: { sessions: [] } },
-              ...(mode === "success" ? { inbox: { status: 200, body: { intents: [] } } } : {}),
+              ...(mode === "success"
+                ? { providers: { status: 200, body: { providers: [] } } }
+                : {}),
             },
           });
         }
-        return Response.json(path === "/api/sessions" ? { sessions: [] } : { intents: [] });
+        return Response.json(path === "/api/sessions" ? { sessions: [] } : { providers: [] });
       },
     });
     try {
-      const read = Promise.all([root.api.sessions(), root.api.activityInbox()]);
+      const read = Promise.all([root.api.sessions(), root.api.providers()]);
       if (mode === "auth") await expect(read).rejects.toMatchObject({ status: 403 });
-      else expect(await read).toEqual([{ sessions: [] }, { intents: [] }]);
+      else expect(await read).toEqual([{ sessions: [] }, { providers: [] }]);
       expect(paths).toEqual([
         "/api/bootstrap",
         ...(mode === "success" || mode === "auth"
           ? []
           : mode === "partial"
-            ? ["/api/activity/inbox"]
-            : ["/api/sessions", "/api/activity/inbox"]),
+            ? ["/api/providers"]
+            : ["/api/sessions", "/api/providers"]),
       ]);
     } finally {
       root.dispose();
@@ -117,7 +119,7 @@ test("a context change during a bootstrap read discards the reply without issuin
   }
 });
 
-test("an older host's real static fallback never replaces the sessions or inbox list", async () => {
+test("an older host's real static fallback never replaces the sessions or provider list", async () => {
   const { httpContractApp } = await import("../../ui-server/tests/helpers/http-contract-app.js");
   const host = await httpContractApp({ staticRoot: true });
   const paths: string[] = [];
@@ -135,11 +137,13 @@ test("an older host's real static fallback never replaces the sessions or inbox 
     },
   });
   try {
-    const [list, inbox] = await Promise.all([root.api.sessions(), root.api.activityInbox()]);
+    const [list, providers] = await Promise.all([root.api.sessions(), root.api.providers()]);
     expect(list.sessions).toEqual(
       (await (await host.fetch("/api/sessions?includeRetainedConversations=true")).json()).sessions,
     );
-    expect(inbox.intents).toEqual([]);
+    expect(providers.providers).toEqual(
+      (await (await host.fetch("/api/providers")).json()).providers,
+    );
     expect(paths.length).toBe(3);
   } finally {
     root.dispose();

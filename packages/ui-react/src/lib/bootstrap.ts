@@ -5,17 +5,16 @@ import type { ProgressRequestInit } from "./upload-request.js";
 type Transport = (url: string, init?: ProgressRequestInit) => Promise<Response>;
 const reads = new Map<
   string,
-  Extract<BootstrapSection, "sessions" | "providers" | "voiceProviders" | "wikilinks" | "inbox">
+  Extract<BootstrapSection, "sessions" | "providers" | "voiceProviders" | "wikilinks">
 >([
   ["/sessions?includeRetainedConversations=true", "sessions"],
   ["/providers", "providers"],
   ["/voice/providers", "voiceProviders"],
   ["/files/wikilinks", "wikilinks"],
-  ["/activity/inbox", "inbox"],
 ]);
 
 /** Aggregate just the independent reads actually requested together by
- * this root. Keep the VPN probe, renderer lookup, abortable reads and
+ * this root. Keep the VPN probe, renderer lookup, inbox polling, abortable reads and
  * the zone-ordered digest visit on their original lifetimes. */
 export function bootstrapTransport(
   request: Transport,
@@ -80,7 +79,6 @@ export function bootstrapTransport(
         providers: "providers",
         voiceProviders: "providers",
         wikilinks: "slugs",
-        inbox: "intents",
       }[key];
       const body = section.body as Record<string, unknown> | null;
       if (

@@ -37,7 +37,7 @@ function start() {
           .length,
         tools: Object.values(activity.getState().spans)
           .flatMap((byId) => Object.values(byId))
-          .filter((s) => s.kind === "tool")
+          .filter((s) => s.kind === "tool" && s.spanId.startsWith("sail-"))
           .map((s) => s.spanId),
       };
     },
