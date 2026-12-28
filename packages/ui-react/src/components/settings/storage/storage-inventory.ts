@@ -18,6 +18,7 @@
  *
  * Local to one mounted pane, as the guidance store is; not on the root.
  */
+import { visibleTimeout } from "../../../lib/visible-timeout.js";
 import { createStore } from "zustand/vanilla";
 import type {
   StorageMaintenanceReceipt,
@@ -224,6 +225,6 @@ export function createStorageInventory({ api, authLock, timer = realTimer }: Inv
 }
 
 const realTimer = {
-  set: (run: () => void, ms: number) => setTimeout(run, ms),
-  clear: (handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  set: visibleTimeout,
+  clear: (stop: unknown) => (stop as () => void)(),
 };

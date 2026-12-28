@@ -19,7 +19,12 @@ registerDefaultRoutes({
   cleanupOutdatedCaches,
   createHandlerBoundToURL,
   precacheAndRoute,
-  manifest: ["/index.html", "/app.js", "/styles.css"].map((url) => ({
+  manifest: [
+    "/index.html",
+    "/app.js",
+    "/styles.css",
+    ...((self as ServiceWorkerGlobalScope & { voyage?: boolean }).voyage ? ["/voyage-v1.js"] : []),
+  ].map((url) => ({
     url,
     revision: "odysseus-cold-capture",
   })),

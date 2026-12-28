@@ -310,8 +310,7 @@ async function mountComposer(
   // The chat's profile and limits live in the chat policy panel (D59 P5),
   // opened from its disc and then its "Governed · Limits" link (#5983); the
   // model picker keeps model and effort.
-  const trigger = () =>
-    host!.querySelector<HTMLElement>('button[aria-controls="chat-policy-panel"]')!;
+  const trigger = () => host!.querySelector<HTMLElement>('button[aria-label^="Chat policy:"]')!;
   const openLimits = async () => {
     const link = () =>
       [...host!.querySelectorAll<HTMLElement>("[data-policy-spend] button")].find((el) =>

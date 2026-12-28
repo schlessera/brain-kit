@@ -8,11 +8,16 @@
  * - `push` shows the (already-minimized) notification. The server coalesces
  *   repeats per run via `tag`, so a flapping job re-notifies in place
  *   instead of stacking.
- * - `notificationclick` focuses an open app window and navigates it to the
- *   deep link, or opens a new one. An expired session lands on the login
- *   screen with the hash preserved — the app restores the target after
- *   authentication, because the hash never leaves the client.
- * - `pushsubscriptionchange` re-subscribes with the server. It can fire
+ * - `notificationclick` prefers a focused, then visible, then any controlled
+ *   window. It navigates that window, then focuses it, and opens the deep
+ *   link separately if navigation is unavailable or fails. In that order
+ *   because Chromium grants a tap one window interaction, which focus() and
+ *   openWindow() each spend and navigate() does not need. An expired session
+ *   lands on the login screen with the hash preserved — the app restores the
+ *   target after authentication, because the hash never leaves the client.
+ * - `pushsubscriptionchange` reports the browser-renewed subscription, or
+ *   subscribes with the previous key. Without either, the next app open
+ *   repairs the binding. The event can fire
  *   while offline; the re-subscribe POST simply fails and the next app
  *   open's subscription check heals it (the client compares its live
  *   subscription against the server's list). The renewal reports the
@@ -25,6 +30,8 @@ export interface PushHandlerOptions {
   subscribeUrl?: string;
   /** Fallback deep link when the payload carries none. */
   defaultUrl?: string;
+  icon?: string | null;
+  badge?: string | null;
 }
 
 interface PushPayload {
@@ -48,15 +55,24 @@ export interface PushCapableScope {
     };
   };
   clients: {
-    matchAll(options?: {
-      type?: string;
-      includeUncontrolled?: boolean;
-    }): Promise<
-      Array<{ url: string; focus(): Promise<unknown>; navigate?(url: string): Promise<unknown> }>
+    matchAll(options?: { type?: string; includeUncontrolled?: boolean }): Promise<
+      Array<{
+        url: string;
+        id?: string;
+        focused?: boolean;
+        visibilityState?: string;
+        focus(): Promise<unknown>;
+        navigate?(url: string): Promise<unknown>;
+      }>
     >;
     openWindow(url: string): Promise<unknown>;
   };
 }
+
+/** How long a tap waits for its window to navigate before focusing it anyway.
+ * Chromium withdraws a tap's window interaction after ten seconds, and a
+ * frozen background tab may only navigate once it is focused. */
+const NAVIGATION_WAIT_MS = 2000;
 
 /** The runtime's IANA zone, or nothing: the server validates it again. */
 function reportedTimeZone(): { timeZone?: string } {
@@ -68,10 +84,17 @@ function reportedTimeZone(): { timeZone?: string } {
   }
 }
 
+function isWindow(value: unknown): value is { focus(): Promise<unknown> } {
+  return typeof (value as { focus?: unknown } | undefined)?.focus === "function";
+}
+
+/** Show the host's notification icon and monochrome badge. The defaults are
+ * /icon-192.png and /badge-96.png. Pass null for either to omit it. */
 export function registerPushHandlers(
   scope: PushCapableScope,
   options: PushHandlerOptions = {},
 ): void {
+  const { icon = "/icon-192.png", badge = "/badge-96.png" } = options;
   const subscribeUrl = options.subscribeUrl ?? "/api/push/subscribe";
   const defaultUrl = options.defaultUrl ?? "/#/activity";
 
@@ -85,6 +108,8 @@ export function registerPushHandlers(
     }
     event.waitUntil(
       scope.registration.showNotification(payload.title ?? "Brain activity", {
+        ...(icon === null ? {} : { icon }),
+        ...(badge === null ? {} : { badge }),
         body: payload.body ?? "",
         tag: payload.tag ?? "brain-activity",
         data: { url: payload.url ?? defaultUrl },
@@ -97,33 +122,52 @@ export function registerPushHandlers(
     const url: string = event.notification?.data?.url ?? defaultUrl;
     event.waitUntil(
       (async () => {
-        const windows = await scope.clients.matchAll({
-          type: "window",
-          includeUncontrolled: true,
-        });
-        const existing = windows[0];
-        if (existing) {
-          await existing.focus();
-          // navigate() is not universal; falling back to focus-only still
-          // brings the app up, and the app itself surfaces the inbox badge.
-          if (existing.navigate) await existing.navigate(url);
-          return;
+        try {
+          const windows = await scope.clients.matchAll({ type: "window" });
+          const existing =
+            windows.find((client) => client.focused) ??
+            windows.find((client) => client.visibilityState === "visible") ??
+            windows[0];
+          if (existing?.navigate) {
+            // Null means the deep link is not in a window we can focus.
+            const navigation = existing.navigate(url).catch(() => null);
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const pending = new Promise<undefined>((resolve) => {
+              timer = setTimeout(() => resolve(undefined), NAVIGATION_WAIT_MS);
+            });
+            const reached = await Promise.race([navigation, pending]);
+            clearTimeout(timer);
+            if (reached !== null) {
+              // Loading a new document replaces the client.
+              await (isWindow(reached) ? reached : existing).focus();
+              if ((await navigation) !== null) return;
+            }
+          }
+        } catch {
+          // A window can disappear or lose control after enumeration.
         }
-        await scope.clients.openWindow(url);
+        try {
+          await scope.clients.openWindow(url);
+        } catch {
+          // The browser can refuse to open a window. No further target remains.
+        }
       })(),
     );
   });
 
   scope.addEventListener("pushsubscriptionchange", (event: any) => {
     const applicationServerKey = event.oldSubscription?.options?.applicationServerKey;
-    if (!applicationServerKey) return;
+    const renewed = event.newSubscription;
+    if (!renewed && !applicationServerKey) return;
     event.waitUntil(
       (async () => {
         try {
-          const subscription = await scope.registration.pushManager.subscribe({
-            userVisibleOnly: true,
-            applicationServerKey,
-          });
+          const subscription =
+            renewed ??
+            (await scope.registration.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey,
+            }));
           await fetch(subscribeUrl, {
             method: "POST",
             headers: { "content-type": "application/json" },

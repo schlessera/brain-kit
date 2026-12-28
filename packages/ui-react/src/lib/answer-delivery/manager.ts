@@ -23,6 +23,7 @@
 import type { ClientMessage, ServerAskAnswerReceipt } from "@schlessera/brain-ui-sdk/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ChatState } from "../../stores/chat-state.js";
+import { visibleTimeout } from "../visible-timeout.js";
 import { parseQueuedAnswer } from "./parse.js";
 import type { AnswerStorage } from "./storage.js";
 import type { TabCoordinator, TabMessage } from "./tabs.js";
@@ -80,7 +81,7 @@ interface Entry {
   item: QueuedAnswer;
   owned: boolean;
   letGo?: () => void;
-  watchdog?: unknown;
+  stopWatchdog?: () => void;
   expiry?: unknown;
   /** Waiting for a status reply before (re)sending. */
   checking?: boolean;
@@ -228,7 +229,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   }
 
   function forget(entry: Entry): void {
-    clearTimer(entry.watchdog);
+    entry.stopWatchdog?.();
     clearTimer(entry.expiry);
     entries.delete(entry.item.submissionId);
     if (byRequest.get(entry.item.requestId) === entry.item.submissionId)
@@ -260,15 +261,24 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   // ---------------------------------------------------------------- sending
 
   function armWatchdog(entry: Entry): void {
-    clearTimer(entry.watchdog);
-    entry.watchdog = setTimer(() => {
-      if (!entries.has(entry.item.submissionId) || !entry.owned) return;
-      // No receipt in 5 s: prove the socket, then ask where it stands. The
-      // same submission, never a new one, and never assumed rejected.
-      transport.checkLiveness();
-      if (transport.ready()) askStatus(entry);
-      else armWatchdog(entry);
-    }, RECEIPT_WATCHDOG_MS);
+    entry.stopWatchdog?.();
+    // The 24-hour expiry stays absolute. A missed receipt check runs once
+    // on foreground return, retaining this submission and its original age.
+    entry.stopWatchdog = visibleTimeout(
+      () => {
+        if (!entries.has(entry.item.submissionId) || !entry.owned) return;
+        // No receipt in 5 s: prove the socket, then ask where it stands. The
+        // same submission, never a new one, and never assumed rejected.
+        transport.checkLiveness();
+        if (transport.ready()) askStatus(entry);
+        else armWatchdog(entry);
+      },
+      RECEIPT_WATCHDOG_MS,
+      (run, ms) => {
+        const timer = setTimer(run, ms);
+        return () => clearTimer(timer);
+      },
+    );
   }
 
   function askStatus(entry: Entry): void {
@@ -639,7 +649,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     }
     const entry = entries.get(frame.submissionId);
     if (!entry || !entry.owned || entry.item.requestId !== frame.requestId) return;
-    clearTimer(entry.watchdog);
+    entry.stopWatchdog?.();
     if (frame.state === "accepted") {
       settle(entry, { state: "answered" });
       return;
@@ -677,7 +687,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     if (!entry || !entry.owned || entry.item.sent || entry.cancelling) return;
     const cancelledIn = epoch;
     entry.cancelling = true;
-    clearTimer(entry.watchdog);
+    entry.stopWatchdog?.();
     try {
       const store = storage;
       if (store) await exclusive(() => store.remove(entry.item.submissionId));
@@ -793,7 +803,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
 
   /** The socket went away: what was awaiting stays awaiting; nothing is retried blind. */
   function disconnected(): void {
-    for (const entry of entries.values()) clearTimer(entry.watchdog);
+    for (const entry of entries.values()) entry.stopWatchdog?.();
   }
 
   function onTabMessage(message: TabMessage): void {

@@ -46,8 +46,9 @@ function notify(reg: Registry) {
 
 /**
  * Hold this root's update reloads while `hold.busy()` is true. Returns the
- * release, after which the hold no longer counts; releasing a busy hold is
- * itself a transition to idle and may let a pending reload fire.
+ * release, after which the hold no longer counts. Registering a hold that is
+ * already busy is itself a change, and revokes a vote that this tab was idle.
+ * Releasing a busy one is a transition to idle and may let a pending reload fire.
  */
 export function registerUpdateHold(root: BrainUiServices, hold: UpdateHold): () => void {
   const reg = registry(root);
@@ -55,6 +56,7 @@ export function registerUpdateHold(root: BrainUiServices, hold: UpdateHold): () 
   const entry = () => hold.busy();
   reg.holds.add(entry);
   const unsubscribe = hold.subscribe(() => notify(reg));
+  if (entry()) notify(reg);
   let released = false;
   return () => {
     if (released) return;

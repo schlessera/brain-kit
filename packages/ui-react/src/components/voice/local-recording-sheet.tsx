@@ -1,3 +1,4 @@
+import { visibleInterval } from "../../lib/visible-interval.js";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@schlessera/brain-ui-kit";
 import { useBrainUiRoot, useRootStore } from "../../root-context.js";
@@ -73,13 +74,13 @@ export function LocalRecordingSheet({
         }
       })
       .catch(() => {});
-    const timer = setInterval(update, 1000);
+    const stopTimer = visibleInterval(update, 1000, true);
     const unwatch = recordings?.onEvent((event) => {
       if (event.message) setMessage(event.message);
     });
     return () => {
       live = false;
-      clearInterval(timer);
+      stopTimer();
       unwatch?.();
     };
   }, [open, root, recordings]);
