@@ -134,11 +134,12 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     for (const again of all) again();
   };
   /**
-   * Drafts whose last save, bind or delete got no answer that says what the
-   * host did with it: the revision may have moved already. Each is retried.
+   * Drafts with a save, bind or delete that got no answer saying what the host
+   * did with it, and none carried out since: the revision may have moved
+   * already. Each is retried.
    */
   const unproven = new Set<string>();
-  /** Notes whether the answer to a call that moves the draft's revision settles it. */
+  /** Notes whether the revision is known after a call that moves it. */
   async function settles<T>(draftId: string, call: Promise<DraftCallResult<T>>) {
     const result = await call;
     // A proxy that gave up (502, 504) says nothing about the host; 503 and 507 are refusals.
@@ -147,7 +148,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       (result.status === 0 ||
         (result.status >= 500 && result.status !== 503 && result.status !== 507));
     if (open) unproven.add(draftId);
-    else unproven.delete(draftId);
+    // A refusal says nothing about an earlier call that got no answer.
+    else if (result.ok) unproven.delete(draftId);
     return result;
   }
   const timers = new Map<string, ReturnType<typeof setTimeout>>();

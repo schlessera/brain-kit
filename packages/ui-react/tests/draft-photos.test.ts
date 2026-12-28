@@ -479,6 +479,32 @@ describe("saves beside photos", () => {
     expect(s.host.drafts.get(s.id(ITHACA))!.text).toBe("List every label with its pier.");
   });
 
+  test("a save whose answer was lost still holds photos back when its retry is refused", async () => {
+    const s = scene();
+    const save = 'save "List every label"';
+    s.host.lose.add(save);
+    s.type(ITHACA, "List every label");
+    await s.typingPause();
+    s.host.refuse.set(save, 503);
+    await s.photograph(ITHACA, 1);
+    expect(s.host.calls, "the host may have stored the first one").toEqual([save, save]);
+    s.host.refuse.clear();
+    vi.advanceTimersByTime(2 * SAVE_RETRY);
+    await turn();
+    expect(s.host.calls.slice(2)).toEqual([save, "create", "PUT 1"]);
+    s.type(ITHACA, "List every label with its pier.");
+    await s.typingPause();
+    expect(s.host.conflicts).toBe(0);
+    expect(s.host.drafts.get(s.id(ITHACA))!.text).toBe("List every label with its pier.");
+    // Its answers all came since: a refusal on its own holds nothing back.
+    s.host.refuse.set('save "List every label."', 503);
+    s.type(ITHACA, "List every label.");
+    let ran = false;
+    void draftGate(s.root)(s.id(ITHACA), ITHACA, async () => void (ran = true));
+    await turn();
+    expect(ran).toBe(true);
+  });
+
   test.each([413, 503])("a save the host refuses with %d holds no photo back", async (status) => {
     const s = scene();
     s.host.refuse.set('save "List every label"', status);
