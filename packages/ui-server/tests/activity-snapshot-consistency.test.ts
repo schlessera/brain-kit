@@ -730,6 +730,28 @@ test("a clipped lifecycle reconnect repairs only that socket without rewinding u
         (record) => record.subPhases?.length === 50,
       ),
     ).toBe(true);
+    stream.dropConnection(first.ws);
+    const beforeSlim = first.frames.length;
+    stream.handleSubscribe(
+      first.ws,
+      {
+        type: "activity_subscribe",
+        view: "session",
+        sessionId: "ithaca",
+        includeLifecycleSubPhases: false,
+      },
+      "odysseus",
+      false,
+      everyRun("odysseus"),
+    );
+    const slimRecords = first.frames
+      .slice(beforeSlim)
+      .flatMap((f) => f.lifecycles ?? [f.lifecycle]);
+    expect(slimRecords).toHaveLength(100);
+    expect(slimRecords.every((life) => !("subPhases" in life) && !("openSubPhases" in life))).toBe(
+      true,
+    );
+    expect(other.frames).toHaveLength(otherCount);
   } finally {
     first.close();
     other.close();
@@ -852,6 +874,108 @@ test("index reconnect accounts for the full pending tail across change batches",
   } finally {
     first.close();
     other.close();
+    db.close();
+  }
+});
+
+test("slim snapshots and deltas use the union per socket, replacing options by scope", () => {
+  const db = createUiDb(":memory:"),
+    store = createActivityStore(db);
+  const runId = "ithaca-turn",
+    sessionId = "ithaca";
+  store.startSpan(rootInput(runId));
+  store.startSpan({
+    ...rootInput(runId),
+    spanId: "sail",
+    kind: "tool",
+    parentSpanId: "root-ithaca-turn",
+  });
+  store.appendEvent("sail", "tool_input", "trim");
+  const life = createTurnLifecycle(
+    store,
+    runId,
+    sessionId,
+    1000,
+    () => {},
+    () => 1100,
+  );
+  life.timer("journal")("sails")();
+  life.mark("backendInvokedAt");
+  const stream = createActivityStream(store),
+    slim = connection(store, stream),
+    full = connection(store, stream);
+  const session = { type: "activity_subscribe", view: "session", sessionId } as const;
+  const light = { ...session, includePayloads: false, includeLifecycleSubPhases: false };
+  const sub = (client: typeof slim, msg: Parameters<typeof stream.handleSubscribe>[1]) => {
+    stream.handleSubscribe(client.ws, msg, "odysseus", false, everyRun("odysseus"));
+    return client.frames.at(-1);
+  };
+  try {
+    expect(sub(full, session).events).toHaveLength(1);
+    expect(sub(slim, light).events).toHaveLength(0);
+    expect(slim.frames.at(-1).lifecycles[0]).not.toHaveProperty("subPhases");
+    expect(sub(slim, { ...session, includeLifecycleSubPhases: false }).events).toHaveLength(1);
+    expect(sub(slim, { ...session, includePayloads: false }).lifecycles[0].subPhases).toHaveLength(
+      1,
+    );
+    sub(slim, light);
+    store.appendEvent("sail", "tool_output", "done");
+    store.appendEvent("sail", "note", "weather");
+    life.finish("success");
+    stream.pump();
+    expect(slim.frames.filter((f) => f.event).map((f) => f.event.eventType)).toEqual(["note"]);
+    expect(full.frames.filter((f) => f.event).map((f) => f.event.eventType)).toEqual([
+      "tool_output",
+      "note",
+    ]);
+    expect(slim.frames.at(-1).lifecycle).not.toHaveProperty("subPhases");
+    expect(full.frames.at(-1).lifecycle.subPhases).toHaveLength(1);
+    sub(slim, { type: "activity_subscribe", view: "run", runId });
+    store.appendEvent("sail", "tool_output", "wind");
+    const union = sub(slim, light);
+    expect(union.events.at(-1).payload).toBe("wind");
+    expect(union.lifecycles[0].subPhases).toHaveLength(1);
+    stream.pump();
+    expect(slim.mirror.getState().events.sail?.map((e) => e.payload)).toEqual([
+      "trim",
+      "done",
+      "weather",
+      "wind",
+    ]);
+    stream.handleUnsubscribe(slim.ws, { type: "activity_unsubscribe", view: "run", runId });
+    sub(slim, { type: "activity_subscribe", view: "index", rootsOnly: true });
+    const from = slim.frames.length;
+    store.appendEvent("sail", "tool_input", "mast");
+    store.appendEvent("sail", "note", "waves");
+    stream.pump();
+    expect(slim.frames.slice(from).map((f) => f.event.payload)).toEqual(["waves"]);
+    sub(slim, { type: "activity_subscribe", view: "index" });
+    store.appendEvent("sail", "tool_output", "sea");
+    stream.pump();
+    expect(slim.frames.filter((f) => f.event?.payload === "sea")).toHaveLength(1);
+    stream.handleUnsubscribe(slim.ws, { type: "activity_unsubscribe", view: "session", sessionId });
+    sub(slim, { type: "activity_subscribe", view: "index", rootsOnly: true });
+    const start = slim.frames.length;
+    store.appendEvent("sail", "note", "hidden");
+    store.endSpan("sail", { outcome: "success", endedAt: 1200 });
+    store.endSpan("root-ithaca-turn", { outcome: "success", endedAt: 1300 });
+    createTurnLifecycle(
+      store,
+      "voyage",
+      sessionId,
+      1400,
+      () => {},
+      () => 1500,
+    ).finish("success");
+    stream.pump();
+    const frames = slim.frames.slice(start);
+    expect(frames.filter((f) => f.span || f.event).map((f) => f.span?.spanId)).toEqual([
+      "root-ithaca-turn",
+    ]);
+    expect(frames.at(-1).lifecycle.turnId).toBe("voyage");
+  } finally {
+    slim.close();
+    full.close();
     db.close();
   }
 });

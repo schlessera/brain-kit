@@ -1,5 +1,6 @@
+import { TextButton } from "@schlessera/brain-ui-kit";
 import { useBrainUiRoot } from "../../root-context.js";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { isFailureOutcome, SPAN_TOOL_NAME_PREFIX } from "@schlessera/brain-ui-sdk/protocol";
 import type {
@@ -86,21 +87,49 @@ export function spanToolLabel(span: ActivitySpan): string {
 export function SpanPayload({ spanId }: { spanId: string }) {
   const root = useBrainUiRoot();
   const events = useActivityStore(useShallow((s) => payloadEventsFor(s, spanId)));
-  // History fetches skip payload bodies (they exist for duration badges);
-  // the first expand of a finished run backfills them over REST. A no-op for
-  // live runs (payloads ride the WS deltas) and once per run thereafter.
+  const span = useActivityStore((s) => s.spans[s.spanRun[spanId] ?? ""]?.[spanId]);
+  const connection = useActivityStore((s) => s.connectionEpoch);
+  const [attempt, retry] = useState(0);
+  const [reply, setReply] = useState<{ key: string; status: "ready" | "error" }>();
+  const live = !!span && span.outcome === undefined;
+  const runId = span?.runId;
+  const key = JSON.stringify([runId, spanId, live, connection, attempt]);
+  const status = reply?.key === key ? reply.status : "loading";
   useEffect(() => {
-    if (events.length === 0) void root.stores.activity.loadSpanPayloads(spanId);
-  }, [spanId, events.length, root]);
-  if (events.length === 0) {
-    return (
-      <p className="px-2 py-1 text-[11px] text-muted-foreground/60">
-        No payload recorded for this run.
-      </p>
-    );
-  }
+    if (!runId) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // A slim stream has no input/output notification. Poll only while
+    // expanded and live, then refresh immediately on end or reconnect.
+    async function read() {
+      try {
+        await root.stores.activity.loadSpanPayloads(spanId);
+        if (cancelled) return;
+        setReply({ key, status: "ready" });
+        if (live) timer = setTimeout(read, 2000);
+      } catch {
+        if (!cancelled) setReply({ key, status: "error" });
+      }
+    }
+    void read();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [root, spanId, runId, live, key]);
   return (
     <div className="space-y-1.5 px-2 py-1">
+      {status === "error" ? (
+        <TextButton label="Could not load payload. Retry" onClick={() => retry((n) => n + 1)} />
+      ) : events.length === 0 ? (
+        <p className="text-[11px] text-muted-foreground/60">
+          {status === "loading"
+            ? "Loading payload…"
+            : live
+              ? "Waiting for payload…"
+              : "No payload recorded for this run."}
+        </p>
+      ) : null}
       {events.map((event) => (
         <SpanEventBlock key={`${event.spanId}:${event.eventIndex}`} event={event} />
       ))}

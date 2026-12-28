@@ -4900,6 +4900,11 @@ export interface ClientActivitySubscribe {
   sessionId?: string;
   /** Required when `view` is "run". */
   runId?: string;
+  /** Session view only. Both default to true. */
+  includePayloads?: boolean;
+  includeLifecycleSubPhases?: boolean;
+  /** Index view only. Omit live child spans and events when true. */
+  rootsOnly?: boolean;
 }
 
 export interface ClientActivityUnsubscribe {

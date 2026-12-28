@@ -1090,6 +1090,9 @@ export const clientActivitySubscribeSchema = /* @__PURE__ */ lazySchema(() =>
     view: activityView,
     sessionId: id.optional(),
     runId: id.optional(),
+    includePayloads: z.boolean().optional(),
+    includeLifecycleSubPhases: z.boolean().optional(),
+    rootsOnly: z.boolean().optional(),
   }),
 ) satisfies z.ZodType<ClientActivitySubscribe>;
 

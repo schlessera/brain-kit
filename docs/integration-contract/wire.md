@@ -1169,6 +1169,24 @@ concurrent writes can advance the row without acknowledging unseen data.
 REST also returns that conservative `lifecycleSeq` when a legacy store lacks
 both atomic lifecycle readers, reading the sequence before the row.
 
+Session subscriptions may set `includePayloads: false` to omit
+`tool_input` and `tool_output` events and independently set
+`includeLifecycleSubPhases: false` to omit `subPhases` and `openSubPhases`
+on snapshots, append frames, private repairs and live changes. Both default
+to true. Index subscriptions may set `rootsOnly: true` to receive live
+roots and lifecycles without child spans or events. The default index
+still receives live children and events. Run subscriptions always get full
+detail. Older hosts may ignore the options.
+
+A new subscription replaces the options for that view and scope on that
+socket. Unsubscribe removes only that scope. A matching live change is
+sent once with the union of requested detail. Session snapshots also take
+that union before advancing shared floors. Index snapshots still carry
+only open roots and lifecycles, with the pending-change floor above.
+For omitted payloads use the authorized run detail with `include=payloads`.
+Payload events can be merged by span and event index even across a newer
+span update, without applying a stale span or advancing a live floor.
+
 **Who receives a run's Activity (#5933).** A run's snapshot rows and deltas
 (its spans, events, lifecycle and high-water entries) reach a subscription
 only when the subscriber is in the account of the run's principal, by the

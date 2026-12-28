@@ -109,7 +109,9 @@ describe("ActivityPage lifecycle", () => {
       page = render(<ActivityPage />);
       await act(flushPromises);
 
-      expect(activityMessages(first)).toEqual([{ type: "activity_subscribe", view: "index" }]);
+      expect(activityMessages(first)).toEqual([
+        { type: "activity_subscribe", view: "index", rootsOnly: true },
+      ]);
       expect(fetchCalls.filter((url) => url.includes("/activity/runs?"))).toHaveLength(1);
       expect(fetchCalls.filter((url) => url.includes("/activity/rollups"))).toHaveLength(1);
       expect(fetchCalls.filter((url) => url.includes("/models/pricing"))).toHaveLength(1);
@@ -142,13 +144,13 @@ describe("ActivityPage lifecycle", () => {
 
       expect(activityMessages(replacement)).toEqual([
         { type: "activity_unsubscribe", view: "index" },
-        { type: "activity_subscribe", view: "index" },
+        { type: "activity_subscribe", view: "index", rootsOnly: true },
       ]);
       expect(
         activityMessages(replacement).filter(
           (message) => (message as { type: string }).type === "activity_subscribe",
         ),
-      ).toEqual([{ type: "activity_subscribe", view: "index" }]);
+      ).toEqual([{ type: "activity_subscribe", view: "index", rootsOnly: true }]);
       expect(fetchCalls.filter((url) => url.includes("/activity/runs?"))).toHaveLength(2);
       expect(fetchCalls.filter((url) => url.includes("/activity/rollups"))).toHaveLength(2);
       expect(fetchCalls.filter((url) => url.includes("/models/pricing"))).toHaveLength(2);
@@ -261,7 +263,9 @@ describe("ActivityPage lifecycle", () => {
       const pageTimers = () => [...liveIntervals].filter((id) => !before.has(id));
       expect(hashListeners.size).toBe(1);
       expect(pageTimers(), "the live row's ticker is running").toHaveLength(1);
-      expect(activityMessages(socket)).toEqual([{ type: "activity_subscribe", view: "index" }]);
+      expect(activityMessages(socket)).toEqual([
+        { type: "activity_subscribe", view: "index", rootsOnly: true },
+      ]);
 
       page.unmount();
       page = undefined;
@@ -269,7 +273,7 @@ describe("ActivityPage lifecycle", () => {
       expect(hashListeners.size).toBe(0);
       expect(pageTimers(), "and goes with the page").toHaveLength(0);
       expect(activityMessages(socket)).toEqual([
-        { type: "activity_subscribe", view: "index" },
+        { type: "activity_subscribe", view: "index", rootsOnly: true },
         { type: "activity_unsubscribe", view: "index" },
       ]);
     } finally {

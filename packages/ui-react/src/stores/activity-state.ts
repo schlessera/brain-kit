@@ -237,7 +237,7 @@ export function createActivityStore(env: StoreEnvironment) {
     clear: () => {
       generation++;
       loadedHistorySessions.clear();
-      payloadLoadedRuns.clear();
+      payloadReads.clear();
       set({ lifecycles: {}, spans: {}, events: {}, highWater: {}, deltaSeq: {}, spanRun: {} });
     },
   }));
@@ -318,41 +318,57 @@ export function createActivityStore(env: StoreEnvironment) {
     }
   }
 
-  /** Runs whose payload events have been backfilled over REST (per page lifetime). */
-  const payloadLoadedRuns = new Set<string>();
-
-  /**
-   * Backfill one finished run's tool payload events into the mirror. The
-   * history fetch above and the run-list default deliberately skip payload
-   * bodies — they exist for duration badges, not drill-ins — so the first
-   * expanded payload view of a history span pulls the full detail
-   * (`include=payloads`) and merges it. Live runs never need this: their
-   * payload events ride the delta stream. The merge is safe because a snapshot
-   * at the same high-water still applies and events insert-if-absent.
-   */
+  // One read per run at a time. A completion or reconnect during a read
+  // needs a fresh result even if the earlier response included some input.
+  const payloadReads = new Map<string, { at: number; connection: number; done: Promise<void> }>();
   async function loadSpanPayloads(spanId: string): Promise<void> {
     const epoch = generation;
     const state = store.getState();
     const runId = state.spanRun[spanId];
-    if (!runId || payloadLoadedRuns.has(runId)) return;
-    const root = rootSpanOf(state.spans[runId] ?? {});
-    if (!root || root.outcome === undefined) return;
-    payloadLoadedRuns.add(runId);
-    try {
-      const detail = await api.activityRun(runId, { includePayloads: true });
-      if (disposed || epoch !== generation || detail.detailPruned || !detail.spans) return;
-      store.getState().applySnapshot({
-        type: "activity_snapshot",
-        view: "run",
-        runId,
-        spans: detail.spans,
-        events: detail.events ?? [],
-        highWaterSeq: { [runId]: detail.highWaterSeq ?? 0 },
-      });
-    } catch {
-      // Payloads are an enhancement; the row keeps its no-payload notice.
-      if (epoch === generation) payloadLoadedRuns.delete(runId);
+    if (disposed || !runId || !state.spans[runId]?.[spanId]) return;
+    const at = Math.max(state.highWater[runId] ?? 0, state.deltaSeq[runId] ?? 0);
+    const connection = state.connectionEpoch;
+    const active = payloadReads.get(runId);
+    if (active) {
+      if (active.at === at && active.connection === connection) return active.done;
+      await active.done.catch(() => {});
+      if (generation === epoch && store.getState().spanRun[spanId] === runId)
+        return loadSpanPayloads(spanId);
+      return;
     }
+    const done = api
+      .activityRun(runId, { includePayloads: true })
+      .then((detail) => {
+        if (
+          disposed ||
+          epoch !== generation ||
+          detail.runId !== runId ||
+          detail.detailPruned ||
+          !detail.spans
+        )
+          return;
+        // These events are immutable. Never apply a REST floor, span or
+        // lifecycle here: a newer delta may already be visible. Never revive
+        // rows evicted or cleared while this read was in flight.
+        store.setState((current) => {
+          if (current.connectionEpoch !== connection || !current.spans[runId]) return current;
+          const events = { ...current.events };
+          for (const event of detail.events ?? []) {
+            if (
+              (event.eventType === "tool_input" || event.eventType === "tool_output") &&
+              current.spanRun[event.spanId] === runId &&
+              current.spans[runId]?.[event.spanId]
+            )
+              events[event.spanId] = insertEvent(events[event.spanId], event);
+          }
+          return { events };
+        });
+      })
+      .finally(() => {
+        if (payloadReads.get(runId)?.done === done) payloadReads.delete(runId);
+      });
+    payloadReads.set(runId, { at, connection, done });
+    return done;
   }
   function stopInboxPolling() {
     if (inboxPoller) clearInterval(inboxPoller);
@@ -365,7 +381,7 @@ export function createActivityStore(env: StoreEnvironment) {
       disposed = true;
       stopInboxPolling();
       loadedHistorySessions.clear();
-      payloadLoadedRuns.clear();
+      payloadReads.clear();
     },
   });
 }

@@ -423,7 +423,8 @@ export function ActivityPage() {
   // Cleanup also invalidates responses from the old root or request generation.
   useEffect(() => {
     refresh();
-    if (supported) root.connection.send({ type: "activity_subscribe", view: "index" });
+    if (supported)
+      root.connection.send({ type: "activity_subscribe", view: "index", rootsOnly: true });
     const invalidate = () => {
       request.current++;
     };

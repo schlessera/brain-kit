@@ -3,6 +3,15 @@
 Authoritative component of the [integration contract](../integration-contract.md).
 Its [shared scope and versioning policy](../integration-contract.md) apply to every section below.
 
+## Activity subscriptions
+
+`ClientActivitySubscribe` and its SDK schema accept optional boolean
+`includePayloads`, `includeLifecycleSubPhases` (session) and `rootsOnly`
+(index). See the [wire defaults and overlap rules](wire.md#activity-stream-rev-3-additive).
+The React activity store's `loadSpanPayloads` also reads live spans, shares
+concurrent requests per run and rejects a failed read so the row can offer
+a retry. The run detail HTTP API is unchanged.
+
 ## Startup and batch reads
 
 `@schlessera/brain-ui-sdk/protocol` exposes `BootstrapSection`, `BootstrapResponse`,

@@ -111,7 +111,13 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     const activity = root.stores.activity.getState();
     if (!activity.supported || activity.subscribed[sessionId]) return;
     activity.markSubscribed(sessionId);
-    deps.socketSend({ type: "activity_subscribe", view: "session", sessionId });
+    deps.socketSend({
+      type: "activity_subscribe",
+      view: "session",
+      sessionId,
+      includePayloads: false,
+      includeLifecycleSubPhases: false,
+    });
     // The subscription snapshot carries OPEN runs; finished runs (history
     // timing, past fan-outs) come from the REST side.
     void root.stores.activity.loadSessionActivityHistory(sessionId);
