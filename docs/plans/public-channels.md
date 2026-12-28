@@ -1,0 +1,285 @@
+# Public channels and the last tap
+
+What could Odysseus safely do from a phone? Review one exact message, see
+who would receive it and choose whether to send it. A useful first step
+would be private drafts with a handoff to the platform's own composer.
+[The exploration](https://github.com/schlessera/brain-kit/issues/3018)
+still needs a build decision. This proposal grants no permission.
+
+## Platform capabilities
+
+[Research scope](https://github.com/schlessera/brain-kit/issues/3454).
+Each dated link is an official source checked on that date. Limits are
+examples for the named operations and access paths, in addition to account
+and abuse controls. Prices are in USD. A documented method establishes
+neither app eligibility nor permission to store its response. No app
+registration, login, API test, send or paid measurement was involved.
+
+### X
+
+| Capability | Evidence and consequence |
+| --- | --- |
+| Read | [2026-12-28 · Lookup][xread] returns a post by ID, including edit history. Resolve the current version before relying on a target. |
+| Write | [2026-12-28 · Create][xwrite] accepts text or media under user authority. The optional idempotency key is best effort, app-dependent and time-limited. |
+| Reply | [2026-12-28 · Manage posts][xpost] takes a parent post ID. On self-serve the original author must have summoned this account by mention or by quoting one of its posts. Keyword matches do not qualify. |
+| Metrics | [2026-12-28 · Metrics][xmet] include public impressions (non-unique), likes and replies. Private clicks require owner context. Non-public, organic and promoted metrics have a 30-day post-age limit. |
+| Auth | [2026-12-28 · OAuth 2 with PKCE][xauth] gives a two-hour default access token. Request `offline.access` for refresh and respect revocation. A read grant omits `tweet.write`. |
+| Limits | [2026-12-28 · Endpoint limits][xrates] list 450 app or 900 user single-post reads per 15 minutes. Creates have 10,000 per app per day and 100 per user per 15 minutes. Respect the active window and 429. |
+| Cost | [2026-12-28 · Prepaid rates][xprice] list 0.005 per ordinary post read, 0.001 for qualifying app-owner reads, 0.015 per create, 0.200 with a URL and 0.010 for summoned creates. Verify the applicable class before offering a spend. |
+| Terms | [2026-12-28 · Guidelines][xdev] exclude keyword outreach, scraping and auto-likes. Automated accounts require labelling. The [developer policy][xpol] requires explicit consent for automated replies and exact previews for publishing. |
+
+The guidelines explicitly say compliant AI replies need no written approval.
+That corrects the blanket claim in the initial research. It does not settle
+every automation condition. The separate Help Center rules returned HTTP
+403 during this check. Do not infer permission from a mention alone or
+rely on reports of suspensions. Propose **no reply automation**. For a
+permitted exchange, copy one's own reviewed words and open the original
+in X. The person checks the account and decides whether to reply there.
+This assumes no intent URL and transfers no draft in a query string.
+
+### LinkedIn
+
+| Capability | Evidence and consequence |
+| --- | --- |
+| Read | [2026-12-28 · Posts][lpost] restricts `r_member_social` to approved users. There is no general home-feed grant in [open permissions][lperms]. |
+| Write | [2026-12-28 · Share on LinkedIn][lp] offers `w_member_social` for own text, images and article/URL shares. [Posts][lpost] documents article metadata and sponsored carousels only. An article link is distinct from authoring a native long-form article. |
+| Reply | [2026-12-28 · Access overview][lperms] includes commenting in `w_member_social`. The [Comments API][lcomm] lists `w_member_social_feed` for member writes and `parentComment` for nested replies. Check the actual product, version and granted scope before using that endpoint. |
+| Metrics | [2026-12-28 · Member post statistics][lstats] requires `r_member_postAnalytics` for measures such as impressions and members reached. Sharing alone is insufficient. |
+| Auth | [2026-12-28 · Three-legged OAuth][la] gives a 60-day access token. [Programmatic refresh][lrefresh] is limited to eligible partners, with a default 365-day window that does not slide. Otherwise reauthorize. |
+| Limits | [2026-12-28 · Share][lp] lists 150 member and 100,000 application requests per UTC day. [Other endpoints][lr] have application and member limits visible in the developer portal. |
+| Cost | [2026-12-28 · API terms section 8.2][lterms2] currently state no API fee under those terms. Check separate partner agreements. |
+| Terms | [2026-12-28 · User agreement section 8.2][lterms] prohibits scraping, copied login cookies and unauthorized automated posting or commenting. [API terms][lterms2] restrict storage, combination and scheduled profile refresh. |
+
+The original blanket exclusions for article shares and member comments
+would miss these distinctions. Prefer a manual paste into the member's
+own post or comment editor. Do not automate a session or import a feed.
+
+### YouTube
+
+| Capability | Evidence and consequence |
+| --- | --- |
+| Read | [2026-12-28 · Videos list][yread] supports public lookups by key. Owner-only fields and private videos require OAuth. |
+| Write | [2026-12-28 · Video upload][ywrite] includes metadata. Select visibility explicitly. [Scheduled publication][ystatus] requires a private, never-published video and a future time to avoid immediate release. |
+| Reply | [2026-12-28 · Comments insert][yreply] takes a parent comment ID and text. A top-level comment uses a separate method. Comments on posts remain a limited pilot, distinct from video comments. |
+| Metrics | [2026-12-28 · Analytics reports][ymet] returns authorized channel views and likes by requested dimensions and date range. Use the reported coverage period. |
+| Auth | [2026-12-28 · Web OAuth][yauth] exchanges a code for access with `expires_in` in seconds. Request offline access for refresh. [Token rules][yrefresh] include six months of disuse and seven-day refresh expiry for external testing apps using these scopes. |
+| Limits | [2026-12-28 · Data API quota][yquota] gives search and upload separate default buckets of 100 calls each per project per day. Other methods share 10,000 units daily, resetting at Pacific midnight. Do not apply these to Analytics. |
+| Cost | [2026-12-28 · Method costs][yquota] charge one unit for a video list, 50 for comment insertion and one upload unit per insert. No per-call dollar tariff is specified here. [Extra quota][yaudit] requires review. |
+| Terms | [2026-12-28 · Policies][yterms] require prior specific express consent and final user control. No engagement automation without consent. Respect deletion, aggregation and derived-metric limits. [Extra analytics rights][yderived] require separate terms. |
+
+Use the native reply composer on the video. For uploads, review in Studio
+with explicit audience and timing. A generic approval card would not
+satisfy [upload controls][ymin] by itself.
+
+### GitHub
+
+| Capability | Evidence and consequence |
+| --- | --- |
+| Read | [2026-12-28 · Releases][grel] lists published releases. Draft visibility depends on push access. Read [repository metadata][grepo] without enumerating people. |
+| Write | [2026-12-28 · Create release][grel] requires push access and Contents write, sometimes Workflows write too. It can create a tag, notify watchers and open a discussion. Announcing an existing release requires none of those side effects. |
+| Reply | [2026-12-28 · Issue comments][grep] can add an issue or PR conversation comment with suitable write permission. [Discussions][gdis] supports a threaded reply via `addDiscussionComment` with `replyToId`. |
+| Metrics | [2026-12-28 · Stars][gstar] use `stargazers_count`. [Traffic][gmet] covers the last 14 days of views and clones for repositories with write access, with Administration read for fine-grained tokens. |
+| Auth | [2026-12-28 · GitHub App web flow][gauth] acts within app and user authority. Default user tokens expire in eight hours. [Refresh][gref] rotates the token pair and the refresh token lasts six months. |
+| Limits | [2026-12-28 · REST][glim] normally allows 5,000 authenticated requests per user per hour. [GraphQL][glimit] normally has 5,000 points per user per hour. Content creation generally shares limits of 80 per minute and 500 per hour across API and web. |
+| Cost | [2026-12-28 · Terms H and payment terms][gcost] permit subscription pricing for high throughput or resale. No ordinary per-request rate is quoted. Check [plan entitlements][gplans] separately. |
+| Terms | [2026-12-28 · Acceptable use][gterms] bars automated bulk abuse, spam and artificial engagement. [API terms][gcost] forbid token sharing to evade limits. |
+
+Open the target discussion or issue for a manual comment. Use the
+[release editor][gpost] only for an explicitly intended release. Keep its
+**Publish release** separate from each channel's announcement.
+
+### Buttondown
+
+| Capability | Evidence and consequence |
+| --- | --- |
+| Read | [2026-12-28 · List emails][bdread] includes drafts, scheduled and sent emails. Request only the newsletter and records needed. |
+| Write | [2026-12-28 · Create][bdpost] supports drafts. [Publish][bdpublish] sends immediately if `publish_date` is omitted, otherwise schedules a send. Even [sending a preview][bdsend] contacts recipients. |
+| Reply | [2026-12-28 · Replies][bdreply] describes inbound tracking, forwarding and manual Inbox responses. The [email routes][bdmail] do not establish an API for replying to that conversation. |
+| Metrics | [2026-12-28 · Email analytics][bdmet] returns recorded [unique opens and link clicks][bdanalytics]. Neither proves a purchase or even a human read. |
+| Auth | [2026-12-28 · API keys][bdauth] use `Authorization: Token`. Prefer a scoped secondary key. No fixed lifetime or OAuth refresh is specified. Replace or revoke the key explicitly. |
+| Limits | [2026-12-28 · Rate limits][bdquota] list 600 requests per minute and a separate 100 subscriber creates per day. Respect reset and retry headers. Subscriber import is outside this proposal. |
+| Cost | [2026-12-28 · Pricing][bdprice] has a free base for the first 100 subscribers and lists Analytics at 9 per month extra. Published prices assume at most one full-list send a day. |
+| Terms | [2026-12-28 · Account review][bdreview] gates sending and checks permission for imported addresses. No cold lists or evasion. [Terms][bdterms] bar impersonation and infringement. The publish method alone establishes no audience consent. |
+
+In the [native send drawer][bdsending], verify the actual list or segment,
+archive visibility, time and content before publishing. Use Inbox for a
+personal response. An approved preview cannot authorize a list send.
+
+## What one approval buys
+
+[Outward actions (G5)](../decisions/governed-writable-workers.md#outward-actions-g5)
+require approval or applicable policy. Autonomous turns have no outward
+authority and voice can refuse only. A matching command rule may be
+unavailable once untrusted content enters a session
+(`prepareOutwardPlan`, `packages/host-runtime/src/server/outward-policy.ts`).
+The [secret relay](../decisions/host-secret-relay.md) asks even for a
+credentialled GET. A network card describes a request
+(`approveOutward`, `packages/ui-server/src/brain/turn-egress.ts`).
+It cannot establish that the person saw the exact post and audience.
+
+**Recommendation.** Keep outward writes out of recurring envelopes.
+Use the following narrower rules for channels even if a general command
+rule would match. Platform permission and owner approval must both hold.
+
+| Effect | Proposed authority | Reason and boundary |
+| --- | --- | --- |
+| Own scheduled post or newsletter | **Per item.** The owner schedules one immutable item at the provider, or gets a reminder to open the composer when due. | Scheduling commits an outward effect now. [Buttondown][bdpublish] can send immediately on a missing date and [YouTube][ystatus] on a past one. Refuse ambiguous, missing or elapsed schedule times. No queued sender or recurring consent for later posts. |
+| Release announcement | **Per item per destination.** Review the public release reference, exact copy and audience separately for every channel. | [GitHub release creation][grel] can have additional effects. A published release supplies evidence only. A link can change [X pricing][xprice]. No automatic fan-out on a tag or catch-up. |
+| Reply to a person | **Per item, manual final tap. Never automate.** At most open the eligible original and let the owner reply there. | An untrusted message cannot grant G5 authority or recipient consent. [X][xpost] restricts self-serve replies and [LinkedIn][lterms] excludes unauthorized bots. Withhold the action if the route, recipient or rights are uncertain. |
+| Metric read | **Recurring candidate only for an explicitly supported, bounded read.** Today use local snapshots or a separately approved interactive lookup. | [Schedules](../decisions/scheduled-tasks.md) intersect immutable approval with current authority. Only local `brain_read` is supported and tool egress is rejected (`SCHEDULE_TOOLS`, `packages/ui-server/src/schedules/definition.ts`). An [Analytics grant][ymet] or [traffic permission][gmet] cannot change that. |
+| Prohibited engagement or collection | **Never.** No scraping, cookie automation, paid engagement, mass outreach, auto-likes, follows or DMs. | A tap cannot override [platform rules][xdev], [use restrictions][gterms] or the epic exclusions. Do not offer a workaround. |
+
+**Amendments proposed now:** none to G5, secret handling or schedules.
+If recurring collection is chosen later, it needs a reviewed read-only
+executor and an explicit ruling on credential use outside the interactive
+relay. Bind principal, account, endpoint, exact query bounds, cadence,
+zone, expiry, allowed origins, retention and spend to the approved read.
+Recheck at start and use. Stop that connection on drift, revocation,
+unknown price without an approved bound, or a request that could mutate
+state. Keep the existing missed-run and cancellation rules. No cron entry
+or OAuth grant can substitute for this authority.
+
+## Review on a phone
+
+A [notification](../decisions/action-notifications.md) shows a count and
+opens authenticated Actions. It carries no text or approval control.
+One open card at a time, in order, avoids a batch grant. Here a manual
+handoff transfers only the approved words to the clipboard. The person
+opens the target separately and posts in the platform. Keep **Copy**
+distinct from **Open**, since the clipboard can sync to other devices.
+
+**320 px**
+
+```text
+Actions                 1 of 2
+Reply on GitHub
+Odysseus -> Ithaca / Raft
+Public discussion 7
+Reply to Penelope, comment 2
+Now. No links or attachments.
+
+"I lashed the last log.
+ The raft is ready."
+
+[Copy reply]   [Open thread]
+[Edit]         [Decline]
+Send in GitHub. Unconfirmed.
+```
+
+**Desktop**
+
+```text
+Actions           | Reply on GitHub as Odysseus                 1 of 2
+> Raft reply      | Ithaca / Raft    Public discussion 7    Comment 2
+  Launch note     | To Penelope      Now    No links or attachments
+                  |
+                  | "I lashed the last log. The raft is ready."
+                  |
+                  | [Decline] [Edit]              [Copy reply] [Open thread]
+                  | Send in GitHub. Unconfirmed.
+```
+
+Show the complete final text without decoration or truncation. Wrap
+long links, show resolved destinations, attachments, visibility, cost
+and scheduled time with zone when applicable. Use named, separated
+touch targets with keyboard focus. Editing, a changed source or target,
+or an expired choice invalidates the old review. Return to the next
+pending item only after a disposition. A dismissal sends nothing.
+
+A future authorized direct route could replace the handoff controls with
+one explicit **Post once** or **Schedule once** after review. For example,
+these are alternative footers for a reviewed original note, never a reply.
+
+```text
+320 px
+X as Odysseus. Public now.
+No media, link or location.
+Up to USD 0.015
+[Post once to X]
+[Edit]            [Decline]
+
+Desktop
+X as Odysseus. Public now. No media, link or location. Up to USD 0.015
+[Decline] [Edit]                                      [Post once to X]
+```
+
+Bind the authenticated decision to the actor, provider account, target and
+audience, payload revision including media, price ceiling, time and expiry.
+A stale device or changed account cannot consume it. Revalidate platform rules,
+consent, G5 and egress at use. Any additional required card still applies.
+An Action alone cannot create a new executor.
+
+### A lost response
+
+Reserve a unique effect against the approved revision in durable host
+state before dispatch. A double tap, another device or a restart finds
+the same attempt. Use [provider deduplication][bdkey] when available,
+without depending on [best-effort replay][xwrite]. Keep the attributed
+irreversible receipt and remote ID if acknowledged. Scheduled, published
+and delivered are different observations. If the response is lost, hold
+that item as **unknown** and reconcile against a permitted read or ask
+the owner to check the destination. Never blindly resend, including on
+restore or catch-up. A confirmed non-send needs fresh approval to try
+again. Copying, opening or recording a local edit proves no external
+effect. Manual handoff cannot prevent a person from posting twice.
+
+[xread]: https://docs.x.com/x-api/posts/lookup/introduction
+[xwrite]: https://docs.x.com/x-api/posts/create-post
+[xpost]: https://docs.x.com/x-api/posts/manage-tweets/introduction
+[xmet]: https://docs.x.com/x-api/fundamentals/metrics
+[xauth]: https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code
+[xrates]: https://docs.x.com/x-api/fundamentals/rate-limits
+[xprice]: https://docs.x.com/x-api/getting-started/pricing
+[xdev]: https://docs.x.com/developer-guidelines
+[xpol]: https://docs.x.com/developer-terms/policy
+[lpost]: https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api?view=li-lms-2026-11
+[lperms]: https://learn.microsoft.com/en-us/linkedin/shared/authentication/getting-access
+[lp]: https://learn.microsoft.com/en-us/linkedin/consumer/integrations/self-serve/share-on-linkedin
+[lcomm]: https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/comments-api?view=li-lms-2026-11
+[lstats]: https://learn.microsoft.com/en-us/linkedin/marketing/community-management/members/post-statistics?view=li-lms-2026-11
+[la]: https://learn.microsoft.com/en-us/linkedin/shared/authentication/authorization-code-flow
+[lrefresh]: https://learn.microsoft.com/en-us/linkedin/shared/authentication/programmatic-refresh-tokens
+[lr]: https://learn.microsoft.com/en-us/linkedin/shared/api-guide/concepts/rate-limits
+[lterms2]: https://www.linkedin.com/legal/l/api-terms-of-use
+[lterms]: https://www.linkedin.com/legal/user-agreement
+[yread]: https://developers.google.com/youtube/data/reference/rest/v3/videos/list
+[ywrite]: https://developers.google.com/youtube/data/reference/rest/v3/videos/insert
+[ystatus]: https://developers.google.com/youtube/data/reference/rest/v3/videos
+[yreply]: https://developers.google.com/youtube/data/reference/rest/v3/comments/insert
+[ymet]: https://developers.google.com/youtube/analytics/reference/reports/query
+[yauth]: https://developers.google.com/identity/protocols/oauth2/web-server
+[yrefresh]: https://developers.google.com/identity/protocols/oauth2
+[yquota]: https://developers.google.com/youtube/data/determine_quota_cost
+[yaudit]: https://developers.google.com/youtube/data/guides/quota_and_compliance_audits
+[yterms]: https://developers.google.com/youtube/terms/developer-policies
+[yderived]: https://developers.google.com/youtube/terms/derived-metrics-policy
+[ymin]: https://developers.google.com/youtube/terms/required-minimum-functionality
+[grel]: https://docs.github.com/en/rest/releases/releases
+[grepo]: https://docs.github.com/en/rest/repos/repos
+[grep]: https://docs.github.com/en/rest/issues/comments
+[gdis]: https://docs.github.com/en/graphql/guides/using-the-graphql-api-for-discussions
+[gstar]: https://docs.github.com/en/rest/activity/starring
+[gmet]: https://docs.github.com/en/rest/metrics/traffic
+[gauth]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app
+[gref]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens
+[glim]: https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
+[glimit]: https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api
+[gcost]: https://docs.github.com/en/site-policy/github-terms/github-terms-of-service
+[gplans]: https://docs.github.com/en/get-started/learning-about-github/githubs-plans
+[gterms]: https://docs.github.com/en/site-policy/acceptable-use-policies/github-acceptable-use-policies
+[gpost]: https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository
+[bdread]: https://docs.buttondown.com/api-emails-list
+[bdpost]: https://docs.buttondown.com/api-emails-create
+[bdpublish]: https://docs.buttondown.com/api-emails-publish
+[bdsend]: https://docs.buttondown.com/api-emails-send-draft
+[bdreply]: https://docs.buttondown.com/replies
+[bdmail]: https://docs.buttondown.com/api-emails-introduction
+[bdmet]: https://docs.buttondown.com/api-emails-analytics
+[bdanalytics]: https://docs.buttondown.com/api-emails-analytic
+[bdauth]: https://docs.buttondown.com/api-authentication
+[bdquota]: https://docs.buttondown.com/api-rate-limits
+[bdprice]: https://buttondown.com/pricing
+[bdreview]: https://docs.buttondown.com/account-review
+[bdterms]: https://buttondown.com/legal/terms
+[bdsending]: https://docs.buttondown.com/sending-emails
+[bdkey]: https://docs.buttondown.com/api-idempotency-keys
