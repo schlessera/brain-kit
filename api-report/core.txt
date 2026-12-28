@@ -257,10 +257,12 @@ export "./module" (./src/module.ts)
   type ValidationIssue
   type WriteFileSafelyOptions
   WriteRefusedError
+  askJevChoices
   assertScratchWritable
   brainRelativeArgument
   buildTaxonomy
   configurationRoot
+  editFrontmatter
   geminiCompletions
   getMarkdownFiles
   inertGeneratedText
@@ -272,6 +274,7 @@ export "./module" (./src/module.ts)
   parseFrontmatter
   pruneScratch
   renderHtmlArtifact
+  renderRegistry
   resolveCompletionProvider
   resolveWritable
   rewriteGeneratedRegion
@@ -279,6 +282,7 @@ export "./module" (./src/module.ts)
   safeResolve
   scratchName
   splitFrontmatterBlock
+  topLevelBlocks
   writeFileSafely
   writeScratchFile
 
@@ -459,6 +463,11 @@ signatures (every public export and the types it is made of)
     export interface CanonicalPolicy {
         maxTokens?: number;
         reviewDays?: number;
+    }
+  Child (packages/core/src/lib/index-registry.ts)
+    interface Child {
+        path: string;
+        data: Record<string, unknown>;
     }
   ChunkMatch (packages/core/src/lib/types.ts)
     export interface ChunkMatch {
@@ -813,6 +822,8 @@ signatures (every public export and the types it is made of)
         delims?: string | string[];
         lang?: string;
     }
+  FrontmatterValue (packages/core/src/lib/frontmatter-edit.ts)
+    export type FrontmatterValue = string | string[] | null;
   GEMINI_FLASH_MODEL (packages/core/src/lib/llm-defaults.ts)
     const GEMINI_FLASH_MODEL: string;
   GeminiCompletionConfig (packages/core/src/providers/completions/gemini.ts)
@@ -845,6 +856,12 @@ signatures (every public export and the types it is made of)
         queries: ContentIndexQueries;
         root: string;
         config: C;
+    }
+  JevChoiceQuestion (packages/core/src/lib/jev.ts)
+    export interface JevChoiceQuestion {
+        type: "choice";
+        instructions: string;
+        criteria: Record<string, string | null>;
     }
   JobCost (packages/core/src/lib/seams.ts)
     export interface JobCost {
@@ -1132,6 +1149,8 @@ signatures (every public export and the types it is made of)
         stale: string[];
         invalid: RegistryProblem[];
     }
+  RegistrySpec (packages/core/src/lib/index-registry.ts)
+    type RegistrySpec = z.infer<typeof registrySpecSchema>;
   ReleaseOutcome (packages/core/src/lib/seams.ts)
     export type ReleaseOutcome = {
         kind: "released";
@@ -1554,6 +1573,13 @@ signatures (every public export and the types it is made of)
         taxonomy: import("./taxonomy.js").Taxonomy;
         signal: AbortSignal;
     }
+  TopLevelBlock (packages/core/src/lib/document-parts.ts)
+    export interface TopLevelBlock {
+        type: string;
+        depth?: number;
+        start: number;
+        end: number;
+    }
   TrendMetric (packages/core/src/lib/stats-trends.ts)
     export type TrendMetric = "embeddingCoverage" | "brokenLinks" | "orphans";
   TrendState (packages/core/src/lib/stats-trends.ts)
@@ -1597,6 +1623,8 @@ signatures (every public export and the types it is made of)
         readonly code: "EEXIST" | undefined;
         constructor(message: string, code?: "EEXIST");
     }
+  askJevChoices (packages/core/src/lib/module-choices.ts)
+    export function askJevChoices(model: string, state: Record<string, unknown>, questions: Record<string, JevChoiceQuestion>): Promise<Record<string, string> | null>;
   assertPermutation (packages/core/src/lib/reranker.ts)
     export function assertPermutation<C extends RerankCandidate>(input: readonly C[], output: readonly Ranked<C>[]): void;
   assertScratchWritable (packages/core/src/lib/scratch.ts)
@@ -1885,6 +1913,8 @@ signatures (every public export and the types it is made of)
     export function defineReranker(reranker: Reranker): Reranker;
   defineSkillEmitter (packages/core/src/lib/seams.ts)
     export function defineSkillEmitter(emitter: SkillEmitter): SkillEmitter;
+  editFrontmatter (packages/core/src/lib/frontmatter-edit.ts)
+    export function editFrontmatter(text: string, updates: Record<string, FrontmatterValue>): string | null;
   factRuleSchema (packages/core/src/lib/config.ts)
     const factRuleSchema: z.ZodObject<{
         patterns: z.ZodArray<z.ZodString>;
@@ -2006,6 +2036,16 @@ signatures (every public export and the types it is made of)
     export function readVoiceVocabulary(opts: Root & {
         limit: number;
     }): QueryResult<VoiceVocabulary>;
+  registrySpecSchema (packages/core/src/lib/index-registry.ts)
+    const registrySpecSchema: z.ZodObject<{
+        columns: z.ZodArray<z.ZodString>;
+        sort: z.ZodOptional<z.ZodString>;
+        split: z.ZodOptional<z.ZodUnion<readonly [z.ZodString, z.ZodObject<{
+            key: z.ZodString;
+            tables: z.ZodRecord<z.ZodString, z.ZodArray<z.ZodUnion<readonly [z.ZodString, z.ZodNumber, z.ZodBoolean]>>>;
+        }, z.core.$strict>]>>;
+        where: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodArray<z.ZodUnion<readonly [z.ZodString, z.ZodNumber, z.ZodBoolean]>>>>;
+    }, z.core.$strict>;
   removeStorageAttachment (packages/core/src/lib/storage-attachments.ts)
     export function removeStorageAttachment(root: string, path: string, expected: StorageAttachmentVersion, signal?: AbortSignal, assertCurrent?: () => void): Promise<void>;
   renderHtmlArtifact (packages/core/src/lib/render-artifact.ts)
@@ -2014,6 +2054,8 @@ signatures (every public export and the types it is made of)
         format: "png" | "pdf";
         width?: number;
     }): Promise<Uint8Array>;
+  renderRegistry (packages/core/src/lib/index-registry.ts)
+    export function renderRegistry(spec: RegistrySpec, children: Child[], indexDir: string): string;
   repoRelativePathSchema (packages/core/src/lib/config.ts)
     const repoRelativePathSchema: z.ZodString;
   resolveCompletionProvider (packages/core/src/lib/registry.ts)
@@ -2149,6 +2191,8 @@ signatures (every public export and the types it is made of)
             }>>;
         }, z.core.$strict>>>;
     }, z.core.$strict>;
+  topLevelBlocks (packages/core/src/lib/document-parts.ts)
+    export function topLevelBlocks(body: string): TopLevelBlock[];
   typeSpecSchema (packages/core/src/lib/config.ts)
     const typeSpecSchema: z.ZodObject<{
         appendMatch: z.ZodOptional<z.ZodBoolean>;

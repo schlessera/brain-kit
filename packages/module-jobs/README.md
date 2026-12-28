@@ -36,6 +36,37 @@ for a job you're interested in (`stage: researching`, `tags: [job-search]`,
 the `research-opportunity` skill's sections), and marks the job `interested` in
 the jobs DB.
 
+### Confirmed lifecycle events
+
+For one confirmed booking, start with the following preview.
+
+```sh
+event='{"kind":"scheduled","id":"wake","on":"2026-07-12","opportunity":"ithaca","roundId":"lookout","round":"Lookout","contact":{"name":"Mentor","role":"Adviser"},"format":"Video, 15 minutes","startsAt":"2026-07-14T06:45:00Z","timeZone":"UTC"}'
+brain jobs lifecycle --input "$event" --dry-run --json
+```
+
+Check the proposed paths and use the returned token with
+`brain jobs lifecycle --input "$event" --apply --expect-preview "$token" --json`.
+Keep the same event ID on a retry. Each new event needs a new ID.
+
+The active focus file must have exactly one top-level priority for the
+opportunity, for example
+`- [[career/opportunities/ithaca/status]] — Waiting to hear back.`.
+The text can also be the recorded next step, “Awaiting next steps” or
+“Offer received, next step unknown”. The command refuses to choose between
+links or overwrite other prose. Bookings use the scaffold's four-column
+Contacts table. Preparation can contain owner prose. Its managed
+`## Upcoming calls` section holds one bullet per confirmed round, for
+example `- [lookout] Lookout with Mentor, 2026-07-14T06:45:00Z (UTC); Video, 15 minutes`.
+For a rebooking or cancellation use that round ID. Clarify legacy free-form
+calls, untracked deadlines and ambiguous focus with the owner first.
+
+A refusal changes nothing. An interruption lists completed paths in
+`applied`. Inspect those files and preserve newer edits when reconciling,
+then request a fresh preview. There is no multi-file rollback. See the
+[CLI contract](../../docs/integration-contract/cli.md#jobs-lifecycle) for
+all five events, response fields and the separate read-only `--map` option.
+
 ### Pipeline fields
 
 Where an opportunity stands lives in its `status.md` frontmatter, not in prose:
@@ -214,6 +245,7 @@ brain jobs triage                # interactive one-at-a-time review (TTY)
 brain jobs review                # list the review queue
 brain jobs stats                 # database + adapter-health stats
 brain jobs scaffold <id>         # create an opportunity dir from a job
+brain jobs lifecycle             # preview and apply a confirmed event, or request advice
 brain jobs pipeline              # give the opportunities' _index.md its registry
                                  #   spec and regenerate it
 brain jobs show|open|decide|search|gc …

@@ -836,6 +836,9 @@ Subcommands:
     --all | --status <s> | --min-score <n> | --limit <n> | --source <s>
   stats                   Database + adapter-health statistics
   scaffold <id>           Create an opportunity dir from a job, mark interested
+  lifecycle --input <event-json> (--dry-run | --apply --expect-preview <token>)
+                          Update confirmed opportunity facts and projections
+  lifecycle --map <text>  Request a Jev suggestion only, without writing
   pipeline                Give the opportunities' _index.md its registry spec (stage
                           tables: Active and Closed) and regenerate it; afterwards
                           \`brain registry\` and \`brain maintain\` keep it current
@@ -867,6 +870,10 @@ const command: CommandModule<JobsConfig> = {
         return cmdStats(jctx);
       case "scaffold":
         return cmdScaffold(args, jctx);
+      case "lifecycle": {
+        const { lifecycle } = await import("./lifecycle.js");
+        return lifecycle(args.slice(1), ctx);
+      }
       case "pipeline":
         return cmdPipeline(jctx, ctx.taxonomy);
       case "show":

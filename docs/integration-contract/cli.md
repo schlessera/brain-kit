@@ -1230,6 +1230,7 @@ resumption. The host must retain a successful complete export at least every
 | `brain travel photo <files> --to <dir> [--name <descriptor>] [--date YYYY-MM-DD] [--force-date] --json` | `{ "photo": { "files": [{ "source", "output", "width", "height", "bytes", "captured_at": string \| null, "location": { "lat", "lon" } \| null, "date_source": "exif" \| "flag" \| "none" }], "errors": [{ "source", "message" }] } }` — [photo and naming contract](frontmatter.md#travel-photo-copies); exit `0` for complete success, `2` for input failures, `1` for usage/output-directory refusal without an envelope |
 | `brain travel route <url\|file> --to <dir> [--name <label>] [--date YYYY-MM-DD] [--trim-start-m N] [--trim-end-m N] --json` | `{ "route": { "source_kind": "local_gpx" \| "gpx_url" \| "komoot_tour" \| "komoot_smarttour", "gpx": string, "date_source": "flag" \| "none", "distance_km": number, "ascent_m": number \| null, "altitude_min_m": number \| null, "altitude_max_m": number \| null, "shape": "loop" \| "one_way" \| "unknown", "recorded_duration_s": number \| null, "points": number, "segments": number, "trim": { "start_m": number, "end_m": number }, "warnings": string[] } }` — With `--name`, the stem is `[<date>-]<slug(label)>`; dates come only from a valid flag, never GPX timestamps. `date_source` is `flag` only when that date is applied to a requested name, otherwise `none`. Without `--name`, legacy names stay unchanged. Naming validation follows the [photo rules](frontmatter.md#travel-photo-copies). `gpx` is the new root-relative asset path. All metrics describe serialized retained geometry. Nonnegative cuts use metres, with a 1 mm minimum for a nonzero cut. Missing elevations/timestamps stay `null`; segment gaps are excluded. Exit `0` after creating a new file, `1` with stderr and no success envelope on refusal. Existing outputs and sources are preserved. Outdooractive URLs currently refuse pending written site permission (#568). [Metric and trimming semantics](../../packages/module-travel/README.md#route-import) are part of this contract; warnings are prose |
 | `brain travel sync [--check] --json` | `{ "sync": { "check": boolean, "files": string[] } }` — regenerates the trip and place registry regions; `files` are the root-relative registries written (or stale, with `--check`). Exit `0` when written or current, `1` for `--check` with stale registries, and `1` with stderr and no envelope when a canonical record is invalid or a region is malformed; nothing is written then. [Registry contract](frontmatter.md#travel-registries) |
+| `brain jobs lifecycle --json` | [Confirmed lifecycle events, preview, apply and optional mapping](#jobs-lifecycle). |
 | `brain jobs scrape --json` | `{ "report": ScrapeReport }` — a module command, listed here because a hosting container runs it on a schedule (see Consumers). `sources[].status` added in 0.37.0 |
 
 The nullable tag declaration correction (#702) is an approved pre-1.0
@@ -1802,6 +1803,65 @@ contract; `--history --json` is:
 A field a snapshot does not carry, because the version that recorded it did
 not have it, reads `null` in that snapshot's slot, never `0`; so does a figure
 `brain stats` reported as `null`. No history is empty arrays, not an error.
+
+### Jobs lifecycle
+
+With the jobs module enabled, run
+`brain jobs lifecycle --input '<event-json>' --dry-run --json`, review the
+paths, then repeat the same input with `--apply --expect-preview <previewToken>`
+in place of `--dry-run`. The two modes have no provider dependency.
+
+An event is a strict object. Every event needs `id` (unique on this opportunity),
+`opportunity` (an existing directory slug), `on` (the confirmed YYYY-MM-DD
+update date) and `kind`. IDs and slugs contain lowercase ASCII letters and
+digits separated by optional single hyphens, at most 100 characters. Text
+facts have 1–300 trimmed characters and exclude control characters, angle
+and square brackets and vertical bars.
+
+| kind | Additional required facts |
+| --- | --- |
+| `scheduled` | New `roundId`, `round` and `format` text, `startsAt` (ISO timestamp with seconds and Z or numeric offset), `timeZone` (named zone matching the local day and time) and `contact` with `name`, `role` and optional nullable `details` text. |
+| `rebooked` | Same facts with the existing `roundId`. |
+| `cancelled` | Existing `roundId`, `reason` and `resumeStage` (`researching`, `applied` or `screening`) for when no rounds remain. |
+| `offer` | `nextStep` (text or null) and `deadline` (YYYY-MM-DD or null). A deadline requires a step. |
+| `closed` | `reason` text. |
+
+The operation resolves the opportunity directory through the taxonomy
+and module configuration and requires an active `status.md` and one
+unambiguous linked priority in the configured `currentFocus`. It updates
+the status, Timeline, Contacts as needed, interview preparation, focus and
+pipeline registry. The earliest remaining call sets the next step and
+deadline. Removed calls move to Previous calls. An offer or closure retires
+the opportunity's other deadlines. Closure records `closed_reason` and
+historical relevance. See the [supported Markdown](../../packages/module-jobs/README.md#confirmed-lifecycle-events).
+
+Success exits 0 with `{status: "preview" | "applied", kind, opportunity,
+paths: string[], previewToken: string, applied: string[]}`. Paths are
+brain-relative in publication order. The opaque token binds the event,
+config, source inventory and bytes and projections. A preview writes nothing.
+The same already-recorded event is a successful no-op. A reused ID with
+different facts is refused.
+
+Invalid input, unconfirmed facts, clock conflicts, unsafe paths, unknown or
+ambiguous targets or focus, malformed or unsupported sources and stale
+previews exit 1 with `{status: "refused", reason: string, applied: []}`.
+Publication errors can also carry the preview fields. The command checks
+sources again before each file replacement. A later failure exits 1 with
+the preview fields, `status: "interrupted"`, `reason` and the completed
+`applied` paths. Each file publishes separately, with the status event
+marker last. There is no batch lock or rollback. Inspect completed paths
+and reconcile them with current owner edits before previewing again.
+A crash can leave a partial update without a response.
+
+The separate `brain jobs lifecycle --map '<message>' --json` sends the
+message and tracked slugs to Jev only on explicit request with
+`TYPESAFE_API_KEY`. It returns `{status: "suggestion", kind, opportunity}`
+(exit 0). Either choice may be `none` or `unclear`. No key, an invalid
+response or unavailable advice yields `unclear`. Mapping never writes,
+supplies booking facts or replaces confirmation. Mixing it with write flags
+is refused.
+
+### Jobs scrape report
 
 `brain jobs scrape --json` prints `{ report }` and nothing else. Its per-source
 rows gained a `status` in 0.37.0, additively — every earlier field keeps its
