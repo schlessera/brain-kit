@@ -62,6 +62,12 @@ noise. Sizes between two steps of the scale were not measured.
   size does not depend on the number of photos: the count, the missing numbers,
   the sheets, which of them are inline, the directory and the file name pattern
   (`photoSetEntry`, `packages/ui-server/src/attachments/context.ts`).
+- **An opened photo reaches the model as an image on both backends.** Claude's
+  `Read` does that. Pi's `read_file` answered with the bytes as text, so it now
+  answers with an image (`readFileTool`,
+  `packages/ui-backend-pi/src/file-tools.ts`). Its description still speaks of
+  text only: the tools of an open chat must not change
+  ([provider-history.md](provider-history.md)). The message says it instead.
 
 ## How a sheet stays true
 
@@ -76,8 +82,9 @@ noise. Sizes between two steps of the scale were not measured.
   sheet unless together they show each photo once, in order. A set without
   sheets can be sent: the entry then says so, and photos still open by number.
   A phone that cannot draw, or a host without room, does not block a message.
-- **Sheets are not the owner's pictures.** They belong to the set and count
-  toward its limit. As an image of a message, a sheet carries the set's id and
+- **Sheets are not the owner's pictures.** They belong to the set and are
+  charged to it in the storage, but take nothing from its room for photos. As
+  an image of a message, a sheet carries the set's id and
   its own number, so no client has to show it as a picture the owner took.
 
 ## Rejected
