@@ -742,6 +742,8 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
       jobId: z.string().min(1).max(128),
       principalId: z.string().min(1).max(200),
       reason: z.string().trim().min(1).max(500).transform(redactCredentials),
+      /** The owner accepted that the job's durable record is permanently lost. */
+      lostRecord: z.literal(true).optional(),
     }),
   ),
   /** One classified roadblock episode in a turn (#1671). */

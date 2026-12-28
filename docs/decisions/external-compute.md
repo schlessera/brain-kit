@@ -6,9 +6,9 @@ supersedes the unchanged coverage text under Budget.
 2026-12-28 — [Hosted abandonment](hosted-compute-abandonment.md) supersedes
 the CLI-only rule for abandonment of hosted jobs.
 
-2026-12-28 — [Proportionate containment](proportionate-containment.md) narrows
-“disables hosted compute” under Credentials: a forwarded name stops every new
-admission and is withheld, while jobs admitted under other names continue.
+2026-12-28 — [Credential containment](hosted-compute-credential-containment.md)
+supersedes “disables hosted compute” under Credentials for jobs the host has
+already admitted. New runs are still refused.
 
 The maintainer requested generic external compute on 2026-10-28 in
 [#3103](https://github.com/schlessera/brain-kit/issues/3103): several

@@ -118,7 +118,11 @@ tracks unfinished jobs separately, including those whose budget already
 settled. When that record, the job file or Activity evidence survives, the
 host preserves the charge, reports a persistent failure under `visit` and
 retries without making a provider call. Restore the original admission to
-let the host reattach and finish any remaining writes without a restart.
+let the host reattach and finish any remaining writes without a restart. You
+can also run `brain compute reconcile` from a shell on the same state
+directory. Once the job's record shows that it ended, its sandbox was released
+or retained and its reservation settled, the host settles from that record by
+itself. It makes no provider call. A damaged admission recovers the same way.
 A missing or unreadable job file keeps that job open. A damaged configuration
 cannot hide a release that began before the host saved its observation.
 It also cannot stand in for the owner's acceptance of an uncertain outcome.
@@ -147,6 +151,15 @@ Activity write fails, the host retries it, including after restart. A missing
 or conflicting reservation keeps that job open until the ledger is consistent.
 The charge recorded at admission still counts once against its original
 turn, session and UTC day, even if the reservation goes missing.
+If the job's own record (`jobs/<job id>/job.json` in the state directory) is
+gone, restore it from a backup if you can. Otherwise the job stays in
+`computeRecovery` with class `JobRecordMissing` until you accept the loss with
+`"acceptLostRecord": true` beside the reason. Check the provider for a sandbox
+that still runs first: the host no longer knows its reference, makes no call
+and records cleanup as unknown. The reserved amount keeps counting. A record
+that is damaged rather than gone answers `COMPUTE_JOB_RECORD_UNUSABLE`. Repair
+or restore it. If neither is possible, move it out of the job's directory, keep
+it for your own inspection and then accept the loss.
 Check the Activity run for the cleanup result. If Activity already marked
 the previous writer as `interrupted`, the run keeps that outcome. Its
 `compute_settlement` event records the later job result and cleanup while
@@ -162,7 +175,9 @@ The host owner can check
 and orphan reservations and the first recorded cause, even after restart
 or Activity pruning. When detail is available, the run also records the failure in a
 `compute_settlement_failed` event. The event, stuck span and owner status
-name the failed step without exposing exception text. If a credential lookup
+name the failed step and the kind of failure, such as a locked database
+(`SQLITE_BUSY`), a permission error (`EACCES`) or a write that did not take,
+without exposing exception text. If a credential lookup
 fails, readiness reports the credential as unavailable and recovery status
 remains readable. A closed span keeps its outcome.
 

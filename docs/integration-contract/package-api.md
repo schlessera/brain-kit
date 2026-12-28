@@ -3685,6 +3685,8 @@ specified in the [MCP contract](mcp.md#external-compute-bridge-tools-additive-04
 **Hosted compute settlement (additive, #3347).** The UI SDK adds optional
 `SystemStatus.computeRecovery` for the
 [host owner's recovery diagnostics](http.md#hosted-compute-abandonment).
+Its `firstCause.errorCode` is optional in the type because a host older than
+this field sends none.
 Core and the server use `hostedCleanup` from
 `@schlessera/brain-common/internal/compute-cleanup` to verify the same
 sandbox release evidence even when the host loads an earlier core peer.

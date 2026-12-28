@@ -10,7 +10,10 @@ import { readJsonBody } from "../middleware/body-limit.js";
 import { requireJson } from "../middleware/origin.js";
 import { requireHostOwner } from "../middleware/require-owner.js";
 
-const decision = z.strictObject({ reason: z.string().trim().min(1).max(500) });
+const decision = z.strictObject({
+  reason: z.string().trim().min(1).max(500),
+  acceptLostRecord: z.literal(true).optional(),
+});
 
 /** The authenticated human owner alone accepts an uncertain hosted outcome (#3347). */
 export function createComputeRoutes(deps: {
@@ -35,24 +38,36 @@ export function createComputeRoutes(deps: {
         return c.json({ error: "INVALID_COMPUTE_ABANDON" }, 400);
       const valid = () => deps.principalValid(principal);
       try {
-        const result = await deps.compute.abandon(jobId, async () => {
-          if (!valid()) return false;
-          // A host decision may outlive its chat. Never revive a retired
-          // session or bind the owner's reason to provider history.
-          const { recorded } = await deps.governance.record({
-            actor: "user",
-            sessionId: null,
-            turnId: null,
-            model: null,
-            profile: null,
-            kind: "compute_abandon",
-            payload: { jobId, principalId: principal.id, reason: parsed.data.reason },
-          });
-          if (!recorded) throw new Error("Unrecorded compute decision");
-          return valid();
-        });
+        const result = await deps.compute.abandon(
+          jobId,
+          async (accepts) => {
+            if (!valid()) return false;
+            // A host decision may outlive its chat. Never revive a retired
+            // session or bind the owner's reason to provider history.
+            const { recorded } = await deps.governance.record({
+              actor: "user",
+              sessionId: null,
+              turnId: null,
+              model: null,
+              profile: null,
+              kind: "compute_abandon",
+              payload: {
+                jobId,
+                principalId: principal.id,
+                reason: parsed.data.reason,
+                ...(accepts === "lost_record" ? { lostRecord: true } : {}),
+              },
+            });
+            if (!recorded) throw new Error("Unrecorded compute decision");
+            return valid();
+          },
+          parsed.data.acceptLostRecord,
+        );
         if (!valid()) return c.json({ error: "Authentication required", authRequired: true }, 401);
         if (result === "unknown") return c.json({ error: "COMPUTE_JOB_UNKNOWN" }, 404);
+        if (result === "record_lost") return c.json({ error: "COMPUTE_JOB_RECORD_LOST" }, 409);
+        if (result === "record_unusable")
+          return c.json({ error: "COMPUTE_JOB_RECORD_UNUSABLE" }, 409);
         if (result === "conflict") return c.json({ error: "COMPUTE_JOB_CONFLICT" }, 409);
         if (result !== "unavailable") return c.json(result);
       } catch {

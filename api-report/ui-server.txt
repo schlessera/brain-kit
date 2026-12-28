@@ -725,6 +725,7 @@ signatures (every public export and the types it is made of)
         readonly compute_abandon: {
             payload: z.ZodObject<{
                 jobId: z.ZodString;
+                lostRecord: z.ZodOptional<z.ZodLiteral<true>>;
                 principalId: z.ZodString;
                 reason: z.ZodPipe<z.ZodString, z.ZodTransform<string, string>>;
             }, z.core.$strict>;

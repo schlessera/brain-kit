@@ -2728,7 +2728,10 @@ export interface SystemStatus {
       jobId: string;
       at: number;
       site: "budget" | "activity" | "host" | "publication" | "observation" | "visit";
+      /** The kind of failure, from a fixed set, else `unknown`. */
       errorClass: string;
+      /** A system or SQLite code from a fixed set, or null. */
+      errorCode?: string | null;
       message: string;
     } | null;
   };

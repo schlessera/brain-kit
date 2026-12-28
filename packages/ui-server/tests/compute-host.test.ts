@@ -1617,7 +1617,7 @@ describe("ledger settlement", () => {
     ["host", "UPDATE OF settled_at ON compute_hosted_jobs"],
   ] as const)
     for (const reboot of [false, true])
-      test(`losing the admission after budget commit retries ${site} (restart=${reboot})`, async () => {
+      test(`losing the admission after budget commit settles from the terminal record (${site} failed, restart=${reboot})`, async () => {
         let now = Date.UTC(2026, 6, 12, 9);
         // Include a priced retained job without Activity evidence.
         const priced = site === "host";
@@ -1657,22 +1657,28 @@ describe("ledger settlement", () => {
         if (reboot) await next.host.recover();
         else await next.host.drive();
         await next.host.drive();
-        expect(next.host.recoveryStatus(), "LOST_ADMISSION_AFTER_CHARGE").toMatchObject({
-          unresolvedJobs: 1,
-          firstCause: { site: "visit", jobId: id },
-        });
-        expect(next.host.status().openJobs).toBe(0);
-        expect(f.fake.requests).toHaveLength(requests);
-        expect(f.store.runRollup!(runId)).toBeNull();
+        // The record already proves the release and the end, so nothing waits
+        // for a binding that may never return (#3347).
+        const finished = () => {
+          expect(next.host.recoveryStatus()).toEqual({ unresolvedJobs: 0, firstCause: null });
+          expect(next.host.status().openJobs).toBe(0);
+          if (priced) expect(f.store.runRollup!(runId)).toBeNull();
+          else expect(f.store.runRollup!(runId)).toMatchObject({ outcome: "error", costUsd: null });
+          expect(reservation(f, id)).toEqual(charge);
+          expect(totals()).toEqual(first);
+          expect(f.fake.requests).toHaveLength(requests);
+        };
+        expect(
+          f.db.query("SELECT COUNT(*) AS n FROM compute_pending_settlements").get(),
+          "LOST_ADMISSION_AFTER_CHARGE",
+        ).toEqual({ n: 0 });
+        finished();
+        // A row restored from a backup later reaches the same result.
         f.db.exec("INSERT INTO compute_hosted_jobs SELECT * FROM saved");
         now += 120_000;
-        await next.host.drive();
+        await next.host.recover();
         expect(hostRow(f, id), "REPAIRED_ADMISSION_AFTER_CHARGE").toBe(now);
-        expect(next.host.recoveryStatus().unresolvedJobs).toBe(0);
-        if (!priced) expect(f.store.runRollup!(runId)?.outcome).toBe("error");
-        expect(reservation(f, id)).toEqual(charge);
-        expect(totals()).toEqual(first);
-        expect(f.fake.requests).toHaveLength(requests);
+        finished();
       });
 
   for (const evidence of ["job", "Activity", "both", "unfinished job only"] as const)
@@ -2729,7 +2735,8 @@ describe("ledger settlement", () => {
         jobId: id,
         site,
         at: now,
-        errorClass: "ComputeSettlementError",
+        errorClass: "ComputeVerificationError",
+        errorCode: null,
         message: expect.any(String),
       };
       expect(events(), "SETTLEMENT_FAILURE_VISIBLE").toEqual([
@@ -2745,10 +2752,9 @@ describe("ledger settlement", () => {
         await f.host.drive();
       }
       expect(events()).toHaveLength(1);
-      expect(logs.filter((l) => JSON.stringify(l).includes("ComputeSettlementError"))).toEqual([
-        expect.objectContaining({
-          attributes: expect.objectContaining({ ...cause, retrying: true }),
-        }),
+      const { errorCode: _absent, ...logged } = cause;
+      expect(logs.filter((l) => JSON.stringify(l).includes("slow reconciliation"))).toEqual([
+        expect.objectContaining({ attributes: { ...logged, retrying: true } }),
       ]);
       expect(hostRow(f, id)).toBeNull();
       await f.host.close();
@@ -2881,7 +2887,13 @@ describe("ledger settlement", () => {
       expect(f.host.recoveryStatus().unresolvedJobs).toBe(0);
       await f.host.drive();
       const cause = f.host.recoveryStatus().firstCause;
-      expect(cause).toMatchObject({ jobId: id, site, errorClass: "ComputeSettlementError" });
+      expect(cause, "PRIVATE_VISIT_CATEGORY").toMatchObject({
+        jobId: id,
+        site,
+        ...(site === "budget"
+          ? { errorClass: "SQLiteError", errorCode: "SQLITE_CONSTRAINT" }
+          : { errorClass: "Error", errorCode: null }),
+      });
       expect(reservation(f, id)).toEqual({
         status: site === "publication" ? "settled" : "active",
         actual_usd: null,

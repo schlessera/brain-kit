@@ -13,6 +13,7 @@ import {
   type SpanRow,
   type RunRollupRow,
 } from "../activity/store.js";
+import { ComputeVerificationError } from "./compute-failure.js";
 
 /** One `compute_hosted_jobs` row as the host records it. */
 export interface ComputeJobRecord {
@@ -49,7 +50,8 @@ export function requireSettledReservation(
         AND typeof(r.settled_at) = 'integer' AND r.settled_at >= 0
         AND (j.job_id IS NULL OR (j.turn_id = r.turn_id AND j.session_id = r.session_id))`)
     .get(jobId, actualUsd, reservedUsd);
-  if (!settled) throw new Error("Missing or inconsistent compute reservation settlement");
+  if (!settled)
+    throw new ComputeVerificationError("Missing or inconsistent compute reservation settlement");
 }
 
 export const COMPUTE_SPAN_NAME = "compute_job";
@@ -92,7 +94,7 @@ export function readComputeActivity(
       span.attrs["brain.compute.turn"] !== row.turn_id ||
       span.attrs["brain.compute.tool_use"] !== (row.tool_use_id || undefined))
   )
-    throw new Error("Inconsistent compute span identity");
+    throw new ComputeVerificationError("Inconsistent compute span identity");
 
   // A provider charge is a direct cost. Compute has no inference billing
   // mode, so even a known charge cannot establish an effective token price.
@@ -104,7 +106,7 @@ export function readComputeActivity(
         rollup.billingMode !== null ||
         rollup.pricingEstimate !== null))
   )
-    throw new Error("Unexpected inference pricing on compute run");
+    throw new ComputeVerificationError("Unexpected inference pricing on compute run");
   // Only a completed job can price its span. After a sweep, a later
   // known amount belongs to the recovery event, never the interruption.
   if (
@@ -112,7 +114,9 @@ export function readComputeActivity(
     (span.outcome === null || span.outcome === "interrupted") &&
     span.usage.costUsd != null
   )
-    throw new Error("Unexpected price on unfinished or interrupted compute span");
+    throw new ComputeVerificationError(
+      "Unexpected price on unfinished or interrupted compute span",
+    );
   const price = end.usage?.costUsd ?? null;
   if (span && span.outcome !== null && span.outcome !== "interrupted") {
     const matches = ["cleanup", "stuck", "cost_coverage", "retained_until"].every((key) => {
@@ -125,7 +129,7 @@ export function readComputeActivity(
       span.outcomeReason !== (end.reason ?? null) ||
       (span.usage.costUsd ?? null) !== price
     )
-      throw new Error("Inconsistent compute span result");
+      throw new ComputeVerificationError("Inconsistent compute span result");
   }
   if (rollup) {
     // An ignored span end can still have produced an empty rollup. Only
@@ -159,14 +163,14 @@ export function readComputeActivity(
       (!digestGap && rollup.failureReason !== (interrupted ? "interrupted" : failure)) ||
       rollup.costUsd !== (interrupted ? null : price)
     )
-      throw new Error("Inconsistent compute rollup");
+      throw new ComputeVerificationError("Inconsistent compute rollup");
   }
   if (
     phase === "finished" &&
     ((store.runRollup ? !rollup : !span) ||
       (span && (span.endedAt === null || span.outcome === null)))
   )
-    throw new Error("Incomplete compute run");
+    throw new ComputeVerificationError("Incomplete compute run");
   return { span, rollup };
 }
 
@@ -203,10 +207,10 @@ function verifyActivity(
     saved.length !== (interrupted ? 1 : 0) ||
     (interrupted && !isDeepStrictEqual(JSON.parse(saved[0]!.payload), { v: expected }))
   )
-    throw new Error("Missing or inconsistent compute settlement event");
+    throw new ComputeVerificationError("Missing or inconsistent compute settlement event");
   const { span } = readComputeActivity(store, row, end, "finished");
   if (interrupted !== (span?.outcome === "interrupted"))
-    throw new Error("Compute interruption changed during settlement");
+    throw new ComputeVerificationError("Compute interruption changed during settlement");
 }
 
 /** Whether an outage of this job has a cause no later visit resolved. */
@@ -214,6 +218,16 @@ export function hasOpenFailure(db: Database, jobId: string): boolean {
   return !!db
     .query("SELECT 1 FROM compute_settlement_failures WHERE job_id = ? AND resolved_at IS NULL")
     .get(jobId);
+}
+
+/** Whether anything still waits for this job's settlement. */
+export function hasPendingSettlement(db: Database, jobId: string): boolean {
+  return !!db.query("SELECT 1 FROM compute_pending_settlements WHERE job_id = ?").get(jobId);
+}
+
+/** Whether the owner accepted that this job's durable record is permanently lost. */
+export function hasAcceptedLoss(db: Database, jobId: string): boolean {
+  return !!db.query("SELECT 1 FROM compute_accepted_losses WHERE job_id = ?").get(jobId);
 }
 
 export const url = import.meta.url;
@@ -245,19 +259,25 @@ export function setup(db: Database) {
             )
             .get(jobId, key)
         )
-          throw new Error("Missing or inconsistent compute observation");
+          throw new ComputeVerificationError("Missing or inconsistent compute observation");
       }).immediate();
     },
     /** First failure of an outage only, even after restart. Never mark an already settled job. */
-    recordFailure(jobId: string, site: string, at: number): boolean {
+    recordFailure(
+      jobId: string,
+      site: string,
+      at: number,
+      errorClass: string,
+      errorCode: string | null,
+    ): boolean {
       return db
         .transaction(() => {
           const inserted =
             db
-              .query(`INSERT INTO compute_settlement_failures(job_id, site, failed_at)
-          SELECT job_id, ?, ? FROM compute_pending_settlements WHERE job_id = ?
+              .query(`INSERT INTO compute_settlement_failures(job_id, site, failed_at, error_class, error_code)
+          SELECT job_id, ?, ?, ?, ? FROM compute_pending_settlements WHERE job_id = ?
           ON CONFLICT DO NOTHING RETURNING job_id`)
-              .all(site, at, jobId).length > 0;
+              .all(site, at, errorClass, errorCode, jobId).length > 0;
           // A suppressed diagnostic must not turn off retries of the diagnostic itself.
           if (
             db
@@ -266,7 +286,7 @@ export function setup(db: Database) {
           WHERE j.job_id = ? AND f.job_id IS NULL`)
               .get(jobId)
           )
-            throw new Error("Missing compute settlement diagnostic");
+            throw new ComputeVerificationError("Missing compute settlement diagnostic");
           return inserted;
         })
         .immediate();
@@ -310,7 +330,7 @@ export function setup(db: Database) {
             (span?.outcome === null &&
               Object.entries(attrs).some(([name, value]) => span.attrs[name] !== value))
           )
-            throw new Error("Missing or inconsistent compute recovery");
+            throw new ComputeVerificationError("Missing or inconsistent compute recovery");
           return true;
         })
         .immediate();
@@ -360,9 +380,68 @@ export function setup(db: Database) {
             stamp < 0 ||
             (updated && stamp !== at)
           )
-            throw new Error("Missing or inconsistent hosted compute settlement");
+            throw new ComputeVerificationError("Missing or inconsistent hosted compute settlement");
           requireSettledReservation(db, row.job_id, actualUsd, reservedUsd);
           return stamp;
+        })
+        .immediate();
+    },
+    /**
+     * Remember a job without a hosted row until its settlement commits. Its
+     * ledger can commit first, and that alone must not end the retries.
+     */
+    unfinished(jobId: string): void {
+      db.query("INSERT INTO compute_unfinished_jobs(job_id) VALUES (?) ON CONFLICT DO NOTHING").run(
+        jobId,
+      );
+      if (!db.query("SELECT 1 FROM compute_unfinished_jobs WHERE job_id = ?").get(jobId))
+        throw new ComputeVerificationError("Missing unfinished compute job");
+    },
+    /** Keep the owner's decision for a job still in recovery. False when it no longer is. */
+    acceptLoss(jobId: string, at: number): boolean {
+      return db
+        .transaction(() => {
+          if (!hasPendingSettlement(db, jobId) || !hasOpenFailure(db, jobId)) return false;
+          db.query(
+            "INSERT INTO compute_accepted_losses(job_id, accepted_at) VALUES (?,?) ON CONFLICT DO NOTHING",
+          ).run(jobId, at);
+          if (!hasAcceptedLoss(db, jobId))
+            throw new ComputeVerificationError("Missing accepted compute loss");
+          return true;
+        })
+        .immediate();
+    },
+    /** The record came back, so the acceptance of its loss no longer describes the job. */
+    withdrawLoss(jobId: string): void {
+      db.query("DELETE FROM compute_accepted_losses WHERE job_id = ?").run(jobId);
+      if (hasAcceptedLoss(db, jobId))
+        throw new ComputeVerificationError("Accepted compute loss was not withdrawn");
+    },
+    /**
+     * Finish a job that has no hosted row, from its verified terminal record
+     * or the owner's acceptance. `row` is the identity its Activity run was
+     * checked against, or null when no run exists. A row that appears
+     * meanwhile owns the settlement instead.
+     */
+    settledUnbound(
+      jobId: string,
+      row: ComputeJobRecord | null,
+      at: number,
+      actualUsd: number | null,
+      reservedUsd: number | null,
+      activity?: ActivityResult,
+    ): number {
+      return db
+        .transaction(() => {
+          db.query("DELETE FROM compute_unfinished_jobs WHERE job_id = ?").run(jobId);
+          if (row && activity) verifyActivity(db, row, activity, true, at);
+          requireSettledReservation(db, jobId, actualUsd, reservedUsd);
+          if (
+            db.query("SELECT 1 FROM compute_hosted_jobs WHERE job_id = ?").get(jobId) ||
+            hasPendingSettlement(db, jobId)
+          )
+            throw new ComputeVerificationError("Hosted compute job is still pending");
+          return at;
         })
         .immediate();
     },

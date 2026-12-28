@@ -1441,15 +1441,41 @@ collected job's output. Version 1 is unchanged otherwise.
 login and the operator admitted by Tailscale authentication. The host
 refuses unauthenticated `none` mode, proxy users and delegated agents.
 Use the host origin policy and
-`application/json` with exactly `{ reason: string }` (trimmed, 1–500 characters,
-4096 bytes for the body). The host supplies the original job identity.
+`application/json` with `{ reason: string, acceptLostRecord?: true }` and no
+other field. The reason is trimmed, 1–500 characters, and the body at most
+4096 bytes. The host supplies the original job identity.
 Under the job lock it records the owner's decision in governance as
-`compute_abandon` v1, actor `user`, payload `{ jobId, principalId, reason }`.
+`compute_abandon` v1, actor `user`, payload `{ jobId, principalId, reason }`,
+plus `lostRecord: true` when the owner accepted a lost record.
 Credential-shaped text in the reason is redacted. Before accepting the
 outcome or releasing a sandbox, the host verifies the persisted actor,
 job, owner and redacted reason. A missing or changed decision aborts the
 write and leaves the job uncertain. This is a host decision
 outside any session or turn. Activity reports the subsequent outcome.
+
+A job whose own record is permanently gone needs a separate decision. It
+qualifies once `computeRecovery` has reported it and the host confirms that
+the job file does not exist. The request must then carry
+`acceptLostRecord: true`. The host records that decision, calls no provider
+and claims no release: the run ends `error` with cleanup `unknown` and unknown
+cost, and the reserved amount keeps counting. A sandbox that still runs is the
+owner's to check with the provider. A price or outcome that committed before
+the loss stands. Unfinished local writes retry, including after a restart,
+under the same decision. If the record returns first, the host withdraws the
+decision and the record decides again. The flag changes nothing for a job
+whose record exists.
+
+If only the host's own row is missing, the owner can still accept an uncertain
+outcome from the job's record. The host has no admission to call the provider
+under, so `brain compute reconcile` on the same state directory releases a
+known sandbox. The host then settles by itself.
+
+Refusals are `{ error }`. A job the host does not know is 404
+`COMPUTE_JOB_UNKNOWN`. The rest are 409 unless noted:
+`COMPUTE_JOB_RECORD_LOST` for a lost record without the flag,
+`COMPUTE_JOB_RECORD_UNUSABLE` for a record that is damaged or does not match
+its admission, `COMPUTE_JOB_CONFLICT` for a job that is not waiting for this
+decision, and 503 `COMPUTE_ABANDON_UNAVAILABLE` when the host cannot act.
 
 A 200 response is `{ jobId, state, cleanup, settled }`. State and cleanup are
 the [compute job](cli.md#external-compute-additive-0450-3107) state and cleanup
@@ -1536,7 +1562,12 @@ A reservation left without a host record at boot uses its job ID. The
 host remembers unfinished jobs separately until host settlement commits.
 Losing the original binding keeps that job in recovery even after the
 budget has settled. Restoring it lets a later visit finish Activity and
-host settlement without a restart. Only a reservation with no unfinished
+host settlement without a restart. Restoring it is not needed once the job's
+own record proves the end: a terminal state, a verified release or retention,
+a completed reservation settlement, and the turn, conversation and amount of
+the admission charge. The host then settles by itself from that record, at its
+price, without a provider call. `brain compute reconcile` can bring a record to
+that point. A damaged admission recovers the same way. Only a reservation with no unfinished
 job, job file or Activity evidence can settle locally at unknown cost.
 A failed ledger write uses the `budget` site. If Activity
 still records the run or the host cannot establish that the job file is
@@ -1547,15 +1578,22 @@ its original limits and retries automatically. It does not add a hosted job
 to `runtime.compute.openJobs`.
 With nothing in slow reconciliation the count is zero and `firstCause` is
 null. Otherwise the earliest recorded cause
-is `{ jobId, at, site, errorClass, message }`. The timestamp is epoch
+is `{ jobId, at, site, errorClass, errorCode, message }`. The timestamp is epoch
 milliseconds. The site identifies the failed step. It is `budget`, `activity`, `host`,
 `publication` (saving the job after ledger commit), `observation` (saving the
 state seen by the host) or `visit` for other failed visits. A blocked
 provider or an unconfirmed failed release counts as a failed visit even
 when the host can read the job. A running command or an uncertain outcome
-awaiting a decision alone does not. The class is
-`ComputeSettlementError` and the message names the failed operation.
-The recovery event and stuck span use the same message. The host excludes
+awaiting a decision alone does not. The message names the failed operation.
+`errorClass` and `errorCode` say what kind of failure it was, each from a fixed
+set. The class is the caught error's, such as `SQLiteError`, `Error` or
+`ComputeVerificationError` for a write whose stored result was missing or
+different, or one of the host's own findings: `AdmissionMissing`,
+`AdmissionUnreadable`, `CleanupUnverified`, `CoreUnavailable`,
+`JobRecordMissing`, `JobRefused`, `ProviderBlocked` or `ReleaseFailed`. The
+code is a system or primary SQLite code such as `EACCES` or `SQLITE_BUSY`, or
+null. A class outside the set, or a cause recorded before the host kept it, is
+`unknown`. New values can be added. The recovery event and stuck span use the same message. The host excludes
 raw exception text from these diagnostics, logs and ledger failure receipts.
 The field is absent if the
 owner check or diagnostic read fails.

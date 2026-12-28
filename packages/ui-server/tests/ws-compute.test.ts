@@ -11,7 +11,7 @@ import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js"
  */
 import { expect, test } from "bun:test";
 import { generateSignedCookie } from "hono/cookie";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
@@ -142,6 +142,8 @@ async function hosted(backendId: "claude" | "pi", scripts: Script[], mode: AuthM
   return {
     app,
     principal,
+    /** A job's own durable record, in the state directory beside the database. */
+    record: (id: string) => resolve(root, "ui.db.compute", "jobs", id, "job.json"),
     history,
     async post(path: string, body: unknown, as: string | null = principal.id) {
       const cookie =
@@ -505,6 +507,89 @@ test("only an authenticated owner can abandon an uncertain hosted job, with a du
   }
 }, 60_000);
 
+test("only the owner can end a job whose record is permanently lost, by saying so", async () => {
+  const h = await longJobs(1, true);
+  try {
+    const id = h.jobs[0]!;
+    const path = `/api/compute/jobs/${id}/abandon`;
+    const reason = "The ship has left the island";
+    const lost = { reason, acceptLostRecord: true };
+    const answer = async (body: unknown, as: string | null = h.principal.id) => {
+      const response = await h.post(path, body, as);
+      return [response.status, await response.json()];
+    };
+    const decisions = () =>
+      (
+        h.app.db
+          .query("SELECT payload FROM governance_events WHERE kind = 'compute_abandon'")
+          .all() as { payload: string }[]
+      ).map((e) => JSON.parse(e.payload));
+    const agent = seedServingDb(h.app.db, (db) =>
+      createPrincipal(db, {
+        authMethod: "delegated",
+        createdBy: h.principal.id,
+        label: "Mentor",
+        ttlSeconds: 60,
+      }),
+    );
+    const host = h.app.wsHost.computeTools!;
+    await rename(h.record(id), h.record(id) + ".lost");
+    await h.until(() => host.recoveryStatus().unresolvedJobs === 1, "the reported loss");
+    expect(host.recoveryStatus().firstCause).toMatchObject({
+      jobId: id,
+      errorClass: "JobRecordMissing",
+      errorCode: null,
+    });
+    const requests = h.fake.requests.length;
+
+    expect((await h.post(path, lost, null)).status).toBe(401);
+    expect((await h.post(path, lost, agent.id)).status, "DELEGATED_LOSS_REFUSED").toBe(403);
+    for (const acceptLostRecord of [false, "true", null])
+      expect((await h.post(path, { reason, acceptLostRecord })).status).toBe(400);
+    expect(await answer({ reason }), "LOSS_NEEDS_THE_FLAG").toEqual([
+      409,
+      { error: "COMPUTE_JOB_RECORD_LOST" },
+    ]);
+    // A damaged record is not a lost one.
+    await writeFile(h.record(id), "{");
+    expect(await answer(lost), "DAMAGED_RECORD_ANSWER").toEqual([
+      409,
+      { error: "COMPUTE_JOB_RECORD_UNUSABLE" },
+    ]);
+    await rename(h.record(id), h.record(id) + ".damaged");
+    // Nothing settles on a decision governance did not keep.
+    seedServingDb(h.app.db, (db) =>
+      db.exec(`CREATE TRIGGER damage_decision AFTER INSERT ON governance_events
+        WHEN NEW.kind = 'compute_abandon' BEGIN
+        UPDATE governance_events SET payload = json_remove(payload, '$.lostRecord') WHERE id = NEW.id; END`),
+    );
+    expect((await h.post(path, lost)).status, "VERIFY_PERSISTED_LOSS").toBe(503);
+    expect(decisions()).toEqual([]);
+    expect(h.reservation(id)).toEqual({ status: "active", actual_usd: null });
+    seedServingDb(h.app.db, (db) => db.exec("DROP TRIGGER damage_decision"));
+
+    expect(await answer(lost), "OWNER_ENDS_LOST_JOB").toEqual([
+      200,
+      { jobId: id, state: "abandoned", cleanup: "unknown", settled: true },
+    ]);
+    expect(decisions()).toEqual([
+      { jobId: id, principalId: h.principal.id, reason, lostRecord: true },
+    ]);
+    expect(host.recoveryStatus()).toEqual({ unresolvedJobs: 0, firstCause: null });
+    expect(host.status().openJobs).toBe(0);
+    expect(h.reservation(id)).toEqual({ status: "settled", actual_usd: null });
+    expect(h.span(id)).toMatchObject({
+      outcome: "error",
+      attrs: { "brain.compute.cleanup": "unknown", "brain.compute.cost_coverage": "unknown" },
+    });
+    expect(h.fake.requests.length, "NO_PROVIDER_CALL").toBe(requests);
+    expect((await h.post(path, lost)).status).toBe(409);
+    expect(decisions()).toHaveLength(1);
+  } finally {
+    await h.close();
+  }
+}, 60_000);
+
 for (const mode of ["tailscale", "none", "proxy"] as const)
   test(`abandonment requires an authenticated host owner in ${mode} mode`, async () => {
     const h = await longJobs(1, true, mode);
@@ -743,7 +828,10 @@ for (const [step, on] of [
         firstCause: {
           jobId,
           site: step === "reservation" ? "budget" : step === "host" ? "host" : "activity",
-          errorClass: "ComputeSettlementError",
+          // Crossing the write worker keeps the kind of failure (#3347).
+          ...(step === "reservation" || step === "host"
+            ? { errorClass: "ComputeVerificationError", errorCode: null }
+            : { errorClass: "SQLiteError", errorCode: "SQLITE_CONSTRAINT" }),
           message: expect.any(String),
           at: expect.any(Number),
         },
