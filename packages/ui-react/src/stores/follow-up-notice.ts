@@ -20,7 +20,7 @@ export function noticeText(changes: readonly RefusedChange[] = []): string | und
   const said = firsts.map((first) => {
     const { certain, label, reason } = first;
     const group = changes.filter((change) => alike(change, first));
-    const one = group.length === 1;
+    const one = group.every((change) => change.id === first.id);
     const what = [...new Set(group.map((change) => change.what))].sort().join(" or ");
     const verb = certain ? (one ? "was not" : "were not") : "may not have been";
     return `${one ? `“${label}”` : "Some follow-ups"} ${verb} ${what}. ${reason}`;

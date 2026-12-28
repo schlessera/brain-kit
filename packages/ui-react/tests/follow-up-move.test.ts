@@ -3,13 +3,16 @@
  * order at once, the host's answers settle it, and no answer, and no missing
  * one, leaves it in an order the host does not have.
  */
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, test, vi } from "bun:test";
 import type { FollowUpPosition } from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiRoot } from "../src/root.js";
 import { noticeText } from "../src/stores/follow-up-notice.js";
 import { S, Socket, bag, busy, closeRoots, pending, winds } from "./follow-up-root.js";
 
-afterEach(closeRoots);
+afterEach(() => {
+  vi.useRealTimers();
+  closeRoots();
+});
 
 const oars = {
   id: "fu-oars",
@@ -398,6 +401,46 @@ test("a move is not blamed while an editor waits for the host's text, only once 
   move(root, oars, "first");
   limited();
   expect(notice(root), "the move was the only thing asked for").toBe(words(true));
+});
+
+test("an opening that was refused while the reader types is asked again, and its answer ends the doubt", () => {
+  vi.useFakeTimers();
+  const { root, socket } = busy();
+  hello(socket);
+  queue(socket, [{ ...winds, editable: true }, bag, oars]);
+  const limited = () =>
+    socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many messages" });
+  const holds = () =>
+    socket.sent.map((raw) => JSON.parse(raw)).filter((f) => f.type === "follow_up_hold");
+  root.connection.followUpEdits.begin(S, winds.id, winds.text);
+  root.connection.followUpEdits.type(S, "Ask Aeolus twice");
+  limited();
+  vi.advanceTimersByTime(1_000);
+  expect(holds(), "a renewal would get no answer").toHaveLength(2);
+  expect(holds()[1]).toEqual(holds()[0]);
+  const { editId } = store(root).edits[S]!;
+  socket.deliver({
+    type: "follow_up_text",
+    sessionId: S,
+    followUpId: winds.id,
+    editId,
+    text: winds.text,
+    textVersion: 0,
+  });
+  expect(store(root).edits[S]?.draft).toBe("Ask Aeolus twice");
+  move(root, oars, "first");
+  limited();
+  expect(notice(root)).toBe(`“${oars.text}” was not moved. Too many requests at once. Try again.`);
+});
+
+test("a follow-up that was moved and then deleted is named: both requests are about that one", () => {
+  const { root, socket } = waiting();
+  move(root, oars, "first");
+  root.connection.withdrawFollowUp(S, oars.id, oars.text);
+  socket.deliver({ type: "error", code: "RATE_LIMITED", message: "Too many messages" });
+  expect(notice(root)).toBe(
+    `“${oars.text}” may not have been deleted or moved. Too many requests at once. Try again.`,
+  );
 });
 
 test("a refusal on a new connection is not about what an earlier one left open", () => {
