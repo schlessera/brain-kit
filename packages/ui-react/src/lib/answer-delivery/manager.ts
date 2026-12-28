@@ -124,13 +124,16 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   /** Answers refused admission, kept so `Try again` can resubmit them. */
   const refused = new Map<string, SubmitAnswer>();
   /** Requests with a Submit in flight, so a second tap is not a second answer. */
-  const saving = new Set<string>();
+  const saving = new Map<string, SubmitAnswer>();
+  // An admission can span a principal change and even a return to the
+  // original login. Storage restoration has a separate logout boundary.
+  let admissionLogin = 0;
   let principal: string | null = null;
   let disposed = false;
   let started: Promise<void> | null = null;
   /** start() has finished, so a Submit need not wait for it. */
   let loaded = false;
-  /** Bumped by logout; an admission or restore that started before it is void. */
+  /** A logout invalidates outstanding storage and replay work. */
   let epoch = 0;
   /** The last restore could not read storage; try again on reconnect. */
   let restoreFailed = false;
@@ -547,8 +550,9 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
    */
   async function submit(input: SubmitAnswer): Promise<"admitted" | "refused" | "ignored"> {
     if (disposed) return "ignored";
+    const admittedIn = admissionLogin;
     if (!loaded) await start();
-    if (disposed) return "ignored";
+    if (disposed || admittedIn !== admissionLogin) return "ignored";
     const { requestId } = input;
     if (blocked(input.sessionId) || saving.has(requestId)) return "ignored";
     const existing = chat.getState().deliveries[requestId];
@@ -558,12 +562,10 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       return "ignored";
     if (byRequest.has(requestId)) return "ignored";
     refused.delete(requestId);
-    // Logout during admission voids it: no principal may find this answer.
-    const admittedIn = epoch;
     const focus = input.focus !== false;
     const view = (state: "full" | "notSaved" | "update", full?: "count" | "bytes") => {
       if (blocked(input.sessionId)) return "ignored" as const;
-      if (disposed || epoch !== admittedIn) return "refused" as const;
+      if (disposed || admissionLogin !== admittedIn) return "refused" as const;
       refused.set(requestId, input);
       chat.getState().setDelivery(requestId, {
         requestId,
@@ -587,7 +589,9 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     if (!storage || !key) return view("notSaved");
     const store = storage;
 
-    saving.add(requestId);
+    const current = () =>
+      !disposed && admissionLogin === admittedIn && (transport.principalKey() ?? principal) === key;
+    saving.set(requestId, input);
     chat.getState().setDelivery(requestId, {
       requestId,
       submissionId: "",
@@ -608,8 +612,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       } catch {
         return "notSaved" as const;
       }
-      if (disposed || epoch !== admittedIn || (transport.principalKey() ?? principal) !== key)
-        return "changed" as const;
+      if (!current()) return "changed" as const;
       if (held.length >= MAX_QUEUED_ANSWERS) return "count" as const;
       item = {
         v: 1,
@@ -631,33 +634,18 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       }
       return "saved" as const;
     });
-    saving.delete(requestId);
-    if (outcome === "changed") return "ignored";
+    if (admissionLogin === admittedIn) saving.delete(requestId);
+    if (outcome === "changed" || !current()) {
+      if (outcome === "saved")
+        await exclusive(() => store.remove(item!.submissionId)).catch(() => {});
+      return "refused";
+    }
     if (outcome === "notSaved") return view("notSaved");
     if (outcome === "count" || outcome === "bytes") return view("full", outcome);
     const saved = item!;
-    if (
-      (saved.sessionId && options.deletions?.known(saved.sessionId)) ||
-      (principal && principal !== key)
-    ) {
+    if (saved.sessionId && options.deletions?.known(saved.sessionId)) {
       await exclusive(() => store.remove(saved.submissionId)).catch(() => {});
       return "ignored";
-    }
-    if (disposed || epoch !== admittedIn) {
-      // Signed out (or torn down) while this was being written: take it back.
-      await exclusive(() => store.remove(saved.submissionId)).catch(() => {});
-      if (!disposed && epoch !== admittedIn) {
-        chat.getState().setDelivery(requestId, {
-          requestId,
-          submissionId: saved.submissionId,
-          sessionId: saved.sessionId,
-          state: "signedOut",
-          payload: saved.payload,
-          submittedAt: saved.submittedAt,
-          settledAt: now(),
-        });
-      }
-      return "refused";
     }
     if (blocked(saved.sessionId)) {
       defer(saved);
@@ -813,9 +801,24 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     settle(entry, { state: "signedOut" });
   }
 
+  /** In-flight and refused submissions have no queue entry yet. End only
+   * their own visible cards and remove the old login's permission to retry. */
+  function endAdmissions() {
+    admissionLogin++;
+    const pending = [...saving, ...refused];
+    saving.clear();
+    refused.clear();
+    for (const [id, input] of pending) {
+      const card = chat.getState().deliveries[id];
+      if (card?.submissionId === "" && card.payload === input.payload)
+        chat.getState().setDelivery(id, { ...card, state: "signedOut", settledAt: now() });
+    }
+  }
+
   /** Logout: no principal may replay what another submitted. */
   async function logout(): Promise<void> {
     epoch++;
+    endAdmissions();
     deferred.clear();
     for (const entry of [...entries.values()]) signOut(entry);
     cancelled.clear();
@@ -823,7 +826,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     tabs?.post({ type: "cleared" });
     try {
       // Under the admission lock: a Submit already writing either finishes
-      // first and is cleared here, or sees the new epoch and takes it back.
+      // first and is cleared here, or sees the new login and takes it back.
       const store = storage;
       if (store) await exclusive(() => store.clear());
     } catch {
@@ -847,6 +850,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         if (entry.item.principalKey !== key) signOut(entry);
       }
       if (principal !== key) {
+        if (principal) endAdmissions();
         for (const [id, item] of deferred) if (item.principalKey !== key) deferred.delete(id);
         principal = key;
         const store = storage;
@@ -938,6 +942,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
       }
       case "cleared": {
         epoch++;
+        endAdmissions();
         deferred.clear();
         for (const entry of [...entries.values()]) {
           if (entry.owned) signOut(entry);
