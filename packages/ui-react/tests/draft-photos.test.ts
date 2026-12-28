@@ -689,6 +689,36 @@ describe("Send while photos are on their way", () => {
     await turn();
     expect(outcome.sent).toEqual([""]);
   });
+
+  test("it waits for the first frame of a new connection, and takes the text of that moment (#6276)", async () => {
+    const s = scene();
+    const last = gate();
+    s.host.hold.set("PUT 2", last);
+    s.type(ITHACA, "List every label");
+    const photos = await s.photograph(ITHACA, 2);
+    photos.close();
+    const outcome = send(s, ITHACA);
+    s.root.stores.connection.setState({ wsStatus: "disconnected" });
+    s.root.stores.connection.setState({ wsStatus: "connected", awaitingFirstFrame: true });
+    last.open();
+    await turn();
+    expect(outcome, "the host has not said what it can do").toEqual({ sent: [], refused: [] });
+    expect(photosFor(s.root, s.id(ITHACA))!.summary, "the photos are ready").toMatchObject({
+      waiting: 0,
+      send: "ready",
+      held: true,
+    });
+    expect(draftSnapshots(s.draft(ITHACA)!)).toEqual([]);
+    s.type(ITHACA, "List every label with its pier.");
+    await turn();
+    expect(outcome.sent).toEqual([]);
+
+    s.root.stores.connection.setState({ awaitingFirstFrame: false });
+    await turn();
+    expect(outcome).toEqual({ sent: ["List every label with its pier."], refused: [] });
+    const [snapshot] = draftSnapshots(s.draft(ITHACA)!);
+    expect(snapshot!.files.map(({ file }) => file!.photoSet!.count)).toEqual([2]);
+  });
 });
 
 describe("when the photos leave the message", () => {

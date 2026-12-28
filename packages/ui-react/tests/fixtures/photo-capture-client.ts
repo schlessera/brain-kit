@@ -7,7 +7,7 @@
 import { createElement, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { BrainUiProvider, ChatPage, ConnectionGate, createBrainUiRoot } from "../../src/index.ts";
-import { photoSetOf } from "../../src/lib/draft-photos.ts";
+import { photoSetOf, photosFor } from "../../src/lib/draft-photos.ts";
 
 const cameras: MediaStreamTrack[] = [];
 const urls = new Set<string>();
@@ -87,10 +87,22 @@ createRoot(document.getElementById("app")!).render(
   createElement(BrainUiProvider, { root, children: chat }),
 );
 
+const photosOnScreen = () =>
+  photosFor(root, root.stores.drafts.getState().idFor(root.stores.chat.getState().activeSessionId))
+    ?.summary;
+
 const photosPage = {
   ready: () =>
     root.stores.connection.getState().wsStatus === "connected" &&
     root.stores.drafts.getState().fileLimits?.maxPhotoSetBytes !== undefined,
+  /** The socket is open and its first frame has not arrived. */
+  unsettled: () => {
+    const { wsStatus, awaitingFirstFrame } = root.stores.connection.getState();
+    return wsStatus === "connected" && awaitingFirstFrame === true;
+  },
+  /** Nothing of the photos is waited for any more: they are ready, or left with their message. */
+  photosReady: () => (photosOnScreen()?.send ?? "ready") === "ready",
+  photosHeld: () => photosOnScreen()?.held === true,
   cameras: () => cameras.map((track) => track.readyState),
   camerasAtExit: () => JSON.parse(sessionStorage.getItem("cameras-at-exit") ?? "[]") as string[],
   asked: () => asked,
