@@ -2805,7 +2805,159 @@ for (const width of [390, 1280]) {
   });
 }
 
+/** Holds the live evidence updates; complete reads still arrive. */
+function holdUpdates() {
+  const ws = socket!,
+    deliver = ws.onmessage!,
+    held: MessageEvent[] = [];
+  ws.onmessage = (event) => {
+    if (JSON.parse(String(event.data)).type === "safety_update") held.push(event);
+    else deliver.call(ws, event);
+  };
+  return {
+    held,
+    release() {
+      ws.onmessage = deliver;
+      for (const event of held.splice(0)) deliver.call(ws, event);
+    },
+  };
+}
+const saveButton = () =>
+  [...(panel()?.querySelectorAll<HTMLElement>("[data-policy-rule] [role=button]") ?? [])].at(-1);
+
 for (const width of [390, 1280]) {
+  test(
+    `${width}: Back once during a save holds Accept until Check reads the decision`,
+    { timeout: watchdogMs(20000) },
+    async () => {
+      await scene(width, "light");
+      await patch({ action: "add_verified" });
+      const safety = ui!.stores.safety;
+      const count = () => safety.getState().projection?.unresolvedCount;
+      await expect.poll(count).toBe(4);
+      const host = "ithaca.invalid";
+      await openPanel();
+      await openRow(host);
+      await userEvent.click(action("Always allow…")!);
+      await expect
+        .poll(() => saveButton()?.textContent, { timeout: watchdogMs(5000) })
+        .toBe("Save rule");
+      const live = holdUpdates();
+      let respond!: () => void, receipt: unknown;
+      const reply = new Promise<void>((resolve) => {
+        respond = resolve;
+      });
+      commitBarrier = async (result) => {
+        receipt = result.body;
+        await reply;
+        throw new TypeError("Network connection lost");
+      };
+      try {
+        await userEvent.click(saveButton()!);
+        await expect.poll(() => receipt).toMatchObject({ stage: "verdict_committed", host });
+        await userEvent.click(panel()!.querySelector<HTMLElement>("[data-policy-back]")!);
+        await expect.poll(detailLabel).toBe(host);
+        await expect
+          .poll(() => live.held.length, { message: "HOLD_THE_LIVE_VERDICT" })
+          .toBeGreaterThan(0);
+        respond();
+        await expect
+          .poll(() => enabled(action("Refresh")), { message: "RECOVERY_IN_THE_OPEN_DETAIL" })
+          .toBe(true);
+        expect(count(), "THE_LIVE_VERDICT_IS_STILL_HELD").toBe(4);
+        expect(enabled(action("Accept")), "NO_COMPETING_ACCEPT_AFTER_LOSS").toBe(false);
+        expect(enabled(action("Always allow…"))).toBe(false);
+        const button = action("Refresh")!.getBoundingClientRect();
+        expect(button.top).toBeGreaterThanOrEqual(0);
+        expect(button.bottom).toBeLessThanOrEqual(innerHeight);
+        await back();
+        const check = () => rowNamed(host)?.querySelector("button") ?? null;
+        await expect.poll(() => check()?.textContent).toBe("Check");
+        await userEvent.click(check()!);
+        // Only the read that the confirmation asks for can bring the verdict.
+        await expect
+          .poll(count, { message: "FRESH_EVIDENCE_AFTER_CONFIRMATION", timeout: watchdogMs(5000) })
+          .toBe(3);
+        await expect.poll(() => rowNamed(host)?.textContent ?? "").toContain("Undo");
+      } finally {
+        respond();
+        live.release();
+      }
+      await expect.poll(() => rowNamed(host)?.textContent ?? "").toContain("Undo");
+      const server = await patch();
+      expect([server.commits, server.decisions.length], "ONE_DECISION").toEqual([1, 1]);
+    },
+  );
+
+  test(
+    `${width}: a new save withdraws the earlier rule's Undo until its receipt arrives`,
+    { timeout: watchdogMs(20000) },
+    async () => {
+      await scene(width, "light");
+      await patch({ action: "add_verified" });
+      const safety = ui!.stores.safety;
+      await expect.poll(() => safety.getState().projection?.unresolvedCount).toBe(4);
+      const host = "ithaca.invalid";
+      let receipt: Record<string, unknown> | undefined;
+      const rule = {
+        version: 1,
+        requestId: "req_earlier",
+        operationId: "op_earlier",
+        stage: "committed",
+        publication: "proved",
+        ruleId: "rule_earlier",
+        publishedTrustRevision: "1",
+        currentRule: "present",
+        enforcement: "enforced",
+        reason: null,
+      };
+      const earlier = {
+        version: 1,
+        requestId: "req_earlier",
+        session: safety.getState().identity,
+        host,
+        occurrenceIds: [],
+        stage: "rule_saved",
+        rule,
+        verdict: null,
+        currentProjection: safety.getState().projection,
+      };
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      readHosts = [];
+      hostStatusReply = async (name) => {
+        if (name !== host) return Response.json(null);
+        if (!receipt) return Response.json(earlier);
+        await held;
+        return Response.json(receipt);
+      };
+      commitBarrier = async (result) => {
+        receipt = result.body as Record<string, unknown>;
+      };
+      await openPanel();
+      await expect.poll(() => rowNamed(host)?.textContent).toContain("trusted from now on");
+      await openRow(host);
+      await userEvent.click(action("Always allow…")!);
+      await expect
+        .poll(() => saveButton()?.textContent, { timeout: watchdogMs(5000) })
+        .toBe("Save rule");
+      await userEvent.click(saveButton()!);
+      try {
+        await expect
+          .poll(() => rowNamed(host)?.dataset.policyRow, { timeout: watchdogMs(5000) })
+          .toBe("cleared");
+        await expect.poll(() => rowNamed(host)?.textContent).toMatch(/checking the rule|Undo/);
+        expect(rowNamed(host)?.textContent, "NO_UNDO_OF_THE_EARLIER_RULE").not.toContain("Undo");
+      } finally {
+        release();
+      }
+      await expect.poll(() => rowNamed(host)?.textContent).toContain("Undo");
+      expect((await patch()).commits).toBe(1);
+    },
+  );
+
   test(
     `${width}: one focus reads 100 drawn expired inputs once as receipts arrive`,
     { timeout: watchdogMs(30000) },

@@ -2492,6 +2492,18 @@ test("an unconfirmed publication shows Rule not confirmed · Check, accepts noth
   hostRuleStatus = savedStatus(["har_new", "har_old"], "verdict_committed");
   p.press(p.row(HARBOR)!.querySelector("button"));
   await flush();
+  // The host recorded the decision. The row says so once the evidence does.
+  const { records } = root.stores.safety.getState();
+  reread({
+    records: {
+      ...records,
+      v1: verdict("har_new", "req_rule"),
+      v2: verdict("har_old", "req_rule"),
+    },
+    projection: { unresolvedCount: 1 },
+    revision: "8",
+  });
+  await flush();
   expect(p.row(HARBOR)!.textContent, "A_CONFIRMED_RULE_AFTER_CHECK").toContain(
     "trusted from now on",
   );
@@ -2778,20 +2790,24 @@ test("review: a rule read that started before Undo never brings the removed rule
   const p = mount();
   p.open();
   await flush();
-  // A focus read is held until after Undo has finished.
+  // A focus read is answered before Undo and delivered after it. Every later
+  // read finds the rule gone.
   let release!: () => void;
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
   const read = root.api.safetyHostFutureStatus;
   root.api.safetyHostFutureStatus = async (...args) => {
+    const result = await read(...args);
     await held;
-    return read(...args);
+    return result;
   };
   try {
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
+    await flush();
+    hostRuleStatus = savedStatus(["har_new"], "verdict_committed", "removed");
     p.press(p.row(HARBOR)!.querySelector("button"));
     await flush();
     await flush();
@@ -5617,6 +5633,114 @@ test("leaving a rule prepare before Save keeps ordinary Accept available", async
   }
 });
 
+/** A complete read of the same history, as the client begins and finishes it. */
+function reread(patch: Parameters<typeof harborRules>[0]) {
+  act(() => root.stores.safety.getState().begin("reread"));
+  harborRules(patch);
+}
+const reviewCommits = () => requests.filter(({ path }) => path.endsWith("/commit"));
+const removals = () =>
+  requests
+    .filter(({ path }) => path.endsWith("/trust-settings/prepare"))
+    .map(({ body }) => (body as { change: { ruleId: string } }).change.ruleId);
+/** The host's receipt of another save, for its own rule. */
+function otherRule(ruleId: string, ids: string[] = []) {
+  const status = savedStatus(ids, "verdict_committed"),
+    requestId = `req_${ruleId}`;
+  return { ...status, requestId, rule: { ...status.rule, requestId, ruleId } };
+}
+
+for (const mode of ["refresh", "reopen", "failed read", "read during the save"] as const) {
+  test(`a second save at the same host withdraws the earlier Undo until its own receipt is read: ${mode}`, async () => {
+    const before = { old: fromHost("old", HARBOR), decided: verdict("old", "req_rule_old") };
+    const records = { ...before, fresh: fromHost("fresh", HARBOR, { observedAt: at + 1 }) };
+    harborRules({ records: before, projection: { unresolvedCount: 0 } });
+    hostRuleStatus = otherRule("rule_old", ["old"]);
+    const p = mount();
+    p.open();
+    await flush();
+    expect(p.row(HARBOR)?.textContent).toContain("Undo");
+    harborRules({ records, projection: { unresolvedCount: 1 }, revision: "8" });
+    p.openRow(HARBOR);
+    p.press(p.action("Always allow…"));
+    await flush();
+    await flush();
+    let release!: () => void;
+    holdCommit = new Promise((resolve) => {
+      release = resolve;
+    });
+    p.press(save(p));
+    await flush();
+    // This read still finds the earlier rule: the save has not reached the host.
+    if (mode === "read during the save") await focusPanel();
+    const read = root.api.safetyHostFutureStatus;
+    const finish = delayRuleReads();
+    hostRuleStatus = savedStatus(["fresh"], "verdict_committed");
+    release();
+    await flush();
+    const settled = {
+      records: { ...records, second: verdict("fresh", "req_rule") },
+      projection: { unresolvedCount: 0 },
+      revision: "9",
+    };
+    if (mode === "reopen") act(() => control.close());
+    reread(settled);
+    if (mode === "reopen") p.open();
+    await flush();
+    // Press whatever the row still offers for the earlier rule.
+    const early = p.row(HARBOR)!.querySelector("button");
+    if (early?.textContent === "Undo") p.press(early);
+    await flush();
+    await flush();
+    expect(removals(), "NO_UNDO_OF_THE_EARLIER_RULE").toEqual([]);
+    expect(p.row(HARBOR)?.textContent).toContain("checking the rule");
+    if (mode === "failed read") {
+      root.api.safetyHostFutureStatus = async () => {
+        throw new TypeError("Network connection lost");
+      };
+      await focusPanel();
+      expect(p.row(HARBOR)?.textContent).toContain("Rule not confirmed");
+      root.api.safetyHostFutureStatus = read;
+      p.press(p.row(HARBOR)!.querySelector("button"));
+      await flush();
+    }
+    await finish();
+    expect(p.row(HARBOR)?.textContent, "ITS_OWN_RECEIPT").toContain("Undo");
+    p.press(p.row(HARBOR)!.querySelector("button"));
+    await flush();
+    await flush();
+    expect(removals(), "UNDO_THE_RULE_ON_THE_ROW").toEqual(["rule_harbor"]);
+    expect(p.row(HARBOR)?.textContent).toContain("Rule removed");
+  });
+}
+
+test("Undo during a status read removes the rule it named and then shows the newer one", async () => {
+  harborRules({
+    records: { old: fromHost("old", HARBOR), decided: verdict("old", "req_rule_old") },
+    projection: { unresolvedCount: 0 },
+  });
+  hostRuleStatus = otherRule("rule_old", ["old"]);
+  const p = mount();
+  p.open();
+  await flush();
+  // Another client saved a rule for this host. The read that says so is held.
+  hostRuleStatus = savedStatus([], "rule_saved");
+  const finish = delayRuleReads();
+  await focusPanel();
+  p.press(p.row(HARBOR)!.querySelector("button"));
+  await flush();
+  await flush();
+  await finish();
+  await flush();
+  expect(removals()).toEqual(["rule_old"]);
+  expect(p.row(HARBOR)?.textContent, "THE_NEWER_RULE_IS_STILL_ACTIVE").toContain("Undo");
+  p.press(p.row(HARBOR)!.querySelector("button"));
+  await flush();
+  await flush();
+  expect(removals()).toEqual(["rule_old", "rule_harbor"]);
+  expect(p.row(HARBOR)?.textContent).toContain("Rule removed");
+});
+
 /** 120 inputs of one turn whose source detail has expired, and six settled hosts. */
 function expiredInputs() {
   const records: Record<string, SafetyRecord> = {};
@@ -5684,3 +5808,128 @@ test("one focus reads each drawn expired input once while partial receipts arriv
   expect(new Set(inputReads()).size).toBe(120);
   expect(inputReads()).toHaveLength(120);
 });
+
+for (const mode of ["check", "focus", "other review pending"] as const) {
+  test(`a confirmed save holds its inputs until fresh evidence shows the decision: ${mode}`, async () => {
+    const records = {
+      har_new: fromHost("har_new", HARBOR),
+      signals: fromHost("signals", SIGNALS),
+    };
+    harborRules({ records, projection: { unresolvedCount: 2 } });
+    hostRuleCommit = "lost";
+    const p = mount();
+    await openRule(p);
+    p.press(save(p));
+    await flush();
+    await flush();
+    p.back();
+    p.back();
+    let finish = () => {};
+    if (mode === "other review pending") {
+      // Its own reply is lost too, so only this recovery reads the evidence.
+      commitLost = true;
+      holdCommit = new Promise((resolve) => {
+        finish = resolve;
+      });
+      p.openRow(SIGNALS);
+      p.press(p.action("Accept"));
+      await flush();
+      await flush();
+      p.back();
+    }
+    const tick = () => root.stores.safety.getState().refreshTick;
+    const start = tick();
+    hostRuleStatus = savedStatus(["har_new"], "verdict_committed");
+    // The host says the decision is recorded; its live verdict has not arrived.
+    if (mode === "check") p.press(p.row(HARBOR)!.querySelector("button"));
+    else
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+    await flush();
+    await flush();
+    if (mode === "other review pending") {
+      expect(tick(), "DO_NOT_CANCEL_ANOTHER_REVIEW").toBe(start);
+    } else expect(tick(), "REFRESH_AFTER_CONFIRMATION").toBe(start + 1);
+    p.openRow(HARBOR);
+    expect(p.enabled(p.action("Accept")), "NO_ACCEPT_AT_THE_OLD_REVISION").toBe(false);
+    expect(p.enabled(p.action("Always allow…"))).toBe(false);
+    p.back();
+    finish();
+    await flush();
+    await flush();
+    expect(tick(), "ONE_REFRESH").toBe(start + 1);
+    await focusPanel();
+    expect(tick(), "ONE_REFRESH").toBe(start + 1);
+    reread({
+      records: { ...records, decision: verdict("har_new", "req_rule") },
+      projection: { unresolvedCount: 1 },
+      revision: "8",
+    });
+    await flush();
+    await flush();
+    expect(p.row(HARBOR)?.textContent, "THE_RECEIPT_AFTER_THE_READ").toContain("Undo");
+    expect(rulePrepares()).toHaveLength(0);
+    expect(tick()).toBe(start + 1);
+  });
+}
+
+for (const mode of ["one input", "rule only", "a newer input"] as const) {
+  test(`Back once during a save keeps its lost result on the open detail: ${mode}`, async () => {
+    const blocked = mode === "rule only";
+    const records: Record<string, SafetyRecord> = {
+      har_new: fromHost("har_new", HARBOR, blocked ? { exposure: "interrupted_unknown" } : {}),
+    };
+    harborRules({ records, projection: { unresolvedCount: 1 } });
+    hostRuleCommit = "lost";
+    let release!: () => void;
+    holdCommit = new Promise((resolve) => {
+      release = resolve;
+    });
+    const p = mount();
+    await openRule(p);
+    p.press(save(p));
+    await flush();
+    p.back();
+    if (mode === "a newer input") {
+      records.later = fromHost("later", HARBOR, { observedAt: at + 5 });
+      act(() => root.stores.safety.setState({ records, projection: projection(), revision: "8" }));
+    }
+    release();
+    await flush();
+    await flush();
+    const accept = () =>
+      p.qa("[role=button], button").filter((b) => /^Accept( \d+)?$/.test(b.textContent ?? ""));
+    expect(
+      accept().filter((b) => p.enabled(b)),
+      "NO_COMPETING_ACCEPT",
+    ).toHaveLength(0);
+    expect(p.enabled(p.action("Always allow…")), "NO_COMPETING_RULE").toBe(false);
+    expect(p.detail()?.textContent).toContain("Couldn't confirm the rule was saved");
+    expect(p.enabled(p.action("Refresh")), "RECOVERY_IN_THE_DETAIL").toBe(true);
+    p.back();
+    expect(p.row(HARBOR)?.querySelector("button")?.textContent).toBe("Check");
+    if (blocked) return;
+    // The band opens the same detail without passing the row's Check.
+    p.press(p.q("[data-policy-action]"));
+    expect(
+      accept().filter((b) => p.enabled(b)),
+      "THE_BAND_IS_NO_BYPASS",
+    ).toHaveLength(0);
+    const finish = delayRuleReads();
+    p.press(p.action("Refresh"));
+    hostRuleStatus = null;
+    reread({ records, projection: { unresolvedCount: 1 }, revision: "8" });
+    await flush();
+    expect(
+      accept().filter((b) => p.enabled(b)),
+      "WAIT_FOR_THE_FIRST_OPERATION",
+    ).toHaveLength(0);
+    await finish();
+    expect(
+      accept().filter((b) => p.enabled(b)),
+      "ACCEPT_ON_CURRENT_EVIDENCE",
+    ).toHaveLength(1);
+    expect(reviewCommits()).toHaveLength(1);
+  });
+}

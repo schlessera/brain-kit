@@ -377,13 +377,17 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   // Which view is open, the one filter, and how many rows are drawn. All
   // three start afresh each time the panel opens.
   const [view, setView] = useState<PolicyView | null>(null);
+  const hostRules = useHostRules(open, scope, say);
   // Each rule screen owns one save. A later prepare at the same host
   // cannot replace an earlier result, even if its inputs have moved.
   const nextRule = useRef(0);
   const rule = view?.kind === "rule" ? view : null;
+  const { saved } = hostRules;
   const reportRule = useCallback(
     (value: SafetyReviewProgress, requestId?: string) => {
       if (!rule) return;
+      // Sent, and again once settled: a read in between can predate the save.
+      if (rule.host && requestId) saved(rule.host, requestId);
       // Prepare and Save both report pending. Only a submitted save owns
       // these inputs when the owner leaves the screen before its reply.
       const ids =
@@ -402,7 +406,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         message: rule.host && value.stage === "partial" ? PARTIAL_RULE : value.message,
       });
     },
-    [reportForScope, rule, scope],
+    [reportForScope, rule, saved, scope],
   );
   const [selection, setFilter] = useState<{
     value: PolicyFilter;
@@ -457,7 +461,6 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   if (((view?.kind === "detail" && !view.fromMark) || view?.kind === "rule") && !viewGroup)
     setView(null);
 
-  const hostRules = useHostRules(open, scope, say);
   // Publication can still be in flight when the inputs have moved, or
   // when a blocked host had no input to accept in the first place.
   const savingHosts = new Set<string>();
@@ -676,6 +679,17 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     }
   }, [outcomeMap, hostRules, scope]);
 
+  const reviewIds = useMemo(
+    () =>
+      new Set(
+        groups.flatMap((g) =>
+          g.inputs.filter((i) => i.state === "review").map((i) => i.entry.occurrence.id),
+        ),
+      ),
+    [groups],
+  );
+  const confirmed = useRef(new Set<string>());
+  const { refresh: refreshEvidence } = state;
   // Check or a fresh panel can be the first to learn that publication
   // succeeded. Retain the named decision just once per receipt, so another
   // status read cannot replay it after the owner has used Refresh.
@@ -699,6 +713,18 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       // settle this operation. Only its own completed receipt does.
       if (stage === "verdict_committed" || stage === "rule_saved") {
         if (prior) {
+          // The host recorded the decision before this evidence did. Keep the
+          // warning, which holds every Accept, and read the evidence once.
+          // That read would cancel a review in flight: wait for it to settle.
+          if (ids.some((id) => reviewIds.has(id))) {
+            const token = `${scope}\0${request}`;
+            const busy = [...outcomeMap.values()].some((o) => o.stage === "pending");
+            if (!busy && !confirmed.current.has(token)) {
+              confirmed.current.add(token);
+              refreshEvidence();
+            }
+            continue;
+          }
           // A recovered save returns to the same receipt as a direct reply.
           // Leave a newer rule screen or another detail alone.
           setView((v) => (v?.kind === "rule" && v.outcome === prior.key ? null : v));
@@ -718,7 +744,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         ids,
       });
     }
-  }, [scope, hostRules.rules, outcomeMap, reportForScope]);
+  }, [scope, hostRules.rules, outcomeMap, reportForScope, reviewIds, refreshEvidence]);
 
   // Focus after a committed accept: the detail closes, and focus moves to the
   // next row with inputs to review, or to the heading when none is left. A
@@ -737,15 +763,6 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     focused: boolean;
     reading: boolean;
   } | null>(null);
-  const reviewIds = useMemo(
-    () =>
-      new Set(
-        groups.flatMap((g) =>
-          g.inputs.filter((i) => i.state === "review").map((i) => i.entry.occurrence.id),
-        ),
-      ),
-    [groups],
-  );
   useLayoutEffect(() => {
     const pending = after.current;
     if (!pending) return;
@@ -904,35 +921,49 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     const index = new Map<string, NamedOutcome>();
     for (const [key, outcome] of outcomeMap) {
       if (!outcome.ids.length) continue;
-      const host = outcome.ruleHost;
-      const receipt = host && Object.hasOwn(hostRules.rules, host) ? hostRules.rules[host] : null;
-      // Check is the recovery for an unknown publication while the inputs
-      // are still waiting at that host. A live verdict or a partial save
-      // needs the input's own Refresh, even if the host is unchanged.
-      const awaitingCheck =
-        host && outcome.stage === "unknown" && receipt?.state === "unconfirmed"
-          ? new Set(
-              groups
-                .find((g) => g.host === host)
-                ?.inputs.filter((i) => i.state === "review")
-                .map((i) => i.entry.occurrence.id),
-            )
-          : null;
       for (const id of outcome.ids) {
-        if (awaitingCheck?.has(id)) continue;
         const prior = index.get(id);
         if (!prior || outcomePriority[outcome.stage] > outcomePriority[prior.outcome.stage])
           index.set(id, { key, outcome });
       }
     }
     return index;
-  }, [outcomeMap, groups, hostRules.rules]);
+  }, [outcomeMap]);
   const unsettled = (g: PolicyGroup) => {
     for (const input of g.inputs) {
       const result = byInput.get(input.entry.occurrence.id)?.outcome;
+      // On the row, Check is the recovery for an unknown publication while
+      // the inputs still wait at that host. A live verdict or a partial save
+      // needs the input's own Refresh, even if the host is unchanged.
+      if (
+        result?.stage === "unknown" &&
+        result.ruleHost &&
+        result.ruleHost === g.host &&
+        input.state === "review" &&
+        ruleOf(g)?.state === "unconfirmed"
+      )
+        continue;
       if (result?.stage === "unknown" || result?.stage === "partial") return result;
     }
   };
+  // The detail and its rule screen can be reached without the row's Check,
+  // from the band, a mark or Back. A save that names no input, or an input
+  // recorded after it, still belongs to that host's unknown publication.
+  const unknownRule = (g: PolicyGroup): NamedOutcome | undefined => {
+    if (!g.host || (ruleOf(g)?.state !== "unconfirmed" && !hostRules.superseded.has(g.host)))
+      return undefined;
+    for (const [key, outcome] of outcomeMap)
+      if (outcome.stage === "unknown" && outcome.ruleHost === g.host) return { key, outcome };
+  };
+  const unconfirmedRow = (host: string) => ({
+    state: "unconfirmed" as const,
+    meta: "Rule not confirmed",
+    action: {
+      label: "Check",
+      ariaLabel: `Check the rule for ${host}`,
+      onPress: () => hostRules.check(host),
+    },
+  });
   // A settled host with a rule saved from the panel is a receipt: Undo, or
   // Check while the rule is not confirmed (#5987).
   const rowOf = (
@@ -949,16 +980,11 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       return { state: g.state, meta: `${meta} · saving the rule…` };
     const rule = ruleOf(g);
     const settledRow = g.counts.review === 0 && g.counts.arriving === 0;
-    if (rule?.state === "unconfirmed")
-      return {
-        state: "unconfirmed",
-        meta: "Rule not confirmed",
-        action: {
-          label: "Check",
-          ariaLabel: `Check the rule for ${g.host}`,
-          onPress: () => hostRules.check(g.host!),
-        },
-      };
+    if (rule?.state === "unconfirmed") return unconfirmedRow(g.host!);
+    if (rule && hostRules.superseded.has(g.host!))
+      return hostRules.reading.has(g.host!) || checked.has(g.host!)
+        ? { state: g.state, meta: `${meta} · checking the rule…` }
+        : unconfirmedRow(g.host!);
     if (rule?.state === "removed") {
       // What the rule accepted stays accepted: its save's own decision, and
       // every input it trusted at admission since (Q3 on #5914).
@@ -1113,6 +1139,10 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
         onShow={show}
         byInput={byInput}
         savingRule={!!viewGroup.host && savingHosts.has(viewGroup.host)}
+        unknownRule={unknownRule(viewGroup)}
+        checkingRule={
+          ruleOf(viewGroup)?.state === "unconfirmed" && hostRules.reading.has(viewGroup.host!)
+        }
         reportForScope={reportForScope}
         onBack={() => {
           after.current = null;
@@ -1450,6 +1480,10 @@ function HostDetail(p: {
   onShow(entry: SafetyEvidence): void;
   byInput: ReadonlyMap<string, NamedOutcome>;
   savingRule: boolean;
+  /** The host's rule save whose publication is unknown. */
+  unknownRule?: NamedOutcome;
+  /** That publication is being read again. */
+  checkingRule: boolean;
   reportForScope: Report;
   onBack(): void;
   onNewChat(): void;
@@ -1529,6 +1563,10 @@ function HostDetail(p: {
     )
       active = item;
   }
+  // A pending decision keeps its own state. Otherwise the host's unknown
+  // save holds the whole detail, as Check does on its row.
+  if (p.unknownRule && active?.outcome.stage !== "pending" && !needsRecovery(active?.outcome))
+    active = p.unknownRule;
   const current = active?.outcome;
   const busy = current?.stage === "pending";
   const unsettled =
@@ -1663,7 +1701,10 @@ function HostDetail(p: {
   else if (unsettled) {
     reason = {
       kind: current!.stage === "refused" ? "unavailable" : "unknown",
-      text: current!.message,
+      text:
+        current!.stage === "unknown" && current!.ruleHost
+          ? "Couldn't confirm the rule was saved. Refresh to see where it stands; it will not be sent again."
+          : current!.message,
     };
     if (readable) primary = { label: "Refresh", look: "plain", onPress: refresh };
   } else if (!readable)
@@ -1682,7 +1723,10 @@ function HostDetail(p: {
           ? "Only the authenticated owner can accept inputs."
           : "This host has not enabled safety reviews. These inputs stay restricted.",
     };
-  else if (recordingFailed) {
+  else if (p.checkingRule) {
+    reason = { kind: "unknown", text: "Checking whether the earlier rule was saved…" };
+    primary = { label: "Checking…", disabled: true, onPress: () => {} };
+  } else if (recordingFailed) {
     reason = {
       kind: "blocked",
       text: "Recording failed. This chat stays restricted, whatever you accept here.",
@@ -1864,7 +1908,7 @@ function HostDetail(p: {
   ];
   const status = busy
     ? `Accepting ${current!.ids.length}`
-    : current?.stage === "unknown" || current?.stage === "partial"
+    : (current?.stage === "unknown" || current?.stage === "partial") && current.ids.length
       ? `${current.ids.length} ${current.stage === "partial" ? "incomplete" : "unknown"}`
       : counted.length
         ? counted.join(" · ")

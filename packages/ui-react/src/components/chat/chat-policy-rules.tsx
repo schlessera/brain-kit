@@ -91,17 +91,21 @@ export function useHostRules(open: boolean, scope: string, announce: (text: stri
     key: string;
     byHost: Readonly<Record<string, HostRule | null>>;
     reading: ReadonlySet<string>;
+    /** Hosts whose receipt is older than a save sent from here. */
+    superseded: ReadonlySet<string>;
   }>({
     key: scope,
     byHost: {},
     reading: new Set(),
+    superseded: new Set(),
   });
   // Keep the last statuses through begin(), which temporarily clears identity.
   // A different history or owner has its own scope, even for the same host.
-  if (rules.key !== scope) setRules({ key: scope, byHost: {}, reading: new Set() });
+  if (rules.key !== scope)
+    setRules({ key: scope, byHost: {}, reading: new Set(), superseded: new Set() });
   const byHost = rules.key === scope ? rules.byHost : NO_RULES;
   const set = useCallback(
-    (key: string, host: string, rule: HostRule | null | undefined) =>
+    (key: string, host: string, rule: HostRule | null | undefined, checked = false) =>
       setRules((current) => {
         if (current.key !== key) return current;
         // During revalidation keep the last status. A null result is a
@@ -112,9 +116,25 @@ export function useHostRules(open: boolean, scope: string, announce: (text: stri
           return { ...current, reading };
         }
         reading.delete(host);
-        return { key, reading, byHost: { ...current.byHost, [host]: rule } };
+        const superseded = new Set(current.superseded);
+        if (checked) superseded.delete(host);
+        return { key, reading, superseded, byHost: { ...current.byHost, [host]: rule } };
       }),
     [],
+  );
+  // A save was sent at this host. The receipt drawn before it names an earlier
+  // rule, so it offers no Undo until a later read replaces it. The save marks
+  // it again once settled, since a read in between can predate the new rule.
+  const saved = useCallback(
+    (host: string, requestId: string) =>
+      setRules((current) =>
+        current.key !== scope ||
+        current.superseded.has(host) ||
+        current.byHost[host]?.decision?.requestId === requestId
+          ? current
+          : { ...current, superseded: new Set([...current.superseded, host]) },
+      ),
+    [scope],
   );
   const live = useRef(new AbortController());
   // Only the latest read or Undo for a host can update its receipt.
@@ -142,6 +162,12 @@ export function useHostRules(open: boolean, scope: string, announce: (text: stri
       for (const host of pending) set(scope, host, { state: "unconfirmed" });
       pending.clear();
       active.clear();
+      // Nothing is being read any more, on or off the next page.
+      setRules((current) =>
+        current.key === scope && current.reading.size
+          ? { ...current, reading: new Set() }
+          : current,
+      );
     };
   }, [scope, enabled, set]);
   const read = useCallback(
@@ -161,10 +187,10 @@ export function useHostRules(open: boolean, scope: string, announce: (text: stri
           if (result && (result.host !== host || JSON.stringify(result.session) !== key))
             throw new Error("Different rule status");
           const rule = hostRuleOf(result);
-          if (latest(rule)) set(scope, host, rule);
+          if (latest(rule)) set(scope, host, rule, true);
         })
         .catch(() => {
-          if (!signal.aborted && latest()) set(scope, host, { state: "unconfirmed" });
+          if (!signal.aborted && latest()) set(scope, host, { state: "unconfirmed" }, true);
         });
     },
     [root, scope, set],
@@ -172,9 +198,10 @@ export function useHostRules(open: boolean, scope: string, announce: (text: stri
   const undo = useCallback(
     async (host: string) => {
       const rule = byHost[host];
-      if (rule?.state !== "saved" || !enabled) return;
+      if (rule?.state !== "saved" || !enabled || rules.superseded.has(host)) return;
       const key = scope,
         signal = live.current.signal,
+        overtakes = rules.reading.has(host),
         latest = turn(host);
       set(key, host, { state: "removing", ruleId: rule.ruleId, accepted: rule.accepted });
       undoing.current.add(host);
@@ -204,10 +231,15 @@ export function useHostRules(open: boolean, scope: string, announce: (text: stri
         set(key, host, dispatched ? { state: "unconfirmed" } : rule);
       } finally {
         // An older request may settle during a new Undo for the same host.
-        if (!signal.aborted) undoing.current.delete(host);
+        if (!signal.aborted) {
+          undoing.current.delete(host);
+          // This Undo discarded a read in flight, which could have found a
+          // newer rule. Read again rather than say that none is left.
+          if (overtakes) read(host);
+        }
       }
     },
-    [announce, byHost, enabled, root, scope, set],
+    [announce, byHost, enabled, read, root, rules, scope, set],
   );
   const unconfirmed = (host: string, requestId: string | undefined, ids: readonly string[]) => {
     const matches = (rule?: HostRule | null) =>
@@ -218,12 +250,14 @@ export function useHostRules(open: boolean, scope: string, announce: (text: stri
     if (current) current.confirm = matches;
     // Focus may already have read the receipt while the save was in flight.
     const known = Object.hasOwn(byHost, host) ? byHost[host] : null;
-    set(scope, host, known && matches(known) ? known : { state: "unconfirmed" });
+    set(scope, host, known && matches(known) ? known : { state: "unconfirmed" }, true);
   };
   return {
     enabled,
     rules: enabled ? byHost : NO_RULES,
     reading: rules.reading,
+    superseded: rules.superseded,
+    saved,
     check: read,
     undo,
     unconfirmed,
