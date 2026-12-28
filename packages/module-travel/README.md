@@ -389,13 +389,16 @@ place is the region's own name, every match is checked, including one the
 geocoder names in another language. Otherwise only matches with the region's
 name count. If the geocoder finds no such place but a region has that name, the
 region is left out and coverage is partial. Without geocoding, the place must
-match a region name in one of the sitemap's languages. Names are compared
-whole, ignoring case and accents. ä, ö and ü also match ae, oe and ue, and ß, ł
-and ø match ss, l and o. Regions under different spellings are separate
-matches. Plain ASCII input is taken as typed, so `Phaaken` does not match
-`phaeaken`. On `ambiguous`, ask which region and repeat with the numeric ID at
-the end of its URL as `--region-id`. An unmatched place or filter produces
-`empty` when coverage is complete.
+match a region name in one of the sitemap's languages. A qualifier after a
+comma or in parentheses, as in `Ithaca, Ionian Islands`, goes to the geocoder,
+and the name before it is compared too. Without geocoding nothing can check the
+qualifier, so a region that matches only the name before it is left out and
+coverage is partial. Names are compared whole, ignoring case and accents. ä, ö
+and ü also match ae, oe and ue, and ß, ł and ø match ss, l and o. Regions under
+different spellings are separate matches. Plain ASCII input is taken as typed,
+so `Phaaken` does not match `phaeaken`. On `ambiguous`, ask which region and
+repeat with the numeric ID at the end of its URL as `--region-id`. An unmatched
+place or filter produces `empty` when coverage is complete.
 
 `counts.fetches` includes geocoder requests and sitemap misses, excluding
 robots.txt and cache hits. `routes` counts unique route pages examined,

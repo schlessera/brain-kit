@@ -1636,3 +1636,69 @@ test("a successful page whose body cannot be read is unavailable, whatever the f
     expect(refused.urls.at(-1), JSON.stringify(reply)).toBe(route(2));
   }
 }, 60_000);
+
+test("a qualified place matches by its name, and the geocoder's answer decides which place it is", async () => {
+  const qualified = "Ithaca, Ionian Islands";
+  const ask = (query: string, answer?: ReturnType<typeof placed>[]) => {
+    const s = setup(!!answer);
+    s.replies[route(2)] = { body: page(41) };
+    const at = new URL(geocode);
+    at.searchParams.set("q", query);
+    if (answer) s.replies[at.href] = { body: JSON.stringify(answer) };
+    return s;
+  };
+  const island = placed("Ιθάκη", -1),
+    elsewhere = placed("Ithaca", 40);
+  const cases: [string, string, ReturnType<typeof placed>[] | undefined, string, number[]?][] = [
+    // The route that starts outside the island's box is always dropped.
+    ["translated answer", qualified, [island], "ok", [1]],
+    ["beside a homonym", qualified, [elsewhere, island], "ok", [1]],
+    ["full-width comma", "Ithaca，Ionian Islands", [island], "ok", [1]],
+    ["parentheses", "Ithaca (Ionian Islands)", [island], "ok", [1]],
+    ["translated input", "Ithaki, Ionian Islands", [island], "ok", [1]],
+    // The qualifier asks for another place of that name.
+    ["another place", "Ithaca, Troy", [elsewhere], "empty"],
+    ["no such place", qualified, [], "partial"],
+    ["no box", qualified, [placed("Ιθάκη")], "partial"],
+    // Without a geocoder nothing can check the qualifier.
+    ["no geocoder", qualified, undefined, "partial"],
+    // The qualifier alone and part of a name are no match.
+    ["qualifier only", "Harbour, Ithaca", [placed("Λιμάνι", -1)], "empty"],
+    ["part of a name", "Ithac, Ionian Islands", [island], "empty"],
+    ["no name", ", Troy", [island], "empty"],
+  ];
+  for (const [label, query, answer, status, kept] of cases) {
+    const { run } = ask(query, answer);
+    for (const extra of [[], ["--region-id", "42"]]) {
+      const result = await run(query, ...extra);
+      expect(result.code, label + result.stderr).toBe(0);
+      expect(result.discovery, label).toMatchObject({
+        status,
+        partial: status === "partial",
+        regions: kept ? [{ name: "ithaca", url: region }] : [],
+      });
+      expect(found(result.discovery), label).toEqual((kept ?? []).map(route));
+    }
+  }
+}, 60_000);
+
+test("a qualified place stays ambiguous between verified regions, and a whole name needs no geocoder", async () => {
+  const { run, replies, urls } = matchingRegions([42, 43]);
+  const at = new URL(geocode);
+  at.searchParams.set("q", "Ithaca, Ionian Islands");
+  replies[at.href] = { body: JSON.stringify([placed("Ιθάκη", -1)]) };
+  const both = await run("Ithaca, Ionian Islands");
+  expect(both.code, both.stderr).toBe(0);
+  expect(both.discovery.status).toBe("ambiguous");
+  expect(both.discovery.regions.map((r: { url: string }) => r.url)).toEqual(urls);
+  // The slug includes the qualifier. Its unqualified namesake is left out,
+  // also as a child of the match.
+  const plain = setup();
+  const whole = spelled("ithaca-ionian-islands", 43);
+  plain.replies[sitemap] = { body: list([region, whole]) };
+  plain.replies[whole] = { body: link(route(1)) + children(region) };
+  const one = await plain.run("Ithaca, Ionian Islands");
+  expect(one.code, one.stderr).toBe(0);
+  expect(one.discovery).toMatchObject({ status: "partial", regions: [{ url: whole }] });
+  expect(one.urls).toEqual([robots, index, sitemap, whole, route(1)]);
+});

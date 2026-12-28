@@ -102,6 +102,13 @@ function spellings(name: string) {
   );
 }
 
+// "Ithaca, Ionian Islands" names Ithaca. Only the geocoder, which receives the
+// whole text, can tell which Ithaca the rest means. NFKD also turns full-width
+// punctuation into ASCII.
+function unqualified(place: string) {
+  return place.normalize("NFKD").split(/[,(]/, 1)[0]!;
+}
+
 function inside(p: { lat: number; lon: number }, [west, south, east, north]: Bounds) {
   return p.lat >= south && p.lat <= north && p.lon >= west && p.lon <= east;
 }
@@ -229,7 +236,8 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
       bounds: p.bounds,
       spellings: spellings(p.displayName.split(",")[0]!),
     }));
-    const wanted = spellings(query.place);
+    const wanted = spellings(query.place),
+      short = spellings(unqualified(query.place));
     let selected: ReturnType<typeof regionPage> | undefined;
     let bounds: Bounds[] = [];
     const seenRegions = new Set<string>(),
@@ -240,13 +248,19 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
       const names = new Set(entry.names.flatMap(spellings));
       const named = (name: string) => names.has(name);
       const matching = places.filter((p) => p.spellings.some(named));
-      const direct = wanted.some(named);
+      const whole = wanted.some(named);
+      const direct = whole || short.some(named);
       if (!direct && !matching.length) continue;
       seenRegions.add(id);
       // An unchosen match was not checked against the bounds on this run.
       // Remember it so it cannot reenter as a child of the chosen region.
       if (query.id && id !== query.id) {
         unchosen.add(id);
+        continue;
+      }
+      // Without a geocoder nothing can check a qualifier, so do not ignore it.
+      if (!whole && geocoded.status === "disabled") {
+        partial = true;
         continue;
       }
       // The typed place names this region, so any candidate may be it, also
