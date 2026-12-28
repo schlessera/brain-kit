@@ -96,6 +96,7 @@ const KIND_LABEL: Record<AttachmentFile["kind"], string> = {
   image: "Image",
   document: "Document",
   archive: "Archive",
+  "photo-set": "Photo set",
   binary: "File",
 };
 

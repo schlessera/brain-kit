@@ -3031,7 +3031,8 @@ attachment pool, default 1073741824). It is advertised only together with
 D52's tab-only track path.
 
 - **Kinds and readers.** `AttachmentKind` is `pdf`, `text`, `track`, `image`,
-  `document`, `archive` or `binary`; `AttachmentReader` is `pdf`, `text`,
+  `document`, `archive`, `photo-set` ([0.47.0](#photo-sets-additive-0470-6581))
+  or `binary`; `AttachmentReader` is `pdf`, `text`,
   `track`, `image`, `docx` or `none`. `document`/`docx` (additive, 0.46.0,
   #5702) is a Word (.docx) document, with media type
   `application/vnd.openxmlformats-officedocument.wordprocessingml.document`;
@@ -3131,6 +3132,58 @@ and `AttachmentErrorResponse` types, and `attachmentFileSchema` and
 `attachmentLimitsSchema`. The governance `taint` event's `source` gains
 `chat_attachment`: reading under `.brain-ui/attachments/` taints the session
 as reading a staged share does.
+
+<a id="photo-sets-additive-0470-6581"></a>
+
+### Photo sets (additive, 0.47.0, #6581)
+
+A host that stores photo sets sends `server_hello.capabilities.photoSets: true`
+(`PHOTO_SETS_CAPABILITY`) and `attachmentLimits.maxPhotoSetBytes` (150000000),
+always both. It is advertised only together with `composerFiles`. A client that
+sees neither keeps today's behaviour, and so does an older client on such a
+host. The routes are in the
+[HTTP API](../http-api.md#photo-sets-additive-0470-6581), the rulings in the
+[decision record](../decisions/photo-capture.md).
+
+- **One attachment.** `AttachmentKind` gains `photo-set`, with `reader: "none"`
+  and `mediaType: "image/jpeg"`. `AttachmentFile.photoSet?: PhotoSetSummary`
+  is `{ state: "open" | "finished", count, bytes, lastNumber }`. `path` is the
+  set's directory, `.brain-ui/attachments/<fileId>`, and each photo is a file
+  in it named by its number, `photo-007.jpg`. `sha256` covers the photos'
+  numbers and digests, so it changes with any of them.
+- **`bytes` of a set stays within 1 to 25000000**, the range an earlier
+  client's schema requires. `photoSet.bytes` is the size. A client that adds up
+  file sizes leaves a set out.
+- **Limits.** A set is one of a message's 10 attachments, and a message takes
+  one set. Its bytes count against `maxPhotoSetBytes` and not against
+  `maxTotalBytes`; the host's draft storage and attachment pool charge every
+  byte. There is no limit on the number of photos besides the highest number,
+  9999.
+- **Open and finished.** Photos are added and deleted only while the set is
+  open. A draft revision may list it in either state. A snapshot takes only a
+  finished set (409 `PHOTO_SET_OPEN`), and while a snapshot or a sent message
+  names it, it neither changes nor reopens (409 `PHOTO_SET_CLOSED`).
+- **Sending.** `chat_message.attachmentRefs` names the set by its `fileId`,
+  once. A set that comes from a draft must be held by that draft's outgoing
+  snapshot; a revision alone is not enough. The host checks every photo's size
+  and SHA-256, at most four at a time. A missing or changed photo refuses the
+  message (`ATTACHMENT_REJECTED`) or handoff (`HANDOFF_REJECTED`), and the
+  message names it by number.
+- **What the provider receives.** The set's one entry in the
+  `<brain-attachments>` block: `kind: "photo-set"`, `path` its directory,
+  `bytes` the photos' true total. Retry and handoff carry the same entry.
+- **Draft revisions.** The first photo and a reopening each move the draft
+  exactly one revision on. `PhotoSetResponse.draft` carries the revision, so a
+  client that knew the one before it can take it over without a conflict.
+
+The SDK publishes `PHOTO_SETS_CAPABILITY`, `PHOTO_SET_MAX_BYTES`,
+`PHOTO_SET_MAX_NUMBER`, the `PhotoSetState`, `PhotoSetSummary`, `PhotoSetPhoto`,
+`PhotoSetSpace`, `PhotoSetResponse`, `PhotoSetCreateRequest`,
+`PhotoSetPhotoResponse`, `PhotoSetPhotosResponse`, `PhotoSetClosedReason`,
+`PhotoSetErrorCode` and `PhotoSetErrorResponse` types, and
+`photoSetSummarySchema`, `photoSetPhotoSchema`, `photoSetResponseSchema`,
+`photoSetPhotoResponseSchema` and `photoSetPhotosResponseSchema`.
+
 <a id="attachment-reads-additive-0450-3589"></a>
 
 ### Attachment reads (additive, 0.45.0, #3589)

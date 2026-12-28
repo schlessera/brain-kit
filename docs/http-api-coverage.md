@@ -61,6 +61,12 @@ row's real mounting check. They do not establish mounting by themselves.
 | `GET /api/activity/stats` | `mounted supported handler: GET /api/activity/stats` | R |
 | `GET /api/activity/turn-timings/summary` | `mounted supported handler: GET /api/activity/turn-timings/summary` | R |
 | `GET /api/attachments/:fileId` | `mounted supported handler: GET /api/attachments/:fileId` | X |
+| `GET /api/attachments/:setId/photos` | `mounted supported handler: GET /api/attachments/:setId/photos` | X |
+| `GET /api/attachments/:setId/photos/:number` | `mounted supported handler: GET /api/attachments/:setId/photos/:number` | X |
+| `PUT /api/attachments/:setId/photos/:number` | `mounted supported handler: PUT /api/attachments/:setId/photos/:number` | X |
+| `DELETE /api/attachments/:setId/photos/:number` | `mounted supported handler: DELETE /api/attachments/:setId/photos/:number` | X |
+| `POST /api/attachments/:setId/finish` | `mounted supported handler: POST /api/attachments/:setId/finish` | X |
+| `POST /api/attachments/:setId/reopen` | `mounted supported handler: POST /api/attachments/:setId/reopen` | X |
 | `POST /api/auth/login` | `mounted supported handler: POST /api/auth/login` | A, P, Z |
 | `POST /api/auth/logout` | `mounted supported handler: POST /api/auth/logout` | A, P |
 | `GET /api/auth/methods` | `mounted supported handler: GET /api/auth/methods` | P |
@@ -96,6 +102,7 @@ row's real mounting check. They do not establish mounting by themselves.
 | `POST /api/drafts/:draftId/attachments` | `mounted supported handler: POST /api/drafts/:draftId/attachments` | X |
 | `POST /api/drafts/:draftId/bind` | `mounted supported handler: POST /api/drafts/:draftId/bind` | X |
 | `POST /api/drafts/:draftId/files` | `mounted supported handler: POST /api/drafts/:draftId/files` | X |
+| `POST /api/drafts/:draftId/photo-set` | `mounted supported handler: POST /api/drafts/:draftId/photo-set` | X |
 | `POST /api/markup/:requestId` | `mounted supported handler: POST /api/markup/:requestId` | X |
 | `GET /api/markup/:requestId/source` | `mounted supported handler: GET /api/markup/:requestId/source` | X |
 | `GET /api/files/content` | `mounted supported handler: GET /api/files/content` | F, V |
