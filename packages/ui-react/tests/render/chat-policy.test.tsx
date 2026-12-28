@@ -5234,3 +5234,97 @@ test("a full detail keeps the unsettled input visible alongside the requested ma
   expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
   await flush();
 });
+
+for (const trigger of ["reopen", "focus", "refresh"] as const) {
+  test(`resolving a lost save on ${trigger} reads only the original drawn page`, async () => {
+    const records = longPolicy(false, false, 25);
+    records.island_5 = fromHost("island_5", HARBOR, { observedAt: at + 5 });
+    harborRules({ records: { ...records }, projection: { unresolvedCount: 25 } });
+    hostRuleCommit = "lost";
+    const p = mount();
+    await openRule(p);
+    p.press(save(p));
+    await flush();
+    await flush();
+    records.decision = verdict("island_5", "req_rule");
+    const show = () =>
+      harborRules({ records: { ...records }, projection: { unresolvedCount: 24 } });
+    show();
+    p.back();
+    p.back();
+    p.openRow("island-24.example");
+    p.back();
+    await flush();
+    const drawn = p.labels();
+    expect(drawn).toHaveLength(20);
+    expect(p.row(HARBOR)?.textContent).toContain("result unknown");
+    hostRuleStatus = (name: string) =>
+      name === HARBOR ? savedStatus(["island_5"], "verdict_committed") : null;
+    requests = [];
+    if (trigger === "focus") await focusPanel();
+    else if (trigger === "reopen") {
+      act(() => control.close());
+      p.open();
+    } else {
+      act(() => root.stores.safety.getState().begin("refresh"));
+      show();
+    }
+    await flush();
+    await flush();
+    expect(p.labels()).not.toContain(HARBOR);
+    expect(statusHosts().sort(), "ONE_STATUS_SNAPSHOT").toEqual(drawn.sort());
+    expect(p.q("[data-check-rules]")?.textContent).toContain("5 more hosts");
+    const next = p.labels();
+    await focusPanel();
+    expect(statusHosts().sort()).toEqual(next.sort());
+    requests = [];
+    p.press(p.q("[data-policy-more]"));
+    await flush();
+    expect(p.row(HARBOR)?.textContent).toContain("Undo");
+    expect(statusHosts().sort()).toEqual(p.labels().sort());
+  });
+}
+
+for (const mode of ["together", "before", "last", "another mark", "back"] as const) {
+  test(`Accept on a marked input finishes navigation across a host change: ${mode}`, async () => {
+    const records = longPolicy(false, false, mode === "last" ? 1 : 25);
+    const id = mode === "last" ? "island_0" : "island_1";
+    const p = mount();
+    act(() => control.openAt([id]));
+    await flush();
+    p.press(p.action("Accept"));
+    await flush();
+    await flush();
+    expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
+    if (mode === "another mark") act(() => control.openAt(["island_12"]));
+    if (mode === "back") {
+      p.back();
+      p.openRow("island-24.example");
+    }
+    records[id] = occurrence(id, { source: "egress_connection", detailPruned: true });
+    if (mode === "before") {
+      evidence({ records: { ...records }, projection: { unresolvedCount: 25 } });
+      expect(p.detail()?.textContent).toContain("Network input");
+    }
+    evidence({
+      records: { ...records, decision: verdict(id) },
+      projection: { unresolvedCount: mode === "last" ? 0 : 24 },
+    });
+    await flush();
+    if (mode === "another mark" || mode === "back") {
+      expect(p.detail()?.textContent).toContain(
+        mode === "back" ? "island-24.example" : "island-12.example",
+      );
+      expect(
+        p.detail()?.contains(document.activeElement) ||
+          document.activeElement === p.q("[data-policy-back]"),
+      ).toBe(true);
+      return;
+    }
+    expect(!p.detail(), "CLOSE_THE_ACCEPTED_MARK_AFTER_REGROUPING").toBe(true);
+    const destination =
+      mode === "last" ? p.q("[data-policy-band] h2") : p.rowButton("island-0.example");
+    expect(!!destination && document.activeElement === destination).toBe(true);
+    expect(p.rows().length).toBeLessThanOrEqual(20);
+  });
+}

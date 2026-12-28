@@ -526,14 +526,16 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     filter ? [] : targeted,
     recovery.filter(({ group }) => matches(group, filter)).map(({ group }) => group),
   );
-  // A Rules response can change the page it came from. Snapshot the drawn
-  // hosts at the start of a refresh, never chase replacements automatically.
+  // A status response can change any page by resolving a retained warning.
+  // Refresh for navigation and new evidence, never for a change in the rows
+  // selected by that very response. Focus always snapshots the current page.
   const drawnHosts = useRef<string[]>([]);
   const hosts = page.flatMap((g) => (g.host ? [g.host] : []));
   useLayoutEffect(() => {
     drawnHosts.current = hosts;
   });
-  const pageKey = filter === "rules" ? `rules:${shown}` : hosts.join("\0");
+  const [pageRequest, setPageRequest] = useState(0);
+  const hostOrder = useMemo(() => groups.map((g) => g.host).join("\0"), [groups]);
   const { enabled, check } = hostRules;
   // Counts retain earlier results. Which hosts have been checked this pass
   // is separate, so even a previously empty status can be checked again.
@@ -548,7 +550,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     readPage();
     window.addEventListener("focus", readPage);
     return () => window.removeEventListener("focus", readPage);
-  }, [enabled, pageKey, check]);
+  }, [enabled, requestKey, pageRequest, shown, hostOrder, check]);
   const unchecked = enabled
     ? groups.flatMap((g) => (g.host && !checked.has(g.host) ? [g.host] : []))
     : [];
@@ -748,7 +750,9 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     }
     if (state.refreshTick > pending.tick && state.status !== "ready") pending.reading = true;
     if (state.status !== "ready" || pending.ids.some((id) => reviewIds.has(id))) return;
-    if (!pending.closed && view?.kind === "detail" && view.key === pending.key) {
+    // A detail opened by this request follows a marked input as provenance
+    // expires. Keep the original key only for finding the next row in order.
+    if (!pending.closed && view?.kind === "detail" && (view.key === pending.key || view.fromMark)) {
       pending.closed = true;
       setView(null);
       return;
@@ -876,6 +880,8 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
   const bandAction =
     facts.state === "review" && firstToReview
       ? () => {
+          after.current = null;
+          setPageRequest((n) => n + 1);
           setFilter(null);
           setPinned(firstToReview.key);
           setView({ kind: "detail", key: firstToReview.key });
@@ -1007,7 +1013,15 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
       {groups.length || note ? (
         <PolicyHostList
           note={note}
-          onShowAll={filter ? () => setFilter(null) : undefined}
+          onShowAll={
+            filter
+              ? () => {
+                  after.current = null;
+                  setPageRequest((n) => n + 1);
+                  setFilter(null);
+                }
+              : undefined
+          }
           more={
             visibleGroups.length > page.length
               ? {
@@ -1036,6 +1050,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
                   highlighted={targets.size > 0 && targeted.includes(g)}
                   dimmed={dimmed}
                   onOpen={() => {
+                    after.current = null;
                     setPinned(g.key);
                     setView({ kind: "detail", key: g.key });
                   }}
@@ -1214,6 +1229,7 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
                 dimmed={dimmed}
                 onFilter={(next) => {
                   after.current = null;
+                  setPageRequest((n) => n + 1);
                   const hidden = new Map<string, ReviewOutcome>();
                   for (const { id, group, result } of recovery)
                     if (!matches(group, next)) hidden.set(id, result);
