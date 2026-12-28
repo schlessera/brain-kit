@@ -136,6 +136,7 @@ const account = (observed: PoolObservation, intents: PoolIntent[]) =>
     limits: limits(),
     rootsDirId: "257",
     emergencyAllocatedBytes: 4 * MIB,
+    emergencyIntact: true,
     viewDirIds: new Map([["900", VIEW]]),
   });
 
@@ -352,6 +353,154 @@ test("deleted roots keep their measured owner charge until squota shows it gone"
   expect(accounting.chargedBytes).toBeGreaterThan(40 * MIB);
 });
 
+async function changingRefusal(
+  observed: PoolObservation,
+  records: PoolIntent[],
+  allocated: number,
+  reserved: boolean,
+  emergencyIntact = true,
+) {
+  const result = referencePoolAccounting({
+    observation: observed,
+    intents: records,
+    limits: limits(),
+    rootsDirId: "257",
+    emergencyAllocatedBytes: allocated,
+    emergencyIntact,
+  });
+  expect(result.refusal?.code).toBe("changing");
+  expect(result.accounting.availableBytes).toBeGreaterThan(2_228_224);
+  const error = await poolCheckpointError(result.refusal!, result, {
+    reservation: reserved
+      ? null
+      : {
+          accounting: result.accounting,
+          emergencyConsumed: false,
+          identities: records.length,
+          maxIdentities: limits().maxIdentities,
+          occupied: () => false,
+          headroom: async () => null,
+        },
+    verifySource: async () => ({ readOnly: false }),
+  });
+  expect(error.code).toBe("unavailable");
+  expect(error.message).toBe(result.refusal!.message);
+  return error.checkpointRefusal;
+}
+
+test("a changing checkpoint needs measured emergency blocks even if truncation did not set the flag", async () => {
+  const observed = observation([{ id: SECOND, rootId: "257", referenced: MIB }], 16 * MIB, MIB);
+  const records = [intent(SECOND, "257", "writable", ID)];
+  const truncated = referencePoolAccounting({
+    observation: observed,
+    intents: records,
+    limits: limits(),
+    rootsDirId: "257",
+    emergencyAllocatedBytes: 0,
+    emergencyIntact: false,
+  });
+  expect(truncated.refusal, "CHECKPOINT_EMERGENCY_ADMISSION_UNCHANGED").toBeNull();
+  expect(truncated.accounting.chargedBytes).toBe(truncated.accounting.aggregateBytes);
+  observed.stable = false;
+  // A failed fsync after ftruncate leaves emergencyConsumed false. lstat
+  // then reports zero blocks, just as a failed allocation read does.
+  for (const [profile, factor] of [
+    ["single", 1],
+    ["dup", 2],
+  ] as const) {
+    observed.spaces.data.profiles = [profile];
+    const full = pool().emergencyBytes * factor;
+    for (const reserved of [false, true]) {
+      expect(
+        await changingRefusal(observed, records, full, reserved, false),
+        "CHECKPOINT_EMERGENCY_UNVERIFIED_FILE",
+      ).toBeUndefined();
+    }
+    for (const allocated of [0, full - 4096 * factor, full, 32 * MIB]) {
+      for (const reserved of [false, true]) {
+        expect(
+          await changingRefusal(observed, records, allocated, reserved),
+          `CHECKPOINT_EMERGENCY_${profile}_${allocated}_${reserved}`,
+        ).toBe(allocated === full ? "changing" : undefined);
+      }
+    }
+  }
+});
+
+test("a changing checkpoint needs quota evidence for every live root", async () => {
+  const remove = (value: PoolObservation, id: string) => {
+    delete value.qgroups[`0/${id}`];
+    value.relations = value.relations.filter(([child]) => child !== id);
+  };
+  const records = [intent(ID, "256", "sealed"), intent(SECOND, "257", "writable", ID)];
+  for (const fault of [
+    "missing",
+    "orphan-relation",
+    "membership",
+    "sibling",
+    "limit",
+    "sealed-limit",
+    "sealed-flags",
+    "combined",
+    "unowned-relation",
+    "dropping",
+    "intact",
+  ]) {
+    const observed = observation(
+      [
+        { id: ID, rootId: "256", referenced: MIB },
+        { id: SECOND, rootId: "257", referenced: MIB },
+      ],
+      16 * MIB,
+      MIB,
+    );
+    if (fault === "missing") remove(observed, "257");
+    if (fault === "orphan-relation") delete observed.qgroups["0/257"];
+    if (fault === "membership") observed.relations.pop();
+    if (fault === "sibling") remove(observed, "256");
+    if (fault === "limit") observed.qgroups["0/257"]!.max_exclusive = 0;
+    if (fault === "sealed-limit") observed.qgroups["0/256"]!.max_referenced = 0;
+    if (fault === "sealed-flags") observed.qgroups["0/256"]!.limit_flags = 1;
+    if (fault === "combined") observed.qgroups[REFERENCE_POOL_QGROUP]!.max_exclusive = 0;
+    if (fault === "unowned-relation") observed.relations.push(["259", COMBINED]);
+    if (fault === "dropping") {
+      observed.subvolumes.pop();
+      observed.dropping.push("257");
+    }
+    // Diagnosis must not change the existing stable admission decision.
+    if (fault === "missing" || fault === "sibling")
+      expect(
+        account(observed, records).refusal,
+        "CHECKPOINT_QUOTAS_ADMISSION_UNCHANGED",
+      ).toBeNull();
+    observed.stable = false;
+    for (const reserved of [false, true]) {
+      expect(
+        await changingRefusal(observed, records, pool().emergencyBytes, reserved),
+        `CHECKPOINT_QUOTAS_${fault}_${reserved}`,
+      ).toBe(fault === "intact" ? "changing" : undefined);
+    }
+  }
+});
+
+test("a changing checkpoint needs quotas until a root has finished dropping", async () => {
+  const observed = observation([{ id: SECOND, rootId: "257", referenced: MIB }], 16 * MIB, MIB);
+  observed.stable = false;
+  const records = [intent(ID, "256", "deleted"), intent(SECOND, "257", "writable", ID)];
+  const refusal = () => changingRefusal(observed, records, pool().emergencyBytes, false);
+  observed.dropping.push("256");
+  expect(await refusal(), "CHECKPOINT_DROPPING_MISSING_GROUP").toBeUndefined();
+  observed.qgroups["0/256"] = qgroup(0, 32 * MIB);
+  observed.relations.push(["256", COMBINED]);
+  expect(await refusal(), "CHECKPOINT_DROPPING_WITH_GROUP").toBe("changing");
+  observed.dropping = [];
+  records[0]!.state = "reclaimed";
+  expect(await refusal(), "CHECKPOINT_EMPTY_LEFTOVER").toBe("changing");
+  delete observed.qgroups["0/256"];
+  observed.relations.pop();
+  expect(await refusal(), "CHECKPOINT_RECLAIMED").toBe("changing");
+});
+
 test("a changing checkpoint needs every applicable admission check, without reserving", async () => {
   const needed = 2_228_224;
   for (const fault of [
@@ -380,7 +529,7 @@ test("a changing checkpoint needs every applicable admission check, without rese
     expect(result.refusalCount).toBe(1);
     const actions: string[] = [];
     const signal = new AbortController();
-    const error = await poolCheckpointError(result.refusal!, result.refusalCount, {
+    const error = await poolCheckpointError(result.refusal!, result, {
       reservation: reserved
         ? null
         : {
@@ -419,7 +568,7 @@ test("a changing checkpoint needs every applicable admission check, without rese
 
 test("only an otherwise valid changing pool measurement can qualify a checkpoint", async () => {
   for (const fault of ["none", "inconsistent", "profile", "capacity", "ownership"]) {
-    const observed = observation([], MIB, MIB);
+    const observed = observation([], 8 * MIB, MIB);
     observed.stable = false;
     if (fault === "inconsistent") observed.inconsistent = "1";
     if (fault === "profile") observed.spaces.data.profiles = ["raid1"];
@@ -427,7 +576,7 @@ test("only an otherwise valid changing pool measurement can qualify a checkpoint
     if (fault === "ownership") observed.qgroups["1/77"] = qgroup(MIB);
     const result = account(observed, []);
     expect(result.refusal?.code, "POOL_STATUS_KEEPS_FIRST_REFUSAL").toBe("changing");
-    const error = await poolCheckpointError(result.refusal!, result.refusalCount, {
+    const error = await poolCheckpointError(result.refusal!, result, {
       reservation: null,
       verifySource: async () => ({ readOnly: false }),
     });
@@ -695,6 +844,7 @@ test("a held worktree is accounted only inside its recorded access generation", 
       limits: limits(),
       rootsDirId: "257",
       emergencyAllocatedBytes: 4 * MIB,
+      emergencyIntact: true,
       viewDirIds: new Map([["900", VIEW]]),
       accessDirIds: new Map([["910", ACCESS]]),
     }).refusal;

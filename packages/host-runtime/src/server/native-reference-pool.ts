@@ -38,6 +38,7 @@ import {
   chownSync,
   chmodSync,
   realpathSync,
+  type Stats,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join } from "node:path";
@@ -135,7 +136,13 @@ async function checkCheckpointReservation(
 /** A refusal never reserves, creates a root or updates the physical ledger. */
 export async function poolCheckpointError(
   { code, message }: NonNullable<NativePoolStatus["refusal"]>,
-  refusalCount: number,
+  {
+    refusalCount,
+    checkpointEvidenceComplete,
+  }: Pick<
+    ReturnType<typeof referencePoolAccounting>,
+    "refusalCount" | "checkpointEvidenceComplete"
+  >,
   checks: {
     reservation: CheckpointReservation | null;
     verifySource: () => Promise<{ readOnly: boolean }>;
@@ -144,7 +151,7 @@ export async function poolCheckpointError(
 ) {
   if (code !== "changing") return new NativeBrainManagerError(code, message);
   const unknown = new NativeBrainManagerError("unavailable", message);
-  if (refusalCount !== 1) return unknown;
+  if (refusalCount !== 1 || !checkpointEvidenceComplete) return unknown;
   try {
     checks.signal?.throwIfAborted();
     if (checks.reservation) await checkCheckpointReservation(checks.reservation, "inspect");
@@ -443,6 +450,8 @@ export function referencePoolAccounting(input: {
   limits: QualifiedReferencePoolConfig;
   rootsDirId: string;
   emergencyAllocatedBytes: number;
+  /** The protected emergency file has its configured length and was not consumed. */
+  emergencyIntact: boolean;
   /** Directory inode of each reference view (#2429) that may hold its published sealed roots. */
   viewDirIds?: ReadonlyMap<string, string>;
   /** Directory inode of each open access generation (#2430) that may hold writable worktrees. */
@@ -452,6 +461,8 @@ export function referencePoolAccounting(input: {
   owner: Map<string, number>;
   refusal: NativePoolStatus["refusal"];
   refusalCount: number;
+  /** Extra evidence for attribution only. Never used to admit, refuse or charge. */
+  checkpointEvidenceComplete: boolean;
 } {
   const { observation, intents, limits } = input;
   let refusal: NativePoolStatus["refusal"] = null;
@@ -637,7 +648,32 @@ export function referencePoolAccounting(input: {
       "capacity",
       "Reference pool allocation and reservations exceed the combined allowance; release or reclaim roots before new admission.",
     );
-  return { accounting, owner, refusal, refusalCount };
+  // An absent group never enters the membership and kernel-limit checks
+  // above. Check from the root census back to the groups, including siblings
+  // and roots still being dropped, but not a reservation or a reclaimed id.
+  // An interrupted emergency truncation can also leave the consumed flag
+  // clear despite a short allocation. Neither gap changes admission.
+  const checkpointEvidenceComplete =
+    !observation.stable &&
+    input.emergencyIntact &&
+    count(input.emergencyAllocatedBytes) &&
+    input.emergencyAllocatedBytes >= limits.emergencyBytes * profileFactor(spaces.data.profile) &&
+    input.emergencyAllocatedBytes <= aggregate &&
+    combined?.max_exclusive === limits.combinedLimitBytes &&
+    [...members].every((id) => !!observation.qgroups[level0(id)]) &&
+    [...live, ...dropping].every((id) => {
+      const group = observation.qgroups[level0(id)];
+      const intent = byRoot.get(id);
+      return (
+        !!group &&
+        !!intent &&
+        (!dropping.has(id) || intent.state === "deleting" || intent.state === "deleted") &&
+        group.max_referenced === intent.allowanceBytes &&
+        group.max_exclusive === intent.allowanceBytes &&
+        (group.limit_flags & 3) === 3
+      );
+    });
+  return { accounting, owner, refusal, refusalCount, checkpointEvidenceComplete };
 }
 
 /**
@@ -1181,6 +1217,8 @@ export async function createNativeReferencePool(context: ReferencePoolContext) {
     state,
     constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
   );
+  const protectedEmergency = (item: Stats) =>
+    item.isFile() && item.uid === 0 && item.nlink === 1 && (item.mode & 0o077) === 0;
   async function ensureEmergency(signal?: AbortSignal) {
     if (!existsSync(emergency))
       closeSync(
@@ -1191,7 +1229,7 @@ export async function createNativeReferencePool(context: ReferencePoolContext) {
         ),
       );
     const item = lstatSync(emergency);
-    if (!item.isFile() || item.uid !== 0 || item.nlink !== 1 || item.mode & 0o077)
+    if (!protectedEmergency(item))
       throw new NativeBrainManagerError(
         "unsupported",
         "Reference pool emergency allocation must be one protected owned file.",
@@ -1677,11 +1715,16 @@ export async function createNativeReferencePool(context: ReferencePoolContext) {
     intents.delete(id);
     index.forget(id);
   }
-  function emergencyAllocated(dataFactor: number): number {
+  function emergencyAllocated(dataFactor: number) {
     try {
-      return lstatSync(emergency).blocks * 512 * dataFactor;
+      const item = lstatSync(emergency);
+      return {
+        emergencyAllocatedBytes: item.blocks * 512 * dataFactor,
+        emergencyIntact:
+          !emergencyConsumed && protectedEmergency(item) && item.size === pool.emergencyBytes,
+      };
     } catch {
-      return 0;
+      return { emergencyAllocatedBytes: 0, emergencyIntact: false };
     }
   }
   async function measure(signal?: AbortSignal) {
@@ -1695,9 +1738,7 @@ export async function createNativeReferencePool(context: ReferencePoolContext) {
       limits: pool,
       rootsDirId,
       ...places,
-      emergencyAllocatedBytes: emergencyAllocated(
-        profileFactor(observation.spaces.data.profiles[0] ?? "") || 1,
-      ),
+      ...emergencyAllocated(profileFactor(observation.spaces.data.profiles[0] ?? "") || 1),
     });
     return { observation, ...result };
   }
@@ -1802,9 +1843,7 @@ export async function createNativeReferencePool(context: ReferencePoolContext) {
         limits: pool,
         rootsDirId,
         ...places,
-        emergencyAllocatedBytes: emergencyAllocated(
-          profileFactor(observation.spaces.data.profiles[0] ?? "") || 1,
-        ),
+        ...emergencyAllocated(profileFactor(observation.spaces.data.profiles[0] ?? "") || 1),
       });
       return referencePoolGrowth({
         intents: recorded,
@@ -2427,7 +2466,7 @@ export async function createNativeReferencePool(context: ReferencePoolContext) {
           headroom: async (operation) => (await physical(signal, operation)).headroomBytes,
         };
     if (measured.refusal)
-      throw await poolCheckpointError(measured.refusal, measured.refusalCount, {
+      throw await poolCheckpointError(measured.refusal, measured, {
         reservation,
         verifySource: () => verifyRoot(intents.get(request.from)!, signal),
         signal,

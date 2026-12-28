@@ -658,7 +658,11 @@ test("only an unavailable changing pool checkpoint carries the Unix refusal disc
     socketPath = join(root, "manager.sock");
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const checks = { reservation: null, verifySource: async () => ({ readOnly: false }) };
-  let error = await poolCheckpointError({ code: "changing", message: "Ithaca" }, 1, checks);
+  let error = await poolCheckpointError(
+    { code: "changing", message: "Ithaca" },
+    { refusalCount: 1, checkpointEvidenceComplete: true },
+    checks,
+  );
   const service = serveNativeBrainRequests(socketPath, {
     async run() {
       throw error;
@@ -678,7 +682,11 @@ test("only an unavailable changing pool checkpoint carries the Unix refusal disc
     "POOL_CHECKPOINT_CHANGING_TRANSPORT",
   ).toBe("changing");
   expect(await refusal(client.release(ID))).toBeUndefined();
-  error = await poolCheckpointError({ code: "changing", message: "Ithaca" }, 2, checks);
+  error = await poolCheckpointError(
+    { code: "changing", message: "Ithaca" },
+    { refusalCount: 2, checkpointEvidenceComplete: true },
+    checks,
+  );
   expect(await refusal(client.poolCheckpoint(ID, SECOND))).toBeUndefined();
   for (const code of ["capacity", "unknown", "unavailable"] as const) {
     error = new NativeBrainManagerError(

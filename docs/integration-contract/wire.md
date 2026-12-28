@@ -35,10 +35,13 @@ Missing facts remain unknown; neither receipt implies network enforcement.
 may carry `checkpointFailure` when the pool refused a final worktree
 checkpoint solely because allocation changed during observation. Another
 accounting refusal, a failed admission check or an unverifiable prerequisite
-suppresses this attribution. New checkpoints require a free identity, intact
-emergency allocation, sufficient backing headroom and the full physical
-checkpoint reserve. An existing reservation has already been charged.
-Both paths require a verified writable source. The object has
+suppresses this attribution. New checkpoints require a free identity,
+sufficient backing headroom and the full physical checkpoint reserve.
+An existing reservation has already been charged. Both paths require a
+verified writable source, a protected emergency file with its full measured
+allocation at the data profile's replication factor, and verified quota
+limits and combined membership for every live or still dropping pool root.
+These diagnostic checks leave admission and accounting unchanged. The object has
 `cause: "changing"`, `phase: "final"`, the host's `turnId`, logical UUID
 `worktreeId`, closing `observedAt` in epoch milliseconds and boolean
 `multipleFailures`. The latter flags additional capture failures or missing
