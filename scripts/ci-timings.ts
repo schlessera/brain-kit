@@ -508,7 +508,13 @@ export function deduplicate(snapshots: TimingSnapshot[]): TimingSnapshot[] {
     }
     if (old.run.head !== snapshot.run.head || old.run.path !== snapshot.run.path)
       throw new Error("Conflicting archive identity");
-    const newer = Date.parse(old.collectedAt) <= Date.parse(snapshot.collectedAt) ? snapshot : old;
+    // A seeded run can gain PR attribution without a new collection time.
+    // Match archive compaction's tie-break before carrying receipts forward.
+    const delta =
+      Date.parse(snapshot.collectedAt) - Date.parse(old.collectedAt) ||
+      snapshot.run.prs.length - old.run.prs.length;
+    const newer =
+      delta > 0 || (!delta && JSON.stringify(snapshot) > JSON.stringify(old)) ? snapshot : old;
     const older = newer === snapshot ? old : snapshot;
     const merged = structuredClone(newer);
     if (!merged.run.prs.length && older.run.attribution === "exact merged squash SHA") {
@@ -830,9 +836,17 @@ export function markdown(report: ReturnType<typeof summarize>): string {
   ].join("\n");
 }
 
+// Collection scopes and operational observations can also overlap, so every
+// recursive reader must visit the same paths in the same order.
+async function sortedEntries(dir: string) {
+  return (await readdir(dir, { withFileTypes: true })).sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  );
+}
+
 async function readSnapshots(dir: string): Promise<TimingSnapshot[]> {
   const result: TimingSnapshot[] = [];
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
+  for (const entry of await sortedEntries(dir)) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) result.push(...(await readSnapshots(path)));
     else if (/^run-\d+-attempt-\d+\.json$/.test(entry.name))
@@ -842,7 +856,7 @@ async function readSnapshots(dir: string): Promise<TimingSnapshot[]> {
 }
 async function readCollections(dir: string): Promise<any[]> {
   const rows: any[] = [];
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
+  for (const entry of await sortedEntries(dir)) {
     if (entry.isDirectory()) rows.push(...(await readCollections(join(dir, entry.name))));
     else if (entry.name === "collection.json")
       rows.push(await Bun.file(join(dir, entry.name)).json());
@@ -929,7 +943,7 @@ async function readOperationalData(dir: string): Promise<{
     reservations: ReservationArchive[] = [];
   const redMain: RedMainArchive[] = [],
     coordinator: CoordinatorObservation[] = [];
-  for (const entry of await readdir(dir, { withFileTypes: true })) {
+  for (const entry of await sortedEntries(dir)) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) {
       const children = await readOperationalData(path);
@@ -975,7 +989,12 @@ function newestPulls(pulls: PullObservation[]): PullObservation[] {
   for (const p of pulls) {
     const key = `${p.repository}/${p.number}`,
       old = unique.get(key);
-    if (!old || p.collectedAt > old.collectedAt) unique.set(key, p);
+    if (
+      !old ||
+      p.collectedAt > old.collectedAt ||
+      (p.collectedAt === old.collectedAt && JSON.stringify(p) > JSON.stringify(old))
+    )
+      unique.set(key, p);
   }
   return [...unique.values()];
 }
