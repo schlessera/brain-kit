@@ -19,6 +19,7 @@ import {
   users,
   winds,
 } from "./follow-up-root.js";
+import { permitImage, photoSetFile } from "./photo-set-fixtures.js";
 
 afterEach(closeRoots);
 
@@ -50,6 +51,33 @@ test("the host's label reaches the pill once it arrives, and the start of the te
     { id: bag.id, text: bag.text },
   ]);
   expect(root.stores.followUp.getState().announcement).toBe(announced);
+});
+
+test("a photo set sent while the agent works is named as one, and enters the chat as one (#6586)", () => {
+  const { root, socket } = busy();
+  const set = photoSetFile(37);
+  const attachmentFiles = [permitImage, set];
+  const attachments = [{ previewUrl: "data:,", mediaType: "image/png" }];
+  const sent = { requestId: "req-labels", text: "", queuedAt: 3 };
+  root.stores.followUp.getState().addLocal(S, {
+    ...sent,
+    source: "typed",
+    attachments,
+    attachmentFiles,
+  });
+  const named = () => pending(root).map((f) => pendingView(f).text);
+  expect(named(), "before the host's report").toEqual(["37 photos, 1 image, 1 file"]);
+  // The host counts the pictures it was sent, the set's contact sheets among them.
+  const reported = { ...sent, id: "fu-labels", attachmentCount: 3, fileCount: 2 };
+  socket.deliver({ type: "session_queue", sessionId: S, followUps: [reported] });
+  expect(named(), "as the host reports it").toEqual(["37 photos, 1 image, 1 file"]);
+  socket.sent.length = 0;
+  const started = { ...reported, turnId: "turn-2" };
+  socket.deliver({ type: "session_queue", sessionId: S, followUps: [], started });
+  const placed = messages(root).findLast((m) => m.role === "user")!;
+  expect(placed.requestId).toBe("req-labels");
+  expect(placed.attachmentFiles).toEqual(attachmentFiles);
+  expect(placed.attachments).toEqual(attachments);
 });
 
 test("a started follow-up leaves the stack and enters the chat once, after the turn it waited for", () => {

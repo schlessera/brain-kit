@@ -8,6 +8,7 @@ import {
   PendingFollowUps,
   SessionStrip,
   followUpLabel,
+  photoCount,
   type PendingFollowUp,
   type PendingFollowUpEdit,
   type PendingFollowUpPlace,
@@ -20,6 +21,7 @@ import {
 } from "../../stores/follow-up-store.js";
 import { editDirty, editSendable, type FollowUpEdit } from "../../stores/follow-up-edit.js";
 import { noticeText } from "../../stores/follow-up-notice.js";
+import { ownImageCount } from "../../lib/photo-set.js";
 import { useSoftKeyboard } from "../../hooks/use-soft-keyboard.js";
 import { useNow } from "../../hooks/use-now.js";
 import { useWorkingSessions } from "../../hooks/use-working-sessions.js";
@@ -31,9 +33,13 @@ const AGE_TICK_MS = 30_000;
 
 /** What a message with no words carries, so its pill and popover still say something. */
 function carried(f: StoredFollowUp): string {
+  const sets = (f.attachmentFiles ?? []).flatMap((file) => file.photoSet ?? []);
+  const images = ownImageCount(f);
+  const files = (f.fileCount ?? 0) - sets.length;
   const parts = [
-    f.attachmentCount ? `${f.attachmentCount} ${f.attachmentCount === 1 ? "image" : "images"}` : "",
-    f.fileCount ? `${f.fileCount} ${f.fileCount === 1 ? "file" : "files"}` : "",
+    ...sets.map((set) => photoCount(set.count)),
+    images ? `${images} ${images === 1 ? "image" : "images"}` : "",
+    files ? `${files} ${files === 1 ? "file" : "files"}` : "",
   ].filter(Boolean);
   return parts.join(", ");
 }
