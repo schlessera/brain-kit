@@ -4100,6 +4100,63 @@ test("an occurrence ID matching a prototype name has no inherited review", async
   expect(requests[0]?.body).toMatchObject({ occurrenceId: "toString" });
 });
 
+for (const [status, receipt] of [
+  ["present", "Undo"],
+  ["removed", "Rule removed"],
+  ["unknown", "Check"],
+] as const) {
+  test(`an unknown review stays recoverable with host rule status ${status}`, async () => {
+    harborRules({
+      hostReview: false,
+      records: { har_new: fromHost("har_new", HARBOR) },
+      projection: { unresolvedCount: 1 },
+    });
+    let release!: () => void;
+    holdCommit = new Promise((resolve) => {
+      release = resolve;
+    });
+    commitLost = true;
+    const p = mount();
+    p.open();
+    await flush();
+    p.acceptRow(HARBOR);
+    await flush();
+    expect(requests.at(-1)?.path).toEndWith("/req_ogygia/commit");
+    // A live decision and a rule status both arrive before the lost reply.
+    const { records } = root.stores.safety.getState();
+    act(() =>
+      root.stores.safety.setState({
+        records: { ...records, decision: verdict("har_new", "req_other") },
+        projection: projection({ unresolvedCount: 0, earliestUnresolvedId: null }),
+        revision: "9",
+      }),
+    );
+    hostRuleStatus = savedStatus([], status === "unknown" ? "unknown" : "rule_saved", status);
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await flush();
+    expect(p.row(HARBOR)?.textContent).toContain(receipt);
+    release();
+    await flush();
+    await flush();
+    expect(p.row(HARBOR)?.textContent, "UNSETTLED_RESULT_BEFORE_RECEIPT").toContain(
+      "result unknown",
+    );
+    expect(p.rowButton(HARBOR) !== null, "ROW_STILL_OPENS_RECOVERY").toBe(true);
+    p.openRow(HARBOR);
+    expect(p.occurrences()).toEqual(["unknown"]);
+    expect(p.enabled(p.action("Refresh"))).toBe(true);
+    const tick = root.stores.safety.getState().refreshTick;
+    p.press(p.action("Refresh"));
+    expect(root.stores.safety.getState().refreshTick).toBe(tick + 1);
+    p.back();
+    expect(p.row(HARBOR)?.textContent).not.toContain("result unknown");
+    expect(p.row(HARBOR)?.textContent, "RECEIPT_AFTER_RECOVERY").toContain(receipt);
+    expect(requests.filter(({ path }) => path.endsWith("/commit"))).toHaveLength(1);
+  });
+}
+
 test("a partial repository result follows its input to the cleared row after a live verdict", async () => {
   repositoryRead(true);
   repositoryPartial = true;

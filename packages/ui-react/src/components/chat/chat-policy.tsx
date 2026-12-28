@@ -739,6 +739,9 @@ export function ChatPolicySheet(p: ChatPolicySheetProps) {
     const meta =
       groupMeta(g, turnOf(g)) +
       (result ? (result.stage === "partial" ? " · result incomplete" : " · result unknown") : "");
+    // A receipt action replaces the detail opener. Keep Refresh reachable
+    // until the review settles, then show the rule's receipt again.
+    if (result) return { state: g.state, meta };
     const rule = ruleOf(g);
     const settledRow = g.counts.review === 0 && g.counts.arriving === 0;
     if (rule?.state === "unconfirmed")
