@@ -78,8 +78,10 @@ export function PhotoStage(p: {
   // The gestures read the newest view between renders.
   const current = useRef(REST);
   const [moved, setMoved] = useState({ of: number, ...AT_REST });
-  // Another photo starts whole, whatever the last one was zoomed to.
-  const { view, pull } = moved.of === number ? moved : AT_REST;
+  // A photo starts whole every time it is shown, so the view of the one before
+  // is dropped here and not kept for when the owner comes back to it.
+  if (moved.of !== number) setMoved({ of: number, ...AT_REST });
+  const { view, pull } = moved;
   const pointers = useRef(new Map<number, Point>());
   /** Where the present one-finger or two-finger gesture started. */
   const from = useRef<{ at: Point; spread: number; view: View } | null>(null);
@@ -99,6 +101,8 @@ export function PhotoStage(p: {
 
   useLayoutEffect(() => {
     current.current = REST;
+    // A finger that is still down belongs to the photo before.
+    from.current = null;
   }, [number]);
 
   useEffect(() => {

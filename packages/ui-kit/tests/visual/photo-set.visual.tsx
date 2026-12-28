@@ -7,7 +7,7 @@
  * `photo-targets.visual.tsx` and in the stories.
  */
 import { useState } from "react";
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { commands, userEvent } from "vitest/browser";
 
 import { AttachmentRow } from "../../src/conversation/AttachmentRow.js";
@@ -306,11 +306,18 @@ describe("viewer: focus and speech", () => {
 });
 
 describe("viewer: touch", () => {
-  const touch = (type: "touchStart" | "touchMove" | "touchEnd", ...points: [number, number][]) =>
-    commands.rankTouch(
+  let held = false;
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", ...points: [number, number][]) => {
+    held = type !== "touchEnd";
+    return commands.rankTouch(
       type,
       points.map(([x, y], id) => ({ x, y, id })),
     );
+  };
+  // A case that fails halfway must not leave its finger down for the next one.
+  afterEach(async () => {
+    if (held) await touch("touchEnd");
+  });
   const picture = () => stage().querySelector<HTMLElement>(`[alt="${title()}"]`)!;
   const scale = () => new DOMMatrix(getComputedStyle(picture()).transform).a;
   async function swipe(by: number, down = 0) {
@@ -357,6 +364,54 @@ describe("viewer: touch", () => {
     named("Next photo").click();
     await expect.poll(title).toBe("Photo 13");
     expect(scale(), "the next photo starts whole").toBe(1);
+  });
+
+  test("a photo starts whole again when the viewer comes back to it", async () => {
+    await atSize("390");
+    draw(<Sent />);
+    await expect.poll(() => (picture() as HTMLImageElement).naturalWidth).toBe(900);
+    await userEvent.dblClick(picture());
+    await expect.poll(scale).toBe(2);
+    named("Next photo").click();
+    await expect.poll(title).toBe("Photo 13");
+    named("Previous photo").click();
+    await expect.poll(title).toBe("Photo 12");
+    expect(scale(), "photo 12 is whole again").toBe(1);
+    const { left, top } = picture().getBoundingClientRect();
+    await swipe(-40);
+    expect(scale()).toBe(1);
+    const after = picture().getBoundingClientRect();
+    expect([after.left, after.top], "a short drag springs back").toEqual([left, top]);
+    await swipe(-120);
+    await expect.poll(title).toBe("Photo 13");
+  });
+
+  test("a finger that is down on a zoomed photo does not zoom the next one", async () => {
+    await atSize("390");
+    draw(<Sent />);
+    await expect.poll(() => (picture() as HTMLImageElement).naturalWidth).toBe(900);
+    await userEvent.dblClick(picture());
+    await expect.poll(scale).toBe(2);
+    await touch("touchStart", [195, 300]);
+    named("Next photo").click();
+    await expect.poll(title).toBe("Photo 13");
+    await touch("touchMove", [150, 300]);
+    await touch("touchMove", [75, 300]);
+    expect(scale(), "the zoom of photo 12").toBe(1);
+    await touch("touchEnd");
+  });
+
+  test("a finger that is down while the photo changes does not swipe the next one away", async () => {
+    await atSize("390");
+    draw(<Sent />);
+    await touch("touchStart", [195, 300]);
+    named("Next photo").click();
+    await expect.poll(title).toBe("Photo 13");
+    await touch("touchMove", [135, 300]);
+    await touch("touchMove", [75, 300]);
+    await touch("touchEnd");
+    await swipe(120);
+    await expect.poll(title, { message: "only the new swipe counted" }).toBe("Photo 12");
   });
 });
 
