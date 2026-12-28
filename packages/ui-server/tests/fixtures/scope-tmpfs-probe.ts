@@ -1,3 +1,4 @@
+import { until } from "../../../../tests/helpers/until";
 import { watchdogMs } from "../../../../scripts/test-deadlines";
 /** Offline supported lifecycle proof, inside a disposable fixture mount namespace. */
 import { readdirSync, statfsSync, writeFileSync } from "node:fs";
@@ -23,6 +24,13 @@ for i in range(1,201):
 pathlib.Path("finished").write_text("done")`]);
   timings.workerLaunchedMs = performance.now() - started;
   if (pausedFloor) {
+    // Launch returns before the writer starts. Prove it can make progress
+    // above the floor before testing that a tool pause stops that progress.
+    await until(
+      () => Bun.file(join(brain, ".brain/scratch/sail-1")).size === 1024 ** 2,
+      "the tmpfs writer to finish its first block",
+      12_000,
+    );
     f.scope.toolCall("voyage", "loom");
     const previous = f.message("continue");
     if (f.receipt().dimension !== "tool_calls" || f.receipt().newCap !== 2) throw Error("Fixture did not pause at its tool cap");

@@ -4,7 +4,7 @@
  * it until the edit is saved, given up or forgotten, and a saved text is the
  * one the agent gets. Every wait runs on a controlled clock.
  */
-import { afterEach, describe, expect, test, vi } from "bun:test";
+import { afterEach, describe, expect, test, spyOn } from "bun:test";
 import { FOLLOW_UP_EDIT_HOLD_MS } from "@schlessera/brain-ui-sdk/protocol";
 import { MAX_PROMPT_CHARS, parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import { QUEUE_MAX_BYTES } from "../src/ws/limits";
@@ -228,6 +228,34 @@ describe("saving an edit", () => {
   });
 });
 
+// The slot wakes the wait with the same callback it registers on the clock.
+// Track that handle alone. Other hosts may register timers during a turn.
+function observeEditTimer() {
+  const set = Object.getOwnPropertyDescriptor(globalThis, "setTimeout")!;
+  const clear = Object.getOwnPropertyDescriptor(globalThis, "clearTimeout")!;
+  const scheduled = spyOn(globalThis, "setTimeout");
+  const cancelled = spyOn(globalThis, "clearTimeout");
+  return {
+    forWait(wake: (() => void) | undefined, remainingMs: number) {
+      expect(wake).toBeFunction();
+      const index = scheduled.mock.calls.findIndex(([callback]) => callback === wake);
+      expect(index, "the edit wait armed its timer").toBeGreaterThanOrEqual(0);
+      expect(scheduled.mock.calls[index]![1]).toBe(remainingMs);
+      const handle = scheduled.mock.results[index]!.value;
+      expect(handle).toBeDefined();
+      const cleared = () => cancelled.mock.calls.some(([timer]) => timer === handle);
+      expect(cleared()).toBe(false);
+      return () => expect(cleared(), "the wait left no timer").toBe(true);
+    },
+    [Symbol.dispose]() {
+      scheduled.mockRestore();
+      cancelled.mockRestore();
+      Object.defineProperty(globalThis, "setTimeout", set);
+      Object.defineProperty(globalThis, "clearTimeout", clear);
+    },
+  };
+}
+
 describe("an open edit holds the queue", () => {
   test("saving starts the follow-up at once with the new text", async () => {
     const s = setup();
@@ -238,8 +266,9 @@ describe("an open edit holds the queue", () => {
     await edit.hold();
     expect(phone.queue().waiting, "a turn still runs").toBeUndefined();
     pass(20_000);
-    const timers = vi.getTimerCount();
+    using timers = observeEditTimer();
     await s.endTurnInto(edit.name.followUpId);
+    const expectCleared = timers.forWait(s.slot().recheckHold, FOLLOW_UP_EDIT_HOLD_MS - 20_000);
     for (const client of [phone, desk]) {
       expect(client.queue().waiting).toEqual({
         id: edit.name.followUpId,
@@ -255,7 +284,7 @@ describe("an open edit holds the queue", () => {
     expect(phone.queue().waiting).toBeUndefined();
     await until(() => s.prompts.length === 2);
     expect(s.prompts[1]).toBe(EDITED);
-    expect(vi.getTimerCount(), "the wait left no timer").toBe(timers);
+    expectCleared();
   });
 
   test("giving it up starts the follow-up at once with the old text", async () => {
@@ -399,11 +428,12 @@ describe("an open edit holds the queue", () => {
     const s = setup();
     const client = await s.connect(CAPABLE);
     const idleLeases = s.leases();
-    const idleTimers = vi.getTimerCount();
     await s.pending(client, WINDS, BAG);
     const edit = s.edit(client, "req-winds");
     await edit.hold();
+    using timers = observeEditTimer();
     await s.endTurnInto(edit.name.followUpId);
+    const expectCleared = timers.forWait(s.slot().recheckHold, FOLLOW_UP_EDIT_HOLD_MS);
     await client.send({ type: "cancel", sessionId: SESSION });
     expect(client.queue()).toMatchObject({
       followUps: [],
@@ -412,7 +442,7 @@ describe("an open edit holds the queue", () => {
     expect(client.queue().waiting).toBeUndefined();
     await until(() => !s.host.coordinator.bySession.has(SESSION), "the slot to close");
     expect(s.leases()).toBe(idleLeases);
-    expect(vi.getTimerCount()).toBe(idleTimers);
+    expectCleared();
     expect(s.prompts).toHaveLength(1);
   });
 
