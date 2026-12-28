@@ -219,18 +219,19 @@ async function discover(query: ReturnType<typeof options>, ctx: CommandContext) 
       }
       let page: ReturnType<typeof regionPage> | undefined;
       if (candidateBounds.length) {
-        // An unavailable match is skipped as partial coverage and leaves
-        // verified matches usable. A page we did read must verify its centre.
+        // A match whose page or guide is unavailable, or does not establish
+        // its centre, is not admitted. It leaves verified matches usable, and
+        // its ID stays in seenRegions so it cannot return as their child.
         const html = await optionalPage(entry.url);
         if (html === null) continue;
         page = regionPage(html, query.activity.slug);
         const guide = page.guide && (await optionalPage(page.guide));
         if (guide === null) continue;
         const centre = page.guide && guide && guideCentre(guide, page.guide);
-        if (!centre)
-          throw new Error(
-            "Cannot verify the Outdooractive region centre against the geocoded place.",
-          );
+        if (!centre) {
+          partial = true;
+          continue;
+        }
         candidateBounds = candidateBounds.filter((b) => inside(centre, b));
         if (!candidateBounds.length) continue;
       }

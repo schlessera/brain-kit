@@ -403,8 +403,8 @@ partial coverage.
 Route and guide facts must match the requested page when the source declares
 a URL. The exact URL wins. One alias with the same ID and a compatible category
 is accepted, several are not. A region page whose scripts declare more than one
-guide ID cannot be verified. Explicit units are converted to kilometres, metres
-and minutes. A conflicting or unsupported unit leaves the fact null.
+guide ID cannot verify its centre. Explicit units are converted to kilometres,
+metres and minutes. A conflicting or unsupported unit leaves the fact null.
 
 `partial` signals a cap or incomplete coverage, including unreadable region
 pages, incomplete geography maps and unavailable subregions. An ambiguous
@@ -416,13 +416,12 @@ followed. Any other failed request, such as 302, 401, 403 or 429, may be a refus
 and stops the run without results, even when the response body breaks off or is
 oversized. So does an unavailable sitemap index.
 
-With geocoding, a matching region is skipped when its page or travel guide is
-unavailable. One verified match left continues with its routes, several are
-`ambiguous`, both with `partial` set. If none is left, including a region chosen
-with `--region-id`, the result is `partial` with no regions or candidates.
-Without geocoding, an unavailable sole match stays in `regions` with no
-candidates. A region page or guide that was read but does not verify the centre
-is an error, even if another match was verified.
+With geocoding, a matching region and its subregions are skipped when its page or
+travel guide is unavailable or does not establish the region's centre. One
+verified match left continues with its routes, several are `ambiguous`, both with
+`partial` set. If none is left, including a region chosen with `--region-id`, the
+result is `partial` with no regions or candidates. Without geocoding, an
+unavailable sole match stays in `regions` with no candidates.
 The human output also marks incomplete region lists.
 See the [JSON contract](../../docs/integration-contract/cli.md).
 

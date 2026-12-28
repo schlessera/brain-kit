@@ -797,12 +797,12 @@ test("a guide prefers its exact page over an alias and rejects another kind of p
   expect(exact.discovery.status).toBe("ok");
   replies[guide] = { body: ld(at(guide.replace("islands", "cities"), 0)) };
   const other = await run("Ithaca");
-  expect(other.code).toBe(1);
-  expect(other.stderr).toContain("Cannot verify");
+  expect(other.code, other.stderr).toBe(0);
+  expect(other.discovery).toMatchObject({ status: "partial", regions: [], candidates: [] });
   expect(other.urls).toEqual([robots, region, guide]);
 });
 
-test("conflicting guide IDs are refused before either centre is requested", async () => {
+test("conflicting guide IDs are not trusted and neither centre is requested", async () => {
   const { run, replies } = setup(true);
   replies[geocode] = { body: JSON.stringify([bounded]) };
   const other = guide.replace("/45/", "/46/");
@@ -816,9 +816,8 @@ test("conflicting guide IDs are refused before either centre is requested", asyn
     replies[region] = { body: body + routes };
     const result = await run("Ithaca");
     expect(result.urls.at(-1)).toBe(region);
-    expect(result.code).toBe(1);
-    expect(result.stderr).toContain("Cannot verify");
-    expect(result.stdout).toBe("");
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.discovery).toMatchObject({ status: "partial", regions: [], candidates: [] });
   }
   replies[region] = {
     body:
@@ -1042,14 +1041,12 @@ test("a sole name match that is unavailable is reported without candidates", asy
   });
 });
 
-test("a retrieved region without a verifiable centre and a refused match remain errors", async () => {
+test("a refused match remains an error beside a verified one", async () => {
   const { run, replies, urls, guides } = matchingRegions([42, 43]);
   const good = { ...replies };
   for (const [url, reply, error] of [
-    [urls[1]!, { body: link(route(43)) }, "Cannot verify"],
-    [urls[1]!, { body: "" }, "Cannot verify"],
-    [guides[1]!, { body: "<main>Back after the festival</main>" }, "Cannot verify"],
     [urls[1]!, { status: 403 }, "HTTP 403"],
+    [guides[1]!, { status: 403 }, "HTTP 403"],
     [
       robots,
       { body: "User-agent: *\nContent-Signal: /en/hiking-trails/ithaca/*/43/ ai-input=no" },
@@ -1102,6 +1099,91 @@ test("every kind of unavailable page keeps earlier results, a refusal does not",
     expect(result.stderr).toContain("HTTP " + status);
     expect(result.stdout).toBe("");
     expect(result.urls.at(-1)).toBe(route(2));
+  }
+});
+
+/** Ways a page can be read without establishing where its region is. */
+const unverifiable = (id: number, guideUrl: string) => {
+  const rest = link(route(id)) + children(sub(id));
+  const script = (ids: string) => `<script>${ids}</script>` + link(guideUrl) + rest;
+  const place = (geo: object, url = guideUrl) =>
+    ld({ "@type": "SportsActivityLocation", url, geo });
+  const good = script(`regionId: ${id + 100}`);
+  return [
+    ["no guide ID", link(guideUrl) + rest],
+    ["empty page", ""],
+    ["two guide IDs", script(`regionId: ${id + 100}, regionId: 7`)],
+    ["no guide link", `<script>regionId: ${id + 100}</script>` + rest],
+    ["guide without a centre", good, "<main>Back after the festival</main>"],
+    ["guide without a longitude", good, place({ latitude: 0 })],
+    ["guide of another place", good, place({ latitude: 0, longitude: 0 }, guide + "x")],
+  ] as const;
+};
+
+test("a region that cannot be verified is skipped with its children, beside a verified one", async () => {
+  // The uncertain match can come before or after the verified one.
+  for (const ids of [
+    [42, 43],
+    [43, 42],
+  ]) {
+    const { run, replies, urls, guides } = matchingRegions(ids);
+    const lost = ids.indexOf(43),
+      kept = ids.indexOf(42);
+    // The verified region also names the uncertain one as its child.
+    replies[urls[kept]!]!.body += children(urls[lost]!);
+    const good = { ...replies };
+    for (const [label, body, guideBody] of unverifiable(43, guides[lost]!)) {
+      Object.assign(replies, good);
+      replies[urls[lost]!] = { body };
+      if (guideBody) replies[guides[lost]!] = { body: guideBody };
+      const result = await run("Ithaca");
+      expect(result.code, label + result.stderr).toBe(0);
+      expect(result.discovery.status, label).toBe("partial");
+      expect(result.discovery.regions, label).toEqual([{ name: "ithaca", url: urls[kept] }]);
+      expect(found(result.discovery), label).toEqual([route(42)]);
+      expect(result.discovery.counts.subregions, label).toBe(0);
+      expect(
+        result.urls.filter((url) => url === urls[lost]),
+        label,
+      ).toHaveLength(1);
+      expect(result.urls, label).not.toContain(route(43));
+      expect(result.urls, label).not.toContain(sub(43));
+    }
+  }
+});
+
+test("uncertain regions leave verified ones ambiguous, and alone or chosen give no region", async () => {
+  const { run, replies, urls, guides } = matchingRegions([42, 43, 44]);
+  const good = { ...replies };
+  for (const [label, body, guideBody] of unverifiable(43, guides[1]!)) {
+    Object.assign(replies, good);
+    replies[urls[1]!] = { body };
+    if (guideBody) replies[guides[1]!] = { body: guideBody };
+    const choice = await run("Ithaca");
+    expect(choice.code, label + choice.stderr).toBe(0);
+    expect(choice.discovery, label).toMatchObject({ status: "ambiguous", partial: true });
+    expect(choice.discovery.regions.map((r: { url: string }) => r.url)).toEqual([urls[0], urls[2]]);
+    expect(choice.discovery.candidates, label).toEqual([]);
+    const picked = await run("Ithaca", "--region-id", "43");
+    expect(picked.code, label + picked.stderr).toBe(0);
+    expect(picked.discovery, label).toMatchObject({
+      status: "partial",
+      regions: [],
+      candidates: [],
+    });
+    // Both verified regions are elsewhere, so the uncertain one is the only one left.
+    for (const at of [0, 2])
+      replies[guides[at]!] = {
+        body: ld({ "@type": "SportsActivityLocation", geo: { latitude: 7, longitude: 0 } }),
+      };
+    const alone = await run("Ithaca");
+    expect(alone.code, label + alone.stderr).toBe(0);
+    expect(alone.discovery, label).toMatchObject({
+      status: "partial",
+      regions: [],
+      candidates: [],
+    });
+    expect(alone.urls, label).not.toContain(route(43));
   }
 });
 
