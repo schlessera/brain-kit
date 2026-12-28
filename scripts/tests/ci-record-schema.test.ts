@@ -13,7 +13,7 @@ import {
 } from "../ci-archive";
 import { evidenceMarkdown, evidenceReport } from "../ci-evidence-report";
 import { validateWorkEvent } from "../ci-throughput";
-import { archiveInputs, type ReportInputs } from "../ci-timings";
+import { archiveInputs, markdown, summarize, type ReportInputs } from "../ci-timings";
 
 const repository = "odysseus/chronicle",
   ref = "refs/heads/brain-ci-metrics",
@@ -688,6 +688,74 @@ const BROKEN: [string, ArchiveKind, Row][] = [
   ["a capture with a null head", "collision", edited("collision", (r) => (r.heads = [null]))],
   ["a capture with a null pair", "collision", edited("collision", (r) => (r.pairs = [null]))],
   ["a capture with a text pair", "collision", edited("collision", (r) => (r.pairs = [SECRET]))],
+  [
+    "an incident without a first bad commit",
+    "red-main",
+    edited("red-main", (r) => (r.incidents[0].firstBadHistory = [])),
+  ],
+  [
+    "an incident cleared before it opened",
+    "red-main",
+    edited("red-main", (r) => (r.incidents[0].cleared.at = ms - 1)),
+  ],
+  [
+    "an incident opened at a time no date holds",
+    "red-main",
+    edited("red-main", (r) => {
+      r.incidents[0].opened = 9e15;
+      r.incidents[0].cleared = null;
+    }),
+  ],
+  [
+    "a history without its source commit",
+    "red-main",
+    edited("red-main", (r) => (r.sourceHead = null)),
+  ],
+  [
+    "a history from another ref",
+    "red-main",
+    edited("red-main", (r) => (r.sourceRef = "refs/heads/ogygia")),
+  ],
+  [
+    "a history that contradicts itself",
+    "red-main",
+    edited("red-main", (r) => r.incidents.push({ ...r.incidents[0], opened: ms + 1 })),
+  ],
+  [
+    "a completed coordinator scope with an error",
+    "red-main",
+    edited("red-main", (r) => (r.coordinatorScope.status = "completed")),
+  ],
+  [
+    "a lease without a source",
+    "reservations",
+    edited("reservations", (r) => (r.leases[0].sources = [])),
+  ],
+  [
+    "a lease that ends before it starts",
+    "reservations",
+    edited("reservations", (r) =>
+      Object.assign(r.leases[0], { endedAt: ms - 1, ending: "release" }),
+    ),
+  ],
+  [
+    "two contradicting copies of a lease",
+    "reservations",
+    edited("reservations", (r) => r.leases.push({ ...r.leases[0], pr: 43 })),
+  ],
+  [
+    "a reservation history without its source commit",
+    "reservations",
+    edited("reservations", (r) => (r.sourceHead = null)),
+  ],
+  ["a run with a repeated job", "run", edited("run", (r) => r.jobs.push(r.jobs[0]))],
+  ["a run without its pull requests", "run", edited("run", (r) => delete r.run.prs)],
+  ["a pull without its timeline", "pull", edited("pull", (r) => delete r.timeline)],
+  [
+    "a manifest that expects more attempts than any run has",
+    "collection",
+    edited("collection", (r) => (r.expected[0].attempts = 2 ** 40)),
+  ],
 ];
 /** A valid row of the kind under its own identity. */
 const other = (kind: ArchiveKind, n: number): Row =>
@@ -747,6 +815,78 @@ test.each(BROKEN)("%s is refused alone, whether it arrives or is stored", async 
   ).toContain(JSON.stringify(bad));
   const after = await load();
   expect(after.refused, "STILL_LEFT_OUT_ALONE").toEqual(inputs.refused!);
+});
+
+/** Every copy of a row with one part removed or replaced. */
+function spoiled(value: unknown, rebuild: (v: unknown) => Row, path: string): [string, Row][] {
+  const out: [string, Row][] = [null, [], [null], {}, "", -1, 9e15, 1e300].map((v) => [
+    `${path} = ${JSON.stringify(v)}`,
+    rebuild(v),
+  ]);
+  if (Array.isArray(value)) {
+    out.push([`${path} twice`, rebuild([...value, ...value])]);
+    for (const [i, part] of value.entries())
+      out.push(
+        ...spoiled(part, (v) => rebuild(value.map((o, j) => (i === j ? v : o))), `${path}[]`),
+      );
+  } else if (value && typeof value === "object")
+    for (const [k, part] of Object.entries(value)) {
+      const { [k]: _gone, ...rest } = value as Row;
+      out.push([`${path}.${k} removed`, rebuild(rest)]);
+      out.push(...spoiled(part, (v) => rebuild({ ...value, [k]: v }), `${path}.${k}`));
+    }
+  return out;
+}
+
+test.each(KINDS)("%s: a row that passes never stops a report, whatever part is spoiled", (kind) => {
+  const until = "2026-07-13T00:00:00.000Z",
+    epochSource = {
+      ref: "main",
+      history: [
+        { sha: merge, at, parents: [tree] },
+        { sha: tree, at: "2026-07-01T00:00:00Z", parents: [sha] },
+      ],
+      classify: (c: { sha: string }) => ({ proofSystem: c.sha === tree }),
+    };
+  const rows: [string, Row][] = Object.entries(ROWS[kind]).flatMap(([k, part]) => {
+    if (["version", "repository"].includes(k)) return [];
+    const { [k]: _gone, ...rest } = ROWS[kind];
+    return [
+      [`${k} removed`, rest] as [string, Row],
+      ...spoiled(part, (v) => ({ ...ROWS[kind], [k]: v }), k),
+    ];
+  });
+  expect(rows.length).toBeGreaterThan(30);
+  const stopped: string[] = [];
+  let passed = 0;
+  for (const [change, row] of rows)
+    try {
+      if (screenRecord(kind, row, repository) !== null) continue;
+      passed++;
+      if (kind === "run") markdown(summarize([row as never]));
+      const of = (k: ArchiveKind) => (k === kind ? [row] : []);
+      const inputs = {
+        snapshots: of("run"),
+        collections: of("collection"),
+        operational: {
+          pulls: of("pull"),
+          events: of("event"),
+          acquisitions: of("enrichment"),
+          reservations: of("reservations"),
+          redMain: of("red-main"),
+          coordinator: of("coordinator"),
+          captures: of("collision"),
+          escapes: of("escape"),
+        },
+      } as unknown as ReportInputs;
+      evidenceMarkdown(
+        evidenceReport(inputs, { cadence: "weekly", until, now: until, epochSource }),
+      );
+    } catch (error) {
+      stopped.push(`${change}: ${error}`);
+    }
+  expect(stopped, "ACCEPTED_ROWS_ARE_READABLE").toEqual([]);
+  if (kind !== "source") expect(passed, "SOME_CHANGES_STAY_VALID").toBeGreaterThan(0);
 });
 
 test("an observation the leakage screen now refuses is left out, not reported", async () => {

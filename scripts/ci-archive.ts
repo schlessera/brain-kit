@@ -152,11 +152,8 @@ export function screenRecord(kind: ArchiveKind, value: unknown, repository: stri
     if (!stamp(SPECS[kind].at(r))) return "invalid timestamp";
     const fault = recordFault(kind, r);
     if (fault) return fault;
-    if (kind === "run") {
-      deduplicate([r as TimingSnapshot]);
-      if (r.noJobs !== undefined && (r.noJobs !== true || r.jobs.length))
-        return "invalid empty job inventory";
-    } else if (
+    if (kind === "run") deduplicate([r as TimingSnapshot]);
+    else if (
       kind === "pull" &&
       (!positive(r.number) || !stamp(r.collectedAt) || !Array.isArray(r.problems))
     )
@@ -177,11 +174,6 @@ export function screenRecord(kind: ArchiveKind, value: unknown, repository: stri
         !r.expected.every((e: Row) => positive(e?.run) && positive(e.attempts)))
     )
       return "invalid collection manifest";
-    else if (kind === "reservations") {
-      if (!Array.isArray(r.leases)) return "invalid reservation archive";
-      mergeLeaseObservations(r.leases);
-    } else if (kind === "red-main" && (!Array.isArray(r.incidents) || !Array.isArray(r.flakes)))
-      return "invalid red-main archive";
     else if (kind === "enrichment" && (!Array.isArray(r.expectedPRs) || !Array.isArray(r.errors)))
       return "invalid enrichment manifest";
     else if (
@@ -234,7 +226,10 @@ function mergeTwo(kind: ArchiveKind, old: Row, row: Row): Row {
       const entries = new Map(
         [...old[list], ...row[list]].map((e: unknown) => [JSON.stringify(e), e]),
       );
-      return { ...old, [list]: [...entries.values()] };
+      const merged = { ...old, [list]: [...entries.values()] };
+      // Two copies of one history can each hold and together contradict.
+      if (kind === "reservations") mergeLeaseObservations(merged[list]);
+      return merged;
     }
     default:
       if (canonical(old) === canonical(row)) return old;

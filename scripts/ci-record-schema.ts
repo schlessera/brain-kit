@@ -11,13 +11,21 @@ import {
   type CollisionCapture,
   type EscapeObservation,
 } from "./ci-observations";
+import { checkReservationArchive, InvalidEvidence } from "./ci-coordination";
+import { mergeRedMainArchives } from "./ci-red-main";
 import { validateWorkEvent } from "./ci-throughput";
 import type { ArchiveKind } from "./ci-archive";
 import { CATEGORIES } from "./red-main/red-main";
 
 type Test = (value: unknown) => boolean;
 /** `text` marks an acquisition message, the only text that can be reduced. */
-type Node = Test | { fields: Record<string, Node> } | { each: Node } | { or: Node } | "text";
+type Node =
+  | Test
+  | { fields: Record<string, Node> }
+  | { each: Node }
+  | { or: Node }
+  | { opt: Node }
+  | "text";
 
 const text =
   (pattern: RegExp): Test =>
@@ -30,6 +38,8 @@ const among =
 const flag = among(true, false);
 const count: Test = (v) => Number.isSafeInteger(v) && Number(v) >= 0;
 const id: Test = (v) => Number.isSafeInteger(v) && Number(v) > 0;
+/** A report lists every expected attempt, so their number is bounded. */
+const attempts: Test = (v) => id(v) && Number(v) <= 1000;
 const amount: Test = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
 const sha = text(/^[a-f0-9]{40}$/);
 const word = text(/^[a-z_]{1,40}$/);
@@ -44,6 +54,8 @@ const name = text(/^[^\p{Cc}\p{Cf}\u2028\u2029]{1,300}$/u);
 const refName = text(/^[^\s\p{Cc}\p{Cf}]{1,255}$/u);
 
 const or = (node: Node): Node => ({ or: node });
+/** A field that some records lack. Every other field is present, and a report reads it without asking. */
+const opt = (node: Node): Node => ({ opt: node });
 const each = (node: Node): Node => ({ each: node });
 const fields = (named: Record<string, Node>): Node => ({ fields: named });
 const base = { version: count, repository: repo };
@@ -61,8 +73,8 @@ const SCHEMAS: Partial<Record<ArchiveKind, Node>> = {
       path: text(/^\.github\/workflows\/[\w.-]{1,100}\.ya?ml$/),
       event: word,
       head: sha,
-      branch: or(refName),
-      headRepository: or(repo),
+      branch: opt(or(refName)),
+      headRepository: opt(or(repo)),
       createdAt: time,
       startedAt: or(time),
       status: word,
@@ -76,7 +88,7 @@ const SCHEMAS: Partial<Record<ArchiveKind, Node>> = {
         "unique PR repository/branch (historical head not independently verified)",
       ),
     }),
-    noJobs: among(true),
+    noJobs: opt(among(true)),
     jobs: each(
       fields({
         id,
@@ -85,7 +97,7 @@ const SCHEMAS: Partial<Record<ArchiveKind, Node>> = {
         conclusion: or(word),
         labels: each(name),
         execution: among("observed", "excluded", "retained", "unobserved"),
-        createdAt: or(time),
+        createdAt: opt(or(time)),
         startedAt: or(time),
         completedAt: or(time),
         seconds: or(amount),
@@ -93,7 +105,7 @@ const SCHEMAS: Partial<Record<ArchiveKind, Node>> = {
         resource: or(
           fields({
             category: name,
-            shard: name,
+            shard: opt(name),
             checkout,
             elapsedSeconds: amount,
             phases: each(fields({ name, elapsedSeconds: amount, success: flag })),
@@ -109,32 +121,36 @@ const SCHEMAS: Partial<Record<ArchiveKind, Node>> = {
       }),
     ),
     problems: each("text"),
-    selection: fields({
-      selections: fields(
-        Object.fromEntries(
-          [
-            "verify",
-            "pack",
-            "unit",
-            "browser",
-            "layout",
-            "captures",
-            "runtime",
-            "runtime_host",
-            "endurance",
-          ].map((c) => [c, among("true", "false")]),
+    selection: opt(
+      fields({
+        selections: fields(
+          Object.fromEntries(
+            [
+              "verify",
+              "pack",
+              "unit",
+              "browser",
+              "layout",
+              "captures",
+              "runtime",
+              "runtime_host",
+              "endurance",
+            ].map((c) => [c, opt(among("true", "false"))]),
+          ),
         ),
-      ),
-      retained: each(among("browser", "layout")),
-    }),
-    selectionProblem: "text",
-    context: fields({
-      cadence: among("draft", "feedback", "confirmation", "integrated", "exhaustive"),
-      global: flag,
-      head: sha,
-    }),
-    candidate: fields({ head: sha, base: sha, checkout }),
-    evidenceProblem: "text",
+        retained: each(among("browser", "layout")),
+      }),
+    ),
+    selectionProblem: opt("text"),
+    context: opt(
+      fields({
+        cadence: among("draft", "feedback", "confirmation", "integrated", "exhaustive"),
+        global: flag,
+        head: sha,
+      }),
+    ),
+    candidate: opt(fields({ head: sha, base: sha, checkout })),
+    evidenceProblem: opt("text"),
   }),
   pull: fields({
     ...base,
@@ -163,8 +179,8 @@ const SCHEMAS: Partial<Record<ArchiveKind, Node>> = {
       }),
     ),
     problems: each("text"),
-    mergeObject: checkout,
-    mergedByApp: flag,
+    mergeObject: opt(checkout),
+    mergedByApp: opt(flag),
   }),
   coordinator: fields({
     ...base,
@@ -176,34 +192,40 @@ const SCHEMAS: Partial<Record<ArchiveKind, Node>> = {
     cancelled: or(each(id)),
     problem: or("text"),
   }),
+  // Reports accept a manifest without its optional parts and treat each one as unknown.
   collection: fields({
     ...base,
-    id: text(/^[\w-]{1,100}$/),
-    collectedAt: time,
-    status: among("collecting", "partial", "completed"),
+    version: opt(count),
+    id: opt(text(/^[\w-]{1,100}$/)),
+    collectedAt: opt(time),
+    status: opt(among("collecting", "partial", "completed")),
     since: or(time),
     until: time,
-    requestedRun: or(text(/^[1-9]\d{0,15}$/)),
-    expected: each(fields({ run: id, attempts: id })),
-    resourcesRequested: flag,
-    observationProblems: validProblems,
+    requestedRun: opt(or(text(/^[1-9]\d{0,15}$/))),
+    expected: each(fields({ run: id, attempts })),
+    resourcesRequested: opt(flag),
+    observationProblems: opt(validProblems),
     errors: each(fields({ run: count, attempt: count, error: "text" })),
-    requestBudget: fields({
-      limit: count,
-      reserve: count,
-      requests: count,
-      remaining: or(Number.isSafeInteger),
-      stopped: or("text"),
-    }),
-    seed: or(
+    requestBudget: opt(
       fields({
-        run: or(id),
-        artifact: or(id),
-        snapshots: count,
-        pulls: count,
-        coordinator: count,
-        error: or("text"),
+        limit: count,
+        reserve: count,
+        requests: count,
+        remaining: or(Number.isSafeInteger),
+        stopped: or("text"),
       }),
+    ),
+    seed: opt(
+      or(
+        fields({
+          run: or(id),
+          artifact: or(id),
+          snapshots: count,
+          pulls: count,
+          coordinator: opt(count),
+          error: or("text"),
+        }),
+      ),
     ),
   }),
   enrichment: fields({
@@ -231,7 +253,7 @@ const SCHEMAS: Partial<Record<ArchiveKind, Node>> = {
         sources: each(sha),
       }),
     ),
-    error: "text",
+    error: opt("text"),
   }),
   "red-main": fields({
     ...base,
@@ -276,12 +298,14 @@ const SCHEMAS: Partial<Record<ArchiveKind, Node>> = {
         sources: each(sha),
       }),
     ),
-    error: "text",
-    coordinatorScope: fields({
-      intervals: each(fields({ since: time, until: time })),
-      status: among("completed", "partial"),
-      error: or("text"),
-    }),
+    error: opt("text"),
+    coordinatorScope: opt(
+      fields({
+        intervals: each(fields({ since: time, until: time })),
+        status: among("completed", "partial"),
+        error: or("text"),
+      }),
+    ),
   }),
   source: fields({
     ...base,
@@ -424,6 +448,7 @@ function walk(node: Node, value: unknown, at: string): { value: unknown; fault: 
   if (node === "text")
     return typeof value === "string" ? { value: reduceMessage(value), fault: null } : bad;
   if (typeof node === "function") return node(value) ? { value, fault: null } : bad;
+  if ("opt" in node) return walk(node.opt, value, at);
   if ("or" in node) return value === null ? { value, fault: null } : walk(node.or, value, at);
   let fault: string | null = null;
   const visit = (child: Node, part: unknown, where: string) => {
@@ -445,7 +470,36 @@ function walk(node: Node, value: unknown, at: string): { value: unknown; fault: 
       out.push([key, part]);
     }
   }
+  for (const [key, child] of Object.entries(node.fields))
+    if (
+      (value as Record<string, unknown>)[key] === undefined &&
+      !(typeof child === "object" && "opt" in child)
+    )
+      fault ??= `${at}.${key} is missing`;
   return { value: Object.fromEntries(out), fault };
+}
+
+/**
+ * What a report requires between the fields of one record. A record that breaks
+ * a rule is refused alone; contradictions between records stay with the joins.
+ */
+const RULES: Partial<Record<ArchiveKind, (row: any) => void>> = {
+  run(row) {
+    if (row.noJobs && row.jobs.length) throw new InvalidEvidence("invalid empty job inventory");
+    if (new Set(row.jobs.map((job: { id: number }) => job.id)).size !== row.jobs.length)
+      throw new InvalidEvidence("run has a repeated job");
+  },
+  reservations: checkReservationArchive,
+  "red-main": (row) => void mergeRedMainArchives([row]),
+};
+function ruleFault(kind: ArchiveKind, row: unknown): string | null {
+  try {
+    RULES[kind]?.(row);
+    return null;
+  } catch (error) {
+    if (error instanceof InvalidEvidence) return error.message;
+    throw error;
+  }
 }
 
 /**
@@ -457,7 +511,7 @@ export function fitRecord<T>(kind: ArchiveKind, input: T): { row: T; fault: stri
   const schema = SCHEMAS[kind];
   if (schema) {
     const { value, fault } = walk(schema, input, kind);
-    return { row: value as T, fault };
+    return { row: value as T, fault: fault ?? ruleFault(kind, value) };
   }
   if (kind === "collision")
     return {

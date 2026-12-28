@@ -21,7 +21,11 @@ import {
   type WorkEvent,
   type Scenario,
 } from "./ci-throughput";
-import { mergeLeaseObservations, type ReservationArchive } from "./ci-coordination";
+import {
+  checkReservationArchive,
+  mergeLeaseObservations,
+  type ReservationArchive,
+} from "./ci-coordination";
 import { TimingClient, TimingBudgetStop } from "./ci-timing-api";
 import { seedTimings } from "./ci-timing-seed";
 import { readRecord, recordText } from "./ci-record-schema";
@@ -1093,19 +1097,7 @@ export function reservationCoverage(input: ReservationArchive[]) {
   const archives = [...new Map(input.map((s) => [JSON.stringify(s), s])).values()].sort(
     (a, b) => Date.parse(a.collectedAt) - Date.parse(b.collectedAt),
   );
-  for (const archive of archives)
-    if (
-      archive.version !== 1 ||
-      !stampForWindow(archive.collectedAt) ||
-      archive.sourceRef !== "refs/heads/brain-integration-reservation" ||
-      !Array.isArray(archive.leases) ||
-      (archive.error === undefined
-        ? !SHA.test(archive.sourceHead ?? "")
-        : typeof archive.error !== "string" ||
-          archive.sourceHead !== null ||
-          archive.leases.length !== 0)
-    )
-      throw new Error("Invalid reservation archive");
+  archives.forEach(checkReservationArchive);
   return {
     scopes: archives.map(({ repository, collectedAt, sourceRef, sourceHead, error }) => ({
       repository,

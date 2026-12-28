@@ -332,6 +332,10 @@ Every record passes its kind's closed schema (`fitRecord`,
 merged. The schema lists each field at every level and the form of its value.
 A record with any other field or form is refused, and the reason names the
 place in the schema, such as `run.jobs[]`, but never the field's name or value.
+A field that reports read without asking must be present. The rules between
+fields of one record, such as a lease that ends before it starts, are the same
+ones the report applies (`RULES`), so a record that passes can be reported.
+A new collector field needs its schema entry in the same change.
 A new collector field needs its schema entry in the same change.
 
 A failure message is the only text a collector relays. It keeps its stage, API
