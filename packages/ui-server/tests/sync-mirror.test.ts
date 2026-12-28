@@ -185,8 +185,24 @@ function fixtureRemote(root: string, remote: string, received?: string[], refuse
   });
 }
 
+const checkpointFile = ".mtime-acknowledgements.json";
+function seedCheckpoint(brain: string) {
+  const operation = {
+    id: crypto.randomUUID(),
+    path: "notes/harbor.md",
+    hash: "a".repeat(64),
+    kind: "accept",
+    observed: [],
+  };
+  writeFileSync(
+    join(brain, checkpointFile),
+    JSON.stringify({ version: 1, operations: [operation] }) + "\n",
+  );
+}
+
 test("full hosted sync commits, pulls and pushes while config and included filter see no credential", async () => {
   const f = fixture();
+  seedCheckpoint(f.brain);
   const boundary = createHostBoundary({
     brainPath: f.brain,
     nativeManager: f.nativeManager,
@@ -203,6 +219,10 @@ test("full hosted sync commits, pulls and pushes while config and included filte
       throw new Error(JSON.stringify(error.result) + "\n" + error.message);
     });
     expect(result.result?.run.status, JSON.stringify(result)).toBe("complete");
+    expect(result.result?.run.checkpoint).toEqual({ operations: 1, boundary: "remote" });
+    expect(git(f.remote, "show", "main:" + checkpointFile)).toBe(
+      git(f.brain, "show", "HEAD:" + checkpointFile),
+    );
     expect(git(f.remote, "show", "main:notes/harbor.md")).toContain("Penelope checks the ropes.");
     expect(git(f.brain, "rev-parse", "HEAD")).toBe(git(f.remote, "rev-parse", "main"));
     expect(readFileSync(join(f.brain, "notes/sea.md"), "utf8"), "REMOTE_CONTENT_PULLED").toContain(
@@ -232,6 +252,7 @@ test("full hosted sync commits, pulls and pushes while config and included filte
 
 test("an upstream governance policy commit pauses a hosted sync for review, and an adopted policy lets the next sync complete (#4256)", async () => {
   const f = fixture();
+  seedCheckpoint(f.brain);
   const boundary = createHostBoundary({
     brainPath: f.brain,
     nativeManager: f.nativeManager,
@@ -257,6 +278,8 @@ test("an upstream governance policy commit pauses a hosted sync for review, and 
       (error: BrainSyncError) => error,
     );
     expect(scheduled, "SCHEDULED_SYNC_REFUSED").toBeInstanceOf(BrainSyncError);
+    expect(scheduled!.result?.run.checkpoint).toEqual({ operations: 1, boundary: "none" });
+    expect(scheduled!.result?.run.report).toContain("Mechanical-edit checkpoint: none");
     expect(
       `${scheduled!.message}\n${JSON.stringify(scheduled!.result)}`,
       "SCHEDULED_NAMES_WAITING_REVIEW",
@@ -948,8 +971,45 @@ require("node:fs").writeFileSync(${JSON.stringify(join(mirror, "objects/info/alt
   ).not.toBe(0);
 }, 120_000);
 
+test("an unrelated hosted conflict retains a checkpoint already on the fetched main", async () => {
+  const f = fixture();
+  const other = join(f.root, "other");
+  seedCheckpoint(f.brain);
+  cpSync(join(f.brain, checkpointFile), join(other, checkpointFile));
+  for (const [root, message] of [
+    [f.brain, "mast"],
+    [other, "raft"],
+  ] as const) {
+    mkdirSync(join(root, "scripts"), { recursive: true });
+    writeFileSync(join(root, "scripts/backup.sh"), `#!/bin/sh\necho ${message}\n`);
+    git(root, "add", checkpointFile, "scripts/backup.sh");
+    git(root, "commit", "-m", message);
+  }
+  git(other, "push", "origin", "main");
+  const requests: string[] = [];
+  const server = fixtureRemote(f.root, f.remote, requests);
+  git(f.brain, "remote", "set-url", "origin", `${server.url}remote.git`);
+  try {
+    const boundary = createHostBoundary({
+      brainPath: f.brain,
+      nativeManager: f.nativeManager,
+      dbPath: f.dbPath,
+    });
+    const result = await createBrainClient({ brainPath: f.brain, boundary, exec: {} })
+      .sync()
+      .catch((error: BrainSyncError) => error);
+    expect(result.result?.run.status, JSON.stringify(result)).toBe("needs-judgment");
+    expect(result.result?.run.checkpoint).toEqual({ operations: 1, boundary: "remote" });
+    expect(result.result?.run.report).toContain("Mechanical-edit checkpoint: remote");
+    expect(requests).not.toContain("POST /remote.git/git-receive-pack");
+  } finally {
+    server.stop(true);
+  }
+}, 120_000);
+
 test("a successful local mirror workflow reports failure when the external push is refused", async () => {
   const f = fixture();
+  seedCheckpoint(f.brain);
   const requests: string[] = [];
   const server = fixtureRemote(f.root, f.remote, requests, true);
   git(f.brain, "remote", "set-url", "origin", `${server.url}remote.git`);
@@ -969,6 +1029,11 @@ test("a successful local mirror workflow reports failure when the external push 
     expect(failure, "REFUSED_EXTERNAL_PUSH_FAILS_SYNC").toBeDefined();
     expect(failure!.result?.run.status, "REFUSED_EXTERNAL_PUSH_HAS_FAILED_STATUS").toBe("failed");
     expect(failure!.message).toContain("host Git transport failed");
+    expect(failure!.result?.run.checkpoint).toEqual({ operations: 1, boundary: "local" });
+    expect(failure!.result?.run.report).toContain("Mechanical-edit checkpoint: local");
+    expect(failure!.result?.run.report).not.toContain("Mechanical-edit checkpoint: remote");
+    expect(git(f.brain, "show", "HEAD:" + checkpointFile)).toContain("notes/harbor.md");
+    expect(git(f.remote, "ls-tree", "main", "--", checkpointFile)).toBe("");
     expect(requests).toContain("POST /remote.git/git-receive-pack");
   } finally {
     server.stop(true);
