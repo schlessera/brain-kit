@@ -32,6 +32,7 @@ import {
   validateAttachments,
   type PendingAttachment,
 } from "../../lib/image-attachments.js";
+import { watchShareChanges } from "../../lib/share-changes.js";
 import { getShareStore } from "@schlessera/brain-ui-sdk/share-target";
 import { useShareStore } from "../../stores/share-store.js";
 import { accountPartition } from "../../lib/local-partitions-types.js";
@@ -58,8 +59,8 @@ function hasShareLaunchSignal(): boolean {
  * Signal-driven gate for `ShareIntake`: only loads the share review card and
  * intake hook when a share launch parameter, stored claim, queued share,
  * service-worker IndexedDB stash item, or account-partition review record
- * exists. Mirrors `useShareIntake`'s 1 s survivor scan so a focused survivor
- * tab still picks up shares abandoned by closed tabs or stashed by the SW.
+ * exists. Use the same announcements and visible safety pass as the mounted
+ * intake so idle tabs need neither the review chunk nor a hot stash poll.
  */
 function ShareIntakeGate() {
   const root = useBrainUiRoot();
@@ -75,15 +76,12 @@ function ShareIntakeGate() {
     }
     if (!account) return;
     const partitions = root.partitions;
-    let cancelled = false;
-    let checking = false;
-    const check = () => {
-      if (cancelled || checking) return;
+    const controller = new AbortController();
+    watchShareChanges(account, controller.signal, async () => {
       if (hasShareLaunchSignal()) {
         setNeeded(true);
         return;
       }
-      checking = true;
       const partitionCheck = partitions
         ? partitions
             .open(accountPartition(account))
@@ -102,21 +100,10 @@ function ShareIntakeGate() {
                 () => false,
               )
           : Promise.resolve(false);
-      void Promise.all([partitionCheck, stashCheck]).then(([hasReview, hasStash]) => {
-        checking = false;
-        if (!cancelled && (hasReview || hasStash)) setNeeded(true);
-      });
-    };
-    check();
-    const timer = window.setInterval(check, 1000);
-    window.addEventListener("focus", check);
-    document.addEventListener("visibilitychange", check);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      window.removeEventListener("focus", check);
-      document.removeEventListener("visibilitychange", check);
-    };
+      const [hasReview, hasStash] = await Promise.all([partitionCheck, stashCheck]);
+      if (!controller.signal.aborted && (hasReview || hasStash)) setNeeded(true);
+    });
+    return () => controller.abort();
   }, [ready, account, root]);
   const wsOnline = useConnectionStore((s) => s.wsStatus === "connected");
   if (!ready) return null;
