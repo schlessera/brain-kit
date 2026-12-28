@@ -6,7 +6,7 @@
  * mapping to MCP content (#1349).
  */
 import type { Database } from "bun:sqlite";
-import { readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 
 import type { BrainContext } from "../context.js";
 import {
@@ -217,16 +217,20 @@ interface ReadInput {
   path: string;
   section?: string;
   maxTokens?: number;
+  sectionHint?: string;
+  /** The CLI reports a refused or absent path as one usage error. MCP keeps the original errors. */
+  notFound?: () => Error;
 }
 
 /** One document, one of its sections, or its outline. Throws when the path leaves the root. */
 export function readDocument(root: string, input: ReadInput): string {
   const fullPath = safeResolve(root, input.path);
+  if (input.notFound && (!fullPath || !existsSync(fullPath))) throw input.notFound();
   if (!fullPath) throw new Error("path escapes the brain root directory");
   return readDocumentPart(readFileSync(fullPath, "utf-8"), {
     section: input.section,
     maxTokens: input.maxTokens,
-    sectionHint: 'section: "<heading>"',
+    sectionHint: input.sectionHint ?? 'section: "<heading>"',
   });
 }
 

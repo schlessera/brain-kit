@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
 import { initContext, type BrainContext } from "../src/lib/context";
 import { openDatabase } from "../src/lib/db";
-import { searchDocuments } from "../src/lib/ops/read";
+import { readDocument, searchDocuments } from "../src/lib/ops/read";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
 
 let root: string;
@@ -78,4 +78,24 @@ test("empty scoped context starts with coverage even under --json", async () => 
     ].join("\n"),
     stderr: "",
   });
+});
+
+test("the CLI outline uses its own section hint and appends a newline", async () => {
+  const path = "me/identity.md";
+  const sectionHint = '--section "<heading>"';
+  const outline = readDocument(root, { path, maxTokens: 1, sectionHint });
+  expect(outline).toContain(sectionHint);
+  const cli = await runCli(root, ["read", path, "--max-tokens", "1"]);
+  expect(cli).toEqual({ code: 0, stdout: outline + "\n", stderr: "" });
+});
+
+test("read distinguishes missing and refused documents from a failed file read", async () => {
+  for (const path of ["notes/missing.md", "../outside.md"]) {
+    const cli = await runCli(root, ["read", path]);
+    expect(cli).toEqual({ code: 1, stdout: "", stderr: `File not found: ${path}\n` });
+  }
+  const directory = await runCli(root, ["read", "me"]);
+  expect(directory.code, directory.stderr).toBe(2);
+  expect(directory.stdout).toBe("");
+  expect(directory.stderr).toContain("EISDIR");
 });
