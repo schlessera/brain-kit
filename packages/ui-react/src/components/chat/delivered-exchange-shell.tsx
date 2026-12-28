@@ -164,6 +164,11 @@ export function DeliveredExchangeShell({
       record={record}
       requestId={ex.requestId}
       questions={ex.questions}
+      tooLong={
+        delivery?.state === "tooLong" && delivery.payload.kind === "ask_user"
+          ? { sessionId: delivery.sessionId, typed: delivery.payload.typed }
+          : undefined
+      }
       answered={ex.answers}
       answerWithheld={ex.answerWithheld}
       cancelled={ex.cancelled}

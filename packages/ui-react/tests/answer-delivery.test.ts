@@ -10,6 +10,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import type { ClientMessage, ServerAskAnswerReceipt } from "@schlessera/brain-ui-sdk/protocol";
 
+import { takeComposerTextAsAnswer } from "../src/lib/ask-user-typed";
 import { createBrainUiRoot } from "../src/root";
 import { createAnswerDelivery, type SubmitAnswer } from "../src/lib/answer-delivery/manager";
 import { createMemoryAnswerStorage, type AnswerStorage } from "../src/lib/answer-delivery/storage";
@@ -170,6 +171,61 @@ async function harness(
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
+
+test("a 20,001-character composer answer never leaves the client or enters the queue (#1051)", async () => {
+  const h = await harness();
+  h.connect();
+  const send = async (text: string) => {
+    let result: ReturnType<typeof h.queue.submit> | undefined;
+    expect(
+      takeComposerTextAsAnswer(h.root.stores.chat.getState(), "s1", text, (input) => {
+        result = h.queue.submit(input);
+      }),
+    ).toBe(true);
+    return await result;
+  };
+  const limit = "x".repeat(20_000);
+  const outcome = await send(limit + "!");
+  h.advance(RECEIPT_WAIT);
+  expect(h.sent).toHaveLength(0);
+  expect(await h.storage!.load()).toEqual([]);
+  expect(h.queue.held()).toEqual([]);
+  expect(outcome).toBe("refused");
+  expect(h.delivery()).toMatchObject({ state: "tooLong", submissionId: "", focus: false });
+  // The reviewed editor counts an emoji as two even when Zod counts one.
+  expect(await send("\u{1f30a}".repeat(10_000) + "!")).toBe("refused");
+  expect(h.delivery()).toMatchObject({ state: "tooLong", answerLength: 20_001 });
+  expect(await send(limit)).toBe("admitted");
+  expect(h.answers()).toHaveLength(1);
+});
+
+test("every ask kind checks its frame before minting an ID, even offline (#1051)", async () => {
+  const h = await harness();
+  const invalid: AnswerPayload[] = [
+    {
+      kind: "ask_user",
+      answers: Object.fromEntries(Array.from({ length: 65 }, (_, i) => [String(i), "Ithaca"])),
+    },
+    { kind: "ask_user_list", answers: {}, notes: { rope: "x".repeat(20_001) } },
+    { kind: "ask_user_rank", order: ["rope"], unchanged: true },
+    {
+      kind: "ask_user_form",
+      answers: { note: { value: "x".repeat(20_001) } },
+      visibleNodes: ["note"],
+    },
+  ];
+  for (const payload of invalid) {
+    expect(await h.submit(payload.kind, { payload, turnId: undefined })).toBe("refused");
+    expect(h.delivery()).toMatchObject({ state: "invalid", submissionId: "" });
+    await h.queue.retry("req-1");
+    expect(await h.storage!.load()).toEqual([]);
+  }
+  h.connect();
+  expect(h.sent).toEqual([]);
+  expect(await h.submit("ask_user_rank", { requestId: "req-2" })).toBe("admitted");
+  h.queue.dismissed("req-1");
+  expect(h.delivery()).toBeUndefined();
+});
 
 describe("a host hello overtakes the stored principal read", () => {
   test("logout during the principal read cannot restore an offline admission key", async () => {

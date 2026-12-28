@@ -2820,6 +2820,15 @@ correlate with it. A card rebuilt from `session_history` and the live
 request therefore share one `requestId`. Clients key ask cards by it within a
 session: a re-sent request updates its card and never adds a second one.
 
+**Client admission.** Before minting a submission ID, the React client checks
+the answer frame against its shared client schema. A rejected frame stays
+editable, outside the answer queue, with no automatic retry. The delivery
+state is `invalid` for a malformed frame or `tooLong` for an `ask_user` value
+over 20,000 UTF-16 code units. In the latter state, `answerLength` tracks
+the longest value after trimming custom text and joining multi-select picks.
+The editor counts JavaScript string length, so a supplementary character
+uses two units even when the wire schema counts it as one code point.
+
 **Submission.** `submissionId` (1–128 characters) names one explicitly
 submitted answer. The client mints it at Submit and reuses it for every retry
 of that same answer. A receipt-carrying answer must name the request's

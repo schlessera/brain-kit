@@ -7,7 +7,8 @@
  * "awaiting", and a socket that is gone is "queued". Everything in between is
  * the approved state machine (docs/decisions/answer-delivery.md):
  *
- *   Submit ─► saving ─┬─► queued ──(host back, status: pending)──► awaiting
+ *   Submit ─► tooLong / invalid (edit before resubmitting)
+ *          └► saving ─┬─► queued ──(host back, status: pending)──► awaiting
  *                     ├─► awaiting ──(receipt: accepted)──► answered
  *                     ├─► full / notSaved (nothing admitted; card stays editable)
  *                     └─► update (a peer cannot do receipts)
@@ -23,11 +24,13 @@
 import type { ClientMessage, ServerAskAnswerReceipt } from "@schlessera/brain-ui-sdk/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ChatState } from "../../stores/chat-state.js";
-import { parseQueuedAnswer } from "./parse.js";
+import { MAX_ANSWER_CHARS } from "@schlessera/brain-ui-sdk/internal/client";
+import { parseQueuedAnswer, validAnswerFrame } from "./parse.js";
 import type { AnswerStorage } from "./storage.js";
 import type { TabCoordinator, TabMessage } from "./tabs.js";
 import {
   answerFrame,
+  isRefusedAdmission,
   MAX_QUEUED_ANSWERS,
   MAX_QUEUED_BYTES,
   MAX_REPLAY_AGE_MS,
@@ -481,7 +484,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
 
   /**
    * Admit one explicitly submitted answer. Resolves `admitted` once it is
-   * stored and on its way, `refused` when it was not (Full, Not saved, or a
+   * stored and on its way, `refused` when it was not (invalid frame, Full, Not saved, or a
    * host without receipts and nowhere to keep it), and `ignored` for a repeat
    * of an answer already in flight.
    */
@@ -494,16 +497,24 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     const existing = chat.getState().deliveries[requestId];
     // One submission per request while one may still arrive. A refused
     // admission is not a submission, so it may be tried again.
-    if (existing && !["full", "notSaved", "cancelled", "update"].includes(existing.state))
+    if (
+      existing &&
+      !isRefusedAdmission(existing.state) &&
+      existing.state !== "cancelled" &&
+      existing.state !== "update"
+    )
       return "ignored";
     if (byRequest.has(requestId)) return "ignored";
     refused.delete(requestId);
     // Logout during admission voids it: no principal may find this answer.
     const admittedIn = epoch;
     const focus = input.focus !== false;
-    const view = (state: "full" | "notSaved" | "update", full?: "count" | "bytes") => {
+    const view = (
+      state: "full" | "notSaved" | "update" | "invalid" | "tooLong",
+      details: Pick<AnswerDelivery, "full" | "answerLength"> = {},
+    ) => {
       if (disposed || epoch !== admittedIn) return "refused" as const;
-      refused.set(requestId, input);
+      if (state === "full" || state === "notSaved") refused.set(requestId, input);
       chat.getState().setDelivery(requestId, {
         requestId,
         submissionId: "",
@@ -511,11 +522,24 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
         state,
         payload: input.payload,
         submittedAt: now(),
-        ...(full ? { full } : {}),
+        ...details,
         focus,
       });
       return "refused" as const;
     };
+    // A parse error has no correlated receipt. Retrying such a frame
+    // while the request is pending could never deliver the answer.
+    const valid = validAnswerFrame(input);
+    // The reviewed editor counts UTF-16 units. Zod's string maximum
+    // counts code points, so an emoji can cross the editor limit first.
+    if (input.payload.kind === "ask_user") {
+      const length = Object.values(input.payload.answers).reduce(
+        (max, value) => Math.max(max, value.length),
+        0,
+      );
+      if (length > MAX_ANSWER_CHARS) return view("tooLong", { answerLength: length });
+    }
+    if (!valid) return view("invalid");
     const key = transport.principalKey() ?? principal;
     // A host known not to do receipts cannot take this answer now. Kept on
     // the device it survives `Reload app` (and replays, status first, once
@@ -572,7 +596,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
     });
     saving.delete(requestId);
     if (outcome === "notSaved") return view("notSaved");
-    if (outcome === "count" || outcome === "bytes") return view("full", outcome);
+    if (outcome === "count" || outcome === "bytes") return view("full", { full: outcome });
     const saved = item!;
     if (disposed || epoch !== admittedIn) {
       // Signed out (or torn down) while this was being written: take it back.
@@ -722,7 +746,7 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   /** The question was dismissed: an answer that was never admitted goes with it. */
   function dismissed(requestId: string): void {
     const current = chat.getState().deliveries[requestId];
-    if (current && (current.state === "full" || current.state === "notSaved")) {
+    if (current && isRefusedAdmission(current.state)) {
       refused.delete(requestId);
       chat.getState().setDelivery(requestId, null);
     }

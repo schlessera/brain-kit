@@ -74,6 +74,7 @@ export type ClosedReason = NonNullable<ServerAskAnswerReceipt["reason"]>;
  * - `expired` — 24 hours passed without a receipt; replay stopped.
  * - `cancelled` — the user stopped it before it was ever sent.
  * - `update` — this app or the host cannot do receipts.
+ * - `tooLong` / `invalid` — the host would refuse the frame before issuing a receipt.
  * - `full` — 16 answers or 16 MiB are already waiting; this one was not admitted.
  * - `notSaved` — this device could not store it, so it was not sent either.
  * - `signedOut` — the principal changed or signed out before it was confirmed.
@@ -87,6 +88,8 @@ export type DeliveryState =
   | "expired"
   | "cancelled"
   | "update"
+  | "tooLong"
+  | "invalid"
   | "full"
   | "notSaved"
   | "signedOut";
@@ -101,6 +104,8 @@ export interface AnswerDelivery {
   /** When the host (or the local bound) settled it. */
   settledAt?: number;
   reason?: ClosedReason;
+  /** On `tooLong`: longest answer as it would appear on the wire, in UTF-16 units. */
+  answerLength?: number;
   /** On `full`: which budget refused it. */
   full?: "count" | "bytes";
   /** On `cancelled`: the host confirmed the question is still waiting. */
@@ -118,7 +123,7 @@ export interface AnswerDelivery {
 
 /** States in which the card keeps its editable form, because nothing was admitted. */
 export function isRefusedAdmission(state: DeliveryState): boolean {
-  return state === "full" || state === "notSaved";
+  return state === "tooLong" || state === "invalid" || state === "full" || state === "notSaved";
 }
 
 /** UTF-8 bytes of the serialized record: what Queue A's byte budget counts. */
@@ -127,7 +132,11 @@ export function queuedBytes(item: QueuedAnswer): number {
 }
 
 /** The answer frame for one queued item, with its full binding. */
-export function answerFrame(item: QueuedAnswer & { turnId: string }): ClientMessage {
+export function answerFrame(
+  item: Pick<QueuedAnswer, "requestId" | "sessionId" | "submissionId" | "payload"> & {
+    turnId: string;
+  },
+): ClientMessage {
   const binding = {
     requestId: item.requestId,
     submissionId: item.submissionId,

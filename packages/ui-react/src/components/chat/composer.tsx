@@ -154,6 +154,7 @@ import { useVoiceStore } from "../../voice/voice-store.js";
 import { detectClientEnvironment } from "../../lib/client-environment.js";
 import { useFinePointer } from "../../hooks/use-fine-pointer.js";
 import { useChatCommands } from "./use-chat-commands.js";
+import { MAX_ANSWER_CHARS } from "@schlessera/brain-ui-sdk/internal/client";
 import { takeComposerTextAsAnswer } from "./ask-user-typed.js";
 import { trackPending, trackReady } from "../../lib/track-uploads.js";
 import { trackKey, tracksFor } from "../../lib/draft-tracks.js";
@@ -1125,22 +1126,7 @@ export const Composer = memo(function Composer({
     // message (D38 §1): the text binds to the question, the card quotes it,
     // and nothing goes out as `chat_message`. Attachments are not an answer
     // to a question, so a send that carries one stays a message.
-    if (hold.kind === "answer") {
-      takeComposerTextAsAnswer(
-        root.stores.chat.getState(),
-        sessionId,
-        text,
-        (answer) =>
-          // An answer the queue could not admit lived only in the composer:
-          // put it back there rather than let it vanish with the draft.
-          void root.answers.submit(answer).then((result) => {
-            if (result === "refused") root.stores.chat.getState().requestComposerInsert(text);
-          }),
-      );
-      setInput("");
-      endReview();
-      return;
-    }
+    if (hold.kind === "answer") return submitTypedAnswer(text);
     if (text) setLastPrompt(text);
     // Image originals travel with their frames, after any legacy inline image (#3155).
     const frames = framesFor(
@@ -1335,20 +1321,7 @@ export const Composer = memo(function Composer({
       return;
     }
     // A typed answer to a pending question is still an answer, never a message (D38 §1).
-    if (hold.kind === "answer") {
-      takeComposerTextAsAnswer(
-        root.stores.chat.getState(),
-        sessionId,
-        text,
-        (answer) =>
-          void root.answers.submit(answer).then((result) => {
-            if (result === "refused") root.stores.chat.getState().requestComposerInsert(text);
-          }),
-      );
-      setInput("");
-      endReview();
-      return;
-    }
+    if (hold.kind === "answer") return submitTypedAnswer(text);
     if (text) setLastPrompt(text);
     const requestId = crypto.randomUUID();
     noteTurnSend(root.stores, requestId, sentAt);
@@ -1421,6 +1394,20 @@ export const Composer = memo(function Composer({
         ) !== null,
       waitsForLastMessage: waitsForLastMessage(d),
     };
+  }
+
+  function submitTypedAnswer(text: string) {
+    // Keep an oversized paste in place, including its original whitespace.
+    // Avoid a temporary empty draft or inserting it into a different chat.
+    const keep = text.length > MAX_ANSWER_CHARS;
+    takeComposerTextAsAnswer(root.stores.chat.getState(), sessionId, text, (answer) => {
+      void root.answers.submit(answer).then((result) => {
+        if (result === "refused" && !keep) root.stores.chat.getState().requestComposerInsert(text);
+      });
+    });
+    if (keep) frameRef.current?.querySelector("textarea")?.focus();
+    else setInput("");
+    endReview();
   }
 
   /** Whether the text alone answers a waiting question; a dry run of `takeComposerTextAsAnswer`, which submits nothing here. */

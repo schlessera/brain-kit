@@ -45,6 +45,14 @@ export function AnswerDeliveryStatus({
   const root = useBrainUiRoot();
   const tagRef = useRef<HTMLHeadingElement>(null);
   const copy = deliveryCopy(delivery);
+  // Mount the polite region empty. Only its words trigger a mutation, so
+  // editing a rejected answer never announces the changing count.
+  const live = useRef<HTMLParagraphElement>(null);
+  const announcement = copy.announce ? [copy.tag, copy.body].filter(Boolean).join(". ") : "";
+  useEffect(() => {
+    if (live.current && live.current.textContent !== announcement)
+      live.current.textContent = announcement;
+  }, [announcement]);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
@@ -113,9 +121,7 @@ export function AnswerDeliveryStatus({
       >
         {copy.tag}
       </h4>
-      <p className="sr-only" aria-live="polite" role="status">
-        {copy.announce ? [copy.tag, copy.body].filter(Boolean).join(". ") : ""}
-      </p>
+      <p ref={live} className="sr-only" aria-live="polite" role="status" />
       {copy.body ? <p className="text-sm text-foreground/90">{copy.body}</p> : null}
       {actions.length > 0 || copy.meta ? (
         <div className="flex flex-wrap items-center gap-2 any-pointer-coarse:gap-y-4">

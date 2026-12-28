@@ -105,6 +105,21 @@ export function deliveryCopy(delivery: AnswerDelivery): DeliveryCopy {
         actions: ["reload"],
         announce: true,
       };
+    case "tooLong":
+      return {
+        tag: "CAN'T SEND · ANSWER TOO LONG",
+        body: "The host accepts up to 20,000 characters in one answer, so nothing was sent. Shorten it and submit again.",
+        meta: `${delivery.answerLength?.toLocaleString("en-US")} / 20,000 characters`,
+        actions: [],
+        announce: true,
+      };
+    case "invalid":
+      return {
+        tag: "CAN'T SEND · INVALID ANSWER",
+        body: "The answer doesn't match the host's requirements, so nothing was sent.",
+        actions: [],
+        announce: true,
+      };
     case "full":
       return {
         tag: "CAN'T SAVE MORE ANSWERS",

@@ -559,6 +559,110 @@ async function answerOnline(page: Page, kind: Kind): Promise<string> {
 const online = (page: Page) => page.evaluate(() => window.dispatchEvent(new Event("online")));
 
 describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
+  for (const [source, theme] of [
+    ["composer", "dark"],
+    ["Other", "light"],
+  ] as const) {
+    test(`1051: oversized ${source} stays editable at 320px in ${theme}`, async () => {
+      const { context, net } = await newContext(true);
+      try {
+        const page = await openPage(context);
+        for (const css of ["../../ui-kit/dist/styles.css", "../dist/styles.css"]) {
+          await page.addStyleTag({ content: await Bun.file(resolve(import.meta.dir, css)).text() });
+        }
+        await page.setViewportSize({ width: 320, height: 900 });
+        await page.evaluate((theme) => (document.documentElement.dataset.theme = theme), theme);
+        expect(
+          await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme),
+        ).toBe(theme);
+        const id = await ask(page, "ask_user");
+        if (source === "Other") await page.getByRole("radio", { name: /Other/ }).click();
+        const field =
+          source === "composer"
+            ? page.locator("textarea.bk-composer")
+            : page.getByRole("textbox", { name: "Your own answer", exact: true });
+        const submit = page.getByRole("button", { name: "Submit", exact: true });
+        // While the question's turn runs, the composer button is Stop.
+        const send = () => (source === "composer" ? field.press("Enter") : submit.tap());
+        const limit = "x".repeat(20_000);
+        await field.fill(limit + "!");
+        const readAnnouncements = await page.evaluateHandle(() => {
+          const words: string[] = [];
+          const observer = new MutationObserver((records) => {
+            for (const record of records) {
+              const node = record.target.parentElement;
+              const live = (record.target instanceof Element ? record.target : node)?.closest(
+                '[data-answer-delivery="tooLong"] [role="status"]',
+              );
+              if (live) words.push(live.textContent ?? "");
+            }
+          });
+          observer.observe(document.body, { childList: true, characterData: true, subtree: true });
+          return () => {
+            observer.disconnect();
+            return words;
+          };
+        });
+        const before = net.frames.length;
+        await send();
+        await waitForState(page, id, "tooLong");
+        const footer = page.locator('[data-answer-delivery="tooLong"]');
+        const tag = "CAN'T SEND · ANSWER TOO LONG";
+        const body =
+          "The host accepts up to 20,000 characters in one answer, so nothing was sent. Shorten it and submit again.";
+        expect(await footer.locator("h4").textContent()).toBe(tag);
+        expect(await footer.locator("p:not([role])").textContent()).toBe(body);
+        expect(await footer.getByRole("button").count()).toBe(0);
+        const meta = footer.getByText("20,001 / 20,000 characters", { exact: true });
+        expect(
+          await meta.evaluate((el) => {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            return range.getClientRects().length;
+          }),
+        ).toBe(1);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+          true,
+        );
+        expect(await field.inputValue()).toBe(limit + "!");
+        expect(
+          await (source === "composer" ? field : footer.locator("h4")).evaluate(
+            (el) => el === document.activeElement,
+          ),
+        ).toBe(true);
+        expect(await (source === "composer" ? field : submit).isEnabled()).toBe(true);
+        expect(await page.evaluate("window.__answers.snapshot()")).toMatchObject({
+          held: [],
+          persisted: [],
+        });
+        expect(
+          net.frames
+            .slice(before)
+            .filter(
+              (f) =>
+                f.dir === "up" &&
+                ["ask_user_response", "ask_answer_status", "chat_message"].includes(f.type),
+            ),
+        ).toEqual([]);
+        await field.fill("  " + limit + "\u{1f30a} ");
+        await footer.getByText("20,002 / 20,000 characters", { exact: true }).waitFor();
+        expect(await readAnnouncements.evaluate((read) => read())).toEqual([`${tag}. ${body}`]);
+        await field.fill(limit);
+        await footer.waitFor({ state: "detached" });
+        await send();
+        await waitForState(page, id, "answered");
+        const states = await page.evaluate<string[]>(
+          "window.__answers.snapshot().then(s => s.transitions.flatMap(t => t.states?.map(d => d.state) ?? []))",
+        );
+        expect(states).toContain("saving");
+        expect(states).toContain("awaiting");
+        expect(settlements.get(id)).toEqual([{ answers: { "Which harbour first?": limit } }]);
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
   // Theme selects only colour tokens and `color-scheme`; no Other card
   // geometry, focus or settlement path branches on it. The paired cells keep
   // both painted themes and both widths (touch tap at 320px, Space at 1280px).
