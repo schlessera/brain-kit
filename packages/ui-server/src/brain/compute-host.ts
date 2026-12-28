@@ -37,6 +37,7 @@
  *
  * docs/decisions/external-compute.md ("Settled by #3108").
  */
+import { hostedCleanup } from "@schlessera/brain-common/internal/compute-cleanup";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import type { Database } from "bun:sqlite";
 import { lstatSync, readFileSync } from "node:fs";
@@ -643,6 +644,20 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
     return record;
   }
 
+  // An older core can settle through its two-argument callback or return
+  // a shell-settled view without invoking it. Check the durable record at
+  // both boundaries. Only a genuinely lost allocation can end as unknown.
+  function terminalRecord(jobId: string) {
+    const record = hostedRecord(jobId);
+    if (
+      !record.terminal ||
+      record.terminal.state !== record.state ||
+      hostedCleanup(record) !== "final"
+    )
+      throw new ComputeSettlementError("visit");
+    return record;
+  }
+
   /**
    * The host ledger behind core's `ComputeBudget`. Without one, or without
    * the turn's frozen admission, accounting is unavailable and nothing
@@ -687,6 +702,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         // Unknown actual spend still has an original reservation, possibly
         // itself null. The admission charge survives failed publication,
         // including a failed first publish with no job file to read.
+        if (!ctx || hasJobFile(jobId)) terminalRecord(jobId);
         const charge = db
           .query<{ reserved_usd: number | null }, [string]>(
             "SELECT reserved_usd FROM compute_budget_charges WHERE job_id = ?",
@@ -696,9 +712,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         reservedUsd = charge.reserved_usd;
       } else if (reservedUsd === undefined) {
         try {
-          const record = hostedRecord(jobId);
-          if (!record.terminal || record.state !== record.terminal.state)
-            throw new ComputeSettlementError("budget");
+          const record = terminalRecord(jobId);
           reservedUsd = record.reservation.usd;
           if (record.terminal.state === "abandoned") actualUsd = null;
         } catch {
@@ -744,7 +758,17 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       return null;
     }
     if (instance.provider) await builtin(instance.provider);
-    return opsFor(caller, { [row.instance]: instance }, credentialEnvFor(instance), budget);
+    const ops = await opsFor(
+      caller,
+      { [row.instance]: instance },
+      credentialEnvFor(instance),
+      budget,
+    );
+    // Peers predating hosted abandonment may otherwise issue a usage read
+    // and save over damaged evidence before the host sees the callback.
+    if (ops && !ops.abandonHosted && hostedCleanup(hostedRecord(row.job_id)) === "invalid")
+      throw new ComputeSettlementError("visit");
+    return ops;
   }
 
   // ---------------------------------------------------------------- Activity
@@ -939,6 +963,12 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       }
     }
     if (!coreSettled || !job.terminal) return;
+    try {
+      const record = terminalRecord(row.job_id);
+      if (record.state !== job.state || record.cleanup.state !== job.cleanup.state) return "visit";
+    } catch {
+      return "visit";
+    }
     // Core settled the reservation through the ledger it was given. A process
     // without this host's ledger (a shell reconcile over a shared pool) settles
     // the job without it, so the host settles here too; the ledger keeps the
@@ -1001,6 +1031,7 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
         job.reservation.settled !== false ||
         job.reservation.settlementPending ||
         job.state === "releasing" ||
+        hostedCleanup(job) === "invalid" ||
         job.cleanup.state === "release_failed" ||
         row.observed !== `${job.state}/${job.cleanup.state}`
       )
@@ -1401,10 +1432,10 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
             { owner: row.principal_id, principal: who.principal, turn: who.turn },
           );
         }
-        const ops = await opsForJob(row, who);
-        if (!ops)
-          return refusal("provider_unavailable", "The job's admission record cannot be read.");
         try {
+          const ops = await opsForJob(row, who);
+          if (!ops)
+            return refusal("provider_unavailable", "The job's admission record cannot be read.");
           const result =
             call.tool === "brain_compute_status"
               ? await ops.status(jobInput)

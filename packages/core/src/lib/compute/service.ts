@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 
+import { hostedCleanup } from "@schlessera/brain-common/internal/compute-cleanup";
 import { writeFileSafely } from "../safe-path.js";
 import { resolveComputeInstance, type ResolvedComputeInstance } from "../registry.js";
 import type { ComputeCapabilities, ComputeLogger } from "../seams.js";
@@ -316,6 +317,15 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
     return listed;
   }
 
+  // Hosted ledger operations check the job under its lock, including
+  // before accepting an owner decision. Standalone reconciliation is unchanged.
+  function requireHostedCleanup(job: ComputeJobRecord) {
+    if (!options.budget || job.caller.kind !== "hosted") return;
+    const cleanup = hostedCleanup(job);
+    if (cleanup === "invalid") throw new Error("Cannot verify hosted compute cleanup");
+    return cleanup;
+  }
+
   /**
    * Jobs holding a slot: still active, awaiting cleanup, or retained with
    * their retention not yet over (the provider still holds their data).
@@ -326,6 +336,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
       (j) =>
         j.instance === instance &&
         (!isTerminal(j.state) ||
+          (options.budget && j.caller.kind === "hosted" && hostedCleanup(j) === "invalid") ||
           j.cleanup.state === "pending" ||
           j.cleanup.state === "release_failed" ||
           (j.cleanup.state === "retained" &&
@@ -512,21 +523,23 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
     lock?: HeldLock,
   ): Promise<{ job: ComputeJobRecord; blocked: string | null }> {
     const held = lock ?? tryLock(jobStore.ownerLockPath(job.id));
-    if (!held) return { job, blocked: null };
+    if (!held) {
+      requireHostedCleanup(job);
+      return { job, blocked: null };
+    }
     try {
       const fresh = reread(jobStore, job);
+      const cleanup = requireHostedCleanup(fresh);
       // Neither owner abandonment nor a published settlement intent needs
       // another usage read. Any pending release still needs the pinned target.
       if (
         options.budget &&
-        fresh.caller.kind === "hosted" &&
+        cleanup === "final" &&
         isTerminal(fresh.state) &&
         fresh.terminal?.state === fresh.state &&
         (fresh.state === "abandoned" ||
           fresh.reservation.settlementPending ||
-          fresh.reservation.settled) &&
-        fresh.cleanup.state !== "pending" &&
-        fresh.cleanup.state !== "release_failed"
+          fresh.reservation.settled)
       ) {
         if (!fresh.reservation.settled) {
           if (fresh.state === "abandoned")
@@ -683,7 +696,11 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
         writeFileSafely(found.store.cancelMarkerPath(jobId), `${clock.now()}\n`, { mode: 0o600 });
       }
       const lock = await acquireLock(found.store.ownerLockPath(jobId), lockWaitMs);
-      if (!lock) return { ok: true, job: computeJobView(reread(found.store, found.job)) };
+      if (!lock) {
+        const current = reread(found.store, found.job);
+        requireHostedCleanup(current);
+        return { ok: true, job: computeJobView(current) };
+      }
       return { ok: true, job: view(await advance(found.job, found.store, "progress", lock)) };
     },
 
@@ -740,6 +757,7 @@ export function createComputeService(options: ComputeServiceOptions): ComputeSer
             `only an uncertain job can be abandoned; ${jobId} is ${job.state}`,
           );
         }
+        requireHostedCleanup(job);
         // The host commits the owner's decision under this job's lock, after
         // the brain, caller and state checks and before any irreversible action.
         if (job.caller.kind === "hosted" && !(await authorize?.())) {

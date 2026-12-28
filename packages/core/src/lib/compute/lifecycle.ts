@@ -7,6 +7,7 @@
  */
 
 import { existsSync } from "node:fs";
+import { hostedCleanup } from "@schlessera/brain-common/internal/compute-cleanup";
 
 import type { ResolvedComputeInstance } from "../registry.js";
 import type {
@@ -816,6 +817,8 @@ export async function settleReservation(
   store: ComputeJobStore,
 ): Promise<void> {
   if (budget) {
+    if (job.caller.kind === "hosted" && hostedCleanup(job) !== "final")
+      throw new Error("Cannot settle without verified hosted compute cleanup");
     // The ledger and job record cannot commit together. Publish the exact
     // price (including unknown) before the first call, under the owner lock.
     if (!job.reservation.settlementPending) {

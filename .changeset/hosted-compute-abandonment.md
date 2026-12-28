@@ -1,5 +1,6 @@
 ---
 "@schlessera/brain": minor
+"@schlessera/brain-common": patch
 "@schlessera/brain-ui-server": minor
 "@schlessera/brain-ui-sdk": minor
 ---

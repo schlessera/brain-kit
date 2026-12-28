@@ -1345,6 +1345,78 @@ describe("ledger settlement", () => {
       expect(f.fake.requests.length).toBe(requests);
     });
 
+  for (const [damage, replay] of [
+    ["none", false],
+    ["unknown", true],
+    ["missing", false],
+    ["deleted cleanup", true],
+    ["released", false],
+    ["retained", true],
+    ["missing reference", false],
+    ["conflicting receipt", false],
+  ] as const)
+    test(`known sandbox needs release evidence before settlement (${damage}, replay=${replay})`, async () => {
+      let now = Date.UTC(2026, 6, 12, 9);
+      const host = {
+        clock: () => now,
+        driver: { initialDelayMs: 60_000, maxDelayMs: 120_000, maxFailures: 2 },
+      };
+      const f = fixture({ host });
+      await f.begin("t-1");
+      f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+      const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+      f.fake.failNext("delete", { status: 403, code: "forbidden" });
+      expect(await f.host.abandon(id, async () => true)).toMatchObject({
+        state: "abandoned",
+        cleanup: "release_failed",
+        settled: false,
+      });
+      const file = Bun.file(`${f.state}/jobs/${id}/job.json`);
+      const saved = await file.text();
+      const record = JSON.parse(saved);
+      if (damage === "deleted cleanup") delete record.cleanup;
+      else if (damage === "missing") delete record.cleanup.state;
+      else if (damage === "missing reference") {
+        record.allocation.sandbox = null;
+        record.cleanup.state = "unknown";
+      } else if (damage === "conflicting receipt") {
+        Object.assign(record.cleanup, { state: "released", lastError: null, nextAttemptAt: null });
+      } else record.cleanup.state = damage;
+      record.reservation.settled = replay;
+      await Bun.write(file, JSON.stringify(record));
+      if (replay) await f.host.close();
+      const next = replay ? restart(f, host) : f;
+      next.tick(60_000);
+      const requests = f.fake.requests.length;
+      if (replay) await next.host.recover();
+      else await next.host.drive();
+      await next.host.drive();
+      expect(reservation(f, id), "KNOWN_SANDBOX_STILL_HELD").toEqual({
+        status: "active",
+        actual_usd: null,
+      });
+      expect(hostRow(f, id)).toBeNull();
+      expect(f.store.getSpan(`compute:${id}`)?.outcome).toBeNull();
+      expect(next.host.recoveryStatus()).toMatchObject({
+        unresolvedJobs: 1,
+        firstCause: { jobId: id, site: "visit" },
+      });
+      expect(f.fake.liveSandboxes()).toBe(1);
+      expect(f.fake.requests).toHaveLength(requests);
+      expect(await file.json(), "NO_INVENTED_CLEANUP").toEqual(record);
+      await Bun.write(file, saved);
+      now += 120_000;
+      await next.host.drive();
+      expect(next.host.recoveryStatus().unresolvedJobs).toBe(0);
+      expect(f.fake.liveSandboxes()).toBe(0);
+      expect(f.fake.routes().filter((r) => r === "delete")).toHaveLength(2);
+      expect(reservation(f, id)).toEqual({ status: "settled", actual_usd: null });
+      expect(f.store.getSpan(`compute:${id}`)).toMatchObject({
+        outcome: "error",
+        attrs: { "brain.compute.cleanup": "released" },
+      });
+    });
+
   for (const fault of ["unreadable", "missing", "missing its binding"] as const)
     test(`a record that is ${fault} cannot hide a sandbox awaiting release`, async () => {
       const f = fixture({

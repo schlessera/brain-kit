@@ -134,7 +134,10 @@ out of the reason. Governance records it with the owner's identity. The host
 continues cleanup, records the actual cost as unknown and keeps counting
 any reserved amount. When an allocation left no known sandbox, the host
 can settle locally without a provider credential. Cleanup remains unknown.
-A known sandbox still needs its provider for release. If a budget or terminal
+A known sandbox still needs its provider for release. Missing or conflicting
+cleanup evidence keeps that job open until the host can verify a release or
+retention. The host retries after repair without a new owner decision.
+If a budget or terminal
 Activity write fails, the host retries it, including after restart. A missing
 or conflicting reservation keeps that job open until the ledger is consistent.
 The charge recorded at admission still counts once against its original

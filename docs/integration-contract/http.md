@@ -1454,7 +1454,10 @@ outside any session or turn. Activity reports the subsequent outcome.
 A 200 response is `{ jobId, state, cleanup, settled }`. State and cleanup are
 the [compute job](cli.md#external-compute-additive-0450-3107) state and cleanup
 state. Only an uncertain job can be abandoned. The host still releases a
-known sandbox and retries unfinished cleanup. The ledger records unknown
+known sandbox and retries unfinished cleanup. A known sandbox requires
+a recorded release or confirmed retention. Missing or contradictory cleanup
+keeps the reservation and Activity run open, including on replay. The host
+rechecks the evidence after repair. The ledger records unknown
 actual cost and preserves any reserved amount for budgeting. The host reports
 `settled: true` only after cleanup, a matching budget settlement, Activity
 closure and the host's own settlement record have committed. A missing
