@@ -65,6 +65,7 @@ afterEach(async () => {
   withSettings = false;
   passkeyCount = 30;
   passkeyRead = undefined;
+  trustRead = undefined;
   readHosts = undefined;
   hostStatusReply = undefined;
   statusBarrier = undefined;
@@ -118,6 +119,7 @@ const defaultMessage: ChatMessage = {
 let withSettings = false;
 let passkeyCount = 30;
 let passkeyRead: Promise<void> | undefined;
+let trustRead: Promise<void> | undefined;
 function SecurityDestination() {
   const open = useRootStore("ui", (s) => s.settingsPanelOpen);
   return (
@@ -191,6 +193,19 @@ async function view(independentSocket = false, message = defaultMessage) {
             transports: null,
             aaguid: null,
           })),
+        });
+      }
+      if (trustRead && String(url).endsWith("/trust-settings")) {
+        await trustRead;
+        return Response.json({
+          revision: "1",
+          policyHash: null,
+          error: null,
+          rules: [],
+          origins: [],
+          repositories: [],
+          mutationAllowed: true,
+          capabilities: { originRules: true },
         });
       }
       if (withSettings && !String(url).includes("/safety/reviews/"))
@@ -2467,3 +2482,42 @@ for (const width of [390, 1280])
       expect((await patch()).decisions).toHaveLength(1);
     },
   );
+
+for (const width of [390, 1280])
+  for (const move of [false, true])
+    test(`${width}: a retained Trust draft respects ${move ? "a later focus change" : "the requested heading"}`, async () => {
+      withSettings = true;
+      trustRead = Promise.resolve();
+      await scene(width, "light");
+      const heading = () => document.querySelector<HTMLElement>("[data-trust-settings] h3");
+      const field = () => document.querySelector<HTMLInputElement>('[data-trust-focus="label"]');
+      flushSync(() => ui!.stores.ui.getState().openSettings("security"));
+      await page.getByRole("button", { name: "Add origin" }).click();
+      await userEvent.fill(field()!, "Harbor");
+      expect(document.activeElement === field()).toBe(true);
+      flushSync(() => ui!.stores.ui.getState().setSettingsPanelOpen(false));
+      await expect.poll(heading).toBeNull();
+
+      let release!: () => void;
+      trustRead = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await openPanel();
+      await openRow("Web fetch");
+      await userEvent.click(action("Trusted sources")!);
+      await expect.poll(() => document.activeElement === heading()).toBe(true);
+      const intended = move
+        ? document.querySelector<HTMLElement>('[aria-label="Rename Ship key 1"]')!
+        : heading()!;
+      if (move) intended.focus();
+      expect(field()?.value).toBe("Harbor");
+      expect(document.body.textContent).toContain("No trust policy loaded");
+      release();
+      await expect.poll(() => document.body.textContent?.includes("Trust revision 1")).toBe(true);
+      expect(document.activeElement === intended, "DRAFT_READ_KEEPS_THE_DESTINATION").toBe(true);
+      expect(field()?.value).toBe("Harbor");
+      const bounds = intended.getBoundingClientRect();
+      expect(bounds.top).toBeGreaterThanOrEqual(0);
+      expect(bounds.bottom).toBeLessThanOrEqual(innerHeight);
+      expect(ui!.stores.ui.getState().settingsTarget).toBeNull();
+    });

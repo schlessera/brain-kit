@@ -209,6 +209,15 @@ export function TrustSettingsSection({ active }: { active: boolean }) {
   const focusEditor = useRef(draft?.focused ?? false),
     restoreFocus = useRef<{ target: RestoreTarget; waitForReload: boolean } | null>(null),
     focusReview = useRef(false);
+  useLayoutEffect(() => {
+    if (!active || target !== "trust") return;
+    // Explicit navigation supersedes a retained field, even if the draft
+    // renders after the heading request has been consumed or we remount.
+    focusEditor.current = false;
+    const { edit } = session.getState();
+    if (edit?.draft.focused)
+      session.setState({ edit: { ...edit, draft: { ...edit.draft, focused: false } } });
+  }, [active, session, target]);
   const current = useCallback(
     (token: number) =>
       token === generation.current &&
