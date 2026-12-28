@@ -11,6 +11,9 @@
 export const SEND_HOLD_SENTENCES = {
   failedTrack: "Your draft is kept. Retry or remove the failed track before sending.",
   unstoredFile: "Your draft is kept. Retry or remove the file that wasn't stored before sending.",
+  unstoredPhoto:
+    "Your draft is kept. Retry or delete the photos that weren't stored before sending.",
+  spoiledPhoto: "Your draft is kept. A photo didn't work. Take it again, or send without it.",
   unattachedFiles:
     "Your draft is kept. Remove the files marked not attached, or choose them again, before sending.",
   refusedSave: "Your draft is kept. The brain refused to save it; change it and try again.",
@@ -51,6 +54,12 @@ export interface SendHoldFacts {
   tracks: { failed: boolean; pending: boolean };
   /** The composer's own queued files, not yet bound to a snapshot. */
   queued: { blocking: boolean; pending: boolean };
+  /**
+   * The message's photo set. `blocking` names the sentence: a photo is not on the host and not on
+   * its way (`unstoredPhoto`), or one that Send waited for could not be processed (`spoiledPhoto`).
+   * `pending`: photos are on their way, or their overview is still to be made. No snapshot carries such a set.
+   */
+  photos: { blocking: false | "unstoredPhoto" | "spoiledPhoto"; pending: boolean };
   draft: SendHoldDraft | null;
   /** The text alone answers a waiting question. */
   answer: boolean;
@@ -67,10 +76,11 @@ const PENDING: SendHold = { kind: "pending" };
 const blocked = (sentence: string): SendHold => ({ kind: "blocked", sentence });
 
 /** The direct path's file rules (the former `composerFilesHold`). */
-function filesHold(queued: SendHoldFacts["queued"], d: SendHoldDraft | null): SendHold {
+function filesHold({ queued, photos, draft: d }: SendHoldFacts): SendHold {
   if (queued.blocking) return blocked(SEND_HOLD_SENTENCES.unstoredFile);
+  if (photos.blocking) return blocked(SEND_HOLD_SENTENCES[photos.blocking]);
   if (d?.foreignFiles) return blocked(SEND_HOLD_SENTENCES.unattachedFiles);
-  if (queued.pending) return PENDING;
+  if (queued.pending || photos.pending) return PENDING;
   // A draft without files has nothing for these rules to hold.
   if (!d || !d.hasFiles) return SEND;
   // Direct path only: a refused save of the current edit refuses its files.
@@ -89,6 +99,7 @@ export function sendHold(facts: SendHoldFacts): SendHold {
   const d = facts.draft;
   if (facts.path === "snapshot") {
     if (facts.queued.blocking) return blocked(SEND_HOLD_SENTENCES.unstoredFile);
+    if (facts.photos.blocking) return blocked(SEND_HOLD_SENTENCES[facts.photos.blocking]);
     if (d?.foreignFiles) return blocked(SEND_HOLD_SENTENCES.unattachedFiles);
     // Snapshot path: a conflict refuses the draft with or without files.
     if (d?.conflict) return blocked(SEND_HOLD_SENTENCES.conflict);
@@ -100,7 +111,7 @@ export function sendHold(facts: SendHoldFacts): SendHold {
     if (facts.tracks.failed) return blocked(SEND_HOLD_SENTENCES.failedTrack);
     // Direct path: a pending track holds the send before any file rule.
     if (facts.path === "direct" && facts.tracks.pending) return PENDING;
-    const files = filesHold(facts.queued, d);
+    const files = filesHold(facts);
     if (files.kind === "blocked") return files;
     // Held path: a file refusal wins over a track still pending.
     if (files.kind === "pending" || facts.tracks.pending) return PENDING;
@@ -110,5 +121,6 @@ export function sendHold(facts: SendHoldFacts): SendHold {
   // A typed answer goes on its own queue and waits for no draft save (#4567, D38 §1).
   if (facts.answer) return { kind: "answer" };
   if (d?.waitsForLastMessage) return blocked(SEND_HOLD_SENTENCES.lastMessage);
+  if (facts.photos.pending) return PENDING;
   return SEND;
 }

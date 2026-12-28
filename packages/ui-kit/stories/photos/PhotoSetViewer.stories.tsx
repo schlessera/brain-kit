@@ -54,7 +54,7 @@ function Scene(p: SceneProps) {
           picture={<img src={upright(3)} alt="" />}
           count={photos.length}
           last={newest && { number: newest.number, src: newest.thumb }}
-          onShutter={() => {}}
+          onShutter={() => true}
           onFinish={() => {}}
           onClose={() => {}}
           onReview={() => setOpen(true)}
