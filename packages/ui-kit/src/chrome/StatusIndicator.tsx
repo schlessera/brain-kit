@@ -69,8 +69,11 @@ export interface StatusIndicatorProps {
   announce?: boolean;
 }
 
-/** The approved matrix: one distinct existing glyph per state, existing semantic tones. */
-const STATES = {
+/**
+ * The approved matrix: one distinct existing glyph per state, existing
+ * semantic tones. Kit-internal: the photo set's status text (#6583) reads it.
+ */
+export const STATES = {
   refused: { icon: "unreachable", tone: "red", word: "Refused" },
   failed: { icon: "stopped", tone: "red", word: "Failed" },
   unknown: { icon: "unproven", tone: "gold", word: "Unknown" },

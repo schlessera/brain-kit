@@ -1,5 +1,6 @@
 import type { CSSProperties, KeyboardEvent } from "react";
 
+import { PreviewThumb } from "../internal/PreviewThumb.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { accent, color, font, token } from "../var-tokens.js";
 import type { AttachmentKind, AttachmentTone } from "../types.js";
@@ -28,6 +29,9 @@ import type { AttachmentKind, AttachmentTone } from "../types.js";
  * Opening an attachment is navigation, not an effect, so the whole card is one
  * `role="button"` and carries no effect chip. Gated on the handler like
  * everything else: no `onClick`, no class, no role, no tab stop, no ring.
+ *
+ * **`preview` shows the picture itself** in place of the hatched placeholder
+ * (#6583). A row without it is drawn as before.
  */
 export interface AttachmentRowProps {
   kind: AttachmentKind;
@@ -48,6 +52,12 @@ export interface AttachmentRowProps {
   tone?: AttachmentTone;
   thumbSize?: number;
   waveBars?: number;
+  /**
+   * The thumbnail. `src` is the picture; without it the kind's placeholder
+   * stays. `stack` draws two edges behind it, for one row that stands for
+   * several pictures.
+   */
+  preview?: { src?: string; stack?: boolean };
   onClick?: () => void;
 }
 
@@ -121,6 +131,12 @@ export function AttachmentRow(p: AttachmentRowProps) {
   };
 
   const act = Boolean(p.onClick);
+  // A row with a preview is read as a list: "29 photos, 14.2 MB".
+  const name =
+    act && p.preview
+      ? [label, duration, ...meta, extract, p.trust].filter(Boolean).join(", ")
+      : undefined;
+  const glyph = <Icon icon={k.icon} size={18} color={ink} />;
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key !== "Enter" && event.key !== " ") return;
@@ -134,14 +150,17 @@ export function AttachmentRow(p: AttachmentRowProps) {
       data-kit-attachment-row={kind}
       className={act ? "bk-row" : undefined}
       role={act ? "button" : undefined}
+      aria-label={name}
       tabIndex={act ? 0 : undefined}
       onClick={p.onClick}
       onKeyDown={act ? onKeyDown : undefined}
     >
       <div style={{ display: "flex", gap: 11, alignItems: "center" }}>
-        <span style={thumb}>
-          <Icon icon={k.icon} size={18} color={ink} />
-        </span>
+        {p.preview ? (
+          <PreviewThumb {...p.preview} size={size} placeholder={glyph} />
+        ) : (
+          <span style={thumb}>{glyph}</span>
+        )}
         <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 5 }}>
           <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
             <b
