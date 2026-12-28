@@ -29,7 +29,9 @@ export "." (./src/index.ts)
   type ActivityPrincipalKind
   type ActivityRollups
   type ActivityRunDetail
+  type ActivityRunList
   type ActivityRunRollup
+  type ActivityRunSpans
   type ActivityRunSummary
   type ActivityRuntimeStats
   type ActivitySpan
@@ -90,6 +92,8 @@ export "." (./src/index.ts)
   type AttachmentReadEntry
   type AttachmentReader
   type BillingMode
+  type BootstrapResponse
+  type BootstrapSection
   type BrainSearchResult
   type BrainStats
   type BudgetObservation
@@ -727,7 +731,9 @@ export "./client" (./src/client/index.ts)
   type ActivityPrincipalKind
   type ActivityRollups
   type ActivityRunDetail
+  type ActivityRunList
   type ActivityRunRollup
+  type ActivityRunSpans
   type ActivityRunSummary
   type ActivityRuntimeStats
   type ActivitySpan
@@ -815,6 +821,8 @@ export "./client" (./src/client/index.ts)
   type BillingMode
   type Block
   type BlockKind
+  type BootstrapResponse
+  type BootstrapSection
   type BrainSearchResult
   type BrainStats
   BrainUiClient
@@ -2167,7 +2175,9 @@ export "./protocol" (./src/protocol.ts)
   type ActivityPrincipalKind
   type ActivityRollups
   type ActivityRunDetail
+  type ActivityRunList
   type ActivityRunRollup
+  type ActivityRunSpans
   type ActivityRunSummary
   type ActivityRuntimeStats
   type ActivitySpan
@@ -2228,6 +2238,8 @@ export "./protocol" (./src/protocol.ts)
   type AttachmentReadEntry
   type AttachmentReader
   type BillingMode
+  type BootstrapResponse
+  type BootstrapSection
   type BrainSearchResult
   type BrainStats
   type BudgetObservation
@@ -2817,9 +2829,11 @@ export "./schemas" (./src/schemas.ts)
   type ParseFrameResult
   TrustRuleSchema
   TrustedSourcesSchema
+  activityRunSpansSchema
   approvalDisplaySchema
   attachmentFileSchema
   attachmentLimitsSchema
+  bootstrapResponseSchema
   classifySessionRecoveryResponse
   clientActivitySubscribeSchema
   clientActivityUnsubscribeSchema
@@ -3117,7 +3131,9 @@ export "./server" (./src/server/index.ts)
   type ActivityQueryResult
   type ActivityRollups
   type ActivityRunDetail
+  type ActivityRunList
   type ActivityRunRollup
+  type ActivityRunSpans
   type ActivityRunSummary
   type ActivityRuntimeStats
   type ActivitySpan
@@ -3249,6 +3265,8 @@ export "./server" (./src/server/index.ts)
   type BillingMode
   type Block
   type BlockKind
+  type BootstrapResponse
+  type BootstrapSection
   type BrainApplicationInput
   type BrainApplicationOperation
   type BrainApplicationPolicy
@@ -5609,6 +5627,14 @@ signatures (every public export and the types it is made of)
         highWaterSeq?: number;
         rollup?: ActivityRunRollup;
     }
+  ActivityRunList (packages/ui-sdk/src/protocol.ts)
+    export interface ActivityRunList {
+        live: ActivityRunSummary[];
+        history: ActivityRunSummary[];
+        lifecycles?: ActivityTurnLifecycle[];
+        details?: ActivityRunDetail[];
+        omittedRunIds?: string[];
+    }
   ActivityRunRollup (packages/ui-sdk/src/protocol.ts)
     export interface ActivityRunRollup {
         lifecycle?: ActivityTurnLifecycle;
@@ -5630,6 +5656,8 @@ signatures (every public export and the types it is made of)
         pricingEstimate?: boolean;
         failureReason: string | null;
     }
+  ActivityRunSpans (packages/ui-sdk/src/protocol.ts)
+    export type ActivityRunSpans = Required<Pick<ActivityRunDetail, "runId" | "spans" | "events" | "highWaterSeq" | "detailPruned">>;
   ActivityRunSummary (packages/ui-sdk/src/protocol.ts)
     export interface ActivityRunSummary {
         lifecycle?: ActivityTurnLifecycle;
@@ -8238,6 +8266,15 @@ signatures (every public export and the types it is made of)
     export type Block = z.infer<typeof BLOCK_SCHEMA>;
   BlockKind (packages/ui-sdk/src/tool-contracts/block-schemas.ts)
     export type BlockKind = Block["kind"];
+  BootstrapResponse (packages/ui-sdk/src/protocol.ts)
+    export interface BootstrapResponse {
+        sections: Partial<Record<BootstrapSection, {
+            status: number;
+            body: unknown;
+        }>>;
+    }
+  BootstrapSection (packages/ui-sdk/src/protocol.ts)
+    export type BootstrapSection = "sessions" | "voiceProviders" | "providers" | "storage" | "wikilinks" | "drafts" | "inbox" | "digest" | "attachments" | "grants" | "runs";
   BrainApplicationInput (packages/ui-sdk/src/server/brain-application.ts)
     export type BrainApplicationInput = z.infer<typeof brainApplicationInput>;
   BrainApplicationOperation (packages/ui-sdk/src/server/brain-application.ts)
@@ -10454,6 +10491,9 @@ signatures (every public export and the types it is made of)
   DraftListResponse (packages/ui-sdk/src/protocol.ts)
     export interface DraftListResponse {
         drafts: DraftSummary[];
+        draftCount?: number;
+        bodies?: Draft[];
+        omittedDraftIds?: string[];
     }
   DraftOutgoing (packages/ui-sdk/src/protocol.ts)
     export interface DraftOutgoing {
@@ -23032,6 +23072,8 @@ signatures (every public export and the types it is made of)
         acquire(): Promise<() => void>;
         withLock<T>(fn: () => Promise<T> | T): Promise<T>;
     }
+  activityRunSpansSchema (packages/ui-sdk/src/schemas.ts)
+    const activityRunSpansSchema: z.ZodType<ActivityRunSpans>;
   admitToolDispatch (packages/ui-sdk/src/server/backend.ts)
     export function admitToolDispatch(admission: ToolDispatchAdmission): Promise<void>;
   apifyOperationOf (packages/apify/src/catalog.ts)
@@ -23079,6 +23121,8 @@ signatures (every public export and the types it is made of)
     }): (key: string) => void;
   bashLockKey (packages/ui-sdk/src/server/lock-keys.ts)
     export function bashLockKey(command: string): string | null;
+  bootstrapResponseSchema (packages/ui-sdk/src/schemas.ts)
+    const bootstrapResponseSchema: z.ZodType<BootstrapResponse>;
   brainApplicationInput (packages/ui-sdk/src/server/brain-application.ts)
     const brainApplicationInput: z.ZodDiscriminatedUnion<[z.ZodObject<{
         content: z.ZodString;

@@ -160,7 +160,7 @@ import type {
   BillingMode,
   ModelCatalogResponse,
   ThinkingLevel,
-  ActivityRunSummary,
+  ActivityRunList,
   ActivitySpanOrigin,
   ActivityRunDetail,
   ActivityRollups,
@@ -1581,12 +1581,9 @@ export function createBrainApi(
       status?: string;
       limit?: number;
       before?: number;
+      includeSpans?: boolean;
     }) =>
-      fetchJson<{
-        live: ActivityRunSummary[];
-        history: ActivityRunSummary[];
-        lifecycles?: import("@schlessera/brain-ui-sdk/protocol").ActivityTurnLifecycle[];
-      }>(
+      fetchJson<ActivityRunList>(
         "/activity/runs?" +
           [
             // This client parses compute-origin runs (#3108), as its WebSocket hello declares.
@@ -1597,6 +1594,7 @@ export function createBrainApi(
             opts?.status && `status=${encodeURIComponent(opts.status)}`,
             opts?.limit && `limit=${opts.limit}`,
             opts?.before && `before=${opts.before}`,
+            opts?.includeSpans && "include=spans",
           ]
             .filter(Boolean)
             .join("&"),
@@ -1740,4 +1738,10 @@ export function createBrainApi(
 export type BrainApi = ReturnType<typeof createBrainApi>;
 
 /** Default application client; configuration remains late-bound. */
-export const api = createBrainApi(apiBase);
+let applicationRequest: Request = (url, init) => fetch(url, init);
+export const api = createBrainApi(apiBase, (url, init) => applicationRequest(url, init));
+
+/** @internal Let the singleton use the same guarded transport as its other stores. */
+export function bindApplicationRequest(request: Request) {
+  applicationRequest = request;
+}

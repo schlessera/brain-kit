@@ -36,6 +36,7 @@ test("real app method/path inventory equals the complete classified HTTP specifi
         "/api/apify*",
         "/api/auth/passkey/*",
         "/api/auth/principals/*",
+        "/api/bootstrap",
         "/api/brain/briefing",
         "/api/brain/list",
         "/api/brain/search",
@@ -182,6 +183,38 @@ test("conditional static middleware serves existing assets before the SPA fallba
     expect(asset.status).toBe(200);
     expect(asset.headers.get("content-type")).toContain("text/css");
     expect(await asset.text()).toBe("main { color: #123456; }");
+  } finally {
+    await t.close();
+  }
+});
+
+test("bootstrap keeps non-owner refusals per section and does not invent a visit", async () => {
+  const t = await httpContractApp({
+    env: { AUTH_MODE: "proxy", TRUST_PROXY: "1", PROXY_AUTH_HEADER: "x-fixture-user" },
+  });
+  try {
+    const get = (path: string) =>
+      t.fetch("/api/" + path, { headers: { "x-fixture-user": "Penelope" } });
+    const unauth = await t.fetch("/api/bootstrap");
+    expect(unauth.status).toBe(401);
+    expect(unauth.headers.get("cache-control")).toBe("private, no-store");
+    const result = await get(
+      "bootstrap?include=inbox,digest,providers,runs,grants&session=fixture-session&client=ithaca",
+    );
+    expect(result.status).toBe(200);
+    const { sections } = await result.json();
+    expect(sections.inbox.status).toBe(403);
+    expect(sections.providers.status).toBe(200);
+    expect(sections.digest.body.digest).toBeNull();
+    for (const [key, path] of Object.entries({
+      digest: "activity/digest?client=ithaca",
+      inbox: "activity/inbox",
+      runs: "activity/runs?session=fixture-session&include=spans&limit=10",
+      grants: "sessions/fixture-session/network-grants",
+    })) {
+      const response = await get(path);
+      expect(sections[key]).toEqual({ status: response.status, body: await response.json() });
+    }
   } finally {
     await t.close();
   }

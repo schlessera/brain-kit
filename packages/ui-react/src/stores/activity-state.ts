@@ -1,3 +1,4 @@
+import { activityRunSpansSchema } from "@schlessera/brain-ui-sdk/schemas";
 import type { ActivityTurnLifecycle } from "@schlessera/brain-ui-sdk/protocol";
 import { createStore } from "zustand/vanilla";
 import type { StoreEnvironment } from "./store-environment.js";
@@ -267,26 +268,50 @@ export function createActivityStore(env: StoreEnvironment) {
     if (loadedHistorySessions.has(sessionId)) return;
     loadedHistorySessions.add(sessionId);
     try {
-      const { history } = await api.activityRuns({ session: sessionId, limit: HISTORY_RUN_LIMIT });
+      const { history, details } = await api.activityRuns({
+        session: sessionId,
+        limit: HISTORY_RUN_LIMIT,
+        includeSpans: true,
+      });
+      if (disposed || generation !== epoch) return;
+      const embedded = new Map(
+        (Array.isArray(details) ? details : []).flatMap((detail) => {
+          const parsed = activityRunSpansSchema.safeParse(detail);
+          if (
+            !parsed.success ||
+            parsed.data.detailPruned ||
+            parsed.data.spans.some((span) => span.runId !== parsed.data.runId)
+          )
+            return [];
+          return [[parsed.data.runId, parsed.data] as const];
+        }),
+      );
       const state = store.getState();
-      const details = await Promise.all(
+      let missing = false;
+      await Promise.all(
         history
           .slice(0, HISTORY_RUN_LIMIT)
           .filter((run) => !run.detailPruned)
-          .map((run) => api.activityRun(run.runId)),
+          .map(async (run) => {
+            const detail =
+              embedded.get(run.runId) ??
+              (await api.activityRun(run.runId).catch(() => {
+                missing = true;
+                return null;
+              }));
+            if (disposed || epoch !== generation || !detail || detail.detailPruned || !detail.spans)
+              return;
+            state.applySnapshot({
+              type: "activity_snapshot",
+              view: "run",
+              runId: detail.runId,
+              spans: detail.spans,
+              events: detail.events ?? [],
+              highWaterSeq: { [detail.runId]: detail.highWaterSeq ?? 0 },
+            });
+          }),
       );
-      if (disposed || epoch !== generation) return;
-      for (const detail of details) {
-        if (detail.detailPruned || !detail.spans) continue;
-        state.applySnapshot({
-          type: "activity_snapshot",
-          view: "run",
-          runId: detail.runId,
-          spans: detail.spans,
-          events: detail.events ?? [],
-          highWaterSeq: { [detail.runId]: detail.highWaterSeq ?? 0 },
-        });
-      }
+      if (missing && epoch === generation) loadedHistorySessions.delete(sessionId);
     } catch {
       // History timing is an enhancement; the transcript renders without it.
       if (epoch === generation) loadedHistorySessions.delete(sessionId);

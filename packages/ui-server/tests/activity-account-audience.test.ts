@@ -727,6 +727,15 @@ test("an account's own runs reach that account and not the owner's logins, and i
     expect(streamed, "OWNER_STREAMS_NO_OTHER_ACCOUNT_RUN").toEqual(unknownRun(id));
   }
 
+  for (const [reader, id] of [
+    [f.home, runId],
+    [f.penelope, "loom"],
+  ] as const) {
+    const routes = f.rest(reader);
+    const listed = await (await routes.request("/activity/runs?include=spans&limit=1")).json();
+    expect(listed.details).toEqual([await (await routes.request("/activity/runs/" + id)).json()]);
+  }
+
   // One row a page: the owner's page holds the owner's own newest run.
   const page = await (await f.rest(f.home).request("/activity/runs?limit=1")).json();
   expect(

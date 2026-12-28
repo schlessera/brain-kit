@@ -998,3 +998,63 @@ test("owner timing summary separates builds, open and absent steps, and caps the
     db.close();
   }
 });
+
+test("span batches retain the filtered list and the detail route's floors and omit payloads", async () => {
+  const { db, store } = seeded();
+  try {
+    const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
+    const read = async (path: string) => (await app.request("/activity/runs" + path)).json();
+    const list = await read("?session=sess-1");
+    const detail = await read("/turn-1");
+    expect(await read("?session=sess-1&include=spans")).toEqual({
+      ...list,
+      details: [detail],
+      omittedRunIds: [],
+    });
+    store.prune({
+      digestFloorAt: Date.now() + 1000,
+      detailRetentionMs: 0,
+      hardCeilingMs: 0,
+      now: Date.now() + 1000,
+    });
+    expect(await read("?session=sess-1&include=spans")).toMatchObject({
+      details: [],
+      omittedRunIds: [],
+    });
+  } finally {
+    db.close();
+  }
+});
+
+test("batched activity caps attempted details and serialized bytes without truncating records", async () => {
+  const { db, store } = seeded();
+  try {
+    for (let i = 0; i < 12; i++) {
+      const runId = "ship-" + i;
+      store.startSpan({
+        spanId: runId,
+        runId,
+        name: "Ship",
+        kind: "turn",
+        sessionId: "fleet",
+        origin: "session",
+        startedAt: 100 + i,
+      });
+      if (i === 11)
+        for (let j = 0; j < 20; j++)
+          store.appendEvent(runId, "transcript_assistant", "ship".repeat(4096));
+      store.appendEvent(runId, "tool_output", "sea");
+      store.endSpan(runId, { outcome: "success", endedAt: 200 });
+      store.rollupRun(runId);
+    }
+    const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
+    const result = await (await app.request("/activity/runs?session=fleet&include=spans")).json();
+    expect(result.history).toHaveLength(12);
+    expect(result.omittedRunIds).toEqual(["ship-11", "ship-1", "ship-0"]);
+    expect(result.details).toHaveLength(9);
+    for (const detail of result.details)
+      expect(detail).toEqual(await (await app.request("/activity/runs/" + detail.runId)).json());
+  } finally {
+    db.close();
+  }
+});

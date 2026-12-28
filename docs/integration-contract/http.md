@@ -1642,6 +1642,17 @@ answers `503` with `{ error, code: "index_stale" }` instead of a stale result;
 the error names the committed paths and the index failure, and a retry tries
 the update again. Shapes are otherwise unchanged; the status and code are additive.
 
+### Batched startup reads
+
+[`GET /api/bootstrap` and the detail options](../http-api.md#startup-and-bounded-details)
+preserve each route's authorization, filters and request effects. Bootstrap
+is always private and uncached. Only an explicit digest read records a visit.
+The default draft and run list envelopes remain unchanged. `include=body`
+on drafts and `include=spans` on runs add whole matching records up to ten
+attempts and 256 KiB per detail array, naming omissions separately. A draft
+list is still host-wide for authorized logins. A run's lifecycle still has
+its own audience and sequence floor.
+
 ### Activity reads reach the run's account (#5933)
 
 The `/api/activity/*` routes sit behind the auth guard, and each run reaches

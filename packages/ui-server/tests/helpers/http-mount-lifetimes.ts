@@ -6,6 +6,10 @@
  * New routes must choose a lifetime explicitly; the mount test checks coverage.
  */
 export const mountLifetimes: Record<string, { shared: boolean; effects: string }> = {
+  "GET /api/bootstrap": {
+    shared: false,
+    effects: "Reads authenticated draft state and can also request a digest visit.",
+  },
   "GET /api/storage/history": {
     shared: false,
     effects:

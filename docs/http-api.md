@@ -10,7 +10,7 @@ compatibility guarantee. Authentication requirements are a separate property.
 A public liveness probe can be supported; an authenticated settings route can
 be internal.
 
-The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, photo-set, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review, storage-events and keep-in-brain routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 255 unique declared
+The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, photo-set, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review, storage-events and keep-in-brain routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 256 unique declared
 method/path pairs, plus the conditional SPA fallback. It describes the current
 implementation, including limitations, rather than a proposed redesign.
 Unknown response fields must be tolerated. There is no HTTP API revision
@@ -26,6 +26,7 @@ client code has a gap. Source owners are listed after the table.
 
 | Method | Path | Class | Purpose | Consumers, existing promise and reason |
 | --- | --- | --- | --- | --- |
+| GET | `/api/bootstrap` | S | Combine selected independent startup reads | Independent clients can request each section under its own visibility rules. |
 | GET | `/api/storage/removals` | S | Read removal capability and latest receipt | Current human-owner authority; exact canonical attachments only. |
 | POST | `/api/storage/removals/inspection` | S | Inspect current attachment facts | Read bounded eligibility and consequences without allocating a durable operation. |
 | POST | `/api/storage/removals/reviews` | S | Review exact attachment paths | Bound versions, consequences and recovery coverage before confirmation. |
@@ -288,7 +289,7 @@ Authentication factories live in [auth.ts](../packages/ui-server/src/middleware/
 [passkeys.ts](../packages/ui-server/src/middleware/passkeys.ts) and
 [principals.ts](../packages/ui-server/src/middleware/principals.ts).
 [app.ts](../packages/ui-server/src/app.ts) owns prefixing and middleware order.
-All 255 declared endpoints are mounted regardless of backend, renderer or
+All 256 declared endpoints are mounted regardless of backend, renderer or
 speech-provider availability: unavailable capabilities return the responses
 below rather than removing their handlers. Only static serving is conditional.
 
@@ -779,6 +780,39 @@ the exception: they answer only the caller's account's chats (#5939).
 So does every other route that names a session (additive, #5939): another
 account's chat gets what an unknown id gets on that route
 ([contract](integration-contract/http.md#every-session-route-answers-only-the-chats-account-additive-5939)).
+
+### Startup and bounded details
+
+**GET /api/bootstrap** returns `{ sections: { [name]: { status, body } } }`.
+Each body is the JSON response of the corresponding GET, including its
+ordinary failures. An unavailable route may have a null body. Section failures
+are independent. Loss of authentication refuses the whole read. Every response
+carries `Cache-Control: private, no-store`. There is no conditional reuse.
+Compression follows the usual response limits.
+
+`include` selects comma-separated names. The default reads `sessions` (including
+the first page of retained histories), `providers`, `voiceProviders`, `storage` (guidance),
+`wikilinks`, `drafts` (with bodies) and `inbox` (Activity). With `session`, the
+default also reads `attachments` (attachment reads), `grants` (network grants)
+and `runs` (the session's latest ten Activity runs with spans, forwarding
+`activityCompute`). Each keeps its own unknown-session response. Unsupported
+names or session sections without a session return 400. The optional session ID
+is nonempty, at most 2048 characters and cannot be a dot segment.
+
+Only explicit `digest` inclusion visits the Activity digest and forwards
+`client` for the separate Actions summary. Report the browser's notification
+zone first. The paired client keeps this visit separate. Status and the
+authenticated connectivity probe remain separate reads.
+
+**GET /api/activity/runs?include=spans** adds `details` for unpruned finished
+runs, as on individual reads without payloads, and `omittedRunIds` for skipped
+details. **GET /api/drafts?include=body** adds `draftCount`, `bodies` and
+`omittedDraftIds` to the complete ordered summary list. A body must match its
+listed revision. Both options attempt the first ten eligible records in order
+and cap each additional detail array at 256 KiB serialized UTF-8, including
+brackets and separators, also within bootstrap. Neither truncates a record.
+Read missing details individually as needed. A summary-only host accepts the
+original reads. Discard inconsistent counts before inferring draft deletion.
 
 **GET /api/sessions.** Optional `includeRetainedConversations=true` adds the caller's account's host-only conversation metadata in `retainedConversations` (#3963) (`id`, `created_at`), without fabricating backend sessions or tasks. At most 200 metadata rows are returned; `retainedAfter` is the exclusive ID cursor for the next page. Omit it for the first page. With `includeRetainedConversations=true`, add `retainedOnly=true` to skip native scans and receive `sessions: []` on continuations. Without that include option the flag returns 400. Fully retired batches are skipped internally and cursors name only visible rows. Dialogue itself uses the separately negotiated bounded WebSocket history protocol. Returns `{ sessions: ChatSession[],
 unavailableBackends?: string[] }`, newest lastActiveAt first. Each session has

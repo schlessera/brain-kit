@@ -1033,6 +1033,10 @@ export type DraftSnapshotWrite = Omit<DraftSnapshot, "createdAt">;
 export interface DraftListResponse {
   /** Every live draft, newest change first; bounded by `maxDrafts`. */
   drafts: DraftSummary[];
+  /** With include=body, the full list count and whole records at the listed revisions. */
+  draftCount?: number;
+  bodies?: Draft[];
+  omittedDraftIds?: string[];
 }
 
 /** Body of `PUT /api/drafts/:draftId` (headers `If-Match`, `Idempotency-Key`). */
@@ -5334,6 +5338,38 @@ export interface ActivityRunDetail {
   events?: ActivitySpanEvent[];
   highWaterSeq?: number;
   rollup?: ActivityRunRollup;
+}
+
+/** Optional non-payload detail on the run list. */
+export interface ActivityRunList {
+  live: ActivityRunSummary[];
+  history: ActivityRunSummary[];
+  lifecycles?: ActivityTurnLifecycle[];
+  details?: ActivityRunDetail[];
+  omittedRunIds?: string[];
+}
+
+/** Fields the session history mirror consumes from a batched detail. */
+export type ActivityRunSpans = Required<
+  Pick<ActivityRunDetail, "runId" | "spans" | "events" | "highWaterSeq" | "detailPruned">
+>;
+
+export type BootstrapSection =
+  | "sessions"
+  | "voiceProviders"
+  | "providers"
+  | "storage"
+  | "wikilinks"
+  | "drafts"
+  | "inbox"
+  | "digest"
+  | "attachments"
+  | "grants"
+  | "runs";
+
+/** Each body is decoded by the caller of the corresponding individual route. */
+export interface BootstrapResponse {
+  sections: Partial<Record<BootstrapSection, { status: number; body: unknown }>>;
 }
 
 export interface ActivityAggregate {

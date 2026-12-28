@@ -3,6 +3,17 @@
 Authoritative component of the [integration contract](../integration-contract.md).
 Its [shared scope and versioning policy](../integration-contract.md) apply to every section below.
 
+## Startup and batch reads
+
+`@schlessera/brain-ui-sdk/protocol` exposes `BootstrapSection`, `BootstrapResponse`,
+`ActivityRunList` and `ActivityRunSpans`. `DraftListResponse` gains optional
+`draftCount`, `bodies` and `omittedDraftIds`. The SDK schemas entry point adds
+`bootstrapResponseSchema` for section envelopes and `activityRunSpansSchema`
+for the mirror's detail fields. Each section body still has its original
+route's shape. `BrainApi.activityRuns` in `@schlessera/brain-ui-react` accepts
+`includeSpans?: boolean` and returns an `ActivityRunList`, with optional
+`details` and `omittedRunIds`. See [startup reads](../http-api.md#startup-and-bounded-details).
+
 ## Explicitly typed `@schlessera/brain-ui-sdk/schemas` exports (breaking, 0.45.0, #5138)
 
 - Every `*Schema` exported from `@schlessera/brain-ui-sdk/schemas` (protocol,

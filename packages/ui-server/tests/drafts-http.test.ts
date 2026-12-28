@@ -7,6 +7,7 @@ import { draftListResponseSchema, draftSchema } from "@schlessera/brain-ui-sdk/s
 import type { Draft, DraftListResponse } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createPrincipal, revokePrincipal } from "../src/db/principals";
+import { getSetting } from "../src/db/settings";
 import { httpContractApp, type HttpContractApp } from "./helpers/http-contract-app";
 import { seedServingDb } from "./helpers/serving-seed.js";
 
@@ -520,4 +521,66 @@ test("draft text and images never reach the request log", async () => {
   expect(records).toContain("/api/drafts/draft-loom");
   expect(records).not.toContain("Penelope");
   expect(records).not.toContain("loom.png");
+});
+
+test("complete cross-login summaries, bounded matching bodies and authenticated bootstrap sections", async () => {
+  const t = await boot(join(tempDir(), "ui.db"));
+  cleanups.push(() => t.close());
+  const a = await login(t, "Odysseus");
+  const b = await login(t, "Odysseus laptop");
+  const upload = await a.upload("sea", "sea-image", png(3, 256 * 1024));
+  expect(upload.status).toBe(200);
+  const { attachmentId } = await upload.json();
+  for (const draftId of ["sea", "ship"]) {
+    expect(
+      (
+        await a.put(draftId, 0, "save-" + draftId, {
+          sessionId: null,
+          text: ITHACA,
+          attachmentIds: draftId === "sea" ? [attachmentId] : [],
+        })
+      ).status,
+    ).toBe(200);
+  }
+  const list = await (await b.list()).json();
+  const body = await (await b.get("ship")).json();
+  const batch = await b.call("/api/drafts?include=body");
+  expect(batch.headers.get("cache-control")).toBe("no-store");
+  expect(await batch.json()).toEqual({
+    ...list,
+    draftCount: 2,
+    bodies: [body],
+    omittedDraftIds: ["sea"],
+  });
+  const aggregate = await b.call(
+    "/api/bootstrap?include=drafts,sessions,voiceProviders,storage,grants,attachments,runs&session=missing",
+  );
+  expect(aggregate.status).toBe(200);
+  expect(aggregate.headers.get("cache-control")).toBe("private, no-store");
+  const { sections } = await aggregate.json();
+  expect(sections.drafts).toEqual({
+    status: 200,
+    body: { ...list, draftCount: 2, bodies: [body], omittedDraftIds: ["sea"] },
+  });
+  for (const [key, path] of Object.entries({
+    sessions: "sessions?includeRetainedConversations=true",
+    voiceProviders: "voice/providers",
+    grants: "sessions/missing/network-grants",
+    attachments: "sessions/missing/attachment-reads",
+    runs: "activity/runs?session=missing&include=spans&limit=10",
+  })) {
+    const individual = await b.call("/api/" + path);
+    expect(sections[key]).toEqual({ status: individual.status, body: await individual.json() });
+  }
+  expect(sections.digest).toBeUndefined();
+  const visit = () => getSetting<number | null>(t.app.db, "activity.lastVisitAt", null);
+  expect(visit()).toBeNull();
+  const digest = await b.call("/api/bootstrap?include=digest&client=ithaca");
+  expect((await digest.json()).sections.digest.status).toBe(200);
+  expect(visit()).toBeGreaterThan(0);
+  expect((await b.call("/api/bootstrap?include=status")).status).toBe(400);
+  seedServingDb(t.app.db, (db) => revokePrincipal(db, b.principal.id, Date.now()));
+  for (const url of ["/api/drafts?include=body", "/api/bootstrap?include=drafts"]) {
+    expect((await b.call(url)).status).toBe(401);
+  }
 });

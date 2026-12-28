@@ -273,6 +273,8 @@ import type {
   Draft,
   DraftAttachment,
   DraftListResponse,
+  BootstrapResponse,
+  ActivityRunSpans,
   DraftRef,
   DraftSaveResponse,
   PhotoSetPhoto,
@@ -2364,6 +2366,9 @@ export const draftSummarySchema = /* @__PURE__ */ lazySchema(() =>
 export const draftListResponseSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     drafts: z.array(draftSummarySchema).max(SESSION_DRAFT_LIMITS.maxDrafts),
+    draftCount: z.number().int().nonnegative().optional(),
+    bodies: z.array(draftSchema).max(10).optional(),
+    omittedDraftIds: z.array(id).max(SESSION_DRAFT_LIMITS.maxDrafts).optional(),
   }),
 ) satisfies z.ZodType<DraftListResponse>;
 
@@ -3031,6 +3036,37 @@ const activitySpanEventSchema = /* @__PURE__ */ lazySchema(() =>
     truncated: z.boolean().optional(),
   }),
 ) satisfies z.ZodType<ActivitySpanEvent>;
+
+export const bootstrapResponseSchema = /* @__PURE__ */ lazySchema(() =>
+  z.object({
+    sections: z.partialRecord(
+      z.enum([
+        "sessions",
+        "voiceProviders",
+        "providers",
+        "storage",
+        "wikilinks",
+        "drafts",
+        "inbox",
+        "digest",
+        "attachments",
+        "grants",
+        "runs",
+      ]),
+      z.object({ status: z.number().int().min(200).max(599), body: z.unknown() }),
+    ),
+  }),
+) satisfies z.ZodType<BootstrapResponse>;
+
+export const activityRunSpansSchema = /* @__PURE__ */ lazySchema(() =>
+  z.object({
+    runId: id,
+    detailPruned: z.boolean(),
+    highWaterSeq: z.number().int().nonnegative(),
+    spans: z.array(activitySpanSchema),
+    events: z.array(activitySpanEventSchema),
+  }),
+) satisfies z.ZodType<ActivityRunSpans>;
 
 const activityTurnLifecycleSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
