@@ -385,15 +385,15 @@ test("clean no-install collection measures closures and leaves unwitnessed compa
     problem: "comparison",
     pairs: [{ left: 101, right: 103, kind: "unknown" }],
   });
-  const git = join(dirname(root), "git-without-merge");
-  mkdirSync(git);
+  const stubs = join(dirname(root), "git-without-merge");
+  mkdirSync(stubs);
   writeFileSync(
-    join(git, "git"),
+    join(stubs, "git"),
     `#!/bin/sh\ncase " $* " in *" merge-tree "*) exit 128;; esac\nexec ${Bun.which("git")} "$@"\n`,
     { mode: 0o755 },
   );
   expect(
-    capture([prs.rowers, prs.chart], { PATH: `${git}:${process.env.PATH}` }),
+    capture([prs.rowers, prs.chart], { PATH: `${stubs}:${process.env.PATH}` }),
     "FAILED_TRIAL_MERGE",
   ).toMatchObject({ comparison: "limited", problem: "comparison" });
   // The 20-PR sample limit never hides a failure inside the sample.
