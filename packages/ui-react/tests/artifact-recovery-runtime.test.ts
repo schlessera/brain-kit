@@ -2,7 +2,7 @@ import { chromePath, startRuntimeHost, type RuntimeHost } from "./fixtures/runti
 import { afterAll, beforeAll, expect, test as bunTest } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { Browser, Page } from "playwright";
+import type { Browser, BrowserContext, Page } from "playwright";
 import { buildHtmlDocument } from "@schlessera/brain-render-template";
 import {
   createRecordingObservability,
@@ -119,28 +119,71 @@ beforeAll(async () => {
 
 afterAll(() => host?.close());
 
-async function scene(width = 1280, theme = "dark", path = target, replay = false) {
-  const context = await browser.newContext({
-    viewport: { width, height: 800 },
-    reducedMotion: "reduce",
-  });
+// The SVG Raw auth-loss case owns its context even if setup stalls (#5506).
+interface RawScene {
+  context?: BrowserContext;
+  page?: Page;
+}
+
+async function rawStep<T>(name: string, operation: Promise<T>): Promise<T> {
+  const expiry = Promise.withResolvers<never>();
+  const timer = setTimeout(() => {
+    const error = new Error(`Timed out during ${name}`);
+    error.name = "TimeoutError";
+    expiry.reject(error);
+  }, watchdogMs(10_000));
+  try {
+    return await Promise.race([operation, expiry.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function scene(width = 1280, theme = "dark", path = target, replay = false, raw?: RawScene) {
+  // Leave the other scenes' Playwright and test deadlines untouched.
+  const step = raw ? rawStep : <T>(_name: string, operation: Promise<T>) => operation;
+  const context = await step(
+    "browser.newContext",
+    browser.newContext({
+      viewport: { width, height: 800 },
+      reducedMotion: "reduce",
+    }),
+  );
+  if (raw) raw.context = context;
   const outside: string[] = [];
-  await context.route("**/*", (route) =>
-    new URL(route.request().url()).origin === origin
-      ? route.continue()
-      : (outside.push(route.request().url()), route.abort()),
+  await step(
+    "context.route",
+    context.route("**/*", (route) =>
+      new URL(route.request().url()).origin === origin
+        ? route.continue()
+        : (outside.push(route.request().url()), route.abort()),
+    ),
   );
-  const login = await context.request.post(`${origin}/api/auth/login`, { data: { password } });
+  const login = await step(
+    "login POST",
+    context.request.post(`${origin}/api/auth/login`, { data: { password } }),
+  );
   expect(login.status()).toBe(200);
-  const page = await context.newPage();
-  await page.goto(
-    `${origin}/?${new URLSearchParams({ theme, path, ...(replay ? { replay: "1" } : {}) })}`,
+  const page = await step("context.newPage", context.newPage());
+  if (raw) raw.page = page;
+  await step(
+    "page.goto",
+    page.goto(
+      `${origin}/?${new URLSearchParams({ theme, path, ...(replay ? { replay: "1" } : {}) })}`,
+    ),
   );
-  await page.getByRole("link", { name: "the raft overview", exact: true }).waitFor();
-  await page.waitForFunction(() => (window as any).__artifactFixture.state().auth === "active");
+  await step(
+    "raft link",
+    page.getByRole("link", { name: "the raft overview", exact: true }).waitFor(),
+  );
+  await step(
+    "active session",
+    page.waitForFunction(() => (window as any).__artifactFixture.state().auth === "active"),
+  );
   if (path.startsWith(".brain/scratch/"))
-    await page.waitForFunction(
-      () => (window as any).__artifactFixture.state().reference === "present",
+    await step(
+      "scratch reference",
+      page.waitForFunction(() => (window as any).__artifactFixture.state().reference === "present"),
     );
   return { page, context, outside };
 }
@@ -979,11 +1022,12 @@ test("SVG Raw abandons a late source response when Preview replaces it", async (
 });
 
 test("SVG Raw authentication loss removes protected source and closes the viewer", async () => {
-  const { page, context } = await scene(320, "dark", svgPath);
-  // One main run hung here to the test timeout with no stack (#5503). Each
-  // step gets its own watchdog, so a stall names its step and the page state.
-  page.setDefaultTimeout(watchdogMs(10_000));
+  // Playwright bounds actions and locator waits. Use explicit step watchdogs
+  // for setup, route handling, state reads and teardown (#5503, #5506).
+  const raw: RawScene = {};
   try {
+    const { page, context } = await scene(320, "dark", svgPath, false, raw);
+    page.setDefaultTimeout(watchdogMs(10_000));
     await activate(page);
     // The page's own follow-up reads (the preview image, the untrusted-mark
     // lookup, a tree load) can still be in flight here. Ending the session now
@@ -993,32 +1037,61 @@ test("SVG Raw authentication loss removes protected source and closes the viewer
     await page
       .locator(`img[alt="${svgPath}"]`)
       .evaluate((image: HTMLImageElement) => image.decode());
-    let ended: Promise<void> | undefined;
-    await page.route("**/api/files/content?*", async (route) => {
-      if (
-        route.request().method() === "GET" &&
-        new URL(route.request().url()).searchParams.has("raw")
-      )
-        await (ended ??= context.clearCookies());
-      return route.fallback();
-    });
+    const requested = Promise.withResolvers<void>();
+    let clearing: Promise<void> | undefined;
+    await rawStep(
+      "page.route",
+      page.route("**/api/files/content?*", async (route) => {
+        if (
+          route.request().method() === "GET" &&
+          new URL(route.request().url()).searchParams.has("raw")
+        ) {
+          // The request and clearing have separate watchdogs. Keep a failure
+          // in the route observable by the test that triggered it.
+          clearing ??= context.clearCookies();
+          requested.resolve();
+          try {
+            await clearing;
+          } catch {
+            return; // The test awaits the same rejection below.
+          }
+        }
+        return route.fallback();
+      }),
+    );
     await page.getByRole("tab", { name: "Raw", exact: true }).click();
+    await rawStep("Raw request", requested.promise);
+    await rawStep("context.clearCookies", clearing!);
     await page.locator('input[type="password"]').waitFor();
-    expect(await page.locator("pre").count()).toBe(0);
-    expect(await page.locator("[data-file-title]").count()).toBe(0);
-    expect(await page.evaluate(() => (window as any).__artifactFixture.state().path)).toBeNull();
+    expect(await rawStep("source count", page.locator("pre").count())).toBe(0);
+    expect(await rawStep("viewer count", page.locator("[data-file-title]").count())).toBe(0);
+    expect(
+      await rawStep(
+        "fixture path",
+        page.evaluate(() => (window as any).__artifactFixture.state().path),
+      ),
+    ).toBeNull();
   } catch (error) {
     if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;
-    // page.evaluate has no timeout of its own; a wedged page must not hang the report.
-    const state = await Promise.race([
-      page.evaluate(() => (window as any).__artifactFixture.state()).catch(() => "unreadable"),
-      new Promise<string>((resolve) => setTimeout(() => resolve("unreadable"), watchdogMs(2_000))),
-    ]);
-    throw new Error(`SVG Raw auth loss stalled; fixture state ${JSON.stringify(state)}`, {
-      cause: error,
-    });
+    // A wedged page must not hang the report either.
+    const state = raw.page
+      ? await Promise.race([
+          raw.page
+            .evaluate(() => (window as any).__artifactFixture.state())
+            .catch(() => "unreadable"),
+          new Promise<string>((resolve) =>
+            setTimeout(() => resolve("unreadable"), watchdogMs(2_000)),
+          ),
+        ])
+      : "page not created";
+    throw new Error(
+      `SVG Raw auth loss stalled; fixture state ${JSON.stringify(state)}; ${error.message}`,
+      {
+        cause: error,
+      },
+    );
   } finally {
-    await context.close();
+    if (raw.context) await rawStep("context.close", raw.context.close());
   }
 });
 
