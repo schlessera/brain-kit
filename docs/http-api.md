@@ -1504,6 +1504,7 @@ bound }`: what is left for more photos and the limit reached first (`photoSet`,
 | 409 | `ATTACHMENT_KEY_REUSED` | the key named another number or other bytes |
 | 410 | `PHOTO_DELETED` | the photo this key stored was deleted since |
 | 410 | `DRAFT_DELETED` | the draft was deleted or sent |
+| 410 | `DRAFT_CHAT_RETIRED` | the draft's chat was deleted, or the chat the first photo would create a draft for |
 | 404 | `PHOTO_NOT_FOUND` | no stored photo has this number |
 | 404 | `ATTACHMENT_NOT_FOUND` | no such set for this caller |
 | 409 | `ATTACHMENT_CHANGED` | the photo's bytes no longer match its record; none of them is served |

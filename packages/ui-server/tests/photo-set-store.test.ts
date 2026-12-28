@@ -405,3 +405,36 @@ test("an open set of a deleted draft is out of reach", () => {
   });
   expect(refused(() => openSet(store, owner))).toMatchObject({ status: 410 });
 });
+
+test("a photo whose chat is deleted during its upload is refused, and creates no draft for that chat", () => {
+  const { db, store, owner } = setup();
+  const { fileId } = openSet(store, owner, DRAFT, "voyage-1").file;
+  const photo = { number: 1, idempotencyKey: "photo-1", bytes: 100 };
+  const { reservationId } = store.reservePhoto(owner, fileId, {
+    ...photo,
+    instanceId: "test",
+  }) as { reservationId: string };
+  seedServingDb(db, (seeding) => {
+    seeding.run(
+      "INSERT INTO chat_lifecycles (id, kind, principal_id, generation, operation_id, retired_at) VALUES ('gone', 'session', ?, 2, 'delete-1', 1)",
+      [owner],
+    );
+    seeding.run(
+      "INSERT INTO chat_retired_identities (kind, id, lifecycle_id) VALUES ('session', 'voyage-1', 'gone')",
+    );
+  });
+  expect(
+    refused(() =>
+      store.commitPhoto(owner, fileId, {
+        ...photo,
+        reservationId,
+        sha256: "1".repeat(64),
+        width: 1200,
+        height: 1600,
+        capturedAt: null,
+      }),
+    ),
+  ).toEqual({ status: 410, error: "DRAFT_CHAT_RETIRED" });
+  expect(store.list(owner).drafts).toEqual([]);
+  expect(store.photos(fileId)).toEqual([]);
+});

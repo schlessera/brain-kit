@@ -329,9 +329,13 @@ export function createPhotoSetStore(host: PhotoSetHost): PhotoSetStore {
     ).run(at, principalId, draftId);
   }
 
-  /** Refuse a set the draft has no place for: it takes one, and is one of its attachments. */
-  function checkPlace(draftId: string, at: number): void {
+  /**
+   * Refuse a set the draft has no place for: it takes one, and is one of its attachments. A draft that is not
+   * stored yet would be created for `sessionId`, so a deleted chat has no place either.
+   */
+  function checkPlace(draftId: string, sessionId: string | null, at: number): void {
     const draft = host.liveDraft(draftId);
+    if (!draft) host.refuseRetired(sessionId);
     const listed = draft ? (JSON.parse(draft.file_ids) as string[]) : [];
     for (const file of readAttachments(db, listed).values())
       if (file.kind === "photo-set" && file.state === "stored")
@@ -417,7 +421,7 @@ export function createPhotoSetStore(host: PhotoSetHost): PhotoSetStore {
         message: `Another photo of this set has number ${photo.number}.`,
         lastNumber: set.photo_set!.last_number,
       });
-    if (!set.ever_referenced) checkPlace(set.draft_id, at);
+    if (!set.ever_referenced) checkPlace(set.draft_id, set.photo_set!.session_id, at);
     if (set.bytes + photo.bytes > PHOTO_SET_MAX_BYTES)
       throw new DraftError(413, {
         error: "PHOTO_SET_FULL",
@@ -443,7 +447,6 @@ export function createPhotoSetStore(host: PhotoSetHost): PhotoSetStore {
           const at = host.now();
           host.authorize(principalId);
           const draft = host.liveDraft(draftId);
-          if (!draft) host.refuseRetired(input.sessionId);
           for (const id of draft ? (JSON.parse(draft.file_ids) as string[]) : []) {
             const listed = readAttachment(db, id);
             if (
@@ -453,7 +456,7 @@ export function createPhotoSetStore(host: PhotoSetHost): PhotoSetStore {
             )
               return { set: answer(id), created: false };
           }
-          checkPlace(draftId, at);
+          checkPlace(draftId, input.sessionId, at);
           const waiting = db
             .query(
               `SELECT file_id FROM attachment_files WHERE draft_id = ? AND kind = 'photo-set' AND state = 'stored'

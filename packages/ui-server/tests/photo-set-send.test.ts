@@ -440,6 +440,22 @@ test("deleting the last chat with the set starts its seven days, and then the wh
   expect(existsSync(join(h.t.brainPath, ATTACHMENT_DIR, file.fileId))).toBe(false);
 });
 
+test("a set asked for in a chat that is deleted since takes no photo, and creates no draft for it", async () => {
+  const h = await harness();
+  const { sessionId } = await h.sentSet([1]);
+  const asked = await h.call("/drafts/draft-mast/photo-set", h.json("POST", { sessionId }));
+  const { file } = (await asked.json()) as PhotoSetResponse;
+  await h.deleteChat(sessionId);
+  const first = await h.call(`/attachments/${file.fileId}/photos/1`, {
+    method: "PUT",
+    headers: { "idempotency-key": "mast-1", "content-type": "image/jpeg" },
+    body: jpeg("mast 1"),
+  });
+  expect(first.status).toBe(410);
+  expect(await first.json()).toMatchObject({ error: "DRAFT_CHAT_RETIRED" });
+  expect((await h.call("/drafts/draft-mast")).status).toBe(404);
+});
+
 test("a 0.46.0 client loads a draft list, a draft and a transcript that hold a full set, and loses nothing of them", async () => {
   const h = await harness();
   const set = await h.finishedSet([1, 2]);
