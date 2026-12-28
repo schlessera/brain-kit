@@ -64,7 +64,13 @@ import type { Logger } from "@opentelemetry/api-logs";
 
 import type { ActivityRuntime } from "../activity/runtime.js";
 import { COMPUTE_RUN_PREFIX } from "../activity/stream.js";
-import type { EndSpanInput, SpanOutcome, StartSpanInput } from "../activity/store.js";
+import type {
+  EndSpanInput,
+  RunRollupRow,
+  SpanOutcome,
+  SpanRow,
+  StartSpanInput,
+} from "../activity/store.js";
 import { getActivityBatchOps } from "../activity/store-capabilities.js";
 import type { GovernanceEventInput } from "../governance/events.js";
 import { sessionTaint } from "../governance/session-taint.js";
@@ -690,38 +696,100 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
   }
 
   /**
+   * A stale writer can lose its span to the Activity sweep before recovery.
+   * Keep that write-once interruption and its rollup. With retained detail,
+   * record the job's later result separately in the host settlement transaction.
+   */
+  async function finishActivity(
+    store: ActivityRuntime["store"],
+    row: JobRow,
+    end: EndSpanInput,
+  ): Promise<boolean> {
+    const id = row.run_id;
+    let span = store.getSpan(id);
+    let rollup = store.runRollup?.(id);
+    const belongs = (run: SpanRow | RunRollupRow) =>
+      id === `${COMPUTE_RUN_PREFIX}${row.job_id}` &&
+      run.origin === "compute" &&
+      run.runId === id &&
+      run.sessionId === row.session_id &&
+      run.principalId === row.principal_id &&
+      run.jobName === row.instance;
+    if ((span && !belongs(span)) || (rollup && !belongs(rollup)))
+      throw new Error("Inconsistent compute run identity");
+
+    // A failed start must not turn a no-op finish into success. Never
+    // recreate pruned detail when the durable rollup already exists.
+    if (!span && !rollup) {
+      await store.startSpan(rootSpan(row, {}));
+      span = store.getSpan(id);
+    }
+    if (span && span.outcome === null) {
+      const batch = getActivityBatchOps(store);
+      if (batch) {
+        await batch.finishRun(id, id, end, {
+          outcome: end.outcome,
+          reason: end.reason ?? "compute job ended",
+        });
+      } else {
+        await store.endSpan(id, end);
+        await store.rollupRun(id);
+      }
+    } else if (span && !rollup) {
+      // The end may have committed before a failed standalone rollup.
+      await store.rollupRun(id);
+    }
+
+    span = store.getSpan(id);
+    rollup = store.runRollup?.(id);
+    const proof = store.runRollup ? rollup : span;
+    if (
+      !proof ||
+      !belongs(proof) ||
+      proof.endedAt === null ||
+      (proof.outcome !== end.outcome && proof.outcome !== "interrupted") ||
+      (rollup &&
+        proof.outcome !== "interrupted" &&
+        rollup.costUsd !== (end.usage?.costUsd ?? null)) ||
+      (span
+        ? !belongs(span) || span.outcome !== proof.outcome || span.endedAt !== proof.endedAt
+        : !rollup?.detailPruned)
+    )
+      throw new Error("Missing or inconsistent compute run outcome");
+    return proof.outcome === "interrupted" && span !== null;
+  }
+
+  /**
    * The open host row is the durable retry signal. Leave it open until the
    * terminal span and rollup commit, including on the missing-job path. A
    * crash after Activity commits can safely repeat the idempotent finish.
    */
-  async function finishRun(row: JobRow, end: EndSpanInput): Promise<boolean> {
+  async function finishRun(
+    row: JobRow,
+    end: EndSpanInput,
+    job?: ComputeJobOutput,
+  ): Promise<boolean> {
     try {
       const activity = options.activity;
-      if (activity) {
-        const { store } = activity;
-        const id = row.run_id;
-        // A failed start must not turn a no-op finish into success. Never
-        // recreate pruned detail when the durable rollup already exists.
-        if (!store.getSpan(id) && !store.runRollup?.(id)) await store.startSpan(rootSpan(row, {}));
-        const batch = getActivityBatchOps(store);
-        if (batch) {
-          await batch.finishRun(id, id, end, {
-            outcome: end.outcome,
-            reason: end.reason ?? "compute job ended",
-          });
-        } else {
-          await store.endSpan(id, end);
-          await store.rollupRun(id);
-        }
-        const outcome = store.runRollup ? store.runRollup(id)?.outcome : store.getSpan(id)?.outcome;
-        if (outcome !== end.outcome) throw new Error("Missing or inconsistent compute run outcome");
-        try {
-          activity.stream.pump();
-        } catch (error) {
-          log("WARN", `compute Activity notification failed: ${String(error)}`);
-        }
+      const interrupted = activity && (await finishActivity(activity.store, row, end));
+      row.settled_at = await writes.call(
+        "settled",
+        row,
+        now(),
+        end.usage?.costUsd ?? null,
+        interrupted
+          ? {
+              outcome: end.outcome,
+              state: job?.state ?? null,
+              cleanup: job?.cleanup.state ?? null,
+            }
+          : undefined,
+      );
+      try {
+        activity?.stream.pump();
+      } catch (error) {
+        log("WARN", `compute Activity notification failed: ${String(error)}`);
       }
-      row.settled_at = await writes.call("settled", row, now(), end.usage?.costUsd ?? null);
       return true;
     } catch (error) {
       log(
@@ -796,20 +864,24 @@ export function createComputeHost(options: ComputeHostOptions): ComputeHost {
       return;
     }
     const complete = job.cost.actual.coverage === "complete" && job.cost.actual.usd !== null;
-    await finishRun(row, {
-      outcome: spanOutcome(job),
-      endedAt: now(),
-      reason: `${job.terminal.state}: ${job.terminal.reason}; cleanup ${job.cleanup.state}`,
-      attrs: {
-        "brain.compute.cleanup": job.cleanup.state,
-        "brain.compute.stuck": false,
-        "brain.compute.cost_coverage": job.cost.actual.coverage,
-        ...(job.cleanup.retainedUntil
-          ? { "brain.compute.retained_until": job.cleanup.retainedUntil }
-          : {}),
+    await finishRun(
+      row,
+      {
+        outcome: spanOutcome(job),
+        endedAt: now(),
+        reason: `${job.terminal.state}: ${job.terminal.reason}; cleanup ${job.cleanup.state}`,
+        attrs: {
+          "brain.compute.cleanup": job.cleanup.state,
+          "brain.compute.stuck": false,
+          "brain.compute.cost_coverage": job.cost.actual.coverage,
+          ...(job.cleanup.retainedUntil
+            ? { "brain.compute.retained_until": job.cleanup.retainedUntil }
+            : {}),
+        },
+        ...(complete ? { usage: { costUsd: job.cost.actual.usd! } } : {}),
       },
-      ...(complete ? { usage: { costUsd: job.cost.actual.usd! } } : {}),
-    });
+      job,
+    );
   }
 
   /**

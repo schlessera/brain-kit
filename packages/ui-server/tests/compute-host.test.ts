@@ -15,6 +15,7 @@ import {
   WorkerPrivateStateError,
 } from "@schlessera/brain-host-runtime/internal";
 
+import { createActivityStore } from "../src/activity/store.js";
 import { resolveComputeConfig } from "../src/config/env.js";
 import { computeFixture, SENTINEL, summary } from "./helpers/compute-host-fixture.js";
 
@@ -1478,6 +1479,172 @@ test("failed abandonment cleanup stays tracked, keeps its reservation and leaves
   });
   expect(reservation()).toEqual({ status: "settled", reserved_usd: 0.6, actual_usd: null });
   expect(ok(await call(job("brain_compute_status", other.job.id))).job.state).toBe("running");
+});
+
+describe("compute recovery after an Activity sweep", () => {
+  async function sweptJob() {
+    const f = fixture({
+      config: summary({ "boat-small": { hourlyCeilingUsd: 0.6 } }),
+      host: { driver: { initialDelayMs: 60_000 } },
+    });
+    await f.begin("t-1");
+    f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+    const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+    await f.host.close();
+    const runId = `compute:${id}`;
+    const sweep = createActivityStore(f.db, { writer: "after-restart" });
+    expect(sweep.sweepOwnOrphans()).toBe(0);
+    expect(sweep.sweepStale(60_000, Date.now() + 120_000)).toBe(1);
+    const span = sweep.getSpan(runId);
+    const rollup = sweep.runRollup!(runId);
+    expect(span).toMatchObject({ outcome: "interrupted", outcomeReason: "writer went silent" });
+    expect(rollup).toMatchObject({ outcome: "interrupted", costUsd: null });
+    const settlements = () =>
+      sweep.snapshotRun(runId)?.events.filter((e) => e.eventType === "compute_settlement");
+    return { f, id, runId, span, rollup, sweep, settlements };
+  }
+
+  test("abandonment after a stale writer sweep keeps the interruption and records the terminal result once", async () => {
+    const { f, id, runId, span, rollup, settlements } = await sweptJob();
+    const second = restart(f);
+    await second.host.recover();
+    expect(second.host.status().openJobs).toBe(1);
+    expect(f.fake.liveSandboxes()).toBe(1);
+    let decisions = 0;
+    const result = await second.host.abandon(id, async () => ++decisions === 1);
+    expect(result, "SWEPT_JOB_CAN_SETTLE").toMatchObject({
+      state: "abandoned",
+      cleanup: "released",
+      settled: true,
+    });
+    expect(f.fake.liveSandboxes()).toBe(0);
+    const requests = f.fake.requests.length;
+    await second.host.drive();
+    await second.host.close();
+    const third = restart(f);
+    await third.host.recover();
+    expect(third.host.status().openJobs).toBe(0);
+    expect(third.store.getSpan(runId)).toEqual(span);
+    expect(third.store.runRollup!(runId)).toEqual(rollup);
+    expect(settlements(), "RETAIN_INTERRUPTED_JOB_RESULT").toEqual([
+      expect.objectContaining({
+        payload: { outcome: "error", state: "abandoned", cleanup: "released", actualUsd: null },
+      }),
+    ]);
+    expect(
+      f.db
+        .query(
+          "SELECT status, actual_usd, reserved_usd FROM compute_budget_reservations WHERE job_id = ?",
+        )
+        .get(id),
+    ).toEqual({
+      status: "settled",
+      actual_usd: null,
+      reserved_usd: 0.6,
+    });
+    expect([decisions, f.fake.requests.length]).toEqual([1, requests]);
+  });
+
+  test("an interrupted job retries a suppressed recovery event across restart without a second release", async () => {
+    const { f, id, runId, span, rollup, settlements } = await sweptJob();
+    const second = restart(f);
+    f.db.exec(`CREATE TRIGGER suppress_recovery BEFORE INSERT ON activity_events
+      WHEN NEW.event_type = 'compute_settlement' BEGIN SELECT RAISE(IGNORE); END`);
+    expect(await second.host.abandon(id, async () => true)).toMatchObject({ settled: false });
+    expect(f.fake.liveSandboxes()).toBe(0);
+    const requests = f.fake.requests.length;
+    await second.host.drive();
+    expect(second.host.status().openJobs, "REQUIRE_INTERRUPTED_JOB_RESULT").toBe(1);
+    expect(settlements()).toEqual([]);
+    await second.host.close();
+    f.db.exec("DROP TRIGGER suppress_recovery");
+    const third = restart(f);
+    await third.host.recover();
+    expect(third.host.status().openJobs, "RECOVER_INTERRUPTED_JOB_RESULT").toBe(0);
+    expect(third.store.getSpan(runId)).toEqual(span);
+    expect(third.store.runRollup!(runId)).toEqual(rollup);
+    expect(settlements()).toHaveLength(1);
+    expect(f.fake.requests.length).toBe(requests);
+  });
+
+  test("a pruned interrupted run settles from its retained rollup without recreating detail", async () => {
+    const { f, id, runId, sweep, rollup } = await sweptJob();
+    const now = Date.now() + 120_000;
+    expect(
+      sweep.prune({ digestFloorAt: now, detailRetentionMs: 0, hardCeilingMs: 0, now }).runsPruned,
+    ).toBe(1);
+    const second = restart(f);
+    await second.host.recover();
+    expect(
+      await second.host.abandon(id, async () => true),
+      "PRUNED_INTERRUPTION_SETTLES",
+    ).toMatchObject({ settled: true });
+    expect(second.store.snapshotRun(runId)).toBeNull();
+    expect(second.store.runRollup!(runId)).toEqual({ ...rollup!, detailPruned: true });
+  });
+
+  test("sweep recovery also closes a missing job and never turns the interruption into success", async () => {
+    const { f, id, runId, span, rollup, settlements } = await sweptJob();
+    f.db.query("UPDATE compute_hosted_jobs SET instance_config = '{' WHERE job_id = ?").run(id);
+    const second = restart(f);
+    await second.host.recover();
+    expect(second.host.status().openJobs, "MISSING_JOB_AFTER_SWEEP").toBe(0);
+    expect(second.store.getSpan(runId)).toEqual(span);
+    expect(second.store.runRollup!(runId)).toEqual(rollup);
+    expect(settlements()?.[0]?.payload).toMatchObject({ outcome: "error", actualUsd: null });
+  });
+
+  test("a successful retained job after a sweep still charges its complete provider price", async () => {
+    const f = fixture({
+      config: summary({ "boat-small": { retainOnRelease: true, hourlyCeilingUsd: 0.6 } }),
+      host: { driver: { initialDelayMs: 60_000 } },
+    });
+    await f.begin("t-1");
+    const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run({ argv: ["sleep", "30"] }))).job;
+    await f.host.close();
+    const sweep = createActivityStore(f.db, { writer: "after-restart" });
+    expect(sweep.sweepStale(60_000, Date.now() + 120_000)).toBe(1);
+    const second = restart(f);
+    second.tick(60_000);
+    await second.host.recover();
+    for (let i = 0; i < 5; i++) await second.host.drive();
+    expect(second.host.status().openJobs, "SWEPT_SUCCESS_SETTLES").toBe(0);
+    const record = () =>
+      f.db
+        .query("SELECT actual_usd, status FROM compute_budget_reservations WHERE job_id = ?")
+        .get(id) as { actual_usd: number; status: string };
+    const price = record();
+    expect(price.status).toBe("settled");
+    expect(price.actual_usd).toBeGreaterThan(0);
+    const runId = `compute:${id}`;
+    expect(sweep.runRollup!(runId)?.outcome).toBe("interrupted");
+    const event = sweep
+      .snapshotRun(runId)
+      ?.events.find((e) => e.eventType === "compute_settlement");
+    expect(event?.payload, "SWEPT_SUCCESS_ACTUAL_PRICE").toEqual({
+      state: "succeeded",
+      cleanup: "retained",
+      outcome: "success",
+      actualUsd: price.actual_usd,
+    });
+    expect(await second.budgets.compute.settle(id, null)).toBe(false);
+    expect(record()).toEqual(price);
+  });
+
+  test("a contradictory success cannot prove abandonment", async () => {
+    const f = fixture({ host: { driver: { initialDelayMs: 60_000 } } });
+    await f.begin("t-1");
+    f.fake.failNext("exec", { status: 502, code: "bad_gateway" });
+    const { id } = ok(await f.host.forTurn(f.turn("t-1"))(run())).job;
+    const runId = `compute:${id}`;
+    f.store.endSpan(runId, { outcome: "success" });
+    f.store.rollupRun(runId);
+    expect(await f.host.abandon(id, async () => true), "REFUSE_CONFLICTING_ACTIVITY").toMatchObject(
+      { settled: false },
+    );
+    expect(f.host.status().openJobs).toBe(1);
+    expect(f.store.runRollup!(runId)?.outcome).toBe("success");
+  });
 });
 
 test("recovery finishes a missing job's Activity after a failed rollup", async () => {

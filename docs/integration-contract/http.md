@@ -1450,10 +1450,17 @@ the [compute job](cli.md#external-compute-additive-0450-3107) state and cleanup
 state. Only an uncertain job can be abandoned. The host still releases a
 known sandbox and retries unfinished cleanup. The ledger records unknown
 actual cost and preserves any reserved amount for budgeting. The host reports
-`settled: true` only after cleanup, budget settlement and the Activity run's
-`error` outcome and rollup have committed. If Activity fails after the budget
-commits, the host keeps tracking the job and retries the missing writes,
-including after restart. No further owner decision is needed.
+`settled: true` only after cleanup, a matching budget settlement, Activity
+closure and the host's own settlement record have committed. A missing
+reservation or a conflicting price cannot prove settlement. The host retries
+incomplete writes, including after restart. No further owner decision is needed.
+
+Abandonment ends the Activity run and its rollup with `error`. If a stale
+writer sweep already closed the run as `interrupted`, that historical outcome
+stands. While detail is retained, Activity appends a `compute_settlement`
+event with `{ outcome: "error", state: "abandoned", cleanup, actualUsd: null }`
+in the same transaction as the host's settlement record. After detail pruning
+the interrupted rollup stands alone. The host never recreates pruned detail.
 
 The usual authentication, origin and body guards apply (401, 403, 413, 415).
 The route answers `{ error }` with 400 `INVALID_COMPUTE_ABANDON` for invalid

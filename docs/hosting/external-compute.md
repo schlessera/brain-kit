@@ -116,5 +116,9 @@ continues cleanup, records the actual cost as unknown and keeps counting
 any reserved amount. When an allocation left no known sandbox, the host
 can settle locally without a provider credential. Cleanup remains unknown.
 A known sandbox still needs its provider for release. If a budget or terminal
-Activity write fails, the host retries it, including after restart. Check
-the Activity run for the cleanup result.
+Activity write fails, the host retries it, including after restart. A missing
+or conflicting reservation keeps that job open until the ledger is consistent.
+Check the Activity run for the cleanup result. If Activity already marked
+the previous writer as `interrupted`, the run keeps that outcome. Its
+`compute_settlement` event records the later job result and cleanup while
+the run's detail is retained.

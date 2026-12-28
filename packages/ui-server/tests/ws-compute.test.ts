@@ -32,7 +32,8 @@ import { createPrincipal } from "../src/db/principals.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { SENTINEL, summary } from "./helpers/compute-host-fixture.js";
 import { until } from "../../../tests/helpers/until";
-import { seedServingDb } from "./helpers/serving-seed.js";
+import { createActivityStore } from "../src/activity/store.js";
+import { seedServingDb, writableTestConnection } from "./helpers/serving-seed.js";
 
 const SECRET = "odysseus-compute-cookie-secret-0123456789";
 
@@ -668,3 +669,64 @@ for (const [step, on] of [
       await h.close();
     }
   }, 60_000);
+
+test("signed abandonment after a stale sweep commits the recovery event with the host row", async () => {
+  const h = await longJobs(1, true);
+  try {
+    const id = h.jobs[0]!;
+    const runId = `compute:${id}`;
+    const host = h.app.wsHost.computeTools!;
+    await h.until(() => h.span(id)?.attrs["brain.compute.stuck"] === true, "stuck job");
+    const writer = writableTestConnection(h.app.db);
+    try {
+      const sweep = createActivityStore(writer, { writer: "after-restart" });
+      sweep.sweepStale(60_000, Date.now() + 120_000);
+    } finally {
+      writer.close();
+    }
+    const before = h.span(id);
+    expect(before?.outcome).toBe("interrupted");
+    const results = () =>
+      h.app.wsHost
+        .activity!.store.snapshotRun(runId)
+        ?.events.filter((e) => e.eventType === "compute_settlement");
+    seedServingDb(h.app.db, (db) =>
+      db.exec(`CREATE TRIGGER suppress_recovery BEFORE INSERT ON activity_events
+      WHEN NEW.event_type = 'compute_settlement' BEGIN SELECT RAISE(IGNORE); END`),
+    );
+    const accepted = await h.post(`/api/compute/jobs/${id}/abandon`, {
+      reason: "The ship has left the island",
+    });
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toMatchObject({
+      state: "abandoned",
+      cleanup: "released",
+      settled: false,
+    });
+    await host.drive();
+    expect(host.status().openJobs, "RECOVERY_EVENT_REQUIRED").toBe(1);
+    expect(results()).toEqual([]);
+    expect(h.fake.liveSandboxes()).toBe(0);
+    seedServingDb(h.app.db, (db) => db.exec("DROP TRIGGER suppress_recovery"));
+    await h.until(() => host.status().openJobs === 0, "automatic settlement after the sweep");
+    expect(h.span(id)).toEqual(before);
+    expect(h.reservation(id)).toEqual({ status: "settled", actual_usd: null });
+    expect(results()).toEqual([
+      expect.objectContaining({
+        payload: {
+          state: "abandoned",
+          cleanup: "released",
+          outcome: "error",
+          actualUsd: null,
+        },
+      }),
+    ]);
+    expect(
+      h.app.db
+        .query("SELECT COUNT(*) AS n FROM governance_events WHERE kind = 'compute_abandon'")
+        .get(),
+    ).toEqual({ n: 1 });
+  } finally {
+    await h.close();
+  }
+}, 60_000);

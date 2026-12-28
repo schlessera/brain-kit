@@ -5,6 +5,7 @@
  * in the same order.
  */
 import type { Database } from "bun:sqlite";
+import { createActivityStore, type SpanOutcome } from "../activity/store.js";
 
 /** One `compute_hosted_jobs` row as the host records it. */
 export interface ComputeJobRecord {
@@ -58,7 +59,12 @@ export function setup(db: Database) {
       ).run(key, jobId);
     },
     /** Return the durable stamp, including when another visit settled first. */
-    settled(row: ComputeJobRecord, at: number, actualUsd: number | null): number {
+    settled(
+      row: ComputeJobRecord,
+      at: number,
+      actualUsd: number | null,
+      interrupted?: { outcome: SpanOutcome; state: string | null; cleanup: string | null },
+    ): number {
       return db
         .transaction(() => {
           const { changes } = db
@@ -66,6 +72,24 @@ export function setup(db: Database) {
               "UPDATE compute_hosted_jobs SET settled_at = ? WHERE job_id = ? AND settled_at IS NULL",
             )
             .run(at, row.job_id);
+          // A sweep's historical outcome is immutable. Append the actual job
+          // result exactly once, in the same commit as the retry marker.
+          if (interrupted) {
+            if (changes)
+              createActivityStore(db).appendEvent(
+                row.run_id,
+                "compute_settlement",
+                { ...interrupted, actualUsd },
+                at,
+              );
+            if (
+              !db
+                .query(`SELECT 1 FROM activity_events
+              WHERE span_id = ? AND event_type = 'compute_settlement'`)
+                .get(row.run_id)
+            )
+              throw new Error("Missing compute settlement event");
+          }
           // Check the final state in the same transaction so a partial write
           // cannot remove the only retry signal. The job id alone is not proof.
           const saved = db
