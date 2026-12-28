@@ -15,6 +15,7 @@ import { formatBytes } from "../../lib/format-bytes.js";
 
 import { LoginScreen } from "./login-screen.js";
 import { LOCAL_CAPTURE_UNSUPPORTED, LocalCaptureScreen } from "./local-capture-screen.js";
+import { useApplyTheme } from "../layout/theme.js";
 import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 
 const AssociateRecordings = eagerLazyChunk(() =>
@@ -36,6 +37,7 @@ function newPushRebind() {
 }
 
 export function ConnectionGate({ children }: { children: ReactNode }) {
+  useApplyTheme();
   const root = useBrainUiRoot();
   // The gate owns its connectivity probe — composing <ConnectionGate> is all
   // an embedder needs; the store would otherwise sit on "checking" forever.

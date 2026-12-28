@@ -237,6 +237,14 @@ async function pair(
       if (mode === "verify") {
         assert(record.body.length > 0 && focused, "no usable control after startup");
         assert.deepEqual(trace.errors, [], "uncaught startup exception");
+        const painted = trace.frames.filter((frame) => frame.background);
+        assert(painted.length, "missing themed frame");
+        // The probe emulates a light OS preference, including for system.
+        const color = theme === "dark" ? "rgb(12, 14, 18)" : "rgb(236, 231, 220)";
+        for (const frame of painted) {
+          assert.equal(frame.background, color, "wrong startup background");
+          assert.equal(frame.theme, theme, "wrong stored theme");
+        }
         assert(
           usable !== null && usable <= (fault.startsWith("delay-") ? 1600 : 1000),
           "late hit target",

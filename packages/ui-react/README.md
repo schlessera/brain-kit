@@ -519,15 +519,30 @@ Two ways to get the CSS, pick one:
 
 ### Theme
 
-The app is dark by default. Settings carries a three-way toggle (system /
-paper / dark), stored per root under `brain-theme`, and `AppShell` writes it to
-`<html data-theme>`; the kit's tokens switch on that attribute. Because the
-attribute is applied in an effect, a host that wants a stored non-default
-preference to paint correctly on the very first frame adds one inline line to
-its HTML before the stylesheet:
+The app defaults to dark. Settings stores the system, paper or dark choice
+per root. `ConnectionGate` and `AppShell` apply it to `<html data-theme>`
+before their first paint and keep it current.
+
+For content visible before React starts, the host can also set the attribute
+before loading the stylesheet. This example uses browser storage and
+`storagePrefix: "odysseus"`. Use the same prefix as your root. An explicitly
+empty prefix uses `brain-theme` alone. Omit the script for ephemeral roots
+(no prefix configured) or disabled persistence. If you supply custom storage,
+use its matching read instead. Follow your document's script policy.
 
 ```html
-<script>document.documentElement.dataset.theme = localStorage.getItem("brain-theme") || "dark";</script>
+<script>
+  {
+    let theme = "dark";
+    try {
+      const stored = localStorage.getItem("odysseus:brain-theme");
+      if (stored === "light" || stored === "system") theme = stored;
+    } catch {
+      // Browser storage is unavailable.
+    }
+    document.documentElement.dataset.theme = theme;
+  }
+</script>
 ```
 
 The app types no colour of its own. Every utility colour `theme.css`
