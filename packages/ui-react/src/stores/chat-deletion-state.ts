@@ -9,7 +9,7 @@ import {
   type ServerHello,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { StoreEnvironment } from "./store-environment.js";
-import type { ListedSession } from "./session-list-state.js";
+import { sessionPageReader, type ListedSession } from "./session-list-state.js";
 
 const id = z.string().min(1).max(2048);
 const outcome = z.enum(["pending", "partial", "unknown", "removed"]);
@@ -66,6 +66,7 @@ type Hooks = {
   retainedKeys(): string[];
   refresh(switched?: boolean): void;
   resume(key: string): void;
+  readOwner(key: string, replace: boolean): void;
 };
 export interface DeletionState {
   principal: string | null;
@@ -105,7 +106,13 @@ export function createChatDeletions(env: StoreEnvironment) {
     previousLogin: new Set(),
   }));
   let hooks: Hooks | undefined;
-  const checks = new Map<string, Promise<void>>();
+  const checks = new Map<string, Promise<boolean>>();
+  let listings = new AbortController();
+  function resetChecks() {
+    checks.clear();
+    listings.abort();
+    listings = new AbortController();
+  }
   // Until hello identifies the login, quarantine possible submissions without
   // disclosing another principal's operation or deleting its local records.
   const awaiting = new Set<string>();
@@ -458,14 +465,16 @@ export function createChatDeletions(env: StoreEnvironment) {
     const old = state.getState();
     const changed = principal !== old.principal;
     const switched = changed && !!old.principal;
-    const recheck = switched
+    // On the first capable hello, older devices have no remembered
+    // capability. Include the work that socket-open could not yet check.
+    const recheck = changed
       ? [...new Set([...old.validating, ...(hooks?.retainedKeys() ?? [])])]
       : [...awaiting].filter((key) => old.validating.has(key));
     const hidden = awaiting.size > 0;
     awaiting.clear();
     if (changed) {
       const notice = switched ? beforeLock() : null;
-      if (switched) checks.clear();
+      if (switched) resetChecks();
       verified.clear();
       epoch++;
       pending.clear();
@@ -530,11 +539,12 @@ export function createChatDeletions(env: StoreEnvironment) {
   // needs a history read, whose specific error distinguishes retirement.
   async function liveSessions() {
     const keys = new Set<string>();
+    const read = sessionPageReader(env.api, listings.signal);
     let cursor: string | undefined;
     const visited = new Set<string>();
     try {
       do {
-        const page = await env.api.sessions(cursor);
+        const page = await read(cursor);
         for (const row of page.sessions) keys.add(row.id);
         for (const owner of page.retainedConversations ?? []) keys.add("dialogue:" + owner.id);
         cursor = page.retainedAfter;
@@ -547,8 +557,8 @@ export function createChatDeletions(env: StoreEnvironment) {
     return keys;
   }
   function checkLifetime(key: string, listing: Promise<Set<string>>) {
-    const call = listing.then(async (rows) => {
-      if (checks.get(key) !== call) return;
+    const call: Promise<boolean> = listing.then(async (rows) => {
+      if (checks.get(key) !== call) return false;
       const result = known(key)
         ? "retired"
         : rows.has(key)
@@ -556,13 +566,16 @@ export function createChatDeletions(env: StoreEnvironment) {
           : key.startsWith("dialogue:")
             ? "unknown"
             : await history(key);
-      if (checks.get(key) !== call) return;
+      if (checks.get(key) !== call) return false;
       checks.delete(key);
       if (result === "retired") close(key, true, false);
       if (result === "live" && !awaiting.has(key)) {
         finishCheck(key);
         hooks?.resume(key);
+        return true;
       }
+      if (result === "unknown" && key.startsWith("dialogue:")) hooks?.readOwner(key, false);
+      return false;
     });
     checks.set(key, call);
     return call;
@@ -594,19 +607,42 @@ export function createChatDeletions(env: StoreEnvironment) {
     retire,
     hello,
     submit,
+    adopted(key: string) {
+      if (!state.getState().validating.has(key) || blocked(key) || known(key) || awaiting.has(key))
+        return;
+      finishCheck(key);
+      hooks?.resume(key);
+    },
     socketDown() {
       // A late list from the former connection cannot settle a new socket's gate.
-      checks.clear();
+      resetChecks();
     },
     beforeLock,
     drop() {
       epoch++;
-      checks.clear();
+      resetChecks();
       pending.clear();
       verified.clear();
     },
     check: (op: DeletionOperation) => ask(op, "check"),
-    retry: (op: DeletionOperation) => ask(op, "retry"),
+    async retry(op: DeletionOperation) {
+      // Device records are not authority. If the automatic read failed,
+      // verify this operation before an explicitly requested cleanup retry.
+      if (
+        op.closed &&
+        !verified.has(op.operationId) &&
+        (op.receipt || !("sessionId" in op.target))
+      ) {
+        if (inFlight.has(op.operationId) || current(op.operationId) !== op) return "offline";
+        const own = epoch;
+        await ask(op, "check");
+        const checked = current(op.operationId);
+        if (own !== epoch || !checked || !verified.has(op.operationId)) return "offline";
+        if (checked.receipt?.status === "removed") return "settled";
+        return ask(checked, "retry");
+      }
+      return ask(op, "retry");
+    },
     acknowledge: (op: DeletionOperation) => {
       if (op.receipt?.status === "removed") forget(op);
     },
@@ -621,7 +657,7 @@ export function createChatDeletions(env: StoreEnvironment) {
       if (typeof window !== "undefined") window.addEventListener("storage", onStorage);
       return () => {
         epoch++;
-        checks.clear();
+        resetChecks();
         hooks = undefined;
         if (typeof window !== "undefined") window.removeEventListener("storage", onStorage);
       };
@@ -631,11 +667,26 @@ export function createChatDeletions(env: StoreEnvironment) {
       const call = checks.get(key);
       const own = epoch;
       if (call)
-        void call.then(() => {
-          if (own === epoch && hooks && !blocked(key) && !state.getState().validating.has(key))
+        void call.then((live) => {
+          if (
+            live &&
+            own === epoch &&
+            hooks &&
+            !blocked(key) &&
+            !state.getState().validating.has(key)
+          )
             work();
         });
       return true;
+    },
+    recheck() {
+      // The stalled list can be shared by multiple chats. Replace all of
+      // its pending reads before any delayed reply can resume queued work.
+      const keys = state.getState().validating;
+      resetChecks();
+      for (const key of keys)
+        if (key.startsWith("dialogue:") && !blocked(key)) hooks?.readOwner(key, true);
+      return validate(keys);
     },
     validate,
   });

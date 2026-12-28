@@ -22,6 +22,7 @@ const row = {
   totalCostUsd: 0,
 };
 const removed = () => localStorage.getItem("odysseus-removed") === "1";
+const uncertain = () => sessionStorage.getItem("oar-missing") === "1";
 const net = installFaultNetwork({
   onOpen(socket) {
     socket.deliver({
@@ -30,7 +31,7 @@ const net = installFaultNetwork({
       principalKey: "odysseus",
       capabilities: { chatDeletion: true, askReceipts: true },
     });
-    if (!removed())
+    if (!removed() && !uncertain())
       socket.deliver({
         type: "session_history",
         sessionId: id,
@@ -43,7 +44,7 @@ const net = installFaultNetwork({
         principals: [{ kind: "owner", label: "Odysseus", is_own: true, id: "odysseus" }],
       });
     if (url.pathname.endsWith("/sessions"))
-      return Response.json({ sessions: removed() ? [] : [row] });
+      return Response.json({ sessions: removed() || uncertain() ? [] : [row] });
     if (url.pathname.endsWith("/sessions/" + id))
       return removed()
         ? Response.json({ error: "SESSION_NOT_FOUND" }, { status: 404 })
@@ -102,6 +103,15 @@ defineScene({
     connection.getState().wsStatus === "connected" &&
     deletions.getState().principal === "odysseus" &&
     root.stores.sessions.getState().loaded,
+  async holdDraft() {
+    await root.localWork!.restoring();
+    drafts.getState().edit(drafts.getState().idFor(id), id, { text: marker });
+    await root.localWork!.snapshotNow();
+    sessionStorage.setItem("oar-missing", "1");
+  },
+  allow() {
+    sessionStorage.removeItem("oar-missing");
+  },
   async stage() {
     await root.localWork!.restoring();
     drafts.getState().edit(drafts.getState().idFor(id), id, { text: marker });
@@ -131,6 +141,9 @@ defineScene({
     const socket = net.socket();
     return {
       marker: text().includes(marker) || JSON.stringify(drafts.getState().drafts).includes(marker),
+      draft: drafts.getState().drafts[drafts.getState().idFor(id)]?.text ?? "",
+      validating: deletions.getState().validating.has(id),
+      editor: document.querySelector<HTMLTextAreaElement>("[data-composer] textarea")?.value,
       republished: seen,
       closed: text().includes("This chat was deleted"),
       local: text().includes("Chat deleted from this brain"),

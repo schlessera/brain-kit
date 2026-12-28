@@ -51,17 +51,7 @@ export function purgeChat(root: BrainUiServices, key: string, local: boolean, co
     });
   }
   trackers.getState().retire(key);
-  followUp.setState((s) => ({
-    reported: without(s.reported),
-    local: without(s.local),
-    pending: without(s.pending),
-    moving: without(s.moving),
-    notices: without(s.notices),
-    edits: without(s.edits),
-    waiting: without(s.waiting),
-    removing: unbound(s.removing),
-    announcement: s.announcement?.sessionId === key ? null : s.announcement,
-  }));
+  followUp.getState().retire(key);
   attachmentReads.setState((s) => ({ reads: without(s.reads), loaded: without(s.loaded) }));
   if (handoff.getState().sheet?.sourceSessionId === key) handoff.getState().close();
   handoff.getState().setRetryOutcome(key, null);

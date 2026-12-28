@@ -3380,6 +3380,13 @@ ServerChatRetired = {
 };
 ```
 
+The close frame precedes `chat_retired`. A capable client must not
+automatically start another epoch on `stopped`. Retirement also releases
+a pending opening for that chat, even if its refusal never arrives.
+A transport disconnect remains resumable. If a retained dialogue has
+become a native session while offline, a matching owner snapshot response
+can establish the new binding. Unsolicited history cannot do so.
+
 The SDK opts into this capability when `BrainUiClient` has a named
 `chat_retired` handler. A general `onAny` callback alone leaves the
 declaration absent, so existing consumers that cannot invalidate a chat

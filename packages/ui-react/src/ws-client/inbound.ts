@@ -32,6 +32,7 @@ type InboundConversation = Pick<
 interface InboundDeps {
   disposed: () => boolean;
   conversation: InboundConversation;
+  adoption: ReturnType<typeof createConversationClient>["adoption"];
   deltas: DeltaBuffer;
   healing: ReconnectHealing;
   restoration: Pick<RestorationDriver, "restoreIfNeeded">;
@@ -300,12 +301,19 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       return;
     }
     const deletions = root.stores.deletions;
+    let adopted: string | undefined;
     if (msg.type === "server_hello") deletions.hello(msg);
     else {
       const scope = msg as { sessionId?: string; ownerId?: string };
       if (deletions.fencedFrame(scope)) return;
+      // A retained owner can disappear from the list when its first
+      // native session adopts it. Only the matching snapshot read on
+      // this socket can prove that transition. Publish the native binding
+      // before releasing any work that was waiting on its old key.
+      if (msg.type === "dialogue_history") adopted = deps.adoption(msg);
+      if (adopted && (deletions.blocked(adopted) || deletions.known(adopted))) return;
       const key = deletions.validatingFrame(scope);
-      if (key) {
+      if (key && key !== adopted) {
         const opens = root.stores.connection.getState().socketOpens;
         deletions.defer(key, () => {
           if (opens === root.stores.connection.getState().socketOpens) handleServerMessage(msg);
@@ -320,6 +328,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     msg = routed;
     if (CONVERSATION_OWNED.has(msg.type)) {
       dispatchConnectionWide(msg);
+      if (adopted) deletions.adopted(adopted);
       return;
     }
     if (deps.services.safety.frame(msg)) return;

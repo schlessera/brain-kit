@@ -417,7 +417,16 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     closed(d.host?.sessionId) ||
     closed(d.bind?.sessionId) ||
     closed(d.deviceConflict?.sessionId);
+  const boundKeys = (d: LocalDraft) =>
+    [d.sessionId, d.host?.sessionId, d.bind?.sessionId, d.deviceConflict?.sessionId].filter(
+      (id): id is string => !!id,
+    );
+  // Keep only identifiers while ownership is uncertain. A late successful
+  // check must read the device's current record, never replay the old view.
+  const deferredDrafts = new Map<string, string[]>();
   function retire(sessionId: string) {
+    for (const [id, keys] of deferredDrafts)
+      if (keys.includes(sessionId)) deferredDrafts.delete(id);
     const handle = partition ?? (held() ? partitions.open(accountPartition(held()!)) : null);
     if (!handle) return;
     const r = restore.getState();
@@ -1041,10 +1050,6 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
     }
     const ownContext = ctx !== null;
     if (!ctx) ctx = parseContext(records.find((r) => r.key === sharedContextKey)?.value);
-    const boundKeys = (d: LocalDraft) =>
-      [d.sessionId, d.host?.sessionId, d.bind?.sessionId, d.deviceConflict?.sessionId].filter(
-        (id): id is string => !!id,
-      );
     await stores.deletions.validate([
       ...kept.flatMap(boundKeys),
       ...(ctx?.sessionId ? [ctx.sessionId] : []),
@@ -1071,11 +1076,14 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       restoredSession = !warm && ctx.sessionId !== initialSession;
       stores.chat.getState().setActiveSession(ctx.sessionId);
     }
+    for (const d of kept) {
+      const keys = boundKeys(d);
+      if (!retiredDraft(d) && keys.some((id) => pending.has(id)))
+        deferredDrafts.set(d.draftId, keys);
+    }
     stores.drafts
       .getState()
-      .restoreLocal(
-        kept.filter((d) => !retiredDraft(d) && !boundKeys(d).some((key) => pending.has(key))),
-      );
+      .restoreLocal(kept.filter((d) => !retiredDraft(d) && !deferredDrafts.has(d.draftId)));
     if (warm && ctx?.stagedTracks) options.restoreAllTracks?.(ctx.stagedTracks);
     const drafts = stores.drafts.getState();
     // Track each stored baseline. A draft this root adopts may be replaced
@@ -1084,11 +1092,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       if (k.startsWith(`${scope}/draft/`)) {
         const id = k.slice(`${scope}/draft/`.length);
         const heldDraft = parseDraft(value);
-        if (
-          heldDraft &&
-          (retiredDraft(heldDraft) || (heldDraft.sessionId && pending.has(heldDraft.sessionId)))
-        )
-          continue;
+        if (deferredDrafts.has(id) || (heldDraft && retiredDraft(heldDraft))) continue;
         written.set(id, null);
         committed.set(id, serializedDraft(value)!);
         versions.set(id, draftVersion(value));
@@ -1211,7 +1215,61 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       });
   }
 
+  function restoreDeferred() {
+    const handle = partition;
+    const binding = generation;
+    if (!handle || locked || disposed || held() !== bound) return;
+    const pending = stores.deletions.getState().validating;
+    for (const [id, keys] of deferredDrafts) {
+      if (keys.some((key) => pending.has(key))) continue;
+      if (keys.some(closed)) {
+        deferredDrafts.delete(id);
+        continue;
+      }
+      chain = chain
+        .then(async () => {
+          if (deferredDrafts.get(id) !== keys || disposed || binding !== generation) return;
+          const raw = await handle.get(draftKey(id));
+          if (
+            disposed ||
+            binding !== generation ||
+            held() !== bound ||
+            deferredDrafts.get(id) !== keys
+          )
+            return;
+          const d = parseDraft(raw);
+          const currentKeys = d ? boundKeys(d) : [];
+          if (
+            !d ||
+            d.draftId !== id ||
+            retiredDraft(d) ||
+            currentKeys.length !== keys.length ||
+            currentKeys.some((key, index) => keys[index] !== key)
+          ) {
+            deferredDrafts.delete(id);
+            return;
+          }
+          if (keys.some((key) => stores.deletions.getState().validating.has(key))) return;
+          deferredDrafts.delete(id);
+          // restoreLocal also preserves a different draft edited in this
+          // session while the read was outstanding.
+          if (stores.drafts.getState().drafts[id]) return;
+          stores.drafts.getState().restoreLocal([d]);
+          if (!stores.drafts.getState().drafts[id]) return;
+          written.set(id, null);
+          committed.set(id, serializedDraft(raw)!);
+          versions.set(id, draftVersion(raw));
+        })
+        .catch(() => {
+          if (!disposed && binding === generation) status.setState({ failed: true });
+        });
+    }
+  }
+
   const unsubscribers = [
+    stores.deletions.subscribe((next, previous) => {
+      if (deferredDrafts.size && next.validating !== previous.validating) restoreDeferred();
+    }),
     stores.connection.subscribe((s, prev) => {
       // Another account while this page holds the first one's work: the page
       // starts again, as a sign-in as another account does (#578 §1).
@@ -1459,6 +1517,7 @@ export function createLocalWork(options: LocalWorkOptions): LocalWork {
       committed.clear();
       versions.clear();
       retained.clear();
+      deferredDrafts.clear();
       writtenContext = "";
       restore.setState({ selection: null, focusId: null, scroll: null, uploads: [] });
       status.setState({ pending: false });

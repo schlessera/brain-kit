@@ -7,6 +7,7 @@ import axe from "axe-core";
 import type { ChatDeletionRequest, ChatDeletionOutcome } from "@schlessera/brain-ui-sdk/protocol";
 import { createBrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider } from "../../src/root-context.js";
+import { PROFILE } from "./conversation-scene.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { endGoogleReadGrant } from "../../src/components/chat/google-read-grants-panel.js";
 import { SessionDrawer } from "../../src/components/chat/session-drawer.js";
@@ -499,6 +500,29 @@ test("retiring an open chat clears Working and drafts in both clients before del
   expect(s.net.requests.some((r) => r.method === "PUT" && r.url.includes("/drafts"))).toBe(false);
 });
 
+test("Check again brings a saved IndexedDB draft back into the composer without a second reload", async (ctx) => {
+  const page = await openScene(
+    new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
+  );
+  ctx.onTestFinished(() => page.close());
+  await expect.poll(() => page.call("ready")).toBe(true);
+  await page.call("holdDraft");
+  await expect.poll(() => page.call("evidence")).toMatchObject({ draft: marker });
+  await page.reload();
+  await expect.poll(() => page.call("ready")).toBe(true);
+  await expect.poll(() => page.call("evidence")).toMatchObject({ draft: "", validating: true });
+  await page.call("allow");
+  await expect.poll(() => page.call("click", "Check again")).toBe(true);
+  await expect
+    .poll(() => page.call("evidence"))
+    .toMatchObject({
+      draft: marker,
+      editor: marker,
+      validating: false,
+      sent: 0,
+    });
+});
+
 test("two top-level tabs – offline queued answers and drafts stay gone through reconnect and reload", async (ctx) => {
   const first = await openScene(
     new URL("./offline/scenes/chat-deletion.scene.tsx", import.meta.url),
@@ -672,20 +696,9 @@ function voiceHello() {
       sessionDialogue: true,
     },
     conversationProfile: {
-      providerId: "gpt-live",
-      capabilities: {
-        nonblockingWork: "supported",
-        manualEndpoint: "supported",
-        finalTranscript: "unproven",
-        remoteOutputCancelAck: "unproven",
-        exactPermissionSpeech: "unproven",
-        echoIsolatedInput: "unproven",
-        outputWordAlignment: "unproven",
-      },
-      disclosure: {
-        voiceService: "Odysseus voice fixture",
-        destinations: ["Audio and transcripts: fixture voice API."],
-      },
+      providerId: PROFILE.providerId,
+      capabilities: PROFILE.capabilities,
+      disclosure: PROFILE.disclosure,
     },
   };
 }
@@ -943,3 +956,284 @@ for (const status of [200, 503]) {
     },
   );
 }
+
+for (const opened of [true, false])
+  test(
+    "retirement ends voice before a fresh disclosed Start: " +
+      (opened ? "stopped before retired" : "pending opening"),
+    async (ctx) => {
+      const s = await scene(ctx);
+      const { chat } = s.ui.stores;
+      const voice = s.ui.connection.conversation;
+      chat.getState().setActiveSession(target);
+      s.socket.deliver(voiceHello());
+      voice.enter();
+      voice.start();
+      const first = s.socket.frames("conversation_start")[0]!;
+      expect(first.sessionId).toBe(target);
+      if (opened) {
+        s.socket.deliver({ ...PROFILE, sessionId: target, requestId: first.requestId });
+        expect(voice.state.getState().profile?.conversationId).toBe(PROFILE.conversationId);
+        expect(voice.state.getState().disclosureOpen).toBe(false);
+        s.socket.deliver({
+          type: "conversation_closed",
+          conversationId: PROFILE.conversationId,
+          epoch: 1,
+          reason: "stopped",
+          requestId: first.requestId,
+          message: "This chat was deleted. Nothing more was sent to the voice service.",
+        });
+        expect(
+          s.socket.frames("conversation_start"),
+          "stopped before retirement cannot start another epoch",
+        ).toHaveLength(1);
+      }
+      s.socket.deliver(gone);
+      if (!opened)
+        s.socket.deliver({
+          type: "error",
+          sessionId: target,
+          code: "SESSION_NOT_FOUND",
+          message: "Chat missing",
+          requestId: first.requestId,
+        });
+      expect(voice.state.getState().active).toBe(false);
+      chat.getState().setActiveSession(control);
+      voice.enter();
+      expect(voice.state.getState().disclosureOpen).toBe(true);
+      expect(s.socket.frames("conversation_start")).toHaveLength(1);
+      voice.start();
+      const starts = s.socket.frames("conversation_start");
+      expect(starts, "retired opening must not block a fresh Start").toHaveLength(2);
+      expect(starts[1]?.sessionId).toBe(control);
+      expect(starts[1]?.conversationId).toBeUndefined();
+      expect(starts[1]?.requestId).not.toBe(first.requestId);
+    },
+  );
+
+test("retiring a pending opening after switching chats releases only the new disclosed Start", async (ctx) => {
+  const s = await scene(ctx);
+  const { chat } = s.ui.stores;
+  const voice = s.ui.connection.conversation;
+  chat.getState().setActiveSession(target);
+  s.socket.deliver(voiceHello());
+  voice.enter();
+  voice.start();
+  chat.getState().setActiveSession(control);
+  voice.enter();
+  expect(voice.state.getState().disclosureOpen).toBe(true);
+  voice.start();
+  expect(s.socket.frames("conversation_start")).toHaveLength(1);
+  s.socket.deliver(gone);
+  await frame();
+  const starts = s.socket.frames("conversation_start");
+  expect(starts.map((frame) => frame.sessionId)).toEqual([target, control]);
+  expect(starts[1]?.conversationId).toBeUndefined();
+  expect(voice.state.getState().active).toBe(true);
+});
+
+test("a resumable voice pause survives its stopped receipt on a deletion-capable host", async (ctx) => {
+  const s = await scene(ctx);
+  const voice = s.ui.connection.conversation;
+  s.ui.stores.chat.getState().setActiveSession(control);
+  s.socket.deliver(voiceHello());
+  voice.enter();
+  voice.start();
+  const requestId = s.socket.frames("conversation_start")[0]!.requestId;
+  s.socket.deliver({ ...PROFILE, sessionId: control, requestId });
+  const closure = {
+    type: "conversation_closed",
+    conversationId: PROFILE.conversationId,
+    epoch: 1,
+    requestId,
+  };
+  s.socket.deliver({ ...closure, reason: "provider_error" });
+  expect(s.socket.frames("conversation_stop").at(-1)?.resumable).toBe(true);
+  s.socket.deliver({ ...closure, reason: "stopped" });
+  expect(s.socket.frames("conversation_start")).toHaveLength(1);
+  expect(voice.state.getState().active).toBe(true);
+  voice.resume();
+  const starts = s.socket.frames("conversation_start");
+  expect(starts).toHaveLength(2);
+  expect(starts[1]?.conversationId).toBe(PROFILE.conversationId);
+});
+
+for (const ownerId of [target, "oar"])
+  test(
+    "a correlated retained-history read can adopt a live native session for owner " + ownerId,
+    async (ctx) => {
+      const s = await scene(ctx);
+      const { chat, deletions } = s.ui.stores;
+      const key = "dialogue:" + target;
+      chat.getState().setHistoryOwner(key, target);
+      chat.getState().setActiveSession(key);
+      s.socket.deliver(voiceHello());
+      await deletions.validate([key]);
+      expect(deletions.getState().validating.has(key)).toBe(true);
+      const previous = s.socket.frames("dialogue_read").at(-1)!;
+      expect(previous.ownerId).toBe(target);
+      await press("Check again");
+      const read = s.socket.frames("dialogue_read").at(-1)!;
+      expect(read.requestId).not.toBe(previous.requestId);
+      expect(read.ownerId).toBe(target);
+      const result = {
+        type: "dialogue_history",
+        sessionId: control,
+        ownerId,
+        generation: 4,
+        coverage: "complete",
+        records: [],
+        through: 0,
+      };
+      s.socket.deliver({ ...result, requestId: "unrelated" });
+      s.socket.deliver({ ...result, requestId: previous.requestId });
+      expect(chat.getState().activeSessionId).toBe(key);
+      expect(deletions.getState().validating.has(key)).toBe(true);
+      s.socket.deliver({ ...result, requestId: read.requestId });
+      expect(
+        chat.getState().activeSessionId,
+        "correlated adoption reopens the native session",
+      ).toBe(control);
+      expect(deletions.getState().validating.has(key)).toBe(false);
+      expect(s.socket.frames("conversation_start")).toHaveLength(0);
+    },
+  );
+
+for (const status of ["partial", "removed"] as const)
+  test(
+    "a reloaded owner retry verifies the latest receipt after a failed read: " + status,
+    async (ctx) => {
+      const s = await scene(ctx);
+      s.model.list = () =>
+        Response.json({
+          sessions: s.model.rows,
+          retainedConversations: [{ id: target, created_at: Date.UTC(2026, 6, 12), generation: 3 }],
+        });
+      await s.ui.stores.sessions.getState().refresh();
+      s.model.post = (op) => receipt(op.operationId, "partial");
+      await review("dialogue:" + target);
+      await press("Delete chat");
+      await expect
+        .poll(() => s.ui.stores.deletions.getState().operations[0]?.receipt?.status)
+        .toBe("partial");
+      s.dispose();
+      s.model.read = () => new Response(null, { status: 503 });
+      const restored = await s.tab();
+      await expect.poll(() => s.reads.length).toBe(1);
+      await details();
+      await press("Retry removal");
+      const operation = () => restored.ui.stores.deletions.getState().operations[0];
+      await expect.poll(() => operation()?.asking).toBe(false);
+      expect(s.posts).toHaveLength(1);
+      s.model.read = (id) => receipt(id, status);
+      s.model.post = (op) => receipt(op.operationId, "removed");
+      await press("Retry removal");
+      expect(s.reads, "retry verifies a held owner receipt first").toEqual(
+        Array(3).fill(s.posts[0]!.operationId),
+      );
+      await expect.poll(() => operation()?.receipt?.status).toBe("removed");
+      expect(s.posts).toEqual(status === "partial" ? [s.posts[0], s.posts[0]] : [s.posts[0]]);
+    },
+  );
+
+test("Check again replaces a stuck listing and superseded history cannot retire live work", async (ctx) => {
+  const s = await scene(ctx);
+  const { chat, deletions } = s.ui.stores;
+  chat.getState().setActiveSession(target);
+  chat.getState().addUserMessage(target, marker);
+  const gate = Promise.withResolvers<void>();
+  let attempts = 0;
+  s.model.list = async () => {
+    attempts++;
+    if (attempts === 1) {
+      await gate.promise;
+      return Response.json({ sessions: [] });
+    }
+    return Response.json({ sessions: s.model.rows });
+  };
+  s.model.history = () => Response.json({ error: "SESSION_NOT_FOUND" }, { status: 404 });
+  const old = deletions.validate([target, control]);
+  try {
+    await press("Check again");
+    await expect
+      .poll(() => deletions.getState().validating.has(target), {
+        message: "retry releases the active chat",
+      })
+      .toBe(false);
+    expect(attempts, "retry must not join a wedged request").toBeGreaterThan(1);
+    expect(deletions.getState().validating.has(control), "retry releases the other chat").toBe(
+      false,
+    );
+  } finally {
+    gate.resolve();
+    await old;
+  }
+  expect(deletions.known(target)).toBe(false);
+  expect(deletions.known(control)).toBe(false);
+  expect(chat.getState().activeSessionId).toBe(target);
+});
+
+test("a replaced history check cannot release queued frames or retire the verified chat", async (ctx) => {
+  const s = await scene(ctx);
+  const { chat, deletions } = s.ui.stores;
+  chat.getState().setActiveSession(target);
+  chat.getState().addUserMessage(target, marker);
+  const history = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  s.model.list = () => Response.json({ sessions: [] });
+  s.model.history = () => {
+    started.resolve();
+    return history.promise;
+  };
+  const old = deletions.validate([target]);
+  await started.promise;
+  let released = false;
+  expect(
+    deletions.defer(target, () => {
+      released = true;
+    }),
+  ).toBe(true);
+  try {
+    s.model.list = null;
+    await press("Check again");
+    await expect.poll(() => deletions.getState().validating.has(target)).toBe(false);
+  } finally {
+    history.resolve(Response.json({ error: "SESSION_NOT_FOUND" }, { status: 404 }));
+    await old;
+  }
+  expect(released).toBe(false);
+  expect(deletions.known(target)).toBe(false);
+  expect(chat.getState().activeSessionId).toBe(target);
+});
+
+test("retirement revokes accepted follow-up previews only for the target", async (ctx) => {
+  const fetchBlob = globalThis.fetch.bind(globalThis);
+  const s = await scene(ctx);
+  const { followUp } = s.ui.stores;
+  const urls = [target, control].map((id) => {
+    const previewUrl = URL.createObjectURL(new Blob([id]));
+    followUp.getState().addLocal(id, {
+      requestId: id,
+      text: marker,
+      queuedAt: 1,
+      source: "typed",
+      attachments: [{ previewUrl, mediaType: "image/png" }],
+    });
+    followUp.getState().markAccepted(id);
+    return previewUrl;
+  });
+  const read = (url: string) =>
+    fetchBlob(url).then(
+      (r) => r.text(),
+      () => null,
+    );
+  try {
+    expect(await read(urls[0]!)).toBe(target);
+    s.socket.deliver(gone);
+    expect(followUp.getState().local[target]).toBeUndefined();
+    expect(await read(urls[0]!), "retired preview URL is revoked").toBeNull();
+    expect(await read(urls[1]!)).toBe(control);
+  } finally {
+    for (const url of urls) URL.revokeObjectURL(url);
+  }
+});

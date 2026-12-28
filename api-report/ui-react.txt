@@ -3100,7 +3100,7 @@ signatures (every public export and the types it is made of)
         sessionRecovery: (sessionId: string, opts?: {
             signal?: AbortSignal;
         }) => Promise<SessionRecoveryResult>;
-        sessions: (retainedAfter?: string) => Promise<{
+        sessions: (retainedAfter?: string, signal?: AbortSignal) => Promise<{
             retainedAfter?: string;
             retainedConversations?: {
                 created_at: number;
@@ -5281,7 +5281,7 @@ signatures (every public export and the types it is made of)
         sessionRecovery: (sessionId: string, opts?: {
             signal?: AbortSignal;
         }) => Promise<import("@schlessera/brain-ui-sdk").SessionRecoveryResult>;
-        sessions: (retainedAfter?: string) => Promise<{
+        sessions: (retainedAfter?: string, signal?: AbortSignal) => Promise<{
             retainedAfter?: string;
             retainedConversations?: {
                 created_at: number;

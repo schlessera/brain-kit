@@ -28,6 +28,22 @@ export interface SessionListState {
   refresh(): Promise<void>;
 }
 
+/** Bound a whole cursor walk, even with a request adapter that ignores
+ * abort. A stalled Sessions refresh must not hold later reviews behind it. */
+export function sessionPageReader(api: BrainApi, cancel?: AbortSignal) {
+  const limit = AbortSignal.timeout(10_000);
+  const signal = cancel ? AbortSignal.any([cancel, limit]) : limit;
+  const timeout = new Promise<null>((resolve) =>
+    signal.addEventListener("abort", () => resolve(null), { once: true }),
+  );
+  return async (cursor?: string) => {
+    signal.throwIfAborted();
+    const page = await Promise.race([api.sessions(cursor, signal), timeout]);
+    if (!page || signal.aborted) throw signal.reason;
+    return page;
+  };
+}
+
 /**
  * The root's session list (`GET /api/sessions`), read by every surface that
  * names a session: the Sessions drawer below 1280, the Sessions pane at
@@ -51,13 +67,14 @@ export function createSessionListStore(
       const mine = ++latest;
       set({ loading: true });
       try {
-        const data = await env.api.sessions();
+        const page = sessionPageReader(env.api);
+        const data = await page();
         // Merged by id: each row's id is its React key, so a page that
         // repeats a conversation must not draw it twice.
         const retained = new Map((data.retainedConversations ?? []).map((h) => [h.id, h]));
         let cursor = data.retainedAfter;
         while (cursor && mine === latest) {
-          const next = await env.api.sessions(cursor);
+          const next = await page(cursor);
           for (const h of next.retainedConversations ?? [])
             if (!retained.has(h.id)) retained.set(h.id, h);
           if (next.retainedAfter === cursor) throw new Error("Repeated history cursor");

@@ -135,17 +135,20 @@ export function createWebSocketClient(root: BrainUiServices) {
     socket: lease.client,
     noteTurnSend: (requestId) => turnClock.started(requestId),
   });
-  const conversation = createConversationClient(root, send, (sessionId, text) =>
-    takeComposerTextAsAnswer(root.stores.chat.getState(), sessionId, text, (answer) => {
-      void services.answers.submit(answer).then((result) => {
-        if (result === "refused") {
-          const drafts = root.stores.drafts.getState();
-          const id = drafts.idFor(sessionId);
-          const previous = drafts.drafts[id]?.text ?? "";
-          drafts.edit(id, sessionId, { text: [previous, text].filter(Boolean).join("\n\n") });
-        }
-      });
-    }),
+  const { readOwner, adoption, ...conversation } = createConversationClient(
+    root,
+    send,
+    (sessionId, text) =>
+      takeComposerTextAsAnswer(root.stores.chat.getState(), sessionId, text, (answer) => {
+        void services.answers.submit(answer).then((result) => {
+          if (result === "refused") {
+            const drafts = root.stores.drafts.getState();
+            const id = drafts.idFor(sessionId);
+            const previous = drafts.drafts[id]?.text ?? "";
+            drafts.edit(id, sessionId, { text: [previous, text].filter(Boolean).join("\n\n") });
+          }
+        });
+      }),
   );
   const timeline = attachTranscriptTimeline(root.stores.chat, conversation.state);
 
@@ -181,6 +184,7 @@ export function createWebSocketClient(root: BrainUiServices) {
   };
   const detachDeletions = root.stores.deletions.attach({
     retainedKeys,
+    readOwner,
     purge(key, local, confirmed) {
       deltas.discard(key);
       retries.retire(key);
@@ -208,6 +212,7 @@ export function createWebSocketClient(root: BrainUiServices) {
   const inbound = createInbound(root, {
     disposed: () => disposed,
     conversation,
+    adoption,
     deltas,
     healing,
     restoration,

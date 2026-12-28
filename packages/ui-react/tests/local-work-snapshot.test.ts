@@ -539,3 +539,66 @@ describe("a warm resume after a sign-out", () => {
     }
   });
 });
+
+for (const edited of [false, true])
+  test(
+    "a delayed positive lifecycle check restores a held saved draft and respects newer edits: " +
+      edited,
+    async () => {
+      const id = "draft-ithaca";
+      const session = "odysseus-ithaca";
+      let listed = false;
+      const r = createBrainUiRoot({
+        storage: null,
+        request: async (url) =>
+          url.endsWith("/" + session)
+            ? Response.json({ id: session, messages: [] })
+            : Response.json({ sessions: listed ? [{ id: session }] : [] }),
+      });
+      roots.push(r);
+      r.stores.connection.setState({ accountKey: "odysseus" });
+      r.connection.handleServerMessage({
+        type: "server_hello",
+        protocolRev: 5,
+        principalKey: "odysseus",
+        capabilities: { chatDeletion: true },
+      });
+      const stored = {
+        v: 1,
+        draftId: id,
+        sessionId: session,
+        text: "Home at last",
+        attachments: [],
+        editedAt: 1,
+        host: null,
+        deviceRevision: 3,
+      };
+      const { partitions, data } = partitionsDouble({ [draftKey(id)]: stored });
+      const work = createLocalWork({
+        stores: r.stores,
+        partitions,
+        scope: SCOPE,
+        tracks: () => [],
+        watchTracks: () => () => {},
+      });
+      works.push(work);
+      await work.restoring();
+      const { deletions, drafts } = r.stores;
+      expect(deletions.getState().validating.has(session)).toBe(true);
+      expect(drafts.getState().drafts[id]).toBeUndefined();
+      if (edited)
+        drafts
+          .getState()
+          .edit(drafts.getState().idFor(session), session, { text: "Penelope waits" });
+      listed = true;
+      await deletions.validate([session]);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(deletions.getState().validating.has(session)).toBe(false);
+      expect(
+        drafts.getState().drafts[drafts.getState().idFor(session)]?.text,
+        "deferred device restoration",
+      ).toBe(edited ? "Penelope waits" : "Home at last");
+      await work.snapshotNow();
+      expect((data.get(draftKey(id)) as { text: string }).text).toBe("Home at last");
+    },
+  );

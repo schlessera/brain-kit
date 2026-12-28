@@ -862,6 +862,12 @@ Restore advances existing generations. Refresh the list for review and again
 before submission. A change requires new consent. Older hosts may omit the
 field. The unqualified list is unchanged.
 
+The browser client accepts an optional abort signal as the second argument
+to `sessions(retainedAfter?, signal?)`. Revalidation bounds a complete list
+read, including its cursor pages, to ten seconds. Check again starts a fresh
+read for pending chats and ignores superseded replies. A missing row or a
+timeout alone proves neither retirement nor ownership.
+
 <a id="session-reads-answer-only-the-chats-account-additive-5939"></a>
 
 ### Session reads answer only the chat's account (additive, #5939)

@@ -402,6 +402,11 @@ export function createConversationClient(
   let waitingStart: string | undefined;
   let closedNotice = "";
   let openingId: string | undefined;
+  let openingSession: string | null = null;
+  function clearOpening() {
+    openingId = undefined;
+    openingSession = null;
+  }
   // Capture callbacks and opening ownership have different lifetimes: hiding
   // retires a microphone callback, never a same-entry opening request.
   let entryLifetime = 0;
@@ -1095,7 +1100,7 @@ export function createConversationClient(
     suspending = true;
     try {
       pause(true);
-      openingId = undefined;
+      clearOpening();
       consent = retainedConsent;
       state.setState({
         capture: retainedCapture,
@@ -1258,6 +1263,7 @@ export function createConversationClient(
     resetRecovery();
     const s = state.getState();
     openingId = crypto.randomUUID();
+    openingSession = s.sessionId;
     openingEntry = entryLifetime;
     const persona = startPersona();
     const sent = send({
@@ -1279,7 +1285,7 @@ export function createConversationClient(
     });
     if (!sent) {
       requested = false;
-      openingId = undefined;
+      clearOpening();
     }
   }
   async function capture() {
@@ -1601,7 +1607,7 @@ export function createConversationClient(
     ready = false;
     requested = false;
     waitingStart = undefined;
-    openingId = undefined;
+    clearOpening();
     // Retire the source before cutting playback: no old identity is sent on a new principal socket.
     state.setState({ active: false, profile: null });
     syncWakeLock();
@@ -1868,7 +1874,7 @@ export function createConversationClient(
     if (openingRejected && (!state.getState().active || openingEntry !== entryLifetime)) {
       // Settle the request that owns this rejection even after selection/entry
       // changed. It never opened a provider and cannot retire the new entry.
-      openingId = undefined;
+      clearOpening();
       requested = false;
       if (state.getState().active) queueMicrotask(startEpoch);
       return null;
@@ -1885,7 +1891,7 @@ export function createConversationClient(
       // A history read and provider opening can overlap. Only the opening's
       // own rejection consumes its request; otherwise keep the token so a late
       // provider response is stopped by the retired-entry path below.
-      if (openingRejected) openingId = undefined;
+      if (openingRejected) clearOpening();
       leave();
       state.setState({ profile: null, notice: message.message });
       // Opening correlation is not a backend task request. Let ordinary chat
@@ -1894,7 +1900,7 @@ export function createConversationClient(
     }
     if (message.type === "error" && message.code.startsWith("CONVERSATION_")) {
       if (message.requestId && message.requestId !== openingId) return null;
-      openingId = undefined;
+      clearOpening();
       pause(true, true, false);
       // A refused first Start opened nothing (#3698): the Start card may pick
       // a service or persona again before the next explicit Start.
@@ -2161,7 +2167,7 @@ export function createConversationClient(
         (message.conversationId !== s.profile.conversationId || message.epoch <= s.profile.epoch)
       )
         return;
-      openingId = undefined;
+      clearOpening();
       if (!s.active || openingEntry !== entryLifetime) {
         requested = false;
         send({ type: "conversation_stop", conversationId: message.conversationId });
@@ -2283,7 +2289,14 @@ export function createConversationClient(
       // this receipt must not retire the replacement request or its consent.
       if (openingId && requested) return;
       requested = false;
-      if (message.reason === "stopped") {
+      if (message.reason === "stopped" && root.stores.deletions.getState().principal) {
+        // Acknowledge a local pause without consuming explicit Resume.
+        if (paused) return;
+        // This is also the first frame of retirement. A terminal stop on
+        // a deletion-capable host must never transfer history again. A
+        // transport disconnect uses the separate suspend/resume path.
+        leave();
+      } else if (message.reason === "stopped") {
         suspend();
         startEpoch();
       } else if (message.reason === "disconnected" || message.reason === "provider_closed") {
@@ -2611,13 +2624,39 @@ export function createConversationClient(
   });
   return {
     loadDialogue,
+    readOwner(key: string, replace: boolean) {
+      if (!durableAvailable || !historyOwnerFor(key)) return;
+      if (replace)
+        for (const [id, read] of dialogueReads.getState()) if (read.key === key) finishRead(id);
+      loadDialogue(key);
+    },
+    adoption(message: Extract<ConversationFrame, { type: "dialogue_history" }>) {
+      if (!message.requestId || !message.sessionId) return;
+      const read = dialogueReads.getState().get(message.requestId);
+      if (
+        !read?.ownerId ||
+        read.older ||
+        read.retryable ||
+        historyOwnerFor(read.key) !== read.ownerId
+      )
+        return;
+      return read.key;
+    },
     retire(key: string) {
       const current = state.getState();
       const same = (session: string | null | undefined) => session === key;
       const live =
         same(current.sessionId) ||
         (current.profile?.historyOwnerId && key === `dialogue:${current.profile.historyOwnerId}`);
+      // A late refusal for this opening is itself fenced. Release the
+      // request here even if the user has since selected another chat.
+      if (openingId && (same(openingSession) || (live && openingEntry === entryLifetime))) {
+        clearOpening();
+        requested = false;
+        if (!live && current.active) queueMicrotask(startEpoch);
+      }
       if (live) {
+        waitingStart = undefined;
         leave();
         agreedDisclosure = undefined;
         agreedEntry = undefined;

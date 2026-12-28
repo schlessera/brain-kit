@@ -73,3 +73,93 @@ test("late history and run frames cannot publish a retired session even transien
     root.dispose();
   }
 });
+
+test("the first capable hello rechecks Working rows from before the upgrade", async () => {
+  const inspected: string[] = [];
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async (url) => {
+      const path = new URL(url, "https://example.test").pathname;
+      if (path.endsWith("/sessions")) return Response.json({ sessions: [{ id: control }] });
+      if (path.endsWith("/sessions/" + target)) inspected.push(target);
+      return Response.json({ error: "SESSION_NOT_FOUND" }, { status: 404 });
+    },
+  });
+  try {
+    const { trackers, deletions } = root.stores;
+    for (const id of [target, control]) trackers.getState().track(id);
+    await deletions.validate([target, control]);
+    expect(inspected).toEqual([]);
+    root.connection.handleServerMessage({
+      type: "server_hello",
+      protocolRev: 5,
+      principalKey: "odysseus",
+      capabilities: { chatDeletion: true },
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(inspected, "first capable hello must check the missing tracker").toEqual([target]);
+    expect(trackers.getState().records[target]).toBeUndefined();
+    expect(trackers.getState().records[control]).toBeDefined();
+    expect(deletions.known(target)).toBe(true);
+  } finally {
+    root.dispose();
+  }
+});
+
+test("the list deadline applies across cursor pages even when the transport ignores abort", async () => {
+  const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, "timeout")!;
+  const deadline = new AbortController();
+  const signals: Array<AbortSignal | null | undefined> = [];
+  const stalled = Promise.withResolvers<Response>();
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async (url, init) => {
+      const path = new URL(url, "https://example.test");
+      if (path.pathname.endsWith("/sessions")) {
+        signals.push(init?.signal);
+        if (!path.searchParams.has("retainedAfter"))
+          return Response.json({ sessions: [], retainedAfter: "oar" });
+        return stalled.promise;
+      }
+      if (path.pathname.endsWith("/sessions/" + target))
+        return Response.json({ id: target, messages: [{ role: "user", content: marker }] });
+      return Response.json({ id: control, messages: [] });
+    },
+  });
+  try {
+    const { deletions } = root.stores;
+    deletions.hello({
+      type: "server_hello",
+      protocolRev: 5,
+      principalKey: "odysseus",
+      capabilities: { chatDeletion: true },
+    });
+    const deadlines: number[] = [];
+    AbortSignal.timeout = (ms) => {
+      deadlines.push(ms);
+      return deadline.signal;
+    };
+    const validating = deletions.validate([target, control]);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(deadlines).toEqual([10_000]);
+    expect(signals).toHaveLength(2);
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+    expect(signals[1]).toBe(signals[0]);
+    Object.defineProperty(AbortSignal, "timeout", descriptor);
+    deadline.abort();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(signals[0]?.aborted).toBe(true);
+    expect(deletions.getState().validating.has(target), "nonempty owned history recovered").toBe(
+      false,
+    );
+    expect(deletions.getState().validating.has(control)).toBe(true);
+    stalled.resolve(Response.json({ sessions: [{ id: control }] }));
+    await validating;
+    expect(deletions.getState().validating.has(control)).toBe(true);
+    expect(deletions.known(control)).toBe(false);
+  } finally {
+    Object.defineProperty(AbortSignal, "timeout", descriptor);
+    stalled.resolve(Response.json({ sessions: [] }));
+    root.dispose();
+  }
+});

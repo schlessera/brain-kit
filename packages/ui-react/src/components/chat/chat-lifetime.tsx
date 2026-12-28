@@ -50,7 +50,7 @@ export function ChatLifetime({ children }: { children: ReactNode }) {
               label="Check again"
               tone="ghost"
               reach
-              onClick={() => void deletions.validate([sessionId])}
+              onClick={() => void deletions.recheck()}
             />
           )}
           <Button
