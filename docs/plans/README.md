@@ -12,7 +12,7 @@ because the code has become the better answer to "what does this do".
 
 | Plan | Design | Open work |
 | --- | --- | --- |
-| [daily-scout.md](daily-scout.md) | A capped morning edition, a keyless comparison of three selection methods and a proposed handoff to channels. | [#3017](https://github.com/schlessera/brain-kit/issues/3017), [#3453](https://github.com/schlessera/brain-kit/issues/3453) |
+| [daily-scout.md](daily-scout.md) | A capped morning edition, a keyless comparison of three selection methods and the [decision to keep public channels separate](../decisions/scout-channel-separation.md). | [#3017](https://github.com/schlessera/brain-kit/issues/3017), [#3453](https://github.com/schlessera/brain-kit/issues/3453) |
 | [repository-storage-dedupe.md](repository-storage-dedupe.md) | Measured evaluation of duperemove, bees and preventive sharing for the reference pool and brain store; compatibility matrix, options and the proposed growth safeguard. | [#3515](https://github.com/schlessera/brain-kit/issues/3515) |
 | [google-workspace.md](google-workspace.md) | Gmail and Google Calendar (then Contacts and Tasks) through governed host tools over Google's Workspace MCP servers: per-call effect classes, structured and content read views, the policy block and decision procedure, approvals and inverses, the MCP transport and Google's approval requests, the credential boundary, disconnect and where Google data lives, proof and landing increments. | [#4201](https://github.com/schlessera/brain-kit/issues/4201), [#4220](https://github.com/schlessera/brain-kit/issues/4220) |
 

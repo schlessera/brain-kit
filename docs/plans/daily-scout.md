@@ -1,6 +1,9 @@
 # A daily scout for the voyage home
 
 Proposal for [#3017](https://github.com/schlessera/brain-kit/issues/3017).
+The [build decision](https://github.com/schlessera/brain-kit/issues/6647#issuecomment-8165031865)
+is deferred until independently labelled examples show repeated value.
+
 At 06:40 Odysseus has twenty minutes before the tide turns. An exhibit on
 navigation can wait. A notice closing the east bar changes how he launches.
 The scout should give him enough evidence to make that distinction himself.
@@ -38,14 +41,11 @@ Offer **Less like this** separately to confirm an explicit topic exclusion.
 A single dismissal says nothing about the whole subject. Index-only preferences
 would disappear with a rebuild. Opens and silence convey no preference.
 
-For an eligible discussion, **Draft reply** would pass a private opportunity
-to [channels](https://github.com/schlessera/brain-kit/issues/3018) on request.
-Proposed handoff data are the original public reference and revision,
-attributed excerpt, destination, optional draft text and a stable opportunity
-ID. Keep private focus and project notes out. A duplicate request reopens the
-draft. Channels checks current platform permission and owns any subsequent
-Action and effect approval. Keep the option unavailable until both epics agree
-and a permitted route exists. The scout has no publishing capability.
+The [decision to keep public channels separate](../decisions/scout-channel-separation.md)
+rejects a private reply draft, with or without an excerpt. Even on request,
+the scout passes no opportunity, reference, identifier, revision, destination,
+excerpt, draft or other text, Action, approval or authority to channels.
+The owner can write an ordinary note independently. The scout cannot publish.
 
 ## From evidence to three items
 
@@ -122,7 +122,8 @@ bun run test experiments/daily-scout/compare.test.ts
 ## The classifier's edition
 
 The three items are D, C and K in rank order. On a phone, More opens the
-item's remaining actions. The final menu shows the proposed handoff.
+item's remaining actions. The pilots' request gives Odysseus a reason to
+record drift in his own log.
 
 **320 px**
 
@@ -144,12 +145,11 @@ Scout                    06:40
 
 3  Pilots ask for drift reports
    Pilots
-   Sailing alone? Log drift on
-   first watch. Reply tomorrow.
+   Sailing alone? Log drift
+   on your first night.
    [Open] [Save] [More]
    +-------------------------+
    | Attach to project       |
-   | Draft reply             |
    | Dismiss                 |
    | Less like this          |
    +-------------------------+
@@ -167,8 +167,7 @@ This morning  /  Scout                                 12 Jul 2026   06:40
    Check the steering oar lashing before launch. Open  Save  Attach  Dismiss
 
 3  Pilots ask for drift reports   Pilots
-   Log drift on your first solo watch. Reply tomorrow.
-                                     Open  Save  Attach  Draft reply  Dismiss
+   Log drift on your first night sailing alone.  Open  Save  Attach  Dismiss
 ```
 
 ## Whose interests count
@@ -243,8 +242,8 @@ resource. Check storage, display and onward disclosure rights separately.
 | [Host web search](../integration-contract/mcp.md) | Interactive Pi tools use a host-selected executor and provider admission. Credentials and costs vary. At most four queries per search call, with external provider requests counted as unknown spend. | Interactive lead only. The autonomous roster omits these tools. Search results confer no rights to fetch, copy or disclose the destination. |
 | [Share target](../../packages/ui-server/src/routes/share.ts) and [intake](../../packages/ui-server/src/inbox/intake.ts) | Owner supplies a permitted link or their own text to the authenticated host. Local size and concurrency bounds apply. No platform API credential or request for intake. Later inference has its own cost. | Manual input. Treat the URL as inert and retain provenance. A link alone can be opened by the owner but cannot substantiate a claim about unseen content. |
 
-Start evaluation with owner-provided material and, if authority is extended,
-a small set of explicitly permitted public feeds. The first path tests value
+An approved evaluation could use owner-provided material and, if authority
+is extended, a small set of permitted public feeds. The first path tests value
 without platform credentials. Only the second tests automatic discovery.
 Broad social ingestion adds mutable permissions, retention duties and
 per-resource charges before there is evidence of greater usefulness. Keep
@@ -288,7 +287,7 @@ would require separate authenticated interactions.
    three model-bearing operations per occurrence and 600,000 ms per attempt,
    or lower approved limits. These do not promise completion within 30 minutes.
    Treat incoming material under G6. Keep the judgment step read-only. Move
-   saves, corrections and drafts to explicit owner interactions outside it.
+   saves and corrections to explicit owner interactions outside it.
 4. Commit a bounded inert result with provenance in authenticated Activity.
    Today `MAX_RESULT_BYTES` (`packages/ui-server/src/schedules/admission.ts`)
    clips text at 4,096 bytes. A future actionable edition would need validated
@@ -325,13 +324,11 @@ running attempt. At 24 hours the original occurrence expires even after a
 retry. If two clients reopen a completed occurrence, the same committed
 edition and notice identity win. No new spend or replacement items follow.
 
-### Recommendation for the maintainer
+### What the comparison can establish
 
-Defer building a networked scout. The comparison justifies testing a small
-edition on material the owner already supplied. It cannot establish demand,
-the quality of a live judge, or authority to fetch. A narrower alternative
-would authorise evaluation of specific permitted feeds after the runtime
-and data-use questions are settled. A decision to stop would avoid that
-additional authority and leave existing capture and briefing intact.
-Whichever direction is chosen, settle the channels boundary explicitly,
-including the option of no handoff. This proposal grants no approval.
+One authored day shows how the cap affects selection. It cannot establish
+demand, the quality of a live judge or the value of recurring discovery.
+Even if the scout proves useful, a networked version would need separate
+decisions on execution and source permissions. Choosing to stop would leave
+existing capture and briefing intact. The decision on public channels is
+independent. This proposal authorises no implementation or collection.
