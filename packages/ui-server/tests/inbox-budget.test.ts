@@ -245,6 +245,7 @@ describe("durable budget settlement", () => {
       f.receipt("odysseus");
       expect(f.row("odysseus")).toMatchObject({
         status: "settled",
+        observed_billing_mode: "api",
         observed_cost_usd: 0.3,
         charged_cost_usd: 0.3,
         charged_turns: 1,
@@ -370,6 +371,7 @@ describe("durable budget settlement", () => {
       ).not.toBeNull();
       f.receipt("odysseus", null, "subscription");
       expect(f.row("odysseus")).toMatchObject({
+        observed_billing_mode: "subscription",
         observed_cost_usd: 0,
         charged_cost_usd: 0,
         charged_turns: 1,
@@ -509,7 +511,11 @@ test("conservative admission retains a reported overrun and refuses later work",
       cacheReadTokens: 0,
       cacheCreationTokens: 0,
     });
-    expect(f.row("odysseus")).toMatchObject({ charged_cost_usd: 4.5 });
+    expect(f.row("odysseus")).toMatchObject({
+      observed_billing_mode: "api",
+      observed_cost_usd: 4.5,
+      charged_cost_usd: 4.5,
+    });
     expect(f.claim("penelope")).toBeNull();
     expect(f.claim("reserve", { emergency: true })).toBeNull();
     expect(f.budget.totals().normal.cost).toBe(4_500_000);
