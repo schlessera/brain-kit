@@ -41,6 +41,10 @@ export type PhotoState =
 /** `1 photo`, `12 photos`. */
 export const photoCount = (count: number): string => (count === 1 ? "1 photo" : `${count} photos`);
 
+/** What is said after a deletion, with the photos that are left. */
+export const deletedText = (number: number, left: number): string =>
+  `Photo ${number} deleted. ${left ? photoCount(left) : "No photos"} left.`;
+
 export interface StatusText {
   /** The status indicator's glyph and tone; absent draws neither. */
   glyph?: StatusIndicatorState;

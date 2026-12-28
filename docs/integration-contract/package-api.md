@@ -881,11 +881,12 @@ The approved wording is built in.
   "1 photo" or "12 photos".
 - Screen-reader announcements belong to these components and the caller adds
   none. `PhotoCapture` says each new photo (a higher `last.number`), camera
-  state, notice and loss of connection once; `PhotoSetViewer` a changed photo, a
-  deletion, a missing photo and a failure while it is open; `PhotoSetItem` a
-  failure, and the photos added when `added` becomes a number. Each surface
-  says one failed photo once; what is already there when it opens describes the
-  dialog instead.
+  state, notice and loss of connection once, and the deletion of the only photo
+  (`count` from 1 to 0 while it is open, or as it opens); `PhotoSetViewer` a
+  changed photo, any other deletion, a missing photo and a failure while it is
+  open; `PhotoSetItem` a failure, and the photos added when `added` becomes a
+  number. Each surface says one failed photo once; what is already there when it
+  opens describes the dialog instead.
 
 A sent set is an `AttachmentRow` with its optional `preview` (`{ src?, stack? }`):
 `src` takes the placeholder's place, `stack` draws the edges of several

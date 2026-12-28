@@ -306,6 +306,60 @@ describe("viewer: focus and speech", () => {
     await userEvent.keyboard("{Enter}");
     await expect.poll(focusedName).toBe("Take photo");
     expect(document.querySelector("[data-photo-set-viewer]")).toBeNull();
+    await expect.poll(() => heard).toEqual(["status: Photo 12 deleted. No photos left."]);
+  });
+
+  test("deleting the only photo of a set in the message opens the camera and says it there", async () => {
+    function App() {
+      const [photos, setPhotos] = useState(photosOf([12]));
+      const [at, setAt] = useState<"review" | "camera" | "message">("review");
+      return (
+        <>
+          <PhotoCapture
+            open={at === "camera"}
+            camera="ready"
+            picture={<img src={upright(3)} alt="" />}
+            count={photos.length}
+            last={photos[0] && { number: photos[0].number }}
+            onShutter={nothing}
+            onFinish={nothing}
+            onClose={() => setAt("message")}
+            onReview={nothing}
+            onRetry={nothing}
+            onStartCamera={nothing}
+            onOpenCameraApp={nothing}
+          />
+          <PhotoSetViewer
+            open={at === "review"}
+            mode="review"
+            from="message"
+            photos={photos}
+            selected={12}
+            onSelect={nothing}
+            onClose={nothing}
+            onCamera={nothing}
+            onRetry={nothing}
+            onDelete={() => {
+              setPhotos([]);
+              setAt("camera");
+            }}
+          />
+          <button type="button" onClick={() => setAt("camera")}>
+            Camera
+          </button>
+        </>
+      );
+    }
+    draw(<App />);
+    named("Delete photo 12").click();
+    await expect.poll(focusedName).toBe("Take photo");
+    await expect.poll(() => heard).toEqual(["status: Photo 12 deleted. No photos left."]);
+    // It belongs to that deletion, not to the empty set of the next opening.
+    await userEvent.keyboard("{Escape}");
+    await expect.poll(() => document.querySelector("[data-photo-capture]")).toBeNull();
+    named("Camera").click();
+    await expect.poll(focusedName).toBe("Take photo");
+    expect(inRegions()).toEqual([]);
   });
 });
 

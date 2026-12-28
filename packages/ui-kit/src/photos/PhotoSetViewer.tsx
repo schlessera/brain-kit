@@ -20,6 +20,7 @@ import { PhotoNotice, PhotoStageText, PhotoStatusText } from "./PhotoNotice.js";
 import { PhotoStage } from "./PhotoStage.js";
 import { PhotoStrip } from "./PhotoStrip.js";
 import {
+  deletedText,
   failureNotice,
   failureOf,
   photoCount,
@@ -183,7 +184,7 @@ function Viewer(p: ViewerProps) {
     const before = announced.current;
     announced.current = number;
     if (before === null || before === number) return;
-    if (deleted.current) sayChange(`Photo ${before} deleted. ${photoCount(photos.length)} left.`);
+    if (deleted.current) sayChange(deletedText(before, photos.length));
     // A thumbnail that took focus has said its own name.
     else if (document.activeElement !== thumb.current) sayChange(`Photo ${number}`);
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- as above.

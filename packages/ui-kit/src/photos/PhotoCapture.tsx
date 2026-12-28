@@ -24,6 +24,7 @@ import { Button } from "../primitives/Button.js";
 import { Icon } from "../primitives/Icon.js";
 import { PhotoNotice, PhotoStageText, PhotoStatusText } from "./PhotoNotice.js";
 import {
+  deletedText,
   failureNotice,
   photoCount,
   statusLine,
@@ -50,7 +51,7 @@ export interface PhotoCaptureProps {
   camera: PhotoCaptureCamera;
   /** The live picture: one `video` or `img`. Mounted only while `ready`. */
   picture: ReactNode;
-  /** Photos in the set. */
+  /** Photos in the set. From 1 to 0 while the screen is open is announced as a deletion. */
   count: number;
   /** Read when `count` is above 0. */
   status?: PhotoSetStatus;
@@ -188,7 +189,7 @@ export function PhotoCapture(p: PhotoCaptureProps) {
   const close = useRef<HTMLButtonElement>(null);
   const [flash, startFlash] = useFor(FLASH_MS);
   const [fresh, startFresh] = useFor(FRESH_MS);
-  const [taken, sayTaken] = useAnnouncer("status", p.open);
+  const [changes, sayChange] = useAnnouncer("status", p.open);
 
   const failures = p.failures ?? [];
   const off = Boolean(p.full) || failures.some((f) => f.reason === "host-full");
@@ -232,10 +233,20 @@ export function PhotoCapture(p: PhotoCaptureProps) {
     const before = newest.current;
     newest.current = Math.max(before ?? 0, number);
     if (before === null || number <= before) return;
-    sayTaken(`Photo ${number} taken`);
+    sayChange(`Photo ${number} taken`);
     startFresh();
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- `startFresh` only counts; its identity is not an event.
-  }, [p.open, number, sayTaken]);
+  }, [p.open, number, sayChange]);
+
+  // The review closes with the only photo, so its deletion is said here. The
+  // composer's review opens this screen with the same change.
+  const set = useRef({ count: p.count, number });
+  useEffect(() => {
+    const before = set.current;
+    set.current = { count: p.count, number };
+    if (p.open && before.count === 1 && p.count === 0 && before.number)
+      sayChange(deletedText(before.number, 0));
+  }, [p.open, p.count, number, sayChange]);
 
   const rest = () =>
     !live
@@ -373,7 +384,7 @@ export function PhotoCapture(p: PhotoCaptureProps) {
         </div>
       )}
       {regions}
-      {taken}
+      {changes}
     </ImageEditorFrame>
   );
 }

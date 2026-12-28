@@ -2,6 +2,7 @@ import preview from "#.storybook/preview";
 import { useState } from "react";
 import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 
+import { PhotoCapture } from "../../src/photos/PhotoCapture.js";
 import {
   PhotoSetViewer,
   type ReviewPhoto,
@@ -9,7 +10,7 @@ import {
 } from "../../src/photos/PhotoSetViewer.js";
 import { viewportAt } from "../_viewports.js";
 import { consumerViewport } from "../conversation/_consumer-parity.js";
-import { numbers, photosOf } from "./_harbour.js";
+import { numbers, photosOf, upright } from "./_harbour.js";
 
 interface SceneProps {
   width: number;
@@ -17,6 +18,8 @@ interface SceneProps {
   photos: (ReviewPhoto & SentPhoto)[];
   selected: number;
   from: "camera" | "message";
+  /** Draws the capture screen behind the review. */
+  camera?: boolean;
   onClose: (reason: string) => void;
   onCamera: () => void;
   onDelete: (number: number) => void;
@@ -29,6 +32,7 @@ function Scene(p: SceneProps) {
   const [open, setOpen] = useState(true);
   const [photos, setPhotos] = useState(p.photos);
   const [selected, setSelected] = useState(p.selected);
+  const newest = photos.at(-1);
   const shared = {
     open,
     selected,
@@ -43,6 +47,22 @@ function Scene(p: SceneProps) {
       <button type="button" onClick={() => setOpen(true)}>
         Open {photos.length} photos
       </button>
+      {p.camera ? (
+        <PhotoCapture
+          open
+          camera="ready"
+          picture={<img src={upright(3)} alt="" />}
+          count={photos.length}
+          last={newest && { number: newest.number, src: newest.thumb }}
+          onShutter={() => {}}
+          onFinish={() => {}}
+          onClose={() => {}}
+          onReview={() => setOpen(true)}
+          onRetry={() => {}}
+          onStartCamera={() => {}}
+          onOpenCameraApp={() => {}}
+        />
+      ) : null}
       {p.mode === "review" ? (
         <PhotoSetViewer
           {...shared}
@@ -186,6 +206,21 @@ export const Deleted = meta.story({
     await userEvent.click(button("Delete photo 12"));
     await (await viewer("Photo 10")).says("Photo 12 deleted. 9 photos left.");
     await focused("Photo 10");
+  },
+});
+
+export const OnlyPhotoDeleted = meta.story({
+  args: { photos: photosOf([12]), camera: true },
+  name: "B3 The only photo deleted",
+  play: async ({ args }) => {
+    const { button } = await viewer("Photo 12");
+    await userEvent.click(button("Delete photo 12"));
+    await expect(args.onDelete).toHaveBeenCalledWith(12);
+    // The review closes with its last photo, so the camera says it.
+    const { says } = await viewer("Take photos");
+    await waitFor(() => says("Photo 12 deleted. No photos left."));
+    await focused("Take photo");
+    await says("No photos yet");
   },
 });
 
