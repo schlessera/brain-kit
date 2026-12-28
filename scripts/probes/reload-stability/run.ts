@@ -242,6 +242,14 @@ async function pair(
           changes.main?.every((range) => range <= 1),
           "main moved during storage startup",
         );
+        if (fault === "delay-data" && width >= 900) {
+          assert(
+            trace.frames.some((frame) => frame.boxes.file && !frame.boxes.note),
+            "missing pending title",
+          );
+          assert(changes.file?.[1] <= 1, "file title moved vertically");
+          assert(changes.closeFile?.[1] <= 1, "Reveal in tree moved vertically");
+        }
         const painted = trace.frames.filter((frame) => frame.background);
         assert(painted.length, "missing themed frame");
         // The probe emulates a light OS preference, including for system.

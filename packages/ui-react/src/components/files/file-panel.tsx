@@ -363,10 +363,14 @@ function FilePanes({
   panelRef: RefObject<HTMLElement | null>;
 }) {
   const currentPath = useFileStore((s) => s.currentPath);
+  const loading = useFileStore((s) => s.contentLoading);
   const content = useFileStore((s) => s.currentContent);
   const singleKeyShortcuts = useUIStore((s) => s.singleKeyShortcuts);
   const finePointer = useFinePointer();
   const loaded = content !== null && content.path === currentPath ? content : null;
+  // ScreenHeader takes a string. A blank line uses the subtitle's own
+  // metrics without announcing a size before the file has arrived.
+  const pendingSize = currentPath && loading ? "\u00a0" : undefined;
 
   const frontmatter: ReceiptRow[] =
     loaded?.kind === "markdown"
@@ -451,7 +455,7 @@ function FilePanes({
               <ScreenHeader
                 variant="nav"
                 title={currentPath ?? "Files"}
-                subtitle={loaded ? formatSize(loaded.size) : undefined}
+                subtitle={loaded ? formatSize(loaded.size) : pendingSize}
                 back={false}
                 divider={false}
               />

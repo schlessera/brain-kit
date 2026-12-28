@@ -99,5 +99,27 @@ for (const theme of ["light", "dark"] as const)
       await page.screenshot({
         path: `../../.vitest-attachments/file-loading/${theme}-${width}.png`,
       });
+      if (width === 1280) {
+        const title = () => host!.querySelector("[data-file-title]")!.getBoundingClientRect().top;
+        const reveal = () =>
+          page.getByRole("button", { name: "Reveal in tree" }).element().getBoundingClientRect()
+            .top;
+        const before = [title(), reveal()];
+        expect(host.textContent).not.toContain("12 B");
+        flushSync(() =>
+          root!.stores.file.setState({
+            contentLoading: false,
+            currentContent: {
+              path: "voyage/raft.md",
+              kind: "text",
+              size: 12,
+              mtime: Date.UTC(2026, 6, 12),
+              content: "Twenty trees",
+            },
+          }),
+        );
+        expect(host.textContent).toContain("12 B");
+        expect([title(), reveal()], "desktop toolbar stays put when size arrives").toEqual(before);
+      }
     });
   }
