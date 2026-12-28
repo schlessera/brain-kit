@@ -18636,6 +18636,9 @@ signatures (every public export and the types it is made of)
                 includeUncontrolled?: boolean;
             }): Promise<Array<{
                 url: string;
+                id?: string;
+                focused?: boolean;
+                visibilityState?: string;
                 focus(): Promise<unknown>;
                 navigate?(url: string): Promise<unknown>;
             }>>;

@@ -8,8 +8,9 @@
  * - `push` shows the (already-minimized) notification. The server coalesces
  *   repeats per run via `tag`, so a flapping job re-notifies in place
  *   instead of stacking.
- * - `notificationclick` focuses an open app window and navigates it to the
- *   deep link, or opens a new one. An expired session lands on the login
+ * - `notificationclick` prefers a focused, then visible, then any controlled
+ *   window. It opens the deep link separately if navigation is unavailable
+ *   or fails. An expired session lands on the login
  *   screen with the hash preserved — the app restores the target after
  *   authentication, because the hash never leaves the client.
  * - `pushsubscriptionchange` re-subscribes with the server. It can fire
@@ -52,7 +53,14 @@ export interface PushCapableScope {
       type?: string;
       includeUncontrolled?: boolean;
     }): Promise<
-      Array<{ url: string; focus(): Promise<unknown>; navigate?(url: string): Promise<unknown> }>
+      Array<{
+        url: string;
+        id?: string;
+        focused?: boolean;
+        visibilityState?: string;
+        focus(): Promise<unknown>;
+        navigate?(url: string): Promise<unknown>;
+      }>
     >;
     openWindow(url: string): Promise<unknown>;
   };
@@ -97,19 +105,24 @@ export function registerPushHandlers(
     const url: string = event.notification?.data?.url ?? defaultUrl;
     event.waitUntil(
       (async () => {
-        const windows = await scope.clients.matchAll({
-          type: "window",
-          includeUncontrolled: true,
-        });
-        const existing = windows[0];
-        if (existing) {
-          await existing.focus();
-          // navigate() is not universal; falling back to focus-only still
-          // brings the app up, and the app itself surfaces the inbox badge.
-          if (existing.navigate) await existing.navigate(url);
-          return;
+        try {
+          const windows = await scope.clients.matchAll({ type: "window" });
+          const existing =
+            windows.find((client) => client.focused) ??
+            windows.find((client) => client.visibilityState === "visible") ??
+            windows[0];
+          if (existing) {
+            await existing.focus();
+            if (existing.navigate && (await existing.navigate(url)) !== null) return;
+          }
+        } catch {
+          // A window can disappear or lose control after enumeration.
         }
-        await scope.clients.openWindow(url);
+        try {
+          await scope.clients.openWindow(url);
+        } catch {
+          // The browser can refuse to open a window. No further target remains.
+        }
       })(),
     );
   });

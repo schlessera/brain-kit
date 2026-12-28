@@ -3049,6 +3049,16 @@ two apps in one process keep separate wrappers. A configuration without
 Neither ever spawns unwrapped because the field is absent. A relative wrapper
 path now refuses at `resolveServerConfig()` instead of failing each spawn.
 
+## Service worker notifications
+
+The `@schlessera/brain-ui-sdk/push-handlers` entry exports
+`registerPushHandlers(scope, options?)`. The clients returned by
+`PushCapableScope.clients.matchAll` may also supply `id?: string`,
+`focused?: boolean` and `visibilityState?: string` (#2567). Taps prefer a
+focused controlled window, then a visible one, then the first controlled
+window. The handler opens the deep link separately if no such window exists
+or navigation is unavailable, fails or returns null.
+
 <a id="logo-assets-additive-1424-1425"></a>
 
 ## Logo assets (additive, #1424, #1425)
