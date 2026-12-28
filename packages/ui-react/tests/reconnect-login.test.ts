@@ -24,6 +24,8 @@ class FixtureSocket {
     this.sent.push(JSON.parse(raw) as ClientMessage);
   }
   close() {
+    // As a browser does: a closed socket closes once.
+    if (this.readyState === 3) return;
     this.readyState = 3;
     this.onclose?.({ code: 1006, reason: "" } as CloseEvent);
   }
