@@ -2062,6 +2062,66 @@ describe.skipIf(!executablePath)("inconclusive login evidence", () => {
     }
   });
 
+  // An open socket keeps checks going while the browser reports offline
+  // (#6701). What those checks may conclude about the login does not change.
+  test("an offline page with an open socket keeps its login until a check can be read", async () => {
+    const page = await startupPage("offline-socket");
+    try {
+      await page.goto(origin);
+      await until(page, "f.connected() && f.listed()===1");
+      const key = await fixture(page, (f) => f.accountKey());
+      expect(key).toBeTruthy();
+      const state = () =>
+        page.evaluate<unknown>("[__local.phase(),__local.vpn(),__local.accountKey()]");
+      let polls = 0;
+      let change = (res: Response) => res;
+      rewrite = (path, res) => {
+        if (path !== "/api/vpn-check") return res;
+        polls++;
+        return change(res);
+      };
+      const nextPolls = async (count: number) => {
+        const end = polls + count;
+        for (let i = 0; i < 400 && polls < end; i++) await page.waitForTimeout(25);
+        expect(polls).toBeGreaterThanOrEqual(end);
+      };
+      const loseHost = async () => {
+        change = () => new Response(null, { status: 503 });
+        await online(true);
+        await until(page, "f.vpn()==='unreachable'");
+        await online(false);
+      };
+      const online = (value: boolean) =>
+        page.evaluate<unknown>(`(() => {
+          Object.defineProperty(navigator, "onLine", { configurable: true, get: () => ${value} });
+          window.dispatchEvent(new Event(${JSON.stringify(value ? "online" : "offline")}));
+        })()`);
+      await loseHost();
+
+      change = (res) => altered(res, TRUNCATED);
+      await nextPolls(2);
+      expect(await state()).toEqual(["active", "unreachable", key]);
+
+      // The socket is replaced, and the first readable answer settles it.
+      change = (res) => res;
+      const before = polls;
+      await page.evaluate<unknown>("__wire.drop()");
+      await until(page, "f.vpn()==='connected' && f.connected()");
+      expect(await page.evaluate<unknown>("__wire.opened")).toBe(2);
+      expect(polls).toBeGreaterThan(before);
+      expect(await state()).toEqual(["active", "connected", key]);
+      const settled = polls;
+      await page.waitForTimeout(3_500);
+      expect(polls, "a settled connection is not checked offline").toBe(settled);
+
+      await loseHost();
+      change = (res) => altered(res, TRUNCATED, { "x-brain-principal": "another-login" });
+      await until(page, "f.phase()==='locked'");
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
   for (const [evidence, change] of [
     [
       "another login on a truncated body",
