@@ -3223,9 +3223,9 @@ host. The routes are in the
 - **An opened photo (additive, #6584).** The agent opens a photo with its
   backend's file tool: `Read` on Claude, `read_file` on Pi, which now answers
   with an image for a JPEG, PNG, GIF or WebP file and as before for any other.
-  Both pass the model at most 2,000 pixels a side, so a stored photo of
-  2,576×1,932 arrives as 2,000×1,500. The tools' names, descriptions and
-  parameters are unchanged.
+  Both pass the model at most 2,000 pixels a side: a stored photo of
+  2,576×1,932 arrives as 2,000×1,500 on Pi and as 1,999×1,500 on Claude. The
+  tools' names, descriptions and parameters are unchanged.
 - **Draft revisions.** The first photo and a reopening each move the draft
   exactly one revision on. `PhotoSetResponse.draft` carries the revision, so a
   client that knew the one before it can take it over without a conflict.

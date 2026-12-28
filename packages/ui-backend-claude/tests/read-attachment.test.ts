@@ -131,9 +131,10 @@ test("Claude gets a photo set's contact sheets and opens a photo by its number, 
   const opened = [requests[1]!, requests[3]!].map((exchange) =>
     imagesIn(newest(exchange)).map((data) => imageSize({ data })),
   );
+  // The CLI's limit is 2,000 pixels a side, and its result is one short of that.
   expect(opened, "PHOTO_SET_CLAUDE_OPENED_PHOTO").toEqual([
-    [{ width: 2000, height: 1500 }],
-    [{ width: 1500, height: 2000 }],
+    [{ width: 1999, height: 1500 }],
+    [{ width: 1500, height: 1999 }],
   ]);
   for (const [a, b] of pairs(capture)) {
     identical(body(a).tools, body(b).tools, "PHOTO_SET_CLAUDE_TOOLS_STABLE");
