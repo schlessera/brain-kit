@@ -40,6 +40,7 @@ import {
   until,
   wide,
   withTrackOnline,
+  withoutHostCapability,
   type Device,
   type Run,
 } from "./parallel-sessions-harness";
@@ -118,10 +119,18 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
       await clearHostDrafts();
     }
   }, 120_000);
-  for (const run of runs) {
+  // Keep the native combined command at every width. Only the additional
+  // desktop case has a separate PUT to refuse twice (#4478).
+  const separate = { ...runs.find(wide)!, name: "1440 desktop, separate save and send" };
+  for (const run of [...runs, separate]) {
     test(`${run.name}: each session keeps its own draft through every entry point, a reload, a host restart and another device; refused saves keep the words`, async () => {
       const tag = `(${run.name})`;
-      const a = await device(run);
+      const a = await device(
+        run,
+        run === separate
+          ? { prepare: (context) => withoutHostCapability(context, "draftSaveAndSend") }
+          : {},
+      );
       let b: Device | undefined;
       const plan = `Plan: Harbours of Ithaca ${tag}`;
       const draftA = `Ask which harbour is safest in winter ${tag}`;
@@ -316,7 +325,7 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
         const record = (response: Response) => {
           if (matches(response.request())) responses.push(response.status());
         };
-        let refusals = wide(run) ? 2 : 0;
+        let refusals = run === separate ? 2 : 0;
         const refuse = async (route: Route) => {
           if (refusals && matches(route.request())) {
             refusals--;
@@ -324,7 +333,7 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
           }
           return route.fallback();
         };
-        if (wide(run)) await a.context.route("**/api/drafts/*", refuse);
+        if (run === separate) await a.context.route("**/api/drafts/*", refuse);
         a.page.on("response", record);
         try {
           await newChat(run, a.page);
@@ -359,9 +368,9 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
           );
         } finally {
           a.page.off("response", record);
-          if (wide(run)) await a.context.unroute("**/api/drafts/*", refuse);
+          if (run === separate) await a.context.unroute("**/api/drafts/*", refuse);
         }
-        if (wide(run)) expect(responses.slice(0, 3)).toEqual([503, 503, 200]);
+        if (run === separate) expect(responses.slice(0, 3)).toEqual([503, 503, 200]);
         expect(gates.has(late), "the host holds the first message unnamed").toBe(true);
         // Still unanswered: leave it by New chat.
         await newChat(run, a.page);
@@ -397,11 +406,11 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
         expect(receivedChats.get(late), "one chat_message reached the host").toBe(1);
 
         // Full: the host keeps 100 drafts; the 101st is kept here and says so.
-        const filler: string[] = [];
+        // The host remembers idempotency keys after these drafts are deleted.
+        const variant = run === separate ? "separate" : run.options.viewport!.width;
         const live = (await hostDrafts()).length;
         for (let i = live; i < 100; i++) {
-          const id = `odysseus-filler-${i}-${run.options.viewport!.width}`;
-          filler.push(id);
+          const id = `odysseus-filler-${i}-${variant}`;
           const res = await fetch(`${origin}/api/drafts/${id}`, {
             method: "PUT",
             headers: {
@@ -438,7 +447,9 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
         await clearHostDrafts();
       }
     }, 240_000);
+  }
 
+  for (const run of runs) {
     test(`${run.name}: on a host without composer files, a new chat holding only a staged track stays reachable through New chat and sends nothing; removing its track ends the entry (#1112)`, async () => {
       const tag = `(${run.name})`;
       const a = await device(run, { legacyHost: true });

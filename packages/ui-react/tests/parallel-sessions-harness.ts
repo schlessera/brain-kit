@@ -13,6 +13,7 @@ import {
   type Page,
   type Request as BrowserRequest,
 } from "playwright";
+import { carriedFrames } from "./fixtures/client-frames.ts";
 import type { runtimeHookPhases } from "./fixtures/runtime-hook-phases";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
 import {
@@ -593,9 +594,9 @@ function observeMessages(websocket: NonNullable<typeof app>["websocket"]): typeo
     message(ws, data) {
       if (typeof data === "string") {
         try {
-          const frame = JSON.parse(data) as ClientMessage;
-          if (frame.type === "chat_message" && frame.text.startsWith("Late:"))
-            receivedChats.set(frame.text, (receivedChats.get(frame.text) ?? 0) + 1);
+          for (const frame of carriedFrames<ClientMessage>(data))
+            if (frame.type === "chat_message" && frame.text.startsWith("Late:"))
+              receivedChats.set(frame.text, (receivedChats.get(frame.text) ?? 0) + 1);
         } catch {
           // Leave malformed messages to the real host.
         }
@@ -1057,9 +1058,13 @@ export type Device = {
  * would (design §9, "new client, old host"). The client then keeps D52's
  * tab-only staged-track path, which the cases that prove it (#1112, #1150)
  * need; on a host with composer files a track is a draft-bound original
- * instead (#3155).
+ * instead (#3155). Without the combined command, a message's snapshot
+ * still takes the separate draft PUT path, including transient retries.
  */
-async function withoutComposerFiles(context: BrowserContext) {
+export async function withoutHostCapability(
+  context: BrowserContext,
+  capability: "composerFiles" | "draftSaveAndSend",
+) {
   await context.routeWebSocket(`${origin.replace("http", "ws")}/**`, (socket) => {
     const host = socket.connectToServer();
     host.onMessage((message) => {
@@ -1069,9 +1074,9 @@ async function withoutComposerFiles(context: BrowserContext) {
           capabilities?: Record<string, boolean>;
         };
         if (frame.type === "server_hello") {
-          const { attachmentLimits: _limits, ...rest } = frame;
-          const { composerFiles: _files, ...capabilities } = frame.capabilities ?? {};
-          socket.send(JSON.stringify({ ...rest, capabilities }));
+          if (capability === "composerFiles") delete frame.attachmentLimits;
+          if (frame.capabilities) delete frame.capabilities[capability];
+          socket.send(JSON.stringify(frame));
           return;
         }
       }
@@ -1102,7 +1107,7 @@ export async function device(
   await context.route("**/*", (route) =>
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
   );
-  if (opts.legacyHost) await withoutComposerFiles(context);
+  if (opts.legacyHost) await withoutHostCapability(context, "composerFiles");
   await opts.prepare?.(context);
   // The whole app applies the root's stored theme to the document, so the
   // run's theme is stored under the fixture root's prefix before it loads.
