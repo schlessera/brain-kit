@@ -179,6 +179,9 @@ describe("dispatch", () => {
     const capable = setup({ chat_retired: () => {} });
     expect(JSON.parse(generic.socket.sent[0]!).capabilities.chatDeletion).toBeUndefined();
     expect(JSON.parse(capable.socket.sent[0]!).capabilities.chatDeletion).toBe(true);
+    // Budget wording is every client's opt-in, whichever chats it can close (#3349).
+    for (const { socket } of [generic, capable])
+      expect(JSON.parse(socket.sent[0]!).capabilities.budgetCompute).toBe(true);
   });
   test("a valid frame reaches its typed handler", () => {
     const seen: ServerMessage[] = [];
@@ -1169,6 +1172,7 @@ describe("the client hello", () => {
         sessionDialogue: true,
         dialogueTools: true,
         activityCompute: true,
+        budgetCompute: true,
         attachmentReads: true,
         imageMarkup: true,
         secretCapture: true,
@@ -1267,6 +1271,7 @@ for (const capabilities of legacyHostCapabilities)
           sessionDialogue: true,
           dialogueTools: true,
           activityCompute: true,
+          budgetCompute: true,
           attachmentReads: true,
           imageMarkup: true,
           secretCapture: true,

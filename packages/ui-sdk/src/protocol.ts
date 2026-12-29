@@ -210,6 +210,9 @@ export const FOLLOW_UP_EDIT_HOLD_MS = 120_000;
  */
 export const ACTIVITY_COMPUTE_CAPABILITY = "activityCompute";
 
+/** `client_hello` opt-in to budget coverage naming hosted compute, independent of Activity (#3349). */
+export const BUDGET_COMPUTE_CAPABILITY = "budgetCompute";
+
 /**
  * `server_hello` capability (additive, #4966): the host updates pending
  * Network taint approval cards in place under the same `toolUseId` with a new
@@ -2720,6 +2723,20 @@ export interface JournalRecoveryStatus {
 }
 
 export interface SystemStatus {
+  /** Host owner only. Jobs and orphan reservations in slow reconciliation after repeated failures. */
+  computeRecovery?: {
+    unresolvedJobs: number;
+    firstCause: {
+      jobId: string;
+      at: number;
+      site: "budget" | "activity" | "host" | "publication" | "observation" | "visit";
+      /** The kind of failure, from a fixed set, else `unknown`. */
+      errorClass: string;
+      /** A system or SQLite code from a fixed set, or null. */
+      errorCode?: string | null;
+      message: string;
+    } | null;
+  };
   /** Journal I/O recovery refreshed at startup and by idle maintenance; only on authenticated status. */
   journalRecovery?: JournalRecoveryStatus;
   /** Native quarantine reported at server boot; only on authenticated status. */

@@ -5,6 +5,8 @@
  */
 import { expect, test } from "bun:test";
 import { createActivityStore } from "../src/activity/store.js";
+import { startCronSpan } from "../src/cron/activity.js";
+import type { ActivityRollups } from "@schlessera/brain-ui-sdk/protocol";
 import { createActivityStream } from "../src/activity/stream.js";
 import { createUiDb } from "../src/db/client.js";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
@@ -152,6 +154,54 @@ test("REST activity reads return compute runs only to a request that declares th
     expect(((await detail.json()) as { spans: Array<{ origin: string }> }).spans[0]!.origin).toBe(
       "compute",
     );
+  } finally {
+    db.close();
+  }
+});
+
+test("job rollups exclude compute even when a scheduled job shares its name, for both clients", async () => {
+  const { Hono } = await import("hono");
+  const { createActivityRoutes } = await import("../src/routes/activity.js");
+  const db = createUiDb(":memory:");
+  try {
+    const store = createActivityStore(db);
+    seedOwnerLogins(db, "odysseus");
+    const app = new Hono().route(
+      "/api",
+      asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) })),
+    );
+    const job = startCronSpan(db, store, "boat-small");
+    store.endSpan(job.rootSpanId, { outcome: "success" });
+    store.rollupRun(job.runId);
+    for (const principalId of ["odysseus", "penelope"]) {
+      const runId = `compute:cj_${principalId}`;
+      store.startSpan({
+        spanId: runId,
+        runId,
+        name: "compute_job",
+        kind: "tool",
+        origin: "compute",
+        sessionId: "sess-ithaca",
+        jobName: "boat-small",
+        principalId,
+      });
+      store.endSpan(runId, { outcome: "error" });
+      store.rollupRun(runId);
+    }
+    const read = async (query: string) => {
+      const response = await app.request(`/api/activity/rollups${query}`);
+      expect(response.status).toBe(200);
+      return (await response.json()) as ActivityRollups;
+    };
+    const legacy = await read("");
+    expect(Object.keys(legacy).sort()).toEqual(["days", "jobs", "sessions", "timeZone"]);
+    expect(legacy.jobs, "ONLY_SCHEDULED_JOBS").toMatchObject([
+      { jobName: "boat-small", runs: 1, failures: 0 },
+    ]);
+    // Keep the owner's compute run in both other groups, and the other account's in neither.
+    expect(legacy.sessions).toMatchObject([{ sessionId: "sess-ithaca", runs: 1, failures: 1 }]);
+    expect(legacy.days.reduce((total, day) => total + day.runs, 0)).toBe(2);
+    expect(await read("?activityCompute=1")).toEqual(legacy);
   } finally {
     db.close();
   }

@@ -523,6 +523,8 @@ function groupedAggregates(
   column: "job_name" | "session_id",
   visible: ReturnType<typeof visibleRows>,
 ): Array<ActivityAggregate & { key: string }> {
+  // Compute uses job_name for the provider instance. Keep its spend in sessions and days.
+  const scheduled = column === "job_name" ? "AND origin IS NOT 'compute'" : "";
   return db
     .query(
       `SELECT ${column} AS key,
@@ -537,7 +539,7 @@ function groupedAggregates(
               SUM(COALESCE(cache_creation_tokens, 0)) AS cacheCreationTokens,
               SUM(COALESCE(duration_ms, 0)) AS durationMs
        FROM activity_run_rollups
-       WHERE started_at >= ? AND ${column} IS NOT NULL AND ${visible.sql}
+       WHERE started_at >= ? AND ${column} IS NOT NULL ${scheduled} AND ${visible.sql}
        GROUP BY ${column}`,
     )
     .all(since, ...visible.params) as Array<ActivityAggregate & { key: string }>;

@@ -173,6 +173,7 @@ import { createOwnerPolicyReviews, OwnerPolicyReviewError } from "./brain/owner-
 import { createSessionProfiles } from "./ws/session-profiles.js";
 import { createSessionProfileRoutes } from "./routes/session-profiles.js";
 import { createSessionRoutes } from "./routes/sessions.js";
+import { createComputeRoutes } from "./routes/compute.js";
 import { createChatDeletionRoutes } from "./routes/chat-deletions.js";
 import { createChatDeletion } from "./ws/chat-deletion.js";
 import { createDraftRoutes } from "./routes/drafts.js";
@@ -2629,6 +2630,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       "/api",
       createStatusRoutes({
         getJournalRecovery: () => journal.recoveryStatus(),
+        getComputeRecovery: () => computeHost.recoveryStatus(),
         getJournalCleanup: () => journal.cleanupStatus(),
         sourceCommit: config.sourceCommit,
         getBackendAvailability: () => backendAvailability,
@@ -2899,6 +2901,17 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             policy: () => governancePolicyReaderFor(config.brainPath).load().policy.google,
             policyHash: googlePolicyHash,
           }),
+      }),
+    );
+    app.route(
+      "/api",
+      createComputeRoutes({
+        compute: computeHost,
+        governance: activity.governanceWrites,
+        // The host owner in none mode has no authentication for this decision.
+        authenticatedOwner: (principal) => authMode !== "none" && googleOwner(principal),
+        log: authLog,
+        principalValid: (principal) => host.isPrincipalValid(principal),
       }),
     );
     // Explicit local chat deletion (#3230), on a catalog that can retire chats.
