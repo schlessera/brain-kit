@@ -35,6 +35,8 @@ import type {
  *   without a revision; a draft whose named revision is current is
  *   tombstoned, or kept at the next revision with an empty composer when
  *   other snapshots remain.
+ * - `POST /api/drafts/:id/bind` moves an unbound draft to a chat only on the
+ *   proof of a message of that draft which started it.
  *
  * Odysseus fixtures only. No key, no network.
  */
@@ -58,6 +60,8 @@ export function snapshotHost(options: { limit?: number } = {}) {
     string,
     { asked: string; saved: { revision: number; updatedAt: number } }
   >();
+  /** The chats the draft's accepted messages went to, by draft and request. */
+  const accepted = new Map<string, string>();
   let loseSaves = false;
   /** Files the host removed from disk: never, before the 7-day sweep this fixture does not run. */
   const unlinked = new Set<string>();
@@ -273,6 +277,26 @@ export function snapshotHost(options: { limit?: number } = {}) {
       }
       return json(fileView(fileId), 201);
     }
+    const bind = /\/drafts\/([^/]+)\/bind$/.exec(path);
+    if (bind) {
+      const id = decodeURIComponent(bind[1]!);
+      const { sessionId, requestId } = JSON.parse(String(init.body)) as {
+        sessionId: string;
+        requestId: string;
+      };
+      if (accepted.get(`${id}:${requestId}`) !== sessionId)
+        return json({ error: "DRAFT_NOT_ACCEPTED", message: "" }, 409);
+      const row = rows.get(id)!;
+      if (row.deleted)
+        return json({ error: "DRAFT_DELETED", message: "", tombstoneRevision: row.revision }, 410);
+      if (row.sessionId !== sessionId) {
+        if (row.sessionId !== null)
+          return json({ error: "DRAFT_CONFLICT", message: "", current: view(row) }, 409);
+        row.sessionId = sessionId;
+        row.revision++;
+      }
+      return json({ revision: row.revision, updatedAt: now() });
+    }
     const draft = /\/drafts(?:\/([^/]+))?$/.exec(path);
     if (draft) {
       const id = draft[1] && decodeURIComponent(draft[1]);
@@ -398,6 +422,18 @@ export function snapshotHost(options: { limit?: number } = {}) {
     const { draftId, message } = frame;
     const answer = { type: "draft_save_receipt" as const, draftId, requestId: message.requestId };
     const asked = JSON.stringify(frame);
+    if ((message.sessionId ?? null) !== frame.save.sessionId)
+      return {
+        receipt: {
+          ...answer,
+          status: 400,
+          error: {
+            error: "DRAFT_INVALID",
+            message: "The message and the draft are of different chats.",
+          },
+        },
+        message: null,
+      };
     const earlier = commands.get(`${draftId}:${message.requestId}`);
     if (earlier?.asked === asked)
       return {
@@ -445,6 +481,7 @@ export function snapshotHost(options: { limit?: number } = {}) {
       everReferenced.add(r.fileId);
     }
     if (!ref) return "kept";
+    if (frame.requestId) accepted.set(`${ref.draftId}:${frame.requestId}`, sessionId);
     const row = rows.get(ref.draftId);
     if (!row || row.deleted) return "kept";
     const kept = (row.snapshots ?? []).filter((s) => s.requestId !== frame.requestId);

@@ -1701,12 +1701,13 @@ export function createDraftStore(
           return;
         }
         if (d.host && d.host.sessionId !== session && session !== null) {
-          if (!hasContent(d)) {
+          // Its other messages go to that chat too, so the host has to know the draft there (#6269).
+          if (!hasContent(d) && draftSnapshots(d).length === 0) {
             put({ ...d, sessionId: session });
             return;
           }
-          // Only a message that named this draft is the host's proof to bind it.
-          if (send.draftRef) {
+          // Only a message that named this draft is the host's proof to bind it. A snapshot's always did.
+          if (send.draftRef || send.snapshotId) {
             put({ ...d, sessionId: session, bind: { sessionId: session, requestId } });
             return;
           }

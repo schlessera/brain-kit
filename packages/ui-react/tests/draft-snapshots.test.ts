@@ -1386,3 +1386,203 @@ describe("one Send in one frame (#6281)", () => {
     }
   });
 });
+
+describe.each([
+  ["in one frame", true],
+  ["in two steps", false],
+] as const)("a message goes to the chat of its draft, %s (#6269)", (_name, combined) => {
+  const HOST = {
+    ...HELLO,
+    capabilities: { ...HELLO.capabilities, ...(combined ? { draftSaveAndSend: true } : {}) },
+  };
+  const NEW = "voyage-new";
+  /** A message as Send makes it in a chat that has no id yet. */
+  function unnamed(over: Parameters<typeof snap>[0]): ComposerSnapshot {
+    const s = snap(over);
+    const { sessionId: _none, ...message } = s.message!;
+    return { ...s, message };
+  }
+  const waiting = () =>
+    unnamed({
+      snapshotId: "sB",
+      requestId: "rB",
+      text: "With the chart.",
+      state: "held",
+      dispatch: undefined,
+      uploads: ["q1"],
+    });
+  type Page = ReturnType<typeof boot>;
+  const sends = (page: Page) =>
+    combined ? page.socket.combined().map((f) => f.message) : page.socket.messages();
+  /** The host takes the `n`th send: its save if that comes with it, and the message it may start. */
+  async function taken(host: SnapshotHost, page: Page, n: number) {
+    await until(() => sends(page).length > n, `send ${n}`);
+    if (!combined) return page.socket.messages()[n]!;
+    const { receipt, message } = await host.command(page.socket.combined()[n]!);
+    page.socket.deliver(receipt);
+    expect(receipt.status, JSON.stringify(receipt.error)).toBe(200);
+    return message!;
+  }
+  /** The host starts the message's turn, in the chat it names or in a new one. */
+  function start(host: SnapshotHost, page: Page, message: Awaited<ReturnType<typeof taken>>) {
+    const sessionId = message.sessionId ?? NEW;
+    host.accept(message, sessionId);
+    page.socket.deliver({
+      type: "session_info",
+      sessionId,
+      isNew: !message.sessionId,
+      requestId: message.requestId,
+      ...(message.draftId ? { draftId: message.draftId } : {}),
+    });
+    return sessionId;
+  }
+  const stored = (host: SnapshotHost, page: Page, id: string) => {
+    const fileId = host.storeFile(id, "chart.txt");
+    page.drafts().snapshotStored(id, "sB", "q1", { ...host.files.get(fileId)! } as never);
+    return fileId;
+  };
+  /** A new chat with B held on its file, and A sent from it. */
+  async function held() {
+    const host = snapshotHost();
+    const page = boot(host, HOST);
+    page.ui.stores.chat.getState().setActiveSession(null);
+    const id = page.drafts().idFor(null);
+    page.drafts().createSnapshot(id, null, waiting(), "");
+    await until(() => host.snapshotsOf(id).length === 1, "B is saved, held");
+    page.drafts().createSnapshot(id, null, unnamed({ snapshotId: "sA", requestId: "rA" }), "");
+    return { host, page, id, first: await taken(host, page, 0) };
+  }
+
+  test("held on a file until after the chat has its id", async () => {
+    const { host, page, id, first } = await held();
+    expect(first.sessionId).toBeUndefined();
+    expect(start(host, page, first)).toBe(NEW);
+    await until(() => host.rows.get(id)!.sessionId === NEW, "the draft is bound");
+    const fileId = stored(host, page, id);
+    const second = await taken(host, page, 1);
+    expect(second).toMatchObject({
+      requestId: "rB",
+      sessionId: NEW,
+      attachmentRefs: [{ kind: "attachment", fileId }],
+    });
+    expect(second.draftId, "no new chat is waited for").toBeUndefined();
+    start(host, page, second);
+    await until(() => draftSnapshots(page.drafts().drafts[id]).length === 0, "nothing is left");
+    expect(sends(page)).toHaveLength(2);
+    expect(host.saves.filter((s) => s.status !== 200)).toEqual([]);
+  });
+
+  test("its file stored, and text typed, while the first message has no answer yet", async () => {
+    const { host, page, id, first } = await held();
+    stored(host, page, id);
+    page.drafts().edit(id, null, { text: "Then rest." });
+    for (let i = 0; i < 20; i++) await Bun.sleep(1);
+    expect(sends(page), "it waits for the chat").toHaveLength(1);
+    start(host, page, first);
+    const second = await taken(host, page, 1);
+    expect(second).toMatchObject({ requestId: "rB", sessionId: NEW, text: "With the chart." });
+    expect(host.rows.get(id)!.sessionId).toBe(NEW);
+    start(host, page, second);
+    await until(() => host.rows.get(id)?.text === "Then rest.", "the text is saved there");
+    expect(host.rows.get(id)!.sessionId).toBe(NEW);
+    expect(sends(page)).toHaveLength(2);
+  });
+
+  /** The socket goes, and the next one is greeted as the first was. */
+  async function reconnect(page: Page) {
+    const old = page.socket;
+    old.close();
+    await until(() => FixtureSocket.last !== old, "the page reconnects");
+    page.socket = FixtureSocket.last!;
+    page.socket.open();
+    page.socket.deliver(HOST);
+  }
+
+  test.each(["", "Then rest."])(
+    "its file saved after the connection was lost, before the first message is accepted (typed: %p)",
+    async (typed) => {
+      const { host, page, id, first } = await held();
+      await reconnect(page);
+      expect(page.drafts().sends.rA?.state).toBe("unconfirmed");
+      if (typed) page.drafts().edit(id, null, { text: typed });
+      stored(host, page, id);
+      // The host's revision is no longer the one the first message names.
+      await until(() => host.snapshotsOf(id).some((s) => s.fileIds.length === 1), "the file saved");
+      for (let i = 0; i < 20; i++) await Bun.sleep(1);
+      expect(sends(page), "it waits for the chat").toHaveLength(0);
+      start(host, page, first);
+      const second = await taken(host, page, 0);
+      expect(second).toMatchObject({ requestId: "rB", sessionId: NEW });
+      expect(host.rows.get(id)).toMatchObject({ sessionId: NEW, text: typed });
+      start(host, page, second);
+      await until(() => draftSnapshots(page.drafts().drafts[id]).length === 0, "nothing is left");
+      expect(sends(page)).toHaveLength(1);
+    },
+  );
+
+  test("Send again of one whose answer was lost", async () => {
+    const { host, page, id, first } = await held();
+    start(host, page, first);
+    await until(() => host.rows.get(id)!.sessionId === NEW, "the draft is bound");
+    stored(host, page, id);
+    await taken(host, page, 1);
+    await reconnect(page);
+    page.socket.deliver({ type: "session_history", sessionId: NEW, messages: [] });
+    page.socket.deliver({ type: "status", sessionId: NEW, status: "idle" });
+    expect(page.drafts().sends.rB?.state).toBe("unconfirmed");
+    expect(page.ui.connection.drafts.resendSnapshot("rB")).toBe(true);
+    const again = await taken(host, page, 0);
+    expect(again).toMatchObject({ sessionId: NEW, text: "With the chart." });
+    expect(again.requestId).not.toBe("rB");
+  });
+
+  test("held, when the page was reloaded before the first message is accepted", async () => {
+    const { host, id, first } = await held();
+    host.storeFile(id, "chart.txt");
+    const page = boot(host, HOST);
+    page.ui.stores.chat.getState().setActiveSession(null);
+    await until(() => draftSnapshots(page.drafts().drafts[id]).length === 2, "restored");
+    page.drafts().showNewChat(id);
+    expect(page.drafts().sends.rA).toMatchObject({ state: "unconfirmed", draftRef: null });
+    start(host, page, first);
+    await until(() => host.rows.get(id)!.sessionId === NEW, "the draft is bound");
+    page.ui.stores.chat.getState().setActiveSession(NEW);
+    page.socket.deliver({ type: "session_history", sessionId: NEW, messages: [] });
+    page.ui.connection.drafts.sendPaused(id, "sB");
+    expect(await taken(host, page, 0)).toMatchObject({ requestId: "rB", sessionId: NEW });
+  });
+
+  test("one that names a chat its draft has left", async () => {
+    const host = snapshotHost();
+    const page = boot(host, HOST);
+    const id = page.id();
+    page
+      .drafts()
+      .createSnapshot(
+        id,
+        SESSION,
+        { ...waiting(), message: snap({ snapshotId: "", requestId: "rB" }).message },
+        "",
+      );
+    await until(() => host.snapshotsOf(id).length === 1, "held");
+    // A voice task took the conversation to a chat of its own, and the host moved the draft with it.
+    const row = host.rows.get(id)!;
+    row.sessionId = NEW;
+    row.revision++;
+    host.accept(
+      {
+        type: "chat_message",
+        text: "Row on.",
+        requestId: "voice",
+        draftRef: { draftId: id, revision: 0 },
+      },
+      NEW,
+    );
+    page.drafts().associateVoice(id, NEW, "voice", SESSION);
+    page.ui.stores.chat.getState().setActiveSession(NEW);
+    page.socket.deliver({ type: "session_history", sessionId: NEW, messages: [] });
+    await until(() => page.drafts().drafts[id]!.host?.sessionId === NEW, "bound");
+    stored(host, page, id);
+    expect(await taken(host, page, 0)).toMatchObject({ requestId: "rB", sessionId: NEW });
+  });
+});

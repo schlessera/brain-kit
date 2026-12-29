@@ -1119,7 +1119,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     };
   }
 
-  /** A snapshot's message: its text and its files. The revision that holds it is added by whoever knows it. */
+  /**
+   * A snapshot's message: its text, its files and its draft's chat. The revision that holds it is
+   * added by whoever knows it.
+   */
   function snapshotMessage(d: ComposerDraft, s: ComposerSnapshot, frames: Frames) {
     const {
       draftRef: _r,
@@ -1133,6 +1136,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       ...template,
       type: "chat_message" as const,
       text: s.text,
+      // Not of when it was written: a first message sent since may have given the draft its chat (#6269).
+      ...(d.sessionId ? { sessionId: d.sessionId } : {}),
       requestId: s.requestId,
       ...(fileIds.length
         ? { attachmentRefs: fileIds.map((fileId) => ({ kind: "attachment" as const, fileId })) }

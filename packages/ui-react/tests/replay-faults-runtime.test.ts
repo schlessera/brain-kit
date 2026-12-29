@@ -596,6 +596,99 @@ describe.skipIf(!executablePath)("replay, streaming and send with faults on the 
     }, wire);
   }, 120_000);
 
+  describe.each([
+    ["in one frame", []],
+    ["in two steps", ["draftSaveAndSend"]],
+  ] as const)("a message with a file, sent first in a new chat, %s", (_name, lacks) => {
+    /** Sends `later` while its file is still on its way, then `first`, which starts the chat. */
+    async function both(a: Device, first: string, later: string) {
+      const others = new Set((await hostDrafts()).map((d) => d.draftId));
+      const own = (drafts: Awaited<ReturnType<typeof hostDrafts>>) =>
+        drafts.find((d) => !others.has(d.draftId));
+      let arrive = () => {};
+      const way = new Promise<void>((resolve) => (arrive = resolve));
+      await a.page.route(/\/api\/drafts\/[^/]+\/files$/, async (route) => {
+        await way;
+        await route.continue();
+      });
+      const files = a.page.locator("input[data-files-input]");
+      await files.waitFor({ state: "attached" });
+      await files.setInputFiles({
+        name: "pylos.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("Sandy Pylos, one day's sail."),
+      });
+      await send(run, a.page, later);
+      await a.page.getByText(later).first().waitFor();
+      await hostUntil((drafts) => own(drafts) !== undefined);
+      await send(run, a.page, first);
+      await untilCondition(() => starts(first) === 1, "the first message's turn");
+      return { arrive, own };
+    }
+    /** One chat with both, each once, and nothing left over. */
+    async function oneChat(a: Device, id: string, first: string, later: string) {
+      await untilCondition(() => starts(later) === 1, "the message with the file");
+      expect(started.find((s) => s.command === later)!.sessionId, "the same chat").toBe(id);
+      const shown = await agrees(a, id);
+      expect(shown.rows.filter((r) => r.role === "user").map((r) => r.content)).toEqual([
+        first,
+        later,
+      ]);
+      expect(shown).toMatchObject({ draft: "", outgoing: [], sends: [] });
+      expect([starts(first), starts(later)]).toEqual([1, 1]);
+      expect((await hostDrafts()).filter((d) => d.sessionId === id)).toEqual([]);
+    }
+    const wired = () => {
+      const wire = new Wire();
+      wire.lacks = lacks;
+      return wire;
+    };
+
+    test("goes to the chat the next message started", async () => {
+      const wire = wired();
+      await withDevice(async (a) => {
+        const first = `Note: To sandy Pylos, ${_name}`;
+        const later = `Note: With the chart of Pylos, ${_name}`;
+        const { arrive, own } = await both(a, first, later);
+        const id = await sessionOf(first);
+        await until(a.page, "p.transcript(p.activeSessionId()).length === 2");
+        expect(starts(later), "it waits for its file").toBe(0);
+        arrive();
+        await oneChat(a, id, first, later);
+        expect(own(await hostDrafts())).toBeUndefined();
+        expect(wire.up.filter((f) => f.type === "draft_save_and_send").length > 0).toBe(
+          lacks.length === 0,
+        );
+        expect(
+          wire.down.filter((f) => f.type === "draft_save_receipt" && f.status !== 200),
+        ).toEqual([]);
+      }, wire);
+    }, 120_000);
+
+    test("goes there too when the connection was lost and its file is saved before that chat has its id", async () => {
+      const wire = wired();
+      await withDevice(async (a) => {
+        const first = `Late: To sandy Pylos, ${_name}`;
+        const later = `Note: With the late chart of Pylos, ${_name}`;
+        const { arrive, own } = await both(a, first, later);
+        const before = own(await hostDrafts())!;
+        wire.lose();
+        await until(a.page, "!p.connected()");
+        await until(a.page, "p.sends().some(([, state]) => state === 'unconfirmed')");
+        arrive();
+        wire.restore();
+        await connected(a.page);
+        // The host's revision is no longer the one the first message names.
+        await hostUntil((drafts) => own(drafts)!.revision > before.revision);
+        expect(starts(later), "it waits for the chat").toBe(0);
+        const id = started.find((s) => s.command === first)!.sessionId;
+        await release(first);
+        await oneChat(a, id, first, later);
+        expect(own(await hostDrafts())).toBeUndefined();
+      }, wire);
+    }, 120_000);
+  });
+
   test("all at once: a lost receipt, a stale digest, a cut history and a gap, with an approval waiting", async () => {
     await withDevice(async (a, wire) => {
       // A turn that waits for the reader in a chat of its own.
