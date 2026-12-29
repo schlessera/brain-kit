@@ -582,7 +582,9 @@ Subsequent chunks carry `append: true` without observations. The same
 request, socket, account and session, contiguous offsets and exact end
 before applying any page. A changed or interrupted read cannot advance a
 cursor. The PWA retries invalid page assembly once without proof and
-retains a visible retry for failed earlier reads.
+retains a visible retry for failed earlier reads. While it checks
+whether a chat was deleted, it keeps an arriving page with the read that
+asked for it, and drops the page if the chat is gone (#3231).
 
 `startIndex` and `totalMessages` have the same absolute meaning for other
 replay extensions. A page is distinguished by its mode and id. Its cursor

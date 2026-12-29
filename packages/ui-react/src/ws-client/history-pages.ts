@@ -265,6 +265,10 @@ export function createHistoryPages(
   return {
     resume,
     receive,
+    /** A page that arrived but may not be shown. Offer Retry rather than wait for it. */
+    discard(pageId: string) {
+      if (active?.pageId === pageId) cancel(true);
+    },
     clear,
     dispose() {
       unsubscribe();
