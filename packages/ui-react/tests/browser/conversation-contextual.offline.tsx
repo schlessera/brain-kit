@@ -74,9 +74,11 @@ async function contextualScene(
       current.ended = performance.now();
     }
   };
-  type Diagnostics = { pending: string[]; log: string[] };
+  type Diagnostics = { pending: string[]; log: string[]; tasks?: string[] };
   let atFailure: Promise<{ phase: string; fixture: Diagnostics | string }> | undefined,
     stopped: Diagnostics | undefined;
+  const downstream: ServerMessage[] = [];
+  let evidence: any;
   const attribute = () => {
     const now = performance.now(),
       { name, began, ended } = phase;
@@ -84,9 +86,27 @@ async function contextualScene(
       ended === undefined
         ? `${name} in flight for ${Math.round(now - began)}ms`
         : `${name} returned ${Math.round(now - ended)}ms earlier, after ${Math.round(ended - began)}ms`;
+    // Freeze the last browser observation before the diagnostic call yields.
+    // The child can still complete work between this and fixture shutdown.
+    const receipts = new Map<string, [string, string]>();
+    for (const frame of downstream)
+      if (frame.type === "conversation_work")
+        receipts.set(frame.requestId, [frame.state, frame.delivery]);
+    const observed = JSON.stringify({
+      release: evidence?.released,
+      tasks: evidence?.tasks.map(
+        ({ phase, completed }: { phase: string; completed: boolean }, i: number) => [
+          i + 1,
+          phase,
+          completed,
+        ],
+      ),
+      receiptsInRequestOrder: [...receipts.values()],
+    });
+    const snapshot = at + "\nobserved: " + observed;
     return commands.conversationServer({ op: "diagnostics", id: fixture.id }).then(
-      (found) => ({ phase: at, fixture: found as Diagnostics }),
-      (error) => ({ phase: at, fixture: `unavailable (${error})` }),
+      (found) => ({ phase: snapshot, fixture: found as Diagnostics }),
+      (error) => ({ phase: snapshot, fixture: `unavailable (${error})` }),
     );
   };
   // A timeout aborts the signal synchronously, before the abandoned test body can move on.
@@ -123,16 +143,22 @@ async function contextualScene(
     const found = await atFailure;
     if (!found) return;
     const known = typeof found.fixture === "string" ? undefined : found.fixture;
+    const transitions = known?.tasks ?? [];
+    const late = stopped?.tasks?.filter((line) => !transitions.includes(line)) ?? [];
     throw new Error(
-      `CONTEXTUAL_PHASE_AT_FAILURE: ${found.phase}\npending fixture call: ${known ? known.pending.join(", ") || "none" : found.fixture}\nchild log${stopped ? " after stop" : ""}: ${(stopped ?? known)?.log.join(" | ") || "none"}`,
+      [
+        `CONTEXTUAL_PHASE_AT_FAILURE: ${found.phase}`,
+        `pending fixture call: ${known ? known.pending.join(", ") || "none" : found.fixture}`,
+        `task transitions: ${transitions.join(" | ") || "none"}`,
+        `later transitions through stop: ${late.join(" | ") || "none"}`,
+        `child log${stopped ? " after stop" : ""}: ${(stopped ?? known)?.log.join(" | ") || "none"}`,
+      ].join("\n"),
     );
   });
   await started;
   ctx.signal.throwIfAborted();
   let cursor = 0;
   const upstream: any[] = [];
-  const downstream: ServerMessage[] = [];
-  let evidence: any;
   const pump = async (
     provider: unknown[] = [],
     release = false,
@@ -382,10 +408,13 @@ for (const provider of ["gemini", "gpt"] as const)
     expect(s.evidence().tasks[0].prompt).not.toContain("bronze owl");
     await s.pump([], true);
     await expect
-      .poll(async () => {
-        await s.pump();
-        return s.evidence().tasks[0]?.completed;
-      })
+      .poll(
+        async () => {
+          await s.pump();
+          return s.evidence().tasks[0]?.completed;
+        },
+        { message: "CONTEXTUAL_TASK_COMPLETION expected 1" },
+      )
       .toBe(true);
     await expect
       .poll(async () => {
@@ -712,13 +741,16 @@ for (const provider of ["gemini", "gpt"] as const)
       expect(s.evidence().tasks).toHaveLength(1);
       await s.pump([], true);
       await expect
-        .poll(async () => {
-          await s.pump();
-          return (
-            s.evidence().tasks.length === 2 &&
-            s.evidence().tasks.every((task: any) => task.completed)
-          );
-        })
+        .poll(
+          async () => {
+            await s.pump();
+            return (
+              s.evidence().tasks.length === 2 &&
+              s.evidence().tasks.every((task: any) => task.completed)
+            );
+          },
+          { message: "CONTEXTUAL_TASK_COMPLETION expected 2" },
+        )
         .toBe(true);
       await expect
         .poll(async () => {
@@ -886,10 +918,13 @@ for (const provider of ["gemini", "gpt"] as const)
       expect(s.host.scrollWidth).toBeLessThanOrEqual(s.host.clientWidth);
       await s.click(decision === "confirm" ? "Allow" : "Deny");
       await expect
-        .poll(async () => {
-          await s.pump();
-          return s.evidence().tasks[0].completed;
-        })
+        .poll(
+          async () => {
+            await s.pump();
+            return s.evidence().tasks[0].completed;
+          },
+          { message: "CONTEXTUAL_TASK_COMPLETION expected 1" },
+        )
         .toBe(true);
       expect(s.evidence().effect).toBe(decision === "confirm");
       expect(s.evidence().tasks[0].applied.ok).toBe(decision === "confirm");
@@ -968,10 +1003,13 @@ for (const provider of ["gemini", "gpt"] as const)
     );
     await s.pump([], true);
     await expect
-      .poll(async () => {
-        await s.pump();
-        return s.evidence().tasks.filter((task: any) => task.completed).length;
-      })
+      .poll(
+        async () => {
+          await s.pump();
+          return s.evidence().tasks.filter((task: any) => task.completed).length;
+        },
+        { message: "CONTEXTUAL_TASK_COMPLETION expected 2" },
+      )
       .toBe(2);
     await s.pump([
       provider === "gemini"
@@ -986,10 +1024,13 @@ for (const provider of ["gemini", "gpt"] as const)
       native("identity-followup"),
     ]);
     await expect
-      .poll(async () => {
-        await s.pump();
-        return s.evidence().tasks.filter((task: any) => task.completed).length;
-      })
+      .poll(
+        async () => {
+          await s.pump();
+          return s.evidence().tasks.filter((task: any) => task.completed).length;
+        },
+        { message: "CONTEXTUAL_TASK_COMPLETION expected 3" },
+      )
       .toBe(3);
     await expect
       .poll(async () => {
@@ -2094,10 +2135,13 @@ for (const provider of ["gemini", "gpt"] as const)
     }
     await s.pump([], true);
     await expect
-      .poll(async () => {
-        await s.pump();
-        return s.evidence().tasks[0]?.completed;
-      })
+      .poll(
+        async () => {
+          await s.pump();
+          return s.evidence().tasks[0]?.completed;
+        },
+        { message: "CONTEXTUAL_TASK_COMPLETION expected 1" },
+      )
       .toBe(true);
     await expect.poll(() => s.host.textContent).toContain("bronze owl");
     await s.pump([recognize(4, "Explain that comparison.")]);
@@ -2529,10 +2573,13 @@ for (const provider of ["gemini", "gpt"] as const)
       .toContain("The departure signal is a bronze owl.");
     await s.pump([], true);
     await expect
-      .poll(async () => {
-        await s.pump();
-        return s.evidence().tasks[0]?.completed;
-      })
+      .poll(
+        async () => {
+          await s.pump();
+          return s.evidence().tasks[0]?.completed;
+        },
+        { message: "CONTEXTUAL_TASK_COMPLETION expected 1" },
+      )
       .toBe(true);
     expect(s.evidence().tasks, "ONE_NEW_ORDINARY_CONTEXTUAL_TASK_ONLY").toHaveLength(1);
     expect(s.ui.stores.chat.getState().activeSessionId).toBe("odysseus-pylos");

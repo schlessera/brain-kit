@@ -77,6 +77,8 @@ const diagnostics = (server: Fixture) => {
     pending: [...server.pending].map(
       (entry) => `${entry.op} for ${Math.round(performance.now() - entry.began)}ms`,
     ),
+    // Frequent pumps can push a stalled task out of the request log.
+    tasks: lines.filter((line) => /^\+\d+ms task \d+ [a-z]+$/.test(line)).slice(-32),
     log: lines
       .filter((line, index) => index >= lines.length - 6 || line.includes("event loop lagged"))
       .slice(-20),

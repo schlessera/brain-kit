@@ -55,7 +55,20 @@ writeFileSync(join(root, "notes/departure-signal.md"), "---\ntitle: Departure si
 let released = false;
 let release!: () => void;
 const barrier = new Promise<void>(resolve => { release = () => { released = true; resolve(); }; });
-const tasks: Array<{ prompt: string; started: boolean; completed: boolean; read?: string; captured?: unknown; applied?: unknown }> = [];
+// Keep an ordinal trace independent of the browser snapshot. A result can
+// arrive after the last pump or during shutdown. Never log the task payload.
+type TaskPhase = "started" | "identified" | "read" | "released" | "aborted" | "applied" | "result" | "completed";
+const tasks: Array<{ phase: TaskPhase; prompt: string; started: boolean; completed: boolean; read?: string; captured?: unknown; applied?: unknown }> = [];
+function beginTask(prompt: string) {
+  const task: typeof tasks[number] = { phase: "started", prompt, started: true, completed: false };
+  const n = tasks.push(task);
+  const mark = (phase: TaskPhase) => {
+    task.phase = phase;
+    trace(`task ${n} ${phase}`);
+  };
+  mark("started");
+  return { task, mark };
+}
 const sent: Record<string, any>[] = [];
 let remote: Bun.ServerWebSocket<undefined> | undefined;
 const upstream = Bun.serve<undefined>({ hostname: "127.0.0.1", port: 0,
@@ -82,31 +95,43 @@ let activeRequest: Parameters<AgentBackend["startTurn"]>[0];
 // inference is scripted: the runner emits session_info and all scoped frames.
 const queryFn = ((params: { options?: Options }) => (async function* () {
   const req = activeRequest;
-  const task: typeof tasks[number] = { prompt: req.prompt, started: true, completed: false }; tasks.push(task);
+  const { task, mark } = beginTask(req.prompt);
   await identityReady;
   const sessionId = params.options?.resume ?? backendSession;
   yield { type: "system", subtype: "init", session_id: sessionId, apiKeySource: "none" };
+  mark("identified");
   task.read = (await req.bridge.readBrainBase!("notes/departure-signal.md")).content;
+  mark("read");
   await barrier;
-  if (req.signal.aborted) return;
+  mark("released");
+  if (req.signal.aborted) return mark("aborted");
   task.applied = await req.bridge.applyBrain!({ operation: "write", path: tasks.length === 1 ? "notes/contextual-raft.md" : `notes/contextual-raft-${tasks.length}.md`, content: "Odysseus repairs the raft.\n", expectedBaseHash: null });
+  mark("applied");
   yield { type: "stream_event", session_id: sessionId, event: { type: "content_block_delta", delta: { type: "text_delta", text: task.read + " The host task has finished." } } };
+  mark("result");
   yield { type: "result", subtype: "success", session_id: sessionId, total_cost_usd: 0, duration_ms: 1, num_turns: 1 };
   task.completed = true;
+  mark("completed");
 })()) as unknown as typeof query;
 const production = createClaudeBackend({ brainPath: root, ...(delayedIdentity ? { queryFn, listSessionsFn: (async () => []) as never } : {}), allowedTools: ["Read", "mcp__brain-ui__brain_add", ...(action === "permitted" ? ["mcp__brain-ui__write_file"] : [])] });
 const scriptedBackend = makeFakeBackend({ id: "fake", capabilities: { permissions: true }, startTurn: async req => {
-  const task: typeof tasks[number] = { prompt: req.prompt, started: true, completed: false }; tasks.push(task);
+  const { task, mark } = beginTask(req.prompt);
   if (delayedIdentity) await identityReady;
   req.bridge.emit({ type: "session_info", sessionId: backendSession, isNew: !req.sessionId });
   // The same bridge and production policy as a typed task, never a voice executor.
+  mark("identified");
   task.read = (await req.bridge.readBrainBase!("notes/departure-signal.md")).content;
+  mark("read");
   await barrier;
-  if (req.signal.aborted) return;
+  mark("released");
+  if (req.signal.aborted) return mark("aborted");
   task.applied = await req.bridge.applyBrain!({ operation: "write", path: tasks.length === 1 ? "notes/contextual-raft.md" : `notes/contextual-raft-${tasks.length}.md`, content: "Odysseus repairs the raft.\n", expectedBaseHash: null });
+  mark("applied");
   req.bridge.emit({ type: "text_delta", text: task.read + " The host task has finished." });
+  mark("result");
   req.bridge.emit({ type: "result", sessionId: backendSession, outcome: "success", isError: false, durationMs: 1, numTurns: 1 });
   task.completed = true;
+  mark("completed");
 } });
 scriptedBackend.brainApplicationPolicy = production.brainApplicationPolicy;
 const backend = delayedIdentity ? production : scriptedBackend;
