@@ -18,7 +18,12 @@ import {
   checkIncoming,
   needsCheckpointMerge,
 } from "./mtime.js";
-import { checkpointAside, putCheckpointBack, setCheckpointAside } from "./mtime-aside.js";
+import {
+  checkpointAside,
+  putCheckpointBack,
+  setCheckpointAside,
+  takeCheckpointAside,
+} from "./mtime-aside.js";
 import type { MtimeOperation } from "../mtime-operations.js";
 import { MTIME_FILE } from "../mtime-checkpoint.js";
 import { git, isAncestor, ORIGIN_MAIN, unmergedPaths } from "./git.js";
@@ -575,6 +580,7 @@ export function pull(
   try {
     const snapshot = checkIncoming(root, operations);
     if (pendingState(root).kind === "none") setCheckpointAside(root);
+    else takeCheckpointAside(root);
     integrated = pullOriginMain(root, strategy, snapshot);
     if (INTEGRATED.has(integrated.pass.status)) unapplied = importPulledOperations(root, before);
   } catch (error) {

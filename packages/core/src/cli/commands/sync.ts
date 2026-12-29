@@ -9,7 +9,7 @@ import { assess, classifyPostSyncDirt, domainFor, workingTreeDirt } from "../../
 import { currentBranch, git, ORIGIN_MAIN, unmergedPaths } from "../../lib/sync/git.js";
 import { createSyncJudge, type SyncJudge } from "../../lib/sync/judge.js";
 import { conclude } from "../../lib/sync/merge-state.js";
-import { putCheckpointBack } from "../../lib/sync/mtime-aside.js";
+import { withCheckpointAside } from "../../lib/sync/mtime-aside.js";
 import { pull } from "../../lib/sync/pull.js";
 import { pushBranch } from "../../lib/sync/push.js";
 import { planFromFile, serializePlan } from "../../lib/sync/commit.js";
@@ -428,7 +428,10 @@ export const syncCommand: CoreCommand = {
       }
 
       case "resolve": {
-        const result = await resolveConflicts(syncEnv(cli));
+        const [result, kept] = await withCheckpointAside(root, () =>
+          resolveConflicts(syncEnv(cli)),
+        );
+        if (kept) console.error(kept);
         emit(cli.json, result, () => {
           console.log(`STATUS=${result.status}`);
           for (const r of result.resolved) {
@@ -465,8 +468,7 @@ export const syncCommand: CoreCommand = {
       }
 
       case "conclude": {
-        const done = conclude(root);
-        const kept = putCheckpointBack(root);
+        const [done, kept] = await withCheckpointAside(root, () => conclude(root));
         if (kept) done.detail = [done.detail, kept].filter(Boolean).join("; ");
         emit(cli.json, done, () => {
           console.log(`OUTCOME=${done.outcome}`);

@@ -5,6 +5,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   rmSync,
@@ -16,7 +17,11 @@ import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
 import { openDatabase } from "../src/lib/db";
 import { parseCheckpoint } from "../src/lib/mtime-checkpoint";
 import type { MtimeOperation } from "../src/lib/mtime-operations";
-import { putCheckpointBack, setCheckpointAside } from "../src/lib/sync/mtime-aside";
+import {
+  putCheckpointBack,
+  setCheckpointAside,
+  takeCheckpointAside,
+} from "../src/lib/sync/mtime-aside";
 import { runSync } from "../src/lib/sync/run";
 import { withoutSigningForEach } from "./git-fixture";
 import { cli, clone, file, index, other, revokedHistory, state, sync } from "./mtime-sync-fixture";
@@ -527,6 +532,347 @@ describe("an edit of the checkpoint left for the owner", () => {
     write(brain.root, file, extended(valid));
     await sync(brain.root);
     expect(parseCheckpoint(remoteText(brain.remote))).toHaveLength(3);
+  });
+});
+
+// ---- F42: a merge that waits for judgment ---------------------------------
+
+/** What a host cannot publish from the git directory, or in place of anything
+ * else, so it waits at its own place. */
+const OBJECTS = {
+  "linked cache": (root: string) => {
+    rmSync(join(root, ".brain-cache"), { recursive: true });
+    OBSTACLES.link(root);
+  },
+  "cache file": (root: string) => {
+    rmSync(join(root, ".brain-cache"), { recursive: true });
+    OBSTACLES.file(root);
+  },
+  "linked checkpoint": EDITS.link,
+  "checkpoint directory": EDITS.directory,
+};
+type Kind = keyof typeof OBJECTS;
+const KINDS = Object.keys(OBJECTS) as Kind[];
+const PLAN = "notes/raft.ts";
+/** The link, file or directory itself. */
+function object(root: string, kind: Kind) {
+  const path = join(root, kind.includes("cache") ? ".brain-cache" : file);
+  const entry = lstatSync(path);
+  if (entry.isSymbolicLink()) return ["link", readlinkSync(path)];
+  return entry.isFile() ? readFileSync(path, "utf8") : readFileSync(join(path, "log.txt"), "utf8");
+}
+/** A conflict no strategy resolves, over what the owner left. A full sync
+ * commits that the other files of an obstructed cache directory are gone, so
+ * only `sync pull` meets a peer's change of one with the file still in HEAD. */
+async function waiting(
+  kind: Kind,
+  { damaged = false, caches = false, theirs = {} as Record<string, string> } = {},
+) {
+  const { brain, peer, valid } = await revokedHistory();
+  const root = brain.root;
+  const charts = ".brain-cache/README.md";
+  commitAndPush(root, { [PLAN]: "export const mast = 1;\n", [charts]: "Sea.\n" }, "Plan the raft");
+  if (damaged) commitAndPush(root, { [file]: BAD }, "Merge by hand");
+  git(peer, "pull", "-q", "--ff-only");
+  commitAndPush(
+    peer,
+    {
+      [PLAN]: "export const mast = 2;\n",
+      ...(damaged ? {} : { [file]: extended(valid) }),
+      ...theirs,
+      ...(caches ? { [charts]: "Sea charts.\n" } : {}),
+    },
+    "Raise the mast",
+  );
+  const pullOnly = caches && kind.includes("cache");
+  write(root, PLAN, "export const mast = 3;\n");
+  if (pullOnly) git(root, "commit", "-qam", "Move the mast");
+  OBJECTS[kind](root);
+  const before = object(root, kind);
+  const run = async () => {
+    const { body } = await syncJson(root, pullOnly ? "pull" : "run");
+    expect<unknown>(body.status, body.reason).toBe(pullOnly ? "conflicted" : "needs-judgment");
+    expect(body.reason).toContain("brain sync conclude");
+    expect(object(root, kind)).toEqual(before);
+    expect(gitMayFail(root, "rev-parse", "-q", "--verify", "MERGE_HEAD")).toBe(0);
+    noLinks(root);
+  };
+  await run();
+  const resolve = () => {
+    write(root, PLAN, "export const mast = 5;\n");
+    git(root, "add", PLAN);
+  };
+  /** Every operation reached the remote, and the owner's object is as it was. */
+  const settled = async () => {
+    expect(object(root, kind)).toEqual(before);
+    expect(asides(root)).toEqual([]);
+    if (pullOnly) git(root, "push", "-q", "origin", "main");
+    else {
+      const { body } = await syncJson(root, "run");
+      expect<unknown>(body.checkpoint?.contentSynced, body.reason).toBe(true);
+    }
+    expect(git(brain.remote, "show", "main:" + PLAN)).toBe("export const mast = 5;");
+    expect(object(root, kind)).toEqual(before);
+    if (caches) expect(git(brain.remote, "show", "main:" + charts)).toBe("Sea charts.");
+    if (damaged) return expect(remoteText(brain.remote)).toBe(BAD.trim());
+    const published = parseCheckpoint(remoteText(brain.remote));
+    expect(published).toHaveLength(3);
+    for (const op of parseCheckpoint(valid)) expect(published).toContainEqual(op);
+  };
+  return { root, remote: brain.remote, valid, before, run, resolve, settled };
+}
+/** A host refuses any link that a run adds below `.git`. */
+function noLinks(root: string) {
+  for (const name of asides(root))
+    for (const path of new Bun.Glob("**").scanSync({
+      cwd: join(root, ".git", name),
+      onlyFiles: false,
+      dot: true,
+    }))
+      expect(lstatSync(join(root, ".git", name, path)).isSymbolicLink(), path).toBe(false);
+}
+
+describe("what the owner left in the way of the checkpoint, while a merge waits", () => {
+  for (const kind of KINDS) {
+    for (const damaged of [false, true])
+      test(`stands at its place until sync concludes (${kind}, malformed HEAD: ${damaged})`, async () => {
+        const { root, run, resolve, settled } = await waiting(kind, { damaged });
+        await run();
+        resolve();
+        const { code, body } = await syncJson(root, "conclude");
+        expect(code, JSON.stringify(body)).toBe(0);
+        await settled();
+      });
+
+    test(`is as it was after the owner commits the merge (${kind})`, async () => {
+      const { root, resolve, settled } = await waiting(kind);
+      resolve();
+      git(root, "commit", "-q", "--no-edit");
+      await syncJson(root, "conclude");
+      await settled();
+    });
+
+    for (const caches of [false, true])
+      test(`is as it was after an abort (${kind}, other caches changed: ${caches})`, async () => {
+        const { root, before, run, resolve, settled } = await waiting(kind, { caches });
+        const aborted = gitMayFail(root, "merge", "--abort");
+        if (kind === "cache file" && caches) {
+          // Git refuses, and loses nothing.
+          expect(aborted).not.toBe(0);
+          expect(object(root, kind)).toEqual(before);
+          rmSync(join(root, ".brain-cache"));
+          git(root, "merge", "--abort");
+          rmSync(join(root, ".brain-cache"), { recursive: true });
+          write(root, ".brain-cache", before as string);
+        } else expect(aborted).toBe(0);
+        expect((await syncJson(root, "conclude")).code).toBe(0);
+        expect(object(root, kind)).toEqual(before);
+        expect(asides(root)).toEqual([]);
+        expect(git(root, "diff", "--cached", "--name-only")).toBe("");
+        await run();
+        resolve();
+        await syncJson(root, "conclude");
+        await settled();
+      });
+
+    test(`comes back when the conclusion is killed (${kind})`, async () => {
+      const { root, resolve, settled } = await waiting(kind);
+      resolve();
+      const hook = join(root, ".git/hooks/pre-commit");
+      writeFileSync(hook, `#!/bin/sh\nkill -9 "$(cut -d' ' -f4 /proc/$PPID/stat)"\nexit 1\n`, {
+        mode: 0o755,
+      });
+      const killed = Bun.spawnSync(
+        [process.execPath, join(import.meta.dir, "../src/cli/brain.ts"), "sync", "conclude"],
+        { cwd: root, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(killed.signalCode, killed.stderr.toString()).toBe("SIGKILL");
+      rmSync(hook);
+      // Its git holds the lock until the hook has returned.
+      while (existsSync(join(root, ".git/index.lock"))) await Bun.sleep(5);
+      await syncJson(root, "conclude");
+      await settled();
+    });
+  }
+
+  test("a refused conclusion leaves it at its place", async () => {
+    const { root, before, resolve, settled } = await waiting("linked cache");
+    resolve();
+    const hook = join(root, ".git/hooks/pre-commit");
+    writeFileSync(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    for (const verb of ["conclude", "run"]) {
+      expect((await syncJson(root, verb)).code).toBe(1);
+      expect(object(root, "linked cache")).toEqual(before);
+      noLinks(root);
+    }
+    rmSync(hook);
+    expect((await syncJson(root, "conclude")).code).toBe(0);
+    await settled();
+  });
+
+  for (const kind of ["linked cache", "linked checkpoint"] as const)
+    test(`the owner's change of it meanwhile stands (${kind})`, async () => {
+      const { root, resolve } = await waiting(kind);
+      const path = join(root, kind === "linked cache" ? ".brain-cache" : file);
+      rmSync(path);
+      symlinkSync("../harbor.json", path);
+      resolve();
+      expect((await syncJson(root, "conclude")).code).toBe(0);
+      expect(readlinkSync(path)).toBe("../harbor.json");
+      expect(asides(root)).toEqual([]);
+    });
+
+  test("a pull after a stopped run merges a derived cache in the brain, not behind the link", async () => {
+    const cache = ".brain-cache/assets.jsonl";
+    const line = (stage: number) => JSON.stringify({ k: `sources/${stage}.jpg`, v: "Mast" }) + "\n";
+    const { root, before } = await waiting("linked cache", { theirs: { [cache]: line(3) } });
+    // Stopped after Git's conflict and before the caches were merged.
+    takeCheckpointAside(root);
+    const stages = [2, 3].map((stage) => {
+      write(root, cache, line(stage));
+      return `100644 ${git(root, "hash-object", "-w", cache)} ${stage}\t${cache}\n`;
+    });
+    git(root, "rm", "-q", "--cached", cache);
+    const added = Bun.spawnSync(["git", "update-index", "--index-info"], {
+      cwd: root,
+      stdin: Buffer.from(stages.join("")),
+    });
+    expect(added.exitCode).toBe(0);
+    const behind = readdirSync(before[1]!);
+    const { body } = await syncJson(root, "pull");
+    expect(body.mergedCaches, JSON.stringify(body)).toEqual([cache]);
+    expect(object(root, "linked cache")).toEqual(before);
+    expect(readdirSync(before[1]!)).toEqual(behind);
+    expect(git(root, "show", ":" + cache)).toContain("sources/3.jpg");
+  });
+
+  test("a merge the owner starts again by hand keeps its checkpoint conflict", async () => {
+    const { root, remote, before, valid, resolve } = await waiting("linked checkpoint");
+    git(root, "merge", "--abort");
+    rmSync(join(root, file));
+    git(root, "checkout", "--", file);
+    write(root, file, extended(valid, "00000000-0000-4000-8000-000000000004"));
+    git(root, "commit", "-qm", "Revoke it here too", "--", file);
+    expect(gitMayFail(root, "merge", "origin/main")).not.toBe(0);
+    expect(git(root, "ls-files", "-u", "--", file)).not.toBe("");
+    resolve();
+    const { body } = await syncJson(root, "run");
+    expect<unknown>(body.checkpoint?.contentSynced, body.reason).toBe(true);
+    expect(parseCheckpoint(remoteText(remote))).toHaveLength(4);
+    expect(object(root, "linked checkpoint")).toEqual(before);
+    expect(asides(root)).toEqual([]);
+  });
+
+  test("an edit the owner makes after a stopped run is not replaced", async () => {
+    const { root } = await waiting("linked checkpoint");
+    takeCheckpointAside(root);
+    write(root, file, BAD);
+    expect(putCheckpointBack(root)).toBeNull();
+    expect(readFileSync(join(root, file), "utf8")).toBe(BAD);
+  });
+
+  test("a version the owner stages meanwhile stays staged", async () => {
+    const { root, before } = await waiting("linked checkpoint");
+    takeCheckpointAside(root);
+    write(root, file, BAD);
+    git(root, "add", "-f", file);
+    expect(putCheckpointBack(root)).toBeNull();
+    expect(object(root, "linked checkpoint")).toEqual(before);
+    expect(git(root, "show", ":" + file)).toBe(BAD.trim());
+  });
+
+  test("a full sync resolves another cache file behind the link", async () => {
+    const { root, resolve } = await waiting("linked cache", {
+      theirs: { ".brain-cache/README.md": "Sea charts.\n" },
+    });
+    expect(git(root, "ls-files", "-u", "--", ".brain-cache/README.md")).toBe("");
+    expect(git(root, "show", ":.brain-cache/README.md")).toBe("Sea charts.");
+    resolve();
+    expect((await syncJson(root, "conclude")).code).toBe(0);
+    expect(git(root, "show", "HEAD:.brain-cache/README.md")).toBe("Sea charts.");
+  });
+
+  describe("over a conflict in the linked directory", () => {
+    const harbor = ".brain-cache/harbor.ts";
+    async function conflicted() {
+      const { brain, peer } = await revokedHistory();
+      const root = brain.root;
+      commitAndPush(root, { [harbor]: "export const depth = 1;\n" }, "Chart the harbor");
+      git(peer, "pull", "-q", "--ff-only");
+      commitAndPush(peer, { [harbor]: "export const depth = 2;\n" }, "Sound the harbor");
+      write(root, harbor, "export const depth = 3;\n");
+      git(root, "commit", "-qam", "Sound it again");
+      OBJECTS["linked cache"](root);
+      const before = object(root, "linked cache");
+      const stands = () => {
+        expect(object(root, "linked cache")).toEqual(before);
+        noLinks(root);
+      };
+      expect((await syncJson(root, "pull")).body.conflicts).toEqual([harbor]);
+      stands();
+      return { root, before, stands };
+    }
+
+    test("it stands, and returns once the owner settles the conflict", async () => {
+      const { root, before, stands } = await conflicted();
+      expect((await syncJson(root, "resolve")).body.status).toBe("needs-judgment");
+      stands();
+      expect((await syncJson(root, "conclude")).code).toBe(1);
+      stands();
+      rmSync(join(root, ".brain-cache"));
+      git(root, "checkout", "-q", "--theirs", "--", harbor);
+      git(root, "add", harbor);
+      expect((await syncJson(root, "conclude")).code).toBe(0);
+      expect(git(root, "show", "HEAD:" + harbor)).toBe("export const depth = 2;");
+      expect(object(root, "linked cache")).toEqual(before);
+      expect(asides(root)).toEqual([]);
+    });
+
+    test("it never replaces a resolution the owner writes after a stopped run", async () => {
+      const { root, stands } = await conflicted();
+      takeCheckpointAside(root);
+      write(root, harbor, "export const depth = 5;\n");
+      expect(putCheckpointBack(root)).toBeNull();
+      expect(readFileSync(join(root, harbor), "utf8")).toBe("export const depth = 5;\n");
+      git(root, "add", harbor);
+      await syncJson(root, "resolve");
+      stands();
+      expect(git(root, "show", ":" + harbor)).toBe("export const depth = 5;");
+    });
+  });
+
+  test("a file the owner puts in place of a linked checkpoint stands", async () => {
+    const { root, resolve } = await waiting("linked checkpoint");
+    rmSync(join(root, file));
+    write(root, file, BAD);
+    resolve();
+    expect((await syncJson(root, "conclude")).code).toBe(0);
+    expect(readFileSync(join(root, file), "utf8")).toBe(BAD);
+    expect(asides(root)).toEqual([]);
+  });
+
+  test("a directory the owner removes is not made again", async () => {
+    const { root, resolve } = await waiting("checkpoint directory");
+    rmSync(join(root, file), { recursive: true });
+    resolve();
+    expect((await syncJson(root, "conclude")).code).toBe(0);
+    expect(parseCheckpoint(readFileSync(join(root, file), "utf8"))).toHaveLength(3);
+    expect(asides(root)).toEqual([]);
+  });
+
+  test("files the owner adds after an abort outlive the link, which is kept as text", async () => {
+    const { root, before } = await waiting("linked cache", { caches: true });
+    // Git puts a directory in place of the link.
+    git(root, "merge", "--abort");
+    write(root, ".brain-cache/charts.md", "Scylla.\n");
+    const { code, body } = await syncJson(root, "conclude");
+    expect(code).toBe(0);
+    expect(body.detail).toContain("edited again");
+    expect(readFileSync(join(root, ".brain-cache/charts.md"), "utf8")).toBe("Scylla.\n");
+    expect(asides(root)).toHaveLength(1);
+    noLinks(root);
+    const record = readFileSync(join(root, ".git", asides(root)[0]!, "state.json"), "utf8");
+    expect(JSON.parse(record).link).toBe(before[1]);
   });
 });
 

@@ -1701,8 +1701,29 @@ A pull sets such an edit, or what is at `.brain-cache`, aside in the Git
 directory as `BRAIN_SYNC_CHECKPOINT`, so that Git can integrate the remote.
 It then puts back the file and its index entry, each as it was. A side that
 was as `HEAD` had it follows the new `HEAD`. When a conflict leaves the merge
-in progress, the edit stays there until the merge is finished, and `reason`
-says so. After a run that was stopped, the next `brain sync`, `brain sync
+in progress, an edit that is a regular file or staged stays there until the
+merge is finished. A link, a directory or a file at `.brain-cache` does not:
+it stands at its own place while the merge waits, and each sync command moves
+it aside only while it runs. `reason` says which of the two applies. So a
+hosted sync can publish the conflict: its host accepts no link in the Git
+directory and no directory in place of anything else. After you finish or
+abort the merge yourself, run `brain sync conclude`, which puts back what is
+missing. Git itself has these limits:
+
+- `git merge --abort` can put a directory in place of a link at
+  `.brain-cache`. The record also holds the link as text, and `brain sync
+  conclude` makes it again. If you added files to that directory first, they
+  stay and the link stays recorded. A host refuses to publish that directory
+  alone, so abort and conclude in one command there, after
+  `git update-index -q --refresh`, because publication replaced every file.
+- Git refuses to abort, and changes nothing, when another tracked file under
+  `.brain-cache` must be restored where you left a file, or a link to a
+  directory that has it. Move yours away, abort, put it back and conclude.
+- A conflict in another file under `.brain-cache` cannot be settled behind a
+  link. Remove the link, settle the conflict and conclude, which makes the
+  link again. A file you left there you put back yourself.
+
+After a run that was stopped, the next `brain sync`, `brain sync
 pull` or `brain sync conclude` puts it back. If you edited the file again in
 between, sync keeps the newer edit and leaves the earlier one in
 `BRAIN_SYNC_CHECKPOINT-<UUID>`, which it names once. One case still stops the

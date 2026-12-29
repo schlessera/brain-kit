@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -1159,6 +1160,161 @@ for (const [state, { withheld, published }] of Object.entries(LEFT_BY_OWNER))
       server.stop(true);
     }
   }, 120_000);
+
+/** What the owner can leave where the checkpoint belongs that a conflict must
+ * not make unpublishable: a host refuses a link in the git directory, and a
+ * directory in place of anything else. */
+const IN_THE_WAY: Record<string, (brain: string, outside: string) => void> = {
+  "a linked cache directory": (brain, outside) => {
+    renameSync(join(brain, ".brain-cache"), outside);
+    symlinkSync(outside, join(brain, ".brain-cache"));
+  },
+  "a file for a cache directory": (brain) => {
+    rmSync(join(brain, ".brain-cache"), { recursive: true });
+    writeFileSync(join(brain, ".brain-cache"), "mast\n");
+  },
+  "a checkpoint linked inside the brain": (brain) => {
+    renameSync(join(brain, checkpointFile), join(brain, "notes/kept.sentinel"));
+    symlinkSync("../notes/kept.sentinel", join(brain, checkpointFile));
+  },
+  "a checkpoint linked outside the brain": (brain, outside) => {
+    renameSync(join(brain, checkpointFile), outside);
+    symlinkSync(outside, join(brain, checkpointFile));
+  },
+  "a directory for a checkpoint": (brain) => {
+    rmSync(join(brain, checkpointFile));
+    mkdirSync(join(brain, checkpointFile));
+    writeFileSync(join(brain, checkpointFile, "log.txt"), "oars\n");
+    symlinkSync("log.txt", join(brain, checkpointFile, "latest"));
+  },
+  "a staged edit": (brain) => {
+    writeFileSync(join(brain, checkpointFile), "{mast\n");
+    git(brain, "add", checkpointFile);
+  },
+};
+/** What stands where the checkpoint belongs, links as links. */
+function ownerState(brain: string) {
+  const walk = (path: string): unknown => {
+    const info = lstatSync(path);
+    if (info.isSymbolicLink()) return { link: readlinkSync(path) };
+    if (info.isFile()) return { mode: info.mode, text: readFileSync(path, "utf8") };
+    return Object.fromEntries(
+      readdirSync(path)
+        .sort()
+        .map((name) => [name, walk(join(path, name))]),
+    );
+  };
+  const cache = join(brain, ".brain-cache");
+  return walk(lstatSync(cache).isDirectory() ? join(brain, checkpointFile) : cache);
+}
+for (const [state, leave] of Object.entries(IN_THE_WAY))
+  test(`hosted sync publishes a conflict, its abort and its resolution past ${state}`, async () => {
+    const f = fixture();
+    seedCheckpoint(f.brain);
+    git(f.brain, "pull", "--no-rebase", "--no-edit", "origin", "main");
+    const plan = "notes/raft.ts";
+    writeFileSync(join(f.brain, plan), "export const mast = 1;\n");
+    const charts = ".brain-cache/README.md";
+    writeFileSync(join(f.brain, charts), "Sea.\n");
+    git(f.brain, "add", "-A", "notes", checkpointFile, charts);
+    git(f.brain, "commit", "-m", "Plan the raft");
+    git(f.brain, "push", "origin", "main");
+    const peer = join(f.root, "peer");
+    git(f.root, "clone", f.remote, peer);
+    git(peer, "config", "user.name", "Telemachus");
+    git(peer, "config", "user.email", "telemachus@example.test");
+    const { operations } = JSON.parse(readFileSync(join(peer, checkpointFile), "utf8"));
+    const theirs = { ...operations[0], id: "00000000-0000-4000-8000-000000000003" };
+    writeFileSync(
+      join(peer, checkpointFile),
+      JSON.stringify({ version: 1, operations: [theirs, ...operations] }) + "\n",
+    );
+    writeFileSync(join(peer, plan), "export const mast = 2;\n");
+    writeFileSync(join(peer, charts), "Sea charts.\n");
+    git(peer, "commit", "-qam", "Raise the mast");
+    git(peer, "push", "origin", "main");
+
+    const outside = join(f.root, "elsewhere");
+    leave(f.brain, outside);
+    const before = ownerState(f.brain);
+    const index = git(f.brain, "ls-files", "-s", "--", checkpointFile);
+    const behind = existsSync(outside) && lstatSync(outside).isFile() && readFileSync(outside);
+    writeFileSync(join(f.brain, plan), "export const mast = 3;\n");
+    const server = fixtureRemote(f.root, f.remote);
+    git(f.brain, "remote", "set-url", "origin", `${server.url}remote.git`);
+    const merging = () => existsSync(join(f.brain, ".git/MERGE_HEAD"));
+    const records = () =>
+      readdirSync(join(f.brain, ".git")).filter((name) => name.startsWith("BRAIN_"));
+    const brain = join(f.brain, "node_modules/.bin/brain");
+    // Each run is a restart: a new host over what the last one published.
+    const run = (argv: string[], sync = false) =>
+      createHostBoundary({
+        brainPath: f.brain,
+        nativeManager: f.nativeManager,
+        dbPath: f.dbPath,
+      }).run({
+        argv,
+        env: { PATH: process.env.PATH },
+        credentials: false,
+        gate: "exclusive",
+        sync,
+        purpose: "owner conflict sync",
+      });
+    const conflict = async (pull = false) => {
+      const result = await run([brain, "sync", ...(pull ? ["pull"] : []), "--json"], true);
+      expect(result.exitCode, result.stdout + result.stderr).toBe(pull ? 0 : 3);
+      const { status } = pull ? JSON.parse(result.stdout) : JSON.parse(result.stdout).run;
+      expect(status).toBe(pull ? "conflicted" : "needs-judgment");
+      expect(merging()).toBe(true);
+      expect(git(f.brain, "ls-files", "-u", "--", plan)).not.toBe("");
+      if (state !== "a staged edit") expect(ownerState(f.brain)).toEqual(before);
+    };
+    // A full sync commits that the other files of such a directory are gone.
+    // `sync pull` does not, so Git has one to restore when it aborts.
+    const cache = !lstatSync(join(f.brain, ".brain-cache")).isDirectory();
+    if (cache) git(f.brain, "commit", "-qm", "Move the mast", "--", plan);
+    try {
+      await conflict(cache);
+      // Publication gives every file a new inode, so Git must look again first.
+      const abort = "git update-index -q --refresh; git merge --abort";
+      if (state === "a linked cache directory") {
+        // Git itself puts a directory in place of the link. Alone, that is
+        // still refused, and it costs nothing.
+        await expect(run(["/bin/sh", "-c", abort])).rejects.toThrow("directory");
+        expect(merging()).toBe(true);
+        expect(ownerState(f.brain)).toEqual(before);
+      }
+      const aborted = await run(["/bin/sh", "-c", `${abort} && ${brain} sync conclude --json`]);
+      if (state === "a file for a cache directory") {
+        // Git does not abort over a file it does not know, and loses nothing.
+        expect(aborted.exitCode).not.toBe(0);
+        expect(merging()).toBe(true);
+      } else {
+        expect(aborted.exitCode, aborted.stdout + aborted.stderr).toBe(0);
+        expect(merging()).toBe(false);
+        expect(records()).toEqual([]);
+        expect(git(f.brain, "ls-files", "-s", "--", checkpointFile)).toBe(index);
+      }
+      expect(ownerState(f.brain)).toEqual(before);
+
+      await conflict();
+      writeFileSync(join(f.brain, plan), "export const mast = 5;\n");
+      git(f.brain, "add", plan);
+      const done = await run([brain, "sync", "--json"], true);
+      const result = JSON.parse(done.stdout).run;
+      expect<unknown>(result.checkpoint?.contentSynced, done.stdout + done.stderr).toBe(true);
+      expect(merging()).toBe(false);
+      expect(records()).toEqual([]);
+      expect(ownerState(f.brain)).toEqual(before);
+      if (behind) expect(readFileSync(outside)).toEqual(behind);
+      expect(git(f.remote, "show", `main:${plan}`)).toBe("export const mast = 5;");
+      if (!cache) expect(git(f.remote, "show", `main:${charts}`)).toBe("Sea charts.");
+      const published = JSON.parse(git(f.remote, "show", `main:${checkpointFile}`));
+      expect(published.operations).toHaveLength(2);
+    } finally {
+      server.stop(true);
+    }
+  }, 180_000);
 
 test("an incoming policy edit still pauses for review past a damaged checkpoint", async () => {
   const f = fixture();

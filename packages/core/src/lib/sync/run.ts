@@ -63,7 +63,7 @@ import {
 import { currentBranch, git, isAncestor, ORIGIN_MAIN, unmergedPaths } from "./git.js";
 import { FILE_HEAD_MAX_BYTES, type SyncJudge, type SyncJudgeReport } from "./judge.js";
 import { conclude, pendingState, rememberResolvedExtras, type Conclusion } from "./merge-state.js";
-import { checkpointAside, putCheckpointBack } from "./mtime-aside.js";
+import { checkpointAside, putCheckpointBack, withCheckpointAside } from "./mtime-aside.js";
 import { pull, type PullEnvelope } from "./pull.js";
 import { pushBranch } from "./push.js";
 import { renderReport } from "./report.js";
@@ -805,6 +805,12 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
     return failed.length > 0 ? `commit failed: ${failed.join("; ")}` : null;
   };
 
+  const aside = async <T>(step: () => T | Promise<T>): Promise<T> => {
+    const [done, kept] = await withCheckpointAside(root, step);
+    displaced ??= kept;
+    return done;
+  };
+
   const branch = currentBranch(root);
   if (branch !== "main") return finish("failed", `not on main branch (current: ${branch})`);
 
@@ -851,14 +857,13 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
         pending.unmerged.length === 0
       ) {
         concludedPending = true;
-        const done = await timed("conclude", () => conclude(root, pending, snapshot));
+        const done = await timed("conclude", () => aside(() => conclude(root, pending, snapshot)));
         steps.conclude.push(done);
         if (done.outcome !== "committed")
           return finish(
             "failed",
             `could not finish the pending ${pending.kind}: ${done.detail ?? done.outcome}`,
           );
-        displaced ??= putCheckpointBack(root);
       }
 
       pulls++;
@@ -872,7 +877,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
       }
 
       if (pulled.status === "conflicted") {
-        const resolved = await timed("resolve", () => resolveConflicts(env));
+        const resolved = await timed("resolve", () => aside(() => resolveConflicts(env)));
         steps.resolve.push(resolved);
         if (resolved.status === "needs-judgment") {
           unresolved.push(...resolved.unresolved);
@@ -881,7 +886,9 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
             "a conflict no strategy resolves; the merge is left in progress",
           );
         }
-        const done = await timed("conclude", () => conclude(root, undefined, snapshot));
+        const done = await timed("conclude", () =>
+          aside(() => conclude(root, undefined, snapshot)),
+        );
         steps.conclude.push(done);
         if (done.outcome !== "committed" && done.outcome !== "unstaged") {
           return finish(
@@ -889,7 +896,6 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
             `could not conclude the resolved merge: ${done.detail ?? done.outcome}`,
           );
         }
-        displaced ??= putCheckpointBack(root);
       }
 
       if (commitAfterPull) {
