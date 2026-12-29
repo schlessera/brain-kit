@@ -21,7 +21,7 @@ import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { sessionPromptContextLocation } from "@schlessera/brain-ui-sdk/server";
 import { baseline, legacySdkTurn } from "./legacy-sdk-turn.js";
 import { TurnTerminal, TurnFrames } from "../../src/turn-terminal.js";
-import { gatedPrompt, promptGateCheck } from "../../src/turn-prompt-gate.js";
+import { gatedPrompt, promptGateCheck, promptInputRefusal } from "../../src/turn-prompt-gate.js";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { INFERENCE_PLACEHOLDER, startInferenceRelay } from "@schlessera/brain-host-runtime/internal";
 import { createClaudeSdkTurn } from "../../src/sdk-options.js";
@@ -526,7 +526,7 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
             capture.qualification!.promptReleased = allowed;
             capture.qualification!.refusal = terminal.refused;
             return allowed;
-          });
+          }, promptInputRefusal(terminal, () => {}, "fixture"));
         }
         runtime = query({ prompt, options: turn.options });
         for await (const message of runtime) {
@@ -763,7 +763,7 @@ async function runDirectFastScenario(scenario: string): Promise<HistoryCapture> 
       // regardless, so only the runtime's own policy can stop the request.
       if (!release) controller.abort();
       return release;
-    });
+    }, promptInputRefusal(terminal, () => {}, "fixture"));
     const timer = setTimeout(() => controller.abort(), watchdogMs(45_000));
     const results: unknown[] = [];
     try {

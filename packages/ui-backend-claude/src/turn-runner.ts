@@ -43,7 +43,7 @@ import type { KeyedLock } from "@schlessera/brain-ui-sdk/server";
 
 import { archiveIdleSessions, transcriptPaths } from "./transcript-archive.js";
 import { relayAdapterOptions, TurnInferenceRelay } from "./turn-inference-relay.js";
-import { gatedPrompt, promptGateCheck } from "./turn-prompt-gate.js";
+import { gatedPrompt, promptGateCheck, promptInputRefusal } from "./turn-prompt-gate.js";
 import { reportTurnRuntime, turnActivityReporter, WorkerLimitReporter } from "./turn-reporting.js";
 import { runTurnStream } from "./turn-stream.js";
 import { sessionTitlePrompt } from "./session-title.js";
@@ -468,6 +468,7 @@ async function runAdmittedTurn(runner: TurnRunnerState, claim: ClaimedTurn): Pro
         reportActivity,
         reportRuntime,
       }),
+      promptInputRefusal(terminal, options.log, profile.id),
     );
     const result = runner.queryFn({
       prompt,

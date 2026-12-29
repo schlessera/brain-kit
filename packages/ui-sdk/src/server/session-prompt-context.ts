@@ -229,6 +229,14 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
       if (!renamed) rmSync(temp, { force: true });
     }
   }
+  /** Whether the note was queued on `state`; the caller writes it. */
+  function addNote(state: Snapshot, key: string, text: string, id: string): boolean {
+    if (state.notesDelivered?.includes(id)) return false;
+    // Queued last, whatever its key held before: notes are delivered in the order they were queued (#5690).
+    const { [key]: _replaced, ...others } = state.notesPending ?? {};
+    state.notesPending = { ...others, [key]: { id, text } };
+    return true;
+  }
   return {
     append(): string | undefined {
       return read().append;
@@ -322,11 +330,7 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
      */
     queueNote(key: string, text: string, id: string = randomUUID()): void {
       const state = read();
-      if (state.notesDelivered?.includes(id)) return;
-      // Queued last, whatever its key held before: notes are delivered in the order they were queued (#5690).
-      const { [key]: _replaced, ...others } = state.notesPending ?? {};
-      state.notesPending = { ...others, [key]: { id, text } };
-      write(state);
+      if (addNote(state, key, text, id)) write(state);
     },
     /**
      * `turn.sendTime` is when the host received this message (#5713). Its line
@@ -340,13 +344,21 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
      * with the UTF-8 byte length of the text it carries (only the changed
      * lines, when that is all it carries): keys and sizes only, never a value
      * (#6505).
+     * `queue` holds notes to queue as `queueNote` does, in the same write that
+     * stores the turn, so a turn that cannot be stored leaves none behind (#4375).
      */
     prepare(
       original: string,
       facts: SessionPromptFacts,
-      turn: { sendTime?: TurnSendTime; timeZone?: string; byLine?: readonly string[] } = {},
+      turn: {
+        sendTime?: TurnSendTime;
+        timeZone?: string;
+        byLine?: readonly string[];
+        queue?: readonly { key: string; id: string; text: string }[];
+      } = {},
     ): { id: string; text: string; resent: SessionPromptResent } {
       const state = read();
+      for (const note of turn.queue ?? []) addNote(state, note.key, note.text, note.id);
       const changed: [string, string][] = [];
       for (const [key, value] of Object.entries(facts)) {
         const delivered = Object.hasOwn(state.delivered, key) ? state.delivered[key] : undefined;

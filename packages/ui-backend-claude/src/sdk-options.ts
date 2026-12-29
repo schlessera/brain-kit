@@ -878,9 +878,16 @@ export function assemblePromptContext(
         // How the previous turn ended, once, in the new tail (#5690): queued in the owned store only as the prompt is
         // released, so a turn its settings gate refuses persists nothing, and replay strips it by ownership.
         // Oldest first, each under its own key, so a newer earlier note never replaces an undelivered one.
-        for (const [index, earlier] of (req.hostNote?.earlier ?? []).entries())
-          context.queueNote(`${EARLIER_TURN_FACT}${index + 1}`, earlier.text, earlier.id);
-        if (req.hostNote) context.queueNote(PREVIOUS_TURN_FACT, req.hostNote.text, req.hostNote.id);
+        const queue = [
+          ...(req.hostNote?.earlier ?? []).map(({ id, text }, index) => ({
+            key: `${EARLIER_TURN_FACT}${index + 1}`,
+            id,
+            text,
+          })),
+          ...(req.hostNote
+            ? [{ key: PREVIOUS_TURN_FACT, id: req.hostNote.id, text: req.hostNote.text }]
+            : []),
+        ];
         return context.prepare(
           req.prompt,
           {
@@ -923,7 +930,7 @@ export function assemblePromptContext(
             ...(req.budgetContext ? { budget: req.budgetContext } : {}),
           },
           // When it was sent, only when that is news (#5713). A changed sandbox note carries only its changed lines (#6506).
-          { sendTime: req.sendTime, timeZone: req.client?.timeZone, byLine: [SANDBOX_FACT] },
+          { sendTime: req.sendTime, timeZone: req.client?.timeZone, byLine: [SANDBOX_FACT], queue },
         );
       }
     : undefined;

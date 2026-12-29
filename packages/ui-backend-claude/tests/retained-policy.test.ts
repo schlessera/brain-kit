@@ -11,7 +11,7 @@ import {
   claudePromptContext,
   claudePromptContextProvenanceLocation,
 } from "../src/prompt-context.js";
-import { gatedPrompt, promptGateCheck } from "../src/turn-prompt-gate.js";
+import { gatedPrompt, promptGateCheck, promptInputRefusal } from "../src/turn-prompt-gate.js";
 import { TurnFrames, TurnTerminal, thrownTurnFailure } from "../src/turn-terminal.js";
 let home: ReturnType<typeof installTestHome>, brain: string;
 beforeEach(() => {
@@ -104,7 +104,15 @@ function gate(turn: ReturnType<typeof assemble>, effective: string | undefined, 
     reportActivity: (event) => events.push(event),
     reportRuntime() {},
   });
-  return { terminal, events, prompt: gatedPrompt(turn.prompt, check) };
+  return {
+    terminal,
+    events,
+    prompt: gatedPrompt(
+      turn.prompt,
+      check,
+      promptInputRefusal(terminal, () => {}, "fixture"),
+    ),
+  };
 }
 test("a legacy selection records unknown origin and keeps the current unpinned environment behavior", async () => {
   const id = crypto.randomUUID();
@@ -290,6 +298,15 @@ test("malformed provenance never becomes a never-snapshotted legacy session", as
   expect(() => {
     assemble(id);
   }, "BAD_PROVENANCE_IS_NOT_LEGACY").toThrow("provenance");
+  // An interrupted first write leaves an empty marker: refused by name, never repaired (#4376).
+  writeFileSync(join(provenance.dir, provenance.name), "");
+  expect(() => {
+    assemble(id);
+  }, "AN_EMPTY_MARKER_IS_REFUSED").toThrow("Invalid Claude prompt-context provenance");
+  expect(() => {
+    claudePromptContext(brain, id);
+  }, "AN_EMPTY_MARKER_IS_REFUSED_BY_NAME").toThrow("Invalid Claude prompt-context provenance");
+  expect(readFileSync(join(provenance.dir, provenance.name), "utf8")).toBe("");
   const other = assemble();
   await other.finishWorker();
 });

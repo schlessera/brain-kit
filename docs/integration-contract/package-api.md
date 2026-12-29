@@ -2447,6 +2447,13 @@ the block does, and is empty when the turn carries no block. It holds no fact
 text. The Claude backend reports it as the `host_context_resend` activity
 event ([below](#prompt-cache-diagnostic-events-additive-2050)).
 
+**Additive (0.47.0, #4375): notes queued with the turn that carries them.**
+The third argument of `prepare` on the store `sessionPromptContext` returns
+gains `queue?: readonly { key, id, text }[]`. Each note is queued as
+`queueNote` queues it, but in the write that stores the prepared turn, so a turn
+that cannot be stored leaves no note behind. The Claude backend passes the
+host's account of earlier turns this way.
+
 **Additive (0.46.0, #6028, #5711): the safety admission refusal texts.** A
 safety admission fence refuses with one fixed text per cause, because each
 cause needs a different response. `SafetyAdmissionCause` is
