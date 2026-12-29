@@ -80,6 +80,8 @@ import type {
   Draft,
   DraftAttachment,
   DraftListResponse,
+  BootstrapResponse,
+  ActivityRunSpans,
   DraftRef,
   DraftSaveResponse,
   PhotoSetPhoto,
@@ -349,6 +351,8 @@ import {
   serverHelloSchema as raw_serverHelloSchema,
   draftSummarySchema as raw_draftSummarySchema,
   draftListResponseSchema as raw_draftListResponseSchema,
+  bootstrapResponseSchema as raw_bootstrapResponseSchema,
+  activityRunSpansSchema as raw_activityRunSpansSchema,
   draftAttachmentSchema as raw_draftAttachmentSchema,
   draftSchema as raw_draftSchema,
   draftSaveResponseSchema as raw_draftSaveResponseSchema,
@@ -654,6 +658,8 @@ export const sessionDraftLimitsSchema: z.ZodType<SessionDraftLimits> = raw_sessi
 export const attachmentLimitsSchema: z.ZodType<AttachmentLimits> = raw_attachmentLimitsSchema;
 export const serverHelloSchema: z.ZodType<ServerHello> = raw_serverHelloSchema;
 export const draftSummarySchema: z.ZodType<DraftSummary> = raw_draftSummarySchema;
+export const bootstrapResponseSchema: z.ZodType<BootstrapResponse> = raw_bootstrapResponseSchema;
+export const activityRunSpansSchema: z.ZodType<ActivityRunSpans> = raw_activityRunSpansSchema;
 export const draftListResponseSchema: z.ZodType<DraftListResponse> = raw_draftListResponseSchema;
 export const draftAttachmentSchema: z.ZodType<DraftAttachment> = raw_draftAttachmentSchema;
 export const draftSchema: z.ZodType<Draft> = raw_draftSchema;

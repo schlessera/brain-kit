@@ -896,3 +896,78 @@ describe("session_resume", () => {
     expect(h.calls).toEqual(["resume:error", "failed:SESSION_LOAD_ERROR"]);
   });
 });
+
+test("older reads require ownership and negotiation, publish fresh history without repeating pending work", async () => {
+  const rows = Array.from({ length: 300 }, (_, i) => ({
+    role: "user" as const,
+    content: `Ithaca ${i}`,
+    toolCalls: [],
+  }));
+  const request = frame({
+    type: "session_resume",
+    sessionId: "s1",
+    pageId: "voyage",
+    limit: 100,
+    beforeIndex: 200,
+  });
+  for (const [owns, negotiated] of [
+    [false, true],
+    [true, false],
+    [true, true],
+  ]) {
+    const h = harness(
+      {
+        catalog: {
+          hasSession: () => true,
+          sessionOwnedBy: () => owns,
+          getStoredBackendId: () => null,
+          getStoredProviderId: () => null,
+        },
+        clients: { declares: () => false },
+        registry: { getBackendForSession: () => ({}) },
+        prepareHistory: (_id: string, m: unknown) => m,
+        publishHistory: (
+          _id: string,
+          _backend: unknown,
+          valid: () => boolean,
+          publish: (m: unknown) => void,
+        ) => {
+          expect(valid()).toBe(true);
+          publish(rows);
+          return true;
+        },
+      },
+      { capabilities: { historyPaging: !!negotiated } },
+    );
+    const transport = {
+      send: (raw: string) => {
+        h.sent.push(JSON.parse(raw));
+      },
+    };
+    const active = turn();
+    h.coordinator.registerTurn(active);
+    h.coordinator.openApproval("tu1", approval(active).entry);
+    await handleSessionResume({ ...h.ctx, ws: transport }, request);
+    if (!owns) expect(h.sent).toMatchObject([{ type: "error", code: "SESSION_NOT_FOUND" }]);
+    else if (!negotiated) {
+      expect(h.sent.map((f) => f.type)).toEqual([
+        "session_info",
+        "session_history",
+        "tool_approval_request",
+        "status",
+      ]);
+      expect(h.sent[1]).toEqual({ type: "session_history", sessionId: "s1", messages: rows });
+    } else {
+      expect(h.sent).toMatchObject([
+        {
+          type: "session_history",
+          mode: "replace",
+          pageId: "voyage",
+          startIndex: 0,
+          messages: rows,
+        },
+      ]);
+      expect(h.coordinator.pendingApprovals.size).toBe(1);
+    }
+  }
+});

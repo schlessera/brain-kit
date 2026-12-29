@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import type { ClientSessionResume, ServerSessionHistory } from "@schlessera/brain-ui-sdk/protocol";
 import { createUiDb } from "../src/db/client";
 import { createActivityStore } from "../src/activity/store";
 import { createActivityStream } from "../src/activity/stream";
@@ -128,6 +129,48 @@ test("history measures each message and envelope once, retaining exact escaped b
   sendSessionHistory(large, "x".repeat(200_000), [message], stateRoom);
   expect(Buffer.byteLength(large.frames[0]!)).toBeLessThanOrEqual(512_000);
   expect(JSON.parse(large.frames[0]!).messages[0].content).toContain("elided");
+});
+
+test("paged history reuses measured rows for the page and both suffix checks", () => {
+  const request = {
+    type: "session_resume",
+    sessionId: "ithaca",
+    pageId: "voyage",
+    limit: 100,
+  } as const;
+  const rows = Array.from({ length: 321 }, (_, i) => ({
+    role: "user" as const,
+    content: "Ithaca " + i + '\u03c0"$&'.repeat(870),
+    toolCalls: [],
+  }));
+  const all = new Set<unknown>(rows);
+  const counts: number[] = [];
+  const original = structuredClone(rows);
+  let page: ClientSessionResume = request;
+  let joined: ServerSessionHistory["messages"] = [];
+  for (const [id, start] of [221, 121, 21, 0].entries()) {
+    const ws = peer();
+    const calls = encodings(() =>
+      sendSessionHistory(ws, "ithaca", rows, undefined, undefined, page, "odysseus"),
+    );
+    counts.push(calls.filter((v) => all.has(v)).length);
+    expect(calls.filter((v) => v?.type === "session_history")).toHaveLength(ws.frames.length);
+    const parts: ServerSessionHistory[] = ws.frames.map((s) => JSON.parse(s));
+    expect(parts[0]).toMatchObject({ startIndex: start, mode: id === 0 ? "replace" : "prepend" });
+    expect(parts.length).toBe(start ? 2 : 1);
+    expect(ws.frames.every((s) => Buffer.byteLength(s) <= 512_000)).toBe(true);
+    expect(parts.every((p) => Buffer.byteLength(JSON.stringify(p.messages)) <= 400_000)).toBe(true);
+    joined = [...parts.flatMap((p) => p.messages), ...joined];
+    expect(joined).toEqual(original.slice(start));
+    page = {
+      ...request,
+      pageId: "voyage-" + id,
+      beforeIndex: start,
+      rangeDigest: parts[0]!.rangeDigest,
+    };
+  }
+  expect(rows).toEqual(original);
+  expect(counts).toEqual([100, 200, 300, 321]);
 });
 
 test("the final measured replication string is byte exact through shrink passes", async () => {

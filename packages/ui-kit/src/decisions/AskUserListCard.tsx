@@ -5,7 +5,11 @@ import { DecisionRowText } from "./DecisionRow.js";
 import { Button } from "../primitives/Button.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { InlineToast } from "../conversation/InlineToast.js";
+import { useAskDraft } from "../internal/ask-draft.js";
 import { accent, color, font, token } from "../var-tokens.js";
+
+const draftAnswers = new WeakMap<object, Record<string, string>>();
+const draftNotes = new WeakMap<object, Record<string, string>>();
 
 /**
  * One scale over many items, answered in one card — the `ask_user_list`
@@ -250,11 +254,13 @@ export function ScaleList(p: ScaleListProps) {
   const singleKeys = p.singleKeys !== false;
   const { items, scale } = p;
 
-  const [answers, setAnswers] = useState<Record<string, string>>(() => ({ ...(p.answers ?? {}) }));
-  const [notes, setNotes] = useState<Record<string, string>>(() => ({ ...(p.itemNotes ?? {}) }));
-  const [openNotes, setOpenNotes] = useState<Set<string>>(
-    () => new Set(Object.keys(p.itemNotes ?? {})),
-  );
+  const [answers, setAnswers] = useAskDraft(embedded ? null : draftAnswers, () => ({
+    ...(p.answers ?? {}),
+  }));
+  const [notes, setNotes] = useAskDraft(embedded ? null : draftNotes, () => ({
+    ...(p.itemNotes ?? {}),
+  }));
+  const [openNotes, setOpenNotes] = useState<Set<string>>(() => new Set(Object.keys(notes)));
   const [flagged, setFlagged] = useState<Set<string>>(() => new Set());
   const [fillOpenPanel, setFillOpenPanel] = useState(false);
   const [receipt, setReceipt] = useState<{

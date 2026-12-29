@@ -120,6 +120,8 @@ interface SchemaProtocol {
   attachmentLimitsSchema: P.AttachmentLimits;
   serverHelloSchema: P.ServerHello;
   draftSummarySchema: P.DraftSummary;
+  bootstrapResponseSchema: P.BootstrapResponse;
+  activityRunSpansSchema: P.ActivityRunSpans;
   draftListResponseSchema: P.DraftListResponse;
   draftAttachmentSchema: P.DraftAttachment;
   draftSchema: P.Draft;
