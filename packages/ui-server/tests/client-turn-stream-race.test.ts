@@ -333,3 +333,71 @@ for (const view of ["index", "session"] as const) {
     }
   });
 }
+
+test("REST lifecycle pair keeps one database view when a completion commits between its two reads", () => {
+  const folder = mkdtempSync(join(tmpdir(), "brain-lifecycle-pair-"));
+  const db = createUiDb(join(folder, "ui.db")),
+    foreign = createUiDb(join(folder, "ui.db"));
+  const store = createActivityStore(db),
+    writer = createActivityStore(foreign);
+  createTurnLifecycle(
+    store,
+    "turn-ithaca",
+    "ithaca",
+    1000,
+    () => {},
+    () => 1000,
+    "odysseus",
+  );
+  const query = db.query.bind(db),
+    own = Object.getOwnPropertyDescriptor(db, "query");
+  let raced = false;
+  Object.defineProperty(db, "query", {
+    configurable: true,
+    value: ((sql: string, ...args: unknown[]) => {
+      const statement = Reflect.apply(query, db, [sql, ...args]);
+      if (!/^SELECT (l\.)?record(, | FROM activity_turn_lifecycles)/.test(sql)) return statement;
+      return new Proxy(statement, {
+        get(target, property) {
+          if (property === "get")
+            return (...bindings: unknown[]) => {
+              const row = Reflect.apply(target.get, target, bindings);
+              if (!raced) {
+                raced = true;
+                // Another connection finishes the turn after its row was read.
+                writer.writeLifecycle({
+                  ...writer.lifecycle("turn-ithaca")!,
+                  endedAt: 1100,
+                  outcome: "success",
+                });
+              }
+              return row;
+            };
+          const value = Reflect.get(target, property);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    }) as typeof db.query,
+  });
+  try {
+    const pair = store.lifecycleSnapshot!("turn-ithaca")!;
+    expect(raced, "COMPLETION_COMMITS_BETWEEN_THE_READS").toBe(true);
+    const committed = writer.runHighWaterSeq(pair.lifecycle.lifecycleId);
+    expect(committed, "COMPLETION_HAS_A_LATER_SEQUENCE").toBe(2);
+    expect(
+      { outcome: pair.lifecycle.outcome, seq: pair.highWaterSeq },
+      "REST_ROW_IS_NEVER_OLDER_THAN_ITS_SEQUENCE",
+    ).toEqual({ outcome: null, seq: 1 });
+    const next = store.lifecycleSnapshot!("turn-ithaca")!;
+    expect({ outcome: next.lifecycle.outcome, seq: next.highWaterSeq }).toEqual({
+      outcome: "success",
+      seq: committed,
+    });
+  } finally {
+    if (own) Object.defineProperty(db, "query", own);
+    else Reflect.deleteProperty(db, "query");
+    foreign.close();
+    db.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
