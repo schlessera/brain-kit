@@ -1,5 +1,10 @@
-import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { expect, spyOn, test } from "bun:test";
+import { createHash } from "node:crypto";
+import * as reads from "@schlessera/brain/internal/read-definitions";
+import { sessionPromptContextLocation } from "@schlessera/brain-ui-sdk/server";
+import { installTestHome } from "../../../scripts/test-home.js";
+import type { BrainBridgeInventory, ModuleToolDefinition } from "../src/brain-module-tools";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClaudeSdkTurn } from "../src/sdk-options";
@@ -78,5 +83,129 @@ test("Claude emits hash-only prefix assembly before inference and posture auto-a
     expect(fingerprints[0]).toEqual(fingerprints[1]);
   } finally {
     rmSync(brain, { recursive: true, force: true });
+  }
+});
+
+test("a bridged session's tools digest covers its brain definitions and instructions, and no other session's changes (#4417)", async () => {
+  const home = installTestHome(),
+    brain = mkdtempSync(join(tmpdir(), "odyssey-bridge-fingerprint-"));
+  const chart: ModuleToolDefinition = {
+    name: "voyage_chart",
+    description: "Charts the voyage to Ithaca.",
+    inputSchema: { type: "object", properties: {} },
+    outputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true },
+  };
+  /** One turn's id and tools digest, with the core definitions a changed release would ship. */
+  const digest = async (
+    inventory: BrainBridgeInventory,
+    changed: "core" | undefined = undefined,
+    sessionId?: string,
+  ) => {
+    const original = reads.brainReadDefinitions;
+    const release = spyOn(reads, "brainReadDefinitions").mockImplementation((types) => {
+      const definitions = original(types);
+      if (changed)
+        definitions.brain_graph.inputSchema.path =
+          definitions.brain_graph.inputSchema.path.describe("The island the voyage starts from");
+      return definitions;
+    });
+    const prefixes: any[] = [];
+    try {
+      const turn = createClaudeSdkTurn({
+        backend: { brainPath: brain },
+        brainBridgeInventory: inventory,
+        req: {
+          prompt: "Odysseus checks Ithaca.",
+          sessionId,
+          applicationAuthority: "server",
+          signal: new AbortController().signal,
+          bridge: {
+            emit() {},
+            activity: (event: BackendActivityEvent) => {
+              if (event.kind === "prompt_prefix") prefixes.push(event.prefix);
+            },
+          },
+          workerSandbox: {
+            brain,
+            profile: "governed",
+            restricted: false,
+            areas: [],
+            scratchAliasesRemoved: [],
+          },
+        } as never,
+        profile: { model: "odyssey-model", requiredEnvKeys: [], buildEnv: () => ({}) } as never,
+        abortController: new AbortController(),
+        allowedTools: [],
+        confirmPatterns: [],
+        turnLock: { acquireForTool: async () => ({ ok: true }), releaseForTool() {} } as never,
+        log() {},
+      });
+      await turn.finishWorker();
+      expect(prefixes).toHaveLength(1);
+      expect(prefixes[0].tools).toMatch(/^[a-f0-9]{64}$/);
+      return { id: sessionId ?? turn.options.sessionId!, tools: prefixes[0].tools as string };
+    } finally {
+      release.mockRestore();
+    }
+  };
+  try {
+    const bridged = await digest("core-only");
+    expect((await digest("core-only")).tools, "THE_SAME_ASSEMBLY_REPEATS").toBe(bridged.tools);
+    expect(
+      (await digest("core-only", "core")).tools,
+      "A_CHANGED_CORE_ARGUMENT_CHANGES_THE_DIGEST",
+    ).not.toBe(bridged.tools);
+    const modules = (await digest({ moduleTools: [chart] })).tools;
+    expect(modules).not.toBe(bridged.tools);
+    expect(
+      (await digest({ moduleTools: [{ ...chart, description: "Charts the way home." }] })).tools,
+      "A_CHANGED_MODULE_DEFINITION_CHANGES_THE_DIGEST",
+    ).not.toBe(modules);
+    // A session on the project's own brain entry reports what it did before.
+    const stdio = await digest("unavailable");
+    expect(stdio.tools).not.toBe(bridged.tools);
+    expect((await digest("unavailable", "core")).tools, "STDIO_DIGEST_IS_UNCHANGED").toBe(
+      stdio.tools,
+    );
+    // So does a bridged session created before this release: its record has no instructions.
+    const { dir, name } = sessionPromptContextLocation(
+      process.env.CLAUDE_CONFIG_DIR!,
+      brain,
+      bridged.id,
+    );
+    const file = join(dir, name);
+    const rewrite = (instructions?: string) => {
+      const state = JSON.parse(readFileSync(file, "utf8")),
+        { selectionDigest: _, brainInstructions: __, version, ...shape } = state.claudeRequestShape,
+        { disallowedTools, toolSearch, brainBridge, ...pins } = shape;
+      // In the order the record is signed.
+      const record = {
+        version,
+        disallowedTools,
+        toolSearch,
+        brainBridge,
+        ...pins,
+        ...(instructions ? { brainInstructions: instructions } : {}),
+      };
+      state.claudeRequestShape = {
+        ...record,
+        selectionDigest: createHash("sha256").update(JSON.stringify(record)).digest("hex"),
+      };
+      writeFileSync(file, JSON.stringify(state));
+    };
+    rewrite("Odysseus reads his notes first.");
+    expect(
+      (await digest("core-only", undefined, bridged.id)).tools,
+      "OTHER_INSTRUCTIONS_CHANGE_THE_DIGEST",
+    ).not.toBe(bridged.tools);
+    rewrite();
+    expect(
+      (await digest("core-only", "core", bridged.id)).tools,
+      "EXISTING_BRIDGED_DIGEST_IS_UNCHANGED",
+    ).toBe(stdio.tools);
+  } finally {
+    rmSync(brain, { recursive: true, force: true });
+    home.dispose();
   }
 });

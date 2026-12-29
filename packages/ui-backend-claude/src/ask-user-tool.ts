@@ -76,7 +76,8 @@ function toObservedJsonSchema(schema: z.ZodObject): unknown {
   return converted;
 }
 
-function toObservedShapeJsonSchema(shape: z.ZodRawShape): unknown {
+/** A raw shape as the pinned MCP server lists it, for the prompt-prefix digest. */
+export function toObservedShapeJsonSchema(shape: z.ZodRawShape): unknown {
   const cached = observedJsonSchemaCache.get(shape);
   if (cached !== undefined) return cached;
   const converted = z.toJSONSchema(z.object(shape), { target: "draft-7", io: "input" });

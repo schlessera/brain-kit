@@ -1298,7 +1298,14 @@ function assembleClaudeSdkTurn(
         ...BUNDLED_SKILLS_AND_WORKFLOWS_OFF,
       },
     };
-  if (!req.autonomous) reportPromptPrefix(req, sdkOptions, assembledTools);
+  if (!req.autonomous)
+    reportPromptPrefix(
+      req,
+      sdkOptions,
+      assembledTools,
+      // A session from before the bridge had instructions keeps the digest it reported.
+      retained?.brainInstructions === undefined ? undefined : brainTools?.assembled,
+    );
 
   // The selected relay origin makes the CLI coalesce custom system blocks.
   // Keep all per-item context in the user message, after the marked prefix.
@@ -1592,6 +1599,7 @@ function reportPromptPrefix(
   req: StartTurnRequest,
   sdkOptions: Options,
   assembledTools: unknown[] | undefined,
+  brainBridge: (() => unknown) | undefined,
 ): void {
   try {
     req.bridge.activity?.({
@@ -1607,6 +1615,7 @@ function reportPromptPrefix(
                 builtinSelection: sdkOptions.tools ?? "runtime_default",
                 disallowed: sdkOptions.disallowedTools,
                 bridge: assembledTools,
+                ...(brainBridge === undefined ? {} : { brain: brainBridge() }),
               },
         system: sdkOptions.systemPrompt,
         model: sdkOptions.model,

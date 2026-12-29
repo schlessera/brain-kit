@@ -10,6 +10,7 @@ import {
   type CallToolResult,
   type JSONRPCMessage,
 } from "@modelcontextprotocol/sdk/types.js";
+import { toObservedShapeJsonSchema } from "./ask-user-tool.js";
 import {
   listedSchema,
   moduleToolInventory,
@@ -293,6 +294,24 @@ export function createBrainToolForwarder(
   let closing: Promise<void> | undefined;
   return {
     server,
+    /** What this server gives the model, in listed order, for the prompt-prefix digest only (#4417). */
+    assembled: () => ({
+      instructions,
+      tools: [
+        ...Object.entries(definitions).map(([name, definition]) => ({
+          name,
+          description: definition.description,
+          schema: toObservedShapeJsonSchema(definition.inputSchema),
+          alwaysLoad: "_meta" in definition,
+        })),
+        ...moduleTools.map(({ name, description, inputSchema }) => ({
+          name,
+          description,
+          schema: inputSchema,
+          alwaysLoad: true,
+        })),
+      ],
+    }),
     start: startOwned,
     /** The forwarding worker's limit hits, so a forwarded read reports them as a stdio descendant did (#4325 F27). */
     limitReports: (): WorkerLimitReport[] =>
