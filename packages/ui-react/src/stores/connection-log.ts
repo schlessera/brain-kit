@@ -7,7 +7,7 @@ import type { VpnStatus } from "./connection-state.js";
 export const CONNECTION_LOG_LIMIT = 200;
 
 /** What the page knows about the selected session's replay on this socket. */
-type SessionEvidence = "none" | "resync" | "ready";
+export type SessionEvidence = "none" | "resync" | "ready";
 type HostEvidence = Exclude<VpnStatus, "checking">;
 
 /**
@@ -107,7 +107,10 @@ const ERROR_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /** The state after one more observation. */
-export function advance(state: ConnectionLogState, event: ConnectionObservation): ConnectionLogState {
+export function advance(
+  state: ConnectionLogState,
+  event: ConnectionObservation,
+): ConnectionLogState {
   switch (event.type) {
     case "open":
       return { ...state, transport: "open", down: false, failures: 0, lastClose: null };
@@ -119,9 +122,22 @@ export function advance(state: ConnectionLogState, event: ConnectionObservation)
         lastClose: event.code,
       };
     case "closed":
-      return { ...state, transport: "closed", down: true, lastClose: event.code };
+      return {
+        ...state,
+        transport: "closed",
+        down: true,
+        lastClose: event.code,
+        session: "none",
+      };
     case "ended":
-      return { ...state, transport: "idle", down: false, failures: 0, lastClose: null };
+      return {
+        ...state,
+        transport: "idle",
+        down: false,
+        failures: 0,
+        lastClose: null,
+        session: "none",
+      };
     case "network":
       return { ...state, online: event.online };
     case "visibility":

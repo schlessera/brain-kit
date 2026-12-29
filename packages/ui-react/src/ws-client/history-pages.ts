@@ -25,6 +25,11 @@ export function createHistoryPages(
   root: BrainUiServices,
   socket: () => BrainUiClient | null,
   progress: (sessionId: string) => void,
+  /** Follows the reads of a session's newest state; an earlier range is not one. */
+  reads: {
+    asked(sessionId: string, pageId?: string): void;
+    superseded(sessionId: string, pageId: string): void;
+  },
 ) {
   const { chat } = root.stores;
   let active: Read | undefined;
@@ -59,9 +64,17 @@ export function createHistoryPages(
     return read;
   }
 
+  /** Ask for a session's newest state, whole. */
+  function ask(client: BrainUiClient, sessionId: string): boolean {
+    const sent = client.send({ type: "session_resume", sessionId });
+    if (sent) reads.asked(sessionId);
+    return sent;
+  }
+
   function cancel(failed = false) {
     const read = retire();
     if (read?.base) mark(read.sessionId, read.base, failed ? "failed" : undefined);
+    else if (read) reads.superseded(read.sessionId, read.pageId);
   }
 
   const unsubscribe = chat.subscribe((state) => {
@@ -110,7 +123,7 @@ export function createHistoryPages(
         buffer.isStreaming ||
         (!supported && client.hello !== "pending"))
     ) {
-      return client.send({ type: "session_resume", sessionId });
+      return ask(client, sessionId);
     }
     const pageId = crypto.randomUUID();
     const base = earlier ? mark(sessionId, buffer!.historyPage!, "loading") : undefined;
@@ -135,6 +148,7 @@ export function createHistoryPages(
         : {}),
     });
     if (!sent) cancel(true);
+    else if (!base) reads.asked(sessionId, pageId);
     return sent;
   }
 
@@ -148,7 +162,10 @@ export function createHistoryPages(
         { type: "session_resume", sessionId: read.sessionId, beforeIndex: read.base.startIndex },
         true,
       );
-    else socket()?.send({ type: "session_resume", sessionId: read.sessionId });
+    else {
+      const client = socket();
+      if (client) ask(client, read.sessionId);
+    }
   }
 
   function page(msg: ServerSessionHistory, deliver: (message: ServerMessage) => void) {

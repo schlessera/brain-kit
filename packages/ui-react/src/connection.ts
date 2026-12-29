@@ -29,6 +29,7 @@ import {
   verifiedLogin,
   hasConnectionGate,
 } from "./ws-client/startup.js";
+import { createSessionReadiness } from "./ws-client/session-readiness.js";
 import { createSocketLease } from "./ws-client/socket-lease.js";
 import { createTurnRetries } from "./ws-client/turn-retry.js";
 import { pendingApprovals } from "./stores/chat-state.js";
@@ -88,6 +89,8 @@ export function createWebSocketClient(root: BrainUiServices) {
     },
     onStatusChange: (status) => {
       log.transport(status);
+      // Before the replays a new socket is asked for, which it counts.
+      readiness.socket(status === "connected");
       handleStatusChange(status);
     },
     onClose: (close) => {
@@ -145,8 +148,13 @@ export function createWebSocketClient(root: BrainUiServices) {
     return sent;
   }
 
+  const readiness = createSessionReadiness(root, {
+    log,
+    healing: (sessionId) => healing.pending(sessionId),
+    voiceOwned: (sessionId) => conversation.historyOwnerFor(sessionId) !== undefined,
+  });
   const restoration = createRestorationDriver(root, { send, disposed: () => disposed });
-  const pages = createHistoryPages(root, lease.client, restoration.progress);
+  const pages = createHistoryPages(root, lease.client, restoration.progress, readiness);
   const outbound = createOutbound(root, {
     socket: lease.client,
     resumeHistory: pages.resume,
@@ -189,6 +197,7 @@ export function createWebSocketClient(root: BrainUiServices) {
     pages,
     healing,
     restoration,
+    readiness,
     retries,
     followUps,
     services,
@@ -266,6 +275,7 @@ export function createWebSocketClient(root: BrainUiServices) {
     restoration.socketClosed();
     lease.close();
     log.ended();
+    readiness.ended();
     handleStatusChange("disconnected");
     root.stores.activity.getState().setSupported(false);
     root.stores.activity.getState().resetSubscriptions();
@@ -337,6 +347,7 @@ export function createWebSocketClient(root: BrainUiServices) {
       followUps.edits.dispose();
       disconnect();
       stopObserving();
+      readiness.dispose();
       services.dispose();
       healing.dispose();
       restoration.dispose();

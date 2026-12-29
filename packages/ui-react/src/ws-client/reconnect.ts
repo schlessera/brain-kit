@@ -100,6 +100,14 @@ export function createReconnectHealing(
     refreshAfterTurn(sessionId: string): void {
       followUpRefresh.add(sessionId);
     },
+    /** A replay of this session is still due: now, or once its turn ends. */
+    pending(sessionId: string): boolean {
+      return (
+        sessionId === resyncSessionId ||
+        sessionId === reattachSessionId ||
+        followUpRefresh.has(sessionId)
+      );
+    },
     reattaching(): string | null {
       return reattachSessionId;
     },

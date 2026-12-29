@@ -16,6 +16,7 @@ import {
   createStaticBackendRegistry,
 } from "@schlessera/brain-ui-server";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
+import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
 import { watchdogMs } from "../../../scripts/test-deadlines.ts";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
@@ -44,6 +45,17 @@ const repo = resolve(import.meta.dir, "../../..");
 const hook = runtimeHookPhases("connection-diagnostics-runtime");
 const SESSION = "odysseus-voyage";
 const LETTER = "Penelope still weaves by day at Ithaca.";
+/** The conversation a test starts from the page itself, with a turn that runs until told. */
+const WIND = "odysseus-wind";
+const transcripts = new Map<string, SessionHistoryMessage[]>([
+  [
+    SESSION,
+    [
+      { role: "user", content: "What news from home?", toolCalls: [] },
+      { role: "assistant", content: LETTER, toolCalls: [] },
+    ],
+  ],
+]);
 type App = Awaited<ReturnType<typeof createApp>>;
 type HostSocket = Bun.ServerWebSocket<
   App["websocket"] extends Bun.WebSocketHandler<infer Data> ? Data : never
@@ -55,8 +67,23 @@ let scratch: string | undefined;
 let origin = "";
 let port = 0;
 const sockets = new Set<HostSocket>();
-/** What the host does wrong right now. */
-const fault = { refuse: false, silent: false };
+/** What the host does wrong right now. `history` holds back every replay until it settles. */
+const fault: { refuse: boolean; silent: boolean; history?: Promise<void> } = {
+  refuse: false,
+  silent: false,
+};
+/** Reads of a stored conversation that wait and that were answered, and the running turn's end. */
+let waiting = 0;
+let replays = 0;
+let endTurn: (() => void) | undefined;
+function hold() {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  fault.history = promise;
+  return () => {
+    fault.history = undefined;
+    resolve();
+  };
+}
 
 function listen() {
   const { websocket: handlers, fetch } = app!;
@@ -144,12 +171,36 @@ beforeAll(async () => {
         numTurns: 1,
       },
     ],
-    getHistory: async () => [
-      { role: "user", content: "What news from home?", toolCalls: [] },
-      { role: "assistant", content: LETTER, toolCalls: [] },
-    ],
-    startTurn: async () => {
-      throw new Error("This fixture runs no turn");
+    getHistory: async (sessionId) => {
+      if (fault.history) {
+        waiting++;
+        await fault.history.finally(() => waiting--);
+      }
+      replays++;
+      return structuredClone(transcripts.get(sessionId) ?? []);
+    },
+    async startTurn({ prompt, bridge }) {
+      bridge.emit({ type: "session_info", sessionId: WIND, isNew: true });
+      const answer: SessionHistoryMessage = { role: "assistant", content: "", toolCalls: [] };
+      transcripts.set(WIND, [
+        { role: "user", content: prompt.split("\n", 1)[0]!, toolCalls: [] },
+        answer,
+      ]);
+      const say = (text: string) => {
+        answer.content += text;
+        bridge.emit({ type: "text_delta", sessionId: WIND, text });
+      };
+      say("The wind turns. ");
+      await new Promise<void>((done) => (endTurn = done));
+      say("Ithaca is in sight.");
+      bridge.emit({
+        type: "result",
+        sessionId: WIND,
+        outcome: "success",
+        durationMs: 0,
+        numTurns: 1,
+        isError: false,
+      });
     },
   };
   app = await hook.phase("host-start", () =>
@@ -189,6 +240,8 @@ type Probe = {
     outages: string[][];
   };
   clear(): void;
+  select(sessionId: string): void;
+  activate(sessionId: string): void;
   dispose(): void;
   hide(hidden: boolean): void;
   freeze(frozen: boolean): void;
@@ -228,6 +281,9 @@ async function withPage(run: (page: Page) => Promise<void>, options = {}) {
     await run(page);
   } finally {
     fault.refuse = fault.silent = false;
+    fault.history = undefined;
+    endTurn?.();
+    endTurn = undefined;
     await context.close();
   }
 }
@@ -235,6 +291,117 @@ async function withPage(run: (page: Page) => Promise<void>, options = {}) {
 const cut = () => {
   for (const socket of [...sockets]) socket.terminate();
 };
+/** The voyage opened from the page, and ready. */
+async function openVoyage(page: Page) {
+  await page.evaluate((id) => {
+    const probe = (window as unknown as { __diagnostics: Probe }).__diagnostics;
+    probe.activate(id);
+    probe.select(id);
+  }, SESSION);
+  await page.getByText(LETTER).waitFor();
+  await inSync(page);
+}
+const inSync = (page: Page) =>
+  page.waitForFunction(
+    () =>
+      (window as unknown as { __diagnostics: Probe }).__diagnostics.log().live.session === "ready",
+  );
+const recovery = async (page: Page) =>
+  (await probe(page, (p) => p.metrics())).metrics.outages.at(-1)?.recovery;
+async function until(done: () => boolean, what: string) {
+  const deadline = performance.now() + watchdogMs(20_000);
+  while (!done()) {
+    if (performance.now() > deadline) throw new Error(`Never saw ${what}`);
+    await Bun.sleep(20);
+  }
+}
+/** Until the host holds a replay back. */
+const held = () => until(() => waiting > 0, "a replay asked for");
+const readies = async (page: Page, after: number) =>
+  (await log(page)).events.filter(
+    (e) => e.seq > after && e.type === "session" && e.state === "ready",
+  );
+
+describe.skipIf(!executablePath)("session readiness in the mounted app", () => {
+  test("a delayed replay keeps the recovery open, and a lost one never ends it", () =>
+    withPage(async (page) => {
+      await openVoyage(page);
+      const from = await last(page);
+      let release = hold();
+      try {
+        cut();
+        const opened = await event(page, "open", from);
+        await held();
+        // The host answers the probe and the socket is open; nothing is ready.
+        expect(await log(page)).toMatchObject({
+          host: { status: "connected" },
+          live: { transport: "open", session: "resync" },
+        });
+        expect(await recovery(page)).toEqual({ state: "pending" });
+        // The replay is lost with its socket: the host finishes it for nobody.
+        cut();
+        await event(page, "open", opened.seq);
+        release();
+        release = hold();
+        await held();
+        expect((await log(page)).live.session).toBe("resync");
+        expect(await readies(page, from)).toEqual([]);
+        release();
+        await inSync(page);
+        const ready = await readies(page, from);
+        expect(ready).toHaveLength(1);
+        const { metrics } = await probe(page, (p) => p.metrics());
+        expect(metrics.disconnects).toBe(2);
+        const losses = (await log(page)).events.filter((e) => e.seq > from && e.type === "closed");
+        for (const [i, loss] of losses.entries())
+          expect(metrics.outages[i]!.recovery).toMatchObject({
+            state: "measured",
+            ms: expect.closeTo(ready[0]!.mono - loss.mono, 3),
+          });
+      } finally {
+        release();
+      }
+    }));
+
+  test("a running turn is not ready at its reattach, only after the replay that follows its end", () =>
+    withPage(async (page) => {
+      const composer = page.locator("textarea[data-composer]");
+      await composer.fill("Which way does the wind blow?");
+      await composer.press("Enter");
+      await page.getByText("The wind turns.").waitFor();
+      const from = await last(page);
+      const before = replays;
+      cut();
+      await event(page, "open", from);
+      // The host's own snapshot of the running turn, and the page's reattach.
+      await until(() => replays >= before + 2, "the reattach's replay");
+      await page.getByText("The wind turns.").waitFor();
+      const release = hold();
+      try {
+        endTurn!();
+        await held();
+        await page.getByText("Ithaca is in sight.").waitFor();
+        expect((await log(page)).live.session).toBe("resync");
+        expect(await recovery(page)).toEqual({ state: "pending" });
+      } finally {
+        release();
+      }
+      await inSync(page);
+      expect(await readies(page, from)).toHaveLength(1);
+      expect(await recovery(page)).toMatchObject({ state: "measured", atLeast: false });
+    }));
+
+  test("a page with no session in view reports none", () =>
+    withPage(async (page) => {
+      const from = await last(page);
+      cut();
+      await event(page, "open", from);
+      await event(page, "host", 0);
+      expect((await log(page)).live.session).toBe("none");
+      expect(await recovery(page)).toEqual({ state: "unreported" });
+    }));
+});
+
 describe.skipIf(!executablePath)("connection evidence in the mounted app", () => {
   test("a cut socket, refused upgrades and the next open stay separate events, apart from the answering probe", () =>
     withPage(async (page) => {

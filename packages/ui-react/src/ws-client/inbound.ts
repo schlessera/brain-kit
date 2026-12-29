@@ -19,6 +19,7 @@ import type { createHistoryPages } from "./history-pages.js";
 import type { DeltaBuffer } from "./delta-buffer.js";
 import type { ReconnectHealing } from "./reconnect.js";
 import type { RestorationDriver } from "./restoration.js";
+import type { createSessionReadiness } from "./session-readiness.js";
 import type { TurnRetries } from "./turn-retry.js";
 import type { FollowUpPlacement } from "./follow-ups.js";
 import { refusalReason } from "../lib/turn-failure-core.js";
@@ -37,6 +38,7 @@ interface InboundDeps {
   pages?: Pick<ReturnType<typeof createHistoryPages>, "receive">;
   healing: ReconnectHealing;
   restoration: Pick<RestorationDriver, "restoreIfNeeded">;
+  readiness: Pick<ReturnType<typeof createSessionReadiness>, "frame">;
   retries: Pick<TurnRetries, "receipt">;
   followUps: FollowUpPlacement;
   services: AccountServices;
@@ -297,8 +299,9 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
   }
 
   function handleServerMessage(msg: ServerMessage): void {
-    if (deps.pages) deps.pages.receive(msg, dispatch);
-    else dispatch(msg);
+    const deliver = (frame: ServerMessage) => deps.readiness.frame(frame, () => dispatch(frame));
+    if (deps.pages) deps.pages.receive(msg, deliver);
+    else deliver(msg);
   }
 
   function dispatch(msg: ServerMessage): void {
