@@ -158,11 +158,7 @@ export function createPermissions(
       });
     }
     const revalidate = (): string | null => {
-      if (
-        ctx.signal.aborted ||
-        ((safety || ctx.backendId === "claude" || ctx.backendId === "pi") && !ctx.current())
-      )
-        return STALE_SAFETY_ADMISSION;
+      if (!ctx.current()) return STALE_SAFETY_ADMISSION;
       // A Calendar card whose event changed since it was raised needs a fresh decision.
       if (!calendarCardCurrent(req, turn.sessionId))
         return SAFETY_ADMISSION_REFUSALS.evidence_changed;

@@ -159,6 +159,7 @@ export async function makeBridge(
     bridge.referenceAccess = (call) =>
       host.referenceTools!.call(ctx.turnId, ctx.principalId, call, ctx.signal);
   applyExternalServices(ctx, bridge, transcript, options.governance, options.trainingRecipient);
+  applyGoogleNoteRule(ctx, bridge, transcript);
   // The secret capture card (#5703): the host stores what the owner enters and answers the tool itself.
   if ((ctx.backendId === "claude" || ctx.backendId === "pi") && host.secretStore)
     Object.assign(bridge, createSecretCaptureSlice(ctx));
@@ -170,7 +171,8 @@ export async function makeBridge(
     ),
   );
   guardMaskedRecords(ctx, bridge);
-  if (ctx.backendId === "claude" || ctx.backendId === "pi") applyLiveAuthority(ctx, bridge);
+  // Every backend's worker can call these executors, whatever its name (#2538).
+  applyLiveAuthority(ctx, bridge);
   if (ctx.admissionSafety) bridge.admissionSafety = ctx.admissionSafety;
   retainTurnSessionBinding(bridge, ctx);
   return bridge;
@@ -203,6 +205,7 @@ function applyExternalServices(
     isAuthorized,
     recorder,
   } = ctx;
+  // Withheld, not unguarded: another backend is offered none of these services.
   if (backendId !== "claude" && backendId !== "pi") return;
   // Governed turns only: the budget ledger and the frozen policy are theirs.
   if (host.computeTools && governance) {
@@ -423,25 +426,36 @@ function applyExternalServices(
     if (google)
       bridge.google = (call, sourceToolUseId) => google.call(googleTurn(sourceToolUseId), call);
   }
-  // The Google note rule (#5126): a write this turn would put into the brain is checked against the chat's
-  // Google content results, and a copied mail waits for the owner's card. The turn names the chat and posture.
-  if (host.googleNoteGuard) {
-    const guard = host.googleNoteGuard;
-    const turnFacts = {
-      principalId,
-      sessionId: () => transcript.collectedSessionId ?? turn.sessionId ?? null,
-      posture: work?.posture === "voice" ? ("voice" as const) : ("interactive" as const),
-      requestPermission: (request: Parameters<BackendBridge["requestPermission"]>[0]) =>
-        bridge.requestPermission(request),
-      isCurrent: () => !signal.aborted && isAuthorized(),
-      connectedPrincipals: () => host.clients.principalIds(),
-    };
-    bridge.googleNoteRule = (write) =>
-      guard.check(turnFacts, {
-        ...write,
-        toolName: hostToolName(write.toolName, ctx.bridgeToolPrefix),
-      });
-  }
+}
+
+/**
+ * The Google note rule (#5126): a write this turn would put into the brain is
+ * checked against the chat's Google content results, and a copied mail waits
+ * for the owner's card. The turn names the chat and posture. It binds every
+ * backend, shipped or not (#2538).
+ */
+function applyGoogleNoteRule(
+  ctx: BridgeContext,
+  bridge: BackendBridge,
+  transcript: TurnTranscript,
+): void {
+  const { host, turn, principalId, work, signal, isAuthorized } = ctx;
+  if (!host.googleNoteGuard) return;
+  const guard = host.googleNoteGuard;
+  const turnFacts = {
+    principalId,
+    sessionId: () => transcript.collectedSessionId ?? turn.sessionId ?? null,
+    posture: work?.posture === "voice" ? ("voice" as const) : ("interactive" as const),
+    requestPermission: (request: Parameters<BackendBridge["requestPermission"]>[0]) =>
+      bridge.requestPermission(request),
+    isCurrent: () => !signal.aborted && isAuthorized(),
+    connectedPrincipals: () => host.clients.principalIds(),
+  };
+  bridge.googleNoteRule = (write) =>
+    guard.check(turnFacts, {
+      ...write,
+      toolName: hostToolName(write.toolName, ctx.bridgeToolPrefix),
+    });
 }
 
 /**

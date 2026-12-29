@@ -2410,6 +2410,16 @@ backend alone without the SDK, the host server or the host runtime sharing it.
 ([the ruling](../decisions/bridge-tool-availability.md)). Both shipped backends
 decide with it; which tools a posture refuses is unchanged.
 
+**Fix (0.47.0, #2538): the host's turn limits hold for every backend.** The
+live authority check on a bridge's effects, the voice limits, the recheck
+before a card's answer is applied and the Google note rule no longer depend on
+the backend's id being `claude` or `pi`. A backend passed through
+`CreateAppOptions.registry` needs no change: a refused call rejects or returns
+`deny`, as it already did for the shipped ones. An embedder that constructs
+`WsHost` itself with such a backend must now pass
+`WsHostOptions.isPrincipalAuthorized`; without it nobody is authorized and
+those effects are refused. `createApp` always passes it.
+
 **Additive (0.47.0, #2491): the application policy.**
 `@schlessera/brain-ui-sdk/server` gains `brainApplicationPolicyFor`
 (`@experimental`), which builds the result of

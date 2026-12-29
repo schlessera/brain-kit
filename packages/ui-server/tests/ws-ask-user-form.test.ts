@@ -288,6 +288,7 @@ test("environment overrides admit a deeper, larger form through the real host an
     const db = createUiDb(":memory:");
     const { backend, settled } = formBackend(spec);
     const host = new WsHost({
+      isPrincipalAuthorized: () => true,
       brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),

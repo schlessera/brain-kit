@@ -120,6 +120,7 @@ async function fixture(options: { followUp?: AgentBackend["followUp"] } = {}) {
     space: () => ({ total: 20 * 1024 ** 3, free: 10 * 1024 ** 3 }),
   });
   const host = new WsHost({
+    isPrincipalAuthorized: () => true,
     brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),

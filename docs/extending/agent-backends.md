@@ -533,6 +533,12 @@ promises.
   (`BRIDGE_TOOL_HANDLERS`) or outside the session's capabilities
   (`bridgeToolOutsideCapabilities`). Pass tools only your backend routes through
   the bridge as `handlers`.
+- **What the host checks for you** (#2538). Whatever your backend's id, the host
+  checks current authority again on each bridge call that asks the owner, reads
+  records or changes something, refuses visual cards and every approval on a
+  voice turn, and applies the Google note rule to application writes. A refusal
+  is a rejected promise or a `deny`; report it as the tool's error. These checks
+  do not replace your own refusal of a posture you cannot enforce.
 - **Application policy** (#2491). Build `brainApplicationPolicy` with
   `brainApplicationPolicyFor({ allowed, namesFor, req, lock })`. `allowed` is
   the allowlist you chose for the request; `namesFor(operation)` gives the names
