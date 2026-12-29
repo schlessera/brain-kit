@@ -24,6 +24,8 @@ import { TurnTerminal, TurnFrames } from "../../src/turn-terminal.js";
 import { gatedPrompt, promptGateCheck, promptInputRefusal } from "../../src/turn-prompt-gate.js";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { INFERENCE_PLACEHOLDER, startInferenceRelay } from "@schlessera/brain-host-runtime/internal";
+import { moduleToolDefinitions, type BrainBridgeInventory } from "../../src/brain-module-tools.js";
+import { installIthacaModuleTool } from "./brain-module-tool.js";
 import { createClaudeSdkTurn } from "../../src/sdk-options.js";
 import { createTurnLockBinding } from "../../src/turn-lock.js";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
@@ -147,6 +149,21 @@ function createScenarioTransport(capture: HistoryCapture, mcpReady?: string) {
   };
 }
 
+/** The brain's own module inventory, built in a process of its own as the bridge's helper does. */
+function listModuleTools(brain: string): unknown {
+  const entry = JSON.stringify(resolve("packages/core/src/internal-module-tool-inventory.ts"));
+  const child = Bun.spawnSync(
+    [
+      process.execPath,
+      "-e",
+      `const { moduleToolInventory } = await import(${entry}); console.log(JSON.stringify(await moduleToolInventory()));`,
+    ],
+    { cwd: brain, stdout: "pipe", stderr: "pipe" },
+  );
+  if (child.exitCode !== 0) throw new Error(`Module inventory failed: ${child.stderr}`);
+  return JSON.parse(child.stdout.toString());
+}
+
 async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
   const brain = fixtureBrain(scratch, scenario),
     home = join(scratch, `home-${scenario}`);
@@ -189,6 +206,16 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
       }),
     );
   }
+  // #4381: one brain with module tools, bridged from its inventory, or left on
+  // the project's stdio entry with a runtime that waits for discovery.
+  let moduleInventory: BrainBridgeInventory | undefined;
+  if (scenario.startsWith("module-")) {
+    installIthacaModuleTool(brain);
+    moduleInventory =
+      scenario === "module-bridge"
+        ? { moduleTools: moduleToolDefinitions(listModuleTools(brain))! }
+        : "module-tools";
+  }
   const capture: HistoryCapture = { sessions: [], exchanges: [], appends: [], budgets: [], calls: [] };
   const transport = createScenarioTransport(capture, mcpReady);
   try {
@@ -206,6 +233,7 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
         ? 2
         : scenario === "fast-thirdparty" ||
             scenario === "managed-gateway" ||
+            scenario === "module-stdio" ||
             scenario === "project-off-unpinned"
           ? 1
           : 3;
@@ -277,7 +305,7 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
         HOME: home,
         CLAUDE_CONFIG_DIR: join(home, ".claude"),
         CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
-        ...(legacy || scenario === "authority-upgrade" ? { MCP_CONNECTION_NONBLOCKING: "0" } : {}),
+        ...(legacy || scenario === "authority-upgrade" || scenario === "module-stdio" ? { MCP_CONNECTION_NONBLOCKING: "0" } : {}),
         ...(scenario === "legacy-inherited"
           ? { ENABLE_TOOL_SEARCH: turnIndex === 0 ? "true" : "false" }
           : {}),
@@ -290,7 +318,8 @@ async function runStandardScenario(scenario: string): Promise<HistoryCapture> {
           legacy && turnIndex === 0
             ? legacySdkTurn(brain, sessionId!, environment, transport.relay.socketPath, controller)
             : createClaudeSdkTurn({
-                brainBridgeInventory: "core-only",
+                // A resume lists what the session was created with, not this turn's inventory.
+                brainBridgeInventory: (turnIndex === 0 && moduleInventory) || "core-only",
                 backend: { brainPath: brain },
                 req: {
                   prompt: `Odysseus checks Ithaca step ${turnIndex}.`,
@@ -836,6 +865,8 @@ const STANDARD_SCENARIOS = [
   "fast-subscription",
   "fast-disabled",
   "fast-thirdparty",
+  "module-bridge",
+  "module-stdio",
 ] as const;
 
 const DIRECT_FAST_SCENARIOS = [

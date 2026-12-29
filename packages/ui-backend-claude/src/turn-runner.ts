@@ -1,3 +1,4 @@
+import type { BrainBridgeInventory } from "./brain-module-tools.js";
 import { probeBrainBridgeInventory } from "./brain-tool-forwarder.js";
 import { launchLimits, resolveTurnTempLimits } from "@schlessera/brain-host-runtime/internal";
 import { retainNativeRouteInputs } from "./native-route-inputs.js";
@@ -602,7 +603,7 @@ async function buildSdkTurn(
       }
     : undefined;
   const turnEnvironment = own?.turnEnvironment ?? claim.turnEnvironment;
-  let brainBridgeInventory: "core-only" | "module-tools" | "unavailable" | undefined;
+  let brainBridgeInventory: BrainBridgeInventory | undefined;
   if (
     checksBrainInventory(turnReq, relay.hostLogin, computeToolRoster(turnReq, allowedTools).hosted)
   ) {

@@ -8,6 +8,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
+import { z } from "zod";
 import { brainConfigSchema } from "../src/lib/config";
 import { loadModules } from "../src/lib/module-loader";
 import { BRAIN_BIN, cleanup, keylessEnv, makeTempBrain, runCli } from "./cli-harness";
@@ -230,6 +231,52 @@ test("tools/list appends composed names in config and declaration order, with sc
       properties: { owner: { type: "string" }, limit: { type: "number" } },
     });
   }
+});
+
+// #4381: the hosted bridge lists these rows in place of the server's own.
+describe("the module tool inventory", () => {
+  const entry = join(import.meta.dir, "../src/internal-module-tool-inventory.ts");
+  const inventory = (root: string) => {
+    const child = Bun.spawnSync(
+      [
+        "bun",
+        "-e",
+        `const { moduleToolInventory } = await import(${JSON.stringify(entry)}); console.log(JSON.stringify(await moduleToolInventory()));`,
+      ],
+      { cwd: root, env: keylessEnv(root), stdout: "pipe", stderr: "pipe" },
+    );
+    return {
+      code: child.exitCode,
+      stdout: child.stdout.toString().trim(),
+      stderr: child.stderr.toString(),
+    };
+  };
+  test("holds byte for byte the rows the stdio server lists after core's", async () => {
+    const listed = await healthy.client.request(
+      { method: "tools/list" },
+      z.object({ tools: z.array(z.any()) }),
+    );
+    const built = inventory(root);
+    expect(built.code, built.stderr).toBe(0);
+    expect(built.stdout, "INVENTORY_IS_THE_SERVERS_LIST").toBe(
+      JSON.stringify(listed.tools.slice(CORE.length)),
+    );
+  });
+  test("omits a dormant module and fails whole when one module's tools cannot be built", () => {
+    const dormant = inventory(
+      fixtures([{ name: "asleep", tools: { echo: "echo" }, enabled: false }]),
+    );
+    expect(dormant.stdout, "DORMANT_TOOLS_ARE_NOT_LISTED").toBe("[]");
+    const degraded = inventory(
+      fixtures([
+        { name: "broken", tools: { echo: "loose-output" } },
+        { name: "working", tools: { echo: "echo" } },
+      ]),
+    );
+    expect(degraded.code, "NO_PARTIAL_INVENTORY").not.toBe(0);
+    expect(degraded.stdout).toBe("");
+    expect(degraded.stderr).toContain('module "broken" tools unavailable');
+  });
 });
 
 test("each module receives its own non-empty parsed config and the request context", async () => {

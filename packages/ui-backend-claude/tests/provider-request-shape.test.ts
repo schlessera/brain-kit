@@ -14,6 +14,7 @@ import {
   providerTools,
   system,
   type Captures,
+  type Exchange,
 } from "../../../tests/helpers/provider-history.js";
 import { HOST_UNUSED_BUILTINS } from "../src/session-request-shape.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
@@ -281,6 +282,22 @@ test("#4325: static core reads survive non-blocking startup and graph discovery 
     providerTools(a, b, "BRIDGED_DISCOVERY_AND_RESUME");
     identical(system(a), system(b), "bridged system");
   }
+});
+
+test("#4381: a bridged session's first request carries the module definitions a discovered stdio entry gives", () => {
+  const moduleTools = (exchange: Exchange) =>
+    body(exchange).tools.filter((tool: any) => tool.name.startsWith("mcp__brain__ithaca_"));
+  const bridged = main(captures["module-bridge"]!),
+    stdio = moduleTools(main(captures["module-stdio"]!)[0]!);
+  expect(
+    stdio.map((tool: any) => tool.name),
+    "DISCOVERED_STDIO_CONTROL",
+  ).toEqual(["mcp__brain__ithaca_passage", "mcp__brain__ithaca_route"]);
+  identical(moduleTools(bridged[0]!), stdio, "FIRST_REQUEST_MODULE_DEFINITIONS");
+  expect(bridged.length).toBe(3);
+  // The later turns' inventory no longer names a module: the session's list stands.
+  for (const [a, b] of pairs(captures["module-bridge"]!))
+    identical(body(a).tools, body(b).tools, "MODULE_TOOLS_SURVIVE_RESUME");
 });
 
 // #4324 (ruling 2026-11-26): string content equals one text block with the

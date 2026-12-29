@@ -26,6 +26,7 @@ import { resolveProviders } from "./lib/registry.js";
 import type { EmbeddingProvider } from "./lib/seams.js";
 import { EMBEDDING_DIMENSIONS } from "./lib/llm-defaults.js";
 import { packageVersion } from "./package-version.js";
+import { coreToolOwners } from "./lib/core-tool-names.js";
 import { registerModuleTools } from "./lib/module-mcp-tools.js";
 import {
   APIFY_DESCRIPTIONS,
@@ -864,21 +865,7 @@ export async function startMcpServer(
 
   // Core's names are registered first. Module tools are fixed for this
   // process and registered before connect, so no list-changed event is sent.
-  const owners = new Map<string, string | null>(
-    [
-      "brain_search",
-      "brain_context",
-      "brain_read",
-      "brain_list",
-      "brain_graph",
-      "brain_read_many",
-      "brain_add",
-      "brain_update",
-      "brain_archive",
-      ...COMPUTE_TOOL_NAMES,
-      ...APIFY_OPERATIONS.map((operation) => APIFY_TOOL_NAMES[operation]),
-    ].map((name) => [name, null]),
-  );
+  const owners = coreToolOwners();
   const modulesReady = timeMcpStartup("moduleTools");
   moduleWarnings.push(
     ...(await registerModuleTools(server, brain.modules, brain.root, brain.taxonomy, owners)),

@@ -23,6 +23,7 @@ import {
 } from "@schlessera/brain-ui-sdk/server";
 import { envSnapshot } from "../../src/config/env.js";
 import { brainInventoryEntry, probeBrainBridgeInventory } from "../../src/brain-tool-forwarder.js";
+import type { BrainBridgeInventory } from "../../src/brain-module-tools.js";
 import { createClaudeSdkTurn } from "../../src/sdk-options.js";
 import { createClaudeBackend } from "../../src/backend.js";
 import { DEFAULT_PROFILES } from "../../src/profiles.js";
@@ -795,7 +796,7 @@ async function runDiscoveryScenario(): Promise<HistoryCapture> {
   ]);
   try {
     let sessionId: string | undefined;
-    let brainBridgeInventory: "core-only" | "module-tools" | "unavailable" | undefined;
+    let brainBridgeInventory: BrainBridgeInventory | undefined;
     for (let turnIndex = 0; turnIndex < 3; turnIndex++) {
       server.beginTurn(
         turnIndex,

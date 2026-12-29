@@ -331,6 +331,10 @@ in the tool's description, and enforce the cap in the shared operation.
 `readOnlyHint` and `openWorldHint` are required. A writing tool also states
 `destructiveHint`; `idempotentHint` and a title are optional. These are client
 hints, not permission grants. Backend permissions are decided by tool name.
+State them truthfully: a new hosted Claude session runs a brain whose module
+tools all say `readOnlyHint: true` against a read-only brain, so such a tool
+cannot create or change a file there. One tool without it keeps every module
+tool on the project's own `brain` server.
 
 The module README must have a level-two `MCP tools` section naming every
 canonical tool, with inputs, defaults, limits, result shape and compatibility

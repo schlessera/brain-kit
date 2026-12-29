@@ -19,7 +19,9 @@
  * Anything else, including a missing or unreadable file, exits with
  * {@link NOT_CANONICAL}, and the host keeps the original stdio entry. A
  * qualifying brain runs `brain module list --json` and passes its output and
- * exit status through.
+ * exit status through. When an active module declares MCP tools, the output
+ * gains `definitions`: the rows the brain's own server would list for them
+ * (#4381), or nothing when they cannot all be built.
  */
 import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
@@ -113,6 +115,35 @@ export function brainIndexReadable(root: string): boolean {
   return !wal || (isFile(`${path}-wal`) && isFile(`${path}-shm`));
 }
 
+/** The tool names a module list's active modules serve, in registration order. */
+export function activeModuleTools(list: unknown): string[] {
+  const enabled = (list as { enabled?: unknown } | null)?.enabled;
+  if (!Array.isArray(enabled)) return [];
+  return enabled.flatMap((module: { state?: unknown; tools?: unknown } | null) =>
+    module?.state !== "dormant" && Array.isArray(module?.tools) ? (module.tools as string[]) : [],
+  );
+}
+
+/** Adds the active modules' tool definitions, built by the brain's own core. */
+async function withModuleToolDefinitions(text: string): Promise<string> {
+  let list: unknown;
+  try {
+    list = JSON.parse(text);
+  } catch {
+    return text;
+  }
+  if (activeModuleTools(list).length === 0) return text;
+  try {
+    const core = (await import(
+      Bun.resolveSync("@schlessera/brain/internal/module-tool-inventory", process.cwd())
+    )) as { moduleToolInventory(): Promise<unknown[]> };
+    return JSON.stringify({ ...(list as object), definitions: await core.moduleToolInventory() });
+  } catch (error) {
+    console.error(`brain bridge: module tools have no static inventory: ${String(error)}`);
+    return text;
+  }
+}
+
 if (import.meta.main) {
   const expectedVersion = process.argv[2];
   const entry = (readJson(".mcp.json") as { mcpServers?: Record<string, unknown> } | undefined)
@@ -130,6 +161,10 @@ if (import.meta.main) {
     [process.execPath, "node_modules/.bin/brain", "module", "list", "--json"],
     { stdin: "ignore", stdout: "pipe", stderr: "inherit" },
   );
-  await Bun.write(Bun.stdout, child.stdout);
+  const listed = child.stdout.toString();
+  await Bun.write(
+    Bun.stdout,
+    child.exitCode === 0 ? await withModuleToolDefinitions(listed) : listed,
+  );
   process.exit(child.exitCode ?? 1);
 }

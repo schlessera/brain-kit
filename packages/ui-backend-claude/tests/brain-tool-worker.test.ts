@@ -1,3 +1,4 @@
+import type { BrainBridgeInventory } from "../src/brain-module-tools.js";
 import { expect, spyOn, test } from "bun:test";
 import { until } from "../../../tests/helpers/until";
 import { watchdogMs } from "../../../scripts/test-deadlines";
@@ -6,6 +7,9 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import * as internal from "@schlessera/brain-host-runtime/internal";
 import { brainWorkerPath } from "@schlessera/brain-common/internal/worker-areas";
 import {
@@ -1141,6 +1145,117 @@ for (const [state, verdict] of [
       rmSync(f.root, { recursive: true, force: true });
     }
   });
+
+// #4381: a module's tools are bridged only from a complete, read-only inventory.
+const chart = {
+  name: "voyage_chart",
+  title: "Chart",
+  description: "Chart the way to Ithaca.",
+  inputSchema: { type: "object", properties: {} },
+  outputSchema: { type: "object", properties: {} },
+  annotations: { readOnlyHint: true },
+};
+const helm = { ...chart, name: "voyage_helm" };
+const inventories: [string, unknown, BrainBridgeInventory][] = [
+  ["complete", [chart, helm], { moduleTools: [chart, helm] }],
+  [
+    "complete with an unknown field",
+    [{ ...chart, _meta: {} }, helm],
+    { moduleTools: [chart, helm] },
+  ],
+  [
+    "complete with a writing tool",
+    [chart, { ...helm, annotations: { readOnlyHint: false } }],
+    "module-writes",
+  ],
+  [
+    "complete with a tool that does not say",
+    [chart, { ...helm, annotations: {} }],
+    "module-writes",
+  ],
+  ["short of one tool", [chart], "module-tools"],
+  ["in another order", [helm, chart], "module-tools"],
+  ["repeating a tool", [chart, chart], "module-tools"],
+  ["naming another tool", [chart, { ...chart, name: "voyage_oar" }], "module-tools"],
+  ["naming a core tool", [chart, { ...helm, name: "brain_read" }], "module-tools"],
+  [
+    "with an unusable schema",
+    [chart, { ...helm, inputSchema: { type: "string" } }],
+    "module-tools",
+  ],
+  ["without a description", [chart, { ...helm, description: " " }], "module-tools"],
+  ["not a list", { chart, helm }, "module-tools"],
+];
+for (const [kind, definitions, verdict] of inventories)
+  test(`a module inventory ${kind} gives its own verdict`, async () => {
+    const f = fixture(),
+      child = worker(f.state);
+    const launch = spyOn(internal, "launchAgentWorkerAsync").mockImplementation(async () => {
+      child.stdout.end(
+        JSON.stringify({
+          enabled: [
+            { key: "sealed", name: "sealed", tools: ["sealed_route"], state: "dormant" },
+            {
+              key: "voyage",
+              name: "voyage",
+              tools: ["voyage_chart", "voyage_helm"],
+              state: "active",
+            },
+          ],
+          available: [],
+          definitions,
+        }),
+      );
+      child.exit.resolve(0);
+      return child.launched;
+    });
+    try {
+      expect(
+        await probeBrainBridgeInventory(f.input, f.signal),
+        "MODULE_INVENTORY_VERDICT",
+      ).toEqual(verdict);
+    } finally {
+      launch.mockRestore();
+      rmSync(f.root, { recursive: true, force: true });
+    }
+  });
+
+test("a module call has no forwarding time limit of its own, while a core read keeps the bound", async () => {
+  const [remote, local] = InMemoryTransport.createLinkedPair();
+  const served = new Server({ name: "brain", version: "1" }, { capabilities: { tools: {} } });
+  served.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+    // Longer than the forwarder's bound below, and answered only for the module.
+    if (params.name === "brain_read") await new Promise(() => {});
+    await Bun.sleep(150);
+    return { content: [], structuredContent: { route: params.name } };
+  });
+  await served.connect(remote);
+  const forward = createBrainToolForwarder(
+    async () => ({ transport: local, async close() {} }),
+    new AbortController().signal,
+    () => {},
+    50,
+    [chart],
+  );
+  const client = new Client({ name: "odysseus-runtime", version: "1" });
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  try {
+    await forward.server.instance.connect(serverSide);
+    await client.connect(clientSide);
+    expect(
+      await client.callTool({ name: "voyage_chart", arguments: {} }),
+      "MODULE_CALL_IS_NOT_CUT_SHORT",
+    ).toMatchObject({ structuredContent: { route: "voyage_chart" } });
+    expect(
+      JSON.stringify(await client.callTool({ name: "brain_read", arguments: { path: "a.md" } })),
+      "CORE_READ_KEEPS_ITS_BOUND",
+    ).toContain("brain_tool_timeout");
+  } finally {
+    await client.close();
+    await forward.close();
+    await served.close();
+  }
+});
 
 test("a valid inventory returns its verdict while the worker's pipe release is still held", async () => {
   // Its own ledger: the held release keeps this reservation for good.

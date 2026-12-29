@@ -1,5 +1,6 @@
 /** Host-owned native selection, fixed before a session's first provider request. */
 import { sessionPromptContext } from "@schlessera/brain-ui-sdk/server";
+import { moduleToolDefinitions, type ModuleToolDefinition } from "./brain-module-tools.js";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -39,6 +40,11 @@ export interface ClaudeSessionRequestShape {
   version: 4 | 5;
   /** Present only on sessions created with the static hosted read bridge. */
   brainBridge?: 1;
+  /**
+   * The module tools a bridged session was created with (#4381), listed
+   * unchanged on resume whatever the brain's configuration selects by then.
+   */
+  brainModuleTools?: readonly ModuleToolDefinition[];
   selectionDigest: string;
   disallowedTools: string[];
   /** null means the original setting is unknown: retain legacy unpinned behavior. */
@@ -70,6 +76,7 @@ const digest = (
   totalTokensReminder?: "off",
   bundledSkillsAndWorkflows?: "off",
   bridgeSchemas?: "compact",
+  brainModuleTools?: readonly ModuleToolDefinition[],
 ) =>
   createHash("sha256")
     .update(
@@ -84,6 +91,8 @@ const digest = (
         ...(bundledSkillsAndWorkflows ? { bundledSkillsAndWorkflows } : {}),
         // Absent from the digest of a record that predates it (#6504).
         ...(bridgeSchemas ? { bridgeSchemas } : {}),
+        // Absent from the digest of a record that predates it (#4381).
+        ...(brainModuleTools ? { brainModuleTools } : {}),
       }),
     )
     .digest("hex");
@@ -97,6 +106,7 @@ const shapeKeys = (shape: ClaudeSessionRequestShape) =>
     ...("totalTokensReminder" in shape ? ["totalTokensReminder"] : []),
     ...("bundledSkillsAndWorkflows" in shape ? ["bundledSkillsAndWorkflows"] : []),
     ...("bridgeSchemas" in shape ? ["bridgeSchemas"] : []),
+    ...(shape.version === 5 && "brainModuleTools" in shape ? ["brainModuleTools"] : []),
   ]
     .sort()
     .join(",");
@@ -118,6 +128,7 @@ export function retainSessionRequestShape(
   brainBridge?: 1,
   /** Whether a new session pins the runtime's bundled skills and workflows off (#6502). */
   bundledOff = false,
+  brainModuleTools?: readonly ModuleToolDefinition[],
 ): ClaudeSessionRequestShape {
   const root = env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude");
   const validate = (value: unknown): ClaudeSessionRequestShape => {
@@ -132,6 +143,7 @@ export function retainSessionRequestShape(
       ("totalTokensReminder" in shape && shape.totalTokensReminder !== "off") ||
       ("bundledSkillsAndWorkflows" in shape && shape.bundledSkillsAndWorkflows !== "off") ||
       ("bridgeSchemas" in shape && shape.bridgeSchemas !== "compact") ||
+      ("brainModuleTools" in shape && !moduleToolDefinitions(shape.brainModuleTools)) ||
       !Array.isArray(shape.disallowedTools) ||
       shape.disallowedTools.length === 0 ||
       !shape.disallowedTools.every((name) => typeof name === "string" && name.length > 0) ||
@@ -145,6 +157,7 @@ export function retainSessionRequestShape(
           shape.totalTokensReminder,
           shape.bundledSkillsAndWorkflows,
           shape.bridgeSchemas,
+          shape.brainModuleTools,
         ) ||
       ![null, "true", "false"].includes(shape.toolSearch)
     )
@@ -168,6 +181,7 @@ export function retainSessionRequestShape(
       if (!legacy.every((name) => selectedRoster.includes(name))) throw invalid();
       const selectedPin = resumed ? null : toolSearch;
       const bridge = resumed ? undefined : brainBridge;
+      const modules = bridge ? brainModuleTools : undefined;
       // Only a session this release creates is pinned: a legacy snapshot
       // already sent the runtime's countdown in its system prompt (#5696).
       const reminder = resumed ? undefined : ("off" as const);
@@ -178,13 +192,22 @@ export function retainSessionRequestShape(
       const schemas = resumed ? undefined : ("compact" as const);
       selected = validate({
         version: bridge ? 5 : 4,
-        selectionDigest: digest(selectedRoster, selectedPin, bridge, reminder, bundled, schemas),
+        selectionDigest: digest(
+          selectedRoster,
+          selectedPin,
+          bridge,
+          reminder,
+          bundled,
+          schemas,
+          modules,
+        ),
         disallowedTools: selectedRoster,
         toolSearch: selectedPin,
         ...(bridge ? { brainBridge: bridge } : {}),
         ...(reminder ? { totalTokensReminder: reminder } : {}),
         ...(bundled ? { bundledSkillsAndWorkflows: bundled } : {}),
         ...(schemas ? { bridgeSchemas: schemas } : {}),
+        ...(modules ? { brainModuleTools: modules } : {}),
       });
       return { claudeRequestShapeInitialized: true, claudeRequestShape: selected };
     },

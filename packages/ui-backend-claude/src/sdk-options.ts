@@ -1,5 +1,6 @@
 import { addAskDeferralBackstop, createAskDeferral, type AskDeferral } from "./ask-deferral.js";
 import { createBridgedTurnReservation } from "./brain-tool-reservation.js";
+import type { BrainBridgeInventory } from "./brain-module-tools.js";
 import { createBrainToolForwarder, startBrainToolWorker } from "./brain-tool-forwarder.js";
 import { HOST_UNUSED_BUILTINS, retainSessionRequestShape } from "./session-request-shape.js";
 import { workerProviderCredentials } from "@schlessera/brain-host-runtime";
@@ -309,7 +310,7 @@ export function bridgedToolSearch(
 
 interface ClaudeSdkTurnOptions {
   /** Host-only resolved inventory; an absent or failed proof keeps project stdio. */
-  brainBridgeInventory?: "core-only" | "module-tools" | "unavailable";
+  brainBridgeInventory?: BrainBridgeInventory;
   identity?: import("@schlessera/brain-host-runtime/internal").WorkerNoteFacts["identity"];
   /** Private single-turn handoff held strictly for launch-failure invalidation/re-probe (#4398). */
   hostQualification?: import("@schlessera/brain-host-runtime/internal").WorkerHostQualificationHandoff;
@@ -965,15 +966,26 @@ function assembleClaudeSdkTurn(
       ? NATIVE_WRITE_TOOLS
       : []),
   ];
+  const inventory = options.brainBridgeInventory;
+  const moduleTools = typeof inventory === "object" ? inventory.moduleTools : undefined;
   const bridgeEligible =
-    hosted && options.brainBridgeInventory === "core-only" && turnTempLimits.allowanceBytes >= 8192;
+    hosted &&
+    (inventory === "core-only" || moduleTools !== undefined) &&
+    turnTempLimits.allowanceBytes >= 8192;
   if (hosted && req.sessionId === undefined && !bridgeEligible) {
-    // #4381 supplies the future static module inventory. Until then retain the
-    // original stdio server; this owner diagnostic never enters model inputs.
+    // The original stdio server stays; this owner diagnostic never enters model inputs.
+    const reason =
+      inventory === "core-only" || moduleTools
+        ? "temp_allowance"
+        : inventory === "module-tools"
+          ? "module_tools"
+          : inventory === "module-writes"
+            ? "module_writes"
+            : "inventory_unavailable";
     try {
       log(
         "warn",
-        `brain_bridge_fallback_${options.brainBridgeInventory === "module-tools" ? "module_tools" : options.brainBridgeInventory === "core-only" ? "temp_allowance" : "inventory_unavailable"}: keeping the project brain stdio entry and tool search off.`,
+        `brain_bridge_fallback_${reason}: keeping the project brain stdio entry and tool search off.`,
       );
     } catch {
       /* Owner diagnostics never change the selected execution path. */
@@ -995,6 +1007,7 @@ function assembleClaudeSdkTurn(
         bridgeEligible ? bridgedToolSearch(options.hostInference, inheritedEnv) : "false",
         bridgeEligible ? 1 : undefined,
         hosted,
+        bridgeEligible ? moduleTools : undefined,
       );
       if (retained.toolSearch === "true") {
         // Only the relay qualifies the route tool search needs; a direct turn's
@@ -1190,6 +1203,8 @@ function assembleClaudeSdkTurn(
           }),
           abortController.signal,
           (error) => log("warn", `Sandboxed brain tool forwarding: ${String(error)}`),
+          undefined,
+          retained.brainModuleTools,
         )
       : undefined;
   // An explicit SDK entry overrides the project's brain stdio entry. Other

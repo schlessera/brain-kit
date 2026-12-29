@@ -9,7 +9,7 @@ non-blocking startup can send a request before loading them. Names, input
 schemas, annotations and result envelopes are unchanged; other clients may
 ignore the metadata.
 
-New hosted Claude sessions with a proven core-only tool inventory register the six read definitions in an in-process
+New hosted Claude sessions with a proven tool inventory register the six read definitions in an in-process
 `brain` bridge from the versioned definitions shipped with the core package.
 Their visible names remain `mcp__brain__brain_search`, `mcp__brain__brain_context`,
 `mcp__brain__brain_read`, `mcp__brain__brain_list`, `mcp__brain__brain_read_many`
@@ -23,7 +23,9 @@ rejection before releasing a prompt, preventing a second brain server.
 The host forwards each read to one `brain mcp` worker started alongside runtime
 startup with the turn's sandbox, startup view, data tree and provider masks.
 It does not read brain content itself. Calls arriving before readiness wait up
-to 30 seconds; an individual forwarding request has the same 30-second bound.
+to 30 seconds; an individual core read has the same 30-second bound. A module
+tool's call has no forwarding bound of its own: the runtime and the turn bound
+it, as over stdio.
 Failures return `isError: true` with `brain_tool_unavailable` or
 `brain_tool_timeout`, without disabling other tools or falling back to a host
 read. A timed-out early call may succeed later once startup finishes.
@@ -45,9 +47,23 @@ brain paths to select this verdict, and retains no inventory cache. The helper
 overlaps independent runtime-version and route-input preparation before
 `query()`; its verdict selects the SDK brain server, project-entry rejection
 and tool-search pin. Resumed sessions use their retained selection and skip
-the helper. Module tools, a helper failure, a timeout or malformed output keep
-the original project stdio entry and search off, with a named owner diagnostic
-outside provider history. Static module inventory is tracked by #4381.
+the helper. A helper failure, a timeout or malformed output keep the original
+project stdio entry and search off, with the owner diagnostic
+`brain_bridge_fallback_inventory_unavailable` outside provider history.
+
+When active modules declare MCP tools, the same helper builds their definitions
+with the brain's own core, inside the turn sandbox, and the bridge lists them
+after the core reads (additive, #4381). Each keeps its name, title,
+description, schemas and annotations byte for byte as `brain mcp` lists them,
+and is always loaded, so the first request carries the definitions a session
+that waited for discovery would send. The brain's own server still validates
+and answers every call. The roster is all or nothing: a module that does not
+load, or a definition that cannot be built or listed, keeps the stdio entry
+with `brain_bridge_fallback_module_tools`. A module tool that does not declare
+`readOnlyHint: true` keeps it with `brain_bridge_fallback_module_writes`, since
+the forwarder's brain is read-only. A session retains the module definitions it
+was created with: a later configuration change never alters its request, and a
+call to a tool whose module is gone returns an error for that call alone.
 
 Only new first-party-origin relayed hosted sessions pin `ENABLE_TOOL_SEARCH`
 to `true`, in both environment and flag settings. Other routes pin it off.

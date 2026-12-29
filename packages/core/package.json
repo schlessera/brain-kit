@@ -67,6 +67,11 @@
       "types": "./dist/internal-read-definitions.d.ts",
       "default": "./dist/internal-read-definitions.js"
     },
+    "./internal/module-tool-inventory": {
+      "bun": "./src/internal-module-tool-inventory.ts",
+      "types": "./dist/internal-module-tool-inventory.d.ts",
+      "default": "./dist/internal-module-tool-inventory.js"
+    },
     "./storage": {
       "bun": "./src/storage.ts",
       "types": "./dist/storage.d.ts",

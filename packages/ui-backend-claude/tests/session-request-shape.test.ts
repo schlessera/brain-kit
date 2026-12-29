@@ -700,3 +700,65 @@ test("a new session retains the compact bridge schemas; a legacy snapshot never 
     );
   }
 });
+
+// #4381: a bridged session keeps the module definitions it was created with.
+test("a bridged session retains its module tools by digest, whatever a resume's inventory says", () => {
+  const chart = {
+    name: "voyage_chart",
+    description: "Chart the way to Ithaca.",
+    inputSchema: { type: "object", properties: { crew: { type: "string" } } },
+    outputSchema: { type: "object" },
+    annotations: { readOnlyHint: true },
+  };
+  const keep = (id: string, resumed: boolean, tools?: (typeof chart)[]) =>
+    retainSessionRequestShape(
+      brain,
+      id,
+      resumed,
+      current,
+      legacy,
+      undefined,
+      "true",
+      1,
+      false,
+      tools,
+    );
+  const id = session();
+  expect(keep(id, false, [chart]).brainModuleTools).toEqual([chart]);
+  for (const later of [undefined, [{ ...chart, name: "voyage_helm" }]])
+    expect(keep(id, true, later).brainModuleTools, "RESUME_KEEPS_CREATED_TOOLS").toEqual([chart]);
+  const core = session();
+  expect("brainModuleTools" in keep(core, false)).toBe(false);
+  expect("brainModuleTools" in keep(core, true, [chart]), "RESUME_GAINS_NO_TOOLS").toBe(false);
+  const stdio = session();
+  expect(
+    "brainModuleTools" in
+      retainSessionRequestShape(
+        brain,
+        stdio,
+        false,
+        current,
+        legacy,
+        undefined,
+        "false",
+        undefined,
+        false,
+        [chart],
+      ),
+    "STDIO_SESSION_HAS_NO_BRIDGED_TOOLS",
+  ).toBe(false);
+  const saved = readFileSync(path(id), "utf8");
+  for (const forge of [
+    (shape: Record<string, unknown>) => delete shape.brainModuleTools,
+    (shape: Record<string, unknown>) => (shape.brainModuleTools = []),
+    (shape: Record<string, unknown>) =>
+      (shape.brainModuleTools = [{ ...chart, description: "Chart the way to Troy." }]),
+  ]) {
+    const state = JSON.parse(saved);
+    forge(state.claudeRequestShape);
+    writeFileSync(path(id), JSON.stringify(state));
+    expect(() => keep(id, true), "MODULE_TOOLS_ARE_DIGESTED").toThrow(
+      "Invalid saved Claude session request shape",
+    );
+  }
+});
