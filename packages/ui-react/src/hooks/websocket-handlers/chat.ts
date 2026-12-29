@@ -506,7 +506,7 @@ export const chatFrameHandlers = {
       ),
     );
     // Keep the store's rejection of answered/ended/revoked cards intact.
-    if (!closed) context.state.finishHistoryReplay(context.key, true);
+    if (!closed) context.state.finishHistoryReplay(context.key, true, context.frameTurnId);
     context.state.requestToolApproval(
       context.key,
       msg.toolUseId,
@@ -820,6 +820,7 @@ export const chatFrameHandlers = {
       context.state.finishHistoryReplay(
         context.key,
         msg.status !== "idle" && msg.status !== "cancelled",
+        context.frameTurnId,
       );
       if (context.key !== null) context.state.noteHistorySettled(context.key);
     }

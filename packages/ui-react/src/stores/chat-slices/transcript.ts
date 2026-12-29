@@ -854,12 +854,15 @@ function firstMoved(before: ChatMessage[], now: ChatMessage[]): number {
 }
 
 /**
- * The replay as its last chunk left it, unless a failure that arrived since
- * says that an earlier message is another turn's than it seemed.
+ * The replay as its last chunk left it, unless a failure that arrived since or
+ * the name of the `running` turn says that an earlier message is another turn's than it seemed.
  */
-function settleReplay(chat: SessionChat): Pick<SessionChat, "messages" | "isStreaming"> {
+function settleReplay(
+  chat: SessionChat,
+  running?: string,
+): Pick<SessionChat, "messages" | "isStreaming"> {
   const { base, received } = chat.replay!;
-  const { rest } = withoutUnsaved(replaced(chat), received, true);
+  const { rest } = withoutUnsaved(replaced(chat), received, true, running);
   const at = firstMoved(withoutUnsaved(base.messages, received, false).rest, rest);
   if (at >= received.length) return chat;
   const drawn = keepDrawnMessages(
@@ -1043,7 +1046,11 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
           const now = existing.messages.at(-1);
           const live = base.messages.at(-1);
           const current =
-            now && live && now.id === live.id && !(failedHere(live) && !failedHere(now))
+            now &&
+            live &&
+            now.id === live.id &&
+            // The host's row that an ended answer was taken for can be another turn's.
+            (live.isStreaming || !now.fromHistory || failedHere(now))
               ? { ...base, messages: [...base.messages.slice(0, -1), now] }
               : base;
           const all = [...received, ...messages];
@@ -1097,14 +1104,15 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         };
       }),
 
-    finishHistoryReplay: (key, keepRunning) =>
+    finishHistoryReplay: (key, keepRunning, turnId) =>
       mutateBuffer(key, (replaying) => {
         if (!replaying.replay) return {};
-        const existing = { ...replaying, ...settleReplay(replaying) };
+        const running = keepRunning ? turnId : undefined;
+        const existing = { ...replaying, ...settleReplay(replaying, running) };
         const { base, received } = replaying.replay;
         const before = replaced(replaying);
         const keep = (messages: ChatMessage[]) => {
-          const kept = keepUnsaved(messages, before, received);
+          const kept = keepUnsaved(messages, before, received, running);
           revokeAttachmentUrls([...before, ...replaying.messages], kept);
           return kept;
         };
@@ -1112,7 +1120,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         // the live answer and its already drawn prefix.
         if (keepRunning && existing.isStreaming)
           return { messages: keep(existing.messages), replay: undefined };
-        const { rest } = withoutUnsaved(before, received, true);
+        const { rest } = withoutUnsaved(before, received, true, running);
         const now = existing.messages.at(-1);
         const live = base.messages.at(-1);
         // A full replay is already reconciled. Progress that opened another

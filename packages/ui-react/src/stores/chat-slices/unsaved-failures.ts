@@ -38,35 +38,48 @@ function samePrompt(saved: Turn, drawn: Turn): boolean {
   );
 }
 
-/** A prompt and the rows below it, up to the next one. */
+/** A prompt and its own answer. */
 interface Turn {
   prompt: ChatMessage;
-  /** Where the prompt is, and where the next one is or the rows end. */
+  /** Where the prompt is, and where its answer ends. */
   at: number;
   end: number;
   rows: ChatMessage[];
   words: ReturnType<typeof shown>;
   trimmed: string;
-  turns: Set<string>;
+  turn: string | undefined;
   text: string;
 }
 
 function turnsIn(rows: ChatMessage[]): Turn[] {
   const starts = rows.flatMap((row, at) => (row.role === "user" ? [at] : []));
   return starts.map((at, n) => {
-    const end = starts[n + 1] ?? rows.length;
-    const answer = rows.slice(at + 1, end);
+    const answer = ownRows(rows.slice(at + 1, starts[n + 1] ?? rows.length));
     return {
       prompt: rows[at]!,
       words: shown(rows[at]!.content),
       trimmed: rows[at]!.content.trim(),
       at,
-      end,
+      end: at + 1 + answer.length,
       rows: answer,
-      turns: new Set(answer.flatMap((row) => turnOf(row) ?? [])),
+      turn: answer.map(turnOf).find(Boolean),
       text: answerText(answer),
     };
   });
+}
+
+/** Up to the first row of another turn, one whose message is not among the rows. */
+function ownRows(answer: ChatMessage[]): ChatMessage[] {
+  let turn: string | undefined;
+  let failed = false;
+  const other = answer.findIndex((row) => {
+    const name = turnOf(row);
+    if (name && name !== turn && (turn || failed)) return true;
+    turn ??= name;
+    failed ||= failedHere(row);
+    return false;
+  });
+  return other < 0 ? answer : answer.slice(0, other);
 }
 
 /** Without white space: the host separates an answer's steps its own way. */
@@ -76,14 +89,13 @@ const answerText = (rows: ChatMessage[]) =>
     .join("")
     .replace(/\s+/g, "");
 
-function sameTurn(a: Turn, b: Turn): boolean {
-  for (const turn of a.turns) if (b.turns.has(turn)) return true;
-  return false;
-}
+const sameTurn = (a: Turn, b: Turn) => !!a.turn && a.turn === b.turn;
+/** Two names are two turns, also under the same words (#577). Without both names it is unknown. */
+const otherTurn = (a: Turn, b: Turn) => !!a.turn && !!b.turn && a.turn !== b.turn;
 
 /** Whether both answers show the same work: their text, or a tool request. */
 function sameAnswer(saved: Turn, drawn: Turn): boolean {
-  if (saved.turns.size && drawn.turns.size && !sameTurn(saved, drawn)) return false;
+  if (otherTurn(saved, drawn)) return false;
   if (saved.text && drawn.text)
     return saved.text.startsWith(drawn.text) || drawn.text.startsWith(saved.text);
   const tools = new Set(saved.rows.flatMap((row) => row.toolCalls.map((tool) => tool.id)));
@@ -97,25 +109,73 @@ const NAMED = 1e12;
 const PROVEN = 1e6;
 const WORDS = 10;
 
+/** The last turn received so far, and the name of the one that is running. */
+interface Newest {
+  last?: Turn;
+  running?: string;
+}
+
 /** What says that the host's `saved` turn is the `drawn` one, or 0. */
-function evidence(saved: Turn, drawn: Turn, last: boolean): number {
+function evidence(saved: Turn, drawn: Turn, newest: Newest): number {
   const named = sameTurn(saved, drawn);
-  if (!named && !samePrompt(saved, drawn)) return 0;
+  const last = saved === newest.last;
+  if (otherTurn(saved, drawn) || (!named && !samePrompt(saved, drawn))) return 0;
   const failed = drawn.rows.some(failedHere);
+  // The host names a turn's answer once it ends. Until then only its status
+  // says that the newest one is not the turn that failed here.
+  const older =
+    last &&
+    failed &&
+    newest.running &&
+    !saved.turn &&
+    drawn.turn &&
+    drawn.turn !== newest.running &&
+    !sameAnswer(saved, drawn);
+  if (older && !drawn.prompt.fromHistory) return 0;
   const worked = drawn.rows.some(
     (row) =>
       row.content || row.thinking || row.toolCalls.length || (!failed && turnOf(row) !== undefined),
   );
   let score = WORDS + (named ? NAMED : 0);
   if (drawn.prompt.fromHistory) score += PROVEN;
+  // Or the host has not stored the running turn, and this is the one before it.
+  if (older) score -= 2 * WORDS;
   // Of two equal prompts, the host has the one whose turn it is known to have run.
   if (worked) score += 1;
   if (sameAnswer(saved, drawn)) score += PROVEN;
   else if (saved.text && drawn.text) score -= 3;
   if (saved.rows.length) score += failed ? 0 : 1;
-  // What is below the last prompt received so far may still arrive.
-  else if (!last && !failed && drawn.text) score -= 2;
+  // What is below the last prompt received so far may still arrive. Such a
+  // prompt is sooner of a turn that did not fail: a refused one is not stored.
+  else if (last) score += failed ? 0 : 2;
+  else if (!failed && drawn.text) score -= 2;
   return score;
+}
+
+/**
+ * The drawn turns that can only be one of the host's: by their name, or by
+ * words and an answer that neither side repeats. In a long conversation
+ * nearly every turn is one, so only what is between them needs comparing.
+ */
+function certain(drawn: Turn[], saved: Turn[]): [number, number][] {
+  /** Where each key is among the turns, or -1 when several have it. */
+  const index = (turns: Turn[], key: (turn: Turn) => string | undefined) => {
+    const at = new Map<string | undefined, number>();
+    turns.forEach((one, i) => at.set(key(one), at.has(key(one)) ? -1 : i));
+    at.delete(undefined);
+    return (one: Turn) => at.get(key(one)) ?? -1;
+  };
+  const [names, hostNames] = [drawn, saved].map((turns) => index(turns, ({ turn }) => turn));
+  const said = ({ trimmed, text }: Turn) => `${trimmed}\n${text}`;
+  const [words, hostWords] = [drawn, saved].map((turns) => index(turns, said));
+  const found = drawn.flatMap((one, i): [number, number][] => {
+    const named = names!(one) === i ? hostNames!(one) : -1;
+    if (named >= 0) return [[i, named]];
+    const j = words!(one) === i ? hostWords!(one) : -1;
+    return j >= 0 && one.prompt.fromHistory && sameAnswer(saved[j]!, one) ? [[i, j]] : [];
+  });
+  // Pairs that cross are not all right, and only the evidence tells which are.
+  return found.every(([, j], n) => !n || found[n - 1]![1] < j) ? found : [];
 }
 
 /**
@@ -123,7 +183,7 @@ function evidence(saved: Turn, drawn: Turn, last: boolean): number {
  * have the most evidence. A prompt that is only on this page has no pair, and
  * says nothing about the host. Equal evidence goes to the earlier prompt.
  */
-function pairTurns(drawn: Turn[], saved: Turn[]): Map<number, Turn> {
+function pairTurns(drawn: Turn[], saved: Turn[], running?: string): Map<number, Turn> {
   const pairs = new Map<number, Turn>();
   // What an earlier replay brought and this one repeats needs no comparing.
   const repeats = (one: Turn, other: Turn | undefined) =>
@@ -136,9 +196,22 @@ function pairTurns(drawn: Turn[], saved: Turn[]): Map<number, Turn> {
   if (start < 0) return pairs;
   drawn = drawn.slice(start);
   saved = saved.slice(start);
+  const newest = { last: saved.at(-1), running };
+  let [from, after] = [0, 0];
+  for (const [i, j] of [...certain(drawn, saved), [drawn.length, saved.length] as const]) {
+    align(drawn.slice(from, i), saved.slice(after, j), newest, pairs);
+    if (i < drawn.length) pairs.set(drawn[i]!.at, saved[j]!);
+    [from, after] = [i + 1, j + 1];
+  }
+  return pairs;
+}
+
+/** Adds the pairs with the most evidence. */
+function align(drawn: Turn[], saved: Turn[], newest: Newest, pairs: Map<number, Turn>) {
+  if (!drawn.length || !saved.length) return;
   const width = saved.length + 1;
   const best = new Float64Array((drawn.length + 1) * width);
-  const score = (i: number, j: number) => evidence(saved[j]!, drawn[i]!, j === saved.length - 1);
+  const score = (i: number, j: number) => evidence(saved[j]!, drawn[i]!, newest);
   for (let i = drawn.length - 1; i >= 0; i--)
     for (let j = saved.length - 1; j >= 0; j--) {
       const own = score(i, j);
@@ -153,10 +226,10 @@ function pairTurns(drawn: Turn[], saved: Turn[]): Map<number, Turn> {
     const most = best[i * width + j]!;
     if (own && most === own + best[(i + 1) * width + j + 1]!)
       pairs.set(drawn[i++]!.at, saved[j++]!);
-    else if (most === best[i * width + j + 1]!) j++;
-    else i++;
+    // A prompt that is only the page's takes no place from the ones after it.
+    else if (most === best[(i + 1) * width + j]!) i++;
+    else j++;
   }
-  return pairs;
 }
 
 /**
@@ -164,18 +237,20 @@ function pairTurns(drawn: Turn[], saved: Turn[]): Map<number, Turn> {
  * failed turns it does not hold. Prompts both sides have, in order, say where a
  * turn belongs: a backend may store one answer as several rows. Before the
  * replay is `whole`, a turn past what has arrived stays where it is drawn.
+ * `running` is the name of the host's running turn, when it has said it.
  * `pairs` has the host's turn for each prompt, by its place in `rows`.
  */
 export function withoutUnsaved(
   rows: ChatMessage[],
   history: ChatMessage[],
   whole: boolean,
+  running?: string,
 ): { rest: ChatMessage[]; unsaved: Unsaved[]; pairs: Map<number, Turn> } {
   if (!rows.some(failedHere)) return { rest: rows, unsaved: [], pairs: new Map() };
   const rest: ChatMessage[] = [];
   const unsaved: Unsaved[] = [];
   const [drawn, saved] = [turnsIn(rows), turnsIn(history)];
-  const pairs = pairTurns(drawn, saved);
+  const pairs = pairTurns(drawn, saved, running);
   /** The history's rows up to the last prompt both have. */
   let reached = 0;
   /** The drawn turn the row at hand is in, by its prompt's place. */
@@ -266,9 +341,10 @@ export function keepUnsaved(
   messages: ChatMessage[],
   rows: ChatMessage[],
   history: ChatMessage[],
+  running?: string,
 ): ChatMessage[] {
   if (!rows.some(failedHere)) return messages;
-  const { unsaved, pairs } = withoutUnsaved(rows, history, true);
+  const { unsaved, pairs } = withoutUnsaved(rows, history, true, running);
   const moved = new Set(unsaved.flatMap(({ rows }) => rows));
   const movedIds = new Set([...moved].map((row) => row.id));
   const kept = withRequests(messages, rows, pairs).filter(

@@ -517,6 +517,106 @@ describe("a turn whose error may be the last thing it sends", () => {
   const said = (content: string) => ({ role: "assistant", content, toolCalls: [] });
   const again = { ...denied, turnId: "refused-turn" };
 
+  const near = (turnId: string) => ({ ...said("She is near."), turnId });
+
+  for (const partial of ["", "The oars"])
+    test(`another client's turn with the same words does not take the failure (${partial || "no answer"})`, () => {
+      const { socket, drawn, old } = sent(partial);
+      const messages = [...turns(), ASK, near("other-turn")];
+      const whole = [
+        ...old,
+        [ASK.content, undefined],
+        [partial, "No crew"],
+        [ASK.content, undefined],
+        ["She is near.", undefined],
+      ];
+      socket.deliver(denied, info(), history(VOYAGE, { messages }), loaded);
+      expect(drawn()).toEqual(whole);
+      for (const cut of [1, 2, 3]) {
+        const chunk = { messages: messages.slice(cut), append: true };
+        socket.deliver(info(), history(VOYAGE, { messages: messages.slice(0, cut) }));
+        socket.deliver(history(VOYAGE, chunk), loaded);
+        expect(drawn(), `chunk one has ${cut} rows`).toEqual(whole);
+      }
+    });
+
+  // The host names a stored answer once its turn ends; until then only the status does.
+  for (const partial of ["", "The oars"])
+    for (const answer of ["", "She is"])
+      test(`another client's running turn with the same words does not take the failure (${partial || "no answer"}, ${answer || "nothing yet"})`, () => {
+        const { root, socket, drawn, old } = sent(partial);
+        const other = { sessionId: VOYAGE, turnId: "other-turn" };
+        const messages = [...turns(), ASK, ...(answer ? [said(answer)] : [])];
+        const first = [...old, [ASK.content, undefined], [partial, "No crew"]];
+        const running = [
+          ...first,
+          [ASK.content, undefined],
+          ...(answer ? [[answer, undefined]] : []),
+        ];
+        const ids = () => root.stores.chat.getState().buffers[VOYAGE]!.messages.map(({ id }) => id);
+        socket.deliver(denied);
+        for (const cut of [0, 1, 2, 3, 4]) {
+          socket.deliver(
+            info(),
+            history(VOYAGE, { messages: messages.slice(0, cut || undefined) }),
+          );
+          if (cut) socket.deliver(history(VOYAGE, { messages: messages.slice(cut), append: true }));
+          socket.deliver(status("thinking", VOYAGE, { ...other, detail: "Session in progress" }));
+          expect(drawn(), `chunk one has ${cut || "all"} rows`).toEqual(running);
+          expect(new Set(ids()).size, "no two rows share an id").toBe(ids().length);
+        }
+        socket.deliver({ type: "text_delta", ...other, text: "She is near.".slice(answer.length) });
+        socket.deliver({ ...result, ...other });
+        const whole = [...first, [ASK.content, undefined], ["She is near.", undefined]];
+        // What it says from here on is a row of its own until the replay at its end.
+        expect(drawn().slice(0, first.length + 1)).toEqual(whole.slice(0, -1));
+        const ended = history(VOYAGE, { messages: [...turns(), ASK, near("other-turn")] });
+        for (const _ of [1, 2]) {
+          socket.deliver(info(), ended, loaded);
+          expect(drawn()).toEqual(whole);
+        }
+      });
+
+  test("a running turn that reported an error is not another turn than its own", () => {
+    const { socket, drawn, old } = sent("The oars");
+    socket.deliver(denied);
+    const messages = [...turns(), ASK, said("The oars rest")];
+    const own = { turnId: "refused-turn", detail: "Session in progress" };
+    socket.deliver(info(), history(VOYAGE, { messages }), status("thinking", VOYAGE, own));
+    expect(drawn().map(([text]) => text)).toEqual([
+      ...old.map(([text]) => text),
+      ASK.content,
+      "The oars rest",
+    ]);
+  });
+
+  test("a read that has the message sent again but not its answer keeps the first failure", () => {
+    const { root, socket, drawn, old } = sent("The oars");
+    socket.deliver(denied, info(), history(), loaded);
+    const chat = root.stores.chat.getState();
+    chat.addUserMessage(VOYAGE, ASK.content);
+    chat.startAssistantMessage(VOYAGE);
+    const second = { sessionId: VOYAGE, turnId: "second-turn" };
+    socket.deliver(status("thinking", VOYAGE, second), {
+      type: "text_delta",
+      ...second,
+      text: "She is near.",
+    });
+    socket.deliver({ ...result, ...second });
+    const first = [...old, [ASK.content, undefined], ["The oars", "No crew"]];
+    const early = history(VOYAGE, { messages: [...turns(), ASK] });
+    socket.deliver(info(), early, loaded);
+    expect(drawn()).toEqual([...first, [ASK.content, undefined]]);
+    // One more is lost before it ends.
+    socket.deliver(info(), early);
+    const whole = history(VOYAGE, { messages: [...turns(), ASK, near("second-turn")] });
+    for (const _ of [1, 2]) {
+      socket.deliver(info(), whole, loaded);
+      expect(drawn()).toEqual([...first, [ASK.content, undefined], ["She is near.", undefined]]);
+    }
+    expect(socket.sent.join(), "nothing is sent again").not.toContain("Scylla");
+  });
+
   for (const cut of [2, 3, 4])
     test(`the same message, kept and then refused, is drawn twice when chunk one has ${cut} rows`, () => {
       const { root, socket, drawn, old, reconnect } = sent("The oars");

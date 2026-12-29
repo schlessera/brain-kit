@@ -7,6 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
+import { withoutUnsaved } from "../src/stores/chat-slices/unsaved-failures.js";
 import type { ChatMessage } from "../src/stores/chat-state.js";
 
 const VOYAGE = "odysseus-voyage";
@@ -42,6 +43,19 @@ function replay(chunks: ChatMessage[][], running = false) {
     at ? chat().appendMessages(VOYAGE, rows) : chat().setMessages(VOYAGE, rows),
   );
   chat().finishHistoryReplay(VOYAGE, running);
+  apart();
+}
+/** No two drawn rows are one to the page. */
+function apart() {
+  const ids = chat().buffers[VOYAGE]!.messages.map((m) => m.id);
+  expect(new Set(ids).size, "rows with an id of their own").toBe(ids.length);
+}
+/** A replay while the turn with this name runs. */
+function replayDuring(turnId: string, rows: ChatMessage[], cut = 0) {
+  chat().setMessages(VOYAGE, cut ? rows.slice(0, cut) : rows);
+  if (cut) chat().appendMessages(VOYAGE, rows.slice(cut));
+  chat().finishHistoryReplay(VOYAGE, true, turnId);
+  apart();
 }
 /** The page sends a message, and its turn fails after saying `words`. */
 function fail(text = ASK, turnId = "scylla-turn", words = "") {
@@ -254,7 +268,7 @@ describe("a failed turn the history does hold", () => {
   test("puts no failure on another turn's answer", () => {
     fail();
     replay([[...news(), you(ASK), it("She is near.", { turnId: "retry-turn" })]]);
-    expect(drawn()).toEqual([...NEWS, ASK, "She is near."]);
+    expect(drawn()).toEqual([...NEWS, ASK, "!", ASK, "She is near."]);
   });
 
   test("recognizes a long message the host shortened", () => {
@@ -533,6 +547,297 @@ describe("the same words sent more than once, however the replay is cut", () => 
       replay([stored()]);
       replay(chunks);
       expect(drawn()).toEqual([...NEWS, ASK, `${PART}!`, TIDE, TURNS]);
+    }
+  });
+});
+
+describe("the same words under another turn's name", () => {
+  const PART = "The oars";
+  const NEAR = "She is near.";
+  const LONG = `${ASK} ${"row ".repeat(40)}`;
+  const short = `${LONG.slice(0, 30)}\n…[${LONG.length - 30} chars elided]`;
+  const other = (more = {}) => ({ turnId: "other-turn", ...more });
+  const scroll = { id: "read-chart", name: "Read", input: {}, status: "complete" } as never;
+  const check = (chunks: ChatMessage[][], expected: string[]) => {
+    replay(chunks);
+    expect(drawn()).toEqual(expected);
+  };
+
+  /** Another client's turn as the host holds it, and as it is drawn. */
+  const hosts: [string, () => ChatMessage[], string[]][] = [
+    ["answered", () => [you(ASK), it(NEAR, other())], [ASK, NEAR]],
+    [
+      "that starts with the same text",
+      () => [you(ASK), it(`${PART} bite.`, other())],
+      [ASK, `${PART} bite.`],
+    ],
+    ["in steps", () => [you(ASK), it("She is"), it(" near.", other())], [ASK, "She is", " near."]],
+    ["with only a tool", () => [you(ASK), it("", other({ toolCalls: [scroll] }))], [ASK, ""]],
+    [
+      "between other turns",
+      () => [you(ASK), it(NEAR, other()), you("And the tide?"), it("It turns.")],
+      [ASK, NEAR, "And the tide?", "It turns."],
+    ],
+  ];
+  for (const [name, stored, shown] of hosts)
+    for (const words of ["", PART])
+      test(`another client's turn ${name} is not the page's ${words ? "partial answer" : "refusal"}`, () => {
+        for (let cut = 0; cut < cuts([...news(), ...stored()]).length; cut++) {
+          root.stores.chat.setState({ buffers: {} });
+          replay([news()]);
+          fail(ASK, "scylla-turn", words);
+          const chunks = () => cuts([...news(), ...stored()])[cut]!;
+          const expected = [...NEWS, ASK, `${words}!`, ...shown];
+          check(chunks(), expected);
+          chat().setMessages(VOYAGE, chunks()[0]!);
+          check(chunks(), expected);
+          check([[...news(), ...stored()]], expected);
+        }
+      });
+
+  test("a shortened message is told apart by its turn too", () => {
+    replay([news()]);
+    fail(LONG, "scylla-turn", PART);
+    for (const chunks of cuts([...news(), you(short), it(NEAR, other())]))
+      check(chunks, [...NEWS, LONG, `${PART}!`, short, NEAR]);
+  });
+
+  test("each finds its own turn among several with the same words", () => {
+    const stored = () => [
+      ...news(),
+      you(ASK),
+      it(NEAR, other()),
+      you(ASK),
+      it(`${PART} bite.`, { turnId: "scylla-turn" }),
+      you(ASK),
+      it(NEAR, { turnId: "third-turn" }),
+    ];
+    for (const chunks of cuts(stored())) {
+      root.stores.chat.setState({ buffers: {} });
+      replay([news()]);
+      fail(ASK, "scylla-turn", PART);
+      fail(ASK, "refused-turn");
+      check(chunks, [...NEWS, ASK, NEAR, ASK, `${PART} bite.!`, ASK, "!", ASK, NEAR]);
+    }
+  });
+
+  test("a message the host kept is not the running turn's with the same words", () => {
+    const rows = [...news(), you(ASK), you("And the tide?"), it("It turns."), you(ASK)];
+    for (const cut of [0, 1, 2, 3, 4, 5]) {
+      root.stores.chat.setState({ buffers: {} });
+      replay([news()]);
+      fail(ASK, "refused-turn");
+      fail(ASK, "scylla-turn", PART);
+      replay([[...news(), you(ASK)]]);
+      const kept = [...NEWS, ASK, "!", ASK, `${PART}!`];
+      expect(drawn()).toEqual(kept);
+      replayDuring("other-turn", rows, cut);
+      expect(drawn()).toEqual([...kept, "And the tide?", "It turns.", ASK]);
+      replayDuring("other-turn", [...rows, it("She is")], cut);
+      expect(drawn()).toEqual([...kept, "And the tide?", "It turns.", ASK, "She is"]);
+    }
+  });
+
+  test("a message the host kept stays one while it has not stored the running turn", () => {
+    replay([news()]);
+    fail(ASK, "scylla-turn", PART);
+    replay([[...news(), you(ASK)]]);
+    replayDuring("other-turn", [...news(), you(ASK)]);
+    expect(drawn()).toEqual([...NEWS, ASK, `${PART}!`]);
+  });
+
+  test("the running turn's name leaves no second copy of a message the last chunk moved", () => {
+    const rows = [...news(), you(ASK), you(ASK), it("She is")];
+    for (const cut of [0, 1, 2, 3, 4]) {
+      root.stores.chat.setState({ buffers: {} });
+      replay([news()]);
+      fail(ASK, "refused-turn");
+      fail(ASK, "second-turn");
+      fail(ASK, "scylla-turn", PART);
+      replayDuring("other-turn", rows, cut);
+      const all = [...NEWS, ASK, "!", ASK, "!", ASK, `${PART}!`, ASK, "She is"];
+      expect(drawn(), `chunk one has ${cut || "all"} rows`).toEqual(all);
+    }
+  });
+
+  test("the page's own running turn can fail while it is read", () => {
+    replay([news()]);
+    fail(ASK, "refused-turn");
+    chat().addUserMessage(VOYAGE, ASK);
+    chat().startAssistantMessage(VOYAGE, "scylla-turn");
+    chat().setMessages(VOYAGE, [...news(), you(ASK)]);
+    chat().failAssistantMessage(VOYAGE, NO_CREW, "scylla-turn");
+    chat().finishHistoryReplay(VOYAGE, true, "scylla-turn");
+    apart();
+    expect(drawn()).toEqual([...NEWS, ASK, "!", ASK, "!"]);
+  });
+
+  test("an answer that says the same under another name is no evidence", () => {
+    replay([news()]);
+    fail(ASK, "scylla-turn", PART);
+    replay([[...news(), you(ASK), you(ASK)]]);
+    for (const chunks of cuts([...news(), you(ASK), you(ASK), it(PART, other())]))
+      check(chunks, [...NEWS, ASK, `${PART}!`, ASK, PART]);
+  });
+
+  test("an answer that says the same later in the history does not move a kept message", () => {
+    replay([news()]);
+    fail(ASK, "scylla-turn", PART);
+    answered("And the tide?", "It turns.");
+    const kept = () => [...news(), you(ASK), you("And the tide?"), it("It turns.")];
+    replay([kept()]);
+    for (const chunks of cuts([...kept(), you(ASK), it(PART)]))
+      check(chunks, [...NEWS, ASK, `${PART}!`, "And the tide?", "It turns.", ASK, PART]);
+  });
+
+  test("a running answer whose message the page never had is not the failed turn's", () => {
+    replay([news()]);
+    fail(ASK, "");
+    chat().startAssistantMessage(VOYAGE, "other-turn");
+    chat().appendText(VOYAGE, NEAR);
+    chat().finishAssistantMessage(VOYAGE);
+    const wind = [...news(), you("And the wind?"), it(NEAR, other())];
+    check([wind], [...NEWS, ASK, "!", "And the wind?", NEAR]);
+  });
+
+  test("a failure without a name is not put on an answer the host names", () => {
+    replay([news()]);
+    fail(ASK, "");
+    replay([[...news(), you(ASK), it(NEAR, other())]]);
+    expect(drawn().at(-1)).toBe(NEAR);
+  });
+
+  test("of two failures the message the host has is the one that got an answer", () => {
+    replay([news()]);
+    fail(ASK, "refused-turn");
+    fail(ASK, "", PART);
+    fail(ASK, "third-turn");
+    replay([[...news(), you(ASK)]]);
+    replay([[...news(), you(ASK), it(PART)]]);
+    expect(drawn()).toEqual([...NEWS, ASK, "!", ASK, `${PART}!`, ASK, "!"]);
+  });
+
+  test("two shortened messages of another length are two messages", () => {
+    const more = `${LONG}row`;
+    const cut = `${more.slice(0, 30)}\n…[${more.length - 30} chars elided]`;
+    replay([news()]);
+    fail(LONG, "refused-turn");
+    check([[...news(), you(cut)]], [...NEWS, LONG, "!", cut]);
+  });
+
+  for (const named of [true, false])
+    test(`a read that has the message but not its answer yet loses nothing (${named ? "named" : "unnamed"})`, () => {
+      const turn = named ? { turnId: "second-turn" } : {};
+      const whole = () => [...news(), you(ASK), it(NEAR, turn)];
+      for (const chunks of cuts(whole())) {
+        root.stores.chat.setState({ buffers: {} });
+        replay([news()]);
+        fail(ASK, "scylla-turn", PART);
+        chat().addUserMessage(VOYAGE, ASK);
+        chat().startAssistantMessage(VOYAGE, turn.turnId);
+        chat().appendText(VOYAGE, NEAR);
+        chat().finishAssistantMessage(VOYAGE);
+        check([whole().slice(0, 3)], [...NEWS, ASK, `${PART}!`, ASK]);
+        chat().setMessages(VOYAGE, whole().slice(0, 3));
+        check(chunks, [...NEWS, ASK, `${PART}!`, ASK, NEAR]);
+        check([whole()], [...NEWS, ASK, `${PART}!`, ASK, NEAR]);
+      }
+    });
+
+  test("a first guess that the message was the host's is taken back by its turn's name", () => {
+    replay([news()]);
+    fail(ASK, "scylla-turn", PART);
+    check([[...news(), you(ASK)]], [...NEWS, ASK, `${PART}!`]);
+    for (const chunks of cuts([...news(), you(ASK), it(NEAR, other())]))
+      check(chunks, [...NEWS, ASK, `${PART}!`, ASK, NEAR]);
+  });
+
+  test("a message the host kept without an answer stays its first one", () => {
+    const TIDE = "And the tide?";
+    fail(TIDE, "tide-turn");
+    fail(ASK, "scylla-turn");
+    check([[you(ASK)]], [TIDE, "!", ASK, "!"]);
+    check([[you(ASK), you(ASK)]], [TIDE, "!", ASK, "!", ASK]);
+    for (const chunks of cuts([you(ASK), you(ASK), it(NEAR, other())]))
+      check(chunks, [TIDE, "!", ASK, "!", ASK, NEAR]);
+  });
+
+  test("an answer with the same text at the same place gives no other turn its name", () => {
+    const TIDE = "And the tide?";
+    const stored = () => [
+      you("Who sails?"),
+      it(PART, other()),
+      you(ASK),
+      you(TIDE),
+      it(PART, { turnId: "tide-turn" }),
+    ];
+    for (const chunks of cuts(stored())) {
+      root.stores.chat.setState({ buffers: {} });
+      fail(ASK, "scylla-turn", PART);
+      answered(TIDE, PART);
+      check(chunks, ["Who sails?", PART, ASK, `${PART}!`, TIDE, PART]);
+    }
+  });
+
+  test("another client's turn that still runs does not take the page's failure", () => {
+    replay([news()]);
+    fail(ASK, "scylla-turn", PART);
+    chat().startAssistantMessage(VOYAGE, "other-turn");
+    chat().appendText(VOYAGE, "She is");
+    replay([[...news(), you(ASK), it("She is", other())]], true);
+    chat().appendText(VOYAGE, " near.");
+    expect(drawn()).toEqual([...NEWS, ASK, `${PART}!`, ASK, NEAR]);
+    chat().finishAssistantMessage(VOYAGE);
+    check([[...news(), you(ASK), it(NEAR, other())]], [...NEWS, ASK, `${PART}!`, ASK, NEAR]);
+  });
+
+  test("the older rows hold another turn with the same words", () => {
+    chat().setMessages(VOYAGE, news(), PAGE);
+    chat().finishHistoryReplay(VOYAGE, false);
+    fail(ASK, "scylla-turn", PART);
+    chat().applyOlderHistory(VOYAGE, [you(ASK), it(NEAR, other()), ...news()], true);
+    expect(drawn()).toEqual([ASK, NEAR, ...NEWS, ASK, `${PART}!`]);
+  });
+
+  test("a failure kept early in a long conversation is not compared with every later turn", () => {
+    const TURNS = 1500;
+    let reads = 0;
+    const host = (named: boolean, same: boolean) => [
+      ...news(),
+      ...Array.from({ length: TURNS }, (_, i) => {
+        const asked = you(same ? "Row on" : `Day ${i}`);
+        return [
+          Object.defineProperty(asked, "fromHistory", {
+            enumerable: true,
+            get: () => (reads++, true),
+          }),
+          it(`At sea, day ${i}.`, named ? { turnId: `day-${i}` } : {}),
+        ];
+      }).flat(),
+    ];
+    for (const [named, same] of [
+      [true, true],
+      [true, false],
+      [false, true],
+      [false, false],
+    ] as const) {
+      const rows = host(named, same);
+      const page: ChatMessage[] = [
+        ...rows.slice(0, 2),
+        { ...you(ASK), fromHistory: undefined },
+        it("", {
+          fromHistory: undefined,
+          turnId: "scylla-turn",
+          failure: NO_CREW,
+          failureReceived: true,
+        }),
+        ...rows.slice(2),
+      ];
+      reads = 0;
+      const { unsaved, pairs } = withoutUnsaved(page, host(named, same), true);
+      expect(unsaved.map(({ at }) => at)).toEqual([2]);
+      expect(pairs.size).toBe(TURNS + 1);
+      expect(reads, `named ${named}, same words ${same}`).toBeLessThan(TURNS * 10);
     }
   });
 });

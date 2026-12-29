@@ -47,8 +47,12 @@ const repo = resolve(import.meta.dir, "../../..");
 const hook = runtimeHookPhases("connection-diagnostics-runtime");
 const SESSION = "odysseus-voyage";
 const LETTER = "Penelope still weaves by day at Ithaca.";
-/** The conversation a test starts from the page itself, with a turn that runs until told. */
-const WIND = "odysseus-wind";
+/**
+ * The conversation a test starts from the page itself, with a turn that runs until told. Each has
+ * an id of its own: under one id the host would name its turns as it named an earlier test's.
+ */
+let winds = 0;
+let WIND = "";
 const transcripts = new Map<string, SessionHistoryMessage[]>([
   [
     SESSION,
@@ -211,6 +215,7 @@ beforeAll(async () => {
       return structuredClone(fault.unsaved && endTurn ? stored.slice(0, -2) : stored);
     },
     async startTurn({ prompt, bridge, sessionId: resumed }) {
+      if (!resumed) WIND = `odysseus-wind-${++winds}`;
       bridge.emit({ type: "session_info", sessionId: WIND, isNew: !resumed });
       const answer: SessionHistoryMessage = { role: "assistant", content: "", toolCalls: [] };
       transcripts.set(WIND, [
@@ -782,6 +787,47 @@ describe.skipIf(!executablePath)("session readiness in the mounted app", () => {
       } finally {
         refused.reject(new Error("The test is over"));
         gate.mockRestore();
+      }
+    }));
+
+  test("a refused message and another client's answered one with the same words are both drawn", () =>
+    withPage(async (page) => {
+      await openWind(page);
+      const gate = spyOn(workerHost, "requireWorkerHostRecorded").mockRejectedValue(
+        new Error("No crew for this voyage"),
+      );
+      const other = await anotherClient();
+      try {
+        const composer = page.locator("textarea[data-composer]");
+        await composer.fill("Set sail for Scylla");
+        await composer.press("Enter");
+        const card = page.getByText("No crew for this voyage");
+        await card.waitFor();
+        await inSync(page);
+        gate.mockRestore();
+        const sent = page.getByText("Set sail for Scylla", { exact: true });
+        const answer = page.getByText("The tide turns. The harbour is near.");
+        const all = async () => [await sent.count(), await card.count(), await answer.count()];
+        const from = await last(page);
+        fault.refuse = true;
+        cut();
+        await event(page, "closed", from);
+        await other.ask("Set sail for Scylla");
+        // The page meets the other turn while it runs, and again once it is stored.
+        fault.refuse = false;
+        await page.getByText("The tide turns.").waitFor();
+        endTurn!();
+        await answer.waitFor();
+        await inSync(page);
+        expect(await all()).toEqual([2, 1, 1]);
+        const again = await last(page);
+        cut();
+        await event(page, "closed", again);
+        await inSync(page);
+        expect(await all()).toEqual([2, 1, 1]);
+      } finally {
+        gate.mockRestore();
+        other.leave();
       }
     }));
 

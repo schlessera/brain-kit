@@ -1037,8 +1037,8 @@ export interface ChatState {
   ) => void;
   /** Concatenate a continuation chunk of replayed history. Creates the buffer. */
   appendMessages: (key: ChatKey, messages: ChatMessage[]) => void;
-  /** @internal The host's status after history settles a chunked replay. */
-  finishHistoryReplay: (key: ChatKey, keepRunning?: boolean) => void;
+  /** @internal The host's status after history settles a chunked replay. `turnId` is the running turn. */
+  finishHistoryReplay: (key: ChatKey, keepRunning?: boolean, turnId?: string) => void;
 
   // Session lifecycle
   /**
