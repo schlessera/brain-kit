@@ -115,9 +115,10 @@ export interface ChatMessage {
   linkRewrite?: { texts: string[]; links: Record<string, string>; blocks?: MessageBlock[] };
   /**
    * A turn shell (#964, D52 §4): drawn to hold a restored approval whose
-   * replay ended on the user's message. It has no text of its own, and its
-   * header time is the host's `startedAt` for its turn, never the client
-   * clock (#1072).
+   * replay ended on the user's message, or a pending question whose history
+   * page is not loaded and has no answer to hold it (#6706). It has no text
+   * of its own, and its header time is the host's `startedAt` for its turn,
+   * never the client clock (#1072).
    */
   turnShell?: true;
   /**

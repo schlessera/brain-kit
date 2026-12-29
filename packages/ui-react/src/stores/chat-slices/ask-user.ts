@@ -14,6 +14,32 @@ export function isSettledExchange(exchange: AskUserExchange): boolean {
 }
 
 /**
+ * Draw a question whose tool is on a history page not loaded yet, on the last
+ * answer that is. The page can end on a prompt whose turn has saved no step,
+ * or hold prompts alone: then a shell carries the card, as one does for a
+ * restored approval. Loading the tool's page moves the card and drops the shell.
+ */
+export function drawPagedAsk(rows: ChatMessage[], exchange: AskUserExchange): void {
+  const at = rows.findLastIndex((m) => m.role === "assistant");
+  const row = rows[at];
+  if (row) rows[at] = { ...row, askUserExchanges: [...(row.askUserExchanges ?? []), exchange] };
+  else
+    rows.push({
+      id: `ask-shell-${exchange.requestId}`,
+      role: "assistant",
+      content: "",
+      toolCalls: [],
+      parts: [],
+      isStreaming: false,
+      timestamp: Date.now(),
+      turnShell: true,
+      // Its own turn: a later turn's failure or stop never claims this row.
+      ...(exchange.turnId ? { turnId: exchange.turnId } : {}),
+      askUserExchanges: [exchange],
+    });
+}
+
+/**
  * Open an ask exchange: attached to the streaming assistant message, where the
  * transcript draws it, and held as the session's pending exchange. `ask_user`
  * and `ask_user_list` share the slot, so the composer, the suggestions row and
@@ -66,7 +92,7 @@ function addExchange(
       ...last,
       askUserExchanges: [...(last.askUserExchanges ?? []), exchange],
     };
-  }
+  } else if (chat.historyPage) drawPagedAsk(msgs, exchange);
   return { messages: msgs, askUser: exchange };
 }
 

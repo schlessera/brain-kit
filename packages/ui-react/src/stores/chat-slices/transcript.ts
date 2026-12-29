@@ -17,14 +17,15 @@ import type { ChatSliceContext } from "./buffers.js";
 import { appendPart, emptyChat, evictStale, revokeAttachmentUrls } from "./buffers.js";
 import { sameAskKind } from "../../lib/ask-exchanges.js";
 import { isAskExchangeTool } from "../../lib/tool-names.js";
-import { isSettledExchange, replacesAskReceipt } from "./ask-user.js";
+import { drawPagedAsk, isSettledExchange, replacesAskReceipt } from "./ask-user.js";
 
 /**
  * A request re-sent after a cold resume can precede its tool's page. Until
- * then addExchange draws it on the last assistant row. Older reads have no
- * following request replay, so move that card (including any intervening
- * receipt or dismissal) onto the tool. A reconnect learns only the binding
- * and leaves it to the host to say which questions still await answers.
+ * then addExchange draws it on the last answer, or in a shell. Older reads
+ * have no following request replay, so move that card (including any
+ * intervening receipt or dismissal) onto the tool. A reconnect learns only
+ * the binding and leaves it to the host to say which questions still await
+ * answers.
  */
 function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page?: SessionChat) {
   let slot = page?.askUser ?? null;
@@ -65,15 +66,22 @@ function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page?: Sess
     const owner = rows[at]!;
     rows[at] = { ...owner, askUserExchanges: owner.askUserExchanges!.filter((e) => e !== live) };
   }
+  // Its turn can have put an approval, a failure or a notice in the shell since.
+  const shell = rows.findIndex(
+    (m) =>
+      m.turnShell &&
+      m.askUserExchanges?.length === 0 &&
+      !m.parts.length &&
+      !m.failure &&
+      !m.runtimeNotice,
+  );
+  if (shell >= 0) rows.splice(shell, 1);
   // A changed range can omit an unpublished tool and the temporary row.
   // Leave the request where addExchange would draw it until it is published.
   if (page) {
     for (const live of known.values()) {
       if (temporary.has(live) || isSettledExchange(live) || live.terminal) continue;
-      const at = rows.findLastIndex((m) => m.role === "assistant");
-      if (at < 0) continue;
-      const row = rows[at]!;
-      rows[at] = { ...row, askUserExchanges: [...(row.askUserExchanges ?? []), live] };
+      drawPagedAsk(rows, live);
     }
   }
   return slot;

@@ -2882,6 +2882,182 @@ describe("one ask across a history page boundary", () => {
     }
   }
 
+  for (const kind of KINDS) {
+    for (const deferred of [false, true]) {
+      for (const tail of ["one unanswered prompt", "no answer at all"] as const) {
+        for (const mode of ["prepend", "replace"] as const) {
+          test(`${kind} ${deferred ? "awaiting" : "direct"} over a page with ${tail} is drawn like full replay, then moves on ${mode}`, () => {
+            const { rows, request } = askVoyage(kind, deferred);
+            // The next prompt is saved before its turn's first step. Prompts
+            // whose turns saved nothing can also fill the whole page.
+            for (let i = tail === "no answer at all" ? 200 : 299; i < 300; i++)
+              rows[i] = { role: "user", content: `Hold the ship ${i}`, toolCalls: [] };
+            const full = pagedSession(false);
+            full.socket.deliver({ type: "session_history", sessionId: "s1", messages: rows });
+            full.socket.deliver(request);
+            expect(questions(full.root)).toHaveLength(1);
+            const opened = openTail(rows);
+            const { socket, root } = opened;
+            socket.deliver(request);
+            expect(questions(root), "PAGED_ASK_DRAWN").toHaveLength(1);
+            const live = questions(root)[0]!;
+            expect(live).toMatchObject({ requestId: "sail", turnId: "crossing" });
+            expect(!!live.awaiting, "PAGED_ASK_AWAITS").toBe(deferred);
+            expect(buffer(root).askUser, "SLOT_IS_THE_CARD").toBe(live);
+            socket.deliver(request);
+            expect(questions(root), "RE_SENT_ONCE").toEqual([live]);
+            socket.deliver(olderReply(opened, mode, rows));
+            const start = buffer(root).historyPage?.startIndex ?? 0;
+            expect(questions(root), "ONE_BOUND_ASK").toEqual(questions(full.root));
+            expect(buffer(root).messages[150 - start]!.askUserExchanges?.[0], "LIVE_ON_TOOL").toBe(
+              live,
+            );
+            expect(
+              buffer(root).messages.map((m) => [m.role, m.content]),
+              "NO_ROW_LEFT_BEHIND",
+            ).toEqual(rows.slice(start).map((m) => [m.role, m.content]));
+          });
+        }
+        test(`${kind} ${deferred ? "awaiting" : "direct"} over a page with ${tail} stays one card on reconnect`, () => {
+          const { rows, request } = askVoyage(kind, deferred);
+          for (let i = tail === "no answer at all" ? 200 : 299; i < 300; i++)
+            rows[i] = { role: "user", content: `Hold the ship ${i}`, toolCalls: [] };
+          const { socket, root } = openTail(rows);
+          socket.deliver(request);
+          expect(questions(root), "PAGED_ASK_DRAWN").toHaveLength(1);
+          const next = reconnect(root, socket, true);
+          next.deliver({ type: "session_history", sessionId: "s1", messages: rows.slice(0, 200) });
+          next.deliver({
+            type: "session_history",
+            sessionId: "s1",
+            append: true,
+            messages: rows.slice(200),
+          });
+          next.deliver(request);
+          next.deliver({ type: "status", sessionId: "s1", status: "idle" });
+          expect(questions(root), "ONE_ASK_ON_RECONNECT").toHaveLength(1);
+          expect(buffer(root).messages, "NO_ROW_LEFT_BEHIND").toHaveLength(300);
+          const card = buffer(root).messages[150]!.askUserExchanges![0]!;
+          expect(!!card.awaiting).toBe(deferred);
+          expect(card.turnId).toBe("crossing");
+        });
+      }
+    }
+  }
+
+  const unanswered = (rows: SessionHistoryMessage[]) => {
+    for (let i = 200; i < 300; i++)
+      rows[i] = { role: "user", content: `Hold the ship ${i}`, toolCalls: [] };
+  };
+
+  test("the running turn's failure opens its own reply, not the shell of a paged question", () => {
+    const { rows, request } = askVoyage("ask_user", true);
+    unanswered(rows);
+    const opened = openTail(rows);
+    const { socket, root } = opened;
+    socket.deliver(request);
+    expect(questions(root)).toHaveLength(1);
+    socket.deliver({
+      type: "result",
+      sessionId: "s1",
+      turnId: "rigging",
+      outcome: "error",
+      isError: true,
+      durationMs: 0,
+      numTurns: 1,
+      failure: { errorClass: "server_error", message: "No wind." },
+    });
+    const failed = buffer(root).messages.filter((m) => m.failure);
+    expect(
+      failed.map((m) => [m.turnId ?? m.streamTurnId, m.askUserExchanges]),
+      "FAILURE_NOT_ON_THE_QUESTION",
+    ).toEqual([["rigging", undefined]]);
+  });
+
+  for (const mode of ["prepend", "replace"] as const) {
+    test(`${mode} moves an answered question out of its shell and keeps an approval of its turn`, () => {
+      const { rows, request } = askVoyage("ask_user", false);
+      unanswered(rows);
+      const opened = openTail(rows);
+      const { socket, root } = opened;
+      socket.deliver(request);
+      socket.deliver({
+        type: "tool_approval_request",
+        sessionId: "s1",
+        turnId: "crossing",
+        toolUseId: "wax-1",
+        toolName: "Write",
+        input: { file_path: "wax.md" },
+      });
+      const chat = root.stores.chat.getState();
+      chat.submitAskUserAnswers("s1", "sail", { "Which harbour first?": "Pylos" });
+      const answered = questions(root)[0]!;
+      expect(answered.answers).toBeDefined();
+      socket.deliver(olderReply(opened, mode, rows));
+      const start = buffer(root).historyPage?.startIndex ?? 0;
+      expect(questions(root), "ONE_ANSWERED_ASK").toEqual([answered]);
+      expect(buffer(root).messages[150 - start]!.askUserExchanges?.[0]).toBe(answered);
+      expect(
+        buffer(root).messages.flatMap((m) =>
+          m.toolCalls.filter((t) => t.status === "pending_approval").map((t) => t.id),
+        ),
+        "APPROVAL_KEPT",
+      ).toEqual(["wax-1"]);
+    });
+  }
+
+  test("a replacement with no answer and no tool yet keeps the question on screen", () => {
+    const { rows, request } = askVoyage("ask_user", true);
+    unanswered(rows);
+    const opened = openTail(rows);
+    const { socket, root } = opened;
+    socket.deliver(request);
+    const [asked] = questions(root);
+    expect(asked).toBeDefined();
+    const prompts = rows.map((_, i): SessionHistoryMessage => ({
+      role: "user",
+      content: `Row on ${i}`,
+      toolCalls: [],
+    }));
+    socket.deliver(olderReply(opened, "replace", prompts));
+    expect(questions(root), "UNPUBLISHED_ASK_STAYS").toEqual([asked!]);
+    expect(buffer(root).askUser, "SLOT_IS_THE_CARD").toBe(questions(root)[0]!);
+  });
+
+  // A replacement is the host's account of a completed turn, so only a prepend keeps this.
+  for (const [end, result] of [
+    [
+      "failure",
+      {
+        outcome: "error",
+        isError: true,
+        failure: { errorClass: "server_error", message: "No wind." },
+      },
+    ],
+    ["timeout", { outcome: "cancelled", outcomeDetail: "host_timeout", isError: false }],
+  ] as const) {
+    test(`prepend keeps the ${end} its turn put on a paged question's shell`, () => {
+      const { rows, request } = askVoyage("ask_user", false);
+      unanswered(rows);
+      const opened = openTail(rows);
+      const { socket, root } = opened;
+      socket.deliver(request);
+      socket.deliver({
+        type: "result",
+        sessionId: "s1",
+        turnId: "crossing",
+        durationMs: 0,
+        numTurns: 1,
+        ...result,
+      });
+      const ends = () => buffer(root).messages.filter((m) => m.failure || m.runtimeNotice).length;
+      expect(ends(), "TURN_END_DRAWN").toBe(1);
+      socket.deliver(olderReply(opened, "prepend", rows));
+      expect(ends(), "TURN_END_KEPT").toBe(1);
+      expect(questions(root), "ONE_BOUND_ASK").toHaveLength(1);
+    });
+  }
+
   for (const mode of ["prepend", "replace"] as const) {
     test(`${mode} preserves a receipt and a closed question while the page is in flight`, () => {
       const { rows, request } = askVoyage("ask_user", true);
