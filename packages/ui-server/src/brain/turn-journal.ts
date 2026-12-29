@@ -63,9 +63,10 @@ import { createNativeJournalCapture, type NativeJournalPolicy } from "./native-j
 import {
   INDEX_FAMILY_PATHS,
   INDEX_PUBLICATION_COPY,
+  checkoutIgnoreInput,
   journalMetadataOnlyPath,
 } from "./native-journal-policy.js";
-import type { NativeJournalManager } from "./native-journal-observer.js";
+import type { NativeJournalManager, NativeJournalMetadata } from "./native-journal-observer.js";
 import type { PhaseTimer } from "../activity/turn-lifecycle.js";
 import { processAlive, SELF } from "./process-identity.js";
 import { toolObservation, type ToolExecutionPath } from "./tool-observation.js";
@@ -771,6 +772,10 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     hash: string;
     files: Map<string, number>;
     bytes: number;
+    /** Files Git counts whatever its ignore rules say. */
+    tracked: Set<string>;
+    /** What a capture would ignore now; unset until an observation has read the rules (#4389). */
+    ignored?: (local: string) => boolean;
   };
   const checkouts = new Map<string, Checkout>();
   const pendingCodeCheckpoints = new Map<
@@ -843,7 +848,62 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       await temporary.release();
     }
   }
-  const codeScopeFacts = new Map<string, { paths: Set<string>; sizes: Map<string, number> }>();
+  const codeScopeFacts = new Map<
+    string,
+    {
+      paths: Set<string>;
+      sizes: Map<string, number>;
+      /** Paths of every receipt the turn took, by checkout: a later receipt forgets none (#4389). */
+      receipts: Map<string, Set<string>>;
+    }
+  >();
+  const codeFacts = (turnId: string) => {
+    const known = codeScopeFacts.get(turnId) ?? {
+      paths: new Set<string>(),
+      sizes: new Map<string, number>(),
+      receipts: new Map<string, Set<string>>(),
+    };
+    codeScopeFacts.set(turnId, known);
+    return known;
+  };
+  /**
+   * Applies one observation to a checkout's live size and returns the paths it
+   * changed there. A touched file counts: the record keeps no content to compare.
+   */
+  async function observeCheckout(
+    root: Checkout,
+    observation: Awaited<ReturnType<typeof capture.observe>>,
+  ): Promise<{ path: string; bytes: number | null }[]> {
+    const local = (path: string) => path.slice(root.relative.length + 1);
+    const inside = observation.metadataChanges.filter((change) =>
+      isWithin(root.relative, change.path),
+    );
+    const settled =
+      root.ignored && !inside.some((change) => checkoutIgnoreInput(local(change.path)));
+    const view = settled ? undefined : await observation.checkout(root.relative);
+    const ignored = (root.ignored = view?.ignored ?? root.ignored!);
+    const measure = (path: string, after: NativeJournalMetadata | null) => {
+      const counted =
+        after &&
+        ["file", "symlink"].includes(after.kind) &&
+        (root.tracked.has(path) || !ignored(local(path)));
+      root.bytes += (counted ? after.bytes : 0) - (root.files.get(path) ?? 0);
+      if (counted) root.files.set(path, after.bytes);
+      else root.files.delete(path);
+    };
+    const visible = (path: string) => !path.split("/").includes(".git");
+    for (const change of inside) if (visible(change.path)) measure(change.path, change.after);
+    // New rules decide again about files that did not change themselves.
+    for (const entry of view?.entries ?? []) if (visible(entry.path)) measure(entry.path, entry);
+    return inside
+      .filter(
+        ({ path, before, after }) =>
+          visible(path) &&
+          !(before?.kind === "directory" && after?.kind === "directory") &&
+          !(before?.stamp === after?.stamp && before?.kind === after?.kind),
+      )
+      .map(({ path, after }) => ({ path, bytes: after?.kind === "file" ? after.bytes : null }));
+  }
   // The very same typed refusal reaches both the checkout ledger and fail().
   // Bind the exact durable record without putting its message into the summary.
   const finalCheckoutFailures = new WeakMap<ChangingWorktreeCheckpoint, string>();
@@ -981,7 +1041,16 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         hash,
         files,
         bytes: inventory.reduce((sum, item) => sum + item.bytes, 0),
+        tracked: new Set(
+          inventory
+            .filter((item) => item.tracked)
+            .map((item) => (relative ? `${relative}/${item.path}` : item.path)),
+        ),
       });
+      const { receipts } = codeFacts(turnId),
+        paths = receipts.get(checkout) ?? new Set<string>();
+      for (const item of receipt.paths) paths.add(`${checkout.replace(/\/$/, "")}/${item.path}`);
+      receipts.set(checkout, paths);
       publish(turnId);
     } catch (error) {
       const cause = {
@@ -2005,6 +2074,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     released?.();
     const overlaps = [...active.keys()];
     const changedPaths = new Set<string>();
+    // Changes a receipt-covered checkout shows only to the turn that holds it.
+    const coveredPaths = new Map<string, ReadonlySet<string>>();
     const stopActive = async (error: unknown) => {
       const recorded: Promise<void>[] = [];
       for (const [id, turn] of active) {
@@ -2146,52 +2217,21 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         step?.();
         step = timing?.("observe_facts");
         const facts = { ...advanceCounters(turnId).facts };
-        const code = codeScopeFacts.get(turnId) ?? {
-          paths: new Set<string>(),
-          sizes: new Map<string, number>(),
-        };
+        const code = codeFacts(turnId);
         const covered = [...checkouts.values()].filter(
           (root) => root.turnId === turnId && root.relative,
         );
-        for (const change of observation.metadataChanges) {
-          const root = covered.find((root) => isWithin(root.relative, change.path));
-          if (!root || change.path.split("/").includes(".git")) continue;
-          const before = root.files.get(change.path) ?? 0;
-          const present =
-            change.after &&
-            ["file", "symlink"].includes(change.after.kind) &&
-            (root.files.has(change.path) || !turn.policy.ignored(change.path));
-          const after = present ? change.after!.bytes : 0;
-          root.bytes += after - before;
-          // Keep admitted names at zero after deletion: tracked ignored files
-          // remain part of the checkout ceiling when recreated later.
-          if (present || root.files.has(change.path)) root.files.set(change.path, after);
-          if (change.before?.kind === "directory" && change.after?.kind === "directory") continue;
-          if (
-            change.before?.stamp === change.after?.stamp &&
-            change.before?.kind === change.after?.kind
-          )
-            continue;
-          code.paths.add(change.path);
-          if (change.after?.kind === "file")
-            code.sizes.set(
-              change.path,
-              Math.max(code.sizes.get(change.path) ?? 0, change.after.bytes),
-            );
-        }
-        codeScopeFacts.set(turnId, code);
+        const touched = new Set<string>();
+        for (const root of covered)
+          for (const { path, bytes } of await observeCheckout(root, observation)) {
+            touched.add(path);
+            code.paths.add(path);
+            if (bytes !== null) code.sizes.set(path, Math.max(code.sizes.get(path) ?? 0, bytes));
+          }
+        coveredPaths.set(turnId, touched);
         facts.observedBytes += [...code.sizes.values()].reduce((sum, bytes) => sum + bytes, 0);
         const paths = new Set(code.paths);
-        const codeFacts = codeReceiptTablesExist(db)
-          ? (db
-              .query(
-                "SELECT checkout,json_extract(receipt,'$.paths') AS paths FROM turn_journal_code_receipts WHERE turn_id=?",
-              )
-              .all(turnId) as { checkout: string; paths: string }[])
-          : [];
-        for (const receipt of codeFacts)
-          for (const item of JSON.parse(receipt.paths) as { path: string }[])
-            paths.add(`${receipt.checkout.replace(/\/$/, "")}/${item.path}`);
+        for (const receipt of code.receipts.values()) for (const path of receipt) paths.add(path);
         facts.changedPaths += paths.size;
         facts.workspacePaths += [...paths].filter((path) =>
           isWithin(BRAIN_WORKSPACES_DIR, path),
@@ -2204,6 +2244,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             observationChangedPaths: new Set([
               ...changedPaths,
               ...worktree.map((item) => item.path),
+              ...touched,
             ]).size,
             ...facts,
             workspacePaths: turn.ordinaryWorkspaces ? 0 : facts.workspacePaths,
@@ -2220,6 +2261,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         for (const [id, record] of currentHold?.records ?? []) {
           const paths = currentHold!.paths.get(id) ?? new Set<string>();
           for (const path of changedPaths) paths.add(path);
+          for (const path of coveredPaths.get(id) ?? []) paths.add(path);
           for (const root of separate.filter((root) => root.turnId === id)) {
             for (const item of root.observation.changes.get(id) ?? []) {
               if (identity(item.before) !== identity(item.after))
@@ -2423,6 +2465,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             );
             active.delete(turnId);
             for (const [key, root] of checkouts) if (root.turnId === turnId) checkouts.delete(key);
+            codeScopeFacts.delete(turnId);
             failedAdmissions.add(turnId);
             try {
               await finalizeRefusedAdmission(turnId);
@@ -2627,6 +2670,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             ),
           ]);
           checkouts.delete(key);
+          codeScopeFacts.get(turnId)?.receipts.delete(checkout);
           publish(turnId);
           return;
         }

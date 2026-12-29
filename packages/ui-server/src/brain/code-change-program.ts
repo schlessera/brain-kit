@@ -157,7 +157,7 @@ with tempfile.TemporaryDirectory(prefix="code-receipt-") as scratch:
             finally: os.close(fd)
             mode = "100755" if info.st_mode & 0o111 else "100644"
         else: fail("Unsupported checkout entry")
-        inventory.append({"path": path, "bytes": len(data)})
+        inventory.append({"path": path, "bytes": len(data), "tracked": raw in tracked or raw in current_tracked})
         total += len(data)
         if total > maximum: fail("Checkout receipt exceeds byte bound")
         # Git's loose-object encoding avoids one process per tracked file. The

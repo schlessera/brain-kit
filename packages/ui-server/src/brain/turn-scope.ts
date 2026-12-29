@@ -354,6 +354,55 @@ export function createTurnScope(
         endUnstopped(turnId, turn, "Its stop control reported no stop, and it is still running.");
     }, STOP_EXIT_GRACE_MS).unref?.();
   };
+  /** Records the hold a cap asks for, then stops each worker. The record never decides the pause. */
+  const pauseWorkers = (
+    turnId: string,
+    turn: Live,
+    cause: { toolUseId?: string; changedPaths?: number },
+  ) => {
+    const hold = timing(() =>
+      options.journal.scopeHold?.(
+        turnId,
+        stamp() ?? Date.now(),
+        cause.toolUseId,
+        cause.changedPaths ?? null,
+      ),
+    );
+    if (hold) scopeCapRecords.set(turnId, hold);
+    try {
+      const results = [...turn.workers].map((worker) => {
+        const result = freeze(worker);
+        if (!result) expectExit(turnId, turn, worker);
+        if (hold && confirmed(worker))
+          timing(() => {
+            attachStopped(hold, [worker], confirmedStops.get(worker)?.at ?? null);
+            overlap(hold, worker, () => options.journal.inferenceInFlight?.(turnId));
+          });
+        return result;
+      });
+      return { hold, frozen: results.some(Boolean), freezeFailure: undefined };
+    } catch (error) {
+      for (const worker of turn.workers) killWorker(worker);
+      return {
+        hold,
+        frozen: false,
+        freezeFailure: `Scope freeze failed; the turn stopped: ${String(error)}`,
+      };
+    }
+  };
+  /** A paused turn nobody can answer ends after `SCOPE_DISCONNECTED_MS`. */
+  const endUnanswered = (turnId: string, turn: Live, receipt: ScopeCapReceipt) => {
+    if (options.connected(turn.sessionId)) turn.disconnectedAt = undefined;
+    else turn.disconnectedAt ??= now();
+    if (turn.disconnectedAt !== undefined && now() - turn.disconnectedAt >= SCOPE_DISCONNECTED_MS)
+      stop(
+        turnId,
+        turn,
+        receipt,
+        "ended_before_answer",
+        "No authorized client was connected for 30 minutes.",
+      );
+  };
   function check(
     turnId: string,
     turn: Live,
@@ -363,18 +412,10 @@ export function createTurnScope(
     turn.summary.minutes = Math.max(0, (now() - turn.startedAt) / 60_000);
     if ((turn.checkoutBytes ?? 0) > CODE_CHECKOUT_BYTES) {
       if (!turn.checkoutReceipt) {
-        let frozen = false,
-          freezeFailure: string | undefined;
-        try {
-          const stops = [...turn.workers].map((worker) => freeze(worker));
-          frozen = stops.some(Boolean);
-          [...turn.workers].forEach(
-            (worker, i) => stops[i] || void expectExit(turnId, turn, worker),
-          );
-        } catch (error) {
-          freezeFailure = `Scope freeze failed; the turn stopped: ${String(error)}`;
-          for (const worker of turn.workers) killWorker(worker);
-        }
+        // An earlier pause that was answered left its own time without a client.
+        if (!turn.summary.receipts.some((receipt) => receipt.state === "paused"))
+          turn.disconnectedAt = undefined;
+        const { frozen, freezeFailure } = pauseWorkers(turnId, turn, cause);
         const receipt: ScopeCapReceipt = {
           eventId: randomUUID(),
           dimension: "turn_bytes",
@@ -416,6 +457,8 @@ export function createTurnScope(
           );
       }
       refreshHeadroom(turn, turn.checkoutReceipt!);
+      if (turn.checkoutReceipt!.state === "paused")
+        endUnanswered(turnId, turn, turn.checkoutReceipt!);
       save(turnId, turn);
       return;
     }
@@ -558,16 +601,7 @@ export function createTurnScope(
           break;
         }
       }
-      if (options.connected(turn.sessionId)) turn.disconnectedAt = undefined;
-      else turn.disconnectedAt ??= now();
-      if (turn.disconnectedAt !== undefined && now() - turn.disconnectedAt >= SCOPE_DISCONNECTED_MS)
-        stop(
-          turnId,
-          turn,
-          pending,
-          "ended_before_answer",
-          "No authorized client was connected for 30 minutes.",
-        );
+      endUnanswered(turnId, turn, pending);
       save(turnId, turn);
       return;
     }
@@ -600,33 +634,7 @@ export function createTurnScope(
           : count === null || (dimension === "free_space_floor" ? count >= cap : count < cap)
       )
         continue;
-      const hold = timing(() =>
-        options.journal.scopeHold?.(
-          turnId,
-          stamp() ?? Date.now(),
-          cause.toolUseId,
-          cause.changedPaths ?? null,
-        ),
-      );
-      if (hold) scopeCapRecords.set(turnId, hold);
-      let frozen = false,
-        freezeFailure: string | undefined;
-      try {
-        const results = [...turn.workers].map((worker) => {
-          const result = freeze(worker);
-          if (!result) expectExit(turnId, turn, worker);
-          if (hold && confirmed(worker))
-            timing(() => {
-              attachStopped(hold, [worker], confirmedStops.get(worker)?.at ?? null);
-              overlap(hold, worker, () => options.journal.inferenceInFlight?.(turnId));
-            });
-          return result;
-        });
-        frozen = results.some(Boolean);
-      } catch (error) {
-        freezeFailure = `Scope freeze failed; the turn stopped: ${String(error)}`;
-        for (const worker of turn.workers) killWorker(worker);
-      }
+      const { hold, frozen, freezeFailure } = pauseWorkers(turnId, turn, cause);
       // No worker means no proven pause; fail closed, never claim nothing is running.
       // A periodic snapshot was already taken after our confirmed hold.
       if (frozen && !periodicHeld.has(turnId)) {

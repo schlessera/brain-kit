@@ -98,7 +98,13 @@ interrupted recording remains partial, never a completed endpoint.
 
 Managed worktrees retain the pool's per-operation allowance, replacing the
 journal's `turn_bytes` charge. In-brain checkouts have a 16 MiB total captured
-content bound. The existing maintenance transport bounds combined capture output to 64 MiB
+content bound. A running turn is held to it by the size a capture would find: the
+checkout's current `.gitignore` files and `.git/info/exclude` decide which
+untracked files count, also after the turn changes them. That pause records its
+own `scope` hold and, like any other, ends after 30 minutes without a connected
+client. The turn's `changedPaths` counts the union of the paths in all its
+receipts, so a path restored before the turn ends stays counted. The existing
+maintenance transport bounds combined capture output to 64 MiB
 (including base64 and path metadata); an endpoint pack that cannot fit refuses
 that operation without granting uncovered writes. A
 receipt-capacity refusal cannot grant uncovered writes.

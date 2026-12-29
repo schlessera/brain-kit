@@ -6,7 +6,13 @@ import {
   type NativeJournalMetadata,
   type NativeJournalUnreadable,
 } from "./native-journal-observer.js";
-import { freezeNativeJournalPolicy, journalMetadataOnlyPath } from "./native-journal-policy.js";
+import { isWithin } from "@schlessera/brain-common/internal/safe-path";
+import {
+  checkoutIgnoreInput,
+  checkoutIgnoreRules,
+  freezeNativeJournalPolicy,
+  journalMetadataOnlyPath,
+} from "./native-journal-policy.js";
 import {
   NativeJournalPrivateRead,
   nativeJournalPermissionDenied,
@@ -410,6 +416,34 @@ export function createNativeJournalCapture(
         return {
           changes,
           metadataChanges: observation.changes,
+          /**
+           * What stands in one checkout after this observation, and what Git
+           * would ignore there (#4389). It reads rule files, never runs Git.
+           */
+          async checkout(relative: string) {
+            const local = (path: string) => path.slice(relative.length + 1);
+            const entries: NativeJournalMetadata[] = [];
+            for (const metadata of observer.within(relative))
+              if (!changed.has(metadata.path)) entries.push(metadata);
+            for (const [path, after] of changed)
+              if (after && path !== relative && isWithin(relative, path)) entries.push(after);
+            return {
+              entries,
+              ignored: await checkoutIgnoreRules(
+                entries
+                  .filter(({ path }) => checkoutIgnoreInput(local(path)))
+                  .map(({ path, kind, bytes }) => ({ local: local(path), kind, bytes })),
+                (path, maximum) =>
+                  readNativeJournalFile(
+                    observation.afterRoot.path,
+                    `${relative}/${path}`,
+                    maximum,
+                    context(observation.afterRoot, signal),
+                  ),
+                signal,
+              ),
+            };
+          },
           steering,
           unreadable: observation.unreadable,
           /** Contents that could not be kept, for the turns that would have kept them. */

@@ -1005,6 +1005,12 @@ export function createNativeJournalObserver(
     unreadableEntries(): NativeJournalUnreadable[] {
       return [...missingInventory.values()];
     },
+    within(path: string): IterableIterator<NativeJournalMetadata> {
+      if (closed) return unavailable("Native observer is closed.");
+      return visible(
+        [...index.descendants(path)].map((child) => index.entries.get(child)!).values(),
+      );
+    },
     get(path: string): NativeJournalMetadata | undefined {
       if (closed) return unavailable("Native observer is closed.");
       return uncertain(path) ? undefined : index.entries.get(path);

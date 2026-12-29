@@ -36,7 +36,8 @@ export async function checkedCodeDirectory(root: string, relative = ""): Promise
 }
 type CodeChangeCapture = Omit<CodeChangeReceipt, "checkout" | "state"> & {
   pack: string;
-  inventory: { path: string; bytes: number }[];
+  /** Files as captured. Ignore rules never hide a tracked one. */
+  inventory: { path: string; bytes: number; tracked: boolean }[];
 };
 
 export async function captureCodeChanges(
@@ -122,7 +123,10 @@ export async function captureCodeChanges(
     !Array.isArray(receipt.inventory) ||
     receipt.inventory.some(
       (item) =>
-        typeof item.path !== "string" || !Number.isSafeInteger(item.bytes) || item.bytes < 0,
+        typeof item.path !== "string" ||
+        typeof item.tracked !== "boolean" ||
+        !Number.isSafeInteger(item.bytes) ||
+        item.bytes < 0,
     ) ||
     typeof receipt.pack !== "string" ||
     Buffer.byteLength(receipt.pack, "base64") > CODE_EVIDENCE_BYTES ||

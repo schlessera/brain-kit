@@ -1148,8 +1148,8 @@ stop and update every participant's
 the same `holdId`, preserving the causing turn's `toolUseId`. Approved policy
 writes and targeted retention keep their known causing turn as well.
 `changedPaths` is the union of distinct paths recorded across this held
-operation's captures, including a managed worktree's qualified path, not the
-turn's cumulative scope count. A cap triggered by an observation retains that
+operation's captures, including a managed worktree's qualified path and a path
+in a checkout the turn's receipt covers, not the turn's cumulative scope count. A cap triggered by an observation retains that
 observation's count; subsequent quiet observations cannot overwrite it. Other turns' identities are never exposed.
 Inference overlap includes request setup and response streaming at the stop
 acknowledgement; null means its callback failed. Evidence accumulates in
