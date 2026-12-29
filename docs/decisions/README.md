@@ -187,6 +187,7 @@ somebody already learn the hard way?*
 | [index-query-api.md](index-query-api.md) | Why supported query results, a lazy optional core peer and root-bound hygiene queries replace direct SQL only after verified consumer migration. |
 | [document-renderer-adapter.md](document-renderer-adapter.md) | Why core's DocumentRenderer is an internal adapter for its one optional Puppeteer dependency rather than a public renderer seam, with public rendering behavior and the Puppeteer API unaffected. |
 | [renderer-budgets.md](renderer-budgets.md) | Why queue waiting, browser acquisition and rendering have separate deadlines, the cold-start measurements behind their defaults, and who owns late resources and shutdown. |
+| [route-discovery.md](route-discovery.md) | Why public route discovery returns bounded facts and links, keeps only geography sitemaps and leaves geometry to a user export. |
 | [travel-module.md](travel-module.md) | Why travel owns journeys, trips and places, canonical visit identity and unknown values, and the explicit lossless speaking configuration migration. |
 | [frontmatter-parsing.md](frontmatter-parsing.md) | Why every frontmatter parse goes through one cache-free helper, copied into each package that parses, with a lint gate instead of a convention. |
 | [code-formatting.md](code-formatting.md) | Why the repository adopts `oxfmt` via a staged directory rollout starting with high-risk security/runtime directories, paired with citation sync and `.git-blame-ignore-revs`. |

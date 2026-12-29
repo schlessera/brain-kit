@@ -11,6 +11,7 @@
  */
 
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
+import { resolveGeoConfig } from "../lib/geo-config.js";
 import type { BrainContext } from "../lib/context.js";
 import type { CommandModule } from "../lib/module-types.js";
 import { CORE_COMMANDS } from "./commands/index.js";
@@ -130,6 +131,7 @@ export function buildRegistry(brain: BrainContext): Registry {
               config: mod.config,
               taxonomy: cli.brain.taxonomy,
               completions: cli.brain.config?.completions,
+              geoConfig: () => resolveGeoConfig(root, cli.brain.config),
               stateDir: () => moduleStateDir(root, moduleName),
             });
           } catch (error) {
