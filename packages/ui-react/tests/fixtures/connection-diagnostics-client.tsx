@@ -1,5 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { AppShell, BrainUiProvider, ChatPage, ConnectionGate, createBrainUiRoot } from "../../src/index.ts";
+import { connectionMetrics, outageCopy, totalsCopy } from "../../src/lib/connection-metrics.ts";
 import { connectionLogOf } from "../../src/ws-client/connection-log.ts";
 
 // The whole app as a hosting shell composes it, for the connection evidence
@@ -23,6 +24,11 @@ const log = connectionLogOf(root);
 Object.assign(window, {
   __diagnostics: {
     log: () => log.store.getState(),
+    metrics() {
+      const metrics = connectionMetrics(log.store.getState(), performance.now());
+      const clock = (at: number) => new Date(at).toISOString().slice(11, 19);
+      return { metrics, totals: totalsCopy(metrics), outages: metrics.outages.map((o) => outageCopy(o, clock)) };
+    },
     clear: log.clear,
     select: (sessionId: string) => root.connection.send({ type: "session_resume", sessionId }),
     activate: (sessionId: string) => root.stores.chat.getState().setActiveSession(sessionId),

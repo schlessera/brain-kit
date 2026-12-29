@@ -21,6 +21,7 @@ import { watchdogMs } from "../../../scripts/test-deadlines.ts";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
 import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/native-app-fixture.js";
+import type { ConnectionMetrics } from "../src/lib/connection-metrics.js";
 import type { ConnectionLogSnapshot } from "../src/stores/connection-log.js";
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
@@ -182,6 +183,11 @@ afterAll(() =>
 type Seen = ConnectionLogSnapshot["events"][number];
 type Probe = {
   log(): ConnectionLogSnapshot;
+  metrics(): {
+    metrics: ConnectionMetrics;
+    totals: { counts: string; down: string; recovery: string };
+    outages: string[][];
+  };
   clear(): void;
   dispose(): void;
   hide(hidden: boolean): void;
@@ -303,6 +309,36 @@ describe.skipIf(!executablePath)("connection evidence in the mounted app", () =>
         expect(closed).not.toHaveProperty("unseen");
       }));
   }
+
+  test("an outage with the page hidden in the middle keeps the hidden time out of the downtime", () =>
+    withPage(async (page) => {
+      const from = await last(page);
+      fault.refuse = true;
+      cut();
+      const closed = await event(page, "closed", from);
+      await event(page, "failed", closed.seq);
+      const pause = (ms: number) =>
+        page.evaluate((ms) => new Promise((done) => setTimeout(done, ms)), ms);
+      await probe(page, (p) => p.hide(true));
+      const hidden = await event(page, "visibility", closed.seq);
+      await pause(2_100);
+      await probe(page, (p) => p.hide(false));
+      const shown = await event(page, "visibility", hidden.seq);
+      await pause(1_100);
+      fault.refuse = false;
+      const opened = await event(page, "open", shown.seq);
+      const { metrics, totals, outages } = await probe(page, (p) => p.metrics());
+      const away = shown.mono - hidden.mono;
+      const span = opened.mono - closed.mono;
+      expect(metrics.disconnects).toBe(1);
+      expect(metrics.failedAttempts).toBeGreaterThan(0);
+      expect(metrics.background).toBeCloseTo(away, 3);
+      expect(metrics.unobserved).toBeCloseTo(away, 3);
+      expect(metrics.observed).toBeCloseTo(span - away, 3);
+      expect(metrics.outages[0]!.span).toBeCloseTo(span, 3);
+      expect(totals.down).toMatch(/^down \d+s observed · \d+s in background$/);
+      expect(outages).toHaveLength(1);
+    }));
 
   test("a host restart shows the probe and the socket failing and returning, each on its own", () =>
     withPage(async (page) => {

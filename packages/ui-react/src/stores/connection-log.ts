@@ -15,7 +15,7 @@ type HostEvidence = Exclude<VpnStatus, "checking">;
  * or frozen, or after it came back but before a message or pong proved the
  * socket alive (#577, D2). The loss lies between `from` and the close itself.
  */
-interface UnseenLoss {
+export interface UnseenLoss {
   from: number;
   /** When the page came back, or null while it was still in the background. */
   resumedAt: number | null;
@@ -48,7 +48,7 @@ type ConnectionEvent = ConnectionObservation & {
 };
 
 /** The state a log's events lead to. The log keeps it for its first event too. */
-interface ConnectionLogState {
+export interface ConnectionLogState {
   transport: "idle" | "connecting" | "open" | "closed";
   /** An opened socket was lost, and no socket has opened since. */
   down: boolean;
@@ -107,7 +107,7 @@ const ERROR_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /** The state after one more observation. */
-function advance(state: ConnectionLogState, event: ConnectionObservation): ConnectionLogState {
+export function advance(state: ConnectionLogState, event: ConnectionObservation): ConnectionLogState {
   switch (event.type) {
     case "open":
       return { ...state, transport: "open", down: false, failures: 0, lastClose: null };
