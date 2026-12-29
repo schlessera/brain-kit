@@ -4,22 +4,11 @@ import type { ChatMessage, ToolCall } from "../stores/chat-store.js";
 const READ_ONLY = /\bEROFS\b|read[- ]only/iu;
 
 /**
- * What the host adds to a failed result of a turn that started with
- * repositories read only (`WORKSPACES_WRITE_REFUSAL`, `packages/common/src/worker-areas.ts`).
- * A chat's history keeps it, so it outlives this page.
- */
-export const HOST_SAYS_READ_ONLY =
-  "If this write was under workspaces/, the checkout is read-only in this turn: switch on code changes for this session (applies from the next message) or use a managed worktree.";
-
-/** Whether the host's own words on this failure say that its turn could only read repositories. */
-export function saysReadOnlyTurn(tool: ToolCall): boolean {
-  return tool.isError === true && (tool.output?.includes(HOST_SAYS_READ_ONLY) ?? false);
-}
-
-/**
  * The first tool of the latest turn that failed because something was
  * read-only (#4296), so one notice stands for the whole turn. What the tool
- * tried to change is not known.
+ * tried to change is not known, and neither is the turn's access: a tool can
+ * print any sentence, the host's own guidance included, so its output never
+ * proves what the turn was allowed (`ReadOnlyOffer` asks for that proof).
  */
 export function latestRefusedWrite(messages: readonly ChatMessage[]): ToolCall | undefined {
   let found: ToolCall | undefined;

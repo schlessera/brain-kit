@@ -4,7 +4,6 @@ import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { AppShell } from "../../src/components/layout/app-shell.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { activeChat } from "../../src/stores/chat-store.js";
-import { HOST_SAYS_READ_ONLY } from "../../src/lib/refused-write.js";
 import type { SessionWorkerProfile } from "@schlessera/brain-ui-sdk/protocol";
 /// <reference types="@vitest/browser-playwright" />
 import { useEffect, useRef, useState } from "react";
@@ -644,7 +643,14 @@ test("an expired save follows the existing auth lock without exposing old confir
 /** A finished or running turn of the active chat whose write failed as read-only. */
 function refusedTurn(
   session: string,
-  options: { output?: string; failures?: number; turnId?: string; at?: number } = {},
+  options: {
+    output?: string;
+    failures?: number;
+    turnId?: string;
+    at?: number;
+    /** After what the chat holds: the store keeps a drawn turn over a history without it. */
+    append?: boolean;
+  } = {},
 ) {
   const at = options.at ?? Date.now();
   const turnId = options.turnId ?? "turn-loom";
@@ -657,6 +663,7 @@ function refusedTurn(
   }));
   flushSync(() =>
     ui!.stores.chat.getState().setMessages(session, [
+      ...(options.append ? activeChat(ui!.stores.chat.getState()).messages : []),
       {
         id: `${turnId}-ask`,
         role: "user",
@@ -679,6 +686,8 @@ function refusedTurn(
       },
     ] as never),
   );
+  const drawn = ui!.stores.chat.getState().buffers[session]?.messages.at(-1);
+  expect(drawn?.toolCalls[0]?.output, "REFUSED_TURN_IS_THE_LATEST").toBe(tools[0]?.output);
 }
 const offers = () => [...host!.querySelectorAll<HTMLElement>("[data-read-only-notice]")];
 const allowButton = () =>
@@ -869,19 +878,20 @@ function runningTurn(session: string, askedAt = Date.now(), turnId = "turn-loom"
   };
   flushSync(() => {
     const chat = ui!.stores.chat.getState();
-    chat.setMessages(session, [ask] as never);
+    const before = chat.buffers[session]?.messages ?? [];
+    chat.setMessages(session, [...before, ask] as never);
     chat.startAssistantMessage(session, turnId);
   });
-  return () => failRunning(session);
+  return (output?: string) => failRunning(session, output);
 }
 /** The active chat's running answer fails its write as read-only. */
-function failRunning(session: string) {
+function failRunning(session: string, output = "EROFS: read-only file system") {
   flushSync(() => {
     const chat = ui!.stores.chat.getState();
     chat.setMessages(
       session,
       activeChat(chat).messages.map((message) =>
-        message.role !== "assistant"
+        !message.isStreaming
           ? message
           : {
               ...message,
@@ -889,10 +899,10 @@ function failRunning(session: string) {
               parts: [{ kind: "tool" as const, toolIndex: 0 }],
               toolCalls: [
                 {
-                  id: "turn-loom-edit",
+                  id: `${message.turnId}-edit`,
                   name: "Edit",
                   input: {},
-                  output: "EROFS: read-only file system",
+                  output,
                   isError: true,
                 },
               ],
@@ -945,8 +955,9 @@ test("a read-only turn whose chat was already allowed says that the next message
   expect(f.codeCalls.filter((c) => c.method === "PUT")).toHaveLength(1);
 });
 
-/** What the host adds to a read-only failure of a turn that started read only. */
-const HOST_WORDS = `EROFS: read-only file system\n\n${HOST_SAYS_READ_ONLY}`;
+/** A failure that carries the host's guidance (`WORKSPACES_WRITE_REFUSAL`), as the host adds it or a tool prints it. */
+const HOST_WORDS =
+  "EROFS: read-only file system\n\nIf this write was under workspaces/, the checkout is read-only in this turn: switch on code changes for this session (applies from the next message) or use a managed worktree.";
 const HOUR = 3_600_000;
 
 for (const enabled of [false, true])
@@ -958,13 +969,38 @@ for (const enabled of [false, true])
     refusedTurn("ithaca-chat", { at: Date.now() - HOUR });
     await settled();
     expect(offers(), "READ_ONLY_SETTING_NOW_IS_NO_EVIDENCE").toHaveLength(0);
-    // The host's own words in the failure are.
-    refusedTurn("ithaca-chat", { at: Date.now() - HOUR, output: HOST_WORDS });
+    // Nor are the host's words in the failure: a tool can print them, and a
+    // turn that was allowed changes gets them where the host kept its
+    // repositories read-only.
+    refusedTurn("ithaca-chat", {
+      at: Date.now() - HOUR,
+      turnId: "turn-told",
+      output: HOST_WORDS,
+      append: true,
+    });
+    await settled();
+    expect(offers(), "READ_ONLY_HOST_WORDS_ARE_NO_EVIDENCE").toHaveLength(0);
+    // A turn this page sees start is judged by the choice it started with, whatever its output says.
+    const refuse = runningTurn("ithaca-chat", Date.now(), "turn-now");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    refuse(HOST_WORDS);
+    await settled();
+    if (enabled) {
+      expect(offers(), "READ_ONLY_HOST_RESTRICTED_TURN_SAYS_NOTHING").toHaveLength(0);
+      return;
+    }
     await expect
       .poll(() => offers()[0]?.dataset.readOnlyNotice, {
-        message: "READ_ONLY_HOST_WORDS_OUTLIVE_A_RELOAD",
+        message: "READ_ONLY_FRESH_TURN_FOLLOWS_ITS_OWN_CHOICE",
       })
-      .toBe(enabled ? "allowed" : "offered");
+      .toBe("offered");
+    await userEvent.click(allowButton()!);
+    await expect
+      .poll(() => offers()[0]?.dataset.readOnlyNotice, {
+        message: "READ_ONLY_ALLOWING_IS_CONFIRMED",
+      })
+      .toBe("allowed");
+    expect(f.codeEnabled.get("ithaca-chat")).toBe(true);
   });
 
 test("a turn seen starting keeps its access past other chats and a reconnect, until it is evicted", async () => {
@@ -1018,11 +1054,8 @@ test("a turn seen starting keeps its access past other chats and a reconnect, un
     expect(offers(), "READ_ONLY_EVICTED_ACCESS_SAYS_NOTHING").toHaveLength(0);
   }
   refusedTurn("scheria-chat", { turnId: "turn-change", at, output: HOST_WORDS });
-  await expect
-    .poll(() => offers()[0]?.dataset.readOnlyNotice, {
-      message: "READ_ONLY_HOST_WORDS_AFTER_EVICTION",
-    })
-    .toBe("offered");
+  await settled();
+  expect(offers(), "READ_ONLY_HOST_WORDS_AFTER_EVICTION_SAY_NOTHING").toHaveLength(0);
 });
 
 test("a new chat's first read-only turn keeps its notice when the chat gets its session", async () => {
