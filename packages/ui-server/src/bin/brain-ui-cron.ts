@@ -12,6 +12,7 @@ import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/i
 import { createNativeBrainLeaseManager } from "../brain/native-brain-leases.js";
 import {
   assertOperationalStateOutsideBrain,
+  BOOT_ALIAS_CHECK_BUDGET_MS,
   privateStateLayout,
 } from "../brain/operational-state.js";
 import { runDigest } from "../cron/digest.js";
@@ -131,11 +132,10 @@ async function cronHostExecution(config: CronConfig, options: { gate: boolean })
   if (ephemeral && !config.nativeBrain.leasePath)
     throw Error("Ephemeral cron UI state requires explicit BRAIN_UI_NATIVE_BRAIN_LEASE_PATH.");
   const { nativeLeasePath: statePath, privateStatePaths } = cronPrivateStateLayout(config);
-  assertOperationalStateOutsideBrain({
-    brainPath: config.brainPath,
-    dbPath: config.dbPath,
-    privateStatePaths,
-  });
+  assertOperationalStateOutsideBrain(
+    { brainPath: config.brainPath, dbPath: config.dbPath, privateStatePaths },
+    BOOT_ALIAS_CHECK_BUDGET_MS,
+  );
   const leases = await createNativeBrainLeaseManager(raw, {
     statePath,
     brainPath: ready.brainPath,

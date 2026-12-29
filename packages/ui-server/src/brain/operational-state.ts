@@ -68,10 +68,23 @@ export function canonical(path: string, links = 0): string {
 export const within = (root: string, path: string) =>
   isWithin(root, path, { trailingSeparator: "boundary" });
 
+/**
+ * A walk always finishes its first 200,000 entries, as it did when that was
+ * its bound. Beyond them it goes on only while the whole check is within its
+ * time budget, so a larger stable tree verifies and no tree holds the caller
+ * without end. The walk is synchronous: the budget is what the check may
+ * block. Boot serves nothing yet and gets the longer one.
+ */
+const UNTIMED_ENTRIES = 200_000;
+export const ALIAS_CHECK_BUDGET_MS = 5_000;
+export const BOOT_ALIAS_CHECK_BUDGET_MS = 60_000;
 /** Complete attempts at one path; each starts from the filesystem as it then is. */
 const ATTEMPTS = 3;
 /** Rounds of re-reading changed directories before an attempt gives up on a settled view. */
 const SETTLE_ROUNDS = 8;
+
+/** Another attempt cannot fit where this one ran out. */
+class AliasBudgetExceeded extends Error {}
 
 type AliasScan = { scans: number; entries: number };
 type Identity = { dev: number | bigint; ino: number | bigint };
@@ -93,11 +106,15 @@ const vanished = (error: unknown) =>
 function stableTree(
   root: string,
   visit: (info: Identity & { nlink: number }, directory: boolean) => boolean,
-  counts?: AliasScan,
+  within: { counts?: AliasScan; deadline: number },
 ) {
   type Stamp = Identity & { path: Buffer; depth: number; mtimeNs: bigint; ctimeNs: bigint };
   const stamps = new Map<string, Stamp>();
   let entries = 0;
+  const overBudget = () =>
+    new AliasBudgetExceeded(
+      `Operational state alias verification exceeds its time budget after ${entries} entries`,
+    );
   const open = (path: Buffer, listed?: Identity): number | undefined => {
     let fd: number;
     try {
@@ -118,9 +135,13 @@ function stableTree(
     const { dev, ino, mtimeNs, ctimeNs } = before;
     stamps.set(key, { path, depth, dev, ino, mtimeNs, ctimeNs });
     for (const name of readdirSync(`/proc/self/fd/${fd}`, { encoding: "buffer" })) {
-      if (counts) counts.entries++;
-      if (++entries > 200_000)
-        throw new Error("Operational state alias verification exceeds 200000 entries");
+      if (within.counts) within.counts.entries++;
+      if (
+        ++entries > UNTIMED_ENTRIES &&
+        entries % 1024 === 0 &&
+        performance.now() > within.deadline
+      )
+        throw overBudget();
       const entry = Buffer.concat([Buffer.from(`/proc/self/fd/${fd}/`), name]);
       let info;
       try {
@@ -194,6 +215,7 @@ function stableTree(
       for (let round = 0; round < SETTLE_ROUNDS; round++) {
         const stale = changed();
         if (!stale.length) return false;
+        if (entries > UNTIMED_ENTRIES && performance.now() > within.deadline) throw overBudget();
         for (const { path, depth } of stale) {
           try {
             if (read(path, depth)) return true;
@@ -214,9 +236,9 @@ function hasBrainAlias(
   brain: string,
   path: string,
   descendants: boolean,
-  counts?: AliasScan,
+  within: { counts?: AliasScan; deadline: number },
 ): boolean {
-  if (counts) counts.scans++;
+  if (within.counts) within.counts.scans++;
   let state = lstatSync(path, { throwIfNoEntry: false });
   const existing = Boolean(state);
   while (!state && path !== "/") {
@@ -237,7 +259,7 @@ function hasBrainAlias(
             if (mounted || (!directory && info.nlink > 1)) identities.add(identity(info));
             return false;
           },
-          counts,
+          within,
         )
       : undefined;
   store?.read();
@@ -251,7 +273,7 @@ function hasBrainAlias(
     throw error;
   }
   if (identities.has(identity(root))) return true;
-  const tree = stableTree(brain, (info) => identities.has(identity(info)), counts);
+  const tree = stableTree(brain, (info) => identities.has(identity(info)), within);
   if (tree.read() || tree.settle()) return true;
   // Something moved into the private storage meanwhile was compared with nothing.
   if (store && !store.unchanged())
@@ -900,7 +922,7 @@ export function evaluateStateBoundary(
 function checkOperationalPath(
   brain: string,
   entry: StatePath,
-  counts?: AliasScan,
+  scan: { counts?: AliasScan; deadline: number },
 ): OperationalStateRefusal | undefined {
   const { setting } = entry,
     path = statePath(entry);
@@ -910,9 +932,9 @@ function checkOperationalPath(
   const location =
     within(brain, resolved) || within(brain, canonical(dirname(path)))
       ? "resolves inside"
-      : hasBrainAlias(brain, resolved, true, counts) ||
-          hasBrainAlias(brain, canonical(dirname(path)), false, counts) ||
-          hasBrainAlias(brain, dirname(resolved), false, counts)
+      : hasBrainAlias(brain, resolved, true, scan) ||
+          hasBrainAlias(brain, canonical(dirname(path)), false, scan) ||
+          hasBrainAlias(brain, dirname(resolved), false, scan)
         ? "has an inode alias inside"
         : undefined;
   if (location) {
@@ -938,7 +960,7 @@ function attempted<T>(check: () => T): T {
     try {
       return check();
     } catch (error) {
-      if (attempt === ATTEMPTS) throw error;
+      if (attempt === ATTEMPTS || error instanceof AliasBudgetExceeded) throw error;
     }
   }
 }
@@ -947,7 +969,9 @@ function attempted<T>(check: () => T): T {
 export function operationalStateRefusal(
   input: OperationalStateLayout,
   counts?: AliasScan,
+  budgetMs: number = ALIAS_CHECK_BUDGET_MS,
 ): OperationalStateRefusal | undefined {
+  const scan = { counts, deadline: performance.now() + budgetMs };
   let brain: string;
   try {
     brain = attempted(() => canonical(input.brainPath));
@@ -957,7 +981,7 @@ export function operationalStateRefusal(
   let incomplete: OperationalStateRefusal | undefined;
   for (const entry of statePaths(input)) {
     try {
-      const refusal = attempted(() => checkOperationalPath(brain, entry, counts));
+      const refusal = attempted(() => checkOperationalPath(brain, entry, scan));
       if (refusal) return refusal;
     } catch (error) {
       incomplete ??= unverified(error);
@@ -967,8 +991,11 @@ export function operationalStateRefusal(
 }
 
 /** Refuse before opening state, reconciling manifests or evaluating any brain code. */
-export function assertOperationalStateOutsideBrain(input: OperationalStateLayout): void {
-  const refusal = operationalStateRefusal(input);
+export function assertOperationalStateOutsideBrain(
+  input: OperationalStateLayout,
+  budgetMs?: number,
+): void {
+  const refusal = operationalStateRefusal(input, undefined, budgetMs);
   if (refusal) throw refusalError(refusal);
 }
 

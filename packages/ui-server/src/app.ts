@@ -353,6 +353,7 @@ import {
 } from "./brain/reference-worktrees.js";
 import {
   assertOperationalStateOutsideBrain,
+  BOOT_ALIAS_CHECK_BUDGET_MS,
   operationalStateMasks,
   privateStateLayout,
 } from "./brain/operational-state.js";
@@ -684,11 +685,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   // Pi's agent directory, as the pi backend reads it, holds the npm resources a pi worker binds (#5540).
   const piAgentDir = resolveWebSearchEnv().PI_CODING_AGENT_DIR;
   try {
-    assertOperationalStateOutsideBrain({
-      brainPath: config.brainPath,
-      dbPath: config.dbPath,
-      privateStatePaths,
-    });
+    assertOperationalStateOutsideBrain(
+      { brainPath: config.brainPath, dbPath: config.dbPath, privateStatePaths },
+      BOOT_ALIAS_CHECK_BUDGET_MS,
+    );
   } catch (error) {
     googleMasks.close();
     secretsMasks.close();
