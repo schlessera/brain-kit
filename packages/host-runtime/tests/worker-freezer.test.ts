@@ -1,0 +1,168 @@
+/**
+ * A freeze receipt means the whole tree is stopped (#4400), checked against
+ * real processes: a member that forks while it is being stopped leaves a child
+ * that only a later scan can find.
+ */
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, readdirSync, readlinkSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { launchAgentWorker, prepareWorkerSandbox } from "../src/internal.js";
+import { procChildren, procTasks, readProcStat } from "../src/server/proc-identity.js";
+import { createBrokerFreezer, createWorkerFreezer } from "../src/server/worker-freezer.js";
+import { sandboxPid } from "./helpers/worker-copy-output.js";
+import { watchdogMs } from "../../../scripts/test-deadlines.js";
+import { until } from "../../../tests/helpers/until.js";
+
+const owned: Bun.Subprocess[] = [];
+afterEach(async () => {
+  for (const child of owned.splice(0)) {
+    for (const { pid } of procChildren(child.pid)) process.kill(pid, "SIGKILL");
+    child.kill("SIGKILL");
+    await child.exited;
+  }
+});
+
+/** The threads of these processes that can still run, read from the kernel. */
+const running = (pids: number[]) =>
+  pids.flatMap((pid) =>
+    procTasks(pid).filter((task) => {
+      const state = readProcStat(pid, task)?.state;
+      return state !== undefined && !["T", "t", "Z", "X"].includes(state);
+    }),
+  );
+
+/** A reaper that starts one `sleep` for each line it reads. */
+function reaper() {
+  const child = Bun.spawn(["/bin/sh", "-c", "while read -r line; do sleep 60 & done"], {
+    stdin: "pipe",
+    stdout: "ignore",
+  });
+  owned.push(child);
+  const children = () => procChildren(child.pid).map(({ pid }) => pid);
+  const fork = () => {
+    const before = children().length;
+    child.stdin.write("fork\n");
+    child.stdin.flush();
+    const deadline = Date.now() + watchdogMs(5_000);
+    while (children().length === before) {
+      if (Date.now() >= deadline) throw new Error("The reaper did not fork");
+      Bun.sleepSync(1);
+    }
+  };
+  return { pid: child.pid, children, fork };
+}
+
+test("a broker's completed stop is confirmed only once a late child has stopped too", () => {
+  const tree = reaper();
+  tree.fork();
+  let stops = 0;
+  const freezer = createBrokerFreezer(tree.pid, (name) => {
+    const listed = tree.children();
+    // The helper listed the tree; a child forks before it reports completion.
+    if (name === "STOP" && ++stops === 1) tree.fork();
+    for (const pid of listed) process.kill(pid, `SIG${name}`);
+  });
+  expect(freezer.freeze(), "BROKER_TREE_IS_CONFIRMED").toBe(true);
+  expect(tree.children()).toHaveLength(2);
+  expect(running(tree.children()), "CONFIRMED_STOP_LEAVES_NOTHING_RUNNING").toEqual([]);
+  expect(freezer.resume()).toBe(true);
+});
+
+test("a broker receipt for a worker that has gone is no confirmation", async () => {
+  const child = Bun.spawn(["/bin/true"]);
+  const freezer = createBrokerFreezer(child.pid, () => {
+    throw new Error("nothing is left to signal");
+  });
+  await child.exited;
+  expect(freezer.freeze(), "GONE_WORKER_IS_NOT_CONFIRMED").toBe(false);
+});
+
+/** Runs a Python worker in the real sandbox and stops it through its own freezer. */
+async function forkingWorker(
+  script: string,
+  size: number,
+  check: (freezer: ReturnType<typeof createWorkerFreezer>, members: () => number[]) => void,
+) {
+  const brain = mkdtempSync(join(tmpdir(), "odysseus-freezer-"));
+  const worker = launchAgentWorker({
+    brainPath: brain,
+    sandbox: prepareWorkerSandbox(brain, { profile: "governed", areas: [] }),
+    command: ["/usr/bin/python3", "-I", "-S", "-c", `import os, signal, time\n${script}`],
+    env: { PATH: "/usr/bin:/bin" },
+  });
+  worker.stdout.resume();
+  worker.stderr.resume();
+  worker.stdin.end();
+  try {
+    await until(() => procChildren(worker.pid).length > 0, "the sandbox to start", 12_000);
+    const sandbox = sandboxPid(worker.pid, Date.now() + watchdogMs(5_000));
+    const namespace = readlinkSync(`/proc/${sandbox}/ns/pid`);
+    const members = () =>
+      readdirSync("/proc")
+        .filter((name) => /^\d+$/.test(name) && Number(name) !== sandbox)
+        .map(Number)
+        .filter((pid) => {
+          try {
+            return readlinkSync(`/proc/${pid}/ns/pid`) === namespace;
+          } catch {
+            return false;
+          }
+        });
+    await until(() => members().length >= size, "the worker to start forking", 12_000);
+    check(createWorkerFreezer(sandbox), members);
+  } finally {
+    worker.kill("SIGKILL");
+    await worker.exited;
+    rmSync(brain, { recursive: true, force: true });
+  }
+}
+
+test("a worker that keeps forking is stopped as a whole every time it is confirmed", async () => {
+  // Three processes keep starting short-lived children, as a shell loop does.
+  // A fourth hands over to a successor and exits, so it never holds one PID.
+  await forkingWorker(
+    `for _ in range(3):
+    if os.fork() == 0:
+        while True:
+            child = os.fork()
+            if child == 0: os._exit(0)
+            os.waitpid(child, 0)
+if os.fork() == 0:
+    while True:
+        time.sleep(0.002)
+        if os.fork(): os._exit(0)
+signal.pause()`,
+    5,
+    (freezer, members) => {
+      for (let pass = 0; pass < 60; pass++) {
+        expect(freezer.freeze()).toBe(true);
+        expect(running(members()), `CONFIRMED_STOP_LEAVES_NOTHING_RUNNING ${pass}`).toEqual([]);
+        freezer.resume();
+        Bun.sleepSync(1);
+      }
+    },
+  );
+}, 30_000);
+
+test("a tree that outruns every scan is refused, never confirmed while it runs", async () => {
+  await forkingWorker(
+    `for _ in range(4):
+    if os.fork() == 0:
+        while True:
+            if os.fork(): os._exit(0)
+signal.pause()`,
+    4,
+    (freezer, members) => {
+      let refusal = "";
+      try {
+        freezer.freeze();
+      } catch (error) {
+        refusal = String(error);
+      }
+      // Either outcome is honest. A receipt with something running is not.
+      if (refusal) expect(refusal).toContain("did not confirm its frozen state");
+      else expect(running(members()), "OUTRUN_SCAN_IS_NO_RECEIPT").toEqual([]);
+    },
+  );
+}, 30_000);

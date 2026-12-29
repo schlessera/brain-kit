@@ -48,6 +48,10 @@ type Live = {
 /** The reason a scope stop records when the owner chose Stop at its limit (#5690): the owner's, not the host's. */
 export const SCOPE_STOPPED_BY_OWNER = "You stopped the turn at its scope limit.";
 
+/** A stop control that failed sooner than this did not run its own deadline (`settleTree`). */
+const STOP_RETRY_WITHIN_MS = 1_000;
+/** How long a worker that reported itself gone may take to settle its exit. */
+export const STOP_EXIT_GRACE_MS = 1_000;
 export const SCOPE_DISCONNECTED_MS = 30 * 60_000;
 /** Matches the former default byte scope without charging generated versions. */
 export const INDEX_OBSERVATION_CAP_BYTES = 4 * 1024 ** 3;
@@ -304,11 +308,43 @@ export function createTurnScope(
     stoppedWorkers.set(record, owned);
   };
   const confirmed = (worker: Worker) => confirmedStops.has(worker);
+  /**
+   * One worker's stop. A control that fails at once is tried once more; one
+   * that failed only after its own deadline has already retried. Throwing means
+   * a live worker was not stopped: its turn ends, and no other turn does.
+   */
   const freeze = (worker: Worker) => {
-    const result = worker.freeze();
+    confirmedStops.delete(worker);
+    const started = performance.now();
+    let result: boolean | void;
+    try {
+      result = worker.freeze();
+    } catch (error) {
+      if (performance.now() - started >= STOP_RETRY_WITHIN_MS) throw error;
+      result = worker.freeze();
+    }
     if (result === true) confirmedStops.set(worker, stamp());
-    else confirmedStops.delete(worker);
     return result !== false; // Preserve legacy void control semantics without a timing mark.
+  };
+  /** Ends one turn whose worker could not be stopped. Its last observation still runs, at the turn's end. */
+  const endUnstopped = (turnId: string, turn: Live, cause: string) => {
+    const reason = `The host could not confirm that this turn's worker stopped, so the turn ended. Partial work remains. ${cause}`;
+    const paused = turn.summary.receipts.findLast((receipt) => receipt.state === "paused");
+    if (paused && turn.current()) {
+      paused.frozen = false;
+      delete paused.newCap;
+      stop(turnId, turn, paused, "stopped", reason);
+      return;
+    }
+    for (const worker of turn.workers) killWorker(worker);
+    if (turn.current()) turn.stop(reason);
+  };
+  /** `false` is a worker that has gone. One that has not exited shortly after was never stopped. */
+  const expectExit = (turnId: string, turn: Live, worker: Worker) => {
+    setTimeout(() => {
+      if (turn.workers.has(worker) && turn.current() && !confirmed(worker))
+        endUnstopped(turnId, turn, "Its stop control reported no stop, and it is still running.");
+    }, STOP_EXIT_GRACE_MS).unref?.();
   };
   function check(
     turnId: string,
@@ -319,10 +355,14 @@ export function createTurnScope(
     turn.summary.minutes = Math.max(0, (now() - turn.startedAt) / 60_000);
     if ((turn.checkoutBytes ?? 0) > CODE_CHECKOUT_BYTES) {
       if (!turn.checkoutReceipt) {
-        let frozen = false;
+        let frozen = false,
+          freezeFailure: string | undefined;
         try {
-          frozen = [...turn.workers].map((worker) => freeze(worker)).some(Boolean);
-        } catch {
+          frozen = [...turn.workers]
+            .map((worker) => freeze(worker) || void expectExit(turnId, turn, worker))
+            .some(Boolean);
+        } catch (error) {
+          freezeFailure = `Scope freeze failed; the turn stopped: ${String(error)}`;
           for (const worker of turn.workers) killWorker(worker);
         }
         const receipt: ScopeCapReceipt = {
@@ -362,7 +402,7 @@ export function createTurnScope(
             turn,
             receipt,
             turn.origin === "voice" ? "voice_stopped" : "stopped",
-            receipt.reason!,
+            freezeFailure ?? receipt.reason!,
           );
       }
       refreshHeadroom(turn, turn.checkoutReceipt!);
@@ -564,6 +604,7 @@ export function createTurnScope(
       try {
         const results = [...turn.workers].map((worker) => {
           const result = freeze(worker);
+          if (!result) expectExit(turnId, turn, worker);
           if (hold && confirmed(worker))
             timing(() => {
               attachStopped(hold, [worker], confirmedStops.get(worker) ?? null);
@@ -727,17 +768,25 @@ export function createTurnScope(
         return;
       }
       observationFailed = false;
+      const unstopped: [string, Live, unknown][] = [];
       for (const [turnId, turn] of active) {
         if (!turn.current() || turn.summary.receipts.some((receipt) => receipt.state === "paused"))
           continue;
         const held: Worker[] = [];
         periodicHeld.set(turnId, { turn, workers: held });
-        for (const worker of turn.workers) {
-          held.push(worker);
-          freeze(worker);
+        try {
+          for (const worker of turn.workers) {
+            held.push(worker);
+            if (!freeze(worker)) expectExit(turnId, turn, worker);
+          }
+        } catch (error) {
+          periodicHeld.delete(turnId);
+          unstopped.push([turnId, turn, error]);
         }
         if (hold) timing(() => recordStop(hold, turnId, held.filter(confirmed)));
       }
+      // The observation still runs: it is every turn's, this one's included.
+      for (const [turnId, turn, error] of unstopped) endUnstopped(turnId, turn, String(error));
     },
     after(completed: boolean, hold?: JournalHold) {
       if (hold) intervals.delete(hold);
@@ -861,7 +910,19 @@ export function createTurnScope(
         turn.summary.receipts.some((receipt) => receipt.state === "paused") ||
         observationHolds > 0
       ) {
-        freeze(worker);
+        try {
+          // A pause tells the owner that nothing runs, so it needs a confirmed
+          // stop. A void control gives none; a passing observation accepts it.
+          if (!freeze(worker)) expectExit(turnId, turn, worker);
+          else if (
+            !confirmed(worker) &&
+            turn.summary.receipts.some((receipt) => receipt.state === "paused")
+          )
+            throw new Error("A worker that started during a pause did not confirm its stop.");
+        } catch (error) {
+          endUnstopped(turnId, turn, String(error));
+          return;
+        }
         const cap = scopeCapRecords.get(turnId);
         if (cap && confirmed(worker))
           timing(() => {

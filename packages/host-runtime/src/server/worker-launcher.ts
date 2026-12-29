@@ -48,7 +48,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize } from "node:path";
 import { BackendRequestError } from "@schlessera/brain-ui-sdk/internal/backend";
-import { createWorkerFreezer } from "./worker-freezer.js";
+import { createBrokerFreezer, createWorkerFreezer } from "./worker-freezer.js";
 import { readProcStat } from "./proc-identity.js";
 import { createWorkerFileObserver, type ObservedWorkerFile } from "./worker-file-observer.js";
 import { createWorkerPipes, createWorkerPipesSteps } from "./worker-pipes.js";
@@ -3101,16 +3101,7 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
       statusChannel?.close(supervisor);
     });
     const freezer = identityBroker
-      ? {
-          freeze: () => {
-            identityBroker!.request("signal", { signal: "STOP" });
-            return true;
-          },
-          resume: () => {
-            identityBroker!.request("signal", { signal: "CONT" });
-            return true;
-          },
-        }
+      ? createBrokerFreezer(pid, (signal) => void identityBroker!.request("signal", { signal }))
       : createWorkerFreezer(pid);
     const openIdentityRoot = (name: "state" | "temp") => {
       const receipt = identityReady!.roots[name]!;

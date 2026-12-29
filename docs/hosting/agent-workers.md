@@ -163,7 +163,27 @@ including broker completion. It does not independently inspect kernel process
 state, add `/proc` or cgroup reads, or recheck stop evidence. A false or void
 control return leaves that clock unknown. Diagnostic failures cannot change
 freeze/thaw/kill behavior. An explicit false result from every freeze control
-ends the scope as stopped; it never offers Continue. Supervisor
+ends the scope as stopped; it never offers Continue.
+
+A freeze control returns true only for a whole tree. It needs a process scan
+that began after every member it finds had stopped, and in which no process
+vanished before it was read, because either can hide a child forked meanwhile
+(`settleTree`, `packages/host-runtime/src/server/worker-freezer.ts`). The
+server checks a helper's STOP completion with the same read-only scan. If the
+host hides other users' processes, the control returns void instead. A tree
+that never settles within 5 seconds makes the control throw. False means that
+the worker has gone.
+
+A stop that is not confirmed ends only its own turn (`endUnstopped`,
+`packages/ui-server/src/brain/turn-scope.ts`). A control that throws at once is
+called once more; one that threw after its own deadline is not. If it still
+throws, the host kills that turn's workers and the turn's outcome names the
+failure. The observation goes on, and other turns resume. A worker that
+returned false but has not exited one second later ends its turn too. During a
+pause, a void result from a newly started worker also ends its turn, since a
+pause tells the owner that nothing runs.
+
+Supervisor
 death has an independent kernel-bound termination path established after UID
 transition. Control loss, server death, cancellation and setup failure also
 terminate owned workers. Recovery never begins while a known owned writer
