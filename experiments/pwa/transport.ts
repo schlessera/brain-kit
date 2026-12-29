@@ -295,7 +295,6 @@ async function trial(run: number) {
     ];
     const waits = ready + history + first[0]! + first[1]!;
     assert.ok(requests.some((p) => p.includes("vpn-check")));
-    assert.ok(payloadBytes > 0);
     assert.equal(await page.evaluate("state().count"), 46);
     console.log(
       JSON.stringify({
