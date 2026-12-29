@@ -4,7 +4,7 @@
  * (`ws-claude-effects`, `provider-mask-bridge`, `inbox-bridge-tools`).
  */
 import { expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -20,6 +20,7 @@ import { WsHost } from "../src/ws/host.js";
 import { handleToolDenial } from "../src/ws/handlers/tool-permission.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
+import { loadMaskFilename } from "../src/agent/mask-names.js";
 import type { RunningTurn } from "../src/ws/turns.js";
 import { applyIndexReads, applyLiveAuthority, settleTurnIndex } from "../src/ws/bridge.js";
 import {
@@ -517,6 +518,52 @@ test("mask application: only this turn's exact browser submission may be applied
   } finally {
     f.cleanup();
   }
+});
+
+for (const [backendId, own, other] of [
+  ["claude", "assets/raft-mask.png", "assets/raft.mask.png"],
+  ["pi", "assets/raft.mask.png", "assets/raft-mask.png"],
+] as const)
+  test(`mask application: a ${backendId} turn's mask lands only under the name its loaded package gives (#2772)`, async () => {
+    const f = fixture({ backendId });
+    try {
+      const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+      mkdirSync(join(f.root, "assets"));
+      writeFileSync(join(f.root, "assets/raft.png"), "raft");
+      const slice = createMaskApplicationSlice(
+        f.ctx,
+        f.root,
+        { lock: createKeyedLock(), available: [], autoAllowed: [] },
+        async () => png,
+        {},
+      );
+      const paint = async (maskPath: string) => {
+        await slice.requestMask!("assets/raft.png");
+        return slice.applyImageMask!({ imagePath: "assets/raft.png", maskPath, png });
+      };
+      expect(await paint(other), "OTHER_BACKENDS_NAME_REFUSED").toMatchObject({
+        ok: false,
+        code: "invalid_target",
+      });
+      expect(existsSync(join(f.root, other))).toBe(false);
+      expect(await paint(own), "OWN_NAME_APPLIED").toMatchObject({ ok: true });
+      expect(new Uint8Array(readFileSync(join(f.root, own)))).toEqual(png);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+test("a mask name comes only from the turn's own backend package (#2772)", async () => {
+  const asked: string[] = [];
+  const importer = async (specifier: string) => {
+    asked.push(specifier);
+    return { piMaskFilename: (_: string, path: string) => `${path}!` };
+  };
+  expect((await loadMaskFilename("pi", importer))("a", "b")).toBe("b!");
+  expect(asked, "OTHER_BACKEND_NOT_LOADED").toEqual(["@schlessera/brain-backend-pi"]);
+  await expect(loadMaskFilename("claude", importer)).rejects.toThrow(
+    "does not export the claudeMaskFilename this server needs",
+  );
 });
 
 test("activity: model binding, Claude usage evidence and the activity query", async () => {

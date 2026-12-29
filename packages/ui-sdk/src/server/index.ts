@@ -75,7 +75,7 @@ export { setNativeMessageIdentity } from "./native-message-identity.js";
 export { autonomousYieldLatch, isSessionUuid, usageTokenCount } from "./turn-rules.js";
 export { killWrapped } from "./exec-wrapper.js";
 
-export { probeVersionCommand } from "./version-probe.js";
+export { probeVersionCommand, VERSION_PROBE_TIMEOUT_MS } from "./version-probe.js";
 export type { VersionProbeOptions, VersionProbeResult } from "./version-probe.js";
 
 export type { WriteLock } from "./write-lock.js";
@@ -210,6 +210,7 @@ export type { BridgeToolAvailabilityOptions, BridgeToolTurn } from "./bridge-too
 export {
   EXEC_KILLER_ENV,
   EXEC_WRAPPER_ENV,
+  execWrapperSpawnOptions,
   validateExecWrapper,
   wrapCommand,
 } from "./exec-wrapper.js";

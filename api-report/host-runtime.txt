@@ -279,8 +279,6 @@ export "./internal" (./src/internal.ts)
   assertManagedTurnStartupView
   assertScratchMaskAsync
   canonicalEgressHost
-  claudeMaskFilename
-  claudeReportedMaskPath
   combineRemovalOutcomes
   commitOutwardPlan
   conformingPrivateSocket
@@ -338,8 +336,6 @@ export "./internal" (./src/internal.ts)
   parseMountinfo
   parseNativeBrainDelta
   parseWorkerStateBytes
-  piMaskFilename
-  piReportedMaskPath
   prepareMaintenanceGitInput
   prepareMaintenanceWorker
   prepareNativeWorkerOutput

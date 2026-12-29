@@ -19,6 +19,8 @@ export "." (./src/index.ts)
   type ModelSourceOptions
   type ModelSourceState
   backendModule
+  claudeMaskFilename
+  claudeReportedMaskPath
   createClaudeBackend
   createModelSource
   defineProfiles
@@ -166,6 +168,10 @@ signatures (every public export and the types it is made of)
     }
   backendModule (packages/ui-backend-claude/src/module.ts)
     const backendModule: BackendModule;
+  claudeMaskFilename (packages/ui-backend-claude/src/mask-names.ts)
+    export function claudeMaskFilename(submittedImagePath: string, _canonicalImagePath: string): string;
+  claudeReportedMaskPath (packages/ui-backend-claude/src/mask-names.ts)
+    export function claudeReportedMaskPath(brainPath: string, maskPath: string, _absoluteMaskPath: string, _canonicalMaskPath: string): string;
   createClaudeBackend (packages/ui-backend-claude/src/backend.ts)
     export function createClaudeBackend(options: ClaudeBackendOptions): AgentBackend;
   createModelSource (packages/ui-backend-claude/src/model-discovery.ts)

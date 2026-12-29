@@ -131,7 +131,10 @@ function absoluteProgram(program: string, wrapper: string): string {
 
 /**
  * Spawn options to merge in. Empty without a wrapper, so an unwrapped spawn is
- * byte-identical to what it was before this existed.
+ * byte-identical to what it was before this existed. With one, the child leads
+ * its own process group, which is what {@link killWrapped} signals.
+ *
+ * @experimental Backend toolkit (#2772); may change before 1.0.
  */
 export function execWrapperSpawnOptions(wrapper?: string): { detached?: true } {
   return wrapper ? { detached: true } : {};

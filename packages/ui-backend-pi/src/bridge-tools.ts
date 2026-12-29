@@ -76,6 +76,7 @@ import {
 import { z } from "zod";
 
 import { resolveEnv } from "./config/env.js";
+import { piMaskFilename, piReportedMaskPath } from "./mask-names.js";
 import type { TurnContext } from "./turn-context.js";
 
 function textResult(text: string, details: unknown = null) {
@@ -200,8 +201,7 @@ export function createRequestImageMaskTool(
         );
       }
       const parsed = REQUEST_IMAGE_MASK_INPUT_SCHEMA.parse(input);
-      const [{ handleRequestImageMask }, { piMaskFilename, piReportedMaskPath }] =
-        await Promise.all([import("@schlessera/brain-host-runtime"), import("./mask-names.js")]);
+      const { handleRequestImageMask } = await import("@schlessera/brain-host-runtime");
       const payload = await handleRequestImageMask(parsed, turn.bridge, {
         brainPath,
         maskFilename: piMaskFilename,

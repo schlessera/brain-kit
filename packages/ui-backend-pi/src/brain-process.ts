@@ -15,7 +15,7 @@ import { dirname, join } from "path";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { WORKER_EGRESS_TRANSPORT_ENV } from "@schlessera/brain-host-runtime/worker";
-import { execWrapperSpawnOptions } from "@schlessera/brain-ui-sdk/internal";
+import { execWrapperSpawnOptions } from "@schlessera/brain-ui-sdk/server";
 import { killWrapped, wrapCommand, type ExecWrapperConfig } from "@schlessera/brain-ui-sdk/server";
 
 import { ambientExecConfig, subprocessEnv } from "./config/env.js";

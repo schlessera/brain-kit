@@ -52,6 +52,9 @@ const sharedToolkitExports = [
   "DEFAULT_CONFIRM_BASH_PATTERNS",
   "hostRefusalMessage",
   "setNativeMessageIdentity",
+  // The host and one backend use these (#2772).
+  "execWrapperSpawnOptions",
+  "VERSION_PROBE_TIMEOUT_MS",
 ] as const;
 test("ordinary entry points expose the toolkit and exclude single-consumer helpers", () => {
   for (const name of permissionExports) expect(typeof sdk[name], name).toBe("function");
@@ -64,23 +67,27 @@ test("ordinary entry points expose the toolkit and exclude single-consumer helpe
     Object.hasOwn(sdk, "handleRequestImageMask"),
     "SDK /server still exposes handleRequestImageMask",
   ).toBe(false);
-  // Helpers only one backend, or the host and one backend, use stay first-party (#1372, #1374).
+  // Helpers only one backend uses stay first-party (#1372, #1374); mask naming is that backend's own.
   for (const name of [
     "ARCHIVING_UPDATE_REASON",
     "archivesDocument",
     "bashCommand",
     "SUBPROCESS_ENV",
-    "execWrapperSpawnOptions",
     "GIT_LOCK_KEY",
     "canonicalModelId",
     "loadedSdkIdentity",
-    "VERSION_PROBE_TIMEOUT_MS",
     "claudeMaskFilename",
     "piMaskFilename",
     "webSearchProvider",
   ]) {
     expect(Object.hasOwn(sdk, name), `SDK exposes internal ${name}`).toBe(false);
   }
+  for (const name of ["claudeMaskFilename", "piMaskFilename"])
+    expect(Object.hasOwn(hostRuntime, name), `host runtime exposes ${name}`).toBe(false);
+  expect(typeof claude.claudeMaskFilename).toBe("function");
+  expect(typeof claude.claudeReportedMaskPath).toBe("function");
+  expect(typeof pi.piMaskFilename).toBe("function");
+  expect(typeof pi.piReportedMaskPath).toBe("function");
   expect(typeof claude.createClaudeBackend).toBe("function");
   expect(Object.hasOwn(claude, "VOICE_ALLOWED_TOOLS")).toBe(false);
   expect(Object.hasOwn(claude, "DEFAULT_CONFIRM_BASH_PATTERNS")).toBe(false);

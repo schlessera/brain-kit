@@ -32,6 +32,9 @@ export type {
   WebSearchUpdate,
 } from "./web-search-settings.js";
 
+// How this backend names a painted mask; the host checks applications against it (#2772).
+export { piMaskFilename, piReportedMaskPath } from "./mask-names.js";
+
 // Environment contract (chokepoint: src/config/env.ts).
 export { ENV_VARS, DYNAMIC_ENV_READS, readEnvVar, resolveEnv } from "./config/env.js";
 export type { EnvVarSpec, DynamicEnvReadSpec, PiBackendEnv } from "./config/env.js";

@@ -6,12 +6,9 @@ import {
   REQUEST_IMAGE_MASK_TOOL_NAME as SHARED_TOOL_NAME,
   type BackendBridge,
 } from "@schlessera/brain-ui-sdk/server";
-import {
-  claudeMaskFilename,
-  claudeReportedMaskPath,
-} from "@schlessera/brain-host-runtime/internal";
 import { BRIDGE_TOOL_POSTURE } from "@schlessera/brain-ui-sdk/server";
 import { handleRequestImageMask } from "@schlessera/brain-host-runtime";
+import { claudeMaskFilename, claudeReportedMaskPath } from "./mask-names.js";
 
 /** Bridges the tool to the host's mask provider (`BackendBridge.requestMask`). */
 export type MaskHandler = (imagePath: string, instruction?: string) => Promise<Uint8Array>;

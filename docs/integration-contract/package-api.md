@@ -2420,6 +2420,16 @@ the backend's id being `claude` or `pi`. A backend passed through
 `WsHostOptions.isPrincipalAuthorized`; without it nobody is authorized and
 those effects are refused. `createApp` always passes it.
 
+**Additive (0.47.0, #2772): spawn option, probe timeout and mask names.**
+`@schlessera/brain-ui-sdk/server` gains `execWrapperSpawnOptions` and
+`VERSION_PROBE_TIMEOUT_MS`. `@schlessera/brain-backend-claude` gains
+`claudeMaskFilename` and `claudeReportedMaskPath`, and
+`@schlessera/brain-backend-pi` gains `piMaskFilename` and
+`piReportedMaskPath`; the server reads the naming rule from the loaded backend
+package. All are `@experimental`, and they leave the `/internal` entries
+([the ruling](../decisions/host-and-one-backend-helpers.md)). Spawn behaviour,
+the timeout and mask paths are unchanged.
+
 **Additive (0.47.0, #2491): the application policy.**
 `@schlessera/brain-ui-sdk/server` gains `brainApplicationPolicyFor`
 (`@experimental`), which builds the result of
@@ -2616,7 +2626,7 @@ the subprocess environment filter (`filterSubprocessEnv`,
 user-visible change. Their behavior is unchanged; they leave
 `@schlessera/brain-ui-sdk/internal`. Helpers only one backend, or the host and
 one backend, import stay internal (`bashCommand`, `SUBPROCESS_ENV`,
-`execWrapperSpawnOptions`, `GIT_LOCK_KEY`, `canonicalModelId`). The
+`GIT_LOCK_KEY`, `canonicalModelId`). The
 [toolkit record](../decisions/backend-authoring-toolkit.md) has the inventory.
 
 **Additive: ui-react share and stats exports (#1382).** For shells that

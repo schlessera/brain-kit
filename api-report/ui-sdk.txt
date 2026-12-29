@@ -1892,7 +1892,6 @@ export "./internal" (./src/internal.ts)
   type TurnTempPurgeResult
   type TurnTempPurgeSkip
   type TurnTempSpace
-  VERSION_PROBE_TIMEOUT_MS
   type VisibleOutwardAction
   WEB_TOOL_UNAVAILABLE_FEATURES
   WORKER_AREAS
@@ -1935,7 +1934,6 @@ export "./internal" (./src/internal.ts)
   diagnosticInterval
   directoryPath
   errno
-  execWrapperSpawnOptions
   googleHistoryRefusal
   hostComputeCredential
   hostProviderCredential
@@ -4273,6 +4271,7 @@ export "./server" (./src/server/index.ts)
   type UnreadableGoogleApproval
   type UnreadableSubtreesStatus
   type V1ResolutionEffect
+  VERSION_PROBE_TIMEOUT_MS
   VISUAL_BRIDGE_TOOLS
   type VersionProbeOptions
   type VersionProbeResult
@@ -4359,6 +4358,7 @@ export "./server" (./src/server/index.ts)
   describeClient
   describeRetry
   detailFor
+  execWrapperSpawnOptions
   fetchCoastline
   filterSubprocessEnv
   formatAttachmentRead
@@ -22835,6 +22835,8 @@ signatures (every public export and the types it is made of)
     export type V1ResolutionEffect = Exclude<ResolutionEffect, {
         kind: "write_policy" | "open_session";
     }>;
+  VERSION_PROBE_TIMEOUT_MS (packages/ui-sdk/src/server/version-probe.ts)
+    const VERSION_PROBE_TIMEOUT_MS: 5000;
   VISUAL_BRIDGE_TOOLS (packages/ui-sdk/src/server/bridge-tool-availability.ts)
     const VISUAL_BRIDGE_TOOLS: ReadonlySet<string>;
   VersionProbeOptions (packages/ui-sdk/src/server/version-probe.ts)
@@ -23549,6 +23551,10 @@ signatures (every public export and the types it is made of)
     const draftSchema: z.ZodType<Draft>;
   draftSummarySchema (packages/ui-sdk/src/schemas.ts)
     const draftSummarySchema: z.ZodType<DraftSummary>;
+  execWrapperSpawnOptions (packages/ui-sdk/src/server/exec-wrapper.ts)
+    export function execWrapperSpawnOptions(wrapper?: string): {
+        detached?: true;
+    };
   fetchCoastline (packages/geo/src/server/coastline.ts) recorded in api-report/geo.txt
   filterSubprocessEnv (packages/ui-sdk/src/server/subprocess-env.ts)
     export function filterSubprocessEnv(env: Readonly<Record<string, string | undefined>>, audience: SubprocessEnvAudience, extraNames?: readonly string[]): Record<string, string | undefined>;

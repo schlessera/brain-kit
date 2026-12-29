@@ -546,7 +546,10 @@ promises.
   and any older alias. Do not list the operations yourself.
 - **Subprocesses.** Read the wrapper with `validateExecWrapper` from
   `EXEC_WRAPPER_ENV` (the killer from `EXEC_KILLER_ENV`), launch through
-  `wrapCommand`, and cancel with `killWrapped`. Build every child environment
+  `wrapCommand` with `execWrapperSpawnOptions(wrapper)` in the spawn options,
+  and cancel with `killWrapped`, which signals the child's process group. Give a
+  runtime's version or startup probe `VERSION_PROBE_TIMEOUT_MS` to answer, as
+  the host does (#2772). Build every child environment
   with `filterSubprocessEnv(env, audience, extraNames)`, taking operator
   additions from `parseSubprocessEnvExtra`; nothing passes unless an audience
   or an explicit name admits it.

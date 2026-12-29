@@ -81,12 +81,7 @@ export type {
   WorkerHostLaunchFailureOptions,
 } from "./server/worker-host-handoff.js";
 export type { WorkerHostQualificationHandoff } from "@schlessera/brain-ui-sdk/internal";
-export {
-  claudeMaskFilename,
-  claudeReportedMaskPath,
-  piMaskFilename,
-  piReportedMaskPath,
-} from "./server/bridge-tools/mask.js";
+export {} from "./server/bridge-tools/mask.js";
 export { assertScratchMaskAsync } from "./server/bridge-tools/mask.js";
 export {
   startInferenceRelay,

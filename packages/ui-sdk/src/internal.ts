@@ -39,7 +39,6 @@ export type {
   QuestionObservation,
 } from "./classification/index.js";
 export { GIT_LOCK_KEY } from "./server/lock-keys.js";
-export { VERSION_PROBE_TIMEOUT_MS } from "./server/version-probe.js";
 export type { WebToolUnavailableFeature } from "./server/web-search.js";
 export { WEB_TOOL_UNAVAILABLE_FEATURES } from "./server/web-search.js";
 export { canonicalModelId, isMcpTimingServerName } from "./protocol-helpers.js";
@@ -48,7 +47,6 @@ export {
   countNetworkTurnEntry,
   type NetworkTurnEntry,
 } from "./network-turns.js";
-export { execWrapperSpawnOptions } from "./server/exec-wrapper.js";
 
 export { hostProviderCredential, hostComputeCredential } from "./config/env.js";
 // What the host runtime (`@schlessera/brain-host-runtime`, #5256) reads from
