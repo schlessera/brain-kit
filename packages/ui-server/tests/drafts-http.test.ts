@@ -584,3 +584,43 @@ test("complete cross-login summaries, bounded matching bodies and authenticated 
     expect((await b.call(url)).status).toBe(401);
   }
 });
+
+test("bootstrap negotiates compression without validators or changing private responses", async () => {
+  const t = await boot(join(tempDir(), "ui.db"));
+  cleanups.push(() => t.close());
+  const a = await login(t, "Odysseus");
+  const saved = await a.put("ship", 0, "save-ship", {
+    sessionId: null,
+    text: ITHACA.repeat(100),
+    attachmentIds: [],
+  });
+  expect(saved.status).toBe(200);
+  const url = "/api/bootstrap?include=providers,voiceProviders,wikilinks,drafts";
+  const identity = await a.call(url);
+  const expected = await identity.json();
+  expect(expected.sections.drafts.body.bodies[0].text).toBe(ITHACA.repeat(100));
+  const read = (encoding: string) =>
+    a.call(url, { headers: { "Accept-Encoding": encoding, "If-None-Match": "*" } });
+  const compressed = await read("gzip");
+  expect(compressed.status).toBe(200);
+  expect(compressed.headers.get("content-encoding")).toBe("gzip");
+  expect(compressed.headers.get("vary")).toContain("Accept-Encoding");
+  expect(compressed.headers.get("cache-control")).toBe("private, no-store");
+  expect(compressed.headers.has("etag")).toBe(false);
+  const bytes = await compressed.bytes();
+  const raw = Bun.gunzipSync(bytes);
+  expect(bytes.byteLength).toBeLessThan(raw.byteLength);
+  expect(JSON.parse(new TextDecoder().decode(raw))).toEqual(expected);
+
+  const refused = await read("*;q=0");
+  expect(refused.status).toBe(406);
+  expect(refused.body).toBeNull();
+  expect(refused.headers.get("cache-control")).toBe("private, no-store");
+  expect(refused.headers.has("etag")).toBe(false);
+  seedServingDb(t.app.db, (db) => revokePrincipal(db, a.principal.id, Date.now()));
+  const revoked = await read("gzip, identity;q=0");
+  expect(revoked.status).toBe(401);
+  expect(revoked.headers.get("cache-control")).toBe("private, no-store");
+  expect(revoked.headers.has("content-encoding")).toBe(false);
+  expect(revoked.headers.has("etag")).toBe(false);
+});
