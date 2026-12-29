@@ -14,6 +14,7 @@ import type { ExecWrapperConfig } from "@schlessera/brain-ui-sdk/server";
 import type { WorkerHostProbe, WorkerStateLimits } from "@schlessera/brain-host-runtime/internal";
 import {
   assertOperationalStateOutsideBrain,
+  BOOT_ALIAS_CHECK_BUDGET_MS,
   type OperationalStateLayout,
 } from "./operational-state.js";
 import { openSharedUiDb } from "../db/client.js";
@@ -119,7 +120,8 @@ export function createHostExecution(options: {
   /** Unreadable subtrees each maintenance launch's attribute walk skipped (#5700). */
   unreadableSubtrees?: import("./host-boundary.js").HostBoundaryOptions["unreadableSubtrees"];
 }): HostExecution {
-  assertOperationalStateOutsideBrain(options);
+  // Every caller is starting a process: the repeat gets the budget its first check had (#4499).
+  assertOperationalStateOutsideBrain(options, BOOT_ALIAS_CHECK_BUDGET_MS);
   let gate: WriterGate | null = null;
   let manifests: GovernedManifests | null = null;
   let history = false;

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import {
   closeSync,
   linkSync,
@@ -9,7 +9,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { operationalStateRefusal } from "../src/brain/operational-state.js";
+import { Database } from "bun:sqlite";
+import { createHostExecution } from "../src/brain/host-execution.js";
+import {
+  ALIAS_CHECK_BUDGET_MS,
+  BOOT_ALIAS_CHECK_BUDGET_MS,
+  operationalStateRefusal,
+  type OperationalStateLayout,
+} from "../src/brain/operational-state.js";
+import { writeCronRecord } from "../src/cron/record.js";
+import { createUiDb } from "../src/db/client.js";
+import { createTestApp } from "./helpers/test-app.js";
 
 // More entries than one walk reads before its time budget counts (#4499).
 const DIRECTORIES = 101,
@@ -72,3 +82,75 @@ test("a real alias in a large tree still refuses", () => {
     rmSync(join(brain, "alias"));
   }
 }, 60_000);
+
+/** Every look at the clock costs `ms`, so a walk past the untimed entries takes a known time. */
+async function slowClock<T>(ms: number, body: () => T | Promise<T>): Promise<T> {
+  const real = performance.now.bind(performance);
+  let added = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => real() + (added += ms));
+  try {
+    return await body();
+  } finally {
+    clock.mockRestore();
+  }
+}
+/** A walk looks at the clock every 1,024 entries past the untimed ones: twice for each of these trees. */
+const STEP = 6_000;
+
+test("starting a process gives every repeat of its check the startup budget", async () => {
+  const dbPath = join(root, "ui.db");
+  createUiDb(dbPath).close();
+  await slowClock(STEP, async () => {
+    expect(
+      operationalStateRefusal(layout(), undefined, ALIAS_CHECK_BUDGET_MS)?.detail,
+      "THE_TREE_NEEDS_MORE_THAN_AN_ADMISSIONS_BUDGET",
+    ).toContain("exceeds its time budget");
+    expect(
+      operationalStateRefusal(layout(), undefined, BOOT_ALIAS_CHECK_BUDGET_MS),
+      "THE_TREE_FITS_THE_STARTUP_BUDGET",
+    ).toBeUndefined();
+    const execution = createHostExecution({ ...layout(), dbPath });
+    execution.release();
+    const reports: string[] = [];
+    let written: Database | undefined;
+    writeCronRecord(
+      { ...layout(), dbPath, hostQualified: true, report: (line) => reports.push(line) },
+      "expected cron jobs",
+      (db) => (written = db),
+    );
+    expect(reports, "THE_CRON_RECORD_GETS_THE_STARTUP_BUDGET").toEqual([]);
+    expect(written).toBeDefined();
+  });
+}, 60_000);
+
+test("a server boots on a tree that only its startup budget can verify", async () => {
+  let boot: OperationalStateLayout | undefined;
+  const t = await slowClock(STEP, () =>
+    createTestApp({
+      prepare(brain, dbPath) {
+        const journal = `${dbPath}.journal`;
+        mkdirSync(journal, { mode: 0o700 });
+        for (let d = 0; d < DIRECTORIES; d++) {
+          const directory = join(journal, `fleet-${d}`);
+          mkdirSync(directory, { recursive: true });
+          closeSync(openSync(`${directory}/0`, "w"));
+          for (let f = 1; f < FILES; f++) linkSync(`${directory}/0`, `${directory}/${f}`);
+        }
+        boot = {
+          brainPath: brain,
+          dbPath,
+          privateStatePaths: [{ setting: "turn journal", path: journal }],
+        };
+      },
+    }),
+  );
+  try {
+    expect(
+      await slowClock(STEP, () => operationalStateRefusal(boot!)?.reason),
+      "AN_ADMISSION_CANNOT_VERIFY_IT",
+    ).toBe("private_state_unverified");
+    expect((await t.fetch("/api/health")).status, "THE_WHOLE_BOOT_PASSES").toBe(200);
+  } finally {
+    await t.teardown();
+  }
+}, 180_000);
