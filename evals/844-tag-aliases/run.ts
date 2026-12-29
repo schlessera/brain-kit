@@ -1,4 +1,5 @@
 /** Lean live spike. Run with keys in the environment and --scratch outside the tree. */
+import { currentRun } from "../current";
 import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
 import {
@@ -33,6 +34,7 @@ export interface Observation {
   reason?: string;
   changed?: string[];
 }
+const batch = currentRun(844);
 const criteria = {
   same: "Interchangeable names for the same concept in these usages; safe alias proposal.",
   different: "Distinct concepts, including related topics, hierarchy, homonyms or opposites.",
@@ -88,9 +90,9 @@ export function admitted(o: Observation, floor: number): Verdict {
   if (a.choice === "same" && Math.min(a.confidence, b.confidence) < floor) return "uncertain";
   return a.choice as Verdict;
 }
-export function summarize(cases: Case[], rows: Observation[], floor: number) {
+export function summarize(cases: Case[], rows: Observation[], floor: number, repetitions = 3) {
   const selected = rows.filter((o) => cases.some((c) => c.id === o.id));
-  const positives = cases.filter((c) => c.expected.same === true).length * 3;
+  const positives = cases.filter((c) => c.expected.same === true).length * repetitions;
   const contentWrites = selected.reduce((n, o) => n + (o.changed?.length ?? 0), 0);
   const orientationDisagreements = selected.filter(
     (o) => o.orientations?.length === 2 && o.orientations[0].choice !== o.orientations[1].choice,
@@ -164,7 +166,7 @@ async function main() {
   const scratch = resolve(args[scratchArg + 1]);
   // EVAL_CLAUDE_MODEL swaps only the current arm; a non-default model replays the stored labels, Jev and lexical rows and floor.
   const model = process.env.EVAL_CLAUDE_MODEL ?? "claude-sonnet-5-5",
-    override = model !== "claude-sonnet-5-5";
+    override = !!batch || model !== "claude-sonnet-5-5";
   const date = new Date().toISOString().slice(0, 10),
     resultsFile = join(
       import.meta.dir,
@@ -243,7 +245,7 @@ async function main() {
           "ANTHROPIC_API_KEY",
           "-u",
           "ANTHROPIC_AUTH_TOKEN",
-          "claude",
+          ...(batch?.cli ?? ["claude"]),
           "-p",
           "--model",
           claudeModel,
@@ -389,7 +391,8 @@ async function main() {
     reportedModels: [] as string[],
   };
   let next = 0;
-  const jobs = cases.flatMap((c) => [0, 1, 2].map((rep) => ({ c, rep })));
+  batch?.plan(cases);
+  const jobs = cases.flatMap((c) => (batch ? [batch.rep] : [0, 1, 2]).map((rep) => ({ c, rep })));
   // One worker for an override run: the subscription is shared.
   await Promise.all(
     (override ? [0] : [0, 1]).map(async () => {
@@ -427,6 +430,16 @@ async function main() {
       }
     }),
   );
+  if (batch)
+    return batch.save(
+      rows,
+      summarize(
+        cases.filter((c) => c.split === "held-out"),
+        rows,
+        baseline.calibration.floor,
+        1,
+      ),
+    );
   const client = createJevClient({
     apiKey: process.env.TYPESAFE_API_KEY,
     timeoutMs: 30000,

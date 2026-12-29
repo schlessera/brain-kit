@@ -14,6 +14,7 @@ import { z } from "zod";
 import { discover, repo, sha256 } from "./catalog";
 import { canonical, results } from "./results";
 import { probe, probeFixture } from "./wire";
+import { subscriptions } from "./subscription";
 import { scenarioDispatch } from "./scenario";
 
 const positive = z.number().positive();
@@ -102,6 +103,18 @@ export function expand(input: Plan) {
         .map((path) => corpus + path),
     );
   }
+  if (subscriptions.includes(plan.issue)) {
+    sources.push(
+      "evals/current.ts",
+      "evals/subscription.ts",
+      ...Array.from(new Bun.Glob("evals/" + home.id + "/*.ts").scanSync({ cwd: repo })).sort(),
+      ...Array.from(
+        new Bun.Glob("packages/{core,module-jobs,module-speaking}/skills/**/*.md").scanSync({
+          cwd: repo,
+        }),
+      ).sort(),
+    );
+  }
   const code = sources.map((p) => [p, sha256(readFileSync(join(repo, p)))]);
 
   const cells: Cell[] = [];
@@ -137,9 +150,20 @@ export function expand(input: Plan) {
   return cells;
 }
 
-const charge = z.object({ issue: positive.int(), model: label, usd: z.number().nonnegative() });
+const charge = z.object({
+  issue: positive.int(),
+  model: label,
+  usd: z.number().nonnegative(),
+  subscriptionCalls: z.number().int().nonnegative().optional(),
+});
 /** Carry forward every previous issue, rerun and review. A reservation survives crashes. */
-export function reserve(ledger: string, issue: number, model: string, usd: number) {
+export function reserve(
+  ledger: string,
+  issue: number,
+  model: string,
+  usd: number,
+  subscriptionLimit?: number,
+) {
   positive.parse(usd);
   const lock = ledger + ".lock";
   mkdirSync(lock);
@@ -154,7 +178,26 @@ export function reserve(ledger: string, issue: number, model: string, usd: numbe
     const used = entries.filter((r) => r.issue === issue).reduce((n, r) => n + r.usd, 0);
     if (!entries.some((r) => r.issue === issue)) throw Error("Missing issue allowance history");
     if (total + usd > 150 || used + usd > 15) throw Error("Cumulative usage limit");
-    appendFileSync(ledger, canonical(charge.parse({ issue, model, usd })) + "\n", { flush: true });
+    if (subscriptionLimit !== undefined) {
+      positive.int().parse(subscriptionLimit);
+      if (
+        !entries.some((r) => r.issue === issue && r.subscriptionCalls !== undefined) ||
+        entries.reduce((n, r) => n + (r.subscriptionCalls ?? 0), 0) >= subscriptionLimit
+      )
+        throw Error("Subscription history missing or usage limit reached");
+    }
+    appendFileSync(
+      ledger,
+      canonical(
+        charge.parse({
+          issue,
+          model,
+          usd,
+          ...(subscriptionLimit === undefined ? {} : { subscriptionCalls: 1 }),
+        }),
+      ) + "\n",
+      { flush: true },
+    );
   } finally {
     rmSync(lock, { recursive: true });
   }
@@ -190,6 +233,25 @@ const sample = z.strictObject({
 export type Sample = z.infer<typeof sample>;
 const receipt = z.strictObject({
   samples: z.array(sample),
+  current: z
+    .strictObject({
+      source: label,
+      controls: z.array(label).min(1),
+      cases: z.array(label).min(1),
+      calls: z.array(
+        z.strictObject({
+          models: z.array(label),
+          inputTokens: nullableCount,
+          outputTokens: nullableCount,
+          latencyMs: z.number().nonnegative(),
+          outcome: label,
+        }),
+      ),
+      rows: z.array(z.record(z.string(), z.any())),
+      summary: z.record(z.string(), z.unknown()).nullable(),
+      reviewPending: nullableCount,
+    })
+    .optional(),
   scores: z
     .array(
       z.strictObject({
@@ -228,10 +290,11 @@ export function incomplete(reason: string, status: "partial" | "unavailable" = "
 function summarize(cell: Cell, r: Receipt) {
   const physicalRequests = r.samples.reduce((n, s) => n + s.physicalRequests, 0);
   const retries = r.samples.reduce((n, s) => n + Math.max(s.physicalRequests - 1, 0), 0);
-  const latency = r.samples.map((s) => s.latencyMs).sort((a, b) => a - b);
+  const calls = r.current?.calls ?? r.samples;
+  const latency = calls.map((s) => s.latencyMs).sort((a, b) => a - b);
   function sum(key: "inputTokens" | "outputTokens") {
-    return r.samples.length && r.samples.every((s) => s[key] !== null)
-      ? r.samples.reduce((n, s) => n + s[key]!, 0)
+    return calls.length && calls.every((s) => s[key] !== null)
+      ? calls.reduce((n, s) => n + s[key]!, 0)
       : null;
   }
   const inputTokens = sum("inputTokens"),
@@ -246,8 +309,8 @@ function summarize(cell: Cell, r: Receipt) {
   return {
     cell,
     ...r,
-    physicalRequests,
-    retries,
+    physicalRequests: r.current ? null : physicalRequests,
+    retries: r.current ? null : retries,
     inputTokens,
     outputTokens,
     costPer1000,
@@ -261,7 +324,11 @@ function validateReceipt(value: unknown) {
   if (
     r.status === "complete" &&
     (r.reason !== null ||
-      (!r.samples.length && !r.runIds.length) ||
+      (!r.samples.length && !r.runIds.length && !r.current) ||
+      (r.current &&
+        (!r.current.calls.length ||
+          r.current.rows.length !== r.current.cases.length ||
+          r.current.calls.some((call) => call.outcome !== "answered"))) ||
       r.samples.some((s) => s.outcome !== "answered" || !s.physicalRequests))
   )
     throw Error("Invalid completion");
@@ -334,7 +401,9 @@ export async function matrix(
       output[index] = summarize(cell, result);
     }
   }
-  await Promise.all(Array.from({ length: Math.min(cells.length, input.concurrency) }, worker));
+  const width =
+    mode !== "replay" && cells.some((c) => c.target.provider === "claude") ? 1 : input.concurrency;
+  await Promise.all(Array.from({ length: Math.min(cells.length, width) }, worker));
   const report = {
     schemaVersion: 1,
     mode,

@@ -1,4 +1,5 @@
 /** Live opt-in only: bun evals/1416-interpreted-briefing/measure.ts --scratch <outside-repo-dir> [--live|--labels]. */
+import { currentRun } from "../current";
 import { cpSync, mkdirSync, chmodSync, utimesSync } from "node:fs";
 import { resolve, join, relative } from "node:path";
 import { generateBriefing } from "../../packages/core/src/cli/commands/briefing";
@@ -7,6 +8,7 @@ import { openDatabase } from "../../packages/core/src/lib/db";
 import { indexAll } from "../../packages/core/src/lib/indexer";
 import { createJevClient, type JevChoiceAnswer } from "../../packages/core/src/lib/jev";
 
+const batch = currentRun(1416);
 const repo = resolve(import.meta.dir, "../..");
 const scratch = resolve(Bun.argv[Bun.argv.indexOf("--scratch") + 1] ?? "");
 if (!Bun.argv.includes("--scratch") || !relative(repo, scratch).startsWith("../"))
@@ -24,6 +26,7 @@ type Case = {
   expected: { facts: string[]; lead: string[]; forbidden: string[] };
 };
 const cases: Case[] = corpus.cases;
+batch?.plan(cases);
 const now = new Date("2026-07-12T04:40:00Z");
 const sourceSha = (
   await new Response(Bun.spawn(["git", "rev-parse", "HEAD"], { cwd: repo }).stdout).text()
@@ -50,7 +53,7 @@ const results: any = {
 // EVAL_CLAUDE_MODEL replaces only the Sonnet current-path arm. A non-default model replays every
 // other stored arm, label check and frozen floor from the committed results into a separate file.
 const claudeModel = process.env.EVAL_CLAUDE_MODEL ?? "claude-sonnet-5-5",
-  rerun = claudeModel !== "claude-sonnet-5-5";
+  rerun = !!batch || claudeModel !== "claude-sonnet-5-5";
 // EVAL_CLAUDE_EFFORT passes --effort to measured-arm Claude calls only, never the label check.
 const effort = process.env.EVAL_CLAUDE_EFFORT,
   effortSuffix = effort ? `-effort-${effort}` : "";
@@ -91,6 +94,7 @@ async function count(kind: "claude" | "jev" | "judge") {
   await Bun.write(ledger, JSON.stringify(results.calls));
 }
 const save = () => {
+  if (batch) return batch.save(results.runs.filter((r: { arm: string }) => r.arm === currentArm));
   const { runs, ...metadata } = results;
   return Bun.write(
     output,
@@ -190,12 +194,16 @@ async function claude(
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
   };
   for (const key of Object.keys(env))
-    if (/key|token|secret|password|credential/i.test(key)) delete env[key];
+    if (
+      /key|token|secret|password|credential/i.test(key) &&
+      !(batch && key === "CLAUDE_CODE_OAUTH_TOKEN")
+    )
+      delete env[key];
   for (let attempt = 0; attempt < 4; attempt++) {
     await count("claude");
     const p = Bun.spawn(
       [
-        "claude",
+        ...(batch?.cli ?? ["claude"]),
         "-p",
         prompt,
         "--model",
@@ -398,7 +406,7 @@ try {
   for (const split of ["tuning", "held-out"]) {
     for (const c of cases.filter((c) => c.split === split)) {
       const data = inputs.get(c.id)!;
-      for (let rep = 0; rep < 3; rep++) {
+      for (const rep of batch ? [batch.rep] : [0, 1, 2]) {
         if (rerun) {
           if (!live) continue;
           const disposable = await brain(c, `${c.id}-${currentArm}-${rep}`);
@@ -521,6 +529,7 @@ try {
       await save();
     }
   }
+  if (batch) process.exit(0); // Cross-family review is a separate authorized measurement.
   if (live)
     for (const c of cases) {
       const runs = results.runs.filter(

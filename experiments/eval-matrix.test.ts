@@ -396,3 +396,139 @@ test("requalification rejects a substituted responder, keeps its attempt and doe
   });
   expect(report.rows[0].scores).toBeUndefined();
 });
+const subscriptionTarget = {
+  provider: "claude",
+  credentialEnv: "CLAUDE_CODE_OAUTH_TOKEN",
+  endpoint: "https://api.anthropic.com",
+  model: "claude-haiku-5-5",
+  maxAttemptUsd: 0.01,
+};
+test("every subscription harness plans one isolated current repetition with pinned controls and no provider", async () => {
+  const { dir } = setup();
+  for (const [issue, total] of [
+    [839, 29],
+    [842, 44],
+    [843, 32],
+    [844, 33],
+    [845, 40],
+    [846, 30],
+    [847, 28],
+    [849, 31],
+    [850, 27],
+    [1416, 20],
+    [1593, 40],
+  ]) {
+    const input = { ...plan, issue, targets: [subscriptionTarget], repetitions: 1 };
+    const { report } = await matrix(input, dir, "scenario-stub", scenarioDispatch(input, null));
+    const row = report.rows[0];
+    expect(row.reason).toBe("Planned current arm only");
+    expect(report.complete).toBe(false);
+    expect(row.current?.cases).toHaveLength(total);
+    expect(row.current?.controls.length).toBeGreaterThan(0);
+    expect(row.current?.calls).toEqual([]);
+    expect(row.current?.rows).toEqual([]);
+    expect(row.samples).toEqual([]);
+    const noKey = await scenarioDispatch(input, { env: {}, send: fake })(
+      row.cell,
+      dir,
+      new AbortController().signal,
+    );
+    expect(noKey.reason).toBe("Missing target credential");
+  }
+});
+
+function fakeSubscription() {
+  const { dir, ledger } = setup();
+  const issue = 843;
+  appendFileSync(
+    ledger,
+    JSON.stringify({ issue, model: "review", usd: 1, subscriptionCalls: 5 }) + "\n",
+  );
+  const env = {
+    PATH: dir + ":/usr/bin:/bin",
+    CLAUDE_CODE_OAUTH_TOKEN: "offline-fixture",
+    ANTHROPIC_API_KEY: "must-not-reach-child",
+    EVAL_AUTHORIZED_ISSUE: String(issue),
+    EVAL_AUTHORIZED_MODELS: subscriptionTarget.model,
+    EVAL_SUBSCRIPTION_STATUS: "available-no-overage",
+    EVAL_SUBSCRIPTION_LIMIT: "37",
+    EVAL_USAGE_FILE: ledger,
+  };
+  const input: Plan = {
+    ...plan,
+    issue,
+    targets: [subscriptionTarget],
+    repetitions: 1,
+    efforts: ["high"],
+  };
+  function stub(result: unknown) {
+    writeFileSync(
+      join(dir, "claude"),
+      [
+        "#!/bin/sh",
+        'test "$1" = "--effort" && test "$2" = high || exit 4',
+        'test -z "$ANTHROPIC_API_KEY" && test -z "$TYPESAFE_API_KEY" && test -z "$EVAL_USAGE_FILE" || exit 5',
+        'test "$CLAUDE_CODE_OAUTH_TOKEN" = offline-fixture || exit 6',
+        "echo " + "'" + JSON.stringify(result) + "'",
+      ].join("\n") + "\n",
+      { mode: 0o755 },
+    );
+  }
+  return { input, dir, ledger, env, stub };
+}
+test("a stub subscription exercises the actual conflict harness and reuses controls even on a fresh repetition", async () => {
+  const { input, dir, ledger, env, stub } = fakeSubscription();
+  stub({
+    type: "result",
+    is_error: false,
+    structured_output: { label: "unknown", conflicts: [] },
+    modelUsage: { "fixture-version": {} },
+    usage: { input_tokens: 40, output_tokens: 8 },
+  });
+  const dispatch = scenarioDispatch(input, { env, send: fake });
+  const first = await matrix(input, dir, "stub", dispatch);
+  const row = first.report.rows[0];
+  expect(row.reason).toBeNull();
+  expect(row.current?.calls).toHaveLength(32);
+  expect(row.current?.rows.every((r) => r.arm === "current" && r.rep === 0)).toBe(true);
+  expect(row.current?.calls[0].models).toEqual(["fixture-version"]);
+  expect(row).toMatchObject({
+    status: "complete",
+    physicalRequests: null,
+    retries: null,
+    inputTokens: 1280,
+    outputTokens: 256,
+    observedEffort: null,
+  });
+  const before = readFileSync(ledger, "utf8");
+  expect(before.trim().split("\n")).toHaveLength(34);
+  expect((await matrix(input, dir, "stub", dispatch)).file).toBe(first.file);
+  const another = { ...input, measurement: "Ithaca retry" };
+  const next = await matrix(another, dir, "stub", scenarioDispatch(another, { env, send: fake }));
+  expect(next.report.rows[0].reason).toContain("allowance");
+  expect(readFileSync(ledger, "utf8")).toBe(before);
+});
+test("subscription overage stops the first invocation and blocks all later work", async () => {
+  const { input, dir, ledger, env, stub } = fakeSubscription();
+  stub([
+    { type: "rate_limit_event", rate_limit_info: { isUsingOverage: true } },
+    { type: "result", is_error: false },
+  ]);
+  const sweep = { ...input, repetitions: 2 };
+  const { report } = await matrix(sweep, dir, "stub", scenarioDispatch(sweep, { env, send: fake }));
+  expect(report.rows.map((r) => r.status)).toEqual(["partial", "partial"]);
+  expect(report.rows[0].reason).toContain("overage");
+  expect(report.rows[0].current?.calls).toHaveLength(1);
+  expect(report.rows[1].current).toBeUndefined();
+  expect(readFileSync(ledger, "utf8").trim().split("\n")).toHaveLength(3);
+});
+test("an unrelated subscription count cannot stand in for unknown history", () => {
+  const { ledger } = setup();
+  appendFileSync(
+    ledger,
+    JSON.stringify({ issue: 846, model: "review", usd: 0, subscriptionCalls: 5 }) + "\n",
+  );
+  expect(() => reserve(ledger, 839, "review", 0.01, 6)).toThrow("history");
+  reserve(ledger, 846, "review", 0.01, 6);
+  expect(() => reserve(ledger, 846, "review", 0.01, 6)).toThrow("limit");
+});

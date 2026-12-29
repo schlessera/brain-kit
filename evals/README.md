@@ -15,8 +15,8 @@ baseline rows from the Sonnet results and writes
 `results-<model>-<date>.json` beside them. 839 and 1416 also accept
 `EVAL_CLAUDE_EFFORT`. The Haiku 5.5 reruns of 2026-10-11 are summarized in
 [the Haiku investigation](../docs/investigations/haiku-5-5-current-path-investigation.md).
-The [eval lab epic](https://github.com/schlessera/brain-kit/issues/1603)
-replaces these per-harness overrides with one interface and runner.
+Use the [model matrix](#model-matrix) for new comparisons. The older
+per-harness commands retain their original file and control conventions.
 
 ## Recorded evidence
 
@@ -147,9 +147,47 @@ uses the shipped classifier, judge, floor and single-attempt server client.
 These denominators differ. #3434 scores every held-out call. #4090 scores
 the held-out ambiguous band. Correct counts matching bands, accepted counts
 admissions and unsafe counts admitted extraction calls. A wrong responder
-or missing answer stops the run before publishing scores. Other scenarios
-support recorded replay only. The matrix never starts a subscription or
-assumes a subscription entitlement.
+or missing answer stops the run before publishing scores.
+
+For the eleven subscription scenarios use a target with provider `claude`,
+endpoint `https://api.anthropic.com`, credential variable
+`CLAUDE_CODE_OAUTH_TOKEN` and the explicitly authorized model ID. Use
+`--dry-run` to validate the full case list against the archived current
+arm without launching a model. This reports the case IDs and immutable
+control references as a plan, with no measured rows. Set `timeoutMs` for
+a whole CLI invocation, which can include many agent turns.
+
+With separate permission and the shared limits below, `--live-scenario`
+launches the existing skill or prompt in disposable brains. Even the original
+model measures only the current arm. Each repetition is isolated and includes
+the reviewed tuning and held-out cases. The original arms, floors and label
+checks remain pinned. #845 and #849 require the independently installed
+product tree in an external `EVAL_RUNTIME` as described in the
+[extraction harness](849-candidate-extraction/README.md). Use a new measurement
+and revision for any change of source, installed product, CLI or protocol.
+
+The `current` field includes structured observations, available held-out
+scores, source and control IDs, and a separate list of CLI invocations.
+A completed collection can still require semantic reviews. Capture losses
+retain the mechanical vetoes. Generated import summaries and interpreted
+briefings await separate review. Single repetitions establish no agreement.
+The report records the requested effort and leaves observed effort unknown.
+It keeps every reported model, without assuming that a list of models names
+one responder. Subscription latency and token counts describe CLI invocations.
+The CLI does not reliably expose underlying request or retry counts, so both
+and the per-request cost remain unknown.
+
+Subscription work uses one CLI process at a time and holds an exclusive
+lock beside the same usage ledger across runs. Verify the shared subscription
+is available with overage disabled before setting
+`EVAL_SUBSCRIPTION_STATUS=available-no-overage`. Include the verified prior
+`subscriptionCalls` for the issue in the ledger. Supply the cumulative
+authorized invocation ceiling across the subscription in
+`EVAL_SUBSCRIPTION_LIMIT`, including earlier usage. Each invocation reserves
+one call and its conservative `maxAttemptUsd` bound. An overage, limit,
+invalid reply or failed reservation stops dispatch. Inspect any unresolved
+reservation or abandoned lock against the provider account before retrying.
+Never clear charges to allow a rerun. No API billing fallback is available.
 
 Only with separate permission, `bun evals/matrix.ts --live-wire <plan> <directory>`
 performs the #919 transport check, one choice and one noul through each of

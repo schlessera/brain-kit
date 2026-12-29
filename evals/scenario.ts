@@ -1,4 +1,5 @@
 /** Classifier experiments with frozen inputs and no tuning during dispatch. */
+import { subscriptions, subscriptionDispatch } from "./subscription";
 import { extractionDispatch } from "./extraction";
 import { discover, verifiedBytes } from "./catalog";
 import { gate, metrics, type Label, type Row } from "./3445-propagation-triage/score";
@@ -12,6 +13,8 @@ import { incomplete, type Dispatch, type Plan } from "./matrix";
 type Provider = { env: Record<string, string | undefined>; send: FetchLike };
 export function scenarioDispatch(plan: Plan, provider: Provider | null): Dispatch {
   const home = discover().find((home) => home.sets.some((set) => set.issue === plan.issue));
+  if (home && subscriptions.includes(plan.issue))
+    return subscriptionDispatch(home, provider?.env ?? null);
   if (home && (plan.issue === 3434 || plan.issue === 4090))
     return extractionDispatch(home, plan.issue, provider);
   const set = home?.sets.find((set) => set.issue === plan.issue);

@@ -1,4 +1,5 @@
 /** Live only: keys from the caller's environment. Scratch and transcripts stay outside the tree. */
+import { currentRun } from "../current";
 import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseFrontmatter } from "@schlessera/brain-common/internal/frontmatter";
@@ -35,17 +36,20 @@ interface Row extends Prediction {
   skillRead?: boolean;
   summaryQuality?: { supported: boolean; complete: boolean; reason: string }[];
 }
+const batch = currentRun(850);
 const root = resolve(import.meta.dir, "../..");
 const scratch = process.env.EVAL_SCRATCH;
 if (!scratch) throw new Error("Set EVAL_SCRATCH to an external scratch directory");
 // A non-default model reruns only the Claude steps of both arms into a separate file, replaying the
 // stored Jev judgments, frozen calibration and label check from the Sonnet results.
 const model = process.env.EVAL_CLAUDE_MODEL ?? "claude-sonnet-5-5";
-const override = model !== "claude-sonnet-5-5";
+const override = !!batch || model !== "claude-sonnet-5-5";
 const baseline = join(import.meta.dir, "results-2026-10-11.json");
-const output = override
-  ? join(import.meta.dir, `results-${model.replace(/^claude-/, "")}-2026-10-11.json`)
-  : baseline;
+const output = batch
+  ? join(scratch, "intermediate.json")
+  : override
+    ? join(import.meta.dir, `results-${model.replace(/^claude-/, "")}-2026-10-11.json`)
+    : baseline;
 const stored = (await Bun.file(output).exists())
   ? JSON.parse(await readFile(output, "utf8"))
   : undefined;
@@ -64,6 +68,7 @@ const cases: Case[] = [
   ...preserved.cases.filter((c: Case) => c.set === "semantic-benchmark"),
   ...additions.cases,
 ].filter((c) => !labels.dropped.includes(c.id));
+batch?.plan(cases);
 const definitions = preserved.shared.semanticBenchmarkDefinitions;
 const goldens = cases.map((c) => ({
   ...c,
@@ -86,7 +91,9 @@ const results =
           .stdout.toString()
           .trim(),
         models: { current: model, candidate: "jev-1.13.0", summary: model },
-        claudeVersion: Bun.spawnSync(["claude", "--version"]).stdout.toString().trim(),
+        claudeVersion: batch
+          ? null
+          : Bun.spawnSync(["claude", "--version"]).stdout.toString().trim(),
         calls: { claude: override ? 0 : 2, jev: 0 },
         labelCheck: labels,
         ...(override
@@ -115,6 +122,7 @@ const results =
       };
 const rows: Row[] = results.rows;
 async function save() {
+  if (batch) return batch.save(rows.filter((r) => r.arm === "current"));
   const compact = (items: unknown[]) =>
     "[\n    " + items.map((item) => JSON.stringify(item)).join(",\n    ") + "\n  ]";
   const document = {
@@ -178,7 +186,7 @@ async function claude(
     await save();
     const proc = Bun.spawn(
       [
-        "claude",
+        ...(batch?.cli ?? ["claude"]),
         "-p",
         prompt,
         "--model",
@@ -490,7 +498,9 @@ async function candidate(c: Case, row: Row) {
   row.finished = true;
   await save();
 }
-if (!process.argv.includes("--analyze")) {
+if (batch) {
+  for (const c of cases) await current(c, batch.rep);
+} else if (!process.argv.includes("--analyze")) {
   for (const split of ["tuning", "held-out"]) {
     for (let repetition = 0; repetition < 3; repetition++)
       for (const c of cases.filter((c) => c.split === split)) {
@@ -601,6 +611,17 @@ for (const row of rows.filter((r) => r.arm === "current")) {
         !parseFrontmatter(c.files[a.path]!).data.summary &&
         !!row.summaries[i],
     );
+}
+if (batch) {
+  const currentRows = rows.filter((r) => r.arm === "current");
+  batch.save(
+    currentRows,
+    score(
+      goldens.filter((c) => c.split === "held-out"),
+      currentRows.filter((r) => cases.find((c) => c.id === r.id)?.split === "held-out"),
+    ),
+  );
+  process.exit(0);
 }
 if (process.argv.includes("--analyze")) {
   if (await Bun.file(join(scratch, "summary-judgments.json")).exists())
