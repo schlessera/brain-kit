@@ -162,6 +162,7 @@ export function setup(db: Database, options: JournalStoreOptions) {
   // Refusing this optional migration must never prevent recovery/expiry.
   accounting.ensureObjectRefIndex();
   accounting.ensureChangePathIndex();
+  accounting.ensureCodePackIndex();
   let conflictsReady = false;
   try {
     conflictsReady = accounting.ensureConflictTables();
@@ -264,7 +265,12 @@ export function setup(db: Database, options: JournalStoreOptions) {
       return db.query(statement.sql).run(...(statement.params ?? [])).changes;
     });
   return {
-    ensureCodeReceiptTables: () => accounting.ensureCodeReceiptTables(),
+    ensureCodeReceiptTables() {
+      if (!accounting.ensureCodeReceiptTables()) return false;
+      // Optional: a refused index only makes object deletes slower.
+      accounting.ensureCodePackIndex();
+      return true;
+    },
     /** Statements in order, as one accounted transaction; the changes each made. */
     statements(list: JournalStatement[]): number[] {
       return accounting.write(() => runStatements(list));
@@ -297,11 +303,13 @@ export function setup(db: Database, options: JournalStoreOptions) {
       return scrub.run();
     },
     collectObjects(): void {
-      const indexed = accounting.ensureObjectRefIndex();
+      const indexed = accounting.ensureObjectRefIndex(),
+        packsIndexed = accounting.ensureCodePackIndex();
       if (hasUnusedObjects()) accounting.write(collect);
       // A near-cap journal may only have room once this collection freed
       // object bytes. Retry without making that space depend on the index.
       if (!indexed) accounting.ensureObjectRefIndex();
+      if (!packsIndexed) accounting.ensureCodePackIndex();
     },
     /**
      * One step of the one-time purge of index-family bytes that releases

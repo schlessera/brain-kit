@@ -8,6 +8,7 @@ import {
   JOURNAL_CODE_TABLES,
   JOURNAL_CODE_GUARDS,
   JOURNAL_CHANGE_PATH_INDEX,
+  JOURNAL_CODE_PACK_INDEX,
   JOURNAL_CONFLICT_TABLES,
   JOURNAL_CONFLICT_GUARDS,
   JOURNAL_MIGRATIONS_TABLE,
@@ -81,6 +82,8 @@ export function createJournalAccounting(
   ensureScrubQuarantine(): boolean;
   ensureCodeReceiptTables(): boolean;
   ensureChangePathIndex(): boolean;
+  /** True while no checkout receipt table exists: there is nothing to index. */
+  ensureCodePackIndex(): boolean;
   ensureConflictTables(): boolean;
   openRead(hash: string, assertOwner?: () => void): string;
   releaseRead(id: string): void;
@@ -533,6 +536,12 @@ export function createJournalAccounting(
       ensureIndex(
         JOURNAL_CHANGE_PATH_INDEX,
         "SELECT coalesce(sum(length(CAST(turn_id AS BLOB))+length(CAST(path AS BLOB))+48),0) AS bytes FROM turn_journal_changes",
+      ),
+    ensureCodePackIndex: () =>
+      !codeReceiptTablesExist(db) ||
+      ensureIndex(
+        JOURNAL_CODE_PACK_INDEX,
+        "SELECT coalesce(sum(length(CAST(pack_hash AS BLOB))+32),0) AS bytes FROM turn_journal_code_receipts",
       ),
     openRead(hash, assertOwner) {
       const id = crypto.randomUUID();

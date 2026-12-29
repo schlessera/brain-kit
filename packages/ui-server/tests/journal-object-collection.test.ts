@@ -243,3 +243,73 @@ test("a purge without the pin hash index still never searches the pins per objec
     f.close();
   }
 });
+
+const PACK_INDEX = "turn_journal_code_receipts_pack";
+
+test("deleting an unused object searches checkout receipts through their pack index (#4445)", () => {
+  const f = legacyJournal(4);
+  try {
+    const store = f.store();
+    expect(present(f.db, PACK_INDEX), "NO_RECEIPT_TABLE_NO_INDEX").toBe(false);
+    expect(store.ensureCodeReceiptTables(), "RECEIPT_TABLES_ADMITTED").toBe(true);
+    expect(present(f.db, PACK_INDEX), "RECEIPT_TABLES_BRING_THEIR_PACK_INDEX").toBe(true);
+    // Voyage 0 keeps a checkout pack; voyage 1 expires and leaves its note unused.
+    const pack = sha(f.notes[0]!),
+      unused = sha(f.notes[1]!);
+    store.statements([
+      {
+        sql: "INSERT INTO turn_journal_code_receipts VALUES ('voyage-0','projects/raft','{}',?)",
+        params: [pack],
+      },
+      {
+        sql: "UPDATE turn_journal_changes SET after_json=NULL WHERE turn_id='voyage-1' AND sequence=1",
+      },
+      { sql: "DELETE FROM turn_journal_object_refs WHERE hash=?", params: [unused] },
+    ]);
+    const observed = observeCollection(f.db);
+    try {
+      store.collectObjects();
+    } finally {
+      observed.restore();
+    }
+    expect(observed.deletes(), "UNUSED_OBJECT_DELETED").toBe(1);
+    expect(observed.scans(), "OBJECT_DELETE_SCANS_NO_RECEIPTS").toEqual([]);
+    expect(f.files().has(unused), "UNUSED_BYTES_REMOVED").toBe(false);
+    expect(f.files().has(pack), "RECEIPT_PACK_KEPT").toBe(true);
+  } finally {
+    f.close();
+  }
+});
+
+test("a near-cap journal keeps recording without the pack index and admits it later (#4445)", () => {
+  const f = legacyJournal(4);
+  try {
+    // An earlier release created the receipt tables without this index.
+    const ledger = f.ledger();
+    expect(ledger.ensureCodeReceiptTables(), "EARLIER_RECEIPT_TABLES").toBe(true);
+    const bounded = f.store({ capBytes: ledger.usage() + 8_192 });
+    expect(present(f.db, PACK_INDEX), "NEAR_CAP_DECLINES_PACK_INDEX").toBe(false);
+    expect(
+      bounded.statements([
+        {
+          sql: "INSERT INTO turn_journal_code_receipts VALUES ('voyage-0','projects/raft','{}',?)",
+          params: [sha(f.notes[0]!)],
+        },
+      ]),
+      "NEAR_CAP_STILL_RECORDS_RECEIPTS",
+    ).toEqual([1]);
+    bounded.statements([
+      {
+        sql: "DELETE FROM turn_journal_object_refs WHERE hash=?",
+        params: [sha(f.index[1]!)],
+      },
+    ]);
+    bounded.collectObjects();
+    expect(f.files().has(sha(f.index[1]!)), "NEAR_CAP_STILL_COLLECTS").toBe(false);
+    bounded.close?.();
+    f.store();
+    expect(present(f.db, PACK_INDEX), "LATER_OPEN_ADMITS_PACK_INDEX").toBe(true);
+  } finally {
+    f.close();
+  }
+});
