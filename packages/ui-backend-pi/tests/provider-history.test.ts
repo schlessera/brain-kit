@@ -284,6 +284,9 @@ test("Pi lists the secret capture card on new chats and keeps older chats' roste
       const names = (toolsOf(exchange) as { name: string }[]).map((tool) => tool.name);
       const legacy = name === "retained" || name === "retained_read";
       expect(names.includes("request_secret"), `SECRET_TOOL_ROSTER ${name}`).toBe(!legacy);
+      // #2778: the session export tools follow the same rule.
+      for (const tool of ["session_export", "session_export_fetch"])
+        expect(names.includes(tool), `EXPORT_TOOL_ROSTER ${name} ${tool}`).toBe(!legacy);
       if (legacy)
         expect(JSON.stringify(system(exchange)), `SECRET_RETAINED_NO_BRIEF ${name}`).not.toContain(
           "**Credentials.**",

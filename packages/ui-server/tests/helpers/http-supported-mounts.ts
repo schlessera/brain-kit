@@ -431,6 +431,34 @@ export const checks: Record<string, Check> = {
     init: json("PUT", { enabled: true }),
     body: { enabled: true },
   },
+  // The handlers past the owner check run in `session-export-app.test.ts`.
+  "GET /api/sessions/:id/exports": {
+    path: "/api/sessions/unheld-session/exports",
+    status: 403,
+    body: { refused: { code: "not-permitted", retry: false } },
+  },
+  "POST /api/sessions/:id/exports": {
+    path: "/api/sessions/unheld-session/exports",
+    init: { method: "POST" },
+    status: 403,
+    body: { refused: { code: "not-permitted", retry: false } },
+  },
+  "GET /api/sessions/:id/exports/:exportId": {
+    path: "/api/sessions/unheld-session/exports/unknown",
+    status: 403,
+    body: { refused: { code: "not-permitted", retry: false } },
+  },
+  "DELETE /api/sessions/:id/exports/:exportId": {
+    path: "/api/sessions/unheld-session/exports/unknown",
+    init: { method: "DELETE" },
+    status: 403,
+    body: { refused: { code: "not-permitted", retry: false } },
+  },
+  "GET /api/sessions/:id/exports/:exportId/file": {
+    path: "/api/sessions/unheld-session/exports/unknown/file",
+    status: 403,
+    body: { refused: { code: "not-permitted", retry: false } },
+  },
   "GET /api/sessions/:id/profile": {
     path: "/api/sessions/fixture-session/profile",
     body: { preference: "governed", origin: "interactive" },

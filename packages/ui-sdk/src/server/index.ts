@@ -189,6 +189,7 @@ export {
   handleComputeTool,
   handleRequestImageMarkup,
   handleRequestSecret,
+  handleSessionExport,
   handleShowBlock,
   handleTurnTemp,
   handleWebTool,

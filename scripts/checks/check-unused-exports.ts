@@ -168,6 +168,11 @@ export const ALLOWLIST: AllowlistEntry[] = [
     reason: INFERRED("usePrincipalStore and createBrainStores"),
   },
   {
+    file: "packages/ui-react/src/stores/session-export-state.ts",
+    name: "SessionExportState",
+    reason: INFERRED("createBrainStores"),
+  },
+  {
     file: "packages/ui-react/src/stores/session-list-state.ts",
     name: "SessionListState",
     reason: INFERRED("createBrainStores"),

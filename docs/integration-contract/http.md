@@ -796,6 +796,24 @@ exact `Origin`. Responses are `private, no-store`.
     store is `503` with the status reason.
 - `DELETE /api/secrets/:name` returns `204`, or `404` `not_found`.
 
+<a id="session-exports-additive-0470-2778"></a>
+
+### Session exports (additive, 0.47.0, #2778)
+
+Five routes under `/api/sessions/:id/exports` list, start, read, end and
+download the [evidence exports](../session-evidence.md) of one session.
+[HTTP API](../http-api.md#session-exports-additive-0470-2778) has their answers.
+
+- Only the owner in person, for a chat the host holds. Every other caller,
+  delegated agents included, gets `403` with a `not-permitted` refusal. A
+  `POST` or `DELETE` needs the browser's own `Origin`, as every write does.
+- A refusal is `{ "refused": SessionExportRefusal }`: `403` for
+  `not-permitted`, `410` for `expired`, `409` for every other code. An id the
+  session has no export for is `404`.
+- The bytes of a download equal the row's `artifact.bytes` and `sha256`. A
+  connection that ends early leaves the row's `transfer` `incomplete`.
+- A preparation is not tied to the request that started it.
+
 ### Secret capture answers
 
 Since 0.46.0 (#5703), one open [`secret_request`](wire.md#secret-requests) is

@@ -564,6 +564,22 @@ export interface BackendBridge {
     call: import("../tool-contracts/secret.js").RequestSecretCall,
   ): Promise<import("../tool-contracts/secret.js").RequestSecretPayload>;
   /**
+   * Prepare a file of this turn's own conversation (#2778). The host binds the
+   * session; the call names none. Resolves when the file is ready or refused,
+   * and an end of the turn cancels it. Absent means the host makes no exports,
+   * and the tool refuses.
+   */
+  exportSession?(): Promise<import("../tool-contracts/session-export.js").SessionExportPayload>;
+  /**
+   * Copy a prepared export of this turn's own conversation into the worker's
+   * turn temp and verify it (#2778). `turnTemp` is the running worker's, as
+   * the backend holds it; the host writes through its held descriptor.
+   */
+  fetchSessionExport?(
+    exportId: string,
+    turnTemp: import("./turn-temp-access.js").TurnTempAccess | undefined,
+  ): Promise<import("../tool-contracts/session-export.js").SessionExportFetchPayload>;
+  /**
    * Prune scratch after a tool writes. `produced` names canonical, slash-separated
    * brain-relative files that the host MUST retain for this pass, alongside its
    * retained-conversation pins. Never rejects; absent when there is no scratch pass.
@@ -992,7 +1008,9 @@ export type BackendActivityEvent =
 /**
  * Why a linked turn-temp file was not promoted (#1655). `google_note_rule`: the
  * host's Gmail note rule refused the file's bytes in the brain, or could not
- * check them (additive, #6062).
+ * check them (additive, #6062). `export_copy`: the file is a session export
+ * the agent fetched, which only an explicit action copies anywhere (additive,
+ * #2778).
  */
 export type TurnTempPromotionRefusal =
   | "file_too_large"
@@ -1003,7 +1021,8 @@ export type TurnTempPromotionRefusal =
   | "missing"
   | "io_error"
   | "scratch_unavailable"
-  | "google_note_rule";
+  | "google_note_rule"
+  | "export_copy";
 
 // The subscription auth actions are part of the wire (`TurnFailure.authAction`,
 // #575), so they live beside it; the server entry keeps exporting them, from

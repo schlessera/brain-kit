@@ -130,6 +130,11 @@ row's real mounting check. They do not establish mounting by themselves.
 | `GET /api/sessions` | `mounted supported handler: GET /api/sessions` | S |
 | `GET /api/sessions/:id/code-changes` | `mounted supported handler: GET /api/sessions/:id/code-changes` | S |
 | `PUT /api/sessions/:id/code-changes` | `mounted supported handler: PUT /api/sessions/:id/code-changes` | S |
+| `GET /api/sessions/:id/exports` | `mounted supported handler: GET /api/sessions/:id/exports` | S |
+| `POST /api/sessions/:id/exports` | `mounted supported handler: POST /api/sessions/:id/exports` | S |
+| `GET /api/sessions/:id/exports/:exportId` | `mounted supported handler: GET /api/sessions/:id/exports/:exportId` | S |
+| `DELETE /api/sessions/:id/exports/:exportId` | `mounted supported handler: DELETE /api/sessions/:id/exports/:exportId` | S |
+| `GET /api/sessions/:id/exports/:exportId/file` | `mounted supported handler: GET /api/sessions/:id/exports/:exportId/file` | S |
 | `GET /api/sessions/:id/profile` | `mounted supported handler: GET /api/sessions/:id/profile` | S |
 | `PUT /api/sessions/:id/profile` | `mounted supported handler: PUT /api/sessions/:id/profile` | S |
 | `GET /api/sessions/:id` | `mounted supported handler: GET /api/sessions/:id` | S |

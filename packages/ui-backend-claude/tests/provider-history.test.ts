@@ -1131,6 +1131,8 @@ test("#4306 managed Claude worker relay keeps inline reads and bridge tools, def
     "apply_staged_changes",
     "brain_read_base",
     "request_secret",
+    "session_export",
+    "session_export_fetch",
   ]
     .map((name) => `mcp__brain-ui__${name}`)
     .sort();

@@ -194,6 +194,8 @@ export interface SessionCaps {
    * never does. Never in an autonomous turn.
    */
   secretTools?: boolean;
+  /** The session export tools (#2778): pinned per session like the secret capture card. */
+  sessionExportTools?: boolean;
 }
 
 /** What one session's system prompt and toolset are conditioned on. */

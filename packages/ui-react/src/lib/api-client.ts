@@ -38,6 +38,8 @@ import type {
   HygienePreviewResponse,
   HygieneWorktreeDetailsRead,
   SessionNetworkGrantsResponse,
+  SessionExportList,
+  SessionExportStatus,
   SessionRecoveryResult,
   WorkerHostStatus,
 } from "@schlessera/brain-ui-sdk/protocol";
@@ -457,6 +459,9 @@ export interface WebSearchConfig {
   /** What the host's web tools do not offer, whatever the config says (#3686). */
   unavailable?: Array<{ id: string; label: string; kind: "deferred" | "excluded" }>;
 }
+
+const exportsPath = (sessionId: string, exportId?: string) =>
+  `/sessions/${encodeURIComponent(sessionId)}/exports${exportId ? `/${encodeURIComponent(exportId)}` : ""}`;
 
 /**
  * A concrete REST client owned by one UI root. The getter is evaluated for
@@ -994,6 +999,30 @@ export function createBrainApi(
       const body: unknown = await res.json().catch(() => undefined);
       return classifySessionRecoveryResponse(res.status, body);
     },
+
+    /**
+     * A session's evidence exports (#2778), for the owner in person. A refusal
+     * is an `ApiRequestError` whose body is `{ refused }`; an older server
+     * answers 404.
+     */
+    sessionExports: (sessionId: string) =>
+      fetchJson<SessionExportList>(exportsPath(sessionId), { cache: "no-store" }),
+    startSessionExport: (sessionId: string) =>
+      fetchJson<SessionExportStatus>(exportsPath(sessionId), { method: "POST" }),
+    sessionExport: (sessionId: string, exportId: string) =>
+      fetchJson<SessionExportStatus>(exportsPath(sessionId, exportId), { cache: "no-store" }),
+    /** Cancels a preparation, or discards a finished file. */
+    endSessionExport: (sessionId: string, exportId: string) =>
+      fetchJson<SessionExportStatus>(exportsPath(sessionId, exportId), { method: "DELETE" }),
+    /** Resolves when a download would start now. It takes no download slot. */
+    checkSessionExportFile: async (sessionId: string, exportId: string): Promise<void> => {
+      await fetchResponse(`${exportsPath(sessionId, exportId)}/file`, {
+        method: "HEAD",
+        cache: "no-store",
+      });
+    },
+    sessionExportFileUrl: (sessionId: string, exportId: string): string =>
+      `${getBase()}${exportsPath(sessionId, exportId)}/file`,
 
     brainStats: () => fetchJson<CorpusStats>("/brain/stats"),
 

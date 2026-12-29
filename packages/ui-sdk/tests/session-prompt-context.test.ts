@@ -48,6 +48,19 @@ test("the secret capture card's membership stays with the first append (#5703)",
     "Session prompt context keeps its own fields",
   );
 });
+test("the session export tools' membership stays with the first append (#2778)", () => {
+  const prior = fixture().store;
+  prior().retainAppend("Odysseus keeps the old brief.", {}, true, true, []);
+  prior().retainAppend("A later candidate", {}, true, true, [], true);
+  expect(prior().sessionExportTools(), "EXPORT_RETAINED_SESSION_KEEPS_ROSTER").toBe(false);
+  const current = fixture().store;
+  current().retainAppend("Odysseus checks Ithaca.", {}, true, true, [], true);
+  current().retainAppend("Another brief");
+  expect(current().sessionExportTools(), "EXPORT_NEW_SESSION_ROSTER").toBe(true);
+  expect(() =>
+    current().retained(["sessionExportTools"], () => ({ sessionExportTools: undefined })),
+  ).toThrow("Session prompt context keeps its own fields");
+});
 test("the per-deployment capabilities stay with the first append (#6503)", () => {
   // A session retained before the choice existed carries every capability, as it did then.
   const prior = fixture().store;

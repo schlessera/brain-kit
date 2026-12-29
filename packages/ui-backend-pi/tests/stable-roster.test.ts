@@ -113,31 +113,37 @@ for (const mode of ["voice", "no-grant", "missing"])
     });
 // #5703: the secret capture card needs someone to read it and type, so voice
 // and no-grant turns refuse it before the host, and a turn without the host
-// operation refuses it too; none raises a card.
-for (const mode of ["voice", "no-grant", "missing"])
-  test(`Pi ${mode} gate refuses request_secret without approval`, async () => {
-    const turn = createTurnContext();
-    let cards = 0;
-    const bridge: any = {
-      emit() {},
-      requestPermission: async () => {
-        cards++;
-        return { behavior: "allow" };
-      },
-    };
-    if (mode !== "missing")
-      bridge.requestSecret = async () => {
-        throw new Error("PRIVILEGED_HANDLER_EXECUTED");
+// operation refuses it too; none raises a card. The same for the session
+// export tools (#2778).
+for (const [name, handler] of [
+  ["request_secret", "requestSecret"],
+  ["session_export", "exportSession"],
+  ["session_export_fetch", "fetchSessionExport"],
+] as const)
+  for (const mode of ["voice", "no-grant", "missing"])
+    test(`Pi ${mode} gate refuses ${name} without approval`, async () => {
+      const turn = createTurnContext();
+      let cards = 0;
+      const bridge: any = {
+        emit() {},
+        requestPermission: async () => {
+          cards++;
+          return { behavior: "allow" };
+        },
       };
-    turn.bridge = bridge;
-    turn.posture = mode === "voice" ? "voice" : undefined;
-    turn.noGrantSurface = mode === "no-grant";
-    const decision = await decidePiToolPermission(
-      { turn, allowedTools: new Set(["request_secret"]), confirmPatterns: [] },
-      "request_secret",
-      {},
-      "raft",
-    );
-    expect(decision, `PI_GATE_REFUSAL_${mode}_request_secret`).toMatchObject({ behavior: "deny" });
-    expect(cards).toBe(0);
-  });
+      if (mode !== "missing")
+        bridge[handler] = async () => {
+          throw new Error("PRIVILEGED_HANDLER_EXECUTED");
+        };
+      turn.bridge = bridge;
+      turn.posture = mode === "voice" ? "voice" : undefined;
+      turn.noGrantSurface = mode === "no-grant";
+      const decision = await decidePiToolPermission(
+        { turn, allowedTools: new Set([name]), confirmPatterns: [] },
+        name,
+        {},
+        "raft",
+      );
+      expect(decision, `PI_GATE_REFUSAL_${mode}_${name}`).toMatchObject({ behavior: "deny" });
+      expect(cards).toBe(0);
+    });

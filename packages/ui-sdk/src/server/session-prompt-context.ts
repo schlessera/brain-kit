@@ -106,6 +106,8 @@ interface Snapshot {
   calendarFreeBusyGuidance?: true;
   /** The session opened with the secret capture card (#5703); one retained before it never gains it. */
   secretTools?: true;
+  /** The session opened with the session export tools (#2778); one retained before them never gains them. */
+  sessionExportTools?: true;
   /**
    * The per-deployment capabilities the session opened with (#6503), in roster
    * order. Absent on a session retained before them: it keeps every one.
@@ -139,6 +141,7 @@ const OWN_KEYS = new Set([
   "calendarInvitations",
   "calendarFreeBusyGuidance",
   "secretTools",
+  "sessionExportTools",
   "capabilities",
 ]);
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -252,6 +255,10 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
     secretTools(): boolean {
       return read().secretTools === true;
     },
+    // The same for the session export tools (#2778).
+    sessionExportTools(): boolean {
+      return read().sessionExportTools === true;
+    },
     // Like the Calendar roster, kept beside the first append (#6503): which
     // per-deployment capabilities' tools and briefs the session carries. One
     // retained before the choice existed carries every one, as it did then.
@@ -267,6 +274,7 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
       calendarTools = false,
       secretTools = false,
       capabilities?: readonly DeploymentCapability[],
+      sessionExportTools = false,
     ): string {
       const state = read();
       if (state.append === undefined) {
@@ -282,6 +290,7 @@ export function sessionPromptContext(root: string, brainPath: string, sessionId:
           state.calendarFreeBusyGuidance = true;
         }
         if (secretTools) state.secretTools = true;
+        if (sessionExportTools) state.sessionExportTools = true;
         state.delivered = { ...initialFacts };
         write(state);
       }

@@ -183,6 +183,7 @@ import { createBrainRoutes } from "./routes/brain.js";
 import { createOwnerPolicyReviews, OwnerPolicyReviewError } from "./brain/owner-policy-reviews.js";
 import { createSessionProfiles } from "./ws/session-profiles.js";
 import { createSessionProfileRoutes } from "./routes/session-profiles.js";
+import { createSessionExportRoutes } from "./routes/session-exports.js";
 import { createSessionRoutes } from "./routes/sessions.js";
 import { createChatDeletionRoutes } from "./routes/chat-deletions.js";
 import { createChatDeletion } from "./ws/chat-deletion.js";
@@ -2804,6 +2805,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         owns: ownsSession,
       }),
     );
+    app.route("/api", createSessionExportRoutes(sessionExports));
     // GitHub detail pages and avatars for the chat components (#3796): display
     // data under the tools' dedicated credential, never provider context.
     app.route(

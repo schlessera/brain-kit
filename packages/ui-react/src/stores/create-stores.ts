@@ -15,6 +15,7 @@ import { createMarkupStore } from "./markup-state.js";
 import { createSecretRequestStore } from "./secret-request-state.js";
 import { createShareStore } from "./share-state.js";
 import { createHandoffStore } from "./handoff-state.js";
+import { createSessionExportStore } from "./session-export-state.js";
 import { createFollowUpStore } from "./follow-up-state.js";
 import { createVoiceStore } from "../voice/voice-state.js";
 import { createTrackerStore } from "./tracker-state.js";
@@ -48,6 +49,8 @@ export function createBrainStores(env: StoreEnvironment) {
     secrets: createSecretRequestStore(),
     share: createShareStore(),
     handoff,
+    /** The open session export sheet (#2778). */
+    sessionExport: createSessionExportStore(),
     followUp: createFollowUpStore(),
     /** What the agent read of each sent composer original (#3155, #3589). */
     attachmentReads: createAttachmentReadStore() satisfies StoreApi<AttachmentReadState>,

@@ -120,6 +120,10 @@ afterEach(() => {
  * #6504 re-records only the four interactive modes' tool-schema digest: a new
  * session lists the compact `show_block`, `ask_user_form` and `ask_user_list`
  * schemas. The autonomous modes keep the original ones and their digest.
+ * #2778 adds `session_export` and `session_export_fetch` after the secret
+ * capture card in the four interactive modes' stable roster (names, the schema
+ * digest and, where the host answers them, the allowlist) and their transcripts
+ * bullet after the credentials bullet. The autonomous modes stay byte-identical.
  * Regenerate it only for a reviewed, intended change to
  * the roster, allowlist or system prompt, and say so in the PR.
  */

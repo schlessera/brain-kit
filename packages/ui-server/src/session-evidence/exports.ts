@@ -3,6 +3,7 @@ import { constants, ftruncateSync, writeSync } from "node:fs";
 import { open, rename, type FileHandle } from "node:fs/promises";
 import type {
   SessionExportLimits,
+  SessionExportList,
   SessionExportRefusal,
   SessionExportRefusalCode,
   SessionExportSqlite,
@@ -41,6 +42,21 @@ const realClock: ExportClock = {
     return () => clearTimeout(timer);
   },
 };
+
+/** Why a started transfer ended before its last byte. Its reader's `read()` rejects with it. */
+export class ExportTransferStopped extends Error {
+  constructor(
+    readonly code:
+      | "cancelled"
+      | "revoked"
+      | "interrupted"
+      | "artifact-lost"
+      | "deadline"
+      | "read-failed",
+  ) {
+    super(`session export transfer stopped: ${code}`);
+  }
+}
 
 /** Who asks, and for which session. The host decides; nothing here trusts an id. */
 export interface ExportRequester {
@@ -91,7 +107,7 @@ interface Job {
 interface Transfer {
   readonly exportId: string;
   readonly requester: ExportRequester;
-  stop(why: string): Promise<void>;
+  stop(why: ExportTransferStopped["code"]): Promise<void>;
 }
 
 const refusal = (
@@ -125,6 +141,11 @@ export class SessionExports {
     );
     // A store left by an earlier process is settled before anyone asks.
     this.sweep();
+  }
+
+  /** Whether this requester may export this session at all, now. */
+  permits(requester: ExportRequester): boolean {
+    return this.options.authorize(requester);
   }
 
   limits(): SessionExportLimits {
@@ -189,6 +210,46 @@ export class SessionExports {
     }
   }
 
+  /**
+   * Admits one export and waits for its end: `ready`, or why not. The caller's
+   * abort cancels it, so an export never outlives the turn that waits for it.
+   */
+  async prepare(
+    requester: ExportRequester,
+    signal: AbortSignal,
+  ): Promise<SessionExportStatus | ExportRefused> {
+    const cancelled = refusal("cancelled", true);
+    if (signal.aborted) return { refused: cancelled };
+    const started = this.start(requester);
+    if ("refused" in started) return started;
+    const job = this.jobs.get(started.id);
+    const cancel = () => job?.abort.abort(cancelled);
+    signal.addEventListener("abort", cancel);
+    try {
+      await job?.done;
+    } finally {
+      signal.removeEventListener("abort", cancel);
+    }
+    return this.status(requester, started.id) ?? { refused: refusal("revoked", false) };
+  }
+
+  /** This session's exports, newest first, and what a new one would be held to. */
+  list(requester: ExportRequester): SessionExportList | ExportRefused {
+    if (!this.permits(requester)) return { refused: refusal("not-permitted", false) };
+    if (this.closed) return { refused: refusal("store-unavailable", true, { reason: "closing" }) };
+    try {
+      return {
+        limits: this.limits(),
+        exports: this.ledger
+          .ofSession(requester.sessionId)
+          .flatMap(({ id }) => this.ledger.get(id) ?? [])
+          .map((row) => this.describe(row)),
+      };
+    } catch (error) {
+      return { refused: this.storeRefusal(error) };
+    }
+  }
+
   /** Null: this requester has no such export. A guessed id looks the same as a missing one. */
   status(requester: ExportRequester, id: string): SessionExportStatus | null {
     const row = this.find(requester, id);
@@ -200,6 +261,21 @@ export class SessionExports {
     if (!this.find(requester, id)) return null;
     await this.end(id, "cancelled");
     return this.status(requester, id);
+  }
+
+  /** Why a download would be refused now, or undefined when it would start. Takes no slot. */
+  downloadable(requester: ExportRequester, id: string): SessionExportRefusal | undefined | null {
+    try {
+      const row = this.find(requester, id);
+      if (!row) return null;
+      const settled = this.unavailable(row);
+      if (settled) return settled;
+      return this.ledger.activeTransfers() < this.options.settings.transfers
+        ? undefined
+        : refusal("transfer-busy", true);
+    } catch (error) {
+      return this.storeRefusal(error);
+    }
   }
 
   /** Admits one download of a finished export, or refuses it by name. */
@@ -215,7 +291,12 @@ export class SessionExports {
       if (!row) return null;
       const settled = this.unavailable(row);
       if (settled) return { refused: settled };
-      const admitted = this.ledger.startTransfer(transferId, id, this.options.settings.transfers);
+      const admitted = this.ledger.startTransfer(
+        transferId,
+        id,
+        requester.surface,
+        this.options.settings.transfers,
+      );
       if (admitted === "busy") return { refused: refusal("transfer-busy", true) };
       if (admitted === "gone")
         return {
@@ -323,6 +404,7 @@ export class SessionExports {
       ...(row.outcome && { outcome: row.outcome }),
       ...(transfer && {
         transfer: {
+          surface: transfer.surface,
           state: transfer.state,
           bytesSent: transfer.bytes_sent,
           startedAt: iso(transfer.started_at),
@@ -451,11 +533,11 @@ export class SessionExports {
       sent = 0,
       ended: Promise<void> | undefined;
     let clearDeadline = () => {};
-    const finish = (state: "sent" | "incomplete", code?: string) =>
+    const finish = (state: "sent" | "incomplete", code?: ExportTransferStopped["code"]) =>
       (ended ??= (async () => {
         clearDeadline();
         signal?.removeEventListener("abort", disconnect);
-        if (code) controller?.error(new Error(`session export transfer stopped: ${code}`));
+        if (code) controller?.error(new ExportTransferStopped(code));
         await file?.close().catch(() => {});
         this.transfers.delete(transferId);
         try {

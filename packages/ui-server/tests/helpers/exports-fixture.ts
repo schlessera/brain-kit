@@ -65,6 +65,8 @@ export class ManualClock implements ExportClock {
 /** A transcript whose reading the test can hold back, and the count of how often one was asked for. */
 export class HeldSource {
   opened = 0;
+  /** The backend keeps no transcript for the session. */
+  missing = false;
   text: string = lines([
     claudeLine("user", "u1", null, 1, "How many ships lie at Ithaca?"),
     claudeLine("assistant", "a1", "u1", 2, "Twelve, and one needs a mast."),
@@ -78,6 +80,7 @@ export class HeldSource {
     id: "claude",
     openEvidence: async (_id: string, signal?: AbortSignal) => {
       this.opened++;
+      if (this.missing) return null;
       const stopped = new Promise<void>((resolve) =>
         signal?.addEventListener("abort", () => resolve(), { once: true }),
       );

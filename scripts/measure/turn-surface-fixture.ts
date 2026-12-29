@@ -95,6 +95,8 @@ export const STABLE_BRIDGE_ROSTER = [
   "request_image_mask",
   "request_secret",
   "resolve_action",
+  "session_export",
+  "session_export_fetch",
   "show_block",
   "turn_temp",
   "write_file",

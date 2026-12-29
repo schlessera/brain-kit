@@ -89,8 +89,9 @@ backends implement it.
 effect: with `BRAIN_SQLITE_LIBRARY` set, it asks Bun to load that SQLite
 library. It exports `sqliteLibraryRequest` (`{ path, error }`), which records
 the request and is not evidence of what loaded. `createApp` logs the library
-its own database connection found. Migration 137 adds four Activity indexes and
-replaces `idx_activity_spans_run` with one that starts with the same column.
+its own database connection found. Migration 137 adds four Activity indexes. Two
+replace `idx_activity_spans_run` and `idx_activity_rollups_session`, and start
+with the same column.
 
 ## Stored session exports (additive, 0.47.0, #2777)
 
@@ -112,6 +113,32 @@ whose keys the [hosting guide](../hosting/README.md#session-evidence-export)
 lists; `ServerConfig.sessionExports?` carries the parsed settings, and an
 absent one means the defaults. `<DB_PATH>.exports` is private, disposable
 server state with no format promise.
+
+## Exporting a session (additive, 0.47.0, #2778)
+
+- `@schlessera/brain-ui-sdk/protocol` adds `SessionExportList`
+  (`{ limits, exports }`), `SessionExportCopyRefusal` (a `SessionExportRefusal`
+  whose `code` can also be `no-worker`, `worker-capacity`, `incomplete` or
+  `unknown-export`), `describeSessionExportRefusal`, `formatExportBytes` and
+  `SessionExportRefusalText`. `SessionExportStatus.transfer` gains `surface`,
+  `api` or `bridge`.
+- `@schlessera/brain-ui-sdk/tool-contracts` adds the `SESSION_EXPORT_*` and
+  `SESSION_EXPORT_FETCH_*` contracts, schemas, names and descriptions,
+  `SESSION_EXPORT_TOOL_CONTRACTS`, `SESSION_EXPORT_COPY_DIR`
+  (`/tmp/brain-exports`) and the types `SessionExportPayload` and
+  `SessionExportFetchPayload`.
+- `@schlessera/brain-ui-sdk/server` adds the optional
+  `BackendBridge.exportSession?()` and
+  `BackendBridge.fetchSessionExport?(exportId, turnTemp)`, the
+  `handleSessionExport` helper, and `export_copy` as a
+  `TurnTempPromotionRefusal`. A bridge without the two methods keeps working;
+  the tools then answer with an error.
+- `@schlessera/brain-ui-react`: `BrainApi` adds `sessionExports`,
+  `startSessionExport`, `sessionExport`, `endSessionExport`,
+  `checkSessionExportFile` and `sessionExportFileUrl`.
+
+The routes are in [http.md](http.md#session-exports-additive-0470-2778), the
+tools in [mcp.md](mcp.md#session-export-tools-additive-0470-2778).
 
 <a id="deleting-a-pending-follow-up-additive-0470-6568"></a>
 

@@ -126,7 +126,7 @@ export interface WsHostOptions {
   /** @internal Concrete read-only host evidence reader. */
   safetyHistory?: import("../governance/safety-history.js").SafetyHistory;
   /** Ends the exports of a principal that lost its authority. @internal Supplied by createApp (#2777). */
-  sessionExports?: Pick<SessionExports, "revoke">;
+  sessionExports?: SessionExports;
   /** @internal Live password-mode owner review capability; no model tool. */
   ownerSafetyReviews?: import("../governance/owner-safety-reviews.js").OwnerSafetyReviews;
   /** @internal Concrete user history service mounted by this host, not agent authority. */
@@ -537,7 +537,7 @@ export class WsHost {
   /** @internal Concrete read-only host evidence reader. */
   readonly safetyHistory?: import("../governance/safety-history.js").SafetyHistory;
   /** @internal Host wiring (#2777). */
-  readonly sessionExports?: Pick<SessionExports, "revoke">;
+  readonly sessionExports?: SessionExports;
   /** @internal Browser-only individual verdict service. */
   readonly ownerSafetyReviews?: import("../governance/owner-safety-reviews.js").OwnerSafetyReviews;
   private readonly historyReads = new Set<{

@@ -246,6 +246,8 @@ export function useSessionListProps({
       onOpenTracker(id);
     },
     onRetry: () => void root.stores.sessions.getState().refresh(),
+    // The sheet is about this row's session; the chat in view stays, and so does the drawer.
+    onExport: (id, title) => root.stores.sessionExport.getState().open({ sessionId: id, title }),
     onHandoff: (id) => {
       const backendId = sessions.find((session) => session.id === id)?.backendId;
       if (backendId) root.stores.chat.getState().setSessionBackend(id, backendId);

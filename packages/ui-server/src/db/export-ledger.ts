@@ -54,6 +54,7 @@ export interface ExportRow {
 interface TransferRow {
   readonly id: string;
   readonly export_id: string;
+  readonly surface: "api" | "bridge";
   readonly owner: string;
   readonly state: "active" | "sent" | "incomplete";
   readonly bytes_sent: number;
@@ -271,15 +272,30 @@ export class ExportLedger {
       .get(id) as TransferRow | null;
   }
 
+  /** Every process on this database counts together. A dead one's are cleared when the next one starts. */
+  activeTransfers(): number {
+    const { active } = this.read()
+      .query("SELECT count(*) AS active FROM transfers WHERE state = 'active'")
+      .get() as { active: number };
+    return active;
+  }
+
   ofSession(sessionId: string): { id: string }[] {
     if (!this.exists) return [];
-    return this.read().query("SELECT id FROM exports WHERE session_id = ?").all(sessionId) as {
+    return this.read()
+      .query("SELECT id FROM exports WHERE session_id = ? ORDER BY created_at DESC, rowid DESC")
+      .all(sessionId) as {
       id: string;
     }[];
   }
 
   /** Takes one of the download slots for a ready export. The caller checked everything else. */
-  startTransfer(id: string, exportId: string, slots: number): "started" | "busy" | "gone" {
+  startTransfer(
+    id: string,
+    exportId: string,
+    surface: "api" | "bridge",
+    slots: number,
+  ): "started" | "busy" | "gone" {
     return this.write((db) => {
       this.reconcile(db);
       const { active } = db
@@ -290,9 +306,9 @@ export class ExportLedger {
       if (active >= slots) return "busy";
       this.own();
       db.query(
-        `INSERT INTO transfers(id, export_id, owner, state, bytes_sent, started_at)
-           VALUES (?, ?, ?, 'active', 0, ?)`,
-      ).run(id, exportId, this.instance, this.now());
+        `INSERT INTO transfers(id, export_id, surface, owner, state, bytes_sent, started_at)
+           VALUES (?, ?, ?, ?, 'active', 0, ?)`,
+      ).run(id, exportId, surface, this.instance, this.now());
       return "started";
     });
   }
@@ -496,8 +512,8 @@ function prepare(path: string): Database {
             ended_at INTEGER, ready_at INTEGER, expires_at INTEGER, bytes INTEGER, sha256 TEXT,
             coverage TEXT, outcome TEXT);
           CREATE TABLE IF NOT EXISTS transfers(
-            id TEXT PRIMARY KEY, export_id TEXT NOT NULL, owner TEXT NOT NULL, state TEXT NOT NULL,
-            bytes_sent INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER);
+            id TEXT PRIMARY KEY, export_id TEXT NOT NULL, surface TEXT NOT NULL, owner TEXT NOT NULL,
+            state TEXT NOT NULL, bytes_sent INTEGER NOT NULL, started_at INTEGER NOT NULL, ended_at INTEGER);
           PRAGMA user_version = ${VERSION};`);
       }).immediate();
     const check = db.query("PRAGMA quick_check(1)").get() as { quick_check: string };

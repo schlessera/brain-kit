@@ -13,14 +13,22 @@ import {
   REQUEST_IMAGE_MARKUP_CONTRACT,
   REQUEST_IMAGE_MASK_CONTRACT,
   REQUEST_SECRET_CONTRACT,
+  SESSION_EXPORT_CONTRACT,
+  SESSION_EXPORT_FETCH_CONTRACT,
   SHOW_BLOCK_CONTRACT,
 } from "@schlessera/brain-ui-sdk/client";
-import { KeyRound, LayoutGrid, MapPin, PenLine, Scissors } from "../../icons.js";
+import { FileText, KeyRound, LayoutGrid, MapPin, PenLine, Scissors } from "../../icons.js";
 import { BlockCard, blockSummary } from "../tool-cards/block-card.js";
 import { LocationResultCard } from "../tool-cards/location-card.js";
 import { ImageMaskResultCard, ImageMaskFallback } from "../tool-cards/image-mask-card.js";
 import { ImageMarkupCard, ImageMarkupFallback } from "../tool-cards/image-markup-card.js";
 import { SecretResultCard, SecretResultFallback } from "../tool-cards/secret-card.js";
+import {
+  SessionExportCard,
+  SessionExportFallback,
+  SessionExportFetchCard,
+} from "../tool-cards/session-export-card.js";
+import { formatExportBytes } from "@schlessera/brain-ui-sdk/protocol";
 import { ClampedPre } from "../tool-views.js";
 import { bind } from "./bind.js";
 
@@ -60,6 +68,23 @@ export const brainUiToolPack: RendererPack = {
       summary: (payload) => payload.name,
       meta: (payload) => (payload.stored ? "stored on the host" : "declined"),
       Fallback: SecretResultFallback,
+    }),
+    // Session evidence (#2778): sizes and named outcomes, never a record's content.
+    ...bind(SESSION_EXPORT_CONTRACT, SessionExportCard, {
+      icon: FileText,
+      label: "Session export",
+      summary: (payload) =>
+        payload.status === "ready" ? `ready · ${formatExportBytes(payload.bytes)}` : "refused",
+      Fallback: SessionExportFallback,
+    }),
+    ...bind(SESSION_EXPORT_FETCH_CONTRACT, SessionExportFetchCard, {
+      icon: FileText,
+      label: "Session export copy",
+      summary: (payload) =>
+        payload.status === "complete"
+          ? `copied to agent temp · ${formatExportBytes(payload.bytes)}`
+          : "refused",
+      Fallback: SessionExportFallback,
     }),
     // Rendered inline at the call's position by the transcript, not in the
     // timeline; this binding is what the timeline uses when the payload does

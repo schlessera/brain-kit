@@ -168,6 +168,50 @@ changed) and `store-unavailable`, whose `reason` is `closing`,
 [Hosting](hosting/README.md#session-evidence-export) shows how to change the
 limits.
 
+## Exporting from the chat app
+
+- **A session's menu** in the session list has **Export session evidence…** for
+  every session, whether or not it is the chat in view.
+- **The desktop command palette** has **Export this session**, for the chat in
+  view. Without one it says to open a session first.
+
+Both open one sheet that names the session it is about. Closing the sheet does
+not stop a preparation; opening it again shows where it is. The gauge shows how
+much of the source limit was read. It is not a percentage of the work. The
+sheet shows counts, never content from the file. It can say that the server
+sent the file, not that your browser saved it.
+
+## Exporting from the agent
+
+New interactive sessions have two tools
+([contract](integration-contract/mcp.md#session-export-tools-additive-0470-2778)).
+Neither takes a session: both act on the conversation they are called in.
+
+- `session_export` prepares the file, exactly as the app does, and shows you a
+  card to download it from. The agent gets the size, checksum, coverage and an
+  export id. It gets no content and no path.
+- `session_export_fetch` copies that file into the turn's temporary files,
+  under `/tmp/brain-exports/`, when the agent has to read it. The space is
+  checked first, the copy uses one of the two fetches, and its path is given
+  only after the copied bytes were read back and match.
+
+A copy counts against the turn's
+[temporary files](hosting/agent-workers.md#turn-temp-allowance-and-the-turn_temp-tool)
+and is gone when the turn ends. A link to it in an answer never copies it into
+the brain. This rule follows the directory: an agent that copies the file
+elsewhere in `/tmp` itself and links that has made an ordinary file.
+
+An export made by the agent holds everything this document describes, including
+results of tools that the current chat provider would not be shown again. The
+owner's own agent can export the owner's chat. A delegated agent's account can
+export only its own chats, and only through these tools.
+
+Refusals of a copy, besides those above: `no-worker` (the turn has no temporary
+files), `worker-capacity` (it does not fit; nothing was copied), `unknown-export`
+(this conversation has no export with that id) and `incomplete` (the copy could
+not be finished and checked). A partial copy that could not be removed is
+reported as `residual`, never as a finished one.
+
 ## The SQLite requirement
 
 The export measures an Activity value before SQLite returns it, with

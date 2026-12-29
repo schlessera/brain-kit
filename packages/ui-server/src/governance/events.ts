@@ -237,6 +237,7 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
         "scratch_unavailable",
         // The Gmail note rule refused the file's bytes in the brain, or could not check them (additive, #6062).
         "google_note_rule",
+        "export_copy",
       ]),
       bytes: count.nullable(),
       limitBytes: count.nullable(),

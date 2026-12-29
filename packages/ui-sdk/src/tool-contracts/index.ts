@@ -256,3 +256,19 @@ export type {
   RequestSecretPayload,
   RequestSecretPlacement,
 } from "./secret.js";
+
+export {
+  SESSION_EXPORT_CONTRACT,
+  SESSION_EXPORT_DESCRIPTION,
+  SESSION_EXPORT_FETCH_CONTRACT,
+  SESSION_EXPORT_FETCH_DESCRIPTION,
+  SESSION_EXPORT_FETCH_INPUT_SCHEMA,
+  SESSION_EXPORT_FETCH_PAYLOAD_SCHEMA,
+  SESSION_EXPORT_FETCH_TOOL_NAME,
+  SESSION_EXPORT_INPUT_SCHEMA,
+  SESSION_EXPORT_PAYLOAD_SCHEMA,
+  SESSION_EXPORT_TOOL_CONTRACTS,
+  SESSION_EXPORT_TOOL_NAME,
+} from "./session-export.js";
+export { SESSION_EXPORT_COPY_DIR } from "../session-export.js";
+export type { SessionExportFetchPayload, SessionExportPayload } from "./session-export.js";

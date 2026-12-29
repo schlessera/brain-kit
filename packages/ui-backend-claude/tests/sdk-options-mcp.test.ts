@@ -14,6 +14,7 @@ import {
   GITHUB_TOOL_NAMES,
   READ_ATTACHMENT_TOOL_NAME,
   REQUEST_SECRET_TOOL_NAME,
+  SESSION_EXPORT_TOOL_CONTRACTS,
   toolInputJsonSchema,
 } from "@schlessera/brain-ui-sdk/server";
 import * as sdkServer from "@schlessera/brain-ui-sdk/server";
@@ -124,6 +125,8 @@ describe("the SDK options a turn is built with", () => {
           ...GOOGLE_NAMES,
           // A new session lists the secret capture card (#5703).
           REQUEST_SECRET_TOOL_NAME,
+          // A new session lists the session export tools (#2778).
+          ...SESSION_EXPORT_TOOL_CONTRACTS.map(({ name }) => name),
         ].sort(),
       );
       for (const tool of tools) {
@@ -654,6 +657,12 @@ describe("the secret capture card's roster", () => {
               requestSecret: async () => {
                 throw new Error("not invoked while enumerating");
               },
+              exportSession: async () => {
+                throw new Error("not invoked while enumerating");
+              },
+              fetchSessionExport: async () => {
+                throw new Error("not invoked while enumerating");
+              },
             }
           : {},
         client: undefined,
@@ -667,6 +676,11 @@ describe("the secret capture card's roster", () => {
     });
   }
   const NAME = "mcp__brain-ui__request_secret";
+  // #2778: the session export tools follow the same rules, under their own pin.
+  const EXPORTS = SESSION_EXPORT_TOOL_CONTRACTS.map(({ name }) => name as string);
+  const exportsIn = (names: readonly string[]) => EXPORTS.filter((name) => names.includes(name));
+  const exportsAllowed = (turn: ReturnType<typeof createClaudeSdkTurn>) =>
+    EXPORTS.filter((name) => turn.options.allowedTools?.includes(`mcp__brain-ui__${name}`));
 
   for (const mode of ["typed", "no-grant", "voice", "autonomous"] as const)
     for (const handler of [true, false])
@@ -683,6 +697,15 @@ describe("the secret capture card's roster", () => {
             "SECRET_AUTO_ALLOWED_ONLY_WITH_A_CARD",
           ).toBe(handler && mode === "typed");
           expect(JSON.stringify(turn.options.systemPrompt).includes("**Credentials.**")).toBe(
+            mode !== "autonomous",
+          );
+          expect(exportsIn(names), "EXPORT_IN_NEW_INTERACTIVE_ROSTER").toEqual(
+            mode === "autonomous" ? [] : EXPORTS,
+          );
+          expect(exportsAllowed(turn), "EXPORT_AUTO_ALLOWED_ONLY_WITH_A_CARD").toEqual(
+            handler && mode === "typed" ? EXPORTS : [],
+          );
+          expect(JSON.stringify(turn.options.systemPrompt).includes("**Transcripts.**")).toBe(
             mode !== "autonomous",
           );
         } finally {
@@ -706,6 +729,24 @@ describe("the secret capture card's roster", () => {
       expect(turn.options.allowedTools ?? []).not.toContain(NAME);
       expect(JSON.stringify(turn.options.systemPrompt)).toContain("Odysseus keeps the old brief.");
       expect(JSON.stringify(turn.options.systemPrompt)).not.toContain("**Credentials.**");
+      expect(exportsIn(names), "EXPORT_RETAINED_ROSTER_UNCHANGED").toEqual([]);
+    } finally {
+      await turn.finishWorker();
+      rmSync(brain, { recursive: true, force: true });
+    }
+  });
+
+  test("a session retained with the card but before the export tools keeps exactly that roster (#2778)", async () => {
+    const brain = mkdtempSync(join(tmpdir(), "export-retained-"));
+    const sessionId = crypto.randomUUID();
+    claudePromptContext(brain, sessionId).retainAppend("Odysseus's brief.", {}, true, true);
+    const turn = secretTurn(brain, { handler: true, sessionId });
+    try {
+      const names = await listed(turn);
+      expect(names).toContain("request_secret");
+      expect(exportsIn(names), "EXPORT_RETAINED_ROSTER_UNCHANGED").toEqual([]);
+      expect(exportsAllowed(turn)).toEqual([]);
+      expect(JSON.stringify(turn.options.systemPrompt)).not.toContain("**Transcripts.**");
     } finally {
       await turn.finishWorker();
       rmSync(brain, { recursive: true, force: true });

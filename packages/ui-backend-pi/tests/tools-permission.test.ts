@@ -1046,6 +1046,58 @@ describe("bridge-capability tool registration", () => {
     }
   });
 
+  test("the session export tools relay the host's answer, a named refusal included, and refuse without the host or a grant surface (#2778)", async () => {
+    const brain = makeEmptyBrain();
+    try {
+      const turn = createTurnContext();
+      turn.bridge = makeMockBridge().bridge;
+      const turnTemp = { root: () => "/tmp", allowanceBytes: 1 } as never;
+      turn.turnTemp = turnTemp;
+      const tools = toolMap(
+        createBrainTools({
+          brain: createBrainAccess(brain.root),
+          turn,
+          lock: toolLockFromKeyed(createKeyedLock()),
+          capabilities: { sessionExportTools: true },
+        }),
+      );
+      const run = (name: string, input: unknown) =>
+        tools[name]!.execute("e1", input as never, undefined, undefined, CTX);
+      await expect(run("session_export", {})).rejects.toThrow("Session exports are not available");
+      const refusal = { code: "preparation-busy", retry: true };
+      const asked: unknown[] = [];
+      Object.assign(turn.bridge, {
+        exportSession: async () => ({ status: "refused", refusal, message: "Another one runs." }),
+        fetchSessionExport: async (...call: unknown[]) => {
+          asked.push(call);
+          return { status: "complete", path: "/tmp/x", bytes: 1, sha256: "a".repeat(64) };
+        },
+      });
+      const answer = await run("session_export", {});
+      expect(JSON.parse((answer.content[0] as { text: string }).text)).toEqual({
+        status: "refused",
+        refusal,
+        message: "Another one runs.",
+      });
+      // Neither tool lets a call name a session.
+      await expect(run("session_export", { sessionId: "penelope" })).rejects.toThrow("refused its");
+      const exportId = "0".repeat(32);
+      await run("session_export_fetch", { exportId });
+      expect(asked).toEqual([[exportId, turnTemp]]);
+      turn.noGrantSurface = true;
+      for (const [name, input] of [
+        ["session_export", {}],
+        ["session_export_fetch", { exportId }],
+      ] as const) {
+        await expect(run(name, input)).rejects.toThrow("needs an interactive typed turn");
+        expect(TOOL_RISK[name]).toBe("read");
+      }
+      expect(asked).toHaveLength(1);
+    } finally {
+      brain.cleanup();
+    }
+  });
+
   test("the list card refuses a turn with no grant surface instead of blocking on it", async () => {
     const brain = makeEmptyBrain();
     try {
@@ -1171,6 +1223,7 @@ describe("bridge-capability tool registration", () => {
           google: true,
           calendarTools: true,
           secretTools: true,
+          sessionExportTools: true,
         } satisfies Required<NonNullable<BrainToolDeps["capabilities"]>>,
       });
       expect(tools.length).toBeGreaterThan(0);

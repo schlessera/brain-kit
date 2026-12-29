@@ -29,6 +29,7 @@ import { createSecretCaptureSlice } from "./bridge-capabilities/secret.js";
 import { createPolicyProposal } from "./bridge-capabilities/policy-proposal.js";
 import { createApplication } from "./bridge-capabilities/application.js";
 import { createScratch } from "./bridge-capabilities/scratch.js";
+import { createSessionExportSlice } from "./bridge-capabilities/session-export.js";
 import { createAttachmentRead } from "./bridge-capabilities/attachments.js";
 import { createWebAccess } from "./bridge-capabilities/web.js";
 import { sessionTaint } from "../governance/session-taint.js";
@@ -162,6 +163,9 @@ export async function makeBridge(
   if ((ctx.backendId === "claude" || ctx.backendId === "pi") && host.secretStore)
     Object.assign(bridge, createSecretCaptureSlice(ctx));
   Object.assign(bridge, createAttachmentRead(ctx, transcript));
+  // The conversation's own evidence export (#2778), through the store the HTTP routes use.
+  if (ctx.backendId === "claude" || ctx.backendId === "pi")
+    Object.assign(bridge, createSessionExportSlice(ctx, transcript));
   Object.assign(
     bridge,
     createWebAccess(ctx, transcript, options.governance, options.providerMasks, () =>
@@ -500,6 +504,8 @@ export function applyLiveAuthority(
     "requestMask",
     "requestImageMarkup",
     "requestSecret",
+    "exportSession",
+    "fetchSessionExport",
     "pruneScratch",
     "inboxList",
     "inboxGet",
@@ -545,6 +551,8 @@ export function applyLiveAuthority(
                 "requestMask",
                 "requestImageMarkup",
                 "requestSecret",
+                "exportSession",
+                "fetchSessionExport",
                 "pruneScratch",
               ].includes(name)
             )

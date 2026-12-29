@@ -2013,6 +2013,43 @@ autonomous turns do not register it.
   credentials text. It names the tool and the secret relay, says where a
   credential must not go, and says what to do when one is pasted.
 
+<a id="session-export-tools-additive-0470-2778"></a>
+
+## Session export tools (additive, 0.47.0, #2778)
+
+New interactive sessions on both backends register `session_export` and
+`session_export_fetch` (Claude: `mcp__brain-ui__` before the name). The host
+pins them per session: a session opened before them keeps its roster and its
+retained append on resume. Voice and no-grant turns refuse both at call time.
+Autonomous turns do not register them. No approval is asked: the file is
+written by the host outside the brain, and the copy is written to turn temp.
+
+`session_export` takes `{}`. It exports the conversation it is called in and
+waits for the end. Stopping the turn cancels it.
+
+- `{ "status": "ready", sessionId, exportId, filename, bytes, sha256,
+  expiresAt, coverage }`, with `coverage` as `{ retained, records, omissions[],
+  gaps[], trailingPartial, subordinateFiles }`. `gaps` holds counts by kind.
+- `{ "status": "refused", refusal, message }`, where `refusal` is a
+  [`SessionExportRefusal`](package-api.md#session-evidence-additive-0470-2776)
+  and `message` says what was and was not made.
+
+`session_export_fetch` takes `{ exportId }`, 32 lowercase hexadecimal digits.
+
+- `{ "status": "complete", path, bytes, sha256 }`. `path` lies below
+  `/tmp/brain-exports/` in the worker and is answered only after the copy was
+  read back and matched.
+- `{ "status": "refused", refusal, message, residual? }`. `refusal.code` can
+  also be `no-worker`, `worker-capacity`, `incomplete` or `unknown-export`. An
+  export of another conversation answers `unknown-export`. `residual`
+  (`{ path, bytes }`) is a partial copy that could not be removed.
+
+A refusal is an ordinary result, not a tool error. A call the host cannot take
+at all (invalid input, or a host that makes no exports) is a tool error.
+Results hold counts and names, never a value from the records. A new session's
+retained append gains fixed text for both tools. A link to a copy is never
+promoted out of turn temp (`export_copy`).
+
 ## Host Calendar tools (additive, 0.46.0, #4222)
 
 For new interactive sessions that carry Google, both backends register three

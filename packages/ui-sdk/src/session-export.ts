@@ -1,5 +1,8 @@
 /** The session evidence export's client-safe types (epic #1767). */
 
+/** The worker directory every copy an agent fetches lies in (#2778). Nothing below it is ever promoted. */
+export const SESSION_EXPORT_COPY_DIR = "/tmp/brain-exports" as const;
+
 /** Why an export was refused. Additive: treat an unknown code as a refusal. */
 export type SessionExportRefusalCode =
   | "source-unsupported"
@@ -50,6 +53,21 @@ export interface SessionExportRefusal {
   readonly required?: string;
   /** For `artifact-capacity`: when the next stored export expires. */
   readonly freesAt?: string;
+}
+
+/**
+ * Why a prepared export was not copied into the agent's turn temp (#2778):
+ * any export refusal, or `no-worker`, `worker-capacity` (for it, `limitBytes`
+ * is what the copy needs and `observedBytes` what is free), `incomplete`, or
+ * `unknown-export` when the conversation has no export with that id.
+ */
+export interface SessionExportCopyRefusal extends Omit<SessionExportRefusal, "code"> {
+  readonly code:
+    | SessionExportRefusalCode
+    | "no-worker"
+    | "worker-capacity"
+    | "incomplete"
+    | "unknown-export";
 }
 
 /**
@@ -150,9 +168,17 @@ export interface SessionExportStatus {
    * not show that the other side saved them.
    */
   readonly transfer?: {
+    /** Who fetched it: a browser or API client, or the agent into its turn temp. */
+    readonly surface: "api" | "bridge";
     readonly state: "active" | "sent" | "incomplete";
     readonly bytesSent: number;
     readonly startedAt: string;
     readonly endedAt?: string;
   };
+}
+
+/** A session's exports, newest first, with the limits a new one would get. */
+export interface SessionExportList {
+  readonly limits: SessionExportLimits;
+  readonly exports: readonly SessionExportStatus[];
 }

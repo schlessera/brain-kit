@@ -60,6 +60,7 @@ import {
   linkTarget,
   openDirectory,
   rewriteLinkDestinations,
+  SESSION_EXPORT_COPY_DIR,
   TURN_TEMP_ROOT,
   within,
 } from "@schlessera/brain-ui-sdk/internal";
@@ -167,6 +168,9 @@ class Refused extends Error {
     super(reason);
   }
 }
+
+/** A session export the agent fetched (#2778): linking it never copies it into the brain, and it is not read for that. */
+const exportCopy = (path: string) => within(SESSION_EXPORT_COPY_DIR, path);
 
 /** The name the copy of `source` takes in the turn's directory: its `n`th, once earlier ones are taken. */
 function promotedName(source: string, n = 1): string {
@@ -534,6 +538,7 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
       return rewritten;
     }
     try {
+      if (exportCopy(resolved.path)) throw new Refused("export_copy");
       const { destination, bytes } = promote(resolved.path, located.base, located.segments);
       const rewritten = `${destination}${resolved.suffix}`;
       const record = {
@@ -571,7 +576,7 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
         if (original.length <= LINK_MAX_CHARS) {
           const target = linkTarget(original, options.scratch),
             located = target && locate(target.path);
-          if (target && located) paths.set(target.path, located);
+          if (target && located && !exportCopy(target.path)) paths.set(target.path, located);
         }
         return original;
       });
@@ -620,7 +625,8 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
         if (original.length <= LINK_MAX_CHARS) {
           const target = linkTarget(original, options.scratch),
             located = target && locate(target.path);
-          if (target && located && !asked.has(target.path)) paths.set(target.path, located);
+          if (target && located && !exportCopy(target.path) && !asked.has(target.path))
+            paths.set(target.path, located);
         }
         return original;
       });

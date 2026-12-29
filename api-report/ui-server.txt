@@ -1145,6 +1145,7 @@ signatures (every public export and the types it is made of)
                 limitBytes: z.ZodNullable<z.ZodNumber>;
                 originalLink: z.ZodString;
                 reason: z.ZodEnum<{
+                    export_copy: "export_copy";
                     file_too_large: "file_too_large";
                     google_note_rule: "google_note_rule";
                     io_error: "io_error";

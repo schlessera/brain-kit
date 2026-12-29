@@ -10,7 +10,7 @@ compatibility guarantee. Authentication requirements are a separate property.
 A public liveness probe can be supported; an authenticated settings route can
 be internal.
 
-The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, photo-set, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review, storage-events and keep-in-brain routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 255 unique declared
+The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, photo-set, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review, storage-events, session-export and keep-in-brain routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 260 unique declared
 method/path pairs, plus the conditional SPA fallback. It describes the current
 implementation, including limitations, rather than a proposed redesign.
 Unknown response fields must be tolerated. There is no HTTP API revision
@@ -162,6 +162,11 @@ client code has a gap. Source owners are listed after the table.
 | GET | `/api/sessions` | S | List backend sessions with partial availability | Independent session clients; preserve SDK ChatSession/history shapes and partial-backend availability behavior. |
 | GET | `/api/sessions/:id/code-changes` | S | Read the durable next-admission workspace write preference | Authenticated session clients; defaults off, principal-scoped drafts (#4295). |
 | PUT | `/api/sessions/:id/code-changes` | S | Save `{ enabled: boolean }` for workspace changes | Durable before acknowledgement; no active-turn effect; preserves profile restrictions (#4295). |
+| GET | `/api/sessions/:id/exports` | S | Read the export limits and this session's recent exports | Owner in person, own chats; private, never cached (#2778). |
+| POST | `/api/sessions/:id/exports` | S | Start preparing an evidence export | One preparation at a time; refused by name, never queued (#2778). |
+| GET | `/api/sessions/:id/exports/:exportId` | S | Read one export's progress, artifact or refusal | Owner in person, own chats; private, never cached (#2778). |
+| DELETE | `/api/sessions/:id/exports/:exportId` | S | Cancel a preparation or discard a finished export | Owner in person, own chats; private, never cached (#2778). |
+| GET | `/api/sessions/:id/exports/:exportId/file` | S | Download the verified file | Attachment with a `Digest`; HEAD asks whether a download would start (#2778). |
 | GET | `/api/sessions/:id/profile` | S | Read confirmed worker profile and enforced facts | Independent session clients; preserve policy lower bounds, principal scope and truthful unknown limits (#1663). |
 | PUT | `/api/sessions/:id/profile` | S | Save a next-turn tightening preference | Independent session clients; preserve confirmed saves, current-turn profile and voice read-only authority (#1663). |
 | GET | `/api/sessions/:id` | S | Read owning-backend session transcript | Independent session clients; preserve SDK ChatSession/history shapes and partial-backend availability behavior. |
@@ -288,7 +293,7 @@ Authentication factories live in [auth.ts](../packages/ui-server/src/middleware/
 [passkeys.ts](../packages/ui-server/src/middleware/passkeys.ts) and
 [principals.ts](../packages/ui-server/src/middleware/principals.ts).
 [app.ts](../packages/ui-server/src/app.ts) owns prefixing and middleware order.
-All 255 declared endpoints are mounted regardless of backend, renderer or
+All 260 declared endpoints are mounted regardless of backend, renderer or
 speech-provider availability: unavailable capabilities return the responses
 below rather than removing their handlers. Only static serving is conditional.
 
@@ -2424,7 +2429,7 @@ read by any authenticated principal.
 | `policy_change` | 1 | `requestId`, `baseHash`, `proposedHash`, `sections`, `outcome` | Explicit user-approved policy publication. Actor is `user`; outcome is `updated`; hashes identify the exact reviewed and written bytes. |
 | `scratch_overage` | 1 | `bytes`, `pinnedFiles`, `pinnedBytes`, `overageBytes` | Scratch remains above its cap after a prune that preserved retained links. Counts are remaining bytes and pinned files/bytes; `overageBytes` is the excess. A background pass has actor `server` and no session or turn; unbound retention applies. |
 | `promotion` | 1 | `source`, `destination`, `bytes`, `originalLink`, `rewrittenLink` | A linked turn-temp file was copied into `.brain/scratch/turns/<turnId>/` and its link rewritten. `destination` is brain-relative. |
-| `promotion_refused` | 1 | `source`, `originalLink`, `reason`, `bytes`, `limitBytes` | A linked turn-temp file was not copied and its link was left unchanged. `reason` is `file_too_large`, `turn_too_large`, `not_regular_file`, `symlink`, `multiple_links`, `missing`, `io_error`, `scratch_unavailable` (`.brain/scratch/` was not usable for the turn) or, additive (#6062), `google_note_rule` (the Gmail note rule refused the file's bytes in the brain, or could not check them); `bytes` and `limitBytes` may be `null`. |
+| `promotion_refused` | 1 | `source`, `originalLink`, `reason`, `bytes`, `limitBytes` | A linked turn-temp file was not copied and its link was left unchanged. `reason` is `file_too_large`, `turn_too_large`, `not_regular_file`, `symlink`, `multiple_links`, `missing`, `io_error`, `scratch_unavailable` (`.brain/scratch/` was not usable for the turn) or, additive (#6062), `google_note_rule` (the Gmail note rule refused the file's bytes in the brain, or could not check them) or, additive (#2778), `export_copy` (the link names a session export copy, which is never promoted); `bytes` and `limitBytes` may be `null`. |
 | `turn_temp_purge` | 1 | `truncated`, `all`, `force`, `paths`, `removedEntries`, `freedBytes`, `skippedLinked`, `skippedOther`, `usedBytes`, `limitBytes` | The agent purged its turn temp with the `turn_temp` tool (#1703). `truncated` states whether the bounded walk stopped early, leaving paths for another call. `all` is a purge of everything rather than of the named `paths` (the first 50, as the agent wrote them; empty with `all`); `force` removed named files the answer links. `skippedLinked` names the linked files kept for promotion (the first 50), `skippedOther` counts paths not removed for another reason (outside turn temp, missing, unreadable), and `usedBytes` and `limitBytes` are the turn temp's use and allowance after the purge. |
 | `policy_block` | 1 | `tool`, `input`, `inputTruncated`, `rule`, `policyHash` | A tool call refused by a `commands.deny` rule. |
 | `policy_confirm` | 2 | `tool`, `input`, `inputTruncated`, `rule`, `decision`, `policyHash` | A tool call that matched a `commands.confirm` rule. `decision` is `approved`, `declined`, `timed_out`, `cancelled` or, from version 2, `host_stopped` (the host itself stopped the turn while it waited; #4565). Version 1 rows never carry `host_stopped`. |
@@ -3115,6 +3120,27 @@ or owner rule's receipt reports `committed` and `enforced` ([repository rules](d
 origin/tunnel capabilities are independently advertised.
 Removal/readback remain available for existing rules. Revision exhaustion refuses
 before protected publication. No historical trigger is resolved by these routes.
+
+### Session exports (additive, 0.47.0, #2778)
+
+[Session evidence file](session-evidence.md) describes the file, its limits
+and every refusal. These routes prepare one, report on it and hand it over.
+Only the owner in person may use them, for a chat this host holds; every other
+caller, a delegated agent included, gets 403 with
+`{"refused":{"code":"not-permitted","retry":false}}`. Every answer carries
+`Cache-Control: private, no-store`.
+
+| Request | Answer |
+| --- | --- |
+| `GET /api/sessions/:id/exports` | `{ limits, exports }`: the limits in force and this session's exports, newest first, as `SessionExportStatus` rows. |
+| `POST /api/sessions/:id/exports` | 202 with the new `SessionExportStatus` in state `preparing`. No body is read. |
+| `GET /api/sessions/:id/exports/:exportId` | The same row now. `progress` counts source bytes read and is never a percentage of the work; `artifact` appears only once the file is verified; `outcome` names a refusal; `transfer` describes the last fetch. |
+| `DELETE /api/sessions/:id/exports/:exportId` | Cancels a preparation or discards a finished file, and answers with the row. |
+| `GET /api/sessions/:id/exports/:exportId/file` | The file: `application/x-ndjson`, `Content-Disposition: attachment`, `Digest: sha-256=…` and `X-Content-Type-Options: nosniff`. The size is in the row's `artifact.bytes`. `HEAD` gives the status a download would get now and takes no fetch slot. |
+
+A refusal is `{ "refused": SessionExportRefusal }`: 403 for `not-permitted`,
+410 for `expired`, 409 for every other code. An id this session has no export
+for is 404. A preparation keeps running when the client goes away.
 
 ### Session code changes (#4295)
 

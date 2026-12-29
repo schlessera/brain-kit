@@ -63,6 +63,12 @@ const PI_SHOW_BLOCK_TOOL_NAME = visibleToolName(RAW_SHOW_BLOCK_TOOL_NAME, "pi");
 export const isShowBlockTool = (name: string | undefined): boolean =>
   !!name && (normalizeToolName(name) === SHOW_BLOCK_TOOL_NAME || name === PI_SHOW_BLOCK_TOOL_NAME);
 
+/** A `session_export` call that answered with a file (#2778). A cheap look; the card parses the payload. */
+export const isReadySessionExport = (tool: { name: string; output?: string }): boolean =>
+  (normalizeToolName(tool.name) === "mcp__brain-ui__session_export" ||
+    tool.name === "session_export") &&
+  /^\s*\{\s*"status"\s*:\s*"ready"/.test(tool.output ?? "");
+
 // `isLocationTool` used to live here and was never called: the location result
 // is rendered by the contract-bound renderer now, which matches every spelling
 // of the name rather than the MCP-prefixed one alone.

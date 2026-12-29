@@ -82,6 +82,17 @@ with named refusals and a status shape.
 See [the package API](integration-contract/package-api.md#stored-session-exports-additive-0470-2777).
 This ships in a minor.
 
+## Exporting a session (additive, 0.47.0, #2778)
+
+The owner exports a session from the chat app or over five HTTP routes, and the
+agent exports its own conversation with `session_export` and
+`session_export_fetch`. Both use one store, so the file, the limits and the
+refusals are the same.
+See [the HTTP component](integration-contract/http.md#session-exports-additive-0470-2778),
+[the MCP component](integration-contract/mcp.md#session-export-tools-additive-0470-2778)
+and [the package API](integration-contract/package-api.md#exporting-a-session-additive-0470-2778).
+This ships in a minor.
+
 ## Changing a pending follow-up (additive, 0.47.0, #6568)
 
 A client that declares `followUpActions` can delete a follow-up the agent has
