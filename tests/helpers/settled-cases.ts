@@ -9,7 +9,9 @@
  * goes on. Its next read then failed inside a later case, as an error of no
  * case, over a fixture already removed. Here the first teardown hook waits for
  * the body. What the body still threw is printed with its case, which the cap
- * has already failed; a body that never ends fails that hook by name.
+ * has already failed. So is a body that never ends: that hook must not throw,
+ * because Bun would then skip every hook behind it and leave the fixture to the
+ * next case or file.
  *
  * Bun runs a file's `afterEach` hooks in the order they were registered, so
  * install this before every hook that removes something, those of helpers
@@ -49,7 +51,11 @@ export function installSettledCases(settleMs = 20_000) {
     running = undefined;
     if (!last || last.ended) return;
     last.capped = true;
-    await until(() => last.ended, `the body of "${last.name}" to end`, settleMs);
+    try {
+      await until(() => last.ended, `the body of "${last.name}" to end`, settleMs);
+    } catch (error) {
+      console.error(`"${last.name}" passed its cap and is still running:`, error);
+    }
   }, 30_000);
   return Object.assign(
     (name: string, body: Body, timeout?: number) =>

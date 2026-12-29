@@ -2,10 +2,23 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 
-test("a capped body ends over its open fixture, keeps its late error, and is named when it never ends", async () => {
+test("a capped body ends over its open fixture, keeps its late error, and is named and cleaned up after when it never ends", async () => {
   const child = Bun.spawn(
-    [process.execPath, "test", "--timeout", "30000", "./tests/fixtures/settled-cases.run.ts"],
-    { cwd: join(import.meta.dir, ".."), stdout: "pipe", stderr: "pipe" },
+    [
+      process.execPath,
+      "test",
+      "--timeout",
+      "30000",
+      "./tests/fixtures/settled-cases.run.ts",
+      "./tests/fixtures/settled-next-file.run.ts",
+    ],
+    {
+      cwd: join(import.meta.dir, ".."),
+      // Under an agent, Bun leaves passing cases out of the output read below.
+      env: { ...process.env, AGENT: "0" },
+      stdout: "pipe",
+      stderr: "pipe",
+    },
   );
   const [out, err, code] = await Promise.all([
     new Response(child.stdout).text(),
@@ -21,7 +34,22 @@ test("a capped body ends over its open fixture, keeps its late error, and is nam
   );
   expect(seen, "A_STUCK_BODY_IS_NAMED").toContain('waiting for the body of "never ends" to end');
   expect(seen, "NO_ERROR_BETWEEN_CASES").not.toContain("Unhandled error between tests");
-  for (const name of ["capped, then ends", "capped, then throws", "never ends"])
+  expect(seen, "TEARDOWN_FOLLOWS_A_STUCK_BODY").toContain(
+    "(pass) a case after a stuck one starts clean",
+  );
+  expect(seen, "TEARDOWN_FOLLOWS_A_STUCK_LAST_CASE").toContain(
+    "(pass) the next file has the real clock",
+  );
+  expect(seen, "AN_ERROR_AFTER_THE_WAIT_NAMES_ITS_CASE").toContain(
+    '"outlasts the wait, then throws" passed its cap, then threw:',
+  );
+  expect(seen).toContain("(pass) a case during a very late error stays its own");
+  for (const name of [
+    "capped, then ends",
+    "capped, then throws",
+    "never ends",
+    "outlasts the wait, then throws",
+  ])
     expect(seen, "THE_CAP_STILL_FAILS_ITS_CASE").toContain(`(fail) ${name}`);
   expect(seen, "A_BROKEN_ASSERTION_STILL_FAILS").toContain(
     "(fail) an ordinary failure is still one",
@@ -31,14 +59,18 @@ test("a capped body ends over its open fixture, keeps its late error, and is nam
   // Parameterized cases: the whole row, its own cap, and the row that failed.
   for (const row of ["Ithaca with harbor", "Ogygia with raft"])
     expect(seen, "A_ROW_IS_SPREAD_OVER_ITS_BODY").toContain(`READ_OPEN_FIXTURE: ${row}`);
-  for (const row of ["row Ithaca holds", "row Ogygia holds", "row Scylla outlasts the wait"])
+  for (const row of [
+    "row Ithaca holds",
+    "row Ogygia holds",
+    "row Scylla outlasts the wait",
+    "row Charybdis never ends",
+  ])
     expect(seen, "THE_ROW_CAP_STILL_FAILS_ITS_CASE").toContain(`(fail) ${row}`);
   expect(seen, "A_LATE_ERROR_NAMES_ITS_ROW").toContain(
     '"row Ogygia holds raft" passed its cap, then threw:',
   );
-  expect(seen, "A_STUCK_ROW_IS_NAMED").toContain(
-    'waiting for the body of "row Scylla outlasts the wait" to end',
-  );
+  for (const row of ["row Scylla outlasts the wait", "row Charybdis never ends"])
+    expect(seen, "A_STUCK_ROW_IS_NAMED").toContain(`waiting for the body of "${row}" to end`);
   expect(seen).toContain("(fail) a row of 12 keeps the ordinary cap");
   expect(seen).toContain("ORDINARY_ROW_ASSERTION");
   expect(seen).toContain("(pass) a row of 108 keeps the ordinary cap");
