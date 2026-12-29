@@ -124,6 +124,13 @@ that it resumes its chat itself, and continue an inbox view from a cursor. See
 and [the package API](integration-contract/package-api.md#requests-in-the-hello-and-inbox-catch-up-additive-0470-6278).
 This ships in a minor.
 
+## Save and send in one frame (additive, 0.47.0, #6281)
+
+A client may save a draft and send the message it hands over in one frame. See
+[the wire contract](integration-contract/wire.md#save-and-send-additive-0470-6281)
+and [the package API](integration-contract/package-api.md#save-and-send-additive-0470-6281).
+This ships in a minor.
+
 ## Photo capture and photo sets in the UI kit
 
 `@schlessera/brain-ui-kit` exports `PhotoCapture`, `PhotoSetViewer` and
@@ -2091,7 +2098,6 @@ receipts, documented in the [package API](integration-contract/package-api.md#pr
 - [Content renderer bootstrap declarations (additive, #2087)](integration-contract/http.md#content-renderer-bootstrap-declarations-additive-2087).
 - [Deployment renderer registration (additive, #2087)](integration-contract/package-api.md#deployment-renderer-registration-additive-2087).
 
-
 ## External persisted Claude memory history (additive, #1658)
 
 External native-memory saves join the existing retained steering history and
@@ -2180,7 +2186,6 @@ every file default when omitted; the hygiene review uses it for managed-worktree
 findings. Described in
 [the package API](integration-contract/package-api.md#hygiene-card-caller-copy-additive-0440-2837).
 
-
 ## Immutable reference read tool (additive, 0.45.0, #3613)
 
 Both backends gain `reference_read`, a bounded regular-file read from a
@@ -2210,7 +2215,6 @@ archived discussion. Optional negotiated history paging/provenance fields are
 additive; the retention/privacy meaning change is a pre-1.0 breaking minor.
 See [durable dialogue](integration-contract/wire.md#durable-live-dialogue-breaking-retention-supersession-3177).
 Historical provider input remains separate #3178 work.
-
 
 ## Collected search output status (additive, 0.45.0, #4275)
 

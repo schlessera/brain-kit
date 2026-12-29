@@ -110,6 +110,8 @@ import type {
   InboxActionStatus,
   InboxChange,
   InboxCatchUp,
+  ClientDraftSaveAndSend,
+  ServerDraftSaveReceipt,
   InboxDelta,
   InboxDismissReason,
   InboxItem,
@@ -417,6 +419,8 @@ import {
   inboxChangeSchema as raw_inboxChangeSchema,
   inboxSnapshotSchema as raw_inboxSnapshotSchema,
   inboxCatchUpSchema as raw_inboxCatchUpSchema,
+  clientDraftSaveAndSendSchema as raw_clientDraftSaveAndSendSchema,
+  draftSaveReceiptSchema as raw_draftSaveReceiptSchema,
   inboxDeltaSchema as raw_inboxDeltaSchema,
   conversationEvidenceSchema as raw_conversationEvidenceSchema,
   conversationCapabilitiesSchema as raw_conversationCapabilitiesSchema,
@@ -757,6 +761,9 @@ export const hygieneWorktreeDetailsReadSchema: z.ZodType<HygieneWorktreeDetailsR
 export const inboxItemSchema: z.ZodType<InboxItem> = raw_inboxItemSchema;
 export const inboxChangeSchema: z.ZodType<InboxChange> = raw_inboxChangeSchema;
 export const inboxSnapshotSchema: z.ZodType<InboxSnapshot> = raw_inboxSnapshotSchema;
+export const clientDraftSaveAndSendSchema: z.ZodType<ClientDraftSaveAndSend> =
+  raw_clientDraftSaveAndSendSchema;
+export const draftSaveReceiptSchema: z.ZodType<ServerDraftSaveReceipt> = raw_draftSaveReceiptSchema;
 export const inboxCatchUpSchema: z.ZodType<InboxCatchUp> = raw_inboxCatchUpSchema;
 export const inboxDeltaSchema: z.ZodType<InboxDelta> = raw_inboxDeltaSchema;
 export const conversationEvidenceSchema: z.ZodType<ConversationEvidence> =

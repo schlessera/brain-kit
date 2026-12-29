@@ -171,6 +171,10 @@ import type {
   InboxChange,
   InboxSnapshot,
   InboxCatchUp,
+  ClientDraftSaveAndSend,
+  DraftSaveRequest,
+  DraftSendMessage,
+  ServerDraftSaveReceipt,
   InboxDelta,
   ClientRetryTurn,
   ClientRetryStatus,
@@ -654,6 +658,22 @@ export const clientChatMessageSchema = /* @__PURE__ */ lazySchema(() =>
       message: "A share start cannot also create a handoff",
     }),
 ) satisfies z.ZodType<ClientChatMessage>;
+
+/** The save is checked as `PUT /api/drafts/:draftId` checks it, so a bad one gets that answer (#6281). */
+export const clientDraftSaveAndSendSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    type: z.literal("draft_save_and_send"),
+    draftId: id,
+    ifMatch: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+    idempotencyKey: id,
+    save: z.custom<DraftSaveRequest>(
+      (value) => typeof value === "object" && value !== null && !Array.isArray(value),
+    ),
+    message: clientChatMessageSchema.refine((message) => message.requestId !== undefined, {
+      message: "A combined send needs a requestId",
+    }) as unknown as z.ZodType<DraftSendMessage>,
+  }),
+) satisfies z.ZodType<ClientDraftSaveAndSend>;
 
 const approvalChannelSchema = /* @__PURE__ */ lazySchema(() =>
   z.enum(["card", "voice"]),
@@ -1927,6 +1947,7 @@ export const clientMessageSchema = /* @__PURE__ */ lazySchema(() =>
     clientInboxResolveSchema,
     clientInboxSnoozeSchema,
     clientInboxSubscribeSchema,
+    clientDraftSaveAndSendSchema,
     clientInboxUnsubscribeSchema,
     clientSafetyReadSchema,
     clientSafetySubscribeSchema,
@@ -1991,6 +2012,7 @@ const clientFrameSchemas: Record<ClientMessage["type"], z.ZodType<ClientMessage>
   inbox_resolve: clientInboxResolveSchema,
   inbox_snooze: clientInboxSnoozeSchema,
   inbox_subscribe: clientInboxSubscribeSchema,
+  draft_save_and_send: clientDraftSaveAndSendSchema,
   inbox_unsubscribe: clientInboxUnsubscribeSchema,
   safety_read: clientSafetyReadSchema,
   safety_subscribe: clientSafetySubscribeSchema,
@@ -2456,6 +2478,19 @@ export const draftSaveResponseSchema = /* @__PURE__ */ lazySchema(() =>
     updatedAt: byteCount,
   }),
 ) satisfies z.ZodType<DraftSaveResponse>;
+
+export const draftSaveReceiptSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    type: z.literal("draft_save_receipt"),
+    draftId: id,
+    requestId: id,
+    status: z.number().int().min(100).max(599),
+    saved: draftSaveResponseSchema.optional(),
+    error: z.looseObject({ error: z.string() }).optional(),
+    currentOmitted: z.literal(true).optional(),
+    repeated: z.literal(true).optional(),
+  }),
+) satisfies z.ZodType<ServerDraftSaveReceipt>;
 
 // --- Photo-set HTTP responses (#6581) ---
 
@@ -4236,6 +4271,7 @@ export const serverMessageSchema = /* @__PURE__ */ lazySchema(() =>
     serverHandoffReceiptSchema,
     inboxSnapshotSchema,
     inboxCatchUpSchema,
+    draftSaveReceiptSchema,
     inboxDeltaSchema,
     serverToolResolutionSchema,
     serverSessionQueueSchema,
@@ -4301,6 +4337,7 @@ const serverFrameSchemas: Record<ServerMessage["type"], z.ZodType<ServerMessage>
   handoff_receipt: serverHandoffReceiptSchema,
   inbox_snapshot: inboxSnapshotSchema,
   inbox_catch_up: inboxCatchUpSchema,
+  draft_save_receipt: draftSaveReceiptSchema,
   inbox_delta: inboxDeltaSchema,
   tool_resolution: serverToolResolutionSchema,
   session_queue: serverSessionQueueSchema,

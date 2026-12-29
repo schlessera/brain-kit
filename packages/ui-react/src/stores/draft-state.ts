@@ -459,7 +459,7 @@ export interface DraftStoreState {
   accepted(requestId: string, sessionId: string | undefined): void;
   /** The host refused it: nothing was consumed, so the content goes back. `reason` replaces the generic copy. */
   refused(requestId: string, reason?: string): void;
-  unconfirmed(reason: "disconnected" | "uncorrelated"): string[];
+  unconfirmed(reason: "disconnected" | "uncorrelated", only?: string): string[];
   /** Edit (the review block): the text and images go back into the draft. */
   editSend(requestId: string): void;
   /** Send again under a new request id; returns the message to send, or null. */
@@ -1747,8 +1747,10 @@ export function createDraftStore(
         }));
       },
 
-      unconfirmed(reason) {
-        const pending = Object.values(get().sends).filter((s) => s.state === "pending");
+      unconfirmed(reason, only) {
+        const pending = Object.values(get().sends).filter(
+          (s) => s.state === "pending" && (only === undefined || s.requestId === only),
+        );
         if (pending.length === 0) return [];
         set((s) => ({
           sends: {

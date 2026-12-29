@@ -3231,7 +3231,8 @@ The six routes, their headers, bodies and error codes are specified in the
   the host's `current` version; the host never merges. A save cannot move a
   draft to another session.
 - **Receipts.** A successful save or upload is stored under its
-  `Idempotency-Key` (per draft and operation, the 32 most recent). The same
+  `Idempotency-Key` (per draft and operation, the 32 most recent; a
+  [combined send](#save-and-send-additive-0470-6281) stores two). The same
   request under the same key returns the stored response; a different one
   is 409 `DRAFT_KEY_REUSED`. An upload receipt whose image is no longer
   stored is not replayed: the retried upload is stored again under a new id.
@@ -3266,6 +3267,75 @@ nothing. For a new conversation with a `requestId`, the host also records
 that this draft's request started that session, which is the only proof
 `POST /api/drafts/:draftId/bind` accepts. Draft text and images never enter
 logs, push payloads or the transcript store.
+
+<a id="save-and-send-additive-0470-6281"></a>
+
+### Save and send in one frame (additive, 0.47.0, #6281)
+
+A host that keeps drafts sends `server_hello.capabilities.draftSaveAndSend:
+true` (`DRAFT_SAVE_AND_SEND_CAPABILITY`) and takes `draft_save_and_send`: one
+draft save together with the one message that this save hands over. Without it
+a client saves with `PUT /api/drafts/:draftId`, waits for the answer and then
+sends its `chat_message`.
+
+`ClientDraftSaveAndSend` is `{ draftId, ifMatch?, idempotencyKey, save, message }`:
+
+- `ifMatch` and `idempotencyKey` are what the `PUT` carries as `If-Match` and
+  `Idempotency-Key`, and `save` is its body, a `DraftSaveRequest`. The save
+  has every rule, limit and error of the `PUT`.
+- `message` is a `chat_message` with a `requestId` and without `draftRef`,
+  which the host sets to the revision it stores. `save.snapshots` must hold
+  exactly one snapshot with that `requestId`, in state `dispatched`, whose
+  `text` and `fileIds` are the message's `text` and `attachmentRefs` in the
+  same order, and `save.sessionId` must be the message's chat. An image frame
+  must name one of those files. `files`, `handoff` and `historyOwnerId` are
+  not taken. Anything else is 400 `DRAFT_INVALID`, and nothing is stored.
+
+The host saves, answers with a receipt, and then treats the message exactly as
+a `chat_message` that arrived at that moment. Its acceptance or refusal is
+that message's own, by its `requestId`. A message refused after a successful
+save stays in its saved `dispatched` snapshot. Another frame, another draft
+and another chat wait for none of this.
+
+`draft_save_receipt` (`ServerDraftSaveReceipt`) goes to the asking connection
+only, always before anything about the message:
+
+- `status` is the status of the `PUT`. `200` carries `saved`, the
+  `DraftSaveResponse`. Any other carries `error`, the same body the `PUT`
+  answers, so a 409 `DRAFT_CONFLICT` has the host's `current` draft. The
+  message of a refused save is not sent.
+- `currentOmitted: true` says that `current` was left out because the receipt
+  would exceed the frame limit. Read it with `GET /api/drafts/:draftId`. A
+  draft is never cut to fit.
+- `repeated: true` says that the host already took this command. It confirms
+  the save and nothing else: the message is not sent again, and this
+  connection gets no answer about it.
+
+**Once.** The save and the record that its message may be sent commit in one
+transaction. The same command again, on any connection and after the message
+was accepted, is `repeated`. A command that differs in any field of the
+message, the save or the key is 409 `DRAFT_KEY_REUSED`. So is one whose
+`idempotencyKey` a `PUT` already used, since that save was stored without a
+message to send. A snapshot that an earlier save already made `dispatched` is
+400 `DRAFT_INVALID`: its message may have been sent. A host that stops between
+the save and the message sends it for nobody afterwards; the snapshot keeps it.
+The record is one of the draft's 32 save receipts, so a combined command takes
+two of them. Once it has gone, a repeat no longer matches the revision and is
+409 `DRAFT_CONFLICT` or 410 `DRAFT_DELETED`, and still sends nothing.
+
+**No answer.** A client that gets no receipt knows neither whether the draft
+was saved nor whether the message was sent. It may ask for the save again with
+a `PUT` under the same `If-Match`, key and body, which never sends the
+message, and must leave the message to its reader. `PARSE_ERROR`,
+`RATE_LIMITED` and an `error` without a `requestId` leave it as unknown as a
+closed socket does. A whole command must fit `MAX_CLIENT_FRAME_BYTES`.
+
+**The React client** sends every message this way whose snapshot becomes
+`dispatched` in the save at hand, once the host's first frame arrived. It uses
+the two steps for a host without the capability, a command over the frame
+limit, a conversation a voice call owns, two messages due at once, and one
+whose save already went. An unanswered command is confirmed by its `PUT`, and
+its message is shown as unconfirmed.
 
 <a id="composer-file-attachments-additive-0450-3153"></a>
 
@@ -3353,7 +3423,9 @@ D52's tab-only track path.
   `dispatched`, in the same `PUT` that clears the composer, and the
   `chat_message` follows only once the host acknowledges a revision that
   holds it dispatched, with that revision as `draftRef` and the snapshot's
-  `fileIds` as `attachmentRefs`. The frame's shape is unchanged. Send again
+  `fileIds` as `attachmentRefs`. The frame's shape is unchanged. Since 0.47.0
+  one [`draft_save_and_send`](#save-and-send-additive-0470-6281) does both on
+  a host that takes it. Send again
   is two saves: the old snapshot moves to `returned`, then is left out in the
   save that creates its successor under a new `snapshotId` and `requestId`.
   A host without the limit field keeps D52's tab-local path.

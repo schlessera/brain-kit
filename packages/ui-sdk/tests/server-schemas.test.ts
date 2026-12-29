@@ -37,6 +37,14 @@ const safetyProjection: SafetyHistoryProjection = {
 /** One valid example of every member of the union. */
 const SAMPLES: ServerMessage[] = [
   {
+    type: "draft_save_receipt",
+    draftId: "draft-ithaca",
+    requestId: "r1",
+    status: 200,
+    saved: { revision: 2, updatedAt: 1 },
+    repeated: true,
+  },
+  {
     type: "inbox_snapshot",
     view: "actions",
     threads: [thread],

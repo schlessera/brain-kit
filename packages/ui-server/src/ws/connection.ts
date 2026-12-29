@@ -14,6 +14,7 @@ import {
   COMPOSER_FILES_CAPABILITY,
   PHOTO_SETS_CAPABILITY,
   COMPACT_HISTORY_CAPABILITY,
+  DRAFT_SAVE_AND_SEND_CAPABILITY,
   EXPLICIT_RESUME_PARAM,
   FOLLOW_UP_ACTIONS_CAPABILITY,
   HANDOFF_ATTACHMENTS_CAPABILITY,
@@ -254,7 +255,8 @@ export function createWsHandlers(
           // `follow_up_withdraw` from connections that declare it (#6568).
           [FOLLOW_UP_ACTIONS_CAPABILITY]: true,
           ...(host.conversations ? { liveConversation: true, conversationPause: true } : {}),
-          ...(host.drafts ? { sessionDrafts: true } : {}),
+          // `draft_save_and_send` is one Send in one frame (#6281).
+          ...(host.drafts ? { sessionDrafts: true, [DRAFT_SAVE_AND_SEND_CAPABILITY]: true } : {}),
           // POST /api/drafts/:draftId/files stores originals and
           // chat_message.attachmentRefs is accepted (#3153).
           ...(host.attachmentLimits ? { [COMPOSER_FILES_CAPABILITY]: true } : {}),
@@ -465,7 +467,9 @@ export function createWsHandlers(
             message: "Failed to handle message",
             ...(parsed.message.type === "chat_message" && parsed.message.requestId
               ? { requestId: parsed.message.requestId }
-              : {}),
+              : parsed.message.type === "draft_save_and_send"
+                ? { requestId: parsed.message.message.requestId }
+                : {}),
           });
         })
         .finally(() => {

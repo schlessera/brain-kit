@@ -447,6 +447,7 @@ export type ClientMessage =
   | ClientRetryTurn
   | ClientRetryStatus
   | ClientChatMessage
+  | ClientDraftSaveAndSend
   | ClientToolApproval
   | ClientToolDenial
   | ClientCancelRequest
@@ -1183,6 +1184,67 @@ export type DraftErrorResponse =
   /** 409 (additive, #3588): a delete would drop a `held` or `dispatched` snapshot. Nothing was removed. */
   | { error: "DRAFT_OUTGOING_PENDING"; message: string; current: Draft };
 
+/**
+ * `server_hello` capability (additive, #6281): the host takes
+ * `draft_save_and_send` and answers it with a `draft_save_receipt`.
+ */
+export const DRAFT_SAVE_AND_SEND_CAPABILITY = "draftSaveAndSend";
+
+/** The message of a `draft_save_and_send`. The host adds its `draftRef`; one sent here is refused. */
+export type DraftSendMessage = ClientChatMessage & { requestId: string };
+
+/**
+ * Save a draft and, once it is stored, send the message that save hands over
+ * (#6281): the `PUT /api/drafts/:draftId` and the `chat_message` of a Send in
+ * one frame. `save.snapshots` must hold exactly one snapshot for the message's
+ * `requestId`, which this save makes `dispatched`, with the message's text,
+ * files and session. The save's result and the message's acceptance stay two
+ * answers: a `draft_save_receipt`, then what a `chat_message` gets.
+ */
+export interface ClientDraftSaveAndSend {
+  type: "draft_save_and_send";
+  draftId: string;
+  /** `If-Match`: the revision edited, 0 to create. Without it the save is refused with 428. */
+  ifMatch?: number;
+  /** `Idempotency-Key` of the save. */
+  idempotencyKey: string;
+  save: DraftSaveRequest;
+  message: DraftSendMessage;
+}
+
+/** Why a `draft_save_and_send` stored and sent nothing: the body its `PUT` would have answered. */
+export interface DraftSaveFailure {
+  error: string;
+  [detail: string]: unknown;
+}
+
+/**
+ * What the save of a `draft_save_and_send` came to (#6281), before anything
+ * else about its message. Not the message's acceptance, which only its
+ * `session_info` or `status: queued` says.
+ */
+export interface ServerDraftSaveReceipt {
+  type: "draft_save_receipt";
+  draftId: string;
+  requestId: string;
+  /** The status `PUT /api/drafts/:draftId` would have answered. */
+  status: number;
+  /** With status 200. */
+  saved?: DraftSaveResponse;
+  /** With any other status: nothing was stored and nothing sent. */
+  error?: DraftSaveFailure;
+  /**
+   * The `current` draft of this conflict is too large for a frame. Read it
+   * from `GET /api/drafts/:draftId`.
+   */
+  currentOmitted?: true;
+  /**
+   * The host took this command before, and this repeat sends nothing. Whether
+   * the message was accepted then is not known here.
+   */
+  repeated?: true;
+}
+
 // ============================================================
 // Session recovery (additive; #964, design D52 §4 and §6)
 // ============================================================
@@ -1568,6 +1630,7 @@ export type ServerMessage =
   | ServerHandoffReceipt
   | InboxSnapshot
   | InboxCatchUp
+  | ServerDraftSaveReceipt
   | InboxDelta
   | ServerToolResolution
   | ServerSessionQueue

@@ -68,6 +68,7 @@ const CONNECTION_WIDE = new Set<ServerMessage["type"]>([
   "inbox_snapshot",
   "inbox_catch_up",
   "inbox_delta",
+  "draft_save_receipt",
   "local_exchange_result",
   "handoff_draft",
   "handoff_receipt",
@@ -173,6 +174,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
             );
         deps.services.answers.receipt(msg);
       },
+      draftSaved: (msg) => deps.services.drafts.saveReceipt(msg),
       queueReport: deps.followUps.queueReport,
       followUpEdits: deps.followUps.edits,
       conversation: deps.conversation.receive,
