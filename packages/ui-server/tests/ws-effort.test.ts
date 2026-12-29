@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { ServerMessage, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import { createWsHandlers } from "../src/ws/connection.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { testPrincipal } from "./helpers/principal.js";
 import {
   addClient,
@@ -62,13 +62,9 @@ test("overrides and defaults stay with their queued requests; confirmed effort s
               : {}),
           });
           if (calls.length === 1) await held;
-          req.bridge.emit({
-            type: "result",
-            sessionId: "effort-session",
-            durationMs: 1,
-            numTurns: 1,
-            isError: false,
-          });
+          req.bridge.emit(
+            resultFrame("effort-session", { outcome: undefined, costUsd: undefined }),
+          );
         },
       }),
     ],
@@ -138,13 +134,9 @@ test("invalid effort is rejected on the socket before backend execution; a valid
         async startTurn(req) {
           calls.push(req);
           req.bridge.emit({ type: "session_info", sessionId: "validation-session", isNew: true });
-          req.bridge.emit({
-            type: "result",
-            sessionId: "validation-session",
-            durationMs: 1,
-            numTurns: 1,
-            isError: false,
-          });
+          req.bridge.emit(
+            resultFrame("validation-session", { outcome: undefined, costUsd: undefined }),
+          );
         },
       }),
     ],

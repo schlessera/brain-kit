@@ -4,6 +4,7 @@
  * concrete native removal is proven against the installed runtimes in the
  * Claude and Pi backend packages. Synthetic Odysseus fixtures, no network.
  */
+import { interactiveCapabilities } from "./helpers/fake-backend.js";
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,16 +31,7 @@ afterEach(() => {
 });
 
 type Seam = Pick<AgentBackend, "id" | "capabilities" | "removeSessionHistory">;
-const capabilities = {
-  resume: true,
-  permissions: true,
-  thinking: true,
-  attachments: true,
-  askUser: true,
-  costReporting: true,
-  concurrentSessions: true,
-  followUp: true,
-};
+const capabilities = interactiveCapabilities({ followUp: true });
 function backend(
   id: string,
   outcomes: Array<SessionHistoryRemovalOutcome | Error>,

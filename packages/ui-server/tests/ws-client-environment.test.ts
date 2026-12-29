@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { ClientEnvironment } from "@schlessera/brain-ui-sdk/protocol";
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import type { WSContext } from "../src/ws/clients";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import {
   closeDb,
   getDb,
@@ -68,14 +68,7 @@ function backendCapturing(
         providerId: "claude",
       });
       if (opts.hold) await opts.hold.until;
-      request.bridge.emit({
-        type: "result",
-        sessionId: opts.sessionId,
-        costUsd: 0,
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      request.bridge.emit(resultFrame(opts.sessionId, { outcome: undefined }));
     },
   });
 }
