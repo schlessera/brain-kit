@@ -223,6 +223,61 @@ for (const code of ["ENOENT", "EACCES", "EIO"])
     else expect(() => hostProcessAlive(identity)).toThrow(error);
   });
 
+// The kernel supplies the error (#3809): the observer's read of a file it opened
+// before the process was reaped fails with ESRCH, while a later open sees ENOENT.
+for (const observer of ["discovery", "liveness"] as const)
+  test(`${observer} counts a process reaped between open and read as gone`, async () => {
+    const marker = `reaped-between-open-and-read-${crypto.randomUUID()}`;
+    const child = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)", "--", marker], {
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    const path = `/proc/${child.pid}/stat`;
+    let opened: number | undefined;
+    const native = fs.readFileSync;
+    let spy: ReturnType<typeof spyOn<typeof fs, "readFileSync">> | undefined;
+    try {
+      const [found] = await waitForHostProcesses(marker);
+      expect(found?.pid, "OBSERVES_THE_OWNED_PROCESS").toBe(child.pid);
+      expect(hostProcessAlive(found!), "OWNED_PROCESS_STARTS_LIVE").toBe(true);
+      opened = fs.openSync(path, "r");
+      child.kill("SIGKILL");
+      await child.exited;
+      const failures: unknown[] = [];
+      spy = spyOn(fs, "readFileSync").mockImplementation(((
+        ...args: Parameters<typeof fs.readFileSync>
+      ) => {
+        if (args[0] !== path) return native(...args);
+        try {
+          return native(opened!, args[1]);
+        } catch (error) {
+          failures.push(error);
+          throw error;
+        }
+      }) as typeof fs.readFileSync);
+      // A scan lists only live entries, so discovery is shown the one that left.
+      const list = observer === "discovery" ? spyOn(fs, "readdirSync") : undefined;
+      let gone: unknown;
+      try {
+        list?.mockImplementation((() => [String(child.pid)]) as never);
+        gone = observer === "discovery" ? hostProcessesWithArg(marker) : hostProcessAlive(found!);
+      } catch (error) {
+        gone = error;
+      } finally {
+        list?.mockRestore();
+      }
+      expect(failures, "THE_KERNEL_ANSWERS_ESRCH").toEqual([
+        expect.objectContaining({ code: "ESRCH", syscall: "read" }),
+      ]);
+      expect(gone, "A_REAPED_PROCESS_IS_GONE").toEqual(observer === "discovery" ? [] : false);
+    } finally {
+      spy?.mockRestore();
+      if (opened !== undefined) fs.closeSync(opened);
+      child.kill("SIGKILL");
+      await child.exited;
+    }
+  });
+
 test("malformed proc state is inconclusive rather than an exit", async () => {
   const identity = self();
   await procReads(() => "invalid stat");

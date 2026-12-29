@@ -20,6 +20,7 @@ import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { fakeLiveProvider, SILENCE, type FakeLiveSession } from "./helpers/live-conversation";
 import { testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 const settle = () => new Promise((r) => setTimeout(r, 25));
 
@@ -71,6 +72,7 @@ function setup(
   });
   if (options.listProfiles) backend.listProfiles = options.listProfiles;
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     ...(options.authorized ? { isPrincipalAuthorized: () => true } : {}),
@@ -809,6 +811,7 @@ describe("second review pass: identity, resync and retry", () => {
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),
       conversationProvider: live.provider,
@@ -892,6 +895,7 @@ describe("third review pass: failure, metering and teardown", () => {
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),
       conversationProvider: live.provider,
@@ -1133,6 +1137,7 @@ describe("fifth review pass: cancellation and follow-up boundaries", () => {
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),
       conversationProvider: live.provider,
@@ -1411,6 +1416,7 @@ describe("permission authority stays with the host", () => {
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),
       conversationProvider: live.provider,
@@ -1502,6 +1508,7 @@ describe("permission authority stays with the host", () => {
       },
     });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], "fake"),
       catalog: createSessionCatalog(() => db),
       conversationProvider: live.provider,

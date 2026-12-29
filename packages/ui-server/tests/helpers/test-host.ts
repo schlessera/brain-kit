@@ -17,6 +17,7 @@ import { createSessionCatalog } from "../../src/ws/session-catalog";
 import { handleClientMessage as dispatch } from "../../src/ws/dispatch";
 import type { WSContext } from "../../src/ws/clients";
 import { testAuthorization, testPrincipal } from "./principal";
+import { hostBrain } from "./host-brain";
 
 let db: Database | null = null;
 let dbPath: string | null = null;
@@ -111,6 +112,7 @@ export function testHost(): WsHost {
       throw new Error("test-host: call setBackendForTests/setBackendsForTests first");
     }
     host = new WsHost({
+      brainPath: hostBrain(),
       registry,
       googleOwner: (principal) => principal.kind === "owner",
       catalog: createSessionCatalog(() => getDb()),

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { offlineClaudeSandbox } from "../../../tests/helpers/provider-history.ts";
 
 test("installed Claude refuses background Bash and replays native orphan notifications with provenance", async () => {
   const root = resolve(import.meta.dir, "../../.."),
@@ -8,15 +9,7 @@ test("installed Claude refuses background Bash and replays native orphan notific
   try {
     const child = Bun.spawn(
       [
-        "bwrap",
-        "--unshare-net",
-        "--bind",
-        "/",
-        "/",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
+        ...offlineClaudeSandbox(scratch),
         process.execPath,
         "--preload",
         join(root, "scripts/test-network-child-preload.ts"),

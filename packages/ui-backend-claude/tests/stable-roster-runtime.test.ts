@@ -2,21 +2,14 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { offlineClaudeSandbox } from "../../../tests/helpers/provider-history.ts";
 
 test("installed Claude keeps request tools fixed and refuses every unavailable tool before settings, cards and handlers", async () => {
   const root = resolve(import.meta.dir, "../../.."),
     scratch = mkdtempSync(join(tmpdir(), "odysseus-roster-runtime-"));
   const child = Bun.spawn(
     [
-      "bwrap",
-      "--unshare-net",
-      "--bind",
-      "/",
-      "/",
-      "--proc",
-      "/proc",
-      "--dev",
-      "/dev",
+      ...offlineClaudeSandbox(scratch),
       process.execPath,
       "--preload",
       join(root, "scripts/test-network-child-preload.ts"),

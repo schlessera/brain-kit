@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
 import { captureSurface } from "../scripts/measure/capture-turn-surface";
 import {
   attributeTokenCounts,
@@ -8,6 +8,10 @@ import {
 import { countSurfaceTokens } from "../scripts/measure/measure-turn-surface-tokens";
 import { STABLE_BRIDGE_ROSTER } from "../scripts/measure/turn-surface-fixture";
 import { inlineReads, deferredCore } from "./turn-surface-inventory";
+import { offlineClaudeSuite } from "../tests/helpers/offline-claude-suite";
+
+// These tests start the installed Claude Code CLI in this process (#6509).
+const { test } = offlineClaudeSuite(import.meta.path);
 
 // The installed-CLI tool-surface assertions this test used to open with live
 // in tests/installed-turn-surface.test.ts (#1386); this file keeps the
