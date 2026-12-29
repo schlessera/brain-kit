@@ -1708,12 +1708,28 @@ keeps its status and exit code and puts the cause in `reason`. This covers:
   sync commits a changed mode, as it does that of a note. A hook can also
   format the file as it is committed: the same operations in the same order
   count as committed, and the hook's format stays.
+- A checkpoint that Git would not store exactly as written, because a filter
+  (such as `git-crypt`), a `working-tree-encoding` or a line-ending rule of
+  yours covers it. Every clone must read the committed bytes, so sync commits
+  none in another form. Nor does it pass by your filter, which can be there to
+  protect them: the operations stay in the index. Choose one:
+  - Exempt the file, for example with
+    `/.brain-cache/mtime-acknowledgements.json -filter -text -working-tree-encoding`
+    as the last line of `.gitattributes`. That commits the paths and hashes of
+    your documents as plain text.
+  - [Ignore it](#opting-out), which keeps acknowledgements out of Git.
+
+  Commit that change, and the next sync publishes what waited or withdraws the
+  file. Operations of other clones still arrive. A version that you committed
+  through the filter yourself is an invalid checkpoint, as above.
 - A checkpoint that sync cannot read or write, for example in a read-only
   `.brain-cache`. The operations stay in the index, and the next sync after
   you correct the permissions publishes them. Content waits too when the
   pull itself must write the checkpoint, when `main` lacks an operation that
   sync cannot restore, and when Git refuses the commit or a failed write
-  changed the file.
+  changed the file. A pull that must write a checkpoint that Git would not
+  store as written undoes its merge, so nothing is left half done. It can
+  finish once either side has exempted the file.
 - A link or a file at `.brain-cache` where a directory belongs. Sync never
   reads or writes behind it. Without an operation to publish or a committed
   checkpoint it makes no difference, and the run can complete.

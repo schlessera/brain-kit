@@ -13,6 +13,10 @@
  * recorded as text: `git merge --abort` can put a directory in its place, and
  * so can the owner. An older version that a newer edit replaces is kept under a
  * name of its own, as data only.
+ *
+ * Where a filter covers the checkpoint, Git can take even its own version for
+ * an edit and refuse to pull over it. So for the pull that file is moved here
+ * too, and the place left empty, which Git does write over.
  */
 
 import { CACHE_DIR } from "@schlessera/brain-common/internal/cache-location";
@@ -38,7 +42,7 @@ import { inCanonicalDir, writeFileSafely } from "../safe-path.js";
 import { DERIVED_CACHES } from "./assess.js";
 import { git, gitPath, isAncestor, ORIGIN_MAIN, refExists, unmergedPaths } from "./git.js";
 import { pendingState } from "./merge-state.js";
-import { cacheDirProblem, stagedParentUnion } from "./mtime.js";
+import { blobId, cacheDirProblem, stagedParentUnion } from "./mtime.js";
 
 /** A directory: `state.json`, and the `working` file or the `cache` moved here. */
 const RECORD = "BRAIN_SYNC_CHECKPOINT";
@@ -48,6 +52,8 @@ interface Aside {
   /** `<mode> <blob>`, or "" for a file taken out of the index. */
   index: string | null;
   working: "moved" | "absent" | "cache" | null;
+  /** The entry of HEAD whose very bytes were moved, which are no edit. */
+  same?: string;
   /** Where the link that was moved points. */
   link?: string;
   /** The same for the links in a directory that is kept for good. */
@@ -80,8 +86,29 @@ const treeEntry = (root: string, revision: string) =>
 const indexEntry = (root: string) => entry(root, ["ls-files", "-s"], /^(\d+) ([0-9a-f]+) 0\t/);
 
 /** The entry Git would record for the working file; "" when there is none,
- * and null for what Git cannot record at this path or cannot read. */
+ * and null for what Git cannot record at this path or cannot read. The bytes
+ * of a version Git has are that one, whatever a filter would make of them. */
 function workingEntry(root: string): string | null {
+  const found = filteredEntry(root);
+  if (found === "" || !entryOf(join(root, MTIME_FILE))?.isFile()) return found;
+  const [mode, id] = (found ?? "").split(" ");
+  let bytes: Uint8Array;
+  try {
+    bytes = readFileSync(join(root, MTIME_FILE));
+  } catch {
+    return found;
+  }
+  if (id && blobId(bytes, id) === id) return found;
+  const versions = [...knownEntries(root), indexEntry(root)];
+  const same = versions.find((version) => {
+    const [asMode, like] = (version ?? "").split(" ");
+    return like && (!mode || mode === asMode) && blobId(bytes, like) === like;
+  });
+  return same ?? found;
+}
+
+/** The same, where only what Git's filters make of the file counts. */
+function filteredEntry(root: string): string | null {
   const path = join(root, MTIME_FILE);
   const info = lstatSync(path, { throwIfNoEntry: false });
   if (!info) return "";
@@ -167,7 +194,9 @@ export function setCheckpointAside(root: string): string | null {
   } catch (error) {
     throw new InvalidCheckpoint((error as Error).message);
   }
-  if (staged === head && working === head) return null;
+  // HEAD's own bytes, which Git takes for an edit where a filter covers them.
+  const same = working === head && filteredEntry(root) !== head ? head : "";
+  if (staged === head && working === head && !same) return null;
   const dir = gitPath(root, RECORD);
   // One that could not be put back is never given up for a newer edit.
   const older = readRecord(dir);
@@ -177,6 +206,7 @@ export function setCheckpointAside(root: string): string | null {
   const state: Aside = {
     index: staged === head ? null : staged,
     working: obstructed ? "cache" : working === head ? null : working === "" ? "absent" : "moved",
+    ...(same ? { same } : {}),
   };
   writeRecord(dir, state);
   try {
@@ -185,10 +215,11 @@ export function setCheckpointAside(root: string): string | null {
       if (git(root, ["ls-files", "--", CACHE_DIR]).stdout)
         quietly(root, ["restore", "--worktree", "--", CACHE_DIR]);
     }
-    if (state.working === "moved") move(join(root, MTIME_FILE), join(dir, "working"));
+    if (state.working === "moved" || state.same) move(join(root, MTIME_FILE), join(dir, "working"));
     if (head)
       quietly(root, ["restore", "--source=HEAD", "--staged", "--worktree", "--", MTIME_FILE]);
     else quietly(root, ["rm", "--cached", "-q", "--ignore-unmatch", "--", MTIME_FILE]);
+    if (head && filteredEntry(root) !== head) rmSync(join(root, MTIME_FILE), { force: true });
   } catch (error) {
     const kept = putCheckpointBack(root);
     if (kept === null) throw new InvalidCheckpoint((error as Error).message);
@@ -226,7 +257,7 @@ function ownerFiles(root: string, merging = false): boolean {
 export function checkpointAside(root: string): string | null {
   const dir = gitPath(root, RECORD);
   const state = readRecord(dir);
-  if (!state) return null;
+  if (!state || (state.same && state.index === null)) return null;
   return state.placed && !entryOf(keptAt(dir, state))
     ? `${relative(root, placeOf(root, state))} stays as you left it while the merge waits; after you finish or abort the merge, run \`brain sync conclude\``
     : `your edit of ${MTIME_FILE} is kept in ${relative(root, dir)} until the merge is finished`;
@@ -359,6 +390,15 @@ function restore(root: string, dir: string, state: Aside): string | null {
   const cache = state.working === "cache";
   const kept = keptAt(dir, state);
   if (!cache) ensureCacheDir(root);
+  if (state.same) {
+    // Where HEAD still has them, over what a filter made of them meanwhile.
+    if (
+      treeEntry(root, "HEAD") === state.same &&
+      ["", state.same].includes(workingEntry(root) ?? "other")
+    )
+      move(kept, join(root, MTIME_FILE));
+    else rmSync(kept, { force: true });
+  }
   // What Git itself can have left there, and what is about to be put back.
   const known = knownEntries(root);
   const moved = entryOf(kept) !== undefined;

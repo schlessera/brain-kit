@@ -1507,6 +1507,53 @@ test("hosted sync publishes notes past a checkpoint it cannot write", async () =
   }
 }, 180_000);
 
+test("hosted sync publishes a changed mode of the checkpoint, and notes past a filter that covers it", async () => {
+  const f = conflictFixture();
+  const path = join(f.brain, checkpointFile);
+  const published = () => git(f.remote, "ls-tree", "main", "--", checkpointFile);
+  const publishes = async (name: string, status: string) => {
+    writeFileSync(join(f.brain, `notes/${name}.ts`), `export const ${name} = 1;\n`);
+    const run = await f.sync();
+    expect<unknown>(run.status, run.reason).toBe(status);
+    expect(git(f.remote, "show", `main:notes/${name}.ts`)).toBe(`export const ${name} = 1;`);
+    return run;
+  };
+  try {
+    f.settle();
+    git(f.brain, "commit", "-qm", "Move the mast");
+    git(f.brain, "pull", "-q", "--no-rebase", "--no-edit", "-X", "ours", f.remote, "main");
+    const before = published();
+    chmodSync(path, 0o755);
+    await publishes("sail", "complete");
+    const executable = published();
+    expect(executable).toBe(before.replace("100644", "100755"));
+
+    // A reversible transform, as the owner's filter for what Git stores.
+    for (const verb of ["clean", "smudge"])
+      git(f.brain, "config", `filter.rot.${verb}`, "/usr/bin/tr a-zA-Z n-za-mN-ZA-M");
+    const attributes = join(f.brain, ".gitattributes");
+    writeFileSync(attributes, `/${checkpointFile} filter=rot\n`);
+    git(f.brain, "add", ".gitattributes");
+    git(f.brain, "commit", "-qm", "Protect the log");
+    const { operations } = JSON.parse(readFileSync(path, "utf8"));
+    const added = { ...operations[0], id: "00000000-0000-4000-8000-000000000005" };
+    const edited = JSON.stringify({ version: 1, operations: [...operations, added] }, null, 1);
+    writeFileSync(path, edited);
+    const held = await publishes("oar", "failed");
+    expect(held.reason).toContain(`Git would not store ${checkpointFile} as written`);
+    expect(held.checkpoint.contentSynced).toBe(true);
+    expect(published()).toBe(executable);
+    expect(readFileSync(path, "utf8")).toBe(edited);
+    rmSync(attributes);
+    git(f.brain, "commit", "-qam", "Exempt the log");
+    await publishes("tar", "complete");
+    expect(JSON.parse(git(f.remote, "show", `main:${checkpointFile}`)).operations).toHaveLength(2);
+    expect(published()).toStartWith("100755");
+  } finally {
+    f.stop();
+  }
+}, 180_000);
+
 test("an incoming policy edit still pauses for review past a damaged checkpoint", async () => {
   const f = fixture();
   seedCheckpoint(f.brain);

@@ -434,6 +434,13 @@ function trackedFiles(root: string): Map<string, string> {
   return files;
 }
 
+/** The ID Git gives a blob of `bytes`, in the object format of the ID `like`. */
+export const blobId = (bytes: Uint8Array, like: string) =>
+  createHash(like.length === 64 ? "sha256" : "sha1")
+    .update(`blob ${bytes.length}\0`)
+    .update(bytes)
+    .digest("hex");
+
 const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
 
 function workingBytes(root: string, path: string): Uint8Array | null {
@@ -462,12 +469,7 @@ function heldContent(
     const blob = tracked.get(path)!;
     const bytes = workingBytes(root, path);
     const hash = bytes && sha256(bytes);
-    const same =
-      bytes &&
-      createHash(blob.length === 64 ? "sha256" : "sha1")
-        .update(`blob ${bytes.length}\0`)
-        .update(bytes)
-        .digest("hex") === blob;
+    const same = bytes && blobId(bytes, blob) === blob;
     for (const op of ops) {
       if (op.hash !== hash) edited.push(op);
       else if (same) held.add(identity(op));
@@ -652,6 +654,7 @@ function joinedByGit(root: string, parents: string[], staged: string): boolean {
 }
 
 function stageCheckpoint(root: string, bytes: string): void {
+  requireStoredAsWritten(root, bytes);
   ensureCacheDir(root);
   writeFileSafely(inCanonicalDir(join(root, MTIME_FILE)), bytes);
   const added = git(root, ["add", "--", MTIME_FILE]);
@@ -740,6 +743,29 @@ export function resolveCheckpoint(root: string, unmerged: string[], resuming = f
   }
   stageCheckpoint(root, bytes);
   return true;
+}
+
+/** Every clone reads the committed bytes as they are. So where a filter or an
+ * encoding of the owner has Git store others, none are committed. The filter
+ * can be there to protect them, so it is never passed by. The object is written
+ * because only then does Git apply `core.safecrlf`. */
+function requireStoredAsWritten(root: string, text: string): void {
+  const bytes = Buffer.from(text);
+  const stored = git(root, ["hash-object", "-w", "--stdin", `--path=${MTIME_FILE}`], {
+    stdin: bytes,
+  });
+  if (stored.code === 0 && stored.stdout === blobId(bytes, stored.stdout)) return;
+  const cause = stored.code === 0 ? "" : ` (${stored.stderr})`;
+  throw new InvalidCheckpoint(
+    `Git would not store ${MTIME_FILE} as written${cause}: a filter, an encoding or a line-ending rule covers it. Exempt the file in the Git attributes, or ignore it to keep acknowledgements out of Git`,
+  );
+}
+
+/** Refuse a merge just begun that cannot be given the checkpoint it needs. Only
+ * now do the attributes that came with it apply. */
+export function requireMergeStored(root: string): void {
+  if (optedOutBetween(root, ORIGIN_MAIN)) return;
+  requireStoredAsWritten(root, encode(operationsAcross(root, [ORIGIN_MAIN])));
 }
 
 /** Write the export, and return its path. A file that cannot be written, and is
@@ -838,6 +864,7 @@ export function commitCheckpoint(
   const { carried, write } = oneReading(() => plannedExport(root, snapshot, report, fetched));
   if (!write) return carried;
   const { bytes, old, added, complete } = write;
+  requireStoredAsWritten(root, bytes);
   const path = exportCheckpoint(root, bytes, old);
   if (complete && unedited(root)) return carried;
   const [result] = applyCommitPlan(

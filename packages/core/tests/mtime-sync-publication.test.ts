@@ -1,6 +1,14 @@
 /** What reaches the remote, in which shape, and at what cost. */
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  chmodSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
 import { parseCheckpoint } from "../src/lib/mtime-checkpoint";
@@ -217,6 +225,195 @@ test("an invalid checkpoint the owner staged in a merge still waits for the owne
   expect(body.reason).toContain("Invalid or unsupported");
   expect(readFileSync(join(root, file), "utf8")).toBe("{mast\n");
   expect(git(root, "show", "HEAD:" + file)).toBe(valid.trim());
+});
+
+// ---- F49: a checkpoint Git stores in another form -------------------------
+
+const ROT = "/usr/bin/tr a-zA-Z n-za-mN-ZA-M";
+const rot = (text: string) =>
+  text.replace(/[a-z]/gi, (c) => {
+    const base = c <= "Z" ? 65 : 97;
+    return String.fromCharCode(((c.charCodeAt(0) - base + 13) % 26) + base);
+  });
+const filter = (clean: string, smudge: string) => ({
+  "filter.rot.clean": clean,
+  "filter.rot.smudge": smudge,
+  "filter.rot.required": "true",
+});
+/** Attributes and settings under which the file is not stored as written. */
+const STORED = {
+  "a filter for every file": {
+    attributes: "* filter=rot\n.git* -filter\n",
+    config: filter(ROT, ROT),
+  },
+  "a required filter that fails": {
+    attributes: `${file} filter=rot\n`,
+    config: filter("/bin/false", "cat"),
+  },
+  "a line-ending rule": {
+    attributes: `* -text\n${file} text\n`,
+    config: { "core.autocrlf": "true", "core.safecrlf": "true" },
+  },
+  "another encoding": { attributes: `${file} working-tree-encoding=UTF-16LE\n`, config: {} },
+};
+
+async function acknowledged(stored: (typeof STORED)[keyof typeof STORED]) {
+  const brain = brainWithRemote();
+  const { root } = brain;
+  for (const [key, value] of Object.entries(stored.config)) git(root, "config", key, value);
+  write(root, ".gitattributes", stored.attributes);
+  git(root, "add", "--renormalize", ".");
+  git(root, "add", ".gitattributes");
+  git(root, "commit", "-qm", "Protect the notes");
+  await index(root);
+  await sync(root);
+  await cli(root, "accept-mtime", FIELD_NOTE);
+  return brain;
+}
+const EXEMPT = `/${file} -filter -text -working-tree-encoding\n`;
+
+for (const [how, stored] of Object.entries(STORED))
+  test(`${how} over the checkpoint holds back acknowledgements, not notes`, async () => {
+    const { root, remote } = await acknowledged(stored);
+    const all = how.startsWith("a filter");
+    const clean = all ? rot : (text: string) => text;
+    for (const title of all ? ["Raft", "Oar"] : ["Raft"]) {
+      write(root, `notes/${title}.md`, note(title));
+      const { code, body } = await syncJson(root, "run");
+      expect(code, body.reason).toBe(1);
+      expect(body.reason).toContain(`checkpoint: Git would not store ${file} as written`);
+      expect(body.checkpoint).toEqual({ operations: 1, boundary: "none", contentSynced: true });
+      // Stored as its owner's filter makes it, never without.
+      expect(git(remote, "show", `main:notes/${title}.md`)).toBe(clean(note(title)).trim());
+      expect(git(root, "log", "--all", "--format=%H", "--", file)).toBe("");
+      expect(existsSync(join(root, file))).toBe(false);
+      expect(state(root).operations).toHaveLength(1);
+    }
+    appendFileSync(join(root, ".gitattributes"), EXEMPT);
+    git(root, "commit", "-qam", "Exempt the checkpoint");
+    await sync(root);
+    expect(parseCheckpoint(remoteText(remote))).toEqual(state(root).operations);
+    expect(git(root, "status", "--porcelain")).toBe("");
+  });
+
+for (const published of [true, false])
+  test(`a checkpoint already committed through a filter does not stop notes (published: ${published})`, async () => {
+    const { root, remote } = await acknowledged(STORED["a filter for every file"]);
+    const text = JSON.stringify({ version: 1, operations: state(root).operations }) + "\n";
+    write(root, file, text);
+    git(root, "add", file);
+    git(root, "commit", "-qm", "Checkpoint by hand");
+    if (published) git(root, "push", "-q", "origin", "main");
+    for (const title of published ? ["Raft", "Oar"] : ["Oar"]) {
+      write(root, `notes/${title}.md`, note(title));
+      const { code, body } = await syncJson(root, "run");
+      expect(code).toBe(1);
+      expect(body.reason).toContain(file);
+      expect(body.checkpoint.contentSynced).toBe(published ? true : undefined);
+      expect(git(published ? remote : root, "show", `main:notes/${title}.md`)).toBe(
+        rot(note(title)).trim(),
+      );
+      // Only what the owner committed, in the form their filter gave it.
+      expect(git(root, "show", "HEAD:" + file)).toBe(rot(text).trim());
+      expect(readFileSync(join(root, file), "utf8")).toBe(text);
+    }
+    appendFileSync(join(root, ".gitattributes"), EXEMPT);
+    await sync(root);
+    expect(remoteText(remote)).toBe(text.trim());
+    expect(git(remote, "show", "main:notes/Oar.md")).toBe(rot(note("Oar")).trim());
+  });
+
+test("a filter set over a published checkpoint does not stop pulls that change it", async () => {
+  const { brain, peer, valid } = await revokedHistory();
+  const { root, remote } = brain;
+  git(root, "config", "filter.rot.clean", ROT);
+  git(root, "config", "filter.rot.smudge", ROT);
+  write(root, ".gitattributes", `${file} filter=rot\n`);
+  git(root, "add", ".gitattributes");
+  git(root, "commit", "-qm", "Protect the log");
+  expect((await syncJson(root, "run")).body.checkpoint.contentSynced).toBe(true);
+  expect(readFileSync(join(root, file), "utf8")).toBe(valid);
+
+  // It passes what is not protected yet, so Git takes HEAD's version for an edit.
+  git(root, "config", "filter.rot.smudge", "/bin/cat");
+  const [operation] = parseCheckpoint(valid);
+  let operations = parseCheckpoint(valid);
+  const edited = JSON.stringify({ version: 1, operations }, null, 1);
+  for (const [round, title] of ["Raft", "Oar"].entries()) {
+    if (round) write(root, file, edited);
+    git(peer, "pull", "-q", "--no-rebase", "--no-edit");
+    const id = `00000000-0000-4000-8000-00000000000${round}`;
+    operations = [{ ...operation!, id }, ...operations].sort((a, b) => (a.id < b.id ? -1 : 1));
+    const text = JSON.stringify({ version: 1, operations }) + "\n";
+    commitAndPush(peer, { [file]: text, [`notes/peer-${title}.md`]: note(title) }, title);
+    write(root, `notes/${title}.md`, note(title));
+    const { code, body } = await syncJson(root, "run");
+    expect(code).toBe(1);
+    expect(body.reason).toStartWith(`checkpoint: Git would not store ${file} as written`);
+    expect(body.checkpoint.contentSynced).toBe(true);
+    expect(git(remote, "show", `main:notes/${title}.md`)).toBe(note(title).trim());
+    expect(readFileSync(join(root, `notes/peer-${title}.md`), "utf8")).toBe(note(title));
+    expect(remoteText(remote)).toBe(text.trim());
+    expect(readFileSync(join(root, file), "utf8")).toBe(round ? edited : text);
+    expect(readdirSync(join(root, ".git")).filter((name) => name.startsWith("BRAIN_"))).toEqual([]);
+  }
+  write(root, ".gitattributes", EXEMPT);
+  git(root, "commit", "-qam", "Exempt the log");
+  await sync(root);
+  expect(parseCheckpoint(remoteText(remote))).toEqual(operations);
+  expect(git(root, "status", "--porcelain")).toBe("");
+});
+
+test("a pull that must merge the checkpoint waits, and undoes the merge, while a filter covers it", async () => {
+  const brain = brainWithRemote();
+  const { root, remote } = brain;
+  const peer = clone(brain, "peer");
+  const push = (attributes: string) => {
+    write(peer, ".gitattributes", attributes);
+    git(peer, "add", ".gitattributes");
+    git(peer, "commit", "-qm", "Change what is protected");
+    git(peer, "push", "-q", "origin", "main");
+  };
+  for (const at of [peer, root]) {
+    await index(at);
+    await cli(at, "accept-mtime", FIELD_NOTE);
+    const text = JSON.stringify({ version: 1, operations: state(at).operations }) + "\n";
+    write(at, file, text);
+    git(at, "add", file);
+    git(at, "commit", "-qm", "Log");
+    for (const verb of ["clean", "smudge"]) git(at, "config", `filter.rot.${verb}`, ROT);
+  }
+  // The filter, and later its exemption, arrive with the commits to merge.
+  push(`${file} filter=rot\n`);
+  const published = remoteText(remote);
+  for (const title of ["Raft", "Oar"]) {
+    write(root, `notes/${title}.md`, note(title));
+    const { code, body } = await syncJson(root, "run");
+    expect(code).toBe(1);
+    expect(body.reason).toContain(`pull: merge-failed — Git would not store ${file} as written`);
+    expect(body.checkpoint.contentSynced).toBeUndefined();
+    expect(git(root, "show", `HEAD:notes/${title}.md`)).toBe(note(title).trim());
+    expect(existsSync(join(root, ".git/MERGE_HEAD"))).toBe(false);
+    expect(git(root, "status", "--porcelain")).toBe("");
+    expect(remoteText(remote)).toBe(published);
+  }
+
+  // A merge the owner began stays, with nothing written over its conflict.
+  git(root, "config", "filter.rot.smudge", "/bin/cat");
+  Bun.spawnSync(["git", "-C", root, "merge", "-q", "origin/main"]);
+  const conflict = git(root, "ls-files", "-u", "--", file);
+  expect(conflict).not.toBe("");
+  const { body } = await syncJson(root, "run");
+  expect(body.reason).toContain(`Git would not store ${file} as written`);
+  expect(git(root, "ls-files", "-u", "--", file)).toBe(conflict);
+  expect(readFileSync(join(root, file), "utf8")).toContain("<<<<<<<");
+  git(root, "merge", "--abort");
+
+  push(EXEMPT);
+  const run = await sync(root);
+  expect(run.checkpoint).toEqual({ operations: 2, boundary: "remote" });
+  expect(parseCheckpoint(remoteText(remote))).toEqual(state(root).operations);
+  expect(git(remote, "show", "main:notes/Oar.md")).toBe(note("Oar").trim());
 });
 
 test("a commit hook that formats the checkpoint does not stop sync", async () => {

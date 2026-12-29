@@ -17,6 +17,7 @@ import {
   importPulledOperations,
   checkIncoming,
   needsCheckpointMerge,
+  requireMergeStored,
 } from "./mtime.js";
 import {
   checkpointAside,
@@ -298,6 +299,17 @@ function mergeOriginMain(
     conflicts = unmergedPaths(root);
     status = merge.code === 0 ? "merged" : conflicts.length ? "conflicted" : "merge-failed";
     if (status === "merge-failed") reason = merge.stderr || merge.stdout;
+    else
+      try {
+        requireMergeStored(root);
+      } catch (error) {
+        // Left in progress it could not be finished, whatever the owner corrects.
+        if (!(error instanceof InvalidCheckpoint)) throw error;
+        if (git(root, ["merge", "--abort"]).code !== 0) throw error;
+        conflicts = [];
+        status = "merge-failed";
+        reason = error.message;
+      }
   } else if (localAhead === 0) {
     status =
       git(root, ["merge", "--ff-only", ORIGIN_MAIN]).code === 0 ? "fast-forwarded" : "merge-failed";
