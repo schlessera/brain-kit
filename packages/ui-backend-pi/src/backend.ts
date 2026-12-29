@@ -45,7 +45,7 @@ import { createSessionPool } from "./session-pool.js";
 import { createSessionRuntime } from "./session-runtime.js";
 import { DEFAULT_PI_ALLOWED_TOOLS, toolLockFromKeyed, toolLockFromWriteLock } from "./tools.js";
 import { createPiTurnRunner, toImages } from "./turn-runner.js";
-import { piInferenceOrigin } from "./worker-session.js";
+import { piInferenceOrigin, type InitializationTimers } from "./worker-session.js";
 
 export const PI_BACKEND_ID = "pi";
 
@@ -72,6 +72,14 @@ const CAPABILITIES: BackendCapabilities = {
 };
 
 export function createPiBackend(options: CreatePiBackendOptions): AgentBackend {
+  return createPiBackendWithTimers(options);
+}
+
+/** Internal construction for the worker initialization fixture. Neither package entry exports it. */
+export function createPiBackendWithTimers(
+  options: CreatePiBackendOptions,
+  initTimers?: InitializationTimers,
+): AgentBackend {
   options = {
     ...options,
     ...(options.exec !== undefined ? { exec: { ...options.exec } } : {}),
@@ -103,7 +111,7 @@ export function createPiBackend(options: CreatePiBackendOptions): AgentBackend {
   const lock = options.writeLock
     ? toolLockFromWriteLock(options.writeLock)
     : toolLockFromKeyed(applicationLock);
-  const runtime = createSessionRuntime({ backend: options, sessionDir });
+  const runtime = createSessionRuntime({ backend: options, sessionDir, initTimers });
   const pool = createSessionPool(runtime, options.log);
   // Explicit chat deletion (#3229): one durable fence for every native path.
   const retirement = createSessionRetirement({
