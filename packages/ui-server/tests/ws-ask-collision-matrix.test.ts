@@ -1,4 +1,5 @@
 /** A pending request owns its ID across all four kinds and every turn (#2773). */
+import { interactiveCapabilities } from "./helpers/fake-backend.js";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend, BackendBridge } from "@schlessera/brain-ui-sdk/server";
@@ -62,16 +63,7 @@ async function setup() {
   const bridges: BackendBridge[] = [];
   const backend: AgentBackend = {
     id: "fake",
-    capabilities: {
-      resume: true,
-      permissions: true,
-      thinking: true,
-      attachments: true,
-      askUser: true,
-      costReporting: true,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    capabilities: interactiveCapabilities(),
     listProfiles: () => [{ id: "default", label: "Default" }],
     async startTurn({ bridge, signal }) {
       bridge.emit({ type: "session_info", sessionId: `aeaea-${bridges.length + 1}`, isNew: true });

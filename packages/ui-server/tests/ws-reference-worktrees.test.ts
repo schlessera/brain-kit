@@ -12,7 +12,7 @@ import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import { createWsHandlers } from "../src/ws/connection.js";
 import type { WSContext } from "../src/ws/clients.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import {
@@ -39,14 +39,7 @@ test("a turn binds its worktree generation and retires it before the final obser
       sandbox = workerSandbox as typeof sandbox;
       bridge.emit({ type: "session_info", sessionId: "sess-ithaca", isNew: true });
       bridge.emit({ type: "text_delta", text: "Ithaca is in sight." });
-      bridge.emit({
-        type: "result",
-        sessionId: "sess-ithaca",
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      bridge.emit(resultFrame("sess-ithaca", { costUsd: undefined }));
     },
   });
   const native = createNativeJournalFixture(brain, root),
@@ -180,14 +173,7 @@ test("a turn's tools reach reference source and its own worktree through the bou
       late = () =>
         bridge.referenceAccess!({ tool: "reference_worktree", input: { action: "list" } });
       bridge.emit({ type: "session_info", sessionId: "sess-ithaca-reference", isNew: true });
-      bridge.emit({
-        type: "result",
-        sessionId: "sess-ithaca-reference",
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      bridge.emit(resultFrame("sess-ithaca-reference", { costUsd: undefined }));
     },
   });
   const native = createNativeJournalFixture(brain, root),

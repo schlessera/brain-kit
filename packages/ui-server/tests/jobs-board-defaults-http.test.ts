@@ -1,3 +1,4 @@
+import { installBrainWithRoot } from "./helpers/fake-brain-cli";
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -57,11 +58,7 @@ for (const scenario of [
         mkdirSync(join(t.brainPath, "settings"));
         writeFileSync(join(t.brainPath, "settings/jobs.json"), JSON.stringify(scenario.saved));
       }
-      writeFileSync(
-        join(t.brainPath, "node_modules/.bin/brain"),
-        `#!${process.execPath}\nprocess.env.BRAIN_ROOT ??=${JSON.stringify(t.brainPath)}; await import(${JSON.stringify(BRAIN_BIN)});\n`,
-        { mode: 0o755 },
-      );
+      installBrainWithRoot(t.brainPath);
       expect(scenario.expected.length).toBeGreaterThan(0);
       if (scenario.configured) expect(scenario.configured.length).toBeGreaterThan(0);
       if (scenario.saved && "boards" in scenario.saved) {

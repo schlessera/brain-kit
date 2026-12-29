@@ -22,7 +22,7 @@ import { WsHost } from "../src/ws/host";
 import { runSession } from "../src/ws/run-session";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { createStaticBackendRegistry } from "../src/agent/backend";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
 import { createPrincipal, isUsablePrincipal, resolvePrincipal } from "../src/db/principals";
 
@@ -81,13 +81,7 @@ test("a turn's recipient comes from its backend's relay origin and a conversatio
         );
         const sessionId = request.sessionId ?? `voyage-${++named}`;
         request.bridge.emit({ type: "session_info", sessionId, isNew: !request.sessionId });
-        request.bridge.emit({
-          type: "result",
-          sessionId,
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        request.bridge.emit(resultFrame(sessionId, { outcome: undefined, costUsd: undefined }));
       },
     }),
     brainApplicationPolicy: () => ({ autoAllowed: [], available: [], lock: createKeyedLock() }),
