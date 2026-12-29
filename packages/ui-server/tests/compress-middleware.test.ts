@@ -369,6 +369,7 @@ describe("bounded API representations", () => {
   test("compresses other buffered reads independently of their cache policies", async () => {
     const app = fixture();
     for (const path of [
+      "/api/bootstrap?include=providers,voiceProviders,wikilinks",
       "/api/geo/coastline",
       "/api/skills/ithaca",
       "/api/schedules/due",
@@ -479,6 +480,7 @@ describe("bounded API representations", () => {
   test("leaves sensitive, range, raw and route-validated answers alone", async () => {
     const app = fixture();
     for (const path of [
+      "/api/bootstrap/other",
       "/api/vpn-check",
       "/api/auth/passkey/list",
       "/api/auth/principals",

@@ -3,6 +3,41 @@
 Authoritative component of the [integration contract](../integration-contract.md).
 Its [shared scope and versioning policy](../integration-contract.md) apply to every section below.
 
+## Transcript windows (additive, #6706)
+
+`@schlessera/brain-ui-sdk/protocol` exports `HISTORY_PAGING_CAPABILITY`
+(`"historyPaging"`). `ClientSessionResume` and its schema accept optional
+`pageId`, `limit`, `beforeIndex` and `rangeDigest`. `ServerSessionHistory`
+and its schema accept optional `pageId`, `mode` (`"replace"` or `"prepend"`),
+`hasMore`, `startIndex`, `totalMessages`, `chunkIndex` and `rangeDigest`.
+The SDK advertises support in its client hello. Callers that omit the page
+options keep full history. See the [negotiation and assembly rules](wire.md#optional-transcript-pages-additive-6706).
+
+## Activity subscriptions
+
+`ClientActivitySubscribe` and its SDK schema accept optional boolean
+`includePayloads`, `includeLifecycleSubPhases` (session), `rootsOnly` and
+`spansOnly` (index). The span list includes existing and new child steps
+without requesting span events. A root-only request takes precedence.
+See the [wire defaults and overlap rules](wire.md#activity-stream-rev-3-additive).
+`ServerActivityDelta` and its SDK schema accept an optional `payloadSpanId`
+hint for a slim session. The React activity store's `loadSpanPayloads` reads
+live spans, shares concurrent requests per span and rejects a failed read
+so the row can offer a retry. `BrainApi.activityRun` accepts an optional
+`payloadSpanId` alongside `includePayloads: true` to request one tool's
+payloads. Older hosts may return all authorized payloads.
+
+## Startup and batch reads
+
+`@schlessera/brain-ui-sdk/protocol` exposes `BootstrapSection`, `BootstrapResponse`,
+`ActivityRunList` and `ActivityRunSpans`. `DraftListResponse` gains optional
+`draftCount`, `bodies` and `omittedDraftIds`. The SDK schemas entry point adds
+`bootstrapResponseSchema` for section envelopes and `activityRunSpansSchema`
+for the mirror's detail fields. Each section body still has its original
+route's shape. `BrainApi.activityRuns` in `@schlessera/brain-ui-react` accepts
+`includeSpans?: boolean` and returns an `ActivityRunList`, with optional
+`details` and `omittedRunIds`. See [startup reads](../http-api.md#startup-and-bounded-details).
+
 ## Explicitly typed `@schlessera/brain-ui-sdk/schemas` exports (breaking, 0.45.0, #5138)
 
 - Every `*Schema` exported from `@schlessera/brain-ui-sdk/schemas` (protocol,
@@ -7323,12 +7358,14 @@ its `highWaterSeq` from one read transaction, or null when absent. The built-in
 store provides it. Without either atomic lifecycle reader, REST and the stream
 read the sequence through the store before its lifecycle row; REST still returns
 that conservative `lifecycleSeq` for prior store implementations.
-`ActivityStore.snapshotRun(runId, rootOnly?)` optionally reads only open roots
-with the full run sequence from the same transaction. The index stream lowers
-that floor only before a run change above the shared pump cursor, whose normal
-delta will reach that socket. It keeps the full floor for already-passed
-changes, including reconnects. Older stores returning full run snapshots
-remain supported.
+`ActivityStore.snapshotRun(runId, rootOnly?, includeEvents?)` optionally
+reads only open roots with the full run sequence from the same transaction.
+The default reads all spans and events. Passing `false` for `includeEvents`
+skips the event query while retaining the spans. A root-only read always
+omits events. The index stream lowers that floor only before a run change
+above the shared pump cursor, whose normal delta will reach that socket.
+It keeps the full floor for already-passed changes, including reconnects.
+Older stores returning full run snapshots remain supported.
 
 The internal startup observer's `missing(name, omitted?)` accepts an optional
 positive omitted observation count. The safe observer wrapper forwards that

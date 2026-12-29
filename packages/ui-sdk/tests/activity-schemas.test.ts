@@ -19,6 +19,13 @@ describe("activity client frames", () => {
     }
   });
 
+  test("the child-span index is an explicit boolean option", () => {
+    const subscribe = { type: "activity_subscribe", view: "index", spansOnly: true } as const;
+    const parsed = parseClientMessage(JSON.stringify(subscribe));
+    expect(parsed.ok && parsed.message).toEqual(subscribe);
+    expect(parseClientMessage(JSON.stringify({ ...subscribe, spansOnly: "true" })).ok).toBe(false);
+  });
+
   test("unknown view value is rejected with the standard error path", () => {
     const res = parseClientMessage(
       JSON.stringify({ type: "activity_subscribe", view: "everything" }),
