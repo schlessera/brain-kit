@@ -223,6 +223,8 @@ export { assertLoadedSdk } from "./loaded-sdk.js";
 export { rtkRewriteCommand } from "./rtk.js";
 
 export type { ReverseGeocodeConfig, ReverseGeocodeResult } from "./reverse-geocode.js";
+export { REVERSE_GEOCODE_ENV_VARS, resolveReverseGeocodeConfig } from "./reverse-geocode-env.js";
+export type { ReverseGeocodeEnvVar } from "./reverse-geocode-env.js";
 export { reverseGeocode } from "./reverse-geocode.js";
 export { geoConfigSchema } from "@schlessera/brain-geo";
 export type { GeoConfig, GeoConfigInput } from "@schlessera/brain-geo";

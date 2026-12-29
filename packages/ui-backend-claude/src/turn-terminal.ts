@@ -1,6 +1,7 @@
 import { SessionRosterIncompatibleError } from "./session-request-shape.js";
 import {
   FIRST_PARTY_FAILURE_CLASSES,
+  stateRoomEligible,
   type StateRoomObservation,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { ServerMessage, StartTurnRequest, TurnFailure } from "@schlessera/brain-ui-sdk/server";
@@ -48,12 +49,7 @@ export class TurnFrames {
 
   emit(msg: ServerMessage): void {
     const observation =
-      msg.type === "result" &&
-      !["worker_state_busy", "session_too_large", "worker_state_exceeded"].includes(
-        msg.failure?.errorClass ?? "",
-      )
-        ? this.stateRoom?.()
-        : undefined;
+      msg.type === "result" && stateRoomEligible(msg.failure) ? this.stateRoom?.() : undefined;
     if (msg.type === "result" && observation) msg = { ...msg, stateRoom: observation };
     // The cast is safe: backends never emit the (unscoped) server_hello
     // frame, and every other ServerMessage accepts a sessionId.

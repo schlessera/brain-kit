@@ -2420,6 +2420,16 @@ the backend's id being `claude` or `pi`. A backend passed through
 `WsHostOptions.isPrincipalAuthorized`; without it nobody is authorized and
 those effects are refused. `createApp` always passes it.
 
+**Additive (0.47.0, #2492): geocoding settings and the state-room rule.**
+`@schlessera/brain-ui-sdk/server` gains `resolveReverseGeocodeConfig(env)` and
+`REVERSE_GEOCODE_ENV_VARS` with `ReverseGeocodeEnvVar`, so every backend reads
+`BRAIN_UI_REVERSE_GEOCODE` and the `NOMINATIM_*` variables with the same
+defaults. `@schlessera/brain-ui-sdk/protocol` gains `stateRoomEligible(failure)`:
+false for `worker_state_busy`, `session_too_large` and `worker_state_exceeded`,
+whose `result` carries no `stateRoom`, and true otherwise. All are
+`@experimental`. Variable names, defaults and which results carry `stateRoom`
+are unchanged.
+
 **Additive (0.47.0, #2772): spawn option, probe timeout and mask names.**
 `@schlessera/brain-ui-sdk/server` gains `execWrapperSpawnOptions` and
 `VERSION_PROBE_TIMEOUT_MS`. `@schlessera/brain-backend-claude` gains

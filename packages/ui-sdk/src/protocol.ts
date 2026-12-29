@@ -2129,7 +2129,7 @@ export interface TurnFailure {
   authAction?: SubscriptionAuthAction;
 }
 
-export { FIRST_PARTY_FAILURE_CLASSES } from "./failure-classes.js";
+export { FIRST_PARTY_FAILURE_CLASSES, stateRoomEligible } from "./failure-classes.js";
 
 /**
  * A model call that failed and will be retried (additive; #575), on a

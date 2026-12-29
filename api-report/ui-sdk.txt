@@ -667,6 +667,7 @@ export "." (./src/index.ts)
   longChatStep
   parseHandoffText
   stateRoomCopy
+  stateRoomEligible
   stateRoomWarning
   subscriptionAuthAction
   sumModelUsage
@@ -1838,6 +1839,7 @@ export "./client" (./src/client/index.ts)
   registerContentRenderers
   registerToolRenderers
   stateRoomCopy
+  stateRoomEligible
   stateRoomWarning
   subscriptionAuthAction
   sumModelUsage
@@ -2062,6 +2064,7 @@ export "./internal/env" (./src/config/env.ts)
 
 export "./internal/failure-classes" (./src/failure-classes.ts)
   FIRST_PARTY_FAILURE_CLASSES
+  stateRoomEligible
 
 export "./internal/safety" (./src/safety.ts)
   type ClientSafetyRead
@@ -2800,6 +2803,7 @@ export "./protocol" (./src/protocol.ts)
   longChatStep
   parseHandoffText
   stateRoomCopy
+  stateRoomEligible
   stateRoomWarning
   subscriptionAuthAction
   sumModelUsage
@@ -3961,6 +3965,7 @@ export "./server" (./src/server/index.ts)
   REQUEST_SECRET_TOOL_NAME
   RESOLVE_ACTION_CONTRACT
   RESOLVE_ACTION_INPUT_SCHEMA
+  REVERSE_GEOCODE_ENV_VARS
   type ReadAttachmentInput
   type RecordingTranscription
   type RecoverableTranscriptStore
@@ -3989,6 +3994,7 @@ export "./server" (./src/server/index.ts)
   type ResolveActionInput
   type ResolvedBackendModule
   type ReverseGeocodeConfig
+  type ReverseGeocodeEnvVar
   type ReverseGeocodeResult
   type RuntimeNotice
   SAFETY_ADMISSION_REFUSALS
@@ -4431,6 +4437,7 @@ export "./server" (./src/server/index.ts)
   readAdmissionSafety
   reportSafetyRefusal
   requestToolPermission
+  resolveReverseGeocodeConfig
   resolveThinkingLevel
   reverseGeocode
   rtkRewriteCommand
@@ -4446,6 +4453,7 @@ export "./server" (./src/server/index.ts)
   signedArea
   simplify
   stateRoomCopy
+  stateRoomEligible
   stateRoomWarning
   stitch
   subscriptionAuthAction
@@ -19035,6 +19043,8 @@ signatures (every public export and the types it is made of)
         optionId: z.ZodString;
         sessionId: z.ZodString;
     }, z.core.$strict>;
+  REVERSE_GEOCODE_ENV_VARS (packages/ui-sdk/src/server/reverse-geocode-env.ts)
+    const REVERSE_GEOCODE_ENV_VARS: readonly ReverseGeocodeEnvVar[];
   ReadAttachmentInput (packages/ui-sdk/src/tool-contracts/attachment.ts)
     export type ReadAttachmentInput = z.infer<typeof READ_ATTACHMENT_INPUT_SCHEMA>;
   RecordingTranscription (packages/ui-sdk/src/protocol.ts)
@@ -19256,6 +19266,13 @@ signatures (every public export and the types it is made of)
         geo?: GeoConfigInput;
         fetchImpl?: FetchLike;
         admissionDir?: string;
+    }
+  ReverseGeocodeEnvVar (packages/ui-sdk/src/server/reverse-geocode-env.ts)
+    export interface ReverseGeocodeEnvVar {
+        name: string;
+        description: string;
+        default: string;
+        required: false;
     }
   ReverseGeocodeResult (packages/ui-sdk/src/server/reverse-geocode.ts)
     export interface ReverseGeocodeResult {
@@ -23931,6 +23948,8 @@ signatures (every public export and the types it is made of)
     export function requestToolPermission(bridge: Pick<BackendBridge, "requestPermission" | "activity" | "checkpointPermission" | "admissionSafety"> | null | undefined, request: PermissionRequest, options?: RequestToolPermissionOptions): Promise<PermissionDecision>;
   resolutionEffectSchema (packages/ui-sdk/src/schemas.ts)
     const resolutionEffectSchema: z.ZodType<ResolutionEffect>;
+  resolveReverseGeocodeConfig (packages/ui-sdk/src/server/reverse-geocode-env.ts)
+    export function resolveReverseGeocodeConfig(env: Readonly<Record<string, string | undefined>>): ReverseGeocodeConfig;
   resolveThinkingLevel (packages/ui-sdk/src/protocol-helpers.ts)
     export function resolveThinkingLevel(requested: ThinkingLevel, supported: readonly ThinkingLevel[]): ThinkingLevel | undefined;
   reverseGeocode (packages/ui-sdk/src/server/reverse-geocode.ts)
@@ -26897,6 +26916,10 @@ signatures (every public export and the types it is made of)
   simplify (packages/geo/src/coastline.ts) recorded in api-report/geo.txt
   stateRoomCopy (packages/ui-sdk/src/state-room.ts)
     export function stateRoomCopy(observation: StateRoomObservation): string;
+  stateRoomEligible (packages/ui-sdk/src/failure-classes.ts)
+    export function stateRoomEligible(failure: {
+        errorClass?: string;
+    } | null | undefined): boolean;
   stateRoomObservationSchema (packages/ui-sdk/src/schemas.ts)
     const stateRoomObservationSchema: z.ZodType<StateRoomObservation>;
   stateRoomWarning (packages/ui-sdk/src/state-room.ts)

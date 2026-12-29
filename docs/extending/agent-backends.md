@@ -544,6 +544,11 @@ promises.
   the allowlist you chose for the request; `namesFor(operation)` gives the names
   that grant an operation, taken from `BRAIN_APPLICATION_TOOLS` with your prefix
   and any older alias. Do not list the operations yourself.
+- **Location and state room** (#2492). Resolve the location tool's geocoding
+  service with `resolveReverseGeocodeConfig(env)`, and document its variables
+  from `REVERSE_GEOCODE_ENV_VARS`. If you report `stateRoom` on a `result`,
+  attach it only when `stateRoomEligible(failure)`, from
+  `@schlessera/brain-ui-sdk/protocol`, says so.
 - **Subprocesses.** Read the wrapper with `validateExecWrapper` from
   `EXEC_WRAPPER_ENV` (the killer from `EXEC_KILLER_ENV`), launch through
   `wrapCommand` with `execWrapperSpawnOptions(wrapper)` in the spawn options,

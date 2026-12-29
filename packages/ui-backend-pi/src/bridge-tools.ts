@@ -75,7 +75,7 @@ import {
 } from "@schlessera/brain-ui-sdk/server";
 import { z } from "zod";
 
-import { resolveEnv } from "./config/env.js";
+import { reverseGeocodeConfig } from "./config/env.js";
 import { piMaskFilename, piReportedMaskPath } from "./mask-names.js";
 import type { TurnContext } from "./turn-context.js";
 
@@ -97,16 +97,6 @@ export function toPiParameters(schema: z.ZodObject | ToolContract): ToolDefiniti
   const parameters = toolInputJsonSchema(schema) as ToolDefinition["parameters"];
   piParametersCache.set(schema, parameters);
   return parameters;
-}
-
-export function resolveLocationReverseGeocodeConfig(): ReverseGeocodeConfig {
-  const env = resolveEnv();
-  return {
-    enabled: env.reverseGeocodeEnabled,
-    url: env.nominatimUrl,
-    userAgent: env.nominatimUserAgent,
-    publicServiceEligible: env.nominatimPublicServiceEligible,
-  };
 }
 
 export interface PiBridgeToolOptions {
@@ -338,7 +328,7 @@ export function createPiBridgeTools(options: PiBridgeToolOptions): ToolDefinitio
       }
       const parsed = GET_CURRENT_LOCATION_INPUT_SCHEMA.parse(input);
       const payload = await handleGetCurrentLocation(parsed, turn.bridge, {
-        reverseGeocodeConfig: options.reverseGeocodeConfig ?? resolveLocationReverseGeocodeConfig(),
+        reverseGeocodeConfig: options.reverseGeocodeConfig ?? reverseGeocodeConfig(),
         ...(options.reverseGeocode ? { reverseGeocode: options.reverseGeocode } : {}),
       });
       return textResult(JSON.stringify(payload), payload);

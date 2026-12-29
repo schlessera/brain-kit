@@ -14,9 +14,13 @@
  * diffs against the package's env documentation.
  */
 
-import { envFlag } from "@schlessera/brain-common/internal/env";
 import type { DynamicEnvReadSpec } from "@schlessera/brain-common/internal/env";
-import { type ExecWrapperConfig } from "@schlessera/brain-ui-sdk/server";
+import {
+  REVERSE_GEOCODE_ENV_VARS,
+  resolveReverseGeocodeConfig,
+  type ExecWrapperConfig,
+  type ReverseGeocodeConfig,
+} from "@schlessera/brain-ui-sdk/server";
 import {
   EXEC_KILLER_ENV,
   EXEC_WRAPPER_ENV,
@@ -113,33 +117,7 @@ export const ENV_VARS: readonly EnvVarSpec[] = [
       "login is read.",
     required: false,
   },
-  {
-    name: "BRAIN_UI_REVERSE_GEOCODE",
-    description:
-      '"0"/"off"/"false" disables reverse geocoding in the location tool ' +
-      "(raw coordinates only).",
-    default: "enabled",
-    required: false,
-  },
-  {
-    name: "NOMINATIM_PUBLIC_SERVICE_ELIGIBLE",
-    description:
-      "Explicit informed public Nominatim eligibility; enabled alone does not qualify. Configure a suitable endpoint for excluded uses.",
-    default: "false",
-    required: false,
-  },
-  {
-    name: "NOMINATIM_URL",
-    description: "Reverse-geocoding endpoint.",
-    default: "https://nominatim.openstreetmap.org",
-    required: false,
-  },
-  {
-    name: "NOMINATIM_USER_AGENT",
-    description: "Identifying User-Agent for Nominatim (usage-policy requirement).",
-    default: "brain-kit-ui/1.0",
-    required: false,
-  },
+  ...REVERSE_GEOCODE_ENV_VARS,
 ];
 
 export const DYNAMIC_ENV_READS: readonly DynamicEnvReadSpec[] = [
@@ -178,6 +156,7 @@ export interface ClaudeBackendEnv {
 
 /** Resolve the statically-named variables. Reads happen here and only here. */
 export function resolveEnv(env: NodeJS.ProcessEnv = process.env): ClaudeBackendEnv {
+  const geocoding = resolveReverseGeocodeConfig(env);
   return {
     anthropicApiKey: env.ANTHROPIC_API_KEY,
     claudeCodeOauthToken: env.CLAUDE_CODE_OAUTH_TOKEN,
@@ -185,11 +164,16 @@ export function resolveEnv(env: NodeJS.ProcessEnv = process.env): ClaudeBackendE
       .split(",")
       .map((origin) => origin.trim())
       .filter(Boolean),
-    reverseGeocodeEnabled: envFlag(env.BRAIN_UI_REVERSE_GEOCODE, true),
-    nominatimUrl: env.NOMINATIM_URL || "https://nominatim.openstreetmap.org",
-    nominatimUserAgent: env.NOMINATIM_USER_AGENT || "brain-kit-ui/1.0",
-    nominatimPublicServiceEligible: envFlag(env.NOMINATIM_PUBLIC_SERVICE_ELIGIBLE, false),
+    reverseGeocodeEnabled: geocoding.enabled,
+    nominatimUrl: geocoding.url,
+    nominatimUserAgent: geocoding.userAgent,
+    nominatimPublicServiceEligible: geocoding.publicServiceEligible ?? false,
   };
+}
+
+/** The location tool's geocoding service, read at call time. */
+export function reverseGeocodeConfig(): ReverseGeocodeConfig {
+  return resolveReverseGeocodeConfig(process.env);
 }
 
 /**

@@ -1,5 +1,6 @@
 import {
   FIRST_PARTY_FAILURE_CLASSES,
+  stateRoomEligible,
   HOST_TIMEOUT_OUTCOME_DETAIL,
   hostStopFromOutcomeDetail,
 } from "@schlessera/brain-ui-sdk/protocol";
@@ -350,13 +351,7 @@ export const chatFrameHandlers = {
     if (msg.awaiting) context.state.deferAskExchange(context.key, msg.requestId, true);
   },
   result: (msg, context) => {
-    if (
-      context.key !== null &&
-      msg.stateRoom &&
-      !["worker_state_busy", "session_too_large", "worker_state_exceeded"].includes(
-        msg.failure?.errorClass ?? "",
-      )
-    )
+    if (context.key !== null && msg.stateRoom && stateRoomEligible(msg.failure))
       context.state.setStateRoom(context.key, msg.stateRoom);
     if (context.key !== null) context.state.setContextSize(context.key, msg.contextSize);
     // The host's hard turn limit ended it (#3356): the conversation says so,

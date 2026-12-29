@@ -15,20 +15,10 @@ import {
   type LocationHandlerOptions,
 } from "@schlessera/brain-ui-sdk/server";
 
-import { resolveEnv } from "./config/env.js";
+import { reverseGeocodeConfig } from "./config/env.js";
 
 /** Bridges the tool to the host's location provider (`BackendBridge.getLocation`). */
 export type LocationHandler = (options?: GeoRequestOptions) => Promise<LocationFix>;
-
-export function resolveLocationReverseGeocodeConfig(): ReverseGeocodeConfig {
-  const env = resolveEnv();
-  return {
-    enabled: env.reverseGeocodeEnabled,
-    url: env.nominatimUrl,
-    userAgent: env.nominatimUserAgent,
-    publicServiceEligible: env.nominatimPublicServiceEligible,
-  };
-}
 
 export interface LocationToolOptions {
   reverseGeocodeConfig?: ReverseGeocodeConfig;
@@ -47,8 +37,7 @@ export function createLocationTool(handler: LocationHandler, options: LocationTo
           parsed,
           { getLocation: handler } as BackendBridge,
           {
-            reverseGeocodeConfig:
-              options.reverseGeocodeConfig ?? resolveLocationReverseGeocodeConfig(),
+            reverseGeocodeConfig: options.reverseGeocodeConfig ?? reverseGeocodeConfig(),
             ...(options.reverseGeocode ? { reverseGeocode: options.reverseGeocode } : {}),
           },
         );
