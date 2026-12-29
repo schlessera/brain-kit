@@ -88,6 +88,7 @@ row's real mounting check. They do not establish mounting by themselves.
 | `POST /api/auth/principals/:id/reference-grants` | `mounted supported handler: POST /api/auth/principals/:id/reference-grants` | RG, O, Z |
 | `DELETE /api/auth/principals/:id/reference-grants/:grantId` | `mounted supported handler: DELETE /api/auth/principals/:id/reference-grants/:grantId` | RG, O |
 | `POST /api/brain/add` | `mounted supported handler: POST /api/brain/add` | B, C, Z |
+| `GET /api/bootstrap` | `mounted supported handler: GET /api/bootstrap` | X, R |
 | `GET /api/brain/briefing` | `mounted supported handler: GET /api/brain/briefing` | B |
 | `POST /api/brain/index` | `mounted supported handler: POST /api/brain/index` | B, C |
 | `GET /api/brain/list` | `mounted supported handler: GET /api/brain/list` | B |

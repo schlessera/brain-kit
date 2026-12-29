@@ -10,6 +10,7 @@
 import { afterEach, describe, expect, test, vi } from "bun:test";
 import { RESTORE_DEADLINE_MS } from "../src/connection.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
+import { PROTOCOL_REV } from "@schlessera/brain-ui-sdk/protocol";
 import { conversationProfileSchema, serverHelloSchema } from "@schlessera/brain-ui-sdk/schemas";
 import { restorationOf } from "../src/stores/chat-state.js";
 
@@ -170,7 +171,9 @@ describe("a reload that kept the selected session's id", () => {
     expect(
       socket.frames("session_resume"),
       "one request for the selected session's history, not one per greeting",
-    ).toEqual([{ type: "session_resume", sessionId: OGYGIA }]);
+    ).toEqual([
+      { type: "session_resume", sessionId: OGYGIA, limit: 100, pageId: expect.any(String) },
+    ]);
 
     socket.deliver({ type: "session_info", sessionId: OGYGIA, isNew: false });
     socket.deliver({ type: "session_history", sessionId: OGYGIA, messages: HISTORY });
@@ -225,7 +228,9 @@ describe("a reload that kept the selected session's id", () => {
     const next = Socket.instances.at(-1)!;
     expect(next).not.toBe(first);
     next.open();
-    expect(next.frames("session_resume")).toEqual([{ type: "session_resume", sessionId: OGYGIA }]);
+    expect(next.frames("session_resume")).toEqual([
+      { type: "session_resume", sessionId: OGYGIA, limit: 100, pageId: expect.any(String) },
+    ]);
   });
 
   test("a request the host never answered is asked again on the next connection, and on the session's next idle", () => {
@@ -237,7 +242,7 @@ describe("a reload that kept the selected session's id", () => {
     const next = Socket.instances.at(-1)!;
     next.open();
     expect(next.frames("session_resume"), "the swallowed request is asked again").toEqual([
-      { type: "session_resume", sessionId: OGYGIA },
+      { type: "session_resume", sessionId: OGYGIA, limit: 100, pageId: expect.any(String) },
     ]);
     // A status for the session with no history before it: the reply was lost.
     next.deliver({ type: "status", sessionId: OGYGIA, status: "idle" });
@@ -281,6 +286,117 @@ describe("a reload that kept the selected session's id", () => {
     socket.deliver({ type: "session_history", sessionId: OGYGIA, messages: HISTORY });
     expect(restorationOf(root.stores.chat.getState())).toBeNull();
   });
+
+  function timedOutPage() {
+    vi.useFakeTimers();
+    const root = reloaded();
+    const socket = connect(root);
+    socket.deliver({
+      type: "server_hello",
+      protocolRev: PROTOCOL_REV,
+      capabilities: { historyPaging: true },
+    });
+    const page = {
+      type: "session_history",
+      sessionId: OGYGIA,
+      pageId: socket.frames("session_resume")[0]!.pageId,
+      mode: "replace",
+      startIndex: 0,
+      chunkIndex: 0,
+      totalMessages: HISTORY.length,
+      hasMore: false,
+      messages: HISTORY,
+    };
+    vi.advanceTimersByTime(RESTORE_DEADLINE_MS);
+    expect(restorationOf(root.stores.chat.getState())).toEqual({
+      sessionId: OGYGIA,
+      phase: "failed",
+      failure: { reason: "timeout" },
+    });
+    vi.advanceTimersByTime(1000);
+    expect(typedMessage(root, "Sail tonight?")).toBe(false);
+    expect(socket.frames("session_resume")).toHaveLength(1);
+    return { root, socket, page };
+  }
+
+  test("the selected chat can recover on its late first page without a Retry", () => {
+    const { root, socket, page } = timedOutPage();
+    socket.deliver(page);
+    const chat = root.stores.chat.getState();
+    expect(chat.buffers[OGYGIA]?.messages.map((m) => m.content)).toEqual(
+      HISTORY.map((m) => m.content),
+    );
+    expect(restorationOf(chat)).toBeNull();
+    expect(socket.frames("chat_message")).toEqual([]);
+    expect(typedMessage(root, "Sail tonight?")).toBe(true);
+    socket.deliver(page);
+    expect(socket.frames("session_resume")).toHaveLength(1);
+    expect(root.stores.chat.getState().buffers[OGYGIA]?.messages).toBe(
+      chat.buffers[OGYGIA]?.messages,
+    );
+  });
+
+  for (const stalled of [true, false]) {
+    test(`late first page publishes only after contiguous chunks (stalled=${stalled})`, () => {
+      const { root, socket, page } = timedOutPage();
+      const tail = Array.from({ length: 100 }, (_, i) => HISTORY[i % 2]!);
+      const header = {
+        ...page,
+        startIndex: 200,
+        totalMessages: 300,
+        hasMore: true,
+        rangeDigest: "a".repeat(64),
+      };
+      socket.deliver({ ...header, chunkIndex: 200, messages: tail.slice(0, 40) });
+      vi.advanceTimersByTime(RESTORE_DEADLINE_MS + (stalled ? 1 : -1));
+      expect(typedMessage(root, "Sail tonight?")).toBe(false);
+      expect(root.stores.chat.getState().buffers[OGYGIA]?.messages).toEqual([]);
+      socket.deliver({ ...header, chunkIndex: 240, append: true, messages: tail.slice(40) });
+      const chat = root.stores.chat.getState();
+      expect(chat.buffers[OGYGIA]?.messages).toHaveLength(stalled ? 0 : 100);
+      if (stalled) expect(restorationOf(chat)?.phase).toBe("failed");
+      else {
+        expect(restorationOf(chat)).toBeNull();
+        expect(chat.buffers[OGYGIA]?.historyPage?.startIndex).toBe(200);
+      }
+    });
+  }
+
+  for (const cause of ["Retry", "reconnect", "selection change", "host refusal"]) {
+    test(`a late first page is obsolete after ${cause}`, () => {
+      const { root, socket, page } = timedOutPage();
+      const chat = root.stores.chat.getState();
+      let current = socket;
+      if (cause === "Retry") chat.clearRestoreFailure(OGYGIA);
+      if (cause === "reconnect") {
+        socket.drop();
+        root.connection.reconnectNow();
+        current = Socket.instances.at(-1)!;
+        current.open();
+        current.deliver({
+          type: "server_hello",
+          protocolRev: PROTOCOL_REV,
+          capabilities: { historyPaging: true },
+        });
+      }
+      if (cause === "selection change") chat.setActiveSession("aeaea-circe");
+      if (cause === "host refusal")
+        socket.deliver({
+          type: "error",
+          code: "SESSION_LOAD_ERROR",
+          message: "Unavailable",
+          sessionId: OGYGIA,
+        });
+      current.deliver(page);
+      expect(root.stores.chat.getState().buffers[OGYGIA]?.messages).toEqual([]);
+      if (cause === "Retry" || cause === "reconnect") {
+        const pageId = current.frames("session_resume").at(-1)!.pageId;
+        expect(pageId).not.toBe(page.pageId);
+        current.deliver({ ...page, pageId });
+        expect(restorationOf(root.stores.chat.getState())).toBeNull();
+      }
+    });
+  }
 
   test("the bound runs from a request that left: offline, the session stays restoring", () => {
     vi.useFakeTimers();
@@ -361,7 +477,7 @@ describe("a reload that kept the selected session's id", () => {
     expect(socket.frames("session_resume"), "no automatic loop on the same socket").toHaveLength(1);
     root.stores.chat.getState().clearRestoreFailure(OGYGIA);
     expect(socket.frames("session_resume")).toEqual([
-      { type: "session_resume", sessionId: OGYGIA },
+      { type: "session_resume", sessionId: OGYGIA, limit: 100, pageId: expect.any(String) },
       { type: "session_resume", sessionId: OGYGIA },
     ]);
     socket.deliver({ type: "session_history", sessionId: "aeaea-circe", messages: HISTORY });

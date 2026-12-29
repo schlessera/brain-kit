@@ -1,5 +1,5 @@
 import { visibleTimeout } from "../../lib/visible-timeout.js";
-import { useEffect, useState, type ComponentType } from "react";
+import { useCallback, useEffect, useState, type ComponentType } from "react";
 import { TurnErrorCard } from "@schlessera/brain-ui-kit";
 import {
   FIRST_PARTY_FAILURE_CLASSES,
@@ -97,6 +97,8 @@ export function TurnErrorView({
   const failedProfileId = useChatStore((s) => (sessionId ? s.profileIds[sessionId] : undefined));
   const connected = useConnectionStore((s) => s.wsStatus === "connected");
   const messages = useChatStore((s) => (sessionId ? s.buffers[sessionId]?.messages : undefined));
+  const earlier = useChatStore((s) => (sessionId ? s.buffers[sessionId]?.historyPage : undefined));
+  const replaying = useChatStore((s) => !!sessionId && !!s.historyReplaying[sessionId]);
   const retryOnSheet = useHandoffStore((s) =>
     s.sheet?.retry && s.sheet.retry.failedTurnId === message.retryOfTurnId ? s.sheet.retry : null,
   );
@@ -120,12 +122,36 @@ export function TurnErrorView({
     Boolean(sessionId) &&
     Boolean(message.retryOfTurnId) &&
     RETRY_ON_CLASSES.has(failure.errorClass) &&
-    asked !== null
+    (asked !== null || earlier)
       ? retryOnProfiles(available, failedProfileId, backend)
       : [];
+  // A tail can prove a request is later, never that it is first. Pi's
+  // assistant steps can even leave the request itself on an earlier page.
+  // Read only until this card can decide. A page never dispatches a retry.
+  // Same-profile Retry also needs the ask for original attachment details
+  // omitted from retry_receipt. It need not establish whether the ask was first.
+  const retryHere = latest && presentation.retry && Boolean(message.retryOfTurnId);
+  const missingAsk = !!earlier && !asked;
+  const checkingAsk = !!earlier && (!asked || asked.first);
+  const needEarlier =
+    (missingAsk && retryHere) ||
+    (checkingAsk && retryOn.length > 0) ||
+    (!!earlier && failure.errorClass === "server_error" && !repeated);
+  const readEarlier = useCallback(() => {
+    if (sessionId && earlier)
+      root.connection.send({
+        type: "session_resume",
+        sessionId,
+        beforeIndex: earlier.startIndex,
+        limit: 100,
+      });
+  }, [root, sessionId, earlier]);
+  useEffect(() => {
+    if (needEarlier && connected && !replaying && !earlier?.status) readEarlier();
+  }, [needEarlier, connected, replaying, earlier, readEarlier]);
   const retryingOn = retryOnSheet?.verbatim ? retryOnSheet.providerId : null;
   function retryOnProfile(providerId: string) {
-    if (!sessionId || !message.retryOfTurnId || !asked) return;
+    if (!sessionId || !message.retryOfTurnId || !asked || checkingAsk) return;
     const store = root.stores.handoff.getState();
     const failedTurnId = message.retryOfTurnId;
     // A chat's first message goes over as it was, in one click; any later one is reviewed first. So is one the host
@@ -202,7 +228,7 @@ export function TurnErrorView({
       : []),
     // Retry is wired below to the host's retained original request, rather
     // than reconstructing an attachment-bearing prompt from count-only history.
-    ...(latest && presentation.retry && message.retryOfTurnId
+    ...(retryHere
       ? [
           {
             label: uncertain
@@ -213,7 +239,7 @@ export function TurnErrorView({
                   ? retryWaitLabel(failure.resetsAt!, reset.remaining, reset.now)
                   : "Retry",
             primary: true,
-            disabled: busy || (!uncertain && reset.remaining > 0),
+            disabled: busy || (!uncertain && (missingAsk || reset.remaining > 0)),
             onClick: () => {
               if (uncertain && sessionId) {
                 root.connection.checkRetryDelivery(sessionId);
@@ -249,9 +275,18 @@ export function TurnErrorView({
         retryingOn === profile.id ? `Retrying on ${profile.label}…` : `Retry on ${profile.label}`,
       // The first is the way forward while Retry waits on a reset.
       primary: index === 0 && reset.remaining > 0,
-      disabled: busy || !connected || retryingOn !== null,
+      disabled: busy || !connected || retryingOn !== null || checkingAsk,
       onClick: () => retryOnProfile(profile.id),
     })),
+    ...(needEarlier && earlier?.status === "failed"
+      ? [
+          {
+            label: "Retry earlier messages",
+            disabled: !connected || replaying,
+            onClick: readEarlier,
+          },
+        ]
+      : []),
     {
       label: failure.authAction ? "Copy instructions" : "Copy details",
       primary: !canContinue && (!presentation.retry || !latest || !message.retryOfTurnId),
@@ -287,7 +322,10 @@ export function TurnErrorView({
                 ? `Couldn't retry on another profile: ${retryOutcome.message ?? "the new chat wasn't created."}`
                 : retryOutcome?.kind === "uncertain"
                   ? "Didn't hear back about the new chat. Checking again on the same profile won't start a second one."
-                  : notice
+                  : notice ||
+                    (needEarlier && earlier?.status === "loading"
+                      ? "Loading earlier messages…"
+                      : "")
         }
         retryWarning={latest && presentation.retry && Boolean(message.retryOfTurnId)}
       />

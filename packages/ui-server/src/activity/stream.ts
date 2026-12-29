@@ -24,6 +24,7 @@ import {
   SPAN_TOOL_NAME_PREFIX,
   type ActivityRunRollup,
   type ActivitySpan,
+  type ActivityTurnLifecycle,
   type ActivitySpanEvent,
   type ClientActivitySubscribe,
   type ClientActivityUnsubscribe,
@@ -78,10 +79,39 @@ const TOOL_NAME_PREFIX = SPAN_TOOL_NAME_PREFIX;
 export const COMPUTE_RUN_PREFIX = "compute:";
 const isComputeRun = (runId: string) => runId.startsWith(COMPUTE_RUN_PREFIX);
 
-interface Subscription {
-  view: "index" | "session" | "run";
-  sessionId?: string;
-  runId?: string;
+type Subscription = Omit<ClientActivitySubscribe, "type">;
+
+function allowsPayloads(sub: Subscription) {
+  return (
+    sub.view === "run" ||
+    (sub.view === "session" ? sub.includePayloads !== false : !sub.rootsOnly && !sub.spansOnly)
+  );
+}
+
+function isPayload(event: SpanEventRow) {
+  return event.eventType === "tool_input" || event.eventType === "tool_output";
+}
+
+function tracksLifecycle(sub: Subscription, record: ActivityTurnLifecycle) {
+  return (
+    sub.view === "index" ||
+    (sub.view === "run"
+      ? sub.runId === record.turnId || sub.runId === record.lifecycleId
+      : sub.sessionId === record.sessionId)
+  );
+}
+
+function projectLifecycle(record: ActivityTurnLifecycle, scopes: Subscription[]) {
+  if (
+    scopes.some(
+      (s) =>
+        tracksLifecycle(s, record) &&
+        (s.view !== "session" || s.includeLifecycleSubPhases !== false),
+    )
+  )
+    return record;
+  const { subPhases: _subPhases, openSubPhases: _openSubPhases, ...summary } = record;
+  return summary;
 }
 
 /** Store row → wire span. Lifts the typed fields the protocol promotes
@@ -256,7 +286,11 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
   }
 
   function subKey(s: Subscription): string {
-    return `${s.view}:${s.sessionId ?? ""}:${s.runId ?? ""}`;
+    return s.view === "index"
+      ? "index"
+      : s.view === "run"
+        ? `run:${s.runId}`
+        : `session:${s.sessionId}`;
   }
 
   function matches(sub: Subscription, runId: string, span?: SpanRow): boolean {
@@ -333,32 +367,53 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
           cursor = change.changeId;
           const span = change.kind === "span" ? change.span : undefined;
           if (span) noteSpan(span);
-          // All matching scopes currently receive the same complete delta.
-          // Keep this encoding local to this change and this projection.
-          let encoded: ReturnType<typeof shrinkAndSerialize> | undefined;
+          // Encode each permitted projection once per change.
+          type Payload = ReturnType<typeof shrinkAndSerialize>;
+          let complete: Payload | undefined,
+            summary: Payload | undefined,
+            hint: Payload | undefined;
           // Read once per change, and only when some subscription matches it.
           let run: RunPrincipal | undefined;
           for (const entry of subscriptions.values()) {
             if (change.kind !== "lifecycle" && !entry.compute && isComputeRun(change.runId))
               continue;
-            if (
-              entry.subscriptions.some((s) =>
-                change.kind === "lifecycle"
-                  ? s.view === "index" ||
-                    (s.view === "run"
-                      ? s.runId === change.lifecycle.turnId ||
-                        s.runId === change.lifecycle.lifecycleId
-                      : s.sessionId === change.lifecycle.sessionId)
-                  : matches(s, change.runId, span),
-              ) &&
-              entry.viewer.sees((run ??= principalOf(change.runId)))
-            ) {
-              encoded ??= shrinkAndSerialize(deltaFrame(change));
-              try {
-                sendSerialized(entry.ws, encoded);
-              } catch {
-                log?.emit({ severityText: "WARN", body: "activity delivery failed" });
-              }
+            const scopes = entry.subscriptions;
+            let omitted: string | undefined;
+            const requested = scopes.some((s) => {
+              if (change.kind === "lifecycle") return tracksLifecycle(s, change.lifecycle);
+              if (!matches(s, change.runId, span)) return false;
+              if (s.view === "index" && s.rootsOnly)
+                return change.kind === "span" && change.span.parentSpanId === null;
+              if (s.view === "index" && s.spansOnly) return change.kind === "span";
+              if (change.kind !== "event" || !isPayload(change.event) || allowsPayloads(s))
+                return true;
+              // A matching full view still wins, regardless of scope order.
+              omitted = change.event.spanId;
+              return false;
+            });
+            if ((!requested && !omitted) || !entry.viewer.sees((run ??= principalOf(change.runId))))
+              continue;
+            let payload: Payload;
+            if (!requested) {
+              payload = hint ??= shrinkAndSerialize({
+                type: "activity_delta",
+                runId: change.runId,
+                seq: change.seq,
+                payloadSpanId: omitted,
+              });
+            } else if (change.kind === "lifecycle") {
+              const lifecycle = projectLifecycle(change.lifecycle, scopes);
+              payload =
+                lifecycle === change.lifecycle
+                  ? (complete ??= shrinkAndSerialize(deltaFrame(change)))
+                  : (summary ??= shrinkAndSerialize({ ...deltaFrame(change), lifecycle }));
+            } else {
+              payload = complete ??= shrinkAndSerialize(deltaFrame(change));
+            }
+            try {
+              sendSerialized(entry.ws, payload);
+            } catch {
+              log?.emit({ severityText: "WARN", body: "activity delivery failed" });
             }
           }
         }
@@ -378,6 +433,7 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
   function sendSnapshot(
     ws: WSContext,
     sub: Subscription,
+    scopes: Subscription[],
     compute: boolean,
     viewer: ActivityViewer,
   ): void {
@@ -407,20 +463,28 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
         const snap = store.snapshotRun(root.runId);
         if (!snap) continue;
         spans = spans.concat(snap.spans);
-        events = events.concat(snap.events);
+        // The socket shares a per-run floor. Supply pending payloads here
+        // whenever an overlapping scope needs them, before advancing it.
+        const payloads = scopes.some((s) => matches(s, root.runId, root) && allowsPayloads(s));
+        events = events.concat(
+          payloads ? snap.events : snap.events.filter((event) => !isPayload(event)),
+        );
         highWater[snap.runId] = snap.highWaterSeq;
       }
     } else {
       // Candidate discovery has no authority over a later row or floor.
       const seen = new Set<string>();
+      const steps = sub.spansOnly && !sub.rootsOnly;
       for (const root of store.openRootSpans()) {
         if (!shown(root.runId) || seen.has(root.runId)) continue;
         seen.add(root.runId);
-        const snap = store.snapshotRun(root.runId, true);
-        if (!snap) continue;
-        spans.push(
-          ...snap.spans.filter((span) => span.parentSpanId === null && span.outcome === null),
-        );
+        const snap = store.snapshotRun(root.runId, !steps, false);
+        // The root could have closed since the candidate read. Only an
+        // open root in this snapshot can bring its children or floor.
+        if (!snap?.spans.some((span) => span.parentSpanId === null && span.outcome === null))
+          continue;
+        for (const span of snap.spans)
+          if (steps || (span.parentSpanId === null && span.outcome === null)) spans.push(span);
         highWater[snap.runId] = snap.highWaterSeq;
       }
       // Snapshot roots can cover changes already passed by the shared pump.
@@ -486,7 +550,7 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
       : runLifecycle
         ? [store.lifecycle(sub.runId!)].filter((x): x is NonNullable<typeof x> => x !== null)
         : store.lifecycles(sub.view === "session" ? sub.sessionId : undefined, undefined, visible);
-    const consistent = scoped
+    const visibleRecords = scoped
       ? scoped.lifecycles.filter((record) => lifecycleShown(record.lifecycleId))
       : lifecycles
           .filter((record) => lifecycleShown(record.lifecycleId))
@@ -500,6 +564,7 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
             highWater[lifecycle.lifecycleId] = seq;
             return [lifecycle];
           });
+    const consistent = visibleRecords.map((record) => projectLifecycle(record, scopes));
     if (scoped)
       for (const record of consistent)
         highWater[record.lifecycleId] = scoped.highWaterSeq[record.lifecycleId]!;
@@ -565,19 +630,25 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
       if ((msg.view === "session" && !msg.sessionId) || (msg.view === "run" && !msg.runId)) {
         return;
       }
-      const sub: Subscription = {
-        view: msg.view,
-        ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
-        ...(msg.runId ? { runId: msg.runId } : {}),
-      };
+      const sub: Subscription =
+        msg.view === "session"
+          ? {
+              view: msg.view,
+              sessionId: msg.sessionId,
+              includePayloads: msg.includePayloads,
+              includeLifecycleSubPhases: msg.includeLifecycleSubPhases,
+            }
+          : msg.view === "index"
+            ? { view: msg.view, rootsOnly: msg.rootsOnly, spansOnly: msg.spansOnly }
+            : { view: msg.view, runId: msg.runId };
       const identity = ws.raw ?? ws;
       const existing = subscriptions.get(identity);
-      const list = existing?.subscriptions ?? [];
-      if (!list.some((s) => subKey(s) === subKey(sub))) list.push(sub);
+      const list = existing?.subscriptions.filter((s) => subKey(s) !== subKey(sub)) ?? [];
+      list.push(sub);
       subscriptions.set(identity, { ws, principalId, viewer, subscriptions: list, compute });
       ensurePolling();
       try {
-        sendSnapshot(ws, sub, compute, viewer);
+        sendSnapshot(ws, sub, list, compute, viewer);
       } catch (err) {
         log?.emit({
           severityText: "WARN",
