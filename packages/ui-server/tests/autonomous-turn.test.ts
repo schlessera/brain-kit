@@ -144,6 +144,14 @@ function setup(
   );
   return { db, store, principal, backend, input, budget, brainPath, nativeManager: native.client };
 }
+/**
+ * Race this against a gate that only a running turn opens. A turn that ends
+ * first would leave the gate shut for good: this rejects with the turn's own
+ * error, or names the result it ended with (#6796).
+ */
+async function endedEarly(turn: Promise<unknown>): Promise<never> {
+  throw new Error(`The turn ended before its gate: ${JSON.stringify(await turn)}`);
+}
 const permission = { toolUseId: "tool", toolName: "write", input: { path: "notes/harbor.md" } };
 
 test("pre-aborted autonomous native admission settles cancelled without starting the backend", async () => {
@@ -179,7 +187,7 @@ test("autonomous backend receives an owned immutable input until it drains", asy
   });
   const running = runAutonomousTurn({ ...f, checkpoint() {} }, f.input);
   try {
-    await entered.promise;
+    await Promise.race([entered.promise, endedEarly(running)]);
     expect(inputRoot, "AUTONOMOUS_NATIVE_INPUT_BEFORE_BACKEND").toBeDefined();
     expect(existsSync(inputRoot!)).toBe(true);
     finish.resolve();
@@ -222,7 +230,7 @@ for (const reason of ["cancel", "revoke"] as const)
     );
     void running.catch(() => {});
     try {
-      await entered.promise;
+      await Promise.race([entered.promise, endedEarly(running)]);
       if (reason === "cancel") controller.abort();
       else revokePrincipal(f.db, f.principal.id, Date.now());
       resume.resolve();
@@ -295,11 +303,6 @@ describe("server-selected autonomous turn", () => {
         now + 600_000,
       ),
     ).not.toBeNull();
-    const first = runAutonomousTurn({ ...f, checkpoint: () => {} }, f.input);
-    const second = runAutonomousTurn(
-      { ...f, checkpoint: () => {} },
-      { ...f.input, turnId: "run-2" },
-    );
     const frames: string[] = [],
       ws = {
         send: (data: string) => {
@@ -313,9 +316,14 @@ describe("server-selected autonomous turn", () => {
       maxConcurrentSessions: () => 1,
     });
     host.clients.add(ws, f.principal.id);
+    const first = runAutonomousTurn({ ...f, checkpoint: () => {} }, f.input);
+    const second = runAutonomousTurn(
+      { ...f, checkpoint: () => {} },
+      { ...f.input, turnId: "run-2" },
+    );
     try {
-      // A turn that ends without reaching the gate fails here instead of leaving a loop behind.
-      await Promise.race([bothStarted.promise, Promise.all([first, second])]);
+      // Each turn on its own: the other may be held at the gate, which opens only below.
+      await Promise.race([bothStarted.promise, endedEarly(first), endedEarly(second)]);
       expect(starts).toBe(2);
       expect(
         f.budget.claim(
@@ -1355,8 +1363,9 @@ test("an autonomous turn's index outcome commits before the transaction that wri
     ).finally(() => {
       done = true;
     });
-    await until(() => holding, "index maintenance hold entered", 2_000);
-    expect(holding).toBe(true);
+    void running.catch(() => {});
+    await until(() => holding || done, "index maintenance hold entered", 2_000);
+    if (!holding) await endedEarly(running);
     await Bun.sleep(100);
     expect(done, "AUTONOMOUS_TERMINAL_WAITS_FOR_INDEX_OUTCOME").toBe(false);
     expect(f.store.getSpan("run:turn")?.outcome ?? null).toBeNull();
