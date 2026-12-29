@@ -135,6 +135,7 @@ ${refreshPins}
                     ...(execution.signal ? { signal: execution.signal } : {}),
                     ...(execution.timeoutMs ? { timeoutMs: execution.timeoutMs } : {}),
                     ...(execution.outputBytes ? { outputBytes: execution.outputBytes } : {}),
+                    ...(routine ? { reportStdoutReadFailure: true } : {}),
                   },
                   () => {
                     execution.assertAuthorized?.();

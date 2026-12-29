@@ -148,6 +148,8 @@ export function activeModuleTools(list: unknown): string[] {
   );
 }
 
+const MODULE_INVENTORY = "@schlessera/brain/internal/module-tool-inventory";
+
 /** Adds the active modules' tool definitions, built by the brain's own core. */
 async function withModuleToolDefinitions(text: string): Promise<string> {
   let list: unknown;
@@ -158,9 +160,8 @@ async function withModuleToolDefinitions(text: string): Promise<string> {
   }
   if (activeModuleTools(list).length === 0) return text;
   try {
-    const core = (await import(
-      Bun.resolveSync("@schlessera/brain/internal/module-tool-inventory", process.cwd())
-    )) as { moduleToolInventory(): Promise<unknown[]> };
+    const entry = Bun.resolveSync(MODULE_INVENTORY, process.cwd());
+    const core = (await import(entry)) as { moduleToolInventory(): Promise<unknown[]> };
     return JSON.stringify({ ...(list as object), definitions: await core.moduleToolInventory() });
   } catch (error) {
     console.error(`brain bridge: module tools have no static inventory: ${String(error)}`);
