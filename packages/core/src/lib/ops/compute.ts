@@ -139,6 +139,11 @@ export interface ComputeOps {
   collect(input: ComputeJobInput): Promise<ComputeCollectEnvelope>;
   /** CLI only: accept an unresolved `uncertain` outcome. */
   abandon(input: ComputeJobInput): Promise<ComputeJobEnvelope>;
+  /** A separate entry so a host with an older optional peer cannot skip the audit. */
+  abandonHosted?(
+    input: ComputeJobInput,
+    authorize: () => Promise<boolean>,
+  ): Promise<ComputeJobEnvelope>;
   /** CLI only: visit every unfinished job of this brain not held by a live process. */
   reconcile(): Promise<ComputeReconcileEnvelope>;
 }
@@ -348,6 +353,13 @@ export function createComputeOps(options: ComputeOpsOptions): ComputeOps {
       const result = await service().abandon(caller, input.job);
       return result.ok ? { ok: true, job: jobOutput(result.job) } : refusal(result);
     },
+
+    ...(hosted && {
+      async abandonHosted(input: ComputeJobInput, authorize: () => Promise<boolean>) {
+        const result = await service().abandon(caller, input.job, authorize);
+        return result.ok ? { ok: true, job: jobOutput(result.job) } : refusal(result);
+      },
+    }),
 
     async reconcile() {
       const report = await service().reconcile();

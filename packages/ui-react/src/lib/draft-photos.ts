@@ -189,6 +189,7 @@ function settle(root: BrainUiServices, reg: Registry) {
 }
 
 function release(root: BrainUiServices, reg: Registry, entry: DraftPhotos, held: HeldSend) {
+  const { wsStatus, awaitingFirstFrame } = root.stores.connection.getState();
   const drafts = root.stores.drafts.getState();
   const { draftId, sessionId } = drafts.resolveTarget(entry.draftId, entry.sessionId);
   const hold = sendHold({
@@ -203,7 +204,8 @@ function release(root: BrainUiServices, reg: Registry, entry: DraftPhotos, held:
     entry.held = null;
     held.refused(hold.sentence);
     changed(root, reg);
-  } else if (hold.kind === "send" && root.stores.connection.getState().wsStatus === "connected") {
+  } else if (hold.kind === "send" && wsStatus === "connected" && !awaitingFirstFrame) {
+    // As for any Send: a new connection's first frame says what its host can do.
     entry.held = null;
     held.sent(createOutgoing(root, draftId, sessionId, held.choices));
   }

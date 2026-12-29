@@ -3763,7 +3763,7 @@ and the types `ComputeToolCall`, `ComputeToolResult`, `ComputeToolRefusalCode`,
 input and returns `{ text, isError }`, and `BackendBridge.compute?(call)`,
 through which a backend hands the host only the tool, its parsed input and the
 model's call id. `/protocol` gains `ACTIVITY_COMPUTE_CAPABILITY`, and
-`ActivitySpanOrigin` gains `compute`; the shipped `BrainWsClient` declares the
+`ActivitySpanOrigin` gains `compute`; the shipped `BrainUiClient` declares the
 capability. `JournalOutwardAction.action` gains `compute_run`. `/internal`
 gains `hostComputeCredential(name)`, the env chokepoint for a bound compute
 credential. Pi's internal `TOOL_RISK` classifies `brain_compute_run` and
@@ -3785,6 +3785,21 @@ drive, so nothing is allocated. `@schlessera/brain-ui-server`
 gains the server settings `BRAIN_UI_COMPUTE_KEYS` and
 `BRAIN_UI_COMPUTE_STATE_DIR`, and `ServerConfig.compute`. The tools are
 specified in the [MCP contract](mcp.md#external-compute-bridge-tools-additive-0450-3108).
+
+**Hosted compute settlement (additive, #3347).** The UI SDK adds optional
+`SystemStatus.computeRecovery` for the
+[host owner's recovery diagnostics](http.md#hosted-compute-abandonment).
+Its `firstCause.errorCode` is optional in the type because a host older than
+this field sends none.
+Core and the server use `hostedCleanup` from
+`@schlessera/brain-common/internal/compute-cleanup` to verify the same
+sandbox release evidence even when the host loads an earlier core peer.
+This helper is internal to the lockstep packages.
+
+**Hosted compute budget coverage (additive, #3349).** The UI SDK exports
+`BUDGET_COMPUTE_CAPABILITY` from `/protocol` and its re-exports. The shipped
+`BrainUiClient` declares it. `TurnBudgetCoverage` and receipt validation accept
+the three additional [coverage statements](wire.md#completed-inference-usage-and-budgets-additive-1669).
 
 ### Boat compute provider (additive, #3106)
 

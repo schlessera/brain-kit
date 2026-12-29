@@ -27,7 +27,7 @@ export function AskUserFormExchangeCard(p: {
   answeredAt?: number;
   onSubmit?: (requestId: string, answers: AskUserFormAnswers, visibleNodes: string[]) => void;
   onCancel: (requestId: string) => void;
-  onReask?: (text: string) => void;
+  onReask?: (text: string) => unknown;
 }) {
   const root = useBrainUiRoot();
   const singleKeys = useUIStore((state) => state.singleKeyShortcuts);
@@ -81,8 +81,8 @@ export function AskUserFormExchangeCard(p: {
         const result = askUserFormPayload(p.form, submitted);
         if (reopened) {
           // A reask is a new message: the reader continues in the composer.
+          if (p.onReask?.(formReaskMessage(p.form, result)) === false) return;
           document.querySelector<HTMLElement>("textarea[data-composer]")?.focus();
-          p.onReask?.(formReaskMessage(p.form, result));
           setReopened(false);
           // An answer: focus moves to its delivery status (#910, design §6).
         } else p.onSubmit?.(p.requestId, result.answers, result.visibleNodes);

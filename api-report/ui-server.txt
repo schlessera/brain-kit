@@ -722,6 +722,15 @@ signatures (every public export and the types it is made of)
             }, z.core.$strict>;
             version: number;
         };
+        readonly compute_abandon: {
+            payload: z.ZodObject<{
+                jobId: z.ZodString;
+                lostRecord: z.ZodOptional<z.ZodLiteral<true>>;
+                principalId: z.ZodString;
+                reason: z.ZodPipe<z.ZodString, z.ZodTransform<string, string>>;
+            }, z.core.$strict>;
+            version: number;
+        };
         readonly egress_connection: {
             payload: z.ZodObject<{
                 accounting: z.ZodEnum<{
@@ -3757,6 +3766,7 @@ signatures (every public export and the types it is made of)
     }> & {
         principalId: string;
     }>;
-  websocket re-exported from hono
+  websocket (packages/ui-server/src/ws/connection.ts)
+    const websocket: typeof honoWebsocket;
   withBrainDb (packages/ui-server/src/db/brain-db.ts)
     export function withBrainDb<T>(brainPath: string, options: OpenBrainDbOptions, fn: (db: Database, schemaVersion: number) => T): T;
