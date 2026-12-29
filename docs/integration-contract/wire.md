@@ -4985,7 +4985,9 @@ candidates still contribute to `unaccounted` / `unaccountedBytes`. Optional
 `readFailures` is an array of `{ path, errorClass, message }` diagnostics for
 individual stat/open/read refusals; paths are relative to the private object
 root (with `quarantine/` when applicable), and messages are bounded to 2000
-characters. Either condition leaves the result `partial` with the existing
+characters. The array is bounded to 14000 serialized characters so the payload
+stays a structured object; optional `readFailuresOmitted` (additive, #4343)
+counts the failures left out, and the counts cover all of them. Either condition leaves the result `partial` with the existing
 `quarantine_pending` reason. Read refusals do not assert corruption. No existing
 event, outcome or reason discriminator changes. The optional
 `schemaSkipReason: "quarantine_schema_not_admitted"` names a skipped pass whose

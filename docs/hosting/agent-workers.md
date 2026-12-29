@@ -1424,7 +1424,7 @@ siblings. Optional `capacityBlocked` counts candidates left for a future sweep; 
 verified counts and bytes still appear in `unaccounted` / `unaccountedBytes`
 for that pass. Individual stat/open/read errors stay local, retain the file,
 and produce optional `readFailures` diagnostics (relative path, error class
-and message), with `partial` / `quarantine_pending`; an I/O refusal is not
+and message, bounded in total with `readFailuresOmitted` counting the rest), with `partial` / `quarantine_pending`; an I/O refusal is not
 proof of corruption. Corrupt files stay in place and are reported separately.
 Idle maintenance also retries interrupted-producer recovery and refreshes its
 status, including directory sync barriers previously refused at startup. A

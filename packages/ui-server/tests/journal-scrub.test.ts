@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createActivityStore } from "../src/activity/store.js";
 import { createUiDb } from "../src/db/client.js";
 import * as journalStore from "../src/brain/journal-store.js";
 import { createJournalAccounting } from "../src/brain/journal-accounting.js";
@@ -666,3 +667,54 @@ for (const operation of ["readSync", "openSync", "lstatSync"] as const)
       f.close();
     }
   });
+
+test("a full batch of read failures stays a structured Activity payload", () => {
+  const f = fixture();
+  try {
+    for (let n = 0; n < 32; n++) {
+      writeFileSync(join(f.objects, sha(`Ithaca ${n}`)), `Ithaca ${n}`);
+      f.store.statements([
+        {
+          sql: "INSERT INTO turn_journal_scrub_quarantine VALUES (?,6,'reserved')",
+          params: [sha(`Pylos ${n}`)],
+        },
+      ]);
+    }
+    const failure = "\u0001".repeat(4000),
+      actual = fs.lstatSync;
+    const fault = spyOn(fs, "lstatSync").mockImplementation(((...args: unknown[]) => {
+      if (/[a-f0-9]{64}$/.test(String(args[0])))
+        throw Object.assign(Error(failure), { code: "EIO" });
+      return Reflect.apply(actual, fs, args);
+    }) as typeof actual);
+    let result: ReturnType<typeof f.store.scrubObjects>;
+    try {
+      result = f.store.scrubObjects();
+    } finally {
+      fault.mockRestore();
+    }
+    // The write that stores it: what a client reads is this column.
+    const store = createActivityStore(f.db);
+    const span = store.startSpan({
+      spanId: "maintenance:root",
+      runId: "maintenance",
+      name: "cron journal-scrub",
+      kind: "cron",
+      origin: "cron",
+    });
+    store.appendEvent(span.spanId, "journal_scrub", result);
+    const row = f.db
+      .query("SELECT payload FROM activity_events WHERE span_id=? AND event_type='journal_scrub'")
+      .get(span.spanId) as { payload: string };
+    expect(JSON.parse(row.payload), "SCRUB_DIAGNOSTICS_STAY_STRUCTURED").toEqual({ v: result });
+    // 32 reserved destinations and 32 listed names, one of which may be the quarantine itself.
+    expect(
+      result.readFailures!.length + result.readFailuresOmitted!,
+      "SCRUB_COUNTS_WHAT_IT_OMITS",
+    ).toBeGreaterThanOrEqual(63);
+    expect(result.readFailures!.length, "SCRUB_KEEPS_ONE_FAILURE").toBeGreaterThan(0);
+    expect(result).toMatchObject({ state: "partial", listed: 32, pending: 32 });
+  } finally {
+    f.close();
+  }
+});

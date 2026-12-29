@@ -17,6 +17,12 @@ import type { createJournalAccounting } from "./journal-accounting.js";
 import type { Database } from "bun:sqlite";
 
 const JOURNAL_SCRUB_FILES = 64;
+/**
+ * Serialized size of the diagnostics one pass reports. With the counts it stays
+ * under Activity's event cap (`MAX_EVENT_PAYLOAD_BYTES`), above which a payload
+ * is stored as a clipped string. The largest single failure always fits.
+ */
+const READ_FAILURES_CHARS = 14_000;
 type ReadFailure = { path: string; errorClass: string; message: string };
 const SCRUB_NAME =
   /^[a-f0-9]{64}(?:-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?$/;
@@ -34,7 +40,17 @@ export interface JournalScrubResult {
   pendingBytes: number;
   capacityBlocked?: number;
   readFailures?: ReadFailure[];
+  /** Failures left out of `readFailures` to keep the result bounded. */
+  readFailuresOmitted?: number;
   schemaSkipReason?: "quarantine_schema_not_admitted";
+}
+function boundReadFailures(all: ReadFailure[]) {
+  let size = 2;
+  const kept = all.filter(
+    (failure) => (size += JSON.stringify(failure).length + 1) <= READ_FAILURES_CHARS,
+  );
+  const omitted = all.length - kept.length;
+  return { readFailures: kept, ...(omitted ? { readFailuresOmitted: omitted } : {}) };
 }
 export function createJournalScrub(
   db: Database,
@@ -119,7 +135,7 @@ export function createJournalScrub(
             const path = (directory === source ? "" : "quarantine/") + name;
             readFailures.set(path, {
               path,
-              errorClass: error instanceof Error ? error.name : "Error",
+              errorClass: (error instanceof Error ? error.name : "Error").slice(0, 200),
               message: (error instanceof Error ? error.message : String(error)).slice(0, 2000),
             });
             // Unknown I/O state blocks this file; it does not prove corruption.
@@ -338,7 +354,8 @@ export function createJournalScrub(
           (sum, bytes) => sum + bytes,
           0,
         );
-        if (moved.readFailures.size) result.readFailures = [...moved.readFailures.values()];
+        if (moved.readFailures.size)
+          Object.assign(result, boundReadFailures([...moved.readFailures.values()]));
         const pending = db
           .query(
             "SELECT count(*) AS count,coalesce(sum(bytes),0) AS bytes FROM turn_journal_scrub_quarantine WHERE state='reserved'",
