@@ -4237,3 +4237,116 @@ test("an older read keeps a pending card when history no longer has the attached
   });
   expect(buffer(root).messages.flatMap((m) => m.toolCalls)).toEqual(pending);
 });
+
+/**
+ * A chat takes the next message as soon as a turn's result is in. What the
+ * host sent before it read that message is about the turn before it.
+ */
+describe("a message sent before the turn before it has closed", () => {
+  const ANSWER = `${SIRENS} Landed.`;
+  const of = (turnId: string, frame: object) => ({ ...frame, sessionId: "s1", turnId });
+  const result = (turnId: string) =>
+    of(turnId, {
+      type: "result",
+      outcome: "success",
+      durationMs: 0,
+      numTurns: 1,
+      isError: false,
+    });
+  const LOADED = { type: "status", sessionId: "s1", status: "idle", detail: "Session loaded" };
+  const HELD = { type: "session_history", sessionId: "s1", messages: history(ANSWER) };
+
+  /** Turn t1 has its result, and the page has sent the next message on the same socket. */
+  function sentNext() {
+    const { root, socket } = running(SIRENS, true);
+    socket.deliver(of("t1", { type: "status", status: "thinking" }));
+    socket.deliver(of("t1", { type: "text_delta", text: " Landed." }));
+    socket.deliver(result("t1"));
+    const drafts = root.stores.drafts.getState();
+    const requestId = "second";
+    drafts.beginSend(
+      {
+        requestId,
+        draftId: drafts.idFor("s1"),
+        sessionId: "s1",
+        text: "Note: Hold the oars",
+        attachments: [],
+        message: { type: "chat_message", sessionId: "s1", text: "Note: Hold the oars", requestId },
+      },
+      "Note: Hold the oars",
+    );
+    const chat = root.stores.chat.getState();
+    chat.addUserMessage("s1", "Note: Hold the oars", "typed", undefined, { requestId });
+    chat.startAssistantMessage("s1", undefined, requestId);
+    return { root, socket };
+  }
+  function secondTurn(socket: Socket) {
+    socket.deliver(of("t2", { type: "session_info", isNew: false, requestId: "second" }));
+    socket.deliver(of("t2", { type: "text_delta", text: "Noted." }));
+    socket.deliver(result("t2"));
+    socket.deliver(of("t2", { type: "status", status: "idle", hostTurnComplete: true }));
+  }
+  const rows = (root: BrainUiRoot) => buffer(root).messages.map((m) => [m.role, m.content]);
+  const WHOLE = [
+    ["user", "Hold: Sail past the Sirens"],
+    ["assistant", ANSWER],
+    ["user", "Note: Hold the oars"],
+    ["assistant", "Noted."],
+  ];
+
+  test.each([
+    ["the closing status of the turn before", [of("t1", { type: "status", status: "idle" })]],
+    [
+      "the closing status of a cancelled turn before",
+      [of("t1", { type: "status", status: "cancelled", requestId: "first" })],
+    ],
+    ["the answer to a history request", [HELD, LOADED]],
+    [
+      "the closing status, then the answer to a history request",
+      [of("t1", { type: "status", status: "idle" }), HELD, LOADED],
+    ],
+  ])("%s leaves the message and its open reply", (_name, frames) => {
+    const { root, socket } = sentNext();
+    for (const frame of frames) socket.deliver(frame);
+    expect(rows(root), "before the next turn").toEqual([...WHOLE.slice(0, 3), ["assistant", ""]]);
+    expect(buffer(root).isStreaming, "the reply is still open").toBe(true);
+    secondTurn(socket);
+    expect(rows(root), "after it").toEqual(WHOLE);
+    expect(buffer(root).isStreaming).toBe(false);
+  });
+
+  test.each([
+    [
+      "that names the message itself",
+      [of("t2", { type: "status", status: "cancelled", requestId: "second" })],
+    ],
+    [
+      "of the turn that writes it, its receipt unseen",
+      [
+        of("t2", { type: "text_delta", text: "Noted." }),
+        of("t2", { type: "status", status: "idle" }),
+      ],
+    ],
+    ["of a start the host cancelled", [{ type: "status", sessionId: "s1", status: "idle" }]],
+    [
+      "of its own turn",
+      [
+        of("t2", { type: "session_info", isNew: false, requestId: "second" }),
+        of("t2", { type: "status", status: "idle" }),
+      ],
+    ],
+  ])("an end %s closes its reply", (_name, frames) => {
+    const { root, socket } = sentNext();
+    for (const frame of frames) socket.deliver(frame);
+    expect(buffer(root).isStreaming).toBe(false);
+  });
+
+  test("once the connection is lost, the host's history decides again", () => {
+    const { root, socket } = sentNext();
+    const next = reconnect(root, socket, true);
+    next.deliver(HELD);
+    next.deliver(LOADED);
+    expect(rows(root)).toEqual(WHOLE.slice(0, 2));
+    expect(buffer(root).isStreaming).toBe(false);
+  });
+});

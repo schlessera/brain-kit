@@ -35,7 +35,7 @@ import {
   isAskUserTool,
 } from "../../lib/tool-names.js";
 import { replayedStatsSections } from "../../lib/stats/context-text.js";
-import type { ServerMessageHandlerMap } from "./types.js";
+import type { DispatchContext, ServerMessageHandlerMap } from "./types.js";
 
 type ChatFrame =
   | "text_delta"
@@ -436,6 +436,26 @@ export function runStateForFrame(msg: ServerMessage): "streaming" | "queued" | "
   return "streaming";
 }
 
+/**
+ * Whether the open reply is that of a message the host has not answered yet,
+ * and this end is about something before it (#6269): a chat takes the next
+ * message once a turn's result is in, and the turn's closing status, or the
+ * answer to a history request, can still be on its way. Neither ends that
+ * reply, nor takes the message out of the chat. An end that names the message,
+ * or that names no turn and closes no history, is not one of these.
+ */
+function sentSince(
+  msg: Extract<ServerMessage, { type: "status" }>,
+  context: DispatchContext,
+): boolean {
+  const chat = context.buffer();
+  const reply = chat?.messages.at(-1);
+  if (reply?.role !== "assistant" || !reply.isStreaming || !reply.requestId) return false;
+  if (reply.turnId || reply.streamTurnId || msg.requestId === reply.requestId) return false;
+  if (!context.frameTurnId && !chat?.replay) return false;
+  return context.stores.drafts.getState().sends[reply.requestId]?.state === "pending";
+}
+
 export const chatFrameHandlers = {
   google_calendar_answered: (msg, context) => {
     const answer = GOOGLE_CALENDAR_ANSWERED_SCHEMA.safeParse(msg.answer);
@@ -824,13 +844,13 @@ export const chatFrameHandlers = {
     }
   },
   status: (msg, context) => {
+    const ended = msg.status === "idle" || msg.status === "cancelled";
+    // Asked before the replay below is closed.
+    const unheard = ended && sentSince(msg, context);
     // Both a resume and the host's connect snapshot send their scoped status
     // after all history chunks. A queued request is not that answer.
     if (context.frameSessionId && msg.status !== "queued") {
-      context.state.finishHistoryReplay(
-        context.key,
-        msg.status !== "idle" && msg.status !== "cancelled",
-      );
+      context.state.finishHistoryReplay(context.key, !ended || unheard);
       if (context.key !== null) context.state.noteHistorySettled(context.key);
     }
     // A model call the runtime is retrying: the turn is alive, and says why
@@ -839,7 +859,7 @@ export const chatFrameHandlers = {
       context.state.setRetry(context.key, msg.retry ?? null);
     }
     // Only finish streaming if this buffer actually started it
-    if ((msg.status === "idle" || msg.status === "cancelled") && context.buffer()?.isStreaming) {
+    if (ended && !unheard && context.buffer()?.isStreaming) {
       context.state.finishAssistantMessage(context.key);
     }
     // A session that finished while we were offline never delivers its

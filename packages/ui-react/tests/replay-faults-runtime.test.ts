@@ -75,6 +75,9 @@ class Wire {
   onDown: (frame: ServerMessage) => Verdict = () => "pass";
   /** What an older host's greeting lacks. */
   lacks: readonly string[] = [];
+  /** The first frame that arrives late, and with it, in order, every one after it. */
+  lateFrom: ((frame: ServerMessage) => boolean) | undefined;
+  private late: Array<() => void> | undefined;
   /** No new connection comes about while this is set. */
   away = false;
   private live: (() => void) | undefined;
@@ -105,16 +108,35 @@ class Wire {
       if (verdict === "pass" || verdict === "last") host.send(this.asOlderClient(frame, raw));
       if (verdict === "last" || verdict === "cut") cut();
     });
-    host.onMessage((raw) => {
+    const arrive = (raw: string | Buffer) => {
       if (!open) return;
       const frame = JSON.parse(String(raw)) as ServerMessage;
+      if (this.lateFrom?.(frame)) {
+        this.lateFrom = undefined;
+        this.late = [];
+      }
+      if (this.late) {
+        this.late.push(() => arrive(raw));
+        return;
+      }
       const verdict = this.onDown(frame);
       if (verdict === "pass" || verdict === "last") {
         this.down.push(frame);
         page.send(this.asOlderHost(frame, raw));
       }
       if (verdict === "last" || verdict === "cut") cut();
-    });
+    };
+    host.onMessage(arrive);
+  }
+
+  get isLate() {
+    return this.late !== undefined;
+  }
+  /** What was late arrives now. */
+  catchUp() {
+    const late = this.late ?? [];
+    this.late = undefined;
+    for (const frame of late) frame();
   }
 
   private asOlderHost(frame: ServerMessage, raw: string | Buffer) {
@@ -297,6 +319,29 @@ describe.skipIf(!executablePath)("replay, streaming and send with faults on the 
       expect(wire.up.filter((f) => f.type === "draft_save_and_send")).toHaveLength(1);
       expect(wire.up.filter((f) => f.type === "chat_message")).toHaveLength(0);
       expect(starts(text)).toBe(1);
+    });
+  }, 120_000);
+
+  test("a message sent while the turn before it closes: one entry and one answer", async () => {
+    await withDevice(async (a, wire) => {
+      const [first, second] = ["Note: Ship the oars", "Note: Step the mast"];
+      wire.lateFrom = (frame) =>
+        frame.type === "status" && frame.status === "idle" && !!frame.turnId;
+      await send(run, a.page, first);
+      const id = await sessionOf(first);
+      await a.page.getByText("Noted: Ship the oars.").first().waitFor();
+      await untilCondition(() => wire.isLate, "the closing status of the first turn");
+      await send(run, a.page, second);
+      await untilCondition(() => starts(second) === 1, "the second turn");
+      wire.catchUp();
+      const shown = await agrees(a, id);
+      expect(shown.rows.map((r) => [r.role, r.content])).toEqual([
+        ["user", first],
+        ["assistant", "Noted: Ship the oars."],
+        ["user", second],
+        ["assistant", "Noted: Step the mast."],
+      ]);
+      expect(shown).toMatchObject({ draft: "", outgoing: [], sends: [] });
     });
   }, 120_000);
 
