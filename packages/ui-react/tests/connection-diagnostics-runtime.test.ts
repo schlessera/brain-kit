@@ -254,7 +254,7 @@ type Probe = {
   clear(): void;
   select(sessionId: string): void;
   activate(sessionId: string): void;
-  settings(): void;
+  settings(tab?: "devices" | "appearance"): void;
   dispose(): void;
   hide(hidden: boolean): void;
   freeze(frozen: boolean): void;
@@ -705,4 +705,102 @@ describe.skipIf(!executablePath)("this device's connection in the mounted Settin
         .click();
       await group(page).getByText("not observed (tab in background)").waitFor();
     }));
+});
+
+describe.skipIf(!executablePath)("Details on the connection banner", () => {
+  const details = (page: Page) => page.getByRole("button", { name: "Connection details" });
+  /** Focus on the group's summary, with the group's start in view under Settings' own header. */
+  const landed = async (page: Page) => {
+    await page.waitForFunction(() => document.activeElement?.matches("[data-connection-summary]"));
+    const { top, bottom } = await page
+      .locator("[data-connection-summary]")
+      .evaluate((node) => node.getBoundingClientRect().toJSON());
+    expect(top).toBeGreaterThanOrEqual(0);
+    expect(bottom).toBeLessThanOrEqual(page.viewportSize()!.height);
+    expect(await page.locator("[data-connection-row]").count()).toBe(4);
+    expect(await page.locator("[data-connection-summary]").innerText()).not.toMatch(
+      /Connected|Reconnected|in sync/,
+    );
+  };
+  const focused = (page: Page, selector: string) =>
+    page.waitForFunction((s) => document.activeElement?.matches(s), selector);
+  /** The pane's own button, and Escape on a phone's drawer, which has none. */
+  const close = (page: Page) =>
+    page.viewportSize()!.width < 900
+      ? page.keyboard.press("Escape")
+      : page.getByRole("button", { name: "Close", exact: true }).first().click();
+  const faults: Record<string, { on(): void; off(): void; message: string }> = {
+    refused: {
+      on: () => void (fault.refuse = true),
+      off: () => void (fault.refuse = false),
+      message: "Server refused the live connection",
+    },
+    capacity: {
+      on: () => void (fault.full = true),
+      off: () => void (fault.full = false),
+      message: "Server connection limit reached",
+    },
+    forbidden: {
+      on: () => void ((fault.refuse = true), (fault.probe = 403)),
+      off: () => void ((fault.refuse = false), (fault.probe = undefined)),
+      message: "VPN required — reconnect Tailscale",
+    },
+    unreachable: {
+      on: () => void server!.stop(true),
+      off: listen,
+      message: "Connection lost — reconnecting…",
+    },
+  };
+  for (const [name, width, theme] of [
+    ["refused", 320, "light"],
+    ["capacity", 1280, "dark"],
+    ["forbidden", 1280, "light"],
+    ["unreachable", 320, "dark"],
+  ] as const)
+    test(`the ${name} banner lands on the group and gives focus back at ${width} ${theme}`, () =>
+      withPage(
+        async (page) => {
+          await openVoyage(page);
+          // Settings loads once while the host answers, as an installed app has it.
+          await probe(page, (p) => p.settings());
+          await page.locator("[data-connection-summary]").waitFor();
+          await close(page);
+          await page.locator("[data-connection-summary]").waitFor({ state: "hidden" });
+          await page.evaluate((theme) => (document.documentElement.dataset.theme = theme), theme);
+          const wrong = faults[name]!;
+          let on = true;
+          wrong.on();
+          try {
+            cut();
+            await page.getByRole("status").filter({ hasText: wrong.message }).waitFor();
+
+            // A tap, then a close: back to the control that opened it.
+            await details(page).click();
+            await landed(page);
+            await close(page);
+            await focused(page, "[data-connection-details]");
+
+            // The keyboard does the same, over Settings already open elsewhere.
+            await probe(page, (p) => p.settings("appearance"));
+            await page.getByText("applies on this device only").waitFor();
+            await details(page).focus();
+            await page.keyboard.press("Enter");
+            await landed(page);
+
+            // Pressed again from the same pane, it lands again.
+            await details(page).click();
+            await landed(page);
+
+            // The connection returns and takes the banner with it.
+            wrong.off();
+            on = false;
+            await details(page).waitFor({ state: "detached" });
+            await close(page);
+            await focused(page, 'nav[aria-label="Primary"] *');
+          } finally {
+            if (on) wrong.off();
+          }
+        },
+        { viewport: { width, height: 800 } },
+      ));
 });

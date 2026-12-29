@@ -1,5 +1,5 @@
 import { Button, InlineToast, StatusDot, Surface, TextButton } from "@schlessera/brain-ui-kit";
-import { Fragment, useEffect, useId, useState } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { useStore } from "zustand";
 
 import type { HostBuild } from "../../lib/build-identity.js";
@@ -15,6 +15,7 @@ import {
   utcTime,
   windowCopy,
 } from "../../lib/connection-summary.js";
+import { focusFirst } from "../../lib/destination-start.js";
 import { visibleInterval } from "../../lib/visible-interval.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { connectionLogOf } from "../../ws-client/connection-log.js";
@@ -70,8 +71,20 @@ export function ConnectionGroup({ active, host }: { active: boolean; host: HostB
   const clock = useClock(active);
   const [expanded, setExpanded] = useState(false);
   const [reset, setReset] = useState(false);
+  const line = useRef<HTMLParagraphElement>(null);
   const heading = useId();
   const listId = useId();
+  // The banner's Details lands on the summary, once it is drawn.
+  const target = useStore(root.stores.ui, (state) => state.settingsTarget);
+  useEffect(() => {
+    if (!active || target !== "connection") return;
+    const frame = requestAnimationFrame(() => {
+      if (!focusFirst([line.current])) return;
+      line.current?.closest("section")?.scrollIntoView({ block: "start", behavior: "instant" });
+      root.stores.ui.setState({ settingsTarget: null });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [active, root, target]);
   if (!active) return null;
 
   // An event newer than the last tick must not count as time running back.
@@ -91,7 +104,7 @@ export function ConnectionGroup({ active, host }: { active: boolean; host: HostB
     <section
       data-connection-group
       aria-labelledby={heading}
-      className="my-5 min-w-0 space-y-3 [overflow-wrap:anywhere]"
+      className="my-5 min-w-0 scroll-mt-4 space-y-3 [overflow-wrap:anywhere]"
     >
       <h4
         id={heading}
@@ -102,7 +115,9 @@ export function ConnectionGroup({ active, host }: { active: boolean; host: HostB
       <Surface emphasis="hairline" pad={12}>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-4">
           <p
+            ref={line}
             role="status"
+            tabIndex={-1}
             data-connection-summary
             className="flex min-w-0 flex-[1_1_12rem] items-baseline gap-2 text-sm text-foreground"
           >

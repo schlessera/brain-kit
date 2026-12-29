@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { commands, page, userEvent } from "vitest/browser";
 
+import { ConnectionGate } from "../../src/components/connectivity/connection-gate.js";
 import { DevicesAgentsTab } from "../../src/components/settings/devices-agents-tab.js";
 import { connectionLogOf } from "../../src/ws-client/connection-log.js";
 import { CLIENT_RELEASE } from "../../src/lib/stats/software.js";
@@ -355,3 +356,57 @@ test("Retry waits for the probe that runs, and Clear says it started over", asyn
   expect(text(summaryOf(scene.host))).toBe("Disconnected · cause not known");
   await expect.element(button("Recent events (0)")).toHaveAttribute("aria-expanded", "false");
 });
+
+for (const width of [320, 1280])
+  for (const theme of ["dark", "light"] as const)
+    test(`every connection banner offers Details, which only opens Settings, at ${width} ${theme}`, async (ctx) => {
+      // The gate reports this client's zone under an id it keeps.
+      ctx.onTestFinished(() => localStorage.removeItem("brain-ui:notice-client"));
+      await sizeViewport(width, 800);
+      setDocumentTheme(theme);
+      const asked: string[] = [];
+      const root = createTestRoot({
+        request: async (url) => {
+          asked.push(String(url));
+          return Response.json({ ok: true });
+        },
+      });
+      const reconnect = vi.spyOn(root.connection, "reconnectNow");
+      const scene = mount({ root, style: "height: 780px", className: "bg-background" });
+      scene.render(
+        <ConnectionGate>
+          <main>The way home to Ithaca</main>
+        </ConnectionGate>,
+      );
+      const connection = root.stores.connection;
+      await expect.poll(() => connection.getState().vpnStatus).toBe("connected");
+      await expect.element(page.getByText("The way home to Ithaca")).toBeVisible();
+      await expect.poll(() => asked.some((path) => path.endsWith("/push/zone"))).toBe(true);
+      const before = asked.length;
+      const banners = [
+        ["refused", "connected", 3, 1006, "Server refused the live connection", 2],
+        ["capacity", "connected", 3, 4008, "Server connection limit reached", 2],
+        ["unreachable", "unreachable", 0, null, "Connection lost — reconnecting…", 1],
+        ["forbidden", "forbidden", 0, null, "VPN required — reconnect Tailscale", 1],
+      ] as const;
+      for (const [name, vpnStatus, handshakeFailures, lastCloseCode, message, buttons] of banners) {
+        connection.setState({ vpnStatus, handshakeFailures, lastCloseCode });
+        await expect
+          .poll(() => scene.host.querySelector('[role="status"]')?.textContent, { message: name })
+          .toBe(message);
+        const banner = scene.host.querySelector<HTMLElement>("[data-bk-keep-live]")!;
+        expect(banner.querySelectorAll("button"), name).toHaveLength(buttons);
+        expectNoOverflow(banner);
+        await expectNoAxeViolations(banner, {}, name);
+        root.stores.ui.setState({ settingsPanelOpen: false, settingsTarget: null });
+        await userEvent.click(page.getByRole("button", { name: "Connection details" }));
+        const { settingsPanelOpen, settingsTab, settingsTarget } = root.stores.ui.getState();
+        expect({ settingsPanelOpen, settingsTab, settingsTarget }, name).toEqual({
+          settingsPanelOpen: true,
+          settingsTab: "devices",
+          settingsTarget: "connection",
+        });
+      }
+      expect(reconnect, "Details never reconnects").not.toHaveBeenCalled();
+      expect(asked.slice(before), "Details sends nothing").toEqual([]);
+    });

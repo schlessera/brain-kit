@@ -355,23 +355,39 @@ function OfflineBanner({ show, issue }: { show: boolean; issue: ConnectionIssue 
   return (
     <div className="bk-enter-banner pointer-events-none fixed inset-x-0 top-0 z-banner flex justify-center px-4 pt-3">
       <div
-        role="status"
-        className="pointer-events-auto flex items-center gap-2 rounded-full border border-primary/30 bg-surface-raised/90 px-4 py-1.5 text-xs text-primary shadow-lg backdrop-blur"
+        data-bk-keep-live=""
+        className="pointer-events-auto flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-2xl border border-primary/30 bg-surface-raised/90 px-4 py-1.5 text-xs text-primary shadow-lg backdrop-blur"
       >
         {issue === "forbidden" ? (
           <ShieldAlert className="h-3.5 w-3.5" />
         ) : (
           <WifiOff className="h-3.5 w-3.5" />
         )}
-        <span>{message}</span>
-        {(issue === "refused" || issue === "capacity") && (
+        <span role="status">{message}</span>
+        {/* One line for both: each reaches 44px, past its own text. */}
+        <span className="inline-flex gap-3">
+          {(issue === "refused" || issue === "capacity") && (
+            <TextButton
+              tone="inherit"
+              inline
+              label="Retry now"
+              onClick={root.connection.reconnectNow}
+            />
+          )}
           <TextButton
             tone="inherit"
             inline
-            label="Retry now"
-            onClick={root.connection.reconnectNow}
+            label="Details"
+            ariaLabel="Connection details"
+            data-connection-details=""
+            onClick={(event) => {
+              // Safari leaves focus where it was on a click, and closing
+              // Settings returns to what had it.
+              event.currentTarget.focus();
+              root.stores.ui.getState().openSettings("devices", "connection");
+            }}
           />
-        )}
+        </span>
         <span
           className="inline-block h-1.5 w-1.5 rounded-full bg-primary-mark"
           style={{ animation: "breathe 2s ease-in-out infinite" }}
