@@ -7,6 +7,7 @@ import {
   APPROVAL_RESEND_CAPABILITY,
   FOLLOW_UP_ACTIONS_CAPABILITY,
   type ClientMessage,
+  type ServerMessage,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiServices } from "./root.js";
 import {
@@ -16,6 +17,7 @@ import {
 } from "./ws-client/account.js";
 import { createDeltaBuffer } from "./ws-client/delta-buffer.js";
 import { createFollowUpPlacement } from "./ws-client/follow-ups.js";
+import { createHistoryReplay } from "./ws-client/history-replay.js";
 import { createInbound } from "./ws-client/inbound.js";
 import { answerLocationRequest } from "./ws-client/location.js";
 import { createOutbound } from "./ws-client/outbound.js";
@@ -70,8 +72,7 @@ export function createWebSocketClient(root: BrainUiServices) {
         waitingForLogin = false;
         handleStatusChange("connected", true);
       }
-      turnClock.frame(message);
-      inbound.handleServerMessage(message);
+      receive(message);
       services.frameSeen();
       // Publish readiness after the hello handlers install this generation's
       // request, draft and upload capabilities. A legacy first frame works too.
@@ -133,12 +134,28 @@ export function createWebSocketClient(root: BrainUiServices) {
     return sent;
   }
 
+  const history = createHistoryReplay(root, {
+    socket: lease.client,
+    requestFull: (sessionId) => {
+      lease.client()?.send({ type: "session_resume", sessionId });
+    },
+  });
+
+  /** Every frame of the socket, an incremental history made whole first (#6277). */
+  function receive(message: ServerMessage): void {
+    const frame = history.receive(message);
+    if (!frame) return;
+    turnClock.frame(frame);
+    inbound.handleServerMessage(frame);
+  }
+
   const restoration = createRestorationDriver(root, { send, disposed: () => disposed });
   const outbound = createOutbound(root, {
     socket: lease.client,
     historyOwnerFor: (sessionId) => conversation.historyOwnerFor(sessionId),
     loadDialogue: (sessionId) => conversation.loadDialogue(sessionId),
     restoration,
+    history,
   });
   const services = createAccountServices(root, {
     send,
@@ -210,6 +227,7 @@ export function createWebSocketClient(root: BrainUiServices) {
         status === "connected" && (verified || lease.client()?.hello === "pending"),
     });
     if (status !== "connected") {
+      history.connectionChanged();
       services.socketDown();
       turnClock.disconnected();
     }
@@ -320,6 +338,7 @@ export function createWebSocketClient(root: BrainUiServices) {
       disconnect();
       services.dispose();
       healing.dispose();
+      history.dispose();
       restoration.dispose();
       stopRestoration();
     },
@@ -331,6 +350,7 @@ export function createWebSocketClient(root: BrainUiServices) {
       services.dispose();
       retries.clearTimers();
       healing.drop();
+      history.clear();
     },
     restore() {
       services.restore();

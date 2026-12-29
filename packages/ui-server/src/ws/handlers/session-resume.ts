@@ -1,5 +1,6 @@
 import {
   FOLLOW_UP_QUEUE_CAPABILITY,
+  INCREMENTAL_HISTORY_CAPABILITY,
   NETWORK_GRANTS_CAPABILITY,
   NETWORK_TURNS_CAPABILITY,
 } from "@schlessera/brain-ui-sdk/protocol";
@@ -62,6 +63,7 @@ export const handleSessionResume: ClientMessageHandler<"session_resume"> = async
           host.prepareHistory(msg.sessionId, messages, false, ws),
           host.catalog.readStateRoom?.(msg.sessionId),
           host.catalog.readContextSize?.(msg.sessionId),
+          connection.capabilities?.[INCREMENTAL_HISTORY_CAPABILITY] === true ? msg : undefined,
         );
         host.reportSessionResume(msg.sessionId, "loaded", { messages: messages.length });
         resumeReported = true;

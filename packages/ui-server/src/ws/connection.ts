@@ -16,6 +16,7 @@ import {
   FOLLOW_UP_ACTIONS_CAPABILITY,
   HANDOFF_ATTACHMENTS_CAPABILITY,
   HANDOFF_RETRY_CAPABILITY,
+  INCREMENTAL_HISTORY_CAPABILITY,
   LIVENESS_CAPABILITY,
   NETWORK_APPROVAL_SCOPES_CAPABILITY,
   NETWORK_GRANTS_CAPABILITY,
@@ -161,6 +162,8 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
               }
             : {}),
           multiSession: true,
+          // `session_resume` may prove rows the client holds (#6277).
+          [INCREMENTAL_HISTORY_CAPABILITY]: true,
           askUser: true,
           askUserList: true,
           askUserRank: true,

@@ -100,6 +100,14 @@ See [the wire component](integration-contract/wire.md#network-tallies-per-turn-a
 and [the package API](integration-contract/package-api.md#network-tallies-per-turn-additive-0470-6570).
 This ships in a minor.
 
+## Incremental history (additive, 0.47.0, #6277)
+
+A client may prove the history rows it holds in `session_resume` and receive
+only what follows them. See
+[the wire component](integration-contract/wire.md#incremental-history-additive-0470-6277)
+and [the package API](integration-contract/package-api.md#incremental-history-additive-0470-6277).
+This ships in a minor.
+
 ## Photo capture and photo sets in the UI kit
 
 `@schlessera/brain-ui-kit` exports `PhotoCapture`, `PhotoSetViewer` and

@@ -543,6 +543,66 @@ invalidates a known older allowance/dismissal until a fresh observation arrives;
 it is metadata, not a boolean capability or a new grant. Older clients ignore
 both optional additions. The protocol revision remains 5.
 
+<a id="incremental-history-additive-0470-6277"></a>
+
+### Incremental history (additive, 0.47.0, #6277)
+
+```
+server_hello.capabilities.incrementalHistory: true
+client_hello.capabilities.incrementalHistory?: boolean
+session_resume.sinceIndex?:  number   // leading rows the client holds
+session_resume.headDigest?:  string   // 64 lowercase hex: SHA-256 of those rows
+session_history.incremental?:   true  // the rows below follow the offered ones
+session_history.unchanged?:     true  // the offered rows are the whole transcript
+session_history.startIndex?:    number
+session_history.totalMessages?: number
+session_history.headDigest?:    string
+```
+
+A client that holds a session's history as the host sent it may prove it in
+`session_resume`. The host then sends only what follows. Each side uses the
+fields only when both hellos declared `incrementalHistory`; a client may offer
+a proof before it has read `server_hello`, because an older host ignores it.
+
+- **The digest** is SHA-256, in lowercase hex, of this UTF-8 text: the session
+  id as a JSON string and a line feed, then each row in order as compact JSON,
+  each followed by a line feed. Object keys are sorted by UTF-16 code unit at
+  every depth; array order, values and absent keys stay as received. Rows are
+  the ones on the wire, already bounded
+  ([cut outputs](#cut-tool-outputs-in-replayed-history-additive-4652)).
+  Frame metadata (`stateRoom`, `contextSize`) is not part of it.
+  `historyDigestSession` and `historyDigestRow` build the text. It is an
+  equality check, never an authorization: the chat's ownership is checked first,
+  as for every resume.
+
+  ```
+  "ogygia"
+  {"content":"Wax","role":"user","toolCalls":[]}
+  ```
+
+- **The reply** has its fields on the first, replacing frame only:
+  `totalMessages` counts the whole transcript, `startIndex` is the absolute
+  zero-based index of the first row sent, and `headDigest` proves the whole
+  transcript, offered rows included. Continuation frames (`append: true`)
+  follow as before.
+- **An exact match** (`headDigest` equals the digest of the host's first
+  `sinceIndex` rows) is answered with `unchanged: true` and no rows when nothing
+  follows, otherwise with `incremental: true` and the rows after `sinceIndex`.
+- **Anything else** is answered with the full history, `startIndex: 0` and
+  neither mark: an edit anywhere in the offered rows, a shorter history, half a
+  proof, a malformed one or `sinceIndex: 0`. A cursor of another extension
+  proves nothing here.
+- **A client** must not show a partial reply it cannot place: an `incremental`
+  or `unchanged` frame that answers no offer of its own, starts elsewhere, or
+  has rows that do not reach `totalMessages` and `headDigest`. It sends one
+  `session_resume` without a proof instead.
+
+The host's own snapshot on connect, and every reply to a connection that
+declared nothing, is unchanged. Everything a resume replays after the history
+(pending cards, queue, tallies, status) follows in the same order whichever
+reply was sent. The protocol revision remains 5. Nothing here enters provider
+history.
+
 <a id="cut-tool-outputs-in-replayed-history-additive-4652"></a>
 
 ### Cut tool outputs in replayed history (additive, #4652)

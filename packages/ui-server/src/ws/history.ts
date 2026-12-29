@@ -1,10 +1,46 @@
-import type {
-  ContextSizeObservation,
-  SessionHistoryMessage,
-  StateRoomObservation,
+import { createHash } from "node:crypto";
+import {
+  type ClientSessionResume,
+  type ContextSizeObservation,
+  historyDigestRow,
+  historyDigestSession,
+  type SessionHistoryMessage,
+  type StateRoomObservation,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { type WSContext, sendSerialized } from "./clients.js";
 import { HISTORY_CHUNK_BYTES, MAX_WS_MESSAGE_BYTES, shrinkAndSerialize } from "./shrink.js";
+
+type EncodedRow = ReturnType<typeof shrinkAndSerialize<SessionHistoryMessage>>;
+
+/**
+ * What an opted-in client gets instead of a plain full replay (#6277): the
+ * digest of the whole bounded transcript and, when the rows it offered are
+ * exactly the first `sinceIndex` of it, only the rows after them. Every row
+ * takes part, so an edit anywhere in the offered prefix is a full replay.
+ */
+function incrementalReply(
+  sessionId: string,
+  rows: readonly EncodedRow[],
+  { sinceIndex, headDigest }: Pick<ClientSessionResume, "sinceIndex" | "headDigest">,
+) {
+  const hash = createHash("sha256").update(historyDigestSession(sessionId));
+  let startIndex = 0;
+  rows.forEach((row, index) => {
+    hash.update(historyDigestRow(row.value));
+    if (index + 1 === sinceIndex && hash.copy().digest("hex") === headDigest)
+      startIndex = sinceIndex;
+  });
+  return {
+    ...(startIndex === 0
+      ? {}
+      : startIndex === rows.length
+        ? { unchanged: true }
+        : { incremental: true }),
+    startIndex,
+    totalMessages: rows.length,
+    headDigest: hash.digest("hex"),
+  };
+}
 
 /**
  * Send a structured history to one socket as one or more `session_history`
@@ -21,6 +57,10 @@ import { HISTORY_CHUNK_BYTES, MAX_WS_MESSAGE_BYTES, shrinkAndSerialize } from ".
  * demux it: a history load for a background session must never replace the
  * transcript in view (a reconnect or an out-of-order getHistory otherwise
  * silently overwrites the wrong pane).
+ *
+ * `resume` is the request of a client that declared `incrementalHistory`
+ * (#6277, `incrementalReply`); without it the frames are the full replay every
+ * earlier client reads.
  */
 export function sendSessionHistory(
   ws: WSContext,
@@ -28,11 +68,14 @@ export function sendSessionHistory(
   messages: SessionHistoryMessage[],
   stateRoom?: StateRoomObservation,
   contextSize?: ContextSizeObservation,
+  resume?: Pick<ClientSessionResume, "sinceIndex" | "headDigest">,
 ): void {
   // Its age on the host's clock as it is sent, so a client can place it on its own (#5695).
   if (contextSize)
     contextSize = { ...contextSize, ageMs: Math.max(0, Date.now() - contextSize.observedAt) };
-  let batch: ReturnType<typeof shrinkAndSerialize<SessionHistoryMessage>>[] = [];
+  const rows = resume && messages.map((m) => shrinkAndSerialize(m, HISTORY_CHUNK_BYTES - 2));
+  const reply = rows && incrementalReply(sessionId, rows, resume);
+  let batch: EncodedRow[] = [];
   let batchBytes = 2; // The empty messages array, including its brackets.
   // Reserve the entire envelope first. Exceptional metadata leaves a
   // smaller per-message shrink budget, without clipping a whole batch of
@@ -42,6 +85,7 @@ export function sendSessionHistory(
       type: "session_history" as const,
       sessionId,
       messages: [] as SessionHistoryMessage[],
+      ...(first ? reply : {}),
       ...(first && stateRoom ? { stateRoom } : {}),
       ...(first && contextSize ? { contextSize } : {}),
       ...(first ? {} : { append: true }),
@@ -60,9 +104,14 @@ export function sendSessionHistory(
     batchBytes = 2;
   };
 
-  for (const original of messages) {
-    let message = shrinkAndSerialize(original, HISTORY_CHUNK_BYTES - 2);
-    if (batch.length && batchBytes + 1 + message.bytes > limit()) {
+  for (let index = reply?.startIndex ?? 0; index < messages.length; index++) {
+    const original = messages[index]!;
+    let message = rows?.[index] ?? shrinkAndSerialize(original, HISTORY_CHUNK_BYTES - 2);
+    // A digested row is sent as digested: exceptional metadata on the first
+    // frame leaves it to the next one instead of cutting it further.
+    if (
+      batch.length ? batchBytes + 1 + message.bytes > limit() : rows && message.bytes + 2 > limit()
+    ) {
       flush();
       frame = envelope(false);
     }

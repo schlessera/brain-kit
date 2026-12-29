@@ -292,6 +292,7 @@ export "." (./src/index.ts)
   type HygieneWorktreeDetails
   type HygieneWorktreeDetailsRead
   IMAGE_MARKUP_CAPABILITY
+  INCREMENTAL_HISTORY_CAPABILITY
   type InboxActionItem
   type InboxActionStatus
   type InboxChange
@@ -648,6 +649,8 @@ export "." (./src/index.ts)
   approximateTokens
   composeHandoffText
   composeRetriedHandoffText
+  historyDigestRow
+  historyDigestSession
   hostStopFromOutcomeDetail
   hostStopOutcomeDetail
   isBillingMode
@@ -1294,6 +1297,7 @@ export "./client" (./src/client/index.ts)
   INBOX_LIST_CONTRACT
   INBOX_LIST_INPUT_SCHEMA
   INBOX_TOOL_CONTRACTS
+  INCREMENTAL_HISTORY_CAPABILITY
   type ImageMarkupCounts
   type ImageMarkupPayload
   type ImageMaskPayload
@@ -1791,6 +1795,8 @@ export "./client" (./src/client/index.ts)
   githubSearchUrl
   googleSessionContracts
   googleTrainingRecipientKey
+  historyDigestRow
+  historyDigestSession
   hostStopFromOutcomeDetail
   hostStopOutcomeDetail
   isAskDeferredOutput
@@ -2429,6 +2435,7 @@ export "./protocol" (./src/protocol.ts)
   type HygieneWorktreeDetails
   type HygieneWorktreeDetailsRead
   IMAGE_MARKUP_CAPABILITY
+  INCREMENTAL_HISTORY_CAPABILITY
   type InboxActionItem
   type InboxActionStatus
   type InboxChange
@@ -2780,6 +2787,8 @@ export "./protocol" (./src/protocol.ts)
   approximateTokens
   composeHandoffText
   composeRetriedHandoffText
+  historyDigestRow
+  historyDigestSession
   hostStopFromOutcomeDetail
   hostStopOutcomeDetail
   isBillingMode
@@ -3766,6 +3775,7 @@ export "./server" (./src/server/index.ts)
   INBOX_LIST_CONTRACT
   INBOX_LIST_INPUT_SCHEMA
   INBOX_TOOL_CONTRACTS
+  INCREMENTAL_HISTORY_CAPABILITY
   type ImageMarkupCounts
   type ImageMarkupPayload
   type ImageMaskPayload
@@ -4362,6 +4372,8 @@ export "./server" (./src/server/index.ts)
   handleShowBlock
   handleTurnTemp
   handleWebTool
+  historyDigestRow
+  historyDigestSession
   hostRefusalMessage
   hostStopFromOutcomeDetail
   hostStopOutcomeDetail
@@ -9804,6 +9816,8 @@ signatures (every public export and the types it is made of)
     export interface ClientSessionResume {
         type: "session_resume";
         sessionId: string;
+        sinceIndex?: number;
+        headDigest?: string;
     }
   ClientToolApproval (packages/ui-sdk/src/protocol.ts)
     export interface ClientToolApproval {
@@ -17443,6 +17457,8 @@ signatures (every public export and the types it is made of)
         }, z.core.$strict>], "disposition">>;
         receiptIds: z.ZodArray<z.ZodString>;
     }, z.core.$strict>>];
+  INCREMENTAL_HISTORY_CAPABILITY (packages/ui-sdk/src/protocol.ts)
+    const INCREMENTAL_HISTORY_CAPABILITY: "incrementalHistory";
   ImageMarkupCounts (packages/ui-sdk/src/tool-contracts/bridge.ts)
     export interface ImageMarkupCounts {
         pen: number;
@@ -21183,6 +21199,11 @@ signatures (every public export and the types it is made of)
         stateRoom?: StateRoomObservation;
         contextSize?: ContextSizeObservation;
         append?: boolean;
+        incremental?: boolean;
+        unchanged?: boolean;
+        startIndex?: number;
+        totalMessages?: number;
+        headDigest?: string;
     }
   ServerSessionInfo (packages/ui-sdk/src/protocol.ts)
     export interface ServerSessionInfo {
@@ -23552,6 +23573,10 @@ signatures (every public export and the types it is made of)
     }>;
   handoffRequestSchema (packages/ui-sdk/src/schemas.ts)
     const handoffRequestSchema: z.ZodType<HandoffRequest>;
+  historyDigestRow (packages/ui-sdk/src/history-digest.ts)
+    export function historyDigestRow(message: SessionHistoryMessage): string;
+  historyDigestSession (packages/ui-sdk/src/history-digest.ts)
+    export function historyDigestSession(sessionId: string): string;
   hostRefusalMessage (packages/ui-sdk/src/server/host-refusal.ts)
     export function hostRefusalMessage(reason: string | undefined): string;
   hostStopFromOutcomeDetail (packages/ui-sdk/src/protocol.ts)

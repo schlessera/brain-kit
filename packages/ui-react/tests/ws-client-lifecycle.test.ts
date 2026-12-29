@@ -213,6 +213,7 @@ describe("outbound queue", () => {
           return socketSend(message);
         },
       },
+      history: { resume: (message, socketSend) => socketSend(message) },
     });
     return { send, socket: socket.sent, resumes, dialogues };
   }

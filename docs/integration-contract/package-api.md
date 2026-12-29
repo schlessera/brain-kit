@@ -163,6 +163,19 @@ Why it looks as it does:
 Wire shape: [wire.md](wire.md#network-tallies-per-turn-additive-0470-6570).
 This ships in a minor.
 
+<a id="incremental-history-additive-0470-6277"></a>
+
+## Incremental history (additive, 0.47.0, #6277)
+
+`@schlessera/brain-ui-sdk/protocol` adds `INCREMENTAL_HISTORY_CAPABILITY`,
+`historyDigestSession` and `historyDigestRow`: the text both peers hash with
+SHA-256. `ClientSessionResume` gains optional `sinceIndex` and `headDigest`;
+`ServerSessionHistory` gains optional `incremental`, `unchanged`, `startIndex`,
+`totalMessages` and `headDigest`. `BrainUiClient` declares the capability in its
+hello. It neither offers a proof nor completes a partial reply: a consumer that
+sends no proof only ever receives full histories. The React client does both.
+See [the wire contract](wire.md#incremental-history-additive-0470-6277).
+
 ## Deferred questions (additive, 0.46.0, #5691)
 
 `@schlessera/brain-ui-sdk/tool-contracts` adds `ASK_GRACE_WINDOW_MS`,

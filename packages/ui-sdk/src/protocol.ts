@@ -79,6 +79,7 @@ import type { ImportedTrack, TrackFormat, TrackSummary } from "@schlessera/brain
 import type { AskUserFormSpec } from "./tool-contracts/form.js";
 import type { Block } from "./tool-contracts/blocks.js";
 export { stateRoomWarning, stateRoomCopy } from "./state-room.js";
+export { historyDigestRow, historyDigestSession } from "./history-digest.js";
 export {
   LONG_CHAT_STEP_TOKENS,
   CACHE_LIFETIME_FALLBACK_MS,
@@ -249,6 +250,13 @@ export const NETWORK_GRANTS_CAPABILITY = "networkGrants";
  * to connections declaring the flag.
  */
 export const NETWORK_TURNS_CAPABILITY = "networkTurns";
+
+/**
+ * Both hellos (additive, #6277): `session_resume` may prove the history rows
+ * a client already holds, and `session_history` then carries only what
+ * follows them. Without it on both sides every replay is full.
+ */
+export const INCREMENTAL_HISTORY_CAPABILITY = "incrementalHistory";
 
 /** Host-advertised scope choices for a tainted Network approval (#3595). */
 export type NetworkApprovalScope = "once" | "origin" | "session";
@@ -1400,6 +1408,15 @@ export interface ClientFollowUpMove {
 export interface ClientSessionResume {
   type: "session_resume";
   sessionId: string;
+  /**
+   * Incremental replay (additive, #6277): how many leading history rows this
+   * client holds, and the digest that proves them (`headDigest`). The host
+   * sends only what follows a prefix that matches exactly; any other pair,
+   * a missing one included, gets the full replay.
+   */
+  sinceIndex?: number;
+  /** Lowercase hex SHA-256 over the session id and those rows (`historyDigestRow`). */
+  headDigest?: string;
 }
 
 /**
@@ -1625,6 +1642,21 @@ export interface ServerSessionHistory extends SessionScoped {
    * continuation frames set `append: true` (the client concatenates them).
    */
   append?: boolean;
+  /**
+   * Incremental replay (additive, #6277). The fields below are on the first
+   * frame only, and only for a connection that declared `incrementalHistory`.
+   * With `incremental` or `unchanged`, the transcript is the `startIndex` rows
+   * the client offered, then the rows of this frame and its continuations.
+   */
+  incremental?: boolean;
+  /** Every offered row is the whole transcript: `messages` is empty. */
+  unchanged?: boolean;
+  /** Absolute zero-based index of the first row this reply carries. */
+  startIndex?: number;
+  /** Rows in the whole transcript, the offered prefix included. */
+  totalMessages?: number;
+  /** Lowercase hex SHA-256 of the whole transcript (`historyDigestRow`). */
+  headDigest?: string;
 }
 
 /**

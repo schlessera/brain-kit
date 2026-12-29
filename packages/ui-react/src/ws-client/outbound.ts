@@ -1,6 +1,7 @@
 import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { localExchangesForDraft, restorationOf } from "../stores/chat-state.js";
 import type { BrainUiServices } from "../root.js";
+import type { HistoryReplay } from "./history-replay.js";
 import type { RestorationDriver } from "./restoration.js";
 
 interface OutboundSocket {
@@ -15,6 +16,8 @@ interface OutboundDeps {
   /** Read a voice-owned session's dialogue instead of its transcript. */
   loadDialogue: (sessionId: string) => void;
   restoration: Pick<RestorationDriver, "resume">;
+  /** Adds the proof of the history held here to a resume that leaves (#6277). */
+  history: Pick<HistoryReplay, "resume">;
 }
 
 /**
@@ -49,7 +52,9 @@ export function createOutbound(
       return true;
     }
     if (msg.type === "session_resume")
-      return deps.restoration.resume(msg, (message) => socket.send(message));
+      return deps.restoration.resume(msg, (message) =>
+        deps.history.resume(message, (resume) => socket.send(resume)),
+      );
     // A message that starts a conversation takes the draft's local exchanges
     // with it (#582), whichever surface sent it, so /stats run before the
     // first message becomes part of the session that message creates.

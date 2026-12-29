@@ -870,10 +870,16 @@ export const clientFollowUpMoveSchema = /* @__PURE__ */ lazySchema(() =>
   }),
 ) satisfies z.ZodType<ClientFollowUpMove>;
 
+/** `historyDigestRow`'s SHA-256, as it travels (#6277). */
+const historyDigest = /* @__PURE__ */ lazySchema(() => z.string().regex(/^[0-9a-f]{64}$/));
+
 export const clientSessionResumeSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     type: z.literal("session_resume"),
     sessionId: id,
+    // An unusable proof asks for the full replay, never an error (#6277).
+    sinceIndex: byteCount.optional().catch(undefined),
+    headDigest: historyDigest.optional().catch(undefined),
   }),
 ) satisfies z.ZodType<ClientSessionResume>;
 
@@ -2824,6 +2830,12 @@ export const serverSessionHistorySchema = /* @__PURE__ */ lazySchema(() =>
     type: z.literal("session_history"),
     messages: z.array(historyMessageSchema),
     append: z.boolean().optional(),
+    // Not forgiven: a partial reply read as a full one would drop the rest (#6277).
+    incremental: z.boolean().optional(),
+    unchanged: z.boolean().optional(),
+    startIndex: byteCount.optional(),
+    totalMessages: byteCount.optional(),
+    headDigest: historyDigest.optional().catch(undefined),
     stateRoom: stateRoomObservationSchema.optional().catch(undefined),
     contextSize: contextSizeObservationSchema.optional().catch(undefined),
     ...sessionScoped,

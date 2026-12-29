@@ -212,6 +212,7 @@ describe("the client hello", () => {
       networkApprovalScopes: true,
       networkGrants: true,
       networkTurns: true,
+      incrementalHistory: true,
     });
     client.close();
   });
