@@ -34,6 +34,7 @@ import {
   type RunPrincipal,
 } from "./audience.js";
 import { latestActivityDigest } from "./digest.js";
+import { isHostMaintenanceReceipt } from "./host-receipt-spans.js";
 import type { ActivityNotifier } from "./notify.js";
 import {
   ROLLUP_ROW_PRINCIPAL,
@@ -166,7 +167,10 @@ export function runActivityQuery(
       if (!runShown && !lifecycleShown) return unknown;
       const lifecycle = lifecycleShown ? (store.lifecycle(query.runId) ?? undefined) : undefined;
       const snapshot = runShown ? store.snapshotRun(query.runId) : null;
-      if (snapshot) {
+      // Host receipt spans are owner diagnostics, never model context. A run
+      // recorded only by them is one this reader has no run for (#4350).
+      const spans = snapshot?.spans.filter((span) => !isHostMaintenanceReceipt(span)) ?? [];
+      if (spans.length) {
         // The cost facts live on the rollup, not the spans — attach them here
         // the same way the REST detail route does, so the agent sees the
         // frozen triple for a finished run without waiting for detail
@@ -183,25 +187,22 @@ export function runActivityQuery(
           billingMode: liveRollup?.billingMode ?? null,
           pricingEstimate: liveRollup?.pricingEstimate ?? null,
           failureReason: liveRollup?.failureReason ?? null,
-          // Host receipt spans are owner diagnostics, never model context.
-          spans: snapshot.spans
-            .filter((s) => s.attrs.hostMaintenanceReceipt !== true)
-            .map((s) => ({
-              spanId: s.spanId,
-              parent: s.parentSpanId,
-              name: s.name,
-              kind: s.kind,
-              principalId: s.principalId,
-              startedAt: iso(s.startedAt),
-              endedAt: s.endedAt ? iso(s.endedAt) : null,
-              outcome: s.outcome,
-              reason: s.outcomeReason,
-              costUsd: s.usage.costUsd,
-              tokens:
-                s.usage.inputTokens !== undefined || s.usage.outputTokens !== undefined
-                  ? { in: s.usage.inputTokens, out: s.usage.outputTokens }
-                  : undefined,
-            })),
+          spans: spans.map((s) => ({
+            spanId: s.spanId,
+            parent: s.parentSpanId,
+            name: s.name,
+            kind: s.kind,
+            principalId: s.principalId,
+            startedAt: iso(s.startedAt),
+            endedAt: s.endedAt ? iso(s.endedAt) : null,
+            outcome: s.outcome,
+            reason: s.outcomeReason,
+            costUsd: s.usage.costUsd,
+            tokens:
+              s.usage.inputTokens !== undefined || s.usage.outputTokens !== undefined
+                ? { in: s.usage.inputTokens, out: s.usage.outputTokens }
+                : undefined,
+          })),
         };
       }
       const row = runShown

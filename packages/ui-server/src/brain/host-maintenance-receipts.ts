@@ -1,5 +1,6 @@
 /** Host maintenance can finish before the backend creates its root span. */
 import type { NativeStageDeletionNotice } from "@schlessera/brain-host-runtime/internal";
+import { HOST_RECEIPT_ATTRS } from "../activity/host-receipt-spans.js";
 import type { AwaitableActivityStore } from "../activity/store.js";
 import type { SettingsWrites } from "../db/settings-writes.js";
 import type { StartupReleaseResult } from "./native-startup-releases.js";
@@ -35,7 +36,7 @@ export async function recordMaintenanceReceipt(
     name: RECEIPT_NAMES[eventType],
     kind: "tool",
     origin: "session",
-    attrs: { hostMaintenanceReceipt: true },
+    attrs: HOST_RECEIPT_ATTRS,
     startedAt: at - result.durationMs,
   });
   const recorded = await store.appendEvent(spanId, eventType, result, at);
