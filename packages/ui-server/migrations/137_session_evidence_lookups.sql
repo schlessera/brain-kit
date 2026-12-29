@@ -13,5 +13,7 @@ CREATE INDEX idx_activity_spans_attribute_root_order
 -- also broke equal start times by insertion; readers now ask for that order.
 DROP INDEX idx_activity_spans_run;
 CREATE INDEX idx_activity_spans_run_order ON activity_spans(run_id, started_at, span_id);
+-- Replaces the shorter session index in the same way.
+DROP INDEX idx_activity_rollups_session;
 CREATE INDEX idx_activity_rollups_session_order ON activity_run_rollups(session_id, started_at, run_id)
   WHERE session_id IS NOT NULL;
