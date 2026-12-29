@@ -1,7 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
+import { once } from "node:events";
 import { request } from "node:http";
+import { createServer, type AddressInfo } from "node:net";
+import * as usageObserver from "@schlessera/brain-ui-sdk/internal";
 import { startInferenceRelay } from "../src/server/inference-relay";
 import { startEgressProxy, type EgressRecord } from "../src/server/egress-proxy";
+import { until } from "../../../tests/helpers/until";
 
 test("inference clocks separate body, credentials, dispatch and upstream without changing bytes", async () => {
   let now = 1000;
@@ -341,3 +345,127 @@ test("dispatch clock includes preparation and excludes the post-dispatch notific
     clock.mockRestore();
   }
 });
+
+/** Posts one request to a relay's socket and returns the body, however the answer ends. */
+const post = (socketPath: string) =>
+  new Promise<string>((resolve) => {
+    let body = "";
+    const req = request({ socketPath, method: "POST", path: "/v1/messages" }, (res) => {
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => (body += chunk));
+      res.on("error", () => {});
+      res.on("close", () => resolve(body));
+    });
+    req.on("error", () => resolve(body));
+    req.end("{}");
+  });
+
+/** Sends one request through a recording relay toward `upstream` and returns its record. */
+async function relayed(upstream: string, maxBytes: number): Promise<EgressRecord> {
+  const records: EgressRecord[] = [];
+  const proxy = await startEgressProxy({
+    mode: "record",
+    allow: [],
+    deny: [],
+    outwardHosts: [],
+    maxBytes,
+    observe: (record) => records.push(record),
+  });
+  const relay = startInferenceRelay({
+    upstream,
+    routes: ["/v1/messages"],
+    egress: proxy,
+    credentials: {},
+  });
+  try {
+    await post(relay.socketPath);
+    await until(() => records.length > 0);
+    expect(records).toHaveLength(1);
+    return records[0]!;
+  } finally {
+    relay.stop();
+    proxy.stop();
+  }
+}
+
+test("a first chunk over the remaining budget is refused with its read clock (#4438)", async () => {
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => new Response("Scylla ".repeat(20_000)),
+  });
+  try {
+    const record = await relayed(upstream.url.origin, 8_000);
+    expect(record, "THE_BUDGET_REFUSAL_IS_RECORDED").toMatchObject({
+      outcome: "denied",
+      reason: "max_bytes_per_turn",
+    });
+    expect(typeof record.firstChunkMs, "THE_UPSTREAM_ANSWERED_BEFORE_THE_REFUSAL").toBe("number");
+  } finally {
+    await upstream.stop(true);
+  }
+});
+
+test("an upstream read that fails leaves no first-chunk clock (#4438)", async () => {
+  const upstream = createServer((socket) => {
+    socket.on("error", () => {});
+    socket.once("data", () => {
+      // The body starts only as a promise: the connection ends inside it.
+      socket.write("HTTP/1.1 200 OK\r\ncontent-length: 6\r\n\r\n", () =>
+        setImmediate(() => socket.resetAndDestroy()),
+      );
+    });
+  });
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  try {
+    const { port } = upstream.address() as AddressInfo;
+    const record = await relayed(`http://127.0.0.1:${port}`, 100_000);
+    expect(record).toMatchObject({ outcome: "failed", reason: "upstream_response_failed" });
+    expect(typeof record.headersMs, "THE_HEADERS_ARRIVED").toBe("number");
+    expect(record.firstChunkMs, "NO_READ_RESOLVED").toBeUndefined();
+  } finally {
+    upstream.close();
+  }
+});
+
+for (const recorded of [true, false])
+  test(`a relay ${recorded ? "with" : "without"} an egress record ${recorded ? "reads" : "never parses"} the answer's usage (#4438)`, async () => {
+    const chunks: string[] = [];
+    const observer = spyOn(usageObserver, "inferenceUsageObserver").mockImplementation(
+      () => (chunk) => {
+        chunks.push(Buffer.from(chunk).toString());
+      },
+    );
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("Ithaca"),
+    });
+    const proxy = recorded
+      ? await startEgressProxy({
+          mode: "record",
+          allow: [],
+          deny: [],
+          outwardHosts: [],
+          maxBytes: 100_000,
+          observe() {},
+        })
+      : undefined;
+    const relay = startInferenceRelay({
+      upstream: upstream.url.origin,
+      routes: ["/v1/messages"],
+      credentials: {},
+      ...(proxy ? { egress: proxy } : {}),
+    });
+    try {
+      expect(await post(relay.socketPath)).toBe("Ithaca");
+      expect(observer, "A_USAGE_OBSERVER_NEEDS_A_RECORD").toHaveBeenCalledTimes(recorded ? 1 : 0);
+      expect(chunks).toEqual(recorded ? ["Ithaca"] : []);
+    } finally {
+      relay.stop();
+      proxy?.stop();
+      await upstream.stop(true);
+      observer.mockRestore();
+    }
+  });

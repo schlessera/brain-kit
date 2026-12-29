@@ -832,10 +832,16 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
           }
         }
       : undefined;
+    let firstReadAttempted = false;
     const incoming = readRelayResponse(response, {
       charge: chargeFailure,
       remaining: allowance.remaining,
       pendingRecording: responseWaits,
+      upstreamRead() {
+        if (firstReadAttempted) return;
+        firstReadAttempted = true;
+        mark("firstChunkMs");
+      },
     });
     if (incoming.headerFailure) {
       await incoming.cancel().catch(() => {});
@@ -883,12 +889,12 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
     }
     const upstreamReader = incoming;
     let observeUsage: ((chunk: Uint8Array) => void) | undefined;
-    observeDiagnostic(() => {
-      observeUsage = inferenceUsageObserver((usage) =>
-        observeDiagnostic(() => operation?.observeUsage(usage)),
-      );
-    });
-    let firstReadAttempted = false;
+    if (operation)
+      observeDiagnostic(() => {
+        observeUsage = inferenceUsageObserver((usage) =>
+          observeDiagnostic(() => operation.observeUsage(usage)),
+        );
+      });
     const scrubbers = secrets.map(keyScrubber);
     const scrub = (chunk: Uint8Array, final: boolean) =>
       scrubbers.reduce((bytes, scrubber) => scrubber(bytes, final), chunk);
@@ -937,10 +943,6 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
         let next: Awaited<ReturnType<typeof upstreamReader.read>>;
         try {
           next = await upstreamReader.read();
-          if (!firstReadAttempted) {
-            firstReadAttempted = true;
-            mark("firstChunkMs");
-          }
         } catch {
           if (recordingLost) {
             operation?.finish("denied", "egress_unavailable");
