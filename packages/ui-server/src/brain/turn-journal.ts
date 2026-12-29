@@ -780,15 +780,27 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
   const checkouts = new Map<string, Checkout>();
   const pendingCodeCheckpoints = new Map<
     string,
-    { manager: NativeJournalManager; state: "pending" | "failed" }
+    {
+      manager: NativeJournalManager;
+      state: "pending" | "failed";
+      /** Upper bound of replaced content it holds, as in `NativeJournalReleaseAccounting`. */
+      bytes: number;
+    }
   >();
-  async function releaseCodeCheckpoint(id: string, manager: NativeJournalManager): Promise<void> {
-    pendingCodeCheckpoints.set(id, { manager, state: "pending" });
+  /** `bytes` bounds what a checkpoint of an unobserved root can hold; the brain's own starts empty. */
+  async function releaseCodeCheckpoint(
+    id: string,
+    manager: NativeJournalManager,
+    bytes = 0,
+  ): Promise<void> {
+    const checkpoint = pendingCodeCheckpoints.get(id) ?? { manager, state: "pending", bytes };
+    checkpoint.state = "pending";
+    pendingCodeCheckpoints.set(id, checkpoint);
     try {
       await manager.release(id);
       pendingCodeCheckpoints.delete(id);
     } catch (error) {
-      pendingCodeCheckpoints.set(id, { manager, state: "failed" });
+      checkpoint.state = "failed";
       releaseFailed(error, id);
       retryWorktreesLater();
     }
@@ -1105,7 +1117,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     } finally {
       await previousBody?.cancel().catch(() => {});
       if (packLease) await releaseRead(packLease);
-      if (checkpointAttempted) await releaseCodeCheckpoint(checkpointId, manager);
+      if (checkpointAttempted)
+        await releaseCodeCheckpoint(checkpointId, manager, relative ? 0 : maximum);
     }
   }
   async function attachBrainCheckouts(turnId: string, signal?: AbortSignal): Promise<void> {
@@ -2256,6 +2269,9 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       }
       const committed = timing?.("observe_commit");
       await observation.commit();
+      for (const checkpoint of pendingCodeCheckpoints.values())
+        if (checkpoint.manager === options.nativeManager)
+          checkpoint.bytes += observation.replacedBytes;
       for (const root of separate) await root.observation.commit();
       diagnostic(() => {
         for (const [id, record] of currentHold?.records ?? []) {
@@ -2741,8 +2757,10 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         retained.failed += other.failed;
         retained.retainedBytes += other.retainedBytes;
       }
-      for (const checkpoint of pendingCodeCheckpoints.values())
-        retained[checkpoint.state === "failed" ? "failed" : "pending"]++;
+      for (const checkpoint of pendingCodeCheckpoints.values()) {
+        retained[checkpoint.state]++;
+        retained.retainedBytes += checkpoint.bytes;
+      }
       return {
         retained,
         lastFailure: getSetting<unknown>(db, "journal.cleanup.lastFailure", null),

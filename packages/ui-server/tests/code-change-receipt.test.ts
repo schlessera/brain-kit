@@ -2234,6 +2234,126 @@ test("a near-ceiling checkout pauses at 16 MiB independently of the default turn
   }
 });
 
+for (const root of ["brain", "managed"] as const)
+  test(`cleanup status counts what an unreleased ${root} code checkpoint holds, until its retry succeeds (#4391)`, async () => {
+    const f = inBrainCodeJournal();
+    const allowance = 1024 * 1024,
+      pool = referencePoolDouble(join(f.root, "pool")),
+      source = await pool.poolCreate(crypto.randomUUID(), "source", null, allowance);
+    cpSync(f.checkout, source.path!, { recursive: true });
+    await pool.poolSeal(source.id);
+    const tree = await pool.poolCreate(crypto.randomUUID(), "worktree", source.id, allowance);
+    f.db
+      .query(
+        "INSERT INTO reference_worktrees (id,principal_id,domain,repository,revision,source_root,allowance,state,created_at,accessed_at) VALUES (?,'odysseus','public','file:///fixture/argo.git','main',?,?,'active',0,0)",
+      )
+      .run(tree.id, source.id, allowance);
+    await f.journal.close();
+    const unsupported = async () => {
+      throw Error("No private reader in this fixture");
+    };
+    let refuse = false,
+      latest = "";
+    const nativeManager = f.native.manager,
+      release = nativeManager.release.bind(nativeManager),
+      checkpoint = nativeManager.checkpoint.bind(nativeManager),
+      worker = workerSdk.runMaintenanceWorker,
+      held = new Set<string>();
+    nativeManager.checkpoint = async (...args) => {
+      latest = args[0];
+      return checkpoint(...args);
+    };
+    nativeManager.release = async (...args) => {
+      if (refuse && held.has(args[0])) throw Error("Checkout release refused");
+      return release(...args);
+    };
+    const spy = spyOn(workerSdk, "runMaintenanceWorker").mockImplementation(async (input) => {
+      if (root === "brain" && input.command[4] === CODE_CHANGE_PROGRAM) held.add(latest);
+      return worker(input);
+    });
+    const timers: (() => void)[] = [],
+      schedule = globalThis.setTimeout;
+    const clock = spyOn(globalThis, "setTimeout").mockImplementation(((
+      run: () => void,
+      after?: number,
+      ...rest: unknown[]
+    ) => {
+      if (after !== 30_000) return schedule(run, after, ...(rest as []));
+      timers.push(run);
+      return schedule(() => {}, 0);
+    }) as typeof setTimeout);
+    const journal = createTurnJournal(f.db, {
+      nativeManager,
+      brainPath: f.brain,
+      dbPath: f.dbPath,
+      objectsRoot: f.objectsRoot,
+      codeChanges: { maintenance: f.maintenance },
+      referencePool: {
+        ...pool,
+        poolRelease: async (...args) => {
+          if (refuse && root === "managed") throw Error("Checkout release refused");
+          return pool.poolRelease(...args);
+        },
+        poolReadCheckpoint: unsupported,
+        poolStatCheckpoint: unsupported,
+        poolListCheckpoint: unsupported,
+      },
+    });
+    const status = () => journal.cleanupStatus().retained;
+    try {
+      refuse = root === "brain";
+      await journal.begin("sail", codeMetadata, () => {});
+      if (root === "managed") {
+        await journal.releasesSettled();
+        expect(status()).toEqual({ pending: 0, failed: 0, retainedBytes: 0 });
+        refuse = true;
+        await journal.attachWorktree("sail", tree.id);
+        expect(status(), "AN_UNOBSERVED_ROOT_COUNTS_ITS_ALLOWANCE").toEqual({
+          pending: 0,
+          failed: 1,
+          retainedBytes: allowance,
+        });
+      } else {
+        await journal.releasesSettled();
+        expect(status(), "NOTHING_IS_REPLACED_YET").toEqual({
+          pending: 0,
+          failed: 1,
+          retainedBytes: 0,
+        });
+        writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+        unlinkSync(join(f.checkout, "lost.md"));
+        await journal.observe();
+        await journal.releasesSettled();
+        expect(status(), "A_FAILED_CODE_CHECKPOINT_COUNTS_REPLACED_CONTENT").toEqual({
+          pending: 0,
+          failed: 1,
+          retainedBytes: "Ithaca\n".length + "Troy\n".length,
+        });
+      }
+      refuse = false;
+      expect(timers.length).toBeGreaterThan(0);
+      timers.at(-1)!();
+      await journal.releasesSettled();
+      expect(status(), "A_RELEASED_CHECKPOINT_COUNTS_NOTHING").toEqual({
+        pending: 0,
+        failed: 0,
+        retainedBytes: 0,
+      });
+      await journal.finish("sail");
+    } finally {
+      refuse = false;
+      clock.mockRestore();
+      spy.mockRestore();
+      await journal.close();
+      nativeManager.release = release;
+      nativeManager.checkpoint = checkpoint;
+      f.maintenance.cleanup();
+      await f.native.close();
+      f.db.close();
+      f.close();
+    }
+  });
+
 test("failed checkout checkpoint releases remain visible and make final close fail", async () => {
   const f = inBrainCodeJournal(),
     release = f.native.manager.release.bind(f.native.manager),

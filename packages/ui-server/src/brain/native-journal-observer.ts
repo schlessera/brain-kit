@@ -474,6 +474,8 @@ interface NativeJournalObservation {
   indexBytes: number | null;
   stats: { readEntries: number; walkedDirectories: number };
   unreadable: NativeJournalUnreadable[];
+  /** File content that only checkpoints older than `afterRoot` hold once this commits. */
+  replacedBytes: number;
   /**
    * Invoke only after the caller's raw versions/change refs are durable.
    * Advances the root and hands the previous one to the release owner, which
@@ -945,6 +947,7 @@ export function createNativeJournalObserver(
         indexBytes,
         stats: { ...reader.stats, readEntries: reader.stats.readEntries + aliasEntries },
         unreadable: [...reader.unreadable.values()],
+        replacedBytes,
         async commit() {
           if (state === "aborted") unavailable("Native observation was already aborted.");
           if (state === "pending") {

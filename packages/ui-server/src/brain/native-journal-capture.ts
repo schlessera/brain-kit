@@ -449,6 +449,7 @@ export function createNativeJournalCapture(
           /** Contents that could not be kept, for the turns that would have kept them. */
           unretained,
           stats: observation.stats,
+          replacedBytes: observation.replacedBytes,
           indexBytes: rootScope.index ? observation.indexBytes : 0,
           commit: observation.commit,
           abort: observation.abort,

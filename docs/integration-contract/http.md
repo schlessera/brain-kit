@@ -2348,7 +2348,10 @@ schemas, revision semantics and error codes are supported HTTP promises.
 ### Checkpoint cleanup diagnostics (additive, #3815)
 
 Authenticated `GET /api/status` adds `journalCleanup`: `retained` contains
-`pending`, `failed` and `retainedBytes` for this process's superseded checkpoints;
+`pending`, `failed` and `retainedBytes` for this process's superseded checkpoints,
+those of checkout receipts included. `retainedBytes` is an upper bound of the
+replaced or removed file content they hold; a managed worktree's checkpoint
+counts its whole allowance, because nothing observes that root between receipts;
 `lastFailure` is null or the durable historical failure with `kind`,
 `checkpointId`, `at` (epoch milliseconds), `scope`, `errorClass`, `cause` and
 `retrying: true` at the time it was recorded. The historical cause survives
