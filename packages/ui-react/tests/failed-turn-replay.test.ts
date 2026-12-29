@@ -4,17 +4,17 @@
  * ends as it does over a full replay. The host half is the real
  * `sendSessionHistory`; the socket is a double.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   INCREMENTAL_HISTORY_CAPABILITY,
   PROTOCOL_REV,
   type ClientSessionResume,
   type SessionHistoryMessage,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { until } from "../../../tests/helpers/until.js";
 import { sendSessionHistory } from "../../ui-server/src/ws/history.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import { connectionLogOf } from "../src/ws-client/connection-log.js";
+import { followDigests, type PageDigests } from "./fixtures/page-digests.js";
 
 const VOYAGE = "odysseus-voyage";
 type Resume = ClientSessionResume & { type: string };
@@ -52,12 +52,17 @@ class Socket {
 const realSocket = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
 const roots: BrainUiRoot[] = [];
 let older = false;
-afterEach(() => {
+let digests: PageDigests;
+beforeEach(() => {
+  digests = followDigests();
+});
+afterEach(async () => {
   try {
     for (const root of roots.splice(0)) root.dispose();
   } finally {
     if (realSocket) Object.defineProperty(globalThis, "WebSocket", realSocket);
     else delete (globalThis as { WebSocket?: unknown }).WebSocket;
+    await digests.restore();
   }
 });
 
@@ -144,14 +149,16 @@ async function sailing(incremental: boolean) {
   const chat = () => root.stores.chat.getState();
   chat().setActiveSession(VOYAGE);
   respond(socket, LOG);
-  const reconnect = async () => {
-    // The proof of what is held comes from an asynchronous digest.
-    await Bun.sleep(5);
+  /** The next connection; `proven` once the page has the proof of the rows it holds. */
+  const reconnect = async (proven = true) => {
+    if (proven) await digests.settled();
     const old = Socket.last;
     old.readyState = 3;
     old.onclose?.({ code: 1006, reason: "" } as CloseEvent);
     root.connection.reconnectNow();
-    return opened(incremental);
+    const next = opened(incremental);
+    if (incremental) expect(next.resumes().at(-1)!.headDigest !== undefined).toBe(proven);
+    return next;
   };
   /** The reader sends the message; the host's turn fails after `partial`. */
   const send = (partial = "") => {
@@ -247,6 +254,47 @@ describe("a failed turn of this page alone", () => {
           expect(page.drawn()).toEqual(expected(partial));
         });
 
+  for (const rows of [LOG, [...LOG, ...theirs()]]) {
+    const missing = rows.length - LOG.length;
+    const after = [...shown(LOG), ...failed("The oars"), ...shown(rows.slice(LOG.length))];
+    const told = missing ? { incremental: true, startIndex: LOG.length } : { unchanged: true };
+
+    test(`stays over a whole history while the page's proof is not there yet (${missing} new rows)`, async () => {
+      digests.hold();
+      const page = await sailing(true);
+      page.send("The oars");
+      page.fail();
+      const next = await page.reconnect(false);
+      expect(digests.pending()).toBe(1);
+      const [whole] = respond(next, rows);
+      expect(whole).toMatchObject({ messages: rows });
+      expect([whole!.unchanged, whole!.incremental]).toEqual([undefined, undefined]);
+      expect(page.drawn()).toEqual(after);
+      // A proof that comes late is of rows no longer held; the next one is of all of them.
+      digests.release();
+      const last = await page.reconnect();
+      expect(digests.pending()).toBe(0);
+      expect(last.resumes().at(-1)!.sinceIndex).toBe(rows.length);
+      expect(respond(last, rows)[0]).toMatchObject({ unchanged: true, messages: [] });
+      expect(page.drawn()).toEqual(after);
+    });
+
+    for (const proof of ["at once", "late"])
+      test(`stays when the page's proof comes ${proof} (${missing} new rows)`, async () => {
+        if (proof === "late") digests.hold();
+        else digests.atOnce();
+        const page = await sailing(true);
+        page.send("The oars");
+        page.fail();
+        expect(digests.pending()).toBe(proof === "late" ? 1 : 0);
+        digests.release();
+        const next = await page.reconnect();
+        const [frame] = respond(next, rows);
+        expect(frame).toMatchObject({ ...told, messages: rows.slice(LOG.length) });
+        expect(page.drawn()).toEqual(after);
+      });
+  }
+
   test("is not mixed up by its own stored turn of the same name", async () => {
     for (const incremental of [true, false]) {
       const page = await sailing(incremental);
@@ -288,7 +336,8 @@ describe("a failed turn of this page alone", () => {
     const next = await page.reconnect();
     const [good] = reply(next, rows);
     next.deliver(info, { ...JSON.parse(good!), headDigest: "0".repeat(64) }, idle);
-    await until(() => next.resumes().length === 2, "the whole history to be asked for");
+    await digests.settled();
+    expect(next.resumes(), "the whole history is asked for").toHaveLength(2);
     expect(page.now()).toBe("resync");
     respond(next, rows);
     expect(page.drawn()).toEqual([...shown(LOG), ...failed("The oars"), ...shown(theirs())]);

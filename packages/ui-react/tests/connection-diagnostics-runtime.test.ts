@@ -411,6 +411,32 @@ const beforeExplicitResume = (page: Page) =>
       }
     };
   });
+/**
+ * Follows the page's digests from now on. The result waits until each has been read, so the
+ * page has the proof of the rows it holds (#6277) before its next connection.
+ */
+async function proofs(page: Page) {
+  await page.evaluate(() => {
+    const real = crypto.subtle.digest.bind(crypto.subtle);
+    const seen: Promise<unknown>[] = [];
+    crypto.subtle.digest = (...args) => {
+      const hash = real(...args);
+      seen.push(hash);
+      return hash;
+    };
+    Object.assign(window, {
+      async __proven() {
+        for (let count = -1; count !== seen.length;) {
+          count = seen.length;
+          await Promise.allSettled(seen);
+          await new Promise((done) => setTimeout(done));
+        }
+        return seen.length;
+      },
+    });
+  });
+  return () => page.evaluate("window.__proven()");
+}
 /** The page loses its socket, and another client starts a turn before it is back. */
 async function turnDuringOutage(page: Page, run: (from: number) => Promise<void>) {
   await openWind(page);
@@ -815,6 +841,7 @@ describe.skipIf(!executablePath)("session readiness in the mounted app", () => {
 
   test("a refused message and another client's answered one with the same words are both drawn", () =>
     withPage(async (page) => {
+      const proven = await proofs(page);
       await openWind(page);
       const gate = spyOn(workerHost, "requireWorkerHostRecorded").mockRejectedValue(
         new Error("No crew for this voyage"),
@@ -852,12 +879,15 @@ describe.skipIf(!executablePath)("session readiness in the mounted app", () => {
         await answer.waitFor();
         await inSync(page);
         expect(await all()).toEqual([2, 1, 1]);
+        // It has read the host's history now, and its next connection can prove those rows.
+        expect(await proven(), "digests asked for").toBeGreaterThan(0);
+        const before = partial;
         const again = await last(page);
         cut();
         await event(page, "closed", again);
         await inSync(page);
         expect(await all()).toEqual([2, 1, 1]);
-        expect(partial).toBeGreaterThan(0);
+        expect(partial, "the held rows are not sent again").toBeGreaterThan(before);
       } finally {
         gate.mockRestore();
         other.leave();
