@@ -65,8 +65,10 @@ function createDirectory(path: string | Buffer, rel: string): void {
   if (rel !== ".git" && !rel.startsWith(".git/")) return;
   const created = openDirectory(path);
   try {
-    if (fstatSync(created).uid !== process.getuid?.())
-      throw new Error(`${rel} changed while it was created`);
+    const { uid, mode } = fstatSync(created);
+    // Most umasks leave it readable already: nothing to widen, so nothing to own.
+    if ((mode & 0o755) === 0o755) return;
+    if (uid !== process.getuid?.()) throw new Error(`${rel} changed while it was created`);
     fchmodSync(created, 0o755);
   } finally {
     closeSync(created);

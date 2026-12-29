@@ -354,6 +354,27 @@ test("Git directories created at admission are readable whatever the server umas
   });
 });
 
+test("a new Git directory's owner is checked only when its mode has to change", () => {
+  const getuid = spyOn(process, "getuid").mockReturnValue(process.getuid!() + 1);
+  const reasonUnder = (mask: number) => {
+    const brain = fixture(),
+      umask = process.umask(mask);
+    try {
+      return resolveWorkerProtection(brain).reason;
+    } finally {
+      process.umask(umask);
+    }
+  };
+  try {
+    expect(reasonUnder(0o022), "ORDINARY_UMASK_NEEDS_NO_OWNER").toBeUndefined();
+    expect(String(reasonUnder(0o077)), "ANOTHER_OWNERS_DIRECTORY_IS_NEVER_WIDENED").toContain(
+      ".git changed while it was created",
+    );
+  } finally {
+    getuid.mockRestore();
+  }
+});
+
 test("chat attachment originals are mounted read-only for governed workers without becoming a protected path", () => {
   const brain = fixture();
   mkdirSync(join(brain, ".brain-ui/attachments/00000000-0000-4000-8000-000000000001"), {
