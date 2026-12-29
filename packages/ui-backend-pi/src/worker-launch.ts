@@ -9,13 +9,42 @@
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { brainWorkerPath } from "@schlessera/brain-common/internal/worker-areas";
 import { WORKER_PROVIDER_CREDENTIAL_ENV } from "@schlessera/brain-ui-sdk/internal";
-import { workerProviderCredentials } from "@schlessera/brain-host-runtime";
 import {
+  workerProviderCredentials,
   processCleanupReconciler,
   type CleanupReconciler,
   workerCleanupUnconfirmed,
   reportStrandedWorkerCleanup,
-} from "@schlessera/brain-host-runtime/internal";
+  workerCommandPolicyNote,
+  workerOutwardNote,
+  createLimitTracker,
+  launchAgentWorkerAsync,
+  launchLimits,
+  prepareWorkerSandbox,
+  prepareWorkerSandboxAsync,
+  processStateLedger,
+  retainWorkerStartupView,
+  prepareNativeWorkerOutput,
+  type PreparedWorkerOutput,
+  outputStagingLimit,
+  requireWorkerHostAsync,
+  resolveTurnTempLimits,
+  turnTempLimit,
+  workerNoteLimits,
+  workerSandboxNote,
+  workerSandboxWarnings,
+  WORKER_SCRATCH,
+  WORKER_XDG_DIRS,
+  type Reservation,
+  type WorkerSandbox,
+  type LaunchedWorker,
+  type WorkerStateHandle,
+  type WorkerNoteFacts,
+  type InferenceRelayEvent,
+  type InferenceRelayForwarding,
+  InferenceRefusalEvidence,
+  inferenceRefusalText,
+} from "@schlessera/brain-host-runtime";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, isAbsolute } from "node:path";
 import {
@@ -31,39 +60,10 @@ import {
   type compileConfirmPatterns,
   type ExecWrapperConfig,
 } from "@schlessera/brain-ui-sdk/server";
-import { workerCommandPolicyNote } from "@schlessera/brain-host-runtime";
 import { type sessionPromptContext } from "@schlessera/brain-ui-sdk/server";
 import {
-  workerOutwardNote,
-  createLimitTracker,
-  launchAgentWorkerAsync,
-  launchLimits,
-  prepareWorkerSandbox,
-  prepareWorkerSandboxAsync,
-  processStateLedger,
-  retainWorkerStartupView,
-  prepareNativeWorkerOutput,
-  type PreparedWorkerOutput,
-  outputStagingLimit,
-  requireWorkerHostAsync,
-  resolveTurnTempLimits,
   restrictedReadPaths,
-  turnTempLimit,
-  workerNoteLimits,
   WorkerResourceLimitError,
-  workerSandboxNote,
-  workerSandboxWarnings,
-  WORKER_SCRATCH,
-  WORKER_XDG_DIRS,
-  type Reservation,
-  type WorkerSandbox,
-  type LaunchedWorker,
-  type WorkerStateHandle,
-  type WorkerNoteFacts,
-  type InferenceRelayEvent,
-  type InferenceRelayForwarding,
-  InferenceRefusalEvidence,
-  inferenceRefusalText,
 } from "@schlessera/brain-host-runtime/internal";
 
 import { piAutonomousEnvelope } from "./autonomous-envelope.js";
@@ -368,7 +368,7 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
   });
   let reservation: Reservation | undefined;
   let serializedInit: ReturnType<typeof checkSessionSize>;
-  let identity: import("@schlessera/brain-host-runtime/internal").WorkerNoteFacts["identity"];
+  let identity: import("@schlessera/brain-host-runtime").WorkerNoteFacts["identity"];
   try {
     let workerHostPromise:
       | Promise<
@@ -891,7 +891,7 @@ export function superviseWorker(worker: {
     turnTempBytes: held.turnTempBytes,
     close: () => closeStorage(),
     release: releaseReservation,
-    report: (notice: import("@schlessera/brain-host-runtime/internal").CleanupNotice) =>
+    report: (notice: import("@schlessera/brain-host-runtime").CleanupNotice) =>
       activity?.({ kind: "worker_cleanup", ...notice }),
   };
   const handOff = (error: unknown) =>

@@ -1,5 +1,18 @@
 import { BRIDGE_MCP_PREFIX } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { workspaceWriteRefusal } from "@schlessera/brain-host-runtime";
+import {
+  workspaceWriteRefusal,
+  NativeFileVersions,
+  type ObservedWorkerFile,
+  type CompiledWorkerCommandPolicy,
+  compileWorkerCommandPolicy,
+  denyWorkerCommand,
+  requestPolicyPermission,
+  prepareOutwardPlan,
+  commitOutwardPlan,
+  observeOutwardPlan,
+  OUTWARD_VOICE_REFUSAL,
+  type OutwardPlan,
+} from "@schlessera/brain-host-runtime";
 import { NATIVE_WRITE_TOOLS, toolAvailabilityRefusal } from "./tool-availability.js";
 import { createHash } from "node:crypto";
 import {
@@ -14,31 +27,16 @@ import {
 import { isAbsolute, join, relative, resolve } from "node:path";
 import {
   createWorkerFileObserver,
-  NativeFileVersions,
   WORKER_AREA_ROOT,
-  type ObservedWorkerFile,
 } from "@schlessera/brain-host-runtime/internal";
 import type { HookCallback, Options, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
 import { outwardAdmissionRefusal } from "@schlessera/brain-ui-sdk/internal";
-import {
-  type CompiledWorkerCommandPolicy,
-  compileWorkerCommandPolicy,
-  denyWorkerCommand,
-  requestPolicyPermission,
-} from "@schlessera/brain-host-runtime";
 import {
   type AdmissionSafety,
   type AdmissionSafetySnapshot,
   safetyAdmissionRefusal,
   toolAdmissionSafety,
 } from "@schlessera/brain-ui-sdk/server";
-import {
-  prepareOutwardPlan,
-  commitOutwardPlan,
-  observeOutwardPlan,
-  OUTWARD_VOICE_REFUSAL,
-  type OutwardPlan,
-} from "@schlessera/brain-host-runtime/internal";
 import type { DeploymentCapability, StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import {
   admitToolDispatch,
@@ -163,7 +161,7 @@ export interface PermissionWiringOptions {
   /** Host-held actual startup view, never worker-supplied authority. */
   configurationRoot?: () => string | undefined;
   /** Trusted host ledger and limits; never copied to worker initialization. */
-  maintenance?: import("@schlessera/brain-host-runtime/internal").MaintenanceHost;
+  maintenance?: import("@schlessera/brain-host-runtime").MaintenanceHost;
   fileVersions?: NativeFileVersions;
   observeFile?: (path: string) => ObservedWorkerFile | undefined;
   /**

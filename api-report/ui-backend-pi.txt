@@ -57,7 +57,7 @@ signatures (every public export and the types it is made of)
   CreatePiBackendOptions (packages/ui-backend-pi/src/backend-options.ts)
     export interface CreatePiBackendOptions {
         exec?: import("@schlessera/brain-ui-sdk/server").ExecWrapperConfig;
-        maintenance?: import("@schlessera/brain-host-runtime/internal").MaintenanceHost;
+        maintenance?: import("@schlessera/brain-host-runtime").MaintenanceHost;
         versionRequirements?: BackendVersionRequirements;
         brainPath: string;
         model?: string;

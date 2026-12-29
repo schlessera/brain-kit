@@ -1,9 +1,6 @@
 /** Startup identity guard for the concrete native project/managed settings readers. */
-import {
-  nativeWorkerStartupInput,
-  retainWorkerStartupView,
-  type WorkerStartupView,
-} from "@schlessera/brain-host-runtime/internal";
+import { retainWorkerStartupView, type WorkerStartupView } from "@schlessera/brain-host-runtime";
+import { nativeWorkerStartupInput } from "@schlessera/brain-host-runtime/internal";
 import { createHash } from "node:crypto";
 import {
   type BigIntStats,

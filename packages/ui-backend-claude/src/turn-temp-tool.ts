@@ -12,7 +12,7 @@ import {
   type TurnTempAccess,
   type TurnTempPurgeRecord,
 } from "@schlessera/brain-ui-sdk/server";
-import { createTurnTempPressure } from "@schlessera/brain-host-runtime/internal";
+import { createTurnTempPressure } from "@schlessera/brain-host-runtime";
 
 /** The exact MCP-prefixed tool name Claude sees in the stream. */
 export const TURN_TEMP_TOOL_NAME = BRIDGE_TOOL_POSTURE.visibleName(

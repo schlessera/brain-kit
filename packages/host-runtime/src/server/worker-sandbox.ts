@@ -406,7 +406,7 @@ function turnTempPlaces(): string {
 export function workerSandboxNote(
   sandbox: WorkerSandbox,
   facts: WorkerNoteFacts = {},
-  legacyWorkspace = false,
+  legacyWorkspace: boolean = false,
 ): string {
   if (!legacyWorkspace && sandbox.codeChanges === undefined)
     sandbox = { ...sandbox, codeChanges: false };

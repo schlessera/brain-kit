@@ -284,7 +284,10 @@ export const OUTWARD_VOICE_REFUSAL =
   "Voice cannot approve an outward action. Nothing ran; use an interactive turn to review it.";
 /** Actual syntax coverage; no opaque-script or third-party descriptor promise. */
 /** `taint` is undefined when the host keeps no session taint record, so no taint rule applies. */
-export function workerOutwardNote(egressActive = false, taint?: WorkerSessionTaint | null): string {
+export function workerOutwardNote(
+  egressActive: boolean = false,
+  taint?: WorkerSessionTaint | null,
+): string {
   return [
     ...workerOutwardRules(egressActive),
     ...(taint === undefined ? [] : ["", ...untrustedInputNote(egressActive, taint)]),

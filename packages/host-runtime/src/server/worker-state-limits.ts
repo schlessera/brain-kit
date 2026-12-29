@@ -79,7 +79,7 @@ export function parseWorkerStateBytes(
   return validWorkerStateBytes(Number(text), name, example);
 }
 
-interface LimitsInput {
+export interface LimitsInput {
   allowanceBytes?: number;
   budgetBytes?: number;
   maxConcurrentSessions?: number;

@@ -371,7 +371,7 @@ export function formatLimit(limit: WorkerLimitName, value: number): string {
   return String(value);
 }
 
-type RlimitName = keyof typeof RLIMIT_ROWS;
+export type RlimitName = keyof typeof RLIMIT_ROWS;
 
 /** Everything a launch and the status need, resolved once from the same inputs. */
 export interface WorkerLimitsPlan {

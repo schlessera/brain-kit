@@ -20,7 +20,7 @@ import {
   removePiSession,
 } from "./session-storage.js";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { createSessionRetirement } from "@schlessera/brain-host-runtime/internal";
+import { createSessionRetirement } from "@schlessera/brain-host-runtime";
 import { projectConversationGuidance } from "@schlessera/brain-ui-sdk/server";
 import { PI_PIPE_MAX_BYTES } from "./worker-protocol.js";
 import type {

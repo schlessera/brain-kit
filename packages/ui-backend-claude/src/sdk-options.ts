@@ -3,14 +3,29 @@ import { addAskDeferralBackstop, createAskDeferral, type AskDeferral } from "./a
 import { createBridgedTurnReservation } from "./brain-tool-reservation.js";
 import { createBrainToolForwarder, startBrainToolWorker } from "./brain-tool-forwarder.js";
 import { HOST_UNUSED_BUILTINS, retainSessionRequestShape } from "./session-request-shape.js";
-import { workerProviderCredentials } from "@schlessera/brain-host-runtime";
-import { AGENT_INFERENCE_CREDENTIAL_ENV } from "@schlessera/brain-ui-sdk/server";
 import {
+  workerProviderCredentials,
   INFERENCE_PLACEHOLDER,
   TURN_TEMP_LEFT_FACT,
   turnTempLeftFact,
   WORKER_EGRESS_DIR,
-} from "@schlessera/brain-host-runtime/internal";
+  RTK_WORKER_ENV,
+  workerCommandPolicyNote,
+  workerOutwardNote,
+  prepareWorkerSandbox,
+  prepareWorkerSandboxAsync,
+  workerSandboxNote,
+  workerSandboxWarnings,
+  WORKER_SCRATCH,
+  WORKER_XDG_DIRS,
+  outputStagingLimit,
+  turnTempLimit,
+  launchLimits,
+  resolveTurnTempLimits,
+  workerNoteLimits,
+  type WorkerLimitReport,
+} from "@schlessera/brain-host-runtime";
+import { AGENT_INFERENCE_CREDENTIAL_ENV } from "@schlessera/brain-ui-sdk/server";
 import { promptPrefixFingerprint } from "@schlessera/brain-ui-sdk/server";
 import { createClaudeTitleUsageCollector } from "./title-usage.js";
 import {
@@ -34,20 +49,8 @@ import {
   buildSystemPromptAppend,
   FastOutputUnavailableError,
 } from "@schlessera/brain-ui-sdk/server";
-import { RTK_WORKER_ENV, workerCommandPolicyNote } from "@schlessera/brain-host-runtime";
 import { type TurnTempAccess } from "@schlessera/brain-ui-sdk/server";
-import {
-  workerOutwardNote,
-  prepareWorkerSandbox,
-  prepareWorkerSandboxAsync,
-  workerSandboxNote,
-  workerSandboxWarnings,
-  WORKER_SCRATCH,
-  WORKER_STATE,
-  WORKER_XDG_DIRS,
-  outputStagingLimit,
-  turnTempLimit,
-} from "@schlessera/brain-host-runtime/internal";
+import { WORKER_STATE } from "@schlessera/brain-host-runtime/internal";
 import {
   isThinkingLevel,
   stateRoomCopy,
@@ -83,12 +86,8 @@ import type { InferenceProfile } from "./profiles.js";
 import { createPermissionWiring } from "./permission-hooks.js";
 import { CLAUDE_INFERENCE_ENV, createWorkerSpawn, turnPromotion } from "./worker-spawn.js";
 import {
-  launchLimits,
   mergeLimitReports,
-  resolveTurnTempLimits,
   resolveWorkerStateLimits,
-  workerNoteLimits,
-  type WorkerLimitReport,
 } from "@schlessera/brain-host-runtime/internal";
 import {
   createTurnTempPressureHook,
@@ -311,7 +310,7 @@ export function bridgedToolSearch(
 interface ClaudeSdkTurnOptions {
   /** Host-only resolved inventory; an absent or failed proof keeps project stdio. */
   brainBridgeInventory?: "core-only" | "module-tools" | "unavailable";
-  identity?: import("@schlessera/brain-host-runtime/internal").WorkerNoteFacts["identity"];
+  identity?: import("@schlessera/brain-host-runtime").WorkerNoteFacts["identity"];
   /** Private single-turn handoff held strictly for launch-failure invalidation/re-probe (#4398). */
   hostQualification?: import("@schlessera/brain-host-runtime/internal").WorkerHostQualificationHandoff;
   backend: ClaudeBackendOptions;
@@ -324,7 +323,7 @@ interface ClaudeSdkTurnOptions {
     /** An API-billed profile's placeholders; absent for the host Claude login. */
     placeholders?: Readonly<Record<string, string>>;
   };
-  fileVersions?: import("@schlessera/brain-host-runtime/internal").NativeFileVersions;
+  fileVersions?: import("@schlessera/brain-host-runtime").NativeFileVersions;
   req: StartTurnRequest;
   profile: InferenceProfile;
   abortController: AbortController;
@@ -336,15 +335,13 @@ interface ClaudeSdkTurnOptions {
    * A restricted autonomous turn's relay observer (#5612 item 50): its refusals are the evidence the turn's failure
    * needs to be the host's.
    */
-  relayObserve?: (
-    event: import("@schlessera/brain-host-runtime/internal").InferenceRelayEvent,
-  ) => void;
+  relayObserve?: (event: import("@schlessera/brain-host-runtime").InferenceRelayEvent) => void;
   /**
    * Each request that relay sends upstream, before it leaves (#5612 F1 review F1): a refusal identity it carries to the
    * provider no longer binds the turn's failure.
    */
   relayForwarding?: (
-    sent: import("@schlessera/brain-host-runtime/internal").InferenceRelayForwarding,
+    sent: import("@schlessera/brain-host-runtime").InferenceRelayForwarding,
   ) => void;
   /** A follow-up was sent that no turn has taken in yet (#6498); see `createAskDeferral`. */
   followUpUndelivered?: () => boolean;

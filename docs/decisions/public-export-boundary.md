@@ -1,5 +1,9 @@
 # The public export boundary
 
+> **2026-12-29:** the worker helpers both backends share are public on the host
+> runtime, and the boundary test covers its `/internal` entries too
+> ([the ruling](host-runtime-toolkit.md)).
+
 > **2026-12-29:** pi owns its web-search configuration helpers
 > ([the ruling](pi-web-search-ownership.md)); they left the SDK's `/internal`.
 

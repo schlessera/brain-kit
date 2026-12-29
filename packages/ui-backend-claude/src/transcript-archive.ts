@@ -27,13 +27,13 @@ import {
   sessionReplayLocation,
 } from "@schlessera/brain-ui-sdk/server";
 import {
-  WorkerHostError,
   combineRemovalOutcomes,
   nativeObservationIdentity,
   ownedNames,
   removeMetadataFile,
   removeOwnedArtifact,
-} from "@schlessera/brain-host-runtime/internal";
+} from "@schlessera/brain-host-runtime";
+import { WorkerHostError } from "@schlessera/brain-host-runtime/internal";
 import type { SessionHistoryRemovalOutcome } from "@schlessera/brain-ui-sdk/server";
 import { envSnapshot } from "./config/env.js";
 import { directory, files, isSessionId, regular, validateSessionId } from "./worker-state.js";

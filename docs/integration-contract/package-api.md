@@ -2402,6 +2402,44 @@ that backend. A test (`packages/ui-sdk/tests/backend-toolkit.test.ts`) fails
 when a name on the SDK's `/internal` is imported by both backends, or by one
 backend alone without the SDK, the host server or the host runtime sharing it.
 
+**Additive (0.47.0, #2489): the rest of the shared worker toolkit.** What both
+shipped backends still imported from `@schlessera/brain-host-runtime/internal`
+is public and `@experimental` until 1.0
+([the ruling](../decisions/host-runtime-toolkit.md)). On
+`@schlessera/brain-host-runtime`:
+
+- sandbox and launch: `prepareWorkerSandbox`, `prepareWorkerSandboxAsync`,
+  `requireWorkerHost`, `requireWorkerHostAsync`, `launchAgentWorker`,
+  `launchAgentWorkerAsync`, `launchLimits`, `workerSandboxNote`,
+  `workerSandboxWarnings`, `retainWorkerStartupView`, `WORKER_SCRATCH`,
+  `WORKER_XDG_DIRS`;
+- limits, state and cleanup: `createLimitTracker`, `workerNoteLimits`,
+  `processStateLedger`, `processCleanupReconciler`,
+  `reportStrandedWorkerCleanup`, `workerCleanupUnconfirmed`;
+- output and turn temp: `prepareNativeWorkerOutput`, `outputStagingLimit`,
+  `NativeFileVersions`, `resolveTurnTempLimits`, `turnTempLimit`,
+  `createTurnTempPressure`, `createTurnTempPromoter`, `TURN_TEMP_ROOT`,
+  `TURN_TEMP_LEFT_FACT`, `turnTempLeftFact`, `turnTempLeftovers`;
+- the inference relay and egress: `startInferenceRelay`,
+  `ANTHROPIC_INFERENCE_ROUTES`, `INFERENCE_PLACEHOLDER`,
+  `WORKER_INFERENCE_SOCKET`, `InferenceRefusalEvidence`,
+  `inferenceRefusalText`, `WORKER_EGRESS_DIR`;
+- outward actions: `prepareOutwardPlan`, `commitOutwardPlan`,
+  `observeOutwardPlan`, `workerOutwardNote`, `OUTWARD_VOICE_REFUSAL`;
+- native history: `createSessionRetirement`, `removeOwnedArtifact`,
+  `removeMetadataFile`, `ownedNames`, `combineRemovalOutcomes`,
+  `nativeObservationIdentity`;
+
+and every type their signatures reach, by name. The new entry
+`@schlessera/brain-host-runtime/worker` has the part code inside the worker
+needs, without loading the host's modules: `WORKER_SCRATCH`,
+`WORKER_DATA_ROOT`, `TURN_TEMP_ROOT`, `WORKER_INFERENCE_DIR`,
+`WORKER_INFERENCE_SOCKET`, `WORKER_EGRESS_TRANSPORT_ENV`, `RTK_WORKER_ENV`,
+`createTurnTempPressure`, `NativeFileVersions`, `nativeFileVersion` and their
+types. It replaces `/internal/worker-runtime`, which carried no promise.
+Behaviour is unchanged. The test above now also covers the host runtime's
+`/internal` entries, by shared name across both packages.
+
 **Additive (0.46.0, #5715): once-per-chat facts.** The store
 `sessionPromptContext` returns gains `queueOnce(key, value)`. It queues a fact
 for the next prepared turn unless that key is already queued or was delivered

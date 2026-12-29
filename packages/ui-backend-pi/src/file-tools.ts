@@ -23,7 +23,7 @@ import {
   RTK_WORKER_ENV,
   WORKER_DATA_ROOT,
   WORKER_EGRESS_TRANSPORT_ENV,
-} from "@schlessera/brain-host-runtime/internal/worker-runtime";
+} from "@schlessera/brain-host-runtime/worker";
 
 import { resolveEnabledWebSearchEnvNames, ambientExecConfig, subprocessEnv } from "./config/env.js";
 import {

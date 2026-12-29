@@ -47,7 +47,7 @@ signatures (every public export and the types it is made of)
   ClaudeBackendOptions (packages/ui-backend-claude/src/options.ts)
     export interface ClaudeBackendOptions {
         exec?: import("@schlessera/brain-ui-sdk/server").ExecWrapperConfig;
-        maintenance?: import("@schlessera/brain-host-runtime/internal").MaintenanceHost;
+        maintenance?: import("@schlessera/brain-host-runtime").MaintenanceHost;
         versionRequirements?: BackendVersionRequirements;
         brainPath: string;
         claudeCodePath?: string;

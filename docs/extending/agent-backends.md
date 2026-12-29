@@ -558,10 +558,31 @@ promises.
   helpers with `workerExecHelpers`, plans kept and withheld provider keys with
   `workerProviderCredentials`, explains a refused workspace write with
   `workspaceWriteRefusal` and sets `RTK_WORKER_ENV` in the worker.
+- **The worker's life, on the same package** (#2489). Resolve the turn's mounts
+  with `prepareWorkerSandbox`, check the host with `requireWorkerHost`, stage
+  output with `prepareNativeWorkerOutput` and start the agent with
+  `launchAgentWorker` (each but the third also as `…Async`; the launch limits
+  come from `launchLimits`). `startInferenceRelay` holds the provider credential
+  outside the worker, which gets `INFERENCE_PLACEHOLDER` instead;
+  `inferenceRefusalText` words a refusal. Tell the agent what applies with
+  `workerSandboxNote`, `workerNoteLimits`, `outputStagingLimit`, `turnTempLimit`
+  and `workerOutwardNote`. Gate an outward action with `prepareOutwardPlan`,
+  `commitOutwardPlan` and `observeOutwardPlan`. Bound and promote turn temp with
+  `resolveTurnTempLimits` and `createTurnTempPromoter`. When a worker's exit
+  cannot be confirmed, `workerCleanupUnconfirmed` recognises it, and
+  `reportStrandedWorkerCleanup` with `processCleanupReconciler` keeps retrying.
+  `createSessionRetirement` and `removeOwnedArtifact` remove a session's native
+  history.
+- **Inside the worker, on `@schlessera/brain-host-runtime/worker`** (#2489).
+  The worker's fixed paths (`WORKER_SCRATCH`, `WORKER_DATA_ROOT`,
+  `TURN_TEMP_ROOT`, `WORKER_INFERENCE_SOCKET`), `WORKER_EGRESS_TRANSPORT_ENV`,
+  `createTurnTempPressure` and `NativeFileVersions`, without the host's modules,
+  which would slow every worker's start.
 
 `packages/ui-sdk/tests/backend-conformance.test.ts` builds a backend from
 these public names alone and runs every bridge tool through it; use it as a
-worked example.
+worked example. `packages/host-runtime/tests/fixtures/outside-backend.ts` runs a
+turn in the host's worker the same way.
 
 ## The bridge
 

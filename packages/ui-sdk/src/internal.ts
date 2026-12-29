@@ -60,6 +60,7 @@ export { wrapUntrustedData } from "./server/bridge-tools/activity.js";
 export {
   classifyOutwardCall,
   outwardTarget,
+  type OutwardActionKind,
   type OutwardClassification,
   type VisibleOutwardAction,
 } from "./server/outward-actions.js";

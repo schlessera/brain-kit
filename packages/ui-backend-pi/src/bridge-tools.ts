@@ -201,10 +201,7 @@ export function createRequestImageMaskTool(
       }
       const parsed = REQUEST_IMAGE_MASK_INPUT_SCHEMA.parse(input);
       const [{ handleRequestImageMask }, { piMaskFilename, piReportedMaskPath }] =
-        await Promise.all([
-          import("@schlessera/brain-host-runtime"),
-          import("@schlessera/brain-host-runtime/internal"),
-        ]);
+        await Promise.all([import("@schlessera/brain-host-runtime"), import("./mask-names.js")]);
       const payload = await handleRequestImageMask(parsed, turn.bridge, {
         brainPath,
         maskFilename: piMaskFilename,

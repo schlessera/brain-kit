@@ -15,7 +15,7 @@ import {
   WORKER_SCRATCH,
   type WorkerSandbox,
   type WorkerStateHandle,
-} from "@schlessera/brain-host-runtime/internal";
+} from "@schlessera/brain-host-runtime";
 
 import type { CreatePiBackendOptions } from "./backend-options.js";
 import type { createPiBridgeTools } from "./bridge-tools.js";

@@ -38,17 +38,15 @@ import {
   compileWorkerCommandPolicy,
   denyWorkerCommand,
   requestPolicyPermission,
+  commitOutwardPlan,
+  observeOutwardPlan,
+  OUTWARD_VOICE_REFUSAL,
 } from "@schlessera/brain-host-runtime";
 import {
   readAdmissionSafety,
   safetyAdmissionRefusal,
   toolAdmissionSafety,
 } from "@schlessera/brain-ui-sdk/server";
-import {
-  commitOutwardPlan,
-  observeOutwardPlan,
-  OUTWARD_VOICE_REFUSAL,
-} from "@schlessera/brain-host-runtime/internal";
 import type { PermissionDecision } from "@schlessera/brain-ui-sdk/server";
 import type { TurnContext } from "./turn-context.js";
 import { PI_BRAIN_UPDATE_TOOL_NAME } from "./tools.js";

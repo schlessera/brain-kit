@@ -10,13 +10,13 @@ import {
 import { join } from "node:path";
 import type { AgentSession, SessionManager, FileEntry } from "@earendil-works/pi-coding-agent";
 import { promptPrefixFingerprint } from "@schlessera/brain-ui-sdk/server";
-import { TURN_TEMP_ROOT } from "@schlessera/brain-ui-sdk/internal";
 import {
+  TURN_TEMP_ROOT,
   createTurnTempPressure,
   WORKER_DATA_ROOT,
   WORKER_INFERENCE_SOCKET,
   WORKER_SCRATCH,
-} from "@schlessera/brain-host-runtime/internal/worker-runtime";
+} from "@schlessera/brain-host-runtime/worker";
 import type { PiWorkerInference } from "./autonomous-envelope.js";
 import type { PiRelayedInference } from "./host-inference.js";
 import { createBrainAccess, type BrainAccess } from "./brain-access.js";

@@ -16,7 +16,7 @@ import {
   usageTokenCount,
 } from "@schlessera/brain-ui-sdk/server";
 import { WorkerResourceLimitError } from "@schlessera/brain-host-runtime/internal";
-import type { SessionRetirement } from "@schlessera/brain-host-runtime/internal";
+import type { SessionRetirement } from "@schlessera/brain-host-runtime";
 import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/protocol";
 import { resolveThinkingLevel } from "@schlessera/brain-ui-sdk/server";
 import type { CreatePiBackendOptions } from "./backend-options.js";

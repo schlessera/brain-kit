@@ -11,6 +11,7 @@ with its `brain-native-store` launcher. It builds on
 
 ```
 @schlessera/brain-host-runtime           → handleRequestImageMask and the worker-execution toolkit (@experimental)
+@schlessera/brain-host-runtime/worker    → the lean entry for code inside the worker (@experimental)
 @schlessera/brain-host-runtime/internal  → first-party implementation sharing; no compatibility promise
 brain-native-store (bin)                 → the root-owned native storage service
 ```
@@ -39,7 +40,9 @@ these `@experimental` helpers, so a third-party backend that does the same
 applies the host's rules the same way (#5256): `compileWorkerCommandPolicy`,
 `denyWorkerCommand`, `requestPolicyPermission` and `workerCommandPolicyNote`
 for the host's command rules, `workerExecHelpers`, `workerProviderCredentials`,
-`workspaceWriteRefusal` and `RTK_WORKER_ENV`
+`workspaceWriteRefusal` and `RTK_WORKER_ENV`. The rest of a worker's life is
+here too (#2489): sandbox, launch, limits, output staging, turn temp, the
+inference relay, the outward-action gate and native-history removal
 ([the shared backend toolkit](../../docs/extending/agent-backends.md#the-shared-backend-toolkit)).
 
 ## The native storage service

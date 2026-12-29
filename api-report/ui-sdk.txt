@@ -1872,6 +1872,7 @@ export "./internal" (./src/internal.ts)
   type MaintenanceTempDomain
   type NetworkTurnEntry
   ORIENTATION_MAX_BYTES
+  type OutwardActionKind
   type OutwardClassification
   PROTECTED_ENV_PREFIX
   PROTECTED_TIER_A

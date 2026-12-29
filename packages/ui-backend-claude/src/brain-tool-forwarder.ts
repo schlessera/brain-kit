@@ -13,7 +13,6 @@ import {
 } from "@schlessera/brain/internal/read-definitions";
 import {
   launchAgentWorkerAsync,
-  privateStateRefusalOf,
   retainWorkerStartupView,
   processStateLedger,
   workerCleanupUnconfirmed,
@@ -25,7 +24,8 @@ import {
   type WorkerStartupView,
   type WorkerLimitsPlan,
   type WorkerStateLimits,
-} from "@schlessera/brain-host-runtime/internal";
+} from "@schlessera/brain-host-runtime";
+import { privateStateRefusalOf } from "@schlessera/brain-host-runtime/internal";
 import {
   safeStartupTiming,
   type ExecWrapperConfig,
@@ -294,7 +294,7 @@ export interface BrainToolWorkerInput {
   env: Record<string, string | undefined>;
   limits: WorkerLimitsPlan;
   turnTempLimits: WorkerStateLimits;
-  reservation?: () => import("@schlessera/brain-host-runtime/internal").Reservation;
+  reservation?: () => import("@schlessera/brain-host-runtime").Reservation;
   req: StartTurnRequest;
   egress?: { proxyDir: string };
   credentialEnv: readonly string[];

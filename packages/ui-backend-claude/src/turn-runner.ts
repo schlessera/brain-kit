@@ -1,5 +1,10 @@
 import { probeBrainBridgeInventory } from "./brain-tool-forwarder.js";
-import { launchLimits, resolveTurnTempLimits } from "@schlessera/brain-host-runtime/internal";
+import {
+  launchLimits,
+  resolveTurnTempLimits,
+  NativeFileVersions,
+  requireWorkerHostAsync,
+} from "@schlessera/brain-host-runtime";
 import { retainNativeRouteInputs } from "./native-route-inputs.js";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import type { AccountInfo, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -14,8 +19,6 @@ import {
 import {
   consumeWorkerHostQualification,
   invalidateWorkerHostQualification,
-  NativeFileVersions,
-  requireWorkerHostAsync,
   type WorkerHostQualificationHandoff,
 } from "@schlessera/brain-host-runtime/internal";
 
@@ -49,7 +52,7 @@ import { runTurnStream } from "./turn-stream.js";
 import { sessionTitlePrompt } from "./session-title.js";
 import { TurnFailureEscape, TurnFrames, TurnTerminal } from "./turn-terminal.js";
 
-import type { SessionRetirement } from "@schlessera/brain-host-runtime/internal";
+import type { SessionRetirement } from "@schlessera/brain-host-runtime";
 
 const BACKEND_ID = "claude";
 
