@@ -424,9 +424,10 @@ export function ActivityPage() {
   // projection alone should never restart these reads.
   useEffect(() => {
     refresh();
-    return () => {
+    const invalidate = () => {
       request.current++;
     };
+    return invalidate;
   }, [supported, connectionEpoch, root, refresh]);
 
   // The one place a run id reaches the detail, from a link or a tap alike.
