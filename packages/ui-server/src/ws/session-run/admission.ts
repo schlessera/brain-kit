@@ -4,7 +4,9 @@ import type {
   WorkerHostProbe,
   WorkerHostQualificationHandoff,
   WorkerNoteFacts,
+  WorkerSandbox,
 } from "@schlessera/brain-host-runtime/internal";
+import { INDEX_DIR } from "@schlessera/brain-common/internal/index-location";
 import {
   requireWorkerHostRecorded,
   requireWorkerHostRecordedForTurn,
@@ -444,6 +446,17 @@ export function isRelayed(backend: AgentBackend): boolean {
 }
 
 /**
+ * Whether a governed sandbox lets its worker write the live index. A policy
+ * that protects the index directory mounts it read-only (#4348). One that was
+ * absent at admission has no mount: the worker can still create it.
+ */
+function mountsLiveIndex(sandbox: WorkerSandbox): boolean {
+  if (sandbox.providerMasks?.index || sandbox.dataTree) return false;
+  const index = sandbox.protection?.paths.find((path) => path.rel === INDEX_DIR);
+  return !index || index.mode === "absent";
+}
+
+/**
  * Per-turn scope caps (#1670). A cap stops the turn by narrating its reason
  * as the turn's text, then aborting it like a cancel.
  */
@@ -454,10 +467,7 @@ async function beginTurnScope(run: TurnRun): Promise<void> {
   await host.scope!.begin(scopeTurnId, {
     sessionId: turn.sessionId ?? null,
     principalId: turn.principalId,
-    liveIndexWritable:
-      heldProfile(run) === "governed" &&
-      !governedHold.sandbox.providerMasks?.index &&
-      !governedHold.sandbox.dataTree,
+    liveIndexWritable: heldProfile(run) === "governed" && mountsLiveIndex(governedHold.sandbox),
     origin,
     model: () => run.mainModel,
     profile: heldProfile(run),

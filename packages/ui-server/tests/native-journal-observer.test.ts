@@ -1121,3 +1121,55 @@ test("sibling changes share one open parent only within their sealed checkpoint"
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("an index file that grew while it was unreadable counts at its first readable observation (#4348)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-denied-index-")),
+    brain = join(root, "brain"),
+    database = join(brain, ".brain-index/brain.db");
+  mkdirSync(join(brain, ".brain-index"), { recursive: true });
+  mkdirSync(join(brain, "notes"));
+  writeFileSync(database, "x".repeat(100));
+  const native = createNativeJournalFixture(brain, root);
+  const denied = () => Object.assign(new Error("Ithaca index is private"), { code: "EACCES" });
+  const manager: NativeJournalManager = {
+    ...native.manager,
+    async statCheckpoint() {
+      throw denied();
+    },
+  };
+  const observer = createNativeJournalObserver(manager, () => 42);
+  const observe = async () => {
+    const observation = await observer.observe();
+    await observation.commit();
+    return observation;
+  };
+  try {
+    await observer.initialize();
+    writeFileSync(database, "x".repeat(5000));
+    const original = fs.open,
+      opens = spyOn(fs, "open").mockImplementation((async (
+        path: string,
+        ...rest: [string | number]
+      ) => {
+        if (String(path).endsWith("/.brain-index")) throw denied();
+        return original(path, ...rest);
+      }) as typeof fs.open);
+    try {
+      expect((await observe()).indexBytes, "A_DENIED_INDEX_HAS_NO_SIZE").toBeNull();
+    } finally {
+      opens.mockRestore();
+    }
+    writeFileSync(join(brain, "notes/ithaca.md"), "Odysseus is home");
+    expect((await observe()).indexBytes, "FIRST_READABLE_OBSERVATION_HAS_THE_NEW_SIZE").toBe(5000);
+    writeFileSync(join(brain, "notes/ithaca.md"), "Odysseus rests");
+    expect((await observe()).indexBytes, "A_RECOVERED_INDEX_IS_COUNTED_ONCE").toBe(5000);
+    writeFileSync(database, "x".repeat(300));
+    expect((await observe()).indexBytes).toBe(300);
+    rmSync(database);
+    expect((await observe()).indexBytes, "A_REMOVED_INDEX_IS_RELEASED").toBe(0);
+  } finally {
+    await observer.close();
+    await native.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -909,11 +909,15 @@ export function createNativeJournalObserver(
         if (previous || current) changes.push({ path, before: previous, after: current });
       }
       let indexBytes: number | null = index.indexBytes;
-      for (const change of changes)
-        if (journalMetadataOnlyPath(change.path))
-          indexBytes +=
-            (change.after?.kind === "file" ? change.after.bytes : 0) -
-            (change.before?.kind === "file" ? change.before.bytes : 0);
+      // The patches are what a commit writes: they also hold a file that an
+      // earlier observation could not read, which is no change of this one.
+      for (const [path, entry] of patches) {
+        if (entry === undefined || !journalMetadataOnlyPath(path)) continue;
+        const previous = index.entries.get(path);
+        indexBytes +=
+          (entry?.kind === "file" ? entry.bytes : 0) -
+          (previous?.kind === "file" ? previous.bytes : 0);
+      }
       if (
         [...reader.unreadable.keys()].some(
           (path) => path === "." || path === ".brain-index" || journalMetadataOnlyPath(path),
