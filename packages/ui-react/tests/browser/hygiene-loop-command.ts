@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { Page } from "playwright";
+import type { Page, Request } from "playwright";
 import type { BrowserCommand } from "vitest/node";
 import type { HygieneReviewRead, InboxActionItem } from "@schlessera/brain-ui-sdk/protocol";
 import {
@@ -39,6 +39,7 @@ const repo = resolve("../..");
 const day = Date.parse("2026-07-12T09:00:00Z");
 /** Full-loop command runs inside the pinned, network-disabled browser container. */
 export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (ctx, { width }) => {
+  const origin = new URL(ctx.page.url()).origin;
   const root = mkdtempSync(join(tmpdir(), "hygiene-loop-"));
   let server: ChildProcess | undefined;
   let closing = false,
@@ -82,6 +83,45 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
         } else server.send(raw);
       });
     });
+  }
+  // Loading the scene includes Vite's cold module graph. Keep that hang
+  // bound independent of ordinary actions, including on the second device.
+  async function navigate(page: Page, device: "first" | "second", step: string) {
+    const started = performance.now();
+    const scripts = new Set<Request>();
+    let scene = "not requested";
+    const entry = (r: Request) => new URL(r.url()).pathname.endsWith("/hygiene-reload-scene.tsx");
+    const requested = (r: Request) => {
+      if (r.resourceType() === "script") scripts.add(r);
+      if (entry(r)) scene = "pending";
+    };
+    const finished = (r: Request) => {
+      scripts.delete(r);
+      if (entry(r)) scene = "received";
+    };
+    const failed = (r: Request) => {
+      scripts.delete(r);
+      if (entry(r)) scene = "failed";
+    };
+    page.on("request", requested);
+    page.on("requestfinished", finished);
+    page.on("requestfailed", failed);
+    try {
+      const options = { timeout: watchdogMs(30_000) };
+      if (step === "open") await page.goto(`${origin}/c6-loop`, options);
+      else await page.reload(options);
+    } catch (error) {
+      const elapsed = Math.round(performance.now() - started);
+      const phase = `HYGIENE_NAVIGATION ${width} ${device} device ${step} after ${elapsed}ms, scene ${scene}, ${scripts.size} pending scripts`;
+      // Vitest groups failures at the same browser-command call site and
+      // prints just the first error. Keep a receipt for each failed load.
+      console.error(phase);
+      throw new Error(`${phase}: ${error}`, { cause: error });
+    } finally {
+      page.off("request", requested);
+      page.off("requestfinished", finished);
+      page.off("requestfailed", failed);
+    }
   }
   async function cli(args: string[], expected = 0) {
     const child = spawn(
@@ -241,6 +281,7 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
     await advance(item.id);
     return item;
   }
+  let failure: Error | undefined;
   const cleanup = async () => {
     closing = true;
     const errors: unknown[] = [];
@@ -256,6 +297,11 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
         errors.push(error);
       }
     }
+    if (failure && errors.length)
+      throw new AggregateError(
+        [failure, ...errors],
+        `${failure.message}\nCleanup failed: ${errors.join(", ")}`,
+      );
     if (errors.length === 1) throw errors[0];
     if (errors.length) throw new AggregateError(errors, "hygiene loop cleanup failed");
   };
@@ -343,7 +389,6 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
     }
     clock(day);
     url = await boot();
-    const origin = new URL(ctx.page.url()).origin;
     await context.grantPermissions(["local-network-access"], { origin });
     await context.route("**/*", async (route) => {
       const task = (async () => {
@@ -390,7 +435,7 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
     context.on("page", (p) => p.on("pageerror", (e) => diagnostics.push(e.message)));
     const a = await context.newPage();
     await routeDecisions(a);
-    await a.goto(`${origin}/c6-loop`);
+    await navigate(a, "first", "open");
     await a.getByRole("tab", { name: /^needs you / }).click();
     await a.getByRole("button", { name: "Start hygiene review", exact: true }).click();
     const field = await show(a);
@@ -461,7 +506,7 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
     );
     await a.getByRole("button", { name: "Pause", exact: true }).click();
     await a.getByText("Hygiene review paused", { exact: true }).waitFor();
-    await a.reload();
+    await navigate(a, "first", "reload paused review");
     await a.getByText("Hygiene review paused", { exact: true }).waitFor();
     assert.equal((await active()).id, link.id, "reload retains the paused Action");
     await a.getByRole("button", { name: "Resume hygiene review", exact: true }).click();
@@ -522,7 +567,7 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
     await a.getByRole("button", { name: "Check preview", exact: true }).click();
     const b = await context.newPage();
     await routeDecisions(b);
-    await b.goto(`${origin}/c6-loop`);
+    await navigate(b, "second", "open");
     await show(b);
     await choose(b);
     assert.equal((await active()).id, refreshed.id, "both devices answer one durable Action");
@@ -608,7 +653,7 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
           "resolved",
           "recovery records the interrupted fix",
         );
-        await a.reload();
+        await navigate(a, "first", "reload after recovery");
       }
     }
     const manual = await show(a);
@@ -622,7 +667,7 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
     );
     // Recovery killed the second device's socket too. Reload, then explicitly
     // resume the same pending Action so its local focus handoff is exercised.
-    await b.reload();
+    await navigate(b, "second", "reload after recovery");
     await b.getByRole("button", { name: "Pause", exact: true }).click();
     await b.getByText("Hygiene review paused", { exact: true }).waitFor();
     await b.getByRole("button", { name: "Resume hygiene review", exact: true }).click();
@@ -644,10 +689,11 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
     );
     try {
       await a.getByText("Review complete", { exact: true }).waitFor();
-    } catch {
+    } catch (error) {
+      diagnostics.push(`Review completion before diagnostic reload: ${error}`);
       const completed = (await state()).read;
       await hygieneCapture(`c6-stalled-${width}.png`, (path) => a.screenshot({ path }));
-      await a.reload();
+      await navigate(a, "first", "reload stalled completion");
       await a.getByRole("tab", { name: /^needs you / }).click();
       await a.getByText("Review complete", { exact: true }).waitFor();
       assert.fail(
@@ -701,7 +747,7 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
     await cli(["hygiene", "reconcile", "--json"]);
     await stop();
     url = await boot(Number(new URL(url).port));
-    await a.reload();
+    await navigate(a, "first", "reload after invalidation");
     await a.getByRole("tab", { name: /^needs you / }).click();
     await a.getByRole("button", { name: "Start hygiene review", exact: true }).click();
     const invalidated = await show(a);
@@ -743,10 +789,17 @@ export const hygieneLoop: BrowserCommand<[{ width: number }], unknown> = async (
       invalidation: ["tokens"],
     };
   } catch (error) {
-    diagnostics.push(JSON.stringify(argv().slice(-6)));
-    for (const p of context.pages())
-      diagnostics.push((await p.locator("body").innerText()).slice(-2500));
-    throw new Error(`${String(error)}\n${diagnostics.join("\n")}`);
+    // A failed navigation may leave no body. Keep the original error even
+    // if collecting evidence or closing the fixture fails as well.
+    try {
+      diagnostics.push(JSON.stringify(argv().slice(-6)));
+      for (const p of context.pages())
+        diagnostics.push((await p.locator("body").innerText()).slice(-2500));
+    } catch (diagnosticError) {
+      diagnostics.push(`Evidence collection failed: ${diagnosticError}`);
+    }
+    failure = new Error(`${String(error)}\n${diagnostics.join("\n")}`, { cause: error });
+    throw failure;
   } finally {
     await cleanup();
   }
