@@ -46,7 +46,7 @@ function makeBatch(issue: number, record: Evidence, fixtures: Raw[], judge: stri
   const data = JSON.parse(verifiedBytes(record).toString());
   const summary = issue === 850;
   const author = summary ? data.models.summary : data.models.claude;
-  if (!/^claude-/.test(author) || !/^gpt-[0-9][a-z0-9.-]*$/.test(judge))
+  if (!author?.startsWith("claude-") || !/^gpt-[0-9][a-z0-9.-]*$/.test(judge))
     throw Error("Require a versioned cross-family judge for Claude outputs");
   const rubric = summary ? data.summaryJudge.rubric : lossRubric;
   const cases = new Map<string, Raw>();
