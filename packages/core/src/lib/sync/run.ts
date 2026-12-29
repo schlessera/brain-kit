@@ -61,7 +61,7 @@ import {
   type CommitResult,
   type GroupedFile,
 } from "./commit.js";
-import { currentBranch, git, isAncestor, ORIGIN_MAIN, unmergedPaths } from "./git.js";
+import { currentBranch, git, isAncestor, oneReading, ORIGIN_MAIN, unmergedPaths } from "./git.js";
 import { FILE_HEAD_MAX_BYTES, type SyncJudge, type SyncJudgeReport } from "./judge.js";
 import { conclude, pendingState, rememberResolvedExtras, type Conclusion } from "./merge-state.js";
 import { checkpointAside, putCheckpointBack, withCheckpointAside } from "./mtime-aside.js";
@@ -732,8 +732,10 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
     if (captured && !exporting) {
       const fetched = steps.pull.some((pulled) => pulled.status !== "fetch-failed");
       try {
-        withheld ??= unusableHead(root, fetched ? ORIGIN_MAIN : undefined);
-        reportCheckpoint(root, snapshot, checkpoint, fetched);
+        oneReading(() => {
+          withheld ??= unusableHead(root, fetched ? ORIGIN_MAIN : undefined);
+          reportCheckpoint(root, snapshot, checkpoint, fetched);
+        });
       } catch {
         // An invalid fetched checkpoint is the reason the run gives. Keep
         // the last report, which described the local commits.

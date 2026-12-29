@@ -4,7 +4,7 @@ import { existsSync, lstatSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { mergeOperations, operationSchema, type MtimeOperation } from "./mtime-operations.js";
-import { git } from "./sync/git.js";
+import { readGit } from "./sync/git.js";
 
 /**
  * Beside the derived caches, though it is not one: nothing regenerates it. It
@@ -56,11 +56,11 @@ export function unionOperations(...sources: MtimeOperation[][]): MtimeOperation[
 
 /** Read the committed blob. An absent path is empty, a failed read is not. */
 export function checkpointAt(root: string, revision: string): string | null {
-  const entry = git(root, ["ls-tree", revision, "--", MTIME_FILE]);
+  const entry = readGit(root, ["ls-tree", revision, "--", MTIME_FILE]);
   if (
     entry.code !== 0 &&
     revision === "HEAD" &&
-    git(root, ["rev-parse", "-q", "--verify", "HEAD"]).code === 1
+    readGit(root, ["rev-parse", "-q", "--verify", "HEAD"]).code === 1
   )
     return null; // No commits on this branch yet.
   if (entry.code !== 0)
@@ -74,7 +74,7 @@ export function checkpointAt(root: string, revision: string): string | null {
 export function checkpointBlob(root: string, id: string): string {
   let result;
   try {
-    result = git(root, ["cat-file", "blob", id], { raw: true, strictUtf8: true });
+    result = readGit(root, ["cat-file", "blob", id], { raw: true, strictUtf8: true });
   } catch (error) {
     if (!(error instanceof TypeError)) throw error;
     throw new InvalidCheckpoint(`Invalid UTF-8 in ${MTIME_FILE}`);

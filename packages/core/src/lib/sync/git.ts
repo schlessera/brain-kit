@@ -129,6 +129,36 @@ export function git(
   };
 }
 
+/** What `readGit` has read since the outermost `oneReading` began. */
+let answers: Map<string, GitResult> | null = null;
+
+/**
+ * Run `read` against one state of the repository: in it, `readGit` asks Git
+ * each question once. Deciding about one file takes the same few answers many
+ * times over, and each costs a process. Nothing outlives `read`, which must
+ * not be async and must not change a ref.
+ */
+export function oneReading<T>(read: () => T extends Promise<unknown> ? never : T): T {
+  if (answers) return read();
+  answers = new Map();
+  try {
+    return read();
+  } finally {
+    answers = null;
+  }
+}
+
+/** `git` for a command that reads only commits and refs, never the index or
+ * the working tree. */
+export function readGit(root: string, args: string[], opts: GitOptions = {}): GitResult {
+  const question = JSON.stringify([root, args, opts.raw, opts.strictUtf8]);
+  const known = answers?.get(question);
+  if (known) return known;
+  const answer = git(root, args, opts);
+  answers?.set(question, answer);
+  return answer;
+}
+
 /** The SHA-256 of each blob's content, by blob ID, read by one git per batch. */
 export function blobHashes(root: string, ids: Iterable<string>): Map<string, string> {
   const hashes = new Map<string, string>();
@@ -180,7 +210,7 @@ export function gitPath(root: string, name: string): string {
 
 /** True when `ref` resolves to an object. */
 export function refExists(root: string, ref: string): boolean {
-  return git(root, ["rev-parse", "-q", "--verify", ref]).code === 0;
+  return readGit(root, ["rev-parse", "-q", "--verify", ref]).code === 0;
 }
 
 /** True when `ancestor` is reachable from `descendant` (a commit is its own ancestor). */

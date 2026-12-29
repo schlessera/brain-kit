@@ -21,7 +21,7 @@ import {
 } from "../mtime-operations.js";
 import { inCanonicalDir, writeFileSafely } from "../safe-path.js";
 import { applyCommitPlan } from "./commit.js";
-import { blobHashes, git, ORIGIN_MAIN, refExists } from "./git.js";
+import { blobHashes, git, oneReading, ORIGIN_MAIN, readGit, refExists } from "./git.js";
 
 export interface CheckpointReport {
   operations: number;
@@ -111,7 +111,7 @@ function withAgreeing(
 /** The nearest valid versions behind `revision`, one for each line of its
  * history. They hold what an invalid or deleted version replaced. */
 function ancestors(root: string, revision: string): (() => MtimeOperation[])[] {
-  const log = git(root, [
+  const log = readGit(root, [
     "rev-list",
     "--full-history",
     "--parents",
@@ -154,13 +154,13 @@ function recoverable(root: string, revision: string): MtimeOperation[] {
 
 /** The checkpoint's tree entry: its mode and blob, or "" when absent. */
 function entryAt(root: string, revision: string): string {
-  const entry = git(root, ["ls-tree", revision, "--", MTIME_FILE]);
+  const entry = readGit(root, ["ls-tree", revision, "--", MTIME_FILE]);
   if (entry.code !== 0) throw new Error(`Cannot inspect ${revision}: ${entry.stderr}`);
   return entry.stdout;
 }
 
 function mergeBases(root: string, tip: string, head: string): string[] {
-  const bases = git(root, ["merge-base", "--all", head, tip]);
+  const bases = readGit(root, ["merge-base", "--all", head, tip]);
   if (bases.code > 1) throw new Error(`Cannot find merge base for ${MTIME_FILE}`);
   return bases.stdout.split("\n").filter(Boolean);
 }
@@ -182,7 +182,8 @@ function superseded(root: string, tip: string, head = "HEAD"): "head" | "tip" | 
 /** Whether the ignore rules at `revision` cover the checkpoint. For the commit
  * checked out they are read from the working tree, where the owner edits them. */
 function ignoredAt(root: string, revision: string): boolean {
-  const commit = (name: string) => git(root, ["rev-parse", "-q", "--verify", `${name}^{commit}`]);
+  const commit = (name: string) =>
+    readGit(root, ["rev-parse", "-q", "--verify", `${name}^{commit}`]);
   if (commit(revision).stdout === commit("HEAD").stdout) {
     const { code } = git(root, ["check-ignore", "--no-index", "-q", "--", MTIME_FILE]);
     if (code <= 1) return code === 0;
@@ -191,7 +192,7 @@ function ignoredAt(root: string, revision: string): boolean {
   const rules = mkdtempSync(join(tmpdir(), "brain-ignore-"));
   try {
     for (const path of [".gitignore", join(dirname(MTIME_FILE), ".gitignore")]) {
-      const text = git(root, ["cat-file", "blob", `${revision}:${path}`], true);
+      const text = readGit(root, ["cat-file", "blob", `${revision}:${path}`], { raw: true });
       if (text.code !== 0) continue;
       mkdirSync(dirname(join(rules, path)), { recursive: true });
       writeFileSafely(inCanonicalDir(join(rules, path)), text.stdout);
@@ -214,15 +215,17 @@ function optedOut(root: string, revision: string): boolean {
  * side took out what both had, and ignores it. A side that never had it takes
  * what the other introduces. */
 function optedOutBetween(root: string, tip: string, head = "HEAD"): boolean {
-  if (!refExists(root, head) || !refExists(root, tip)) return false;
-  const own = entryAt(root, head);
-  const other = entryAt(root, tip);
-  if (own && other) return false;
-  if (!own && !other && optedOut(root, head)) return true;
-  return (
-    mergeBases(root, tip, head).some((base) => entryAt(root, base)) &&
-    optedOut(root, other ? head : tip)
-  );
+  return oneReading(() => {
+    if (!refExists(root, head) || !refExists(root, tip)) return false;
+    const own = entryAt(root, head);
+    const other = entryAt(root, tip);
+    if (own && other) return false;
+    if (!own && !other && optedOut(root, head)) return true;
+    return (
+      mergeBases(root, tip, head).some((base) => entryAt(root, base)) &&
+      optedOut(root, other ? head : tip)
+    );
+  });
 }
 
 /**
@@ -232,26 +235,28 @@ function optedOutBetween(root: string, tip: string, head = "HEAD"): boolean {
  * changed the file, that is a conflict to decide, and this throws.
  */
 export function unusableHead(root: string, tip?: string, head = "HEAD"): string | null {
-  if (!refExists(root, head)) return null;
-  try {
-    committed(root, head);
-    return null;
-  } catch (error) {
-    if (!(error instanceof InvalidCheckpoint)) throw error;
-    if (tip && entryAt(root, tip) !== entryAt(root, head)) {
-      const older = superseded(root, tip, head);
-      if (older === "head") return null;
-      if (!older) throw error;
+  return oneReading(() => {
+    if (!refExists(root, head)) return null;
+    try {
+      committed(root, head);
+      return null;
+    } catch (error) {
+      if (!(error instanceof InvalidCheckpoint)) throw error;
+      if (tip && entryAt(root, tip) !== entryAt(root, head)) {
+        const older = superseded(root, tip, head);
+        if (older === "head") return null;
+        if (!older) throw error;
+      }
+      return `${error.message} in ${head === "HEAD" ? head : "main"}. Correct the file, then run \`brain sync\``;
     }
-    return `${error.message} in ${head === "HEAD" ? head : "main"}. Correct the file, then run \`brain sync\``;
-  }
+  });
 }
 
 /** Every version of the checkpoint that the commits in `range` wrote. Each
  * parent of a merge is compared, so a merge's own resolution is listed. A
  * deletion is listed as null. */
 function versionsIn(root: string, range: string): (string | null)[] {
-  const log = git(root, [
+  const log = readGit(root, [
     "-c",
     "log.showRoot=true",
     "-c",
@@ -293,25 +298,28 @@ function versionsIn(root: string, range: string): (string | null)[] {
  * behind it.
  */
 function operationsAcross(root: string, tips: string[]): MtimeOperation[] {
-  if (!refExists(root, "HEAD")) return unionOperations(...tips.map((tip) => committed(root, tip)));
-  const older = new Set<string>();
-  for (const tip of tips) {
-    const side = superseded(root, tip);
-    if (side) older.add(side === "head" ? "HEAD" : tip);
-  }
-  const corrected: string[] = [];
-  const valid = ["HEAD", ...tips].map((revision) => {
-    if (!older.has(revision)) return committed(root, revision);
-    const operations = ifValid(() => committed(root, revision));
-    if (!operations) corrected.push(revision);
-    return operations ?? [];
+  return oneReading(() => {
+    if (!refExists(root, "HEAD"))
+      return unionOperations(...tips.map((tip) => committed(root, tip)));
+    const older = new Set<string>();
+    for (const tip of tips) {
+      const side = superseded(root, tip);
+      if (side) older.add(side === "head" ? "HEAD" : tip);
+    }
+    const corrected: string[] = [];
+    const valid = ["HEAD", ...tips].map((revision) => {
+      if (!older.has(revision)) return committed(root, revision);
+      const operations = ifValid(() => committed(root, revision));
+      if (!operations) corrected.push(revision);
+      return operations ?? [];
+    });
+    let known = withAgreeing(
+      unionOperations(...valid),
+      corrected.map((revision) => () => recoverable(root, revision)),
+    );
+    for (const tip of tips) known = withHistory(root, known, tip);
+    return known;
   });
-  let known = withAgreeing(
-    unionOperations(...valid),
-    corrected.map((revision) => () => recoverable(root, revision)),
-  );
-  for (const tip of tips) known = withHistory(root, known, tip);
-  return known;
 }
 
 function withHistory(
@@ -339,12 +347,14 @@ function committedOperations(root: string, fetched: boolean): MtimeOperation[] {
 /** What `head` and the main last fetched hold between them, as far as it can
  * be read. */
 function reachableOperations(root: string, head: string): MtimeOperation[] {
-  if (!refExists(root, head)) return [];
-  const known = recoverable(root, head);
-  if (!refExists(root, ORIGIN_MAIN)) return known;
-  return withAgreeing(withHistory(root, known, ORIGIN_MAIN, head), [
-    () => recoverable(root, ORIGIN_MAIN),
-  ]);
+  return oneReading(() => {
+    if (!refExists(root, head)) return [];
+    const known = recoverable(root, head);
+    if (!refExists(root, ORIGIN_MAIN)) return known;
+    return withAgreeing(withHistory(root, known, ORIGIN_MAIN, head), [
+      () => recoverable(root, ORIGIN_MAIN),
+    ]);
+  });
 }
 
 /**
@@ -415,7 +425,7 @@ function publishable(
 function trackedFiles(root: string): Map<string, string> {
   const files = new Map<string, string>();
   if (!refExists(root, "HEAD")) return files;
-  const tree = git(root, ["ls-tree", "-r", "-z", "HEAD"], true);
+  const tree = readGit(root, ["ls-tree", "-r", "-z", "HEAD"], { raw: true });
   if (tree.code !== 0) throw new Error(`Cannot list the files of HEAD: ${tree.stderr}`);
   for (const record of tree.stdout.split("\0")) {
     const entry = /^100(?:644|755) blob ([0-9a-f]+)\t([\s\S]+)$/.exec(record);
@@ -513,73 +523,81 @@ export function reportCheckpoint(
   report: CheckpointReport,
   fetched: boolean,
 ): void {
-  const known = committedOperations(root, fetched);
-  const attempted = unionOperations(known, publishable(root, snapshot, known));
-  const holdsAll = (revision: string) =>
-    ifValid(() => committed(root, revision))?.length === attempted.length;
-  report.operations = attempted.length;
-  report.boundary = !attempted.length
-    ? "none"
-    : fetched && holdsAll(ORIGIN_MAIN)
-      ? "remote"
-      : holdsAll("HEAD")
-        ? "local"
-        : "none";
+  oneReading(() => {
+    const known = committedOperations(root, fetched);
+    const attempted = unionOperations(known, publishable(root, snapshot, known));
+    const holdsAll = (revision: string) =>
+      ifValid(() => committed(root, revision))?.length === attempted.length;
+    report.operations = attempted.length;
+    report.boundary = !attempted.length
+      ? "none"
+      : fetched && holdsAll(ORIGIN_MAIN)
+        ? "remote"
+        : holdsAll("HEAD")
+          ? "local"
+          : "none";
+  });
 }
 
 /** Why the branch `head` must not be pushed as it is, or null. A commit made
  * outside sync can drop operations that its history still holds. The branch
  * checked out can be another one. */
 export function droppedOperations(root: string, head: string): string | null {
-  if (!refExists(root, head)) return null; // Git reports it.
-  try {
-    if (optedOut(root, head)) return null;
-    const unusable = unusableHead(root, undefined, head);
-    // Pushing content past an invalid version the remote also has is safe.
-    if (unusable) return entryAt(root, head) === entryAt(root, ORIGIN_MAIN) ? null : unusable;
-    const own = committed(root, head);
-    // An ID the remote gave another meaning is a contradiction to refuse. A
-    // remote version that is itself invalid is what this push may correct.
-    if (refExists(root, ORIGIN_MAIN))
-      unionOperations(own, ifValid(() => committed(root, ORIGIN_MAIN)) ?? []);
-    const missing = reachableOperations(root, head).length - own.length;
-    return missing > 0
-      ? `main lacks ${missing} committed operation(s) of ${MTIME_FILE}; run \`brain sync\` on main to restore them`
-      : null;
-  } catch (error) {
-    return (error as Error).message;
-  }
+  return oneReading(() => {
+    if (!refExists(root, head)) return null; // Git reports it.
+    try {
+      if (optedOut(root, head)) return null;
+      const unusable = unusableHead(root, undefined, head);
+      // Pushing content past an invalid version the remote also has is safe.
+      if (unusable) return entryAt(root, head) === entryAt(root, ORIGIN_MAIN) ? null : unusable;
+      const own = committed(root, head);
+      // An ID the remote gave another meaning is a contradiction to refuse. A
+      // remote version that is itself invalid is what this push may correct.
+      if (refExists(root, ORIGIN_MAIN))
+        unionOperations(own, ifValid(() => committed(root, ORIGIN_MAIN)) ?? []);
+      const missing = reachableOperations(root, head).length - own.length;
+      return missing > 0
+        ? `main lacks ${missing} committed operation(s) of ${MTIME_FILE}; run \`brain sync\` on main to restore them`
+        : null;
+    } catch (error) {
+      return (error as Error).message;
+    }
+  });
 }
 
 /** Validate the fetched history before Git moves any local commit. */
 export function checkIncoming(root: string, snapshot?: MtimeOperation[]): MtimeOperation[] {
-  const own = snapshot ?? captureOperations(root).operations;
-  // No version of the file will be committed, so none can be a bad one.
-  if (optedOutBetween(root, ORIGIN_MAIN)) return own;
-  return unionOperations(own, committedOperations(root, true));
+  return oneReading(() => {
+    const own = snapshot ?? captureOperations(root).operations;
+    // No version of the file will be committed, so none can be a bad one.
+    if (optedOutBetween(root, ORIGIN_MAIN)) return own;
+    return unionOperations(own, committedOperations(root, true));
+  });
 }
 
 /** A file deletion or a replay can look clean to Git while dropping known
  * operations. Treat that semantic conflict as a merge, holding HEAD at the
  * last good commit until the union and the incoming files commit together. */
 export function needsCheckpointMerge(root: string, localAhead: number): boolean {
-  if (unusableHead(root, ORIGIN_MAIN) || optedOutBetween(root, ORIGIN_MAIN)) return false;
-  // Null for an invalid version that a commit here corrects.
-  const incoming = ifValid(() => committed(root, ORIGIN_MAIN));
-  const all = committedOperations(root, true).length;
-  // A fast-forward takes the remote's version, and so does a rebase of commits
-  // that leave the checkpoint alone.
-  if (!localAhead || !versionsIn(root, `${ORIGIN_MAIN}..HEAD`).length)
-    return incoming?.length !== all;
-  // A rebase of commits that wrote it ends with HEAD's version, provided the
-  // remote never did: then no replay conflicts, repeats the remote's change or
-  // is skipped as one. A local merge is not replayed, nor what it resolved.
-  const merges = git(root, ["rev-list", "--merges", "--count", `${ORIGIN_MAIN}..HEAD`]);
-  return !(
-    merges.stdout === "0" &&
-    versionsIn(root, `HEAD..${ORIGIN_MAIN}`).length === 0 &&
-    committed(root, "HEAD").length === all
-  );
+  return oneReading(() => {
+    if (unusableHead(root, ORIGIN_MAIN) || optedOutBetween(root, ORIGIN_MAIN)) return false;
+    // Null for an invalid version that a commit here corrects.
+    const incoming = ifValid(() => committed(root, ORIGIN_MAIN));
+    const all = committedOperations(root, true).length;
+    // A fast-forward takes the remote's version, and so does a rebase of commits
+    // that leave the checkpoint alone.
+    if (!localAhead || !versionsIn(root, `${ORIGIN_MAIN}..HEAD`).length)
+      return incoming?.length !== all;
+    // A rebase of commits that wrote it ends with HEAD's version, provided the
+    // remote never did: then no replay conflicts, repeats the remote's change or
+    // is skipped as one. A local merge is not replayed, nor what it resolved.
+    const merges = readGit(root, ["rev-list", "--merges", "--count", `${ORIGIN_MAIN}..HEAD`]);
+    return !(
+      merges.stdout === "0" &&
+      versionsIn(root, `HEAD..${ORIGIN_MAIN}`).length === 0 &&
+      committed(root, "HEAD").length === all
+    );
+  });
 }
 
 /** The incoming diff can omit the checkpoint when only the local history
@@ -744,19 +762,17 @@ function exportCheckpoint(root: string, bytes: string, old: string | null): stri
   }
 }
 
-/**
- * Commit the union of what is committed, what the working file adds and what
- * of `snapshot` may be published. A fast-forward or a clean Git merge can omit
- * operations just as a conflicted merge can. Returns the snapshot with the
- * committed operations added, for the next call. An invalid checkpoint in HEAD
- * stays as it is until the owner corrects or deletes the working file.
- */
-export function commitCheckpoint(
+/** What to write for `commitCheckpoint`, which describes it; without `write`
+ * there is nothing to. Changes nothing, so it is one reading. */
+function plannedExport(
   root: string,
   snapshot: MtimeOperation[],
   report: CheckpointReport,
   fetched: boolean,
-): MtimeOperation[] {
+): {
+  carried: MtimeOperation[];
+  write?: { bytes: string; old: string | null; head: string | null | undefined };
+} {
   reportCheckpoint(root, snapshot, report, fetched);
   const unedited = () => git(root, ["diff", "--quiet", "HEAD", "--", MTIME_FILE]).code === 0;
   // Undefined for an invalid version: it equals nothing, and is not absent.
@@ -764,9 +780,9 @@ export function commitCheckpoint(
   // The owner keeps the file out of Git, so its operations stay local too.
   // Staging it again, past the ignore rule, ends that.
   const inIndex = () => git(root, ["ls-files", "--", MTIME_FILE]).stdout !== "";
-  if (head === null && !inIndex() && optedOut(root, "HEAD")) return snapshot;
+  if (head === null && !inIndex() && optedOut(root, "HEAD")) return { carried: snapshot };
   // Nothing to write, so it does not matter whether it could be written.
-  if (head === null && !report.operations && cacheDirProblem(root)) return snapshot;
+  if (head === null && !report.operations && cacheDirProblem(root)) return { carried: snapshot };
   const old = workingFile(root);
   const known = committedOperations(root, fetched);
   const operations = unionOperations(
@@ -792,9 +808,28 @@ export function commitCheckpoint(
         ? `${MTIME_FILE} is ignored and taken out of the index; commit its removal to keep acknowledgements out of Git`
         : `Cannot replace a separately staged ${MTIME_FILE}`,
     );
-  if (!operations.length && head === null && old === null) return carried;
+  if (!operations.length && head === null && old === null) return { carried };
   // The owner may have changed only line endings, which `workingFile` ignores.
-  if (head === bytes && old === bytes && unedited()) return carried;
+  if (head === bytes && old === bytes && unedited()) return { carried };
+  return { carried, write: { bytes, old, head } };
+}
+
+/**
+ * Commit the union of what is committed, what the working file adds and what
+ * of `snapshot` may be published. A fast-forward or a clean Git merge can omit
+ * operations just as a conflicted merge can. Returns the snapshot with the
+ * committed operations added, for the next call. An invalid checkpoint in HEAD
+ * stays as it is until the owner corrects or deletes the working file.
+ */
+export function commitCheckpoint(
+  root: string,
+  snapshot: MtimeOperation[],
+  report: CheckpointReport,
+  fetched: boolean,
+): MtimeOperation[] {
+  const { carried, write } = oneReading(() => plannedExport(root, snapshot, report, fetched));
+  if (!write) return carried;
+  const { bytes, old, head } = write;
   const path = exportCheckpoint(root, bytes, old);
   if (head === bytes) return carried;
   const [result] = applyCommitPlan(
