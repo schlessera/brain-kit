@@ -675,13 +675,43 @@ describe.skipIf(!executablePath)("session readiness in the mounted app", () => {
       }
     }));
 
+  test("a partial answer and its error stay while its turn runs on, and are drawn once", () =>
+    withPage(async (page) => {
+      await openWind(page);
+      fault.unsaved = true;
+      const composer = page.locator("textarea[data-composer]");
+      await composer.fill("And the tide?");
+      await composer.press("Enter");
+      const partial = page.getByText("The tide turns.");
+      await partial.waitFor();
+      const ended = closings(page);
+      const failures = errors(page);
+      const from = await last(page);
+      cut();
+      await event(page, "closed", from);
+      await ended(2);
+      complain!();
+      await failures("BACKEND_ERROR");
+      await ended(3);
+      const sent = page.getByText("And the tide?", { exact: true });
+      const error = page.getByText("The log line broke");
+      const all = async () => [await sent.count(), await partial.count(), await error.count()];
+      await error.waitFor();
+      expect(await all()).toEqual([1, 1, 1]);
+      endTurn!();
+      await page.getByText("The harbour is near.").waitFor();
+      await inSync(page);
+      expect(await all()).toEqual([1, 1, 1]);
+      expect(await page.getByText("The harbour is near.").count()).toBe(1);
+    }));
+
   test("a message the host refuses to admit stays with its failure, and is not sent again", () =>
     withPage(async (page) => {
       await openWind(page);
       const stored = structuredClone(transcripts.get(WIND));
       const refused = Promise.withResolvers<never>();
       refused.promise.catch(() => {});
-      const gate = spyOn(workerHost, "requireWorkerHostRecorded").mockImplementation(
+      let gate = spyOn(workerHost, "requireWorkerHostRecorded").mockImplementation(
         () => refused.promise,
       );
       try {
@@ -722,40 +752,37 @@ describe.skipIf(!executablePath)("session readiness in the mounted app", () => {
         expect(await page.getByText("Ithaca is in sight.").count()).toBe(1);
         expect(gate).toHaveBeenCalledTimes(1);
         expect(transcripts.get(WIND)).toEqual(stored);
+        // The same words again, refused again after a turn that ran: two messages, two failures,
+        // also once the host turns out to have kept the first of them without an answer.
+        gate.mockRestore();
+        await composer.fill("And the tide?");
+        await composer.press("Enter");
+        await page.getByText("The tide turns.").waitFor();
+        endTurn!();
+        await page.getByText("The harbour is near.").waitFor();
+        await inSync(page);
+        gate = spyOn(workerHost, "requireWorkerHostRecorded").mockRejectedValue(
+          new Error("No crew for this voyage"),
+        );
+        await composer.fill("Set sail for Scylla");
+        await composer.press("Enter");
+        await card.nth(1).waitFor();
+        const asked = page.getByText(/^(Set sail for Scylla|And the tide\?)$/);
+        const twice = ["Set sail for Scylla", "And the tide?", "Set sail for Scylla"];
+        const kept = transcripts.get(WIND)!;
+        const first: SessionHistoryMessage = { role: "user", content: twice[0]!, toolCalls: [] };
+        for (const host of [kept, kept.toSpliced(-2, 0, first)]) {
+          transcripts.set(WIND, host);
+          const from = await last(page);
+          cut();
+          await event(page, "closed", from);
+          await inSync(page);
+          expect([await asked.allTextContents(), await card.count()]).toEqual([twice, 2]);
+        }
       } finally {
         refused.reject(new Error("The test is over"));
         gate.mockRestore();
       }
-    }));
-
-  test("a partial answer and its error stay while its turn runs on, and are drawn once", () =>
-    withPage(async (page) => {
-      await openWind(page);
-      fault.unsaved = true;
-      const composer = page.locator("textarea[data-composer]");
-      await composer.fill("And the tide?");
-      await composer.press("Enter");
-      const partial = page.getByText("The tide turns.");
-      await partial.waitFor();
-      const ended = closings(page);
-      const failures = errors(page);
-      const from = await last(page);
-      cut();
-      await event(page, "closed", from);
-      await ended(2);
-      complain!();
-      await failures("BACKEND_ERROR");
-      await ended(3);
-      const sent = page.getByText("And the tide?", { exact: true });
-      const error = page.getByText("The log line broke");
-      const all = async () => [await sent.count(), await partial.count(), await error.count()];
-      await error.waitFor();
-      expect(await all()).toEqual([1, 1, 1]);
-      endTurn!();
-      await page.getByText("The harbour is near.").waitFor();
-      await inSync(page);
-      expect(await all()).toEqual([1, 1, 1]);
-      expect(await page.getByText("The harbour is near.").count()).toBe(1);
     }));
 
   test("a page with no session in view reports none", () =>

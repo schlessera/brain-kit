@@ -513,6 +513,56 @@ describe("a turn whose error may be the last thing it sends", () => {
     expect(drawn()).toEqual([...old, asked, ["The oars bite. Scylla is near.", "No crew"]]);
   });
 
+  const ASK = { role: "user", content: "Set sail for Scylla", toolCalls: [] };
+  const said = (content: string) => ({ role: "assistant", content, toolCalls: [] });
+  const again = { ...denied, turnId: "refused-turn" };
+
+  for (const cut of [2, 3, 4])
+    test(`the same message, kept and then refused, is drawn twice when chunk one has ${cut} rows`, () => {
+      const { root, socket, drawn, old, reconnect } = sent("The oars");
+      const whole = [...turns(), ASK, said("The oars")];
+      socket.deliver(denied, info(), history(VOYAGE, { messages: whole }), loaded);
+      const chat = root.stores.chat.getState();
+      chat.addUserMessage(VOYAGE, ASK.content);
+      chat.startAssistantMessage(VOYAGE);
+      socket.deliver(again);
+      const chunks = () => [
+        info(),
+        history(VOYAGE, { messages: whole.slice(0, cut) }),
+        history(VOYAGE, { messages: whole.slice(cut), append: true }),
+        loaded,
+      ];
+      const asked = [ASK.content, undefined];
+      const kept = [...old, asked, ["The oars", "No crew"], asked, ["", "No crew"]];
+      socket.deliver(...chunks());
+      expect(drawn()).toEqual(kept);
+      reconnect().deliver(...chunks());
+      expect(drawn()).toEqual(kept);
+      expect(socket.sent.join(), "nothing is sent again").not.toContain("Scylla");
+    });
+
+  test("the same message, kept without an answer and refused after another turn, is drawn twice", () => {
+    const { root, socket, drawn, old, reconnect } = sent();
+    socket.deliver(denied);
+    const chat = root.stores.chat.getState();
+    chat.addUserMessage(VOYAGE, "And the tide?");
+    chat.startAssistantMessage(VOYAGE);
+    chat.appendText(VOYAGE, "It turns.");
+    chat.finishAssistantMessage(VOYAGE);
+    chat.addUserMessage(VOYAGE, ASK.content);
+    chat.startAssistantMessage(VOYAGE);
+    socket.deliver(again);
+    const tide = [{ ...ASK, content: "And the tide?" }, said("It turns.")];
+    const asked = [ASK.content, undefined];
+    const failed = [asked, ["", "No crew"]];
+    const between = tide.map((row) => [row.content, undefined]);
+    const replay = [info(), history(VOYAGE, { messages: [...turns(), ASK, ...tide] }), loaded];
+    socket.deliver(...replay);
+    expect(drawn()).toEqual([...old, ...failed, ...between, ...failed]);
+    reconnect().deliver(...replay);
+    expect(drawn()).toEqual([...old, ...failed, ...between, ...failed]);
+  });
+
   test("the message it refused outlasts the next reconnect, and another session never shows it", () => {
     const { root, socket, drawn, old, reconnect } = sent();
     socket.deliver(denied, info(), history(), loaded);
