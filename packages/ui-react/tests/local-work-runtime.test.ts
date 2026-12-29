@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { deflateSync } from "node:zlib";
 import { chromium, type Browser, type Page } from "playwright";
+import { until as waitFor } from "../../../tests/helpers/until.js";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
 import {
   createRecordingObservability,
@@ -176,12 +177,26 @@ async function startHost(db: string): Promise<Host> {
     hostname: "127.0.0.1",
     port,
     fetch: app.fetch,
-    websocket: app.websocket,
+    websocket: {
+      ...app.websocket,
+      open(ws) {
+        socketOpens++;
+        hostSockets.add(ws);
+        return app.websocket.open?.(ws);
+      },
+      close(ws, code, reason) {
+        hostSockets.delete(ws);
+        return app.websocket.close?.(ws, code, reason);
+      },
+    },
   });
   port = server.port!;
   origin = `http://127.0.0.1:${port}`;
   return { app, server };
 }
+/** Open connections of the host in use, so a test can drop them as a network would. */
+const hostSockets = new Set<{ terminate(): void }>();
+let socketOpens = 0;
 async function stopHost(h: Host | undefined) {
   if (!h) return;
   h.server.stop(true);
@@ -1429,7 +1444,7 @@ describe.skipIf(!executablePath)("draft reconciliation kept on this device (#121
 });
 
 describe.skipIf(!executablePath)("deleting a chat with saved work (#3231)", () => {
-  test("Sessions retires one real SQLite chat, its saved draft and the browser copy through reload", async () => {
+  test("Sessions retires one real SQLite chat, its saved draft and the browser copy through a lost socket and a reload", async () => {
     const context = await browser!.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
     try {
@@ -1461,6 +1476,14 @@ describe.skipIf(!executablePath)("deleting a chat with saved work (#3231)", () =
       await page.getByText("Delete chat…", { exact: true }).click();
       const confirmation = page.getByRole("button", { name: "Delete chat", exact: true });
       await confirmation.waitFor({ timeout: watchdogMs(5000) });
+      // The connection drops while the owner reads the review, and comes back for the same login.
+      const before = socketOpens;
+      for (const socket of [...hostSockets]) socket.terminate();
+      await waitFor(() => socketOpens > before, "a replacement socket");
+      await until(page, "f.connected()");
+      expect(removals, "a lost connection deletes nothing").toEqual([]);
+      expect(await fixture(page, (f) => f.activeSessionId())).toBe(RETIRING);
+      expect(await fixture(page, (f) => f.text())).toBe(DRAFT);
       const posted = page.waitForResponse((r) => r.url().endsWith("/api/chat-deletions"), {
         timeout: watchdogMs(6000),
       });
