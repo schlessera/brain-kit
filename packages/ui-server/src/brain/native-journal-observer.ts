@@ -1,4 +1,5 @@
 import { journalMetadataOnlyPath } from "./native-journal-policy.js";
+import { createExcludedNames } from "./native-journal-renames.js";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { nativeStartupReleases } from "./native-startup-releases.js";
 import { isJournalSteeringPath } from "./journal-steering.js";
@@ -775,22 +776,16 @@ export function createNativeJournalObserver(
       void job.completed.catch(() => {});
       const paths = new Set<string>(),
         prefixes = new Set<string>();
-      const excludedAliases = new Map<string, { path: string; at: number }>();
-      const renames: { from: string; to: string }[] = [];
+      const excludedNames = workspaces ? undefined : createExcludedNames("workspaces");
       try {
         for await (const candidate of parseNativeBrainDelta(job.stream, {
           before: { uuid: before.uuid, transaction: BigInt(before.transaction) },
           after: { uuid: after.uuid, transaction: BigInt(after.transaction) },
           signal: active,
         })) {
-          for (const path of candidate.paths) {
+          excludedNames?.add(candidate);
+          for (const path of candidate.paths)
             if (workspaces || !isWithin("workspaces", path)) paths.add(path);
-            else {
-              const at = renames.length + (candidate.rename?.to === path ? 1 : 0);
-              excludedAliases.set(`${at}:${path}`, { path, at });
-            }
-          }
-          if (candidate.rename) renames.push(candidate.rename);
           if (candidate.rename)
             for (const path of [candidate.rename.from, candidate.rename.to])
               if (workspaces || !isWithin("workspaces", path)) prefixes.add(path);
@@ -805,27 +800,18 @@ export function createNativeJournalObserver(
       }
       end?.();
       end = timing?.("observe_metadata");
-      // A send update may name only an excluded alias of an ordinary note.
+      // A send update may name only an excluded alias of an ordinary note, or
+      // an ordinary name of content that was excluded before it moved out.
       // Recover its inode from both sealed roots before dropping the namespace.
+      const names = excludedNames?.resolve();
       let aliasEntries = 0;
       const excludedBefore = new Map<string, NativeJournalMetadata>(),
         excludedAfter = new Map<string, NativeJournalMetadata>();
-      if (excludedAliases.size)
+      if (names && (names.before.size || names.after.size))
         for (const checkpoint of [before, after]) {
           const aliases = await RootMetadataReader.create(checkpoint, active, native, workerUid);
           try {
-            for (const { path, at } of excludedAliases.values()) {
-              // Each name belongs to its stream operation's namespace, not the
-              // final tree. Preserve that point across reused names and cycles.
-              let original = path;
-              if (checkpoint === before) {
-                for (const rename of renames.slice(0, at).reverse())
-                  if (isWithin(rename.to, original))
-                    original = rename.from + original.slice(rename.to.length);
-              } else
-                for (const rename of renames.slice(at))
-                  if (isWithin(rename.from, original))
-                    original = rename.to + original.slice(rename.from.length);
+            for (const original of checkpoint === before ? names.before : names.after) {
               const entry = await aliases.get(original, true);
               if (entry === undefined)
                 unavailable("Excluded alias metadata is unavailable for note attribution.");

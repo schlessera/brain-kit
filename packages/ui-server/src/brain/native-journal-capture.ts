@@ -29,7 +29,13 @@ import type { PhaseTimer } from "../activity/turn-lifecycle.js";
 export type NativeJournalPolicy = Awaited<ReturnType<typeof freezeNativeJournalPolicy>>;
 export function createNativeJournalCapture(
   manager: NativeJournalManager,
-  retain: (source: number, bytes: number, signal?: AbortSignal) => Promise<string>,
+  /** `turnIds` are the turns whose history keeps these bytes; without them, every running turn. */
+  retain: (
+    source: number,
+    bytes: number,
+    signal?: AbortSignal,
+    turnIds?: readonly string[],
+  ) => Promise<string>,
   steeringOptions: JournalSteeringOptions = {},
   identity?: { brainPath: string; createTemporary: NativeJournalReadContext["createTemporary"] },
   /**
@@ -170,20 +176,57 @@ export function createNativeJournalCapture(
       });
       const end = timing?.("observe_capture");
       try {
+        // An unchanged record and a directory's own change hold no version.
+        const versioned = observation.changes.filter(
+          ({ before, after }) =>
+            !(before?.kind === "directory" && after?.kind === "directory") &&
+            !(
+              before?.kind === after?.kind &&
+              before?.mode === after?.mode &&
+              before?.stamp === after?.stamp &&
+              before?.target === after?.target
+            ),
+        );
+        // One copy serves every turn that keeps a name of its inode, and only
+        // those turns pin it (#4331): the first reader reserves for them all.
+        const keepers = new Map<string, Set<string>>();
+        const entries = new Map<
+          string,
+          Map<NativeJournalMetadata, JournalSnapshotEntry | undefined>
+        >();
+        for (const [turnId, policy] of policies) {
+          const own = new Map<NativeJournalMetadata, JournalSnapshotEntry | undefined>();
+          entries.set(turnId, own);
+          for (const change of versioned)
+            for (const [metadata, root] of [
+              [change.before, observation.beforeRoot],
+              [change.after, observation.afterRoot],
+            ] as const) {
+              if (!metadata) continue;
+              const kept = entry(metadata, policy);
+              own.set(metadata, kept);
+              if (!kept || !retained(kept)) continue;
+              const key = `${root.id}:${metadata.inode}`;
+              const turns = keepers.get(key);
+              if (turns) turns.add(turnId);
+              else keepers.set(key, new Set([turnId]));
+            }
+        }
         const captured = new Map<string, string>();
         const capturing = new Map<string, Promise<void>>();
-        const unreadable = new Map<string, NativeJournalUnreadable>(
-          observation.unreadable.map((item) => [item.path, item]),
-        );
+        // A failed copy concerns only the turns that keep the path (#4331).
+        const unretained = new Map<string, Map<string, NativeJournalUnreadable>>();
         async function version(
           metadata: NativeJournalMetadata | null,
-          policy: NativeJournalPolicy,
+          turnId: string,
           root: { id: string; path: string },
           deferPrivate = false,
         ): Promise<JournalSnapshotEntry | undefined> {
           if (!metadata) return undefined;
-          const result = entry(metadata, policy);
+          const result = entries.get(turnId)!.get(metadata);
           if (!result || !retained(result)) return result;
+          const failures = unretained.get(turnId) ?? new Map<string, NativeJournalUnreadable>();
+          unretained.set(turnId, failures);
           const key = `${root.id}:${metadata.inode}`;
           // Join an in-flight alias before consulting the completed hash. A
           // failed name releases the slot so the next alias can try its own path.
@@ -201,12 +244,12 @@ export function createNativeJournalCapture(
                   metadata.path,
                   metadata.bytes,
                   privateRead ? { ...privateRead, deferPrivate } : undefined,
-                  (file) => retain(file.fd, metadata.bytes, signal),
+                  (file) => retain(file.fd, metadata.bytes, signal, [...keepers.get(key)!]),
                 );
               } catch (error) {
                 if (error instanceof NativeJournalPrivateRead) throw error;
                 if (error instanceof JournalObjectQuarantined) {
-                  unreadable.set(metadata.path, {
+                  failures.set(metadata.path, {
                     path: metadata.path,
                     bytes: metadata.bytes,
                     mode: metadata.mode,
@@ -217,7 +260,7 @@ export function createNativeJournalCapture(
                   return result;
                 }
                 if (!privateRead || !nativeJournalPermissionDenied(error)) throw error;
-                unreadable.set(metadata.path, {
+                failures.set(metadata.path, {
                   path: metadata.path,
                   bytes: metadata.bytes,
                   mode: metadata.mode,
@@ -240,36 +283,27 @@ export function createNativeJournalCapture(
           string,
           { path: string; before?: JournalSnapshotEntry; after?: JournalSnapshotEntry }[]
         >();
-        for (const [turnId, policy] of policies) {
+        for (const turnId of policies.keys()) {
           const versions = [];
           // Bound descriptor/memory use while allowing the ready reservations
           // and completions of this window to share their durable commits.
-          for (let offset = 0; offset < observation.changes.length; offset += 16) {
+          for (let offset = 0; offset < versioned.length; offset += 16) {
             const deferred: typeof observation.changes = [];
             const captureChange = async (
               change: (typeof observation.changes)[number],
               deferPrivate: boolean,
             ) => {
               signal?.throwIfAborted();
-              if (change.before?.kind === "directory" && change.after?.kind === "directory")
-                return undefined;
-              if (
-                change.before?.kind === change.after?.kind &&
-                change.before?.mode === change.after?.mode &&
-                change.before?.stamp === change.after?.stamp &&
-                change.before?.target === change.after?.target
-              )
-                return undefined;
               // Deferred private reads run one side at a time, after all direct
               // copies in this batch: one fixed reader and one temporary copy.
               if (!deferPrivate) {
-                const before = await version(change.before, policy, observation.beforeRoot);
-                const after = await version(change.after, policy, observation.afterRoot);
+                const before = await version(change.before, turnId, observation.beforeRoot);
+                const after = await version(change.after, turnId, observation.afterRoot);
                 return before || after ? { path: change.path, before, after } : undefined;
               }
               const pair = await Promise.allSettled([
-                version(change.before, policy, observation.beforeRoot, true),
-                version(change.after, policy, observation.afterRoot, true),
+                version(change.before, turnId, observation.beforeRoot, true),
+                version(change.after, turnId, observation.afterRoot, true),
               ]);
               const failure = pair.find((side) => side.status === "rejected");
               if (failure?.status === "rejected") throw failure.reason;
@@ -279,7 +313,7 @@ export function createNativeJournalCapture(
               return before || after ? { path: change.path, before, after } : undefined;
             };
             const batch = await Promise.allSettled(
-              observation.changes.slice(offset, offset + 16).map(async (change) => {
+              versioned.slice(offset, offset + 16).map(async (change) => {
                 try {
                   return await captureChange(change, true);
                 } catch (error) {
@@ -365,7 +399,7 @@ export function createNativeJournalCapture(
             },
             steeringOptions,
           );
-          for (const item of unreadable.values())
+          for (const item of observation.unreadable)
             if (item.kind === "directory" || item.bytes === null)
               classifiedSteering.unavailable.push(item.path);
           steering.set(turnId, { ...classifiedSteering, inventoried: snapshots.length > 0 });
@@ -377,7 +411,9 @@ export function createNativeJournalCapture(
           changes,
           metadataChanges: observation.changes,
           steering,
-          unreadable: [...unreadable.values()],
+          unreadable: observation.unreadable,
+          /** Contents that could not be kept, for the turns that would have kept them. */
+          unretained,
           stats: observation.stats,
           indexBytes: rootScope.index ? observation.indexBytes : 0,
           commit: observation.commit,

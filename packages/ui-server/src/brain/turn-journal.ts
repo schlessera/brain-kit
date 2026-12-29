@@ -637,10 +637,15 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       };
     }
   >();
-  // The reservation durably pins actual owners before publication: shared
-  // observations pin their window, private memory only its turn.
-  const retainVersion = (source: number, bytes: number, signal?: AbortSignal) =>
-    retain(() => objects.putFileAsync(source, bytes, signal, [...active.keys()]));
+  // The reservation durably pins actual owners before publication: an
+  // observation pins for the turns whose history keeps the bytes, private
+  // memory only its turn.
+  const retainVersion = (
+    source: number,
+    bytes: number,
+    signal?: AbortSignal,
+    turnIds: readonly string[] = [...active.keys()],
+  ) => retain(() => objects.putFileAsync(source, bytes, signal, turnIds));
   const readIdentity = {
     brainPath: options.brainPath,
     async createTemporary(maximum: number) {
@@ -2031,10 +2036,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           );
         const unreadable = [
           ...observation.unreadable,
+          ...(observation.unretained.get(turnId)?.values() ?? []),
           ...separate
             .filter((root) => root.turnId === turnId)
             .flatMap((root) =>
-              root.observation.unreadable.map((item) => ({
+              [
+                ...root.observation.unreadable,
+                ...(root.observation.unretained.get(turnId)?.values() ?? []),
+              ].map((item) => ({
                 ...item,
                 path: referenceWorktreeJournalPath(
                   root.worktreeId,
@@ -2063,7 +2072,13 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             pathObservers: Object.fromEntries(
               [...changedPaths].map((path) => [
                 path,
-                [...active].filter(([, peer]) => !peer.policy.excluded(path)).map(([id]) => id),
+                // A turn whose policy has no place for the path keeps no row of it.
+                [...active]
+                  .filter(
+                    ([, peer]) =>
+                      !peer.policy.excluded(path) && peer.policy.location(path) !== null,
+                  )
+                  .map(([id]) => id),
               ]),
             ),
             worktree,
