@@ -151,6 +151,11 @@ export interface ChatMessage {
   /** @internal The failure came as a live frame; unlike `failureLive` it outlasts the announcement (#577). */
   failureReceived?: true;
   /**
+   * @internal The turn that ran when the host's newest message had the words of
+   * a failed one here, and nothing said which of the two it belongs to (#577).
+   */
+  unsureTurn?: string;
+  /**
    * How the turn stopped, when the runtime or the host says so and no
    * failure does (#3356): a status for the turn, drawn after its content,
    * never the agent's words. `timeout` only from the host's own timeout
@@ -1037,8 +1042,14 @@ export interface ChatState {
   ) => void;
   /** Concatenate a continuation chunk of replayed history. Creates the buffer. */
   appendMessages: (key: ChatKey, messages: ChatMessage[]) => void;
-  /** @internal The host's status after history settles a chunked replay. `turnId` is the running turn. */
-  finishHistoryReplay: (key: ChatKey, keepRunning?: boolean, turnId?: string) => void;
+  /** @internal The host's status after history settles a chunked replay. `turnId` is the running turn,
+   * and `sent` what this page sent without a receipt yet. */
+  finishHistoryReplay: (
+    key: ChatKey,
+    keepRunning?: boolean,
+    turnId?: string,
+    sent?: readonly string[],
+  ) => void;
 
   // Session lifecycle
   /**

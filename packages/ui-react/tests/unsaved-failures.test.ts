@@ -841,3 +841,193 @@ describe("the same words under another turn's name", () => {
     }
   });
 });
+
+describe("a turn runs that the host has not stored yet, after a kept message without an answer", () => {
+  const PART = "The oars";
+  const TIDE = "And the tide?";
+  const held = () => [...news(), you(ASK)];
+  const mine = [...NEWS, ASK, `${PART}!`];
+  const failed = () => {
+    replay([news()]);
+    fail(ASK, "scylla-turn", PART);
+  };
+  /** The page sends another message, whose turn the host is still admitting. */
+  const send = (turnId?: string, text = TIDE) => {
+    chat().addUserMessage(VOYAGE, text, "typed", undefined, { requestId: "tide" });
+    chat().startAssistantMessage(VOYAGE, turnId);
+  };
+  const ids = () => chat().buffers[VOYAGE]!.messages.map((m) => m.id);
+
+  for (const name of ["tide-turn", undefined])
+    test(`the page's own message stays, however the replay is cut (${name ? "named" : "unnamed"})`, () => {
+      for (const cut of [0, 1, 2]) {
+        root.stores.chat.setState({ buffers: {} });
+        failed();
+        send(name);
+        const before = ids();
+        for (const lost of [false, true, false]) {
+          if (lost) chat().setMessages(VOYAGE, held().slice(0, cut || 3));
+          replayDuring("tide-turn", held(), cut);
+          expect(drawn(), `chunk one has ${cut || "all"} rows`).toEqual([...mine, TIDE, ""]);
+          expect(ids().slice(4), "no row is drawn anew").toEqual(before.slice(4));
+        }
+        chat().failAssistantMessage(VOYAGE, NO_CREW, "tide-turn");
+        for (const chunks of cuts(held())) {
+          replay(chunks);
+          expect(drawn()).toEqual([...mine, TIDE, "!"]);
+        }
+      }
+    });
+
+  test("the page's own message stays when the older rows come", () => {
+    chat().setMessages(VOYAGE, news(), PAGE);
+    chat().finishHistoryReplay(VOYAGE, false);
+    fail(ASK, "scylla-turn", PART);
+    send("tide-turn");
+    chat().setMessages(VOYAGE, held(), { startIndex: 2, totalMessages: 5 } as never);
+    chat().finishHistoryReplay(VOYAGE, true, "tide-turn");
+    chat().applyOlderHistory(VOYAGE, [you("Who sails?"), it("Odysseus."), ...held()], true);
+    apart();
+    expect(drawn()).toEqual(["Who sails?", "Odysseus.", ...mine, TIDE, ""]);
+  });
+
+  test("a follow-up in the failed one's words waits its turn", () => {
+    failed();
+    send("tide-turn");
+    chat().addUserMessage(VOYAGE, ASK);
+    replayDuring("tide-turn", held());
+    expect(drawn()).toEqual([...mine, TIDE, "", ASK]);
+  });
+
+  test("a follow-up waits its turn also when the running message was asked before", () => {
+    const asked = () => [you(TIDE), it("It turns.")];
+    replay([[...news(), ...asked()]]);
+    fail(ASK, "scylla-turn", PART);
+    send("tide-turn");
+    chat().addUserMessage(VOYAGE, ASK);
+    replayDuring("tide-turn", [...news(), ...asked(), you(ASK)]);
+    const before = [...NEWS, TIDE, "It turns.", ASK, `${PART}!`];
+    expect(drawn()).toEqual([...before, TIDE, "", ASK]);
+  });
+
+  test("a follow-up the host stored too is not the failed one", () => {
+    failed();
+    send("tide-turn");
+    chat().appendText(VOYAGE, "It tu");
+    chat().addUserMessage(VOYAGE, ASK, "typed", undefined, { requestId: "again" });
+    replayDuring("tide-turn", [...held(), you(TIDE), it("It tu"), you(ASK)]);
+    expect(drawn()).toEqual([...mine, TIDE, "It tu", ASK]);
+    const requests = chat().buffers[VOYAGE]!.messages.flatMap((m) => m.requestId ?? []);
+    expect(requests).toEqual(["tide", "again"]);
+  });
+
+  test("the page's own message in the failed one's words keeps the answer the host has so far", () => {
+    failed();
+    send("tide-turn", ASK);
+    for (const cut of [0, 1, 2, 3]) {
+      replayDuring("tide-turn", [...held(), it("It tu")], cut);
+      expect(drawn()).toEqual([...mine, ASK, "It tu"]);
+    }
+    chat().appendText(VOYAGE, "rns.");
+    expect(drawn()).toEqual([...mine, ASK, "It turns."]);
+  });
+
+  test("the host's words for the running message can be shortened", () => {
+    const long = `${ASK} ${"row ".repeat(40)}`;
+    failed();
+    send(undefined, long);
+    const short = `${long.slice(0, 30)}\n…[${long.length - 30} chars elided]`;
+    replayDuring("tide-turn", [...held(), you(short)]);
+    expect(drawn()).toEqual([...mine, long, ""]);
+  });
+
+  test("a message the page has no receipt for is drawn elsewhere, and can be what runs", () => {
+    const long = `${TIDE} ${"row ".repeat(40)}`;
+    for (const [sent, unsure] of [
+      [[TIDE], []],
+      [[long], []],
+      [[], [ASK]],
+      [[ASK], [ASK]],
+      [[TIDE, ASK], [ASK]],
+    ]) {
+      root.stores.chat.setState({ buffers: {} });
+      failed();
+      chat().setMessages(VOYAGE, held());
+      chat().finishHistoryReplay(VOYAGE, true, "tide-turn", sent);
+      expect(drawn(), `without a receipt: ${sent}`).toEqual([...mine, ...unsure!]);
+      replay([held()]);
+      expect(drawn()).toEqual(mine);
+    }
+  });
+
+  /** How another client's turn ends, in the host's rows, and what is drawn. */
+  const ends: [string, () => ChatMessage[], string[]][] = [
+    ["is refused", held, mine],
+    ["answers other words", () => [...held(), you(TIDE), it("It turns.")], [TIDE, "It turns."]],
+    [
+      "answers the same words",
+      () => [...held(), it("She is near.", { turnId: "their-turn" })],
+      [ASK, "She is near."],
+    ],
+    [
+      "answers the same words after the kept one",
+      () => [...held(), you(ASK), it("She is near.", { turnId: "their-turn" })],
+      [ASK, "She is near."],
+    ],
+  ];
+  for (const [name, end, after] of ends)
+    test(`a message that can be another client's is drawn once when their turn ${name}`, () => {
+      const expected = after === mine ? mine : [...mine, ...after];
+      for (const chunks of cuts(end())) {
+        root.stores.chat.setState({ buffers: {} });
+        failed();
+        for (const cut of [0, 1, 2]) {
+          replayDuring("their-turn", held(), cut);
+          expect(drawn(), "nothing says yet whose it is").toEqual([...mine, ASK]);
+        }
+        replay(chunks);
+        expect(drawn()).toEqual(expected);
+        replay([end()]);
+        expect(drawn()).toEqual(expected);
+      }
+    });
+
+  test("a refusal of another client's turn is not put under the failed one's words", () => {
+    failed();
+    replayDuring("their-turn", held());
+    chat().startAssistantMessage(VOYAGE, "their-turn");
+    chat().failAssistantMessage(VOYAGE, NO_CREW, "their-turn");
+    for (let again = 0; again < 2; again++) {
+      replay([held()]);
+      expect(drawn()).toEqual([...mine, "!"]);
+    }
+  });
+
+  test("a message that can be another client's stays one when the older rows come", () => {
+    chat().setMessages(VOYAGE, news(), PAGE);
+    chat().finishHistoryReplay(VOYAGE, false);
+    fail(ASK, "scylla-turn", PART);
+    chat().setMessages(VOYAGE, held(), { startIndex: 2, totalMessages: 5 } as never);
+    chat().finishHistoryReplay(VOYAGE, true, "their-turn");
+    const older = [you("Who sails?"), it("Odysseus.")];
+    chat().applyOlderHistory(VOYAGE, [...older, ...held()], true);
+    expect(drawn()).toEqual(["Who sails?", "Odysseus.", ...mine, ASK]);
+    replay([[...older, ...held()]]);
+    expect(drawn()).toEqual(["Who sails?", "Odysseus.", ...mine]);
+  });
+
+  test("the older rows can say that the message was the failed one's", () => {
+    chat().setMessages(VOYAGE, news(), PAGE);
+    chat().finishHistoryReplay(VOYAGE, false);
+    fail(ASK, "scylla-turn", PART);
+    chat().setMessages(VOYAGE, held(), { startIndex: 2, totalMessages: 5 } as never);
+    chat().finishHistoryReplay(VOYAGE, true, "their-turn");
+    chat().startAssistantMessage(VOYAGE, "their-turn");
+    chat().appendText(VOYAGE, "It turns.");
+    chat().finishAssistantMessage(VOYAGE);
+    const answered = [you(TIDE), it("It turns.", { turnId: "their-turn" })];
+    const older = [you("Who sails?"), it("Odysseus."), ...held()];
+    chat().applyOlderHistory(VOYAGE, [...older, ...answered], true);
+    expect(drawn()).toEqual(["Who sails?", "Odysseus.", ...mine, TIDE, "It turns."]);
+  });
+});

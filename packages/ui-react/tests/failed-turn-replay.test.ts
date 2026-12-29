@@ -13,6 +13,7 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { sendSessionHistory } from "../../ui-server/src/ws/history.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
+import type { DraftSend } from "../src/stores/draft-state.js";
 import { connectionLogOf } from "../src/ws-client/connection-log.js";
 import { followDigests, type PageDigests } from "./fixtures/page-digests.js";
 
@@ -404,4 +405,163 @@ describe("a failed turn of this page alone", () => {
         ...shown([...theirs(), ...LATER]),
       ]);
     });
+});
+
+describe("a message sent after a failed one, while the host admits it", () => {
+  const TIDE = "And the tide?";
+  const STORM = { errorClass: "overloaded", message: "Storm" };
+  const result = (turnId: string, failure?: object) => ({
+    type: "result",
+    sessionId: VOYAGE,
+    turnId,
+    outcome: failure ? "error" : "success",
+    durationMs: 1,
+    numTurns: 1,
+    isError: !!failure,
+    ...(failure ? { failure } : {}),
+  });
+  /** The host stored the failed turn's message, and nothing after it. */
+  const HELD = [...LOG, row("user", ASK)];
+  const answered = (text: string) => [
+    row("user", text),
+    row("assistant", "It turns.", "tide-turn"),
+  ];
+
+  /** The first turn fails, the second message is sent, and the page comes back during its admission. */
+  async function admitting(
+    incremental: boolean,
+    { text = TIDE, partial = "The oars", named = false, seen = false },
+  ) {
+    const page = await sailing(incremental);
+    const chat = page.root.stores.chat.getState;
+    const send = (words: string, requestId: string) => {
+      chat().addUserMessage(VOYAGE, words, "typed", undefined, { requestId });
+      chat().startAssistantMessage(VOYAGE, undefined, requestId);
+    };
+    send(ASK, "first");
+    Socket.last.deliver({ ...info, turnId: "my-turn", requestId: "first" });
+    if (partial)
+      Socket.last.deliver({
+        type: "text_delta",
+        sessionId: VOYAGE,
+        turnId: "my-turn",
+        text: partial,
+      });
+    Socket.last.deliver(result("my-turn", STORM), {
+      type: "status",
+      status: "idle",
+      sessionId: VOYAGE,
+      turnId: "my-turn",
+    });
+    if (seen) respond(await page.reconnect(), HELD);
+    send(text, "second");
+    if (named) Socket.last.deliver({ ...info, turnId: "tide-turn", requestId: "second" });
+    const before: Shown[] = [...shown(LOG), [ASK, undefined], [partial, "Storm"]];
+    const requests = () =>
+      chat().buffers[VOYAGE]!.messages.flatMap((m) =>
+        m.role === "user" && m.requestId ? [[m.content, m.requestId]] : [],
+      );
+    /** The host's answer to the newest resume, and to the ones of two more connections. */
+    const replays = async (
+      rows: SessionHistoryMessage[],
+      status: object,
+      expected: Shown[],
+      asked = [
+        [ASK, "first"],
+        [text, "second"],
+      ],
+    ) => {
+      for (const again of [false, true, true]) {
+        const [frame] = respond(again ? await page.reconnect() : Socket.last, rows, status);
+        if (again) expect(frame!.unchanged ?? frame!.incremental).toBe(incremental || undefined);
+        expect(page.drawn()).toEqual(expected);
+        expect(requests()).toEqual(asked);
+        expect(Socket.last.sent.join(), "nothing is sent again").not.toContain(text);
+      }
+    };
+    await page.reconnect();
+    await replays(HELD, thinking("tide-turn"), [...before, [text, undefined], ["", undefined]]);
+    return { page, before, replays };
+  }
+  const refusal = {
+    type: "error",
+    code: "WORKER_HOST_UNAVAILABLE",
+    message: "No crew",
+    sessionId: VOYAGE,
+    turnId: "tide-turn",
+    requestId: "second",
+  };
+
+  for (const state of ["pending", "unconfirmed", "refused"] as const)
+    test(`a second message drawn outside the transcript is what runs while it is ${state}`, async () => {
+      const page = await sailing(false);
+      page.send("The oars");
+      Socket.last.deliver(result("my-turn", STORM));
+      const send = {
+        requestId: "second",
+        sessionId: VOYAGE,
+        text: TIDE,
+        attachments: [],
+        state,
+      } as unknown as DraftSend;
+      const elsewhere = { ...send, requestId: "third", sessionId: "other-voyage", text: ASK };
+      const next = await page.reconnect();
+      page.root.stores.drafts.setState({
+        sends: { second: send, third: { ...elsewhere, state: "pending" } },
+      });
+      respond(next, HELD, thinking("tide-turn"));
+      const once: Shown[] = [...shown(LOG), [ASK, undefined], ["The oars", "Storm"]];
+      expect(page.drawn()).toEqual(state === "refused" ? [...once, [ASK, undefined]] : once);
+      respond(next, HELD);
+      expect(page.drawn(), "nothing runs any more").toEqual(once);
+    });
+
+  for (const incremental of [true, false])
+    for (const named of [true, false])
+      for (const partial of ["The oars", ""])
+        for (const seen of [true, false])
+          for (const text of [TIDE, ASK]) {
+            const how = [
+              named ? "named" : "not named",
+              partial ? "after a partial answer" : "after no answer",
+              seen ? "to a page that read the first" : "to a page that did not read the first",
+              text === ASK ? "in the same words" : "in other words",
+              incremental ? "only what is missing" : "whole",
+            ].join(", ");
+
+            test(`stays with its own refusal (${how})`, async () => {
+              const { page, before, replays } = await admitting(incremental, {
+                text,
+                partial,
+                named,
+                seen,
+              });
+              Socket.last.deliver(refusal);
+              const both: Shown[] = [...before, [text, undefined], ["", "No crew"]];
+              expect(page.drawn()).toEqual(both);
+              await replays(HELD, idle, both);
+              const later = [row("user", "And the wind?"), row("assistant", "West.", "wind-turn")];
+              respond(await page.reconnect(), [...HELD, ...later]);
+              expect(page.drawn()).toEqual([...both, ...shown(later)]);
+            });
+
+            test(`gets its own answer (${how})`, async () => {
+              const { page, before } = await admitting(incremental, {
+                text,
+                partial,
+                named,
+                seen,
+              });
+              const delta = { type: "text_delta", sessionId: VOYAGE, turnId: "tide-turn" };
+              Socket.last.deliver({ ...delta, text: "It tu" });
+              const [asked, answer] = shown(answered(text));
+              respond(await page.reconnect(), [...HELD, row("user", text)], thinking("tide-turn"));
+              expect(page.drawn()).toEqual([...before, asked!, ["It tu", undefined]]);
+              Socket.last.deliver({ ...delta, text: "rns." }, result("tide-turn"));
+              for (let again = 0; again < 3; again++) {
+                respond(await page.reconnect(), [...HELD, ...answered(text)]);
+                expect(page.drawn()).toEqual([...before, asked!, answer!]);
+              }
+            });
+          }
 });

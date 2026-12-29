@@ -22,6 +22,7 @@ import {
   failedHere,
   keepUnsaved,
   replaced,
+  type Running,
   withoutUnsaved,
   withRequests,
 } from "./unsaved-failures.js";
@@ -865,11 +866,11 @@ function firstMoved(before: ChatMessage[], now: ChatMessage[]): number {
 
 /**
  * The replay as its last chunk left it, unless a failure that arrived since or
- * the name of the `running` turn says that an earlier message is another turn's than it seemed.
+ * the `running` turn says that an earlier message is another turn's than it seemed.
  */
 function settleReplay(
   chat: SessionChat,
-  running?: string,
+  running?: Running,
 ): Pick<SessionChat, "messages" | "isStreaming"> {
   const { base, received } = chat.replay!;
   const { rest } = withoutUnsaved(replaced(chat), received, true, running);
@@ -930,7 +931,10 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         if (replace) {
           // The older rows are the host's: a page's message is not one of them.
           const drawn = [...messages.slice(0, base.startIndex), ...existing.messages];
-          const { unsaved } = withoutUnsaved(drawn, messages, true);
+          // It says nothing about what runs, so an open question stays open.
+          const turn = drawn.findLast((row) => row.unsureTurn)?.unsureTurn;
+          const running = turn ? { turn } : undefined;
+          const { unsaved } = withoutUnsaved(drawn, messages, true, running);
           const missing = new Set(unsaved.flatMap(({ rows }) => rows));
           const has = (row: ChatMessage) => !missing.has(row);
           next = reconcilePage(
@@ -940,7 +944,7 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
               ? base
               : { ...base, liveFrom: existing.messages.slice(0, base.liveFrom).filter(has).length },
           );
-          next = keepUnsaved(next, drawn, next);
+          next = keepUnsaved(next, drawn, next, running);
         }
         if (replace) {
           keepPageApprovals(next, existing.messages);
@@ -1114,10 +1118,10 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         };
       }),
 
-    finishHistoryReplay: (key, keepRunning, turnId) =>
+    finishHistoryReplay: (key, keepRunning, turnId, sent) =>
       mutateBuffer(key, (replaying) => {
         if (!replaying.replay) return {};
-        const running = keepRunning ? turnId : undefined;
+        const running = keepRunning && turnId ? { turn: turnId, sent } : undefined;
         const existing = { ...replaying, ...settleReplay(replaying, running) };
         const { base, received } = replaying.replay;
         const before = replaced(replaying);

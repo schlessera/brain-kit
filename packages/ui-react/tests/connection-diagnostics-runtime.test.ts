@@ -90,6 +90,8 @@ const fault: {
   unreadable?: boolean;
   /** Keep a turn's message out of the stored conversation until the turn ends. */
   unsaved?: boolean;
+  /** Fail a turn at its end, and keep only its message. */
+  storm?: boolean;
 } = {
   refuse: false,
   silent: false,
@@ -247,6 +249,19 @@ beforeAll(async () => {
       say(resumed ? "The tide turns. " : "The wind turns. ");
       await ended;
       endTurn = work = complain = undefined;
+      if (fault.storm) {
+        transcripts.set(WIND, transcripts.get(WIND)!.slice(0, -1));
+        bridge.emit({
+          type: "result",
+          sessionId: WIND,
+          outcome: "error",
+          durationMs: 0,
+          numTurns: 1,
+          isError: true,
+          failure: { errorClass: "overloaded", message: "A storm off Scylla" },
+        });
+        return;
+      }
       say(resumed ? "The harbour is near." : "Ithaca is in sight.");
       bridge.emit({
         type: "result",
@@ -341,7 +356,7 @@ async function withPage(run: (page: Page) => Promise<void>, options = {}) {
     fault.probe = undefined;
     fault.status = undefined;
     fault.history = undefined;
-    fault.unsaved = fault.unreadable = undefined;
+    fault.unsaved = fault.unreadable = fault.storm = undefined;
     for (const go of fault.steps?.splice(0) ?? []) go();
     fault.steps = undefined;
     endTurn?.();
@@ -838,6 +853,94 @@ describe.skipIf(!executablePath)("session readiness in the mounted app", () => {
         gate.mockRestore();
       }
     }));
+
+  for (const end of ["refused", "answered"])
+    test(`a message sent after a failed one stays while the host admits it, and is ${end}`, () =>
+      withPage(async (page) => {
+        await openWind(page);
+        const composer = page.locator("textarea[data-composer]");
+        fault.storm = true;
+        await composer.fill("Set sail for Scylla");
+        await composer.press("Enter");
+        await page.getByText("The tide turns.").waitFor();
+        endTurn!();
+        const storm = page.getByText("The provider is overloaded.", { exact: true });
+        await storm.waitFor();
+        fault.storm = undefined;
+        const stored = structuredClone(transcripts.get(WIND)!);
+        expect(stored.at(-1)).toMatchObject({ role: "user", content: "Set sail for Scylla" });
+        const admission = Promise.withResolvers<void>();
+        admission.promise.catch(() => {});
+        const admit = workerHost.requireWorkerHostRecorded;
+        const gate = spyOn(workerHost, "requireWorkerHostRecorded").mockImplementation(
+          async (...args) => {
+            await admission.promise;
+            return admit(...args);
+          },
+        );
+        try {
+          await composer.fill("Avoid Charybdis");
+          await composer.press("Enter");
+          await until(() => gate.mock.calls.length > 0, "the turn's admission", 20_000);
+          const ended = closings(page);
+          const failures = errors(page);
+          const refusal = page.getByText("No crew for this voyage");
+          /** What the transcript shows of both turns, from the top. */
+          const shown = page
+            .locator("main")
+            .getByText(
+              /^(Set sail for Scylla|The tide turns\.( The harbour is near\.)?|The provider is overloaded\.|Avoid Charybdis|No crew for this voyage)$/,
+            );
+          const all = async () => (await shown.allTextContents()).map((text) => text.trim());
+          const both = [
+            "Set sail for Scylla",
+            "The tide turns.",
+            "The provider is overloaded.",
+            "Avoid Charybdis",
+          ];
+          const again = async (replays: number) => {
+            const from = await last(page);
+            cut();
+            await event(page, "closed", from);
+            await ended(replays);
+            await page.evaluate(
+              () => new Promise((done) => requestAnimationFrame(() => setTimeout(done))),
+            );
+          };
+          // Each time the snapshot of the turn being admitted, and the answer to the page's resume.
+          for (const replays of [2, 4]) {
+            await again(replays);
+            expect(await all()).toEqual(both);
+          }
+          expect(transcripts.get(WIND), "the host has not stored the message").toEqual(stored);
+          if (end === "refused") {
+            admission.reject(new Error("No crew for this voyage"));
+            await failures("BACKEND_ERROR");
+            await refusal.waitFor();
+          } else {
+            admission.resolve();
+            await until(() => endTurn !== undefined, "the admitted turn", 20_000);
+            endTurn!();
+            await page.getByText("The tide turns. The harbour is near.").waitFor();
+          }
+          await inSync(page);
+          const over = [
+            ...both,
+            end === "refused" ? "No crew for this voyage" : "The tide turns. The harbour is near.",
+          ];
+          expect(await all()).toEqual(over);
+          const from = await last(page);
+          cut();
+          await event(page, "closed", from);
+          await inSync(page);
+          expect(await all()).toEqual(over);
+          expect(await page.locator("[data-outgoing-snapshot]").count()).toBe(0);
+          expect(gate, "the message is not sent again").toHaveBeenCalledTimes(1);
+        } finally {
+          admission.reject(new Error("The test is over"));
+          gate.mockRestore();
+        }
+      }));
 
   test("a refused message and another client's answered one with the same words are both drawn", () =>
     withPage(async (page) => {

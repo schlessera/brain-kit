@@ -456,6 +456,16 @@ function sentSince(
   return context.stores.drafts.getState().sends[reply.requestId]?.state === "pending";
 }
 
+/** The messages of this chat that the host has given no receipt for: one of them can be what runs. */
+const unreceipted = (context: DispatchContext) =>
+  Object.values(context.stores.drafts.getState().sends)
+    .filter(
+      (send) =>
+        send.sessionId === context.key &&
+        (send.state === "pending" || send.state === "unconfirmed"),
+    )
+    .map((send) => send.text);
+
 export const chatFrameHandlers = {
   google_calendar_answered: (msg, context) => {
     const answer = GOOGLE_CALENDAR_ANSWERED_SCHEMA.safeParse(msg.answer);
@@ -855,6 +865,7 @@ export const chatFrameHandlers = {
         context.key,
         !ended || unheard,
         ended ? undefined : context.frameTurnId,
+        ended ? undefined : unreceipted(context),
       );
       if (context.key !== null) context.state.noteHistorySettled(context.key);
     }

@@ -109,11 +109,36 @@ const NAMED = 1e12;
 const PROVEN = 1e6;
 const WORDS = 10;
 
-/** The last turn received so far, and the name of the one that is running. */
+/** The last turn received so far, and the name of the running one when it can be that turn. */
 interface Newest {
   last?: Turn;
   running?: string;
 }
+
+/** The host's running turn: its name, and this page's messages without a receipt yet. */
+export interface Running {
+  turn: string;
+  sent?: readonly string[];
+}
+
+/** The turn drawn here that the host says is running. */
+const ownRunning = (drawn: Turn[], running: Running) =>
+  drawn.findLast(({ turn }) => turn === running.turn) ??
+  drawn.findLast(({ turn, rows }) => !turn && rows.some((row) => row.isStreaming));
+
+/**
+ * Whether this page sent the running turn, and it is not the host's `last`
+ * message. The host can name a turn before it stores what was asked: its last
+ * message is an earlier turn's then (#577). After a lost connection the page
+ * draws a message it has no receipt for apart from the transcript.
+ */
+function runsUnstored(drawn: Turn[], last: Turn, running: Running): boolean {
+  const own = ownRunning(drawn, running);
+  if (own) return !samePrompt(last, own);
+  const sent = turnsIn((running.sent ?? []).map(messageOf));
+  return sent.length > 0 && !sent.some((one) => samePrompt(last, one));
+}
+const messageOf = (content: string) => ({ role: "user", content }) as ChatMessage;
 
 /** What says that the host's `saved` turn is the `drawn` one, or 0. */
 function evidence(saved: Turn, drawn: Turn, newest: Newest): number {
@@ -132,6 +157,9 @@ function evidence(saved: Turn, drawn: Turn, newest: Newest): number {
     drawn.turn !== newest.running &&
     !sameAnswer(saved, drawn);
   if (older && !drawn.prompt.fromHistory) return 0;
+  // A message that was the running turn's only for want of its name is the
+  // failed one's once that turn no longer accounts for it.
+  if (drawn.prompt.unsureTurn && !named && !saved.rows.length) return 1;
   const worked = drawn.rows.some(
     (row) =>
       row.content || row.thinking || row.toolCalls.length || (!failed && turnOf(row) !== undefined),
@@ -183,7 +211,7 @@ function certain(drawn: Turn[], saved: Turn[]): [number, number][] {
  * have the most evidence. A prompt that is only on this page has no pair, and
  * says nothing about the host. Equal evidence goes to the earlier prompt.
  */
-function pairTurns(drawn: Turn[], saved: Turn[], running?: string): Map<number, Turn> {
+function pairTurns(drawn: Turn[], saved: Turn[], running?: Running): Map<number, Turn> {
   const pairs = new Map<number, Turn>();
   // What an earlier replay brought and this one repeats needs no comparing.
   const repeats = (one: Turn, other: Turn | undefined) =>
@@ -196,7 +224,12 @@ function pairTurns(drawn: Turn[], saved: Turn[], running?: string): Map<number, 
   if (start < 0) return pairs;
   drawn = drawn.slice(start);
   saved = saved.slice(start);
-  const newest = { last: saved.at(-1), running };
+  const last = saved.at(-1);
+  const unstored = last && running && runsUnstored(drawn, last, running);
+  const own = unstored && ownRunning(drawn, running);
+  // What was sent after it waits for it.
+  if (own) drawn = drawn.slice(0, drawn.indexOf(own));
+  const newest = { last, running: unstored ? undefined : running?.turn };
   let [from, after] = [0, 0];
   for (const [i, j] of [...certain(drawn, saved), [drawn.length, saved.length] as const]) {
     align(drawn.slice(from, i), saved.slice(after, j), newest, pairs);
@@ -237,20 +270,41 @@ function align(drawn: Turn[], saved: Turn[], newest: Newest, pairs: Map<number, 
  * failed turns it does not hold. Prompts both sides have, in order, say where a
  * turn belongs: a backend may store one answer as several rows. Before the
  * replay is `whole`, a turn past what has arrived stays where it is drawn.
- * `running` is the name of the host's running turn, when it has said it.
- * `pairs` has the host's turn for each prompt, by its place in `rows`.
+ * `running` is the host's running turn, when it has named it.
+ * `pairs` has the host's turn for each prompt, by its place in `rows`, and
+ * `unsure` the host's message that can be the running turn's or a failed one's.
  */
 export function withoutUnsaved(
   rows: ChatMessage[],
   history: ChatMessage[],
   whole: boolean,
-  running?: string,
-): { rest: ChatMessage[]; unsaved: Unsaved[]; pairs: Map<number, Turn> } {
+  running?: Running,
+): { rest: ChatMessage[]; unsaved: Unsaved[]; pairs: Map<number, Turn>; unsure?: Turn } {
   if (!rows.some(failedHere)) return { rest: rows, unsaved: [], pairs: new Map() };
   const rest: ChatMessage[] = [];
   const unsaved: Unsaved[] = [];
   const [drawn, saved] = [turnsIn(rows), turnsIn(history)];
   const pairs = pairTurns(drawn, saved, running);
+  const last = saved.at(-1);
+  /** Whether `one` failed here under the words of the host's `other`. */
+  const alike = (one: Turn, other: Turn) => one.rows.some(failedHere) && samePrompt(other, one);
+  const holder = drawn.find(({ at }) => last && pairs.get(at) === last);
+  const unsure =
+    last &&
+    !last.turn &&
+    !last.rows.length &&
+    running &&
+    !runsUnstored(drawn, last, running) &&
+    (!holder || holder.prompt.unsureTurn) &&
+    drawn.some((one) => !pairs.has(one.at) && alike(one, last))
+      ? last
+      : undefined;
+  /** The message at `i` was only taken for the running turn's: it is a failed one's. */
+  const settled = (i: number) => {
+    if (!rows[i]!.unsureTurn || pairs.has(i)) return false;
+    const turn = drawn.find(({ at }) => at === i)!;
+    return drawn.some((one) => pairs.has(one.at) && alike(one, turn));
+  };
   /** The history's rows up to the last prompt both have. */
   let reached = 0;
   /** The drawn turn the row at hand is in, by its prompt's place. */
@@ -281,6 +335,7 @@ export function withoutUnsaved(
     const failed = row.role === "user" ? rows[i + 1] : row;
     const pair = pairs.get(i);
     if (row.role === "user") asked = i;
+    if (settled(i)) continue;
     if (!failedHere(failed)) {
       if (pair) reached = pair.at + 1;
       rest.push(row);
@@ -309,12 +364,13 @@ export function withoutUnsaved(
     } else if (named || dropped(asked)) rest.push(row, failed!);
     else setAside(turnEnd(i), row, failed!);
   }
-  return { rest, unsaved, pairs };
+  return { rest, unsaved, pairs, unsure };
 }
 
 /**
- * The host's rows, each with the request of the failed message it stands for:
+ * The host's rows, each with the request of the page's message it stands for:
  * by it the page knows that the unsent copy of that message is drawn already.
+ * One that is running can still be refused, and its copy is kept then too.
  */
 export function withRequests(
   messages: ChatMessage[],
@@ -324,7 +380,7 @@ export function withRequests(
   const next = [...messages];
   for (const [i, { at }] of pairs) {
     const { requestId } = rows[i]!;
-    if (requestId && failedHere(rows[i + 1])) next[at] = { ...next[at]!, requestId };
+    if (requestId && next[at]!.requestId !== requestId) next[at] = { ...next[at]!, requestId };
   }
   return next;
 }
@@ -341,15 +397,18 @@ export function keepUnsaved(
   messages: ChatMessage[],
   rows: ChatMessage[],
   history: ChatMessage[],
-  running?: string,
+  running?: Running,
 ): ChatMessage[] {
   if (!rows.some(failedHere)) return messages;
-  const { unsaved, pairs } = withoutUnsaved(rows, history, true, running);
+  const { unsaved, pairs, unsure } = withoutUnsaved(rows, history, true, running);
   const moved = new Set(unsaved.flatMap(({ rows }) => rows));
   const movedIds = new Set([...moved].map((row) => row.id));
-  const kept = withRequests(messages, rows, pairs).filter(
-    (row, at) => at < history.length || !movedIds.has(row.id),
-  );
+  const kept = withRequests(messages, rows, pairs)
+    .filter((row, at) => at < history.length || !movedIds.has(row.id))
+    .map((row, at) => {
+      const unsureTurn = at === unsure?.at ? running?.turn : undefined;
+      return row.unsureTurn === unsureTurn ? row : { ...row, unsureTurn };
+    });
   for (const [i, failed] of rows.entries()) {
     if (!failedHere(failed) || moved.has(failed)) continue;
     const turn = turnOf(failed);
