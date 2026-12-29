@@ -89,6 +89,7 @@ export "." (./src/index.ts)
   type AttachmentLimits
   type AttachmentReadEntry
   type AttachmentReader
+  BUDGET_COMPUTE_CAPABILITY
   type BillingMode
   type BrainSearchResult
   type BrainStats
@@ -812,6 +813,7 @@ export "./client" (./src/client/index.ts)
   BLOCK_SCHEMA
   BRIDGE_MCP_PREFIX
   BRIDGE_TOOL_CONTRACTS
+  BUDGET_COMPUTE_CAPABILITY
   type BillingMode
   type Block
   type BlockKind
@@ -2227,6 +2229,7 @@ export "./protocol" (./src/protocol.ts)
   type AttachmentLimits
   type AttachmentReadEntry
   type AttachmentReader
+  BUDGET_COMPUTE_CAPABILITY
   type BillingMode
   type BrainSearchResult
   type BrainStats
@@ -3225,6 +3228,7 @@ export "./server" (./src/server/index.ts)
   BRIDGE_MCP_PREFIX
   BRIDGE_TOOL_CONTRACTS
   BRIDGE_TOOL_POSTURE
+  BUDGET_COMPUTE_CAPABILITY
   type BackendActivityEvent
   type BackendBridge
   BackendBusyError
@@ -7824,6 +7828,8 @@ signatures (every public export and the types it is made of)
         names: readonly ("ask_user" | "ask_user_form" | "ask_user_list" | "ask_user_rank" | "brain_compute_cancel" | "brain_compute_collect" | "brain_compute_health" | "brain_compute_plan" | "brain_compute_run" | "brain_compute_status" | "complete_share" | "get_current_location" | "inbox_add" | "inbox_get" | "inbox_list" | "query_activity" | "reference_read" | "reference_source" | "reference_worktree" | "request_image_markup" | "request_image_mask" | "resolve_action" | "show_block" | "turn_temp")[];
         visibleName(name: BridgeToolName, adapter: BridgeToolAdapter): string;
     }>;
+  BUDGET_COMPUTE_CAPABILITY (packages/ui-sdk/src/protocol.ts)
+    const BUDGET_COMPUTE_CAPABILITY: "budgetCompute";
   BackendActivityEvent (packages/ui-sdk/src/server/backend.ts)
     export type BackendActivityEvent = {
         kind: "worker_cleanup";
@@ -22234,6 +22240,17 @@ signatures (every public export and the types it is made of)
     }
   SystemStatus (packages/ui-sdk/src/protocol.ts)
     export interface SystemStatus {
+        computeRecovery?: {
+            unresolvedJobs: number;
+            firstCause: {
+                jobId: string;
+                at: number;
+                site: "budget" | "activity" | "host" | "publication" | "observation" | "visit";
+                errorClass: string;
+                errorCode?: string | null;
+                message: string;
+            } | null;
+        };
         journalRecovery?: JournalRecoveryStatus;
         nativeRecovery?: {
             quarantinedIntents: number;
@@ -22524,7 +22541,7 @@ signatures (every public export and the types it is made of)
   TrustedSourcesSchema (packages/ui-sdk/src/schemas.ts)
     const TrustedSourcesSchema: z.ZodType<TrustRule[]>;
   TurnBudgetCoverage (packages/ui-sdk/src/turn-budgets.ts)
-    export type TurnBudgetCoverage = "Built-in inference, relayed brain CLI providers and Apify runs this host admitted; other provider and tool spend is not metered" | "Built-in inference and relayed brain CLI providers; Apify accounting is unavailable, so Apify spend is not counted; other provider and tool spend is not metered" | "Built-in inference and relayed brain CLI providers; other provider and tool spend is not metered" | "Built-in inference only; provider and tool spend is not metered";
+    export type TurnBudgetCoverage = "Built-in inference, relayed brain CLI providers and hosted compute jobs; other provider and tool spend is not metered" | "Built-in inference, relayed brain CLI providers, hosted compute jobs and Apify runs this host admitted; other provider and tool spend is not metered" | "Built-in inference, relayed brain CLI providers and hosted compute jobs; Apify accounting is unavailable, so Apify spend is not counted; other provider and tool spend is not metered" | "Built-in inference, relayed brain CLI providers and Apify runs this host admitted; other provider and tool spend is not metered" | "Built-in inference and relayed brain CLI providers; Apify accounting is unavailable, so Apify spend is not counted; other provider and tool spend is not metered" | "Built-in inference and relayed brain CLI providers; other provider and tool spend is not metered" | "Built-in inference only; provider and tool spend is not metered";
   TurnBudgetReceipt (packages/ui-sdk/src/turn-budgets.ts)
     export interface TurnBudgetReceipt {
         listPriceCostUsd: number | null;

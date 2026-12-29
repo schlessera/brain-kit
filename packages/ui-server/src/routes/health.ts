@@ -54,6 +54,7 @@ interface StatusDeps {
     unavailable: BackendBootFailure[];
     lastFailures: BackendBootFailure[];
   };
+  getComputeRecovery?(): SystemStatus["computeRecovery"];
   getJournalRecovery?(): SystemStatus["journalRecovery"];
   getNativeRecovery?(): SystemStatus["nativeRecovery"];
   /** Trusted metadata from configured modules; absent with an older CLI. */
@@ -131,12 +132,21 @@ export function createStatusRoutes(deps: StatusDeps): Hono<AppEnv> {
       const journalRecovery = deps.getJournalRecovery?.();
       const nativeRecovery = deps.getNativeRecovery?.();
       const subscription = deps.getSubscription ? await deps.getSubscription() : undefined;
-      // The cause names a turn and an error's text: the host's owner's, not every
-      // principal's. Whoever may recover the latch sees it (#5945).
+      // These causes identify individual turns or jobs. Only the host owner
+      // sees them (#5945), and a failed read omits only that diagnostic.
       let safetyRecording: SafetyRecordingStatus | undefined;
-      if (deps.getSafetyRecording && isHostOwnerRequest(c, deps.hostOwner, deps.log)) {
+      let computeRecovery: SystemStatus["computeRecovery"];
+      if (
+        (deps.getSafetyRecording || deps.getComputeRecovery) &&
+        isHostOwnerRequest(c, deps.hostOwner, deps.log)
+      ) {
         try {
-          safetyRecording = deps.getSafetyRecording();
+          computeRecovery = deps.getComputeRecovery?.();
+        } catch {
+          computeRecovery = undefined;
+        }
+        try {
+          safetyRecording = deps.getSafetyRecording?.();
         } catch {
           safetyRecording = undefined;
         }
@@ -176,6 +186,7 @@ export function createStatusRoutes(deps: StatusDeps): Hono<AppEnv> {
         // worked, and what to do about the last auth failure. Never the token.
         ...(subscription ? { subscription } : {}),
         ...(safetyRecording ? { safetyRecording } : {}),
+        ...(computeRecovery ? { computeRecovery } : {}),
         // Whether Google is available here, and a definite revocation's cause (#5124). The Google owner's only.
         ...(google ? { google } : {}),
       });
