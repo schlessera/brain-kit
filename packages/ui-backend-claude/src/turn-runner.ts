@@ -456,6 +456,7 @@ async function runAdmittedTurn(runner: TurnRunnerState, claim: ClaimedTurn): Pro
     const prompt = gatedPrompt(
       input.messages,
       promptGateCheck({
+        timers: options.timers?.startup,
         queryHandle,
         initialize,
         sdkTurn,

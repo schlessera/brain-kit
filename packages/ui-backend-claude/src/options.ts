@@ -30,6 +30,7 @@ export interface TurnTimers {
 
 export interface TurnClocks {
   ackGrace?: TurnTimers;
+  startup?: TurnTimers;
 }
 
 export interface ClaudeBackendOptions {
