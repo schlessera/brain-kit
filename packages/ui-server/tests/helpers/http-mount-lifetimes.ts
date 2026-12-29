@@ -6,6 +6,10 @@
  * New routes must choose a lifetime explicitly; the mount test checks coverage.
  */
 export const mountLifetimes: Record<string, { shared: boolean; effects: string }> = {
+  "GET /api/bootstrap": {
+    shared: false,
+    effects: "Reads authenticated draft state and can also request a digest visit.",
+  },
   "GET /api/storage/history": {
     shared: false,
     effects:
@@ -413,6 +417,14 @@ export const mountLifetimes: Record<string, { shared: boolean; effects: string }
     shared: false,
     effects: "Photo deletion on the write channel, refused for an unknown set; fresh database.",
   },
+  "GET /api/attachments/:setId/sheets/:number": {
+    shared: true,
+    effects: "Unknown photo set read only; no file read.",
+  },
+  "PUT /api/attachments/:setId/sheets/:number": {
+    shared: false,
+    effects: "Refused for an unknown set before any file is written; fresh database.",
+  },
   "POST /api/attachments/:setId/finish": {
     shared: false,
     effects: "Photo-set state change, refused for an unknown set; fresh database.",
@@ -442,6 +454,10 @@ export const mountLifetimes: Record<string, { shared: boolean; effects: string }
   "GET /api/sessions/:sessionId/turns/:turnId/revert/:operationId": {
     shared: true,
     effects: "Missing receipt returns before interrupted-operation reconciliation.",
+  },
+  "POST /api/compute/jobs/:id/abandon": {
+    shared: false,
+    effects: "A compute decision affects the job, governance, budget ledger and Activity.",
   },
   "POST /api/chat-deletions": {
     shared: false,

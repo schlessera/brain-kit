@@ -1,3 +1,4 @@
+import { bootstrapTransport } from "./lib/bootstrap.js";
 import { browserRequest, type ProgressRequestInit } from "./lib/upload-request.js";
 import { createToolRendererRegistry } from "@schlessera/brain-ui-sdk/internal/client";
 import {
@@ -6,7 +7,13 @@ import {
   type ToolRendererRegistry,
 } from "@schlessera/brain-ui-sdk/client";
 import { createBrainUiConfig, type BrainUiConfig } from "./config.js";
-import { bindApiCoalescingScope, createBrainApi, type BrainApi } from "./lib/api-client.js";
+import { allowNativeStartup, cancelStartup } from "./ws-client/startup.js";
+import {
+  api as defaultApi,
+  bindApiCoalescingScope,
+  createBrainApi,
+  type BrainApi,
+} from "./lib/api-client.js";
 import { apiBaseFor, getBackendUrlFor, getWsUrlFor } from "./lib/backend.js";
 import { createBrainStores, type BrainStores } from "./stores/create-stores.js";
 import {
@@ -21,6 +28,12 @@ import {
 } from "./lib/answer-delivery/storage.js";
 import { createBrowserTabCoordinator, type TabCoordinator } from "./lib/answer-delivery/tabs.js";
 import { disposeFiles, subscribeAllFiles, uploadingNames } from "./lib/draft-files.js";
+import {
+  disposePhotos,
+  stopPhotoCameras,
+  subscribePhotos,
+  unstoredPhotos,
+} from "./lib/draft-photos.js";
 import {
   disposeTracks,
   tracksFor,
@@ -135,8 +148,18 @@ export function createRoot(
   asr = createAsrClientRegistry(),
 ): BrainUiRoot {
   registerBuiltinContentRenderers();
-  const transport = options.request ?? browserRequest;
+  const apiBase = () => apiBaseFor(config);
   let authLock: ReturnType<typeof createAuthLock> | undefined;
+  let connectionStore: ReturnType<typeof createBrainStores>["connection"] | undefined;
+  const scope = () => {
+    if (!authLock || !connectionStore) return null;
+    const phase = authLock.state.getState().phase;
+    if (phase !== "active" && phase !== "restoring") return null;
+    const conn = connectionStore.getState();
+    if (conn.vpnStatus === "forbidden" || conn.vpnStatus === "unauthorized") return null;
+    return `${phase}:${authLock.epoch()}:${conn.accountKey ?? ""}`;
+  };
+  const transport = bootstrapTransport(options.request ?? browserRequest, apiBase, scope);
   const request = async (url: string, init?: ProgressRequestInit): Promise<Response> => {
     const path = new URL(url, "http://localhost").pathname;
     const authRoute =
@@ -174,16 +197,7 @@ export function createRoot(
       },
     });
   };
-  let connectionStore: ReturnType<typeof createBrainStores>["connection"] | undefined;
-  bindApiCoalescingScope(request, () => {
-    if (!authLock || !connectionStore) return null;
-    const phase = authLock.state.getState().phase;
-    if (phase !== "active" && phase !== "restoring") return null;
-    const conn = connectionStore.getState();
-    if (conn.vpnStatus === "forbidden" || conn.vpnStatus === "unauthorized") return null;
-    return `${phase}:${authLock.epoch()}:${conn.accountKey ?? ""}`;
-  });
-  const apiBase = () => apiBaseFor(config);
+  bindApiCoalescingScope(request, scope);
   // Injected clients (including the legacy default application API) have
   // their own transports. Apply the same lifetime guard at their boundary.
   const api = options.api
@@ -249,6 +263,7 @@ export function createRoot(
         },
       })
     : createBrainApi(apiBase, request);
+  if (!options.request && (!options.api || options.api === defaultApi)) allowNativeStartup(api);
   if (options.api) shareNotificationZoneReports(api, options.api);
   const prefix = options.storagePrefix ?? `brain-ui:${crypto.randomUUID()}`;
   const stores = createBrainStores({
@@ -423,6 +438,8 @@ export function createRoot(
         for (const { key, tracks } of views) tracksFor(services, key).uploads.restore(tracks);
       },
       uploading: () => uploadingNames(services),
+      photos: () => unstoredPhotos(services),
+      watchPhotos: (fn) => subscribePhotos(services, fn),
       watchUploads: (fn) => subscribeAllFiles(services, fn),
     });
   }
@@ -433,11 +450,13 @@ export function createRoot(
       root.answers = connection.answers;
     },
   });
+  services.authLock.registerStop(async () => stopPhotoCameras(services));
   const connection = createWebSocketClient(services);
   const root = Object.assign(services, {
     connection,
     answers: connection.answers,
     dispose() {
+      cancelStartup(services);
       stopStateRoomRoster();
       stopStateRoomHistory();
       stopContentRendererScope();
@@ -452,6 +471,7 @@ export function createRoot(
       stores.drafts.getState().release();
       disposeTracks(services);
       disposeFiles(services);
+      disposePhotos(services);
       answerTabs?.dispose();
       stores.activity.dispose();
       stores.graph.dispose();

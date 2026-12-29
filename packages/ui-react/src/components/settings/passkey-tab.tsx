@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PasskeySummary } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainUiRoot } from "../../root-context.js";
 import { isUserCancel, registerPasskey, supportsPasskeys } from "../../lib/passkeys.js";
-import { Button, ChoiceOption } from "@schlessera/brain-ui-kit";
+import { Button, ChoiceOption, photoCount } from "@schlessera/brain-ui-kit";
 import { LocalWorkDialog } from "../voice/local-work-dialog.js";
 import type { SignOutLoss } from "../../lib/local-work-flow.js";
 import { ToolPermissionsSection } from "./tool-permissions.js";
@@ -206,6 +206,7 @@ export function PasskeyTab({ active }: { active: boolean }) {
         summary.accepted ||
         summary.drafts ||
         summary.tracks ||
+        summary.photos ||
         summary.shares ||
         summary.review ||
         summary.unassigned ||
@@ -232,9 +233,9 @@ export function PasskeyTab({ active }: { active: boolean }) {
       const fresh = await root.localWorkFlow.loss();
       if (signal.aborted || consent !== consentVersion.current) return;
       const expanded =
-        (["recordings", "transcripts", "accepted", "drafts", "tracks", "shares"] as const).some(
-          (key) => fresh[key] > loss[key],
-        ) ||
+        (
+          ["recordings", "transcripts", "accepted", "drafts", "tracks", "photos", "shares"] as const
+        ).some((key) => fresh[key] > loss[key]) ||
         bytesLabelGrew(loss.bytes, fresh.bytes) ||
         (fresh.review && !loss.review) ||
         (fresh.unknown && !loss.unknown) ||
@@ -299,6 +300,11 @@ export function PasskeyTab({ active }: { active: boolean }) {
             {loss.accepted > 0 && <li>{loss.accepted} accepted recordings awaiting cleanup</li>}
             {loss.drafts > 0 && <li>{loss.drafts} unsent drafts, including their images</li>}
             {loss.tracks > 0 && <li>{loss.tracks} staged track references</li>}
+            {loss.photos > 0 && (
+              <li>
+                {photoCount(loss.photos)} that {loss.photos === 1 ? "isn't" : "aren't"} uploaded yet
+              </li>
+            )}
             {loss.shares > 0 && (
               <li>
                 {loss.shares} shared {loss.shares === 1 ? "item" : "items"} kept on this device

@@ -340,3 +340,39 @@ test("outside a turn the day scope still counts this brain's Apify liability", a
     f.close();
   }
 });
+
+test("compute coverage preserves Apify warnings, earlier receipts and provider limits across scopes", async () => {
+  for (const [source, expected] of [
+    [
+      undefined,
+      "Built-in inference, relayed brain CLI providers and hosted compute jobs; other provider and tool spend is not metered",
+    ],
+    [
+      stub({ turn_usd: 0, session_usd: 0, day_usd: 0 }).source,
+      "Built-in inference, relayed brain CLI providers, hosted compute jobs and Apify runs this host admitted; other provider and tool spend is not metered",
+    ],
+    [
+      () => {
+        throw new Error("ledger locked");
+      },
+      "Built-in inference, relayed brain CLI providers and hosted compute jobs; Apify accounting is unavailable, so Apify spend is not counted; other provider and tool spend is not metered",
+    ],
+  ] as const) {
+    const f = fixture(source);
+    try {
+      const earlier = await f.budgets.begin("voyage", "ithaca", policy());
+      const limits = inferenceBudgetLimits(earlier);
+      await f.budgets.begin("survey", "ithaca", policy());
+      const reserved = await f.budgets.compute.reserve("coast", "survey", "ithaca", null);
+      expect(reserved.receipt.coverage).toBe(expected);
+      expect(inferenceBudgetLimits(reserved.receipt)).toBe(limits);
+      expect(f.budgets.saved("voyage")!.coverage).toBe(earlier.coverage);
+      expect((await f.budgets.begin("day-only", "troy", policy())).coverage).toBe(expected);
+      now += 86_400_000;
+      expect((await f.budgets.begin("session-only", "ithaca", policy())).coverage).toBe(expected);
+      expect((await f.budgets.begin("neither", "troy", policy())).coverage).toBe(earlier.coverage);
+    } finally {
+      f.close();
+    }
+  }
+});

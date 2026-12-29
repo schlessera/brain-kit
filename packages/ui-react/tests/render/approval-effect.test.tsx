@@ -10,10 +10,10 @@ import {
 registerApprovalEffectDom();
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { cleanup, fireEvent, isInaccessible, render, within } from "@testing-library/react";
 
 import { ApprovalCard } from "../../src/components/activity/approval-card.js";
-import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
+import { ToolMessage } from "../tool-message.js";
 import type { ToolCall } from "../../src/stores/chat-store.js";
 
 afterEach(cleanup);
@@ -46,9 +46,10 @@ describe("the effect of a confirmed command, on the card", () => {
   });
 
   test("the transcript's card shows it", () => {
-    const view = render(<ToolCallTimeline toolCalls={[pending()]} onApproval={() => {}} />);
-    const panel = view.container.textContent ?? "";
-    expect(panel).toContain(EFFECT);
+    const view = render(<ToolMessage toolCalls={[pending()]} onApproval={() => {}} />);
+    // Collapsed timeline cells stay mounted. Require the card and its effect on screen.
+    const card = view.getByRole("group", { name: "Approval: Bash" });
+    expect(isInaccessible(within(card).getByText(EFFECT))).toBe(false);
   });
 
   test("a tool grant shows no line: its description is the runtime's, not an effect", () => {
@@ -62,9 +63,13 @@ describe("the effect of a confirmed command, on the card", () => {
     const card = render(
       <ApprovalCard tool={grant} origin="this conversation" keys={false} onDecide={() => {}} />,
     );
+    const action = card.getByRole("group", { name: "Approval: publish" });
+    expect(isInaccessible(within(action).getByText("publish"))).toBe(false);
     expect(card.container.textContent).not.toContain("not auto-allowed");
     cleanup();
-    const transcript = render(<ToolCallTimeline toolCalls={[grant]} onApproval={() => {}} />);
+    const transcript = render(<ToolMessage toolCalls={[grant]} onApproval={() => {}} />);
+    const approval = transcript.getByRole("group", { name: "Approval: publish" });
+    expect(isInaccessible(within(approval).getByText(grant.name))).toBe(false);
     expect(transcript.container.textContent).not.toContain("not auto-allowed");
   });
 
@@ -72,17 +77,19 @@ describe("the effect of a confirmed command, on the card", () => {
     // Pending first, so the line is on screen; then decided, and the details
     // reopened by hand — the entry collapses on a decision, and a collapsed
     // entry would hide the line whether or not the pending guard held.
-    const view = render(<ToolCallTimeline live toolCalls={[pending()]} onApproval={() => {}} />);
-    expect(view.container.textContent ?? "").toContain(EFFECT);
+    const view = render(<ToolMessage live toolCalls={[pending()]} onApproval={() => {}} />);
+    const card = view.getByRole("group", { name: "Approval: Bash" });
+    expect(isInaccessible(within(card).getByText(EFFECT))).toBe(false);
 
     view.rerender(
-      <ToolCallTimeline live toolCalls={[pending({ status: "approved" })]} onApproval={() => {}} />,
+      <ToolMessage live toolCalls={[pending({ status: "approved" })]} onApproval={() => {}} />,
     );
-    const header = view.container.querySelector("button");
-    if (!header) throw new Error("no entry header to reopen the details with");
-    fireEvent.click(header);
-    // The details are open: the tool's input is drawn again.
-    expect(view.container.textContent ?? "").toContain("rm -rf notes/old");
+    // The header repeats the command even when the input is closed.
+    const inputs = () =>
+      view.queryAllByText("rm -rf notes/old").filter((el) => !el.closest("button"));
+    expect(inputs()).toHaveLength(0);
+    fireEvent.click(view.getByRole("button", { name: /^Bash/ }));
+    expect(inputs().some((el) => !isInaccessible(el))).toBe(true);
     expect(view.container.textContent ?? "").not.toContain(EFFECT);
   });
 });
@@ -115,10 +122,14 @@ describe("a tainted session's destination card", () => {
   });
 
   test("the transcript's card says the same and offers no always-allow", () => {
-    const view = render(<ToolCallTimeline toolCalls={[network]} onApproval={() => {}} />);
-    const panel = view.container.textContent ?? "";
-    expect(panel).toContain("aeaea.example:443");
-    expect(panel).toContain(COPY);
-    expect(panel.toLowerCase(), "TAINTED_CARD_NOT_REMEMBERED").not.toContain("always");
+    const view = render(<ToolMessage toolCalls={[network]} onApproval={() => {}} />);
+    const card = view.getByRole("group", { name: "Approval: Network" });
+    const panel = within(card);
+    expect(panel.getAllByText("aeaea.example:443").some((el) => !isInaccessible(el))).toBe(true);
+    expect(isInaccessible(panel.getByText(COPY))).toBe(false);
+    expect(panel.getByRole("button", { name: /^Allow/ })).toBeTruthy();
+    expect(view.container.textContent?.toLowerCase(), "TAINTED_CARD_NOT_REMEMBERED").not.toContain(
+      "always",
+    );
   });
 });

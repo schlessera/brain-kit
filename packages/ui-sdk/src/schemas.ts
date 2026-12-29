@@ -80,12 +80,16 @@ import type {
   Draft,
   DraftAttachment,
   DraftListResponse,
+  BootstrapResponse,
+  ActivityRunSpans,
   DraftRef,
   DraftSaveResponse,
   PhotoSetPhoto,
   PhotoSetPhotoResponse,
   PhotoSetPhotosResponse,
   PhotoSetResponse,
+  PhotoSetSheet,
+  PhotoSetSheetResponse,
   DraftSummary,
   HandoffRequest,
   HygieneAction,
@@ -347,6 +351,8 @@ import {
   serverHelloSchema as raw_serverHelloSchema,
   draftSummarySchema as raw_draftSummarySchema,
   draftListResponseSchema as raw_draftListResponseSchema,
+  bootstrapResponseSchema as raw_bootstrapResponseSchema,
+  activityRunSpansSchema as raw_activityRunSpansSchema,
   draftAttachmentSchema as raw_draftAttachmentSchema,
   draftSchema as raw_draftSchema,
   draftSaveResponseSchema as raw_draftSaveResponseSchema,
@@ -354,6 +360,8 @@ import {
   photoSetPhotoResponseSchema as raw_photoSetPhotoResponseSchema,
   photoSetPhotosResponseSchema as raw_photoSetPhotosResponseSchema,
   photoSetResponseSchema as raw_photoSetResponseSchema,
+  photoSetSheetSchema as raw_photoSetSheetSchema,
+  photoSetSheetResponseSchema as raw_photoSetSheetResponseSchema,
   sessionRecoverySchema as raw_sessionRecoverySchema,
   serverTextDeltaSchema as raw_serverTextDeltaSchema,
   serverThinkingDeltaSchema as raw_serverThinkingDeltaSchema,
@@ -650,6 +658,8 @@ export const sessionDraftLimitsSchema: z.ZodType<SessionDraftLimits> = raw_sessi
 export const attachmentLimitsSchema: z.ZodType<AttachmentLimits> = raw_attachmentLimitsSchema;
 export const serverHelloSchema: z.ZodType<ServerHello> = raw_serverHelloSchema;
 export const draftSummarySchema: z.ZodType<DraftSummary> = raw_draftSummarySchema;
+export const bootstrapResponseSchema: z.ZodType<BootstrapResponse> = raw_bootstrapResponseSchema;
+export const activityRunSpansSchema: z.ZodType<ActivityRunSpans> = raw_activityRunSpansSchema;
 export const draftListResponseSchema: z.ZodType<DraftListResponse> = raw_draftListResponseSchema;
 export const draftAttachmentSchema: z.ZodType<DraftAttachment> = raw_draftAttachmentSchema;
 export const draftSchema: z.ZodType<Draft> = raw_draftSchema;
@@ -660,6 +670,9 @@ export const photoSetPhotoResponseSchema: z.ZodType<PhotoSetPhotoResponse> =
   raw_photoSetPhotoResponseSchema;
 export const photoSetPhotosResponseSchema: z.ZodType<PhotoSetPhotosResponse> =
   raw_photoSetPhotosResponseSchema;
+export const photoSetSheetSchema: z.ZodType<PhotoSetSheet> = raw_photoSetSheetSchema;
+export const photoSetSheetResponseSchema: z.ZodType<PhotoSetSheetResponse> =
+  raw_photoSetSheetResponseSchema;
 export const sessionRecoverySchema: z.ZodType<SessionRecovery> = raw_sessionRecoverySchema;
 export const serverTextDeltaSchema: z.ZodType<ServerTextDelta> = raw_serverTextDeltaSchema;
 export const serverThinkingDeltaSchema: z.ZodType<ServerThinkingDelta> =

@@ -13,7 +13,10 @@ import { Button } from "../primitives/Button.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { InlineToast } from "../conversation/InlineToast.js";
 import { moveRankItem, useRankDrag } from "../internal/rank-drag.js";
+import { useAskDraft } from "../internal/ask-draft.js";
 import { accent, color, font, token } from "../var-tokens.js";
+
+const draftOrders = new WeakMap<object, string[]>();
 
 export interface AskUserRankSubmission {
   order: string[];
@@ -60,7 +63,7 @@ export function RankList(p: RankListProps) {
   const id = p.id ?? generated;
   const state = p.state ?? "pending";
   const initial = p.items.map((item) => item.id);
-  const [order, setOrder] = useState(() => p.order ?? initial);
+  const [order, setOrder] = useAskDraft(embedded ? null : draftOrders, () => p.order ?? initial);
   const orderRef = useRef(order);
   const [picked, setPicked] = useState<Move | null>(null);
   const pickedRef = useRef(picked);

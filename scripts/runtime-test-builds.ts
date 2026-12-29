@@ -25,8 +25,10 @@ const runtimeTestBuilds: Readonly<Record<string, readonly string[]>> = Object.fr
     "parallel-sessions-approval-recovery",
     "parallel-sessions-drafts",
     "parallel-sessions-summary",
+    "parallel-sessions-trackers",
     "passkey-login",
     "persona-settings",
+    "photo-capture",
     "scratch-links",
     "start-card",
     "tracker",
@@ -39,7 +41,8 @@ const runtimeTestBuilds: Readonly<Record<string, readonly string[]>> = Object.fr
 );
 const special: Readonly<Record<string, readonly string[]>> = {
   "packages/ui-react/tests/haiku-model-runtime.test.ts": ["ui-react"],
-  "packages/ui-react/tests/share-draft-runtime.test.ts": ["ui-sdk"],
+  "packages/ui-react/tests/photo-sheets-runtime.test.ts": ["ui-sdk"],
+  "packages/ui-react/tests/share-draft-runtime.test.ts": ["ui-sdk", "ui-kit"],
 };
 export const runtimeBuildInventory = { ...runtimeTestBuilds, ...special };
 

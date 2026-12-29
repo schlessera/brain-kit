@@ -54,12 +54,17 @@ export function runSpeechProviderContract(
       }
     });
 
-    test("a provider declaring SMART transcription mints a serializable session for each mode", async () => {
+    test("mints a serializable default session or both SMART and verbatim sessions", async () => {
       const probe = harness.create();
       try {
-        if (probe.provider.capabilities.smartTranscription !== true) return;
-        for (const mode of ["smart", "verbatim"] as const) {
-          const session = await probe.provider.createSession({ keyterms: [], mode });
+        const modes =
+          probe.provider.capabilities.smartTranscription === true
+            ? (["smart", "verbatim"] as const)
+            : [undefined];
+        for (const mode of modes) {
+          const session = await probe.provider.createSession(
+            mode ? { keyterms: [], mode } : { keyterms: [] },
+          );
           expect(typeof session.url).toBe("string");
           expect(JSON.parse(JSON.stringify(session))).toEqual(session);
         }

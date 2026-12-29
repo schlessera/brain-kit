@@ -120,6 +120,8 @@ interface SchemaProtocol {
   attachmentLimitsSchema: P.AttachmentLimits;
   serverHelloSchema: P.ServerHello;
   draftSummarySchema: P.DraftSummary;
+  bootstrapResponseSchema: P.BootstrapResponse;
+  activityRunSpansSchema: P.ActivityRunSpans;
   draftListResponseSchema: P.DraftListResponse;
   draftAttachmentSchema: P.DraftAttachment;
   draftSchema: P.Draft;
@@ -128,6 +130,8 @@ interface SchemaProtocol {
   photoSetPhotoResponseSchema: P.PhotoSetPhotoResponse;
   photoSetPhotosResponseSchema: P.PhotoSetPhotosResponse;
   photoSetResponseSchema: P.PhotoSetResponse;
+  photoSetSheetSchema: P.PhotoSetSheet;
+  photoSetSheetResponseSchema: P.PhotoSetSheetResponse;
   sessionRecoverySchema: P.SessionRecovery;
   serverTextDeltaSchema: P.ServerTextDelta;
   serverThinkingDeltaSchema: P.ServerThinkingDelta;

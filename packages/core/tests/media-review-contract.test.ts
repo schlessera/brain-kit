@@ -331,7 +331,7 @@ describe("offline sync and review agree", () => {
     expect(existsSync(join(root, LOG, "kept.md"))).toBe(false);
     const recorded = await keep(copySha);
     expect(recorded.code).toBe(0);
-    expect(recorded.body).toMatchObject({
+    expect(structuredClone(recorded.body)).toMatchObject({
       status: "kept",
       id: loom.id,
       fingerprint: loom.fingerprint,

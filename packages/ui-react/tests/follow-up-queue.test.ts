@@ -67,8 +67,8 @@ test("a photo set sent while the agent works is named as one, and enters the cha
   });
   const named = () => pending(root).map((f) => pendingView(f).text);
   expect(named(), "before the host's report").toEqual(["37 photos, 1 image, 1 file"]);
-  // The host counts the pictures it was sent, the set's contact sheets among them.
-  const reported = { ...sent, id: "fu-labels", attachmentCount: 3, fileCount: 2 };
+  // The host counts the user's image, and none of the set's contact sheets (#6584).
+  const reported = { ...sent, id: "fu-labels", attachmentCount: 1, fileCount: 2 };
   socket.deliver({ type: "session_queue", sessionId: S, followUps: [reported] });
   expect(named(), "as the host reports it").toEqual(["37 photos, 1 image, 1 file"]);
   socket.sent.length = 0;

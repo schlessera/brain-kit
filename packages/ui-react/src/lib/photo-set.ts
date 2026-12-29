@@ -1,22 +1,22 @@
+import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { photoSetPhotosResponseSchema } from "@schlessera/brain-ui-sdk/schemas";
 import type { BrainUiServices } from "../root.js";
-import type { ChatMessage } from "../stores/chat-state.js";
 import { ApiRequestError, requestJson } from "./api-client.js";
 
 /**
- * How many images of a message are the user's own (#6586). The number of its
- * pictures includes the ones a photo set was shown to the model as, contact
- * sheets and photo frames, which are never shown as the user's: the set has
- * one row. With a set, the user's own are therefore its image originals, as a
- * message with a set never carries an image without one.
+ * How many images of a recorded message are the user's own (#6586, #6584). The
+ * host counts every picture the model was shown. A photo set's photos and
+ * contact sheets are never shown as the user's, because the set has one row, so
+ * they are taken off: the set's record lists them.
  */
-export function ownImageCount(
-  message: Pick<ChatMessage, "attachments" | "attachmentCount" | "attachmentFiles">,
-): number {
-  const { attachments, attachmentCount, attachmentFiles = [] } = message;
-  const count = attachmentCount ?? attachments?.length ?? 0;
-  if (!attachmentFiles.some((file) => file.kind === "photo-set")) return count;
-  return Math.min(count, attachmentFiles.filter((file) => file.kind === "image").length);
+export function ownImageCount({
+  attachmentCount = 0,
+  attachmentFiles = [],
+}: Pick<SessionHistoryMessage, "attachmentCount" | "attachmentFiles">): number {
+  const ofSets = attachmentFiles.flatMap(({ photoSet }) =>
+    photoSet?.inline ? [...photoSet.inline.photos, ...photoSet.inline.sheets] : [],
+  );
+  return attachmentCount - ofSets.length;
 }
 
 /** Where the host lists a set's photos. A photo is read at `/{number}` under it. */

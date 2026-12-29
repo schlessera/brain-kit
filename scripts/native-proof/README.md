@@ -458,7 +458,10 @@ The flag requires explicit Pi UID 0 and never applies to the default matrix.
 Inspect `run/index-descendant-lifetime.json` for the witnessed namespace and
 its retained descriptor/close time, then correlate it with the failing root's
 `run/native-release/<checkpoint-id>.json`, native operations and ordinal-1
-failure event. The descriptor's `mnt:[...]` identity must match the witnessed
+failure event. The hosted assertion must repeat that event's error exactly.
+The first SIGKILL (including signal 9) must show connection close for a client
+timeout or the operation timeout for a manager interruption. A reset or a
+later kill cannot supply that evidence. The descriptor's `mnt:[...]` identity must match the witnessed
 worker namespace after the marked child exits. Root-path descriptor/cwd and
 mount lists can all be empty while that namespace handle retains the mounts.
 The observer reports such namespace handles separately; they are not asserted

@@ -1770,6 +1770,34 @@ describe("the grant list reads the host again without a new line (#5215)", () =>
     await act(flushPromises);
   };
 
+  test("an already lapsed grant waits for visibility before rechecking the host", async () => {
+    const clock = ownClock();
+    const { root, gets } = pageRoot(() =>
+      Response.json({ grants: [grant({ expiresAt: AT - 1_000 })] }),
+    );
+    const previous = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    const visible = (value: string) => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value });
+      document.dispatchEvent(new Event("visibilitychange"));
+    };
+    const p = panel(root);
+    try {
+      await act(flushPromises);
+      expect(gets()).toBe(1);
+      visible("hidden");
+      await step(clock, AT + RECHECK_MS);
+      await step(clock, AT + 2 * RECHECK_MS);
+      expect(gets()).toBe(1);
+      visible("visible");
+      await step(clock, AT + 2 * RECHECK_MS + 1);
+      expect(gets()).toBe(2);
+    } finally {
+      p.done();
+      if (previous) Object.defineProperty(document, "visibilityState", previous);
+      else Reflect.deleteProperty(document, "visibilityState");
+    }
+  });
+
   test("a lapse already past is read again after exactly 60 s, never sooner, and 60 s after each read that still lists it", async () => {
     const clock = ownClock();
     // The host still lists the grant a second after its lapse: a late list, or this clock ahead of the host's.
@@ -5932,3 +5960,93 @@ describe("ending a read grant against the host (#5215, #4207)", () => {
     }
   });
 });
+
+for (const kind of ["network", "google", "calendar"]) {
+  test(`paged chat places the older ${kind} receipt only when its answer is loaded`, async () => {
+    const { root } = pageRoot(() => Response.json({ grants: [] }));
+    const page = openChat(root);
+    try {
+      page.say("current", "The harbour is in sight.");
+      page.end("current");
+      const chat = root.stores.chat;
+      const current = chat.getState().buffers[SESSION]!.messages;
+      act(() =>
+        chat.getState().setMessages(SESSION, current, {
+          startIndex: 200,
+          totalMessages: 300,
+          rangeDigest: "a".repeat(64),
+        }),
+      );
+      const turns = ["older", "current", "unplaced"];
+      if (kind === "network")
+        act(() =>
+          page.socket.deliver({
+            type: "network_turns",
+            sessionId: SESSION,
+            turns: turns.map((turnId) => ({
+              turnId,
+              sites: [{ host: "ithaca.example", once: 1 }],
+              exceptions: [],
+            })),
+          }),
+        );
+      for (const turnId of turns) {
+        if (kind === "google") page.answered(record(turnId, turnId, AT, "Voyage", GRANT));
+        if (kind === "calendar")
+          act(() =>
+            page.socket.deliver({
+              type: "google_calendar_answered",
+              sessionId: SESSION,
+              turnId,
+              answer: {
+                id: "calendar-write:" + turnId,
+                sessionId: SESSION,
+                turnId,
+                at: AT,
+                separate: false,
+                tool: "create_event",
+                choice: "ALLOW_ONCE",
+                choices: ["ALLOW_ONCE", "DENY_ONCE"],
+              },
+            }),
+          );
+      }
+      const rows = () =>
+        [
+          ...page.view.container.querySelectorAll(
+            kind === "network"
+              ? "[data-kit-network-turn]"
+              : kind === "google"
+                ? "[data-google-read-answered]"
+                : "[data-calendar-answered]",
+          ),
+        ].map((r) => r.closest("[data-arrival-key]")?.textContent ?? "unplaced");
+      await act(flushPromises);
+      expect(rows()).toHaveLength(1);
+      expect(rows()[0]).toContain("The harbour is in sight.");
+      const early = {
+        ...current[0]!,
+        id: "early",
+        turnId: "older",
+        content: "Passing the Sirens.",
+        parts: [{ kind: "text" as const, text: "Passing the Sirens." }],
+      };
+      act(() =>
+        chat.getState().applyOlderHistory(SESSION, [early], false, {
+          startIndex: 100,
+          totalMessages: 300,
+          rangeDigest: "b".repeat(64),
+        }),
+      );
+      await act(flushPromises);
+      expect(rows()).toHaveLength(2);
+      expect(rows()[0]).toContain("Passing the Sirens.");
+      act(() => chat.getState().applyOlderHistory(SESSION, [], false, undefined));
+      await act(flushPromises);
+      expect(rows()).toHaveLength(3);
+      expect(rows().at(-1)).toBe("unplaced");
+    } finally {
+      page.done();
+    }
+  });
+}

@@ -31,7 +31,7 @@ afterEach(() => {
 });
 
 const calls = {
-  onShutter: vi.fn(),
+  onShutter: vi.fn(() => true),
   onFinish: vi.fn(),
   onClose: vi.fn(),
   onReview: vi.fn(),
@@ -97,6 +97,29 @@ describe("keyboard and focus", () => {
     expect(repeats.filter(Boolean).length, "the keys were held").toBeGreaterThan(2);
     expect(calls.onShutter, "one more for each held key").toHaveBeenCalledTimes(4);
     expect(focusedName()).toBe("Take photo");
+  });
+
+  test("a press flashes and vibrates only when it took a photo", async () => {
+    const own = Object.getOwnPropertyDescriptor(navigator, "vibrate");
+    const buzz = vi.fn(() => true);
+    Object.defineProperty(navigator, "vibrate", { value: buzz, configurable: true });
+    const flashing = () => document.querySelector("[data-flash]") !== null;
+    try {
+      draw(screen({ ...taken(17), onShutter: () => false }));
+      named("Take photo").click();
+      await frame();
+      expect({ flashing: flashing(), buzzes: buzz.mock.calls.length }).toEqual({
+        flashing: false,
+        buzzes: 0,
+      });
+      draw(screen(taken(17)));
+      named("Take photo").click();
+      await until("the press flashes", flashing);
+      expect(buzz).toHaveBeenCalledTimes(1);
+    } finally {
+      if (own) Object.defineProperty(navigator, "vibrate", own);
+      else delete (navigator as { vibrate?: unknown }).vibrate;
+    }
   });
 
   test("Finish, close and Escape work by key, and focus returns to the opener", async () => {

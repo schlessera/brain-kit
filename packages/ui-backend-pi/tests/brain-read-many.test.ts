@@ -1,3 +1,4 @@
+import { permissionRpc } from "./helpers/permission-rpc.js";
 /**
  * pi's `brain_read_many` (#3642): core's bounded multi-read behind the
  * curated roster. Direct execution, containment through the roster's own
@@ -32,7 +33,6 @@ import {
 } from "@schlessera/brain-ui-sdk/server";
 
 import { createBrainAccess } from "../src/brain-access";
-import { createPermissionGate } from "../src/permission-gate";
 import {
   createBrainTools,
   DEFAULT_PI_ALLOWED_TOOLS,
@@ -191,22 +191,6 @@ describe("brain_read_many on the pi roster", () => {
 
 describe("permission gate", () => {
   const CONFIRM = compileConfirmPatterns(DEFAULT_CONFIRM_BASH_PATTERNS, () => {});
-  function gateHandler(opts: Parameters<typeof createPermissionGate>[0]) {
-    let handler:
-      | ((event: {
-          toolName: string;
-          toolCallId: string;
-          input: unknown;
-        }) => Promise<{ block: boolean } | undefined>)
-      | undefined;
-    const gate = createPermissionGate(opts);
-    (typeof gate === "function" ? gate : gate.factory)({
-      on: (event: string, h: unknown) => {
-        if (event === "tool_call") handler = h as typeof handler;
-      },
-    } as never);
-    return handler!;
-  }
   const input = { requests: [{ path: "me/identity.md" }] };
 
   test("the default allowlist runs it with no approval round-trip", async () => {
@@ -214,7 +198,7 @@ describe("permission gate", () => {
     const mock = makeMockBridge({ decision: { behavior: "deny", message: "should not ask" } });
     turn.bridge = mock.bridge;
     expect(
-      await gateHandler({
+      await permissionRpc({
         turn,
         allowedTools: new Set(DEFAULT_PI_ALLOWED_TOOLS),
         confirmPatterns: CONFIRM,
@@ -232,7 +216,7 @@ describe("permission gate", () => {
       turn.bridge = mock.bridge;
       turn.enforceAllowedTools = true;
       turn.noGrantSurface = noGrantSurface;
-      const handler = gateHandler({
+      const handler = permissionRpc({
         turn,
         allowedTools: new Set(["brain_read"]),
         confirmPatterns: CONFIRM,

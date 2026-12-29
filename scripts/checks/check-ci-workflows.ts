@@ -1083,8 +1083,31 @@ export function reportWorkflowProblems(text: string): string[] {
   )
     fail("reports must run once a day");
   if (JSON.stringify(workflow.permissions) !== "{}") fail("workflow token must grant nothing");
-  if (JSON.stringify(Object.keys(workflow.jobs ?? {})) !== JSON.stringify(["report"]))
-    fail("report workflow must contain only the report job");
+  if (JSON.stringify(Object.keys(workflow.jobs ?? {})) !== JSON.stringify(["report", "deliver"]))
+    fail("report workflow must contain only report and delivery");
+  const delivery = workflow.jobs?.deliver;
+  const publishing = delivery?.steps ?? [];
+  const trusted = publishing.filter((s) => s.uses?.startsWith("actions/checkout@"));
+  if (
+    delivery?.needs !== "report" ||
+    JSON.stringify(delivery.permissions) !==
+      JSON.stringify({ contents: "read", issues: "write" }) ||
+    trusted.length !== 1 ||
+    trusted[0]?.with?.ref !== "${{ github.event.repository.default_branch }}" ||
+    trusted[0]?.with?.repository !== undefined ||
+    trusted[0]?.with?.["persist-credentials"] !== false ||
+    !publishing.some(
+      (s) =>
+        s.uses === pinned("actions/download-artifact@v8") &&
+        s.with?.name === "ci-evidence-report" &&
+        s.with?.["run-id"] === undefined &&
+        s.with?.repository === undefined,
+    ) ||
+    !publishing.some(
+      (s) => s.run === "bun scripts/ci-evidence-delivery.ts" && s.env?.REPORT_ISSUE === "6643",
+    )
+  )
+    fail("only delivery may write issue comments after report generation");
   const job = workflow.jobs?.report;
   if (JSON.stringify(job?.permissions) !== JSON.stringify({ contents: "read" }))
     fail("the report job may only read contents");
@@ -1113,7 +1136,7 @@ export function reportWorkflowProblems(text: string): string[] {
     )
   )
     fail("the report artifacts must always be uploaded for 90 days");
-  for (const step of steps)
+  for (const step of [...steps, ...publishing])
     if ((step.run ?? "").includes("${{") || /bun install/.test(step.run ?? ""))
       fail("report scripts must not interpolate events or install dependencies");
   return errors;
@@ -1469,7 +1492,7 @@ export function timingWorkflowProblems(text: string): string[] {
   const collection = steps.find((s) => s.run?.includes("bun scripts/ci-timings.ts collect"));
   if (
     !collection?.run?.includes(
-      'bun scripts/ci-timings.ts collect --repo "$TIMING_REPO" --since "$since" --seed "$TIMING_DEFAULT_BRANCH" --request-budget 200 --reserve 500 --red-main',
+      'bun scripts/ci-timings.ts collect --repo "$TIMING_REPO" --since "$since" --seed "$TIMING_DEFAULT_BRANCH" --request-budget 200 --reserve 500 --red-main --observations',
     ) ||
     /--resources\b/.test(collection.run) ||
     collection.env?.TIMING_DEFAULT_BRANCH !== "${{ github.event.repository.default_branch }}"

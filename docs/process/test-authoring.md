@@ -94,6 +94,11 @@ test("the date field shows the parsed date and refuses an unparseable one", asyn
   instead of `toBeDefined()`. An assertion that almost any value satisfies
   cannot tell right from wrong. Prevents `weak-matcher`, `not-throw-only` and
   `self-comparison`.
+  Bun 1.4.2 writes asymmetric matchers such as `expect.any(String)` and
+  `expect.stringContaining(...)` into the fields that `toMatchObject` checks.
+  If a later assertion reads or serializes the same object, match a
+  `structuredClone` of it or read those fields first. The probe in
+  `scripts/tests/bun-match-object.test.ts` flags a change on upgrade.
 - **S4. Compare values, not booleans.** `expect(island).toBe("Ithaca")`, not
   `expect(island === "Ithaca").toBe(true)`: the failure should print both
   sides. The same goes for a predicate over a collection:

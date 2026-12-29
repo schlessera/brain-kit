@@ -28,6 +28,9 @@ job state, so hosted compute is off. `/api/status` reports the state under
 mask, each bound credential with whether it is set and whether it would reach a
 worker, the built-in package and whether it has remote expiry, and the
 instances the last turn read. No vendor is called to produce it.
+If a built-in package fails to load, later calls and job visits retry it.
+Once it loads, the host rechecks whether its default credential is bound
+and isolated from workers before passing it to the provider.
 
 ## Credentials
 
@@ -46,8 +49,13 @@ bound for one instance or provider never reaches another provider, health
 checks included.
 
 Keep bound credential variables out of `BRAIN_UI_SUBPROCESS_ENV_EXTRA`. A bound
-name that would be forwarded to a child process turns hosted compute off until
-it is not; `/api/status` names it. Give each instance a scoped key with
+name that would be forwarded to a child process stops every new plan, run and
+health check until it is not; `/api/status` names it. The host withholds that
+name, so a job admitted under it stays open, appears in `computeRecovery` and
+resumes once the name is no longer forwarded. Its provider's lease still
+applies. Jobs admitted under other bound names continue: the host polls,
+cancels and releases them, their conversation can check and collect them, and
+the owner can accept an uncertain outcome. Give each instance a scoped key with
 run-only actions (Boat's `ci` preset); account administration is never needed.
 
 Two residuals stay with the provider, not the host:
@@ -98,12 +106,87 @@ its reservation has settled too; if the budget ledger cannot record that, the
 host keeps the job open and retries. On shutdown the
 host cancels the jobs whose provider has no remote expiry; Boat stops its own
 sandboxes at the lease plus the release allowance. On start, before any turn,
-the host reattaches every unsettled job, and settles any reservation left
-without a job (the server stopped between reserving and recording it) as
-unknown, so it keeps counting at its reserved amount.
+the host reattaches every unsettled job and schedules recovery for any
+reservation left without a job after a crash. It settles those reservations
+at unknown cost, so each keeps counting at its reserved amount. If that local
+settlement fails, the driver retries the reservation without contacting a
+provider. The owner can see persistent failures in `computeRecovery` even
+if the process stopped before creating an Activity run.
+
+A missing host admission does not prove that no sandbox exists. The host
+tracks unfinished jobs separately, including those whose budget already
+settled. When that record, the job file or Activity evidence survives, the
+host preserves the charge, reports a persistent failure under `visit` and
+retries without making a provider call. Restore the original admission to
+let the host reattach and finish any remaining writes without a restart. You
+can also run `brain compute reconcile` from a shell on the same state
+directory. Once the job's record shows that it ended, its sandbox was released
+or retained and its reservation settled, the host settles from that record by
+itself. It makes no provider call. A damaged admission recovers the same way.
+A missing or unreadable job file keeps that job open. A damaged configuration
+cannot hide a release that began before the host saved its observation.
+It also cannot stand in for the owner's acceptance of an uncertain outcome.
+Recovery resumes automatically once the record is readable and the host can
+verify its binding.
 
 Each job is its own Activity run, `compute:<job id>` with origin `compute`,
 linked to its turn and tool call. It ends `success`, `error`, `cancelled` or
 `timeout` with the cleanup fact; a job whose outcome is `uncertain` stays open
 and is flagged stuck until reconciliation resolves it; `brain compute
 reconcile` from a shell on the same state directory visits it too.
+
+If reconciliation cannot resolve a hosted job, the authenticated host owner
+(an owner login or the operator admitted by Tailscale) can
+[accept the uncertain outcome](../integration-contract/http.md#hosted-compute-abandonment)
+with `POST /api/compute/jobs/:id/abandon` and a JSON `reason`. Keep secrets
+out of the reason. Governance records it with the owner's identity. The host
+continues cleanup, records the actual cost as unknown and keeps counting
+any reserved amount. When an allocation left no known sandbox, the host
+can settle locally without a provider credential. Cleanup remains unknown.
+A known sandbox still needs its provider for release. Missing or conflicting
+cleanup evidence keeps that job open until the host can verify a release or
+retention. The host retries after repair without a new owner decision.
+If a budget or terminal
+Activity write fails, the host retries it, including after restart. A missing
+or conflicting reservation keeps that job open until the ledger is consistent.
+The charge recorded at admission still counts once against its original
+turn, session and UTC day, even if the reservation goes missing.
+If the job's own record (`jobs/<job id>/job.json` in the state directory) is
+gone, restore it from a backup if you can. Otherwise the job stays in
+`computeRecovery` with class `JobRecordMissing` until you accept the loss with
+`"acceptLostRecord": true` beside the reason. Check the provider for a sandbox
+that still runs first: the host no longer knows its reference, makes no call
+and records cleanup as unknown. The reserved amount keeps counting. A record
+that is damaged rather than gone answers `COMPUTE_JOB_RECORD_UNUSABLE`. Repair
+or restore it. If neither is possible, move it out of the job's directory, keep
+it for your own inspection and then accept the loss.
+Check the Activity run for the cleanup result. If Activity already marked
+the previous writer as `interrupted`, the run keeps that outcome. Its
+`compute_settlement` event records the later job result and cleanup while
+the run's detail is retained. A conflicting result keeps the job open.
+Recovery preserves the original Activity history.
+
+Repeated failures to reach the admitted provider, release a sandbox, save
+the job or its observed state, or commit or verify a reservation, Activity
+outcome or host settlement slow retries for that job. Healthy jobs and
+jobs simply waiting for an owner decision continue at their usual cadence.
+The host owner can check
+`computeRecovery` on `GET /api/status` for the number of affected jobs
+and orphan reservations and the first recorded cause, even after restart
+or Activity pruning. When detail is available, the run also records the failure in a
+`compute_settlement_failed` event. The event, stuck span and owner status
+name the failed step and the kind of failure, such as a locked database
+(`SQLITE_BUSY`), a permission error (`EACCES`) or a write that did not take,
+without exposing exception text. If a credential lookup
+fails, readiness reports the credential as unavailable and recovery status
+remains readable. A closed span keeps its outcome.
+
+A running job leaves the count as soon as a later visit reaches it and the
+provider reports it still running. Its open run is no longer flagged
+stuck. An uncertain job also leaves the count when a visit reaches it, but
+its run stays stuck because it still needs your decision. A job that is
+releasing its sandbox or has ended leaves the count when its settlement
+commits. None of these needs another decision. A visit that could not take
+the job's lock, or whose check the provider refused, changes nothing.
+A failure after recovery is reported as a new cause. The run keeps the
+event of each earlier one.

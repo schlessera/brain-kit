@@ -52,5 +52,161 @@
     "file": "packages/ui-server/tests/fixtures/scope-pi-worker.ts",
     "count": 1,
     "reason": "stays local: runs inside a bubblewrap agent worker sandbox where repo-root tests/helpers/until.ts and scripts/test-deadlines.ts are not mounted"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/compute-boat/tests/errors.test.ts",
+    "count": 1,
+    "reason": "asserts the bundle archive name in the fake remote sandbox command"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/host-runtime/tests/worker-sandbox.test.ts",
+    "count": 2,
+    "reason": "checks both the source and destination of the worker reference mount"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-backend-claude/tests/google-note-rule.test.ts",
+    "count": 1,
+    "reason": "passes a traversal path to the note permission hook as refusal input"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-backend-claude/tests/turn-latency-optimizations.test.ts",
+    "count": 1,
+    "reason": "supplies distinct worker scratch paths to simulated Write hooks"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/context-size-observation.test.ts",
+    "count": 1,
+    "reason": "existing per-process observation database uses the shared test host cleanup (#4467)"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/cron-run-job.test.ts",
+    "count": 2,
+    "reason": "the missing database and unused output sink are inputs to the startup failure case"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/db.test.ts",
+    "count": 1,
+    "reason": "existing per-process SQLite fixture removes the database and sidecars itself"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/graph-routes.test.ts",
+    "count": 1,
+    "reason": "existing graph fixture builds and removes a per-process brain root"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/helpers/private-maintenance-test.ts",
+    "count": 1,
+    "reason": "must locate the default per-user maintenance ledger in the private namespace"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/http-mount-pool.test.ts",
+    "count": 1,
+    "reason": "a fictional socket name identifies a deferred close in the agent pool"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/operational-state-layout.test.ts",
+    "count": 1,
+    "reason": "asserts the worker's private output never appears on the host"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/reference-tools.test.ts",
+    "count": 1,
+    "reason": "asserts the returned worktree path inside the worker"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/share-routes.test.ts",
+    "count": 1,
+    "reason": "existing share staging fixture owns a per-process brain root"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/state-room-warning.test.ts",
+    "count": 1,
+    "reason": "existing per-process room warning database uses the shared test host cleanup (#4467)"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/ws-backend-routing.test.ts",
+    "count": 1,
+    "reason": "existing per-process backend routing database uses the shared test host cleanup (#4467)"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/ws-client-environment.test.ts",
+    "count": 1,
+    "reason": "existing per-process client environment database uses the shared test host cleanup (#4467)"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/ws-governance-binding.test.ts",
+    "count": 1,
+    "reason": "existing per-process governance binding database uses the shared test host cleanup (#4467)"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/ws-local-exchange.test.ts",
+    "count": 1,
+    "reason": "existing per-process local exchange database uses the shared test host cleanup (#4467)"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/ws-message-source.test.ts",
+    "count": 1,
+    "reason": "existing per-process message source database uses the shared test host cleanup (#4467)"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/ws-reference-worktrees.test.ts",
+    "count": 1,
+    "reason": "asserts the granted worktree path in the WebSocket turn"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/ws-session-recovery.test.ts",
+    "count": 1,
+    "reason": "existing session recovery fixture reopens a per-process database across hosts (#4467)"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/ws-turn-failure-replay.test.ts",
+    "count": 1,
+    "reason": "existing per-process turn failure replay database uses the shared test host cleanup (#4467)"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "packages/ui-server/tests/ws-turn-temp-promotion.test.ts",
+    "count": 1,
+    "reason": "existing per-process turn temp promotion database uses the shared test host cleanup (#4467)"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "scripts/tests/docker-bind-stability.test.ts",
+    "count": 1,
+    "reason": "checks Docker bind arguments with two fictional producer roots"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "scripts/tests/unit-workers.test.ts",
+    "count": 1,
+    "reason": "asserts both workers see the default ledger name with distinct inodes"
+  },
+  {
+    "rule": "tmp-path",
+    "file": "tests/stats-answer-render.test.tsx",
+    "count": 1,
+    "reason": "existing screenshot destination uses software identity and viewport width"
   }
 ]

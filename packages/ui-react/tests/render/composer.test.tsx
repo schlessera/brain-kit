@@ -2,7 +2,10 @@ import { registerComposerDom, unregisterComposerDom } from "./composer-dom.js";
 registerComposerDom();
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
 import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
+import { captureOf } from "../../src/lib/draft-photos.js";
+import type { PhotoCapture, PhotoCaptureState } from "../../src/lib/photo-capture.js";
 import { Composer } from "../../src/components/chat/composer.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
@@ -106,6 +109,65 @@ for (const ack of [true, false]) {
     expect(messages.find((message) => message.role === "user")?.content).toBe(TEXT);
   });
 }
+
+for (const first of ["the photos", "the first frame"])
+  test(`a held send waits for its photos and the host's first frame, ${first} first`, async () => {
+    const root = fixture();
+    const draftId = root.stores.drafts.getState().idFor(SESSION);
+    let state = {
+      open: false,
+      count: 2,
+      failures: [],
+      send: "waiting",
+    } as unknown as PhotoCaptureState;
+    let changed = () => {};
+    captureOf(root, draftId, SESSION, () => ({
+      ...({} as PhotoCapture),
+      state: () => state,
+      subscribe: (fn) => {
+        changed = fn;
+        return () => {};
+      },
+      unstored: () => [],
+      prepare() {},
+      dispose() {},
+    }));
+    const m = mount(root);
+    await tick();
+    m.type(TEXT);
+    m.send();
+    await tick();
+    expect(m.frames, "photos on their way").toEqual([]);
+    const connect = (now: Partial<ReturnType<typeof root.stores.connection.getState>>) =>
+      act(() => root.stores.connection.setState(now));
+    connect({ wsStatus: "disconnected" });
+    connect({ wsStatus: "connected", awaitingFirstFrame: true });
+    const steps = [
+      () =>
+        act(() => {
+          state = { ...state, send: "ready" };
+          changed();
+        }),
+      () => connect({ awaitingFirstFrame: false }),
+    ];
+    if (first !== "the photos") steps.reverse();
+    steps[0]!();
+    await tick();
+    expect(m.frames, `only ${first} came`).toEqual([]);
+    expect(m.field().value).toBe(TEXT);
+    steps[1]!();
+    await tick();
+    expect(m.frames.map((f) => f.type === "chat_message" && f.text)).toEqual([TEXT]);
+  });
+
+test("the composer renders on a server", () => {
+  const html = renderToStaticMarkup(
+    <BrainUiProvider root={fixture()}>
+      <Composer send={() => true} />
+    </BrainUiProvider>,
+  );
+  expect(html).toContain("<textarea");
+});
 
 test("failed transport restores text and images, withdraws the optimistic turn, and reports CHAT_NOT_SENT", async () => {
   const root = fixture();

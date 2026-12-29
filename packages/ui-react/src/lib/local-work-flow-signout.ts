@@ -3,12 +3,14 @@ import {
   clearBoundStoredShares,
 } from "@schlessera/brain-ui-sdk/internal/client";
 import type { BrainUiRoot } from "../root.js";
+import { verifiedLogin } from "../ws-client/startup.js";
 import { accountPartition } from "./local-partitions-types.js";
 import { hasContent } from "../stores/draft-state.js";
+import { disposePhotos, unstoredCount } from "./draft-photos.js";
 import { disposeTracks, stagedTrackViews } from "./draft-tracks.js";
 import type { SignOutLoss } from "./local-work-flow.js";
 
-export type PeerWork = { drafts: string[]; tracks: number; review: boolean };
+export type PeerWork = { drafts: string[]; tracks: number; photos: number; review: boolean };
 
 export async function computeSignOutLoss(
   root: BrainUiRoot,
@@ -30,6 +32,7 @@ export async function computeSignOutLoss(
     accepted: 0,
     drafts: 0,
     tracks: 0,
+    photos: 0,
     shares: 0,
     review: false,
     unassigned: 0,
@@ -63,8 +66,10 @@ export async function computeSignOutLoss(
       for (const peer of inventory.values) {
         for (const id of peer.drafts) ids.add(id);
         result.tracks += peer.tracks;
+        result.photos += peer.photos;
         result.review ||= peer.review;
-        if (peer.drafts.length || peer.tracks || peer.review) result.otherTabs = true;
+        if (peer.drafts.length || peer.tracks || peer.photos || peer.review)
+          result.otherTabs = true;
       }
       result.otherUnknown = !inventory.complete;
       result.otherTabs ||= result.otherUnknown;
@@ -131,6 +136,7 @@ export async function computeSignOutLoss(
   for (const draft of Object.values(root.stores.drafts.getState().drafts).filter(hasContent))
     ids.add(draft.draftId);
   result.tracks += stagedTrackViews(root).reduce((n, v) => n + v.count, 0);
+  result.photos += unstoredCount(root);
   const voice = root.stores.voice.getState();
   result.review ||= [voice.reviewText, voice.finalText, voice.partial].some(
     (text) => !!text.trim(),
@@ -149,6 +155,8 @@ export async function performSignOut(
   writeNotice: (notice: string) => boolean,
 ): Promise<void> {
   let failed = false;
+  // Read it first: the lock can end this page's login during the request.
+  const login = verifiedLogin(root)?.principal;
   try {
     await root.partitions?.ensureLoaded?.();
     let bound: Awaited<ReturnType<typeof boundStoredShares>> = [];
@@ -189,17 +197,22 @@ export async function performSignOut(
     failed = true;
   }
   // Clearing failure is reported after sign-out, never a veto on logout.
+  let ended = true;
   try {
     await root.api.logout();
   } catch {
     failed = true;
+    ended = false;
   }
   try {
-    await root.answers.logout();
+    // A login the host did not end may be a newer one from another tab.
+    await root.answers.logout(ended, login);
   } catch {
     failed = true;
   }
-  disposeTracks(root); // Remove guardLeaving before the authorized reload.
+  // Remove their guards against leaving before the authorized reload.
+  disposeTracks(root);
+  disposePhotos(root);
   let count: number | null = null;
   try {
     count = root.partitions

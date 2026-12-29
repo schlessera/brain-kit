@@ -1,10 +1,8 @@
-import { useMemo, useState } from "react";
-import { useStore } from "zustand";
+import { useMemo } from "react";
 import { Icon, IconButton } from "@schlessera/brain-ui-kit";
-import { useBrainUiRoot } from "../../root-context.js";
 import { activeChat, useChatStore, type ToolCall } from "../../stores/chat-store.js";
 import { entryEvidence, type SafetyEvidence } from "../../lib/safety-evidence.js";
-import { unresolvedInput, useChatPolicyPanel } from "./chat-policy-state.js";
+import { unresolvedInput, useChatPolicyPanel, usePolicyRead } from "./chat-policy-state.js";
 import { turnToolIndex } from "./turn-tool-index.js";
 
 /**
@@ -25,8 +23,9 @@ export function ToolSafetyIndicator({
   turnId?: string;
   toolCalls: readonly ToolCall[];
 }) {
-  const root = useBrainUiRoot(),
-    records = useStore(root.stores.safety, (s) => s.records);
+  const {
+    read: { records },
+  } = usePolicyRead();
   const messages = useChatStore((s) => activeChat(s).messages);
   const turn = turnId ? turnToolIndex(messages).get(turnId) : undefined;
   // O(1) per call: shown here unless another drawn step under its ID comes first.
@@ -41,45 +40,9 @@ export function ToolSafetyIndicator({
   return <SafetyMark entries={entries} />;
 }
 
-function SafetyMark({ entries: currentEntries }: { entries: SafetyEvidence[] }) {
-  const root = useBrainUiRoot(),
-    sessionId = useChatStore((s) => s.activeSessionId),
-    auth = useStore(root.authLock.state, (s) => s.phase);
-  const supported = useStore(root.stores.safety, (s) => s.supported),
-    readReason = useStore(root.stores.safety, (s) => s.reason);
-  const readStatus = useStore(root.stores.safety, (s) => s.status),
-    historyScopeKey = useStore(root.stores.safety, (s) => s.historyScopeKey);
+function SafetyMark({ entries }: { entries: SafetyEvidence[] }) {
   const panel = useChatPolicyPanel();
-  const scope = `${sessionId}\0${root.authLock.epoch()}\0${historyScopeKey}`;
-  const allowed =
-    auth === "active" &&
-    supported &&
-    (readStatus !== "unavailable" || readReason === "disconnected");
-  // Once a complete read is held, only another complete read replaces it: a
-  // refresh's first page can hold an input without the verdict on a later
-  // page. Before then, each page is the best evidence there is. The held read
-  // is state, adjusted during render, so a render React discards never
-  // becomes it (#5265); a new scope or a disallowed read drops it.
-  const [held, setHeld] = useState<{ scope: string; entries: SafetyEvidence[] } | null>(null);
-  // Matched by content: a streamed flush rebuilds the array, not its entries, and must not set state.
-  const same = (a: readonly SafetyEvidence[], b: readonly SafetyEvidence[]) =>
-    a === b || (a.length === b.length && a.every((e, i) => e === b[i]));
-  const holding = !allowed
-    ? null
-    : readStatus === "ready"
-      ? held?.scope === scope && same(held.entries, currentEntries)
-        ? held
-        : { scope, entries: currentEntries }
-      : held?.scope === scope
-        ? held
-        : null;
-  if (holding !== held) setHeld(holding);
-  const entries = allowed
-    ? readStatus === "ready" || !holding
-      ? currentEntries
-      : holding.entries
-    : [];
-  if (!entries.length || auth !== "active") return null;
+  if (!entries.length) return null;
   // An open input keeps the amber shield-alert (D59 D3), pruned detail or not.
   const unresolved = entries.filter(unresolvedInput).length;
   const inputs = (n: number) => `${n} input${n === 1 ? "" : "s"}`;

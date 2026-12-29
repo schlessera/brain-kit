@@ -641,8 +641,10 @@ const DRAFT_READ_METHODS = [
   "attachmentReads",
   "attachmentPoolBytes",
   "photoSet",
+  "photoSetReopens",
   "photoSetsUnchanged",
   "photos",
+  "sheets",
 ];
 
 test("every draft store method is either a listed write or a known read", () => {

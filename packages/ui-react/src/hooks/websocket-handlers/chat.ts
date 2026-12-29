@@ -4,6 +4,7 @@ import {
   hostStopFromOutcomeDetail,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { hostRefusalToolOutput, hostStopToolOutput } from "../../lib/host-stop.js";
+import { ownImageCount } from "../../lib/photo-set.js";
 import { unownedReplyIndex } from "../../stores/chat-slices/turn-reply.js";
 import {
   ASK_USER_FORM_INPUT_SCHEMA,
@@ -12,7 +13,12 @@ import {
   GOOGLE_READ_ANSWERED_SCHEMA,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { askUserFormSpec, askUserFormPayload } from "@schlessera/brain-ui-sdk/internal/client";
-import type { ChatMessage, ToolCall, AskUserExchange } from "../../stores/chat-store.js";
+import type {
+  ChatMessage,
+  ToolCall,
+  AskUserExchange,
+  SessionChat,
+} from "../../stores/chat-store.js";
 import type {
   AskUserListSpec,
   AskUserRankSpec,
@@ -70,6 +76,7 @@ function convertHistoryMessage(msg: SessionHistoryMessage): ChatMessage {
     ...(msg.content ? [{ kind: "text", text: msg.content } as const] : []),
   ];
   const askUserExchanges = reconstructAskUserExchanges(msg.toolCalls);
+  const images = ownImageCount(msg);
   return {
     id: historyId(),
     fromHistory: true,
@@ -94,7 +101,7 @@ function convertHistoryMessage(msg: SessionHistoryMessage): ChatMessage {
     ...(askUserExchanges ? { askUserExchanges } : {}),
     ...(msg.files?.length ? { files: msg.files } : {}),
     ...(msg.attachmentFiles?.length ? { attachmentFiles: msg.attachmentFiles } : {}),
-    ...(msg.attachmentCount ? { attachmentCount: msg.attachmentCount } : {}),
+    ...(images > 0 ? { attachmentCount: images } : {}),
     ...(msg.blocks && msg.blocks.length > 0 ? { blocks: msg.blocks } : {}),
     // Absent means typed: an older host never sends it, and a newer one
     // leaves it off typed messages.
@@ -408,6 +415,15 @@ function reconstructRankExchange(tc: SessionHistoryMessage["toolCalls"][number])
     }
   } else if (tc.isError) exchange.cancelled = true;
   return exchange;
+}
+
+/** Reads against an existing tail have no closing status. A changed
+ * range can replace the tail. Both modes are independent of turn state. */
+export function isOlderHistory(
+  msg: ServerMessage,
+  buffer: SessionChat | null | undefined,
+): boolean {
+  return msg.type === "session_history" && !!msg.mode && !!buffer?.historyPage;
 }
 
 /** Map a frame to the run-state its session should show in the session list. */
@@ -764,6 +780,21 @@ export const chatFrameHandlers = {
         },
       };
     });
+    const page =
+      msg.hasMore && msg.startIndex && msg.totalMessages && msg.rangeDigest
+        ? {
+            startIndex: msg.startIndex,
+            totalMessages: msg.totalMessages,
+            rangeDigest: msg.rangeDigest,
+          }
+        : undefined;
+    if (context.key !== null && isOlderHistory(msg, buffer)) {
+      context.state.applyOlderHistory(context.key, converted, msg.mode === "replace", page);
+      context.state.joinAskAnswers(context.key);
+      if (msg.stateRoom) context.state.setStateRoom(context.key, msg.stateRoom, true);
+      context.state.setContextSize(context.key, msg.contextSize);
+      return;
+    }
     if (msg.append) {
       context.state.appendMessages(context.key, converted);
       context.state.joinAskAnswers(context.key);
@@ -771,7 +802,7 @@ export const chatFrameHandlers = {
       // First (replacing) chunk = fresh authoritative transcript. Cancel any
       // pending reconnect resync so we don't redundantly re-fetch it, and
       // mark this session cold-resumed so idle-status handling doesn't loop.
-      context.state.setMessages(context.key, converted);
+      context.state.setMessages(context.key, converted, page);
       context.state.joinAskAnswers(context.key);
       if (context.key !== null) context.state.setStateRoom(context.key, msg.stateRoom, true);
       if (context.key !== null) context.state.setContextSize(context.key, msg.contextSize);

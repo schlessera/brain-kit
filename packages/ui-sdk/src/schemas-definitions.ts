@@ -273,11 +273,15 @@ import type {
   Draft,
   DraftAttachment,
   DraftListResponse,
+  BootstrapResponse,
+  ActivityRunSpans,
   DraftRef,
   DraftSaveResponse,
   PhotoSetPhoto,
   PhotoSetPhotoResponse,
   PhotoSetPhotosResponse,
+  PhotoSetSheet,
+  PhotoSetSheetResponse,
   PhotoSetResponse,
   SessionRecovery,
   SessionRecoveryResult,
@@ -373,6 +377,11 @@ function exceedsDepth(value: unknown, max: number): boolean {
 
 // --- Client → Server frames ---
 
+/** The number of a photo set's photo or contact sheet (#6581, #6584). */
+const photoNumber = /* @__PURE__ */ lazySchema(() =>
+  z.number().int().min(1).max(PHOTO_SET_MAX_NUMBER),
+);
+
 const chatImageAttachmentSchema = /* @__PURE__ */ lazySchema(() =>
   z
     .looseObject({
@@ -392,6 +401,8 @@ const chatImageAttachmentSchema = /* @__PURE__ */ lazySchema(() =>
         .string()
         .regex(/^[a-f0-9-]{36}$/)
         .optional(),
+      photo: photoNumber.optional(),
+      sheet: photoNumber.optional(),
     })
     .refine((a) => decodedBase64Bytes(a.data) <= MAX_IMAGE_BYTES, {
       message: `image exceeds ${MAX_IMAGE_BYTES} decoded bytes`,
@@ -864,6 +875,13 @@ export const clientFollowUpMoveSchema = /* @__PURE__ */ lazySchema(() =>
 export const clientSessionResumeSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     type: z.literal("session_resume"),
+    limit: z.number().int().min(1).max(100).optional(),
+    beforeIndex: z.number().int().positive().optional(),
+    pageId: id.optional(),
+    rangeDigest: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
     sessionId: id,
   }),
 ) satisfies z.ZodType<ClientSessionResume>;
@@ -1079,6 +1097,10 @@ export const clientActivitySubscribeSchema = /* @__PURE__ */ lazySchema(() =>
     view: activityView,
     sessionId: id.optional(),
     runId: id.optional(),
+    includePayloads: z.boolean().optional(),
+    includeLifecycleSubPhases: z.boolean().optional(),
+    rootsOnly: z.boolean().optional(),
+    spansOnly: z.boolean().optional(),
   }),
 ) satisfies z.ZodType<ClientActivitySubscribe>;
 
@@ -2133,6 +2155,9 @@ export const turnBudgetReceiptSchema = /* @__PURE__ */ lazySchema(() =>
     tokens: z.number().int().nonnegative().nullable(),
     observedAt: z.number().int().nonnegative(),
     coverage: z.enum([
+      "Built-in inference, relayed brain CLI providers and hosted compute jobs; other provider and tool spend is not metered",
+      "Built-in inference, relayed brain CLI providers, hosted compute jobs and Apify runs this host admitted; other provider and tool spend is not metered",
+      "Built-in inference, relayed brain CLI providers and hosted compute jobs; Apify accounting is unavailable, so Apify spend is not counted; other provider and tool spend is not metered",
       "Built-in inference, relayed brain CLI providers and Apify runs this host admitted; other provider and tool spend is not metered",
       "Built-in inference and relayed brain CLI providers; Apify accounting is unavailable, so Apify spend is not counted; other provider and tool spend is not metered",
       "Built-in inference and relayed brain CLI providers; other provider and tool spend is not metered",
@@ -2206,6 +2231,17 @@ export const turnScopeSummarySchema = /* @__PURE__ */ lazySchema(() =>
 ) satisfies z.ZodType<import("./protocol.js").TurnScopeSummary>;
 export const turnJournalSummarySchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
+    checkpointFailure: z
+      .strictObject({
+        cause: z.literal("changing"),
+        phase: z.literal("final"),
+        turnId: id,
+        worktreeId: z.uuidv4(),
+        observedAt: z.number().int().nonnegative(),
+        multipleFailures: z.boolean(),
+      })
+      .optional()
+      .catch(undefined),
     configurationCoverage: z.enum(["incomplete", "complete", "unknown"]).optional(),
     configurationCoverageSet: z
       .string()
@@ -2355,6 +2391,9 @@ export const draftSummarySchema = /* @__PURE__ */ lazySchema(() =>
 export const draftListResponseSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     drafts: z.array(draftSummarySchema).max(SESSION_DRAFT_LIMITS.maxDrafts),
+    draftCount: z.number().int().nonnegative().optional(),
+    bodies: z.array(draftSchema).max(10).optional(),
+    omittedDraftIds: z.array(id).max(SESSION_DRAFT_LIMITS.maxDrafts).optional(),
   }),
 ) satisfies z.ZodType<DraftListResponse>;
 
@@ -2414,10 +2453,6 @@ export const draftSaveResponseSchema = /* @__PURE__ */ lazySchema(() =>
 
 // --- Photo-set HTTP responses (#6581) ---
 
-const photoNumber = /* @__PURE__ */ lazySchema(() =>
-  z.number().int().min(1).max(PHOTO_SET_MAX_NUMBER),
-);
-
 export const photoSetPhotoSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     number: photoNumber,
@@ -2444,10 +2479,27 @@ export const photoSetPhotoResponseSchema = /* @__PURE__ */ lazySchema(() =>
   photoSetResponseSchema.extend({ photo: photoSetPhotoSchema }),
 ) satisfies z.ZodType<PhotoSetPhotoResponse>;
 
+export const photoSetSheetSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    number: photoNumber,
+    name: z.string().min(1).max(120),
+    bytes: byteCount,
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+    photos: z.array(photoNumber).min(1).max(PHOTO_SET_MAX_NUMBER),
+  }),
+) satisfies z.ZodType<PhotoSetSheet>;
+
+export const photoSetSheetResponseSchema = /* @__PURE__ */ lazySchema(() =>
+  photoSetResponseSchema.extend({ sheet: photoSetSheetSchema }),
+) satisfies z.ZodType<PhotoSetSheetResponse>;
+
 export const photoSetPhotosResponseSchema = /* @__PURE__ */ lazySchema(() =>
   photoSetResponseSchema.extend({
     photos: z.array(photoSetPhotoSchema).max(PHOTO_SET_MAX_NUMBER),
     deleted: z.array(photoNumber).max(PHOTO_SET_MAX_NUMBER),
+    sheets: z.array(photoSetSheetSchema).max(PHOTO_SET_MAX_NUMBER),
   }),
 ) satisfies z.ZodType<PhotoSetPhotosResponse>;
 
@@ -2786,6 +2838,16 @@ export const serverSessionInfoSchema = /* @__PURE__ */ lazySchema(() =>
 export const serverSessionHistorySchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     type: z.literal("session_history"),
+    pageId: id.optional(),
+    mode: z.enum(["replace", "prepend"]).optional(),
+    startIndex: z.number().int().nonnegative().optional(),
+    totalMessages: z.number().int().nonnegative().optional(),
+    chunkIndex: z.number().int().nonnegative().optional(),
+    hasMore: z.boolean().optional(),
+    rangeDigest: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .optional(),
     messages: z.array(historyMessageSchema),
     append: z.boolean().optional(),
     stateRoom: stateRoomObservationSchema.optional().catch(undefined),
@@ -3010,6 +3072,37 @@ const activitySpanEventSchema = /* @__PURE__ */ lazySchema(() =>
   }),
 ) satisfies z.ZodType<ActivitySpanEvent>;
 
+export const bootstrapResponseSchema = /* @__PURE__ */ lazySchema(() =>
+  z.object({
+    sections: z.partialRecord(
+      z.enum([
+        "sessions",
+        "voiceProviders",
+        "providers",
+        "storage",
+        "wikilinks",
+        "drafts",
+        "inbox",
+        "digest",
+        "attachments",
+        "grants",
+        "runs",
+      ]),
+      z.object({ status: z.number().int().min(200).max(599), body: z.unknown() }),
+    ),
+  }),
+) satisfies z.ZodType<BootstrapResponse>;
+
+export const activityRunSpansSchema = /* @__PURE__ */ lazySchema(() =>
+  z.object({
+    runId: id,
+    detailPruned: z.boolean(),
+    highWaterSeq: z.number().int().nonnegative(),
+    spans: z.array(activitySpanSchema),
+    events: z.array(activitySpanEventSchema),
+  }),
+) satisfies z.ZodType<ActivityRunSpans>;
+
 const activityTurnLifecycleSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     stoppedTime: z
@@ -3160,6 +3253,7 @@ export const serverActivityDeltaSchema = /* @__PURE__ */ lazySchema(() =>
     seq: z.number(),
     span: activitySpanSchema.optional(),
     event: activitySpanEventSchema.optional(),
+    payloadSpanId: id.optional(),
   }),
 ) satisfies z.ZodType<ServerActivityDelta>;
 

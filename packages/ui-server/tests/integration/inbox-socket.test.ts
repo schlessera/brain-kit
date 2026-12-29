@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +21,7 @@ import { createStaticBackendRegistry } from "../../src/agent/backend.js";
 import { createSilentObservability } from "../../src/observability/index.js";
 import { makeFakeBackend } from "../helpers/fake-backend.js";
 import { seedServingDb } from "../helpers/serving-seed.js";
+import { rawWebSocketPeer } from "../helpers/raw-websocket-peer.js";
 
 // The monorepo includes lib.dom, whose constructor omits Bun's documented
 // headers overload (bun-types/globals.d.ts). The real runtime supplies it.
@@ -68,7 +69,13 @@ async function start(path: string) {
     await app.close();
   };
   cleanup.push(close);
-  return { app, url: `ws://127.0.0.1:${server.port}/ws`, close, starts: () => starts };
+  return {
+    app,
+    port: server.port!,
+    url: `ws://127.0.0.1:${server.port}/ws`,
+    close,
+    starts: () => starts,
+  };
 }
 async function connect(running: Awaited<ReturnType<typeof start>>, delayExecuteProjection = false) {
   const principal = seedServingDb(running.app.db, (seeding) =>
@@ -524,4 +531,187 @@ test("mounted decision routing fails closed for exact operations until current s
     n: 0,
   });
   expect(running.starts()).toBe(0);
+});
+
+describe("inbox frames on the wire", () => {
+  async function rawPeer(running: Awaited<ReturnType<typeof start>>, offer: boolean) {
+    const principal = seedServingDb(running.app.db, (seeding) =>
+      createPrincipal(seeding, {
+        authMethod: "password",
+        label: "Example browser",
+        ttlSeconds: 3600,
+      }),
+    );
+    const cookie = await serializeSigned("brain_ui_session", principal.id, SECRET);
+    const peer = rawWebSocketPeer(running.port, offer, [`Cookie: ${cookie.split(";")[0]}`]);
+    cleanup.push(() => void peer.socket.destroy());
+    const headers = await peer.upgrade();
+    expect(headers).toStartWith("http/1.1 101");
+    if (offer) expect(headers).toContain("server_no_context_takeover");
+    else expect(headers).not.toContain("permessage-deflate");
+    return {
+      ...peer,
+      /** The next inbox frame; the handshake and status frames are not the subject. */
+      async inbox() {
+        for (;;) {
+          const frame = await peer.take();
+          if (JSON.parse(frame.json).type.startsWith("inbox_")) return frame;
+        }
+      },
+    };
+  }
+
+  test("snapshots and deltas are compressed from 256 UTF-8 bytes for a peer that negotiated it, and plain for one that did not", async () => {
+    const path = directory();
+    const running = await start(path);
+    const foreignDb = createUiDb(path);
+    cleanup.push(() => foreignDb.close());
+    const foreign = createInboxStore(foreignDb);
+    const deflate = await rawPeer(running, true);
+    const plain = await rawPeer(running, false);
+    /** The same next frame on both sockets, checked against the wire rules. */
+    const pair = async () => {
+      const [a, b] = [await deflate.inbox(), await plain.inbox()];
+      expect(a.json, "SAME_FRAME_AFTER_INFLATION").toBe(b.json);
+      const size = Buffer.byteLength(a.json);
+      expect(b, "PLAIN_PEER_UNCHANGED").toEqual({ json: b.json, compressed: false, bytes: size });
+      expect(a.compressed, `COMPRESSED_FROM_256_BYTES at ${size}`).toBe(size >= 256);
+      if (a.compressed) expect(a.bytes, "FEWER_WIRE_BYTES").toBeLessThan(size);
+      else expect(a.bytes).toBe(size);
+      return { size, frame: JSON.parse(a.json) as ServerMessage, json: a.json };
+    };
+    // An empty snapshot stays below the threshold.
+    for (const peer of [deflate, plain]) peer.send({ type: "inbox_subscribe", view: "queue" });
+    expect((await pair()).size).toBeLessThan(256);
+
+    // Removal tombstones carry only ids, so an id's length sets the frame's size.
+    const boundary = foreign.snapshot().cursor;
+    for (let n = 0; n < 40; n++) {
+      const itemId = `item-${"π".repeat(8)}${"a".repeat(70 + n)}`;
+      foreign.ingest({
+        threadId: `thread-${n + 10}`,
+        itemId,
+        dedupKey: `dedup-${n}`,
+        stagingId: `staging-${n}`,
+        source: "share",
+        stakes: 2,
+        expiresAt: Date.now() + 86_400_000,
+      });
+      foreign.commit([{ kind: "transition", itemId, expectedVersion: 1, to: "dropped" }]);
+      foreign.commit([{ kind: "remove_item", itemId, expectedVersion: 2 }]);
+    }
+    const changes = foreign.changesSince(boundary);
+    const sizes = new Set<number>();
+    for (const change of changes) {
+      const next = await pair();
+      expect(next.json).toBe(JSON.stringify({ type: "inbox_delta", view: "queue", change }));
+      sizes.add(next.size);
+    }
+    for (const size of [255, 256, 257]) expect(sizes, `BOUNDARY_${size}`).toContain(size);
+
+    // A large snapshot spans several bounded frames, each compressed by itself.
+    ingest(foreign, "seed");
+    foreign.commit(
+      Array.from({ length: 180 }, (_, n) => ({
+        kind: "item" as const,
+        item: {
+          ...action(`decision-${n}`, "thread-seed"),
+          payload: { title: "Archive document?", detail: "界".repeat(1200) },
+        },
+      })),
+    );
+    for (const peer of [deflate, plain]) peer.send({ type: "inbox_subscribe", view: "actions" });
+    const items: string[] = [];
+    let large = 0;
+    while (items.length < 180) {
+      const { frame, size } = await pair();
+      if (frame.type !== "inbox_snapshot") continue;
+      expect(size).toBeLessThanOrEqual(512_000);
+      items.push(...frame.items.map((item) => item.id));
+      large++;
+    }
+    expect(large).toBeGreaterThan(1);
+    expect(new Set(items).size).toBe(180);
+  });
+
+  test("a queued snapshot arrives whole, and a full send queue closes only its own socket", async () => {
+    const path = directory();
+    const running = await start(path);
+    const store = createInboxStore(running.app.db);
+    seedServingDb(running.app.db, () => {
+      ingest(store, "seed");
+      store.commit(
+        Array.from({ length: 48 }, (_, n) => ({
+          kind: "item" as const,
+          item: {
+            ...action(`decision-${n}`, "thread-seed"),
+            // Barely compressible, so a few snapshots really fill the queue.
+            payload: {
+              title: "Archive document?",
+              detail: Buffer.from(crypto.getRandomValues(new Uint8Array(144_000))).toString(
+                "base64",
+              ),
+            },
+          },
+        })),
+      );
+    });
+    const admitted = spyOn(running.app.wsHost.clients, "add");
+    const slow = await rawPeer(running, true);
+    const healthy = await rawPeer(running, true);
+    await until(() => admitted.mock.calls.length === 2, "both sockets admitted");
+    const raw = admitted.mock.calls[0]![0].raw as Bun.ServerWebSocket<unknown>;
+    admitted.mockRestore();
+    const send = raw.send.bind(raw);
+    const statuses: number[] = [];
+    raw.send = (data, compress) => {
+      const status = send(data, compress);
+      if (String(data).startsWith('{"type":"inbox_')) statuses.push(status);
+      return status;
+    };
+    const expected = store
+      .snapshot()
+      .items.filter((item) => item.queue === "actions")
+      .map((item) => item.id);
+    // Two of these items fit one frame.
+    const frames = expected.length / 2;
+    const ids = async (peer: typeof slow) => {
+      const seen: string[] = [];
+      for (let n = 0; n < frames; n++) {
+        const { json, compressed } = await peer.inbox();
+        expect(compressed, "COMPRESSED").toBe(true);
+        seen.push(...(JSON.parse(json) as { items: InboxItem[] }).items.map((item) => item.id));
+      }
+      return seen;
+    };
+    /** Ask the unread socket for snapshots until Bun reports `status`. */
+    const fill = async (status: number) => {
+      let asked = 0;
+      const from = statuses.length;
+      while (!statuses.includes(status)) {
+        if (++asked > 20) throw new Error(`The socket never reported ${status}`);
+        slow.send({ type: "inbox_subscribe", view: "actions" });
+        await until(
+          () => statuses.includes(0) || statuses.length === from + asked * frames,
+          "snapshot handed to the socket",
+        );
+      }
+      return asked;
+    };
+
+    slow.socket.pause();
+    const queued = await fill(-1);
+    expect(running.app.wsHost.inbox!.subscriptionCount(), "QUEUED_KEEPS_SUBSCRIPTION").toBe(1);
+    slow.socket.resume();
+    for (let n = 0; n < queued; n++) expect(await ids(slow), "QUEUED_ONCE").toEqual(expected);
+    expect(statuses).not.toContain(0);
+
+    healthy.send({ type: "inbox_subscribe", view: "actions" });
+    expect(await ids(healthy)).toEqual(expected);
+    slow.socket.pause();
+    await fill(0);
+    expect(running.app.wsHost.inbox!.subscriptionCount(), "DROPPED_ENDS_SUBSCRIPTION").toBe(1);
+    healthy.send({ type: "inbox_subscribe", view: "actions" });
+    expect(await ids(healthy), "HEALTHY_PEER_UNAFFECTED").toEqual(expected);
+  });
 });

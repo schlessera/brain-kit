@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import type { AttachmentFile } from "@schlessera/brain-ui-sdk/protocol";
+import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
-import { photoSetFile } from "./photo-set-fixtures.js";
+import { permitImage, photoSetFile, recorded } from "./photo-set-fixtures.js";
 
 class Socket {
   static instances: Socket[] = [];
@@ -53,18 +53,12 @@ function setup(storage: Storage | null = null) {
   root.stores.chat.getState().setActiveSession("s1");
   return { root, socket };
 }
-function failed(root: BrainUiRoot, attachmentFiles?: AttachmentFile[]) {
+function failed(root: BrainUiRoot, asked?: SessionHistoryMessage) {
   root.connection.handleServerMessage({
     type: "session_history",
     sessionId: "s1",
     messages: [
-      {
-        role: "user",
-        content: "Original",
-        attachmentCount: 2,
-        toolCalls: [],
-        ...(attachmentFiles ? { attachmentFiles } : {}),
-      },
+      asked ?? { role: "user", content: "Original", attachmentCount: 2, toolCalls: [] },
       {
         role: "assistant",
         content: "Partial",
@@ -102,20 +96,25 @@ test("double tap sends one retained-request handle and acceptance appends a dist
 
 test("an accepted retry of a message with a photo set shows the set again (#6586)", () => {
   const { root, socket } = setup();
-  const set = photoSetFile(37);
-  failed(root, [set]);
+  const asked = recorded([permitImage, photoSetFile(37)], 2, 1);
+  failed(root, asked);
   root.connection.retryTurn("failed-turn");
   socket.deliver({
     type: "retry_receipt",
     sessionId: "s1",
     requestId: socket.frames().find((f) => f.type === "retry_turn")!.requestId,
     state: "accepted",
-    text: "Original",
-    attachmentCount: 2,
+    text: asked.content,
+    attachmentCount: 1,
   });
-  // The receipt counts the pictures and names no original.
-  const retried = root.stores.chat.getState().buffers.s1.messages[2]!;
-  expect(retried).toMatchObject({ role: "user", attachmentFiles: [set] });
+  // The receipt counts the user's images and names no original. The set's contact sheets are in neither count (#6584).
+  const messages = root.stores.chat.getState().buffers.s1.messages;
+  for (const message of [messages[0], messages[2]])
+    expect(message).toMatchObject({
+      role: "user",
+      attachmentFiles: asked.attachmentFiles,
+      attachmentCount: 1,
+    });
 });
 
 test("a known future reset refuses a retry without sending, then admits the original handle at expiry", () => {
@@ -218,9 +217,9 @@ test("reload with an unacknowledged send queries delivery and cannot blindly res
     state: "accepted",
   });
   expect(b.root.stores.chat.getState().turnRetries.s1).toBeUndefined();
-  // Selecting s1 read its history (#1328); the recovered receipt heals from history once more.
+  // Selection offers a first page while hello is pending. A recovered receipt needs full replay.
   expect(b.socket.frames().filter((f) => f.type === "session_resume")).toEqual([
-    { type: "session_resume", sessionId: "s1" },
+    { type: "session_resume", sessionId: "s1", limit: 100, pageId: expect.any(String) },
     { type: "session_resume", sessionId: "s1" },
   ]);
   expect([...data.values()].join("\n")).not.toContain("Original");

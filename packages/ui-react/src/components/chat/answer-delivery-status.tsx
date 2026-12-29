@@ -13,6 +13,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@schlessera/brain-ui-kit";
 
+import { useConnectionStore } from "../../stores/connection-store.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import {
   deliveryCopy,
@@ -40,7 +41,7 @@ export function AnswerDeliveryStatus({
   /** The submitted answer as plain text, for Copy and Send as message. */
   answerText: () => string;
   /** Sends `text` as a new ordinary chat message. */
-  onSendAsMessage?: (text: string) => void;
+  onSendAsMessage?: (text: string) => unknown;
 }) {
   const root = useBrainUiRoot();
   const tagRef = useRef<HTMLHeadingElement>(null);
@@ -63,6 +64,7 @@ export function AnswerDeliveryStatus({
     if (current?.focus) chat.setDelivery(delivery.requestId, { ...current, focus: false });
   }, [delivery.focus, delivery.mirror, delivery.requestId, root]);
 
+  const awaitingFirstFrame = useConnectionStore((s) => s.awaitingFirstFrame);
   const queue = root.answers;
   const run = (action: DeliveryAction) => {
     switch (action) {
@@ -88,14 +90,19 @@ export function AnswerDeliveryStatus({
         );
         return;
       case "sendAsMessage": {
-        // Once (#3356): the action goes before the message does, and focus
+        // Once (#3356): consume the action only after a successful send. Focus
         // stays on this card's outcome rather than on a removed button.
         const chat = root.stores.chat.getState();
         const current = chat.deliveries[delivery.requestId];
-        if (!onSendAsMessage || current?.sentAsMessage) return;
+        if (
+          !onSendAsMessage ||
+          current?.sentAsMessage ||
+          root.stores.connection.getState().awaitingFirstFrame
+        )
+          return;
+        if (onSendAsMessage(answerText()) === false) return;
         if (current)
           chat.setDelivery(delivery.requestId, { ...current, sentAsMessage: true, focus: false });
-        onSendAsMessage(answerText());
         tagRef.current?.focus();
         return;
       }
@@ -128,6 +135,7 @@ export function AnswerDeliveryStatus({
           {actions.map((action) => (
             <Button
               key={action}
+              disabled={action === "sendAsMessage" && awaitingFirstFrame}
               label={action === "copy" && copied ? "Copied" : LABELS[action]}
               tone={action === "reload" || action === "tryAgain" ? undefined : "ghost"}
               size="sm"

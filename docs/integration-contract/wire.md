@@ -31,6 +31,35 @@ Undo; it does not revive the original turn.
 The optional budget and scope receipts below supply enforced inference facts.
 Missing facts remain unknown; neither receipt implies network enforcement.
 
+**Final worktree checkpoint (additive, #3208).** A retained partial summary
+may carry `checkpointFailure` when the pool refused a final worktree
+checkpoint solely because allocation changed during observation. Another
+accounting refusal, a failed admission check or an unverifiable prerequisite
+suppresses this attribution. New checkpoints require a free identity,
+sufficient backing headroom and the full physical checkpoint reserve.
+An existing reservation has already been charged. Both paths require a
+free destination in the verified roots directory, a verified writable
+source, a protected emergency file with its full measured allocation
+at the data profile's replication factor, and verified quota
+limits and combined membership for every live or still dropping pool root.
+These diagnostic checks leave admission and accounting unchanged. The object has
+`cause: "changing"`, `phase: "final"`, the host's `turnId`, logical UUID
+`worktreeId`, closing `observedAt` in epoch milliseconds and boolean
+`multipleFailures`. The latter flags additional capture failures or missing
+observations, including checkout restrictions, unconfirmed memory saves
+and configuration inputs the journal could not identify. Closing and
+replay use the same test. The closing record retains that flag even if
+the separate evidence for an additional failure is later lost. Replay
+also checks any other evidence still present.
+The final checkpoint may also have a checkout failure record for its own
+worktree. Only an exact duplicate of the original refusal is counted once.
+A replacement cause, including quarantine on recovery, counts separately.
+Losing the record needed to confirm that duplicate makes the diagnostic
+unavailable, even when another failure is already known. Earlier updates,
+legacy or expired records and unavailable or malformed detail may omit it.
+Absence gives no cause. The journal remains partial and keeps its broad
+failure class. These facts never enter provider history.
+
 **Configuration coverage (additive, #1846).** The optional
 `configurationCoverage` is `incomplete` when the retained configuration-input
 inventory is nonempty, regardless of journal state; it is `complete` only for
@@ -135,6 +164,30 @@ request declares `?activityCompute=1`, and `GET /api/activity/runs/:runId`
 for a `compute:` run without it answers `404` as an unknown run. The shipped
 client declares it on both.
 
+If the Activity sweep closed a stale writer's run before compute recovery,
+the span and rollup keep their `interrupted` outcome. On settlement the host
+appends a `compute_settlement` event to retained detail (#3347). It carries
+`{ outcome, state, cleanup, actualUsd }` for the job. The outcome is the
+result the run would have recorded, `state` and `cleanup` are null for a
+missing job, and `actualUsd` is null without a complete price. An
+[owner abandonment](http.md#hosted-compute-abandonment) always records
+`error` and unknown cost. Recovery reuses an existing matching event and
+refuses conflicting or duplicate results. The same Activity capability gates
+the event.
+
+When settlement enters slow reconciliation, Activity can also append a
+`compute_settlement_failed` event to retained run detail. The payload is
+the [compute recovery cause](http.md#hosted-compute-abandonment). This
+historical event follows the same capability and audience rules as the
+run. An open span is flagged stuck. When a later visit proves a running job
+healthy, its `brain.compute.stuck` becomes false and
+`brain.compute.uncertain` becomes null. The event and
+`brain.compute.reconcile_failed_at` stay as history, and a later outage
+appends another event. A running job that was only uncertain before is
+cleared the same way. A closed span keeps its outcome and
+attributes. Owner status reports which jobs are still
+in slow reconciliation.
+
 The outward `action` vocabulary gains `compute_run` (a run's approval
 decision, its target the instance id), in governance events and in the
 journal's `outwardActions` rows (`JournalOutwardAction.action`). The `taint`
@@ -192,6 +245,22 @@ spend is unknown, not zero. A host without an Apify ledger keeps the earlier
 value and never sends `apifyUsd`. A client that validated the earlier
 literals must accept both new values. `listPriceCostUsd` and `tokens` stay
 the agent's own completed inference.
+
+**Hosted compute (additive, #3349).** The shipped client declares
+`capabilities.budgetCompute: true` in `client_hello` (`BUDGET_COMPUTE_CAPABILITY`).
+This opt-in applies to one connection, independently of `activityCompute`.
+When any turn, session or UTC day scope counts a hosted compute job, including
+an unpriced one, new receipts on that connection use one of three values.
+
+- Without an Apify ledger, `Built-in inference, relayed brain CLI providers and hosted compute jobs; other provider and tool spend is not metered`.
+- With a readable ledger, `Built-in inference, relayed brain CLI providers, hosted compute jobs and Apify runs this host admitted; other provider and tool spend is not metered`.
+- With an unreadable ledger, `Built-in inference, relayed brain CLI providers and hosted compute jobs; Apify accounting is unavailable, so Apify spend is not counted; other provider and tool spend is not metered`.
+
+This applies to `usage`, `turn_journal` and replayed session history. Before
+opt-in, including on HTTP, the host sends the corresponding earlier text above
+byte for byte. Receipts without compute keep their wording. No earlier receipt
+is rewritten or upgraded on replay. The SDK accepts all seven statements.
+Accounting, provider-facing limits and earlier provider history stay unchanged.
 
 A turn refused because its safety record could not be written ends with the
 additive error code `SAFETY_RECORDING_UNAVAILABLE` (#3810, #3812) and the
@@ -473,6 +542,53 @@ The provider roster may include backend metadata
 invalidates a known older allowance/dismissal until a fresh observation arrives;
 it is metadata, not a boolean capability or a new grant. Older clients ignore
 both optional additions. The protocol revision remains 5.
+
+### Optional transcript pages (additive, #6706)
+
+Both hellos advertise `capabilities.historyPaging: true`. A reader opts in
+per `session_resume` with a fresh `pageId` (an ordinary protocol id) and
+`limit` (a safe integer from 1 through 100). A cold client may offer these
+additive keys immediately after its hello. A host without the capability
+ignores them. A server with no client capability, id or limit sends the
+original full replay. Unsolicited snapshots stay full. Neither peer changes
+the protocol revision.
+
+A negotiated initial read sends `mode: "replace"` and the newest `limit`
+messages if the total is at least 300. Smaller chats come back whole.
+The PWA requests 100. Every frame of a logical page carries the same
+`pageId`, `sessionId`, `mode`, `startIndex` (absolute zero-based first
+message), `totalMessages` (complete bounded row count) and `hasMore`
+(exactly when `startIndex > 0`). Indexes and totals are safe nonnegative
+integers. A nonempty unseen prefix means the frame also carries
+`rangeDigest`, an opaque 64-character lowercase hex cursor for the
+delivered suffix from `startIndex` to `totalMessages` exclusive.
+
+An older read uses a fresh id, the same limit, `beforeIndex` (the previous
+`startIndex`, a positive safe integer) and the previous `rangeDigest`.
+The host checks ownership and publishes fresh history as on any resume.
+It checks the account, session, both bounds and **every bounded row of the
+delivered suffix**. A match returns `mode: "prepend"` from
+`max(0, beforeIndex - limit)` to `beforeIndex` exclusive. A missing proof,
+changed row or count, out-of-range cursor or newly short chat returns
+`mode: "replace"` from zero through the full current log. Both outcomes
+of this older read send history only, without announcing the chat,
+replaying approvals, queues or other cards, or changing turn status.
+
+Transport chunking is independent. `chunkIndex` is the absolute offset of
+this frame's first row. The first chunk starts at `startIndex` and carries
+available `stateRoom` and `contextSize` (including host-computed `ageMs`).
+Subsequent chunks carry `append: true` without observations. The same
+400,000-byte batching and tool bounds apply. A receiver checks the active
+request, socket, account and session, contiguous offsets and exact end
+before applying any page. A changed or interrupted read cannot advance a
+cursor. The PWA retries invalid page assembly once without proof and
+retains a visible retry for failed earlier reads.
+
+`startIndex` and `totalMessages` have the same absolute meaning for other
+replay extensions. A page is distinguished by its mode and id. Its cursor
+cannot justify `sinceIndex` or `headDigest` for an unseen prefix (#6277).
+Reattachment and resync use ordinary full replay. The transcript stored on
+the host, provider input, and voice dialogue reads are independent of paging.
 
 <a id="cut-tool-outputs-in-replayed-history-additive-4652"></a>
 
@@ -1168,6 +1284,33 @@ current root. Legacy lifecycle stores read the sequence before the row, so
 concurrent writes can advance the row without acknowledging unseen data.
 REST also returns that conservative `lifecycleSeq` when a legacy store lacks
 both atomic lifecycle readers, reading the sequence before the row.
+
+Session subscriptions may set `includePayloads: false` to omit
+`tool_input` and `tool_output` events and independently set
+`includeLifecycleSubPhases: false` to omit `subPhases` and `openSubPhases`
+on snapshots, append frames, private repairs and live changes. Both default
+to true. Index subscriptions may set `rootsOnly: true` to receive live
+roots and lifecycles without child spans or events. For a live list,
+`spansOnly: true` includes the children of open roots in the snapshot
+and sends live spans and lifecycles without any span events. If both
+options are true, `rootsOnly` wins. The default index still receives
+live children and events. Run subscriptions always get full detail.
+Older hosts may ignore the options.
+
+A new subscription replaces the options for that view and scope on that
+socket. Unsubscribe removes only that scope. A matching live change is
+sent once with the union of requested detail. Session snapshots also take
+that union before advancing shared floors. Index snapshots carry open
+roots and lifecycles, plus child spans only for the span list above.
+All index projections use the same pending-change floor.
+When only a slim session wants a live tool event, `activity_delta` carries
+`payloadSpanId` in place of `event` at the original sequence. It carries no
+payload. A matching full view still receives just the event. An index with
+either list filter alone receives neither. The hint does not establish a
+snapshot floor. For omitted payloads use the authorized run detail with
+`include=payloads` and optionally `payloadSpanId` to select one tool.
+Payload events can be merged by span and event index even across a newer
+span update, without applying a stale span or advancing a live floor.
 
 **Who receives a run's Activity (#5933).** A run's snapshot rows and deltas
 (its spans, events, lifecycle and high-water entries) reach a subscription
@@ -3163,7 +3306,8 @@ host. The routes are in the
   is `{ state: "open" | "finished", count, bytes, lastNumber }`. `path` is the
   set's directory, `.brain-ui/attachments/<fileId>`, and each photo is a file
   in it named by its number, `photo-007.jpg`. `sha256` covers the photos'
-  numbers and digests, so it changes with any of them.
+  numbers and digests, and those of its contact sheets, so it changes with any
+  of them.
 - **`bytes` of a set stays within 1 to 25000000**, the range an earlier
   client's schema requires. `photoSet.bytes` is the size. A client that adds up
   file sizes leaves a set out.
@@ -3171,7 +3315,8 @@ host. The routes are in the
   one set. Its bytes count against `maxPhotoSetBytes` and not against
   `maxTotalBytes`; the host's draft storage and attachment pool charge every
   byte. There is no limit on the number of photos besides the highest number,
-  9999.
+  9999. Contact sheets are part of `photoSet.bytes`, the storage and the pool,
+  and not of `maxPhotoSetBytes`.
 - **Open and finished.** Photos are added and deleted only while the set is
   open. A draft revision may list it in either state. A snapshot takes only a
   finished set (409 `PHOTO_SET_OPEN`), and while a snapshot or a sent message
@@ -3191,20 +3336,62 @@ host. The routes are in the
   `ATTACHMENT_REJECTED` and nothing is recorded as sent. A queued message
   leaves the queue (`session_queue.dropped`). An agent that has already started
   is stopped, and its turn ends with `outcomeDetail: "host_stop:photo_set"`.
+- **Contact sheets (additive, #6584).** The client draws them when the set is
+  finished: grids of photos in number order, each photo with its number, for a
+  set of more than `PHOTO_SET_INLINE_PHOTOS` (4) photos. A sheet is a JPEG of
+  at most `PHOTO_SHEET_MAX_EDGE` (1568) pixels a side and
+  `PHOTO_SHEET_MAX_BYTES` (2000000) bytes, a file `sheet-001.jpg` in the set's
+  directory. `PhotoSetSummary.sheets?` is `{ count, photosPerSheet }`. A
+  finished set has a sheet for every photo or no sheet: the host takes out a
+  sheet with the first change to one of its photos. A set without sheets can
+  still be sent. How large a photo is drawn, and why, is in the
+  [decision](../decisions/photo-contact-sheets.md).
+- **Frames of a set (additive, #6584).** `ChatImageAttachment.fileId` may name
+  the message's set. The frame then carries exactly one of `photo`, the number
+  of the photo it was prepared from, and `sheet`, the number of the contact
+  sheet it is. A sheet's frame holds the stored bytes: the host checks them
+  against its record. A frame that names no stored photo or sheet, or the same
+  one twice, is refused with `ATTACHMENT_REJECTED`. The general limits stay: 4
+  frames and 8,000,000 bytes per message, whatever they show.
+- **A set's frames are not the user's pictures.** The host records on the
+  message's set which frames were its own, as `photoSet.inline: { photos,
+  sheets }`, and a replayed message carries it in `attachmentFiles`.
+  `SessionHistoryMessage.attachmentCount` counts every frame, so a client takes
+  the length of both lists off it. `QueuedFollowUpView.attachmentCount` and
+  `ServerRetryReceipt.attachmentCount` leave them out already.
 - **What the provider receives.** The set's one entry in the
   `<brain-attachments>` block: `kind: "photo-set"`, `path` its directory,
-  `bytes` the photos' true total. Retry and handoff carry the same entry.
+  `bytes` the true total. Since #6584 it also has `photos` (how many),
+  `missing` (the numbers up to the highest without a photo, as ranges:
+  `"3, 7-9"`, at most 20 ranges and then `"and 12 more"`, or `"none"`),
+  `contact_sheets: { files, photos_per_sheet }` when there are any, and
+  `inline`, which names the sheets or photos sent as images with this message
+  (`"contact sheets 1-4"`, `"photos 1-3"`, or `"none"`). The guidance above it
+  gains one line on how to open a photo by its number. The entry does not grow
+  with the number of photos: with 200, block and guidance stay under 2,048
+  bytes. Retry carries the same entry and the same frames. A handoff carries
+  the entry with `inline: "none"` and no frame. A message recorded before #6584
+  keeps its own wording, and one without a set reads as it did.
+- **An opened photo (additive, #6584).** The agent opens a photo with its
+  backend's file tool: `Read` on Claude, `read_file` on Pi, which now answers
+  with an image for a JPEG, PNG, GIF or WebP file and as before for any other.
+  Both pass the model at most 2,000 pixels a side: a stored photo of
+  2,576×1,932 arrives as 2,000×1,500 on Pi and as 1,999×1,500 on Claude. The
+  tools' names, descriptions and parameters are unchanged.
 - **Draft revisions.** The first photo and a reopening each move the draft
   exactly one revision on. `PhotoSetResponse.draft` carries the revision, so a
   client that knew the one before it can take it over without a conflict.
 
 The SDK publishes `PHOTO_SETS_CAPABILITY`, `PHOTO_SET_MAX_BYTES`,
-`PHOTO_SET_MAX_NUMBER`, the `PhotoSetState`, `PhotoSetSummary`, `PhotoSetPhoto`,
+`PHOTO_SET_MAX_NUMBER`, `PHOTO_SET_INLINE_PHOTOS`, `PHOTO_SHEET_MAX_BYTES`,
+`PHOTO_SHEET_MAX_EDGE`, the `PhotoSetState`, `PhotoSetSummary`, `PhotoSetPhoto`,
 `PhotoSetSpace`, `PhotoSetResponse`, `PhotoSetCreateRequest`,
-`PhotoSetPhotoResponse`, `PhotoSetPhotosResponse`, `PhotoSetClosedReason`,
+`PhotoSetPhotoResponse`, `PhotoSetPhotosResponse`, `PhotoSetSheet`,
+`PhotoSetSheetResponse`, `PhotoSetClosedReason`,
 `PhotoSetErrorCode` and `PhotoSetErrorResponse` types, and
 `photoSetSummarySchema`, `photoSetPhotoSchema`, `photoSetResponseSchema`,
-`photoSetPhotoResponseSchema` and `photoSetPhotosResponseSchema`.
+`photoSetPhotoResponseSchema`, `photoSetPhotosResponseSchema`,
+`photoSetSheetSchema` and `photoSetSheetResponseSchema`.
 
 <a id="attachment-reads-additive-0450-3589"></a>
 

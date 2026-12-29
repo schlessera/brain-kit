@@ -5,9 +5,12 @@ import {
   BRAND_ASSET_SPECIFIER,
   BRAND_RASTERS,
   HTML_ICON_LINKS,
+  HTML_THEME_COLOR_META,
+  THEME_COLORS,
   WEB_APP_COLORS,
   WEB_APP_MANIFEST_ICONS,
 } from "../src/brand.js";
+import { LIGHT_TOKENS, TOKENS } from "../src/tokens.js";
 import { BRAND_DIR, renderBrandRasters, type GeneratedRaster } from "../tools/brand/generate.js";
 import { decodePng, type Rgba } from "./_png.js";
 
@@ -38,6 +41,7 @@ describe("brand rasters", () => {
   test("each PNG has the pixel dimensions its name states", () => {
     const want: Record<string, [number, number]> = {
       "apple-touch-icon.png": [180, 180],
+      "badge-96.png": [96, 96],
       "icon-192.png": [192, 192],
       "icon-512.png": [512, 512],
       "icon-maskable-512.png": [512, 512],
@@ -51,6 +55,19 @@ describe("brand rasters", () => {
       const img = png(file);
       expect([img.width, img.height], file).toEqual([w, h]);
     }
+  });
+
+  test("the Android badge draws one opaque colour with transparent corners", () => {
+    expect(BRAND_RASTERS).toContain("badge-96.png");
+    const img = png("badge-96.png");
+    const colors = new Set<string>();
+    for (let y = 0; y < img.height; y++)
+      for (let x = 0; x < img.width; x++) {
+        const rgba = pixel(img, x, y);
+        if (rgba[3] === 255) colors.add(hex(rgba.slice(0, 3)));
+      }
+    expect([...colors]).toEqual(["#f8f5ee"]);
+    for (const x of [0, 95]) for (const y of [0, 95]) expect(pixel(img, x, y)[3]).toBe(0);
   });
 
   test("favicon.ico holds 16, 32 and 48px images of those sizes", () => {
@@ -88,6 +105,15 @@ describe("brand rasters", () => {
     }
     expect(drawn, "the mark is drawn at all").toBeGreaterThan(1000);
     expect(outside).toEqual([]);
+  });
+
+  test("page colours follow the canvas tokens and default to Dark", () => {
+    expect(THEME_COLORS).toEqual({
+      light: LIGHT_TOKENS["color-canvas"],
+      dark: TOKENS["color-canvas"],
+    });
+    expect(THEME_COLORS).toEqual({ light: "#ece7dc", dark: "#0c0e12" });
+    expect(HTML_THEME_COLOR_META).toEqual({ name: "theme-color", content: THEME_COLORS.dark });
   });
 
   test("the manifest colours are the install icons' ground", () => {

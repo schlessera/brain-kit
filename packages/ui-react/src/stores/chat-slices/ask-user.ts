@@ -5,11 +5,38 @@
 import type { AskUserExchange, ChatMessage, ChatState, SessionChat } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { parseAskAnswerMessage } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { currentAsk, sameAskKind } from "../../lib/ask-exchanges.js";
 import { joinAskAnswers } from "../../lib/ask-answer-join.js";
 
 /** The exchange has an outcome: answered (in any of the four shapes) or dismissed. */
 export function isSettledExchange(exchange: AskUserExchange): boolean {
   return !!(exchange.answers || exchange.order || exchange.formAnswers || exchange.cancelled);
+}
+
+/**
+ * Draw a question whose tool is on a history page not loaded yet, on the last
+ * answer that is. The page can end on a prompt whose turn has saved no step,
+ * or hold prompts alone: then a shell carries the card, as one does for a
+ * restored approval. Loading the tool's page moves the card and drops the shell.
+ */
+export function drawPagedAsk(rows: ChatMessage[], exchange: AskUserExchange): void {
+  const at = rows.findLastIndex((m) => m.role === "assistant");
+  const row = rows[at];
+  if (row) rows[at] = { ...row, askUserExchanges: [...(row.askUserExchanges ?? []), exchange] };
+  else
+    rows.push({
+      id: `ask-shell-${exchange.requestId}`,
+      role: "assistant",
+      content: "",
+      toolCalls: [],
+      parts: [],
+      isStreaming: false,
+      timestamp: Date.now(),
+      turnShell: true,
+      // Its own turn: a later turn's failure or stop never claims this row.
+      ...(exchange.turnId ? { turnId: exchange.turnId } : {}),
+      askUserExchanges: [exchange],
+    });
 }
 
 /**
@@ -38,7 +65,9 @@ function addExchange(
   for (let i = chat.messages.length - 1; i >= 0; i--) {
     const message = chat.messages[i]!;
     const index =
-      message.askUserExchanges?.findIndex((e) => e.requestId === exchange.requestId) ?? -1;
+      message.askUserExchanges?.findLastIndex(
+        (e) => e.requestId === exchange.requestId && sameAskKind(e, exchange),
+      ) ?? -1;
     if (index === -1) continue;
     const existing = message.askUserExchanges![index]!;
     if (isSettledExchange(existing)) return {};
@@ -63,7 +92,7 @@ function addExchange(
       ...last,
       askUserExchanges: [...(last.askUserExchanges ?? []), exchange],
     };
-  }
+  } else if (chat.historyPage) drawPagedAsk(msgs, exchange);
   return { messages: msgs, askUser: exchange };
 }
 
@@ -128,6 +157,13 @@ function withoutAnswer(exchange: AskUserExchange): AskUserExchange {
 /** The message `answeredAwaiting` adds for a late answer (#5691). */
 const askAnswerMessageId = (requestId: string) => `ask-answer-${requestId}`;
 
+/** A receipt draws an empty message until the host publishes its turn. */
+export function replacesAskReceipt(saved: ChatMessage, local: ChatMessage): boolean {
+  if (saved.source !== "ask_answer" || local.source !== "ask_answer") return false;
+  const answer = parseAskAnswerMessage(saved.content);
+  return !!answer && local.id === askAnswerMessageId(answer.requestId);
+}
+
 /**
  * A late answer's message in the transcript: the one its receipt drew, or the
  * one its turn's start placed instead (#6497).
@@ -139,6 +175,30 @@ function isLateAnswerMessage(message: ChatMessage, requestId: string): boolean {
     message.source === "ask_answer" &&
     parseAskAnswerMessage(message.content)?.requestId === requestId
   );
+}
+
+/** A previous use of the tool id can have its own answered turn. */
+function withoutLateAnswer(chat: SessionChat, requestId: string) {
+  const { at } = currentAsk(chat, requestId);
+  return chat.messages.filter((m, i) => i <= at || !isLateAnswerMessage(m, requestId));
+}
+
+function updateExchange(
+  chat: SessionChat,
+  requestId: string,
+  update: (e: AskUserExchange) => AskUserExchange,
+) {
+  const { at, exchange } = currentAsk(chat, requestId);
+  const owner = chat.messages[at];
+  const next = exchange ? update(exchange) : null;
+  const messages =
+    owner?.askUserExchanges && next && next !== exchange
+      ? chat.messages.with(at, {
+          ...owner,
+          askUserExchanges: owner.askUserExchanges.map((e) => (e === exchange ? next : e)),
+        })
+      : chat.messages;
+  return { messages, askUser: chat.askUser?.requestId === requestId ? next : chat.askUser };
 }
 
 export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
@@ -160,18 +220,14 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
       ),
 
     submitAskUserRankOrder: (key, requestId, order, unchanged) =>
-      mutateBuffer(key, (chat) => {
-        const answeredAt = Date.now();
-        const update = (e: AskUserExchange): AskUserExchange =>
-          e.requestId === requestId ? { ...e, order, unchanged, answeredAt } : e;
-        const msgs = chat.messages.map((m) =>
-          m.askUserExchanges?.some((e) => e.requestId === requestId)
-            ? { ...m, askUserExchanges: m.askUserExchanges.map(update) }
-            : m,
-        );
-        const askUser = chat.askUser?.requestId === requestId ? update(chat.askUser) : chat.askUser;
-        return { messages: msgs, askUser };
-      }),
+      mutateBuffer(key, (chat) =>
+        updateExchange(chat, requestId, (e) => ({
+          ...e,
+          order,
+          unchanged,
+          answeredAt: Date.now(),
+        })),
+      ),
 
     setAskUserFormRequest: (key, requestId, form, turnId) =>
       mutateBuffer(key, (chat) =>
@@ -179,84 +235,49 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
       ),
 
     submitAskUserFormAnswers: (key, requestId, formAnswers, visibleNodes) =>
-      mutateBuffer(key, (chat) => {
-        const answeredAt = Date.now();
-        const update = (e: AskUserExchange): AskUserExchange =>
-          e.requestId === requestId ? { ...e, formAnswers, visibleNodes, answeredAt } : e;
-        const msgs = chat.messages.map((m) =>
-          m.askUserExchanges?.some((e) => e.requestId === requestId)
-            ? { ...m, askUserExchanges: m.askUserExchanges.map(update) }
-            : m,
-        );
-        const askUser = chat.askUser?.requestId === requestId ? update(chat.askUser) : chat.askUser;
-        return { messages: msgs, askUser };
-      }),
+      mutateBuffer(key, (chat) =>
+        updateExchange(chat, requestId, (e) => ({
+          ...e,
+          formAnswers,
+          visibleNodes,
+          answeredAt: Date.now(),
+        })),
+      ),
 
     submitAskUserListAnswers: (key, requestId, answers, notes) =>
-      mutateBuffer(key, (chat) => {
-        const answeredAt = Date.now();
-        const update = (e: AskUserExchange): AskUserExchange =>
-          e.requestId === requestId
-            ? {
-                ...e,
-                answers,
-                answeredAt,
-                ...(notes && Object.keys(notes).length ? { notes } : {}),
-              }
-            : e;
-        const msgs = chat.messages.map((m) =>
-          m.askUserExchanges?.some((e) => e.requestId === requestId)
-            ? { ...m, askUserExchanges: m.askUserExchanges.map(update) }
-            : m,
-        );
-        const askUser = chat.askUser?.requestId === requestId ? update(chat.askUser) : chat.askUser;
-        return { messages: msgs, askUser };
-      }),
+      mutateBuffer(key, (chat) =>
+        updateExchange(chat, requestId, (e) => ({
+          ...e,
+          answers,
+          answeredAt: Date.now(),
+          ...(notes && Object.keys(notes).length ? { notes } : {}),
+        })),
+      ),
 
     submitAskUserAnswers: (key, requestId, answers, annotations, typed) =>
-      mutateBuffer(key, (chat) => {
-        const answeredAt = Date.now();
-        const update = (e: AskUserExchange): AskUserExchange =>
-          e.requestId === requestId
-            ? { ...e, answers, annotations, answeredAt, ...(typed ? { typed: true } : {}) }
-            : e;
-        const msgs = chat.messages.map((m) =>
-          m.askUserExchanges?.some((e) => e.requestId === requestId)
-            ? { ...m, askUserExchanges: m.askUserExchanges.map(update) }
-            : m,
-        );
-        const askUser = chat.askUser?.requestId === requestId ? update(chat.askUser) : chat.askUser;
-        return { messages: msgs, askUser };
-      }),
+      mutateBuffer(key, (chat) =>
+        updateExchange(chat, requestId, (e) => ({
+          ...e,
+          answers,
+          annotations,
+          answeredAt: Date.now(),
+          ...(typed ? { typed: true } : {}),
+        })),
+      ),
 
     cancelAskUser: (key, requestId) =>
-      mutateBuffer(key, (chat) => {
-        const update = (e: AskUserExchange): AskUserExchange =>
-          e.requestId === requestId ? { ...e, cancelled: true } : e;
-        const msgs = chat.messages.map((m) =>
-          m.askUserExchanges?.some((e) => e.requestId === requestId)
-            ? { ...m, askUserExchanges: m.askUserExchanges.map(update) }
-            : m,
-        );
-        const askUser = chat.askUser?.requestId === requestId ? update(chat.askUser) : chat.askUser;
-        return { messages: msgs, askUser };
-      }),
+      mutateBuffer(key, (chat) =>
+        updateExchange(chat, requestId, (e) => ({ ...e, cancelled: true })),
+      ),
 
     reopenAskExchange: (key, requestId) =>
       mutateBuffer(key, (chat) => {
         let reopened: AskUserExchange | null = null;
-        const msgs = chat.messages.map((m) => {
-          if (!m.askUserExchanges?.some((e) => e.requestId === requestId)) return m;
-          return {
-            ...m,
-            askUserExchanges: m.askUserExchanges.map((e) => {
-              if (e.requestId !== requestId) return e;
-              reopened = withoutAnswer(e);
-              return reopened;
-            }),
-          };
+        const { messages } = updateExchange(chat, requestId, (e) => {
+          reopened = withoutAnswer(e);
+          return reopened;
         });
-        return reopened ? { messages: msgs, askUser: reopened } : {};
+        return reopened ? { messages, askUser: reopened } : {};
       }),
 
     deliveries: {},
@@ -298,7 +319,9 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
       // The host accepted this device's late answer, and now says the question
       // awaits again: the answer was lost before its turn (#6497). Its card
       // takes an answer again; the receipt and the answer's message go.
-      const lost = fromHost === true && get().deliveries[requestId]?.state === "answered";
+      const delivery = get().deliveries[requestId];
+      const lost =
+        fromHost === true && delivery?.state === "answered" && delivery.sessionId === key;
       if (lost)
         set((state) => {
           const { [requestId]: _lost, ...deliveries } = state.deliveries;
@@ -321,24 +344,19 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
         // The host says it awaits: no answer to it is on its way, so a
         // message drawn for one (here, or for another device's answer whose
         // turn started and then failed) leaves too.
-        const messages = fromHost
-          ? chat.messages.filter((m) => !isLateAnswerMessage(m, requestId))
-          : chat.messages;
-        return {
-          messages: messages.map((m) =>
-            m.askUserExchanges?.some((e) => e.requestId === requestId)
-              ? { ...m, askUserExchanges: m.askUserExchanges.map(defer) }
-              : m,
-          ),
-          askUser: chat.askUser ? defer(chat.askUser) : null,
-        };
+        const messages = fromHost ? withoutLateAnswer(chat, requestId) : chat.messages;
+        return updateExchange({ ...chat, messages }, requestId, defer);
       });
     },
 
     joinAskAnswers: (key) =>
       mutateBuffer(key, (chat) => {
         const messages = joinAskAnswers(chat.messages);
-        return messages.some((m, i) => m !== chat.messages[i]) ? { messages } : {};
+        if (messages.every((m, i) => m === chat.messages[i])) return {};
+        const slot = chat.askUser;
+        if (!slot) return { messages };
+        // A host-written late answer can arrive on the same page as its tool.
+        return { messages, askUser: currentAsk({ ...chat, messages }, slot.requestId).exchange };
       }),
 
     answeredAwaiting: (key, requestId) =>
@@ -350,15 +368,11 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
           const { awaiting: _a, ...rest } = e;
           return rest;
         };
-        const messages = chat.messages.map((m) =>
-          m.askUserExchanges?.some((e) => e.requestId === requestId && e.awaiting)
-            ? { ...m, askUserExchanges: m.askUserExchanges.map(answer) }
-            : m,
-        );
+        const { messages, askUser } = updateExchange(chat, requestId, answer);
         if (!found) return {};
         // The host sends the answer as the chat's next message: drawn as that
         // message is replayed, so a reload reads the same.
-        messages.push({
+        const note: ChatMessage = {
           id: askAnswerMessageId(requestId),
           role: "user",
           content: "",
@@ -367,13 +381,13 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
           isStreaming: false,
           timestamp: Date.now(),
           source: "ask_answer",
-        });
-        return { messages, askUser: chat.askUser ? answer(chat.askUser) : null };
+        };
+        return { messages: [...messages, note], askUser };
       }),
 
     withdrawAskAnswerMessage: (key, requestId) =>
       mutateBuffer(key, (chat) => {
-        const messages = chat.messages.filter((m) => !isLateAnswerMessage(m, requestId));
+        const messages = withoutLateAnswer(chat, requestId);
         return messages.length === chat.messages.length ? {} : { messages };
       }),
 
@@ -392,7 +406,7 @@ export function createAskUserSlice(ctx: ChatSliceContext): AskUserSliceSlice {
           },
         }));
       mutateBuffer(key, (chat) => {
-        const messages = chat.messages.filter((m) => !isLateAnswerMessage(m, requestId));
+        const messages = withoutLateAnswer(chat, requestId);
         return messages.length === chat.messages.length ? {} : { messages };
       });
     },

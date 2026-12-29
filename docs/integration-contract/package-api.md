@@ -3,6 +3,41 @@
 Authoritative component of the [integration contract](../integration-contract.md).
 Its [shared scope and versioning policy](../integration-contract.md) apply to every section below.
 
+## Transcript windows (additive, #6706)
+
+`@schlessera/brain-ui-sdk/protocol` exports `HISTORY_PAGING_CAPABILITY`
+(`"historyPaging"`). `ClientSessionResume` and its schema accept optional
+`pageId`, `limit`, `beforeIndex` and `rangeDigest`. `ServerSessionHistory`
+and its schema accept optional `pageId`, `mode` (`"replace"` or `"prepend"`),
+`hasMore`, `startIndex`, `totalMessages`, `chunkIndex` and `rangeDigest`.
+The SDK advertises support in its client hello. Callers that omit the page
+options keep full history. See the [negotiation and assembly rules](wire.md#optional-transcript-pages-additive-6706).
+
+## Activity subscriptions
+
+`ClientActivitySubscribe` and its SDK schema accept optional boolean
+`includePayloads`, `includeLifecycleSubPhases` (session), `rootsOnly` and
+`spansOnly` (index). The span list includes existing and new child steps
+without requesting span events. A root-only request takes precedence.
+See the [wire defaults and overlap rules](wire.md#activity-stream-rev-3-additive).
+`ServerActivityDelta` and its SDK schema accept an optional `payloadSpanId`
+hint for a slim session. The React activity store's `loadSpanPayloads` reads
+live spans, shares concurrent requests per span and rejects a failed read
+so the row can offer a retry. `BrainApi.activityRun` accepts an optional
+`payloadSpanId` alongside `includePayloads: true` to request one tool's
+payloads. Older hosts may return all authorized payloads.
+
+## Startup and batch reads
+
+`@schlessera/brain-ui-sdk/protocol` exposes `BootstrapSection`, `BootstrapResponse`,
+`ActivityRunList` and `ActivityRunSpans`. `DraftListResponse` gains optional
+`draftCount`, `bodies` and `omittedDraftIds`. The SDK schemas entry point adds
+`bootstrapResponseSchema` for section envelopes and `activityRunSpansSchema`
+for the mirror's detail fields. Each section body still has its original
+route's shape. `BrainApi.activityRuns` in `@schlessera/brain-ui-react` accepts
+`includeSpans?: boolean` and returns an `ActivityRunList`, with optional
+`details` and `omittedRunIds`. See [startup reads](../http-api.md#startup-and-bounded-details).
+
 ## Explicitly typed `@schlessera/brain-ui-sdk/schemas` exports (breaking, 0.45.0, #5138)
 
 - Every `*Schema` exported from `@schlessera/brain-ui-sdk/schemas` (protocol,
@@ -710,10 +745,11 @@ and `SessionCatalog.recordMessageSource`'s optional effort argument gains
 ## Photo sets (additive, 0.47.0, #6581)
 
 `@schlessera/brain-ui-sdk/protocol` exports the photo-set constants and types
-and `@schlessera/brain-ui-sdk/schemas` the five validators listed in
+and `@schlessera/brain-ui-sdk/schemas` the seven validators listed in
 [the wire component](wire.md#photo-sets-additive-0470-6581). `AttachmentKind`
-gains `"photo-set"`; `AttachmentFile` gains optional `photoSet` and
-`AttachmentLimits` optional `maxPhotoSetBytes`.
+gains `"photo-set"`; `AttachmentFile` gains optional `photoSet`,
+`AttachmentLimits` optional `maxPhotoSetBytes` and, for a set's frames (#6584),
+`ChatImageAttachment` optional `photo` and `sheet`.
 
 ## Outgoing snapshot bubbles (additive, 0.45.0, #3155)
 
@@ -863,14 +899,15 @@ The approved wording is built in.
   shows, the first that applies: the set is full, the host's space is full, a
   photo failed, the phone is catching up, little room is left (`roomFor` from
   20 down). `full` or a `host-full` failure turns the shutter off. Callbacks:
-  `onShutter` (once per press), `onFinish`, `onClose(reason)`, `onReview`,
+  `onShutter` (once per press; false when the press took no photo, which then
+  gets no flash and no vibration), `onFinish`, `onClose(reason)`, `onReview`,
   `onRetry`, `onStartCamera`, `onOpenCameraApp` and `onTorch(on)`. The torch is
   offered only when `torch` is given.
 - `PhotoSetViewer` (`PhotoSetViewerProps`): one viewer for both sides of
   sending, with `open`, `photos` in ascending number order, `selected`,
   `onSelect(number)` and `onClose(reason)`. `mode: "review"`
   (`PhotoSetReviewProps`, `ReviewPhoto`) adds `from` (`"camera" | "message"`),
-  `onCamera`, `onDelete(number)` and `onRetry(number)`; `mode: "sent"`
+  optional `onCamera`, `onDelete(number)` and `onRetry(number)`; `mode: "sent"`
   (`PhotoSetSentProps`, `SentPhoto`) adds `size`, `onReload(number)` and
   optional `onLoadError(number)`. When `selected` is not in `photos`, the next
   higher number is shown, or the last one. Only the shown photo and the two
@@ -881,7 +918,8 @@ The approved wording is built in.
   `failures` what did not upload, `lost` the numbers a reload lost, and `added`
   how many photos the capture screen that just closed took. Callbacks:
   `onOpen`, `onRemove` (after a question inside the item when the set has
-  several photos), `onRetry` and `onTakeMore`.
+  several photos), `onRetry` and optional `onTakeMore`. Without `onCamera` or
+  `onTakeMore` the way back to the camera is not offered.
 - Shared types: `PhotoSetStatus` (the capture screen's status line; `"stored"`
   only after the host confirmed every photo), `PhotoState` (one photo's own
   state), `PhotoFailure` and `PhotoFailureReason` (`"not-uploaded" |
@@ -2613,6 +2651,11 @@ Module configuration reads use this view while content reads use the data
 root. Jobs scoring reads both `settings/jobs.json` and relative criteria
 Markdown from this frozen view. This addition ships in a minor.
 
+Module commands can call the optional `CommandContext.geoConfig()` to
+resolve the canonical `GeoConfig` on demand. Core supplies this method and
+applies the same defaults and cache path checks as `brain geo`. An unconfigured
+brain has no enabled geocoder.
+
 <a id="module-state-area"></a>
 
 **Additive module state area (0.45.0, #3380).** `CommandContext` gains an
@@ -3048,6 +3091,42 @@ two apps in one process keep separate wrappers. A configuration without
 Neither ever spawns unwrapped because the field is absent. A relative wrapper
 path now refuses at `resolveServerConfig()` instead of failing each spawn.
 
+## Service worker handover (breaking, #2569)
+
+`registerDefaultRoutes` in `@schlessera/brain-ui-sdk/sw-policy` no longer
+calls `skipWaiting()` at install. A waiting worker coordinates with
+`useServiceWorkerUpdates` and activates early only after every open app tab
+confirms it is idle. A missing reply defers takeover. The browser can still
+activate normally when all old clients close. Existing reload holds remain.
+
+Pass the real worker global as before. Custom `ServiceWorkerPolicyScope`
+implementations and test doubles must provide the `message` listener
+overload with `waitUntil` and `clients.matchAll` for window clients. Include
+uncontrolled windows on request because the waiting worker has no controlled
+tabs yet. Forward each client's stable id and `postMessage` transfer list.
+Remove any separate install-time activation and pair with the matching page
+hook. Older pages without a responder may need to close before updating.
+
+## Service worker notifications
+
+The `@schlessera/brain-ui-sdk/push-handlers` entry exports
+`registerPushHandlers(scope, options?)`. The clients returned by
+`PushCapableScope.clients.matchAll` may also supply `id?: string`,
+`focused?: boolean` and `visibilityState?: string` (#2567). Taps prefer a
+focused controlled window, then a visible one, then the first controlled
+window. The handler opens the deep link separately if no such window exists
+or navigation is unavailable, fails or returns null.
+
+The handler navigates the chosen window first and focuses it second. Chromium
+lets one tap focus or open a window once, and navigation does not use that up,
+so a failed navigation can still open the link. A navigation that takes longer
+than two seconds is focused while it finishes. If that one then fails, Chromium
+may refuse the separate window.
+
+`PushHandlerOptions` also accepts `icon?: string | null` and
+`badge?: string | null` (#2570). The defaults are `/icon-192.png` and
+`/badge-96.png`. A host can supply other URLs or omit either with `null`.
+
 <a id="logo-assets-additive-1424-1425"></a>
 
 ## Logo assets (additive, #1424, #1425)
@@ -3067,6 +3146,7 @@ presence are the promise; its bytes change only with a newly accepted design.
 
 The entry also exports `BRAND_RASTERS`, the raster files: `favicon.ico` (16,
 32 and 48px PNG images), `apple-touch-icon.png` (180px, opaque),
+`badge-96.png` (96px, the single-colour mark on transparency, #2570),
 `icon-192.png`, `icon-512.png` and `icon-maskable-512.png` (512px, the mark
 inside the central 80% circle), rendered from those masters, and
 `social-card.png` (1200x630) and `social-card@2x.png` (2400x1260), reviewed
@@ -3078,6 +3158,14 @@ before any release shipped it.
 `WEB_APP_COLORS` its `theme_color` and `background_color` (`#0c1417`), and
 `HTML_ICON_LINKS` the head `<link>`s (`rel`, `href`, optional `type` and
 `sizes`). Every `src` and `href` is a bare brand file name.
+
+The same brand entry exports `THEME_COLORS` with the light and dark canvas
+colours and `HTML_THEME_COLOR_META` with `name: "theme-color"` and
+`content: THEME_COLORS.dark` (#2574). A host can include that tag beside its
+icon links for first paint. The mounted React shell creates or updates the
+first theme-colour tag to match Paper, Dark or the current system scheme.
+It clears that tag's media condition and leaves any later tags alone.
+The manifest colours still match the install icons.
 
 <a id="logo-in-the-empty-state-additive-1426"></a>
 
@@ -3274,6 +3362,11 @@ pin the address and documents its remaining window in the package README. A
 supplied `robots` cache must carry the same policy, or the constructor
 throws a `TypeError`.
 
+A name that cannot be resolved is refused with the same `NonPublicAddressError`.
+Its `cause` is then the resolver's error (additive, #1103; ships in a minor). An
+address that was found and refused leaves `cause` unset. The class constructor
+takes optional `ErrorOptions` for this.
+
 `RobotsCacheOptions` gains `userAgent`, `maxBytes` (default 1 MiB),
 `maxRedirects` (default 5), `addressPolicy` and `lookup`, and `RobotsCache`
 exposes a readonly `addressPolicy`. The network robots.txt fetch now sends
@@ -3285,6 +3378,28 @@ into the cache they construct. Every HTTP redirect to a URL with embedded
 credentials is now refused. All of this is additive and ships in a minor.
 Browser navigation had no address policy until
 [#5252](#browser-session-address-policy-5252).
+
+`FetchOptions.followRedirects` defaults to true. With false, `ScrapeClient.get`
+returns the redirect response without contacting its target. The text, page
+and JSON helpers report that response as a non-success status.
+
+The rules from `await cache.forUrl(url)` expose
+`contentSignals?.(url, userAgent)`. The method is optional on `RobotsRules`
+so existing implementations remain valid. Its `ContentSignals` map records
+`search`, `ai-input`, `ai-train` and other declared names with `"yes"` or
+`"no"` values. Names and values are lowercased. Malformed pairs are ignored,
+and a line without a valid pair does not establish a group.
+The named product group takes precedence over `*`. Matching path-specific
+and general declarations in that group combine, with `no` winning conflicts.
+No applicable signals, unavailable rules or a different origin yield an empty
+map. Check `loaded` separately. The lookup is informational and never changes
+`isAllowed`, pacing or request policy.
+
+The optional `RobotsRules.recognized` is true when a loaded body is plain text
+with at least one user-agent group and directive. An HTML error page or other
+unrecognizable HTTP 200 body gives false, as do unavailable rules. It is also
+informational. `isAllowed` keeps permitting what no rule disallows, so a caller
+that must verify a policy before a request checks `recognized` itself.
 
 <a id="robots-txt-cache-lifetime-additive-0450-4813"></a>
 
@@ -3340,6 +3455,19 @@ and names the timeout in place of the body). A body timeout is not retried.
 `get` still returns its `Response` with an unread body that has no deadline.
 `FetchOptions.timeoutMs` gains documentation for both. A behaviour correction;
 ships in a patch.
+
+<a id="scrape-broken-error-body-1103"></a>
+
+## Status of a response whose body breaks off (#1103)
+
+`ScrapeClient.getJson`, `getPage` and `getText` now reject with the `HTTP N`
+error for every non-2xx response whose body cannot be read. Before, a
+connection reset or a decoding failure in that body replaced the status with
+the transport error. The message names the read failure in place of the body and
+the error keeps it as `cause`, for an oversized or late body too. A 2xx response
+whose body breaks off still rejects with the transport error. A request sent
+through `FetchOptions.proxy` is unchanged: curl reports no status for a transfer
+that fails. A behaviour correction; ships in a patch.
 
 <a id="browser-session-address-policy-5252"></a>
 
@@ -3658,7 +3786,7 @@ and the types `ComputeToolCall`, `ComputeToolResult`, `ComputeToolRefusalCode`,
 input and returns `{ text, isError }`, and `BackendBridge.compute?(call)`,
 through which a backend hands the host only the tool, its parsed input and the
 model's call id. `/protocol` gains `ACTIVITY_COMPUTE_CAPABILITY`, and
-`ActivitySpanOrigin` gains `compute`; the shipped `BrainWsClient` declares the
+`ActivitySpanOrigin` gains `compute`; the shipped `BrainUiClient` declares the
 capability. `JournalOutwardAction.action` gains `compute_run`. `/internal`
 gains `hostComputeCredential(name)`, the env chokepoint for a bound compute
 credential. Pi's internal `TOOL_RISK` classifies `brain_compute_run` and
@@ -3680,6 +3808,21 @@ drive, so nothing is allocated. `@schlessera/brain-ui-server`
 gains the server settings `BRAIN_UI_COMPUTE_KEYS` and
 `BRAIN_UI_COMPUTE_STATE_DIR`, and `ServerConfig.compute`. The tools are
 specified in the [MCP contract](mcp.md#external-compute-bridge-tools-additive-0450-3108).
+
+**Hosted compute settlement (additive, #3347).** The UI SDK adds optional
+`SystemStatus.computeRecovery` for the
+[host owner's recovery diagnostics](http.md#hosted-compute-abandonment).
+Its `firstCause.errorCode` is optional in the type because a host older than
+this field sends none.
+Core and the server use `hostedCleanup` from
+`@schlessera/brain-common/internal/compute-cleanup` to verify the same
+sandbox release evidence even when the host loads an earlier core peer.
+This helper is internal to the lockstep packages.
+
+**Hosted compute budget coverage (additive, #3349).** The UI SDK exports
+`BUDGET_COMPUTE_CAPABILITY` from `/protocol` and its re-exports. The shipped
+`BrainUiClient` declares it. `TurnBudgetCoverage` and receipt validation accept
+the three additional [coverage statements](wire.md#completed-inference-usage-and-budgets-additive-1669).
 
 ### Boat compute provider (additive, #3106)
 
@@ -7215,12 +7358,14 @@ its `highWaterSeq` from one read transaction, or null when absent. The built-in
 store provides it. Without either atomic lifecycle reader, REST and the stream
 read the sequence through the store before its lifecycle row; REST still returns
 that conservative `lifecycleSeq` for prior store implementations.
-`ActivityStore.snapshotRun(runId, rootOnly?)` optionally reads only open roots
-with the full run sequence from the same transaction. The index stream lowers
-that floor only before a run change above the shared pump cursor, whose normal
-delta will reach that socket. It keeps the full floor for already-passed
-changes, including reconnects. Older stores returning full run snapshots
-remain supported.
+`ActivityStore.snapshotRun(runId, rootOnly?, includeEvents?)` optionally
+reads only open roots with the full run sequence from the same transaction.
+The default reads all spans and events. Passing `false` for `includeEvents`
+skips the event query while retaining the spans. A root-only read always
+omits events. The index stream lowers that floor only before a run change
+above the shared pump cursor, whose normal delta will reach that socket.
+It keeps the full floor for already-passed changes, including reconnects.
+Older stores returning full run snapshots remain supported.
 
 The internal startup observer's `missing(name, omitted?)` accepts an optional
 positive omitted observation count. The safe observer wrapper forwards that

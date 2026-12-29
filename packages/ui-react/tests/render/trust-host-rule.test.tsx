@@ -128,7 +128,7 @@ test("trustTarget names the domain scope, every name under it, and its transport
     "ithaca.example and every name under it · any port · https, plain http and opaque tunnels",
   );
 });
-function domainSettings(needsReview: unknown[]) {
+function domainSettings(needsReview: unknown[], beforeRead?: () => Promise<void> | undefined) {
   const calls: { path: string; body?: any }[] = [];
   const read = {
     revision: "1",
@@ -156,7 +156,10 @@ function domainSettings(needsReview: unknown[]) {
       const path = new URL(String(url), "http://ithaca.invalid").pathname,
         body = init?.body ? JSON.parse(String(init.body)) : undefined;
       calls.push({ path, body });
-      if (path.endsWith("/trust-settings")) return Response.json(read);
+      if (path.endsWith("/trust-settings")) {
+        await beforeRead?.();
+        return Response.json(read);
+      }
       return Response.json({ reason: "unavailable" }, { status: 404 });
     },
   });
@@ -167,7 +170,7 @@ function domainSettings(needsReview: unknown[]) {
       <TrustSettingsSection active />
     </BrainUiProvider>,
   );
-  return { view, calls };
+  return { root, view, calls };
 }
 test("Settings › Security lists a domain rule in words with the list it was saved with, and removes it", async () => {
   const { view, calls } = domainSettings([]);
@@ -211,3 +214,46 @@ test("Settings › Security shows a domain rule the host's list calls a public s
   );
   expect(flagged[0]!.textContent).toContain("matches nothing until you remove it");
 });
+
+for (const mode of ["trust", "move", "remount", "ordinary"] as const) {
+  test(`a delayed Trust read restores draft focus only on ordinary entry: ${mode}`, async () => {
+    let delayed: Promise<void> | undefined;
+    const { root, view } = domainSettings([], () => delayed);
+    const edit = await view.findByRole("button", {
+      name: `Edit ${trustTarget(hostRule.selector)}`,
+    });
+    fireEvent.click(edit);
+    const label = view.getByLabelText("Label");
+    act(() => label.focus());
+    expect(document.activeElement === label).toBe(true);
+    view.unmount();
+    let release!: () => void;
+    delayed = new Promise((resolve) => {
+      release = resolve;
+    });
+    root.stores.ui.getState().openSettings("security", mode === "ordinary" ? undefined : "trust");
+    const security = (key: number) => (
+      <BrainUiProvider root={root}>
+        <button>Another destination</button>
+        <TrustSettingsSection key={key} active />
+      </BrainUiProvider>
+    );
+    const next = render(security(1));
+    const heading = next.getByRole("heading", { name: "Source trust and data sending" });
+    const destination = next.getByText("Another destination");
+    if (mode !== "ordinary") {
+      await waitFor(() => expect(document.activeElement === heading).toBe(true));
+      if (mode !== "trust") act(() => destination.focus());
+      if (mode === "remount") next.rerender(security(2));
+    }
+    await act(async () => {
+      release();
+      await delayed;
+    });
+    await next.findByText(/Trust revision 1/);
+    const retained = next.getByLabelText("Label");
+    expect((retained as HTMLInputElement).value).toBe(hostRule.label);
+    const intended = mode === "ordinary" ? retained : mode === "trust" ? heading : destination;
+    expect(document.activeElement === intended, "RESPECT_THE_REQUESTED_FOCUS").toBe(true);
+  });
+}
