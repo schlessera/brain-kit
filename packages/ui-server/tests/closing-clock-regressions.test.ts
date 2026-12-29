@@ -1213,6 +1213,7 @@ test("a request that cannot be built records no backend call and no backend exit
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], "pi"),
     catalog: createSessionCatalog(() => db),
     activity: { store, stream },

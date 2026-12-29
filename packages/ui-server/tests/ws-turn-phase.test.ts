@@ -17,6 +17,7 @@ import { createWsHandlers } from "../src/ws/connection";
 import { WsHost } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { makeFakeBackend } from "./helpers/fake-backend";
+import { hostBrain } from "./helpers/host-brain";
 import { testPrincipal } from "./helpers/principal";
 
 const SESSION = "sess-ithaca";
@@ -55,6 +56,7 @@ async function setup(turn: Turn = () => {}, journal?: Partial<TurnJournal>) {
   });
   const store = createActivityStore(db);
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     activity: { store, stream: createActivityStream(store) },
