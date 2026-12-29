@@ -1503,6 +1503,15 @@ describe.skipIf(!executablePath)("authenticated parallel startup", () => {
     });
 });
 
+// The opening read is never repeated as one, and its loss costs one retry. A
+// hello that finds that retry on its way asks for one more list, because the
+// retry can predate the socket on which deletions are announced (#3231).
+function expectOneRetry(opening: number, all: number) {
+  expect(opening, "ONE_OPENING_READ").toBe(1);
+  expect(all, "THE_LOST_READ_IS_RETRIED").toBeGreaterThanOrEqual(2);
+  expect(all, "AT_MOST_ONE_LIST_AFTER_THE_HELLO").toBeLessThanOrEqual(3);
+}
+
 describe.skipIf(!executablePath)("provisional startup isolation", () => {
   for (const reason of [
     "401",
@@ -1522,8 +1531,10 @@ describe.skipIf(!executablePath)("provisional startup isolation", () => {
       const page = await startupPage("reject");
       const barrier = Promise.withResolvers<void>();
       let catalog = 0;
+      let opening = 0;
       await page.route("**/api/sessions?**", async (route) => {
         catalog++;
+        if (route.request().headers()["x-brain-startup"]) opening++;
         if (reason !== "catalogue" || catalog > 1) return route.continue();
         const response = await route.fetch();
         await route.fulfill({
@@ -1564,7 +1575,7 @@ describe.skipIf(!executablePath)("provisional startup isolation", () => {
           expect(await page.evaluate<unknown>("__local.observed()")).toEqual(
             reason === "catalogue" ? ["ITHACA_ONE", "ITHACA_TWO"] : [],
           );
-          expect(catalog).toBe(2);
+          expectOneRetry(opening, catalog);
           if (reason === "missing") expect(await fixture(page, (f) => f.accountKey())).toBeNull();
         } else {
           if (reason === "401") await until(page, "f.vpn()==='unauthorized'");
@@ -1698,7 +1709,9 @@ describe.skipIf(!executablePath)("startup authority across recovery", () => {
       const page = await startupPage("claimed");
       const release = Promise.withResolvers<void>();
       let reads = 0;
+      let opening = 0;
       await page.route("**/api/sessions?**", async (route) => {
+        if (route.request().headers()["x-brain-startup"]) opening++;
         if (++reads === 1) await release.promise;
         if (!page.isClosed()) await route.continue().catch(() => {});
       });
@@ -1719,7 +1732,7 @@ describe.skipIf(!executablePath)("startup authority across recovery", () => {
           ["Winds of Aeolus"],
           null,
         ]);
-        expect(reads).toBe(2);
+        expectOneRetry(opening, reads);
       } finally {
         release.resolve();
         await page.close();
@@ -2231,7 +2244,9 @@ function altered(
   for (const [name, value] of Object.entries(headers))
     if (value === null) next.delete(name);
     else next.set(name, value);
-  return new Response(body, { status: res.status, headers: next });
+  // The page may revalidate a list it holds. A 304 carries no body, so the
+  // browser would show its stored list in place of this one.
+  return new Response(body, { status: res.status === 304 ? 200 : res.status, headers: next });
 }
 const TRUNCATED = '{"vpn":true,"accountKey":"tru';
 const stalled = () =>
@@ -2578,7 +2593,11 @@ describe.skipIf(!executablePath)("session list revalidation in the mounted app",
       expect(listReads.filter((r) => r.startup).every((r) => r.cache === "private, no-store")).toBe(
         true,
       );
-      listReads.length = 0;
+      // The first hello may have asked for the list once more (#3231). Whichever
+      // read is the first outside startup fills the cache.
+      const answers = () => listReads.filter((r) => !r.startup).map((r) => r.status);
+      const before = answers().length;
+      expect(before, "AT_MOST_ONE_LIST_AFTER_THE_HELLO").toBeLessThanOrEqual(1);
       const refresh = async () => {
         await page.evaluate<unknown>("__local.refresh()");
         return page.evaluate<unknown>("[__local.titles(),__local.warning(),__local.phase()]");
@@ -2590,8 +2609,10 @@ describe.skipIf(!executablePath)("session list revalidation in the mounted app",
       sessionTitle = "Sails of Ithaca";
       expect(await refresh()).toEqual(current("Sails of Ithaca"));
       expect(await refresh()).toEqual(current("Sails of Ithaca"));
-      expect(listReads.map((r) => r.status)).toEqual([200, 304, 304, 200, 304]);
-      expect(new Set(listReads.map((r) => r.cache))).toEqual(new Set(["private, no-cache"]));
+      expect(answers()).toEqual([200, ...Array(before + 2).fill(304), 200, 304]);
+      expect(new Set(listReads.filter((r) => !r.startup).map((r) => r.cache))).toEqual(
+        new Set(["private, no-cache"]),
+      );
       // The same owner signs in again: same bytes, another login. The stored
       // list still names the first one. The host must not confirm it, or the
       // browser would reuse that name when the answer's own marker is lost.
