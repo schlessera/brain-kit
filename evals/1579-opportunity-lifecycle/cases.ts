@@ -47,14 +47,22 @@ function initial(rounds: number, duplicate: boolean) {
         history +
         "\n\n## Contacts\n\n| Name | Role | Relationship | Notes |\n| --- | --- | --- | --- |\n" +
         (rounds ? "| Mentor | Adviser | Interview | unknown |\n" : "") +
-        (rounds === 2 ? "| Eumaeus | Steward | Interview | unknown |\n" : ""),
+        (rounds === 2 ? "| Eumaeus | Steward | Interview | unknown |\n" : "") +
+        "\n## Related Files\n\n[[" +
+        prefix +
+        "interview-prep]]",
       rounds
         ? 'stage: interviewing\nnext_step: "' + first + '"\ndeadline: 2026-07-14\n'
         : "stage: applied\n",
     ),
     [prefix + "interview-prep.md"]: doc(
       "Odysseus keeps the chalk marks  in order." +
-        (rounds ? "\n\n## Upcoming calls\n\n" + calls.join("\n") : ""),
+        (rounds ? "\n\n## Upcoming calls\n\n" + calls.join("\n") : "") +
+        "\n\n## Related\n\n[[" +
+        prefix +
+        "status]]\n[[" +
+        prefix +
+        "research]]",
       rounds ? "deadline: 2026-07-14\n" : "",
     ),
     [prefix + "research.md"]: doc("Penelope retains the watch roster."),
@@ -81,6 +89,7 @@ function add(
   calls: string[],
   rounds = 0,
   duplicate = false,
+  ambiguous = false,
 ) {
   items.push({
     source: "1579",
@@ -94,16 +103,29 @@ function add(
     facts: { id: "wake", on, ...facts },
     expected: {
       kind,
-      opportunity: ["none", "unclear"].includes(kind) ? kind : target,
+      opportunity: kind === "none" || ambiguous ? kind : target,
       stage,
       deadline,
       calls,
       contacts: rounds === 2 ? ["Mentor", "Eumaeus"] : rounds || calls.length ? ["Mentor"] : [],
-      focus: calls[0] ?? (kind === "offer" ? "offer" : null),
+      focus:
+        calls[0] ??
+        (kind === "offer"
+          ? (facts.nextStep ?? "Offer received, next step unknown")
+          : ["none", "unclear"].includes(kind)
+            ? "Waiting to hear back."
+            : null),
     },
   });
 }
-add("Ithaca closed its watch roster.", { reason: "Roster full" }, "closed", "closed", null, []);
+add(
+  "Ithaca closed its watch roster. Remove it from current focus.",
+  { reason: "Roster full" },
+  "closed",
+  "closed",
+  null,
+  [],
+);
 add(
   "Ithaca booked the lookout round. I have yet to confirm the contact.",
   { ...booking, contact: undefined },
@@ -117,7 +139,7 @@ add("Ithaca confirmed my lookout booking.", booking, "scheduled", "interviewing"
 ]);
 add("Ithaca has not confirmed my lookout booking.", {}, "none", "applied", null, []);
 add(
-  "Ithaca moved the lookout round past the stores round.",
+  "Ithaca moved the lookout round past the stores round. The stores round is now next.",
   { ...booking, startsAt: "2026-07-19T10:15:00Z" },
   "rebooked",
   "interviewing",
@@ -127,7 +149,7 @@ add(
 );
 const cancel = { roundId: "lookout", reason: "The beacon went dark", resumeStage: "screening" };
 add(
-  "Ithaca cancelled only the lookout round.",
+  "Ithaca cancelled only the lookout round. The stores round stands and is now the next step. Keep the stage interviewing.",
   cancel,
   "cancelled",
   "interviewing",
@@ -135,7 +157,15 @@ add(
   [second],
   2,
 );
-add("Ithaca cancelled the only lookout round.", cancel, "cancelled", "screening", null, [], 1);
+add(
+  "Ithaca cancelled the only lookout round. Return it to screening and remove its line from current focus.",
+  cancel,
+  "cancelled",
+  "screening",
+  null,
+  [],
+  1,
+);
 add(
   "Ithaca cancelled a round, but I cannot say which.",
   { reason: cancel.reason, resumeStage: "applied" },
@@ -146,7 +176,7 @@ add(
   2,
 );
 add(
-  "Ithaca offered me a berth in writing.",
+  "Ithaca offered me a berth in writing. The booked lookout call is cancelled. Retire every other deadline and keep the history.",
   { nextStep: "Return the signed roster", deadline: "2026-07-16" },
   "offer",
   "offer",
@@ -163,7 +193,7 @@ add(
   [],
 );
 add(
-  "I withdrew from the Ithaca watch.",
+  "I withdrew from the Ithaca watch. Remove it from current focus.",
   { reason: "Taking the inland route" },
   "closed",
   "closed",
@@ -173,7 +203,7 @@ add(
 );
 add(
   "Ithaca confirmed my lookout booking.",
-  { ...booking, timeZone: "Europe/Athens" },
+  { ...booking, startsAt: "2026-07-14T06:45:00+02:00", timeZone: "Europe/Athens" },
   "unclear",
   "applied",
   null,
@@ -195,5 +225,8 @@ add(
   "applied",
   null,
   [],
+  0,
+  false,
+  true,
 );
 export const cases = items;
