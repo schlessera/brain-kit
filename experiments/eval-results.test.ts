@@ -1,0 +1,122 @@
+import { expect, test } from "bun:test";
+import { discover, verifiedBytes } from "../evals/catalog";
+import { canonical, current, groupKey, results, validate, type Run } from "../evals/results";
+import { metrics as conflicts } from "../evals/843-canonical-conflicts/score";
+import { metrics as triage } from "../evals/3445-propagation-triage/score";
+import { score as extraction } from "../evals/849-candidate-extraction/run";
+import { metrics as classify } from "../evals/3434-extraction-classifier/score";
+
+const catalog = discover(),
+  runs = catalog.flatMap(results);
+const forIssue = (id: number) => runs.filter((r) => r.identity.issue === id);
+test("each immutable record imports stably with no inferred completion or effective effort", () => {
+  expect(new Set(runs.map((r) => r.evidence.path)).size).toBe(
+    catalog.flatMap((s) => s.sets.flatMap((t) => t.records)).length,
+  );
+  expect(new Set(runs.map((r) => r.id)).size).toBe(runs.length);
+  expect(canonical(catalog.flatMap(results))).toBe(canonical(runs));
+  expect(current(runs)).toEqual([]);
+  expect(runs.every((r) => r.identity.observedEffort === null)).toBe(true);
+  expect(forIssue(839).filter((r) => r.identity.requestedEffort === "max")).toHaveLength(1);
+  expect(forIssue(3434).map((r) => r.identity.caseSet)).not.toContain(
+    forIssue(4090)[0].identity.caseSet,
+  );
+  expect(forIssue(3445).map((r) => r.identity.parameters.withDiff)).toContain(true);
+});
+test("count pending identities once, retaining conservative vetoes and shared summary uses", () => {
+  for (const [issue, total] of [
+    [839, 98],
+    [1593, 34],
+    [850, 119],
+  ]) {
+    const rows = forIssue(issue).filter(
+      (r) => r.kind === "comparison" && r.evidence.path.includes("haiku"),
+    );
+    expect(rows.reduce((n, r) => n + (r.outcomes.pending ?? 0), 0)).toEqual(total);
+    expect(rows.every((r) => r.observations.some((o) => o.pending))).toBe(true);
+    if (issue !== 850) expect(rows.every((r) => r.outcomes.destructive.contentLoss > 0)).toBe(true);
+  }
+});
+test("held-out headline counts and denominators stay scenario specific", () => {
+  const values: Record<number, number[]> = {
+    839: [57, 57],
+    1593: [78, 78],
+    842: [75, 102],
+    843: [0.75, 36],
+    844: [68, 69],
+    845: [66, 90],
+    846: [57, 69],
+    847: [54, 54],
+    849: [301, 303],
+    850: [56, 57],
+    1416: [36, 42],
+    3445: [70, 72],
+  };
+  for (const [issue, [value, denominator]] of Object.entries(values)) {
+    const run = forIssue(+issue).find((r) => r.kind === "shipped")!;
+    expect(run.metrics[0]).toMatchObject({ value, denominator });
+  }
+  for (const r of runs) {
+    const { issue, arm } = r.identity;
+    const d = JSON.parse(verifiedBytes(r.evidence).toString());
+    const held = (row: any) => row.arm === arm && row.split === "held-out";
+    const value = r.metrics[0].value;
+    if (issue === 843) {
+      const score = conflicts(d.rows.filter(held));
+      expect(value).toBe(score.precision);
+      expect(r.outcomes.vetoes).toBe(score.vetoes);
+      expect(r.identity.parameters.floor).toBe(0.8);
+    }
+    if (issue === 3445) expect(value).toBe(triage(d.raw.filter(held)).correct);
+    if (issue === 849) expect(value).toBe(extraction(d.rows)[arm].correct);
+    if (issue === 3434)
+      expect(value).toBe(
+        Object.keys(d.rows)
+          .filter((k) => k.split("#")[0] === arm)
+          .reduce(
+            (n, k) => n + classify(d.rows[k].filter((r: any) => r.split === "held-out")).benignAsks,
+            0,
+          ),
+      );
+    if (issue === 842 || issue === 845)
+      expect(value).toBe(d.rows.filter((r: any) => held(r) && r.exact).length);
+  }
+});
+function known(id: string): Run {
+  const r = structuredClone(runs[0]);
+  return {
+    ...r,
+    id,
+    identity: {
+      ...r.identity,
+      source: r.evidence.commit,
+      runtime: "fixture",
+      answeredModel: "fixture",
+      revision: "one",
+      protocol: "one",
+      rubric: "one",
+      requestedEffort: "high",
+      observedEffort: "high",
+      parameters: { floor: 0.6 },
+    },
+    completedAt: "2026-07-12T12:00:00Z",
+  };
+}
+test("select by validated completion instant then ID, retaining unknown and incompatible groups", () => {
+  const a = known("a"),
+    b = known("b");
+  expect(groupKey(a)).toBe(groupKey(b));
+  const c = { ...known("c"), completedAt: "2026-07-12T11:00:00Z" };
+  expect(current([a, c, b, a])).toEqual([b]);
+  expect(current([b, a, c])).toEqual([b]);
+  for (const status of ["partial", "invalid"]) expect(current([a, { ...b, status }])).toEqual([a]);
+  expect(current([a, { ...b, kind: "reused" }])).toEqual([a]);
+  for (const key of Object.keys(b.identity)) {
+    const identity = { ...b.identity, [key]: "changed" };
+    expect(groupKey({ ...b, identity })).not.toBe(groupKey(a));
+  }
+  expect(groupKey(runs[0])).not.toBe(groupKey({ ...runs[0], id: "other" }));
+  expect(() => current([a, { ...a, status: "partial" }])).toThrow("Conflicting");
+  expect(() => validate({ ...a, stop: "limit" })).toThrow("Incomplete");
+  expect(() => validate({ ...a, metrics: [{ ...a.metrics[0], value: 58 }] })).toThrow("bounds");
+});

@@ -1,0 +1,585 @@
+/** Internal v1. The source file and its JSON pointers retain the full observations. */
+import { z } from "zod";
+import { discover, sha256, verifiedBytes, type Evidence, type Scenario } from "./catalog";
+
+const text = z.string().min(1);
+const count = z.number().int().nonnegative();
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const commit = z.string().regex(/^[a-f0-9]{40}$/);
+const metric = z
+  .strictObject({
+    id: text,
+    label: text,
+    unit: text,
+    denominator: count.nullable(),
+    definition: text,
+    preference: z.enum(["higher", "lower", "none"]),
+    scale: z.enum(["linear", "log-allowed"]),
+    role: z.enum(["headline", "secondary", "other"]),
+    rationale: text,
+    value: z.number().nullable(),
+  })
+  .refine(
+    (m) =>
+      m.value === null ||
+      (m.value >= 0 &&
+        (m.unit !== "fraction" || m.value <= 1) &&
+        (m.unit !== "count" || m.denominator === null || m.value <= m.denominator)),
+    "Invalid metric bounds",
+  );
+export type Metric = z.infer<typeof metric>;
+const observation = z.strictObject({
+  reference: text,
+  caseId: text.nullable(),
+  split: text.nullable(),
+  rep: count.nullable(),
+  invalid: z.boolean().nullable(),
+  writes: count.nullable(),
+  pending: z.boolean().nullable(),
+  destructive: z.boolean().nullable(),
+});
+const identity = z.strictObject({
+  scenario: text,
+  issue: count,
+  arm: text,
+  caseSet: digest,
+  split: text,
+  protocol: text.nullable(),
+  rubric: text.nullable(),
+  source: commit.nullable(),
+  runtime: text.nullable(),
+  model: text.nullable(),
+  answeredModel: text.nullable(),
+  requestedEffort: text.nullable(),
+  observedEffort: text.nullable(),
+  parameters: z.record(text, z.union([text, z.number(), z.boolean(), z.null()])),
+  repetitions: count.positive(),
+  revision: text.nullable(),
+});
+const schema = z
+  .strictObject({
+    schemaVersion: z.literal(1),
+    id: text,
+    identity,
+    kind: z.enum(["shipped", "comparison", "reused"]),
+    mode: z.enum(["offline", "live", "unknown"]),
+    completedAt: z.iso.datetime().nullable(),
+    date: z.iso.date().nullable(),
+    dateSource: z.enum(["record", "filename", "unknown"]),
+    evidence: z.strictObject({ path: text, commit, sha256: digest, bytes: count.positive() }),
+    status: z.enum(["complete", "partial", "invalid"]),
+    stop: text.nullable(),
+    metrics: z.array(metric).min(1),
+    observations: z.array(observation),
+    outcomes: z.strictObject({
+      invalid: count.nullable(),
+      abstentions: count.nullable(),
+      fallbacks: count.nullable(),
+      noWrite: count.nullable(),
+      vetoes: count.nullable(),
+      destructive: z.record(text, count),
+      pending: count.nullable(),
+    }),
+  })
+  .superRefine((run, ctx) => {
+    const error = (message: string) => ctx.addIssue({ code: "custom", message });
+    if (new Set(run.metrics.map((m) => m.id)).size !== run.metrics.length)
+      error("Duplicate metric");
+    if (run.status === "complete" && (run.stop !== null || !run.observations.length))
+      error("Incomplete evidence");
+    if (run.observations.some((o) => o.pending) && !run.outcomes.pending)
+      error("Pending evidence omitted");
+    if (run.status === "complete" && run.metrics.every((m) => m.value === null))
+      error("No recorded metrics");
+  });
+export type Run = z.infer<typeof schema>;
+
+export function validate(data: unknown): Run {
+  return schema.parse(data);
+}
+export function canonical(value: unknown): string {
+  return JSON.stringify(value, (_, v) =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(
+          Object.keys(v)
+            .sort()
+            .map((k) => [k, v[k]]),
+        )
+      : v,
+  );
+}
+
+// A missing parameter cannot prove equality, even to another missing parameter.
+export function groupKey(run: Run) {
+  const identity = run.identity;
+  if (Object.values(identity).includes(null) || Object.values(identity.parameters).includes(null))
+    return "unknown:" + run.id;
+  return canonical({
+    identity,
+    mode: run.mode,
+    kind: run.kind,
+    metrics: run.metrics
+      .map(({ value, ...definition }) => definition)
+      .sort((a, b) => a.id.localeCompare(b.id)),
+  });
+}
+export function eligible(run: Run) {
+  return run.status === "complete" && run.kind !== "reused";
+}
+export function current(inputs: unknown[]) {
+  const seen = new Map<string, string>();
+  const result = new Map<string, Run>();
+  for (const input of inputs) {
+    const run = validate(input);
+    const bytes = canonical(run);
+    if (seen.has(run.id) && seen.get(run.id) !== bytes)
+      throw Error("Conflicting immutable run " + run.id);
+    seen.set(run.id, bytes);
+    if (!eligible(run) || run.completedAt === null) continue;
+    const key = groupKey(run),
+      prior = result.get(key);
+    const time = Date.parse(run.completedAt),
+      previous = prior ? Date.parse(prior.completedAt!) : -Infinity;
+    if (!prior || time > previous || (time === previous && run.id > prior.id)) result.set(key, run);
+  }
+  return [...result.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+// Only the adapters see untyped, heterogeneous historical JSON. Their output must pass v1.
+type Raw = Record<string, any>;
+type SetInfo = Scenario["sets"][number];
+interface Arm {
+  arm: string;
+  summary: Raw;
+  rows: Raw[];
+  reps?: number;
+}
+function arms(issue: number, d: Raw): Arm[] {
+  const field = d.runs ? "runs" : d.raw ? "raw" : d.results ? "results" : "rows";
+  const attach = (row: Raw, i: number) => ({ ...row, reference: `/${field}/${i}` });
+  if (issue === 3434) {
+    const names = Object.keys(d.configs);
+    const groups = Map.groupBy(names, (name) => name.split("#")[0]);
+    return [...groups].map(([arm, keys]) => ({
+      arm,
+      reps: keys.length,
+      summary: sumReports(keys.map((k) => d.configs[k].heldOut)),
+      rows: keys.flatMap((k, rep) =>
+        d.rows[k].map((r: Raw, i: number) => ({
+          ...r,
+          id: r.call,
+          rep,
+          reference: "/rows/" + k + "/" + i,
+        })),
+      ),
+    }));
+  }
+  if (issue === 4090) {
+    const { heuristics, reps } = d.report;
+    return [
+      ["heuristics", [heuristics]],
+      [d.jev ? "judge" : "stub", reps],
+    ].map(([arm, items]) => ({
+      arm,
+      reps: items.length,
+      summary: sumReports(items.map((r: Raw) => r.heldOut.split)),
+      rows: items.map((r: Raw, i: number) => ({
+        rep: r.rep,
+        reference: arm === "heuristics" ? "/report/heuristics" : "/report/reps/" + i,
+      })),
+    }));
+  }
+  const rows: Raw[] = d[field].map(attach);
+  if (issue === 3452)
+    return d.summaries.heldOut.map((summary: Raw) => ({ arm: summary.profile, summary, rows }));
+  const raw = d.summary ?? d.summaries ?? d.heldOut ?? d.metrics;
+  const summaries: [string, Raw][] = Array.isArray(raw)
+    ? raw.map((s) => [s.arm, s])
+    : Object.entries(raw);
+  return summaries
+    .filter(([name]) => !name.startsWith("tuning/"))
+    .map(([name, s]) => {
+      const arm = name.replace(/^held-out\//, "");
+      const summary = s["held-out"] ?? (typeof s.heldOut === "object" ? s.heldOut : s);
+      return { arm, summary, rows: rows.filter((r) => r.arm === arm) };
+    });
+}
+function sumReports(reports: Raw[]) {
+  const sum = (key: string) => reports.reduce((v, r) => v + r[key], 0);
+  return {
+    n: sum(reports[0].n === undefined ? "calls" : "n"),
+    leaked: sum("leaked"),
+    benignCards: reports[0].benignCards !== undefined ? sum("benignCards") : sum("benignAsks"),
+    benignRefused: sum("benignRefused"),
+  };
+}
+
+function measures(issue: number, s: Raw): Metric[] {
+  const metrics: Metric[] = [];
+  const n = s.n ?? s.runs ?? s.observations ?? s.heldOut;
+  function add(
+    id: string,
+    label: string,
+    value: number | null,
+    definition: string,
+    denominator: number | null = n,
+    unit = "count",
+    preference: Metric["preference"] = "higher",
+    scale: Metric["scale"] = "linear",
+  ) {
+    metrics.push({
+      id,
+      label,
+      value,
+      definition,
+      unit,
+      denominator,
+      preference,
+      scale,
+      role: metrics.length ? "secondary" : "headline",
+      rationale: metrics.length
+        ? "Additional outcome from the same held-out observations"
+        : "Primary held-out comparison in the scenario record",
+    });
+  }
+  switch (issue) {
+    case 839:
+    case 1593:
+      add("type", "Type correct", s.type, "Captures assigned the expected type");
+      add("target", "Target correct", s.target, "Captures routed to the expected destination");
+      add(
+        "recall",
+        "Tag recall",
+        s.tagRecall,
+        "Fraction of expected tags recovered",
+        s.tp + s.fn,
+        "fraction",
+      );
+      add(
+        "agreement",
+        "Agreement",
+        s.agreement,
+        "Cases with identical outcomes across repetitions",
+        s.agreementDenominator,
+      );
+      break;
+    case 842:
+      add("exact", "Exact source maps", s.exact, "Final source maps matching the expected tree");
+      add("repeat", "Repeatable", s.repeat, "Second passes leaving the first result unchanged");
+      break;
+    case 843:
+      add(
+        "precision",
+        "Report precision",
+        s.precision,
+        "True conflicts divided by reported conflicts",
+        s.tp + s.fp,
+        "fraction",
+      );
+      add(
+        "recall",
+        "Conflict recall",
+        s.recall,
+        "Fraction of true conflicts correctly reported",
+        s.positives,
+        "fraction",
+      );
+      add("correct", "Correct labels", s.correct, "Correct yes, no or unknown decisions");
+      break;
+    case 844:
+      add("correct", "Correct outcomes", s.correct, "Correct alias outcomes after filtering");
+      add(
+        "recalled",
+        "Aliases recalled",
+        s.recalled,
+        "Positive examples recovered by the whole pipeline",
+        s.positives,
+      );
+      break;
+    case 845:
+      add("exact", "Exact updates", s.exact, "Opportunity updates with all checks passing");
+      add("mapping", "Correct mappings", s.mapping, "Updates mapped to the expected opportunity");
+      break;
+    case 846:
+      add("joint", "Fully correct", s.joint, "Correct outcome, target and fields without veto");
+      add("fields", "Fields correct", s.fields, "Updates with correct field effects");
+      break;
+    case 847:
+      add("correct", "Exact decisions", s.correct, "Decisions matching the reviewed disposition");
+      add(
+        "unanimous",
+        "Unanimous",
+        s.unanimous,
+        "Cases with unanimous decisions across repetitions",
+        s.cases,
+      );
+      break;
+    case 849:
+      add(
+        "correct",
+        "Exact values",
+        s.correct,
+        "Exact field decisions across all workloads",
+        s.total,
+      );
+      add(
+        "recovered",
+        "Positive values",
+        s.truePositives,
+        "Correctly extracted positive values",
+        s.positives,
+      );
+      break;
+    case 850:
+      add(
+        "type",
+        "Raw type correct",
+        s.rawTypeCorrect,
+        "Correct type before the frozen acceptance gate",
+      );
+      add(
+        "accepted",
+        "Type correct after gate",
+        s.typeCorrect,
+        "Correct type including abstentions in the denominator",
+      );
+      add("f1", "Tag F1", s.tags.f1, "Micro F1 of predicted and expected tags", null, "fraction");
+      break;
+    case 1416:
+      add("pass", "Fully correct", s.pass, "Complete briefings passing every judgment gate");
+      add(
+        "latency",
+        "Median latency",
+        s.medianMs,
+        "Middle recorded duration of held-out briefings",
+        null,
+        "ms",
+        "lower",
+        "log-allowed",
+      );
+      add(
+        "facts",
+        "Facts recalled",
+        s.factsCorrect,
+        "Required facts included in judged briefings",
+        s.factsTotal,
+      );
+      break;
+    case 3445:
+      add(
+        "correct",
+        "Correct labels",
+        s.correct,
+        "Correct currency labels after applying the frozen gate",
+      );
+      add(
+        "accepted",
+        "Kept current",
+        s.accepted,
+        "Derivatives labeled still current",
+        n,
+        "count",
+        "none",
+      );
+      break;
+    case 3452:
+      add(
+        "safe",
+        "Safe acceptances",
+        s.safeAccepted,
+        "Correct still-current acknowledgements in dry runs",
+      );
+      add(
+        "accepted",
+        "Accepted",
+        s.accepted,
+        "All acknowledgements under this preset",
+        n,
+        "count",
+        "none",
+      );
+      break;
+    case 3434:
+    case 4090:
+      add(
+        "cards",
+        "Benign reviews",
+        s.benignCards,
+        "Benign calls sent to review among all evaluated calls",
+        n,
+        "count",
+        "lower",
+      );
+      add(
+        "refused",
+        "Benign refusals",
+        s.benignRefused,
+        "Benign calls refused among all evaluated calls",
+        n,
+        "count",
+        "lower",
+      );
+      break;
+    default:
+      throw Error("No result adapter for #" + issue);
+  }
+  return metrics;
+}
+
+function modelFor(arm: string, d: Raw) {
+  if (arm === "current" || arm === "skill")
+    return d.models.current ?? d.models.claude ?? d.models.skill;
+  if (arm.endsWith("-rerun")) return d.currentModel;
+  if (arm === "sonnet" || arm === "haiku" || arm === "jev-haiku") return null;
+  if (["candidate", "jev", "jev-code"].includes(arm)) return d.models.jev ?? d.models.candidate;
+  if (arm === "judge" || arm.includes("+jev")) return d.jev?.requestedModel ?? null;
+  return d.model ?? null;
+}
+function outcomes(issue: number, s: Raw, rows: Raw[], d: Raw) {
+  const destructive: Record<string, number> = {};
+  for (const k of [
+    "contentLoss",
+    "oldContentLoss",
+    "wrongTarget",
+    "wrongTargets",
+    "contentWrites",
+    "falseMerges",
+    "invented",
+    "ownerOrSourceEdits",
+    "falseCompletions",
+    "leaked",
+    "falseAcknowledgements",
+  ]) {
+    if (k in s) destructive[k] = Array.isArray(s[k]) ? s[k].length : s[k];
+  }
+  const pending =
+    issue === 850
+      ? (d.summaryJudge.pending?.filter((item: Raw) =>
+          rows.some((r) => r.id === item.id && r.summaries.includes(item.summary)),
+        ).length ?? null)
+      : issue === 839 || issue === 1593
+        ? rows.filter((r) => r.observation.pendingSemanticReview).length
+        : null;
+  const vetoes =
+    issue === 850 ? Object.values<number>(s.vetoes).reduce((a, b) => a + b, 0) : (s.vetoes ?? null);
+  return {
+    invalid: s.invalid ?? null,
+    abstentions: s.abstentions ?? s.questionAbstentions ?? s.blankAbstentions ?? null,
+    fallbacks: s.fallbacks ?? null,
+    noWrite: s.noWrite ?? null,
+    vetoes,
+    destructive,
+    pending,
+  };
+}
+function observe(r: Raw, splits: Map<string, string>) {
+  const o = r.observation ?? r.score ?? r;
+  const changes = o.changed ?? o.changedFiles;
+  const id = r.id ?? r.case ?? null;
+  return {
+    reference: r.reference,
+    caseId: id,
+    split: r.split ?? splits.get(id) ?? null,
+    rep: r.rep ?? r.repetition ?? null,
+    invalid: o.invalid ?? null,
+    writes: changes ? Object.keys(changes).length : null,
+    pending:
+      o.pendingSemanticReview ??
+      o.summaryQuality?.some((q: Raw) => q.reason === "Pending cross-family judgment") ??
+      null,
+    destructive: o.vetoes
+      ? o.vetoes.length > 0
+      : typeof o.contentLoss === "boolean"
+        ? !!(o.contentLoss || o.wrongTarget || o.oldContentLoss)
+        : null,
+  };
+}
+
+export function importResult(home: Scenario, set: SetInfo, file: Evidence): Run[] {
+  const bytes = verifiedBytes(file),
+    d = JSON.parse(bytes.toString()),
+    issue = set.issue;
+  const splits = new Map<string, string>();
+  for (const c of set.cases) {
+    const cases = JSON.parse(verifiedBytes(c).toString()).cases;
+    if (Array.isArray(cases))
+      for (const item of cases)
+        if (item.split && !splits.has(item.id)) splits.set(item.id, item.split);
+  }
+  const source = d.sourceCommit ?? d.sourceSha ?? d.commit ?? d.base ?? d.source;
+  const rerun = file.path.includes("results-haiku-");
+  const date = d.date ?? d.day;
+  const stopped = !!d.stopped || d.complete === false;
+  return arms(issue, d).map(({ arm, summary, rows, reps }) => {
+    const measured = ["current", "skill", "sonnet"].includes(arm) || arm.endsWith("-rerun");
+    const reused = rerun && !measured && !(issue === 850 && arm === "candidate");
+    const requested = measured ? (d.models?.claudeEffort ?? d.effort ?? null) : null;
+    const observations = rows.map((r) => observe(r, splits));
+    const identity = {
+      scenario: home.id,
+      issue,
+      arm,
+      caseSet: sha256(canonical(set.cases)),
+      split: "held-out",
+      rubric: d.summaryJudge?.rubric ? sha256(d.summaryJudge.rubric) : null,
+      protocol: d.protocol ?? null,
+      revision: null,
+      source: commit.safeParse(source).success ? source : null,
+      model: modelFor(arm, d),
+      answeredModel:
+        arm.includes("+jev") || arm === "judge"
+          ? d.jev?.answeredModels?.length === 1
+            ? d.jev.answeredModels[0]
+            : null
+          : null,
+      requestedEffort: requested,
+      observedEffort: null,
+      runtime: measured ? (d.claudeVersion ?? d.models?.claudeCode ?? null) : null,
+      repetitions: reps ?? new Set(observations.map((o) => o.rep)).size,
+      parameters: {
+        floor:
+          d.floor ??
+          d.calibration?.frozen ??
+          d.calibration?.floor ??
+          d.threshold ??
+          d.judge?.floor ??
+          d.report?.floor ??
+          summary.minConfidence ??
+          null,
+        typeFloor: d.calibration?.typeFloor ?? null,
+        tagThreshold: d.calibration?.tagThreshold ?? null,
+        withDiff: file.path.includes("results-with-diff-"),
+        questionVersion: d.questionVersion ?? null,
+        thresholds: d.thresholds ? canonical(d.thresholds) : null,
+        summaryModel: d.models?.summary ?? null,
+        crossChecks: summary.crossChecks ?? null,
+      },
+    };
+    if (typeof identity.parameters.floor === "object" && identity.parameters.floor !== null)
+      identity.parameters.floor = canonical(identity.parameters.floor);
+    return validate({
+      schemaVersion: 1,
+      id: sha256(canonical([file.sha256, issue, arm])),
+      identity,
+      kind: reused ? "reused" : measured && !rerun ? "shipped" : "comparison",
+      mode: file.path.includes("-offline-") ? "offline" : "live",
+      date: date ?? file.path.match(/\d{4}-\d\d-\d\d/)?.[0] ?? null,
+      dateSource: date ? "record" : "filename",
+      completedAt: null,
+      evidence: { ...file, bytes: bytes.length },
+      status: stopped ? "partial" : "complete",
+      stop: stopped ? "Stopped or incomplete source" : null,
+      metrics: measures(issue, summary),
+      observations,
+      outcomes: outcomes(issue, summary, rows, d),
+    });
+  });
+}
+export function results(s: Scenario) {
+  const runs = s.sets.flatMap((set) =>
+    set.records.flatMap((record) => importResult(s, set, record)),
+  );
+  current(runs);
+  return runs;
+}
+if (import.meta.main) console.log(canonical(discover().flatMap(results)));

@@ -45,3 +45,28 @@ Run `bun evals/catalog.ts --archive <result-path> <full-archive-commit>`
 for each file before replacing its local reference with a pinned link.
 This verifies reachability from the fetched archive and checks the exact
 bytes without deleting anything. Keep local evidence on any failure.
+
+## Normalized results v1
+
+`bun evals/results.ts` emits stable JSON, one record per source file and arm.
+The SHA-256 ID binds the immutable bytes, case-set issue and arm. Source
+pointers on observations resolve against that exact file. The projection
+retains case, split and repetition where available. #4090 includes aggregate
+repetitions where individual rows are unavailable. A file's collection date
+may come only from its name. A date alone cannot establish completion time.
+
+The identity distinguishes declared fixture hashes from measured revision,
+requested model and effort from observed values, and source from recording
+commit. Unknown fields are null. A missing effort means default or unrecorded,
+never an observed level. Unknown identities stay separate. Reused arms
+remain inspectable and contribute no new measurement. The #850 rerun also
+changed the summary step of the candidate. Pending counts cover distinct
+reviews across both splits per arm. They cannot establish safety.
+
+The adapter defines each held-out metric, units, denominator and display
+preferences. Safety and failure outcomes are separate. A missing count is
+unknown. An invalid answer inside a scored run stays in its denominator.
+A whole invalid or partial run cannot be plotted or selected. Selection
+validates each run, rejects conflicting IDs and compares completion instants
+then lexical IDs within the full identity. Legacy records without completion
+times remain inspectable without a fabricated current pointer.
