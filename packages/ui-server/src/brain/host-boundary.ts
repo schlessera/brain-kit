@@ -561,6 +561,8 @@ export interface HostBoundaryOptions {
   history?: () => boolean;
   /** Launch-qualification diagnostics for this brain's layout (#4301); never a verdict another launch reads. */
   privateStateEvents?: (event: WorkerPrivateStateEvent) => void;
+  /** The result of every completed status, admission and launch check of this boundary, for diagnosis only (#4495). */
+  isolationChecks?: (refusal: OperationalStateCheck["refusal"]) => void;
   /**
    * Every maintenance launch whose Git attribute walk runs reports the
    * unreadable subtrees it skipped, `[]` when none (#5700). A diagnostic only.
@@ -848,9 +850,13 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
   };
   // The verdict running turns' host-side reads follow (#4496): every status, admission and launch check replaces it.
   let isolationRefusal: OperationalStateCheck["refusal"];
+  const isolationChecked = (refusal: OperationalStateCheck["refusal"]) => {
+    isolationRefusal = refusal;
+    options.isolationChecks?.(refusal);
+  };
   const checkOperationalState = (checkOptions?: StateCheckOptions) => {
     const checked = evaluateOperationalState(checkOptions);
-    isolationRefusal = checked.refusal;
+    isolationChecked(checked.refusal);
     return checked;
   };
   const evaluateOperationalState = (
@@ -1002,7 +1008,7 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
     roots: () => operationalStatePaths(layoutWithPinned().walkLayout),
     walk: () => {
       const refusal = operationalStateRefusal(layoutWithPinned().walkLayout);
-      isolationRefusal = refusal;
+      isolationChecked(refusal);
       return refusal
         ? {
             reason: refusal.reason as

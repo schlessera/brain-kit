@@ -878,6 +878,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     let onPrivateStateEvent: (event: WorkerPrivateStateEvent, at?: number) => void = (event) => {
       bootPrivateStateEvents.push({ event, at: Date.now() });
     };
+    // Every isolation check, admissions included, likewise (#4495).
+    type IsolationCheck = Parameters<
+      ReturnType<typeof createActivityRuntime>["runtime"]["recordIsolationCheck"]
+    >;
+    const bootIsolationChecks: IsolationCheck[] = [];
+    let onIsolationCheck: (...check: IsolationCheck) => void = (refusal) => {
+      bootIsolationChecks.push([refusal, Date.now()]);
+    };
     // Bound once Activity exists, like the events above: a boot launch's walk
     // is kept and recorded then, so its skipped subtrees are not lost (#5700).
     let bootUnreadable: { skipped: readonly UnreadableSubtree[]; at: Date } | undefined;
@@ -907,6 +915,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       log: brainLog,
       workerHost: latestOrdinary,
       privateStateEvents: (event) => onPrivateStateEvent(event),
+      isolationChecks: (refusal) => onIsolationCheck(refusal),
       unreadableSubtrees: (skipped) => onUnreadableSubtrees(skipped),
     });
     disposal.own("host-execution", () => hostExecution.release());
@@ -1338,6 +1347,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       });
     };
     for (const { event, at } of bootPrivateStateEvents.splice(0)) onPrivateStateEvent(event, at);
+    onIsolationCheck = activity.runtime.recordIsolationCheck;
+    for (const check of bootIsolationChecks.splice(0)) onIsolationCheck(...check);
     onUnreadableSubtrees = (skipped) => activity.runtime.recordUnreadableSubtrees(skipped);
     if (bootUnreadable)
       activity.runtime.recordUnreadableSubtrees(bootUnreadable.skipped, bootUnreadable.at);

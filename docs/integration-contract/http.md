@@ -1932,8 +1932,12 @@ line goes to stderr instead. A skip is never silent.
 The authenticated status field `runtime.operationalStateLastFailure` retains
 the last incomplete check across recovery and restart: `{ at,
 errorClass: "OperationalStateAliasVerificationUnavailable", callSite:
-"operationalStateRefusal", scope: "governed", detail }`. It is a diagnostic,
-not a cached availability verdict.
+"operationalStateRefusal", scope: "governed", detail }`. Boot, status, turn
+admission and worker launch checks all record it. `at` is when the failure last
+began: a repeat with no completed check in between keeps it, and a failure that
+returns after one, or that outlives a restart, gets a new time (#4495). It is a
+diagnostic, not a cached availability verdict, and a failed write never changes
+a check's result.
 
 
 
