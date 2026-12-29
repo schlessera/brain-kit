@@ -7,7 +7,15 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { deflateSync } from "node:zlib";
-import { chromium, type Browser, type BrowserContext, type Page, type Route } from "playwright";
+import {
+  chromium,
+  type Browser,
+  type BrowserContext,
+  type Page,
+  type Request as BrowserRequest,
+  type Response as BrowserResponse,
+  type Route,
+} from "playwright";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
 import {
   createRecordingObservability,
@@ -478,6 +486,7 @@ type Probe = {
   handshakeFailures(): number;
   connected(): boolean;
   received(type: string, sessionId: string): number;
+  queueConfirmed(sessionId: string): boolean;
   queueOnlyUpdate(message: string): boolean;
   queueReceipts(messages: string[]): number[];
   replayComplete(sessionId: string): boolean;
@@ -491,7 +500,8 @@ type Probe = {
 };
 const probe = <T>(page: Page, fn: (p: Probe) => T) =>
   page.evaluate(`(${fn.toString()})(window.__continuity)`) as Promise<T>;
-async function until(page: Page, predicate: string, timeout = 20_000) {
+const SCENE_WAIT_MS = 20_000;
+async function until(page: Page, predicate: string, timeout = SCENE_WAIT_MS) {
   try {
     await page.waitForFunction(
       `(() => { const p = window.__continuity; return ${predicate}; })()`,
@@ -733,6 +743,64 @@ async function scene(cell: Cell, prepare = prepareScene): Promise<Scene> {
   }
 }
 
+/** The pill appears locally before the host consumes the queued draft.
+ * Start the next one after the page applies that acceptance (#6807, #6810). */
+async function prepareDraftImage(page: Page, session: string, text: string) {
+  let phase = "queue confirmation";
+  let posts = 0;
+  let status: number | undefined;
+  const upload = (r: BrowserRequest) => r.method() === "POST" && r.url().endsWith("/files");
+  const started = (r: BrowserRequest) => {
+    if (upload(r)) posts++;
+  };
+  const answered = (r: BrowserResponse) => {
+    if (upload(r.request())) status = r.status();
+  };
+  page.on("request", started);
+  page.on("response", answered);
+  try {
+    await page.waitForFunction(
+      (id) => (window as unknown as { __continuity: Probe }).__continuity.queueConfirmed(id),
+      session,
+      { timeout: SCENE_WAIT_MS },
+    );
+    phase = "draft text";
+    await composer(page).fill(text);
+    phase = "image selection";
+    await page
+      .locator('input[type="file"][accept="image/*"]:not([capture])')
+      .setInputFiles({ name: "sail.png", mimeType: "image/png", buffer: SAIL });
+    phase = "draft image";
+    await page.waitForFunction(
+      (id) => {
+        const p = (window as unknown as { __continuity: Probe }).__continuity;
+        const draft = p.draft();
+        return p.activeSessionId() === id && draft.sessionId === id && draft.images === 1;
+      },
+      session,
+      { timeout: SCENE_WAIT_MS },
+    );
+  } catch (error) {
+    const state = await page
+      .evaluate((id) => {
+        const p = (window as unknown as { __continuity: Probe }).__continuity;
+        const draft = p.draft();
+        return {
+          sessionActive: p.activeSessionId() === id,
+          ownsDraft: draft.sessionId === id,
+          confirmed: p.queueConfirmed(id),
+          images: draft.images,
+        };
+      }, session)
+      .catch(() => null);
+    console.error("CONTINUITY_DRAFT_IMAGE", { phase, posts, status, state });
+    throw error;
+  } finally {
+    page.off("request", started);
+    page.off("response", answered);
+  }
+}
+
 async function prepareScene(context: BrowserContext, cell: Cell): Promise<Scene> {
   const tag = `(${cell.name})`;
   const net: Net = {
@@ -885,11 +953,7 @@ async function prepareScene(context: BrowserContext, cell: Cell): Promise<Scene>
 
   // A's draft: words, an image and a track whose upload has not landed (#951).
   const draft = `Steer west of Scylla toward Ithaca ${tag}`;
-  await composer(page).fill(draft);
-  await page
-    .locator('input[type="file"][accept="image/*"]:not([capture])')
-    .setInputFiles({ name: "sail.png", mimeType: "image/png", buffer: SAIL });
-  await until(page, "p.draft().images === 1");
+  await prepareDraftImage(page, A, draft);
   await page
     .locator("input[data-files-input]")
     .setInputFiles({ name: TRACK_NAME, mimeType: "application/geo+json", buffer: TRACK });
