@@ -70,3 +70,61 @@ A whole invalid or partial run cannot be plotted or selected. Selection
 validates each run, rejects conflicting IDs and compares completion instants
 then lexical IDs within the full identity. Legacy records without completion
 times remain inspectable without a fabricated current pointer.
+
+## Model matrix
+
+Use an external output directory. With a plan like this in an external JSON
+file, `bun evals/matrix.ts --replay <plan> <directory>` looks up matching
+recorded arms without credentials or network. A match is a reference to
+an existing observation. It is never a new independent measurement.
+
+```json
+{
+  "issue": 839,
+  "measurement": "ithaca-replay",
+  "revision": "recorded",
+  "protocol": "capture",
+  "rubric": "routing",
+  "targets": [
+    {
+      "provider": "typesafe",
+      "endpoint": "https://api.typesafe.ai/v1/systemone",
+      "credentialEnv": "TYPESAFE_API_KEY",
+      "model": "jev-1.13.0"
+    }
+  ],
+  "repetitions": 3,
+  "concurrency": 1
+}
+```
+
+Add targets and optional `efforts` to take their Cartesian product. Omission
+selects only `default`, whose effective level remains unknown. Select `max`
+explicitly. Change `measurement` for a new independent run. The matrix
+binds each attempt to its parameters, fixture and harness hashes, runtime,
+source revision and stored evidence. It resumes identical complete cells
+only. Read the report at the printed path for incomplete and skipped cells,
+client outcomes, physical requests, retries, model versions and token counts.
+Optional target `price` holds `inputPerMillion` and `outputPerMillion` in USD.
+A missing price or incomplete usage leaves cost per thousand calls unknown.
+
+Only with separate permission, `bun evals/matrix.ts --live-wire <plan> <directory>`
+performs the #919 transport check, one choice and one noul through each of
+the core and server clients. This probe uses a fixed fictional voyage and
+does not measure scenario quality. TypeSafe uses `TYPESAFE_API_KEY`. For
+`workers-ai`, supply the approved per-model Workers AI endpoint in the
+external plan, `CLOUDFLARE_API_TOKEN` and the selected `clef` or `clef-flash`
+ID. No provider defaults to a different target. Missing credentials skip a
+target. Never commit a private plan or its report.
+
+For live work, verify the [standing limits](https://github.com/schlessera/brain-kit/issues/838#issuecomment-6025723682),
+model and issue scope first. Supply `EVAL_AUTHORIZED_ISSUE`,
+`EVAL_AUTHORIZED_MODELS` (comma-separated), a conservative positive
+`maxAttemptUsd` per target and one shared external `EVAL_USAGE_FILE`.
+It is a newline-terminated JSONL ledger of `issue`, `model` and `usd` amounts
+for **all** prior charges, reviews and outstanding reservations. Never
+initialize a fresh allowance for a rerun or substitute zero for unknown
+charges. Missing, incomplete or unverified history precludes a live run.
+The runner reserves before each physical call under the original issue
+and the combined pool. Reservations bound possible charges and are not
+invoices. Serialize subscription work, stop at limits and never use overage.

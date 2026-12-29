@@ -1,0 +1,305 @@
+/** A cell is isolated by its full plan and repetition. Never resume from a partial response. */
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
+import { join, relative } from "node:path";
+import { z } from "zod";
+import { discover, repo, sha256 } from "./catalog";
+import { canonical, results } from "./results";
+import { probe } from "./wire";
+
+const positive = z.number().positive();
+const label = z.string().trim().min(1);
+const targetSchema = z.strictObject({
+  provider: label,
+  endpoint: z.url({ protocol: /^https$/ }),
+  credentialEnv: z.string().regex(/^[A-Z][A-Z0-9_]*$/),
+  model: label,
+  price: z
+    .strictObject({
+      inputPerMillion: z.number().nonnegative(),
+      outputPerMillion: z.number().nonnegative(),
+    })
+    .optional(),
+  maxAttemptUsd: positive.optional(),
+});
+const planSchema = z.strictObject({
+  issue: positive.int(),
+  targets: z.array(targetSchema).min(1),
+  efforts: z
+    .array(z.enum(["default", "low", "medium", "high", "xhigh", "max"]))
+    .min(1)
+    .default(["default"]),
+  repetitions: positive.int(),
+  concurrency: positive.int().max(32),
+  measurement: label,
+  protocol: label,
+  rubric: label,
+  revision: label,
+  timeoutMs: positive.int().default(10000),
+});
+type Target = z.infer<typeof targetSchema>;
+export type Plan = z.input<typeof planSchema>;
+export interface Cell {
+  id: string;
+  issue: number;
+  scenario: string;
+  target: Target;
+  effort: string;
+  rep: number;
+  fixtureSha: string;
+  configuration: string;
+  measurement: string;
+  protocol: string;
+  rubric: string;
+  revision: string;
+  runtime: string;
+  repetitions: number;
+  timeoutMs: number;
+}
+export function expand(input: Plan) {
+  const plan = planSchema.parse(input);
+  const home = discover().find((s) => s.sets.some((set) => set.issue === plan.issue));
+  if (!home) throw Error("Unknown eval case set #" + plan.issue);
+  const set = home.sets.find((s) => s.issue === plan.issue)!;
+  const fixtureSha = sha256(canonical(set.cases));
+  const cells: Cell[] = [];
+  for (const target of plan.targets)
+    for (const effort of plan.efforts) {
+      const details = {
+        scenario: home.id,
+        issue: plan.issue,
+        target,
+        effort,
+        fixtureSha,
+        measurement: plan.measurement,
+        protocol: plan.protocol,
+        rubric: plan.rubric,
+        revision: plan.revision,
+        runtime: Bun.version,
+        repetitions: plan.repetitions,
+        timeoutMs: plan.timeoutMs,
+      };
+      const configuration = sha256(
+        canonical({
+          ...details,
+          concurrency: plan.concurrency,
+          harness: sha256(readFileSync(join(repo, set.harness))),
+          evidence: set.records.map((r) => r.sha256),
+        }),
+      );
+      for (let rep = 0; rep < plan.repetitions; rep++)
+        cells.push({ ...details, configuration, rep, id: sha256(configuration + "/" + rep) });
+    }
+  if (new Set(cells.map((c) => c.id)).size !== cells.length) throw Error("Duplicate matrix cell");
+  return cells;
+}
+
+const charge = z.object({ issue: positive.int(), model: label, usd: z.number().nonnegative() });
+/** Carry forward every previous issue, rerun and review. A reservation survives crashes. */
+export function reserve(ledger: string, issue: number, model: string, usd: number) {
+  positive.parse(usd);
+  const lock = ledger + ".lock";
+  mkdirSync(lock);
+  try {
+    const history = readFileSync(ledger, "utf8");
+    if (!history.trim() || !history.endsWith("\n")) throw Error("Unverified allowance");
+    const entries = history
+      .trimEnd()
+      .split("\n")
+      .map((line) => charge.parse(JSON.parse(line)));
+    const total = entries.reduce((n, r) => n + r.usd, 0);
+    const used = entries.filter((r) => r.issue === issue).reduce((n, r) => n + r.usd, 0);
+    if (!entries.some((r) => r.issue === issue)) throw Error("Missing issue allowance history");
+    if (total + usd > 150 || used + usd > 15) throw Error("Cumulative usage limit");
+    appendFileSync(ledger, canonical(charge.parse({ issue, model, usd })) + "\n", { flush: true });
+  } finally {
+    rmSync(lock, { recursive: true });
+  }
+}
+
+const nullableCount = z.number().int().nonnegative().nullable();
+const sample = z.strictObject({
+  client: z.enum(["core", "server"]),
+  question: z.enum(["choice", "noul"]),
+  outcome: label,
+  answeredModel: label.nullable(),
+  physicalRequests: z.number().int().nonnegative(),
+  inputTokens: nullableCount,
+  outputTokens: nullableCount,
+  latencyMs: z.number().nonnegative(),
+});
+export type Sample = z.infer<typeof sample>;
+const receipt = z.strictObject({
+  samples: z.array(sample),
+  observedEffort: label.nullable(),
+  reason: label.nullable(),
+  runIds: z.array(label),
+  status: z.enum(["complete", "partial", "unavailable"]),
+});
+export type Receipt = z.infer<typeof receipt>;
+export function incomplete(reason: string, status: "partial" | "unavailable" = "partial"): Receipt {
+  return { status, reason, samples: [], observedEffort: null, runIds: [] };
+}
+function summarize(cell: Cell, r: Receipt) {
+  const physicalRequests = r.samples.reduce((n, s) => n + s.physicalRequests, 0);
+  const retries = r.samples.reduce((n, s) => n + Math.max(s.physicalRequests - 1, 0), 0);
+  const latency = r.samples.map((s) => s.latencyMs).sort((a, b) => a - b);
+  function sum(key: "inputTokens" | "outputTokens") {
+    return r.samples.length && r.samples.every((s) => s[key] !== null)
+      ? r.samples.reduce((n, s) => n + s[key]!, 0)
+      : null;
+  }
+  const inputTokens = sum("inputTokens"),
+    outputTokens = sum("outputTokens"),
+    price = cell.target.price;
+  const costPer1000 =
+    price && inputTokens !== null && outputTokens !== null && physicalRequests
+      ? (inputTokens * price.inputPerMillion + outputTokens * price.outputPerMillion) /
+        1000 /
+        physicalRequests
+      : null;
+  return {
+    cell,
+    ...r,
+    physicalRequests,
+    retries,
+    inputTokens,
+    outputTokens,
+    costPer1000,
+    p50Ms: latency[Math.ceil(latency.length * 0.5) - 1] ?? null,
+    p95Ms: latency[Math.ceil(latency.length * 0.95) - 1] ?? null,
+  };
+}
+export type Dispatch = (cell: Cell, dir: string, signal: AbortSignal) => Promise<Receipt>;
+function validateReceipt(value: unknown) {
+  const r = receipt.parse(value);
+  if (
+    r.status === "complete" &&
+    (r.reason !== null ||
+      (!r.samples.length && !r.runIds.length) ||
+      r.samples.some((s) => s.outcome !== "answered" || !s.physicalRequests))
+  )
+    throw Error("Invalid completion");
+  return r;
+}
+export async function matrix(
+  input: Plan,
+  dir: string,
+  mode: "replay" | "stub" | "live",
+  dispatch: Dispatch,
+  signal = new AbortController().signal,
+) {
+  const cells = expand(input);
+  mkdirSync(dir, { recursive: true });
+  const output = new Array<ReturnType<typeof summarize>>(cells.length);
+  let next = 0,
+    stop: string | null = null;
+  async function worker() {
+    while (next < cells.length) {
+      const index = next++,
+        cell = cells[index];
+      const home = join(dir, mode + "-" + cell.id);
+      mkdirSync(home, { recursive: true });
+      const saved = join(home, "complete.json");
+      if (existsSync(saved)) {
+        const row = JSON.parse(readFileSync(saved, "utf8"));
+        const r = validateReceipt(row.result);
+        if (
+          row.id !== cell.id ||
+          row.mode !== mode ||
+          r.status !== "complete" ||
+          row.sha256 !== sha256(canonical([cell, r, mode]))
+        )
+          throw Error("Resume identity mismatch");
+        output[index] = summarize(cell, r);
+        continue;
+      }
+      if (signal.aborted || stop) {
+        output[index] = summarize(cell, incomplete(stop ?? "cancelled"));
+        continue;
+      }
+      const scratch = mkdtempSync(join(home, "attempt-"));
+      let result: Receipt;
+      try {
+        result = validateReceipt(await dispatch(cell, scratch, signal));
+      } catch {
+        result = incomplete("dispatch failed");
+      }
+      if (signal.aborted) result = { ...result, status: "partial", reason: "cancelled" };
+      if (result.status === "partial") stop = result.reason ?? "incomplete";
+      const stored = canonical({
+        id: cell.id,
+        mode,
+        result,
+        sha256: sha256(canonical([cell, result, mode])),
+      });
+      writeFileSync(join(scratch, "receipt.json"), stored, { flag: "wx" });
+      if (result.status === "complete") writeFileSync(saved, stored, { flag: "wx" });
+      output[index] = summarize(cell, result);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(cells.length, input.concurrency) }, worker));
+  const report = {
+    schemaVersion: 1,
+    mode,
+    complete: output.every((row) => row.status === "complete"),
+    rows: output,
+  };
+  const json = canonical(report);
+  const file = join(dir, "report-" + sha256(json) + ".json");
+  if (!existsSync(file)) writeFileSync(file, json, { flag: "wx" });
+  else if (readFileSync(file, "utf8") !== json) throw Error("Conflicting report");
+  return { file, report };
+}
+
+export function replay(): Dispatch {
+  const all = discover().flatMap(results);
+  return async (cell) => {
+    const runs = all.filter(
+      (r) =>
+        r.identity.issue === cell.issue &&
+        r.identity.model === cell.target.model &&
+        r.identity.requestedEffort === (cell.effort === "default" ? null : cell.effort) &&
+        r.kind !== "reused" &&
+        r.status === "complete" &&
+        r.identity.repetitions > cell.rep,
+    );
+    if (!runs.length) return incomplete("No matching recorded arm", "unavailable");
+    return {
+      status: "complete",
+      observedEffort: null,
+      reason: null,
+      samples: [],
+      runIds: runs.map((r) => r.id),
+    };
+  };
+}
+if (import.meta.main) {
+  const [flag, config, out, ...rest] = Bun.argv.slice(2);
+  if (!["--replay", "--live-wire"].includes(flag) || !config || !out || rest.length)
+    throw Error("Use --replay or --live-wire followed by a plan JSON and external output directory");
+  const plan = planSchema.parse(await Bun.file(config).json());
+  if (!relative(repo, realpathSync(out)).startsWith("../")) throw Error("Use external scratch");
+  const abort = new AbortController();
+  for (const event of ["SIGINT", "SIGTERM"] as const) process.on(event, () => abort.abort());
+  const live = flag === "--live-wire";
+  const dispatch: Dispatch = live
+    ? (cell, _, signal) => probe(cell, signal, process.env, fetch)
+    : replay();
+  const { file, report } = await matrix(
+    plan,
+    out,
+    live ? "live" : "replay",
+    dispatch,
+    abort.signal,
+  );
+  console.log(JSON.stringify({ file, complete: report.complete, rows: report.rows.length }));
+}
