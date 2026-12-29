@@ -32,7 +32,7 @@ import {
   type ClientMessage,
   type ThinkingLevel,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { useChatStore, activeChat, restorationOf } from "../../stores/chat-store.js";
+import { useChatStore, activeChat, hostFinishing, restorationOf } from "../../stores/chat-store.js";
 import { useConnectionStore } from "../../stores/connection-store.js";
 import { deriveConnectionIssue } from "../../lib/connection-issue.js";
 import { useFollowUpStore } from "../../stores/follow-up-store.js";
@@ -610,7 +610,8 @@ export const Composer = memo(function Composer({
   const queueHeld = useFollowUpStore(
     (s) => sessionId !== null && s.waiting[sessionId] !== undefined,
   );
-  const queues = isStreaming || queueHeld;
+  // The answer is complete and the host still works on its turn (#4311).
+  const finishing = useChatStore((s) => hostFinishing(activeChat(s)));
   // A conversation with a settled reply can be continued on another backend (#61).
   const hasSettledTurn = useChatStore((s) => {
     const msgs = activeChat(s).messages;
@@ -735,6 +736,10 @@ export const Composer = memo(function Composer({
   );
   const chatRequestAck = useConnectionStore((s) => s.chatRequestAck);
   const followUpQueue = useConnectionStore((s) => s.followUpQueue);
+  // While the host finishes, a send waits in its queue, or waits here.
+  const queuesFinishing = finishing && followUpQueue && chatRequestAck && sessionId !== null;
+  const finishingHolds = finishing && !isStreaming && !queuesFinishing;
+  const queues = isStreaming || queueHeld || queuesFinishing;
   const vpnStatus = useConnectionStore((s) => s.vpnStatus);
   const handshakeFailures = useConnectionStore((s) => s.handshakeFailures);
   const lastCloseCode = useConnectionStore((s) => s.lastCloseCode);
@@ -1203,6 +1208,7 @@ export const Composer = memo(function Composer({
       (!text && !hasAttachments) ||
       wsStatus !== "connected" ||
       waiting ||
+      finishingHolds ||
       sessionProfile.saving ||
       sessionProfile.awaitingDraftFacts
     )
@@ -1520,7 +1526,7 @@ export const Composer = memo(function Composer({
     if (hold.kind === "blocked") {
       setHeldSend(false);
       setEffortNotice(hold.sentence);
-    } else if (hold.kind === "send" && wsStatus === "connected") {
+    } else if (hold.kind === "send" && wsStatus === "connected" && !finishingHolds) {
       setHeldSend(false);
       submitHeldDraft.current();
     }
@@ -1534,6 +1540,7 @@ export const Composer = memo(function Composer({
     draftFailure,
     draftFiles,
     wsStatus,
+    finishingHolds,
     frameVersion,
   ]);
 
@@ -1751,6 +1758,7 @@ export const Composer = memo(function Composer({
     hasDraft &&
     wsStatus === "connected" &&
     !waiting &&
+    !finishingHolds &&
     restorePhase === null &&
     !sessionProfile.saving &&
     !sessionProfile.awaitingDraftFacts &&
@@ -1950,6 +1958,7 @@ export const Composer = memo(function Composer({
               (restorePhase !== null ||
                 sessionProfile.saving ||
                 sessionProfile.awaitingDraftFacts ||
+                finishingHolds ||
                 (outgoingFull !== null && !isStreaming))
                 ? // The kit's disabled send, with its own reason (#1328).
                   "offline"
@@ -1985,7 +1994,9 @@ export const Composer = memo(function Composer({
                         ? undefined
                         : isStreaming
                           ? `${followUpHint} · ${finePointer ? "esc or " : ""}the stop button ends the run`
-                          : `${followUpHint} · a follow-up is being edited`
+                          : queueHeld
+                            ? `${followUpHint} · a follow-up is being edited`
+                            : followUpHint
             }
             blockedWhy={
               wsStatus === "connected" &&
@@ -2003,7 +2014,9 @@ export const Composer = memo(function Composer({
                     : wsStatus === "connected" && restorePhase !== null
                       ? `${restorePhase === "failed" ? "this conversation could not be restored" : "restoring this conversation"} · your draft is kept`
                       : wsStatus === "connected"
-                        ? undefined
+                        ? finishingHolds
+                          ? `Sends when ${root.config.assistantName} has finished the last message.`
+                          : undefined
                         : `${connectionIssue === "capacity" ? "the host is full" : connectionIssue === "refused" ? "the host refused the connection" : "needs the host"} · your draft is kept`
             }
             paletteOpen={showCommandPalette}

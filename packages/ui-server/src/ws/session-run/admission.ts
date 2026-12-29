@@ -19,6 +19,7 @@ import { turnLogAttributes } from "../limits.js";
 import type { HostWork, QueuedFollowUp, RunningTurn } from "../turns.js";
 import type { RunBilling } from "./billing.js";
 import { budgetAttribution, budgetEvent } from "./budget.js";
+import { announcePhase } from "./turn-phase.js";
 import type { SessionSlot, TurnLifecycle, TurnRun } from "./types.js";
 import { hostStopOf, stopTurnForHost } from "../host-stop.js";
 import { handoffInherits } from "../handoff-links.js";
@@ -196,6 +197,8 @@ export function announceTurnStart(
       started: { entry: current, turnId: turn.turnId },
     });
   }
+  // The slot's first request was told so when it was accepted.
+  if (turn.turnId !== slot.firstTurnId) announcePhase(host, turn, "preparing");
   host.networkTurns?.begin(turn.turnId);
   host.reportTurnStarted(turn);
   current.work?.started(turn.turnId);

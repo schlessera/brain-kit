@@ -158,6 +158,18 @@ export interface ChatMessage {
   runtimeNoticeLive?: boolean;
   /** While streaming: the failed model call the runtime is retrying (#575). */
   retry?: TurnRetry;
+  /** What the host last said it is doing with this turn (#4311); gone once content arrives or the host is idle. */
+  hostPhase?: HostPhase;
+  /** The turn ended with a complete answer, live in this client. */
+  answered?: true;
+}
+
+/** A phase the host reported (#4311). */
+export interface HostPhase {
+  /** As the host named it; null when its status named none. */
+  name: string | null;
+  /** When the frame arrived, on this client's clock. */
+  at: number;
 }
 
 /**
@@ -991,6 +1003,25 @@ export interface ChatState {
   /** Show (or with null, clear) the retry the streaming turn is waiting on. */
   setRetry: (key: ChatKey, retry: TurnRetry | null) => void;
   /**
+   * Record the phase the host reported for a turn (#4311) on its reply: null
+   * when the status named none. `scoped` says the frame named the session, so
+   * the newest reply is its own unless an identity says otherwise.
+   */
+  setHostPhase: (
+    key: ChatKey,
+    name: string | null,
+    frame: { turnId?: string; requestId?: string; scoped: boolean },
+  ) => void;
+  /** The newest reply's phase is over: content arrived, or the host is idle. */
+  clearHostPhase: (key: ChatKey) => void;
+  /**
+   * The connection dropped: no chat's phase is known any more, and the frame
+   * that would end it may never arrive.
+   */
+  clearHostPhases: () => void;
+  /** The newest reply's turn ended with a complete answer. */
+  markAnswered: (key: ChatKey) => void;
+  /**
    * Attach classified blocks (D42) to the assistant message of `turnId`, or,
    * when the turn is unknown, to the last assistant message only if it has
    * finished — never to a newer message still streaming.
@@ -1073,6 +1104,12 @@ export function restorationOf(
   if (!sessionId || state.buffers[sessionId]?.historyConfirmed) return null;
   const failure = state.restoreFailures[sessionId];
   return failure ? { sessionId, phase: "failed", failure } : { sessionId, phase: "restoring" };
+}
+
+/** The newest answer is complete and the host still works on its turn (#4311). */
+export function hostFinishing(chat: Pick<SessionChat, "messages"> | null | undefined): boolean {
+  const reply = chat?.messages.findLast((message) => message.role === "assistant");
+  return reply?.hostPhase?.name === "finishing";
 }
 
 /** The buffer currently in view (draft when no session is bound). */

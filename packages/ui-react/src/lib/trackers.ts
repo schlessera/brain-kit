@@ -145,7 +145,8 @@ export function trackerEventsForFrame(msg: ServerMessage): TrackerLiveEvent[] {
     case "status":
       if (msg.status === "queued") return [{ kind: "queued", requestId: msg.requestId ?? null }];
       if (msg.status === "cancelled") return [{ kind: "terminal", turnId, outcome: "cancelled" }];
-      if (msg.status === "idle") return [];
+      // `finishing` follows the backend's idle: the turn's own end is its result.
+      if (msg.status === "idle" || msg.phase === "finishing") return [];
       return [{ kind: "running", turnId, requestId: null }];
     case "text_delta":
     case "thinking_delta":

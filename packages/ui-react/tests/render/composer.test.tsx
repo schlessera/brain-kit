@@ -3,7 +3,7 @@ registerComposerDom();
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
+import type { ClientMessage, ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { Composer } from "../../src/components/chat/composer.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
@@ -134,6 +134,64 @@ test("failed transport restores text and images, withdraws the optimistic turn, 
   expect(root.stores.chat.getState().buffers[SESSION]!.messages).toEqual([]);
   expect(m.frames).toHaveLength(1);
   expect(m.frames[0]).toMatchObject({ text: TEXT, attachments: [image.attachment] });
+});
+
+/** A session whose answer is complete while the host still works on the turn (#4311). */
+function finishing(followUpQueue: boolean) {
+  const root = fixture();
+  root.stores.connection.setState({ followUpQueue });
+  const deliver = (frame: object) =>
+    root.connection.handleServerMessage({
+      sessionId: SESSION,
+      turnId: "turn-raft",
+      ...frame,
+    } as ServerMessage);
+  deliver({ type: "text_delta", text: "The lashings hold." });
+  root.connection.flushChatDeltas();
+  deliver({ type: "status", status: "idle" });
+  deliver({ type: "status", status: "thinking", phase: "finishing" });
+  return {
+    m: mount(root),
+    hostIdle: () => act(() => deliver({ type: "status", status: "idle", hostTurnComplete: true })),
+  };
+}
+
+test("while the host finishes, a send joins its queue and opens no reply of its own", async () => {
+  const { m } = finishing(true);
+  await tick();
+  expect(m.view.queryByRole("button", { name: /stop/i }), "the answer is complete").toBeNull();
+  m.type(TEXT);
+  m.send();
+  expect(m.frames).toHaveLength(1);
+  expect(m.frames[0]).toMatchObject({ type: "chat_message", text: TEXT, sessionId: SESSION });
+  expect(m.root.stores.followUp.getState().local[SESSION]?.map((entry) => entry.text)).toEqual([
+    TEXT,
+  ]);
+  const chat = m.root.stores.chat.getState().buffers[SESSION]!;
+  expect(chat.isStreaming).toBe(false);
+  expect(chat.messages.map((message) => message.role)).toEqual(["assistant"]);
+});
+
+test("a host without a queue takes no send until it has finished, and the button says why", async () => {
+  const { m, hostIdle } = finishing(false);
+  await tick();
+  m.type(TEXT);
+  const why = "Sends when Brain has finished the last message.";
+  const send = m.view.getByRole("button", { name: /Send/ });
+  expect(send.getAttribute("aria-disabled")).toBe("true");
+  expect(send.getAttribute("title")).toBe(why);
+  expect(
+    m.view.container.ownerDocument.getElementById(send.getAttribute("aria-describedby")!)
+      ?.textContent,
+  ).toContain(why);
+  expect(m.view.queryByRole("button", { name: /stop/i })).toBeNull();
+  fireEvent.click(send);
+  expect(m.frames).toEqual([]);
+  expect(m.field().value, "typing goes on").toBe(TEXT);
+  hostIdle();
+  m.send();
+  expect(m.frames).toHaveLength(1);
+  expect(m.frames[0]).toMatchObject({ text: TEXT, sessionId: SESSION });
 });
 
 test("offline send is refused while the draft stays editable and nothing is sent", async () => {

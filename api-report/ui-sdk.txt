@@ -616,6 +616,7 @@ export "." (./src/index.ts)
   type TurnJournalChange
   type TurnJournalDetails
   type TurnJournalSummary
+  type TurnPhase
   type TurnRetry
   type TurnRevertPath
   type TurnRevertPlan
@@ -1722,6 +1723,7 @@ export "./client" (./src/client/index.ts)
   type TurnJournalChange
   type TurnJournalDetails
   type TurnJournalSummary
+  type TurnPhase
   type TurnRetry
   type TurnRevertPath
   type TurnRevertPlan
@@ -2746,6 +2748,7 @@ export "./protocol" (./src/protocol.ts)
   type TurnJournalChange
   type TurnJournalDetails
   type TurnJournalSummary
+  type TurnPhase
   type TurnRetry
   type TurnRevertPath
   type TurnRevertPlan
@@ -4233,6 +4236,7 @@ export "./server" (./src/server/index.ts)
   type TurnJournalChange
   type TurnJournalDetails
   type TurnJournalSummary
+  type TurnPhase
   type TurnRetry
   type TurnRevertPath
   type TurnRevertPlan
@@ -10647,7 +10651,7 @@ signatures (every public export and the types it is made of)
         entries: FileEntry[];
     }
   FirstPartyFailureClass (packages/ui-sdk/src/failure-classes.ts)
-    type FirstPartyFailureClass = "authentication_failed" | "oauth_org_not_allowed" | "account_on_hold" | "verification_required" | "billing_error" | "subscription_required" | "host_refused" | "auth_failure" | "settings_conflict" | "sharing_configuration" | "session_roster_incompatible" | "fast_output_unavailable" | "rate_limit" | "overloaded" | "server_error" | "invalid_request" | "model_not_found" | "max_output_tokens" | "cloud_credential_error" | "worker_host_unsupported" | "session_too_large" | "worker_resource_limit" | "worker_state_busy" | "worker_state_exceeded" | "worker_state_save_refused" | "journal_capacity" | "journal_unavailable" | "code_receipt_malformed" | "private_state_unverified" | "private_state_exposed" | "OperationalStateAliasVerificationUnavailable" | "budget_exceeded" | "budget_unavailable" | "input_safety_unavailable" | "safety_recording_unavailable" | "safety_recording_paused" | "safety_recording_chat_full" | "safety_recording_brain_full" | "unknown";
+    type FirstPartyFailureClass = "authentication_failed" | "oauth_org_not_allowed" | "account_on_hold" | "verification_required" | "billing_error" | "subscription_required" | "host_refused" | "auth_failure" | "settings_conflict" | "sharing_configuration" | "session_roster_incompatible" | "fast_output_unavailable" | "rate_limit" | "overloaded" | "server_error" | "invalid_request" | "model_not_found" | "max_output_tokens" | "cloud_credential_error" | "worker_host_unsupported" | "session_too_large" | "worker_resource_limit" | "worker_state_busy" | "worker_state_exceeded" | "worker_state_save_refused" | "journal_capacity" | "journal_unavailable" | "code_receipt_malformed" | "private_state_unverified" | "private_state_exposed" | "OperationalStateAliasVerificationUnavailable" | "startup_release_stalled" | "budget_exceeded" | "budget_unavailable" | "input_safety_unavailable" | "safety_recording_unavailable" | "safety_recording_paused" | "safety_recording_chat_full" | "safety_recording_brain_full" | "unknown";
   FirstRequestCacheUsage (packages/ui-sdk/src/protocol.ts)
     export interface FirstRequestCacheUsage {
         inputTokens: number | null;
@@ -21223,6 +21227,7 @@ signatures (every public export and the types it is made of)
         type: "status";
         status: "thinking" | "tool_executing" | "idle" | "cancelled" | "queued";
         detail?: string;
+        phase?: string;
         retry?: TurnRetry;
         activeSessionId?: string;
         requestId?: string;
@@ -22609,6 +22614,8 @@ signatures (every public export and the types it is made of)
         observedAt: number | null;
         budget?: import("./turn-budgets.js").TurnBudgetReceipt;
     }
+  TurnPhase (packages/ui-sdk/src/protocol.ts)
+    export type TurnPhase = "preparing" | "starting" | "model" | "recording" | "finishing";
   TurnRetry (packages/ui-sdk/src/protocol.ts)
     export interface TurnRetry {
         attempt: number;

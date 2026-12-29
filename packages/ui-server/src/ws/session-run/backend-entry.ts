@@ -60,6 +60,7 @@ import { heldProfile, isRelayed, type GovernedAdmission } from "./admission.js";
 import type { TurnBudget } from "./budget.js";
 import { relayPricedBilling, type RunBilling } from "./billing.js";
 import { turnJournalState } from "../../brain/turn-journal.js";
+import { announcingModel } from "./turn-phase.js";
 import type { TurnRun } from "./types.js";
 import { stopTurnForHost } from "../host-stop.js";
 import { googleChatMarked } from "../../google/authority.js";
@@ -943,7 +944,7 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
     applicationAuthority: "server",
     // What the deployment has configured (#6503); the backend reads it only for a new session.
     ...(host.configuredCapabilities ? { configuredCapabilities: host.configuredCapabilities } : {}),
-    startupTiming: run.lifecycle?.startupTiming,
+    startupTiming: announcingModel(host, turn, run.lifecycle?.startupTiming),
     ...(run.workerHostQualification
       ? { workerHostQualification: run.workerHostQualification }
       : {}),

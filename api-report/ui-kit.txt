@@ -71,6 +71,8 @@ export "." (./src/index.ts)
   type CapacitySegment
   type CapacitySegmentKind
   type CapacityThresholds
+  type ChatCodeFacts
+  type ChatCodeMode
   type ChatPolicyBand
   ChatPolicyPanel
   type ChatPolicyPanelProps
@@ -513,6 +515,8 @@ export "." (./src/index.ts)
   type RailItem
   RankList
   type RankListProps
+  ReadOnlyNotice
+  type ReadOnlyNoticeProps
   Receipt
   type ReceiptProps
   type ReceiptRow
@@ -1327,6 +1331,17 @@ signatures (every public export and the types it is made of)
         low: number;
         veryLow: number;
     }
+  ChatCodeFacts (packages/ui-kit/src/chrome/ChatProfileGroup.tsx)
+    export interface ChatCodeFacts {
+        mode: ChatCodeMode | null;
+        runningMode?: ChatCodeMode;
+        disabledReason?: string;
+        saving?: boolean;
+        error?: string;
+        onMode?: (mode: ChatCodeMode) => void;
+    }
+  ChatCodeMode (packages/ui-kit/src/chrome/ChatProfileGroup.tsx)
+    export type ChatCodeMode = "read" | "change";
   ChatPolicyBand (packages/ui-kit/src/chrome/ChatPolicy.tsx)
     export type ChatPolicyBand = Omit<PolicyBandProps, "state" | "count" | "title" | "onClose" | "closeLabel" | "headingId" | "headingRef">;
   ChatPolicyPanel (packages/ui-kit/src/chrome/ChatPolicy.tsx)
@@ -1374,6 +1389,7 @@ signatures (every public export and the types it is made of)
             onHit?: string;
         }[] | null;
         onProfile?: (profile: "governed" | "strict") => void;
+        code?: ChatCodeFacts;
     }
   ChatProfileGroup (packages/ui-kit/src/chrome/ChatProfileGroup.tsx)
     export function ChatProfileGroup({ chat }: ChatProfileGroupProps): import("react").JSX.Element;
@@ -1500,6 +1516,7 @@ signatures (every public export and the types it is made of)
         provider?: string;
         providerDetail?: string;
         providerDetailExplanation?: string;
+        providerSuffix?: string;
         providerExpanded?: boolean;
         providerControls?: string;
         onProvider?: () => void;
@@ -4573,6 +4590,18 @@ signatures (every public export and the types it is made of)
         onChange?: (value: AskUserRankSubmission) => void;
         onMoveChange?: (label: string | null) => void;
     }
+  ReadOnlyNotice (packages/ui-kit/src/chrome/ReadOnlyNotice.tsx)
+    export function ReadOnlyNotice({ noticeRef, ...p }: ReadOnlyNoticeProps): import("react").JSX.Element;
+  ReadOnlyNoticeProps (packages/ui-kit/src/chrome/ReadOnlyNotice.tsx)
+    export interface ReadOnlyNoticeProps {
+        state: "offered" | "allowed";
+        reason?: string;
+        saving?: boolean;
+        error?: string;
+        onAllow?: () => void;
+        onSettings?: () => void;
+        noticeRef?: Ref<HTMLElement>;
+    }
   Receipt (packages/ui-kit/src/evidence/Receipt.tsx)
     export function Receipt(p: ReceiptProps): import("react").JSX.Element;
   ReceiptProps (packages/ui-kit/src/evidence/Receipt.tsx)
@@ -5091,6 +5120,7 @@ signatures (every public export and the types it is made of)
     export interface StreamingAnswerProps {
         phase?: StreamPhase;
         phaseLabel?: string;
+        live?: boolean;
         target?: string;
         elapsed?: string;
         pulse?: boolean;

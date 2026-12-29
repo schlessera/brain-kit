@@ -360,6 +360,30 @@ describe("the draft client", () => {
     expect(chat(), "nothing of it is in the chat").toEqual(before);
   });
 
+  test("one sent while the host finishes the last turn waits in the queue, with no reply opened (#4311)", async () => {
+    vi.useFakeTimers();
+    const host = snapshotHost();
+    const queueing = { ...HELLO.capabilities, followUpQueue: true };
+    const { ui, drafts, socket, id } = boot(host, { ...HELLO, capabilities: queueing });
+    const own = { sessionId: SESSION, turnId: "turn-1" };
+    socket.deliver({ type: "session_info", isNew: false, ...own });
+    socket.deliver({ type: "text_delta", text: "Sailing", ...own });
+    socket.deliver({ type: "status", status: "idle", ...own });
+    socket.deliver({ type: "status", status: "thinking", phase: "finishing", ...own });
+    const chat = () => {
+      const { messages, isStreaming } = ui.stores.chat.getState().buffers[SESSION]!;
+      return { roles: messages.map((message) => message.role), isStreaming };
+    };
+    const before = chat();
+    expect(before.isStreaming, "the answer is complete").toBe(false);
+    const text = "Hold fast to the mast.";
+    drafts().edit(id(), SESSION, { text });
+    drafts().createSnapshot(id(), SESSION, snap({ snapshotId: "s1", requestId: "r1", text }), text);
+    await until(() => socket.messages().length === 1, "the message is sent", undefined, { clock });
+    expect(ui.stores.followUp.getState().local[SESSION]?.map((f) => f.text)).toEqual([text]);
+    expect(chat()).toEqual(before);
+  });
+
   test("a photo set sent while a turn runs waits as its own record, not only as a number of files (#6586)", async () => {
     vi.useFakeTimers();
     const host = snapshotHost();

@@ -648,7 +648,12 @@ export function Composer(p: ComposerProps) {
               style={{
                 ...disc(28, accent.amber.fill, false),
                 ...(sendDisabled
-                  ? { opacity: 0.45, cursor: "default", pointerEvents: "none" }
+                  ? {
+                      opacity: 0.45,
+                      cursor: "default",
+                      // A reason is also its tooltip, which needs the pointer.
+                      ...(blockedWhy ? null : { pointerEvents: "none" }),
+                    }
                   : { cursor: sendAct ? "pointer" : "default" }),
                 ...lastLine,
               }}
@@ -656,6 +661,8 @@ export function Composer(p: ComposerProps) {
               role={sendAct ? "button" : undefined}
               aria-label={sendAct ? (sendDisabled ? "Send — unavailable" : "Send") : undefined}
               aria-disabled={sendAct && sendDisabled ? true : undefined}
+              aria-describedby={sendAct && blockedWhy ? hintId : undefined}
+              title={sendAct ? blockedWhy : undefined}
               tabIndex={sendAct ? (sendDisabled ? -1 : 0) : undefined}
               onClick={sendAct && !sendDisabled ? send : undefined}
               onKeyDown={sendAct && !sendDisabled ? pressable(send) : undefined}

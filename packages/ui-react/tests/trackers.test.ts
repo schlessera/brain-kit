@@ -284,6 +284,13 @@ describe("live frames (rules 3 and 4)", () => {
     expect(e.latest).toMatchObject({ turnId: "turn-1", state: "terminal" });
   });
 
+  test("the host's work after an answer is not a new run (#4311)", () => {
+    const status = (phase: string) =>
+      ({ type: "status", status: "thinking", sessionId: SID, turnId: "turn-1", phase }) as const;
+    expect(trackerEventsForFrame(status("recording"))).toMatchObject([{ kind: "running" }]);
+    expect(trackerEventsForFrame(status("finishing"))).toEqual([]);
+  });
+
   test("message_blocks and a refused request say nothing about work", () => {
     expect(
       trackerEventsForFrame({

@@ -309,6 +309,8 @@ signatures (every public export and the types it is made of)
         runtimeNotice?: TurnNotice;
         runtimeNoticeLive?: boolean;
         retry?: TurnRetry;
+        hostPhase?: HostPhase;
+        answered?: true;
     }
   ChatPage (packages/ui-react/src/components/chat/chat-page.tsx)
     export function ChatPage(): import("react").JSX.Element;
@@ -542,6 +544,11 @@ signatures (every public export and the types it is made of)
     export type GraphMode = "clusters" | "discovery" | "local" | "maintenance";
   GraphPage (packages/ui-react/src/lazy-pages.tsx)
     export function GraphPage(): import("react").JSX.Element;
+  HostPhase (packages/ui-react/src/stores/chat-state.ts)
+    export interface HostPhase {
+        name: string | null;
+        at: number;
+    }
   LOCAL_CAPTURE_MIME_TYPES (packages/ui-react/src/voice/local-capture.ts)
     const LOCAL_CAPTURE_MIME_TYPES: readonly ["audio/webm;codecs=opus", "audio/mp4"];
   LocalCapture (packages/ui-react/src/voice/local-capture.ts)

@@ -24,6 +24,13 @@ describe("runStateForFrame", () => {
     expect(runStateForFrame({ type: "text_delta", text: "x" } as ServerMessage)).toBe("streaming");
     expect(runStateForFrame({ type: "status", status: "queued" } as ServerMessage)).toBe("queued");
     expect(runStateForFrame({ type: "status", status: "idle" } as ServerMessage)).toBe("idle");
+    // Every phase of the host's work is a running turn, except what follows the answer (#4311).
+    for (const [phase, state] of [
+      ["preparing", "streaming"],
+      ["recording", "streaming"],
+      ["finishing", "idle"],
+    ] as const)
+      expect(runStateForFrame({ type: "status", status: "thinking", phase })).toBe(state);
     expect(
       runStateForFrame({
         type: "result",

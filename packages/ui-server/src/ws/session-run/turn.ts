@@ -24,6 +24,7 @@ import {
 } from "./outcome.js";
 import { EARLIER_NOTES_KEPT, stoppedTurnNote } from "../stop-note.js";
 import { teardownTurn } from "./teardown.js";
+import { announcePhase } from "./turn-phase.js";
 import { releaseRevokedRequest } from "./turn-state.js";
 import type { SessionSlot, TurnLifecycle, TurnRun } from "./types.js";
 
@@ -277,6 +278,7 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
     // From here the model may read it: a late answer stays answered (#6497).
     run.current.lateAnswer?.delivered();
     lifecycle?.mark("backendInvokedAt");
+    announcePhase(host, turn, "starting");
     try {
       await backend.startTurn(turnRequest(run, prompt, bridge));
     } catch (error) {

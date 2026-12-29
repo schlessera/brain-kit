@@ -146,6 +146,7 @@ export function handleSocketClose(
 ): void {
   const connection = root.stores.connection.getState();
   connection.recordWsClose(close.opened, close.code);
+  root.stores.chat.getState().clearHostPhases();
   if (close.opened && close.code === 1008) {
     trackers.revoked();
     void root.authLock.expire(close.reason);

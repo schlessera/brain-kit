@@ -27,6 +27,8 @@ import type { StreamPhase } from "../types.js";
  * that changes without the user doing anything, so a screen-reader user who
  * cannot see it has no signal that anything is happening. `polite`, not
  * `assertive` — a phase change should not interrupt the answer being read.
+ * `live={false}` is for a caller that announces the phases itself, less often
+ * than they change (#4311); without such a region the rule is broken.
  *
  * **Stop became a real control in wave 1b.** Untoned and small, so it takes
  * `.bk-control` with D20's literal values: `raised` background, `#3a3e47`
@@ -38,6 +40,8 @@ export interface StreamingAnswerProps {
   phase?: StreamPhase;
   /** Overrides the phase's own vocabulary word. */
   phaseLabel?: string;
+  /** Announce each phase change. On by default; off only where the caller announces them. */
+  live?: boolean;
   /** What the phase is acting on, and how far through the tools it is. */
   target?: string;
   elapsed?: string;
@@ -115,8 +119,8 @@ export function StreamingAnswer(p: StreamingAnswerProps) {
       <div style={statusRow}>
         <StatusDot tone="amber" pulse={p.pulse !== false} size={6} />
         <span
-          aria-live="polite"
-          aria-atomic="true"
+          aria-live={p.live === false ? undefined : "polite"}
+          aria-atomic={p.live === false ? undefined : "true"}
           style={{
             flex: 1,
             minWidth: 0,

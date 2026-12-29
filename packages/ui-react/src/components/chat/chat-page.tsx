@@ -1,3 +1,4 @@
+import { TurnPhaseAnnouncer } from "./turn-phase.js";
 import {
   transcriptMessage,
   transcriptTimelineFor,
@@ -1795,6 +1796,7 @@ export function ChatPage() {
               />
             </MountOnOpen>
             <TrackerAnnouncer />
+            <TurnPhaseAnnouncer />
             <NetworkTurnAnnouncer />
             <ChatAuxPanels />
 
@@ -2058,6 +2060,11 @@ export function ChatPage() {
                                   onAskUserFormSubmit={handleAskUserFormSubmit}
                                   latestTurn={
                                     (primary || !!entry.terminal) &&
+                                    entry.message === messages[messages.length - 1]
+                                  }
+                                  // A reply split around spoken turns shows none, as voice does.
+                                  phaseRow={
+                                    entry.section === "whole" &&
                                     entry.message === messages[messages.length - 1]
                                   }
                                   closing={

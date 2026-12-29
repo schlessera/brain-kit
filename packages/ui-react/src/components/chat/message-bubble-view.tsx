@@ -16,6 +16,7 @@ import type {
 } from "../../stores/chat-store.js";
 import { awaitsDecision, useChatStore } from "../../stores/chat-store.js";
 import { ToolCallTimelineCellView } from "./tool-call-timeline-view.js";
+import { PhaseRow } from "./turn-phase.js";
 import { TurnStatus } from "./turn-status.js";
 import { MarkdownContentView } from "./markdown-content-view.js";
 import { linkifyPaths } from "./brain-markdown-links.js";
@@ -153,6 +154,8 @@ export interface MessageBubbleProps {
   ) => void;
   closing?: boolean;
   latestTurn?: boolean;
+  /** Shows what the host is doing after this row's content (#4311). */
+  phaseRow?: boolean;
   /** The latest turn's first tool that failed as read-only: the offer goes under it (#4296). */
   refusedWrite?: ToolCall;
   skipEntrance?: boolean;
@@ -176,6 +179,7 @@ export const MessageBubbleView = memo(function MessageBubbleView({
   onAskUserFormSubmit,
   closing = false,
   latestTurn = closing,
+  phaseRow = latestTurn,
   revealStep,
   refusedWrite,
   skipEntrance = false,
@@ -290,6 +294,7 @@ export const MessageBubbleView = memo(function MessageBubbleView({
           onAskUserFormSubmit={onAskUserFormSubmit}
           closing={closing}
           latestTurn={latestTurn}
+          phaseRow={phaseRow}
           slots={slots}
         />
       )}
@@ -494,6 +499,7 @@ function AssistantContent({
   onAskUserFormSubmit,
   closing,
   latestTurn,
+  phaseRow,
   slots,
 }: {
   message: ChatMessage;
@@ -519,6 +525,7 @@ function AssistantContent({
   ) => void;
   closing: boolean;
   latestTurn: boolean;
+  phaseRow: boolean;
   slots: ChatSlots;
   revealStep?: ToolCall;
   refusedWrite?: ToolCall;
@@ -684,6 +691,8 @@ function AssistantContent({
         ) : groups.length === 0 && unmatchedExchanges.length === 0 ? (
           <TurnStatus message={message} mode="thinking" />
         ) : null)}
+
+      {phaseRow && groups.length > 0 ? <PhaseRow message={message} /> : null}
 
       {closing && <AnswerSuggestions message={semanticMessage} />}
     </div>

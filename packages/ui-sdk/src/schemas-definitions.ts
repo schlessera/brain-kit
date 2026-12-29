@@ -2778,6 +2778,7 @@ export const serverStatusSchema = /* @__PURE__ */ lazySchema(() =>
     type: z.literal("status"),
     status: z.enum(["thinking", "tool_executing", "idle", "cancelled", "queued"]),
     detail: z.string().optional(),
+    phase: z.string().max(MAX_ID_CHARS).optional().catch(undefined),
     retry: turnRetrySchema.optional().catch(undefined),
     activeSessionId: z.string().max(MAX_ID_CHARS).optional(),
     requestId: id.optional(),

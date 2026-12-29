@@ -17,6 +17,10 @@ type StreamingSliceSlice = Pick<
   | "failAssistantMessage"
   | "setTurnNotice"
   | "setRetry"
+  | "setHostPhase"
+  | "clearHostPhase"
+  | "clearHostPhases"
+  | "markAnswered"
   | "setMessageBlocks"
   | "setTurnJournal"
   | "rewriteMessageLinks"
@@ -26,7 +30,7 @@ type StreamingSliceSlice = Pick<
 >;
 
 export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice {
-  const { nextId, mutateBuffer, mutateLastAssistant, mutateToolHolder } = ctx;
+  const { get, nextId, mutateBuffer, mutateLastAssistant, mutateToolHolder } = ctx;
   return {
     finishAssistantMessage: (key) =>
       mutateLastAssistant(
@@ -115,6 +119,38 @@ export function createStreamingSlice(ctx: ChatSliceContext): StreamingSliceSlice
         if (!last.isStreaming) return last;
         return retry ? { ...last, retry } : withoutRetry(last);
       }),
+
+    setHostPhase: (key, name, { turnId, requestId, scoped }) =>
+      mutateLastAssistant(key, (last) => {
+        // `finishing` follows the answer; every other phase is about a reply still open.
+        if (last.isStreaming === (name === "finishing")) return last;
+        const turn = last.turnId ?? last.streamTurnId;
+        const own =
+          turnId && turn
+            ? turnId === turn
+            : requestId && last.requestId
+              ? requestId === last.requestId
+              : // Nothing to compare: only the session's own frame can be about it.
+                scoped;
+        if (!own) return last;
+        return { ...last, hostPhase: { name, at: Date.now() } };
+      }),
+
+    clearHostPhase: (key) =>
+      mutateLastAssistant(key, (last) => {
+        if (!last.hostPhase) return last;
+        const { hostPhase: _phase, ...rest } = last;
+        return rest;
+      }),
+
+    clearHostPhases: () => {
+      const { draft, buffers, clearHostPhase } = get();
+      if (draft) clearHostPhase(null);
+      for (const key of Object.keys(buffers)) clearHostPhase(key);
+    },
+
+    markAnswered: (key) =>
+      mutateLastAssistant(key, (last) => (last.answered ? last : { ...last, answered: true })),
 
     setMessageBlocks: (key, blocks, turnId) =>
       mutateBuffer(key, (chat) => {

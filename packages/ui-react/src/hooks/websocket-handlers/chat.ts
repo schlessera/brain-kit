@@ -418,6 +418,8 @@ export function runStateForFrame(msg: ServerMessage): "streaming" | "queued" | "
   if (msg.type === "status") {
     if (msg.status === "queued") return "queued";
     if (msg.status === "idle" || msg.status === "cancelled") return "idle";
+    // The backend has said it is idle; only the host's own work is left.
+    if (msg.phase === "finishing") return "idle";
   }
   return "streaming";
 }
@@ -656,6 +658,7 @@ export const chatFrameHandlers = {
     context.state.finishAssistantMessage(context.key);
     // An absent outcome is the legacy wire, where `isError` alone decides.
     const failed = msg.outcome === "error" || (msg.outcome === undefined && msg.isError);
+    if (!failed && msg.outcome !== "cancelled") context.state.markAnswered(context.key);
     if (failed) {
       // The terminal frame's failure is the fullest account, so it replaces
       // whatever a diagnostic `error` frame recorded first; without one, a
@@ -798,7 +801,12 @@ export const chatFrameHandlers = {
     // it is waiting (#575). Any other progress means the retry is behind it.
     if (msg.status === "thinking" || msg.status === "tool_executing") {
       context.state.setRetry(context.key, msg.retry ?? null);
-    }
+      context.state.setHostPhase(context.key, msg.phase ?? null, {
+        turnId: context.frameTurnId,
+        requestId: msg.requestId,
+        scoped: context.frameSessionId !== undefined,
+      });
+    } else if (msg.status !== "queued") context.state.clearHostPhase(context.key);
     // Only finish streaming if this buffer actually started it
     if ((msg.status === "idle" || msg.status === "cancelled") && context.buffer()?.isStreaming) {
       context.state.finishAssistantMessage(context.key);
