@@ -25,8 +25,8 @@ import {
   readWebSearchRouting,
   resolveWebSearchConfigPath,
   webSearchProvider,
-  WEB_SEARCH_PROVIDERS,
-} from "@schlessera/brain-ui-sdk/internal";
+  WEB_SEARCH_ENV_NAMES,
+} from "../web-search.js";
 import {
   EXEC_KILLER_ENV,
   EXEC_WRAPPER_ENV,
@@ -208,13 +208,7 @@ export const DYNAMIC_ENV_READS: readonly DynamicEnvReadSpec[] = [
 export function resolveWebSearchEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): Record<string, string | undefined> {
-  const names = [
-    "PI_CODING_AGENT_DIR",
-    "XDG_CONFIG_HOME",
-    "HOME",
-    ...WEB_SEARCH_PROVIDERS.map((p) => p.envVar).filter((n): n is string => Boolean(n)),
-  ];
-  return Object.fromEntries(names.map((name) => [name, env[name]]));
+  return Object.fromEntries(WEB_SEARCH_ENV_NAMES.map((name) => [name, env[name]]));
 }
 
 let enabledWebSearchNamesCache:

@@ -8986,3 +8986,29 @@ Replace `"claude"` with `BRIDGE_MCP_PREFIX` and `"pi"` with `""`. Both arguments
 are strings, so a call left as `visibleToolName(name, "claude")` still compiles
 and names a tool `claudeask_user`: search for the old ids rather than relying on
 the compiler.
+
+## Pi web-search settings adapter (additive, #1374)
+
+`@schlessera/brain-backend-pi` exports `webSearchSettings` (`@experimental`),
+what a host needs to show and edit `web-search.json` without knowing pi's
+provider catalog. Its functions are pure over the parsed file: the host reads
+and writes it.
+
+| Member | What it gives |
+| --- | --- |
+| `envNames` | the environment variables the functions read from `env` |
+| `configPath(env)` | where the file is |
+| `status(config, env)` | the enabled chain, a single-provider override and each provider's state; whether a key exists, never its value |
+| `update(config, change, env)` | the changed config with every key it does not manage kept, or `{ ok: false, error }` |
+| `brief(config, { toolName, env })` | the SDK's `WebSearchBrief` for the system prompt |
+
+The types `WebSearchSettings`, `WebSearchStatus`, `WebSearchProviderStatus`,
+`WebSearchChange` and `WebSearchUpdate` are exported with it. A change applies
+to conversations started afterwards, with no restart.
+
+The UI server loads the adapter only when pi is configured. If the package is
+missing or does not export the adapter, `GET` and `PUT /api/web-search` answer
+503 with the reason, and everything else keeps working. The file's format,
+location and precedence and the two routes' other answers are unchanged. The
+helpers this replaces were on the SDK's `/internal` entry only, so no public
+name is removed. This ships in a minor.

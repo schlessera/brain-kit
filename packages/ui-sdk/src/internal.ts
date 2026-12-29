@@ -41,19 +41,7 @@ export type {
 export { GIT_LOCK_KEY } from "./server/lock-keys.js";
 export { VERSION_PROBE_TIMEOUT_MS } from "./server/version-probe.js";
 export type { WebToolUnavailableFeature } from "./server/web-search.js";
-export {
-  WEB_SEARCH_FALLBACK_ON,
-  WEB_SEARCH_PROVIDERS,
-  WEB_SEARCH_PROVIDER_KEYS,
-  WEB_TOOL_UNAVAILABLE_FEATURES,
-  hasWebSearchCredential,
-  webSearchKeySource,
-  readWebSearchOverride,
-  readWebSearchRouting,
-  resolveWebSearchConfigPath,
-  webSearchBrief,
-  webSearchProvider,
-} from "./server/web-search.js";
+export { WEB_TOOL_UNAVAILABLE_FEATURES } from "./server/web-search.js";
 export { canonicalModelId, isMcpTimingServerName } from "./protocol-helpers.js";
 export {
   addNetworkTurnTally,

@@ -1893,9 +1893,6 @@ export "./internal" (./src/internal.ts)
   type TurnTempSpace
   VERSION_PROBE_TIMEOUT_MS
   type VisibleOutwardAction
-  WEB_SEARCH_FALLBACK_ON
-  WEB_SEARCH_PROVIDERS
-  WEB_SEARCH_PROVIDER_KEYS
   WEB_TOOL_UNAVAILABLE_FEATURES
   WORKER_AREAS
   WORKER_PROVIDER_CREDENTIAL_ENV
@@ -1939,7 +1936,6 @@ export "./internal" (./src/internal.ts)
   errno
   execWrapperSpawnOptions
   googleHistoryRefusal
-  hasWebSearchCredential
   hostComputeCredential
   hostProviderCredential
   hygieneReviewCountsSchema
@@ -1962,10 +1958,7 @@ export "./internal" (./src/internal.ts)
   planClassification
   protectedPaths
   purgeTurnTemp
-  readWebSearchOverride
-  readWebSearchRouting
   resolveInRepo
-  resolveWebSearchConfigPath
   retainSettledAdmission
   rewriteInstalledRtk
   rewriteLinkDestinations
@@ -1983,9 +1976,6 @@ export "./internal" (./src/internal.ts)
   turnTempPath
   turnTempSpace
   turnTempUsage
-  webSearchBrief
-  webSearchKeySource
-  webSearchProvider
   within
   wrapUntrustedData
 

@@ -28,8 +28,11 @@ import * as worker from "@schlessera/brain-host-runtime/internal";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
 import { createPiBackend } from "../../ui-backend-pi/src/backend.js";
 import * as piInternal from "../../ui-backend-pi/src/internal.js";
+import { webSearchSettings } from "../../ui-backend-pi/src/web-search-settings.js";
 import type { WebBroker, WebReceipt } from "../src/web-tools/broker.js";
 import { createHostWebTools, type PiWebExecutorModule } from "../src/web-tools/host.js";
+import { resolveServerConfig } from "../src/config/env.js";
+import { createWebSearchRoutes } from "../src/routes/web-search.js";
 import { createWebAccess } from "../src/ws/bridge-capabilities/web.js";
 import { fixtureTls } from "./fixtures/fixture-tls.js";
 import { until } from "../../../tests/helpers/until";
@@ -175,6 +178,7 @@ function startBroker(
 ): WebBroker {
   return (broker = createHostWebTools({
     module,
+    settings: webSearchSettings,
     root: stateRoot,
     hostConfigPath: () => hostConfig,
     env: {},
@@ -212,8 +216,14 @@ interface TurnAuthority {
 }
 async function piTurn(
   prompt: string,
-  options: { abortWhen?: () => boolean; onTick?: () => void; authority?: TurnAuthority } = {},
+  options: {
+    abortWhen?: () => boolean;
+    onTick?: () => void;
+    authority?: TurnAuthority;
+    session?: string;
+  } = {},
 ) {
+  const sessionId = options.session ?? "s-ithaca";
   const previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = join(root, "agent");
   const controller = new AbortController(),
@@ -263,7 +273,7 @@ async function piTurn(
     const web = createWebAccess(
       {
         host,
-        turn: { sessionId: "s-ithaca" },
+        turn: { sessionId },
         turnId,
         principalId: "p-penelope",
         signal: controller.signal,
@@ -272,7 +282,7 @@ async function piTurn(
         current: () => !controller.signal.aborted,
         recordingAvailable: () => true,
       } as never,
-      { collectedSessionId: "s-ithaca" },
+      { collectedSessionId: sessionId },
       {
         policy: { hash: "rev-odyssey", policy: { providers: authority.providers ?? [] } },
       } as never,
@@ -408,6 +418,34 @@ test("a Pi worker's four web tools run in the trusted executor, which alone hold
   });
   expect(readdirSync(stateRoot), "WEB_EXECUTOR_STATE_REMOVED").toEqual([]);
   expect(executorPids(), "WEB_EXECUTOR_NO_PROCESS_LEAK").toEqual([]);
+}, 60_000);
+
+test("a key saved in Settings reaches the next conversation without a restart (#1374)", async () => {
+  startBroker();
+  const search = async (session: string) => {
+    providerRequests = [];
+    await piTurn(`host\n${pagesOrigin()}/ithaca/log`, { session });
+    expect(providerRequests.length, "WEB_SETTINGS_PROVIDER_CALLED").toBeGreaterThan(0);
+    return [...new Set(providerRequests.map((request) => request.key))];
+  };
+  expect(await search("s-ithaca")).toEqual([SENTINEL]);
+  // The real routes over the real pi package, as the host mounts them.
+  const settings = createWebSearchRoutes({
+    agent: resolveServerConfig({ NODE_ENV: "test", AGENT_BACKEND: "pi" }).agent,
+    configPath: hostConfig,
+    env: {},
+  });
+  const saved = await settings.request("/web-search", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ apiKeys: { exa: "odysseus-second-exa-key" } }),
+  });
+  expect(saved.status).toBe(200);
+  expect(await search("s-pylos"), "WEB_SETTINGS_NEXT_CONVERSATION").toEqual([
+    "odysseus-second-exa-key",
+  ]);
+  // A conversation already under way keeps the copy its executor started with.
+  expect(await search("s-ithaca"), "WEB_SETTINGS_RUNNING_CONVERSATION").toEqual([SENTINEL]);
 }, 60_000);
 
 test("the credentialed process loads only the pinned extension, never one placed in its own state or cwd", async () => {

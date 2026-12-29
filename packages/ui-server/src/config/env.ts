@@ -42,7 +42,6 @@ import {
   geoConfigSchema,
   type GeoConfigInput,
 } from "@schlessera/brain-ui-sdk/server";
-import { WEB_SEARCH_PROVIDERS } from "@schlessera/brain-ui-sdk/internal";
 import {
   NATIVE_MANAGER_OPERATION_TIMEOUT_MS,
   NATIVE_MANAGER_MAX_DELTA_BYTES,
@@ -1950,20 +1949,27 @@ export function resolveGitHubToken(env: EnvRecord = process.env): string | undef
 }
 
 /**
- * The pi config directory, resolved with EXACTLY the precedence pi-web-access
- * uses for its `web-search.json` (PI_CODING_AGENT_DIR, then XDG_CONFIG_HOME/pi,
- * then ~/.pi) — the settings routes write the file the extension reads, so
- * the two resolutions must never diverge.
+ * The host's `web-search.json`, with EXACTLY the precedence pi-web-access uses
+ * (PI_CODING_AGENT_DIR, then XDG_CONFIG_HOME/pi, then ~/.pi). For a reader that
+ * runs without the pi package: the secret relay takes the owner's private
+ * ranges from this file. Everything else asks pi (`loadWebSearchSettings`),
+ * and `tests/web-search-routes.test.ts` holds the two together.
  */
-export function resolvePiConfigDir(env: EnvRecord = process.env): string {
-  if (env.PI_CODING_AGENT_DIR) return env.PI_CODING_AGENT_DIR;
-  if (env.XDG_CONFIG_HOME) return join(env.XDG_CONFIG_HOME, "pi");
-  return join(env.HOME || "/root", ".pi");
+export function hostWebConfigPath(env: EnvRecord = process.env): string {
+  if (env.PI_CODING_AGENT_DIR) return join(env.PI_CODING_AGENT_DIR, "web-search.json");
+  if (env.XDG_CONFIG_HOME) return join(env.XDG_CONFIG_HOME, "pi", "web-search.json");
+  return join(env.HOME || "/root", ".pi", "web-search.json");
+}
+
+/** Pi's agent directory where the environment sets one. */
+export function piAgentDirOverride(env: EnvRecord = process.env): string | undefined {
+  return env.PI_CODING_AGENT_DIR;
 }
 
 /**
- * The environment the web-search surface reads: the variables that locate the
- * extension's `web-search.json`, plus each provider's API-key variable.
+ * The environment the web-search surface reads: the names pi's
+ * `webSearchSettings.envNames` lists, which locate its config file and hold
+ * each provider's API key.
  *
  * The Settings surface checks only the PRESENCE of the key values; the host
  * web executor (#3686) receives them in its own environment, never a
@@ -1972,21 +1978,16 @@ export function resolvePiConfigDir(env: EnvRecord = process.env): string {
  * configuration as a value.
  */
 export function resolveWebSearchEnv(
+  names: readonly string[],
   env: NodeJS.ProcessEnv = process.env,
 ): Record<string, string | undefined> {
-  const names = [
-    "PI_CODING_AGENT_DIR",
-    "XDG_CONFIG_HOME",
-    "HOME",
-    ...WEB_SEARCH_PROVIDERS.map((p) => p.envVar).filter((n): n is string => Boolean(n)),
-  ];
   return Object.fromEntries(names.map((name) => [name, env[name]]));
 }
 
 /** @internal Documentation-generator metadata; not a package entry-point API. */
 export const DYNAMIC_ENV_READS: readonly DynamicEnvReadSpec[] = [
   {
-    source: "web-search provider catalog (`WEB_SEARCH_PROVIDERS`)",
+    source: "pi web-search provider catalog (`webSearchSettings.envNames`)",
     description:
       "Presence checks for catalog-declared API-key names when reporting " +
       "web-search provider availability, and the values handed to the host " +

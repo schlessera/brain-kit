@@ -654,7 +654,7 @@ metadata. Supported name sources remain distinct from internal transport snapsho
 | Core `compute.providers.<id>.apiKeyEnv` | One compute instance's credential, read on the trusted host when the instance is used; omission uses the built-in's own default name. Never forwarded into a sandbox or written to a job record. |
 | Images provider catalog `apiKeyEnv` | Provider-declared credential lookup; current OpenAI/Gemini names are in the literal table. This does not introduce a provider-registration seam. |
 | Claude inference-profile `authTokenEnv` / `apiKeyEnv` | Query-time credential and availability lookup; values are not config-file secrets. The profile authentication rules still apply. |
-| UI server and pi `WEB_SEARCH_PROVIDERS[].envVar` | Catalog-selected key-presence checks for environment-configured web-search providers. Presence is returned, not secret values or copied settings. |
+| Pi `webSearchSettings.envNames` (the UI server reads them only with pi configured) | Catalog-selected key-presence checks for environment-configured web-search providers. Presence is returned, not secret values or copied settings. |
 | Pi brain-config `embeddings.apiKeyEnv` | Call-time key-presence check for the selected embedding provider. |
 | Core `inheritedEnv(overrides)` | Call-time ambient snapshot with explicit overrides last; an internal subprocess transport, not a promise for every ambient variable. |
 | UI server `subprocessEnv(audience, extra, extraNames)` | Audience allowlist plus admitted operator/declared names; explicit overrides last. `BRAIN_UI_SUBPROCESS_ENV_EXTRA` is a supported comma-separated admission control, trimmed/validated and itself withheld. |

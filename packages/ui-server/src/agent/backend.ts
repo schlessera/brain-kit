@@ -210,14 +210,17 @@ function unknownBackendError(primary: string): Error {
   );
 }
 
+/** A first-party backend package that is not installed, as opposed to one that failed to load. */
+export class MissingBackendError extends Error {}
+
 function missingBackendError(primary: "claude" | "pi"): Error {
   if (primary === "pi") {
-    return new Error(
+    return new MissingBackendError(
       'AGENT_BACKEND=pi but "@schlessera/brain-backend-pi" is not installed. ' +
         "Add it (with its pi SDK dependencies) or set AGENT_BACKEND=claude.",
     );
   }
-  return new Error(
+  return new MissingBackendError(
     'AGENT_BACKEND=claude but "@schlessera/brain-backend-claude" is not installed. ' +
       "Add it (it carries the Claude Agent SDK) or set AGENT_BACKEND=pi.",
   );

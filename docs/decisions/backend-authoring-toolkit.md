@@ -1,5 +1,8 @@
 # The supported backend-authoring toolkit
 
+> **2026-12-29:** pi owns its web-search configuration helpers
+> ([the ruling](pi-web-search-ownership.md)); they left the SDK's `/internal`.
+
 > **2026-12-03:** `handleRequestImageMask` and `ImageMaskHandlerOptions` moved
 > from `@schlessera/brain-ui-sdk/server` to `@schlessera/brain-host-runtime`
 > under the [maintainer's ruling on #5256](https://github.com/schlessera/brain-kit/issues/5256#issuecomment-7390799303),

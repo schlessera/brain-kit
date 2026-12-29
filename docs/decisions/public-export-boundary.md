@@ -1,5 +1,8 @@
 # The public export boundary
 
+> **2026-12-29:** pi owns its web-search configuration helpers
+> ([the ruling](pi-web-search-ownership.md)); they left the SDK's `/internal`.
+
 **Decided 2026-09-28 by the maintainer**
 ([#343 question 1](https://github.com/schlessera/brain-kit/issues/343)),
 implemented in #534. Binds every export of every `@schlessera/brain-*` entry

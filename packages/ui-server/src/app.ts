@@ -132,6 +132,8 @@ import {
   referenceCredentialValues,
   resolveComputeConfig,
   resolveServerConfig,
+  hostWebConfigPath,
+  piAgentDirOverride,
   resolveWebSearchEnv,
   subprocessEnv,
   type ServerConfig,
@@ -161,7 +163,6 @@ import {
   serverRunsAsRoot,
 } from "./agent/worker-host.js";
 import type { WorkerHostMode } from "./activity/runtime-status.js";
-import { resolveWebSearchConfigPath } from "@schlessera/brain-ui-sdk/internal";
 import {
   createNativeBrainManagerClient,
   PROVIDER_CACHE_FILES,
@@ -220,6 +221,7 @@ import { createRenderRoutes, type AppRenderer } from "./routes/render.js";
 import { createProviderRoutes } from "./routes/providers.js";
 import { createModelRoutes } from "./routes/models.js";
 import { createPiAuthRoutes } from "./routes/pi-auth.js";
+import { loadWebSearchSettings } from "./agent/web-search-settings.js";
 import { createWebSearchRoutes } from "./routes/web-search.js";
 import { createToolPermissionRoutes } from "./routes/tool-permissions.js";
 import { createSkillRoutes } from "./routes/skills.js";
@@ -685,7 +687,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   ];
   const hostMaskedHomes = [...googleMasks.homes, ...secretsMasks.homes];
   // Pi's agent directory, as the pi backend reads it, holds the npm resources a pi worker binds (#5540).
-  const piAgentDir = resolveWebSearchEnv().PI_CODING_AGENT_DIR;
+  const piAgentDir = piAgentDirOverride();
   try {
     assertOperationalStateOutsideBrain({
       brainPath: config.brainPath,
@@ -2108,11 +2110,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         const module = (await loadBackendInternal(
           "pi",
         )) as import("./web-tools/host.js").PiWebExecutorModule;
-        const webEnv = resolveWebSearchEnv();
+        const settings = await loadWebSearchSettings();
+        const webEnv = resolveWebSearchEnv(settings.envNames);
         webTools = createHostWebTools({
           module,
+          settings,
           root: webExecutorRoot,
-          hostConfigPath: () => resolveWebSearchConfigPath(webEnv),
+          hostConfigPath: () => settings.configPath(webEnv),
           env: webEnv,
           runtime: process.execPath,
           path: subprocessEnv("brainCli").PATH ?? "/usr/bin:/bin",
@@ -2218,7 +2222,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       secretStore,
       secretRelay: {
         store: secretStore,
-        allowRanges: () => hostSsrfAllowRanges(resolveWebSearchConfigPath(resolveWebSearchEnv())),
+        allowRanges: () => hostSsrfAllowRanges(hostWebConfigPath()),
         // The owner's secrets go out only in the owner's turns: the rule the Gmail tools use (#5945).
         owner: (principalId) => googleOwner({ id: principalId } as Principal),
       },

@@ -368,6 +368,12 @@ that model from Pi's built-in catalog while the call runs, and refuses a
 request for any other model. No live login has been qualified for this path:
 the proof is offline, with a fictional stored login.
 
+This package owns what `web-search.json` means. A host shows and edits it
+through the exported `webSearchSettings` adapter (`configPath`, `status`,
+`update`, `brief`), which never returns a key's value. A saved change reaches
+the next conversation without a restart; a running one keeps the copy its
+executor started with.
+
 ## Extensions (MCP, subagents)
 
 Managed turns currently refuse every loaded external extension, including

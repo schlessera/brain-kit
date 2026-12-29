@@ -18,11 +18,17 @@ export "." (./src/index.ts)
   type PiLoginFlow
   type PiLoginFlowStatus
   type PiProfile
+  type WebSearchChange
+  type WebSearchProviderStatus
+  type WebSearchSettings
+  type WebSearchStatus
+  type WebSearchUpdate
   backendModule
   createPiAuth
   createPiBackend
   readEnvVar
   resolveEnv
+  webSearchSettings
 
 export "./internal" (./src/internal.ts)
   DEFAULT_PI_ALLOWED_TOOLS
@@ -77,6 +83,8 @@ signatures (every public export and the types it is made of)
     }
   ENV_VARS (packages/ui-backend-pi/src/config/env.ts)
     const ENV_VARS: readonly EnvVarSpec[];
+  EnvRecord (packages/ui-backend-pi/src/web-search-settings.ts)
+    type EnvRecord = Readonly<Record<string, string | undefined>>;
   EnvVarSpec (packages/ui-backend-pi/src/config/env.ts)
     export interface EnvVarSpec {
         name: string;
@@ -84,6 +92,8 @@ signatures (every public export and the types it is made of)
         default?: string;
         required: boolean;
     }
+  JsonRecord (packages/ui-backend-pi/src/web-search-settings.ts)
+    type JsonRecord = Record<string, unknown>;
   MaintenanceHost (packages/ui-sdk/src/server/host-types.ts)
     export interface MaintenanceHost {
         tempLimits?: WorkerStateLimits;
@@ -160,6 +170,50 @@ signatures (every public export and the types it is made of)
         model: string;
         thinkingLevel?: ThinkingLevel;
     }
+  WebSearchChange (packages/ui-backend-pi/src/web-search-settings.ts)
+    export interface WebSearchChange {
+        enabled?: unknown;
+        apiKeys?: unknown;
+        clearOverride?: unknown;
+    }
+  WebSearchProviderStatus (packages/ui-backend-pi/src/web-search-settings.ts)
+    export interface WebSearchProviderStatus {
+        id: string;
+        label: string;
+        enabled: boolean;
+        hasKeyField: boolean;
+        keyConfigured: boolean;
+        keyFromEnv: boolean;
+        keyIsCommand: boolean;
+        keyless: boolean;
+        costNote: string;
+        blurb: string;
+    }
+  WebSearchSettings (packages/ui-backend-pi/src/web-search-settings.ts)
+    export interface WebSearchSettings {
+        readonly envNames: readonly string[];
+        configPath(env: EnvRecord): string;
+        status(config: JsonRecord, env: EnvRecord): WebSearchStatus;
+        update(config: JsonRecord, change: WebSearchChange, env: EnvRecord): WebSearchUpdate;
+        brief(config: JsonRecord, options: {
+            toolName: string;
+            env: EnvRecord;
+        }): WebSearchBrief;
+    }
+  WebSearchStatus (packages/ui-backend-pi/src/web-search-settings.ts)
+    export interface WebSearchStatus {
+        order: string[];
+        overriddenBy: string | null;
+        providers: WebSearchProviderStatus[];
+    }
+  WebSearchUpdate (packages/ui-backend-pi/src/web-search-settings.ts)
+    export type WebSearchUpdate = {
+        ok: true;
+        config: JsonRecord;
+    } | {
+        ok: false;
+        error: string;
+    };
   WorkerStateLimits (packages/ui-sdk/src/server/host-types.ts)
     export interface WorkerStateLimits {
         allowanceBytes: number;
@@ -175,3 +229,5 @@ signatures (every public export and the types it is made of)
     export function readEnvVar(name: string, env?: NodeJS.ProcessEnv): string | undefined;
   resolveEnv (packages/ui-backend-pi/src/config/env.ts)
     export function resolveEnv(env?: NodeJS.ProcessEnv): PiBackendEnv;
+  webSearchSettings (packages/ui-backend-pi/src/web-search-settings.ts)
+    const webSearchSettings: WebSearchSettings;

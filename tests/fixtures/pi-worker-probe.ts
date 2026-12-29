@@ -19,6 +19,7 @@ import { fixtureTls } from "../../packages/ui-server/tests/fixtures/fixture-tls.
 import type { WebReceipt } from "../../packages/ui-server/src/web-tools/broker.js";
 import { createWebAccess } from "../../packages/ui-server/src/ws/bridge-capabilities/web.js";
 import * as piInternal from "../../packages/ui-backend-pi/src/internal.js";
+import { webSearchSettings } from "../../packages/ui-backend-pi/src/web-search-settings.js";
 
 function clearDirEntries(dir: string): void {
   for (const entry of readdirSync(dir)) rmSync(join(dir, entry), { recursive: true, force: true });
@@ -270,7 +271,7 @@ if (hostWeb) {
     { headers: { "content-type": "text/html; charset=utf-8" } }) });
   writeFileSync(webHostConfig, JSON.stringify({ exaApiKey: webSentinel, exaBaseUrl: `https://exa.odysseus.test:${webProvider.port}`, searchRouting: { providers: ["exa"], fallbackOn: ["transient"] }, ssrf: { allowRanges: ["127.0.0.0/8"] } }));
   webHostBytes = readFileSync(webHostConfig, "utf8");
-  webBroker = createHostWebTools({ module: piInternal, root: webExecutorRoot, hostConfigPath: () => webHostConfig, env: {}, runtime: process.execPath,
+  webBroker = createHostWebTools({ module: piInternal, settings: webSearchSettings, root: webExecutorRoot, hostConfigPath: () => webHostConfig, env: {}, runtime: process.execPath,
     path: process.env.PATH!, onReceipt: receipt => webReceipts.push(receipt), caCertificates: webTls.ca, egressPorts: [webProvider!.port!, webPages!.port!],
     lookup: async host => { if (!host.endsWith(".odysseus.test")) throw new Error(`ENOTFOUND ${host}`); return [{ address: "127.0.0.1", family: 4 }]; } });
   toolCalls = [{ name: "web_search", input: { query: "Odysseus mast" } }, { name: "fetch_content", input: { url: `http://harbour.odysseus.test:${webPages.port}/ithaca/log` } },
