@@ -184,18 +184,20 @@ export async function runTurnStream(inputs: TurnStreamInputs): Promise<void> {
         mcpInitObserved = true;
         let omitted = 0,
           statesOmitted = 0,
-          bytes = 2;
+          bytes = 2,
+          // No readable list means no evidence, not one omitted server (#4378).
+          unavailable = true;
         // Optional diagnostics are bounded before invoking the observer and
         // never have authority over a usable stream.
         try {
           const servers = msg.mcp_servers;
-          if (!Array.isArray(servers)) omitted = 1;
-          else {
+          if (Array.isArray(servers)) {
             const states: NonNullable<ActivityTurnLifecycle["backendMcpInit"]> = [];
             let stateBytes = 2;
             const length = servers.length;
             if (!Number.isSafeInteger(length) || length < 0)
               throw Error("MCP diagnostics length unavailable");
+            unavailable = false;
             omitted = Math.max(0, length - 8);
             for (let index = 0; index < Math.min(8, length); index++) {
               try {
@@ -272,9 +274,10 @@ export async function runTurnStream(inputs: TurnStreamInputs): Promise<void> {
             startupTiming.mcpInit?.(states);
           }
         } catch {
-          omitted++;
+          if (!unavailable) omitted++;
         }
-        if (omitted) startupTiming.missing("mcp_connect:additional_servers_omitted", omitted);
+        if (unavailable) startupTiming.missing("mcp_connect:additional_servers_omitted");
+        else if (omitted) startupTiming.missing("mcp_connect:additional_servers_omitted", omitted);
         if (statesOmitted)
           startupTiming.missing("mcp_init:additional_states_omitted", statesOmitted);
       }

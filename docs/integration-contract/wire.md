@@ -1087,7 +1087,10 @@ fit, `backendEvidenceOmitted` includes it. An observed empty list is `[]`.
 
 Malformed MCP diagnostic lists or entries also mark the sample incomplete.
 Null or absent lists are unavailable evidence; an explicit empty array is an
-observed empty list. These diagnostics cannot fail an otherwise usable stream.
+observed empty list. An unavailable list, also one that is not an array or
+cannot be read, reports `mcp_connect:additional_servers_omitted` without
+adding to `backendEvidenceOmitted`, because no server was seen to be omitted.
+These diagnostics cannot fail an otherwise usable stream.
 Without a timing observer, the
 backend does not read the MCP diagnostic list.
 
