@@ -583,6 +583,10 @@ test("managed checkout receipts capture at release and turn end without per-resu
       ],
       "RECEIPT_SUMMARY_READS_NEVER_MUTATE_CACHED_COUNTS",
     ).toEqual([1, 1, 1]);
+    expect(
+      [1, 2, 3].map(() => journal.summary("sail").keptFiles),
+      "RECEIPT_SUMMARY_READS_NEVER_MUTATE_CACHED_KEPT_COUNTS",
+    ).toEqual([1, 1, 1]);
     writeFileSync(join(tree.path!, "raft.md"), "The raft\n");
     await journal.finish("sail");
     expect(journal.details("ithaca", "sail")!.codeChanges![0]).toMatchObject({
@@ -2902,3 +2906,85 @@ test("an early pipeline worker exit keeps a healthy retained pack checkout-local
     await f.close();
   }
 });
+
+test("the receipt that completed last is the next one's starting tree, whichever turn started first", async () => {
+  const f = inBrainCodeJournal();
+  const shared = (...turns: string[]) => [
+    ...turns.map((turn) => f.journal.summary(turn).sharedAttribution),
+    ...turns.map((turn) => f.journal.summaries(turns).get(turn)!.sharedAttribution),
+  ];
+  try {
+    await f.journal.begin("sail", codeMetadata, () => {});
+    expect(shared("sail"), "LONE_TURN_IS_NOT_SHARED").toEqual([false, false]);
+    await Bun.sleep(2);
+    await f.journal.begin("row", codeMetadata, () => {});
+    expect(shared("sail", "row"), "OPEN_OVERLAP_IS_SHARED").toEqual([true, true, true, true]);
+    writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+    await f.journal.finish("row");
+    writeFileSync(join(f.checkout, "raft.md"), "The raft\n");
+    await f.journal.finish("sail");
+    expect(shared("sail", "row"), "ENDED_OVERLAP_STAYS_SHARED").toEqual([true, true, true, true]);
+    await f.journal.begin("rest", codeMetadata, () => {});
+    await f.journal.finish("rest");
+    expect(
+      f.journal.details("ithaca", "rest")!.codeChanges![0]!.paths,
+      "LAST_COMPLETED_ENDPOINT_IS_THE_STARTING_TREE",
+    ).toEqual([]);
+    expect(f.journal.summary("rest").changedFiles).toBe(0);
+    expect(shared("rest"), "LATER_TURN_IS_NOT_SHARED").toEqual([false, false]);
+    for (const turn of ["sail", "row"])
+      expect(
+        Object.keys(f.journal.details("ithaca", turn)!.codeChanges![0]!),
+        "SHARED_MARK_STAYS_INTERNAL",
+      ).not.toContain("shared");
+  } finally {
+    await f.close();
+  }
+});
+
+for (const format of ["sha1", "sha256"])
+  test(`an unrelated ${format} repository at the same path starts from its own HEAD`, async () => {
+    const f = inBrainCodeJournal(),
+      other = fixture(format);
+    try {
+      await f.journal.begin("sail", codeMetadata, () => {});
+      writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+      // Larger than a pipe holds: dropping this endpoint pack never fails a capture.
+      const wood = new Uint8Array(1024 * 1024);
+      for (let at = 0; at < wood.length; at += 65536)
+        crypto.getRandomValues(wood.subarray(at, at + 65536));
+      writeFileSync(join(f.checkout, "wood.bin"), wood);
+      await f.journal.finish("sail");
+      const old = f.journal.details("ithaca", "sail")!.codeChanges![0]!;
+
+      // A new history: the fixture's own first commit is the same in every copy.
+      rmSync(join(other.checkout, ".git"), { recursive: true });
+      git(other.checkout, "init", "--object-format=" + format, "-q", "-b", "main");
+      writeFileSync(join(other.checkout, "olive.md"), "Olive tree\n");
+      git(other.checkout, "add", ".");
+      git(other.checkout, "commit", "-qm", "Plant");
+      rmSync(f.checkout, { recursive: true });
+      renameSync(other.checkout, f.checkout);
+      await f.journal.begin("home", codeMetadata, () => {});
+      expect(f.journal.restrictedCheckouts("home"), "REPLACED_CHECKOUT_IS_ADMITTED").toEqual([]);
+      writeFileSync(join(f.checkout, "olive.md"), "Olive bed\n");
+      await f.journal.finish("home");
+      const receipt = f.journal.details("ithaca", "home")!.codeChanges![0]!;
+      expect(receipt.paths, "REPLACEMENT_REPORTS_ONLY_ITS_OWN_CHANGES").toEqual([
+        { path: "olive.md", kind: "modified", untracked: false },
+      ]);
+      expect(receipt.tree_before, "REPLACEMENT_STARTS_FROM_ITS_HEAD").toBe(
+        git(f.checkout, "rev-parse", "HEAD^{tree}"),
+      );
+
+      expect(
+        f.journal.details("ithaca", "sail")!.codeChanges,
+        "OLD_RECEIPT_STAYS_READABLE",
+      ).toEqual([old]);
+      const preview = await f.journal.codePreview("ithaca", "sail", "workspaces/argo");
+      expect(JSON.stringify(preview), "OLD_RECEIPT_STAYS_PREVIEWABLE").toContain("Scheria");
+    } finally {
+      other.close();
+      await f.close();
+    }
+  });

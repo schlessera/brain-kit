@@ -51,6 +51,12 @@ with tempfile.TemporaryDirectory(prefix="code-receipt-") as scratch:
     # returned non-thin pack includes every reachable endpoint object.
     env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = os.path.join(source, "objects")
     def git(*values, data=None): return command(args + list(values), data)
+    known = request.get("known_commit")
+    if known is not None and (len(oid(known)) != len(commit) or subprocess.run(["/usr/bin/git", "--no-replace-objects", "--git-dir=" + repository, "cat-file", "-e", known + "^{commit}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env).returncode):
+        # Another repository stands at this path now. Its receipt starts from
+        # its own HEAD, and the endpoint before it belongs to the old one.
+        while sys.stdin.buffer.read(64 * 1024): pass
+        for key in ["tree_before", "pack_stream", "pack_hash"]: request.pop(key, None)
     if request.get("pack_stream"):
         # The worker owns this private temporary copy. Only stdin crosses the
         # UID boundary; the journal's 0600 objects are never worker mounts.

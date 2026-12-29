@@ -70,8 +70,12 @@ Each entry has `checkout` (a logical `workspaces/<name>` or
 HEAD has `ref: null`), `tree_before`, `tree_after`, `paths` (each
 `{ path, kind: added|deleted|modified, untracked }`), `bytes` (sum of the two
 changed blob sizes), `untracked` (count of added, untracked paths), and
-`ignore_changed` (any changed `.gitignore`). The starting tree is the previous
-completed receipt's endpoint or the starting commit's tree. Every file in
+`ignore_changed` (any changed `.gitignore`). The starting tree is the endpoint
+of the receipt that completed last on this checkout, whichever turn started
+first. When the checkout does not hold that endpoint's commit, as after an
+unrelated repository took its place, it is the starting commit's tree. A turn
+whose receipt was open beside another turn's on the same checkout reports
+`sharedAttribution`. Every file in
 the checkout's index, also one an ignore rule matches, and untracked files that
 no `.gitignore` or `.git/info/exclude` ignores are captured as raw bytes. A
 configured `core.excludesFile` is not read

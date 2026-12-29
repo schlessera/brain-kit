@@ -44,6 +44,8 @@ export async function captureCodeChanges(
   checkout: string,
   previous?: { tree_before: string; pack: AsyncIterable<Uint8Array>; pack_hash: string } & {
     head_before?: CodeChangeReceipt["head_before"];
+    /** The earlier endpoint's HEAD: a repository without it is another one, and starts from its own. */
+    known_commit?: string;
   },
   host: MaintenanceHost = {},
   signal?: AbortSignal,
