@@ -784,6 +784,9 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
     try {
       const page = await openPage(context, true);
       await page.waitForFunction("window.__answers.principalReadWaiting()");
+      // The hello's own read of the login it recorded must not stand in for the
+      // startup read, which is the one held here.
+      await page.waitForFunction("window.__answers.laterPrincipalRead()");
       expect(await page.evaluate("window.__answers.storedPrincipal()")).toBeNull();
       const requestId = await ask(page, "ask_user");
       await page.evaluate("window.__answers.finishPrincipalRead()");
