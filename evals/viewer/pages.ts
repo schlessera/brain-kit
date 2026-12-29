@@ -71,7 +71,8 @@ export function pageModel(s: Scenario, source: Run[] = results(s)) {
       if (!run) throw Error("Missing file provenance: " + file.path);
       const raw = JSON.parse(verifiedBytes(file).toString());
       return {
-        judge: raw.semanticJudge ?? raw.summaryJudge?.judge ?? null,
+        judge:
+          raw.semanticJudge ?? raw.summaryJudge?.judge ?? run.identity.parameters.judges ?? null,
         rubric: raw.summaryJudge?.rubric ?? null,
         limits: [
           ...(raw.measurementLimits ?? []),

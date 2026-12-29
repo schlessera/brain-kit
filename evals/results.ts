@@ -515,6 +515,19 @@ export function importResult(home: Scenario, set: SetInfo, file: Evidence): Run[
     const reused = rerun && !measured && !(issue === 850 && arm === "candidate");
     const requested = measured ? (d.models?.claudeEffort ?? d.effort ?? null) : null;
     const observations = rows.map((r) => observe(r, splits));
+    // The pinned briefing harness names the requested model. Its per-row
+    // usage can name more than one model and cannot identify one responder.
+    const briefing = issue === 1416 && (arm === "sonnet" || arm === "haiku");
+    const requestSource = briefing ? "603234122c1d29fe338df806b4baf7ebd6a7877b" : null;
+    const named = (values: unknown[]) =>
+      [...new Set(values.filter((v): v is string => typeof v === "string"))].sort();
+    const judges = named(rows.map((r) => r.judgeModel));
+    const reported = named(rows.flatMap((r) => r.models ?? r.model ?? []));
+    const answers = named([
+      ...(arm.includes("+jev") || arm === "judge" ? (d.jev?.answeredModels ?? []) : []),
+      ...rows.map((r) => r.observation?.model ?? r.response?.model),
+      ...(issue === 3452 ? d.attempts.map((a: Raw) => a.response?.model) : []),
+    ]);
     const identity = {
       scenario: home.id,
       issue,
@@ -525,13 +538,8 @@ export function importResult(home: Scenario, set: SetInfo, file: Evidence): Run[
       protocol: d.protocol ?? null,
       revision: null,
       source: commit.safeParse(source).success ? source : null,
-      model: modelFor(arm, d),
-      answeredModel:
-        arm.includes("+jev") || arm === "judge"
-          ? d.jev?.answeredModels?.length === 1
-            ? d.jev.answeredModels[0]
-            : null
-          : null,
+      model: briefing ? `claude-${arm}-5-5` : modelFor(arm, d),
+      answeredModel: answers.length === 1 ? answers[0] : null,
       requestedEffort: requested,
       observedEffort: null,
       runtime: measured ? (d.claudeVersion ?? d.models?.claudeCode ?? null) : null,
@@ -546,6 +554,9 @@ export function importResult(home: Scenario, set: SetInfo, file: Evidence): Run[
           d.report?.floor ??
           summary.minConfidence ??
           null,
+        ...(requestSource ? { requestSource } : {}),
+        ...(reported.length ? { reportedModels: canonical(reported) } : {}),
+        ...(judges.length ? { judges: canonical(judges) } : {}),
         typeFloor: d.calibration?.typeFloor ?? null,
         tagThreshold: d.calibration?.tagThreshold ?? null,
         withDiff: file.path.includes("results-with-diff-"),

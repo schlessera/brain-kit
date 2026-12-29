@@ -120,3 +120,16 @@ test("select by validated completion instant then ID, retaining unknown and inco
   expect(() => validate({ ...a, stop: "limit" })).toThrow("Incomplete");
   expect(() => validate({ ...a, metrics: [{ ...a.metrics[0], value: 58 }] })).toThrow("bounds");
 });
+test("briefing requests retain their harness origin and multiple observed models remain distinct", () => {
+  const sonnet = forIssue(1416).find((r) => r.identity.arm === "sonnet")!;
+  expect(sonnet.identity.model).toBe("claude-sonnet-5-5");
+  expect(sonnet.identity.parameters.requestSource).toBe("603234122c1d29fe338df806b4baf7ebd6a7877b");
+  expect(sonnet.identity.answeredModel).toBeNull();
+  expect(sonnet.identity.parameters.reportedModels).toBe(
+    '["claude-haiku-5-5","claude-sonnet-5-5"]',
+  );
+  expect(sonnet.identity.parameters.judges).toBe('["gpt-6.1-sol"]');
+  expect(forIssue(839).find((r) => r.identity.arm === "candidate")!.identity.answeredModel).toBe(
+    "jev-1.13.0",
+  );
+});

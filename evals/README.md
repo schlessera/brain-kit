@@ -58,7 +58,10 @@ may come only from its name. A date alone cannot establish completion time.
 The identity distinguishes declared fixture hashes from measured revision,
 requested model and effort from observed values, and source from recording
 commit. Unknown fields are null. A missing effort means default or unrecorded,
-never an observed level. Unknown identities stay separate. Reused arms
+never an observed level. For #1416 the [pinned harness](https://github.com/schlessera/brain-kit/blob/603234122c1d29fe338df806b4baf7ebd6a7877b/evals/1416-interpreted-briefing/measure.ts)
+names the original Sonnet and Haiku requests. The adapter records that pin
+in `requestSource` separately from per-row `reportedModels`. A usage list
+cannot establish a unique responder. Unknown identities stay separate. Reused arms
 remain inspectable and contribute no new measurement. The #850 rerun also
 changed the summary step of the candidate. Pending counts cover distinct
 reviews across both splits per arm. They cannot establish safety.
