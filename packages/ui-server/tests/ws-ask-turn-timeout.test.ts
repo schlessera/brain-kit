@@ -18,6 +18,7 @@
  * case then tested a question raised after its turn's drain (#3553). Both
  * orders are now cases of their own.
  */
+import { interactiveCapabilities } from "./helpers/fake-backend.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   HOST_TIMEOUT_OUTCOME_DETAIL,
@@ -209,16 +210,7 @@ function askingBackend(kind: Kind, timing: Timing) {
   const clock: { startedAt?: number; askedAt?: number; abortedAt?: number } = {};
   const backend: AgentBackend = {
     id: "fake",
-    capabilities: {
-      resume: true,
-      permissions: true,
-      thinking: true,
-      attachments: true,
-      askUser: true,
-      costReporting: true,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    capabilities: interactiveCapabilities(),
     listProfiles: () => [{ id: "default", label: "Default" }],
     async startTurn({ bridge, signal }) {
       clock.startedAt = performance.now();

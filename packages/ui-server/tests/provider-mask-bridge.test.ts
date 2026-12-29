@@ -48,7 +48,7 @@ import { runSession } from "../src/ws/run-session";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { handleClientMessage } from "../src/ws/dispatch";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
 import { createPrincipal, isUsablePrincipal, resolvePrincipal } from "../src/db/principals";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
@@ -244,13 +244,9 @@ async function maskedTurn(
           failure = error;
         }
         request.bridge.emit({ type: "session_info", sessionId: `masked-${kind}`, isNew: true });
-        request.bridge.emit({
-          type: "result",
-          sessionId: `masked-${kind}`,
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        request.bridge.emit(
+          resultFrame(`masked-${kind}`, { outcome: undefined, costUsd: undefined }),
+        );
       },
     }),
     brainApplicationPolicy: firstParty.brainApplicationPolicy,

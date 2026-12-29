@@ -1,3 +1,4 @@
+import { installFakeBrain } from "./helpers/fake-brain-cli";
 import { expect, test } from "bun:test";
 import {
   mkdtempSync,
@@ -788,15 +789,12 @@ test("a failed durable per-item intent prevents staging removal", async () => {
 
 test("bounded packing refuses a host-only boundary before probing repository code", async () => {
   const f = fixture(),
-    marker = join(f.root, "host-probe-entered"),
-    bin = join(f.brain, "node_modules", ".bin", "brain");
-  const { chmodSync } = await import("node:fs");
-  mkdirSync(join(f.brain, "node_modules", ".bin"), { recursive: true });
-  writeFileSync(
-    bin,
-    `#!${process.execPath}\nawait Bun.write(${JSON.stringify(marker)},"unexpected host evaluation");console.log("0.44.0");\n`,
-  );
-  chmodSync(bin, 0o700);
+    marker = join(f.root, "host-probe-entered");
+  installFakeBrain(f.brain, {
+    mode: 0o700,
+    version: null,
+    body: `await Bun.write(${JSON.stringify(marker)},"unexpected host evaluation");console.log("0.44.0");`,
+  });
   const boundary = {
     isolated: () => false,
     async run() {

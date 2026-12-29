@@ -37,6 +37,38 @@ const DEFAULT_CAPABILITIES: BackendCapabilities = {
   followUp: false,
 };
 
+/** Each scripted backend owns its flags, including any scenario-specific overrides. */
+export function fakeCapabilities(
+  overrides: Partial<BackendCapabilities> = {},
+): BackendCapabilities {
+  return { ...DEFAULT_CAPABILITIES, ...overrides };
+}
+
+export function interactiveCapabilities(
+  overrides: Partial<BackendCapabilities> = {},
+): BackendCapabilities {
+  return fakeCapabilities({
+    permissions: true,
+    thinking: true,
+    attachments: true,
+    askUser: true,
+    costReporting: true,
+    ...overrides,
+  });
+}
+
+export function autonomousCapabilities(
+  overrides: Partial<BackendCapabilities> = {},
+): BackendCapabilities {
+  return fakeCapabilities({
+    autonomous: true,
+    restrictedAutonomous: true,
+    resume: false,
+    permissions: true,
+    ...overrides,
+  });
+}
+
 export function makeFakeBackend(options: {
   id: string;
   profiles?: ProviderInfo[];
@@ -51,10 +83,7 @@ export function makeFakeBackend(options: {
 }): AgentBackend {
   return {
     id: options.id,
-    capabilities: {
-      ...DEFAULT_CAPABILITIES,
-      ...options.capabilities,
-    },
+    capabilities: fakeCapabilities(options.capabilities),
     listProfiles: () => options.profiles ?? [{ id: options.id, label: options.id.toUpperCase() }],
     startTurn: options.startTurn ?? (async () => {}),
     ...(options.followUp ? { followUp: options.followUp } : {}),
