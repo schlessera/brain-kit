@@ -97,14 +97,16 @@ export const dispatchActions: BrowserCommand<[Ordering], unknown> = async (ctx, 
     const held: Array<() => void> = [];
     const sequence: string[] = [];
     const decisionWaiters = new Map<string, () => void>();
-    const socketUrl = url.replace("http:", "ws:") + "/ws";
+    // A reconnect may carry a flag in its query (#6278).
+    const isSocket = (target: URL) =>
+      target.host === new URL(url).host && target.pathname === "/ws";
     for (const [device, page] of [
       ["phone", phone],
       ["laptop", laptop],
     ] as const) {
       // Forward unchanged browser bytes to the actual app, but only after the
       // native confirmations have finished. Server replication stays live.
-      await page.routeWebSocket(socketUrl, (socket) => {
+      await page.routeWebSocket(isSocket, (socket) => {
         const server = socket.connectToServer();
         socket.onMessage((bytes) => {
           const message = JSON.parse(String(bytes));
