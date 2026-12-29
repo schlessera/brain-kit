@@ -128,8 +128,8 @@ export async function teardownTurn(run: TurnRun, outcome: TurnOutcome): Promise<
       host.referenceWorktreeGenerations.delete(turn.turnId);
       try {
         await host.referenceWorktrees!.closeGeneration(worktreeGeneration.id);
-        await host.referenceWorktrees!.reconcile();
         generationEnd?.();
+        await host.referenceWorktrees!.reconcile();
       } catch (error) {
         host.log.emit({
           severityText: "ERROR",
