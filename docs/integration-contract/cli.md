@@ -1581,8 +1581,21 @@ already name that path and hash. The second rule lets a revocation follow a
 published acceptance. Every other operation, with its path and hash, stays in
 the local index: it works there, no commit names it, and deleting the
 database loses it. A later sync publishes it once the content is committed.
+
+<a id="opting-out"></a>
+
 Where Git ignores the checkpoint file itself and `HEAD` lacks it, all
-operations stay local and the boundary is `none`.
+operations stay local and the boundary is `none`. To stop sharing a published
+checkpoint, run `git rm --cached` on it, ignore it in `.gitignore` and commit
+both. Sync then publishes the removal instead of restoring the file. The
+removal also wins over a clone that changed the checkpoint meanwhile. Each
+clone keeps the operations its index has, or gets when it pulls the removal,
+and Git's history keeps those already published. A rule in
+`.git/info/exclude` covers only its own clone, so another one can publish the
+file again. Neither half is enough alone: sync restores a deleted file that no
+rule ignores, and keeps a tracked file that one does. While the removal is
+staged but not committed, sync [holds back the
+acknowledgements](#invalid-checkpoints).
 
 The tracked file is `.brain-cache/mtime-acknowledgements.json`. It lists
 documents of every folder, so it is in the directory that

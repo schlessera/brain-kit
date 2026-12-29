@@ -186,7 +186,8 @@ hosted app. The run ends
 as failed and names the cause until you rebuild the index or correct the
 [checkpoint](integration-contract/cli.md#invalid-checkpoints). Invalid
 acknowledgements in the index need `brain index --force`, which discards only
-those.
+those. You can also [stop sharing
+them](integration-contract/cli.md#opting-out).
 
 Acknowledgements of gitignored markdown, and of content you have not
 committed, stay in the local index. Sync writes neither their paths nor their

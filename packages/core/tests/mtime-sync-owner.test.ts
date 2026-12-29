@@ -99,6 +99,155 @@ describe("a local correction of a malformed checkpoint", () => {
       });
 });
 
+// ---- F38: opting out of a published checkpoint ----------------------------
+
+/** Take the published checkpoint out of Git and ignore it. */
+function optOut(root: string, opts: { keep?: boolean; commit?: boolean } = {}) {
+  git(root, "rm", "-q", "--cached", file);
+  if (opts.keep === false) rmSync(join(root, file));
+  const ignore = join(root, ".gitignore");
+  const before = existsSync(ignore) ? readFileSync(ignore, "utf8") : "";
+  writeFileSync(ignore, `${before}\n/${file}\n`);
+  if (opts.commit === false) return;
+  git(root, "add", ".gitignore");
+  git(root, "commit", "-qm", "Keep acknowledgements here");
+}
+
+describe("opting out of a published checkpoint", () => {
+  for (const keep of [true, false])
+    for (const change of [null, ...CHANGES])
+      test(`publishes content and keeps the operations here (keep: ${keep}, ${change})`, async () => {
+        const { brain, peer, valid } = await revokedHistory();
+        const root = brain.root;
+        const known = state(root).operations;
+        optOut(root, { keep });
+        if (change) commitAndPush(peer, PEER_CHANGES[change](valid), "Describe the oar");
+        write(root, LOCAL, note("Raft"));
+        await sync(root);
+        expect(holds(brain.remote, LOCAL)).toBe(true);
+        expect(holds(brain.remote, file)).toBe(false);
+        expect(gitMayFail(root, "cat-file", "-e", "HEAD:" + file)).not.toBe(0);
+        for (const op of known) expect(state(root).operations).toContainEqual(op);
+        if (change === "peer checkpoint") expect(state(root).operations).toHaveLength(3);
+        if (keep) expect(readFileSync(join(root, file), "utf8")).toBe(valid);
+        // Later acknowledgements stay here too.
+        await cli(root, "accept-mtime", other);
+        await sync(root);
+        expect(holds(brain.remote, file)).toBe(false);
+        expect(git(root, "status", "--porcelain")).toBe("");
+      });
+
+  test("reaches a clone that only pulls, which keeps what it knew", async () => {
+    const { brain, peer } = await revokedHistory();
+    symlinkSync(join(brain.root, "node_modules"), join(peer, "node_modules"));
+    await index(peer);
+    const known = state(peer).operations;
+    expect(known).toHaveLength(2);
+    optOut(brain.root);
+    await sync(brain.root);
+    write(peer, LOCAL, note("Raft"));
+    await sync(peer);
+    expect(holds(brain.remote, LOCAL)).toBe(true);
+    expect(holds(brain.remote, file)).toBe(false);
+    expect(state(peer).operations).toEqual(known);
+  });
+
+  for (const strategy of ["rebase", "merge"] as const)
+    test(`wins over a clone that changed the checkpoint meanwhile (${strategy})`, async () => {
+      const { brain, peer, valid } = await revokedHistory();
+      symlinkSync(join(brain.root, "node_modules"), join(peer, "node_modules"));
+      await index(peer);
+      optOut(brain.root);
+      await sync(brain.root);
+      write(peer, file, extended(valid));
+      git(peer, "commit", "-qam", "Revoke another");
+      write(peer, LOCAL, note("Raft"));
+      const env = await envFor(peer, judgeWith(null));
+      env.pullStrategy = strategy;
+      const run = await runSync(env);
+      expect(run.status, run.reason).toBe("complete");
+      expect(holds(brain.remote, LOCAL)).toBe(true);
+      expect(holds(brain.remote, file)).toBe(false);
+      expect(state(peer).operations).toHaveLength(3);
+    });
+
+  test("wins over a malformed version a peer pushed", async () => {
+    const { brain, peer } = await revokedHistory();
+    optOut(brain.root);
+    commitAndPush(peer, { [file]: BAD, [PEER]: note("Oar") }, "Merge by hand");
+    write(brain.root, LOCAL, note("Raft"));
+    await sync(brain.root);
+    expect(holds(brain.remote, LOCAL)).toBe(true);
+    expect(holds(brain.remote, PEER)).toBe(true);
+    expect(holds(brain.remote, file)).toBe(false);
+  });
+
+  test("a deletion without an ignore rule is still restored", async () => {
+    const { brain, peer, valid } = await revokedHistory();
+    git(brain.root, "rm", "-q", file);
+    git(brain.root, "commit", "-qm", "Tidy up");
+    commitAndPush(peer, { [PEER]: note("Oar") }, "Describe the oar");
+    await sync(brain.root);
+    expect(remoteText(brain.remote)).toBe(valid.trim());
+  });
+
+  test("an ignore rule alone does not drop a tracked checkpoint", async () => {
+    const { brain, valid } = await revokedHistory();
+    write(
+      brain.root,
+      ".gitignore",
+      readFileSync(join(brain.root, ".gitignore"), "utf8") + `\n/${file}\n`,
+    );
+    git(brain.root, "commit", "-qam", "Ignore it");
+    await sync(brain.root);
+    expect(remoteText(brain.remote)).toBe(valid.trim());
+  });
+
+  test("a clone that ignored it takes the checkpoint a peer introduces", async () => {
+    const brain = brainWithRemote();
+    write(brain.root, ".git/info/exclude", `/${file}\n`);
+    const peer = clone(brain, "peer");
+    await index(peer);
+    await cli(peer, "accept-mtime", FIELD_NOTE);
+    await sync(peer);
+    write(brain.root, LOCAL, note("Raft"));
+    await sync(brain.root);
+    expect(parseCheckpoint(remoteText(brain.remote))).toHaveLength(1);
+    expect(holds(brain.remote, LOCAL)).toBe(true);
+  });
+
+  test("a clone that ignored it still refuses a malformed one a peer introduces", async () => {
+    const brain = brainWithRemote();
+    write(brain.root, ".git/info/exclude", `/${file}\n`);
+    const head = git(brain.root, "rev-parse", "HEAD");
+    commitAndPush(clone(brain, "peer"), { [file]: BAD }, "Merge by hand");
+    const { code, body } = await syncJson(brain.root, "pull");
+    expect(code).toBe(1);
+    expect(body.reason).toContain("Invalid or unsupported");
+    expect(git(brain.root, "rev-parse", "HEAD")).toBe(head);
+  });
+
+  for (const change of [null, "peer note"] as const)
+    test(`a staged removal is left to commit and holds back no content (${change})`, async () => {
+      const { brain, peer, valid } = await revokedHistory();
+      const root = brain.root;
+      optOut(root, { commit: false });
+      if (change) commitAndPush(peer, PEER_CHANGES[change](), "Describe the oar");
+      write(root, LOCAL, note("Raft"));
+      const { code, body } = await syncJson(root, "run");
+      expect(code).toBe(1);
+      expect<unknown>(body.checkpoint.contentSynced, body.reason).toBe(true);
+      expect(body.reason).toContain("commit its removal");
+      expect(holds(brain.remote, LOCAL)).toBe(true);
+      expect(remoteText(brain.remote)).toBe(valid.trim());
+      expect(staged(root)).toBe("");
+      expect(readFileSync(join(root, file), "utf8")).toBe(valid);
+      git(root, "commit", "-qm", "Keep acknowledgements here");
+      await sync(root);
+      expect(holds(brain.remote, file)).toBe(false);
+    });
+});
+
 // ---- F39: .brain-cache is not a directory ---------------------------------
 
 const OBSTACLES = {

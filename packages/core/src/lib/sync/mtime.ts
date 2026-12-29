@@ -1,7 +1,16 @@
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { openDatabase } from "../db.js";
 import { ensureCacheDir, requireCacheDir } from "../indexer/caches.js";
 import {
@@ -167,6 +176,52 @@ function superseded(root: string, tip: string, head = "HEAD"): "head" | "tip" | 
   const shared = mergeBases(root, tip, head).map((base) => entryAt(root, base));
   if (shared.includes(own)) return "head";
   return shared.includes(other) ? "tip" : null;
+}
+
+/** Whether the ignore rules at `revision` cover the checkpoint. For the commit
+ * checked out they are read from the working tree, where the owner edits them. */
+function ignoredAt(root: string, revision: string): boolean {
+  const commit = (name: string) => git(root, ["rev-parse", "-q", "--verify", `${name}^{commit}`]);
+  if (commit(revision).stdout === commit("HEAD").stdout) {
+    const { code } = git(root, ["check-ignore", "--no-index", "-q", "--", MTIME_FILE]);
+    if (code <= 1) return code === 0;
+    // Git does not look behind a link.
+  }
+  const rules = mkdtempSync(join(tmpdir(), "brain-ignore-"));
+  try {
+    for (const path of [".gitignore", join(dirname(MTIME_FILE), ".gitignore")]) {
+      const text = git(root, ["cat-file", "blob", `${revision}:${path}`], true);
+      if (text.code !== 0) continue;
+      mkdirSync(dirname(join(rules, path)), { recursive: true });
+      writeFileSync(join(rules, path), text.stdout);
+    }
+    const repository = git(root, ["rev-parse", "--absolute-git-dir"]).stdout;
+    const args = [`--git-dir=${repository}`, `--work-tree=${rules}`, "-C", rules];
+    return git(root, [...args, "check-ignore", "--no-index", "-q", "--", MTIME_FILE]).code === 0;
+  } finally {
+    rmSync(rules, { recursive: true, force: true });
+  }
+}
+
+/** Whether `revision` keeps the checkpoint out of Git: absent and ignored. A
+ * deletion alone is a loss to repair, and so is an ignore rule alone. */
+function optedOut(root: string, revision: string): boolean {
+  return entryAt(root, revision) === "" && ignoredAt(root, revision);
+}
+
+/** Whether joining `head` and `tip` must leave the checkpoint out of Git: one
+ * side took out what both had, and ignores it. A side that never had it takes
+ * what the other introduces. */
+function optedOutBetween(root: string, tip: string, head = "HEAD"): boolean {
+  if (!refExists(root, head) || !refExists(root, tip)) return false;
+  const own = entryAt(root, head);
+  const other = entryAt(root, tip);
+  if (own && other) return false;
+  if (!own && !other && optedOut(root, head)) return true;
+  return (
+    mergeBases(root, tip, head).some((base) => entryAt(root, base)) &&
+    optedOut(root, other ? head : tip)
+  );
 }
 
 /**
@@ -477,6 +532,7 @@ export function reportCheckpoint(
 export function droppedOperations(root: string, head: string): string | null {
   if (!refExists(root, head)) return null; // Git reports it.
   try {
+    if (optedOut(root, head)) return null;
     const unusable = unusableHead(root, undefined, head);
     // Pushing content past an invalid version the remote also has is safe.
     if (unusable) return entryAt(root, head) === entryAt(root, ORIGIN_MAIN) ? null : unusable;
@@ -497,6 +553,8 @@ export function droppedOperations(root: string, head: string): string | null {
 /** Validate the fetched history before Git moves any local commit. */
 export function checkIncoming(root: string, snapshot?: MtimeOperation[]): MtimeOperation[] {
   const own = snapshot ?? captureOperations(root).operations;
+  // No version of the file will be committed, so none can be a bad one.
+  if (optedOutBetween(root, ORIGIN_MAIN)) return own;
   return unionOperations(own, committedOperations(root, true));
 }
 
@@ -504,7 +562,7 @@ export function checkIncoming(root: string, snapshot?: MtimeOperation[]): MtimeO
  * operations. Treat that semantic conflict as a merge, holding HEAD at the
  * last good commit until the union and the incoming files commit together. */
 export function needsCheckpointMerge(root: string, localAhead: number): boolean {
-  if (unusableHead(root, ORIGIN_MAIN)) return false;
+  if (unusableHead(root, ORIGIN_MAIN) || optedOutBetween(root, ORIGIN_MAIN)) return false;
   // Null for an invalid version that a commit here corrects.
   const incoming = ifValid(() => committed(root, ORIGIN_MAIN));
   const all = committedOperations(root, true).length;
@@ -546,6 +604,8 @@ export function stageCheckpointUnion(
   // None of the parents replaces an invalid HEAD, so the file stays as it is.
   if (parents.length && parents.every((parent) => unusableHead(root, parent))) return;
   const staged = stagedFile(root);
+  // A resolution that stages the file again is the owner's to make.
+  if (staged === null && parents.some((parent) => optedOutBetween(root, parent))) return;
   const union = unionOperations(
     operationsAcross(root, parents),
     staged === null || joinedByGit(root, parents, staged) ? [] : parseCheckpoint(staged),
@@ -587,10 +647,10 @@ function stageCheckpoint(root: string, bytes: string): void {
 export function importPulledOperations(root: string, before: string): string | null {
   const unusable = unusableHead(root, ORIGIN_MAIN);
   if (unusable) return unusable;
-  const head = committed(root, "HEAD");
+  const local = optedOut(root, "HEAD");
   const operations = operationsAcross(root, [ORIGIN_MAIN, before]);
   if (!operations.length) return null;
-  if (operations.length !== head.length) {
+  if (!local && operations.length !== committed(root, "HEAD").length) {
     if (workingFile(root) !== checkpointAt(root, "HEAD"))
       throw new Error(`Cannot replace local changes to ${MTIME_FILE}`);
     commitCheckpoint(root, operations, { operations: 0, boundary: "none" }, true);
@@ -626,6 +686,11 @@ export function resolveCheckpoint(root: string, unmerged: string[], resuming = f
   if (!unmerged.includes(MTIME_FILE)) return false;
   const list = git(root, ["ls-files", "-u", "--", MTIME_FILE]);
   if (list.code !== 0 || !list.stdout) throw new Error(`Cannot read stages for ${MTIME_FILE}`);
+  if (optedOutBetween(root, refExists(root, "MERGE_HEAD") ? "MERGE_HEAD" : ORIGIN_MAIN)) {
+    const removed = git(root, ["rm", "--cached", "-q", "--", MTIME_FILE]);
+    if (removed.code !== 0) throw new Error(`Cannot unstage ${MTIME_FILE}: ${removed.stderr}`);
+    return true;
+  }
   const base: (() => MtimeOperation[])[] = [];
   const sides: MtimeOperation[][] = [];
   for (const line of list.stdout.split("\n")) {
@@ -669,8 +734,9 @@ export function commitCheckpoint(
   // Undefined for an invalid version: it equals nothing, and is not absent.
   const head = unusableHead(root) ? undefined : checkpointAt(root, "HEAD");
   // The owner keeps the file out of Git, so its operations stay local too.
-  if (head === null && git(root, ["check-ignore", "-q", "--", MTIME_FILE]).code === 0)
-    return snapshot;
+  // Staging it again, past the ignore rule, ends that.
+  const inIndex = () => git(root, ["ls-files", "--", MTIME_FILE]).stdout !== "";
+  if (head === null && !inIndex() && optedOut(root, "HEAD")) return snapshot;
   // Nothing to write, so it does not matter whether it could be written.
   if (head === null && !report.operations && cacheDirProblem(root)) return snapshot;
   const old = workingFile(root);
@@ -693,7 +759,11 @@ export function commitCheckpoint(
     diff.code !== 0 &&
     (diff.code !== 1 || stagedFile(root) !== bytes || old !== bytes || head === bytes)
   )
-    throw new InvalidCheckpoint(`Cannot replace a separately staged ${MTIME_FILE}`);
+    throw new InvalidCheckpoint(
+      !inIndex() && ignoredAt(root, "HEAD")
+        ? `${MTIME_FILE} is ignored and taken out of the index; commit its removal to keep acknowledgements out of Git`
+        : `Cannot replace a separately staged ${MTIME_FILE}`,
+    );
   if (!operations.length && head === null && old === null) return carried;
   // The owner may have changed only line endings, which `workingFile` ignores.
   if (head === bytes && old === bytes && unedited()) return carried;
