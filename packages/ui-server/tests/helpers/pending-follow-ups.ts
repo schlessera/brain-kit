@@ -13,6 +13,7 @@ import { createSessionCatalog } from "../../src/ws/session-catalog";
 import { until as untilReal } from "../../../../tests/helpers/until";
 import { makeFakeBackend } from "./fake-backend";
 import { testPrincipal } from "./principal";
+import { hostBrain } from "./host-brain";
 
 export const SESSION = "sess-ithaca";
 export const CAPABLE = { followUpQueue: true, followUpActions: true };
@@ -73,6 +74,7 @@ export function setup(options: { label?: (text: string) => Promise<string | null
   });
   const { label } = options;
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     ...(label ? { labeller: { enabled: true, label: (_item, text) => label(text) } } : {}),

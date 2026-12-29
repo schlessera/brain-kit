@@ -30,6 +30,7 @@ const runtimeTestBuilds: Readonly<Record<string, readonly string[]>> = Object.fr
     "persona-settings",
     "photo-capture",
     "read-only-notice",
+    "replay-faults",
     "scratch-links",
     "start-card",
     "tracker",

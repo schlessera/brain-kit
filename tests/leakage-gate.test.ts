@@ -7,8 +7,9 @@
  * uses to avoid matching its own pattern table.
  */
 
-import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { describe, expect, spyOn, test } from "bun:test";
+import * as fs from "fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
 
@@ -115,5 +116,75 @@ describe("repository", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  /** Scans a tree of `vanishing/inside.md` and `z-remaining.md`, each holding a finding, with `enter` run before the child is read. */
+  function scanEntering(enter: (child: string) => void) {
+    const root = mkdtempSync(join(tmpdir(), "leakage-vanished-"));
+    const child = join(root, "vanishing");
+    mkdirSync(child);
+    writeFileSync(join(child, "inside.md"), `by ${FIRST_NAME}\n`);
+    writeFileSync(join(root, "z-remaining.md"), `by ${FIRST_NAME}\n`);
+    const native = fs.readdirSync;
+    let entered = 0;
+    const observer = spyOn(fs, "readdirSync").mockImplementation(((
+      ...args: Parameters<typeof fs.readdirSync>
+    ) => {
+      if (args[0] === child) {
+        entered++;
+        enter(child);
+      }
+      return native(...args);
+    }) as typeof fs.readdirSync);
+    try {
+      return scanTree(root)
+        .map((finding) => finding.file)
+        .sort();
+    } finally {
+      observer.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+      expect(entered, "THE_LISTED_CHILD_IS_ENTERED_ONCE").toBe(1);
+    }
+  }
+
+  test("a listed directory that is gone before it is entered is skipped, and the rest is still scanned", () => {
+    let found: unknown;
+    try {
+      found = scanEntering((child) => rmSync(child, { recursive: true }));
+    } catch (error) {
+      found = error;
+    }
+    expect(found, "THE_REMAINING_FILE_IS_STILL_REPORTED").toEqual(["z-remaining.md"]);
+    expect(
+      scanEntering(() => {}),
+      "A_DIRECTORY_THAT_STAYS_IS_SCANNED",
+    ).toEqual(["vanishing/inside.md", "z-remaining.md"]);
+  });
+
+  test("a missing root, and any other error entering a directory, fails the scan", () => {
+    const missing = mkdtempSync(join(tmpdir(), "leakage-missing-"));
+    rmSync(missing, { recursive: true });
+    expect(() => scanTree(missing), "MISSING_ROOT_FAILS").toThrow(
+      expect.objectContaining({ code: "ENOENT", path: missing }),
+    );
+    for (const code of ["EACCES", "EIO"]) {
+      const error = Object.assign(new Error("scandir control"), { code });
+      expect(
+        () =>
+          scanEntering(() => {
+            throw error;
+          }),
+        `${code}_FAILS`,
+      ).toThrow(error);
+    }
+    // The child became a file between the listing and the entry.
+    expect(
+      () =>
+        scanEntering((child) => {
+          rmSync(child, { recursive: true });
+          writeFileSync(child, "");
+        }),
+      "ENOTDIR_FAILS",
+    ).toThrow(expect.objectContaining({ code: "ENOTDIR" }));
   });
 });

@@ -18,6 +18,7 @@ import { FrameRateLimiter, type Clock } from "../src/ws/rate-limit";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { testPrincipal } from "./helpers/principal";
+import { hostBrain } from "./helpers/host-brain";
 
 /** A clock the test advances by hand. */
 function fakeClock(): Clock & { advance(ms: number): void } {
@@ -81,6 +82,7 @@ function setup(wsRate?: { ratePerSecond: number; burst: number }) {
   const observability = createRecordingObservability();
   const backend = makeFakeBackend({ id: "fake" });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     observability,

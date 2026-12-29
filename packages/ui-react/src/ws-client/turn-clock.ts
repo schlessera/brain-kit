@@ -35,12 +35,19 @@ export function createTurnClock(
       if (requests.size >= 256) requests.delete(requests.keys().next().value!);
       requests.set(requestId, { sentAt });
     },
-    sent(message: ClientMessage, sentAt: number) {
+    sent(frame: ClientMessage, sentAt: number) {
+      // A combined send (#6281) is its message's dispatch.
+      const combined = frame.type === "draft_save_and_send";
+      const message = combined ? frame.message : frame;
       if ((message.type !== "chat_message" && message.type !== "retry_turn") || !message.requestId)
         return;
       // A durable snapshot cannot reconstruct a lost Send after a reload
       // or eviction. Its origin must have been captured by this live root.
-      if (message.type === "chat_message" && message.draftRef && !requests.has(message.requestId))
+      if (
+        message.type === "chat_message" &&
+        (combined || message.draftRef) &&
+        !requests.has(message.requestId)
+      )
         return;
       if (requests.get(message.requestId)?.disqualified) return;
       // Preserve the Send boundary captured before snapshot persistence.

@@ -15,6 +15,7 @@ import { createSessionCatalog } from "../../src/ws/session-catalog";
 import { makeFakeBackend } from "./fake-backend";
 import { testPrincipal } from "./principal";
 import { until } from "../../../../tests/helpers/until";
+import { hostBrain } from "./host-brain";
 
 export async function contextualRefusals(
   provider: "gemini" | "gpt",
@@ -57,6 +58,7 @@ export async function contextualRefusals(
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], "fake"),
     catalog: createSessionCatalog(() => db),
     conversationProvider: f.provider,

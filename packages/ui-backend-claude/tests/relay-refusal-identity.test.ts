@@ -22,6 +22,7 @@ import {
   WORKER_EGRESS_DIR,
   type InferenceRelayEvent,
 } from "@schlessera/brain-host-runtime/internal";
+import { TEST_MANAGED_SETTINGS } from "../../../scripts/claude-launch.ts";
 
 const root = resolve(import.meta.dir, "../../..");
 /**
@@ -76,6 +77,7 @@ async function probe(mode: "identity" | "stop" | "mixed" | "helper" = "identity"
         join(managed, "managed-settings.json"),
         JSON.stringify({ apiKeyHelper: helper }),
       );
+      writeFileSync(join(managed, TEST_MANAGED_SETTINGS), "");
     }
     const child = Bun.spawn(
       [

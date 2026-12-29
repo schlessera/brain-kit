@@ -3270,14 +3270,14 @@ signatures (every public export and the types it is made of)
             permissions: {
                 clear(): void;
                 dispose(): void;
-                frame: (message: import("@schlessera/brain-ui-sdk").ServerMessage) => void;
+                frame: (message: ServerMessage) => void;
                 input: (event: Extract<import("@schlessera/brain-ui-sdk").ConversationWireEvent, {
                     kind: "input_fragment";
                 }>) => boolean;
                 lost(): void;
                 quiet: () => void;
                 refresh(): void;
-                resolution: (message: Extract<import("@schlessera/brain-ui-sdk").ServerMessage, {
+                resolution: (message: Extract<ServerMessage, {
                     type: "tool_resolution";
                 }>) => void;
                 state: import("zustand").StoreApi<{
@@ -3309,7 +3309,7 @@ signatures (every public export and the types it is made of)
             save: (sessionId: string) => void;
             type: (sessionId: string, text: string) => void;
         };
-        handleServerMessage: (msg: import("@schlessera/brain-ui-sdk").ServerMessage) => void;
+        handleServerMessage: (msg: ServerMessage) => void;
         moveFollowUp: (sessionId: string, followUpId: string, to: import("@schlessera/brain-ui-sdk").FollowUpPosition, label: string) => void;
         reconnectNow: () => void;
         retryTurn: (failedTurnId: string) => "pending" | "refused" | "sent";

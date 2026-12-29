@@ -668,6 +668,129 @@ test("live payload backfill deduplicates reads and merges only immutable events 
   }
 });
 
+describe("a session's finished runs (#6269)", () => {
+  type Run = { id: string; ended: boolean; pruned?: true };
+  /** A host whose `runs` change under the page; `connect` is a subscription's snapshot. */
+  async function page() {
+    const { createBrainUiRoot } = await import("../src/root.js");
+    const { activityFrameHandlers } = await import("../src/hooks/websocket-handlers/activity.js");
+    const runs: Run[] = [];
+    const reads: string[] = [];
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url) => {
+        reads.push(url);
+        const over = runs.filter((run) => run.ended && !run.pruned);
+        return Response.json({
+          live: [],
+          history: over.map(({ id }) => ({ runId: id, detailPruned: false })),
+          details: over.map(({ id }) => ({
+            runId: id,
+            detailPruned: false,
+            spans: [turnSpan(id, true)],
+            events: [],
+            highWaterSeq: 9,
+          })),
+        });
+      },
+    });
+    const turnSpan = (id: string, ended: boolean) =>
+      span({
+        spanId: `${id}:turn`,
+        runId: id,
+        kind: "turn",
+        sessionId: "ithaca",
+        ...(ended ? { outcome: "success" as const, endedAt: 104 } : {}),
+      });
+    const connect = async (append = false) => {
+      const open = runs.filter((run) => !run.ended);
+      activityFrameHandlers.activity_snapshot(
+        {
+          type: "activity_snapshot",
+          view: "session",
+          sessionId: "ithaca",
+          spans: open.map(({ id }) => turnSpan(id, false)),
+          events: [],
+          lifecycles: runs.map(({ id, ended }) =>
+            lifecycleFixture({
+              turnId: id,
+              lifecycleId: `lifecycle:${id}`,
+              endedAt: ended ? 104 : null,
+            }),
+          ),
+          highWaterSeq: Object.fromEntries(open.map(({ id }) => [id, 1])),
+          ...(append ? { append } : {}),
+        },
+        { stores: root.stores } as Parameters<typeof activityFrameHandlers.activity_snapshot>[1],
+      );
+      await Bun.sleep(0);
+    };
+    const drawn = () =>
+      Object.entries(root.stores.activity.getState().spans).map(([id, byId]) => [
+        id,
+        byId[`${id}:turn`]?.outcome,
+      ]);
+    return { root, runs, reads, connect, drawn };
+  }
+
+  test("a run that ended before the snapshot is read once, after it", async () => {
+    const { root, runs, reads, connect, drawn } = await page();
+    try {
+      // The host no longer lists the oldest one's detail.
+      runs.push({ id: "launch", ended: true, pruned: true }, { id: "outward", ended: true });
+      await connect();
+      expect(drawn()).toEqual([["outward", "success"]]);
+      await connect(true);
+      await connect();
+      expect(reads, "NO_SECOND_READ").toHaveLength(1);
+    } finally {
+      root.dispose();
+    }
+  });
+
+  test("a turn that ended while the page was away is read on the next connection", async () => {
+    const { root, runs, reads, connect, drawn } = await page();
+    try {
+      runs.push({ id: "outward", ended: false });
+      await connect();
+      expect(drawn()).toEqual([["outward", undefined]]);
+      // One it was watching, and one it never saw start.
+      runs[0]!.ended = true;
+      runs.push({ id: "home", ended: true });
+      await connect();
+      expect(drawn(), "READ_AFTER_AWAY").toEqual([
+        ["outward", "success"],
+        ["home", "success"],
+      ]);
+      await connect();
+      expect(reads).toHaveLength(2);
+    } finally {
+      root.dispose();
+    }
+  });
+
+  test("a turn whose end arrived on the page is not read again", async () => {
+    const { root, runs, reads, connect } = await page();
+    try {
+      runs.push({ id: "outward", ended: false });
+      await connect();
+      await connect();
+      const ended = root.stores.activity.getState().spans.outward!["outward:turn"]!;
+      root.stores.activity.getState().applyDelta({
+        type: "activity_delta",
+        runId: "outward",
+        seq: 2,
+        span: { ...ended, outcome: "success", endedAt: 104 },
+      });
+      runs[0]!.ended = true;
+      await connect();
+      expect(reads, "NO_READ_OF_A_SEEN_END").toHaveLength(1);
+    } finally {
+      root.dispose();
+    }
+  });
+});
+
 test("late tool events cannot restore a cleared, evicted, reconnected or disposed row", async () => {
   const { createBrainUiRoot } = await import("../src/root.js");
   for (const action of ["clear", "evict", "reconnect", "dispose"]) {

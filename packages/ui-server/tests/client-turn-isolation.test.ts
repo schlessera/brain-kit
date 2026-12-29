@@ -13,6 +13,7 @@ import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { testPrincipal } from "./helpers/principal.js";
 import type { WSContext } from "../src/ws/clients.js";
 import { everyRun } from "./helpers/activity-viewer.js";
+import { hostBrain } from "./helpers/host-brain.js";
 
 const timing = { sendToFirstHostFrameMs: 5 };
 function completed(store: ReturnType<typeof createActivityStore>, turnId: string, at = 1000) {
@@ -141,6 +142,7 @@ for (const invalid of [false, true]) {
     const db = createUiDb(":memory:");
     const backend = makeFakeBackend({ id: "odyssey" });
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: createStaticBackendRegistry([backend], backend.id),
       catalog: createSessionCatalog(() => db),
     });
@@ -204,6 +206,7 @@ test("a prior ActivityStore implementation remains assignable and does not adver
   activity.store = compatible;
   const backend = makeFakeBackend({ id: "odyssey" });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     activity,
@@ -232,6 +235,7 @@ test("the initial thinking for an accepted existing session carries its request 
   catalog.persistSessionStub("ithaca", "Plan Ithaca", null, backend.id);
   await catalog.settled?.();
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog,
   });
@@ -411,6 +415,7 @@ test("exhausted ordinary and receipt buckets do not JSON-decode another payload"
   const db = createUiDb(":memory:");
   const backend = makeFakeBackend({ id: "odyssey" });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
   });

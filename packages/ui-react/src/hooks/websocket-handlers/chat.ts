@@ -35,7 +35,7 @@ import {
   isAskUserTool,
 } from "../../lib/tool-names.js";
 import { replayedStatsSections } from "../../lib/stats/context-text.js";
-import type { ServerMessageHandlerMap } from "./types.js";
+import type { DispatchContext, ServerMessageHandlerMap } from "./types.js";
 
 type ChatFrame =
   | "text_delta"
@@ -439,6 +439,26 @@ export function runStateForFrame(msg: ServerMessage): "streaming" | "queued" | "
   return "streaming";
 }
 
+/**
+ * Whether the open reply is that of a message the host has not answered yet,
+ * and this end is about something before it (#6269): a chat takes the next
+ * message once a turn's result is in, and the turn's closing status, or the
+ * answer to a history request, can still be on its way. Neither ends that
+ * reply, nor takes the message out of the chat. An end that names the message,
+ * or that names no turn and closes no history, is not one of these.
+ */
+function sentSince(
+  msg: Extract<ServerMessage, { type: "status" }>,
+  context: DispatchContext,
+): boolean {
+  const chat = context.buffer();
+  const reply = chat?.messages.at(-1);
+  if (reply?.role !== "assistant" || !reply.isStreaming || !reply.requestId) return false;
+  if (reply.turnId || reply.streamTurnId || msg.requestId === reply.requestId) return false;
+  if (!context.frameTurnId && !chat?.replay) return false;
+  return context.stores.drafts.getState().sends[reply.requestId]?.state === "pending";
+}
+
 export const chatFrameHandlers = {
   google_calendar_answered: (msg, context) => {
     const answer = GOOGLE_CALENDAR_ANSWERED_SCHEMA.safeParse(msg.answer);
@@ -479,6 +499,16 @@ export const chatFrameHandlers = {
     // from the activity stream — putting it in the flat transcript would
     // interleave fan-out work with the main turn's steps.
     if (msg.parentToolUseId) return;
+    // As a delta does. A page that reconnects can get a turn's tool before the history that shows
+    // its answer: an earlier turn's finished answer is not the one that uses it (#6269).
+    const chat = context.buffer();
+    if (
+      chat &&
+      !chat.isStreaming &&
+      context.frameTurnId &&
+      unownedReplyIndex(chat.messages, context.frameTurnId) === -1
+    )
+      context.state.startAssistantMessage(context.key, context.frameTurnId);
     context.state.startToolCall(context.key, msg.toolUseId, msg.toolName);
     // As a delta does: a tool-only reply still belongs to its turn (#4565).
     if (context.frameTurnId)
@@ -818,13 +848,13 @@ export const chatFrameHandlers = {
     }
   },
   status: (msg, context) => {
+    const ended = msg.status === "idle" || msg.status === "cancelled";
+    // Asked before the replay below is closed.
+    const unheard = ended && sentSince(msg, context);
     // Both a resume and the host's connect snapshot send their scoped status
     // after all history chunks. A queued request is not that answer.
     if (context.frameSessionId && msg.status !== "queued") {
-      context.state.finishHistoryReplay(
-        context.key,
-        msg.status !== "idle" && msg.status !== "cancelled",
-      );
+      context.state.finishHistoryReplay(context.key, !ended || unheard);
       if (context.key !== null) context.state.noteHistorySettled(context.key);
     }
     // A model call the runtime is retrying: the turn is alive, and says why
@@ -838,7 +868,7 @@ export const chatFrameHandlers = {
       });
     } else if (msg.status !== "queued") context.state.clearHostPhase(context.key);
     // Only finish streaming if this buffer actually started it
-    if ((msg.status === "idle" || msg.status === "cancelled") && context.buffer()?.isStreaming) {
+    if (ended && !unheard && context.buffer()?.isStreaming) {
       context.state.finishAssistantMessage(context.key);
     }
     // A session that finished while we were offline never delivers its

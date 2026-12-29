@@ -58,6 +58,7 @@ function fixture(allowed: () => InboxOperation[] = () => [operation]) {
   cleanup.push(() => stream.close());
   const backend = makeFakeBackend({ id: "fake" });
   const host = new WsHost({
+    brainPath: dir,
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     inbox: stream,

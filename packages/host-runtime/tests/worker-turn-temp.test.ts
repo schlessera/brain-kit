@@ -27,6 +27,7 @@ import {
   workerTmpMounts,
 } from "../src/server/worker-launcher";
 import { rewriteLinkDestinations } from "@schlessera/brain-ui-sdk/internal";
+import { hostFixtureDir } from "../../../tests/helpers/host-fixture-dir";
 import {
   createTurnTempPromoter,
   type TurnTempPromoterOptions,
@@ -39,10 +40,9 @@ const LINUX = process.platform === "linux" && Boolean(Bun.which("bwrap"));
 /** A small allowance, so a test can fill it quickly. */
 const ALLOWANCE = 8 * 1024 * 1024;
 
-/** A brain on the repository's disk, so turn temp can never share its device. */
+/** A brain on the host's disk outside /tmp, so turn temp can never share its device and a worker sees the same paths. */
 function createFixture() {
-  mkdirSync(join(ROOT, "tmp"), { recursive: true });
-  const root = mkdtempSync(join(ROOT, "tmp/turn-temp-"));
+  const root = hostFixtureDir("turn-temp-");
   const brain = join(root, "brain"),
     home = join(root, "home"),
     outside = join(root, "outside");
@@ -176,6 +176,10 @@ describe("turn temp held-root refusal gates (#1655, #1703)", () => {
             String(ALLOWANCE),
             "--tmpfs",
             "/tmp",
+            // The program imports this checkout, which may be below the /tmp just covered.
+            "--bind",
+            ROOT,
+            ROOT,
             "--proc",
             "/proc",
             "--dev",

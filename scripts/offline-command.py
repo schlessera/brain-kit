@@ -63,7 +63,9 @@ def setup(data):
     mount(None, '/', None, 1 << 14 | 1 << 18)
     managed = '/etc/claude-code'
     if os.path.exists(managed):
-        mount('tmpfs', managed, 'tmpfs', 0, 'mode=000,size=4096')
+        # Empty, read-only (MS_RDONLY) and readable: the Claude startup guard lists
+        # and watches this directory, and refuses one it cannot inspect (#5716).
+        mount('tmpfs', managed, 'tmpfs', 1, 'mode=555,size=4096')
     ip = shutil.which('ip')
     if not ip:
         raise RuntimeError('ip executable unavailable')

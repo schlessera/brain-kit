@@ -24,6 +24,7 @@ import type { QueuedFollowUp, RunningTurn } from "../src/ws/turns";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 const AUTHORIZATION = testAuthorization();
 
@@ -91,6 +92,7 @@ function setupHost(
   };
   const observability = createRecordingObservability();
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: options.catalog ?? fakeCatalog(),
     observability,

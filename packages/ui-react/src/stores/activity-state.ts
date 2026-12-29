@@ -1,5 +1,8 @@
 import { activityRunSpansSchema } from "@schlessera/brain-ui-sdk/schemas";
-import type { ActivityTurnLifecycle } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  ActivityTurnLifecycle,
+  ServerActivitySnapshot,
+} from "@schlessera/brain-ui-sdk/protocol";
 import { createStore } from "zustand/vanilla";
 import type { StoreEnvironment } from "./store-environment.js";
 import type { ActivityState, MirrorMaps } from "./activity-store-types.js";
@@ -349,7 +352,7 @@ export function createActivityStore(env: StoreEnvironment) {
     refreshInbox();
   }
 
-  /** Runs whose history has been fetched already (per page lifetime). */
+  /** Sessions whose finished runs have been fetched (until a snapshot shows that one was missed). */
   const loadedHistorySessions = new Set<string>();
 
   /**
@@ -412,6 +415,26 @@ export function createActivityStore(env: StoreEnvironment) {
       // History timing is an enhancement; the transcript renders without it.
       if (epoch === generation) loadedHistorySessions.delete(sessionId);
     }
+  }
+
+  /**
+   * A snapshot carries a session's open runs, so its finished ones are read over
+   * REST. Read before the snapshot, a run that ends between the two is in neither.
+   * A later connection reads again only when a turn ended while the page was away.
+   */
+  function applySessionSnapshot(msg: ServerActivitySnapshot): void {
+    const held = store.getState();
+    held.applySnapshot(msg);
+    const { sessionId } = msg;
+    if (!sessionId) return;
+    const missed = msg.lifecycles?.some(
+      ({ turnId, endedAt }) =>
+        endedAt !== null &&
+        !held.lifecycles[turnId]?.endedAt &&
+        rootSpanOf(held.spans[turnId] ?? {})?.outcome === undefined,
+    );
+    if (missed) loadedHistorySessions.delete(sessionId);
+    void loadSessionActivityHistory(sessionId);
   }
 
   // One read per span at a time. A completion or reconnect during a read
@@ -484,6 +507,7 @@ export function createActivityStore(env: StoreEnvironment) {
   }
   return Object.assign(store, {
     loadSessionActivityHistory,
+    applySessionSnapshot,
     loadSpanPayloads,
     dispose() {
       disposed = true;

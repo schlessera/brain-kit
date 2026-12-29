@@ -15,6 +15,7 @@ import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { fakeLiveProvider, SILENCE } from "./helpers/live-conversation";
 import { testPrincipal } from "./helpers/principal";
 import * as controls from "./helpers/dialogue-test-writes";
+import { hostBrain } from "./helpers/host-brain";
 
 const checkpoint = () => new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -43,6 +44,7 @@ test("a real contextual task persistence failure drains its owner without waitin
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], "fake"),
     catalog,
     conversationProvider: live.provider,

@@ -42,6 +42,7 @@ import { createWsHandlers } from "../src/ws/connection";
 import { WsHost } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import type { AuthMode } from "../src/middleware/auth";
+import { hostBrain } from "./helpers/host-brain";
 
 const SESSION = "ithaca-voyage";
 /** An id no catalog, coordinator or backend knows: what an unknown session is told is the reference. */
@@ -171,6 +172,7 @@ async function fixture(options: { activity?: boolean; authMode?: AuthMode } = {}
   const store = createActivityStore(db, { writer: "session-ownership", pricing });
   const observability = createRecordingObservability();
   const host = new WsHost({
+    brainPath: hostBrain(),
     observability,
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(

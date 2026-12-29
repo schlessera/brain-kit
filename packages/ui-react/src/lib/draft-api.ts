@@ -23,6 +23,8 @@ interface DraftFailureBody {
   error?: DraftErrorResponse["error"] | string;
   message?: string;
   current?: Draft;
+  /** The host left `current` out of a frame it was too large for (#6281). */
+  currentOmitted?: true;
   tombstoneRevision?: number;
   limit?: number;
   bound?: string;

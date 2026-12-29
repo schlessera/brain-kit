@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync, chmodSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, chmodSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireHostCredentialExclusion } from "../src/server/credential-exclusion.js";
@@ -86,7 +86,12 @@ for (const unsafe of ["directory-permissions", "lock-symlink", "lock-permissions
         const target = join(scope.directory, "odysseus-target");
         writeFileSync(target, "", { mode: 0o600 });
         symlinkSync(target, path);
-      } else writeFileSync(path, "", { mode: 0o644 });
+      } else {
+        // The umask cuts a creation mode down; 077 would leave a private file.
+        writeFileSync(path, "");
+        chmodSync(path, 0o644);
+        expect(statSync(path).mode & 0o777, "UNSAFE_MODE_FIXTURE_IS_0644").toBe(0o644);
+      }
     }
     await expect(acquireHostCredentialExclusion({ domain: scope })).rejects.toMatchObject({
       reason: "unavailable",

@@ -4,6 +4,7 @@
  * stand-in; no real token and no network.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { registerFixtureSocket } from "../../../scripts/test-network-guard";
 import { moduleGitHubTokenSource } from "../src/config/env.js";
 import {
   graphqlQueryRepository,
@@ -67,9 +68,15 @@ beforeAll(() => {
 afterAll(() => {
   upstream.stop(true);
 });
-const relays: ModuleGitHubRelay[] = [];
+const relays: Array<{ relay: ModuleGitHubRelay; revoke(): void }> = [];
+/** A relay this file's requests may reach through the offline guard, until the test ends. */
+const own = (relay: ModuleGitHubRelay) =>
+  relays.push({ relay, revoke: registerFixtureSocket(relay.socketPath) });
 afterEach(async () => {
-  for (const relay of relays.splice(0)) await relay.stop();
+  for (const { relay, revoke } of relays.splice(0)) {
+    revoke();
+    await relay.stop();
+  }
   seen.length = 0;
   redirect = false;
   large = 0;
@@ -98,7 +105,7 @@ function relay(
     ...(options.maxResponseBytes ? { maxResponseBytes: options.maxResponseBytes } : {}),
     ...(options.maxConcurrent ? { maxConcurrent: options.maxConcurrent } : {}),
   });
-  relays.push(started);
+  own(started);
   const call = (
     method: string,
     path: string,
@@ -388,7 +395,7 @@ describe("module GitHub relay writes (#4259)", () => {
         throw new Error("connection reset after the request was sent");
       }) as unknown as typeof fetch,
     });
-    relays.push(lost);
+    own(lost);
     const response = await fetch(`http://localhost${COMMENTS}`, {
       method: "POST",
       unix: lost.socketPath,
@@ -436,7 +443,7 @@ describe("module GitHub relay writes (#4259)", () => {
         writes.push(write);
       },
     });
-    relays.push(slow);
+    own(slow);
     void fetch(`http://localhost${COMMENTS}`, {
       method: "POST",
       unix: slow.socketPath,
