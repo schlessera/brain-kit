@@ -30,7 +30,17 @@ import {
 } from "../src/lib/sync/mtime-aside";
 import { runSync } from "../src/lib/sync/run";
 import { withoutSigningForEach } from "./git-fixture";
-import { cli, clone, file, index, other, revokedHistory, state, sync } from "./mtime-sync-fixture";
+import {
+  cli,
+  clone,
+  file,
+  index,
+  other,
+  revokedHistory,
+  shareRevokedHistory,
+  state,
+  sync,
+} from "./mtime-sync-fixture";
 import {
   brainWithRemote,
   cleanupFixtures,
@@ -47,6 +57,7 @@ import {
 import { runCliInProcess } from "./cli-in-process-runner";
 
 withoutSigningForEach();
+shareRevokedHistory();
 afterEach(cleanupFixtures);
 
 const LOCAL = "notes/raft.md";

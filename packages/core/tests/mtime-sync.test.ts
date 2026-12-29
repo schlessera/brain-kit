@@ -10,7 +10,17 @@ import { parseCheckpoint, unionOperations } from "../src/lib/mtime-checkpoint";
 import { runSync } from "../src/lib/sync/run";
 import { runCliInProcess } from "./cli-in-process-runner";
 import { withoutSigningForEach } from "./git-fixture";
-import { cli, clone, file, index, other, revokedHistory, state, sync } from "./mtime-sync-fixture";
+import {
+  cli,
+  clone,
+  file,
+  index,
+  other,
+  revokedHistory,
+  shareRevokedHistory,
+  state,
+  sync,
+} from "./mtime-sync-fixture";
 import {
   brainWithRemote,
   cleanupFixtures,
@@ -27,6 +37,7 @@ import {
 } from "./sync-fixture";
 
 withoutSigningForEach();
+shareRevokedHistory();
 afterEach(cleanupFixtures);
 
 test("sync commits a deterministic snapshot and leaves a concurrent acknowledgement pending", async () => {
