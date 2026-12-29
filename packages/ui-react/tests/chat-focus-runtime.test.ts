@@ -1,104 +1,38 @@
-import { runtimePackageBuild } from "./fixtures/runtime-package-build";
-import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
+import { fakeCapabilities } from "../../ui-server/tests/helpers/fake-backend.js";
+import { chromePath, startRuntimeHost, type RuntimeHost } from "./fixtures/runtime-host";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { chromium, type Browser, type Page } from "playwright";
-import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
-import {
-  createRecordingObservability,
-  createStaticBackendRegistry,
-} from "@schlessera/brain-ui-server";
+import type { Browser, Page } from "playwright";
+import { createRecordingObservability } from "@schlessera/brain-ui-server";
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
-import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/native-app-fixture.js";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import { askUserFormSpec } from "@schlessera/brain-ui-sdk/internal/client";
-import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 
 // The same real-Chrome prerequisite enforced by the unit CI jobs. Focus is
 // measured on the actual public ChatPage, never on a substitute textarea.
-const candidates = [
-  process.env.PUPPETEER_EXECUTABLE_PATH,
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/google-chrome",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-];
-const executablePath = candidates.find(
-  (path) => path && statSync(path, { throwIfNoEntry: false })?.isFile(),
-);
-if (!executablePath && process.env.BRAIN_REQUIRE_CHROME === "1")
-  throw new Error("Chat focus runtime proof requires real Chrome");
-if (!executablePath)
-  console.warn(
-    "SKIPPING chat focus runtime proof: no Chrome; composer handoff is unverified locally.",
-  );
+const executablePath = chromePath("chat-focus-runtime.test.ts");
 
-const repo = resolve(import.meta.dir, "../../.."),
-  content = "Odysseus packed timber and rope for the raft.";
+const content = "Odysseus packed timber and rope for the raft.";
 let browser: Browser | undefined;
-let app: Awaited<ReturnType<typeof createApp>> | undefined;
-let server: ReturnType<typeof Bun.serve> | undefined;
-let scratch: string | undefined;
 let origin = "",
   brain = "";
 let sequence = 0;
 const replies = new Map<string, unknown>();
 
-const hook = runtimeHookPhases("chat-focus-runtime");
+let host: RuntimeHost | undefined;
 
 beforeAll(async () => {
   if (!executablePath) return;
-  // Browser imports use the published default exports. Rebuild from source
-  // on every run so a marker mutation cannot be hidden by stale dist output.
-  const [out, err, code] = await runtimePackageBuild(repo, ["ui-react", "ui-server", "core"], hook);
-  if (code !== 0) throw new Error(`Focus fixture package build failed (${code}): ${out}\n${err}`);
-  scratch = await mkdtemp(resolve(tmpdir(), "odysseus-chat-focus-"));
-  brain = resolve(scratch, "brain");
-  await hook.phase("fixture-brain", () => createFixtureBrain(repo, brain));
-  const assets = resolve(scratch, "client");
-  await mkdir(assets);
-  // Use a fresh resolver after the package build replaces dist directories.
-  const bundle = Bun.spawn(
-    [
-      process.execPath,
-      "-e",
-      'const result = await Bun.build({entrypoints:[process.argv[1]],target:"browser",outdir:process.argv[2],naming:"client.js"}); if(!result.success){console.error(result.logs);process.exit(1);}',
-      resolve(import.meta.dir, "fixtures/chat-focus-client.ts"),
-      assets,
-    ],
-    { cwd: repo, stdout: "pipe", stderr: "pipe" },
-  );
-  const [bundleOut, bundleErr, bundleCode] = await hook.child("client-build", bundle);
-  if (bundleCode !== 0)
-    throw new Error(`Public chat client build failed (${bundleCode}): ${bundleOut}\n${bundleErr}`);
-  await writeFile(
-    resolve(assets, "index.html"),
-    '<!doctype html><html class="dark" data-theme="dark"><head><link rel="stylesheet" href="/kit.css"><link rel="stylesheet" href="/app.css"><style>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column}</style></head><body><div id="app"></div><script type="module" src="/client.js"></script></body></html>',
-  );
-  for (const [file, pkg] of [
-    ["kit.css", "ui-kit"],
-    ["app.css", "ui-react"],
-  ]) {
-    await writeFile(
-      resolve(assets, file!),
-      await readFile(resolve(repo, `packages/${pkg}/dist/styles.css`)),
-    );
-  }
   const backend: AgentBackend = {
     id: "focus-scripted",
-    capabilities: {
+    capabilities: fakeCapabilities({
       resume: false,
       permissions: true,
-      thinking: false,
-      attachments: false,
       askUser: true,
-      costReporting: false,
       concurrentSessions: false,
-      followUp: false,
-    },
+    }),
     listProfiles: () => [{ id: "focus-scripted", label: "Local fixture" }],
     listSessions: async () => [],
     getHistory: async () => [],
@@ -186,41 +120,24 @@ beforeAll(async () => {
       });
     },
   };
-  app = await hook.phase("host-start", () =>
-    createApp({
-      config: testServerConfig({ brain, db: resolve(scratch!, "ui.db") }),
-      staticRoot: assets,
-      registry: createStaticBackendRegistry([backend], backend.id),
+  host = await startRuntimeHost({
+    file: "chat-focus-runtime",
+    executablePath,
+    packages: ["ui-react", "ui-server", "core"],
+    scratchPrefix: "odysseus-chat-focus-",
+    client: resolve(import.meta.dir, "fixtures/chat-focus-client.ts"),
+    page: '<!doctype html><html class="dark" data-theme="dark"><head><link rel="stylesheet" href="/kit.css"><link rel="stylesheet" href="/app.css"><style>html,body,#app{height:100%;margin:0}#app{display:flex;flex-direction:column}</style></head><body><div id="app"></div><script type="module" src="/client.js"></script></body></html>',
+    app: {
+      backend,
+      config: ({ brain, db }) => testServerConfig({ brain, db }),
       observability: createRecordingObservability(),
       turnTimeoutMs: 20_000,
-    }),
-  );
-  server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    fetch: app.fetch,
-    websocket: app.websocket,
+    },
   });
-  origin = `http://127.0.0.1:${server.port}`;
-  browser = await hook.phase("chrome-launch", () =>
-    launchTestBrowser(chromium, {
-      executablePath,
-      headless: true,
-      args: ["--no-sandbox", "--disable-dev-shm-usage"],
-      timeout: 120_000,
-    }),
-  );
+  ({ browser, origin, brain } = host);
 }, 180_000);
 
-afterAll(() =>
-  hook.phase("cleanup", async () => {
-    await browser?.close();
-    server?.stop(true);
-    app?.cancelActiveTurns();
-    await app?.close();
-    if (scratch) await rm(scratch, { recursive: true, force: true });
-  }),
-);
+afterAll(() => host?.close());
 
 async function open(prompt: string): Promise<Page> {
   const context = await browser!.newContext();
