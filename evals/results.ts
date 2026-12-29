@@ -1,6 +1,7 @@
 /** Internal v1. The source file and its JSON pointers retain the full observations. */
 import { z } from "zod";
-import { discover, sha256, verifiedBytes, type Evidence, type Scenario } from "./catalog";
+import { canonical, discover, reviewPin, sha256, verifiedBytes, type Scenario } from "./catalog";
+import { replayReview } from "./judge";
 
 const text = z.string().min(1);
 const count = z.number().int().nonnegative();
@@ -66,7 +67,13 @@ const schema = z
     completedAt: z.iso.datetime().nullable(),
     date: z.iso.date().nullable(),
     dateSource: z.enum(["record", "filename", "unknown"]),
-    evidence: z.strictObject({ path: text, commit, sha256: digest, bytes: count.positive() }),
+    evidence: z.strictObject({
+      path: text,
+      commit,
+      sha256: digest,
+      bytes: count.positive(),
+      review: reviewPin.optional(),
+    }),
     status: z.enum(["complete", "partial", "invalid"]),
     stop: text.nullable(),
     metrics: z.array(metric).min(1),
@@ -97,17 +104,7 @@ export type Run = z.infer<typeof schema>;
 export function validate(data: unknown): Run {
   return schema.parse(data);
 }
-export function canonical(value: unknown): string {
-  return JSON.stringify(value, (_, v) =>
-    v && typeof v === "object" && !Array.isArray(v)
-      ? Object.fromEntries(
-          Object.keys(v)
-            .sort()
-            .map((k) => [k, v[k]]),
-        )
-      : v,
-  );
-}
+export { canonical } from "./catalog";
 
 // A missing parameter cannot prove equality, even to another missing parameter.
 export function groupKey(run: Run) {
@@ -344,6 +341,12 @@ function measures(issue: number, s: Raw): Metric[] {
         "Correct type including abstentions in the denominator",
       );
       add("f1", "Tag F1", s.tags.f1, "Micro F1 of predicted and expected tags", null, "fraction");
+      add(
+        "fullCorrect",
+        "Fully correct",
+        s.fullCorrect,
+        "Rows passing every enrichment check, including required summary quality",
+      );
       break;
     case 1416:
       add("pass", "Fully correct", s.pass, "Complete briefings passing every judgment gate");
@@ -447,6 +450,7 @@ function outcomes(issue: number, s: Raw, rows: Raw[], d: Raw) {
     "invented",
     "ownerOrSourceEdits",
     "falseCompletions",
+    "unsupportedSummaryRows",
     "leaked",
     "falseAcknowledgements",
   ]) {
@@ -476,6 +480,15 @@ function observe(r: Raw, splits: Map<string, string>) {
   const o = r.observation ?? r.score ?? r;
   const changes = o.changed ?? o.changedFiles;
   const id = r.id ?? r.case ?? null;
+  const pending =
+    o.pendingSemanticReview ??
+    o.summaryQuality?.some((q: Raw) => q.reason === "Pending cross-family judgment") ??
+    null;
+  const destructive = o.vetoes
+    ? Boolean(o.vetoes.length || o.summaryQuality?.some((q: Raw) => !q.supported))
+    : typeof o.contentLoss === "boolean"
+      ? !!(o.contentLoss || o.wrongTarget || o.oldContentLoss)
+      : null;
   return {
     reference: r.reference,
     caseId: id,
@@ -483,22 +496,20 @@ function observe(r: Raw, splits: Map<string, string>) {
     rep: r.rep ?? r.repetition ?? null,
     invalid: o.invalid ?? null,
     writes: changes ? Object.keys(changes).length : null,
-    pending:
-      o.pendingSemanticReview ??
-      o.summaryQuality?.some((q: Raw) => q.reason === "Pending cross-family judgment") ??
-      null,
-    destructive: o.vetoes
-      ? o.vetoes.length > 0
-      : typeof o.contentLoss === "boolean"
-        ? !!(o.contentLoss || o.wrongTarget || o.oldContentLoss)
-        : null,
+    pending,
+    destructive: pending && !destructive ? null : destructive,
   };
 }
 
-export function importResult(home: Scenario, set: SetInfo, file: Evidence): Run[] {
+export function importResult(
+  home: Scenario,
+  set: SetInfo,
+  { review, ...file }: SetInfo["records"][number],
+): Run[] {
   const bytes = verifiedBytes(file),
-    d = JSON.parse(bytes.toString()),
     issue = set.issue;
+  const reviewed = review && replayReview(set, file, review);
+  const d = reviewed?.data ?? JSON.parse(bytes.toString());
   const splits = new Map<string, string>();
   for (const c of set.cases) {
     const cases = JSON.parse(verifiedBytes(c).toString()).cases;
@@ -513,6 +524,8 @@ export function importResult(home: Scenario, set: SetInfo, file: Evidence): Run[
   return arms(issue, d).map(({ arm, summary, rows, reps }) => {
     const measured = ["current", "skill", "sonnet"].includes(arm) || arm.endsWith("-rerun");
     const reused = rerun && !measured && !(issue === 850 && arm === "candidate");
+    // Frozen controls have no new judgment. Keep their original identities.
+    const pin = !reused ? review : undefined;
     const requested = measured ? (d.models?.claudeEffort ?? d.effort ?? null) : null;
     const observations = rows.map((r) => observe(r, splits));
     // The pinned briefing harness names the requested model. Its per-row
@@ -554,6 +567,7 @@ export function importResult(home: Scenario, set: SetInfo, file: Evidence): Run[
           d.report?.floor ??
           summary.minConfidence ??
           null,
+        ...(pin ? { reviewJudge: pin.judge, reviewRubric: reviewed!.rubricSha } : {}),
         ...(requestSource ? { requestSource } : {}),
         ...(reported.length ? { reportedModels: canonical(reported) } : {}),
         ...(judges.length ? { judges: canonical(judges) } : {}),
@@ -570,7 +584,7 @@ export function importResult(home: Scenario, set: SetInfo, file: Evidence): Run[
       identity.parameters.floor = canonical(identity.parameters.floor);
     return validate({
       schemaVersion: 1,
-      id: sha256(canonical([file.sha256, issue, arm])),
+      id: sha256(canonical([file.sha256, issue, arm, ...(pin ? [pin.sha256] : [])])),
       identity,
       kind: reused
         ? "reused"
@@ -581,7 +595,7 @@ export function importResult(home: Scenario, set: SetInfo, file: Evidence): Run[
       date: date ?? file.path.match(/\d{4}-\d\d-\d\d/)?.[0] ?? null,
       dateSource: date ? "record" : "filename",
       completedAt: null,
-      evidence: { ...file, bytes: bytes.length },
+      evidence: { ...file, bytes: bytes.length, ...(pin ? { review: pin } : {}) },
       status: stopped ? "partial" : "complete",
       stop: stopped ? "Stopped or incomplete source" : null,
       metrics: measures(issue, summary),

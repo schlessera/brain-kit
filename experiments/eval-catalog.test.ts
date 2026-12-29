@@ -23,10 +23,12 @@ test("the index and inventory cover all original cases and results including req
   expect(indexMarkdown(catalog)).toBe(readFileSync(join(root, "evals/INDEX.md"), "utf8"));
   const sets = catalog.flatMap((x) => x.sets);
   const records = sets.flatMap((x) => x.records);
+  const reviews = records.flatMap((r) => (r.review ? [r.review.path] : []));
   const cases = new Set(sets.flatMap((x) => x.cases.map((c) => c.path)));
   for (const f of new Bun.Glob("evals/*/*.json").scanSync({ cwd: root })) {
     if (f.endsWith("/manifest.json")) continue;
     if (f.includes("/results-")) expect(records.filter((r) => r.path === f)).toHaveLength(1);
+    else if (f.includes("/review-")) expect(reviews.filter((path) => path === f)).toHaveLength(1);
     else expect(cases.has(f)).toBe(true);
   }
   expect(sets.find((s) => s.issue === 3452)?.cases[0].path).toBe(
@@ -49,6 +51,7 @@ test("a missing reference, duplicate result or altered case fails at its scenari
       set.harness,
       ...set.tests,
       ...[...set.cases, ...set.records].map((c) => c.path),
+      ...set.records.flatMap((r) => (r.review ? [r.review.path] : [])),
     ])
       cpSync(join(root, p), join(dir, p));
     const save = () => writeFileSync(file, JSON.stringify(s));
@@ -57,6 +60,10 @@ test("a missing reference, duplicate result or altered case fails at its scenari
     expect(() => discover(dir)).toThrow(/Duplicate record/);
     set.records.pop();
     save();
+    const review = set.records.find((r) => r.review)!.review!;
+    writeFileSync(join(dir, review.path), "{}");
+    expect(() => discover(dir)).toThrow(review.path);
+    cpSync(join(root, review.path), join(dir, review.path));
     writeFileSync(join(dir, set.cases[0].path), "{}");
     expect(() => discover(dir)).toThrow(/checksum mismatch/);
     rmSync(join(dir, set.harness));
@@ -75,7 +82,8 @@ test("publication and exact bytes must be verifiable before retiring local evide
       return result.stdout.toString().trim();
     };
     git("init", "-q");
-    const file = discover()[0].sets[0].records[0];
+    const file = discover()[0].sets[0].records.find((r) => r.review)!;
+    const review = file.review!;
     cpSync(join(root, file.path), join(dir, file.path));
     git("add", "-f", file.path);
     git(
@@ -90,11 +98,28 @@ test("publication and exact bytes must be verifiable before retiring local evide
     const pin = git("rev-parse", "HEAD");
     expect(() => archivedBytes(file, pin, dir)).toThrow(/publication/);
     git("update-ref", "refs/remotes/origin/archive/measurements", pin);
+    expect(() => archivedBytes(file, pin, dir)).toThrow(review.path);
+    cpSync(join(root, review.path), join(dir, review.path));
+    git("add", "-f", review.path);
+    git(
+      "-c",
+      "user.name=Odysseus",
+      "-c",
+      "user.email=odysseus@example.invalid",
+      "commit",
+      "-qm",
+      "review",
+    );
+    const complete = git("rev-parse", "HEAD");
+    git("update-ref", "refs/remotes/origin/archive/measurements", complete);
     expect(() => archivedBytes(file, "HEAD", dir)).toThrow(/exact/);
-    expect(() => archivedBytes({ ...file, sha256: sha256("changed") }, pin, dir)).toThrow(
+    expect(() => archivedBytes({ ...file, sha256: sha256("changed") }, complete, dir)).toThrow(
       /checksum/,
     );
-    expect(archivedBytes(file, pin, dir)).toEqual(readFileSync(join(dir, file.path)));
+    expect(() =>
+      archivedBytes({ ...file, review: { ...review, sha256: sha256("changed") } }, complete, dir),
+    ).toThrow(review.path);
+    expect(archivedBytes(file, complete, dir)).toEqual(readFileSync(join(dir, file.path)));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

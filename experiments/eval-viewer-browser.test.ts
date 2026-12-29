@@ -141,6 +141,7 @@ test("loopback explorer keeps recorded evidence, keyboard, chart and exports in 
         expect(shipped.every((s) => !s?.includes("haiku"))).toBe(true);
       }
       const capture = url + catalog[0].id + "/";
+      const summary = url + catalog.find((s) => s.id.startsWith("850-"))!.id + "/";
       await page.goto(capture);
       await page.keyboard.press("Tab");
       expect(await page.locator(".skip:focus").count()).toBe(1);
@@ -173,7 +174,17 @@ test("loopback explorer keeps recorded evidence, keyboard, chart and exports in 
       await page.keyboard.press("Enter");
       await tabTo(page, "[data-format=svg]");
       await tabTo(page, "main nav a");
-      expect(await page.locator("#safety").textContent()).toContain("○ ▲ pending");
+      expect(await page.locator("#safety").textContent()).toContain("contentLoss 4");
+      expect(await page.locator("#safety").textContent()).not.toContain("○ ▲ pending");
+      await page.goto(summary);
+      expect(await page.locator("#safety").textContent()).toContain("○ ▲ pending 1");
+      expect(await page.locator(".decision").textContent()).toContain("1 review pending");
+      expect(await page.locator("#safety").textContent()).toContain("unsupportedSummaryRows 4");
+      const review = page.getByRole("link", { name: "Cross-family review · gpt-6.3-astra" });
+      const href = await review.getAttribute("href");
+      const bytes = await (await fetch(new URL(href!, summary))).text();
+      expect(href).toBe("../raw/" + sha256(bytes) + ".json");
+      expect(JSON.parse(bytes).remaining).toHaveLength(1);
       await page.goto(capture + "?x=unknown");
       expect(await page.locator(".notice").textContent()).toContain("Unknown X");
       await page.locator(".plot").screenshot({ path: "tmp/eval-chart.png" });
@@ -231,7 +242,7 @@ test("loopback explorer keeps recorded evidence, keyboard, chart and exports in 
       expect(await page.locator("#xs-1").isDisabled()).toBe(true);
       expect(await page.locator(".notice").textContent()).toContain("at or below 0");
       expect(await page.locator("#data-table").textContent()).toContain("Odysseus".repeat(24));
-      for (const href of [startUrl, capture, url]) {
+      for (const href of [startUrl, capture, summary, url]) {
         await page.goto(href);
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
         expect(await page.evaluate(() => getComputedStyle(document.body).colorScheme)).toBe("dark");
@@ -243,7 +254,7 @@ test("loopback explorer keeps recorded evidence, keyboard, chart and exports in 
         await (
           await page.context().newCDPSession(page)
         ).send("Emulation.setEmulatedVisionDeficiency", { type: "achromatopsia" });
-        if (href === capture) {
+        if (href === summary) {
           expect(await page.locator("#data-table").textContent()).toContain(
             "○ provisional · ▲ pending",
           );

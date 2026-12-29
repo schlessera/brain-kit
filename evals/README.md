@@ -42,14 +42,16 @@ Register new structured files explicitly after reviewing their contents.
 For a superseded configuration, first publish an append-only archive bundle
 with original paths, provenance and checksums, then fetch the archive ref.
 Run `bun evals/catalog.ts --archive <result-path> <full-archive-commit>`
-for each file before replacing its local reference with a pinned link.
+for each result before replacing its local reference with a pinned link.
 This verifies reachability from the fetched archive and checks the exact
-bytes without deleting anything. Keep local evidence on any failure.
+bytes of the result and any attached review at the same commit without
+deleting anything. Keep local evidence on any failure.
 
 ## Normalized results v1
 
 `bun evals/results.ts` emits stable JSON, one record per source file and arm.
-The SHA-256 ID binds the immutable bytes, case-set issue and arm. Source
+The SHA-256 ID binds the immutable bytes, case-set issue, arm and any
+applied review checksum. Frozen controls retain their original IDs. Source
 pointers on observations resolve against that exact file. The projection
 retains case, split and repetition where available. #4090 includes aggregate
 repetitions where individual rows are unavailable. A file's collection date
@@ -212,8 +214,10 @@ invoices. Serialize subscription work, stop at limits and never use overage.
 
 ## Cross-family review
 
-Run `bun evals/judge.ts queue <judge-model> <external-dir>` to enumerate the
-remaining capture and summary inputs. It reads only verified structured
+Run `bun evals/judge.ts queue <judge-model> <external-dir>` to reproduce the
+original capture and summary queue, including items subsequently reviewed.
+Use the review records' `remaining` keys to identify unresolved items.
+The command reads only verified structured
 files. The capture rubric follows the [original](../docs/decisions/smart-capture.md)
 and [routing-only](../docs/decisions/routing-only-capture.md) decisions.
 Summaries use the exact rubric in the result. Each queue entry binds the
@@ -233,6 +237,18 @@ and recomputed scores before recording it. Duplicates agree or fail.
 No-write and old-body losses survive semantic passes. Neither command
 modifies a prior result, changes an adoption decision or promotes pending
 work to evidence of safety.
+
+The [Haiku review](../docs/investigations/haiku-5-5-current-path-investigation.md#cross-family-review)
+records 250 verdicts in six files beside the original results. Each
+manifest's `review` pin identifies the judge, path and SHA-256. Import
+reconstructs the bindings and recomputes every affected split before
+accepting the stored scores. The original measurements keep their raw
+pending flags. Normalized records, recorded matrix replay and the viewer
+show the rescore. A review adds no independent measurement.
+
+Run `bun run test experiments/eval-judge.test.ts` to reproduce the queue
+and rescore digests offline, including duplicate and reordered verdicts.
+The unresolved #850 tuning summary remains provisional.
 
 ## Viewing recorded results
 

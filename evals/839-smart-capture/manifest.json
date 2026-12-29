@@ -25,22 +25,42 @@
         {
           "path": "evals/839-smart-capture/results-haiku-5-5-2026-10-11.json",
           "sha256": "f1c4d5384375d004fd490442f1adc86616362ccba12073e276a91dcda024e3f3",
-          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92",
+          "review": {
+            "path": "evals/839-smart-capture/review-1608-haiku-5-5-2026-10-11.json",
+            "sha256": "de1b5390a059869867630916014a9dc88ffed72cea6ddf6f486e90749d6de992",
+            "judge": "gpt-6.3-astra"
+          }
         },
         {
           "path": "evals/839-smart-capture/results-haiku-5-5-effort-high-2026-10-11.json",
           "sha256": "647309860e03958e30dad69945885b4163a38f14f13fcb3f19a109e95261089f",
-          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92",
+          "review": {
+            "path": "evals/839-smart-capture/review-1608-haiku-5-5-effort-high-2026-10-11.json",
+            "sha256": "d341e732a2ffaab5ad3e504274be485a1a9d883c5bc4282ded43c2bcf9b40b62",
+            "judge": "gpt-6.3-astra"
+          }
         },
         {
           "path": "evals/839-smart-capture/results-haiku-5-5-effort-max-2026-10-11.json",
           "sha256": "7db6d3ee89909a069a8204cff635225cfdeb247aaa925d5933539c7becfe395f",
-          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92",
+          "review": {
+            "path": "evals/839-smart-capture/review-1608-haiku-5-5-effort-max-2026-10-11.json",
+            "sha256": "fd38a6265e6bc96367cc738d0962f5badd3ec5f459646cacc15f3eac972b22e2",
+            "judge": "gpt-6.3-astra"
+          }
         },
         {
           "path": "evals/839-smart-capture/results-haiku-5-5-effort-xhigh-2026-10-11.json",
           "sha256": "b37623391525e638a5c28ec94e5dc5c40476483d9825ad74e83af740d7d77c2d",
-          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92",
+          "review": {
+            "path": "evals/839-smart-capture/review-1608-haiku-5-5-effort-xhigh-2026-10-11.json",
+            "sha256": "09811f157ee1f52869c73e174c368b32ed9fab8b333174ebe2c0285177164199",
+            "judge": "gpt-6.3-astra"
+          }
         }
       ],
       "invocation": "bun evals/839-smart-capture/run.ts measure",

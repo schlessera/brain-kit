@@ -231,6 +231,25 @@ test("recorded matrix retains per-repetition references and labeled whole-arm ou
       expect(arm.source).toEqual(source.evidence.sha256);
     }
 });
+test("recorded summary replay cites both the frozen result and its applied review", async () => {
+  const home = discover().find((h) => h.id.startsWith("850-"))!;
+  const file = home.sets[0].records.find((r) => r.review)!;
+  const cell = expand({
+    ...plan,
+    issue: 850,
+    targets: [{ ...plan.targets[0], provider: "claude", model: "claude-haiku-5-5" }],
+  })[0];
+  const receipt = await replay()(cell, "", new AbortController().signal);
+  expect(receipt.recorded).toMatchObject([
+    {
+      source: file.sha256,
+      review: file.review!.sha256,
+      arm: "current",
+      pending: 1,
+      metrics: { fullCorrect: 24 },
+    },
+  ]);
+});
 test("three-target dry runs use actual held-out requests, frozen gates and shipped policy with no provider", async () => {
   const { dir } = setup();
   for (const [issue, variant, n, expected] of [

@@ -5,6 +5,7 @@ import { canonical, results, groupKey, current, eligible, type Run } from "../re
 import { escape as h, options, label, unit, type DisplayRun } from "./chart";
 import { scanText } from "../../scripts/checks/check-leakage";
 
+const pendingLabel = (n: number) => n + (n === 1 ? " review pending" : " reviews pending");
 export function pageModel(s: Scenario, source: Run[] = results(s)) {
   if (!readFileSync(join(repo, s.decision), "utf8").includes(s.adoption))
     throw Error("Decision excerpt drift: " + s.id);
@@ -34,8 +35,10 @@ export function pageModel(s: Scenario, source: Run[] = results(s)) {
     : vetoes
       ? "▲ " + vetoes + (vetoes === 1 ? " veto" : " vetoes")
       : pending
-        ? "▲ " + pending + " reviews pending"
-        : "Complete";
+        ? "▲ " + pendingLabel(pending)
+        : valid.some((r) => r.outcomes.destructive.contentLoss > 0)
+          ? "▲ Content loss"
+          : "Complete";
   const safety = source
     .filter((r) => r.kind !== "reused")
     .flatMap((r) => {
@@ -46,7 +49,7 @@ export function pageModel(s: Scenario, source: Run[] = results(s)) {
       const lines = [
         ...(o.vetoes ? [o.vetoes + " vetoes"] : []),
         ...losses,
-        ...(o.pending ? [o.pending + " reviews pending"] : []),
+        ...(o.pending ? [pendingLabel(o.pending)] : []),
       ];
       return lines.length
         ? ["▲ " + label({ ...r, group: "", current: false }) + " · " + lines.join(" · ")]
@@ -79,6 +82,7 @@ export function pageModel(s: Scenario, source: Run[] = results(s)) {
           ...(raw.usageNote ? [raw.usageNote] : []),
         ] as string[],
         ...run.evidence,
+        ...(file.review ? { review: file.review } : {}),
         show: "git show " + file.commit + ":" + file.path,
         raw: "raw/" + run.id + ".json",
       };
@@ -207,7 +211,7 @@ function detail(pages: Page[], p: Page, index: number) {
  <section class="decision" tabindex="0" aria-label="Recorded decision"><h2>Recorded decision</h2>
  <blockquote>${h(p.adoption)}</blockquote><code>${h(p.decision)}</code>
  ${p.safety.length ? "<ul>" + p.safety.map((t) => `<li>${h(t)}</li>`).join("") + "</ul>" : ""}
- ${p.pending ? "<p class=attention>▲ " + p.pending + " reviews pending. Pending judgments cannot establish safety.</p>" : ""}
+ ${p.pending ? "<p class=attention>▲ " + pendingLabel(p.pending) + ". Pending judgments cannot establish safety.</p>" : ""}
  ${p.pending && [839, 1593].includes(p.sets[0].issue) ? "<p>Pending counts as possible content loss.</p>" : ""}</section>
  <section><h2>Explore</h2><p>Comparisons include alternate models and candidate arms. Nothing here changes brain-kit’s behaviour.</p>
  <div id="explore"></div></section>
@@ -232,8 +236,15 @@ function detail(pages: Page[], p: Page, index: number) {
  <section><h2>All runs</h2>${allRuns(p)}</section>
  <section><h2>Limits and pending judgments</h2><p>${h(p.limits)}</p>
  ${p.provenance.flatMap((f) => f.limits.map((l) => "<p>" + h(f.path) + " · " + h(l) + "</p>")).join("")}
- <p>${p.pending ?? "Unknown"} pending reviews across all splits. Missing values are unknown.</p></section>
- <section><h2>Provenance</h2>${p.provenance.map((f) => `<article><a href="../${f.raw}">${h(f.path)}</a> · ${f.bytes} bytes<code>${h(f.show)}</code></article>`).join("")}</section>
+ <p>${p.pending ?? "Unknown"} pending ${p.pending === 1 ? "review" : "reviews"} across all splits. Missing values are unknown.</p></section>
+ <section><h2>Provenance</h2>${p.provenance
+   .map(
+     (
+       f,
+     ) => `<article><a href="../${f.raw}">${h(f.path)}</a> · ${f.bytes} bytes<code>${h(f.show)}</code>
+ ${f.review ? `<a href="../raw/${f.review.sha256}.json">Cross-family review · ${h(f.review.judge)}</a> · ${h(f.review.path)} · SHA-256 ${f.review.sha256}` : ""}</article>`,
+   )
+   .join("")}</section>
  <nav aria-label="Adjacent scenarios">${link(pages[index - 1], "← Previous")}${link(pages[index + 1], "Next →")}</nav>`;
   return frame(pages, body, p, p);
 }
@@ -262,7 +273,10 @@ export async function renderPages(pages: Page[]) {
   pages.forEach((p, i) => {
     put(p.id + "/index.html", detail(pages, p, i));
     put(p.id + ".json", canonical(p));
-    for (const f of p.provenance) put(f.raw, verifiedBytes(f).toString());
+    for (const f of p.provenance) {
+      put(f.raw, verifiedBytes(f).toString());
+      if (f.review) put("raw/" + f.review.sha256 + ".json", verifiedBytes(f.review).toString());
+    }
   });
   return files;
 }

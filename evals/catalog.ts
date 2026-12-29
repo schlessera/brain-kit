@@ -5,10 +5,24 @@ import { z } from "zod";
 
 export const repo = join(import.meta.dir, "..");
 export const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+export function canonical(value: unknown): string {
+  return JSON.stringify(value, (_, v) =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(
+          Object.keys(v)
+            .sort()
+            .map((k) => [k, v[k]]),
+        )
+      : v,
+  );
+}
+
 const label = z.string().trim().min(1);
 const path = z.string().regex(/^(?:[\w-]+\/)+[\w.-]+$/);
 const input = z.strictObject({ path, sha256: z.string().regex(/^[a-f0-9]{64}$/) });
 const result = input.extend({ commit: z.string().regex(/^[a-f0-9]{40}$/) });
+export const reviewPin = input.extend({ judge: label });
+const recorded = result.extend({ review: reviewPin.optional() });
 const manifest = z.strictObject({
   id: z.string().regex(/^\d+-[a-z0-9-]+$/),
   title: label,
@@ -25,7 +39,7 @@ const manifest = z.strictObject({
         requirements: label.optional(),
         cases: z.array(input).min(1),
         tests: z.array(path).min(1),
-        records: z.array(result),
+        records: z.array(recorded),
       }),
     )
     .min(1),
@@ -72,6 +86,12 @@ export function discover(root = repo): Scenario[] {
             if (paths.has(item.path)) throw Error(`Duplicate record ${item.path}`);
             paths.add(item.path);
             verifiedBytes(item, root);
+            if (item.review) {
+              check(item.review.path, dir + "review-", ".json");
+              if (paths.has(item.review.path)) throw Error("Duplicate review " + item.review.path);
+              paths.add(item.review.path);
+              verifiedBytes(item.review, root);
+            }
           }
         }
         return entry;
@@ -100,8 +120,8 @@ export function indexMarkdown(entries: Scenario[]) {
 
 // Only a published, pinned archive with identical bytes can replace a local reference.
 // This check performs no network, history or working-tree writes.
-export function archivedBytes(file: Evidence, archiveCommit: string, root = repo) {
-  result.parse(file);
+export function archivedBytes(file: z.infer<typeof recorded>, archiveCommit: string, root = repo) {
+  recorded.parse(file);
   if (!/^[a-f0-9]{40}$/.test(archiveCommit)) throw Error("Pin an exact archive commit");
   const check = Bun.spawnSync(
     [
@@ -114,10 +134,14 @@ export function archivedBytes(file: Evidence, archiveCommit: string, root = repo
     { cwd: root },
   );
   if (check.exitCode !== 0) throw Error("Archive publication unverified. Retain local evidence.");
-  const read = Bun.spawnSync(["git", "show", archiveCommit + ":" + file.path], { cwd: root });
-  if (read.exitCode !== 0 || sha256(read.stdout) !== file.sha256)
-    throw Error(`Archive checksum mismatch: ${file.path}. Retain local evidence.`);
-  return read.stdout;
+  function read(pin: z.infer<typeof input>) {
+    const bytes = Bun.spawnSync(["git", "show", archiveCommit + ":" + pin.path], { cwd: root });
+    if (bytes.exitCode !== 0 || sha256(bytes.stdout) !== pin.sha256)
+      throw Error(`Archive checksum mismatch: ${pin.path}. Retain local evidence.`);
+    return bytes.stdout;
+  }
+  if (file.review) read(file.review);
+  return read(file);
 }
 
 if (import.meta.main) {

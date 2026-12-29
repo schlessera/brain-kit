@@ -26,9 +26,16 @@ test("byte-stable internal pages carry the decision, unknown groups, safety and 
     expect(JSON.parse(files.get(scenario.id + ".json")!)).toEqual(page);
     expect(readFileSync(join(repo, page.decision), "utf8")).toContain(page.adoption);
     expect(page.groups.every((g) => g.unknown && g.ids.length === 1 && !g.current)).toBe(true);
-    for (const f of page.provenance) expect(sha256(files.get(f.raw)!)).toBe(f.sha256);
+    for (const f of page.provenance) {
+      expect(sha256(files.get(f.raw)!)).toBe(f.sha256);
+      if (f.review)
+        expect(sha256(files.get("raw/" + f.review.sha256 + ".json")!)).toBe(f.review.sha256);
+    }
   }
-  expect(home.scenarios[0].status).toBe("▲ 98 reviews pending");
+  expect(home.scenarios[0].status).toBe("▲ Content loss");
+  expect(home.scenarios.find((s: { id: string }) => s.id.startsWith("850-")).status).toBe(
+    "▲ 1 review pending",
+  );
   const missing = structuredClone(catalog[0]);
   delete missing.sets[0].requirements;
   const html = (await buildPages([missing])).get(missing.id + "/index.html")!;

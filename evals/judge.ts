@@ -3,8 +3,15 @@ import { existsSync, readFileSync, writeFileSync, realpathSync } from "node:fs";
 import { join, relative } from "node:path";
 import { z } from "zod";
 import { parseFrontmatter } from "@schlessera/brain-common/internal/frontmatter";
-import { discover, repo, sha256, verifiedBytes, type Evidence } from "./catalog";
-import { canonical } from "./results";
+import {
+  canonical,
+  discover,
+  repo,
+  sha256,
+  verifiedBytes,
+  type Evidence,
+  type Scenario,
+} from "./catalog";
 import { scanText } from "../scripts/checks/check-leakage";
 
 type Raw = Record<string, any>;
@@ -42,7 +49,13 @@ interface Batch {
   items: Item[];
 }
 
-function makeBatch(issue: number, record: Evidence, fixtures: Raw[], judge: string): Batch {
+type CaseSet = Scenario["sets"][number];
+function makeBatch(set: CaseSet, record: Evidence, judge: string): Batch {
+  const { issue } = set;
+  if (![839, 1593, 850].includes(issue)) throw Error("No review rubric for #" + issue);
+  const fixtures = set.cases
+    .filter((f) => f.path.includes("/" + issue + "-"))
+    .map((f) => JSON.parse(verifiedBytes(f).toString()));
   const data = JSON.parse(verifiedBytes(record).toString());
   const summary = issue === 850;
   const author = summary ? data.models.summary : data.models.claude;
@@ -118,11 +131,10 @@ export function pending(judge: string) {
   const batches: Batch[] = [];
   for (const set of discover().flatMap((s) => s.sets)) {
     if (![839, 1593, 850].includes(set.issue)) continue;
-    const fixtures = set.cases
-      .filter((f) => f.path.includes("/" + set.issue + "-"))
-      .map((f) => JSON.parse(verifiedBytes(f).toString()));
-    for (const record of set.records.filter((r) => r.path.includes("results-haiku-")))
-      batches.push(makeBatch(set.issue, record, fixtures, judge));
+    for (const { review: _review, ...record } of set.records.filter((r) =>
+      r.path.includes("results-haiku-"),
+    ))
+      batches.push(makeBatch(set, record, judge));
   }
   return batches;
 }
@@ -167,7 +179,7 @@ function summaryScores(batch: Batch, rows: Raw[]) {
     }
   return fields;
 }
-export function apply(batches: Batch[], input: unknown) {
+function rescore(batches: Batch[], input: unknown) {
   const known = new Map(batches.flatMap((b) => b.items).map((i) => [i.binding.key, i]));
   const accepted = new Map<string, Review>();
   for (const answer of z.array(review).parse(input)) {
@@ -228,7 +240,7 @@ export function apply(batches: Batch[], input: unknown) {
             ];
           }),
         );
-    return {
+    const overlay = {
       schemaVersion: 1,
       source: batch.record,
       issue: batch.issue,
@@ -236,7 +248,41 @@ export function apply(batches: Batch[], input: unknown) {
       reviews,
       scores,
     };
+    return { overlay, rows };
   });
+}
+
+export function apply(batches: Batch[], input: unknown) {
+  return rescore(batches, input).map(({ overlay }) => overlay);
+}
+
+/** Rebuild each overlay from the frozen source before using it in a comparison. */
+export function replayReview(
+  set: CaseSet,
+  file: Evidence,
+  pin: NonNullable<CaseSet["records"][number]["review"]>,
+) {
+  const stored = JSON.parse(verifiedBytes(pin).toString());
+  const batch = makeBatch(set, file, pin.judge);
+  const [{ overlay, rows }] = rescore([batch], stored.reviews);
+  if (!overlay.reviews.length || canonical(overlay) !== canonical(stored))
+    throw Error("Review replay mismatch: " + pin.path);
+  const { data } = batch;
+  if (set.issue === 850) {
+    data.rows = rows;
+    data.summaryJudge.pending = batch.items
+      .filter((i) => overlay.remaining.includes(i.binding.key))
+      .map((i) => ({ id: i.caseId, summary: i.input.summary }));
+    for (const [key, score] of Object.entries(overlay.scores)) {
+      const [arm, split] = key.split("/");
+      Object.assign(data.metrics[arm][split], score);
+    }
+  } else {
+    data.runs = rows;
+    Object.assign(data.summaries.current.heldOut, overlay.scores["held-out"]);
+    Object.assign(data.summaries.current.tuning, overlay.scores.tuning);
+  }
+  return { data, rubricSha: overlay.reviews[0].rubricSha };
 }
 
 if (import.meta.main) {

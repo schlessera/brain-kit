@@ -79,6 +79,7 @@ export function expand(input: Plan) {
   const sources = [
     "evals/matrix.ts",
     "evals/results.ts",
+    "evals/judge.ts",
     "evals/wire.ts",
     "evals/scenario.ts",
     set.harness,
@@ -140,7 +141,7 @@ export function expand(input: Plan) {
           ...details,
           concurrency: plan.concurrency,
           code,
-          evidence: set.records.map((r) => r.sha256),
+          evidence: set.records.map((r) => [r.sha256, r.review?.sha256 ?? null]),
         }),
       );
       for (let rep = 0; rep < plan.repetitions; rep++)
@@ -270,6 +271,7 @@ const receipt = z.strictObject({
         runId: label,
         arm: label,
         source: label,
+        review: label.optional(),
         caseSet: label,
         rep: z.number().int().nonnegative(),
         references: z.array(label),
@@ -450,6 +452,7 @@ export function replay(): Dispatch {
         runId: r.id,
         arm: r.identity.arm,
         source: r.evidence.sha256,
+        ...(r.evidence.review ? { review: r.evidence.review.sha256 } : {}),
         caseSet: r.identity.caseSet,
         rep: cell.rep,
         references: r.observations.filter((o) => o.rep === cell.rep).map((o) => o.reference),

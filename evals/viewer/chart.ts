@@ -234,6 +234,7 @@ export function rows(s: Selection) {
     "Dates",
     "Measured commits",
     "Recording commits",
+    "Review SHA-256",
     "Vetoes",
     "Destructive",
     "Pending",
@@ -261,6 +262,7 @@ export function rows(s: Selection) {
       join((r) => r.date),
       join((r) => r.identity.source),
       join((r) => r.evidence.commit),
+      join((r) => r.evidence.review?.sha256 ?? "none attached"),
       join((r) => safety(r).vetoes),
       join((r) => safety(r).destructive),
       join((r) => safety(r).pending),
@@ -294,8 +296,12 @@ export function footer(s: Selection) {
     ...s.points.map((p, i) => `[${i + 1}] ${p.label} · ${p.status} · ${p.runs.length} run(s)`),
     ...s.excluded.map((e) => "Excluded · " + label(e.run) + " · " + e.reason),
     ...[...s.points.flatMap((p) => p.runs), ...s.excluded.map((e) => e.run)].map((r) => {
-      const status = safety(r);
-      return `${r.id.slice(0, 10)} · ${r.date ?? "date unknown"} · source ${r.identity.source ?? "unknown"} · recorded ${r.evidence.commit} · vetoes ${status.vetoes} · ${status.destructive} · pending ${status.pending}`;
+      const status = safety(r),
+        review = r.evidence.review;
+      return (
+        `${r.id.slice(0, 10)} · ${r.date ?? "date unknown"} · source ${r.identity.source ?? "unknown"} · recorded ${r.evidence.commit} · vetoes ${status.vetoes} · ${status.destructive} · pending ${status.pending}` +
+        (review ? ` · review ${review.judge} ${review.sha256}` : "")
+      );
     }),
   ];
 }

@@ -4,7 +4,7 @@
   "purpose": "Import type, tags and summaries against reviewed labels.",
   "decision": "docs/decisions/import-enrichment.md",
   "adoption": "no-go at the measured input framing and tuning-selected floor",
-  "limits": "Summary quality needs cross-family judgments.",
+  "limits": "The current arm's tune-uncertain summary in repetition 0 remains unresolved. The arms generated summaries on different subsets.",
   "sets": [
     {
       "issue": 850,
@@ -29,7 +29,12 @@
         {
           "path": "evals/850-import-enrichment/results-haiku-5-5-2026-10-11.json",
           "sha256": "70a813b8fc2aad56a653513c7e805daad9d5f57b3d67153c92276c5fb8865192",
-          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92",
+          "review": {
+            "path": "evals/850-import-enrichment/review-1608-haiku-5-5-2026-10-11.json",
+            "sha256": "e0b016b9cc104113427d48875d7dcf07600e3d8f467e4cf3d0e847faa7d39910",
+            "judge": "gpt-6.3-astra"
+          }
         }
       ],
       "invocation": "bun evals/850-import-enrichment/run.ts",

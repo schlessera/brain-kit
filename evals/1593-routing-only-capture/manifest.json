@@ -29,7 +29,12 @@
         {
           "path": "evals/1593-routing-only-capture/results-haiku-5-5-2026-10-11.json",
           "sha256": "de7185541bef6d84fc9ab0723850cec93525b112951f6fd13e6cf1e47e610ece",
-          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92"
+          "commit": "119f55581efcb2e60e821d76f8fecfdfbc940c92",
+          "review": {
+            "path": "evals/1593-routing-only-capture/review-1608-haiku-5-5-2026-10-11.json",
+            "sha256": "89a2986e3902bf553267c657e55904ac250f8e0e87b767601e7d7e1892fca61a",
+            "judge": "gpt-6.3-astra"
+          }
         }
       ],
       "invocation": "bun evals/1593-routing-only-capture/run.ts measure",

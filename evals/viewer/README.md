@@ -31,7 +31,10 @@ A detail page contains these fields.
   include tuning and held-out examples. Scores use their stated split.
 - `provenance` gives the immutable commit, repo path, checksum, byte count,
   git command and a local raw JSON link per source. `/raw/<run-id>.json`
-  uses the first arm's ID for the entire original structured file.
+  uses the first arm's ID for the entire original structured file. Where a
+  separate review applies, `review` identifies its judge, path and SHA-256.
+  `/raw/<review-sha256>.json` holds its verdicts, remaining keys and rescored
+  splits. The charts use the verified rescore and retain unresolved warnings.
 
 The explorer stores its selection in `view`, `x`, `y`, `xs` and `ys` URL
 parameters. Export view offers the selected figure, table or view JSON with

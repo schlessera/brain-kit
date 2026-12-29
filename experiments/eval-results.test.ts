@@ -23,19 +23,28 @@ test("each immutable record imports stably with no inferred completion or effect
   );
   expect(forIssue(3445).map((r) => r.identity.parameters.withDiff)).toContain(true);
 });
-test("count pending identities once, retaining conservative vetoes and shared summary uses", () => {
+test("the original records alone retain all pending identities and conservative vetoes", () => {
+  const originals = structuredClone(catalog);
+  for (const home of originals)
+    for (const set of home.sets) for (const r of set.records) delete r.review;
+  const unreviewed = originals.flatMap(results);
   for (const [issue, total] of [
     [839, 98],
     [1593, 34],
     [850, 119],
   ]) {
-    const rows = forIssue(issue).filter(
-      (r) => r.kind === "comparison" && r.evidence.path.includes("haiku"),
+    const rows = unreviewed.filter(
+      (r) =>
+        r.identity.issue === issue && r.kind === "comparison" && r.evidence.path.includes("haiku"),
     );
+    expect(rows.every((r) => !runs.some((other) => other.id === r.id))).toBe(true);
     expect(rows.reduce((n, r) => n + (r.outcomes.pending ?? 0), 0)).toEqual(total);
     expect(rows.every((r) => r.observations.some((o) => o.pending))).toBe(true);
     if (issue !== 850) expect(rows.every((r) => r.outcomes.destructive.contentLoss > 0)).toBe(true);
   }
+  expect(runs.filter((r) => r.kind === "reused")).toEqual(
+    unreviewed.filter((r) => r.kind === "reused"),
+  );
 });
 test("held-out headline counts and denominators stay scenario specific", () => {
   const values: Record<number, number[]> = {
