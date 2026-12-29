@@ -1188,6 +1188,13 @@ refused with an error naming the target; nothing else is, and the next
 operation checks again. The caller gets the error, and a cron job records it in
 its log and its Activity run.
 
+A governed turn's admission creates the missing ones too; `/api/status` creates
+none. When `.git` belongs to the separate worker account, the server leaves it
+alone and the worker's own installer creates the directories in its disposable
+stage. A review that publishes nothing can still leave the three empty
+directories in the live `.git`
+([why](../decisions/git-mask-target-creation.md)).
+
 Two launches get no adapter, so a broken target does not affect them:
 
 - a checkout whose `.git` directory has no `config`;
