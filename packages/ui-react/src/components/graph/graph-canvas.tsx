@@ -18,7 +18,7 @@ import {
 } from "sigma/rendering";
 import { colorToArray, floatColor } from "sigma/utils";
 import type { NodeDisplayData } from "sigma/types";
-import { layoutForceGraph } from "./lib/force-layout.js";
+import { layoutForceGraph, yieldTask } from "./lib/force-layout.js";
 import { useBrainConfig } from "../../root-context.js";
 import type {
   GraphEdgePayload,
@@ -34,7 +34,7 @@ import {
   type SizeBy,
 } from "../../lib/graph-helpers.js";
 import { useGraphTheme, type GraphTheme } from "./use-graph-theme.js";
-import { separateNodes } from "./lib/separate-nodes.js";
+import { separateNodes, separationPasses } from "./lib/separate-nodes.js";
 import { graphNodeSizes } from "./lib/node-size-scale.js";
 
 /** The border is part of each WebGL disc, including the hover layer and picking. */
@@ -336,6 +336,7 @@ export default function GraphCanvas({
   const theme = useGraphTheme();
   const { graphLayoutWorkerUrl = "" } = useBrainConfig();
   const [forceRevision, setForceRevision] = useState(0);
+  const labelledForceRevision = useRef(0);
   const sizes = useMemo(() => graphNodeSizes(data.nodes, sizeBy), [data.nodes, sizeBy]);
   const appliedSizes = useRef(sizes);
   // The reducers are registered once at mount and read the theme through this
@@ -567,7 +568,9 @@ export default function GraphCanvas({
     current.forEachNode((node, attrs) =>
       previous.set(node, { x: attrs.x as number, y: attrs.y as number }),
     );
-    current.clear();
+    // Clearing an already empty live graph queues an unnecessary WebGL frame
+    // while the detached scene is still being laid out.
+    if (graph === current || current.order > 0) current.clear();
 
     const radial = layout === "radial" ? radialLayout(data.nodes, 1, data.edges) : null;
     const targets = new Map<string, { x: number; y: number }>();
@@ -656,6 +659,26 @@ export default function GraphCanvas({
 
     let frame: number | undefined;
     if (layout === "force" && nodeCount > 2) {
+      const controller = new AbortController();
+      void buildForceScene(controller.signal);
+      return () => controller.abort();
+    }
+
+    buildGraph(
+      layout === "radial"
+        ? preparedNodes
+        : separateNodes(preparedNodes, containerWidth, containerHeight, 0.5, preparedEdges),
+    );
+    publish();
+    return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+    };
+
+    async function buildForceScene(signal: AbortSignal) {
+      // Keep matrix construction out of the React commit. All subsequent
+      // work is detached until the last cancellation check before setGraph.
+      await yieldTask();
+      if (signal.aborted) return;
       const layoutGraph = new Graph({ type: "directed", multi: false });
       for (let i = 0; i < nodeCount; i++) {
         const n = preparedNodes[i]!;
@@ -665,49 +688,49 @@ export default function GraphCanvas({
         const e = preparedEdges[i]!;
         layoutGraph.addEdge(e.source, e.target);
       }
-      const controller = new AbortController();
-      void layoutForceGraph(layoutGraph, graphLayoutWorkerUrl, controller.signal).then(() => {
-        if (controller.signal.aborted) return;
-        for (const n of preparedNodes) {
-          n.x = layoutGraph.getNodeAttribute(n.id, "x") as number;
-          n.y = layoutGraph.getNodeAttribute(n.id, "y") as number;
-        }
-        draw();
-        // Reapply any styling or selection changed while the scene was pending.
-        setForceRevision((value) => value + 1);
-      });
-      return () => controller.abort();
-    }
-
-    draw();
-    return () => {
-      if (frame !== undefined) cancelAnimationFrame(frame);
-    };
-
-    function draw() {
-      if (!renderer) return;
-      if (layout !== "radial") {
-        const separated = separateNodes(
-          preparedNodes,
-          containerWidth,
-          containerHeight,
-          0.5,
-          preparedEdges,
-          true,
-        );
-        for (let i = 0; i < nodeCount; i++) {
-          const s = separated[i]!;
-          preparedNodes[i]!.x = s.x;
-          preparedNodes[i]!.y = s.y;
-        }
+      await layoutForceGraph(layoutGraph, graphLayoutWorkerUrl, signal);
+      if (signal.aborted) return;
+      for (const n of preparedNodes) {
+        n.x = layoutGraph.getNodeAttribute(n.id, "x") as number;
+        n.y = layoutGraph.getNodeAttribute(n.id, "y") as number;
       }
 
+      // The final batch or worker reply, separation, graph construction
+      // and Sigma's synchronous indexing/render can together block a frame.
+      const passes = separationPasses(
+        preparedNodes,
+        containerWidth,
+        containerHeight,
+        0.5,
+        preparedEdges,
+      );
+      let step: ReturnType<typeof passes.next>;
+      do {
+        await yieldTask();
+        if (signal.aborted) return;
+        const until = performance.now() + 12;
+        step = passes.next();
+        while (!step.done && performance.now() < until) step = passes.next();
+      } while (!step.done);
+
+      await yieldTask();
+      if (signal.aborted) return;
+      buildGraph(step.value);
+      await yieldTask();
+      if (signal.aborted) return;
+      publish();
+      // Reapply any styling or selection changed while the scene was pending.
+      setForceRevision((value) => value + 1);
+    }
+
+    function buildGraph(positions: ReadonlyArray<{ x: number; y: number }>) {
       for (let i = 0; i < nodeCount; i++) {
         const n = preparedNodes[i]!;
-        targets.set(n.id, { x: n.x, y: n.y });
+        const { x, y } = positions[i]!;
+        targets.set(n.id, { x, y });
         const survivor = previous.get(n.id);
         graph.addNode(n.id, {
-          ...(animate && survivor ? survivor : { x: n.x, y: n.y }),
+          ...(animate && survivor ? survivor : { x, y }),
           expansionOpacity: animate && !survivor ? 0 : 1,
           size: n.size,
           color: n.color,
@@ -722,6 +745,10 @@ export default function GraphCanvas({
           size: e.size,
         });
       }
+    }
+
+    function publish() {
+      if (!renderer) return;
       appliedSizes.current = sizes;
       lastBuiltStyleRef.current = { data, layout, sceneKey, nodeColor, edgeColor, sizes, theme };
 
@@ -786,6 +813,8 @@ export default function GraphCanvas({
     }
     lastBuiltStyleRef.current = null;
     const graph = renderer.getGraph();
+    // A detached force scene applies the latest styles after publication.
+    if (layout === "force" && data.nodes.length > 2 && !graph.order) return;
     const sizesChanged = appliedSizes.current !== sizes;
     const { width, height } = renderer.getDimensions();
     for (const node of data.nodes) {
@@ -836,7 +865,11 @@ export default function GraphCanvas({
       }
     }
 
-    const recomputeLabels = (skipIndexation = true) => {
+    if (layout === "force" && data.nodes.length > 2 && !renderer.getGraph().order) {
+      state.forced.clear();
+      return;
+    }
+    const recomputeLabels = (skipIndexation = true, schedule = true) => {
       const viewport = renderer.getDimensions();
       const labelSize = graphLabelSize(viewport.width, viewport.height);
       if (renderer.getSetting("labelSize") !== labelSize)
@@ -872,9 +905,13 @@ export default function GraphCanvas({
         labelSize,
         focusedIds: active === null ? undefined : new Set([...state.neighborsOfActive].map(Number)),
       });
-      renderer.refresh({ skipIndexation, schedule: true });
+      renderer.refresh({ skipIndexation, schedule });
     };
-    recomputeLabels();
+    // Finish a newly published force scene in this follow-up effect. Queuing
+    // another frame would render its labels a frame behind its nodes.
+    const firstLabels = layout === "force" && labelledForceRevision.current !== forceRevision;
+    labelledForceRevision.current = forceRevision;
+    recomputeLabels(true, !firstLabels);
     const initialDims = renderer.getDimensions();
     let lastWidth = initialDims.width;
     let lastHeight = initialDims.height;

@@ -35,14 +35,24 @@ const defaults: LayoutSettings = {
 const MAX_FLAT_GRID = 65_536;
 
 /** Pull neighbors together, then separate marks on a display copy of the layout. */
-export function separateNodes(
+export function separateNodes(...args: Parameters<typeof separationPasses>): PositionedNode[] {
+  const passes = separationPasses(...args);
+  for (;;) {
+    const step = passes.next();
+    if (step.done) return step.value;
+  }
+}
+
+// Force scenes can pause between passes without restarting the solver or
+// exposing intermediate positions. Fixed layouts and size changes stay sync.
+export function* separationPasses(
   input: PositionedNode[],
   width: number,
   height: number,
   gap = 0.5,
   links: NodeLink[] = [],
   attractLinked = true,
-): PositionedNode[] {
+): Generator<void, PositionedNode[]> {
   const n = input.length;
   const nodes = input.map((node) => ({ ...node }));
   if (n < 2 || Math.min(width, height) <= 100) return nodes;
@@ -411,6 +421,7 @@ export function separateNodes(
     // Finish with collision-only passes so the last spring step cannot leave
     // overlapping marks, including when size-by changes at an existing zoom.
     if (largestOverlap < 0.01 && pass >= attractionPasses) break;
+    yield;
   }
 
   for (let i = 0; i < n; i++) {
