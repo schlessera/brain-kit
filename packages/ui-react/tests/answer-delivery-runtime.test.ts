@@ -1,3 +1,4 @@
+import { carriedFrames } from "./fixtures/client-frames.ts";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 /**
  * Answer delivery (#910) in real Chrome, on the public ChatPage, against the
@@ -405,14 +406,10 @@ async function newContext(
     route.onMessage((message) => {
       if (entry.blackholed) return;
       try {
-        const frame = JSON.parse(String(message));
-        net.frames.push({
-          dir: "up",
-          type: frame.type,
-          requestId: frame.requestId,
-          submissionId: frame.submissionId,
-          at: Date.now(),
-        });
+        for (const { type, requestId, submissionId } of carriedFrames<Net["frames"][number]>(
+          message,
+        ))
+          net.frames.push({ dir: "up", type, requestId, submissionId, at: Date.now() });
       } catch {
         /* a frame that is not JSON is forwarded unrecorded */
       }

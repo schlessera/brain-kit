@@ -1,3 +1,4 @@
+import { carriedFrames } from "./fixtures/client-frames.ts";
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
@@ -788,7 +789,7 @@ async function prepareScene(context: BrowserContext, cell: Cell): Promise<Scene>
   page.on("websocket", (ws) =>
     ws.on("framesent", ({ payload }) => {
       try {
-        net.sent.push(String(JSON.parse(String(payload)).type));
+        net.sent.push(...carriedFrames(payload).map((f) => f.type));
       } catch {
         net.sent.push("unreadable");
       }
@@ -1585,7 +1586,7 @@ describe.skipIf(!executablePath)("repeated connection drops in the mounted app",
           socketUrl = ws.url();
           ws.on("framereceived", ({ payload }) => frames.push(JSON.parse(String(payload))));
           ws.on("framesent", ({ payload }) =>
-            net.sent.push(String(JSON.parse(String(payload)).type)),
+            net.sent.push(...carriedFrames(payload).map((f) => f.type)),
           );
         });
         page.on("dialog", (dialog) => void dialog.dismiss());

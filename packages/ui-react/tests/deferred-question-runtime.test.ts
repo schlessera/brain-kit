@@ -1,3 +1,4 @@
+import { carriedFrames } from "./fixtures/client-frames.ts";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 /**
  * A question nobody answers within its grace window (#5691), in real Chrome,
@@ -280,9 +281,9 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
     route.onMessage((message) => {
       let type: string | undefined;
       try {
-        const frame = JSON.parse(String(message));
-        type = frame.type;
-        up.push({ type: frame.type, requestId: frame.requestId });
+        const carried = carriedFrames<(typeof up)[number]>(message);
+        type = carried[0]!.type;
+        up.push(...carried.map((f) => ({ type: f.type, requestId: f.requestId })));
       } catch {
         /* a frame that is not JSON is forwarded unrecorded */
       }

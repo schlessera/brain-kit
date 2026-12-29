@@ -1354,64 +1354,84 @@ describe.skipIf(!executablePath)("draft reconciliation kept on this device (#121
     }
   }, 120_000);
 
-  test("on a host that keeps outgoing snapshots, words typed while the first message is out wait for its acceptance, then save under its session", async () => {
-    const context = await browser!.newContext({ viewport: { width: 900, height: 700 } });
-    let releaseMessage: (() => void) | null = null;
-    await context.routeWebSocket(
-      () => true,
-      (socket) => {
-        const server = socket.connectToServer();
-        socket.onMessage((frame) => {
-          const message = JSON.parse(String(frame)) as { type: string };
-          if (message.type === "chat_message" && !releaseMessage)
-            releaseMessage = () => server.send(frame);
-          else server.send(frame);
-        });
-      },
-    );
-    const page = await context.newPage();
-    try {
-      await newChat(page);
-      const first = "Which harbour shelters the fleet?";
-      await field(page).fill(first);
-      const id = await fixture(page, (f) => f.draftId());
-      await until(page, `f.draft(${JSON.stringify(id)})?.revision === 1`);
-      await field(page).press("Enter");
-      await settle(async () => releaseMessage !== null, 5_000);
-      expect(
-        releaseMessage,
-        "the message goes once the save that holds its snapshot is acknowledged",
-      ).not.toBeNull();
-      expect(
-        (await hostDrafts(page)).find((d) => d.draftId === id),
-        "that save cleared the composer",
-      ).toMatchObject({ revision: 2, sessionId: null, preview: "" });
-      const newer = "And the harbour fees";
-      await field(page).fill(newer);
-      // A negative window: the newer words would save within SAVE_DELAY_MS
-      // (well under 2s) if anything let them. Nothing may until the answer.
-      await settle(
-        async () => (await hostDrafts(page)).some((d) => d.draftId === id && d.revision > 2),
-        2_000,
+  for (const combined of [true, false])
+    test(`on a host that keeps outgoing snapshots${combined ? "" : ", without the combined command"}, words typed while the first message is out wait for its acceptance, then save under its session`, async () => {
+      const context = await browser!.newContext({ viewport: { width: 900, height: 700 } });
+      let releaseMessage: (() => void) | null = null;
+      await context.routeWebSocket(
+        () => true,
+        (socket) => {
+          const server = socket.connectToServer();
+          socket.onMessage((frame) => {
+            const message = JSON.parse(String(frame)) as { type: string };
+            if (
+              message.type === (combined ? "draft_save_and_send" : "chat_message") &&
+              !releaseMessage
+            )
+              releaseMessage = () => server.send(frame);
+            else server.send(frame);
+          });
+          server.onMessage((frame) => {
+            const message = JSON.parse(String(frame)) as {
+              type: string;
+              capabilities?: Record<string, unknown>;
+            };
+            if (combined || message.type !== "server_hello") return socket.send(frame);
+            delete message.capabilities!.draftSaveAndSend;
+            socket.send(JSON.stringify(message));
+          });
+        },
       );
-      expect(
-        (await hostDrafts(page)).find((d) => d.draftId === id),
-        "no save lists the snapshot again while its send is out (#3733)",
-      ).toMatchObject({ revision: 2, preview: "" });
-      expect((await draftOf(page, id))?.text, "the words stay in the field").toBe(newer);
-      releaseMessage!();
-      await until(page, "f.activeSessionId() !== null");
-      const session = (await fixture(page, (f) => f.activeSessionId()))!;
-      await settle(async () =>
-        (await hostDrafts(page)).some((d) => d.sessionId === session && d.preview === newer),
-      );
-      expect(
-        (await hostDrafts(page)).filter((d) => d.preview === newer).map((d) => d.sessionId),
-        "the newer words are that session's draft",
-      ).toEqual([session]);
-    } finally {
-      await fixture(page, (f) => f.clearHostDrafts()).catch(() => {});
-      await context.close();
-    }
-  }, 120_000);
+      const page = await context.newPage();
+      try {
+        await newChat(page);
+        const first = "Which harbour shelters the fleet?";
+        await field(page).fill(first);
+        const id = await fixture(page, (f) => f.draftId());
+        await until(page, `f.draft(${JSON.stringify(id)})?.revision === 1`);
+        await field(page).press("Enter");
+        await settle(async () => releaseMessage !== null, 5_000);
+        expect(
+          releaseMessage,
+          "the message goes with its save, or once that save is acknowledged",
+        ).not.toBeNull();
+        expect(
+          (await hostDrafts(page)).find((d) => d.draftId === id),
+          combined
+            ? "the host holds the draft until the command arrives"
+            : "that save cleared the composer",
+        ).toMatchObject(
+          combined
+            ? { revision: 1, preview: first }
+            : { revision: 2, sessionId: null, preview: "" },
+        );
+        const saved = combined ? 1 : 2;
+        const newer = "And the harbour fees";
+        await field(page).fill(newer);
+        // A negative window: the newer words would save within SAVE_DELAY_MS
+        // (well under 2s) if anything let them. Nothing may until the answer.
+        await settle(
+          async () => (await hostDrafts(page)).some((d) => d.draftId === id && d.revision > saved),
+          2_000,
+        );
+        expect(
+          (await hostDrafts(page)).find((d) => d.draftId === id),
+          "no save lists the snapshot again while its send is out (#3733)",
+        ).toMatchObject({ revision: saved, preview: combined ? first : "" });
+        expect((await draftOf(page, id))?.text, "the words stay in the field").toBe(newer);
+        releaseMessage!();
+        await until(page, "f.activeSessionId() !== null");
+        const session = (await fixture(page, (f) => f.activeSessionId()))!;
+        await settle(async () =>
+          (await hostDrafts(page)).some((d) => d.sessionId === session && d.preview === newer),
+        );
+        expect(
+          (await hostDrafts(page)).filter((d) => d.preview === newer).map((d) => d.sessionId),
+          "the newer words are that session's draft",
+        ).toEqual([session]);
+      } finally {
+        await fixture(page, (f) => f.clearHostDrafts()).catch(() => {});
+        await context.close();
+      }
+    }, 120_000);
 });
