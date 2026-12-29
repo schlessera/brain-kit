@@ -32,6 +32,9 @@ import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
 /** Exit status for a project entry the bridge cannot reproduce. */
 export const NOT_CANONICAL = 3;
 
+/** Second argument of the run that already has tool search off. */
+const SEARCH_OFF = "search-off";
+
 /** The one project entry the bridge reproduces, byte for byte. */
 export function canonicalBrainEntry(entry: unknown): boolean {
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
@@ -180,11 +183,25 @@ if (import.meta.main) {
   )
     process.exit(NOT_CANONICAL);
   const otherServers = startsOtherServers(servers, settings);
-  // Read here and by the listing below: the setting this session's brain runs under.
-  if (otherServers) process.env.ENABLE_TOOL_SEARCH = "false";
+  // The listing, and the module code this process loads for it, must see the
+  // setting this session's brain runs under. Run the check once more with it.
+  if (otherServers && process.argv[3] !== SEARCH_OFF) {
+    const again = Bun.spawnSync(
+      [
+        "/usr/bin/env",
+        "ENABLE_TOOL_SEARCH=false",
+        process.execPath,
+        import.meta.path,
+        expectedVersion,
+        SEARCH_OFF,
+      ],
+      { stdin: "ignore", stdout: "inherit", stderr: "inherit" },
+    );
+    process.exit(again.exitCode ?? 1);
+  }
   const child = Bun.spawnSync(
     [process.execPath, "node_modules/.bin/brain", "module", "list", "--json"],
-    { stdin: "ignore", stdout: "pipe", stderr: "inherit", env: process.env },
+    { stdin: "ignore", stdout: "pipe", stderr: "inherit" },
   );
   let listed = child.stdout.toString();
   if (otherServers && child.exitCode === 0)
