@@ -33,7 +33,7 @@ export function stageCheckpointEntry(root: string, entry: string, index?: string
 }
 
 function operationsOf(root: string, entry: string): MtimeOperation[] | null {
-  if (!entry) return [];
+  if (!entry) return null;
   try {
     return unionOperations(parseCheckpoint(checkpointBlob(root, entry.split(",")[1]!)));
   } catch (error) {
@@ -42,13 +42,14 @@ function operationsOf(root: string, entry: string): MtimeOperation[] | null {
   }
 }
 
-/** Whether `entry` holds every operation of `other`, with the same meaning. */
+/** Whether `entry` holds every operation of `other`, with the same meaning. No
+ * file at all does not: only the owner withdraws it. */
 function holds(root: string, entry: string, other: string): boolean {
   if (entry === other) return true;
   const own = operationsOf(root, entry);
   const theirs = operationsOf(root, other);
   // Only the owner can say what an invalid version was to hold.
-  if (!own || !theirs) return !theirs && !!own?.length;
+  if (!own || !theirs) return false;
   try {
     return unionOperations(own, theirs).length === own.length;
   } catch (error) {
@@ -58,10 +59,12 @@ function holds(root: string, entry: string, other: string): boolean {
 }
 
 /**
- * Call it after each commit that sync made. When a hook took operations out of
- * the checkpoint there, put back `committed`: the version of the commit before
- * it or, for a merge that sync concludes, the one that holds what its parents do. `main` would
- * otherwise lack them, and no note could be pushed. Everything else the hook
+ * Call it after each commit that sync made, except one of the checkpoint
+ * itself: that can correct an invalid version, and `commitCheckpoint` checks
+ * it. When a hook took operations out of the checkpoint, or replaced an invalid
+ * one, put back `committed`: the version of the commit before it or, for a
+ * merge that sync concludes, the one that holds what its parents do. `main`
+ * would otherwise lack them, and no note could be pushed. Everything else the hook
  * did stays. Nothing it held back is published, since the history that is
  * pushed already holds those operations.
  */

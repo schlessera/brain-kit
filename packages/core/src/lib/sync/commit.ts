@@ -13,6 +13,7 @@ import { z } from "zod";
 
 import { frontmatterLength } from "../document-parts.js";
 import { editFrontmatter } from "../frontmatter-edit.js";
+import { MTIME_FILE } from "../mtime-checkpoint.js";
 import { git } from "./git.js";
 import { inCanonicalDir, writeFileSafely } from "../safe-path.js";
 import { keepCheckpoint } from "./kept-checkpoint.js";
@@ -307,7 +308,7 @@ function applyCommit(root: string, commit: PlannedCommit): CommitResult {
     if (fresh.length > 0) literal(["rm", "--cached", "-q", "--", ...fresh]);
     return { subject, error: committed.stderr || committed.stdout };
   }
-  keepCheckpoint(root);
+  if (!paths.includes(MTIME_FILE)) keepCheckpoint(root);
   return { subject, sha: git(root, ["rev-parse", "HEAD"]).stdout };
 }
 

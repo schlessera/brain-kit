@@ -801,6 +801,152 @@ test("a refused repair of main holds the push, and nothing before it", async () 
   expect(remoteText(remote)).toBe(valid.trim());
 });
 
+// ---- F55: a correction that leaves no operation ----------------------------
+
+const none = '{"version":1,"operations":[]}\n';
+const correct = (root: string, how: string) =>
+  how === "deleted" ? rmSync(join(root, file)) : write(root, file, none);
+
+for (const published of [true, false])
+  for (const how of ["deleted", "emptied"])
+    test(`an invalid first checkpoint that the owner ${how} is corrected (published: ${published})`, async () => {
+      const brain = brainWithRemote();
+      const { root, remote } = brain;
+      const peer = otherClone(brain);
+      write(root, file, "{mast\n");
+      git(root, "add", "-f", file);
+      git(root, "commit", "-qm", "Add a damaged log");
+      if (published) git(root, "push", "-q", "origin", "main");
+      const before = git(root, "rev-parse", "HEAD");
+      if (published) git(peer, "pull", "-q", "--ff-only");
+      commitAndPush(peer, { "notes/oar.md": note("Oar") }, "Describe an oar");
+      write(root, "notes/raft.md", note("Raft"));
+      correct(root, how);
+      await sync(root);
+      const head = heads(root, remote);
+      expect(remoteText(remote)).toBe(none.trim());
+      expect(git(remote, "show", "main:notes/raft.md")).toBe(note("Raft").trim());
+      expect(existsSync(join(root, "notes/oar.md"))).toBe(true);
+      // The oar, the raft and the correction, after the damaged log.
+      expect(count(root, `${before}~1..HEAD`)).toBe(4);
+      expect(git(root, "status", "--porcelain")).toBe("");
+      await sync(root);
+      expect(heads(root, remote)).toBe(head);
+    });
+
+const replacers = {
+  ...strippers,
+  replaces: `id=$(git hash-object -w .git/other)
+git ls-files --error-unmatch -- ${file} >/dev/null 2>&1 || exit 0
+git update-index --add --cacheinfo 100644,$id,${file}`,
+};
+for (const [how, script] of Object.entries(replacers))
+  test(`a commit hook that ${how} an invalid checkpoint cannot stand for its correction`, async () => {
+    const { brain, stale } = await revokedHistory();
+    const { root, remote } = brain;
+    commitAndPush(root, { [file]: "{mast\n" }, "Damage the log");
+    writeFileSync(join(root, ".git/other"), stale);
+    const unhook = commitHook(root, script);
+    const before = heads(root, remote);
+    for (const [round, corrected] of [false, false, true, true].entries()) {
+      if (corrected) rmSync(join(root, file), { force: true });
+      write(root, `notes/raft-${round}.md`, note(`Raft ${round}`));
+      const { code, body } = await syncJson(root, "run");
+      expect(code, body.reason).toBe(1);
+      expect(body.reason).toContain("checkpoint: ");
+      expect(body.checkpoint.contentSynced).toBe(true);
+      expect(heads(root, remote)).toBe(git(root, "rev-parse", "HEAD"));
+      expect(remoteText(remote)).toBe("{mast");
+      expect(count(root, `${before}..HEAD`)).toBe(round + 1);
+      expect(existsSync(join(root, file))).toBe(!corrected);
+    }
+    unhook();
+    await sync(root);
+    heads(root, remote);
+    // The history still has what the damage hid.
+    expect(
+      parseCheckpoint(remoteText(remote))
+        .map((op) => op.kind)
+        .sort(),
+    ).toEqual(["accept", "revoke"]);
+  });
+
+for (const how of ["removes", "empties", "replaces"] as const)
+  test(`a hook that ${how} an invalid checkpoint in a merge cannot stand for its correction`, async () => {
+    const { brain, peer, stale } = await revokedHistory();
+    const { root, remote } = brain;
+    commitAndPush(root, { [file]: "{mast\n", "notes/raft.md": note("Raft") }, "Damage the log");
+    writeFileSync(join(root, ".git/other"), stale);
+    git(peer, "pull", "-q", "--ff-only");
+    commitAndPush(peer, { "notes/raft.md": note("Their raft") }, "Rename it");
+    write(root, "notes/raft.md", note("Our raft"));
+    git(root, "commit", "-qam", "Rename it here");
+    const unhook = commitHook(root, replacers[how]);
+    for (let round = 0; round < 2; round++) {
+      const { code, body } = await syncJson(root, "run");
+      expect(code, body.reason).toBe(1);
+      expect(body.reason).toContain("checkpoint: Invalid");
+      expect(body.checkpoint.contentSynced).toBe(true);
+      heads(root, remote);
+      expect(merges(root)).toBe("1");
+      expect(remoteText(remote)).toBe("{mast");
+      expect(git(remote, "show", "main:notes/raft.md")).toBe(note("Our raft").trim());
+      expect(git(root, "status", "--porcelain")).toBe("");
+    }
+    unhook();
+    rmSync(join(root, file));
+    await sync(root);
+    heads(root, remote);
+    expect(parseCheckpoint(remoteText(remote))).toHaveLength(2);
+  });
+
+test("a correction staged in a merge is not committed past the hook that refused it", async () => {
+  const { brain, peer, valid } = await revokedHistory();
+  const { root, remote } = brain;
+  // The same damage in both clones, so the merge brings the file in.
+  commitAndPush(peer, { [file]: "{mast\n" }, "Damage the log");
+  write(root, file, "{mast\n");
+  git(root, "commit", "-qam", "Damage the log here");
+  git(root, "fetch", "-q");
+  git(root, "merge", "-q", "--no-ff", "--no-commit", "origin/main");
+  write(root, file, valid);
+  git(root, "add", file);
+  const unhook = commitHook(root, strippers.removes);
+  const { body } = await syncJson(root, "conclude");
+  expect(body.outcome, JSON.stringify(body)).toBe("committed");
+  const merged = git(root, "rev-parse", "HEAD");
+  expect(git(root, "ls-tree", "HEAD", "--", file)).toBe("");
+  // Without it main lacks what its history holds, so nothing is pushed.
+  expect((await syncJson(root, "run")).code).toBe(1);
+  expect(git(root, "rev-parse", "HEAD")).toBe(merged);
+  expect(remoteText(remote)).toBe("{mast");
+  expect(readFileSync(join(root, file), "utf8")).toBe(valid);
+  unhook();
+  await sync(root);
+  heads(root, remote);
+  expect(remoteText(remote)).toBe(valid.trim());
+});
+
+test("a correction that leaves no operation passes a merge, also past a hook", async () => {
+  const brain = brainWithRemote();
+  const { root, remote } = brain;
+  write(root, file, "{mast\n");
+  git(root, "add", "-f", file);
+  commitAndPush(root, { "notes/raft.md": note("Raft") }, "Add a damaged log");
+  const peer = clone(brain, "third");
+  commitAndPush(peer, { [file]: none, "notes/raft.md": note("Their raft") }, "Correct it");
+  write(root, "notes/raft.md", note("Our raft"));
+  git(root, "commit", "-qam", "Rename it here");
+  commitHook(root, strippers.removes);
+  const run = await sync(root);
+  expect(run.steps.conclude[0]!.outcome).toBe("committed");
+  const head = heads(root, remote);
+  expect(remoteText(remote)).toBe(none.trim());
+  expect(git(root, "status", "--porcelain")).toBe("");
+  await sync(root);
+  expect(heads(root, remote)).toBe(head);
+});
+
 // ---- F52: the form Git gives a checkpoint on checkout ---------------------
 
 for (const how of ["a filter for every file", "another encoding"] as const)

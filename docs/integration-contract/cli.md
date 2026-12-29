@@ -1699,8 +1699,9 @@ keeps its status and exit code and puts the cause in `reason`. This covers:
 - An invalid checkpoint in `HEAD` that the fetched main has too, or that only
   this clone committed. Its bytes stay as they are, since they can be a newer
   format. Correct or delete the file and sync again: the valid versions behind
-  it supply what the correction lacks. A clone never pushes an invalid version
-  the remote does not have, so in that case content waits too.
+  it supply what the correction lacks. When there are none, a checkpoint
+  without operations is a complete correction. A clone never pushes an invalid
+  version the remote does not have, so in that case content waits too.
 - An edit of the working file that is invalid, not a regular file, or staged
   in another version. It stays uncommitted, and stays yours: see below.
 - A checkpoint that Git or a commit hook refuses to commit, or that a hook
@@ -1710,8 +1711,9 @@ keeps its status and exit code and puts the cause in `reason`. This covers:
   A hook that also takes the file out of other commits of sync, such as those
   of notes or a merge, cannot withdraw what is already committed: sync puts
   that version back in the commit, without running the hooks again, and leaves
-  everything else they did. To withdraw the file, [ignore it](#opting-out). A
-  hook can format the file as it is committed: the same operations in the same
+  everything else they did. That includes an invalid version, which a hook
+  cannot remove or replace on your behalf. To withdraw the file,
+  [ignore it](#opting-out). A hook can format the file as it is committed: the same operations in the same
   order count as committed, and the hook's format stays. The same applies to a
   changed mode or JSON format of the file alone. Otherwise sync commits a
   changed mode, as it does that of a note.

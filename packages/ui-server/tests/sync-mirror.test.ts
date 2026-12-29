@@ -18,7 +18,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   createNativeBrainManagerClient,
   maintenanceLaunch,
@@ -1612,6 +1612,52 @@ test("hosted sync publishes notes past a commit hook that takes the checkpoint o
     f.stop();
   }
 }, 180_000);
+
+for (const [how, corrected] of [
+  ["deleted", null],
+  ["emptied", '{"version":1,"operations":[]}\n'],
+] as const)
+  test(`hosted sync publishes the correction of a first checkpoint that was ${how}`, async () => {
+    const f = fixture();
+    const path = join(f.brain, checkpointFile);
+    git(f.brain, "pull", "--no-rebase", "--no-edit", "origin", "main");
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "{mast\n");
+    git(f.brain, "add", "-f", checkpointFile);
+    git(f.brain, "commit", "-m", "Add a damaged log");
+    if (corrected) git(f.brain, "push", "origin", "main");
+    if (corrected) writeFileSync(path, corrected);
+    else rmSync(path);
+    writeFileSync(join(f.brain, "notes/raft.ts"), "export const mast = 1;\n");
+    const server = fixtureRemote(f.root, f.remote);
+    git(f.brain, "remote", "set-url", "origin", `${server.url}remote.git`);
+    try {
+      const heads: string[] = [];
+      for (let round = 0; round < 2; round++) {
+        const result = await createHostBoundary({
+          brainPath: f.brain,
+          nativeManager: f.nativeManager,
+          dbPath: f.dbPath,
+        }).run({
+          argv: [join(f.brain, "node_modules/.bin/brain"), "sync", "--json"],
+          env: { PATH: process.env.PATH },
+          credentials: false,
+          gate: "exclusive",
+          sync: true,
+          purpose: "a corrected checkpoint",
+        });
+        const { run } = JSON.parse(result.stdout);
+        expect<unknown>(run.status, run.reason).toBe("complete");
+        heads.push(git(f.brain, "rev-parse", "HEAD"));
+        expect(git(f.remote, "rev-parse", "main")).toBe(heads[round]!);
+      }
+      expect(heads[1]).toBe(heads[0]!);
+      expect(git(f.remote, "show", "main:notes/raft.ts")).toBe("export const mast = 1;");
+      expect(JSON.parse(git(f.remote, "show", `main:${checkpointFile}`)).operations).toEqual([]);
+    } finally {
+      server.stop(true);
+    }
+  }, 120_000);
 
 test("an incoming policy edit still pauses for review past a damaged checkpoint", async () => {
   const f = fixture();

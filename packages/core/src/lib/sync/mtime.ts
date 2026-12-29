@@ -674,14 +674,18 @@ export function stagedParentUnion(root: string, parents: string[]): boolean {
 /** Called only for a sync-owned merge. Recover the union from its actual
  * parents even when the process stopped before resolving the checkpoint,
  * or the owner staged a resolution for a different conflicting file. Returns
- * the staged entry when it holds what the parents do and nothing new. */
+ * the staged entry when it holds what the parents do and nothing new, also
+ * when that is no operation or an invalid version. */
 export function stageCheckpointUnion(
   root: string,
   parents: string[],
   snapshot?: MtimeOperation[],
 ): string | null {
   // None of the parents replaces an invalid HEAD, so the file stays as it is.
-  if (parents.length && parents.every((parent) => unusableHead(root, parent))) return null;
+  if (parents.length && parents.every((parent) => unusableHead(root, parent))) {
+    const own = checkpointEntry(root);
+    return own === checkpointEntry(root, "HEAD") ? own : null;
+  }
   const staged = stagedFile(root);
   // A resolution that stages the file again is the owner's to make.
   if (staged === null && parents.some((parent) => optedOutBetween(root, parent))) return null;
@@ -690,13 +694,13 @@ export function stageCheckpointUnion(
     known,
     staged === null || joinedByGit(root, parents, staged) ? [] : parseCheckpoint(staged),
   );
-  if (!union.length) return null;
+  const entry = () => (union.length === known.length ? checkpointEntry(root) : null);
+  if (!union.length) return entry();
   // A prior run or manual resolution may have staged a record that
   // conflicts with a pending local operation. Validate before committing,
   // without publishing uncommitted database writes in a standalone pull.
   unionOperations(union, snapshot ?? captureOperations(root).operations);
   const bytes = encode(union);
-  const entry = () => (union.length === known.length ? checkpointEntry(root) : null);
   if (staged === bytes) return entry();
   const working = workingFile(root);
   if (working !== staged && working !== bytes)
