@@ -106,6 +106,8 @@ const ERROR_CODES: ReadonlySet<string> = new Set([
   "SESSION_LOAD_ERROR",
   "SESSION_NOT_FOUND",
   "SESSION_QUEUE_FULL",
+  "WEBSOCKET_CAPACITY",
+  "WEBSOCKET_REFUSED",
 ]);
 
 /** The state after one more observation. */

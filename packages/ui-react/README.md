@@ -879,6 +879,15 @@ sending permission off by default. Repository/organization scopes remain
 explicitly disabled and unverified until the host advertises enforcement.
 Non-owner callers and older hosts without mutation availability remain read-only.
 
+Devices & agents starts with this device's connection: what the browser, the
+host, the live connection and the open session each report, and the disconnects,
+downtime and recovery this tab saw since it opened. The record stays in the
+tab's memory and resets on reload. Time in the background is counted apart, and
+recovery ends when the session is ready again, not when the socket opens. The
+connection banner's Details link opens this group. Copy report and Download
+report show the exact text for review first; it holds no messages, audio, keys,
+addresses or file paths, and nothing is uploaded.
+
 Below 900px the tab strip scrolls horizontally; desktop groups the section
 column by This device, This brain and Access. Arrow keys and Home/End move focus
 without loading a pane; Enter/Space select it. Models remains the default and

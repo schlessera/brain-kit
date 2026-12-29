@@ -163,6 +163,9 @@ for (const width of [320, 1280]) {
       .element()
       .getBoundingClientRect();
     expect(events.height, "the events row is a 44px target").toBeGreaterThanOrEqual(44);
+    await button("Copy report").click();
+    await expect.poll(() => button("Download .txt").elements().length).toBe(1);
+    reach(dialog(), "connection report review");
   });
   test(`Connection banner at ${width}`, async (ctx) => {
     ctx.onTestFinished(() => localStorage.removeItem("brain-ui:notice-client"));

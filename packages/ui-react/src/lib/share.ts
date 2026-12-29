@@ -25,7 +25,8 @@ export function supportsFileShare(filename: string, mime?: string): boolean {
   );
 }
 
-function triggerDownload(file: File): void {
+/** Save a File through the browser, with nothing sent anywhere. */
+export function downloadFile(file: File): void {
   const url = URL.createObjectURL(file);
   const a = document.createElement("a");
   a.href = url;
@@ -61,7 +62,7 @@ export async function shareFile(
       console.warn("[share] navigator.share failed, falling back to download:", err);
     }
   }
-  triggerDownload(file);
+  downloadFile(file);
   return true;
 }
 
@@ -108,7 +109,7 @@ export async function sharePreparedFile(
       console.warn("[share] navigator.share failed, falling back to download:", err);
     }
   }
-  triggerDownload(file);
+  downloadFile(file);
   return "shared";
 }
 

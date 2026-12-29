@@ -76,6 +76,8 @@ const fault: {
   full?: boolean;
   /** Answer the probe with this status. */
   probe?: number;
+  /** Answer the authenticated status with this body. */
+  status?: unknown;
   history?: Promise<void>;
 } = {
   refuse: false,
@@ -104,7 +106,9 @@ function listen() {
         ? new Response("The harbour is closed", { status: 503 })
         : fault.probe && new URL(request.url).pathname === "/api/vpn-check"
           ? Response.json({ error: "Not from here" }, { status: fault.probe })
-          : fetch(request, server),
+          : fault.status && new URL(request.url).pathname === "/api/status"
+            ? Response.json(fault.status)
+            : fetch(request, server),
     websocket: {
       ...handlers,
       open(ws) {
@@ -295,6 +299,7 @@ async function withPage(run: (page: Page) => Promise<void>, options = {}) {
   } finally {
     fault.refuse = fault.silent = fault.full = false;
     fault.probe = undefined;
+    fault.status = undefined;
     fault.history = undefined;
     endTurn?.();
     endTurn = undefined;
@@ -800,6 +805,116 @@ describe.skipIf(!executablePath)("Details on the connection banner", () => {
           } finally {
             if (on) wrong.off();
           }
+        },
+        { viewport: { width, height: 800 } },
+      ));
+});
+
+describe.skipIf(!executablePath)("the connection report", () => {
+  /** Text a host could send, none of which may leave with a report. */
+  const planted = {
+    url: "https://penelope:olive-tree@ithaca.example/ws?token=scylla#charybdis",
+    path: "/srv/ithaca/oikos/letters.md",
+    key: "Bearer scylla-charybdis",
+    message: "The suitors are eating the stores.",
+  };
+  for (const [width, theme] of [
+    [320, "light"],
+    [1280, "dark"],
+  ] as const)
+    test(`example B is reviewed, copied and saved as the same bytes, with nothing planted, at ${width} ${theme}`, () =>
+      withPage(
+        async (page) => {
+          await page.evaluate((theme) => (document.documentElement.dataset.theme = theme), theme);
+          await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+          fault.status = {
+            software: { release: planted.url, sourceCommit: planted.path, path: planted.path },
+            version: planted.key,
+            cronJobs: [{ name: "loom", lastStderr: planted.message }],
+          };
+          await openVoyage(page);
+          await probe(page, (p) => p.settings());
+          await page.locator("[data-connection-summary]").waitFor();
+          const from = await last(page);
+          for (const socket of sockets) {
+            socket.send(
+              JSON.stringify({ type: "error", code: planted.url, message: planted.message }),
+            );
+            socket.send(
+              JSON.stringify({
+                type: "error",
+                code: "PARSE_ERROR",
+                message: `${planted.path} ${planted.key}`,
+              }),
+            );
+          }
+          // The planted code came first, and the log names it only as another one.
+          await page.waitForFunction(() =>
+            (window as unknown as { __diagnostics: Probe }).__diagnostics
+              .log()
+              .events.some((e) => e.type === "error" && e.code === "PARSE_ERROR"),
+          );
+          // Example B: lost in the background, found on the return.
+          await probe(page, (p) => p.hide(true));
+          fault.refuse = true;
+          for (const socket of [...sockets]) socket.close(4001, planted.key);
+          const closed = await event(page, "closed", from);
+          await event(page, "failed", closed.seq);
+          await probe(page, (p) => p.hide(false));
+          await event(page, "failed", await last(page));
+          fault.refuse = false;
+          await event(page, "open", closed.seq);
+          await inSync(page);
+
+          const requests: string[] = [];
+          page.on("request", (request) => requests.push(request.url()));
+          const opener = page.getByRole("button", { name: "Copy report", exact: true });
+          await opener.click();
+          const sheet = page.locator("[data-connection-report]");
+          const reviewed = await sheet.getByRole("textbox").inputValue();
+          await sheet.getByRole("button", { name: "Copy", exact: true }).click();
+          await sheet.getByText("Report copied").waitFor();
+          const saving = page.waitForEvent("download");
+          await sheet.getByRole("button", { name: "Download .txt" }).click();
+          const download = await saving;
+          const name = download.suggestedFilename();
+          await sheet.getByText(`Report saved as ${name}`).waitFor();
+          const saved = await readFile((await download.path())!, "utf8");
+          const copied = await page.evaluate(() => navigator.clipboard.readText());
+
+          expect(copied).toBe(reviewed);
+          expect(saved).toBe(reviewed);
+          expect(name).toBe(`brain-connection-${reviewed.slice(26, 36)}.txt`);
+          expect(requests.filter((url) => !url.startsWith("blob:"))).toEqual([]);
+          expect(reviewed).toMatch(
+            /\n {2}down \d+s observed( · \d+s in background)? · 1 loss not observed\n {2}recovery \(to session ready\) last ≥ \d+s/,
+          );
+          expect(reviewed).toMatch(
+            /\n {2}last loss · lost while in background \([\d:]{8}–[\d:]{8}\) .* · span unknown · /,
+          );
+          expect(reviewed).toMatch(/ socket closed · close 4001 · noticed in background\n/);
+          expect(reviewed).toMatch(/ tab hidden → [\d:]{8} visible \(not observed\)\n/);
+          expect(reviewed).toMatch(/\nErrors seen \(codes only\): .*PARSE_ERROR ×1/);
+          expect(reviewed).toMatch(/OTHER ×\d/);
+          expect(reviewed).toContain(" · host not reported\n");
+          expect(reviewed).toMatch(/\nBrowser: Chromium \d+ · desktop\n/);
+          expect(reviewed).not.toContain("/");
+          for (const secret of [
+            ...Object.values(planted),
+            LETTER,
+            SESSION,
+            origin,
+            "127.0.0.1",
+            "scylla",
+            "ithaca",
+          ])
+            expect(reviewed.toLowerCase()).not.toContain(secret.toLowerCase());
+
+          await page.keyboard.press("Escape");
+          await sheet.waitFor({ state: "detached" });
+          await page.waitForFunction(
+            () => document.activeElement?.textContent?.trim() === "Copy report",
+          );
         },
         { viewport: { width, height: 800 } },
       ));

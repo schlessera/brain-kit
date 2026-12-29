@@ -289,7 +289,12 @@ for (const width of [320, 1280])
           "Session",
         ]);
         const offered = [...group.querySelectorAll('[role="button"]')].map(text);
-        expect(offered, name).toEqual([...(action ? [action] : []), "Clear"]);
+        expect(offered, name).toEqual([
+          ...(action ? [action] : []),
+          "Copy report",
+          "Download report",
+          "Clear",
+        ]);
         await userEvent.click(page.getByRole("button", { name: /^Recent events/ }));
         await expect.poll(() => group.querySelectorAll("ol time").length).toBeGreaterThan(1);
         await vi.waitFor(() =>
@@ -409,4 +414,94 @@ for (const width of [320, 1280])
       }
       expect(reconnect, "Details never reconnects").not.toHaveBeenCalled();
       expect(asked.slice(before), "Details sends nothing").toEqual([]);
+    });
+
+for (const width of [320, 1280])
+  for (const theme of ["dark", "light"] as const)
+    test(`both report buttons review the exact text first at ${width} ${theme}`, async () => {
+      await sizeViewport(width, 800);
+      setDocumentTheme(theme);
+      const scene = diagnostics(status({ release: "0.41.2", sourceCommit: COMMIT, path: SECRET }));
+      const log = connectionLogOf(scene.root);
+      settled(log);
+      lost(log);
+      settled(log);
+      await expect.element(page.getByText("· host 0.41.2")).toBeVisible();
+      const copied: string[] = [];
+      const clipboard = vi
+        .spyOn(navigator.clipboard, "writeText")
+        .mockImplementation(async (value) => void copied.push(value));
+      const files: Blob[] = [];
+      const save = vi.spyOn(URL, "createObjectURL").mockImplementation((blob) => {
+        files.push(blob as Blob);
+        return "#saved";
+      });
+      const names: string[] = [];
+      vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+        this: HTMLAnchorElement,
+      ) {
+        names.push(this.download);
+      });
+      const before = scene.asked.length;
+      const sheet = () => document.querySelector<HTMLDialogElement>("[data-connection-report]")!;
+      const field = () => sheet().querySelector("textarea")!;
+      const press = (name: string) =>
+        userEvent.click(page.elementLocator(sheet()).getByRole("button", { name, exact: true }));
+
+      for (const name of ["Copy report", "Download report"]) {
+        const opener = page.getByRole("button", { name, exact: true });
+        await userEvent.click(opener);
+        await expect.element(page.getByText("Nothing leaves until you choose.")).toBeVisible();
+        expect([copied.length, files.length], `${name} exports nothing itself`).toEqual([0, 0]);
+        const reviewed = field().value;
+        expect(reviewed).toContain("\n  live connection   open\n");
+        expect(reviewed).toContain("host 0.41.2 a1b2c3d\n");
+        expect(reviewed).not.toContain(SECRET);
+        expect(field().readOnly).toBe(true);
+        expectNoOverflow(sheet());
+        await expectNoAxeViolations(sheet(), {}, name);
+
+        // The connection moves on under the sheet; the reviewed text does not.
+        lost(log);
+        await expect
+          .poll(() => scene.host.querySelector('[data-connection-row="live"]')!.textContent)
+          .toContain("closed");
+        expect(field().value).toBe(reviewed);
+        await press("Copy");
+        await expect.element(page.getByText("Report copied")).toBeVisible();
+        await press("Download .txt");
+        await expect
+          .element(page.getByText(/^Report saved as brain-connection-\d{4}-\d\d-\d\d\.txt$/))
+          .toBeVisible();
+        expect(copied, "the clipboard got the reviewed text").toEqual([reviewed]);
+        expect(await files[0]!.text(), "the file holds the reviewed text").toBe(reviewed);
+        expect(names[0]).toMatch(/^brain-connection-\d{4}-\d\d-\d\d\.txt$/);
+
+        // Refusals say what to do instead.
+        clipboard.mockRejectedValueOnce(new DOMException("Denied", "NotAllowedError"));
+        await press("Copy");
+        await expect
+          .element(page.getByText("Couldn't copy · select the text above and copy it"))
+          .toBeVisible();
+        expect(document.activeElement).toBe(field());
+        expect([field().selectionStart, field().selectionEnd]).toEqual([0, reviewed.length]);
+        save.mockImplementationOnce(() => {
+          throw new Error("No room");
+        });
+        await press("Download .txt");
+        await expect
+          .element(page.getByText("Couldn't save the file · use Copy instead"))
+          .toBeVisible();
+
+        for (let i = 0; i < 8; i++) {
+          await userEvent.tab();
+          expect(sheet().contains(document.activeElement), "focus stays in the sheet").toBe(true);
+        }
+        await userEvent.keyboard("{Escape}");
+        await expect.poll(sheet).toBeNull();
+        await expect.poll(() => document.activeElement).toBe(opener.element());
+        copied.length = files.length = names.length = 0;
+        settled(log);
+      }
+      expect(scene.asked.slice(before), "the report asks for nothing").toEqual([]);
     });

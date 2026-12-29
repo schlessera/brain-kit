@@ -185,7 +185,7 @@ interface TimelineEntry {
   text: string;
 }
 
-function eventCopy(event: ConnectionEvent, openedAt: number | null): string {
+function eventCopy(event: ConnectionEvent, openedAt: number | null, report: boolean): string {
   switch (event.type) {
     case "open":
       return "socket open";
@@ -194,7 +194,7 @@ function eventCopy(event: ConnectionEvent, openedAt: number | null): string {
     case "closed":
       return [
         "socket closed",
-        event.code === null ? "no code reported" : String(event.code),
+        event.code === null ? "no code reported" : `${report ? "close " : ""}${event.code}`,
         // How long it was open is known only when its end was seen.
         ...(event.unseen
           ? [event.unseen.resumedAt === null ? "noticed in background" : "noticed on resume"]
@@ -228,9 +228,10 @@ function eventCopy(event: ConnectionEvent, openedAt: number | null): string {
 /**
  * The kept events, newest first. Time in the background is one entry at its
  * start, whatever hid or froze the page, and events logged meanwhile keep
- * their own places.
+ * their own places. A `report` names each close code as one, and lists its
+ * errors apart.
  */
-export function connectionTimeline(log: ConnectionLogSnapshot): TimelineEntry[] {
+export function connectionTimeline(log: ConnectionLogSnapshot, report = false): TimelineEntry[] {
   const entries: TimelineEntry[] = [];
   let { hidden, frozen } = log.base;
   let openedAt: number | null = null;
@@ -251,7 +252,8 @@ export function connectionTimeline(log: ConnectionLogSnapshot): TimelineEntry[] 
       } else if (gap && hidden) gap.frozen = false;
       continue;
     }
-    entries.push({ key: event.seq, at: event.at, text: eventCopy(event, openedAt) });
+    if (report && event.type === "error") continue;
+    entries.push({ key: event.seq, at: event.at, text: eventCopy(event, openedAt, report) });
     if (event.type === "open") openedAt = event.mono;
     if (event.type === "closed" || event.type === "ended") openedAt = null;
   }

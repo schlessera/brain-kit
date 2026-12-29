@@ -15,10 +15,13 @@ import {
   utcTime,
   windowCopy,
 } from "../../lib/connection-summary.js";
+import { connectionReport, type ConnectionReport } from "../../lib/connection-report.js";
+import { CLIENT_RELEASE } from "../../lib/stats/software.js";
 import { focusFirst } from "../../lib/destination-start.js";
 import { visibleInterval } from "../../lib/visible-interval.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { connectionLogOf } from "../../ws-client/connection-log.js";
+import { ConnectionReportReview } from "./connection-report-review.js";
 import { BuildFooter } from "./build-footer.js";
 
 const readClock = () => ({ at: Date.now(), mono: performance.now() });
@@ -71,6 +74,7 @@ export function ConnectionGroup({ active, host }: { active: boolean; host: HostB
   const clock = useClock(active);
   const [expanded, setExpanded] = useState(false);
   const [reset, setReset] = useState(false);
+  const [report, setReport] = useState<ConnectionReport | null>(null);
   const line = useRef<HTMLParagraphElement>(null);
   const heading = useId();
   const listId = useId();
@@ -232,7 +236,27 @@ export function ConnectionGroup({ active, host }: { active: boolean; host: HostB
           ) : null}
         </div>
       ) : null}
-      <div className="flex flex-wrap gap-x-3 gap-y-4">
+      <div className="flex flex-wrap gap-x-3 gap-y-4 pt-2">
+        {["Copy report", "Download report"].map((label) => (
+          <Button
+            key={label}
+            label={label}
+            tone="quiet"
+            size="md"
+            block={false}
+            reach
+            onClick={() =>
+              setReport(
+                connectionReport(
+                  log.store.getState(),
+                  readClock(),
+                  { release: CLIENT_RELEASE, sourceCommit: root.config.sourceCommit ?? null },
+                  host,
+                ),
+              )
+            }
+          />
+        ))}
         <Button
           label="Clear"
           ariaLabel="Clear connection counts and events"
@@ -250,6 +274,7 @@ export function ConnectionGroup({ active, host }: { active: boolean; host: HostB
         <InlineToast text="Counts reset" target="" effect="" undoLabel="" />
       ) : null}
       <BuildFooter host={host} />
+      {report ? <ConnectionReportReview report={report} onClose={() => setReport(null)} /> : null}
     </section>
   );
 }

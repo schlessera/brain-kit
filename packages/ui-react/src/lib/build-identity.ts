@@ -67,3 +67,25 @@ export function buildCopy(
     differs: softwareDetails({ client: tab, server: { ok: true, value: server } }).tone === "gold",
   };
 }
+
+/** The same two identities for a report: numbers, or why there are none. */
+export function buildReport(
+  client: SoftwareIdentity,
+  host: HostBuild,
+): { tab: string; host: string } {
+  const identity = (value: SoftwareIdentity) => {
+    const { release, sourceCommit } = buildIdentity(value);
+    return [release, sourceCommit?.slice(0, 7)].filter(Boolean).join(" ") || "not reported";
+  };
+  return {
+    tab: identity(client),
+    host:
+      host.state === "known"
+        ? identity(host.build)
+        : {
+            reading: "not read yet",
+            "signed-out": "not read (signed out)",
+            unavailable: "not available",
+          }[host.state],
+  };
+}
