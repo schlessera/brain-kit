@@ -1267,3 +1267,35 @@ The dedicated backend drives the real host bridge; it does not call an image
 provider. The ordinary native SDK fixture remains unchanged.
 All selected phase deadlines, final joins, diagnostics and owned cleanup remain
 required. This partial composition does not replace complete PR proof.
+
+## The SQLite library on macOS
+
+Bun loads the system's SQLite on macOS and carries its own everywhere else, so
+[choosing a library](../hosting/README.md#session-evidence-export) can only be
+proved on a Mac. One command does it, offline, with two libraries that are
+already installed there:
+
+```sh
+bun scripts/prove-sqlite-library.ts \
+  --sqlite-3.42=<path of a 3.42.x .dylib> --sqlite-3.43=<path of a 3.43.x .dylib>
+```
+
+It starts the real server in five fresh processes and holds the startup line,
+`limits.sqlite`, the export's outcome and its explanation against the app's
+own connection:
+
+| Case | Library | Must hold |
+| --- | --- | --- |
+| P1 | 3.42.x through the bootstrap | Named, unsupported, every export refused with `sqlite-version`. |
+| P2 | 3.43.x through the bootstrap | Named, supported, the export is made. |
+| P3 | No setting | The system's version is recorded. None is expected. |
+| C1 | 3.43.x, after a database was opened | The refusal is logged and the first library is named. A server changed to name the requested version must fail. |
+| C2 | 3.43.x, behind an import that opens a database | As C1, and lint refuses that import order until it is restored. |
+
+It exits 0 only when every case holds and prints a receipt with the commit, the
+platform and the libraries' digests, and no path. C1 and C2 need a 3.43.x whose
+version differs from the system's.
+
+`scripts/tests/prove-sqlite-library.test.ts` runs the same starts on Linux
+with stand-in libraries. That proves that the script tells a right server from
+a wrong one. It is no evidence about macOS.

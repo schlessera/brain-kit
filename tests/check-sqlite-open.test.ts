@@ -88,8 +88,31 @@ describe("one module chooses the SQLite library (#2776)", () => {
     const opens = 'import { createUiDb } from "./db/client.js";\n';
     expect(run(first + opens, app)).toEqual([]);
     expect(run(opens + first, app).map((f) => [f.line, f.message])).toEqual([
-      [1, expect.stringContaining("before anything else")],
+      [2, expect.stringContaining("before anything else")],
     ]);
+    expect(
+      run(opens, app).map((f) => f.line),
+      "an app without it",
+    ).toEqual([1]);
+  });
+
+  test("so must every other file that loads the bootstrap, by any of its names", () => {
+    const opens = 'import { ledger } from "./ledger.js";\n';
+    for (const load of [
+      'import "@schlessera/brain-ui-server/sqlite-bootstrap";\n',
+      'import "../../../src/db/sqlite-bootstrap.js";\n',
+      'import { sqliteLibraryRequest } from "./sqlite-bootstrap.ts";\n',
+      'export { sqliteLibraryRequest } from "./sqlite-bootstrap";\n',
+    ]) {
+      expect({ load, lines: run(load + opens).map((f) => f.line) }).toEqual({ load, lines: [] });
+      expect({ load, lines: run(opens + load).map((f) => f.line) }).toEqual({ load, lines: [2] });
+    }
+    for (const harmless of [
+      'import type { SqliteLibraryRequest } from "./sqlite-bootstrap.js";\n',
+      'export const note = "./sqlite-bootstrap.js";\n',
+      'import "./not-sqlite-bootstrap-at-all.js";\n',
+    ])
+      expect({ harmless, found: run(opens + harmless) }).toEqual({ harmless, found: [] });
   });
 });
 

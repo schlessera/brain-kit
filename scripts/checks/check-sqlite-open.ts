@@ -34,7 +34,9 @@
 // A second rule covers every package (#2776). SQLite loads once per process,
 // so choosing the library is one module's job, done before any database opens:
 // only packages/ui-server/src/db/sqlite-bootstrap.ts may name
-// `setCustomSQLite`, and app.ts must import that module before anything else.
+// `setCustomSQLite`, app.ts must import that module before anything else, and
+// a file that loads it by a static import must do so in its first statement:
+// an earlier import may open a database, and then the library is refused.
 
 import { readFileSync } from "fs";
 import { relative, resolve } from "path";
@@ -127,9 +129,26 @@ function sites(file: string, text: string): Finding[] {
   return found;
 }
 
-/** Uses of `setCustomSQLite` outside the bootstrap, and an app.ts that does not start with it. */
+/** Whether a statement runs the bootstrap module, under its file or its package name. */
+function loadsBootstrap(node: ts.Statement | undefined): boolean {
+  if (!node || !(ts.isImportDeclaration(node) || ts.isExportDeclaration(node))) return false;
+  const typeOnly = ts.isImportDeclaration(node) ? node.importClause?.isTypeOnly : node.isTypeOnly;
+  const from = node.moduleSpecifier;
+  return (
+    !typeOnly &&
+    !!from &&
+    ts.isStringLiteralLike(from) &&
+    /(?:^|\/)sqlite-bootstrap(?:\.[jt]s)?$/.test(from.text)
+  );
+}
+
+/** Uses of `setCustomSQLite` outside the bootstrap, and a bootstrap that is not imported first. */
 function librarySites(file: string, text: string): Finding[] {
-  if (file === BOOTSTRAP || (file !== APP && !text.includes(SET_LIBRARY))) return [];
+  if (
+    file === BOOTSTRAP ||
+    (file !== APP && !text.includes(SET_LIBRARY) && !text.includes("sqlite-bootstrap"))
+  )
+    return [];
   const source = parseShallow(file, text);
   const found: Finding[] = [];
   const report = (node: ts.Node, message: string) => {
@@ -145,17 +164,15 @@ function librarySites(file: string, text: string): Finding[] {
     ts.forEachChild(node, visit);
   };
   visit(source);
-  const first = source.statements[0];
-  if (
-    file === APP &&
-    first &&
-    !(
-      ts.isImportDeclaration(first) &&
-      ts.isStringLiteralLike(first.moduleSpecifier) &&
-      first.moduleSpecifier.text === "./db/sqlite-bootstrap.js"
-    )
-  )
-    report(first, `${APP} must import ./db/sqlite-bootstrap.js before anything else`);
+  const [first, ...rest] = source.statements;
+  if (first && !loadsBootstrap(first)) {
+    const late = rest.find(loadsBootstrap);
+    if (file === APP || late)
+      report(
+        late ?? first,
+        `${file} must import ${file === APP ? "./db/sqlite-bootstrap.js" : "sqlite-bootstrap"} before anything else, because an earlier import may open a database`,
+      );
+  }
   return found;
 }
 
