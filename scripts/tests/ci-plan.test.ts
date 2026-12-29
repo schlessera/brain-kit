@@ -102,6 +102,8 @@ function plannerFixture() {
     ),
   );
   for (const name of [
+    "ci-changed-files",
+    "ci-workspaces",
     "browser-input-closure",
     "unit-test-consumers",
     "red-main/red-main-store",

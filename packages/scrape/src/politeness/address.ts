@@ -35,14 +35,20 @@ export interface ResolvedAddress {
  */
 export type AddressLookup = (hostname: string) => Promise<readonly ResolvedAddress[]>;
 
-/** Thrown when `"public-only"` refuses a URL. Names the URL, never the answer. */
+/**
+ * Thrown when `"public-only"` refuses a URL. Names the URL, never the answer.
+ * `cause` is set only when the name could not be resolved, so no address was
+ * found to refuse; it is the resolver's error.
+ */
 export class NonPublicAddressError extends Error {
   constructor(
     readonly url: string,
     reason: string = "resolves to a non-public address",
+    options?: ErrorOptions,
   ) {
     super(
       `${url} ${reason}; this client only reaches public addresses (addressPolicy "public-only").`,
+      options,
     );
     this.name = "NonPublicAddressError";
   }
@@ -123,8 +129,8 @@ export async function checkPublicUrl(
   let addresses: readonly ResolvedAddress[];
   try {
     addresses = await lookup(host);
-  } catch {
-    throw new NonPublicAddressError(href, "could not be resolved");
+  } catch (cause) {
+    throw new NonPublicAddressError(href, "could not be resolved", { cause });
   }
   if (
     !addresses.length ||

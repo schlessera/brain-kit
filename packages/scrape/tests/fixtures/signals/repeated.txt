@@ -1,0 +1,6 @@
+User-agent: *
+Content-Signal: search=yes, ai-input=no
+Content-Signal: AI-INPUT=YES, ai-train=no
+
+User-agent: *
+Content-Signal: search=no, chart=yes
