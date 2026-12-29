@@ -72,7 +72,14 @@ with tempfile.TemporaryDirectory(prefix="code-receipt-") as scratch:
         with open(os.path.join(repository, "info/exclude"), "wb") as target: target.write(exclude)
     except FileNotFoundError: pass
     source_index = os.path.join(scratch, "source-index")
-    with open(source_index, "wb") as target: target.write(bounded(os.path.join(source, "index"), 64 * 1024 * 1024))
+    index = bounded(os.path.join(source, "index"), 64 * 1024 * 1024)
+    with open(source_index, "wb") as target: target.write(index)
+    # A split index names the shared file with the rest of its entries by raw
+    # checksum. Git looks for that file in the working Git directory.
+    for name in os.listdir(source):
+        shared = re.fullmatch(r"sharedindex\.([0-9a-f]{40}|[0-9a-f]{64})", name)
+        if shared and bytes.fromhex(shared.group(1)) in index:
+            with open(os.path.join(repository, name), "wb") as target: target.write(bounded(os.path.join(source, name), 64 * 1024 * 1024))
     index_env = dict(env, GIT_INDEX_FILE=source_index)
     current_tracked = set(command(args + ["ls-files", "--cached", "-z"], local_env=index_env).split(b"\0")) - {b""}
     tracked = set(git("ls-tree", "-r", "--name-only", "-z", tree_head).split(b"\0")) - {b""}
@@ -84,7 +91,26 @@ with tempfile.TemporaryDirectory(prefix="code-receipt-") as scratch:
         with open(os.path.join(repository, "info/attributes"), "wb") as target: target.write(bounded(os.path.join(source, "info/attributes")))
     except FileNotFoundError: pass
     candidates = set(git("ls-files", "--cached", "--others", "--exclude-standard", "-z").split(b"\0")) - {b""}
-    candidates |= tracked
+    # An indexed file is tracked whatever the ignore rules say about its path.
+    candidates |= tracked | current_tracked
+    if request.get("operation") == "revert":
+        # What a restore would write over or remove counts even where ignore
+        # rules hide it, so it conflicts with the receipt instead of being lost.
+        kept = set(git("ls-tree", "-r", "--name-only", "-z", tree_before).split(b"\0")) - {b""}
+        candidates |= set(git("ls-tree", "-r", "--name-only", "-z", oid(request["expected_tree"])).split(b"\0")) - {b""}
+        for raw in kept:
+            parts = raw.split(b"/")
+            for count in range(1, len(parts) + 1):
+                at = b"/".join(parts[:count])
+                try: mode = os.lstat(os.path.join(os.fsencode(root), at)).st_mode
+                except (FileNotFoundError, NotADirectoryError): break
+                if not stat.S_ISDIR(mode):
+                    candidates.add(at); break
+            else:
+                # A directory where a file returns: everything in it is in the way.
+                for folder, names, files in os.walk(os.path.join(os.fsencode(root), raw)):
+                    for name in files + [n for n in names if os.path.islink(os.path.join(folder, n))]:
+                        candidates.add(os.path.relpath(os.path.join(folder, name), os.fsencode(root)))
     attributes = git("check-attr", "-z", "--stdin", "filter", "working-tree-encoding", data=b"\0".join(sorted(candidates)) + b"\0").split(b"\0")
     for i in range(2, len(attributes) - 1, 3):
         if attributes[i] not in [b"unspecified", b"unset"]: fail("Filter and encoding receipts are unsupported")

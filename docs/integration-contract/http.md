@@ -71,8 +71,11 @@ HEAD has `ref: null`), `tree_before`, `tree_after`, `paths` (each
 `{ path, kind: added|deleted|modified, untracked }`), `bytes` (sum of the two
 changed blob sizes), `untracked` (count of added, untracked paths), and
 `ignore_changed` (any changed `.gitignore`). The starting tree is the previous
-completed receipt's endpoint or the starting commit's tree. Tracked files and
-untracked files Git does not ignore are captured as raw bytes. Ignored output
+completed receipt's endpoint or the starting commit's tree. Every file in
+the checkout's index, also one an ignore rule matches, and untracked files that
+no `.gitignore` or `.git/info/exclude` ignores are captured as raw bytes. A
+configured `core.excludesFile` is not read
+([why](../decisions/code-receipt-ignore-rules.md)). Ignored output
 and intermediate versions are not retained. Submodules, linked worktrees, unborn checkouts, LFS and filter/encoding attributes refuse writable
 receipt admission rather than claim faithful coverage.
 

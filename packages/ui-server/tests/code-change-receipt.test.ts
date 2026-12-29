@@ -9,7 +9,7 @@ import { expectRejection } from "./helpers/expect-rejection.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { expect, test } from "bun:test";
 import { git } from "../../core/tests/git-fixture";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { CheckoutCaptureRefused } from "../src/brain/code-change-worker.js";
 import {
@@ -254,6 +254,147 @@ test("index-added files are tracked while new files remain untracked", () => {
     f.close();
   }
 });
+
+test("a force-added file under an ignored path is in the receipt, as tracked (#4363)", () => {
+  const f = fixture();
+  try {
+    mkdirSync(join(f.checkout, "build"));
+    writeFileSync(join(f.checkout, "build", "keep.js"), "kept\n");
+    git(f.checkout, "add", "-f", "build/keep.js");
+    writeFileSync(join(f.checkout, "build", "out.js"), "generated\n");
+    expect(capture(f.checkout).paths, "INDEXED_IGNORED_FILE_IS_TRACKED").toEqual([
+      { path: "build/keep.js", kind: "added", untracked: false },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+for (const shape of ["committed file", "uncommitted file", "parent"] as const)
+  test(`restore never replaces an ignored ${shape} it did not record (#4363)`, () => {
+    const f = fixture();
+    try {
+      mkdirSync(join(f.checkout, "route"));
+      writeFileSync(join(f.checkout, "route", "raft.md"), "Ogygia\n");
+      git(f.checkout, "add", ".");
+      git(f.checkout, "commit", "-qm", "Build the raft");
+      // The turn before left a file no commit holds; this one deletes it.
+      writeFileSync(join(f.checkout, "new.md"), "Ogygia\n");
+      const before = capture(f.checkout);
+      unlinkSync(join(f.checkout, "new.md"));
+      writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+      unlinkSync(join(f.checkout, "lost.md"));
+      rmSync(join(f.checkout, "route"), { recursive: true });
+      const receipt = capture(f.checkout, { tree_before: before.tree_after, pack: before.pack });
+      // Something the ignore rules hide now stands where a file would return.
+      const at = { "committed file": "lost.md", "uncommitted file": "new.md", parent: "route" }[
+        shape
+      ];
+      writeFileSync(join(f.checkout, ".git/info/exclude"), at + "\n");
+      writeFileSync(join(f.checkout, at), "Penelope's own\n");
+      const result = capture(f.checkout, {
+        ...receipt,
+        operation: "revert",
+        expected_tree: receipt.tree_after,
+      });
+      expect(result.status, "HIDDEN_CONTENT_IS_A_CONFLICT").toBe("conflict");
+      expect(result.expected).toBe(receipt.tree_after);
+      expect(result.current.paths, "CONFLICT_NAMES_THE_HIDDEN_PATH").toContainEqual({
+        path: at,
+        kind: shape === "parent" ? "added" : "modified",
+        untracked: shape === "parent",
+      });
+      expect(result.currentPreview.diff, "CONFLICT_SHOWS_THE_HIDDEN_CONTENT").toContain(
+        "+Penelope's own",
+      );
+      expect(readFileSync(join(f.checkout, at), "utf8"), "HIDDEN_CONTENT_SURVIVES").toBe(
+        "Penelope's own\n",
+      );
+      expect(readFileSync(join(f.checkout, "chart.md"), "utf8"), "CONFLICT_RESTORES_NOTHING").toBe(
+        "Scheria\n",
+      );
+    } finally {
+      f.close();
+    }
+  });
+
+test("a recorded file that ignore rules hide later can still be restored (#4363)", () => {
+  const f = fixture();
+  try {
+    writeFileSync(join(f.checkout, "new.md"), "The raft\n");
+    const receipt = capture(f.checkout);
+    writeFileSync(join(f.checkout, ".git/info/exclude"), "new.md\n");
+    expect(
+      capture(f.checkout, { ...receipt, operation: "revert", expected_tree: receipt.tree_after })
+        .status,
+      "UNCHANGED_RECORDED_FILE_IS_NO_CONFLICT",
+    ).toBe("restored");
+    expect(existsSync(join(f.checkout, "new.md"))).toBe(false);
+  } finally {
+    f.close();
+  }
+});
+
+test("a file ignored only through core.excludesFile is an untracked addition a restore can return (#4363)", () => {
+  const f = fixture();
+  try {
+    const rules = join(f.root, "excludes");
+    writeFileSync(rules, "scratch.md\n");
+    git(f.checkout, "config", "core.excludesFile", rules);
+    writeFileSync(join(f.checkout, "scratch.md"), "Knots\n");
+    const receipt = capture(f.checkout);
+    expect(receipt.paths, "CONFIGURED_EXCLUDES_ARE_NOT_READ").toEqual([
+      { path: "scratch.md", kind: "added", untracked: true },
+    ]);
+    const preview = Bun.spawnSync(["python3", "-I", "-S", "-c", CODE_CHANGE_PREVIEW_PROGRAM], {
+      env,
+      stdin: Buffer.from(JSON.stringify(receipt)),
+    });
+    expect(
+      JSON.parse(preview.stdout.toString()).diff,
+      "WHAT_A_RESTORE_REMOVES_STAYS_IN_THE_RECEIPT",
+    ).toContain("+Knots");
+  } finally {
+    f.close();
+  }
+});
+
+for (const [format, companion] of [
+  ["sha1", "present"],
+  ["sha256", "present"],
+  ["sha1", "missing"],
+] as const)
+  test(`a split index in a ${format} checkout with its shared file ${companion} (#4363)`, () => {
+    const f = fixture(format);
+    try {
+      git(f.checkout, "update-index", "--split-index");
+      writeFileSync(join(f.checkout, "staged.md"), "Athena\n");
+      git(f.checkout, "add", "staged.md");
+      writeFileSync(join(f.checkout, "new.md"), "Penelope\n");
+      const shared = readdirSync(join(f.checkout, ".git")).filter((name) =>
+        name.startsWith("sharedindex."),
+      );
+      expect(shared).not.toEqual([]);
+      if (companion === "present") {
+        expect(capture(f.checkout).paths, "SPLIT_INDEX_RECEIPT_IS_EXACT").toEqual([
+          { path: "new.md", kind: "added", untracked: true },
+          { path: "staged.md", kind: "added", untracked: false },
+        ]);
+        return;
+      }
+      for (const name of shared) unlinkSync(join(f.checkout, ".git", name));
+      const refused = Bun.spawnSync(
+        ["python3", "-I", "-S", "-c", CODE_CHANGE_PROGRAM, f.checkout, String(16 * 1024 * 1024)],
+        { env, stdin: Buffer.from("{}") },
+      );
+      expect(refused.exitCode).not.toBe(0);
+      expect(refused.stderr.toString(), "BROKEN_SPLIT_INDEX_IS_REFUSED_BY_NAME").toContain(
+        "sharedindex",
+      );
+    } finally {
+      f.close();
+    }
+  });
 
 import {
   launchFixtureAgentWorker,
@@ -1086,17 +1227,18 @@ test("restoring a file replaced by a directory refuses to remove unrelated direc
     const receipt = capture(f.checkout);
     writeFileSync(join(f.checkout, ".git", "info", "exclude"), "chart.md/cargo.bin\n");
     writeFileSync(join(path, "cargo.bin"), "Keep the cargo\n");
-    const result = Bun.spawnSync(
-      ["python3", "-I", "-S", "-c", CODE_CHANGE_PROGRAM, f.checkout, String(16 * 1024 * 1024)],
-      {
-        env,
-        stdin: Buffer.from(
-          JSON.stringify({ ...receipt, operation: "revert", expected_tree: receipt.tree_after }),
-        ),
-      },
+    const result = capture(f.checkout, {
+      ...receipt,
+      operation: "revert",
+      expected_tree: receipt.tree_after,
+    });
+    expect(result.status, "NONEMPTY_STRUCTURAL_DIRECTORY_REFUSES_REPLACEMENT").toBe("conflict");
+    expect(result.currentPreview.diff, "CONFLICT_SHOWS_THE_HIDDEN_CARGO").toContain(
+      "+Keep the cargo",
     );
-    expect(result.exitCode, "NONEMPTY_STRUCTURAL_DIRECTORY_REFUSES_REPLACEMENT").not.toBe(0);
-    expect(result.stderr.toString()).toContain("Directory not empty");
+    expect(readFileSync(join(path, "raft.md"), "utf8"), "CONFLICT_CHANGES_NOTHING").toBe(
+      "Scheria\n",
+    );
     expect(
       readFileSync(join(path, "cargo.bin"), "utf8"),
       "STRUCTURAL_RESTORE_PRESERVES_UNRELATED_BYTES",
