@@ -5,6 +5,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { Hono } from "hono";
+import type { ActivitySpanEvent } from "@schlessera/brain-ui-sdk/protocol";
 
 import { createActivityNotifier } from "../src/activity/notify";
 import { runActivityQuery } from "../src/activity/query";
@@ -121,23 +122,51 @@ describe("activity routes", () => {
       origin: "session",
       sessionId: "sess-2",
     });
-    store.appendEvent("tool-x", "tool_input", { file_path: "notes/a.md" });
-    store.appendEvent("tool-x", "tool_output", "file contents");
-    store.appendEvent("tool-x", "transcript_assistant", "reading the file");
+    // Tied timestamps can interleave spans by their own event indices.
+    // Group by span only, keeping the response order within each span.
+    const bySpan = (events: ActivitySpanEvent[]) =>
+      events
+        .toSorted((a, b) => a.spanId.localeCompare(b.spanId))
+        .map(({ spanId, eventType, payload }) => [spanId, eventType, payload]);
+    const at = Date.now();
+    store.appendEvent("tool-x", "tool_input", { file_path: "notes/a.md" }, at);
+    store.appendEvent("tool-x", "tool_output", "file contents", at);
+    store.appendEvent("tool-x", "transcript_assistant", "reading the file", at);
     const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
 
     // Default: the multi-KB payload events stay server-side; everything else
     // (transcripts included) still rides along.
     const slim = await (await request(app, "/activity/runs/turn-2")).json();
-    expect(slim.events.map((e: any) => e.eventType)).toEqual(["transcript_assistant"]);
+    const transcript = ["tool-x", "transcript_assistant", "reading the file"];
+    expect(bySpan(slim.events)).toEqual([transcript]);
     expect(slim.spans.map((s: any) => s.spanId)).toContain("tool-x");
 
+    store.startSpan({
+      spanId: "tool-y",
+      runId: "turn-2",
+      parentSpanId: "turn-2:turn",
+      name: "execute_tool Read",
+      kind: "tool",
+      origin: "session",
+      sessionId: "sess-2",
+    });
+    store.appendEvent("tool-y", "tool_input", "mast", at);
+    store.appendEvent("tool-y", "tool_output", "cedar", at);
+    const scoped = await (
+      await request(app, "/activity/runs/turn-2?include=payloads&payloadSpanId=tool-y")
+    ).json();
+    const selected = [
+      ["tool-y", "tool_input", "mast"],
+      ["tool-y", "tool_output", "cedar"],
+    ];
+    expect(bySpan(scoped.events)).toEqual([transcript, ...selected]);
     // The drill-in opts in explicitly.
     const full = await (await request(app, "/activity/runs/turn-2?include=payloads")).json();
-    expect(full.events.map((e: any) => e.eventType)).toEqual([
-      "tool_input",
-      "tool_output",
-      "transcript_assistant",
+    expect(bySpan(full.events)).toEqual([
+      ["tool-x", "tool_input", { file_path: "notes/a.md" }],
+      ["tool-x", "tool_output", "file contents"],
+      transcript,
+      ...selected,
     ]);
     db.close();
   });
@@ -994,6 +1023,66 @@ test("owner timing summary separates builds, open and absent steps, and caps the
       200,
     ]);
     expect(JSON.stringify(result)).not.toMatch(/private-turn|private-session|principal-a|voyage-/);
+  } finally {
+    db.close();
+  }
+});
+
+test("span batches retain the filtered list and the detail route's floors and omit payloads", async () => {
+  const { db, store } = seeded();
+  try {
+    const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
+    const read = async (path: string) => (await app.request("/activity/runs" + path)).json();
+    const list = await read("?session=sess-1");
+    const detail = await read("/turn-1");
+    expect(await read("?session=sess-1&include=spans")).toEqual({
+      ...list,
+      details: [detail],
+      omittedRunIds: [],
+    });
+    store.prune({
+      digestFloorAt: Date.now() + 1000,
+      detailRetentionMs: 0,
+      hardCeilingMs: 0,
+      now: Date.now() + 1000,
+    });
+    expect(await read("?session=sess-1&include=spans")).toMatchObject({
+      details: [],
+      omittedRunIds: [],
+    });
+  } finally {
+    db.close();
+  }
+});
+
+test("batched activity caps attempted details and serialized bytes without truncating records", async () => {
+  const { db, store } = seeded();
+  try {
+    for (let i = 0; i < 12; i++) {
+      const runId = "ship-" + i;
+      store.startSpan({
+        spanId: runId,
+        runId,
+        name: "Ship",
+        kind: "turn",
+        sessionId: "fleet",
+        origin: "session",
+        startedAt: 100 + i,
+      });
+      if (i === 11)
+        for (let j = 0; j < 20; j++)
+          store.appendEvent(runId, "transcript_assistant", "ship".repeat(4096));
+      store.appendEvent(runId, "tool_output", "sea");
+      store.endSpan(runId, { outcome: "success", endedAt: 200 });
+      store.rollupRun(runId);
+    }
+    const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
+    const result = await (await app.request("/activity/runs?session=fleet&include=spans")).json();
+    expect(result.history).toHaveLength(12);
+    expect(result.omittedRunIds).toEqual(["ship-11", "ship-1", "ship-0"]);
+    expect(result.details).toHaveLength(9);
+    for (const detail of result.details)
+      expect(detail).toEqual(await (await app.request("/activity/runs/" + detail.runId)).json());
   } finally {
     db.close();
   }

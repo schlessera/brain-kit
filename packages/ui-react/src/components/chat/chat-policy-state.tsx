@@ -435,6 +435,11 @@ export interface ChatPolicyControlProps {
   controller: ChatPolicyPanelController;
   phone: boolean;
   onNewChat(): void;
+  /** Present while the transcript can still gain earlier turns. */
+  earlier?: {
+    status: "offline" | "loading" | "failed" | "ready";
+    load(): boolean;
+  };
   /** Whether the input's turn is in this transcript. */
   canShow(turnId: string): boolean;
   /** Reveal and focus the input's step, or its turn when no step is drawn. */

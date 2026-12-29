@@ -757,6 +757,7 @@ export "./brand" (./src/brand.ts)
 export "./brand/*" (./assets/brand/*) [asset]
 
 export "./internal" (./src/internal.ts)
+  AskDraftOwner
   type CloseRequestOptions
   type CloseRequestWatch
   GoogleField
@@ -782,6 +783,7 @@ export "./internal" (./src/internal.ts)
   mapViewBounds
   networkAllowKeyChoice
   printThemeCss
+  useAskDraft
   watchCloseRequests
 
 export "./links" (./src/links.ts)

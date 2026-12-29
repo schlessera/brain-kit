@@ -6,7 +6,7 @@
 import { registerAnswerDeliveryDom, unregisterAnswerDeliveryDom } from "./answer-delivery-dom.js";
 registerAnswerDeliveryDom();
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render } from "@testing-library/react";
 import { MessageBubble } from "../../src/components/chat/message-bubble.js";
 import { defaultRoot } from "../../src/default-root.js";
 import { useChatStore } from "../../src/stores/chat-store.js";
@@ -399,3 +399,122 @@ test("a question another answer closed still shows the answer this user submitte
   expect(view.container.textContent).toContain(HARBOUR);
   expect(view.container.textContent).not.toContain("Pylos");
 });
+
+test("a reused tool id on an older page does not display the current answer twice", () => {
+  const c = CASES.ask_user;
+  const call = { id: "toolu_1", name: c.tool, input: c.input };
+  const chat = useChatStore.getState();
+  chat.setActiveSession("s1");
+  handleServerMessage({
+    type: "session_history",
+    sessionId: "s1",
+    messages: [
+      {
+        role: "assistant",
+        turnId: "previous",
+        content: "",
+        toolCalls: [
+          { ...call, output: JSON.stringify({ answers: { "Which harbour first?": "Pylos" } }) },
+        ],
+      },
+      { role: "user", content: "And after Pylos?", toolCalls: [] },
+      { role: "assistant", turnId: "current", content: "", toolCalls: [call] },
+    ],
+  });
+  chat.setDelivery("toolu_1", {
+    requestId: "toolu_1",
+    submissionId: "sub-1",
+    sessionId: "s1",
+    state: "answered",
+    payload: c.payload,
+    submittedAt: T,
+    settledAt: SETTLED,
+  });
+  const messages = useChatStore.getState().buffers.s1!.messages;
+  const noop = () => {};
+  const view = render(
+    <>
+      {messages.map((message) => (
+        <MessageBubble
+          key={message.id}
+          message={message}
+          onToolApproval={noop}
+          onAskUserSubmit={noop}
+          onAskUserListSubmit={noop}
+          onAskUserCancel={noop}
+        />
+      ))}
+    </>,
+  );
+  expect(
+    view.container.querySelectorAll("[data-answer-delivery]"),
+    "ONLY_CURRENT_DELIVERY",
+  ).toHaveLength(1);
+  expect(view.container.textContent).toContain("Pylos");
+  expect(view.container.textContent).toContain(HARBOUR);
+});
+
+test("a receipt in another chat cannot settle a card with the same tool id", () => {
+  const view = mount("ask_user", {
+    requestId: "toolu_1",
+    submissionId: "sub-1",
+    sessionId: "s2",
+    state: "answered",
+    payload: CASES.ask_user.payload,
+    submittedAt: T,
+    settledAt: SETTLED,
+  });
+  expect(view.container.querySelector("[data-answer-delivery]"), "NO_FOREIGN_DELIVERY").toBeNull();
+  expect(view.container.textContent).toContain("Submit");
+});
+
+for (const kind of Object.keys(CASES) as Kind[]) {
+  test(`${kind} retains the draft only for the same card moved by paging`, () => {
+    const { tool, input } = CASES[kind];
+    const chat = useChatStore.getState();
+    chat.setActiveSession("s1");
+    handleServerMessage({
+      type: "session_history",
+      sessionId: "s1",
+      messages: [
+        { role: "assistant", content: "", toolCalls: [{ id: "sail", name: tool, input }] },
+      ],
+    });
+    const message = useChatStore.getState().buffers.s1!.messages[0]!;
+    const live = { ...message.askUserExchanges![0]!, turnId: "crossing" };
+    const noop = () => {};
+    const draw = (key: string, exchange = live) => (
+      <MessageBubble
+        key={key}
+        message={{ ...message, askUserExchanges: [exchange] }}
+        onToolApproval={noop}
+        onAskUserSubmit={noop}
+        onAskUserRankSubmit={noop}
+        onAskUserFormSubmit={noop}
+        onAskUserListSubmit={noop}
+        onAskUserCancel={noop}
+      />
+    );
+    const view = render(draw("tail"));
+    const radio = () =>
+      view.getByRole("radio", { name: kind === "ask_user" ? /Pylos/ : /Pack, Rope/ });
+    const note = () => view.getByRole("textbox") as HTMLTextAreaElement;
+    if (kind === "ask_user_rank") {
+      fireEvent.click(view.getByRole("button", { name: /^Timber .*position 2/ }));
+      fireEvent.click(view.getByRole("button", { name: /^Rope, position 1/ }));
+    } else if (kind === "ask_user_form") {
+      fireEvent.input(note(), { target: { value: NOTE } });
+    } else fireEvent.click(radio());
+    const kept = () =>
+      kind === "ask_user_rank"
+        ? !!view.queryByRole("button", { name: /^Timber .*position 1/ })
+        : kind === "ask_user_form"
+          ? note().value === NOTE
+          : radio().getAttribute("aria-checked") === "true";
+    expect(kept(), "SELECTION_BEFORE_PAGING").toBe(true);
+    view.rerender(draw("tool"));
+    expect(kept(), "SELECTION_AFTER_PAGING").toBe(true);
+    view.rerender(draw("previous", { ...live, turnId: "previous" }));
+    expect(kept(), "NO_DRAFT_ON_ANOTHER_TURN").toBe(false);
+  });
+}

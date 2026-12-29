@@ -6,7 +6,10 @@ import { Icon, type IconName } from "../primitives/Icon.js";
 import { InlineToast } from "../conversation/InlineToast.js";
 import { ScaleList, type AskUserListItem, type AskUserListOption } from "./AskUserListCard.js";
 import { RankList } from "./AskUserRankCard.js";
+import { useAskDraft } from "../internal/ask-draft.js";
 import { accent, color, font, token } from "../var-tokens.js";
+
+const draftAnswers = new WeakMap<object, FormAnswers>();
 
 /** Presentational types: structurally compatible with the SDK, without a runtime SDK dependency. */
 export interface FormNodeBase {
@@ -229,7 +232,7 @@ export function AskUserFormCard(p: AskUserFormCardProps) {
     id = p.id ?? `form-${generated}`;
   const state = p.state ?? "pending";
   const root = useRef<HTMLDivElement>(null);
-  const [answers, setAnswers] = useState<FormAnswers>(() => p.answers ?? {});
+  const [answers, setAnswers] = useAskDraft(draftAnswers, () => p.answers ?? {});
   const [flagged, setFlagged] = useState(new Set<string>());
   const [moving, setMoving] = useState<Record<string, string>>({});
   const [live, setLive] = useState("");

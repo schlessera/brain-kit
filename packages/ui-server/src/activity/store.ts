@@ -453,7 +453,9 @@ export interface ActivityStore {
     limit?: number,
   ): Array<{ changeId: number; span: SpanRow }>;
   latestChangeCursor(): number;
-  snapshotRun(runId: string, rootOnly?: boolean): RunSnapshot | null;
+  /** A root-only read omits children and events. With all spans, pass
+   *  includeEvents=false to skip the event query for the live list. */
+  snapshotRun(runId: string, rootOnly?: boolean, includeEvents?: boolean): RunSnapshot | null;
   /** The run's high-water seq — what a full snapshot carries, without the reads. */
   runHighWaterSeq(runId: string): number;
   getSpan(spanId: string): SpanRow | null;
@@ -1445,7 +1447,7 @@ export function createActivityStore(
       return row.hi;
     },
 
-    snapshotRun(runId, rootOnly = false) {
+    snapshotRun(runId, rootOnly = false, includeEvents = true) {
       // A read transaction so spans, events, high-water seq, and the global
       // cursor are one consistent picture — the poller baseline is pinned to
       // exactly this moment (no gap between snapshot and first delta).
@@ -1460,9 +1462,10 @@ export function createActivityStore(
             .all(runId) as SpanDbRow[]
         ).map(rowToSpan);
         if (spans.length === 0) return null;
-        const events = rootOnly
-          ? []
-          : (db.query(ACTIVITY_SQL.eventsByRun).all(runId) as SpanEventDbRow[]).map(rowToEvent);
+        const events =
+          rootOnly || !includeEvents
+            ? []
+            : (db.query(ACTIVITY_SQL.eventsByRun).all(runId) as SpanEventDbRow[]).map(rowToEvent);
         const cursor = db.query(ACTIVITY_SQL.latestChangeCursor).get() as { hi: number };
         return {
           runId,

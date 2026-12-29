@@ -121,9 +121,10 @@ export interface ChatMessage {
   linkRewrite?: { texts: string[]; links: Record<string, string>; blocks?: MessageBlock[] };
   /**
    * A turn shell (#964, D52 §4): drawn to hold a restored approval whose
-   * replay ended on the user's message. It has no text of its own, and its
-   * header time is the host's `startedAt` for its turn, never the client
-   * clock (#1072).
+   * replay ended on the user's message, or a pending question whose history
+   * page is not loaded and has no answer to hold it (#6706). It has no text
+   * of its own, and its header time is the host's `startedAt` for its turn,
+   * never the client clock (#1072).
    */
   turnShell?: true;
   /**
@@ -513,6 +514,16 @@ export interface GoogleReadGrantsView {
 }
 
 export interface SessionChat {
+  /** @internal Host cursor for a contiguous suffix. Live rows never advance it. */
+  historyPage?: {
+    startIndex: number;
+    totalMessages: number;
+    rangeDigest: string;
+    progress?: { received: number; total: number };
+    /** First row still being written when the older read began. */
+    liveFrom?: number;
+    status?: "loading" | "failed";
+  };
   /** Turn-scoped receipts may precede the first assistant frame. Never persisted in browser storage. */
   journals?: Record<string, TurnJournalSummary>;
   messages: ChatMessage[];
@@ -552,7 +563,7 @@ export interface SessionChat {
    */
   replay?: { base: Pick<SessionChat, "messages" | "isStreaming">; received: ChatMessage[] };
   /**
-   * @internal This client holds the session's whole transcript (#1328): the host's
+   * @internal This client holds the session's initial transcript (#1328): the host's
    * history for it arrived (an empty one counts), or the buffer is the one
    * this client started the conversation in. A buffer opened for a stored or
    * selected session before its history comes back is not, however empty.
@@ -1051,7 +1062,14 @@ export interface ChatState {
   stampToolTurn: (key: ChatKey, toolUseId: string, turnId: string) => void;
   setStreaming: (key: ChatKey, streaming: boolean) => void;
   /** Replace a session's transcript (first replayed history chunk). Creates the buffer. */
-  setMessages: (key: ChatKey, messages: ChatMessage[]) => void;
+  setMessages: (key: ChatKey, messages: ChatMessage[], page?: SessionChat["historyPage"]) => void;
+  /** @internal An older read never changes the active turn or settles a replay. */
+  applyOlderHistory: (
+    key: string,
+    messages: ChatMessage[],
+    replace: boolean,
+    page?: SessionChat["historyPage"],
+  ) => void;
   /** Concatenate a continuation chunk of replayed history. Creates the buffer. */
   appendMessages: (key: ChatKey, messages: ChatMessage[]) => void;
   /** @internal The host's status after history settles a chunked replay. */
