@@ -2530,8 +2530,9 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     /**
      * Cover one managed worktree (#2430) for an active turn before any of its
      * workers can reach it: a baseline checkpoint and inventory of that root.
+     * Resolves to false when the turn already covered it.
      */
-    attachWorktree(turnId: string, worktreeId: string, signal?: AbortSignal): Promise<void> {
+    attachWorktree(turnId: string, worktreeId: string, signal?: AbortSignal): Promise<boolean> {
       return serialize("worktree", async () => {
         if (!options.referencePool)
           throw new JournalStorageUnavailable(
@@ -2545,12 +2546,12 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           (root) => root.checkout === referenceWorktreeJournalPath(worktreeId, ""),
         );
         if (receiptHolder) {
-          if (receiptHolder.turnId === turnId) return;
+          if (receiptHolder.turnId === turnId) return false;
           throw new JournalStorageUnavailable("another turn already observes this worktree");
         }
         const existing = worktrees.get(worktreeId);
         if (existing) {
-          if (existing.turnId === turnId) return;
+          if (existing.turnId === turnId) return false;
           throw new JournalStorageUnavailable("another turn already observes this worktree");
         }
         if (options.codeChanges) {
@@ -2566,7 +2567,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             "",
             signal,
           );
-          return;
+          return true;
         }
         const root = createNativeJournalCapture(
           referenceWorktreeJournalManager(
@@ -2586,11 +2587,58 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           const policy = await root.policy([], {}, signal);
           signal?.throwIfAborted();
           worktrees.set(worktreeId, { turnId, capture: root, policy });
+          return true;
         } catch (error) {
           await retireWorktree(root);
           throw signal?.aborted ? error : storageError(error);
         }
       });
+    },
+    /**
+     * Forget the coverage `attachWorktree` just began for a grant that was then
+     * refused (#4366), so the turn reports nothing for it and another turn can
+     * have the worktree. Edits a worker made while it was in reach keep it.
+     */
+    detachWorktree(turnId: string, worktreeId: string, reached: boolean): Promise<void> {
+      const detach = async () => {
+        // An ended turn already dropped its coverage and keeps its record.
+        if (!active.has(turnId)) return;
+        const checkout = referenceWorktreeJournalPath(worktreeId, ""),
+          key = checkoutKey(turnId, checkout),
+          root = checkouts.get(key);
+        if (root) {
+          if (reached) {
+            await captureCheckout(turnId, checkout, root.manager, "");
+            if (checkouts.get(key)!.receipt.tree_after !== root.receipt.tree_after) return;
+          }
+          await write([
+            statement(
+              "DELETE FROM turn_journal_code_receipts WHERE turn_id=? AND checkout=?",
+              turnId,
+              checkout,
+            ),
+          ]);
+          checkouts.delete(key);
+          publish(turnId);
+          return;
+        }
+        const observed = worktrees.get(worktreeId);
+        if (observed?.turnId !== turnId) return;
+        if (reached) {
+          await observe(false);
+          if (
+            db
+              .query(
+                "SELECT 1 FROM turn_journal_changes WHERE turn_id=? AND substr(path,1,?)=? LIMIT 1",
+              )
+              .get(turnId, checkout.length, checkout)
+          )
+            return;
+        }
+        worktrees.delete(worktreeId);
+        await retireWorktree(observed.capture);
+      };
+      return reached ? held(detach) : serialize("worktree", detach);
     },
     /** Release captures a held endpoint; turn end captures again after writers exit. */
     releaseWorktree(turnId: string, worktreeId: string): Promise<void> {

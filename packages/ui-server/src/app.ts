@@ -1103,6 +1103,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           // Every grant is covered by the turn journal first; the journal exists once a turn can run.
           coverage: (input, signal) =>
             journal.attachWorktree(input.turnId, input.worktreeId, signal),
+          uncovered: (input) =>
+            journal.detachWorktree(input.turnId, input.worktreeId, input.reached),
           released: (input) => journal.releaseWorktree(input.turnId, input.worktreeId),
         })
       : undefined;
