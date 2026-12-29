@@ -32,7 +32,13 @@ afterEach(async () => {
 async function host(env: Record<string, string> = {}) {
   const brain = mkdtempSync(join(tmpdir(), "odysseus-bootstrap-"));
   cleanups.push(() => rmSync(brain, { recursive: true, force: true }));
-  const turn = { say: (_text: string) => {}, end: () => {}, said: "" };
+  const turn = {
+    say: (_text: string) => {},
+    end: () => {},
+    said: "",
+    /** While set, the backend has sent its result but has not returned. */
+    leave: null as Promise<void> | null,
+  };
   /** While set, history reads wait. */
   const reads: { hold: Promise<void> | null; count: number; fail?: boolean } = {
     hold: null,
@@ -60,6 +66,7 @@ async function host(env: Record<string, string> = {}) {
       asked.catch(() => {});
       await new Promise<void>((resolve) => (turn.end = resolve));
       bridge.emit(resultFrame("raft"));
+      await turn.leave;
     },
     getHistory: async () => {
       reads.count++;
@@ -142,6 +149,13 @@ const EVERYTHING = [
   { type: "inbox_subscribe", view: "queue" },
   { type: "safety_read", version: 1, requestId: "read-1", target: { sessionId: "raft" } },
 ];
+/** The turn a `session_info` names. Read as text: Bun writes a matcher into the object it matched. */
+const turnOf = (info: ServerMessage | undefined) => {
+  const { sessionId, turnId } = info as { sessionId?: string; turnId?: string };
+  expect(sessionId).toBe("raft");
+  if (!turnId) throw new Error(`no turn in ${JSON.stringify(info)}`);
+  return turnId;
+};
 const transcript = (frames: ServerMessage[]) => {
   let text = "";
   for (const frame of frames)
@@ -168,12 +182,10 @@ test("one hello mid-turn: one replay, the turn, its card and every subscription,
   expect(client.of("session_history")).toHaveLength(1);
   expect(reads.count).toBe(1);
   expect(client.of("inbox_snapshot").map((frame) => frame.view)).toEqual(["actions", "queue"]);
-  const [info] = client.of("session_info") as { sessionId: string; turnId?: string }[];
-  expect(info).toMatchObject({ sessionId: "raft", turnId: expect.any(String) });
+  const turnId = turnOf(client.of("session_info")[0]);
   const live = client.of("status").filter((frame) => frame.sessionId === "raft");
   expect(live.length).toBeGreaterThan(0);
-  for (const status of live)
-    expect(status).toMatchObject({ status: "thinking", turnId: info!.turnId });
+  for (const status of live) expect(status).toMatchObject({ status: "thinking", turnId });
   expect(
     new Set(client.of("ask_user_request").map((frame) => frame.questions[0]!.question)),
   ).toEqual(new Set(["Bind me to the mast?"]));
@@ -338,10 +350,13 @@ test("a login revoked before or between its requests gets none of the rest", asy
 
 test("a history that cannot be read is followed by the turn that still runs", async () => {
   const { port, turn, reads, start } = await host();
-  await start();
+  const sender = await start();
   const client = await peer(port, "?explicitResume=1");
   await until(() => client.of("ask_user_request").length > 0, "the card");
   await client.settled();
+  // The turn the host gave the sender is the one this connection is told about.
+  const turnId = turnOf(sender.of("session_info")[0]);
+  expect(turnOf(client.of("session_info")[0])).toBe(turnId);
   const told = client.of("status").length;
   reads.fail = true;
   client.hello([RESUME]);
@@ -349,25 +364,47 @@ test("a history that cannot be read is followed by the turn that still runs", as
   await client.settled();
   expect(client.of("error").map((frame) => frame.code)).toEqual(["SESSION_LOAD_ERROR"]);
   expect(client.of("status").slice(told)).toEqual([
-    expect.objectContaining({
-      status: "thinking",
-      sessionId: "raft",
-      turnId: (client.of("session_info")[0] as { turnId?: string }).turnId,
-    }),
+    expect.objectContaining({ status: "thinking", sessionId: "raft", turnId }),
   ]);
   const at = (type: string) => client.frames.findLastIndex((frame) => frame.type === type);
   expect(at("status")).toBeGreaterThan(at("error"));
+  const closed = client.of("status").length;
+  let leave = () => {};
+  turn.leave = new Promise((resolve) => (leave = resolve));
+  cleanups.push(() => leave());
   turn.say(", past Scylla");
   turn.end();
   await until(() => client.of("result").length > 0, "the result");
+  await client.settled();
+  // Neither the result nor a pong is the end of the turn: the host still waits for the backend.
+  expect(client.of("status").slice(closed)).toEqual([]);
+  leave();
+  await until(
+    () =>
+      client
+        .of("status")
+        .some(
+          (frame) =>
+            frame.hostTurnComplete === true &&
+            frame.sessionId === "raft" &&
+            frame.turnId === turnId,
+        ),
+    () => `the completion of ${turnId}, after ${JSON.stringify(client.of("status").slice(closed))}`,
+  );
+  await client.settled();
+  expect(client.of("status").slice(closed)).toEqual([
+    { type: "status", status: "idle", hostTurnComplete: true, sessionId: "raft", turnId },
+  ]);
   // The next read succeeds and finds no turn.
   reads.fail = false;
-  await client.settled();
   const ended = client.of("status").length;
   client.say(RESUME);
   await until(() => client.of("session_history").length > 0, "the history");
   await client.settled();
+  expect(client.of("session_history")).toHaveLength(1);
+  expect(transcript(client.of("session_history"))).toBe("Past the Sirens, past Scylla");
   expect(client.of("status").slice(ended)).toEqual([
-    expect.objectContaining({ status: "idle", sessionId: "raft" }),
+    { type: "status", status: "idle", detail: "Session loaded", sessionId: "raft" },
   ]);
+  expect(client.of("error")).toHaveLength(1);
 });
