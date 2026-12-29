@@ -28,6 +28,7 @@ import {
   restartHost,
   runs,
   send,
+  SESSION_WAIT_MS,
   settleCase,
   startCase,
   setUp,
@@ -262,8 +263,23 @@ async function agrees(
 }
 
 /** The session a message started or continued, once the host runs it. */
-async function sessionOf(text: string) {
-  await untilCondition(() => started.some((s) => s.command === text), `the host to start ${text}`);
+async function sessionOf(text: string, opening?: Wire) {
+  // A saved opening can still be in host admission after the default poll
+  // expires (#6809). Use the fixture's session watchdog for this setup only.
+  await untilCondition(
+    () => started.some((s) => s.command === text),
+    () => {
+      if (!opening) return `the host to start ${text}`;
+      const sends = opening.sends().filter((s) => s.text === text);
+      const receipts = opening.down.flatMap((f) =>
+        f.type === "draft_save_receipt" && sends.some((s) => s.requestId === f.requestId)
+          ? [f.status]
+          : [],
+      );
+      return { phase: "REPLAY_OPENING_START", sends: sends.length, receipts, starts: starts(text) };
+    },
+    opening ? SESSION_WAIT_MS : undefined,
+  );
   return started.find((s) => s.command === text)!.sessionId;
 }
 const starts = (text: string) => started.filter((s) => s.command === text).length;
@@ -310,10 +326,12 @@ function observeHistory(prefix: string) {
 }
 
 /** A chat whose history has `rows` entries of about `size` characters, open on `a`. */
-async function longChat(a: Device, rows: number, size: number, verify?: Wire) {
+async function longChat(a: Device, wire: Wire, rows: number, size: number, proof?: "verified") {
   const opening = `Note: The log of day ${started.length}`;
   await send(run, a.page, opening);
-  const id = await sessionOf(opening);
+  const id = await sessionOf(opening, wire);
+  expect(wire.sends().filter((s) => s.text === opening).length, "one opening command").toBe(1);
+  expect(starts(opening), "one opening start").toBe(1);
   await until(a.page, "p.transcript(p.activeSessionId()).length === 2");
   const log = transcripts.get(id)!;
   log.length = 0;
@@ -323,14 +341,14 @@ async function longChat(a: Device, rows: number, size: number, verify?: Wire) {
       content: `Entry ${i}. ${"The oars kept time. ".repeat(Math.ceil(size / 20))}`,
       toolCalls: [],
     });
-  const observer = verify && (await a.page.addInitScript(observeHistory, historyDigestSession(id)));
+  const observer = proof && (await a.page.addInitScript(observeHistory, historyDigestSession(id)));
   try {
     await a.page.reload();
     await connected(a.page);
     await openFromSessions(run, a.page, id);
     await until(a.page, `p.transcript(${JSON.stringify(id)}).length === ${rows}`, 30_000);
-    if (verify) {
-      const reply = verify.histories(id).at(-1)!;
+    if (proof) {
+      const reply = wire.histories(id).at(-1)!;
       expect(reply.totalMessages, "the prefix the page must verify").toBe(rows);
       expect(reply.headDigest).toBeTruthy();
       await until(a.page, `window.__historyCheck.matches(${JSON.stringify(reply.headDigest)})`);
@@ -410,7 +428,7 @@ describe.skipIf(!executablePath)("replay, streaming and send with faults on the 
 
   test("a gap in a running turn: what streamed unseen comes once, and only the missing rows are sent", async () => {
     await withDevice(async (a, wire) => {
-      const { id, log } = await longChat(a, 40, 400, wire);
+      const { id, log } = await longChat(a, wire, 40, 400, "verified");
       const text = "Strait: Past the Sirens";
       await send(run, a.page, text);
       await sessionOf(text);
@@ -468,7 +486,7 @@ describe.skipIf(!executablePath)("replay, streaming and send with faults on the 
 
   test("a stale digest: an entry changed while the page was away is replaced, by a whole history", async () => {
     await withDevice(async (a, wire) => {
-      const { id, log } = await longChat(a, 40, 400, wire);
+      const { id, log } = await longChat(a, wire, 40, 400, "verified");
       // Unchanged first: nothing is sent again.
       wire.lose();
       await until(a.page, "!p.connected()");
@@ -498,7 +516,7 @@ describe.skipIf(!executablePath)("replay, streaming and send with faults on the 
 
   test("a history cut between its parts, twice, is shown whole and once", async () => {
     await withDevice(async (a, wire) => {
-      const { id, log } = await longChat(a, 12, 120_000);
+      const { id, log } = await longChat(a, wire, 12, 120_000);
       let cuts = 0;
       const before = wire.histories(id).length;
       wire.onDown = (frame) =>
@@ -1006,7 +1024,7 @@ describe.skipIf(!executablePath)("replay, streaming and send with faults on the 
       const pending = await sessionOf(approve);
       await a.page.locator("[data-approval-card]").waitFor();
       await newChat(run, a.page);
-      const { id, log } = await longChat(a, 12, 120_000);
+      const { id, log } = await longChat(a, wire, 12, 120_000);
 
       const text = "Strait: Past the cattle";
       wire.onUp = (frame) => {
