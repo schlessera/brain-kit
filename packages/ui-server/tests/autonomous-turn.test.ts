@@ -1073,12 +1073,16 @@ test("Activity origin migration preserves populated spans, events, cursors and i
     db.exec(
       "CREATE TABLE _migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, filename TEXT NOT NULL UNIQUE, applied_at INTEGER NOT NULL)",
     );
-    for (const file of readdirSync(migrations)
-      .filter((file) => file.endsWith(".sql") && file < "023_autonomous_activity.sql")
-      .sort()) {
-      db.exec(readFileSync(join(migrations, file), "utf8"));
-      db.query("INSERT INTO _migrations (filename, applied_at) VALUES (?, 1)").run(file);
-    }
+    // One transaction: committing each statement of the old schema took most of
+    // this case on a slow disk (#6796). The upgrade below commits as it ships.
+    db.transaction(() => {
+      for (const file of readdirSync(migrations)
+        .filter((file) => file.endsWith(".sql") && file < "023_autonomous_activity.sql")
+        .sort()) {
+        db.exec(readFileSync(join(migrations, file), "utf8"));
+        db.query("INSERT INTO _migrations (filename, applied_at) VALUES (?, 1)").run(file);
+      }
+    })();
     const old = createActivityStore(db, { writer: "fixture" });
     old.startSpan({
       spanId: "old",
