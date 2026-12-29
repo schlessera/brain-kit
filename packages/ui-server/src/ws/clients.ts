@@ -1,5 +1,5 @@
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
-import { shrinkForReplication } from "./shrink.js";
+import { MAX_WS_MESSAGE_BYTES, shrinkAndSerialize } from "./shrink.js";
 
 /**
  * Minimal structural view of a live socket — all we need to write to it.
@@ -20,13 +20,45 @@ interface AttachedClient {
   capabilities?: Readonly<Record<string, boolean>>;
 }
 
-function canSendRaw(raw: unknown): raw is { send: (data: string) => unknown } {
+function canSendRaw(raw: unknown): raw is { send: (data: string, compress: boolean) => unknown } {
   return typeof raw === "object" && raw !== null && "send" in raw && typeof raw.send === "function";
+}
+
+// Hono forwards options.compress to Bun. One-argument structural sockets
+// ignore the options. Small frames skip stateless codec work and overhead.
+const MIN_DEFLATE_BYTES = 256;
+function checkedCompression(bytes: number) {
+  // A protocol identifier cannot be shortened safely. Surface the same
+  // per-send failure as an adapter refusal, including on the raw Bun path.
+  if (bytes > MAX_WS_MESSAGE_BYTES) throw new RangeError("WebSocket frame exceeds byte limit");
+  return bytes >= MIN_DEFLATE_BYTES;
+}
+export function sendSerialized(
+  ws: { send(data: string, options?: { compress: boolean }): void },
+  { json, bytes }: { json: string; bytes: number },
+) {
+  ws.send(json, { compress: checkedCompression(bytes) });
+}
+
+/**
+ * Send a serialized frame and learn whether Bun took it. Bun's ServerWebSocket
+ * reports a dropped write by RETURNING 0 (closed connection or a full queue)
+ * rather than throwing, and hono's WSContext.send discards that status, so
+ * write through the raw socket where one exists. -1 is backpressure: the frame
+ * is queued, not lost, and counts as delivered.
+ */
+export function deliverSerialized(
+  ws: WSContext,
+  payload: { json: string; bytes: number },
+): boolean {
+  if (canSendRaw(ws.raw)) return ws.raw.send(payload.json, checkedCompression(payload.bytes)) !== 0;
+  sendSerialized(ws, payload);
+  return true;
 }
 
 /** Serialize + size-bound a frame, then send it to one specific socket. */
 export function sendTo(ws: WSContext, msg: ServerMessage): void {
-  ws.send(JSON.stringify(shrinkForReplication(msg)));
+  sendSerialized(ws, shrinkAndSerialize(msg));
 }
 
 /**
@@ -191,7 +223,7 @@ export class ClientSet {
   ): void {
     if (this.clients.size === 0) return;
     const { onSendError, requiredCapability } = options;
-    const payload = JSON.stringify(shrinkForReplication(msg));
+    let payload: ReturnType<typeof shrinkAndSerialize> | undefined;
     for (const { ws, capabilities, principalId } of this.clients.values()) {
       if (!admits(audience, principalId)) continue;
       if (requiredCapability !== undefined && capabilities?.[requiredCapability] !== true) continue;
@@ -201,17 +233,10 @@ export class ClientSet {
         msg.records.some((r) => r.evidence.kind === "tool")
       )
         continue;
+      payload ??= shrinkAndSerialize(msg);
       try {
-        // Bun's ServerWebSocket reports a dropped write by RETURNING 0 (closed
-        // connection) rather than throwing, and hono's WSContext.send discards
-        // that status — so write through the raw socket where one exists. -1
-        // is backpressure: the frame is queued, not lost.
-        if (canSendRaw(ws.raw)) {
-          if (ws.raw.send(payload) === 0) {
-            onSendError?.(new Error("send dropped: connection closed"));
-          }
-        } else {
-          ws.send(payload);
+        if (!deliverSerialized(ws, payload)) {
+          onSendError?.(new Error("send dropped: connection closed"));
         }
       } catch (err) {
         // Drop; the socket's onClose handler removes it from the set.

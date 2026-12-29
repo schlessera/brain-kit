@@ -311,7 +311,7 @@ for (const unsaved of [true, false])
       );
       expect(trigger.isConnected).toBe(true);
       expect(trigger.closest<HTMLElement>("[data-arrival-key]")!.dataset.arrivalKey).toBe(key);
-      expect(s.host.querySelectorAll("[data-arrival-key]").length).toBeLessThanOrEqual(41);
+      expect(s.host.querySelectorAll("[data-arrival-key]").length).toBeLessThanOrEqual(9);
       expect(document.querySelector("dialog[open]")).not.toBeNull();
       await closeDetails();
       expect(document.activeElement).toBe(trigger);
@@ -321,7 +321,7 @@ for (const unsaved of [true, false])
       ctx.onTestFinished(() => elsewhere.remove());
       elsewhere.focus();
       await expect.poll(() => trigger.isConnected).toBe(false);
-      expect(s.host.querySelectorAll("[data-arrival-key]")).toHaveLength(40);
+      expect(s.host.querySelectorAll("[data-arrival-key]")).toHaveLength(8);
       // Reveal earlier history with the actual existing window control.
       const earlier = [...s.host.querySelectorAll<HTMLElement>('button,[role="button"]')].find(
         (b) => b.textContent?.includes("earlier message"),
@@ -457,7 +457,7 @@ test("one earlier button reveals local rows, then pages saved dialogue in place"
   const { host, conversation, reads, deliver, earlier, latest } = await pagedChat(ctx, 152);
   conversation.loadDialogue(VOYAGE);
   deliver(voyageNotes(61, 92), 61);
-  await expect.poll(() => host.textContent).toContain("Voyage note 113.");
+  await expect.poll(() => host.textContent).toContain("Voyage note 145.");
   const column = host.querySelector<HTMLElement>("[data-reading-column]")!;
   const scroll = column.parentElement!;
   const top = async () => {
@@ -476,7 +476,10 @@ test("one earlier button reveals local rows, then pages saved dialogue in place"
     actions.getBoundingClientRect().bottom,
   );
   await userEvent.click(earlier);
-  await expect.poll(() => column.textContent).toContain("Voyage note 73.");
+  await expect.poll(() => column.textContent).toContain("Voyage note 105.");
+  await top();
+  await userEvent.click(earlier);
+  await expect.poll(() => column.textContent).toContain("Voyage note 65.");
   await top();
   await userEvent.click(earlier);
   await expect.poll(() => column.textContent).toContain("Voyage note 61.");
@@ -509,9 +512,9 @@ test("the earlier button restores a local reveal immediately on revisiting a pen
   const { host, ui, conversation, deliver, earlier, latest } = await pagedChat(ctx, 152);
   conversation.loadDialogue(VOYAGE);
   deliver(voyageNotes(61, 92), 61);
-  await expect.poll(() => host.textContent).toContain("Voyage note 113.");
+  await expect.poll(() => host.textContent).toContain("Voyage note 145.");
   const scroll = () => host.querySelector("[data-reading-column]")!.parentElement!;
-  for (let n = 0; n < 3; n++) {
+  for (let n = 0; n < 4; n++) {
     scroll().scrollTop = 0;
     await userEvent.click(earlier);
   }
@@ -520,13 +523,13 @@ test("the earlier button restores a local reveal immediately on revisiting a pen
   scroll().scrollTop = 0;
   await expect.poll(() => latest.elements()).toHaveLength(1);
   const first = scroll().querySelector("[data-arrival-key]")!;
-  expect(first.textContent).toContain("Voyage note 113.");
+  expect(first.textContent).toContain("Voyage note 145.");
   const y = first.getBoundingClientRect().top;
   await userEvent.click(earlier);
-  await expect.poll(() => host.textContent).toContain("Voyage note 73.");
+  await expect.poll(() => host.textContent).toContain("Voyage note 105.");
   expect(first.getBoundingClientRect().top).toBeCloseTo(y, 0);
   deliver(voyageNotes(1, 60));
-  await expect.poll(() => earlier.element().textContent).toContain("72 hidden");
+  await expect.poll(() => earlier.element().textContent).toContain("104 hidden");
   expect(first.getBoundingClientRect().top).toBeCloseTo(y, 0);
 });
 
@@ -618,6 +621,8 @@ for (const [through, notice] of [
       };
     }
     deliver([...initial, ...empty(441, 160)], 401);
+    await expect.poll(() => earlier.element().textContent).toContain("hidden");
+    await userEvent.click(earlier);
     await expect.poll(() => host.textContent).toContain("Voyage note 401.");
     if (notice) expect(host.textContent).toContain("Original discussion position unknown.");
     const column = host.querySelector<HTMLElement>("[data-reading-column]")!;
@@ -730,6 +735,8 @@ for (const failed of [false, true])
       await pagedChat(ctx, 80);
     conversation.loadDialogue(VOYAGE);
     deliver(voyageNotes(41, 40), 41);
+    await expect.poll(() => earlier.element().textContent).toContain("32 hidden");
+    await userEvent.click(earlier);
     await expect.poll(() => host.textContent).toContain("Voyage note 41.");
     const column = host.querySelector<HTMLElement>("[data-reading-column]")!;
     column.parentElement!.scrollTop = 0;
@@ -761,10 +768,10 @@ for (const failed of [false, true])
 test("a failed older read leaves local reveals and retries available", async (ctx) => {
   const { host, ui, network, conversation, deliver, earlier, latest, reads } = await pagedChat(
     ctx,
-    41,
+    9,
   );
   conversation.loadDialogue(VOYAGE);
-  deliver(voyageNotes(2, 40), 2);
+  deliver(voyageNotes(2, 8), 2);
   await expect.poll(() => host.textContent).toContain("Voyage note 2.");
   host.querySelector("[data-reading-column]")!.parentElement!.scrollTop = 0;
   await expect.poll(() => latest.elements()).toHaveLength(1);
@@ -994,7 +1001,7 @@ for (const [change, readProgress, motion = false] of [
     const rejoin = change === "rejoined after eviction" || revisit || beforeSpeech;
     const moved = change === "moved before speech";
     const through = moved || revisit ? 2200 : rejoin ? 2001 : 60;
-    const last = revisit ? through - 39 : moved || rejoin ? through : 20;
+    const last = revisit ? through - 7 : moved || rejoin ? through : 20;
     const { host, ui, conversation, deliver, earlier, latest, snapshot } = await pagedChat(
       ctx,
       through,
@@ -1065,7 +1072,7 @@ for (const [change, readProgress, motion = false] of [
     } else {
       conversation.loadDialogue(VOYAGE);
       deliver(voyageNotes(21, 40), 21);
-      await expect.poll(() => host.textContent).toContain("Voyage note 21.");
+      await expect.poll(() => host.textContent).toContain("Voyage note 53.");
     }
     let column = host.querySelector<HTMLElement>("[data-reading-column]")!;
     let scroll = column.parentElement!;
@@ -1092,12 +1099,13 @@ for (const [change, readProgress, motion = false] of [
         requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
       );
     if (revisit) {
-      // Only the final answer segment and the 39 newer notes are mounted.
+      // Only the final answer segment and the seven newer notes are mounted.
       flushSync(() => ui.stores.chat.getState().setActiveSession(SESSION));
       flushSync(() => ui.stores.chat.getState().setActiveSession(VOYAGE));
       column = host.querySelector<HTMLElement>("[data-reading-column]")!;
       scroll = column.parentElement!;
       await expect.poll(() => paragraphs().length).toBe(72);
+      await layout();
       scroll.scrollTop = scroll.scrollHeight;
       await expect.poll(() => latest.elements()).toHaveLength(0);
     }
@@ -1610,6 +1618,8 @@ for (const visit of ["open", "away", "away with live speech"])
       });
     for (let i = 1; i < 8; i++) background(i);
     await expect.poll(() => host.textContent).toContain("Voyage note 60.");
+    await userEvent.click(earlier);
+    await expect.poll(() => host.textContent).toContain("Voyage note 21.");
     const scroll = host.querySelector("[data-reading-column]")!.parentElement!;
     scroll.scrollTop = 0;
     await expect.poll(() => latest.elements()).toHaveLength(1);
@@ -1619,7 +1629,13 @@ for (const visit of ["open", "away", "away with live speech"])
     if (visit === "away with live speech")
       network.socket()!.deliver({ ...snapshot, through: 61, records: voyageNotes(61, 1) });
     deliver(voyageNotes(1, 20));
-    if (revisit) flushSync(() => ui.stores.chat.getState().setActiveSession(VOYAGE));
+    if (revisit) {
+      flushSync(() => ui.stores.chat.getState().setActiveSession(VOYAGE));
+      // A revisit opens the tail of the cached page. The remaining saved
+      // rows are local, even though its newer end has been evicted.
+      await expect.poll(() => earlier.element().textContent).toContain("hidden");
+      await userEvent.click(earlier);
+    }
     await expect.poll(() => host.textContent).toContain("Voyage note 1.");
     expect(Object.keys(conversation.state.getState().dialogue)).toHaveLength(8);
     await userEvent.click(latest);

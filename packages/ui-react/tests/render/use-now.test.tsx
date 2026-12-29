@@ -22,6 +22,8 @@ import type { ChatMessage } from "../../src/stores/chat-store.js";
 import type { ActivityIntent, ActivitySpan } from "@schlessera/brain-ui-sdk/protocol";
 import { useNow } from "../../src/hooks/use-now.js";
 import { visibleTimeout } from "../../src/lib/visible-timeout.js";
+import { verifiedLogin } from "../../src/ws-client/startup.js";
+import { PROTOCOL_REV } from "@schlessera/brain-ui-sdk/protocol";
 
 beforeAll(registerDom);
 afterAll(unregisterDom);
@@ -629,6 +631,175 @@ test("a socket that opens while the browser reports offline settles a lost conne
     root.dispose();
   }
 });
+
+// The real root, socket client and hook. A verified login counts its socket at
+// `open` but reports `connected` only at the first frame, so the two arrive
+// apart; without one they arrive together (#6276).
+for (const verified of [true, false])
+  test(`a socket that returns after a long offline outage gets one check, ${verified ? "with" : "without"} a verified login`, async () => {
+    const ACCOUNT = "odysseus-ithaca";
+    const sockets: StubSocket[] = [];
+    class StubSocket {
+      readyState = 0;
+      onopen: ((event: Event) => void) | null = null;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      onclose: ((event: CloseEvent) => void) | null = null;
+      onerror = null;
+      constructor() {
+        sockets.push(this);
+      }
+      send() {}
+      close() {
+        this.readyState = 3;
+      }
+      open() {
+        this.readyState = 1;
+        this.onopen?.(new Event("open"));
+      }
+      hello() {
+        const frame = {
+          type: "server_hello",
+          protocolRev: PROTOCOL_REV,
+          capabilities: {},
+          ...(verified ? { principalKey: "odysseus-login" } : {}),
+        };
+        this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(frame) }));
+      }
+      drop() {
+        this.readyState = 3;
+        this.onclose?.({ code: 1006, reason: "", wasClean: false } as CloseEvent);
+      }
+    }
+    let reads = 0;
+    let up = true;
+    const replaced = (["fetch", "WebSocket"] as const).map(
+      (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)!] as const,
+    );
+    const address = window.location.href;
+    const { happyDOM } = window as unknown as { happyDOM: { setURL(url: string): void } };
+    happyDOM.setURL("http://ithaca.test/");
+    Object.defineProperty(globalThis, "WebSocket", { configurable: true, value: StubSocket });
+    Object.defineProperty(globalThis, "fetch", {
+      configurable: true,
+      value: async (input: string | URL | Request) => {
+        const path = new URL(
+          input instanceof Request ? input.url : String(input),
+          "http://ithaca.test/",
+        ).pathname;
+        if (path === "/api/vpn-check") reads++;
+        if (!up) throw new TypeError("Failed to fetch");
+        const headers = verified ? { "X-Brain-Principal": "odysseus-login" } : undefined;
+        return path === "/api/vpn-check"
+          ? Response.json({ vpn: true, accountKey: ACCOUNT }, { headers })
+          : Response.json({ sessions: [], retainedConversations: [] }, { headers });
+      },
+    });
+    const page = pageState();
+    page.online(true);
+    const clock = controlledClock();
+    const root = createBrainUiRoot({ storage: null });
+    const view = renderHook(() => useVpnStatus(), {
+      wrapper: ({ children }) => <BrainUiProvider root={root}>{children}</BrainUiProvider>,
+    });
+    const state = () => {
+      const { wsStatus, vpnStatus, accountKey } = root.stores.connection.getState();
+      return [wsStatus, vpnStatus, accountKey, reads];
+    };
+    const later = async (ms: number) => {
+      act(() => clock.advance(ms));
+      await settle();
+    };
+    /** The client's next attempt, which the test then opens or refuses. */
+    const attempt = async () => {
+      for (let i = 0; i < 40 && sockets.at(-1)!.readyState !== 0; i++) await later(1_000);
+      expect(sockets.at(-1)!.readyState, "a new attempt").toBe(0);
+      return sockets.at(-1)!;
+    };
+    const on = async (event: () => void) => {
+      act(event);
+      await settle();
+    };
+    /** Every attempt is refused, until no check is due any more. */
+    const outage = async () => {
+      up = false;
+      await on(() => sockets.at(-1)!.drop());
+      for (let i = 0; i < 4; i++) {
+        const socket = await attempt();
+        await on(() => socket.drop());
+      }
+      await later(3_500);
+      expect(state()).toEqual([expect.any(String), "unreachable", ACCOUNT, reads]);
+    };
+    try {
+      await settle();
+      act(() => void root.connection.connect());
+      await settle();
+      await on(() => sockets.at(-1)!.open());
+      await on(() => sockets.at(-1)!.hello());
+      expect(state()).toEqual(["connected", "connected", ACCOUNT, reads]);
+      expect(!!verifiedLogin(root)).toBe(verified);
+      page.online(false);
+
+      await outage();
+      let before = reads;
+      let socket = await attempt();
+      up = true;
+      await on(() => socket.open());
+      expect(reads, "a login waits for its first frame").toBe(before + (verified ? 0 : 1));
+      await on(() => socket.hello());
+      expect(state()).toEqual(["connected", "connected", ACCOUNT, before + 1]);
+      await later(10_000);
+      expect(reads, "one check settles it").toBe(before + 1);
+
+      // The socket is back before the rest of the host: checks go on until one is answered.
+      await outage();
+      before = reads;
+      socket = await attempt();
+      await on(() => socket.open());
+      await on(() => socket.hello());
+      expect(state()).toEqual(["connected", "unreachable", ACCOUNT, before + 1]);
+      up = true;
+      await later(3_000);
+      expect(state()).toEqual(["connected", "connected", ACCOUNT, before + 2]);
+
+      // Hidden, the check waits for the page to be shown.
+      await outage();
+      before = reads;
+      page.visible(false);
+      up = true;
+      socket = await attempt();
+      await on(() => socket.open());
+      await on(() => socket.hello());
+      await later(5_000);
+      expect(reads, "a hidden page does not check").toBe(before);
+      page.visible(true);
+      await settle();
+      expect(state()).toEqual(["connected", "connected", ACCOUNT, before + 1]);
+
+      // A socket that closes before its first frame has proved nothing.
+      await outage();
+      before = reads;
+      socket = await attempt();
+      if (verified) {
+        await on(() => socket.open());
+        await on(() => socket.drop());
+        await later(10_000);
+        expect(reads, "no first frame, no check").toBe(before);
+        socket = await attempt();
+      }
+      view.unmount();
+      up = true;
+      await on(() => socket.open());
+      await on(() => socket.hello());
+      expect(reads, "nothing listens after unmount").toBe(before);
+    } finally {
+      page.restore();
+      view.unmount();
+      root.dispose();
+      for (const [key, descriptor] of replaced) Object.defineProperty(globalThis, key, descriptor);
+      happyDOM.setURL(address);
+    }
+  });
 
 test("native deadlines still fail reachability and guidance, and disposal aborts a pending read", async () => {
   const signals: AbortSignal[] = [];

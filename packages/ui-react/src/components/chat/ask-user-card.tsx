@@ -149,7 +149,7 @@ export function AskUserCard({
    * composer message, because the server already resolved the request.
    * Absent, the dismissed card offers no "Ask again".
    */
-  onReask?: (text: string) => void;
+  onReask?: (text: string) => unknown;
 }) {
   const root = useBrainUiRoot();
   const prompt = endedPrompt ?? `${root.config.assistantName} needs your input`;
@@ -244,7 +244,7 @@ export function AskUserCard({
     if (reopened) {
       // The request is gone server-side; the answer is a message now — and
       // the card closes again, or Submit would send it twice.
-      onReask?.(reaskMessage(questions, answers));
+      if (onReask?.(reaskMessage(questions, answers)) === false) return;
       setReopened(false);
       return;
     }
@@ -365,7 +365,7 @@ export function AskUserCard({
         lapsedNote={lapsedNote ?? DISMISSED_NOTE}
         onSubmit={(answers, annotations) => {
           if (reopened) {
-            onReask?.(reaskMessage(questions, answers));
+            if (onReask?.(reaskMessage(questions, answers)) === false) return;
             setReopened(false);
           } else onSubmit(requestId, answers, annotations);
         }}
