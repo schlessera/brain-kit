@@ -219,6 +219,17 @@ function reportUnreadableSubtrees(
   report?.(skipped);
 }
 
+/**
+ * Whether a brain's `.git` gets the Git adapter: directory metadata with a
+ * config. The one rule for the adapter and for the mask targets it needs.
+ */
+function configuredRepository(metadata: string): boolean {
+  return (
+    lstatSync(metadata, { throwIfNoEntry: false })?.isDirectory() === true &&
+    existsSync(join(metadata, "config"))
+  );
+}
+
 export async function prepareMaintenanceGit(
   command: MaintenanceCommand,
   outputs: Awaited<ReturnType<typeof prepareMaintenanceOutput>>,
@@ -233,13 +244,7 @@ export async function prepareMaintenanceGit(
       ? await privateGitSources(command, outputs, binary, signal, log)
       : undefined;
   const metadata = join(outputs.view.root, ".git");
-  if (
-    privateInputs
-      ? !privateInputs.repository
-      : !lstatSync(metadata, { throwIfNoEntry: false })?.isDirectory() ||
-        !existsSync(join(metadata, "config"))
-  )
-    return undefined;
+  if (privateInputs ? !privateInputs.repository : !configuredRepository(metadata)) return undefined;
   if (!binary) throw new Error("maintenance needs Git");
   // Every preparation and the final launch must restore this exact selected
   // executable before readonly runtime mounts make missing parents immutable.
@@ -411,7 +416,9 @@ function openToWorkers(target: string, flags: number): void {
 /**
  * Prepare only fixed empty mask targets, as their owner, before sealing inputs.
  * It writes only below the managed brain root: for any other path it does
- * nothing, and the startup view acquired next refuses that path.
+ * nothing, and the startup view acquired next refuses that path. A checkout
+ * that gets no adapter (`configuredRepository`) needs no target, so a fault in
+ * one never refuses it.
  */
 export function prepareMaintenanceGitTargets(brain: string): void {
   const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
@@ -421,6 +428,8 @@ export function prepareMaintenanceGitTargets(brain: string): void {
       node = lstatSync(path, { throwIfNoEntry: false });
     // A checkout without directory metadata has no concrete adapter to prepare.
     if (!node || node.isFile()) return;
+    // No config, no adapter: nothing would mount over the targets.
+    if (node.isDirectory() && !configuredRepository(path)) return;
     // Worker-owned private metadata stays on the existing worker installer path.
     if (node.isDirectory() && node.uid !== process.getuid?.()) return;
     if (mountPointsUnder(join(brain, ".git")).length)
@@ -439,11 +448,16 @@ export function prepareMaintenanceGitTargets(brain: string): void {
             mkdirSync(target, { mode: 0o755 });
             openToWorkers(target, flags);
           } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+            const { code } = error as NodeJS.ErrnoException;
+            if (code !== "EEXIST")
+              throw Error(`Cannot create maintenance Git mask target .git/${name} (${code})`, {
+                cause: error,
+              });
           }
         }
         // No enumeration, permission repair or traversal of existing targets.
-        if (!lstatSync(target).isDirectory()) throw Error("Invalid maintenance Git mask target");
+        if (!lstatSync(target).isDirectory())
+          throw Error(`Invalid maintenance Git mask target .git/${name}`);
       }
       const visible = lstatSync(path);
       if (visible.dev !== held.dev || visible.ino !== held.ino)

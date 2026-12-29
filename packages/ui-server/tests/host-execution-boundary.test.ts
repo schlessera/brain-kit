@@ -30,6 +30,7 @@ import {
   createNativeBrainManagerClient,
   probeWorkerHost,
 } from "@schlessera/brain-host-runtime/internal";
+import * as startup from "../../host-runtime/src/server/worker-startup-view.js";
 import type { SystemStatus } from "@schlessera/brain-ui-sdk/protocol";
 import { boundaryPlanner, createBrainApplication } from "../src/brain/application";
 import { createBrainClient } from "../src/brain/client";
@@ -361,6 +362,79 @@ describe("what the brain cannot use to open the boundary (#1648 review)", () => 
       cron.close();
     }
   }, 60_000);
+
+  for (const version of [MIN_BRAIN_CLI_VERSION, "0.0.1"])
+    test(`the boot version check reads ${version} from a worker despite a broken Git mask target (#4466)`, async () => {
+      if (!supported) return;
+      const f = fixture({ config: "plain" });
+      installFakeBrain(f.brain, { version });
+      git(f.brain, "init", "-q", "--template=");
+      mkdirSync(join(f.root, "foreign"));
+      symlinkSync(join(f.root, "foreign"), join(f.brain, ".git/modules"));
+      const booted = await bootApp(f.brain, join(f.root, "db/brain-ui.db"), {
+        versionRequirements: { brainCli: MIN_BRAIN_CLI_VERSION },
+      }).then(
+        async (app) => {
+          await app.close();
+          return "booted";
+        },
+        (error: Error) => error.message,
+      );
+      if (version === MIN_BRAIN_CLI_VERSION) expect(booted, "THE_FLOOR_IS_MET").toBe("booted");
+      else expect(booted, "THE_FLOOR_STILL_REFUSES").toContain('"0.0.1"');
+    }, 60_000);
+
+  for (const method of ["run", "launch"] as const)
+    test(`the first ${method} on a template-free checkout keeps its output and exit code, and only a real protected write is refused (#4466)`, async () => {
+      if (!supported) return;
+      const f = fixture({ config: "plain" });
+      git(f.brain, "init", "-q", "--template=");
+      const metadata = () => readdirSync(join(f.brain, ".git"));
+      expect(metadata(), "NO_TARGET_EXISTS_YET").not.toContain("hooks");
+      const boundary = boundaryFor(f.brain, f.outside);
+      // The copied brain is not a Btrfs subvolume; native runs prove that check.
+      const managed = spyOn(startup, "isManagedBrainRoot").mockReturnValue(true);
+      const first = async (program: string) => {
+        const execution = {
+          argv: [process.execPath, "--config=/dev/null", "--no-env-file", "-e", program],
+          env: { PATH: process.env.PATH },
+          credentials: false,
+          gate: "shared" as const,
+          purpose: "Odysseus first use",
+        };
+        if (method === "run") return boundary.run(execution);
+        const child = await boundary.launch(execution);
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]);
+        await child.settled;
+        return { stdout, stderr, exitCode };
+      };
+      try {
+        const kept = await first(`process.stdout.write("Ithaca"); process.exit(23);`);
+        expect(
+          [kept.exitCode, kept.stdout],
+          `PREPARED_TARGETS_ARE_NOT_AN_EDIT: ${kept.stderr}`,
+        ).toEqual([23, "Ithaca"]);
+        expect(metadata(), "THE_FIRST_USE_PREPARED_THEM").toEqual(
+          expect.arrayContaining(["hooks", "info", "modules"]),
+        );
+        const refused = await first(
+          `require("node:fs").writeFileSync(process.env.BRAIN_ROOT + "/.env", "ITHACA=1");`,
+        ).then(
+          (result) => `${result.exitCode} ${result.stderr}`,
+          (error: Error) => error.message,
+        );
+        expect(refused, "A_PROTECTED_WRITE_IS_NAMED").toContain(
+          "cannot change protected input .env",
+        );
+        expect(existsSync(join(f.brain, ".env"))).toBe(false);
+      } finally {
+        managed.mockRestore();
+      }
+    }, 60_000);
 
   test("a reader runs beside turns but never beside an exclusive holder", async () => {
     if (!supported) return;

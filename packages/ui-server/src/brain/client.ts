@@ -420,6 +420,7 @@ export async function probeBrainCliVersion(
         env: subprocessEnv("brainCli", { NO_COLOR: "1" }),
         credentials: false,
         gate: options.gate ?? "shared",
+        gitAdapter: false,
         purpose: "brain CLI version",
         admissionSignal: options.admissionSignal,
         ...(options.signal ? { signal: options.signal } : {}),

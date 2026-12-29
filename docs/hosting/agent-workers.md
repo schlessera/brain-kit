@@ -1176,13 +1176,32 @@ voice profile; dictation remains interactive. Autonomous turns do not load this
 policy. Check an edit with `brain policy check --json`; a valid check does not
 imply budget, scope, network, outward or provider enforcement is active.
 
+### Git mask targets
+
+A maintenance worker that can run Git gets a Git adapter: a frozen config, and
+empty mounts over `.git/hooks`, `.git/info` and `.git/modules`. Before the
+worker's checkpoint the server creates whichever of the three is missing, so
+that the mounts are not mistaken for an edit. It creates them only in the
+managed brain, with mode 0755 under any umask, and never changes one that
+exists. If a target is a link or a file, or cannot be created, the operation is
+refused with an error naming the target; nothing else is, and the next
+operation checks again. The caller gets the error, and a cron job records it in
+its log and its Activity run.
+
+Two launches get no adapter, so a broken target does not affect them:
+
+- a checkout whose `.git` directory has no `config`;
+- the `brain --version` probe at startup, which runs no Git. The host boots, and
+  a `versionRequirements.brainCli` minimum is still checked against the version
+  the probe reads.
+
 ### Directories the server cannot read (#5700)
 
-Every maintenance launch collects the brain's `.gitattributes` files before it
-starts. A directory below the brain root that the server's user cannot list or
+Every maintenance launch that gets the [Git adapter](#git-mask-targets) collects
+the brain's `.gitattributes` files before it starts. A directory below the brain root that the server's user cannot list or
 search is skipped rather than failing the launch, so one directory created by
 another user (for example by a deployment step) no longer stops the hourly
-scratch prune, the version probe or `brain` commands. Git in the worker reads
+scratch prune or `brain` commands. Git in the worker reads
 attributes only from the frozen copy, so `.gitattributes` files inside a
 skipped directory apply to nothing; its tracked files are neither masked nor
 read as deleted. An unreadable brain root, or any other error, still refuses

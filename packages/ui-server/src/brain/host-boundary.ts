@@ -166,6 +166,11 @@ export interface BrainExecution {
   onExecute?: () => void;
   /** @internal Combined output bound for an explicitly bounded operation. */
   outputBytes?: number;
+  /**
+   * @internal The command never runs Git, so its worker gets no Git adapter and
+   * a fault in the adapter's mask targets cannot refuse it (#4466).
+   */
+  gitAdapter?: false;
   /** @internal A consequence reader discards every worker output, including Git side effects. */
   publish?: false;
   /** @internal Fixed host-selected publication areas, never supplied by a request. */
@@ -1613,7 +1618,7 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
             const run = async () => {
               admissionSignal?.throwIfAborted();
               execution.assertAuthorized?.();
-              prepareMaintenanceGitTargets(brain);
+              if (execution.gitAdapter !== false) prepareMaintenanceGitTargets(brain);
               const view = await prepareInput(execution.signal);
               let outputs: Awaited<ReturnType<typeof prepareMaintenanceOutput>> | undefined;
               let relay: ProviderRelay | undefined;
@@ -1632,13 +1637,16 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
                   undefined,
                   relay,
                 );
-                const git = await prepareMaintenanceGit(
-                  launch,
-                  outputs,
-                  execution.signal,
-                  options.log,
-                  options.unreadableSubtrees,
-                );
+                const git =
+                  execution.gitAdapter === false
+                    ? undefined
+                    : await prepareMaintenanceGit(
+                        launch,
+                        outputs,
+                        execution.signal,
+                        options.log,
+                        options.unreadableSubtrees,
+                      );
                 execution.signal?.throwIfAborted();
                 execution.assertAuthorized?.();
                 const result = await runMaintenanceWorker(
@@ -1892,7 +1900,7 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
       let relay: ProviderRelay | undefined;
       try {
         execution.signal?.throwIfAborted();
-        prepareMaintenanceGitTargets(brain);
+        if (execution.gitAdapter !== false) prepareMaintenanceGitTargets(brain);
         view = await prepareInput(execution.signal);
         execution.signal?.throwIfAborted();
         outputs = await prepareMaintenanceOutput(brain, {
@@ -1907,13 +1915,16 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
           undefined,
           relay,
         );
-        const git = await prepareMaintenanceGit(
-          launch,
-          outputs,
-          execution.signal,
-          options.log,
-          options.unreadableSubtrees,
-        );
+        const git =
+          execution.gitAdapter === false
+            ? undefined
+            : await prepareMaintenanceGit(
+                launch,
+                outputs,
+                execution.signal,
+                options.log,
+                options.unreadableSubtrees,
+              );
         execution.signal?.throwIfAborted();
         // The caller's abort reaches the closed start gate too (#4301): a cancelled command never starts.
         const maintenance = {
