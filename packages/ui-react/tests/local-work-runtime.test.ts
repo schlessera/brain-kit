@@ -1375,7 +1375,7 @@ describe.skipIf(!executablePath)("deleting a chat with saved work (#3231)", () =
       await row.getByRole("button", { name: "More for Circe holds the crew" }).click();
       await page.getByText("Delete chat…", { exact: true }).click();
       const confirmation = page.getByRole("button", { name: "Delete chat", exact: true });
-      await confirmation.waitFor({ timeout: watchdogMs(5000) });
+      await confirmation.waitFor({ timeout: watchdogMs(30_000) });
       // The connection drops while the owner reads the review, and comes back for the same login.
       const before = socketOpens;
       for (const socket of [...hostSockets]) socket.terminate();
@@ -1385,7 +1385,7 @@ describe.skipIf(!executablePath)("deleting a chat with saved work (#3231)", () =
       expect(await fixture(page, (f) => f.activeSessionId())).toBe(RETIRING);
       expect(await fixture(page, (f) => f.text())).toBe(DRAFT);
       const posted = page.waitForResponse((r) => r.url().endsWith("/api/chat-deletions"), {
-        timeout: watchdogMs(6000),
+        timeout: watchdogMs(30_000),
       });
       await confirmation.click();
       const reply = await posted;

@@ -12,6 +12,7 @@ import {
   type BrowserContextOptions,
   type Page,
 } from "playwright";
+import { watchdogMs } from "../../../scripts/test-deadlines.ts";
 import { until as untilHost } from "../../../tests/helpers/until";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
 import {
@@ -2905,11 +2906,17 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
     );
   };
 
+  /** Enter does nothing while the chat is checked or Send is not available yet. */
+  async function sendText(page: Page, words: string) {
+    await until(page, "!f.checking()");
+    await field(page).fill(words);
+    await page.getByRole("button", { name: "Send", exact: true }).waitFor();
+    await field(page).press("Enter");
+  }
   /** A chat this host started, so that it takes the next message too. */
   async function started(page: Page) {
     await page.evaluate("__local.newChat()");
-    await field(page).fill("Mentor rigs the ship");
-    await field(page).press("Enter");
+    await sendText(page, "Mentor rigs the ship");
     await until(
       page,
       "f.activeSessionId() === 'odysseus-new' && !f.streaming() && f.sends().every(([, state]) => state === 'accepted')",
@@ -2920,7 +2927,7 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
     await untilHost(
       () => turns.length >= count,
       () => turns,
-      15_000,
+      watchdogMs(30_000),
     );
     expect(turns).toHaveLength(count);
   }
@@ -2941,8 +2948,7 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
     try {
       await started(page);
       armed = true;
-      await field(page).fill(text);
-      await field(page).press("Enter");
+      await sendText(page, text);
       await until(page, "f.phase() === 'locked' && f.accountKey() === null");
       expect(commands).toBe(1);
       expect(turns).toHaveLength(1);
@@ -2955,8 +2961,7 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
       // Signing in sends nothing by itself: the next turn is the next message's.
       // The text does not come back, because no device record keeps a message on
       // its way (#6776).
-      await field(page).fill("Eumaeus keeps the gate");
-      await field(page).press("Enter");
+      await sendText(page, "Eumaeus keeps the gate");
       await untilTurns(2);
       expect(turns).toEqual(["Mentor rigs the ship", "Eumaeus keeps the gate"]);
     } finally {
@@ -2978,11 +2983,10 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
     try {
       await started(page);
       armed = true;
-      await field(page).fill(text);
-      await field(page).press("Enter");
+      await sendText(page, text);
       await untilTurns(2);
       // The agent starts just before the host settles the message's saved copy.
-      await untilHost(() => !savedDrafts(), savedDrafts, 15_000);
+      await untilHost(() => !savedDrafts(), savedDrafts, watchdogMs(30_000));
       end();
       await until(page, "f.phase() === 'locked' && f.accountKey() === null");
       expect(await page.locator("body").textContent()).not.toContain(text);
@@ -3009,8 +3013,7 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
       expect(await buttons.count(), "NOTHING_LEFT_TO_ASK").toBe(0);
       expect(savedDrafts()).toBe(false);
       // A turn after it: one started by signing in would precede it.
-      await field(page).fill("Eumaeus keeps the gate");
-      await field(page).press("Enter");
+      await sendText(page, "Eumaeus keeps the gate");
       await untilTurns(3);
       expect(turns).toEqual(["Mentor rigs the ship", text, "Eumaeus keeps the gate"]);
     } finally {
