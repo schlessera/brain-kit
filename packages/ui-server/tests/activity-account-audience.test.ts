@@ -41,6 +41,7 @@ import { WsHost } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { hostOwnerRule } from "./helpers/activity-viewer";
 import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
+import { hostBrain } from "./helpers/host-brain";
 
 const SESSION = "ithaca-voyage";
 
@@ -95,6 +96,7 @@ function fixture(authMode: AuthMode = "proxy", { ownerRule = true } = {}) {
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     activity: { store, stream },
@@ -367,6 +369,28 @@ test("another login of the owner's account receives every row and delta of the o
     homeLate.deltas().some((d) => d.runId === runId && d.span?.outcome === "success"),
     "SAME_ACCOUNT_RUN_DELTA_AFTER_SNAPSHOT",
   ).toBe(true);
+});
+
+test("the spans-only index shows an authorized live tool without its events", async () => {
+  const f = fixture();
+  const { runId } = await startOwnersTurn(f);
+  const own = await f.device(f.home);
+  const other = await f.device(f.penelope);
+  const index = { view: "index", spansOnly: true };
+  const visible = await own.subscribe(index);
+  const hidden = await other.subscribe(index);
+  expect(visible.spans.map((s: Frame) => s.kind).sort()).toEqual(["tool", "turn"]);
+  expect(visible.events).toEqual([]);
+  expect(hidden.spans).toEqual([]);
+  expect(hidden.highWaterSeq).toEqual({});
+  f.release();
+  await until(() => f.store.openRootSpans().length === 0);
+  f.stream.pump();
+  expect(own.deltas().some((d) => d.span?.kind === "tool" && d.span.outcome === "success")).toBe(
+    true,
+  );
+  expect(own.deltas().some((d) => d.event || d.payloadSpanId)).toBe(false);
+  expectNothingOfTheRun([other], runId);
 });
 
 test("the REST run list returns none of the owner's runs to another account", async () => {
@@ -725,6 +749,15 @@ test("an account's own runs reach that account and not the owner's logins, and i
     expect(read.status, "OWNER_READS_NO_OTHER_ACCOUNT_RUN").toBe(404);
     const streamed = await (await f.device(f.home)).subscribe({ view: "run", runId: id });
     expect(streamed, "OWNER_STREAMS_NO_OTHER_ACCOUNT_RUN").toEqual(unknownRun(id));
+  }
+
+  for (const [reader, id] of [
+    [f.home, runId],
+    [f.penelope, "loom"],
+  ] as const) {
+    const routes = f.rest(reader);
+    const listed = await (await routes.request("/activity/runs?include=spans&limit=1")).json();
+    expect(listed.details).toEqual([await (await routes.request("/activity/runs/" + id)).json()]);
   }
 
   // One row a page: the owner's page holds the owner's own newest run.

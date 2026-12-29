@@ -765,6 +765,33 @@ for (const failed of [false, true])
     expect(first.getBoundingClientRect().top).toBeCloseTo(y, 0);
   });
 
+test("scrolling to the bottom follows live arrivals while a saved dialogue page is pending", async (ctx) => {
+  const { host, network, conversation, snapshot, deliver, earlier, latest, reads } =
+    await pagedChat(ctx, 80);
+  conversation.loadDialogue(VOYAGE);
+  deliver(voyageNotes(41, 40), 41);
+  await expect.poll(() => earlier.element().textContent).toContain("32 hidden");
+  await userEvent.click(earlier);
+  await expect.poll(() => host.textContent).toContain("Voyage note 41.");
+  const scroll = host.querySelector("[data-reading-column]")!.parentElement!;
+  const gap = () => scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
+  scroll.scrollTop = 0;
+  await expect.poll(() => latest.elements()).toHaveLength(1);
+  await userEvent.click(earlier);
+  expect(reads()[1]?.cursor).toBe("older");
+  scroll.scrollTop = scroll.scrollHeight;
+  await expect.poll(() => latest.elements()).toHaveLength(0);
+  const height = scroll.scrollHeight;
+  network.socket()!.deliver({ ...snapshot, through: 84, records: voyageNotes(81, 4) });
+  await expect.poll(() => host.textContent).toContain("Voyage note 84.");
+  expect(scroll.scrollHeight).toBeGreaterThan(height + 20);
+  await expect.poll(gap).toBeLessThan(1);
+  deliver(voyageNotes(1, 40));
+  await expect.poll(() => host.textContent).toContain("Voyage note 1.");
+  await expect.poll(gap).toBeLessThan(1);
+  expect(reads()).toHaveLength(2);
+});
+
 test("a failed older read leaves local reveals and retries available", async (ctx) => {
   const { host, ui, network, conversation, deliver, earlier, latest, reads } = await pagedChat(
     ctx,

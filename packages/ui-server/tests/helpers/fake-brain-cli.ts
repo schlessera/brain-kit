@@ -47,6 +47,8 @@ export const FAKE_INDEX_SOURCE = `{ const { mkdirSync } = await import("node:fs"
 export const CORE_CLI_ENTRY = resolve(import.meta.dir, "../../../core/src/cli/brain.ts");
 
 export interface FakeBrainOptions {
+  /** The storage probes use a private executable. Other clients use mode 0755. */
+  mode?: 0o700 | 0o755;
   /** What `brain --version` prints. `null` leaves `--version` to `body`. Default: `MIN_BRAIN_CLI_VERSION`. */
   version?: string | null;
   /**
@@ -61,7 +63,7 @@ export interface FakeBrainOptions {
   real?: boolean;
 }
 
-/** Write the fake at `root/node_modules/.bin/brain` (mode 0755) and return its path. */
+/** Write the fake at `root/node_modules/.bin/brain` (mode 0755 by default) and return its path. */
 export function installFakeBrain(root: string, options: FakeBrainOptions = {}): string {
   if (options.real && (options.body !== undefined || options.version !== undefined)) {
     throw new Error(
@@ -90,6 +92,14 @@ export function installFakeBrain(root: string, options: FakeBrainOptions = {}): 
   if (options.real) lines.push(`await import(${JSON.stringify(CORE_CLI_ENTRY)});`);
   if (options.body !== undefined) lines.push(options.body);
   writeFileSync(bin, lines.join("\n") + "\n");
-  chmodSync(bin, 0o755);
+  chmodSync(bin, options.mode ?? 0o755);
   return bin;
+}
+
+/** The jobs and settings fixtures default an absent BRAIN_ROOT to the fixture brain. */
+export function installBrainWithRoot(root: string) {
+  return installFakeBrain(root, {
+    version: null,
+    body: `process.env.BRAIN_ROOT ??= ${JSON.stringify(root)}; await import(${JSON.stringify(CORE_CLI_ENTRY)});`,
+  });
 }

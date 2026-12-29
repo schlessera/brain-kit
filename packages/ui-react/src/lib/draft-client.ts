@@ -4,6 +4,8 @@ import {
   type ChatImageAttachment,
   type ClientMessage,
   type Draft,
+  type DraftRef,
+  type DraftSaveResponse,
   type ServerMessage,
   type SessionDraftLimits,
 } from "@schlessera/brain-ui-sdk/protocol";
@@ -12,6 +14,7 @@ import { createDraftApi, type DraftApi, type DraftCallResult } from "./draft-api
 import {
   bindableFiles,
   draftSnapshots,
+  savedSnapshots,
   hasContent,
   holdsSnapshots,
   snapshotSaveList,
@@ -74,6 +77,14 @@ const REFRESH_READS = 4;
  * dropped) is tried, and then the client stops until the content changes.
  */
 const MAX_REFUSED_CALLS = 2;
+/**
+ * No answer that says what the host did with a call. A proxy that gave up
+ * (502, 504) says nothing about the host; 503 and 507 are refusals.
+ */
+const noVerdict = (result: DraftCallResult<unknown>) =>
+  !result.ok &&
+  (result.status === 0 || (result.status >= 500 && result.status !== 503 && result.status !== 507));
+
 /** What a 400 was recovered as: each kind of recovery is tried once per edit. */
 type RefusalKind = "image" | "file" | "list" | "other";
 
@@ -96,6 +107,25 @@ function framePreviews(
       previewUrl: `data:${frame.mediaType};base64,${frame.data}`,
       mediaType: frame.mediaType,
     }));
+}
+
+type Frames = NonNullable<ReturnType<typeof framesFor>>;
+
+/** A draft save as this tab sent it. */
+interface Save {
+  ifMatch: number;
+  idempotencyKey: string;
+  edit: number;
+  /** False for the first of a Send again swap's two saves. */
+  complete: boolean;
+  body: {
+    sessionId: string | null;
+    text: string;
+    attachmentIds: string[];
+    fileIds?: string[];
+    snapshots?: ReturnType<typeof snapshotSaveList>["writes"];
+  };
+  uploads: Map<PendingAttachment, string>;
 }
 
 interface DraftClientOptions {
@@ -143,12 +173,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   /** Notes whether the revision is known after a call that moves it. */
   async function settles<T>(draftId: string, call: Promise<DraftCallResult<T>>) {
     const result = await call;
-    // A proxy that gave up (502, 504) says nothing about the host; 503 and 507 are refusals.
-    const open =
-      !result.ok &&
-      (result.status === 0 ||
-        (result.status >= 500 && result.status !== 503 && result.status !== 507));
-    if (open) unproven.add(draftId);
+    if (noVerdict(result)) unproven.add(draftId);
     // A refusal says nothing about an earlier call that got no answer.
     else if (result.ok) unproven.delete(draftId);
     return result;
@@ -176,23 +201,20 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   const saveKeys = new Map<string, { body: string; key: string }>();
   /**
    * The save this tab last sent per draft and got no answer for (#3155):
-   * what Check again compares the host's draft with. Cleared by any answer.
+   * what Check again compares the host's draft with. The host may have stored
+   * it, so nothing else is saved or sent from the draft first: it is asked for
+   * again as it was, over HTTP, which stores or confirms it and sends no
+   * message (#6281). Cleared by an answer about that save.
    */
-  const unanswered = new Map<
+  const unanswered = new Map<string, Save>();
+  /**
+   * The combined sends on their way (#6281), by request: `answer` takes what
+   * the host said of the save, or status 0 for nothing. Applied before the
+   * next frame is read, since that may be the message's acceptance.
+   */
+  const commands = new Map<
     string,
-    {
-      ifMatch: number;
-      edit: number;
-      complete: boolean;
-      body: {
-        sessionId: string | null;
-        text: string;
-        attachmentIds: string[];
-        fileIds?: string[];
-        snapshots?: ReturnType<typeof snapshotSaveList>["writes"];
-      };
-      uploads: Map<PendingAttachment, string>;
-    }
+    { revision: number; answer: (result: DraftCallResult<DraftSaveResponse>) => void }
   >();
   const uploadKeys = new WeakMap<PendingAttachment, Map<string, string>>();
   /** Bumped whenever a draft's host copy changes, so a list read before it cannot judge it. */
@@ -202,6 +224,19 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   let listing = false;
 
   const key = () => crypto.randomUUID();
+  /** The host said something of a message whose save was not answered yet: it stored that save first. */
+  function savedBefore(requestId: string) {
+    const command = commands.get(requestId);
+    command?.answer({
+      ok: true,
+      value: { revision: command.revision, updatedAt: Date.now() },
+    });
+  }
+  /** No answer will come for the saves on this socket. */
+  function commandsLost() {
+    for (const { answer } of [...commands.values()]) answer({ ok: false, status: 0, body: {} });
+  }
+
   const live = () => !disposed && drafts.getState().supported === true;
 
   // A pending save can be the only copy of an edit outside memory. Let
@@ -269,7 +304,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       d.text.length > 0 ||
       d.attachments.length > 0 ||
       bindableFiles(d).length > 0 ||
-      draftSnapshots(d).length > 0
+      savedSnapshots(d).length > 0
     );
   }
 
@@ -420,7 +455,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       // come back to the composer, and the chat shows the queue-full notice.
       const d = store.drafts[draftId];
       const acked = new Set((d?.host?.snapshots ?? []).map((x) => x.snapshotId));
-      const created = draftSnapshots(d)
+      const created = savedSnapshots(d)
         .filter((x) => !acked.has(x.snapshotId) && !x.retiring && !x.replaces)
         .map((x) => x.snapshotId);
       if (created.length > 0)
@@ -556,7 +591,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       drafts.getState().removed(d.draftId);
       return;
     }
-    if ((!hasContent(d) && !holdsSnapshots(d)) || !saveable(d)) {
+    const unsettled = unanswered.get(d.draftId);
+    const lost = unsettled && (d.host?.revision ?? 0) === unsettled.ifMatch ? unsettled : undefined;
+    if (!lost) unanswered.delete(d.draftId);
+    if (!lost && ((!hasContent(d) && !holdsSnapshots(d)) || !saveable(d))) {
       if (!d.host) return;
       // Send waits while this is out: a message made now would be one of a draft the host is deleting (#4567).
       drafts.getState().deleting(d.draftId, true);
@@ -591,6 +629,26 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       return;
     }
     store.saving(d.draftId, Date.now());
+    if (lost) {
+      const result = await settles(
+        d.draftId,
+        api.save(d.draftId, lost.ifMatch, lost.idempotencyKey, lost.body),
+      );
+      if (!current()) return;
+      // Turned away before the draft was looked at: the first try may still have been stored.
+      if (!result.ok && turnedAway(result.status)) {
+        failed(d.draftId, result, d.edit, true);
+        return;
+      }
+      unanswered.delete(d.draftId);
+      if (result.ok) {
+        saveAcknowledged(d.draftId, lost, result.value);
+        // The draft may have moved on since, or gone with its accepted message.
+        retryRefresh();
+      }
+      // Refused: the host never had it. `sync` goes on with what the draft holds now.
+      return;
+    }
     // Images first: a save lists only images the host already stores.
     const uploads = new Map(d.uploads);
     for (const attachment of d.attachments) {
@@ -641,7 +699,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     }
     const fileIds = bindableFiles(d).map((f) => f.file.fileId);
     // The whole snapshot list on every save, once the draft has one (#3588).
-    const list = store.snapshotsOn && holdsSnapshots(d) ? snapshotSaveList(d) : null;
+    const listed = savedSnapshots(d).length > 0 || (d.host?.snapshots?.length ?? 0) > 0;
+    const list = store.snapshotsOn && listed ? snapshotSaveList(d) : null;
     const body = {
       // A save never moves a draft: a bound one stays its host session's until a bind.
       sessionId: d.host ? d.host.sessionId : d.sessionId,
@@ -657,38 +716,35 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     const previous = saveKeys.get(d.draftId);
     const idempotencyKey = previous?.body === fingerprint ? previous.key : key();
     saveKeys.set(d.draftId, { body: fingerprint, key: idempotencyKey });
-    const result = await settles(d.draftId, api.save(d.draftId, ifMatch, idempotencyKey, body));
+    const save: Save = {
+      ifMatch,
+      idempotencyKey,
+      edit: d.edit,
+      complete: !list || list.complete,
+      body,
+      uploads,
+    };
+    const due = dueSnapshot(d, save);
+    const command = due && saveAndSend(d, due, save, current);
+    const result = await settles(
+      d.draftId,
+      command ?? api.save(d.draftId, ifMatch, idempotencyKey, body),
+    );
     if (!current()) return;
-    if (!result.ok && result.status === 0)
-      unanswered.set(d.draftId, {
-        ifMatch,
-        edit: d.edit,
-        complete: !list || list.complete,
-        body,
-        uploads,
-      });
-    else unanswered.delete(d.draftId);
+    if (noVerdict(result)) unanswered.set(d.draftId, save);
     if (result.ok) {
-      saveKeys.delete(d.draftId);
-      failures.delete(d.draftId);
-      refusals.delete(d.draftId);
-      recoveries.delete(d.draftId);
-      bumpHost(d.draftId);
-      drafts.getState().saved(
+      if (!command) saveAcknowledged(d.draftId, save, result.value);
+      return;
+    }
+    // The host's version was too large for the frame that refused the save (#6281): read it.
+    if (result.body.currentOmitted) {
+      const read = await api.get(d.draftId);
+      if (!current()) return;
+      failed(
         d.draftId,
-        {
-          // A Send again swap is two saves: until the second, this is not the whole edit.
-          revision: result.value.revision,
-          edit: list && !list.complete ? -1 : d.edit,
-          sessionId: body.sessionId,
-          attachmentIds: body.attachmentIds,
-          ...(body.fileIds ? { fileIds: body.fileIds } : {}),
-          ...(list ? { snapshots: list.writes } : {}),
-          updatedAt: result.value.updatedAt,
-        },
-        uploads,
+        read.ok ? { ...result, body: { ...result.body, current: read.value } } : read,
+        d.edit,
       );
-      if (list) advanceSnapshots(d.draftId);
       return;
     }
     if (result.status === 409 && result.body.error === "DRAFT_KEY_REUSED") {
@@ -733,6 +789,100 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     failed(d.draftId, result, d.edit, true);
   }
 
+  /** The host stored this save: the draft takes it as acknowledged, and what waited for it goes on. */
+  function saveAcknowledged(draftId: string, save: Save, answer: DraftSaveResponse) {
+    const { body } = save;
+    saveKeys.delete(draftId);
+    failures.delete(draftId);
+    refusals.delete(draftId);
+    recoveries.delete(draftId);
+    bumpHost(draftId);
+    drafts.getState().saved(
+      draftId,
+      {
+        // A Send again swap is two saves: until the second, this is not the whole edit.
+        revision: answer.revision,
+        edit: save.complete ? save.edit : -1,
+        sessionId: body.sessionId,
+        attachmentIds: body.attachmentIds,
+        ...(body.fileIds ? { fileIds: body.fileIds } : {}),
+        ...(body.snapshots ? { snapshots: body.snapshots } : {}),
+        updatedAt: answer.updatedAt,
+      },
+      save.uploads,
+    );
+    if (body.snapshots) advanceSnapshots(draftId);
+  }
+
+  /**
+   * The one message this save hands over, if it can go with it (#6281): this
+   * save makes its snapshot `dispatched`, and nothing else keeps it here. Two
+   * at once keep their order, saved together and then sent one by one.
+   */
+  function dueSnapshot(d: ComposerDraft, save: Save): ComposerSnapshot | null {
+    if (!save.complete || !save.body.snapshots || !canDispatch(d)) return null;
+    const due = savedSnapshots(d).filter((s) => s.state === "dispatched" && s.dispatch === "due");
+    const [s] = due;
+    return due.length === 1 &&
+      s &&
+      !s.retiring &&
+      hostState(d, s)?.state !== "dispatched" &&
+      !drafts.getState().sends[s.requestId]
+      ? s
+      : null;
+  }
+
+  /**
+   * Save the draft and send the message that save hands over, in one frame
+   * (#6281). Null when it could not leave as one: nothing was sent, and the
+   * save goes on its own. The promise is the save's answer, already applied.
+   */
+  function saveAndSend(
+    d: ComposerDraft,
+    s: ComposerSnapshot,
+    save: Save,
+    current: () => boolean,
+  ): Promise<DraftCallResult<DraftSaveResponse>> | null {
+    const frames = snapshotFrames(s);
+    if (!frames) return null;
+    const correlation = d.sessionId === null ? crypto.randomUUID() : undefined;
+    const message = snapshotMessage(d, s, frames);
+    const sent = options.send({
+      type: "draft_save_and_send",
+      draftId: d.draftId,
+      ifMatch: save.ifMatch,
+      idempotencyKey: save.idempotencyKey,
+      save: save.body,
+      message: { ...message, ...(correlation ? { draftId: correlation } : {}) },
+    });
+    if (!sent) return null;
+    // The host answers for this message only after it stored the save.
+    const revision = save.ifMatch + 1;
+    beginSend(d, s, message, frames, { draftId: d.draftId, revision }, correlation);
+    return new Promise((resolve) => {
+      commands.set(s.requestId, {
+        revision,
+        answer: (result) => {
+          commands.delete(s.requestId);
+          if (current()) {
+            if (result.ok) saveAcknowledged(d.draftId, save, result.value);
+            // Refused, so not sent: the message is due again, and the refusal says what becomes of it.
+            else if (result.status !== 0) takeBack(d.draftId, s);
+          }
+          resolve(result);
+        },
+      });
+    });
+  }
+
+  /** A combined send whose save was refused: its message was never sent. */
+  function takeBack(draftId: string, s: ComposerSnapshot) {
+    const send = drafts.getState().sends[s.requestId];
+    if (send) notSent(send);
+    drafts.getState().patchSnapshot(draftId, s.snapshotId, { dispatch: "due" }, true);
+    drafts.getState().abandonSend(s.requestId);
+  }
+
   /**
    * Which of the originals a refused save listed the host no longer stores
    * for this draft (#4566). The host's draft lists only stored ones: one it
@@ -753,7 +903,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     // A new or changed snapshot's originals may be the refused ones (the host
     // checks only those): they are not the composer's to leave out.
     const acked = new Map((d.host?.snapshots ?? []).map((s) => [s.snapshotId, s.fileIds.join()]));
-    return draftSnapshots(d).some(
+    return savedSnapshots(d).some(
       (s) => s.files.length > 0 && acked.get(s.snapshotId) !== s.files.map((f) => f.fileId).join(),
     )
       ? []
@@ -825,6 +975,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   function forgetVersion(draftId: string) {
     refusals.delete(draftId);
     recoveries.delete(draftId);
+    unanswered.delete(draftId);
     endReconcile(draftId);
   }
 
@@ -932,6 +1083,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     }
     const now = drafts.getState().drafts[draftId]!;
     for (const s of draftSnapshots(now)) {
+      // One of these may have started the chat the rest wait for (#6269).
+      if (!canDispatch(now)) return;
       if (
         s.state === "dispatched" &&
         s.dispatch === "due" &&
@@ -939,13 +1092,17 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         hostState(now, s)?.state === "dispatched" &&
         !drafts.getState().sends[s.requestId]
       ) {
-        // Its images' frames go with it (#3155): it waits for them, and a frame's settling advances it.
-        const known = s.files.flatMap((f) => (f.file ? [f.file] : []));
-        for (const file of known) ensureFrame(root, file);
-        const frames = framesFor(root, known);
+        const frames = snapshotFrames(s);
         if (frames) dispatch(now, s, frames);
       }
     }
+  }
+
+  /** Its images' frames, which go with it (#3155). Null while one is still made: its settling advances it. */
+  function snapshotFrames(s: ComposerSnapshot) {
+    const known = s.files.flatMap((f) => (f.file ? [f.file] : []));
+    for (const file of known) ensureFrame(root, file);
+    return framesFor(root, known);
   }
 
   /** The frame a snapshot sends when this tab has none from its Send (a restored one). */
@@ -963,13 +1120,11 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     };
   }
 
-  /** Send a dispatched snapshot's message: its text, its files, and a revision that holds it. */
-  function dispatch(
-    d: ComposerDraft,
-    s: ComposerSnapshot,
-    frames: NonNullable<ReturnType<typeof framesFor>>,
-  ) {
-    const draftRef = { draftId: d.draftId, revision: d.host!.revision };
+  /**
+   * A snapshot's message: its text, its files and its draft's chat. The revision that holds it is
+   * added by whoever knows it.
+   */
+  function snapshotMessage(d: ComposerDraft, s: ComposerSnapshot, frames: Frames) {
     const {
       draftRef: _r,
       attachmentRefs: _a,
@@ -978,18 +1133,30 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       ...template
     } = s.message ?? frameFor(d, s);
     const fileIds = s.files.map((f) => f.fileId);
-    const message: Extract<ClientMessage, { type: "chat_message" }> = {
+    return {
       ...template,
-      type: "chat_message",
+      type: "chat_message" as const,
       text: s.text,
+      // Not of when it was written: a first message sent since may have given the draft its chat (#6269).
+      ...(d.sessionId ? { sessionId: d.sessionId } : {}),
       requestId: s.requestId,
-      draftRef,
       ...(fileIds.length
         ? { attachmentRefs: fileIds.map((fileId) => ({ kind: "attachment" as const, fileId })) }
         : {}),
       // Each image original's frame, naming it (`ChatImageAttachment.fileId`).
       ...(frames.attachments.length ? { attachments: frames.attachments } : {}),
     };
+  }
+
+  /** The send as this page keeps it, and its message in the transcript or the queue. */
+  function beginSend(
+    d: ComposerDraft,
+    s: ComposerSnapshot,
+    message: Extract<ClientMessage, { type: "chat_message" }>,
+    frames: Frames,
+    draftRef: DraftRef,
+    correlation: string | undefined,
+  ) {
     const attachmentFiles = s.files.flatMap((f) =>
       f.file ? [{ file: f.file, lineage: d.draftId }] : [],
     );
@@ -1003,7 +1170,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       ...(attachmentFiles.length ? { attachmentFiles } : {}),
       snapshotId: s.snapshotId,
       draftRef,
-      message,
+      message: { ...message, ...(correlation ? { draftId: correlation } : {}) },
     });
     // The transcript draws it as the composer always has: the bubble became the message.
     const previews = framePreviews(frames.attachments, attachmentFiles);
@@ -1040,11 +1207,19 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       );
     }
     if (!queues) c.startAssistantMessage(key, undefined, s.requestId);
-    const correlation = key ? undefined : c.startDraftTurn();
+    if (correlation) c.startDraftTurn(correlation);
+  }
+
+  /** Send a dispatched snapshot's message, from the revision that holds it. */
+  function dispatch(d: ComposerDraft, s: ComposerSnapshot, frames: Frames) {
+    const draftRef = { draftId: d.draftId, revision: d.host!.revision };
+    const message = { ...snapshotMessage(d, s, frames), draftRef };
+    const correlation = d.sessionId === null ? crypto.randomUUID() : undefined;
+    beginSend(d, s, message, frames, draftRef, correlation);
     const sent = options.send({ ...message, ...(correlation ? { draftId: correlation } : {}) });
     if (!sent) {
       const send = drafts.getState().sends[s.requestId];
-      if (send) withdraw(send);
+      if (send) notSent(send);
       drafts.getState().sendFailed(s.requestId);
     }
   }
@@ -1109,6 +1284,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   }
   const transient = (status: number) =>
     status === 0 || status >= 500 || status === 401 || status === 403;
+  /** Answered, if at all, before the host looked at the draft (507 is the draft store's own). */
+  const turnedAway = (status: number) => (transient(status) && status !== 507) || status === 429;
 
   /** The host's drafts, applied: newer versions restored or raised as conflicts. */
   async function refresh(): Promise<void> {
@@ -1127,7 +1304,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     }
     const before = new Map(hostSeq);
     try {
-      const result = await api.list();
+      // Warm lists already know most revisions. Do not send unchanged
+      // image bodies again just to find out which drafts changed.
+      const cold = !Object.values(drafts.getState().drafts).some((draft) => draft.host);
+      const result = await api.list(cold);
       if (disposed || !visible()) return;
       if (!result.ok) {
         if (transient(result.status)) retryRefresh();
@@ -1148,6 +1328,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       // Each read starts once the drafts before it are within reach, and is
       // applied in the host's order, as a read one at a time would be.
       const summaries = result.value.drafts;
+      const bodies = new Map(result.value.bodies?.map((body) => [body.draftId, body]));
       const reads: Array<{
         draftId: string;
         seq: number;
@@ -1159,10 +1340,16 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         if (local?.conflict?.sameId && local.conflict.other.revision >= summary.revision)
           return null;
         if (busy.has(summary.draftId) || deleting.has(summary.draftId)) return null;
+        // What the host lists may be this page's own unanswered save: that is asked for first.
+        if (unanswered.has(summary.draftId)) return null;
+        const body = bodies.get(summary.draftId);
         return {
           draftId: summary.draftId,
           seq: hostSeq.get(summary.draftId) ?? 0,
-          full: api.get(summary.draftId),
+          full:
+            body && body.revision === summary.revision && body.sessionId === summary.sessionId
+              ? Promise.resolve({ ok: true as const, value: body })
+              : api.get(summary.draftId),
         };
       };
       for (let i = 0; i < summaries.length; i++) {
@@ -1202,6 +1389,16 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   function withdraw(send: DraftSend) {
     chat.getState().withdrawSend(send.sessionId, send.requestId);
     root.stores.followUp.getState().dropLocal(send.requestId);
+  }
+
+  /**
+   * A snapshot's send the host did not take: no new chat comes of it, and
+   * the messages after it do not wait for one (#6269).
+   */
+  function notSent(send: DraftSend) {
+    withdraw(send);
+    const asked = send.message.draftId;
+    if (asked && chat.getState().pendingDraftId === asked) chat.setState({ pendingDraftId: null });
   }
 
   /** The host accepted a send: its staged tracks are the message's, and a new chat's become its session's. */
@@ -1386,8 +1583,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
   }
 
   /** Every send still waiting is held for review: nothing will answer for it now. */
-  function holdPending(reason: "disconnected" | "uncorrelated") {
-    for (const requestId of drafts.getState().unconfirmed(reason)) {
+  function holdPending(reason: "disconnected" | "uncorrelated", only?: string) {
+    for (const requestId of drafts.getState().unconfirmed(reason, only)) {
       const send = drafts.getState().sends[requestId];
       if (send) withdraw(send);
     }
@@ -1395,8 +1592,10 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
 
   // Silence from the host about a send: the socket closed.
   const unsubscribeConnection = root.stores.connection.subscribe((state, prev) => {
-    if (prev.wsStatus === "connected" && state.wsStatus !== "connected")
+    if (prev.wsStatus === "connected" && state.wsStatus !== "connected") {
+      commandsLost();
       holdPending("disconnected");
+    }
     if (
       (prev.wsStatus !== "connected" || prev.awaitingFirstFrame) &&
       state.wsStatus === "connected" &&
@@ -1541,7 +1740,26 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
      * names its request settles only that one, through `receipt`.
      */
     error(msg: Extract<ServerMessage, { type: "error" }>): void {
-      if (!msg.requestId && UNCORRELATED.includes(msg.code)) holdPending("uncorrelated");
+      if (!msg.requestId && UNCORRELATED.includes(msg.code)) {
+        commandsLost();
+        holdPending("uncorrelated");
+      }
+    },
+
+    /** What the save of a combined send came to (#6281). Its message is answered on its own. */
+    saveReceipt(msg: Extract<ServerMessage, { type: "draft_save_receipt" }>): void {
+      const command = commands.get(msg.requestId);
+      if (!command) return;
+      if (msg.status === 200 && msg.saved) {
+        command.answer({ ok: true, value: msg.saved });
+        // The host had this command already: no answer to its message will come here.
+        if (msg.repeated) holdPending("uncorrelated", msg.requestId);
+      } else
+        command.answer({
+          ok: false,
+          status: msg.status,
+          body: { ...msg.error, ...(msg.currentOmitted ? { currentOmitted: true } : {}) },
+        });
     },
 
     /** A queue report names requests the host holds: each was accepted. They stay pending pills, not rows. */
@@ -1550,6 +1768,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         (id): id is string => Boolean(id),
       );
       for (const requestId of ids) {
+        savedBefore(requestId);
         const send = drafts.getState().sends[requestId];
         if (!send || send.state === "accepted" || send.state === "refused") continue;
         // Held, its pending entry withdrawn: back as this page's own, so the
@@ -1595,6 +1814,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       sessionId: string | undefined,
       reason?: string,
     ): boolean {
+      savedBefore(requestId);
       const send = drafts.getState().sends[requestId];
       if (!send) return false;
       if (state === "accepted") {
@@ -1609,7 +1829,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       } else {
         drafts.getState().refused(requestId, reason);
         // Its bubble says it was not sent: the transcript does not say it twice.
-        if (send.snapshotId) withdraw(send);
+        if (send.snapshotId) notSent(send);
       }
       return true;
     },
@@ -1717,6 +1937,9 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       const send = store.sends[requestId];
       if (!send?.snapshotId || send.state !== "unconfirmed") return false;
       const draftId = store.sendDraftId(requestId) ?? send.draftId;
+      // The chat the lost one may have started is no longer waited for here (#6269).
+      if (send.sessionId === null && drafts.getState().drafts[draftId]?.sessionId === null)
+        openOwnNewChat(send);
       const nextRequestId = crypto.randomUUID();
       options.noteTurnSend?.(nextRequestId);
       const { draftRef: _r, attachmentRefs: _a, ...template } = send.message;
@@ -1725,11 +1948,15 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         requestId: nextRequestId,
         message: { ...template, requestId: nextRequestId },
       });
-      root.stores.trackers.getState().rekeyRequest(requestId, nextRequestId);
+      // Its files went with a draft the host no longer has: it is the reader's again, unsent (#6771).
+      const replaced = draftSnapshots(drafts.getState().drafts[draftId]).some(
+        (s) => s.requestId === nextRequestId,
+      );
+      if (replaced) root.stores.trackers.getState().rekeyRequest(requestId, nextRequestId);
       // The old request is abandoned here: an answer for it now finds nothing.
       drafts.getState().abandonSend(requestId);
-      schedule(draftId, 0);
-      return true;
+      if (replaced) schedule(draftId, 0);
+      return replaced;
     },
 
     /**
@@ -1821,6 +2048,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
 
     dispose(): void {
       disposed = true;
+      commandsLost();
       freed();
       refusals.clear();
       for (const stop of reconcileTimers.values()) stop();

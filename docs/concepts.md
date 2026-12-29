@@ -17,13 +17,17 @@ rebuilt at any time:
 brain index --force   # rebuilds the derived index from the markdown
 ```
 
-Nothing is ever authoritative in `brain.db` that is not already in a file.
-Practical consequences:
+The [one recovery exception](decisions/mechanical-edit-checkpoints.md) covers
+acknowledgements of mechanical edits. Sync commits them to
+`.brain-cache/mtime-acknowledgements.json`. Deleting the database loses any
+later local acknowledgements or revocations. It also loses those of gitignored
+or uncommitted markdown, whose paths and hashes sync never writes to Git. This
+affects silent-edit warnings only.
 
 - **Never write to `brain.db` directly.** Create or edit markdown (or call
   `brain add` / the MCP write tools) and let the indexer sync.
 - **Upgrades are re-indexes.** A new `@schlessera/brain` with a new schema does
-  not need a data migration — `brain index --force` regenerates everything.
+  not need a data migration — `brain index --force` regenerates the derived index.
   The same goes for the index's location: 0.44.0 moved it from a root-level
   `brain.db` into `.brain-index/`, and a brain upgrading rebuilds it there.
   `brain doctor --fix` deletes the old root-level files.
@@ -71,7 +75,7 @@ Optional fields:
 Rules that keep the corpus machine-friendly:
 
 - **Bump `updated` when you change content.** Mechanical/format-only edits may
-  skip it — then run `brain accept-mtime` to re-baseline silent-edit detection.
+  skip it — then run `brain index` and `brain accept-mtime` to acknowledge the edit.
 - **Dates stay bare `YYYY-MM-DD` scalars.** No quotes, no timestamps.
 - **Arrays stay inline** (`[a, b]`), not block lists.
 - **`status: archived` removes a doc from default search.** It is how you retire
@@ -217,7 +221,7 @@ correctness (schema, unresolved links); audit is about health.
 - **Propagation lag** — a derivative document older than the canonical source it
   derives from (configured via `taxonomy.propagation`).
 - **Silent edits** — content changed without bumping `updated`. `brain accept-mtime`
-  baselines these once you have reviewed them.
+  acknowledges their indexed content once you have reviewed them.
 - **Broken links** — a wiki-link that resolves to nothing, by the same rules
   `brain validate` uses (a `warning`).
 - **Markers** — `[TODO: …]` and `[VERIFY: …]` notes, one `info` finding per
@@ -255,7 +259,11 @@ run moves every line into `.brain-cache/` and deletes them, so no paid
 enrichment is lost (#2725). A directory, unlike a loose file, can be masked
 whole from a provider-restricted hosted turn.
 
-Both are content-hash-keyed `{k, v}` JSONL, appended from `brain.db` after an
+The directory also holds `mtime-acknowledgements.json`, the
+[mechanical-edit checkpoint](integration-contract/cli.md#mechanical-edit-checkpoints).
+It is not a cache, and only sync writes it.
+
+Both caches are content-hash-keyed `{k, v}` JSONL, appended from `brain.db` after an
 embeddings run. They are **machine-managed**: never hand-edit them. They
 union-merge in any git merge, not only in `brain sync`: the template's
 `.gitattributes` gives both files git's built-in `merge=union` driver, and

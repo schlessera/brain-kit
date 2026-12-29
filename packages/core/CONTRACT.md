@@ -58,7 +58,7 @@ Facts, for documents that restate the same facts (bios, fact sheets):
 
 Rules:
 - Always bump `updated` when editing content. Mechanical/format-only edits may
-  skip it, then run `brain accept-mtime` to baseline silent-edit detection.
+  skip it, then run `brain index` and `brain accept-mtime` to acknowledge it.
 - Dates stay bare `YYYY-MM-DD` scalars; arrays stay inline (`[a, b]`).
 - A document with `generated_from` is regenerated from its source, not edited
   by hand: a hand edit is lost at the next regeneration. Change the source.

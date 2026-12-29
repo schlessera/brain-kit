@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -17,6 +18,7 @@ import {
   materializeDiagramExportSource,
 } from "../diagram-export-source.mjs";
 import { prepareDiagramExportSource } from "../prepare-diagram-export-source.mjs";
+import { scriptClosure } from "../../tests/helpers/script-closure";
 import { git as runGit } from "../../packages/core/tests/git-fixture";
 const repo = resolve(import.meta.dir, "../.."),
   roots: string[] = [];
@@ -62,6 +64,22 @@ function fixture() {
     },
   };
 }
+test("the native producer's test guard loads from the staged source alone", () => {
+  const { root, view } = fixture();
+  prepareDiagramExportSource(root);
+  const source = materializeDiagramExportSource(root, view());
+  const preload = "scripts/test-network-child-preload.ts";
+  expect(
+    scriptClosure([preload]).filter((file) => !existsSync(join(source, file))),
+    "THE_GUARD_IS_STAGED_WITH_ITS_IMPORTS",
+  ).toEqual([]);
+  const child = Bun.spawnSync(
+    [process.execPath, "--preload", join(source, preload), "-e", "console.log('Odysseus sails')"],
+    { cwd: source, env: { PATH: process.env.PATH! }, stdout: "pipe", stderr: "pipe" },
+  );
+  expect(child.exitCode, child.stderr.toString()).toBe(0);
+  expect(child.stdout.toString()).toBe("Odysseus sails\n");
+});
 test("tracked source views preserve bytes/modes and rebase every workspace root", () => {
   const { root, write, git, view } = fixture();
   write("packages/core/src/executable.ts", "export const Odysseus=1;");

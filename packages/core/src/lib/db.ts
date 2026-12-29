@@ -18,7 +18,7 @@ import { maintenanceConfigRoots } from "../config/env.js";
  * Bumping it is a contract change: update docs/integration-contract.md in the
  * same commit and re-check every floor the contract test lists.
  */
-export const SCHEMA_VERSION = 17;
+export const SCHEMA_VERSION = 18;
 
 /** Embedding identity written into index_metadata; defaults come from llm-defaults.ts. */
 export interface SchemaOptions {
@@ -569,7 +569,7 @@ function applyMigrations(db: Database, options?: SchemaOptions): void {
     setSchemaVersion(db, 16);
   }
 
-  if (currentVersion < SCHEMA_VERSION) {
+  if (currentVersion < 17) {
     // v17 — each chunk's source lines (#3683), which context assembly reads
     // to widen a folded chunk. Existing rows read NULL until the next index
     // run, which re-chunks every document for the chunker version that
@@ -580,6 +580,19 @@ function applyMigrations(db: Database, options?: SchemaOptions): void {
     if (!columns.some((c) => c.name === "end_line"))
       db.run("ALTER TABLE chunks ADD COLUMN end_line INTEGER");
 
+    setSchemaVersion(db, 17);
+  }
+
+  if (currentVersion < SCHEMA_VERSION) {
+    // v18 — deliberately independent of document IDs and deletion sweeps.
+    db.run(`CREATE TABLE IF NOT EXISTS mtime_operations (
+      id TEXT PRIMARY KEY NOT NULL,
+      path TEXT NOT NULL,
+      hash TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('accept','revoke')),
+      observed TEXT NOT NULL
+    )`);
+    db.run("CREATE INDEX IF NOT EXISTS idx_mtime_identity ON mtime_operations(path,hash,kind,id)");
     setSchemaVersion(db, SCHEMA_VERSION);
   }
 }

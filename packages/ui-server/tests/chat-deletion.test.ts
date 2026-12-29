@@ -6,6 +6,7 @@
  * removal is proven against the installed runtimes in the backend packages.
  * Synthetic Odysseus fixtures only: no provider, network or real transcript.
  */
+import { interactiveCapabilities } from "./helpers/fake-backend.js";
 import {
   createTestUiDb as createUiDb,
   openTestSqliteWriter as openSqliteWriter,
@@ -58,16 +59,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-const capabilities = {
-  resume: true,
-  permissions: true,
-  thinking: true,
-  attachments: true,
-  askUser: true,
-  costReporting: true,
-  concurrentSessions: true,
-  followUp: true,
-};
+const capabilities = interactiveCapabilities({ followUp: true });
 function backend(
   outcomes: Array<SessionHistoryRemovalOutcome | Error>,
   calls: SessionHistoryRemovalRequest[] = [],

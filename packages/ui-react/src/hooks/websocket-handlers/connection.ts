@@ -17,7 +17,9 @@ type ConnectionFrame =
   | "location_request"
   | "error"
   | "inbox_snapshot"
+  | "inbox_catch_up"
   | "inbox_delta"
+  | "draft_save_receipt"
   | "tool_resolution"
   | "session_queue"
   | "follow_up_refused"
@@ -77,9 +79,14 @@ export const connectionFrameHandlers = {
   inbox_snapshot: (msg, context) => {
     context.stores.inbox.getState().applySnapshot(msg);
   },
+  inbox_catch_up: (msg, context) => {
+    if (!context.stores.inbox.getState().applyCatchUp(msg)) context.subscribeInbox(msg.view, true);
+  },
   inbox_delta: (msg, context) => {
     context.stores.inbox.getState().applyDelta(msg);
   },
+  // A combined send's save (#6281): the draft client's, wherever the reader is by now.
+  draft_save_receipt: (msg, context) => context.draftSaved(msg),
   // Pending follow-ups (#1002): a connection-wide frame, never demultiplexed.
   session_queue: (msg, context) => context.queueReport(msg),
   // Names its follow-up, wherever the reader is by now (#6568).

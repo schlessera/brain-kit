@@ -8,7 +8,7 @@ import type {
 import type { AttachmentReadResult } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { createPrincipal } from "../src/db/principals";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { httpContractApp } from "./helpers/http-contract-app";
 import { ithacaPermitPdf, PERMIT_FACT } from "./helpers/odysseus-pdf";
 import { until } from "../../../tests/helpers/until";
@@ -46,7 +46,7 @@ test("a turn reads its own conversation's PDF page through the ws bridge, and no
       const ids = [...req.prompt.matchAll(/"id":"([a-f0-9-]{36})"/g)].map((m) => m[1]!);
       for (const id of [...ids, ...(other ? [other] : [])])
         reads.push(await req.bridge.readAttachment!({ id, pages: "2" }));
-      req.bridge.emit({ type: "result", sessionId, durationMs: 1, numTurns: 1, isError: false });
+      req.bridge.emit(resultFrame(sessionId, { outcome: undefined, costUsd: undefined }));
     },
   });
   const t = await httpContractApp({

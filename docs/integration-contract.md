@@ -100,6 +100,37 @@ See [the wire component](integration-contract/wire.md#network-tallies-per-turn-a
 and [the package API](integration-contract/package-api.md#network-tallies-per-turn-additive-0470-6570).
 This ships in a minor.
 
+## Incremental history (additive, 0.47.0, #6277)
+
+A client may prove the history rows it holds in `session_resume` and receive
+only what follows them. See
+[the wire component](integration-contract/wire.md#incremental-history-additive-0470-6277)
+and [the package API](integration-contract/package-api.md#incremental-history-additive-0470-6277).
+This ships in a minor.
+
+## Compact history (additive, 0.47.0, #6280)
+
+A client may ask for replayed rows without the text their `parts` repeat. See
+[the wire component](integration-contract/wire.md#compact-history-additive-0470-6280)
+and [the package API](integration-contract/package-api.md#compact-history-additive-0470-6280).
+This ships in a minor.
+
+## Requests in the hello and inbox catch-up (additive, 0.47.0, #6278)
+
+A client may put its first requests into `client_hello`, say on the upgrade
+that it resumes its chat itself, and continue an inbox view from a cursor. See
+[requests in the hello](integration-contract/wire.md#requests-in-the-hello-additive-0470-6278),
+[inbox catch-up](integration-contract/wire.md#inbox-catch-up-additive-0470-6278)
+and [the package API](integration-contract/package-api.md#requests-in-the-hello-and-inbox-catch-up-additive-0470-6278).
+This ships in a minor.
+
+## Save and send in one frame (additive, 0.47.0, #6281)
+
+A client may save a draft and send the message it hands over in one frame. See
+[the wire contract](integration-contract/wire.md#save-and-send-additive-0470-6281)
+and [the package API](integration-contract/package-api.md#save-and-send-additive-0470-6281).
+This ships in a minor.
+
 ## Photo capture and photo sets in the UI kit
 
 `@schlessera/brain-ui-kit` exports `PhotoCapture`, `PhotoSetViewer` and

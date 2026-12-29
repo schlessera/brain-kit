@@ -3,6 +3,7 @@ import { DEADLINE_FACTOR_ENV, watchdogMs } from "../../scripts/test-deadlines.js
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { TEST_MANAGED_SETTINGS } from "../../scripts/claude-launch.ts";
 import { WSL_SYSTEM32, wslPolicyMasks } from "../../scripts/measure/claude-runtime-isolation.ts";
 
 export interface Exchange {
@@ -292,7 +293,7 @@ const SYSTEM_FILES = [
  * the bwrap options that lay it over /etc with the outer view's system files.
  * It works even when the runner has no /etc/claude-code.
  */
-function privateEtc(dir: string, settings?: object): string[] {
+export function privateEtc(dir: string, settings?: object): string[] {
   mkdirSync(join(dir, "claude-code"), { recursive: true });
   for (const name of SYSTEM_FILES) writeFileSync(join(dir, name), "");
   if (settings)
@@ -366,6 +367,10 @@ export function offlineIsolation(
     : options.isolateManagedSettings
       ? wslPolicyMasks(exists).flatMap((path) => ["--tmpfs", path])
       : [];
+  const inner = join(scratch, "managed-settings");
+  const etc = options.isolateManagedSettings ? privateEtc(inner, options.managedSettings) : [];
+  if (options.isolateManagedSettings && options.managedSettings)
+    writeFileSync(join(inner, "claude-code", TEST_MANAGED_SETTINGS), "");
   return [
     ...host,
     "bwrap",
@@ -373,15 +378,39 @@ export function offlineIsolation(
     "--bind",
     "/",
     "/",
-    ...(options.isolateManagedSettings
-      ? privateEtc(join(scratch, "managed-settings"), options.managedSettings)
-      : []),
+    ...etc,
     ...windows,
     "--proc",
     "/proc",
     "--dev",
     "/dev",
   ];
+}
+
+/**
+ * The bwrap prefix for a test that builds its own sandbox around a probe that
+ * starts the Claude Code CLI: loopback only, and none of a host's managed
+ * settings. It runs on a stand-in host whose managed settings point at an
+ * unreachable model, so the test itself proves that they are hidden (#6479).
+ * Further bwrap options, then the command, follow it; `scratch` holds the files
+ * it binds.
+ */
+export function offlineClaudeSandbox(scratch: string): string[] {
+  return offlineIsolation(scratch, {
+    isolateManagedSettings: true,
+    hostManagedSettings: UNREACHABLE_MANAGED_SETTINGS,
+  });
+}
+
+/**
+ * Further bwrap options for that sandbox: a /tmp of its own. It keeps host-wide
+ * /tmp state, such as the per-UID maintenance ledger that other test processes
+ * hold, out of the probe (#3019). The checkout and `scratch` stay where they
+ * are, because either may itself be below the /tmp this covers (#1931).
+ */
+export function privateTmp(scratch: string): string[] {
+  const checkout = resolve(import.meta.dir, "../..");
+  return ["--tmpfs", "/tmp", "--bind", checkout, checkout, "--bind", scratch, scratch];
 }
 
 /**

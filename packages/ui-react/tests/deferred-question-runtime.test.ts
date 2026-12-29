@@ -1,3 +1,4 @@
+import { carriedFrames } from "./fixtures/client-frames.ts";
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 /**
  * A question nobody answers within its grace window (#5691), in real Chrome,
@@ -133,8 +134,8 @@ beforeAll(async () => {
       prompts.push(prompt);
       if (prompt.includes(HOLD)) {
         // A later turn of the chat, still working until the owner stops it (#6497).
-        const sessionId = resumed!;
-        bridge.emit({ type: "session_info", sessionId, isNew: false });
+        const sessionId = resumed ?? `odysseus-rigging-${++sequence}`;
+        bridge.emit({ type: "session_info", sessionId, isNew: !resumed });
         bridge.emit({ type: "text_delta", sessionId, text: "Checking the rigging." });
         await new Promise<void>((resolve) => {
           if (signal.aborted) resolve();
@@ -274,15 +275,24 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
   await context.route("**/*", (route) =>
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
   );
-  const up: Array<{ type: string; requestId?: string }> = [];
-  await context.routeWebSocket(/\/ws$/, (route) => {
+  const down: Array<{
+    type: string;
+    sessionId?: string;
+    requestId?: string;
+    turnId?: string;
+    startIndex?: number;
+  }> = [];
+  const up: Array<{ type: string; requestId?: string; turnId?: string }> = [];
+  await context.routeWebSocket(/\/ws(\?.*)?$/, (route) => {
     const upstream = route.connectToServer();
     route.onMessage((message) => {
       let type: string | undefined;
       try {
-        const frame = JSON.parse(String(message));
-        type = frame.type;
-        up.push({ type: frame.type, requestId: frame.requestId });
+        const carried = carriedFrames<(typeof up)[number]>(message);
+        type = carried[0]!.type;
+        up.push(
+          ...carried.map((f) => ({ type: f.type, requestId: f.requestId, turnId: f.turnId })),
+        );
       } catch {
         /* a frame that is not JSON is forwarded unrecorded */
       }
@@ -290,9 +300,13 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
         setTimeout(() => upstream.send(message), holdAnswersMs);
       else upstream.send(message);
     });
-    upstream.onMessage((message) => route.send(message));
+    upstream.onMessage((message) => {
+      const { type, sessionId, requestId, turnId, startIndex } = JSON.parse(String(message));
+      down.push({ type, sessionId, requestId, turnId, startIndex });
+      route.send(message);
+    });
   });
-  return { context, up };
+  return { context, up, down };
 }
 
 async function openPage(context: BrowserContext, theme: "dark" | "light"): Promise<Page> {
@@ -380,6 +394,198 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
         ).toBe(true);
       } finally {
         await context.close();
+      }
+    }, 120_000);
+  }
+  test("a deferred ask on an earlier page stays one card and accepts one answer", async () => {
+    const { context, up, down } = await newContext(390);
+    const peer = await newContext(390);
+    const send = async (page: Page, text: string) => {
+      const field = page.locator("textarea.bk-composer");
+      await field.fill(text);
+      await page.getByRole("button", { name: "Send", exact: true }).click();
+    };
+    try {
+      const page = await openPage(context, "light");
+      await send(page, "Ask me where to sail");
+      await page.locator("[data-ask-awaiting]").waitFor();
+      await page.getByText("I will wait for your answer.", { exact: false }).first().waitFor();
+      const sessionId = [...histories.keys()].at(-1)!;
+      const requestId = [...settlements.keys()].at(-1)!;
+      const [user, answer] = histories.get(sessionId)!;
+      // The backend publishes separate assistant steps. The question is in
+      // step 150, followed by its closing reply and a long, still-running turn.
+      histories.set(sessionId, [
+        ...Array.from({ length: 148 }, (_, i): SessionHistoryMessage => ({
+          role: i % 2 ? "assistant" : "user",
+          content: `Voyage ${i}`,
+          toolCalls: [],
+        })),
+        user!,
+        { role: "assistant", content: "Before we sail:", toolCalls: [] },
+        { role: "assistant", content: "", toolCalls: answer!.toolCalls },
+        { role: "assistant", content: "I will wait for your answer.", toolCalls: [] },
+        { role: "user", content: HOLD, toolCalls: [] },
+        ...Array.from({ length: 147 }, (_, i): SessionHistoryMessage => ({
+          role: "assistant",
+          content: `Checking the rigging. Step ${i}`,
+          toolCalls: [],
+        })),
+      ]);
+      // A single running session gets an unpaged snapshot on connect.
+      // Keep another session busy so this tab gets the normal cold resume.
+      const other = await openPage(peer.context, "light");
+      await send(other, HOLD);
+      await other.getByText("Checking the rigging.", { exact: false }).first().waitFor();
+      await send(page, HOLD);
+      await page.getByText("Checking the rigging.", { exact: false }).first().waitFor();
+      down.length = 0;
+      await page.reload();
+      await page.getByRole("button", { name: "Show all for Find" }).waitFor();
+      const asks = () =>
+        down.filter((f) => f.type === "ask_user_request" && f.requestId === requestId);
+      const pages = () =>
+        down.filter((f) => f.type === "session_history" && f.sessionId === sessionId);
+      await page.locator("[data-ask-awaiting]").waitFor();
+      expect(pages().map((f) => f.startIndex)).toEqual([200]);
+      const announced = asks().length;
+      expect(announced).toBeGreaterThan(0);
+      await page.getByRole("radio", { name: /Ithaca/ }).click();
+      expect(await page.getByRole("radio", { name: /Ithaca/ }).getAttribute("aria-checked")).toBe(
+        "true",
+      );
+      await page.getByRole("button", { name: "Show all for Find" }).click();
+      await page.locator('[data-transcript-anchor="0"]').waitFor({ state: "attached" });
+      expect(pages().map((f) => f.startIndex)).toEqual([200, 100, 0]);
+      expect(asks()).toHaveLength(announced);
+      expect(await page.locator("[data-ask-ended]").count(), "NO_DUPLICATE_ENDED_ASK").toBe(0);
+      const card = page.locator("[data-ask-awaiting]");
+      expect(await card.count()).toBe(1);
+      expect(
+        await page.evaluate<string[]>("window.__answers.activeCardRequestIds()"),
+        "ONE_ASK_IN_BUFFER",
+      ).toEqual([requestId]);
+      expect(
+        await card.getByRole("radio", { name: /Ithaca/ }).getAttribute("aria-checked"),
+        "KEEP_DRAFT_PICK",
+      ).toBe("true");
+      await card.getByRole("button", { name: "Submit", exact: true }).click();
+      await page.waitForFunction(
+        (id) =>
+          (
+            window as unknown as { __answers: { deliveries(): Record<string, { state: string }> } }
+          ).__answers.deliveries()[id]?.state === "answered",
+        requestId,
+      );
+      const turnId = asks().at(-1)!.turnId;
+      expect(turnId).toBeString();
+      expect(up.filter((f) => f.type === "ask_user_response")).toEqual([
+        { type: "ask_user_response", requestId, turnId },
+      ]);
+      expect(await page.locator("[data-ask-awaiting]").count()).toBe(0);
+    } finally {
+      await context.close();
+      await peer.context.close();
+    }
+  }, 120_000);
+  for (const tail of ["one unanswered prompt", "prompts alone"] as const) {
+    test(`a deferred ask on an earlier page shows and takes one answer when the page in view ends on a prompt (${tail})`, async () => {
+      const { context, up, down } = await newContext(390);
+      const peer = await newContext(390);
+      const send = async (page: Page, text: string) => {
+        await page.locator("textarea.bk-composer").fill(text);
+        await page.getByRole("button", { name: "Send", exact: true }).click();
+      };
+      try {
+        const page = await openPage(context, "light");
+        await send(page, "Ask me where to sail");
+        await page.locator("[data-ask-awaiting]").waitFor();
+        await page.getByText("I will wait for your answer.", { exact: false }).first().waitFor();
+        const sessionId = [...histories.keys()].at(-1)!;
+        const requestId = [...settlements.keys()].at(-1)!;
+        const [user, answer] = histories.get(sessionId)!;
+        // The question is in step 150. The running turn has saved no step, so
+        // the history ends on its prompt.
+        histories.set(sessionId, [
+          ...Array.from({ length: 148 }, (_, i): SessionHistoryMessage => ({
+            role: i % 2 ? "assistant" : "user",
+            content: `Voyage ${i}`,
+            toolCalls: [],
+          })),
+          user!,
+          { role: "assistant", content: "Before we sail:", toolCalls: [] },
+          { role: "assistant", content: "", toolCalls: answer!.toolCalls },
+          { role: "assistant", content: "I will wait for your answer.", toolCalls: [] },
+          ...Array.from({ length: 147 }, (_, i): SessionHistoryMessage => ({
+            role: tail === "prompts alone" || i % 2 === 0 ? "user" : "assistant",
+            content: `Checking the hull. Step ${i}`,
+            toolCalls: [],
+          })),
+          { role: "user", content: HOLD, toolCalls: [] },
+        ]);
+        // Another busy session, so that this tab gets the paged cold resume.
+        const other = await openPage(peer.context, "light");
+        await send(other, HOLD);
+        await other.getByText("Checking the rigging.", { exact: false }).first().waitFor();
+        await send(page, HOLD);
+        await page.getByText("Checking the rigging.", { exact: false }).first().waitFor();
+        down.length = 0;
+        await page.reload();
+        const older = page.getByRole("button", { name: "Show all for Find" });
+        await older.waitFor();
+        const asks = () =>
+          down.filter((f) => f.type === "ask_user_request" && f.requestId === requestId);
+        const pages = () =>
+          down.filter((f) => f.type === "session_history" && f.sessionId === sessionId);
+        const card = page.locator("[data-ask-awaiting]");
+        await page
+          .waitForFunction(
+            (id) =>
+              (window as unknown as { __answers: { activeCardRequestIds(): string[] } }).__answers
+                .activeCardRequestIds()
+                .includes(id),
+            requestId,
+          )
+          .catch(() => {
+            throw new Error("PAGED_ASK_DRAWN: the page in view shows no card for the question");
+          });
+        await card.waitFor();
+        expect(await card.count(), "ONE_CARD_IN_VIEW").toBe(1);
+        expect(pages().map((f) => f.startIndex)).toEqual([200]);
+        const announced = asks().length;
+        expect(announced).toBeGreaterThan(0);
+        await card.getByRole("radio", { name: /Ithaca/ }).click();
+        await older.click();
+        await page.locator('[data-transcript-anchor="0"]').waitFor({ state: "attached" });
+        expect(pages().map((f) => f.startIndex)).toEqual([200, 100, 0]);
+        expect(asks(), "NOT_ANNOUNCED_AGAIN").toHaveLength(announced);
+        expect(await page.locator("[data-ask-ended]").count(), "NO_DUPLICATE_ENDED_ASK").toBe(0);
+        expect(await card.count(), "ONE_CARD_IN_FULL").toBe(1);
+        expect(
+          await page.evaluate<string[]>("window.__answers.activeCardRequestIds()"),
+          "ONE_ASK_IN_BUFFER",
+        ).toEqual([requestId]);
+        expect(
+          await card.getByRole("radio", { name: /Ithaca/ }).getAttribute("aria-checked"),
+          "KEEP_DRAFT_PICK",
+        ).toBe("true");
+        await card.getByRole("button", { name: "Submit", exact: true }).click();
+        await page.waitForFunction(
+          (id) =>
+            (
+              window as unknown as {
+                __answers: { deliveries(): Record<string, { state: string }> };
+              }
+            ).__answers.deliveries()[id]?.state === "answered",
+          requestId,
+        );
+        expect(up.filter((f) => f.type === "ask_user_response")).toEqual([
+          { type: "ask_user_response", requestId, turnId: asks().at(-1)!.turnId },
+        ]);
+        expect(await card.count()).toBe(0);
+      } finally {
+        await context.close();
+        await peer.context.close();
       }
     }, 120_000);
   }

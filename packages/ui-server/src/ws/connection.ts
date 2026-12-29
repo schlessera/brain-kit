@@ -13,15 +13,24 @@ import {
   CHAT_DELETION_CAPABILITY,
   COMPOSER_FILES_CAPABILITY,
   PHOTO_SETS_CAPABILITY,
+  COMPACT_HISTORY_CAPABILITY,
+  DRAFT_SAVE_AND_SEND_CAPABILITY,
+  EXPLICIT_RESUME_PARAM,
   FOLLOW_UP_ACTIONS_CAPABILITY,
   HANDOFF_ATTACHMENTS_CAPABILITY,
   HANDOFF_RETRY_CAPABILITY,
+  HELLO_BOOTSTRAP_CAPABILITY,
+  INBOX_CATCH_UP_CAPABILITY,
+  INCREMENTAL_HISTORY_CAPABILITY,
+  HISTORY_PAGING_CAPABILITY,
   LIVENESS_CAPABILITY,
   NETWORK_APPROVAL_SCOPES_CAPABILITY,
   NETWORK_GRANTS_CAPABILITY,
   NETWORK_TURNS_CAPABILITY,
   PROTOCOL_REV,
   SESSION_RECOVERY_CAPABILITY,
+  type BootstrapRequest,
+  type ClientHello,
 } from "@schlessera/brain-ui-sdk/protocol";
 import {
   parseClientMessage,
@@ -60,6 +69,15 @@ export function answerQueueKey(principalId: string): string {
     .slice(0, 22);
 }
 
+/** The frames `client_hello.bootstrap` may carry (#6278). */
+const BOOTSTRAP_TYPES: ReadonlySet<unknown> = new Set<BootstrapRequest["type"]>([
+  "session_resume",
+  "activity_subscribe",
+  "inbox_subscribe",
+  "safety_read",
+  "safety_subscribe",
+]);
+
 const CONNECTION_LIMIT_CLOSE_CODE = 4008;
 const CONNECTION_LIMIT_CLOSE_REASON = "Connection limit reached";
 const REVOKED_BEFORE_ADMISSION_CLOSE_CODE = 1008;
@@ -74,7 +92,12 @@ const REVOKED_BEFORE_ADMISSION_CLOSE_REASON = "Sessions invalidated";
  * production runs, which is what makes an assertion about a dropped frame an
  * assertion about the shipped code rather than about a re-implementation.
  */
-export function createWsHandlers(host: WsHost, principal: Principal) {
+export function createWsHandlers(
+  host: WsHost,
+  principal: Principal,
+  /** The upgrade's `explicitResume=1` (#6278): this client resumes its chat itself. */
+  explicitResume = false,
+) {
   // One bucket per connection, created here so it lives and dies with the
   // socket rather than in a map keyed by something a peer controls.
   const limiter = host.newRateLimiter();
@@ -93,7 +116,37 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
     principal,
     authorization,
   };
-  return {
+  let greeted = false;
+
+  /**
+   * Run what a first `client_hello` asks for (#6278). Each request is a frame
+   * of its own to everything after this: metered, validated, authorized,
+   * answered and cleaned up as if it had arrived alone after the hello.
+   */
+  function bootstrap(hello: ClientHello, ws: WSContext): void {
+    const first = !greeted;
+    greeted = true;
+    if (!first || !hello.bootstrap) return;
+    // Another account's requests are not this one's: the hello it got says so.
+    if (hello.bootstrap.principalKey !== answerQueueKey(principal.id)) {
+      host.reportDroppedFrame("bootstrap_principal");
+      return;
+    }
+    for (const request of hello.bootstrap.requests) {
+      if (BOOTSTRAP_TYPES.has(request.type))
+        handlers.onMessage(new MessageEvent("message", { data: JSON.stringify(request) }), ws);
+      else {
+        host.reportDroppedFrame("parse_error", "Unknown bootstrap request");
+        host.sendMessage(ws, {
+          type: "error",
+          code: "PARSE_ERROR",
+          message: "Unknown bootstrap request",
+        });
+      }
+    }
+  }
+
+  const handlers = {
     async onOpen(_evt: Event, ws: WSContext) {
       if (!connection.authorization.valid) {
         connection.authorization.release();
@@ -161,6 +214,13 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
               }
             : {}),
           multiSession: true,
+          // `session_resume` may prove rows the client holds (#6277).
+          [INCREMENTAL_HISTORY_CAPABILITY]: true,
+          // Replayed rows may leave out text their parts repeat (#6280).
+          [COMPACT_HISTORY_CAPABILITY]: true,
+          // `client_hello.bootstrap` runs with the hello (#6278).
+          [HELLO_BOOTSTRAP_CAPABILITY]: true,
+          [HISTORY_PAGING_CAPABILITY]: true,
           askUser: true,
           askUserList: true,
           askUserRank: true,
@@ -180,7 +240,7 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
                 ...(host.activity.store.writeClientReceipt ? { clientTurnReceipts: true } : {}),
               }
             : {}),
-          ...(host.inbox ? { inbox: true } : {}),
+          ...(host.inbox ? { inbox: true, [INBOX_CATCH_UP_CAPABILITY]: true } : {}),
           // Offered to clients that declare it in client_hello (#957).
           toolResolution: true,
           // In-place card updates & revision echo (#4966); explicit scopes & grant list (#3595).
@@ -197,7 +257,8 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
           // `follow_up_withdraw` from connections that declare it (#6568).
           [FOLLOW_UP_ACTIONS_CAPABILITY]: true,
           ...(host.conversations ? { liveConversation: true, conversationPause: true } : {}),
-          ...(host.drafts ? { sessionDrafts: true } : {}),
+          // `draft_save_and_send` is one Send in one frame (#6281).
+          ...(host.drafts ? { sessionDrafts: true, [DRAFT_SAVE_AND_SEND_CAPABILITY]: true } : {}),
           // POST /api/drafts/:draftId/files stores originals and
           // chat_message.attachmentRefs is accepted (#3153).
           ...(host.attachmentLimits ? { [COMPOSER_FILES_CAPABILITY]: true } : {}),
@@ -256,9 +317,6 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
             turn,
           ),
         );
-        // Snapshot-on-connect owns a lease separate from the socket: a close
-        // while history loads must not make this work invisible to revocation.
-        const releaseAuthorization = connection.authorization.retain();
         const finishSnapshot = () => {
           const current = coordinator.bySession.get(sid);
           host.sendMessage(ws, {
@@ -270,6 +328,14 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
           });
           resendPendingInteractive(host, ws, principal.id);
         };
+        // The client asks for the history it shows; a second copy would only repeat it (#6278).
+        if (explicitResume) {
+          finishSnapshot();
+          return;
+        }
+        // Snapshot-on-connect owns a lease separate from the socket: a close
+        // while history loads must not make this work invisible to revocation.
+        const releaseAuthorization = connection.authorization.retain();
         try {
           const backend = await host.registry.getBackendForSession(
             catalog.getStoredBackendId(sid) ?? turn.backend.id,
@@ -286,6 +352,9 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
                   host.prepareHistory(sid, history, false, ws),
                   host.catalog.readStateRoom?.(sid),
                   host.catalog.readContextSize?.(sid),
+                  undefined,
+                  null,
+                  { compact: connection.capabilities?.[COMPACT_HISTORY_CAPABILITY] === true },
                 );
               finishSnapshot();
             },
@@ -401,12 +470,15 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
             message: "Failed to handle message",
             ...(parsed.message.type === "chat_message" && parsed.message.requestId
               ? { requestId: parsed.message.requestId }
-              : {}),
+              : parsed.message.type === "draft_save_and_send"
+                ? { requestId: parsed.message.message.requestId }
+                : {}),
           });
         })
         .finally(() => {
           releaseAuthorization();
         });
+      if (parsed.message.type === "client_hello") bootstrap(parsed.message, ws);
     },
 
     onClose(evt: CloseEvent, ws: WSContext) {
@@ -463,6 +535,7 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
       connection.authorization.release();
     },
   };
+  return handlers;
 }
 
 /** Build the Hono WebSocket upgrade handler bound to one host. */
@@ -472,7 +545,7 @@ export function createWsUpgrade(host: WsHost): MiddlewareHandler<AppEnv> {
     if (!principal) {
       return c.json({ error: "Authentication required" }, 401);
     }
-    const handlers = createWsHandlers(host, principal);
+    const handlers = createWsHandlers(host, principal, c.req.query(EXPLICIT_RESUME_PARAM) === "1");
     const upgrade = upgradeWebSocket(() => handlers);
     try {
       return await upgrade(c, async () => {

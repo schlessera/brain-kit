@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { WSContext } from "../src/ws/clients";
 import { queryGovernanceEvents, recordGovernanceEvent } from "../src/governance/events";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import {
   addClient,
   closeDb,
@@ -47,14 +47,7 @@ test("a new conversation's governance events written before session_info join it
             profile: "strict",
           });
           req.bridge.emit({ type: "session_info", sessionId: "sess-ithaca", isNew: true });
-          req.bridge.emit({
-            type: "result",
-            sessionId: "sess-ithaca",
-            numTurns: 1,
-            durationMs: 1,
-            isError: false,
-            outcome: "success",
-          });
+          req.bridge.emit(resultFrame("sess-ithaca", { costUsd: undefined }));
         },
       }),
     ],

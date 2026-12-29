@@ -270,7 +270,9 @@ stays stored (#2741). In
 every denied turn the committed generated-text caches read as empty:
 `.brain-cache/` is an empty read-only folder (#2725), and any root-level
 `.context-cache.jsonl` or `.asset-cache.jsonl` an earlier release left reads
-as empty (#2692). The same holds in every turn allowed only some provider
+as empty (#2692). `.brain-cache/` also holds the mechanical-edit checkpoint,
+which names documents of every folder, so a denied turn cannot read it
+either. The same holds in every turn allowed only some provider
 folders; a turn allowed every one sees `.brain-cache/` (below).
 
 **Allowed recipients (additive in 0.44.0, #2695).** A turn's recipient is the

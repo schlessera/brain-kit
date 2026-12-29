@@ -137,10 +137,17 @@ changes.
 
 ## brain.db and supported index reads
 
-The disposable index is `<brain>/.brain-index/brain.db`. Its SQLite sidecars
-live alongside it. A root-level `brain.db` from before 0.44.0 is a stale
-copy. Markdown is authoritative. Rebuild with `brain index --force` and
-never write the database from outside core.
+The index lives at `<brain>/.brain-index/brain.db` alongside its SQLite
+sidecars. A root-level `brain.db` from before 0.44.0 is a stale copy.
+Markdown is authoritative. `brain index --force` regenerates all indexed
+content. Never write the database from outside core.
+
+[Mechanical-edit acknowledgements](cli.md#mechanical-edit-checkpoints)
+are the only exception to the disposable-index rule. Erasing the index
+directory can lose accepts, revocations and causal metadata recorded since
+the last committed sync checkpoint. Both `brain index` on a fresh clone
+and `brain index --force` restore operations from the checkpoint committed
+at `HEAD`.
 
 Use the CLI, MCP or [supported queries](../content-index-queries.md).
 The [query contract](package-api.md#content-index-query-api) covers the
@@ -151,10 +158,14 @@ keys. [Migrate a direct reader](../content-index-queries.md#migrate-a-direct-rea
 before upgrading.
 
 `SCHEMA_VERSION` from `@schlessera/brain` reports the writer's
-`schema_version` (currently **17**). It remains a supported diagnostic,
+`schema_version` (currently **18**). It remains a supported diagnostic,
 as do the observed `schemaVersion` fields on query snapshots and graph
 results. Core checks compatibility for each operation. A version number
 alone cannot establish that the requested data is readable.
+
+On upgrade to schema 18, existing mtime-only baselines stay local. The
+migration never infers an accepted hash from a date. Markdown files with
+invalid UTF-8 bytes are indexed again once.
 
 An unchanged index run can reuse a previously computed graph. Check
 `readGraphMeta` for availability, provenance and staleness. `brain graph compute`
@@ -206,6 +217,9 @@ including index publication diagnostics, keep their contracts.
   `relevance: primary`.
 - The configured inbox dir (default `notes/`) with `status: active` =
   unprocessed inbox (capture targets this).
+- `.brain-cache/mtime-acknowledgements.json` is the
+  [mechanical-edit checkpoint](cli.md#mechanical-edit-checkpoints), not a
+  cache. Only sync writes it.
 - Committed sidecars `.brain-cache/contexts.jsonl` /
   `.brain-cache/assets.jsonl` (breaking in 0.44.0, #2725; before it, the
   root-level `.context-cache.jsonl` / `.asset-cache.jsonl`):

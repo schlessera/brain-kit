@@ -159,7 +159,7 @@ signatures (every public export and the types it is made of)
             span: SpanRow;
         }>;
         latestChangeCursor(): number;
-        snapshotRun(runId: string, rootOnly?: boolean): RunSnapshot | null;
+        snapshotRun(runId: string, rootOnly?: boolean, includeEvents?: boolean): RunSnapshot | null;
         runHighWaterSeq(runId: string): number;
         getSpan(spanId: string): SpanRow | null;
         previousSessionRoot?(spanId: string, sessionId: string): SpanRow | null;
@@ -3037,7 +3037,9 @@ signatures (every public export and the types it is made of)
     };
   WSContext (packages/ui-server/src/ws/clients.ts)
     export type WSContext = {
-        send: (data: string) => void;
+        send: (data: string, options?: {
+            compress: boolean;
+        }) => void;
         close?: (code?: number, reason?: string) => void;
         raw?: unknown;
     };

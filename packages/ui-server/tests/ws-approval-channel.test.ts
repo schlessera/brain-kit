@@ -17,9 +17,10 @@ import { createWsHandlers } from "../src/ws/connection";
 import { WsHost } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { BrainUiClient } from "@schlessera/brain-ui-sdk/client";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 function fakeSocket(): WSContext & { frames: () => any[] } {
   const sent: string[] = [];
@@ -61,17 +62,11 @@ function setup() {
         kind: "tool",
       });
       await new Promise<void>((r) => (state.finish = r));
-      bridge.emit({
-        type: "result",
-        sessionId: "sess-channel",
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      bridge.emit(resultFrame("sess-channel", { costUsd: undefined }));
     },
   });
   const host = new WsHost({
+    brainPath: hostBrain(),
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     observability,

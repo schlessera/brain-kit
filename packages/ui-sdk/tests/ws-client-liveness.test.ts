@@ -198,6 +198,7 @@ describe("the client hello", () => {
     expect(sockets[0]!.frames("client_hello")[0].capabilities).toEqual({
       askReceipts: true,
       followUpQueue: true,
+      historyPaging: true,
       followUpActions: true,
       toolResolution: true,
       sessionDialogue: true,
@@ -212,6 +213,9 @@ describe("the client hello", () => {
       networkApprovalScopes: true,
       networkGrants: true,
       networkTurns: true,
+      incrementalHistory: true,
+      compactHistory: true,
+      inboxCatchUp: true,
     });
     client.close();
   });

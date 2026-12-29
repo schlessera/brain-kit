@@ -10,7 +10,7 @@ compatibility guarantee. Authentication requirements are a separate property.
 A public liveness probe can be supported; an authenticated settings route can
 be internal.
 
-The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, photo-set, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, hosted compute abandonment, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review, storage-events and keep-in-brain routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 256 unique declared
+The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, photo-set, session-recovery, attachment-read, interactive HTML preview, public link management, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, hosted compute abandonment, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Calendar compensation, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, host-secret, sync policy-review, storage-events and keep-in-brain routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 257 unique declared
 method/path pairs, plus the conditional SPA fallback. It describes the current
 implementation, including limitations, rather than a proposed redesign.
 Unknown response fields must be tolerated. There is no HTTP API revision
@@ -26,6 +26,7 @@ client code has a gap. Source owners are listed after the table.
 
 | Method | Path | Class | Purpose | Consumers, existing promise and reason |
 | --- | --- | --- | --- | --- |
+| GET | `/api/bootstrap` | S | Combine selected independent startup reads | Independent clients can request each section under its own visibility rules. |
 | GET | `/api/storage/removals` | S | Read removal capability and latest receipt | Current human-owner authority; exact canonical attachments only. |
 | POST | `/api/storage/removals/inspection` | S | Inspect current attachment facts | Read bounded eligibility and consequences without allocating a durable operation. |
 | POST | `/api/storage/removals/reviews` | S | Review exact attachment paths | Bound versions, consequences and recovery coverage before confirmation. |
@@ -289,7 +290,7 @@ Authentication factories live in [auth.ts](../packages/ui-server/src/middleware/
 [passkeys.ts](../packages/ui-server/src/middleware/passkeys.ts) and
 [principals.ts](../packages/ui-server/src/middleware/principals.ts).
 [app.ts](../packages/ui-server/src/app.ts) owns prefixing and middleware order.
-All 256 declared endpoints are mounted regardless of backend, renderer or
+All 257 declared endpoints are mounted regardless of backend, renderer or
 speech-provider availability: unavailable capabilities return the responses
 below rather than removing their handlers. Only static serving is conditional.
 
@@ -817,7 +818,42 @@ So does every other route that names a session (additive, #5939): another
 account's chat gets what an unknown id gets on that route
 ([contract](integration-contract/http.md#every-session-route-answers-only-the-chats-account-additive-5939)).
 
-**GET /api/sessions.** Optional `includeRetainedConversations=true` adds the caller's account's host-only conversation metadata in `retainedConversations` (#3963) (`id`, `created_at`), without fabricating backend sessions or tasks. At most 200 metadata rows are returned; `retainedAfter` is the exclusive ID cursor for the next page. Omit it for the first page. Dialogue itself uses the separately negotiated bounded WebSocket history protocol. Returns `{ sessions: ChatSession[],
+### Startup and bounded details
+
+**GET /api/bootstrap** returns `{ sections: { [name]: { status, body } } }`.
+Each body is the JSON response of the corresponding GET, including its
+ordinary failures. An unavailable route may have a null body. Section failures
+are independent. Loss of authentication refuses the whole read. Every response
+carries `Cache-Control: private, no-store`. There is no conditional reuse.
+Compression follows the usual response limits.
+
+`include` selects comma-separated names. The default reads `sessions` (including
+the first page of retained histories), `providers`, `voiceProviders`, `storage` (guidance),
+`wikilinks`, `drafts` (with bodies) and `inbox` (Activity). With `session`, the
+default also reads `attachments` (attachment reads), `grants` (network grants)
+and `runs` (the session's latest ten Activity runs with spans, forwarding
+`activityCompute`). Each keeps its own unknown-session response. Unsupported
+names or session sections without a session return 400. The optional session ID
+is nonempty, at most 2048 characters and cannot be a dot segment.
+
+Only explicit `digest` inclusion visits the Activity digest and forwards
+`client` for the separate Actions summary. Report the browser's notification
+zone first. The paired client keeps this visit separate. Status and the
+authenticated connectivity probe remain separate reads. The PWA also fetches
+the session list independently so that a slow provider or wikilink lookup
+cannot delay the list.
+
+**GET /api/activity/runs?include=spans** adds `details` for unpruned finished
+runs, as on individual reads without payloads, and `omittedRunIds` for skipped
+details. **GET /api/drafts?include=body** adds `draftCount`, `bodies` and
+`omittedDraftIds` to the complete ordered summary list. A body must match its
+listed revision. Both options attempt the first ten eligible records in order
+and cap each additional detail array at 256 KiB serialized UTF-8, including
+brackets and separators, also within bootstrap. Neither truncates a record.
+Read missing details individually as needed. A summary-only host accepts the
+original reads. Discard inconsistent counts before inferring draft deletion.
+
+**GET /api/sessions.** Optional `includeRetainedConversations=true` adds the caller's account's host-only conversation metadata in `retainedConversations` (#3963) (`id`, `created_at`), without fabricating backend sessions or tasks. At most 200 metadata rows are returned; `retainedAfter` is the exclusive ID cursor for the next page. Omit it for the first page. With `includeRetainedConversations=true`, add `retainedOnly=true` to skip native scans and receive `sessions: []` on continuations. Without that include option the flag returns 400. Fully retired batches are skipped internally and cursors name only visible rows. Dialogue itself uses the separately negotiated bounded WebSocket history protocol. Returns `{ sessions: ChatSession[],
 unavailableBackends?: string[] }`, newest lastActiveAt first. Each session has
 id, nullable title, createdAt, lastActiveAt, totalCostUsd, numTurns and
 backendId. Stored nonzero accounting supplements a backend's zero figures.
@@ -965,7 +1001,7 @@ empty directory metadata is not invented.
 | Supported operation | Inputs/defaults | Success and observable behavior | Errors |
 | --- | --- | --- | --- |
 | GET `/api/activity/runs` | Optional origin/job/session/status strings; `activityCompute=1` declares the client parses `compute`-origin runs, which are omitted otherwise (#3108); limit defaults 50, Number-converted and clamped 1–200 (zero/NaN → 50); before Number-converted, default now+1 (zero/NaN → default) | `{ live: ActivityRunSummary[], history: ActivityRunSummary[] }`. Live open roots match origin/job/session, are not limited/paginated or filtered by before/status. History is newest-first rollups strictly before before, with all filters and limit; live IDs excluded. SDK summary preserves unknown/null accounting. Live, history and `lifecycles` hold only the runs the caller may read, chosen before limit: its account's, and host material for the host's owner ([#5933](integration-contract/http.md#activity-reads-reach-the-runs-account-5933)). | Read failures 500 `{ error }`; filters are not enum-validated by the route. |
-| GET `/api/activity/runs/:runId` | Run ID; `include=payloads` opts into tool_input/tool_output events (a host Google tool's two events hold only its operation and sizes, never its input or output; #5125; in a chat that holds Google data, a subagent's transcript events, description and summary and a subagent call's input and output hold only their sizes, and a failed subagent call and a run whose runtime reported a failure keep fixed reasons, the run's `auth_failure` event only its class; #5537); a `compute:` run needs `activityCompute=1` and is an unknown run without it (#3108) | `ActivityRunDetail`: retained `{ runId, detailPruned:false, spans, events, highWaterSeq, rollup? }`; after pruning `{ runId, detailPruned:true, rollup }`. The hourly Activity prune deletes a host Google tool span and its events once the span started more than 30 days ago, up to 1,000 spans a pass, so a retained run can still show one until a later pass deletes it ([Activity](integration-contract/mcp.md#host-gmail-tools-additive-0460-4207)). Same wire mappers and accounting semantics as activity WS frames. | Never-existed run 404 `{ error: "Unknown run" }`, and so is a run the caller may not read ([#5933](integration-contract/http.md#activity-reads-reach-the-runs-account-5933)); read failures 500 `{ error }`. Pruned detail is a successful resolution, not a missing run. |
+| GET `/api/activity/runs/:runId` | Run ID; `include=payloads` opts into tool_input/tool_output events, optionally limited to one span by `payloadSpanId` (a host Google tool's two events hold only its operation and sizes, never its input or output; #5125; in a chat that holds Google data, a subagent's transcript events, description and summary and a subagent call's input and output hold only their sizes, and a failed subagent call and a run whose runtime reported a failure keep fixed reasons, the run's `auth_failure` event only its class; #5537); a `compute:` run needs `activityCompute=1` and is an unknown run without it (#3108) | `ActivityRunDetail`: retained `{ runId, detailPruned:false, spans, events, highWaterSeq, rollup? }`; after pruning `{ runId, detailPruned:true, rollup }`. The hourly Activity prune deletes a host Google tool span and its events once the span started more than 30 days ago, up to 1,000 spans a pass, so a retained run can still show one until a later pass deletes it ([Activity](integration-contract/mcp.md#host-gmail-tools-additive-0460-4207)). Same wire mappers and accounting semantics as activity WS frames. | Never-existed run 404 `{ error: "Unknown run" }`, and so is a run the caller may not read ([#5933](integration-contract/http.md#activity-reads-reach-the-runs-account-5933)); read failures 500 `{ error }`. Pruned detail is a successful resolution, not a missing run. |
 | GET `/api/activity/rollups` | days: truncate Number, zero/NaN/absent → 7, clamp 1–90 | `ActivityRollups`: `{ timeZone, days, jobs, sessions }`, aggregates over runs started at/after now−days. Days newest-first, in configured timezone (default UTC); invalid timezone grouping degrades to UTC. Root-only sums; unknown list cost is a floor, unknown effective cost is counted by unpricedRuns. Every group counts only the runs the caller may read ([#5933](integration-contract/http.md#activity-reads-reach-the-runs-account-5933)). | Read failures 500 `{ error }`. No upper bound is applied by this older aggregate route. Both cost axes round each completed group sum to four decimals at the response boundary; stored costs retain their original precision. |
 | GET `/api/activity/stats` | days: truncate Number, zero/NaN/absent → 30, clamp 1–90 | Full `ActivityRuntimeStats`, specified in the [runtime-stats contract](integration-contract/http.md#runtime-stats-get-apiactivitystats-additive-in-0370). Closed window, labeled coverage, raw sums, independent unpriced counters and nullable incomplete averages. | Read/computation failures 500 `{ error }`. Does not read brain.db. Answers the host's owner only: any other principal gets 403 `{ error: "Owner access required" }` ([#5933](integration-contract/http.md#activity-reads-reach-the-runs-account-5933)). |
 | GET `/api/activity/turn-timings/summary` | Positive integer `limit` (default 100, capped at 200), epoch-millisecond bounds `since` and `before`, optional `origin` and `outcome` | Returns `{ limit, groups }` with per-build timings and counts of open and absent observations. See the [turn timing summary contract](integration-contract/wire.md#turn-timing-summary). | Invalid limit or window returns 400. Anyone but the host's owner gets 403 (#5945). |
@@ -1195,7 +1231,9 @@ credential/IP policy, then connection capacity, then upgrade. Rejected origin:
 `WebSocket connection limit reached`; authenticated non-upgrade: 400
 `{ error:"WebSocket upgrade required" }`. A successful upgrade changes the
 transport; wire negotiation, frames and close behavior are governed by that
-existing contract, not by a JSON HTTP success envelope. There is no bearer-token
+existing contract, not by a JSON HTTP success envelope. The optional
+`explicitResume=1` query flag leaves out one unasked history
+([requests in the hello](integration-contract/wire.md#requests-in-the-hello-additive-0470-6278)). There is no bearer-token
 query parameter or new HTTP version negotiation in this inventory.
 
 ## Recorded gaps

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { resolveTurnTarget } from "../src/ws/routing";
 import type { WSContext } from "../src/ws/clients";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import {
   closeDb,
@@ -15,6 +15,7 @@ import {
   useTestDb,
 } from "./helpers/test-host";
 import { until as waitFor } from "../../../tests/helpers/until";
+import { hostBrain } from "./helpers/host-brain";
 
 const catalog = createSessionCatalog(() => getDb());
 
@@ -106,14 +107,7 @@ describe("websocket backend routing", () => {
           isNew: true,
           providerId: "gemini",
         });
-        request.bridge.emit({
-          type: "result",
-          sessionId: "new-gemini",
-          costUsd: 0,
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        request.bridge.emit(resultFrame("new-gemini", { outcome: undefined }));
       },
     });
     setBackendsForTests([claude, gemini], "claude");
@@ -327,15 +321,7 @@ describe("websocket backend routing", () => {
           turn1Entered();
           await turn1Gate;
         }
-        req.bridge.emit({
-          type: "result",
-          sessionId: "ithaca-queued",
-          outcome: "success",
-          costUsd: 0,
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        req.bridge.emit(resultFrame("ithaca-queued"));
       },
     });
     setBackendsForTests([backend], "claude");
@@ -363,6 +349,7 @@ describe("websocket backend routing", () => {
     const store = createActivityStore(getDb());
     const stream = createActivityStream(store);
     const host = new WsHost({
+      brainPath: hostBrain(),
       registry: dynamicRegistry,
       catalog,
       activity: { store, stream },

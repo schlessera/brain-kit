@@ -21,7 +21,7 @@ import { WsHost } from "../src/ws/host";
 import { runSession } from "../src/ws/run-session";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { createStaticBackendRegistry } from "../src/agent/backend";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
 import { createPrincipal, isUsablePrincipal, resolvePrincipal } from "../src/db/principals";
 
@@ -153,13 +153,9 @@ test.each([
             isError: false,
           });
         }
-        request.bridge.emit({
-          type: "result",
-          sessionId: `voyage-${kind}`,
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        request.bridge.emit(
+          resultFrame(`voyage-${kind}`, { outcome: undefined, costUsd: undefined }),
+        );
       },
     });
     const host = new WsHost({

@@ -3,6 +3,41 @@
 Authoritative component of the [integration contract](../integration-contract.md).
 Its [shared scope and versioning policy](../integration-contract.md) apply to every section below.
 
+## Transcript windows (additive, #6706)
+
+`@schlessera/brain-ui-sdk/protocol` exports `HISTORY_PAGING_CAPABILITY`
+(`"historyPaging"`). `ClientSessionResume` and its schema accept optional
+`pageId`, `limit`, `beforeIndex` and `rangeDigest`. `ServerSessionHistory`
+and its schema accept optional `pageId`, `mode` (`"replace"` or `"prepend"`),
+`hasMore`, `startIndex`, `totalMessages`, `chunkIndex` and `rangeDigest`.
+The SDK advertises support in its client hello. Callers that omit the page
+options keep full history. See the [negotiation and assembly rules](wire.md#optional-transcript-pages-additive-6706).
+
+## Activity subscriptions
+
+`ClientActivitySubscribe` and its SDK schema accept optional boolean
+`includePayloads`, `includeLifecycleSubPhases` (session), `rootsOnly` and
+`spansOnly` (index). The span list includes existing and new child steps
+without requesting span events. A root-only request takes precedence.
+See the [wire defaults and overlap rules](wire.md#activity-stream-rev-3-additive).
+`ServerActivityDelta` and its SDK schema accept an optional `payloadSpanId`
+hint for a slim session. The React activity store's `loadSpanPayloads` reads
+live spans, shares concurrent requests per span and rejects a failed read
+so the row can offer a retry. `BrainApi.activityRun` accepts an optional
+`payloadSpanId` alongside `includePayloads: true` to request one tool's
+payloads. Older hosts may return all authorized payloads.
+
+## Startup and batch reads
+
+`@schlessera/brain-ui-sdk/protocol` exposes `BootstrapSection`, `BootstrapResponse`,
+`ActivityRunList` and `ActivityRunSpans`. `DraftListResponse` gains optional
+`draftCount`, `bodies` and `omittedDraftIds`. The SDK schemas entry point adds
+`bootstrapResponseSchema` for section envelopes and `activityRunSpansSchema`
+for the mirror's detail fields. Each section body still has its original
+route's shape. `BrainApi.activityRuns` in `@schlessera/brain-ui-react` accepts
+`includeSpans?: boolean` and returns an `ActivityRunList`, with optional
+`details` and `omittedRunIds`. See [startup reads](../http-api.md#startup-and-bounded-details).
+
 ## Explicitly typed `@schlessera/brain-ui-sdk/schemas` exports (breaking, 0.45.0, #5138)
 
 - Every `*Schema` exported from `@schlessera/brain-ui-sdk/schemas` (protocol,
@@ -162,6 +197,71 @@ Why it looks as it does:
 
 Wire shape: [wire.md](wire.md#network-tallies-per-turn-additive-0470-6570).
 This ships in a minor.
+
+<a id="incremental-history-additive-0470-6277"></a>
+
+## Incremental history (additive, 0.47.0, #6277)
+
+`@schlessera/brain-ui-sdk/protocol` adds `INCREMENTAL_HISTORY_CAPABILITY`,
+`historyDigestSession` and `historyDigestRow`: the text both peers hash with
+SHA-256. `ClientSessionResume` gains optional `sinceIndex` and `headDigest`;
+`ServerSessionHistory` gains optional `incremental`, `unchanged`, `startIndex`,
+`totalMessages` and `headDigest`. `BrainUiClient` declares the capability in its
+hello. It neither offers a proof nor completes a partial reply: a consumer that
+sends no proof only ever receives full histories. The React client does both.
+See [the wire contract](wire.md#incremental-history-additive-0470-6277).
+
+<a id="compact-history-additive-0470-6280"></a>
+
+## Compact history (additive, 0.47.0, #6280)
+
+`@schlessera/brain-ui-sdk/protocol` adds `COMPACT_HISTORY_CAPABILITY`,
+`compactHistoryRow` and `CompactHistoryMessage`. `parseServerMessage` restores
+compact rows before it validates them, so its result and `SessionHistoryMessage`
+do not change. `BrainUiClient` declares the capability in its hello. A client
+that reads frames without `parseServerMessage` must not declare it.
+See [the wire contract](wire.md#compact-history-additive-0470-6280).
+
+<a id="requests-in-the-hello-and-inbox-catch-up-additive-0470-6278"></a>
+
+## Requests in the hello and inbox catch-up (additive, 0.47.0, #6278)
+
+`@schlessera/brain-ui-sdk/protocol` adds `HELLO_BOOTSTRAP_CAPABILITY`,
+`MAX_BOOTSTRAP_REQUESTS`, `EXPLICIT_RESUME_PARAM`, `ClientBootstrap`,
+`BootstrapRequest`, `INBOX_CATCH_UP_CAPABILITY` and `InboxCatchUp`;
+`ClientHello` gains optional `bootstrap`, `ClientInboxSubscribe` optional
+`sinceCursor` and `baseline`, and `InboxSnapshot` optional `baseline`.
+`@schlessera/brain-ui-sdk/schemas` adds `inboxCatchUpSchema`.
+
+`BrainUiClientOptions.url` also accepts a function, asked for every connection
+attempt. The new `bootstrap` option returns the requests for the connection
+that just opened, or null. The consumer still calls `send` for each of them
+when it is due: `send` reports success without a frame while the hello's
+requests are unsettled, and the client sends the ones a host did not take once
+after its first valid frame. A consumer without the option sends the hello and
+the frames it always sent.
+
+`BrainUiClient` declares `inboxCatchUp`. It neither keeps a baseline nor sends
+a cursor: a consumer that sends none only ever receives snapshots. The React
+client uses all three.
+See [requests in the hello](wire.md#requests-in-the-hello-additive-0470-6278)
+and [inbox catch-up](wire.md#inbox-catch-up-additive-0470-6278).
+
+<a id="save-and-send-additive-0470-6281"></a>
+
+## Save and send in one frame (additive, 0.47.0, #6281)
+
+`@schlessera/brain-ui-sdk/protocol` adds `DRAFT_SAVE_AND_SEND_CAPABILITY`,
+`ClientDraftSaveAndSend`, `DraftSendMessage`, `ServerDraftSaveReceipt` and
+`DraftSaveFailure`; `ClientMessage` and `ServerMessage` gain the two frames.
+`@schlessera/brain-ui-sdk/schemas` adds `clientDraftSaveAndSendSchema` and
+`draftSaveReceiptSchema`. The client schema checks the message and leaves the
+save to the host, which answers a bad one with a receipt.
+
+`BrainUiClient` sends the frame as any other and does not check the
+capability: a consumer reads `BrainUiClient.capabilities` first. The React
+client does so by itself, and its public API does not change.
+See [the wire contract](wire.md#save-and-send-additive-0470-6281).
 
 ## Deferred questions (additive, 0.46.0, #5691)
 
@@ -7397,12 +7497,14 @@ its `highWaterSeq` from one read transaction, or null when absent. The built-in
 store provides it. Without either atomic lifecycle reader, REST and the stream
 read the sequence through the store before its lifecycle row; REST still returns
 that conservative `lifecycleSeq` for prior store implementations.
-`ActivityStore.snapshotRun(runId, rootOnly?)` optionally reads only open roots
-with the full run sequence from the same transaction. The index stream lowers
-that floor only before a run change above the shared pump cursor, whose normal
-delta will reach that socket. It keeps the full floor for already-passed
-changes, including reconnects. Older stores returning full run snapshots
-remain supported.
+`ActivityStore.snapshotRun(runId, rootOnly?, includeEvents?)` optionally
+reads only open roots with the full run sequence from the same transaction.
+The default reads all spans and events. Passing `false` for `includeEvents`
+skips the event query while retaining the spans. A root-only read always
+omits events. The index stream lowers that floor only before a run change
+above the shared pump cursor, whose normal delta will reach that socket.
+It keeps the full floor for already-passed changes, including reconnects.
+Older stores returning full run snapshots remain supported.
 
 The internal startup observer's `missing(name, omitted?)` accepts an optional
 positive omitted observation count. The safe observer wrapper forwards that

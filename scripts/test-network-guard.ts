@@ -1,8 +1,10 @@
 /**
  * Test-only subprocess and transport safeguards; never imported by a
  * published package. No test reaches the network: real fetches, sockets and
- * curl go only to loopback, and Google's Workspace MCP endpoints and its
- * OAuth token endpoint are refused by name. No test process holds its host's
+ * curl go only to loopback, a fetch over a Unix socket only to one its
+ * fixture registered ({@link registerFixtureSocket}), and Google's Workspace MCP endpoints and its
+ * OAuth token endpoint are refused by name. The Claude Code CLI starts only
+ * inside the offline isolation ({@link claudeLaunchRefusal}). No test process holds its host's
  * credentials: the host-only names are dropped and the XDG bases repointed
  * before any test code loads ({@link isolateHostEnvironment}).
  */
@@ -12,13 +14,16 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { isIP, Socket } from "node:net";
+import { claudeLaunchRefusal } from "./claude-launch.ts";
 import { inheritWorkspaceLease } from "./workspace-lease.mjs";
 
 /** Where a guard keeps its shared directory: `<parent>/brain-test-guard-XXXXXX`, holding a file `guard` with exactly the marker. */
@@ -151,8 +156,10 @@ export function isolateHostEnvironment(
     chmodSync(dir, 0o700);
     for (const kind of Object.values(XDG_BASES))
       mkdirSync(join(dir, "xdg", kind), { recursive: true, mode: 0o700 });
-    mkdirSync(join(dir, CHOSEN_DIR), { mode: 0o700 });
-    chmodSync(join(dir, CHOSEN_DIR), 0o700);
+    for (const own of [CHOSEN_DIR, SOCKETS_DIR]) {
+      mkdirSync(join(dir, own), { mode: 0o700 });
+      chmodSync(join(dir, own), 0o700);
+    }
     writeFileSync(join(dir, "guard"), GUARD_MARKER, { mode: 0o600 });
     const made = dir;
     dispose = () => rmSync(made, { recursive: true, force: true });
@@ -244,6 +251,126 @@ export function readChosenEnv(path: string | undefined, dir: string): Record<str
   );
 }
 
+/** Where registrations are kept: one file per socket path, holding what the socket was, in the guard's own 0700 directory. */
+const SOCKETS_DIR = "sockets";
+/** The installed guard's directory; every guarded Bun child shares it, so it sees a registration and its end. */
+let guardDirectory: string | undefined;
+const registrationFile = (dir: string, path: string) =>
+  join(dir, SOCKETS_DIR, new Bun.CryptoHasher("sha256").update(path).digest("hex"));
+function registeredIdentity(file: string): string | null {
+  try {
+    return readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+}
+/** Whether a fixture has the socket bound at `path` now registered. */
+function isFixtureSocket(path: string): boolean {
+  const identity = socketIdentity(path);
+  return (
+    guardDirectory !== undefined &&
+    identity !== null &&
+    registeredIdentity(registrationFile(guardDirectory, path)) === identity
+  );
+}
+
+/** Which file `path` names now; null when it is not a socket. The birth time tells a reused inode number apart. */
+function socketIdentity(path: string): string | null {
+  try {
+    const stats = lstatSync(path, { bigint: true });
+    return stats.isSocket() ? `${stats.dev}:${stats.ino}:${stats.birthtimeNs}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether this process holds the listener bound at `path`, as the kernel reports it. */
+function listensAt(path: string): boolean {
+  const inodes = readFileSync("/proc/net/unix", "utf8")
+    .split("\n")
+    // Num RefCount Protocol Flags Type St Inode Path; __SO_ACCEPTCON (0x10000) marks a listener.
+    .map((line) => /^\S+ \S+ \S+ (\S+) \S+ \S+ +(\d+) (.+)$/.exec(line))
+    .filter((row) => row?.[3] === path && (parseInt(row[1]!, 16) & 0x10000) !== 0)
+    .map((row) => `socket:[${row![2]}]`);
+  return (
+    inodes.length > 0 &&
+    readdirSync("/proc/self/fd").some((fd) => {
+      try {
+        return inodes.includes(readlinkSync(`/proc/self/fd/${fd}`));
+      } catch {
+        return false; // The descriptor that listed the directory is closed by now.
+      }
+    })
+  );
+}
+
+/**
+ * Lets a guarded `fetch` use the Unix socket at `path` (Bun's `unix` option),
+ * for the fixture that owns it. The guard refuses every other one: a socket on
+ * the host can be a service that reaches the network or acts for the user.
+ *
+ * This process must hold the listener, so no host service can be registered.
+ * The registration is for the socket bound there now: once the path is removed
+ * or another socket takes it, it counts for nothing. A guarded Bun child of
+ * this process may use the socket for as long. The fixture calls the returned
+ * function in its teardown, which ends the registration for all of them.
+ */
+export function registerFixtureSocket(path: string): () => void {
+  if (guardDirectory === undefined)
+    throw new Error("Offline test guard: not installed, so no fixture socket can be registered");
+  const identity = socketIdentity(path);
+  if (identity === null || !listensAt(path))
+    throw new Error(`Offline test guard: this process does not listen at ${path}`);
+  const file = registrationFile(guardDirectory, path);
+  if (registeredIdentity(file) === identity)
+    throw new Error(`Offline test guard: ${path} is already registered`);
+  writeFileSync(file, identity, { mode: 0o600 });
+  return () => {
+    if (registeredIdentity(file) === identity) rmSync(file);
+  };
+}
+
+/**
+ * Bun's own subcommands and their aliases, other than `run` and `test`. Each
+ * reads a flag before it as the end of the subcommand (`Script not found "x"`),
+ * and none runs a `--preload` (Bun 1.4.2: `x` takes the preload's path for a
+ * package, `exec` and `repl` accept and ignore it). So the spawn wrapper starts
+ * them as they are (#4506). BUN_OPTIONS still keeps `.env` from them, and the
+ * launcher's network namespace keeps them offline; the guard itself does not
+ * reach them, or a Bun they start (#3672).
+ */
+export const BUN_SUBCOMMANDS: ReadonlySet<string> = new Set(
+  (
+    "x exec repl install i ci add a remove rm r uninstall update audit dedupe prune outdated link unlink " +
+    "publish patch patch-commit pm whoami info why build init create c upgrade completions discord help"
+  ).split(" "),
+);
+
+const REPOSITORY = resolve(import.meta.dir, "..");
+const REPOSITORY_PROBE =
+  "REPOSITORY_PROBE Offline test guard: a host probe wrote its sentinel into the checkout, where a cancelled run leaves it (#2815). " +
+  "Give the test's host a brainPath it owns (hostBrain, packages/ui-server/tests/helpers/host-brain.ts).";
+type SpawnOptions = { env?: Record<string, string | undefined>; cwd?: string } | undefined;
+
+/**
+ * The checkout directory whose real worker host probe this spawn starts, or
+ * undefined. The probe names its sentinel in the program it hands the worker.
+ * The checkout's ignored `tmp/` is where fixtures that need a host path live.
+ */
+export function repositoryProbe(
+  spawned: readonly (string | undefined)[],
+  repository = REPOSITORY,
+): string | undefined {
+  for (const text of spawned) {
+    if (!text?.includes("/.worker-host-probe-")) continue;
+    for (const [, brain] of text.matchAll(/(\/[^"'\\\n]*)\/\.worker-host-probe-/g)) {
+      const inside = relative(repository, brain!);
+      if (!inside.startsWith("..") && !/^tmp(\/|$)/.test(inside)) return brain;
+    }
+  }
+  return undefined;
+}
+
 const LOOPBACK = new Set(["127.0.0.1", "[::1]", "localhost"]);
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const socketLoopback = (host: string) =>
@@ -324,9 +451,17 @@ export function installNetworkGuard(): { assertNoEscapes(): void; disposeGuardDi
     process.env,
     process.env.BRAIN_TEST_RESOURCE_ROOT ?? tmpdir(),
   );
+  guardDirectory = guardDir.dir;
   const escapes: string[] = [];
+  const probes: string[] = [];
   let reported = 0;
-  const message = () => `Offline test guard: attempted real network access\n${escapes.join("\n")}`;
+  const message = () =>
+    [
+      ...(probes.length ? [`${REPOSITORY_PROBE}\n${probes.join("\n")}`] : []),
+      ...(escapes.length
+        ? [`Offline test guard: attempted real network access\n${escapes.join("\n")}`]
+        : []),
+    ].join("\n");
   function refuse(detail: string): never {
     escapes.push(detail);
     throw new Error(message());
@@ -396,19 +531,21 @@ export function installNetworkGuard(): { assertNoEscapes(): void; disposeGuardDi
     if ((init as (RequestInit & { proxy?: unknown }) | undefined)?.proxy)
       refuse(`fetch proxy for ${request.url}`);
     const mode = request.redirect;
-    // A Unix socket never leaves the host; `new Request` drops Bun's `unix`
-    // option, so every hop passes it on or a socket request becomes TCP.
-    const unix = (init as (RequestInit & { unix?: string }) | undefined)?.unix;
+    // `new Request` drops Bun's `unix` option, so every hop passes it on or a
+    // socket request becomes TCP. Only a fixture's own socket is reached.
+    const unix = (init as (RequestInit & { unix?: unknown }) | undefined)?.unix ?? undefined;
     // Bun's `tls` option (a fixture CA, a pinned server name) is dropped by
     // `new Request` too; it changes no destination, so every hop keeps it.
     const tls = (init as (RequestInit & { tls?: unknown }) | undefined)?.tls;
     for (let hop = 0; ; hop++) {
+      if (unix !== undefined && !(typeof unix === "string" && isFixtureSocket(unix)))
+        refuse(`fetch unix socket ${unix} (registerFixtureSocket: no fixture owns it now)`);
       const replay = request.clone();
       let replayBody = replay.body;
       try {
         const response = await nativeFetch(request, {
           redirect: "manual",
-          ...(unix ? { unix } : {}),
+          ...(unix === undefined ? {} : { unix }),
           ...(tls ? { tls } : {}),
         } as RequestInit);
         const location = REDIRECTS.has(response.status) ? response.headers.get("location") : null;
@@ -465,10 +602,23 @@ export function installNetworkGuard(): { assertNoEscapes(): void; disposeGuardDi
       const cmd = Array.isArray(first) ? first : first.cmd;
       const executable = String(cmd[0]);
       if (basename(executable) === "curl") refuse(`${key} ${cmd.join(" ")}`);
-      const guardedBun = basename(executable) === "bun" || executable === process.execPath;
+      const chosen = (Array.isArray(first) ? args[1] : first) as SpawnOptions;
+      const claude = claudeLaunchRefusal({
+        cmd: cmd.map(String),
+        env: chosen?.env ?? process.env,
+        cwd: chosen?.cwd,
+      });
+      if (claude) refuse(claude);
+      const probed = repositoryProbe([...cmd, ...Object.values(chosen?.env ?? {})]);
+      // Recorded, not refused: the test's own hooks then name it, instead of
+      // the test waiting out a turn its host would not start.
+      if (probed) probes.push(`${relative(REPOSITORY, Bun.main)} probed ${probed}`);
+      const guardedBun =
+        (basename(executable) === "bun" || executable === process.execPath) &&
+        !BUN_SUBCOMMANDS.has(String(cmd[1]));
       if (guardedBun) {
-        // Bun treats `bun --preload FILE test` as a package script. Keep the
-        // builtin/subcommand first so child tests remain child tests. Nor
+        // Bun treats `bun --preload FILE test` as a package script. Keep `test`
+        // and `run` first so child tests remain child tests. Nor
         // does the child read a `.env` file from its working directory, so a
         // name the guard leaves alone (HOME, a D-Bus address) comes only from
         // its spawner. Nothing relies on that: an explicit `--env-file` or one
@@ -567,8 +717,9 @@ export function installNetworkGuard(): { assertNoEscapes(): void; disposeGuardDi
 
   installed = {
     assertNoEscapes() {
-      if (escapes.length > reported) {
-        reported = escapes.length;
+      const attempts = escapes.length + probes.length;
+      if (attempts > reported) {
+        reported = attempts;
         throw new Error(message());
       }
     },
@@ -578,7 +729,7 @@ export function installNetworkGuard(): { assertNoEscapes(): void; disposeGuardDi
   // followed by process.exit(0), must still make that process unsuccessful.
   process.on("exit", () => {
     guardDir.dispose();
-    if (escapes.length) {
+    if (escapes.length || probes.length) {
       console.error(message());
       process.exit(1);
     }

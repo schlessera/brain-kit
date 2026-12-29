@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { PROTOCOL_REV } from "@schlessera/brain-ui-sdk/protocol";
+import { installFaultNetwork } from "./offline/fault-network.ts";
 import { commands, page, userEvent } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
+import { SpanPayload } from "../../src/components/activity/span-bits.js";
 import { until } from "../../../../tests/helpers/until.js";
 import { touchFloor } from "./hit-reach.js";
 
@@ -81,6 +84,14 @@ beforeEach(() => {
     vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/activity/runs?")) return Response.json({ live: [], history: HISTORY });
+      if (url.includes("/activity/runs/voyage"))
+        return Response.json({
+          runId: "voyage",
+          detailPruned: false,
+          spans: [],
+          events: [],
+          highWaterSeq: 1,
+        });
       if (/\/activity\/runs\/run-harbour/.test(url))
         return Response.json({ runId: "run-harbour", detailPruned: false, spans: [], events: [] });
       if (url.includes("/activity/rollups")) return Response.json({ timeZone: "UTC", days: [] });
@@ -248,4 +259,183 @@ for (const theme of ["dark", "light"] as const) {
       expect(document.activeElement).toBe(button);
     });
   }
+}
+
+test("an expanded tool refreshes on its payload changes and completion, never on an idle clock", async () => {
+  const runId = "crossing",
+    spanId = "helm";
+  const span = {
+    runId,
+    spanId,
+    name: "helm",
+    origin: "session",
+    kind: "tool",
+    startedAt: T0,
+  } as const;
+  const events = [
+    { spanId, eventIndex: 0, eventType: "tool_input", ts: T0, payload: "Set course" },
+  ];
+  const reads: string[] = [];
+  host = document.createElement("div");
+  document.body.append(host);
+  ui = createBrainUiRoot({
+    storage: null,
+    request: async (url) => {
+      reads.push(url);
+      return Response.json({ runId, spans: [span], events });
+    },
+  });
+  renderer = createRoot(host);
+  const state = ui.stores.activity.getState();
+  const delta = { type: "activity_delta", runId } as const;
+  state.applyDelta({ ...delta, seq: 1, span });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    flushSync(() =>
+      renderer!.render(
+        <BrainUiProvider root={ui!}>
+          <SpanPayload spanId={spanId} />
+        </BrainUiProvider>,
+      ),
+    );
+    await nextFrame();
+    await nextFrame();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reads.length, "one read through ten idle seconds").toBe(1);
+    expect(reads[0]).toContain("payloadSpanId=helm");
+    expect(host.innerText).toContain("Set course");
+    events.push({ spanId, eventIndex: 1, eventType: "tool_output", ts: T0 + 1, payload: "Ithaca" });
+    flushSync(() => state.applyDelta({ ...delta, seq: 2, payloadSpanId: spanId }));
+    await vi.advanceTimersByTimeAsync(0);
+    await nextFrame();
+    expect(host.innerText).toContain("Ithaca");
+    flushSync(() => state.applyDelta({ ...delta, seq: 2, payloadSpanId: spanId }));
+    flushSync(() => state.applyDelta({ ...delta, seq: 3, span: { ...span, spanId: "mast" } }));
+    flushSync(() => state.applyDelta({ ...delta, seq: 4, payloadSpanId: "mast" }));
+    expect(reads.length).toBe(2);
+    flushSync(() => state.applyDelta({ ...delta, seq: 5, span: { ...span, outcome: "success" } }));
+    await nextFrame();
+    await nextFrame();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reads.length).toBe(3);
+    expect(host.querySelectorAll("pre")).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+for (const detail of [false, true]) {
+  test(`a live ${detail ? "detail" : "row"} sees steps outside the subscribed chats`, async () => {
+    const host = await mount(1200, 800, "light");
+    const previous = { url: location.href, state: history.state };
+    const net = installFaultNetwork({
+      onOpen: (socket) =>
+        socket.deliver({
+          type: "server_hello",
+          protocolRev: PROTOCOL_REV,
+          capabilities: { activity: true },
+        }),
+    });
+    try {
+      ui!.connection.connect();
+      await expect
+        .poll(() => net.socket()?.frames("activity_subscribe"))
+        .toContainEqual({
+          type: "activity_subscribe",
+          view: "index",
+          rootsOnly: true,
+        });
+      const socket = net.socket()!;
+      const runId = "voyage";
+      const root = {
+        spanId: "ship",
+        runId,
+        name: "Check the sails",
+        startedAt: T0,
+        ...(detail
+          ? { kind: "cron", origin: "cron" }
+          : { kind: "turn", origin: "session", sessionId: "unopened" }),
+      };
+      socket.deliver({
+        type: "activity_snapshot",
+        view: "index",
+        spans: [root],
+        events: [],
+        highWaterSeq: { [runId]: 1 },
+      });
+      const row = () => host.querySelector('button[aria-label="Open run Check the sails"]');
+      await expect.poll(row).not.toBeNull();
+      const reads = () => net.requests.filter(({ url }) => url.includes("/activity/runs/voyage"));
+      const lastIndex = () =>
+        socket
+          .frames("activity_subscribe")
+          .filter((s) => s.view === "index")
+          .at(-1);
+      const full = () =>
+        socket.frames("activity_subscribe").filter((s) => s.view === "run" && s.runId === runId);
+      await expect
+        .poll(lastIndex)
+        .toEqual({ type: "activity_subscribe", view: "index", spansOnly: true });
+      expect(full()).toHaveLength(0);
+      if (detail) {
+        await userEvent.click(row()!);
+        await expect.poll(() => reads().length).toBe(1);
+        await userEvent.click(page.getByText(/^done 4$/));
+        await expect.poll(row).toBeNull();
+        await expect
+          .poll(lastIndex)
+          .toEqual({ type: "activity_subscribe", view: "index", rootsOnly: true });
+        expect(full()).toHaveLength(1);
+      }
+      // The list needs spans alone. Only an open detail may ask for events.
+      const scopes = socket.frames("activity_subscribe");
+      expect(scopes.some((s) => s.view === "session")).toBe(false);
+      expect(socket.frames("activity_unsubscribe").some((s) => s.runId === runId)).toBe(false);
+      if (lastIndex()?.spansOnly || full().length) {
+        socket.deliver({
+          type: "activity_delta",
+          runId,
+          seq: 2,
+          span: {
+            ...root,
+            spanId: "rigging",
+            parentSpanId: "ship",
+            name: "Inspect rigging",
+            kind: "tool",
+          },
+        });
+      }
+      if (!detail) {
+        await expect.poll(() => row()?.textContent).toContain("Inspect rigging");
+        expect(reads()).toHaveLength(0);
+      } else {
+        const tool = () =>
+          [...host.querySelectorAll<HTMLElement>("[data-run-span-list] span")].find(
+            (s) => s.textContent === "Inspect rigging",
+          );
+        await expect.poll(tool).toBeDefined();
+        await userEvent.click(tool()!);
+        socket.deliver({
+          type: "activity_delta",
+          runId,
+          seq: 3,
+          event: {
+            spanId: "rigging",
+            eventIndex: 0,
+            eventType: "progress",
+            ts: T0 + 1,
+            payload: "Every knot holds",
+          },
+        });
+        await expect
+          .poll(() => host.querySelector("[data-run-span-list] pre")?.textContent)
+          .toBe("Every knot holds");
+        expect(socket.frames("activity_unsubscribe").some((s) => s.runId === runId)).toBe(false);
+      }
+      expect(full()).toHaveLength(detail ? 1 : 0);
+    } finally {
+      net.restore();
+      history.replaceState(previous.state, "", previous.url);
+    }
+  });
 }
