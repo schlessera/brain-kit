@@ -248,10 +248,24 @@ describe("a Bun test file fits half a determinism partition (#4842)", () => {
     ]);
   });
 
+  // Exercise removal and staleness even when the reviewed table needs no exemptions.
+  const exampleExemptions: Record<string, string> = {
+    "tests/argo.test.ts": "split the voyage",
+    "tests/ithaca.test.ts": "split the return",
+  };
+
   test("an exemption removed while its file is still above the bound fails", () => {
-    const costs = reviewed();
-    for (const file of Object.keys(EXEMPT)) {
-      const { [file]: _, ...fewer } = EXEMPT;
+    const costs: Record<string, number> = {
+      "tests/argo.test.ts": 151,
+      "tests/ithaca.test.ts": 160,
+    };
+    expect(weightBound(costs, exampleExemptions, 300, 2)).toEqual({
+      bound: 150,
+      unexempt: [],
+      stale: [],
+    });
+    for (const file of Object.keys(exampleExemptions)) {
+      const { [file]: _, ...fewer } = exampleExemptions;
       expect(costs[file]).toBeGreaterThan(150);
       expect(weightBound(costs, fewer, 300, 2).unexempt).toEqual([
         `${file}: ${costs[file]} s > 150 s`,
@@ -260,11 +274,11 @@ describe("a Bun test file fits half a determinism partition (#4842)", () => {
   });
 
   test("an exemption whose file dropped to the bound or disappeared is stale", () => {
-    const gone = "packages/ui-react/tests/sirens-runtime.test.ts";
-    const exempt = { ...EXEMPT, [gone]: "split into its scenario groups" };
+    const gone = "tests/sirens.test.ts";
+    const exempt = { ...exampleExemptions, [gone]: "split into its scenario groups" };
     const costs: Record<string, number> = {
-      ...reviewed(),
-      ...Object.fromEntries(Object.keys(EXEMPT).map((file) => [file, 150])),
+      "tests/argo.test.ts": 150,
+      "tests/ithaca.test.ts": 149,
     };
     expect(costs[gone]).toBeUndefined();
     expect(weightBound(costs, exempt, 300, 2).stale).toEqual(Object.keys(exempt).sort());
