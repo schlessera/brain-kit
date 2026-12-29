@@ -122,7 +122,7 @@ in the linked issues.
 | `screens-weekly-review--weekly-review` | Review figures, a visible write effect and receipt | Homepage review slot | Paper, `weekly-review-light.png`, 390 × 844 |
 | `screens-morning-digest--morning-digest` | Digest, activity and schedule composition | Homepage daily-review slot | Dark, `morning-digest-dark.png`, 390 × 844 |
 | `evidence-searchresultcard--result-set` | Paths, highlighted snippets and fixture scores | Homepage capture/search slot | Paper, `search-results-light.png`, 360 × 320 |
-| `desktop-commandpalette--write-selected` | Command groups and a selected write effect | Homepage command-discovery slot | Dark, `command-palette-dark.png`, 408 × 331 |
+| `desktop-commandpalette--write-selected` | Command groups and a selected write effect | Homepage command-discovery slot | Dark, `command-palette-dark.png`, 520 × 331 |
 
 The homepage consumers are editorial slots for
 [#612](https://github.com/schlessera/brain-kit/issues/612), whose page design
@@ -328,11 +328,11 @@ source hash; the capture runner must reject missing, duplicate or invalid blocks
         "selector": "#storybook-root > div",
         "inset_px": 0,
         "expected_element": {
-          "width": 408,
+          "width": 520,
           "height": 331
         },
         "output": {
-          "width": 408,
+          "width": 520,
           "height": 331
         }
       }
