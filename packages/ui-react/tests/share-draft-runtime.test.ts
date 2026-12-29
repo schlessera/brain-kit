@@ -159,7 +159,13 @@ for (const scenario of ["same draft", "new chat B", "existing conversation"] as 
       if (scenario === "new chat B") {
         expect(afterA.pending, "A must not consume B's pending draft identity").toBe(bId!);
         expect(afterA.active, "A admission must not navigate away from B").toBeNull();
-        expect(afterA.draft).toEqual(bBefore!.draft);
+        // B's own turn moves on meanwhile, so its reply's host phase may differ (#4311).
+        const withoutPhase = (draft: State["draft"]) =>
+          draft && {
+            ...draft,
+            messages: draft.messages.map(({ hostPhase: _phase, ...message }) => message),
+          };
+        expect(withoutPhase(afterA.draft)).toEqual(withoutPhase(bBefore!.draft));
       } else expect(afterA.active).toBe(scenario === "same draft" ? aSession : "odysseus-existing");
       expect(afterA.buffers[aSession]!.messages[0]).toEqual(aDraft.messages[0]!);
       expect(

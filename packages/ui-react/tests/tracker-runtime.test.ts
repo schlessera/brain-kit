@@ -364,7 +364,10 @@ describe.skipIf(!executablePath)("mounted trackers", () => {
           "The voyage home is done.",
         ]);
 
-        // Cold hydration says nothing.
+        // Cold hydration says nothing. The result is spoken before the host has
+        // settled the turn, and only a settled turn has the host's end time. A
+        // page loaded in between sees the turn end live, which it does announce.
+        await until(page, "f.views()[0]?.endedAt !== null");
         await page.reload();
         await until(page, "f?.connected()");
         await until(page, "f.views()[0]?.state === 'done' && f.views()[0]?.endedAt !== null");
