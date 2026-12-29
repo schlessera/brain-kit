@@ -6,6 +6,7 @@ import {
   type SessionExportGap,
   type SessionExportOmission,
   type SessionExportRefusalText,
+  type SessionExportStatus,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainApi } from "./api-client.js";
 import { clockTime } from "./format-time.js";
@@ -30,6 +31,13 @@ export function sessionExportFailure(error: unknown): SessionExportFailure {
       : { kind: "unsupported" };
   return { kind: "unreachable" };
 }
+
+/** Why an export that is over has no file to fetch. An unknown state cannot be fetched either. */
+export const sessionExportEnd = ({
+  state,
+  outcome,
+}: Pick<SessionExportStatus, "state" | "outcome">): SessionExportCopyRefusal =>
+  outcome ?? { code: state === "cancelled" ? "cancelled" : "expired", retry: false };
 
 const at = (iso: string) => clockTime(Date.parse(iso));
 
@@ -74,16 +82,18 @@ export async function downloadSessionExport(
   try {
     await api.checkSessionExportFile(sessionId, exportId);
   } catch (error) {
-    if ((error as { status?: number })?.status !== 409) return sessionExportFailure(error);
+    const status = (error as { status?: number })?.status;
+    if (status === undefined) return sessionExportFailure(error);
     // An answer to HEAD has no body, so the export itself says what became of it.
     try {
-      const { state, outcome } = await api.sessionExport(sessionId, exportId);
-      const refusal =
-        outcome ??
-        (state === "ready"
-          ? ({ code: "transfer-busy", retry: true } as const)
-          : ({ code: "expired", retry: false } as const));
-      return { kind: "refused", refusal };
+      const row = await api.sessionExport(sessionId, exportId);
+      if (row.state === "preparing")
+        return { kind: "refused", refusal: { code: "preparation-busy", retry: true } };
+      if (row.state !== "ready") return { kind: "refused", refusal: sessionExportEnd(row) };
+      // The file is still there: a refusal is about the downloads, anything else is not one.
+      return status === 409
+        ? { kind: "refused", refusal: { code: "transfer-busy", retry: true } }
+        : sessionExportFailure(error);
     } catch (again) {
       return sessionExportFailure(again);
     }

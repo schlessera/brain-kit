@@ -3,6 +3,7 @@ import type { SessionExportLimits, SessionExportStatus } from "@schlessera/brain
 import { useBrainUiRoot } from "../root-context.js";
 import {
   downloadSessionExport,
+  sessionExportEnd,
   sessionExportFailure,
   type SessionExportFailure,
 } from "../lib/session-export.js";
@@ -24,13 +25,10 @@ interface SessionExportView {
   readonly handed?: boolean;
 }
 
-/** The phase a status is in. An unknown state cannot be fetched, so it reads as ended. */
+/** The phase a status is in. */
 function viewOf(status: SessionExportStatus): Pick<SessionExportView, "phase" | "failure"> {
   if (status.state === "preparing" || status.state === "ready") return { phase: status.state };
-  const refusal =
-    status.outcome ??
-    ({ code: status.state === "cancelled" ? "cancelled" : "expired", retry: false } as const);
-  return { phase: "ended", failure: { kind: "refused", refusal } };
+  return { phase: "ended", failure: { kind: "refused", refusal: sessionExportEnd(status) } };
 }
 
 /**

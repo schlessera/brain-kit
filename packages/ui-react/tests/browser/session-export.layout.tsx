@@ -101,7 +101,10 @@ class ExportServer {
     this.calls.push(`${method} ${sessionId}${id ? ` ${id}` : ""}${file ?? ""}`);
     if (this.down) throw new TypeError("Failed to fetch");
     const refused = (refusal: SessionExportRefusal) =>
-      Response.json({ refused: refusal }, { status: 409 });
+      Response.json(
+        { refused: refusal },
+        { status: { "not-permitted": 403, expired: 410 }[refusal.code as string] ?? 409 },
+      );
     if (this.unusable) return refused(this.unusable);
     if (!id && method === "GET")
       return Response.json({
@@ -120,15 +123,29 @@ class ExportServer {
       };
       return Response.json(this.row, { status: 202 });
     }
-    if (file)
-      return new Response(null, { status: this.refuse || this.row?.state !== "ready" ? 409 : 200 });
+    const unknown = () => Response.json({ error: "No such export." }, { status: 404 });
+    if (file) {
+      const answer =
+        this.row?.id !== id
+          ? unknown()
+          : this.refuse
+            ? refused(this.refuse)
+            : this.row!.state === "ready"
+              ? new Response()
+              : refused(
+                  this.row!.outcome ??
+                    (this.row!.state === "expired"
+                      ? { code: "expired", retry: false }
+                      : { code: "preparation-busy", retry: true }),
+                );
+      // HEAD has the status of a download and never its body.
+      return new Response(null, { status: answer.status });
+    }
     if (method === "DELETE") {
       const { progress: _, ...rest } = this.row!;
       this.row = { ...rest, state: "cancelled", outcome: { code: "cancelled", retry: true } };
     }
-    return this.row?.id === id
-      ? Response.json(this.row)
-      : Response.json({ error: "No such export." }, { status: 404 });
+    return this.row?.id === id ? Response.json(this.row) : unknown();
   }
 
   finish(more: Partial<SessionExportStatus> = {}) {
