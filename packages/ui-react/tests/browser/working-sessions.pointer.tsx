@@ -621,6 +621,8 @@ for (const width of [320, 390, 900] as const) {
       "3 working sessions: 1 needs you, 1 running, 1 done. Open list.",
     ]);
     rowGeometry(s, true);
+    // Also cover the rows fallback without content-based field sizing.
+    if (width === 320) composer(s).style.setProperty("field-sizing", "fixed", "important");
     // Four lines: the row hides first, and the transcript keeps its height.
     await userEvent.fill(composer(s), "Line one\nLine two\nLine three\nLine four");
     await expect
@@ -631,6 +633,15 @@ for (const width of [320, 390, 900] as const) {
       rect(transcript(s)!.parentElement!).height,
       "the transcript keeps at least 150px",
     ).toBeGreaterThanOrEqual(150);
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => s.socket.frames("chat_message").length).toBe(1);
+    await expect.poll(() => composer(s).value).toBe("");
+    await expect
+      .poll(() => s.host.querySelector("[data-strip-summary='keyboard']"), {
+        message: "send clears the field and the row returns",
+      })
+      .not.toBeNull();
+    expect(document.activeElement).toBe(composer(s));
   });
 }
 

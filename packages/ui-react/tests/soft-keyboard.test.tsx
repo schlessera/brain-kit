@@ -36,31 +36,69 @@ if (!process.env[CHILD_MARKER]) {
   const { useSoftKeyboard } = await import("../src/hooks/use-soft-keyboard.js");
 
   // A phone: a coarse pointer, and a visual viewport the test can shorten.
-  window.matchMedia = ((query: string) => ({
-    matches: query.includes("coarse"),
-    media: query,
-    addEventListener() {},
-    removeEventListener() {},
-  })) as unknown as typeof window.matchMedia;
+  const restore: Array<() => void> = [];
+  function replace(target: object, key: string, value: unknown) {
+    const descriptor = Object.getOwnPropertyDescriptor(target, key);
+    Object.defineProperty(target, key, { configurable: true, value });
+    restore.push(() => {
+      if (descriptor) Object.defineProperty(target, key, descriptor);
+      else Reflect.deleteProperty(target, key);
+    });
+  }
+  afterAll(() => {
+    for (const cleanup of restore.reverse()) cleanup();
+  });
+  replace(window, "matchMedia", (query: string) => ({ matches: query.includes("coarse") }));
   const viewport = Object.assign(new EventTarget(), { height: window.innerHeight });
-  Object.defineProperty(window, "visualViewport", { value: viewport, configurable: true });
-
-  function composer(lines: { value: number }) {
+  replace(window, "visualViewport", viewport);
+  const observed = new Map<Element, ResizeObserverCallback>();
+  replace(
+    globalThis,
+    "ResizeObserver",
+    class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(field: Element) {
+        observed.set(field, this.callback);
+      }
+      disconnect() {
+        for (const [field, cb] of observed) if (cb === this.callback) observed.delete(field);
+      }
+    },
+  );
+  const resize = (field: Element, lines: number) =>
+    act(async () => {
+      const entry = {
+        target: field,
+        contentBoxSize: [{ blockSize: lines * 20 }],
+        contentRect: { height: lines * 20 },
+      };
+      observed.get(field)?.([entry as unknown as ResizeObserverEntry], {} as ResizeObserver);
+    });
+  let reads = 0;
+  const style = getComputedStyle;
+  replace(globalThis, "getComputedStyle", (field: Element) => {
+    reads++;
+    return style(field);
+  });
+  function composer() {
     const field = document.createElement("textarea");
     field.setAttribute("data-composer", "");
     field.style.lineHeight = "20px";
-    Object.defineProperty(field, "scrollHeight", {
-      get: () => lines.value * 20,
-      configurable: true,
-    });
+    field.style.padding = "10px";
+    for (const key of ["scrollHeight", "offsetHeight"])
+      Object.defineProperty(field, key, {
+        get() {
+          reads++;
+          return 40;
+        },
+      });
     document.body.append(field);
     return field;
   }
-  const settle = (ms = 10) => act(() => new Promise((r) => setTimeout(r, ms)));
+  const settle = () => act(() => new Promise((r) => setTimeout(r, 10)));
 
   test("open needs the composer focused and the viewport shortened by a keyboard", async () => {
-    const lines = { value: 1 };
-    const field = composer(lines);
+    const field = composer();
     const { result, unmount } = renderHook(() => useSoftKeyboard());
     await act(async () => {
       field.focus();
@@ -78,41 +116,44 @@ if (!process.env[CHILD_MARKER]) {
     await settle();
     expect(result.current.open, "the composer lost focus").toBe(false);
     unmount();
+    expect(observed.has(field)).toBe(false);
     field.remove();
     viewport.height = window.innerHeight;
   });
 
   test("a composer that grows past three lines is counted as it types", async () => {
-    const lines = { value: 1 };
-    const field = composer(lines);
+    const field = composer();
     const { result, unmount } = renderHook(() => useSoftKeyboard());
     await act(async () => {
       field.focus();
     });
     await settle();
-    lines.value = 4;
+    reads = 0;
     await act(async () => {
       field.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    expect(reads, "synchronous reads on input").toBe(0);
+    await resize(field, 4);
     expect(result.current.composerLines).toBe(4);
     unmount();
+    expect(observed.has(field)).toBe(false);
     field.remove();
   });
 
   test("a value cleared with no event, as an accepted send does, is counted again while the keyboard is up", async () => {
-    const lines = { value: 4 };
-    const field = composer(lines);
+    const field = composer();
     viewport.height = window.innerHeight - 300;
     const { result, unmount } = renderHook(() => useSoftKeyboard());
     await act(async () => {
       field.focus();
     });
     await settle();
+    await resize(field, 4);
     expect(result.current).toEqual({ open: true, composerLines: 4 });
-    lines.value = 1;
-    await settle(400);
+    await resize(field, 1);
     expect(result.current.composerLines, "re-read while the keyboard is up").toBe(1);
     unmount();
+    expect(observed.has(field)).toBe(false);
     field.remove();
     viewport.height = window.innerHeight;
   });
