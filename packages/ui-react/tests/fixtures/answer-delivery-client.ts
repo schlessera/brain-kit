@@ -75,6 +75,27 @@ Object.assign(window, {
           buffer.messages.flatMap((m) => m.askUserExchanges ?? []).map((e) => e.requestId),
         ]),
       ),
+    historyLoads: () => {
+      const { activeSessionId: id, historyLoads } = root.stores.chat.getState();
+      return id ? historyLoads[id] ?? 0 : 0;
+    },
+    resume: () => {
+      const { activeSessionId: sessionId, historyLoads } = root.stores.chat.getState();
+      if (!sessionId || !root.connection.send({ type: "session_resume", sessionId }))
+        throw new Error("Could not resume the active chat");
+      return historyLoads[sessionId] ?? 0;
+    },
+    activeAskOnTool: () => {
+      const { activeSessionId: id, buffers } = root.stores.chat.getState();
+      const chat = id ? buffers[id] : undefined;
+      const ask = chat?.askUser;
+      return !!ask && chat?.messages.some((m) =>
+        m.askUserExchanges?.includes(ask) && m.toolCalls.some((t) => t.id === ask.requestId));
+    },
+    activeAsk: () => {
+      const { activeSessionId: id, buffers } = root.stores.chat.getState();
+      return id ? buffers[id]?.askUser?.requestId : undefined;
+    },
     activeCardRequestIds: () => {
       const state = root.stores.chat.getState();
       const buffer = state.activeSessionId ? state.buffers[state.activeSessionId] : state.draft;

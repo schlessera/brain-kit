@@ -64,6 +64,8 @@ const QUESTIONS = [
     ],
   },
 ];
+const PROMPT_ONLY = "Ask before saving the sailing plan.";
+const WITH_TOOL = "Save the sailing plan and ask.";
 /** A message whose turn keeps working until it is stopped. */
 const HOLD = "Hold the ship while I think.";
 /** The host's grace window for every ask in this suite. */
@@ -193,7 +195,27 @@ beforeAll(async () => {
       });
       const settled: unknown[] = [];
       settlements.set(requestId, settled);
-      const result = await bridge.askUser!(requestId, QUESTIONS, { deferrable: true });
+      // A backend can publish a prompt before it saves the tool that is
+      // still waiting for an answer. Keep this request live across reload.
+      const saved = prompt.includes(WITH_TOOL);
+      const pending = saved || prompt.includes(PROMPT_ONLY);
+      if (pending) {
+        const history: SessionHistoryMessage[] = [
+          { role: "user", content: saved ? WITH_TOOL : PROMPT_ONLY, toolCalls: [] },
+        ];
+        if (saved)
+          history.push({
+            role: "assistant",
+            content: "Before we sail: ",
+            toolCalls: [{ id: requestId, name: TOOL, input }],
+          });
+        histories.set(sessionId, history);
+      }
+      const result = await bridge.askUser!(
+        requestId,
+        QUESTIONS,
+        pending ? undefined : { deferrable: true },
+      );
       settled.push(result);
       const output = JSON.stringify("deferred" in result ? ASK_DEFERRED_PAYLOAD : result);
       bridge.emit({ type: "tool_result", sessionId, toolUseId: requestId, output, isError: false });
@@ -280,8 +302,9 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
     requestId?: string;
     turnId?: string;
     startIndex?: number;
+    roles?: string[];
   }> = [];
-  const up: Array<{ type: string; requestId?: string; turnId?: string }> = [];
+  const up: Array<{ type: string; requestId?: string; turnId?: string; sessionId?: string }> = [];
   await context.routeWebSocket(/\/ws$/, (route) => {
     const upstream = route.connectToServer();
     route.onMessage((message) => {
@@ -289,7 +312,12 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
       try {
         const frame = JSON.parse(String(message));
         type = frame.type;
-        up.push({ type: frame.type, requestId: frame.requestId, turnId: frame.turnId });
+        up.push({
+          type: frame.type,
+          sessionId: frame.sessionId,
+          requestId: frame.requestId,
+          turnId: frame.turnId,
+        });
       } catch {
         /* a frame that is not JSON is forwarded unrecorded */
       }
@@ -298,8 +326,12 @@ async function newContext(width: number, { holdAnswersMs = 0 }: { holdAnswersMs?
       else upstream.send(message);
     });
     upstream.onMessage((message) => {
-      const { type, sessionId, requestId, turnId, startIndex } = JSON.parse(String(message));
-      down.push({ type, sessionId, requestId, turnId, startIndex });
+      const { type, sessionId, requestId, turnId, startIndex, messages } = JSON.parse(
+        String(message),
+      );
+      const roles =
+        type === "session_history" ? messages.map((m: { role: string }) => m.role) : undefined;
+      down.push({ type, sessionId, requestId, turnId, startIndex, roles });
       route.send(message);
     });
   });
@@ -318,6 +350,87 @@ async function openPage(context: BrowserContext, theme: "dark" | "light"): Promi
   }, theme);
   return page;
 }
+
+describe.skipIf(!executablePath)("a pending question after a full reload (#6786)", () => {
+  for (const [prompt, publish] of [
+    [PROMPT_ONLY, false],
+    [WITH_TOOL, false],
+    [PROMPT_ONLY, true],
+  ] as const) {
+    test(
+      publish ? "The tool appears after a choice and keeps the selection" : prompt,
+      async () => {
+        const { context, up, down } = await newContext(390);
+        try {
+          const page = await openPage(context, "light");
+          await page.locator("textarea.bk-composer").fill(prompt);
+          await page.getByRole("button", { name: "Send", exact: true }).click();
+          const option = page.getByRole("radio", { name: /Ithaca/ });
+          await option.waitFor();
+          const { sessionId, requestId, turnId } = down.find((f) => f.type === "ask_user_request")!;
+          if (!sessionId || !requestId || !turnId) throw new Error("Unbound question");
+          expect(settlements.get(requestId)).toEqual([]);
+          down.length = 0;
+          await page.reload();
+          // Wait for the pending slot independently of the visible controls.
+          // Ask for another real resume to repeat the frame even if the
+          // automatic resume and connect snapshot coalesce.
+          await page.waitForFunction("window.__answers?.activeAsk()");
+          expect(await page.evaluate<string>("window.__answers.activeSession()")).toBe(sessionId);
+          expect(await page.evaluate<string>("window.__answers.activeAsk()")).toBe(requestId);
+          const cardIds = () => page.evaluate<string[]>("window.__answers.activeCardRequestIds()");
+          expect(await cardIds(), "CURRENT_QUESTION_VISIBLE").toEqual([requestId]);
+          const previous = await page.evaluate<number>("window.__answers.resume()");
+          await page.waitForFunction((before) => {
+            const { __answers } = window as unknown as {
+              __answers: { historyLoads(): number; activeAsk(): string | undefined };
+            };
+            return __answers.historyLoads() > before && !!__answers.activeAsk();
+          }, previous);
+          const replays = down.filter((f) => f.type === "ask_user_request");
+          expect(replays.length).toBeGreaterThanOrEqual(2);
+          for (const frame of replays)
+            expect(frame).toMatchObject({ sessionId, requestId, turnId });
+          const history = down.filter(
+            (f) => f.type === "session_history" && f.sessionId === sessionId,
+          );
+          expect(history.length).toBeGreaterThan(0);
+          for (const frame of history) {
+            expect(frame.startIndex ?? 0).toBe(0);
+            expect(frame.roles).toEqual(prompt === PROMPT_ONLY ? ["user"] : ["user", "assistant"]);
+          }
+          expect(settlements.get(requestId)).toEqual([]);
+          expect(await cardIds(), "ONE_QUESTION_AFTER_RESUME").toEqual([requestId]);
+          await option.waitFor();
+          expect(await option.count()).toBe(1);
+          await option.click();
+          if (publish) {
+            histories.get(sessionId)!.push({
+              role: "assistant",
+              content: "Before we sail: ",
+              toolCalls: [{ id: requestId, name: TOOL, input: { questions: QUESTIONS } }],
+            });
+            await page.evaluate("window.__answers.resume()");
+            await page.waitForFunction("window.__answers.activeAskOnTool()");
+            expect(await cardIds(), "ONE_QUESTION_AFTER_TOOL").toEqual([requestId]);
+            expect(await option.getAttribute("aria-checked"), "KEEP_DRAFT_PICK").toBe("true");
+          }
+          await page.getByRole("button", { name: "Submit", exact: true }).click();
+          await page.waitForFunction(() =>
+            document.body.textContent?.includes("I will wait for your answer."),
+          );
+          expect(up.filter((f) => f.type === "ask_user_response")).toEqual([
+            { type: "ask_user_response", sessionId, requestId, turnId },
+          ]);
+          expect(settlements.get(requestId)).toEqual([{ answers: { [QUESTION_TEXT]: "Ithaca" } }]);
+        } finally {
+          await context.close();
+        }
+      },
+      120_000,
+    );
+  }
+});
 
 describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome", () => {
   for (const [width, theme] of [
@@ -477,7 +590,7 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
       const turnId = asks().at(-1)!.turnId;
       expect(turnId).toBeString();
       expect(up.filter((f) => f.type === "ask_user_response")).toEqual([
-        { type: "ask_user_response", requestId, turnId },
+        { type: "ask_user_response", sessionId, requestId, turnId },
       ]);
       expect(await page.locator("[data-ask-awaiting]").count()).toBe(0);
     } finally {
@@ -577,7 +690,7 @@ describe.skipIf(!executablePath)("a question nobody answered in time, in Chrome"
           requestId,
         );
         expect(up.filter((f) => f.type === "ask_user_response")).toEqual([
-          { type: "ask_user_response", requestId, turnId: asks().at(-1)!.turnId },
+          { type: "ask_user_response", sessionId, requestId, turnId: asks().at(-1)!.turnId },
         ]);
         expect(await card.count()).toBe(0);
       } finally {

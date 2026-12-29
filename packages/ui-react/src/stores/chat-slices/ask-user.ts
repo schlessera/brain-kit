@@ -23,20 +23,25 @@ export function drawPagedAsk(rows: ChatMessage[], exchange: AskUserExchange): vo
   const at = rows.findLastIndex((m) => m.role === "assistant");
   const row = rows[at];
   if (row) rows[at] = { ...row, askUserExchanges: [...(row.askUserExchanges ?? []), exchange] };
-  else
-    rows.push({
-      id: `ask-shell-${exchange.requestId}`,
-      role: "assistant",
-      content: "",
-      toolCalls: [],
-      parts: [],
-      isStreaming: false,
-      timestamp: Date.now(),
-      turnShell: true,
-      // Its own turn: a later turn's failure or stop never claims this row.
-      ...(exchange.turnId ? { turnId: exchange.turnId } : {}),
-      askUserExchanges: [exchange],
-    });
+  else drawAskShell(rows, exchange);
+}
+
+/** Full history can end on this turn's prompt before its tool is published.
+ * Keep the question after the prompt, never on a previous turn's answer. */
+function drawAskShell(rows: ChatMessage[], exchange: AskUserExchange): void {
+  rows.push({
+    id: `ask-shell-${exchange.requestId}`,
+    role: "assistant",
+    content: "",
+    toolCalls: [],
+    parts: [],
+    isStreaming: false,
+    timestamp: Date.now(),
+    turnShell: true,
+    // Its own turn: a later turn's failure or stop never claims this row.
+    ...(exchange.turnId ? { turnId: exchange.turnId } : {}),
+    askUserExchanges: [exchange],
+  });
 }
 
 /**
@@ -93,6 +98,7 @@ function addExchange(
       askUserExchanges: [...(last.askUserExchanges ?? []), exchange],
     };
   } else if (chat.historyPage) drawPagedAsk(msgs, exchange);
+  else if (chat.historyConfirmed && last?.role === "user") drawAskShell(msgs, exchange);
   return { messages: msgs, askUser: exchange };
 }
 

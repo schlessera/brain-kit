@@ -267,6 +267,19 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       }
       return false;
     }
+    // A snapshot taken before the turn ended can arrive after its result.
+    // Only an explicitly deferred request still takes an answer then.
+    if (
+      sessionId &&
+      turnId &&
+      endedTurns.get(sessionId)?.has(turnId) &&
+      (msg.type === "ask_user_request" ||
+        msg.type === "ask_user_list_request" ||
+        msg.type === "ask_user_rank_request" ||
+        msg.type === "ask_user_form_request") &&
+      !msg.awaiting
+    )
+      return false;
     if (msg.type === "status") {
       deps.deltas.flush();
       const live = sessionId

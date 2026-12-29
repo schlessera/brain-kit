@@ -23,15 +23,21 @@ import { drawPagedAsk, isSettledExchange, replacesAskReceipt } from "./ask-user.
  * A request re-sent after a cold resume can precede its tool's page. Until
  * then addExchange draws it on the last answer, or in a shell. Older reads
  * have no following request replay, so move that card (including any
- * intervening receipt or dismissal) onto the tool. A reconnect learns only
- * the binding and leaves it to the host to say which questions still await
- * answers.
+ * intervening receipt or dismissal) onto the tool. A reconnect can also
+ * replace a prompt's temporary shell with its newly saved tool. The host
+ * still decides which questions await answers.
  */
 function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page?: SessionChat) {
   let slot = page?.askUser ?? null;
   const known = new Map<string, AskUserExchange>();
-  for (const m of previous)
-    for (const e of m.askUserExchanges ?? []) if (e.turnId) known.set(e.requestId, e);
+  const shells = new Set<AskUserExchange>();
+  for (const m of previous) {
+    for (const e of m.askUserExchanges ?? []) {
+      if (!e.turnId) continue;
+      known.set(e.requestId, e);
+      if (m.turnShell) shells.add(e);
+    }
+  }
   if (page?.askUser && !known.has(page.askUser.requestId))
     known.set(page.askUser.requestId, page.askUser);
   if (!known.size) return slot;
@@ -54,7 +60,10 @@ function reconcileAsks(rows: ChatMessage[], previous: ChatMessage[], page?: Sess
       if (binding && live.turnId && binding !== live.turnId) return saved;
       known.delete(saved.requestId);
       const bound = saved.turnId || !live.turnId ? saved : { ...saved, turnId: live.turnId };
-      const card = page && !isSettledExchange(saved) ? live : bound;
+      // Moving the question off its shell remounts the card. Its exchange
+      // owns the draft. A saved outcome or a host deferral still wins.
+      const moving = shells.has(live) && !live.deferred && !saved.terminal;
+      const card = (page || moving) && !isSettledExchange(saved) ? live : bound;
       if (slot?.requestId === live.requestId && slot.turnId === live.turnId) slot = card;
       return card;
     });
@@ -1041,6 +1050,12 @@ export function createTranscriptSlice(ctx: ChatSliceContext): TranscriptSliceSli
         if (
           received.length >= base.messages.length ||
           now?.id !== live?.id ||
+          // A resume can re-announce the question before its closing status.
+          // Its shell is now confirmed even if history still ends on the prompt.
+          (now?.turnShell &&
+            received.length === base.messages.length - 1 &&
+            existing.askUser &&
+            now.askUserExchanges?.includes(existing.askUser)) ||
           (base.isStreaming &&
             live?.isStreaming &&
             received.length === base.messages.length - 1 &&

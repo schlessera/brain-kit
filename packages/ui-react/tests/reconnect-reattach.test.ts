@@ -2829,6 +2829,109 @@ function askVoyage(kind: Kind, deferred: boolean) {
 const questions = (root: BrainUiRoot) =>
   buffer(root).messages.flatMap((m) => m.askUserExchanges ?? []);
 
+describe("a pending question before its tool is saved (#6786)", () => {
+  const prior = { ...voyage[1]!, turnId: "earlier" };
+  const prompts = [voyage[0]!, prior, voyage[2]!];
+  const replay = (messages: SessionHistoryMessage[] = prompts) => ({
+    type: "session_history",
+    sessionId: "s1",
+    messages,
+  });
+  const running = { type: "status", sessionId: "s1", status: "tool_executing", turnId: "crossing" };
+
+  for (const kind of KINDS) {
+    test(`${kind} stays with its prompt through repeated replay, then moves to its tool with the same draft`, () => {
+      const { socket, root } = pagedSession(false);
+      const { rows, request } = askVoyage(kind, false);
+      socket.deliver(replay());
+      socket.deliver(running);
+      socket.deliver(request);
+      socket.deliver(request);
+      const live = buffer(root).askUser!;
+      expect(live).toMatchObject({ requestId: "sail", turnId: "crossing" });
+      expect(questions(root), "FULL_ASK_DRAWN").toEqual([live]);
+      expect(buffer(root).messages[1]!.askUserExchanges, "EARLIER_TURN_UNTOUCHED").toBeUndefined();
+      expect(buffer(root).messages.at(-1)).toMatchObject({ turnShell: true, turnId: "crossing" });
+
+      // The connect snapshot announces status first, a resume last.
+      socket.deliver(replay());
+      socket.deliver(request);
+      socket.deliver(running);
+      expect(questions(root), "KEEP_CONFIRMED_QUESTION").toEqual([live]);
+      expect(buffer(root).askUser).toBe(live);
+      socket.deliver(replay([...prompts, rows[150]!, rows[151]!]));
+      socket.deliver(request);
+      socket.deliver(running);
+      expect(questions(root)).toHaveLength(1);
+      expect(buffer(root).messages).toHaveLength(prompts.length + 2);
+      expect(buffer(root).messages[prompts.length]!.askUserExchanges?.[0], "KEEP_DRAFT_OWNER").toBe(
+        live,
+      );
+      expect(buffer(root).askUser).toBe(live);
+    });
+
+    test(`${kind} ignores a direct request from an ended turn or another session`, () => {
+      const { socket, root } = pagedSession(false);
+      socket.deliver(replay());
+      socket.deliver({ ...running, status: "idle" });
+      socket.deliver(requestFrame(kind, "sail", "crossing"));
+      socket.deliver(requestFrame(kind, "sail", "fresh", "s2"));
+      expect(buffer(root).askUser).toBeNull();
+      expect(questions(root)).toHaveLength(0);
+      // The host can explicitly confirm a deferred request after the turn.
+      socket.deliver({ ...requestFrame(kind, "sail", "crossing"), awaiting: true });
+      expect(questions(root)).toHaveLength(1);
+      expect(buffer(root).askUser?.awaiting).toBe(true);
+    });
+  }
+
+  test("a replay keeps the approval beside the question and leaves earlier turn outcomes alone", () => {
+    const { socket, root } = pagedSession(false);
+    const { request } = askVoyage("ask_user", false);
+    socket.deliver(
+      replay([
+        voyage[0]!,
+        { ...prior, failure: { errorClass: "server_error", message: "No wind." } },
+        voyage[2]!,
+        {
+          ...voyage[3]!,
+          turnId: "stopped",
+          runtimeNotice: { cause: "aborted", message: "Stopped." },
+        },
+        voyage[4]!,
+      ]),
+    );
+    socket.deliver(request);
+    socket.deliver({
+      type: "tool_approval_request",
+      sessionId: "s1",
+      turnId: "crossing",
+      toolUseId: "wax-1",
+      toolName: "Write",
+      input: { file_path: "wax.md" },
+    });
+    socket.deliver(request);
+    const messages = buffer(root).messages;
+    expect(messages[1]!.failure?.message).toBe("No wind.");
+    expect(messages[3]!.runtimeNotice?.cause).toBe("aborted");
+    expect(messages.at(-1)!.toolCalls).toMatchObject([{ id: "wax-1", status: "pending_approval" }]);
+    expect(messages.at(-1)!.askUserExchanges).toEqual([buffer(root).askUser!]);
+  });
+
+  test("a cancelled question stays cancelled when the tool is published without a result", () => {
+    const { socket, root } = pagedSession(false);
+    const { rows, request } = askVoyage("ask_user", false);
+    socket.deliver(replay());
+    socket.deliver(request);
+    root.stores.chat.getState().cancelAskUser("s1", "sail");
+    socket.deliver(replay([...prompts, rows[150]!, rows[151]!]));
+    socket.deliver(request);
+    expect(questions(root)).toHaveLength(1);
+    expect(questions(root)[0]?.cancelled).toBe(true);
+    expect(buffer(root).askUser).toBeNull();
+  });
+});
+
 describe("one ask across a history page boundary", () => {
   for (const kind of KINDS) {
     for (const deferred of [false, true]) {
