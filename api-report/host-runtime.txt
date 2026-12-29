@@ -37,6 +37,7 @@ export "./internal" (./src/internal.ts)
   type EgressFailureReason
   type EgressRecord
   type EgressRefusal
+  FAILED_CHECKOUT_REASON
   FIRST_PARTY_PROVIDER_RECIPIENTS
   HOST_MASKS
   INFERENCE_PLACEHOLDER
@@ -178,6 +179,7 @@ export "./internal" (./src/internal.ts)
   egressChargeRefusal
   egressWorkerReadPaths
   envMaskedPaths
+  failedCheckoutMasks
   hasManagedNativeStorage
   hasNativeBrainBoundary
   heldCustomProviderKeys
@@ -189,6 +191,7 @@ export "./internal" (./src/internal.ts)
   invalidateWorkerHostQualification
   isEgressAllowRange
   isExactSecretOrigin
+  isManagedBrainRoot
   isManagedWorkerStartupView
   isSecretName
   kernelEnforcesPermissions
@@ -257,6 +260,7 @@ export "./internal" (./src/internal.ts)
   rootBindBarrier
   runMaintenanceWorker
   runMaintenanceWorkerSync
+  scanForOutsideLinks
   secretNeedles
   securePrivateSocket
   setNativeStageDeletionSink
