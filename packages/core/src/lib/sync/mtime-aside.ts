@@ -4,8 +4,7 @@
  * the git directory and puts it back afterwards, exactly: the file, whatever
  * it is, and its index entry apart. The same holds for a link or a file at
  * `.brain-cache` itself, which Git refuses to look behind or overwrites. The
- * record outlives a run that is stopped
- * and a merge that waits for judgment.
+ * record outlives a run that is stopped and a merge that waits for judgment.
  */
 
 import { CACHE_DIR } from "@schlessera/brain-common/internal/cache-location";
@@ -20,11 +19,11 @@ import {
   readlinkSync,
   renameSync,
   rmSync,
-  writeFileSync,
 } from "node:fs";
 import { join, relative } from "node:path";
 import { ensureCacheDir } from "../indexer/caches.js";
 import { MTIME_FILE } from "../mtime-checkpoint.js";
+import { inCanonicalDir, writeFileSafely } from "../safe-path.js";
 import { DERIVED_CACHES } from "./assess.js";
 import { git, gitPath, ORIGIN_MAIN, refExists } from "./git.js";
 import { pendingState } from "./merge-state.js";
@@ -111,7 +110,7 @@ export function setCheckpointAside(root: string): void {
     index: staged === head ? null : staged,
     working: obstructed ? "cache" : working === head ? null : working === "" ? "absent" : "moved",
   };
-  writeFileSync(join(dir, "state.json"), JSON.stringify(state) + "\n");
+  writeFileSafely(inCanonicalDir(join(dir, "state.json")), JSON.stringify(state) + "\n");
   try {
     if (obstructed) {
       move(join(root, CACHE_DIR), join(dir, "cache"));

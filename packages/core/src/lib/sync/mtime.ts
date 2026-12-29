@@ -1,14 +1,6 @@
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
 import { createHash } from "node:crypto";
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { openDatabase } from "../db.js";
@@ -193,7 +185,7 @@ function ignoredAt(root: string, revision: string): boolean {
       const text = git(root, ["cat-file", "blob", `${revision}:${path}`], true);
       if (text.code !== 0) continue;
       mkdirSync(dirname(join(rules, path)), { recursive: true });
-      writeFileSync(join(rules, path), text.stdout);
+      writeFileSafely(inCanonicalDir(join(rules, path)), text.stdout);
     }
     const repository = git(root, ["rev-parse", "--absolute-git-dir"]).stdout;
     const args = [`--git-dir=${repository}`, `--work-tree=${rules}`, "-C", rules];
