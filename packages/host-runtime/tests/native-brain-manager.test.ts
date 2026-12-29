@@ -517,23 +517,34 @@ test("the actual Unix endpoint accepts bounded long escaped stat paths and rejec
     expect(seen.at(-1), "LONG_PATH_IS_A_REQUEST_NOT_A_CONTROL_REPLY").toBe(path);
   }
   expect(seen).toHaveLength(3);
+  // JSON whitespace keeps the request valid, so only the transport's size
+  // checks can refuse the larger one.
+  const padded = (bytes: number) => {
+    const body = JSON.stringify({
+      operation: "readCheckpoint",
+      id: ID,
+      path: "ithaca",
+      action: "stat",
+      maximum: 0,
+    });
+    const text = body.padEnd(bytes, " ");
+    expect(nativeManagerRequest.safeParse(JSON.parse(text)).success).toBe(true);
+    expect(Buffer.byteLength(text)).toBe(bytes);
+    return text;
+  };
+  expect(
+    (await send(padded(NATIVE_REQUEST_BYTES - 1))).status,
+    "BODY_JUST_UNDER_THE_BOUND_REACHES_ENGINE",
+  ).toBe(200);
+  expect(seen).toHaveLength(4);
   let refused = false;
   try {
-    const oversized = await send(
-      JSON.stringify({
-        operation: "readCheckpoint",
-        id: ID,
-        path: "x".repeat(NATIVE_REQUEST_BYTES),
-        action: "stat",
-        maximum: 0,
-      }),
-    );
-    refused = oversized.status >= 400;
+    refused = (await send(padded(NATIVE_REQUEST_BYTES + 1))).status >= 400;
   } catch (error) {
     refused = ["EPIPE", "ECONNRESET"].includes((error as NodeJS.ErrnoException).code ?? "");
   }
   expect(refused, "OVERSIZED_BODY_IS_REFUSED_BEFORE_ENGINE").toBe(true);
-  expect(seen).toHaveLength(3);
+  expect(seen).toHaveLength(4);
 });
 
 test("the fixed reader receives escaped long metadata requests over stdin before its identity guard", async () => {
