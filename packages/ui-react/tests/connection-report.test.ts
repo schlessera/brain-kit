@@ -70,6 +70,14 @@ const exampleB: Step[] = [
 ];
 
 describe("the connection report", () => {
+  test("Clear leaves the report no surer than the evidence", () => {
+    const clear = (log: Log) => log.clear();
+    expect(
+      report([...settled, ["10:40:00", hide], ["10:46:05", show], ["10:46:06", clear]], "10:47:00")
+        .text,
+    ).toContain("live connection   open · not confirmed since this tab came back\n");
+  });
+
   test("example B reads as approved, whole", () => {
     const parse = (log: Log) => log.error("PARSE_ERROR");
     const { text, filename } = report(

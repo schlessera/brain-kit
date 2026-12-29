@@ -31,15 +31,7 @@ const HOST: Record<HostEvidence, string> = {
   unauthorized: "sign-in needed (401)",
 };
 
-/** Whether the open socket still owes a message or a pong since the page came back (D2). */
-function unconfirmed(events: readonly ConnectionEvent[]): boolean {
-  const last = events.findLast(({ type }) =>
-    ["alive", "open", "closed", "visibility", "lifecycle"].includes(type),
-  );
-  return last?.type === "visibility" || last?.type === "lifecycle";
-}
-
-function rows({ live, host, probing, events }: ConnectionLogSnapshot): ConnectionRows {
+function rows({ live, host, probing }: ConnectionLogSnapshot): ConnectionRows {
   const code = live.lastClose;
   const closed =
     code === CONNECTION_LIMIT_CLOSE_CODE
@@ -54,7 +46,7 @@ function rows({ live, host, probing, events }: ConnectionLogSnapshot): Connectio
       connecting: `connecting${live.down || live.failures ? ` (attempt ${attempt})` : ""}${
         code === null ? "" : ` · last close ${code}`
       }`,
-      open: unconfirmed(events) ? "open · not confirmed since this tab came back" : "open",
+      open: live.unproven ? "open · not confirmed since this tab came back" : "open",
       closed: live.failures ? `${closed} · attempt ${live.failures} failed` : closed,
     }[live.transport],
     session:
@@ -63,10 +55,6 @@ function rows({ live, host, probing, events }: ConnectionLogSnapshot): Connectio
         : { none: "not reported", resync: "resynchronising…", ready: "in sync" }[live.session],
   };
 }
-
-/** The newest time an event of this kind was logged; before anything kept otherwise. */
-const newest = (log: ConnectionLogSnapshot, type: ConnectionEvent["type"]) =>
-  log.events.findLast((event) => event.type === type)?.at ?? -Infinity;
 
 /**
  * One line for what the four rows show together. It is never more specific
@@ -95,7 +83,7 @@ export function connectionSummary(
   if (host?.status === "unauthorized")
     return say("Sign-in needed on this device", "gold", { action: "sign-in" });
   if (live.transport === "open") {
-    if (unconfirmed(log.events))
+    if (live.unproven)
       return say("Live connection open · not confirmed since this tab came back", "neutral", {
         pulse: true,
       });
@@ -122,10 +110,7 @@ export function connectionSummary(
 
   const retry = { action: "retry" } as const;
   // The browser's word stands until the host answers after it.
-  if (
-    live.online === false &&
-    !(host && host.status !== "unreachable" && host.at > newest(log, "network"))
-  )
+  if (live.online === false && !(host && host.status !== "unreachable" && host.at > live.onlineAt))
     return say("This device is offline", "red", retry);
   if (host?.status === "forbidden")
     return say("The host refused this device's network", "red", {
@@ -142,8 +127,11 @@ export function connectionSummary(
       { pulse: live.transport === "connecting" },
     );
   // A probe answered before the loss says nothing about the host since.
-  const lost = live.down ? Math.max(newest(log, "closed"), log.coveredFrom.at) : log.coveredFrom.at;
-  if (host?.status === "connected" && live.failures > 0 && host.at >= lost)
+  if (
+    host?.status === "connected" &&
+    live.failures > 0 &&
+    (!live.down || host.at >= (live.lostAt ?? Infinity))
+  )
     return say("The host answers, but the live connection doesn't open", "gold", {
       ...retry,
       pulse: true,

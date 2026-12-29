@@ -876,6 +876,103 @@ describe.skipIf(!executablePath)("this device's connection in the mounted Settin
     }));
 });
 
+describe.skipIf(!executablePath)("the evidence outlives its events", () => {
+  /** The headline, both evidence rows and the kept events, after each of the page's own events. */
+  type Told = { headline: string; network: string; live: string; events: string };
+  const told = () => {
+    const text = (selector: string) =>
+      document.querySelector(selector)!.textContent!.replace(/\s+/g, " ").trim();
+    return {
+      headline: text("[data-connection-summary]"),
+      network: text('[data-connection-row="network"]'),
+      live: text('[data-connection-row="live"]'),
+      events: text("[data-connection-group] button[aria-expanded]"),
+    };
+  };
+  const clear = (page: Page) =>
+    page.getByRole("button", { name: "Clear connection counts and events" }).click();
+  const reviewed = async (page: Page) => {
+    await page.getByRole("button", { name: "Copy report" }).click();
+    const text = await page.locator("[data-connection-report] textarea").inputValue();
+    await page.keyboard.press("Escape");
+    await page.locator("[data-connection-report]").waitFor({ state: "detached" });
+    return text;
+  };
+  /** More page events than the ring keeps. */
+  const flood = (page: Page, one: string, two: string) =>
+    page.evaluate(
+      ([one, two]) => {
+        for (let i = 0; i < 110; i++)
+          for (const type of [one!, two!]) window.dispatchEvent(new Event(type));
+      },
+      [one, two],
+    );
+  const settings = async (page: Page) => {
+    await openVoyage(page);
+    await probe(page, (p) => p.settings());
+    await page
+      .locator("[data-connection-summary]")
+      .filter({ hasText: /^Connected · session in sync$/ })
+      .waitFor();
+  };
+
+  test("a socket that proved nothing after the return stays unconfirmed", () =>
+    withPage(async (page) => {
+      await settings(page);
+      // Held, not answered: neither a pong nor a message may prove the socket.
+      fault.silent = true;
+      await probe(page, (p) => p.hide(true));
+      await probe(page, (p) => p.hide(false));
+      const open = "Live connection open · not confirmed since this tab came back";
+      const seen: Told[] = [await page.evaluate(told)];
+      await clear(page);
+      seen.push(await page.evaluate(told));
+      const report = await reviewed(page);
+      await flood(page, "offline", "online");
+      seen.push(await page.evaluate(told));
+      expect((await log(page)).events.filter((e) => e.type === "alive")).toEqual([]);
+      expect((await log(page)).dropped).toBeGreaterThan(0);
+      for (const [i, one] of seen.entries())
+        expect(one, `reading ${i}`).toMatchObject({
+          headline: open,
+          live: "open · not confirmed since this tab came back",
+        });
+      expect(seen[1]!.events).toBe("Recent events (0)");
+      expect(report).toMatch(/live connection\s+open · not confirmed since this tab came back/);
+    }));
+
+  test("a device the browser calls offline stays offline", () =>
+    withPage(async (page) => {
+      await settings(page);
+      server!.stop(true);
+      try {
+        await page.context().setOffline(true);
+        const offline = page
+          .locator("[data-connection-summary]")
+          .filter({ hasText: "This device is offline" });
+        await offline.waitFor();
+        await clear(page);
+        await page.getByText("Counts reset").waitFor();
+        await offline.waitFor();
+        expect(await reviewed(page)).toMatch(/browser network\s+says offline/);
+        await page.evaluate(() => {
+          const { hide } = (window as unknown as { __diagnostics: Probe }).__diagnostics;
+          for (let i = 0; i < 110; i++) for (const hidden of [true, false]) hide(hidden);
+        });
+        const { events, dropped } = await log(page);
+        expect(dropped).toBeGreaterThan(0);
+        expect(events.filter((e) => e.type === "network")).toEqual([]);
+        expect(await page.evaluate(told)).toMatchObject({
+          headline: "This device is offline",
+          network: "says offline",
+        });
+      } finally {
+        listen();
+        await page.context().setOffline(false);
+      }
+    }));
+});
+
 describe.skipIf(!executablePath)("Details on the connection banner", () => {
   const details = (page: Page) => page.getByRole("button", { name: "Connection details" });
   /** Focus on the group's summary, with the group's start in view under Settings' own header. */

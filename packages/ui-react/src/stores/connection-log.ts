@@ -58,6 +58,12 @@ export interface ConnectionLogState {
   hidden: boolean;
   frozen: boolean;
   online: boolean | null;
+  /** When the browser last changed its word, or gave its first. Epoch millis. */
+  onlineAt: number;
+  /** When the last opened socket was lost, or null before any loss. Epoch millis. */
+  lostAt: number | null;
+  /** The open socket has been in the background and has proven nothing since (D2). */
+  unproven: boolean;
   session: SessionEvidence;
 }
 
@@ -113,11 +119,23 @@ const ERROR_CODES: ReadonlySet<string> = new Set([
 /** The state after one more observation. */
 export function advance(
   state: ConnectionLogState,
-  event: ConnectionObservation,
+  event: ConnectionObservation & { at: number },
 ): ConnectionLogState {
+  const unwatched = (hidden: boolean, frozen: boolean) => ({
+    hidden,
+    frozen,
+    unproven: state.unproven || (state.transport === "open" && (hidden || frozen)),
+  });
   switch (event.type) {
     case "open":
-      return { ...state, transport: "open", down: false, failures: 0, lastClose: null };
+      return {
+        ...state,
+        transport: "open",
+        down: false,
+        failures: 0,
+        lastClose: null,
+        unproven: state.hidden || state.frozen,
+      };
     case "failed":
       return {
         ...state,
@@ -131,6 +149,8 @@ export function advance(
         transport: "closed",
         down: true,
         lastClose: event.code,
+        lostAt: event.at,
+        unproven: false,
         session: "none",
       };
     case "ended":
@@ -140,14 +160,17 @@ export function advance(
         down: false,
         failures: 0,
         lastClose: null,
+        unproven: false,
         session: "none",
       };
+    case "alive":
+      return { ...state, unproven: false };
     case "network":
-      return { ...state, online: event.online };
+      return { ...state, online: event.online, onlineAt: event.at };
     case "visibility":
-      return { ...state, hidden: event.hidden };
+      return { ...state, ...unwatched(event.hidden, state.frozen) };
     case "lifecycle":
-      return { ...state, frozen: event.frozen };
+      return { ...state, ...unwatched(state.hidden, event.frozen) };
     case "session":
       return { ...state, session: event.state };
     default:
@@ -166,7 +189,10 @@ const systemClock: ConnectionLogClock = {
   mono: () => performance.now(),
 };
 
-const initialState = (page: { hidden: boolean; online: boolean | null }): ConnectionLogState => ({
+const initialState = (
+  page: { hidden: boolean; online: boolean | null },
+  at: number,
+): ConnectionLogState => ({
   transport: "idle",
   down: false,
   failures: 0,
@@ -174,6 +200,9 @@ const initialState = (page: { hidden: boolean; online: boolean | null }): Connec
   hidden: page.hidden,
   frozen: false,
   online: page.online,
+  onlineAt: at,
+  lostAt: null,
+  unproven: false,
   session: "none",
 });
 
@@ -190,7 +219,7 @@ export function createConnectionLog(options: {
 }) {
   const clock = options.clock ?? systemClock;
   const start = { at: clock.now(), mono: clock.mono() };
-  const base = initialState(options.page ?? { hidden: false, online: null });
+  const base = initialState(options.page ?? { hidden: false, online: null }, start.at);
   const store = createStore<ConnectionLogSnapshot>(() => ({
     events: [],
     base,
@@ -212,7 +241,7 @@ export function createConnectionLog(options: {
     const at = clock.now(),
       mono = clock.mono();
     store.setState((state) => {
-      const live = advance(state.live, observation);
+      const live = advance(state.live, { ...observation, at });
       const last = state.events.at(-1);
       // One error repeated is one entry, so a burst cannot push the rest out.
       if (observation.type === "error" && last?.type === "error" && last.code === observation.code)

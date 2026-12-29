@@ -250,6 +250,99 @@ describe("the headline and its rows", () => {
     );
   });
 
+  const alternate = (log: Log) => {
+    // Two codes in turn, so the errors are not merged into one entry.
+    for (let i = 0; i < 230; i++) log.error(i % 2 ? "PARSE_ERROR" : "SESSION_BUSY");
+  };
+  const fail = (log: Log) => {
+    for (let i = 0; i < 230; i++) failed(log);
+  };
+  const offline = (log: Log) => log.network(false);
+  const UNPROVEN = "Live connection open · not confirmed since this tab came back";
+  const ANSWERS = "The host answers, but the live connection doesn't open";
+  const kept: Array<[string, string, Step[], (log: Log) => void]> = [
+    [
+      "an unproven socket",
+      UNPROVEN,
+      [...settled, ["10:00:00", hide], ["10:05:00", show]],
+      alternate,
+    ],
+    [
+      "a socket opened in the background",
+      UNPROVEN,
+      [...settled, ["10:00:00", hide], ["10:01:00", lost], ["10:01:10", open], ["10:05:00", show]],
+      alternate,
+    ],
+    [
+      "an unproven socket after a freeze",
+      UNPROVEN,
+      [
+        ...settled,
+        ["10:00:00", (log) => log.lifecycle(true)],
+        ["10:05:00", (log) => log.lifecycle(false)],
+      ],
+      alternate,
+    ],
+    [
+      "an offline device",
+      "This device is offline",
+      [...settled, ["10:00:00", offline], ["10:00:01", lost], ["10:00:02", failed]],
+      fail,
+    ],
+    [
+      "an offline device the host answered since",
+      ANSWERS,
+      [
+        ...settled,
+        ["10:00:00", offline],
+        ["10:00:01", lost],
+        ["10:00:02", failed],
+        ["10:00:03", reachable],
+      ],
+      fail,
+    ],
+    [
+      "a host that answered before the loss",
+      "Disconnected · cause not known",
+      [...settled, ["10:00:00", lost], ["10:00:01", failed]],
+      fail,
+    ],
+    [
+      "a host that answers while no socket ever opened",
+      ANSWERS,
+      [
+        ["09:00:01", reachable],
+        ["09:00:02", failed],
+      ],
+      fail,
+    ],
+  ];
+  for (const [state, headline, steps, flood] of kept)
+    for (const [how, forget] of [
+      ["Clear", (log: Log) => log.clear()],
+      ["a full ring", flood],
+    ] as const)
+      test(`${state} reads the same after ${how}`, () => {
+        const before = play(steps).summary;
+        expect(before.headline).toBe(headline);
+        const { summary, snapshot } = play([...steps, ["11:00:00", forget]]);
+        expect(snapshot.events.some(({ at: time }) => time < at("11:00:00"))).toBe(false);
+        expect([summary.headline, summary.tone]).toEqual([before.headline, before.tone]);
+        const attempts = (rows: object) => JSON.stringify(rows).replace(/attempt \d+/, "attempt n");
+        expect(attempts(summary.rows)).toBe(attempts(before.rows));
+      });
+
+  test("a message or pong still settles an unproven socket after Clear", () => {
+    const steps: Step[] = [
+      ...settled,
+      ["10:00:00", hide],
+      ["10:05:00", show],
+      ["10:05:01", (log) => log.clear()],
+      ["10:05:02", (log) => log.alive("pong")],
+    ];
+    expect(play(steps).summary.headline).toBe("Connected · session in sync");
+  });
+
   test("before the first open nothing is called disconnected", () => {
     expect(play([]).summary).toMatchObject({
       headline: "Live connection not started",
