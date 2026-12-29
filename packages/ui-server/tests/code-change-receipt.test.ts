@@ -36,6 +36,22 @@ function fixture(format = "sha1") {
   git(checkout, "commit", "-qm", "Set sail");
   return { root, checkout, close: () => rmSync(root, { recursive: true, force: true }) };
 }
+/** Runs discovery over `workspaces`, with another Git or a shorter probe bound when a test needs one. */
+function discover(
+  workspaces: string,
+  options: { git?: string; probeSeconds?: number; allSeconds?: number } = {},
+) {
+  const program = CODE_CHECKOUT_LIST_PROGRAM.replace(
+    'git_program = "/usr/bin/git"',
+    `git_program = ${JSON.stringify(options.git ?? "/usr/bin/git")}`,
+  ).replace(
+    "all_probes_seconds = 2, 20",
+    `all_probes_seconds = ${options.probeSeconds ?? 2}, ${options.allSeconds ?? 20}`,
+  );
+  return Bun.spawnSync(["python3", "-I", "-S", "-c", program, workspaces, join(workspaces, "..")], {
+    env,
+  });
+}
 function capture(checkout: string, previous?: unknown) {
   const result = Bun.spawnSync(
     ["python3", "-I", "-S", "-c", CODE_CHANGE_PROGRAM, checkout, String(16 * 1024 * 1024)],
@@ -1306,9 +1322,10 @@ test("checkout discovery mounts only workspaces and cannot read checkpoint root 
     return original(input);
   });
   try {
-    expect(await listCodeCheckouts(f.brain, checkpoint.path, f.maintenance)).toEqual([
-      "workspaces/argo",
-    ]);
+    expect(await listCodeCheckouts(f.brain, checkpoint.path, f.maintenance)).toEqual({
+      checkouts: ["workspaces/argo"],
+      uncertain: [],
+    });
     expect(probes).toBe(1);
   } finally {
     spy.mockRestore();
@@ -2415,15 +2432,12 @@ for (const kind of [
         mkdirSync(join(invalid, ".git"));
         if (kind === "invalid HEAD") writeFileSync(join(invalid, ".git/HEAD"), "not a ref\n");
       }
-      const result = Bun.spawnSync(
-        ["python3", "-I", "-S", "-c", CODE_CHECKOUT_LIST_PROGRAM, workspaces],
-        { env },
-      );
+      const result = discover(workspaces);
       expect(result.exitCode, result.stderr.toString()).toBe(0);
       expect(
         JSON.parse(result.stdout.toString()),
         "NON_REPOSITORY_STAYS_IN_ORDINARY_OBSERVATION",
-      ).toEqual(["workspaces/argo"]);
+      ).toEqual({ checkouts: ["workspaces/argo"], uncertain: [] });
     } finally {
       f.close();
     }
@@ -2492,18 +2506,133 @@ for (const kind of ["unborn checkout", "gitfile"] as const)
         renameSync(join(f.checkout, ".git"), join(workspaces, "metadata"));
         writeFileSync(join(candidate, ".git"), "gitdir: ../metadata\n");
       }
-      const result = Bun.spawnSync(
-        ["python3", "-I", "-S", "-c", CODE_CHECKOUT_LIST_PROGRAM, workspaces],
-        { env },
-      );
+      const result = discover(workspaces);
       expect(result.exitCode, result.stderr.toString()).toBe(0);
-      expect(JSON.parse(result.stdout.toString()), "GIT_REPOSITORIES_REACH_CAPTURE_GUARD").toEqual([
-        "workspaces/ithaca",
-      ]);
+      expect(JSON.parse(result.stdout.toString()), "GIT_REPOSITORIES_REACH_CAPTURE_GUARD").toEqual({
+        checkouts: ["workspaces/ithaca"],
+        uncertain: [],
+      });
     } finally {
       f.close();
     }
   });
+
+/** Two checkouts; Git answers for `argo` and does `ithaca` for the directory of that name. */
+function probedCheckouts(ithaca: string) {
+  const f = fixture(),
+    workspaces = join(f.root, "workspaces"),
+    program = join(f.root, "git");
+  mkdirSync(workspaces);
+  renameSync(f.checkout, join(workspaces, "argo"));
+  mkdirSync(join(workspaces, "ithaca"));
+  git(join(workspaces, "ithaca"), "init", "-q", "-b", "main");
+  writeFileSync(
+    program,
+    `#!/bin/sh\ncase "$3" in */ithaca/.git) ${ithaca} ;; esac\nexec /usr/bin/git "$@"\n`,
+    { mode: 0o755 },
+  );
+  return { ...f, workspaces, program };
+}
+for (const [probe, action, cause] of [
+  ["signalled", "kill -KILL $$", "stopped by signal 9"],
+  ["failing", "echo 'fatal: error reading .git: Input/output error' >&2; exit 128", "Input/output"],
+] as const)
+  test(`a ${probe} probe names its checkout uncertain and leaves peers classified (#4492)`, () => {
+    const f = probedCheckouts(action);
+    try {
+      const result = discover(f.workspaces, { git: f.program });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(JSON.parse(result.stdout.toString()), "UNFINISHED_PROBE_IS_UNCERTAIN").toEqual({
+        checkouts: ["workspaces/argo"],
+        uncertain: [{ path: "workspaces/ithaca", cause: expect.stringContaining(cause) }],
+      });
+    } finally {
+      f.close();
+    }
+  });
+
+test("each stuck probe spends its own bound, never the whole discovery deadline (#4492)", () => {
+  const f = probedCheckouts("exec sleep 60");
+  try {
+    renameSync(join(f.workspaces, "argo"), join(f.workspaces, "scheria"));
+    writeFileSync(f.program, "#!/bin/sh\nexec sleep 60\n");
+    // With one shared bound the first candidate would leave none for the second.
+    const stuck = discover(f.workspaces, { git: f.program, probeSeconds: 0.3, allSeconds: 8 });
+    expect(stuck.exitCode, stuck.stderr.toString()).toBe(0);
+    expect(JSON.parse(stuck.stdout.toString()), "EVERY_STUCK_PROBE_HAS_ITS_OWN_BOUND").toEqual({
+      checkouts: [],
+      uncertain: ["workspaces/ithaca", "workspaces/scheria"].map((path) => ({
+        path,
+        cause: "Git probe exceeded its deadline",
+      })),
+    });
+    const spent = discover(f.workspaces, { allSeconds: 0 });
+    expect(JSON.parse(spent.stdout.toString()), "UNREACHED_CANDIDATES_ARE_NAMED").toEqual({
+      checkouts: [],
+      uncertain: ["workspaces/ithaca", "workspaces/scheria"].map((path) => ({
+        path,
+        cause: "Git probe did not run within the discovery deadline",
+      })),
+    });
+  } finally {
+    f.close();
+  }
+});
+
+test("a checkout discovery without Git fails by name instead of returning a partial inventory (#4492)", () => {
+  const f = fixture(),
+    workspaces = join(f.root, "workspaces");
+  mkdirSync(workspaces);
+  renameSync(f.checkout, join(workspaces, "argo"));
+  try {
+    const result = discover(workspaces, { git: join(f.root, "no-git") });
+    expect(result.exitCode, "MISSING_GIT_FAILS_CLASSIFICATION").not.toBe(0);
+    expect(result.stderr.toString(), "MISSING_GIT_IS_NAMED").toContain(
+      "Git executable is unavailable",
+    );
+    expect(result.stdout.toString(), "MISSING_GIT_RETURNS_NO_INVENTORY").toBe("");
+  } finally {
+    f.close();
+  }
+});
+
+test("a submodule gitfile into the brain's own .git restricts only its checkout (#4492)", async () => {
+  const f = inBrainCodeJournal(),
+    submodule = join(f.brain, "workspaces", "raft"),
+    modules = join(f.brain, ".git", "modules");
+  mkdirSync(submodule);
+  mkdirSync(modules, { recursive: true });
+  git(submodule, "init", "-q", "-b", "main");
+  writeFileSync(join(submodule, "mast.md"), "Pine\n");
+  git(submodule, "add", ".");
+  git(submodule, "commit", "-qm", "Fell the pines");
+  renameSync(join(submodule, ".git"), join(modules, "raft"));
+  writeFileSync(join(submodule, ".git"), "gitdir: ../../.git/modules/raft\n");
+  try {
+    await f.journal.begin("sail", codeMetadata, () => {});
+    writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+    writeFileSync(join(submodule, "mast.md"), "Oak\n");
+    await f.journal.finish("sail");
+    const details = f.journal.details("ithaca", "sail")!;
+    expect(details.missing, "OUTSIDE_GITFILE_RESTRICTION_IS_RECORDED").toEqual([
+      {
+        path: "workspaces/raft",
+        reason: expect.stringContaining("Git metadata outside workspaces/ is unsupported"),
+      },
+    ]);
+    expect(
+      details.codeChanges?.map((receipt) => [receipt.checkout, receipt.paths.map((p) => p.path)]),
+      "OUTSIDE_GITFILE_LEAVES_PEER_RECEIPT",
+    ).toEqual([["workspaces/argo", ["chart.md"]]]);
+    expect(
+      details.changes.map((change) => change.path),
+      "OUTSIDE_GITFILE_KEEPS_ORDINARY_COVERAGE",
+    ).toContain("workspaces/raft/mast.md");
+    expect(details.summary.state, "RESTRICTED_CHECKOUT_LEAVES_A_PARTIAL_TURN").toBe("partial");
+  } finally {
+    await f.close();
+  }
+});
 
 for (const fault of ["capacity", "I/O"] as const)
   test(`shared pack ${fault} refuses writable admission and preserves its cause`, async () => {

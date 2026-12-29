@@ -130,17 +130,23 @@ export async function captureCodeChanges(
   return receipt;
 }
 
+/** A checkout Git classified, or one whose classification did not finish, with why. */
+interface CodeCheckoutInventory {
+  checkouts: string[];
+  uncertain: { path: string; cause: string }[];
+}
+
 export async function listCodeCheckouts(
   brainPath: string,
   root: string,
   host: MaintenanceHost,
   signal?: AbortSignal,
-): Promise<string[]> {
+): Promise<CodeCheckoutInventory> {
   let workspaces: string;
   try {
     workspaces = await checkedCodeDirectory(root, "workspaces");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { checkouts: [], uncertain: [] };
     throw error;
   }
   const result = await runMaintenanceWorker({
@@ -148,7 +154,15 @@ export async function listCodeCheckouts(
     brainPath,
     credentials: false,
     env: { PATH: "/usr/bin:/bin" },
-    command: ["/usr/bin/python3", "-I", "-S", "-c", CODE_CHECKOUT_LIST_PROGRAM, workspaces],
+    command: [
+      "/usr/bin/python3",
+      "-I",
+      "-S",
+      "-c",
+      CODE_CHECKOUT_LIST_PROGRAM,
+      workspaces,
+      brainPath,
+    ],
     readPaths: [workspaces],
     outputBytes: 1024 * 1024,
     tempKind: "git",
@@ -159,18 +173,17 @@ export async function listCodeCheckouts(
     throw new Error(
       `Writable checkout classification is unavailable: ${result.stderr.trim().slice(-1000) || "maintenance worker failed"}`,
     );
-  const paths: unknown = JSON.parse(result.stdout);
+  const inventory = JSON.parse(result.stdout) as CodeCheckoutInventory;
+  const checkout = (path: unknown) =>
+    typeof path === "string" && /^workspaces\/[^/\\\u0000]+$/.test(path) && !path.endsWith("/..");
   if (
-    !Array.isArray(paths) ||
-    paths.some(
-      (path) =>
-        typeof path !== "string" ||
-        !/^workspaces\/[^/\\\u0000]+$/.test(path) ||
-        path.endsWith("/.."),
-    )
+    !Array.isArray(inventory?.checkouts) ||
+    !inventory.checkouts.every(checkout) ||
+    !Array.isArray(inventory.uncertain) ||
+    !inventory.uncertain.every((item) => checkout(item?.path) && typeof item.cause === "string")
   )
     throw new Error("Invalid checkout inventory");
-  return paths as string[];
+  return inventory;
 }
 
 export async function previewCodeChanges(

@@ -808,6 +808,62 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
   // Bind the exact durable record without putting its message into the summary.
   const finalCheckoutFailures = new WeakMap<ChangingWorktreeCheckpoint, string>();
   const checkoutFailureHash = (cause: string) => createHash("sha256").update(cause).digest("hex");
+  /** Names one checkout's failure durably before the caller restricts it or refuses the turn. */
+  async function recordCheckoutFailure(
+    turnId: string,
+    checkout: string,
+    error: unknown,
+    site: { callSite: string; final?: boolean },
+  ): Promise<void> {
+    const cause = {
+      checkout,
+      at: now(),
+      callSite: site.callSite,
+      errorClass: error instanceof Error ? error.name : "UnknownError",
+      message: String(error).slice(0, 2000),
+    };
+    diagnostic(() =>
+      options.log?.emit({
+        severityText: "ERROR",
+        body: "Checkout receipt capture failed",
+        attributes: { "turn.id": turnId, checkout: checkout, "error.type": cause.errorClass },
+      }),
+    );
+    if (!codeReceiptTablesExist(db)) {
+      await createSettingsWrites(db, writer).setSetting("journal.cleanup.lastFailure", {
+        kind: "code_capture_failed",
+        scope: "checkout",
+        turnId,
+        ...cause,
+        cause: cause.message,
+        retrying: true,
+      });
+    }
+    try {
+      // Bind before attempting the write. A refused write must leave
+      // the cause unknown, just like a lost row after a restart.
+      const recorded = JSON.stringify(cause);
+      if (site.final && error instanceof ChangingWorktreeCheckpoint)
+        finalCheckoutFailures.set(error, checkoutFailureHash(recorded));
+      if (codeReceiptTablesExist(db)) {
+        await write([
+          statement(
+            "INSERT INTO turn_journal_code_failures VALUES (?,?,?) ON CONFLICT(turn_id,checkout) DO UPDATE SET cause=excluded.cause",
+            turnId,
+            checkout,
+            recorded,
+          ),
+          statement(
+            "UPDATE turn_journal_code_receipts SET receipt=json_set(receipt,'$.state','partial') WHERE turn_id=? AND checkout=?",
+            turnId,
+            checkout,
+          ),
+        ]);
+      }
+    } catch {
+      /* The preallocated turn failure slot remains authoritative. */
+    }
+  }
   async function captureCheckout(
     turnId: string,
     checkout: string,
@@ -927,54 +983,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       });
       publish(turnId);
     } catch (error) {
-      const cause = {
-        checkout,
-        at: now(),
-        callSite: "captureCheckout",
-        errorClass: error instanceof Error ? error.name : "UnknownError",
-        message: String(error).slice(0, 2000),
-      };
-      diagnostic(() =>
-        options.log?.emit({
-          severityText: "ERROR",
-          body: "Checkout receipt capture failed",
-          attributes: { "turn.id": turnId, checkout: checkout, "error.type": cause.errorClass },
-        }),
-      );
-      if (!codeReceiptTablesExist(db)) {
-        await createSettingsWrites(db, writer).setSetting("journal.cleanup.lastFailure", {
-          kind: "code_capture_failed",
-          scope: "checkout",
-          turnId,
-          ...cause,
-          cause: cause.message,
-          retrying: true,
-        });
-      }
-      try {
-        // Bind before attempting the write. A refused write must leave
-        // the cause unknown, just like a lost row after a restart.
-        const recorded = JSON.stringify(cause);
-        if (final && error instanceof ChangingWorktreeCheckpoint)
-          finalCheckoutFailures.set(error, checkoutFailureHash(recorded));
-        if (codeReceiptTablesExist(db)) {
-          await write([
-            statement(
-              "INSERT INTO turn_journal_code_failures VALUES (?,?,?) ON CONFLICT(turn_id,checkout) DO UPDATE SET cause=excluded.cause",
-              turnId,
-              checkout,
-              recorded,
-            ),
-            statement(
-              "UPDATE turn_journal_code_receipts SET receipt=json_set(receipt,'$.state','partial') WHERE turn_id=? AND checkout=?",
-              turnId,
-              checkout,
-            ),
-          ]);
-        }
-      } catch {
-        /* The preallocated turn failure slot remains authoritative. */
-      }
+      await recordCheckoutFailure(turnId, checkout, error, { callSite: "captureCheckout", final });
       throw error;
     } finally {
       await previousBody?.cancel().catch(() => {});
@@ -986,32 +995,48 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     const id = randomUUID();
     try {
       const checkpoint = await options.nativeManager.checkpoint(id, signal);
-      for (const path of await withCodeMaintenance(
+      const { checkouts: found, uncertain } = await withCodeMaintenance(
         (host) => listCodeCheckouts(options.brainPath, checkpoint.path, host, signal),
         signal,
-      )) {
+      );
+      /**
+       * Only typed checkout-content refusals with a durable cause may continue
+       * under the host's checkout mask. Maintenance, checkpoint, pack-read and
+       * shared-storage failures still refuse.
+       */
+      const restrict = (path: string, error: unknown) => {
+        if (
+          !(error instanceof CheckoutCaptureRefused) ||
+          !codeReceiptTablesExist(db) ||
+          !db
+            .query("SELECT 1 FROM turn_journal_code_failures WHERE turn_id=? AND checkout=?")
+            .get(turnId, path)
+        )
+          throw error;
+        // The restriction is known even if its own row is lost before finish.
+        active.get(turnId)!.restrictedCheckout = true;
+      };
+      for (const path of found) {
         if (checkouts.has(checkoutKey(turnId, path))) continue;
         try {
           await captureCheckout(turnId, path, options.nativeManager, path, signal);
         } catch (error) {
           signal?.throwIfAborted();
-          // Only typed checkout-content refusals with a durable cause may
-          // continue under the host's read-only checkout mask. Maintenance,
-          // checkpoint, pack-read and shared-storage failures still refuse.
-          if (
-            !(error instanceof CheckoutCaptureRefused) ||
-            !codeReceiptTablesExist(db) ||
-            !db
-              .query("SELECT 1 FROM turn_journal_code_failures WHERE turn_id=? AND checkout=?")
-              .get(turnId, path)
-          )
-            throw error;
-          // The restriction is known even if its own row is lost before finish.
-          active.get(turnId)!.restrictedCheckout = true;
+          restrict(path, error);
           continue;
         }
         // Exclusion changes only after the receipt and its pack are durable.
         active.get(turnId)!.policy.excludeCheckout(path);
+      }
+      // Discovery could not tell what these are. Each keeps its ordinary file
+      // coverage and the restriction a failed capture has, with its own cause.
+      for (const { path, cause } of uncertain) {
+        if (checkouts.has(checkoutKey(turnId, path))) continue;
+        const error = new CheckoutCaptureRefused(`Checkout discovery is uncertain: ${cause}`);
+        if (!(await call("ensureCodeReceiptTables")))
+          throw new JournalStorageUnavailable("checkout_receipt_schema_not_admitted");
+        await recordCheckoutFailure(turnId, path, error, { callSite: "listCodeCheckouts" });
+        restrict(path, error);
       }
     } finally {
       await releaseCodeCheckpoint(id, options.nativeManager);
