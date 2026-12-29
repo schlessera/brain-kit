@@ -1141,7 +1141,7 @@ export function ChatPage() {
     if (placement.current?.page !== dialoguePage) placement.current = null;
     if (!anchor) {
       // Automatic pages can prepend words to the same visible reply.
-      if (el && pendingPage && scrolledUp) {
+      if (el && (historyInFlight || pendingPage) && scrolledUp) {
         const last = placement.current;
         scrollAnchorRef.current =
           last && last.anchor.dialogueKey === dialogueKey && last.top === el.scrollTop
@@ -1187,7 +1187,13 @@ export function ChatPage() {
       }
       placement.current = { anchor, page: dialoguePage, top: el.scrollTop };
       trackScroll(el);
-      if (historyInFlight || (pendingPage && (loadingEarlier || !autoScrollRef.current)))
+      // Once the reader returns to the bottom, anchoring the next delta
+      // would switch following off again. Keep an explicit anchor if the
+      // chat still fits and the reader cannot scroll to the bottom yet.
+      if (
+        (historyInFlight || pendingPage) &&
+        (!autoScrollRef.current || el.scrollHeight === el.clientHeight)
+      )
         scrollAnchorRef.current = anchor;
     }
   }, [
@@ -1196,7 +1202,8 @@ export function ChatPage() {
     entries,
     latestMissing,
     historyInFlight,
-    loadingEarlier,
+    // Loading, progress and Retry can change the height above the first row.
+    historyPage,
     pendingPage,
     readingIndex,
     root,
@@ -1346,7 +1353,8 @@ export function ChatPage() {
       const anchor = scrollAnchorRef.current;
       if (anchor && "source" in anchor) {
         const last = placement.current;
-        if (last?.anchor !== anchor || last.top !== el.scrollTop)
+        if (autoScrollRef.current) scrollAnchorRef.current = null;
+        else if (last?.anchor !== anchor || last.top !== el.scrollTop)
           scrollAnchorRef.current = readingAnchor(el, entriesRef.current, anchor.dialogueKey);
       } else if (!autoScrollRef.current) scrollAnchorRef.current = null;
       // Where the reader is goes into the work context kept on this device (#1014).
@@ -1976,6 +1984,10 @@ export function ChatPage() {
                     actually renders into, not the whole window. */}
                       <div
                         ref={columnRef}
+                        // When following live text, the resize observer owns the
+                        // bottom. Native row adjustments can fire a scroll event
+                        // before it sees the new height and stop following.
+                        style={{ overflowAnchor: scrolledUp ? undefined : "none" }}
                         tabIndex={-1}
                         {...{ [READING_COLUMN_ATTR]: "" }}
                         // A reveal trigger scrolled to the top edge stops below the

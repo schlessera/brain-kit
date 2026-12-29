@@ -292,9 +292,8 @@ test("390: a late first page clears the visible timeout and releases the compose
   expect(chatMessages(s)[0]).toMatchObject({ text: DRAFT, sessionId });
 });
 
-function deliverPage(s: Scene, start: number) {
+function deliverPage(s: Scene, start: number, read = resumes(s).at(-1)!) {
   const socket = s.net.socket()!;
-  const read = resumes(s).at(-1)!;
   socket.deliver({
     type: "session_history",
     sessionId: OGYGIA,
@@ -359,39 +358,133 @@ for (const action of ["handoff", "late handoff", "Find"] as const) {
   });
 }
 
-test("390: a late manual page reveals earlier rows and keeps the reading position", async (ctx) => {
-  const s = await scene(ctx, 390, true);
-  flushSync(() => deliverPage(s, 200));
+const paint = () =>
+  new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+
+async function revealTail(s: Scene) {
   await showHeldMessages(s.host);
-  const paint = () =>
-    new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
   await paint();
   const scroller = s.host.querySelector("[data-reading-column]")!.parentElement!;
   scroller.scrollTop = 0;
   await paint();
   expect(scroller.scrollTop).toBe(0);
-  const top = () =>
-    s.host.querySelector('[data-transcript-anchor="200"]')!.getBoundingClientRect().top;
-  const before = top();
-  const earlier = page
-    .getByRole("button", { name: "Show earlier messages" })
-    .element() as HTMLElement;
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  try {
-    flushSync(() => earlier.click());
-    expect(resumes(s).at(-1)?.beforeIndex).toBe(200);
-    flushSync(() => vi.advanceTimersByTime(20_000));
-    expect(s.host.textContent).toContain("Retry earlier messages");
-    flushSync(() => vi.advanceTimersByTime(1000));
-    flushSync(() => deliverPage(s, 100));
-  } finally {
-    vi.useRealTimers();
+  return scroller;
+}
+
+for (const revisit of [false, true]) {
+  test(`390: a late manual page keeps the reading position${revisit ? " after scrolling away and back" : ""}`, async (ctx) => {
+    const s = await scene(ctx, 390, true);
+    flushSync(() => deliverPage(s, 200));
+    const scroll = await revealTail(s);
+    const top = () =>
+      s.host.querySelector('[data-transcript-anchor="200"]')!.getBoundingClientRect().top;
+    const before = top();
+    const earlier = page
+      .getByRole("button", { name: "Show earlier messages" })
+      .element() as HTMLElement;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      flushSync(() => earlier.click());
+      expect(resumes(s).at(-1)?.beforeIndex).toBe(200);
+      flushSync(() => vi.advanceTimersByTime(20_000));
+      expect(s.host.textContent).toContain("Retry earlier messages");
+      if (revisit) {
+        scroll.scrollTop = scroll.scrollHeight;
+        await paint();
+        scroll.scrollTop = 0;
+        await paint();
+        expect(Math.abs(top() - before)).toBeLessThan(2);
+      }
+      flushSync(() => vi.advanceTimersByTime(1000));
+      flushSync(() => deliverPage(s, 100));
+    } finally {
+      vi.useRealTimers();
+    }
+    await paint();
+    expect(s.host.textContent).not.toContain("Retry earlier messages");
+    expect(s.host.querySelector('[data-transcript-anchor="160"]')?.textContent ?? "").toContain(
+      "Crossing 160",
+    );
+    expect(Math.abs(top() - before)).toBeLessThan(2);
+    expect(resumes(s)).toHaveLength(2);
+  });
+}
+
+for (const action of ["Show earlier messages", "Show all for Find"]) {
+  for (const [delay, back] of [
+    [19_000, "scroll"],
+    [19_000, "Scroll to latest"],
+    [21_000, "scroll"],
+    [21_000, "Scroll to latest"],
+    [21_000, "Retry and Scroll to latest"],
+  ] as const) {
+    const retry = back === "Retry and Scroll to latest";
+    test(`390: ${back} follows live text during ${action} at ${delay} ms`, async (ctx) => {
+      const s = await scene(ctx, 390, true);
+      const socket = s.net.socket()!;
+      const delta = () =>
+        socket.deliver({
+          type: "text_delta",
+          sessionId: OGYGIA,
+          text: "The crew checks the sails before we reach Ithaca. ".repeat(3),
+        });
+      flushSync(() => deliverPage(s, 200));
+      socket.deliver({ type: "status", sessionId: OGYGIA, status: "thinking" });
+      delta();
+      await paint();
+      const scroll = await revealTail(s);
+      const gap = () => scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
+      const top = () =>
+        s.host.querySelector('[data-transcript-anchor="200"]')!.getBoundingClientRect().top;
+      const before = top();
+      const button = page
+        .getByRole("button", { name: action, exact: true })
+        .element() as HTMLElement;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        flushSync(() => button.click());
+        flushSync(() => vi.advanceTimersByTime(delay));
+        expect(s.ui.stores.chat.getState().buffers[OGYGIA]?.historyPage?.status).toBe(
+          delay < 20_000 ? "loading" : "failed",
+        );
+        expect(Math.abs(top() - before)).toBeLessThan(2);
+      } finally {
+        vi.useRealTimers();
+      }
+      const first = resumes(s).at(-1)!;
+      expect(first.beforeIndex).toBe(200);
+      delta();
+      await paint();
+      expect(Math.abs(top() - before)).toBeLessThan(2);
+      expect(gap()).toBeGreaterThan(100);
+      if (retry) {
+        await page.getByRole("button", { name: "Retry earlier messages" }).click();
+        expect(resumes(s).at(-1)!.pageId).not.toBe(first.pageId);
+      }
+      if (back === "scroll") scroll.scrollTop = scroll.scrollHeight;
+      else await page.getByRole("button", { name: "Scroll to latest" }).click();
+      if (retry) {
+        flushSync(() => deliverPage(s, 100, first));
+        expect(s.ui.stores.chat.getState().buffers[OGYGIA]?.historyPage?.startIndex).toBe(200);
+      }
+      await paint();
+      await expect.poll(gap).toBeLessThan(1);
+      const follow = async () => {
+        const height = scroll.scrollHeight;
+        delta();
+        await expect.poll(() => scroll.scrollHeight).toBeGreaterThan(height + 20);
+        await expect.poll(gap).toBeLessThan(1);
+      };
+      for (let i = 0; i < 6; i++) await follow();
+      expect(resumes(s)).toHaveLength(retry ? 3 : 2);
+      flushSync(() => deliverPage(s, 100));
+      await follow();
+      if (action === "Show all for Find") {
+        expect(resumes(s).at(-1)?.beforeIndex).toBe(100);
+        flushSync(() => deliverPage(s, 0));
+        await follow();
+        expect(s.host.querySelector('[data-transcript-anchor="0"]')).not.toBeNull();
+      }
+    });
   }
-  await paint();
-  expect(s.host.textContent).not.toContain("Retry earlier messages");
-  expect(s.host.querySelector('[data-transcript-anchor="160"]')?.textContent ?? "").toContain(
-    "Crossing 160",
-  );
-  expect(Math.abs(top() - before)).toBeLessThan(2);
-  expect(resumes(s)).toHaveLength(2);
-});
+}
