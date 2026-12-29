@@ -25,6 +25,7 @@ import {
 } from "../../src/components/chat/chat-policy.js";
 import { inputHost } from "../../src/components/chat/chat-policy-groups.js";
 import { createSafetyClient } from "../../src/lib/safety-client.js";
+import { startFixture } from "./fixture-lifetime.js";
 import { timelineHeaders } from "./timeline-headers.js";
 import { ToolMessage } from "../tool-message.js";
 import { turnToolIndexBuilds } from "../../src/components/chat/turn-tool-index.js";
@@ -33,7 +34,7 @@ import { SAFETY_READ_CAPABILITIES } from "@schlessera/brain-ui-sdk/protocol";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import type { ChatMessage } from "../../src/stores/chat-store.js";
 import type { ClientMessage, SafetyPage, SafetyRecord } from "@schlessera/brain-ui-sdk/protocol";
-let fixture: { id: string; url: string } | undefined,
+let fixture: { id: string; url: string; close?: () => Promise<void> } | undefined,
   ui: BrainUiRoot | undefined,
   socket: WebSocket | undefined,
   renderer: Root | undefined,
@@ -76,7 +77,8 @@ afterEach(async () => {
   beforeCommit = undefined;
   commitBarrier = undefined;
   await disposeView();
-  if (fixture) await commands.safetyServer({ op: "stop", id: fixture.id });
+  if (fixture?.close) await fixture.close();
+  else if (fixture) await commands.safetyServer({ op: "stop", id: fixture.id });
   fixture = undefined;
   if (oldTheme === undefined) delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = oldTheme;
@@ -124,7 +126,7 @@ let policySheet = ChatPolicySheet;
 let withSettings = false;
 let passkeyCount = 30;
 let passkeyRead: Promise<void> | undefined;
-let trustRead: Promise<void> | undefined;
+let trustRead: (() => Promise<void>) | undefined;
 function SecurityDestination() {
   const open = useRootStore("ui", (s) => s.settingsPanelOpen);
   return (
@@ -203,7 +205,7 @@ async function view(independentSocket = false, message = defaultMessage) {
         });
       }
       if (trustRead && String(url).endsWith("/trust-settings")) {
-        await trustRead;
+        await trustRead();
         return Response.json({
           revision: "1",
           policyHash: null,
@@ -2611,41 +2613,86 @@ for (const width of [390, 1280])
 
 for (const width of [390, 1280])
   for (const move of [false, true])
-    test(`${width}: a retained Trust draft respects ${move ? "a later focus change" : "the requested heading"}`, async () => {
+    test(`${width}: a retained Trust draft respects ${move ? "a later focus change" : "the requested heading"}`, async (ctx) => {
+      // A test timeout can abandon the body at any await, including the
+      // deliberate pause in the second read. Keep cleanup outside that body.
+      const gate = Promise.withResolvers<void>();
+      let last = "start",
+        pending = "viewport",
+        reads = 0,
+        heldAtCleanup = 0;
+      const step = async <T,>(name: string, run: () => PromiseLike<T>) => {
+        ctx.signal.throwIfAborted();
+        pending = name;
+        const value = await run();
+        ctx.signal.throwIfAborted();
+        last = name;
+        pending = "assertions";
+        return value;
+      };
+      ctx.onTestFinished(async () => {
+        heldAtCleanup = reads;
+        gate.resolve();
+        await gate.promise;
+        expect(reads, "held policy reads remaining").toBe(0);
+        expect(host, "retained draft view disposed").toBeUndefined();
+      });
+      ctx.onTestFailed(() => {
+        throw new Error(
+          `RETAINED_TRUST_DRAFT ${JSON.stringify({ width, move, last, pending, heldAtCleanup, reads, mounted: !!host, server: !!fixture })}`,
+        );
+      });
       withSettings = true;
-      trustRead = Promise.resolve();
-      await scene(width, "light");
+      trustRead = () => Promise.resolve();
+      await step("viewport", () => page.viewport(width, 900));
+      document.documentElement.dataset.theme = "light";
+      fixture = await step("start server", () =>
+        startFixture(
+          ctx,
+          () => commands.safetyServer({ op: "start" }) as Promise<{ id: string; url: string }>,
+          (id) => commands.safetyServer({ op: "stop", id }),
+        ),
+      );
+      await step("mount and await safety", () => view());
       const heading = () => document.querySelector<HTMLElement>("[data-trust-settings] h3");
       const field = () => document.querySelector<HTMLInputElement>('[data-trust-focus="label"]');
       flushSync(() => ui!.stores.ui.getState().openSettings("security"));
-      await page.getByRole("button", { name: "Add origin" }).click();
-      await userEvent.fill(field()!, "Harbor");
+      await step("open draft", () => page.getByRole("button", { name: "Add origin" }).click());
+      await step("fill draft", () => userEvent.fill(field()!, "Harbor"));
       expect(document.activeElement === field()).toBe(true);
       flushSync(() => ui!.stores.ui.getState().setSettingsPanelOpen(false));
-      await expect.poll(heading).toBeNull();
+      await step("close settings", () => expect.poll(heading).toBeNull());
 
-      let release!: () => void;
-      trustRead = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      await openPanel();
-      await openRow("Web fetch");
-      await userEvent.click(action("Trusted sources")!);
-      await expect.poll(() => document.activeElement === heading()).toBe(true);
+      trustRead = async () => {
+        reads++;
+        await gate.promise;
+        reads--;
+      };
+      await step("open panel", () => openPanel());
+      await step("open row", () => openRow("Web fetch"));
+      await step("open trusted sources", () => userEvent.click(action("Trusted sources")!));
+      await step("focus heading", () =>
+        expect.poll(() => document.activeElement === heading()).toBe(true),
+      );
+      await step("wait for held read", () => expect.poll(() => reads).toBeGreaterThan(0));
       const intended = move
         ? document.querySelector<HTMLElement>('[aria-label="Rename Ship key 1"]')!
         : heading()!;
       if (move) intended.focus();
       expect(field()?.value).toBe("Harbor");
       expect(document.body.textContent).toContain("No trust policy loaded");
-      release();
-      await expect.poll(() => document.body.textContent?.includes("Trust revision 1")).toBe(true);
+      gate.resolve();
+      await step("load held policy", () =>
+        expect.poll(() => document.body.textContent?.includes("Trust revision 1")).toBe(true),
+      );
       expect(document.activeElement === intended, "DRAFT_READ_KEEPS_THE_DESTINATION").toBe(true);
       expect(field()?.value).toBe("Harbor");
       const bounds = intended.getBoundingClientRect();
       expect(bounds.top).toBeGreaterThanOrEqual(0);
       expect(bounds.bottom).toBeLessThanOrEqual(innerHeight);
       expect(ui!.stores.ui.getState().settingsTarget).toBeNull();
+      last = "focus and viewport assertions";
+      pending = "teardown";
     });
 
 for (const width of [390, 1280])
