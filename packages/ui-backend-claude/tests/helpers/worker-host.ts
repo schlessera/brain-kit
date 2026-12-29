@@ -11,12 +11,15 @@ import { rtkRewriteCommand } from "../../../ui-sdk/src/server/rtk.js";
 import { workerHostBoundary } from "@schlessera/brain-host-runtime/internal";
 const retainSelection = shape.retainSessionRequestShape;
 const ownedPromptContext = context.claudePromptContext;
+const ownedPromptHistory = context.claudePromptHistory;
 export function mockWorkerHostForSdkStream() {
   let probe: ReturnType<typeof spyOn>;
   let root: string;
   let rewrite: ReturnType<typeof spyOn>;
   let selection: ReturnType<typeof spyOn>;
-  let prompt: ReturnType<typeof spyOn>, acknowledgement: ReturnType<typeof spyOn>;
+  let prompt: ReturnType<typeof spyOn>,
+    history: ReturnType<typeof spyOn>,
+    acknowledgement: ReturnType<typeof spyOn>;
   beforeEach(() => {
     probe = spyOn(workerHostBoundary, "probe").mockReturnValue({ ok: true });
     // Permission-only streams never spawn a worker. Their explicit fake oracle
@@ -39,6 +42,9 @@ export function mockWorkerHostForSdkStream() {
         return ownedPromptContext(brain, id, { CLAUDE_CONFIG_DIR: join(root, "host") }, existing);
       },
     );
+    history = spyOn(context, "claudePromptHistory").mockImplementation((_brain, id) =>
+      ownedPromptHistory(brain, id, { CLAUDE_CONFIG_DIR: join(root, "host") }),
+    );
     acknowledgement = spyOn(context, "acknowledgeClaudeContext").mockImplementation(() => {});
     // Match the existing fake brain/config context while exercising the real
     // selection reader and writer; permission-only streams have no /brain.
@@ -58,6 +64,7 @@ export function mockWorkerHostForSdkStream() {
   afterEach(() => {
     selection.mockRestore();
     prompt.mockRestore();
+    history.mockRestore();
     acknowledgement.mockRestore();
     probe.mockRestore();
     rewrite.mockRestore();

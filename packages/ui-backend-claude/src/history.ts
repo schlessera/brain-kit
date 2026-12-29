@@ -1,4 +1,4 @@
-import { claudePromptContext } from "./prompt-context.js";
+import { claudePromptHistory } from "./prompt-context.js";
 import { textOfParts } from "@schlessera/brain-ui-sdk/server";
 import { stripHostContextFromTitle } from "./host-context-title.js";
 import { sessionReplay } from "@schlessera/brain-ui-sdk/server";
@@ -170,7 +170,7 @@ export async function buildSessionHistory(
     }
   }
 
-  const context = claudePromptContext(dir, sessionId);
+  const context = claudePromptHistory(dir, sessionId);
   // One prompt-context read per history read, taken at the first user entry (#4859).
   let userText: ((providerId: string, wire: string) => string) | undefined;
   const messages: SessionHistoryMessage[] = [];
