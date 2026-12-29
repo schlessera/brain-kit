@@ -861,6 +861,38 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
   // Bind the exact durable record without putting its message into the summary.
   const finalCheckoutFailures = new WeakMap<ChangingWorktreeCheckpoint, string>();
   const checkoutFailureHash = (cause: string) => createHash("sha256").update(cause).digest("hex");
+  /**
+   * Causes whose own row the journal could not take: its tables were never
+   * admitted, or the write was refused (#4450). They live in the UI database,
+   * newest last, until a later capture of that turn's checkout succeeds or
+   * the turn expires.
+   */
+  type RefusedCause = { turnId: string; checkout: string; message: string };
+  const REFUSED_CAUSES = "journal.checkoutFailures";
+  let refusedCauses: RefusedCause[] | undefined;
+  const refusals = () =>
+    (refusedCauses ??= (() => {
+      const stored = getSetting<unknown>(db, REFUSED_CAUSES, []);
+      return Array.isArray(stored)
+        ? (stored as Partial<RefusedCause>[]).filter(
+            (item): item is RefusedCause =>
+              typeof item?.turnId === "string" &&
+              typeof item.checkout === "string" &&
+              typeof item.message === "string",
+          )
+        : [];
+    })());
+  /** Best effort: losing a notice must not replace the failure it describes. */
+  async function keepRefusals(next: RefusedCause[]): Promise<void> {
+    refusedCauses = next.slice(-64);
+    await Promise.resolve(settingsWrites.setSetting(REFUSED_CAUSES, refusedCauses)).catch(() => {});
+  }
+  async function forgetRefusals(turnId: string, checkout?: string): Promise<void> {
+    const kept = refusals().filter(
+      (item) => item.turnId !== turnId || (checkout !== undefined && item.checkout !== checkout),
+    );
+    if (kept.length < refusals().length) await keepRefusals(kept);
+  }
   /** Names one checkout's failure durably before the caller restricts it or refuses the turn. */
   async function recordCheckoutFailure(
     turnId: string,
@@ -882,16 +914,23 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         attributes: { "turn.id": turnId, checkout: checkout, "error.type": cause.errorClass },
       }),
     );
-    if (!codeReceiptTablesExist(db)) {
-      await settingsWrites.setSetting("journal.cleanup.lastFailure", {
+    const keepOutsideJournal = async () => {
+      await keepRefusals([
+        ...refusals().filter((item) => item.turnId !== turnId || item.checkout !== checkout),
+        { turnId, ...cause },
+      ]);
+      const notice = {
         kind: "code_capture_failed",
         scope: "checkout",
         turnId,
         ...cause,
         cause: cause.message,
         retrying: true,
-      });
-    }
+      };
+      await Promise.resolve(settingsWrites.setSetting("journal.cleanup.lastFailure", notice)).catch(
+        () => {},
+      );
+    };
     try {
       // Bind before attempting the write. A refused write must leave
       // the cause unknown, just like a lost row after a restart.
@@ -913,9 +952,11 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           ),
         ]);
         checkoutTotals.get(turnId)?.invalidate(checkout);
-      }
+      } else await keepOutsideJournal();
     } catch {
-      /* The preallocated turn failure slot remains authoritative. */
+      // The preallocated turn failure slot remains authoritative; this only
+      // names the checkout, which that slot cannot.
+      await keepOutsideJournal();
     }
   }
   /** The first capture creates these tables, reclaiming ended turns as any other write does. */
@@ -1021,6 +1062,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         ]),
       );
       checkoutTotals.get(turnId)?.invalidate(checkout);
+      await forgetRefusals(turnId, checkout);
       const files = new Map(
         inventory.map((item) => [relative ? `${relative}/${item.path}` : item.path, item.bytes]),
       );
@@ -1873,6 +1915,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     ]);
     failures.delete(turnId);
     counters.delete(turnId);
+    await forgetRefusals(turnId);
     await collectObjects();
     publish(turnId);
   }
@@ -3465,6 +3508,15 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       const missingEntries = parsedMissing.malformed
         ? [{ path: ".", reason: "missing_json_malformed" }]
         : parsedMissing.entries;
+      const recordedFailures = new Map(
+        codeReceiptTablesExist(db)
+          ? (
+              db
+                .query("SELECT checkout,cause FROM turn_journal_code_failures WHERE turn_id=?")
+                .all(turnId) as { checkout: string; cause: string }[]
+            ).map((item) => [item.checkout, item.cause])
+          : [],
+      );
       return {
         turnId,
         sessionId,
@@ -3478,21 +3530,22 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           ? { outwardActions, outwardActionsTruncated: outward.length > 1000 }
           : {}),
         missing: [
+          ...refusals()
+            .filter((item) => item.turnId === turnId && !recordedFailures.has(item.checkout))
+            .map((item) => ({
+              path: item.checkout,
+              reason: `code_capture_failed: ${item.message}`,
+            })),
           ...receipts
             .filter((item) => !item.receipt)
             .map((item) => ({
               path: item.checkout,
               reason: `code_capture_failed: ${DAMAGED_CODE_RECEIPT}`,
             })),
-          ...(codeReceiptTablesExist(db)
-            ? (db
-                .query("SELECT checkout,cause FROM turn_journal_code_failures WHERE turn_id=?")
-                .all(turnId) as { checkout: string; cause: string }[])
-            : []
-          ).map((item) => {
-            const cause = diagnostic(() => JSON.parse(item.cause) as { message?: unknown } | null);
+          ...[...recordedFailures].map(([checkout, stored]) => {
+            const cause = diagnostic(() => JSON.parse(stored) as { message?: unknown } | null);
             return {
-              path: item.checkout,
+              path: checkout,
               reason: `code_capture_failed: ${typeof cause?.message === "string" ? cause.message : "Retained checkout failure cause is unavailable."}`,
             };
           }),
