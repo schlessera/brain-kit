@@ -16,6 +16,7 @@ import {
   type Captures,
   type Exchange,
 } from "../../../tests/helpers/provider-history.js";
+import { BRAIN_BRIDGE_INSTRUCTIONS } from "../src/brain-tool-forwarder.js";
 import { HOST_UNUSED_BUILTINS } from "../src/session-request-shape.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import baseline from "./fixtures/legacy-sdk-inputs.json" with { type: "json" };
@@ -299,6 +300,20 @@ test("#4381: a bridged session's first request carries the module definitions a 
   for (const [a, b] of pairs(captures["module-bridge"]!))
     identical(body(a).tools, body(b).tools, "MODULE_TOOLS_SURVIVE_RESUME");
 });
+
+test.each(["discovery", "module-bridge", "late-server"])(
+  "#4416: a bridged session's first request carries the bridge instructions once, unchanged afterwards (%s)",
+  (name) => {
+    const exchanges = main(captures[name]!);
+    expect(new Set(exchanges.map((exchange) => exchange.turn)).size, "RESUMED_TURNS_COVERED").toBe(
+      3,
+    );
+    const block = JSON.stringify(`## brain\n${BRAIN_BRIDGE_INSTRUCTIONS}`).slice(1, -1);
+    for (const exchange of exchanges)
+      expect(exchange.raw.split(block).length - 1, "BRIDGE_INSTRUCTIONS_SENT_ONCE").toBe(1);
+    for (const [a, b] of pairs(captures[name]!)) history(a, b);
+  },
+);
 
 // #4415: a second project server's tools arrive after the first request.
 test("#4415: a brain with a second project MCP server keeps tool search off, which would add and move unsearched definitions", () => {

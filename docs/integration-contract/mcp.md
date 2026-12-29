@@ -51,6 +51,15 @@ the helper. A helper failure, a timeout or malformed output keep the original
 project stdio entry and search off, with the owner diagnostic
 `brain_bridge_fallback_inventory_unavailable` outside provider history.
 
+A new bridged session also receives `instructions` for this server (additive in
+0.47.0, #4416). They are fixed text owned by the backend package
+(`BRAIN_BRIDGE_INSTRUCTIONS`, `packages/ui-backend-claude/src/brain-tool-forwarder.ts`):
+the stdio server's reading guidance for the six core reads, with no owner name
+and no advice about write tools, since the host reads no brain file or config
+to build them. Like the stdio text they are descriptive, not frozen. A session
+keeps the text it was created with for its whole life, and one created before
+0.47.0 keeps none.
+
 When active modules declare MCP tools, the same helper builds their definitions
 with the brain's own core, inside the turn sandbox, and the bridge lists them
 after the core reads (additive, #4381). Each keeps its name, title,

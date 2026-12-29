@@ -45,6 +45,11 @@ export interface ClaudeSessionRequestShape {
    * unchanged on resume whatever the brain's configuration selects by then.
    */
   brainModuleTools?: readonly ModuleToolDefinition[];
+  /**
+   * The bridge's instructions a session was created with (#4416), sent
+   * unchanged on resume. Absent on a bridged session created before them.
+   */
+  brainInstructions?: string;
   selectionDigest: string;
   disallowedTools: string[];
   /** null means the original setting is unknown: retain legacy unpinned behavior. */
@@ -77,6 +82,7 @@ const digest = (
   bundledSkillsAndWorkflows?: "off",
   bridgeSchemas?: "compact",
   brainModuleTools?: readonly ModuleToolDefinition[],
+  brainInstructions?: string,
 ) =>
   createHash("sha256")
     .update(
@@ -93,6 +99,8 @@ const digest = (
         ...(bridgeSchemas ? { bridgeSchemas } : {}),
         // Absent from the digest of a record that predates it (#4381).
         ...(brainModuleTools ? { brainModuleTools } : {}),
+        // Absent from the digest of a record that predates it (#4416).
+        ...(brainInstructions ? { brainInstructions } : {}),
       }),
     )
     .digest("hex");
@@ -107,6 +115,7 @@ const shapeKeys = (shape: ClaudeSessionRequestShape) =>
     ...("bundledSkillsAndWorkflows" in shape ? ["bundledSkillsAndWorkflows"] : []),
     ...("bridgeSchemas" in shape ? ["bridgeSchemas"] : []),
     ...(shape.version === 5 && "brainModuleTools" in shape ? ["brainModuleTools"] : []),
+    ...(shape.version === 5 && "brainInstructions" in shape ? ["brainInstructions"] : []),
   ]
     .sort()
     .join(",");
@@ -129,6 +138,7 @@ export function retainSessionRequestShape(
   /** Whether a new session pins the runtime's bundled skills and workflows off (#6502). */
   bundledOff = false,
   brainModuleTools?: readonly ModuleToolDefinition[],
+  brainInstructions?: string,
 ): ClaudeSessionRequestShape {
   const root = env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), ".claude");
   const validate = (value: unknown): ClaudeSessionRequestShape => {
@@ -144,6 +154,8 @@ export function retainSessionRequestShape(
       ("bundledSkillsAndWorkflows" in shape && shape.bundledSkillsAndWorkflows !== "off") ||
       ("bridgeSchemas" in shape && shape.bridgeSchemas !== "compact") ||
       ("brainModuleTools" in shape && !moduleToolDefinitions(shape.brainModuleTools)) ||
+      ("brainInstructions" in shape &&
+        (typeof shape.brainInstructions !== "string" || !shape.brainInstructions)) ||
       !Array.isArray(shape.disallowedTools) ||
       shape.disallowedTools.length === 0 ||
       !shape.disallowedTools.every((name) => typeof name === "string" && name.length > 0) ||
@@ -158,6 +170,7 @@ export function retainSessionRequestShape(
           shape.bundledSkillsAndWorkflows,
           shape.bridgeSchemas,
           shape.brainModuleTools,
+          shape.brainInstructions,
         ) ||
       ![null, "true", "false"].includes(shape.toolSearch)
     )
@@ -182,6 +195,7 @@ export function retainSessionRequestShape(
       const selectedPin = resumed ? null : toolSearch;
       const bridge = resumed ? undefined : brainBridge;
       const modules = bridge ? brainModuleTools : undefined;
+      const instructions = bridge ? brainInstructions : undefined;
       // Only a session this release creates is pinned: a legacy snapshot
       // already sent the runtime's countdown in its system prompt (#5696).
       const reminder = resumed ? undefined : ("off" as const);
@@ -200,6 +214,7 @@ export function retainSessionRequestShape(
           bundled,
           schemas,
           modules,
+          instructions,
         ),
         disallowedTools: selectedRoster,
         toolSearch: selectedPin,
@@ -208,6 +223,7 @@ export function retainSessionRequestShape(
         ...(bundled ? { bundledSkillsAndWorkflows: bundled } : {}),
         ...(schemas ? { bridgeSchemas: schemas } : {}),
         ...(modules ? { brainModuleTools: modules } : {}),
+        ...(instructions ? { brainInstructions: instructions } : {}),
       });
       return { claudeRequestShapeInitialized: true, claudeRequestShape: selected };
     },

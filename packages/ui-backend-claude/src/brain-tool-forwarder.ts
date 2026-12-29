@@ -142,6 +142,24 @@ export function brainWorkerTransport(
   return transport;
 }
 
+/**
+ * What a new bridged session is told about its brain tools (#4416): the stdio
+ * server's guidance (`serverInstructions`, `packages/core/src/mcp-server.ts`)
+ * for the read tools the bridge serves. Fixed text: building it reads no brain
+ * file or config, so it names no owner. A session keeps the text it was created
+ * with, so an edit here reaches new sessions only.
+ */
+export const BRAIN_BRIDGE_INSTRUCTIONS =
+  "This brain is the source of truth for facts about the person it belongs to: identity, current focus, " +
+  "projects, notes and their history. Check it before answering from memory, and prefer " +
+  "these tools to grepping its files. Use brain_search to find documents on a topic and " +
+  "brain_context for a briefing on one within a token budget. For an exact or regex match, " +
+  "use brain_search with mode grep: it searches canonical brain data only, while native grep " +
+  "over the brain also reaches workspaces, whose content needs review. Use brain_read to read one " +
+  "document, brain_read_many to read several, brain_list to list documents by type, tag or status, " +
+  "and brain_graph to follow wiki-links. Never edit brain.db: it is a disposable index " +
+  "rebuilt from the markdown files.";
+
 /** Register immediately; start with backend invocation and await readiness only on a call. */
 export function createBrainToolForwarder(
   start: (signal: AbortSignal) => Promise<{
@@ -154,6 +172,8 @@ export function createBrainToolForwarder(
   timeoutMs = BRAIN_TOOL_TIMEOUT_MS,
   /** The session's module tools, listed after core's as the brain's server lists them (#4381). */
   moduleTools: readonly ModuleToolDefinition[] = [],
+  /** The session's retained instructions; a session created without them has none (#4416). */
+  instructions?: string,
 ) {
   const observe = (error: unknown) => {
     try {
@@ -204,6 +224,7 @@ export function createBrainToolForwarder(
     name: "brain",
     version: String(BRAIN_READ_DEFINITION_VERSION),
     tools: [],
+    ...(instructions === undefined ? {} : { instructions }),
   });
   const forward = async (
     name: string,

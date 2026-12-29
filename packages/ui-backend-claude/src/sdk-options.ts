@@ -1,7 +1,11 @@
 import { addAskDeferralBackstop, createAskDeferral, type AskDeferral } from "./ask-deferral.js";
 import { createBridgedTurnReservation } from "./brain-tool-reservation.js";
 import type { BrainBridgeInventory } from "./brain-module-tools.js";
-import { createBrainToolForwarder, startBrainToolWorker } from "./brain-tool-forwarder.js";
+import {
+  BRAIN_BRIDGE_INSTRUCTIONS,
+  createBrainToolForwarder,
+  startBrainToolWorker,
+} from "./brain-tool-forwarder.js";
 import { HOST_UNUSED_BUILTINS, retainSessionRequestShape } from "./session-request-shape.js";
 import { workerProviderCredentials } from "@schlessera/brain-host-runtime";
 import { AGENT_INFERENCE_CREDENTIAL_ENV } from "@schlessera/brain-ui-sdk/server";
@@ -1012,6 +1016,7 @@ function assembleClaudeSdkTurn(
         bridgeEligible ? 1 : undefined,
         hosted,
         bridgeEligible ? moduleTools : undefined,
+        bridgeEligible ? BRAIN_BRIDGE_INSTRUCTIONS : undefined,
       );
       if (retained.toolSearch === "true") {
         // Only the relay qualifies the route tool search needs; a direct turn's
@@ -1209,6 +1214,7 @@ function assembleClaudeSdkTurn(
           (error) => log("warn", `Sandboxed brain tool forwarding: ${String(error)}`),
           undefined,
           retained.brainModuleTools,
+          retained.brainInstructions,
         )
       : undefined;
   // An explicit SDK entry overrides the project's brain stdio entry. Other

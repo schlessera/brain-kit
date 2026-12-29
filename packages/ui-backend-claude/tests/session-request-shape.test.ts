@@ -1,3 +1,7 @@
+import type { McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { BRAIN_BRIDGE_INSTRUCTIONS } from "../src/brain-tool-forwarder.js";
 import type { BrainBridgeInventory } from "../src/brain-module-tools.js";
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, test } from "bun:test";
@@ -59,6 +63,27 @@ const expected = {
   totalTokensReminder: "off",
   bridgeSchemas: "compact",
 } satisfies ClaudeSessionRequestShape;
+/** The digest of one whole record, in the order it is signed. */
+const shapeDigest = (shape: Record<string, unknown>) =>
+  createHash("sha256")
+    .update(
+      JSON.stringify(
+        Object.fromEntries(
+          [
+            "version",
+            "disallowedTools",
+            "toolSearch",
+            "brainBridge",
+            "totalTokensReminder",
+            "bundledSkillsAndWorkflows",
+            "bridgeSchemas",
+            "brainModuleTools",
+            "brainInstructions",
+          ].flatMap((key) => (shape[key] === undefined ? [] : [[key, shape[key]]])),
+        ),
+      ),
+    )
+    .digest("hex");
 function session() {
   const id = crypto.randomUUID();
   claudePromptContext(brain, id).retainAppend("Odysseus checks Ithaca.");
@@ -263,6 +288,35 @@ test("production assembly retains a gateway pin and confines a changed-upstream 
       await besideResume.finishWorker();
       await searching.finishWorker();
     }
+    // #4416: a session keeps the bridge instructions it was created with, or none.
+    const instructions = async (id?: string) => {
+      const turn = assemble("https://api.anthropic.com", id);
+      const client = new Client({ name: "odysseus", version: "1" });
+      const [near, far] = InMemoryTransport.createLinkedPair();
+      try {
+        await (turn.options.mcpServers!.brain as McpSdkServerConfigWithInstance).instance.connect(
+          far,
+        );
+        await client.connect(near);
+        return [turn.options.sessionId!, client.getInstructions()] as const;
+      } finally {
+        await client.close();
+        await turn.finishWorker();
+      }
+    };
+    const [told, text] = await instructions();
+    expect(text, "NEW_BRIDGED_SESSION_IS_TOLD").toBe(BRAIN_BRIDGE_INSTRUCTIONS);
+    for (const [earlier, label] of [
+      ["Odysseus reads his notes first.", "RESUME_KEEPS_ITS_OWN_TEXT"],
+      [undefined, "PRE_CHANGE_SESSION_KEEPS_NONE"],
+    ] as const) {
+      const state = JSON.parse(readFileSync(path(told), "utf8")),
+        { selectionDigest: _, brainInstructions: __, ...shape } = state.claudeRequestShape;
+      const next = { ...shape, ...(earlier ? { brainInstructions: earlier } : {}) };
+      state.claudeRequestShape = { ...next, selectionDigest: shapeDigest(next) };
+      writeFileSync(path(told), JSON.stringify(state));
+      expect((await instructions(told))[1], label).toBe(earlier!);
+    }
     let observerFailure: ReturnType<typeof assemble> | undefined;
     expect(() => {
       observerFailure = assemble(
@@ -287,10 +341,11 @@ test("production assembly retains a gateway pin and confines a changed-upstream 
     previousState.claudeRequestShape.version = 4;
     delete previousState.claudeRequestShape.brainBridge;
     // A v4 session predates the token-reminder pin as well (#5696), the
-    // bundled-skill pin (#6502) and the compact bridge schemas (#6504).
+    // bundled-skill pin (#6502), the compact bridge schemas (#6504) and the bridge instructions (#4416).
     delete previousState.claudeRequestShape.totalTokensReminder;
     delete previousState.claudeRequestShape.bundledSkillsAndWorkflows;
     delete previousState.claudeRequestShape.bridgeSchemas;
+    delete previousState.claudeRequestShape.brainInstructions;
     previousState.claudeRequestShape.toolSearch = "false";
     previousState.claudeRequestShape.selectionDigest = selectionDigest(
       previousState.claudeRequestShape.disallowedTools,
