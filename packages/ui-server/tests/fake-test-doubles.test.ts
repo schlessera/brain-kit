@@ -83,3 +83,11 @@ test("scripted capabilities keep defaults, explicit false and fresh objects", ()
   expect("autonomous" in interactiveCapabilities()).toBe(false);
   expect("historyRemoval" in autonomous).toBe(false);
 });
+
+test("an unpriced legacy result omits the outcome and cost keys", () => {
+  const legacy = resultFrame("ithaca", { outcome: undefined, costUsd: undefined });
+  expect(Object.hasOwn(legacy, "outcome")).toBe(false);
+  expect(Object.hasOwn(legacy, "costUsd")).toBe(false);
+  expect(parseServerMessage(JSON.stringify(legacy)).ok).toBe(true);
+  expect(Object.hasOwn(resultFrame("ithaca"), "costUsd")).toBe(true);
+});

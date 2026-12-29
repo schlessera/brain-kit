@@ -5,7 +5,7 @@
  * bridge refuses masked paths (#2690), and unsupported selectors refuse by
  * name before any worker starts. Real bubblewrap restricted workers.
  */
-import { autonomousCapabilities } from "./helpers/fake-backend.js";
+import { autonomousCapabilities, resultFrame } from "./helpers/fake-backend.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 installFixtureNativeStartupViews();
 import { afterEach, expect, test } from "bun:test";
@@ -234,14 +234,7 @@ function restrictedBackend(
         server.stop(true);
         rmSync(relay, { recursive: true, force: true });
       }
-      request.bridge.emit({
-        type: "result",
-        sessionId: "runtime",
-        outcome: "success",
-        isError: false,
-        durationMs: 1,
-        numTurns: 1,
-      });
+      request.bridge.emit(resultFrame("runtime", { costUsd: undefined }));
     },
     listProfiles: () => [],
     listSessions: async () => [],

@@ -11,7 +11,7 @@ import { createStaticBackendRegistry } from "../src/agent/backend";
 import { WsHost } from "../src/ws/host";
 import { createWsHandlers } from "../src/ws/connection";
 import type { WSContext } from "../src/ws/clients";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { fakeLiveProvider, SILENCE } from "./helpers/live-conversation";
 import { testPrincipal } from "./helpers/principal";
 import * as controls from "./helpers/dialogue-test-writes";
@@ -40,14 +40,7 @@ test("a real contextual task persistence failure drains its owner without waitin
       await new Promise<void>((resolve) => {
         finish = resolve;
       });
-      req.bridge.emit({
-        type: "result",
-        sessionId: "voyage",
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      req.bridge.emit(resultFrame("voyage", { costUsd: undefined }));
     },
   });
   const host = new WsHost({

@@ -1,4 +1,4 @@
-import { autonomousCapabilities } from "./helpers/fake-backend.js";
+import { autonomousCapabilities, resultFrame } from "./helpers/fake-backend.js";
 import { createNativeBrainManagerClient } from "@schlessera/brain-host-runtime/internal";
 import { createNativeAppFixture } from "./helpers/native-app-fixture.js";
 /**
@@ -509,14 +509,7 @@ test("autonomous inbox reads revalidate the admission and never return an incomp
       appended = f.legacy(arrival.threadId, `${SENTINEL} appended after admission.`);
       seen.push(await message(() => req.bridge.inboxList!({ view: "actions", limit: 50 })));
       seen.push(await message(() => req.bridge.inboxGet!({ itemId: appended })));
-      req.bridge.emit({
-        type: "result",
-        sessionId: "ephemeral",
-        outcome: "success",
-        isError: false,
-        durationMs: 1,
-        numTurns: 1,
-      });
+      req.bridge.emit(resultFrame("ephemeral", { costUsd: undefined }));
     },
   };
   await runAutonomousTurn({ ...f.deps, backend }, input("autonomous-reads", f.principal.id));
@@ -544,14 +537,7 @@ test("autonomous inbox reads refuse after the policy changes mid-turn", async ()
         `${POLICY}Penelope may read it too, one day.\n`,
       );
       seen.push(await message(() => req.bridge.inboxList!({ view: "queue", limit: 50 })));
-      req.bridge.emit({
-        type: "result",
-        sessionId: "ephemeral",
-        outcome: "success",
-        isError: false,
-        durationMs: 1,
-        numTurns: 1,
-      });
+      req.bridge.emit(resultFrame("ephemeral", { costUsd: undefined }));
     },
   };
   await runAutonomousTurn({ ...f.deps, backend }, input("autonomous-policy", f.principal.id));
@@ -575,14 +561,7 @@ test("masked autonomous reads keep the exact roster, the origin thread scope and
       seen.push(await message(() => req.bridge.inboxGet!({ itemId: other.itemId })));
       revokePrincipal(f.db, f.principal.id, Date.now());
       seen.push(await message(() => req.bridge.inboxGet!({ itemId: arrival.itemId })));
-      req.bridge.emit({
-        type: "result",
-        sessionId: "ephemeral",
-        outcome: "success",
-        isError: false,
-        durationMs: 1,
-        numTurns: 1,
-      });
+      req.bridge.emit(resultFrame("ephemeral", { costUsd: undefined }));
     },
   };
   await runAutonomousTurn(
@@ -614,14 +593,7 @@ test("an unrestricted turn keeps its reads and needs no provenance", async () =>
     ...f.backend,
     startTurn: async (req: StartTurnRequest) => {
       seen = await message(() => req.bridge.inboxList!({ view: "actions", limit: 50 }));
-      req.bridge.emit({
-        type: "result",
-        sessionId: "ephemeral",
-        outcome: "success",
-        isError: false,
-        durationMs: 1,
-        numTurns: 1,
-      });
+      req.bridge.emit(resultFrame("ephemeral", { costUsd: undefined }));
     },
   };
   const result = await runAutonomousTurn(

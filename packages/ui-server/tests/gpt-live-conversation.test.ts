@@ -22,7 +22,7 @@ import type { WSContext } from "../src/ws/clients";
 import { createWsHandlers } from "../src/ws/connection";
 import { WsHost } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testPrincipal } from "./helpers/principal";
 import {
   expectBoundedStartupContext,
@@ -421,14 +421,7 @@ test("real adapter and host keep chat progress and a question interactive while 
       await work;
       await question;
       req.bridge.emit({ type: "text_delta", text: "The Ithaca note is ready." });
-      req.bridge.emit({
-        type: "result",
-        sessionId: "sess-ithaca",
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      req.bridge.emit(resultFrame("sess-ithaca", { costUsd: undefined }));
     },
   });
   const host = new WsHost({
