@@ -1,22 +1,47 @@
+import { posix } from "node:path";
 import type { JsonMachineOptions } from "./json-machine.js";
 
-/** Tools whose result is a file's content: both runtimes' readers, and the brain's under any MCP prefix. */
-const READ_TOOL = /^(?:read|cat|brain read|(?:mcp__.+__)?brain_read(?:_many)?)$/i;
-export const isReadTool = (name: string): boolean => READ_TOOL.test(name);
+/** How a tool's result can hold a file's content, whatever server offers it. */
+const FILE_USES: readonly (readonly [RegExp, "content" | "search" | "edit"])[] = [
+  // Both runtimes' readers, the brain's, and any other server's `read` and `read_*`.
+  [
+    /^(?:read(?:_.*)?|cat|brain[ _]read(?:_.*)?|reference_read|notebookread|lsp|readmcpresource(?:tool)?)$/,
+    "content",
+  ],
+  // The lines it returns come from any file below the path it names.
+  [/^grep$/, "search"],
+  // The answer can quote the file around the change.
+  [/^(?:edit|multiedit|write|notebookedit|edit_file|write_file)$/, "edit"],
+];
+type FileUse = "content" | "search" | "edit" | "other";
+export function fileUse(tool: string): FileUse {
+  const name = tool.replace(/^mcp__.+__/i, "").toLowerCase();
+  return FILE_USES.find(([names]) => names.test(name))?.[1] ?? "other";
+}
 
+/** The arguments that name a file, alone or in a list, under any of these tools. */
+const PATH_KEY = /^(?:file_path|filePath|notebook_path|path|paths|uri)(?:\[\])?$/;
 /** Path items one call may name before its result cannot be checked. */
 const PATH_ITEMS = 64;
 const CONFIG_NAME =
   /^(?:\.env(?:\..*)?|.*\.key|.*\.pem|auth\.json|credentials.*|brain\.config\..*)$/i;
 const CONFIG_DIRECTORY = /^\.(?:claude|pi)$/i;
 
+const partsOf = (path: string) =>
+  path.split("/").filter((part) => part !== "" && part !== "." && part !== "..");
+
 /** Whether a path names a credential, runtime or settings file (exclusion rule 2). */
-function isConfigPath(path: string, settingsFiles: readonly string[] = []): boolean {
-  const parts = path.split(/[\\/]+/).filter((part) => part !== "" && part !== ".");
+function isConfigPath(stored: string, settingsFiles: readonly string[] = []): boolean {
+  // Pi takes a leading `@` for the mark of a mentioned file.
+  const written = stored.trim().replace(/^@/, "").replaceAll("\\", "/"),
+    path = posix.normalize(written),
+    parts = partsOf(path);
   return (
     CONFIG_NAME.test((parts.at(-1) ?? "").trim()) ||
-    parts.some((part) => CONFIG_DIRECTORY.test(part)) ||
-    settingsFiles.some((file) => file === path)
+    partsOf(written).some((part) => CONFIG_DIRECTORY.test(part)) ||
+    // A relative path is not resolved: any that could end at the settings file counts.
+    (parts.length > 0 &&
+      settingsFiles.some((file) => posix.normalize(file).endsWith(`/${parts.join("/")}`)))
   );
 }
 
@@ -27,19 +52,29 @@ export const moreCareful = (a: CallVerdict, b: CallVerdict): CallVerdict =>
   VERDICTS[Math.max(VERDICTS.indexOf(a), VERDICTS.indexOf(b))]!;
 
 /**
- * Decides, from a read-type call's own arguments, whether its result may be
- * exported. A call that names no path this can read is not guessed at.
+ * Decides, from a call's own arguments, whether its result may be exported.
+ * Any call that names a credential or settings file withholds it. A tool that
+ * returns file content must also show which file that is; one that does not is
+ * not guessed at.
  */
 export class PathVerdict {
   private paths = 0;
   private config = false;
   private unknown = false;
+  private outputMode: string | null | undefined;
+  private readonly use: FileUse;
 
-  constructor(private readonly settingsFiles: readonly string[]) {}
+  constructor(
+    private readonly tool: string,
+    private readonly settingsFiles: readonly string[],
+  ) {
+    this.use = fileUse(tool);
+  }
 
   /** At any depth: a multi-read names its paths inside a list of requests. */
   readonly onString: NonNullable<JsonMachineOptions["onString"]> = (key, _depth, value) => {
-    if (key !== "file_path" && key !== "path" && key !== "paths[]") return;
+    if (key === "output_mode") this.outputMode = value;
+    if (!PATH_KEY.test(key)) return;
     if (value === null || ++this.paths > PATH_ITEMS) this.unknown = true;
     else if (isConfigPath(value, this.settingsFiles)) this.config = true;
   };
@@ -47,6 +82,23 @@ export class PathVerdict {
   /** `whole`: the arguments were seen to their end. */
   result(whole: boolean): CallVerdict {
     if (this.config) return "config-path";
-    return this.unknown || !whole || this.paths === 0 ? "unverifiable-call" : "safe";
+    return this.unknown || !this.shown(whole) ? "unverifiable-call" : "safe";
+  }
+
+  private shown(whole: boolean): boolean {
+    switch (this.use) {
+      case "content":
+        return whole && this.paths > 0;
+      case "edit":
+        // It names one file, so what was cut off after the path cannot name another.
+        return this.paths > 0;
+      case "search":
+        // Claude's own search lists only file names unless it is asked for more. Pi's never does.
+        return (
+          whole && this.tool === "Grep" && this.outputMode !== null && this.outputMode !== "content"
+        );
+      case "other":
+        return true;
+    }
   }
 }

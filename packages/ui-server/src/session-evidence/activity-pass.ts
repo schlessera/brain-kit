@@ -6,7 +6,7 @@ import {
   type EvidenceRow,
 } from "../db/evidence-activity.js";
 import { SPAN_TOOL_NAME_PREFIX } from "@schlessera/brain-ui-sdk/protocol";
-import { isReadTool, moreCareful, PathVerdict, type CallVerdict } from "./config-paths.js";
+import { fileUse, moreCareful, PathVerdict, type CallVerdict } from "./config-paths.js";
 import type { SessionExportOmission } from "@schlessera/brain-ui-sdk/protocol";
 import { JsonCopier, type JsonCopierOptions } from "./json-copier.js";
 import { SLOT_BYTES, type MemoryLedger } from "./memory.js";
@@ -93,17 +93,17 @@ export class ActivityPass {
   private verdict(row: EvidenceRow): CallVerdict {
     const name = named(row, "name").value;
     if (typeof name !== "string" || !name.startsWith(SPAN_TOOL_NAME_PREFIX)) return "safe";
-    if (!isReadTool(name.slice(SPAN_TOOL_NAME_PREFIX.length))) return "safe";
+    const tool = name.slice(SPAN_TOOL_NAME_PREFIX.length);
     let verdict: CallVerdict | undefined;
     for (let first = true; ; first = false) {
       const input = this.activity.toolInput(first);
-      if (!input) return verdict ?? "unverifiable-call";
-      verdict = moreCareful(verdict ?? "safe", this.inputVerdict(input));
+      if (!input) return verdict ?? (fileUse(tool) === "other" ? "safe" : "unverifiable-call");
+      verdict = moreCareful(verdict ?? "safe", this.inputVerdict(tool, input));
     }
   }
 
-  private inputVerdict(input: EvidenceRow): CallVerdict {
-    const paths = new PathVerdict(this.settingsFiles);
+  private inputVerdict(tool: string, input: EvidenceRow): CallVerdict {
+    const paths = new PathVerdict(tool, this.settingsFiles);
     let clipped = false;
     const copier = new JsonCopier(null, {
       nestedKey: "v",

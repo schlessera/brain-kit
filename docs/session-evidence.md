@@ -62,17 +62,28 @@ Exclusion rules, version 1:
 1. **Credential fields.** The value of an object key that names a credential,
    such as `token`, `password`, `authorization` or `apiKey`, becomes
    `{"excluded":"credential-field"}` at any depth. The key stays.
-2. **Credential and settings files.** The result of a file read becomes
-   `{"excluded":"config-path","bytes":n}` when the call names `.env`, `.env.*`,
+2. **Credential and settings files.** The result of any tool call that names one
+   becomes `{"excluded":"config-path","bytes":n}`. These are `.env`, `.env.*`,
    `*.key`, `*.pem`, `auth.json`, `credentials*`, `brain.config.*`, anything
-   under `.claude/` or `.pi/`, or a settings file of this host. Names are
-   compared without regard to case.
-3. **Results that cannot be checked.** A result whose call is missing, whose
-   call names no path that can be read, or whose stored call was cut off, becomes
-   `{"excluded":"unverifiable-call","bytes":n}`. Activity keeps the first 4 KiB
-   of a call's input, so a longer one is cut off there even when the transcript
-   has it whole. The file prefers leaving out a harmless result to exporting an
-   unchecked one.
+   under `.claude/` or `.pi/`, and a settings file of this host. Names are
+   compared without regard to case. The arguments that count are `path`,
+   `paths`, `file_path`, `filePath`, `notebook_path` and `uri`, at any depth.
+3. **Results that cannot be checked.** A result becomes
+   `{"excluded":"unverifiable-call","bytes":n}` when its call is missing, names
+   more than 64 paths, or names a path longer than 4 KiB. Tools that return
+   file content must also show which file it was:
+   - A file reader (`read_file`, `brain_read`, `brain_read_base`,
+     `brain_read_many`, `Read`, any other `read_*`, `LSP`) must name a path, and
+     its stored call must be whole. `read_attachment` names only an id, so its
+     result is always left out.
+   - A search that returns lines (`grep`, or `Grep` with `output_mode: content`)
+     can quote any file below its path, so its result is always left out. `Grep`
+     that lists only names or counts is kept.
+   - An edit or write must name a path, because its answer can quote the file.
+
+   Activity keeps the first 4 KiB of a call's input, so a longer one is cut off
+   there even when the transcript has it whole. The file prefers leaving out a
+   harmless result to exporting an unchecked one.
 4. **Runtime configuration entries** are counted, without content.
 5. **Recorded thinking** is counted and its position kept. The text is never
    written.
@@ -81,8 +92,10 @@ Exclusion rules, version 1:
 
 What these rules do not cover:
 
-- A shell command can print a secret, for example `env` or `cat .env`. Rule 2
-  applies to the runtimes' own file readers, not to shells.
+- A shell command can print a secret, for example `env` or `cat .env`. Rules 2
+  and 3 look at named paths, not at commands.
+- A brain search or briefing can quote an indexed document, whatever its name.
+- A later message or tool result can repeat what an earlier one held.
 - The input of a write or edit is exported, also for a file that rule 2 names.
 - Text the host added to a user message is part of that message and is exported.
 

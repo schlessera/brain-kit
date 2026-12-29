@@ -38,7 +38,7 @@ export interface EvidenceJob {
   readonly workspace: EvidenceWorkspace;
   readonly sink: EvidenceSink;
   readonly signal: AbortSignal;
-  /** Settings files of this host, matched exactly by exclusion rule 2. */
+  /** Settings files of this host, for exclusion rule 2. */
   readonly settingsFiles?: readonly string[];
   readonly onProgress?: (inspectedBytes: number) => void;
 }

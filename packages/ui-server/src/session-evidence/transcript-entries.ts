@@ -1,5 +1,5 @@
 import { CallLookup } from "../db/evidence-workspace.js";
-import { isReadTool, PathVerdict, type CallVerdict } from "./config-paths.js";
+import { PathVerdict, type CallVerdict } from "./config-paths.js";
 import { JsonCopier } from "./json-copier.js";
 import { JsonView, type Span } from "./json-view.js";
 import type { PiBranchIndex } from "./pi-index.js";
@@ -59,8 +59,7 @@ abstract class EntryMapper {
   private verdict(name: Span, input: Span): CallVerdict {
     const tool = this.view.string(name, NAME);
     if (tool === undefined) return "unverifiable-call";
-    if (!isReadTool(tool)) return "safe";
-    const paths = new PathVerdict(this.context.settingsFiles);
+    const paths = new PathVerdict(tool, this.context.settingsFiles);
     if (input.start >= 0)
       new JsonCopier(null, { onString: paths.onString }).push(this.bytes, input.start, input.end);
     return paths.result(input.start >= 0);
