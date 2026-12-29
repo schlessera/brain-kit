@@ -292,24 +292,30 @@ export function createJournalAccounting(
       db.exec(`PRAGMA ${JOURNAL_SCHEMA}.synchronous = ${synchronous}`);
     }
   };
-  /** Inside one admitted transaction: absence plus pending state is only an intent. */
-  function discardUnpublishedIntent(id: string, hash: string): boolean {
+  /** Whether committed history says these bytes were published once. */
+  function publicationProven(hash: string): boolean {
     const object = db.query("SELECT state FROM turn_journal_objects WHERE hash=?").get(hash) as {
       state: string;
     } | null;
     // A present row or committed version metadata proves earlier publication;
     // its absent bytes must still quarantine, never become a clean intent.
-    const committed =
+    return (
       object?.state === "present" ||
-      db
-        .query(`SELECT 1 FROM (
+      Boolean(
+        db
+          .query(`SELECT 1 FROM (
       SELECT json_extract(before_json,'$.hash') AS hash FROM turn_journal_changes UNION ALL SELECT json_extract(after_json,'$.hash') FROM turn_journal_changes
       UNION ALL SELECT json_extract(before_json,'$.hash') FROM turn_journal_claude_memory UNION ALL SELECT json_extract(after_json,'$.hash') FROM turn_journal_claude_memory
       UNION ALL SELECT json_extract(before_json,'$.hash') FROM turn_journal_revert_paths UNION ALL SELECT json_extract(after_json,'$.hash') FROM turn_journal_revert_paths
       UNION ALL SELECT json_extract(file.value,'$.retained.hash') FROM turn_journal_storage_operations s, json_each(s.private_versions) file
     ) WHERE hash=? LIMIT 1`)
-        .get(hash);
-    if (committed) return false;
+          .get(hash),
+      )
+    );
+  }
+  /** Inside one admitted transaction: absence plus pending state is only an intent. */
+  function discardUnpublishedIntent(id: string, hash: string): boolean {
+    if (publicationProven(hash)) return false;
     db.query("DELETE FROM turn_journal_reservations WHERE id=?").run(id);
     // Another copy may still own its intent pins. Only the last unpublished
     // reservation releases those pins and the never-published object row.
@@ -318,6 +324,58 @@ export function createJournalAccounting(
       db.query("DELETE FROM turn_journal_objects WHERE hash=? AND state='pending'").run(hash);
     }
     return true;
+  }
+  /**
+   * Inside one admitted transaction: published bytes that are gone or damaged.
+   * Logical quarantine keeps the bytes at their original hash, charged, but no
+   * read or replacement reservation can use them. Only normal expiry/collection
+   * removes them after their owners release them, and every ended owner says
+   * which of its paths lost them.
+   */
+  function quarantine(hash: string, corrupt: unknown, site: string) {
+    db.query("INSERT OR IGNORE INTO turn_journal_object_quarantine VALUES (?,?,?,?,?)").run(
+      hash,
+      Date.now(),
+      corrupt instanceof Error ? corrupt.name : "Error",
+      (corrupt instanceof Error ? corrupt.message : String(corrupt)).slice(0, 2000),
+      site,
+    );
+    db.query("UPDATE turn_journal_objects SET state='present' WHERE hash=?").run(hash);
+    const owners = db
+      .query(
+        "SELECT t.turn_id,t.missing FROM turn_journal_turns t JOIN turn_journal_object_refs r ON r.turn_id=t.turn_id WHERE r.hash=?",
+      )
+      .all(hash) as { turn_id: string; missing: string }[];
+    for (const owner of owners) {
+      const paths = db
+        .query(`SELECT path FROM turn_journal_changes WHERE turn_id=?1 AND (json_extract(before_json,'$.hash')=?2 OR json_extract(after_json,'$.hash')=?2)
+        ${codeReceiptTablesExist(db) ? "UNION SELECT checkout AS path FROM turn_journal_code_receipts WHERE turn_id=?1 AND pack_hash=?2" : ""}
+        UNION SELECT path FROM turn_journal_claude_memory WHERE turn_id=?1 AND (json_extract(before_json,'$.hash')=?2 OR json_extract(after_json,'$.hash')=?2)
+        UNION SELECT p.path FROM turn_journal_revert_paths p JOIN turn_journal_revert_operations o ON o.id=p.operation_id WHERE o.journal_turn_id=?1 AND (json_extract(p.before_json,'$.hash')=?2 OR json_extract(p.after_json,'$.hash')=?2)`)
+        .all(owner.turn_id, hash) as { path: string }[];
+      const missing = JSON.parse(owner.missing) as { path: string; reason: string }[];
+      for (const { path } of paths.length ? paths : [{ path: "." }])
+        if (
+          !missing.some((item) => item.path === path && item.reason === "retained_object_corrupt")
+        )
+          missing.push({ path, reason: "retained_object_corrupt" });
+      db.query(
+        "UPDATE turn_journal_turns SET state=CASE WHEN state='expired' OR ended_at IS NULL THEN state ELSE 'partial' END,missing=? WHERE turn_id=?",
+      ).run(JSON.stringify(missing), owner.turn_id);
+    }
+  }
+  /** Once the quarantine is committed. */
+  function reportQuarantine(hash: string, corrupt: unknown, site: string) {
+    process.stderr.write(
+      JSON.stringify({
+        kind: "journal_object_quarantined",
+        hash,
+        site,
+        at: Date.now(),
+        errorClass: corrupt instanceof Error ? corrupt.name : "Error",
+        message: corrupt instanceof Error ? corrupt.message : String(corrupt),
+      }) + "\n",
+    );
   }
   const usage = (): number => {
     const measured = measure();
@@ -646,125 +704,113 @@ export function createJournalAccounting(
           }) + "\n",
         );
       };
+      const inUse = (id: string, owner: { pid: number; pid_start: string }) =>
+        !objects.abandoned?.has(id) && processAlive(owner.pid, owner.pid_start);
+      /**
+       * What retiring one dead reservation takes, read before the write that
+       * does it: `settle` runs inside an admitted write, and `lost` says that
+       * published bytes are gone or damaged. Null while the owner lives.
+       */
+      const prepare = (row: (typeof rows)[number]) => {
+        if (inUse(row.id, row)) return null;
+        let published = false,
+          corrupt: unknown;
+        if (row.kind !== "read" && row.kind !== "temporary") {
+          // Retire the dead reservation's exact temporary name before checking
+          // the digest: a crash may have left these as two links to one inode.
+          // This is physical cleanup of the dead owner's temporary name, not
+          // a ledger commit. Releasing its charge and publishing its durable
+          // state below must be one admission, even when that charge is over cap.
+          objects.discardPending(row.id);
+          published = objects.has(row.hash);
+          if (published && !objects.verify(row.hash, row.bytes))
+            corrupt = new Error("Published interrupted object failed integrity verification");
+        }
+        /** Answers why the object was quarantined, when it was. */
+        const settleRow = (): unknown => {
+          // Verify liveness again under the database write lock; neither a live
+          // writer nor a new reservation sharing this hash is collected.
+          const current = db
+            .query("SELECT pid,pid_start FROM turn_journal_reservations WHERE id=?")
+            .get(row.id) as { pid: number; pid_start: string } | null;
+          if (!current || inUse(row.id, current)) return;
+          if (row.kind !== "read") objects.discardPending(row.id);
+          let lost = corrupt;
+          if (row.kind !== "read" && row.kind !== "temporary") {
+            if (!published && !lost) {
+              if (discardUnpublishedIntent(row.id, row.hash)) return;
+              lost = new Error("Retained interrupted object is absent");
+            }
+            if (lost) quarantine(row.hash, lost, "journal-accounting.recover");
+            else
+              db.query("UPDATE turn_journal_objects SET state='present' WHERE hash=?").run(
+                row.hash,
+              );
+          }
+          db.query("DELETE FROM turn_journal_reservations WHERE id=?").run(row.id);
+          return lost;
+        };
+        return {
+          hash: row.hash,
+          row,
+          lost:
+            Boolean(corrupt) ||
+            (row.kind !== "read" &&
+              row.kind !== "temporary" &&
+              !published &&
+              publicationProven(row.hash)),
+          settle: settleRow,
+        };
+      };
+      const settle = (steps: NonNullable<ReturnType<typeof prepare>>[]) => {
+        const lost = write(() =>
+          steps.map((step) => ({ hash: step.hash, corrupt: step.settle() })),
+        );
+        for (const { hash, corrupt } of lost)
+          if (corrupt) reportQuarantine(hash, corrupt, "journal-accounting.recover");
+      };
+      const settleOne = (row: (typeof rows)[number]) => {
+        const step = prepare(row);
+        if (step) settle([step]);
+      };
+      let overCap: typeof rows = [];
       for (const row of rows) {
         try {
-          const inUse = (owner: { pid: number; pid_start: string }) =>
-            !objects.abandoned?.has(row.id) && processAlive(owner.pid, owner.pid_start);
-          if (inUse(row)) continue;
-          if (row.kind === "read") {
-            write(() => db.query("DELETE FROM turn_journal_reservations WHERE id=?").run(row.id));
-            continue;
+          settleOne(row);
+        } catch (error) {
+          if (error instanceof JournalCapacityError) overCap.push(row);
+          else recordFailure(row, error);
+        }
+      }
+      // Charges that are over the cap only together leave together, in one
+      // commit that ends under it (#4357). Lost bytes stay charged and their
+      // quarantine takes space, so they never hold back the others.
+      if (overCap.length > 1) {
+        const steps: NonNullable<ReturnType<typeof prepare>>[] = [];
+        const answered = new Set<string>();
+        for (const row of overCap) {
+          try {
+            const step = prepare(row);
+            if (step) steps.push(step);
+          } catch (error) {
+            answered.add(row.id);
+            recordFailure(row, error);
           }
-          if (row.kind === "temporary") {
-            write(() => {
-              const current = db
-                .query(
-                  "SELECT pid,pid_start FROM turn_journal_reservations WHERE id=? AND kind='temporary'",
-                )
-                .get(row.id) as { pid: number; pid_start: string } | null;
-              if (!current || inUse(current)) return;
-              objects.discardPending(row.id);
-              db.query("DELETE FROM turn_journal_reservations WHERE id=? AND kind='temporary'").run(
-                row.id,
-              );
-            });
-            continue;
+        }
+        for (const batch of [steps, steps.filter((step) => !step.lost)]) {
+          try {
+            settle(batch);
+            for (const step of batch) answered.add(step.row.id);
+            break;
+          } catch {
+            // The rest says below, one by one, what still holds it.
           }
-          let published = false,
-            corrupt: unknown;
-          {
-            // Retire the dead reservation's exact temporary name before checking
-            // the digest: a crash may have left these as two links to one inode.
-            // This is physical cleanup of the dead owner's temporary name, not
-            // a ledger commit. Releasing its charge and publishing its durable
-            // state below must be one admission, even when that charge is over cap.
-            objects.discardPending(row.id);
-            published = objects.has(row.hash);
-            if (published && !objects.verify(row.hash, row.bytes))
-              corrupt = new Error("Published interrupted object failed integrity verification");
-          }
-          let quarantined = false;
-          write(() => {
-            // Verify liveness again under the database write lock; neither a live
-            // writer nor a new reservation sharing this hash is collected.
-            const current = db
-              .query("SELECT pid,pid_start FROM turn_journal_reservations WHERE id=?")
-              .get(row.id) as { pid: number; pid_start: string } | null;
-            if (!current || inUse(current)) return;
-            objects.discardPending(row.id);
-            if (!published && !corrupt) {
-              if (discardUnpublishedIntent(row.id, row.hash)) return;
-              corrupt = new Error("Retained interrupted object is absent");
-            }
-            if (corrupt) {
-              const cause = {
-                errorClass: corrupt instanceof Error ? corrupt.name : "Error",
-                message: (corrupt instanceof Error ? corrupt.message : String(corrupt)).slice(
-                  0,
-                  2000,
-                ),
-              };
-              db.query(
-                "INSERT OR IGNORE INTO turn_journal_object_quarantine VALUES (?,?,?,?,?)",
-              ).run(
-                row.hash,
-                Date.now(),
-                cause.errorClass,
-                cause.message,
-                "journal-accounting.recover",
-              );
-              // Logical quarantine keeps the bytes at their original hash, charged,
-              // but no read or replacement reservation can use them. Only normal
-              // expiry/collection removes them after their owners release them.
-              db.query("UPDATE turn_journal_objects SET state='present' WHERE hash=?").run(
-                row.hash,
-              );
-              const owners = db
-                .query(
-                  "SELECT t.turn_id,t.missing FROM turn_journal_turns t JOIN turn_journal_object_refs r ON r.turn_id=t.turn_id WHERE r.hash=?",
-                )
-                .all(row.hash) as { turn_id: string; missing: string }[];
-              for (const owner of owners) {
-                const paths = db
-                  .query(`SELECT path FROM turn_journal_changes WHERE turn_id=?1 AND (json_extract(before_json,'$.hash')=?2 OR json_extract(after_json,'$.hash')=?2)
-                ${codeReceiptTablesExist(db) ? "UNION SELECT checkout AS path FROM turn_journal_code_receipts WHERE turn_id=?1 AND pack_hash=?2" : ""}
-                UNION SELECT path FROM turn_journal_claude_memory WHERE turn_id=?1 AND (json_extract(before_json,'$.hash')=?2 OR json_extract(after_json,'$.hash')=?2)
-                UNION SELECT p.path FROM turn_journal_revert_paths p JOIN turn_journal_revert_operations o ON o.id=p.operation_id WHERE o.journal_turn_id=?1 AND (json_extract(p.before_json,'$.hash')=?2 OR json_extract(p.after_json,'$.hash')=?2)`)
-                  .all(owner.turn_id, row.hash) as { path: string }[];
-                const missing = JSON.parse(owner.missing) as { path: string; reason: string }[];
-                for (const { path } of paths.length ? paths : [{ path: "." }])
-                  if (
-                    !missing.some(
-                      (item) => item.path === path && item.reason === "retained_object_corrupt",
-                    )
-                  )
-                    missing.push({ path, reason: "retained_object_corrupt" });
-                db.query(
-                  "UPDATE turn_journal_turns SET state=CASE WHEN state='expired' OR ended_at IS NULL THEN state ELSE 'partial' END,missing=? WHERE turn_id=?",
-                ).run(JSON.stringify(missing), owner.turn_id);
-              }
-              quarantined = true;
-            } else if (published)
-              db.query("UPDATE turn_journal_objects SET state='present' WHERE hash=?").run(
-                row.hash,
-              );
-            db.query("DELETE FROM turn_journal_reservations WHERE id=?").run(row.id);
-            if (!published && !corrupt)
-              db.query(
-                "DELETE FROM turn_journal_objects WHERE hash=? AND state='pending' AND NOT EXISTS (SELECT 1 FROM turn_journal_reservations WHERE hash=?)",
-              ).run(row.hash, row.hash);
-          });
-          if (quarantined)
-            process.stderr.write(
-              JSON.stringify({
-                kind: "journal_object_quarantined",
-                hash: row.hash,
-                site: "journal-accounting.recover",
-                at: Date.now(),
-                errorClass: corrupt instanceof Error ? corrupt.name : "Error",
-                message: corrupt instanceof Error ? corrupt.message : String(corrupt),
-              }) + "\n",
-            );
+        }
+        overCap = overCap.filter((row) => !answered.has(row.id));
+      }
+      for (const row of overCap) {
+        try {
+          settleOne(row);
         } catch (error) {
           recordFailure(row, error);
         }
