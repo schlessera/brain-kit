@@ -489,6 +489,16 @@ async function loginForm(page: Page) {
     .fill(PASSWORD);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
 }
+
+/** Saves answers for `owner` while the page, opened with `?holdRestore`, still reads its queue. */
+async function seedDuringRestore(page: Page, owner: string, count: number) {
+  await until(page, "f.restoreHeld()");
+  expect(
+    await page.evaluate<number>(`__local.seedDuringRestore(${JSON.stringify(owner)},${count})`),
+    "the page took up a seeded answer and would send it",
+  ).toBe(0);
+}
+
 async function expire(page: Page, kind: "401" | "1008" | "revoke") {
   if (kind === "revoke") {
     expect(
@@ -1827,11 +1837,11 @@ describe.skipIf(!executablePath)("startup authority across recovery", () => {
     test(`16 unexpired answers of the previous login make room for the new one ${offline ? "offline" : "online"}`, async () => {
       const page = await startupPage("previous");
       try {
-        await page.goto(origin);
+        await page.goto(`${origin}/?holdRestore`);
         await until(page, "f.connected() && f.listed()===1");
         const before = await page.evaluate<string>("__wire.login");
         const account = await fixture(page, (f) => f.accountKey());
-        await page.evaluate<unknown>(`__local.seedFresh(${JSON.stringify(before)},16)`);
+        await seedDuringRestore(page, before, 16);
         await signIn(page);
         await page.reload();
         await until(page, "f.connected() && f.listed()===1");
@@ -1870,10 +1880,10 @@ describe.skipIf(!executablePath)("startup authority across recovery", () => {
         await traceWire(old);
         await traceWire(fresh);
         await signIn(old);
-        await old.goto(origin);
+        await old.goto(`${origin}/?holdRestore`);
         await until(old, "f.connected() && f.listed()===1");
         const before = await old.evaluate<string>("__wire.login");
-        await old.evaluate<unknown>(`__local.seedFresh(${JSON.stringify(before)},16)`);
+        await seedDuringRestore(old, before, 16);
 
         await signIn(fresh);
         await fresh.goto(origin);
@@ -2029,10 +2039,10 @@ describe.skipIf(!executablePath)("startup authority across recovery", () => {
           await revoke.waitFor();
 
           if (newer) await signIn(fresh);
-          await fresh.goto(origin);
+          await fresh.goto(`${origin}/?holdRestore`);
           await until(fresh, "f.connected() && f.listed()===1");
           const now = await fresh.evaluate<string>("__wire.login");
-          await fresh.evaluate<unknown>(`__local.seedFresh(${JSON.stringify(now)},2)`);
+          await seedDuringRestore(fresh, now, 2);
           expect(await old.evaluate<unknown>("[__wire.hellos,__local.connected()]")).toEqual([
             0,
             false,

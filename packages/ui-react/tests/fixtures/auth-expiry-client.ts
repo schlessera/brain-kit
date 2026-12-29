@@ -8,11 +8,19 @@ import { DevicesAgentsTab } from "../../src/components/settings/devices-agents-t
 import { useRootStore } from "../../src/root-context.tsx";
 import { createRoot } from "react-dom/client";
 import { BrainUiProvider, ChatPage, ConnectionGate, createBrainUiRoot } from "../../src/index.ts";
+import { createIndexedDbAnswerStorage } from "../../src/lib/answer-delivery/storage.ts";
 
 // The work context kept on this device (#1014), in the real app: the public
 // ConnectionGate (whose probe carries the account key) around the public
 // ChatPage, on a root whose prefix is the same after a reload.
-const root = createBrainUiRoot({ storagePrefix: "odysseus-auth-expiry", localCapture:true, config: { appName: "Odysseus’s notebook", assistantName: "Brain" } });
+// `?holdRestore` holds the read of the saved answers before it reaches
+// IndexedDB, until seedDuringRestore() lets it go. Writes are never held.
+const restoreGate = new URL(location.href).searchParams.has("holdRestore") ? Promise.withResolvers<void>() : null;
+let restoreHeld = false;
+const storedAnswers = createIndexedDbAnswerStorage("odysseus-auth-expiry:answers");
+const root = createBrainUiRoot({ storagePrefix: "odysseus-auth-expiry",
+  ...(restoreGate ? { answerStorage: { ...storedAnswers, load: async () => { restoreHeld = true; await restoreGate.promise; return storedAnswers.load(); } } } : {}),
+  localCapture:true, config: { appName: "Odysseus’s notebook", assistantName: "Brain" } });
 const microphone=watchMicrophone();
 function SessionTitle() {
   const sessions = useRootStore("sessions", (s) => s.sessions);
@@ -39,6 +47,16 @@ const answerState = (id: string) => {
   return delivery?.full ?? (delivery?.state === "notSaved" ? "notSaved" : null);
 };
 const outcome = (p: Promise<unknown>) => p.then((value) => ({ ok: true as const, value }), (error: Error) => ({ ok: false as const, error: error.name }));
+
+/** Saves answers as an earlier visit left them. */
+async function seedFresh(key: string, count: number) {
+  // The page would take up, and send, what it finds while still reading its queue.
+  await root.answers.start();
+  for (let i=0; i<count; i++) await root.answerStorage!.put({
+    v:1, principalKey:key, submissionId:`${key}-${i}`, requestId:`${key}-request-${i}`, sessionId:"ithaca", turnId:"sail",
+    sent:false, submittedAt:Date.now() - 60_000, payload:{kind:"ask_user",answers:{Port:"Ithaca"}},
+  });
+}
 
 const observed: string[] = [];
 root.stores.connection.subscribe((now, before) => {
@@ -67,12 +85,22 @@ Object.assign(window, {
         sent:false, submittedAt:Date.now() - (expired ? 24 * 60 * 60 * 1000 : 0), payload:{kind:"ask_user",answers:{Port:"Ithaca"}},
       });
     },
-    seedFresh: async (key: string, count: number) => {
-      for (let i=0; i<count; i++) await root.answerStorage!.put({
-        v:1, principalKey:key, submissionId:`${key}-${i}`, requestId:`${key}-request-${i}`, sessionId:"ithaca", turnId:"sail",
-        sent:false, submittedAt:Date.now() - 60_000, payload:{kind:"ask_user",answers:{Port:"Ithaca"}},
-      });
+    restoreHeld: () => restoreHeld,
+    /**
+     * Seeds while the page's own read of the queue is still held, then lets that
+     * read go. Returns how many seeds the page took up, and so would send. A
+     * write made before the release always reaches IndexedDB before the read.
+     */
+    seedDuringRestore: async (key: string, count: number) => {
+      const seeded = seedFresh(key, count);
+      const taken = root.answers.start().then(() => root.answers.held().length);
+      restoreGate!.resolve();
+      // A later reload of this page reads its queue as usual.
+      history.replaceState(history.state, "", location.pathname);
+      await seeded;
+      return taken;
     },
+    seedFresh,
     savedOwners: async () => (await root.answerStorage!.load()).map((r) => (r as {principalKey:string}).principalKey),
     submitOwn: async (id: string) => {
       const chat=root.stores.chat.getState();
