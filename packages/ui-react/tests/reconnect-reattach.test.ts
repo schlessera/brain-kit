@@ -4242,6 +4242,64 @@ test("an older read keeps a pending card when history no longer has the attached
  * A chat takes the next message as soon as a turn's result is in. What the
  * host sent before it read that message is about the turn before it.
  */
+describe("a question drawn on a running turn's empty answer (#6269)", () => {
+  // The history a hello asks for is answered after the connect snapshot, so the
+  // snapshot opens an empty answer and the question lands on it.
+  const prompts = [voyage[0]!, { ...voyage[1]!, turnId: "earlier" }, voyage[2]!];
+  const replay = (messages: SessionHistoryMessage[]) => ({
+    type: "session_history",
+    sessionId: "s1",
+    messages,
+  });
+  const running = { type: "status", sessionId: "s1", status: "thinking", turnId: "crossing" };
+  const drawn = (kind: Kind) => {
+    const { socket, root } = pagedSession(false);
+    const { rows, request } = askVoyage(kind, false);
+    root.stores.chat.getState().setMessages("s1", []);
+    socket.deliver({ type: "session_info", sessionId: "s1", isNew: false });
+    socket.deliver(running);
+    socket.deliver(request);
+    const live = buffer(root).askUser!;
+    expect(questions(root), "ONE_PENDING_CARD").toEqual([live]);
+    expect(buffer(root).messages.at(-1)).toMatchObject({ role: "assistant", toolCalls: [] });
+    const saved = (output?: string, asks = true) => {
+      const tool = { ...rows[150]!.toolCalls[0]!, ...(output === undefined ? {} : { output }) };
+      socket.deliver(replay([...prompts, { ...rows[150]!, toolCalls: [tool] }, rows[151]!]));
+      if (asks) socket.deliver(request);
+    };
+    return { root, live, saved };
+  };
+
+  test.each([...KINDS])("%s keeps its unsent answer when its tool is saved", (kind) => {
+    const { root, live, saved } = drawn(kind);
+    saved();
+    expect(questions(root)).toHaveLength(1);
+    const owner = buffer(root).messages.find((m) => m.askUserExchanges?.length)!;
+    expect(owner.toolCalls.map((t) => t.id)).toContain("sail");
+    expect(owner.askUserExchanges![0], "KEEP_DRAFT_OWNER").toBe(live);
+    expect(buffer(root).askUser).toBe(live);
+    // Once on its tool, the saved row only teaches the binding, as before.
+    saved();
+    expect(questions(root)).toHaveLength(1);
+  });
+
+  test("a saved outcome replaces the pending card, and a deferral ends it", () => {
+    const answered = drawn("ask_user");
+    answered.saved(JSON.stringify({ answers: { "Which harbour first?": "Pylos" } }));
+    expect(questions(answered.root)).toHaveLength(1);
+    expect(questions(answered.root)[0]!.answers, "SAVED_ANSWER_WINS").toEqual({
+      "Which harbour first?": "Pylos",
+    });
+    const deferred = drawn("ask_user");
+    deferred.saved(JSON.stringify(ASK_DEFERRED_PAYLOAD), false);
+    expect(questions(deferred.root)).toHaveLength(1);
+    expect(questions(deferred.root)[0], "SAVED_DEFERRAL_WINS").toMatchObject({
+      deferred: true,
+      terminal: true,
+    });
+  });
+});
+
 describe("a message sent before the turn before it has closed", () => {
   const ANSWER = `${SIRENS} Landed.`;
   const of = (turnId: string, frame: object) => ({ ...frame, sessionId: "s1", turnId });
