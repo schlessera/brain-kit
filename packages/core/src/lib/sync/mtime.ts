@@ -850,7 +850,9 @@ const unedited = (root: string) =>
  * Commit the union of what is committed, what the working file adds and what
  * of `snapshot` may be published. A fast-forward or a clean Git merge can omit
  * operations just as a conflicted merge can. When HEAD has them all, an edit
- * of the file's mode alone is committed like that of a note. Returns the
+ * of the file's mode alone is committed like that of a note. A commit that Git
+ * or a hook refuses holds back only acknowledgements: where HEAD lacks one that
+ * its history has, `droppedOperations` stops the push. Returns the
  * snapshot with the committed operations added, for the next call. An invalid
  * checkpoint in HEAD stays as it is until the owner corrects or deletes the
  * working file.
@@ -881,23 +883,27 @@ export function commitCheckpoint(
     },
     new Set([MTIME_FILE]),
   );
+  // Restore only the export we wrote. Never overwrite another writer.
+  const undo = () => {
+    if (old === bytes || workingFile(root) !== bytes) return;
+    if (old === null) rmSync(path);
+    else writeFileSafely(path, old);
+  };
   if ("error" in result) {
-    // Restore only the export we wrote. Never overwrite another writer.
-    if (old !== bytes && workingFile(root) === bytes) {
-      if (old === null) rmSync(path);
-      else writeFileSafely(path, old);
-    }
-    // HEAD has every operation, so only the owner's edit of the file waits.
-    if (complete)
-      throw new InvalidCheckpoint(
-        `Cannot commit the changed mode or format of ${MTIME_FILE}: ${result.error}`,
-      );
-    throw new Error(`Checkpoint commit failed: ${result.error}`);
+    undo();
+    throw new InvalidCheckpoint(
+      complete
+        ? `Cannot commit the changed mode or format of ${MTIME_FILE}: ${result.error}`
+        : `Checkpoint commit failed: ${result.error}`,
+    );
   }
   const stored = checkpointAt(root, "HEAD");
   if (stored !== bytes) {
-    if (!stored || !ifValid(() => sameButFormat(stored, bytes)))
-      throw new Error(`Commit did not persist ${MTIME_FILE}`);
+    if (!stored || !ifValid(() => sameButFormat(stored, bytes))) {
+      if (stagedFile(root) === bytes) git(root, ["reset", "-q", "--", MTIME_FILE]);
+      undo();
+      throw new InvalidCheckpoint(`Commit did not persist ${MTIME_FILE}: a hook changed it`);
+    }
     // Git leaves what a hook replaced in the index. A pull needs it as in HEAD.
     if (stagedFile(root) === bytes && unedited(root)) git(root, ["add", "--", MTIME_FILE]);
   }

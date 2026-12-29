@@ -666,9 +666,8 @@ function postSyncFailure(post: PostSyncResult, listed: ReadonlySet<string>): str
  *
  * A TRACK file holding conflict markers is never committed: it is left as an
  * unresolved leftover, the rest syncs, and the run ends `needs-judgment`.
- * Acknowledgements that cannot be read hold back only themselves: the content
- * syncs, and the run ends `failed`. A
- * step that fails — a commit or the `.gitignore` commit, a post-sync step,
+ * Acknowledgements that cannot be read or committed hold back only themselves:
+ * the content syncs, and the run ends `failed`. A step that fails — a commit or the `.gitignore` commit, a post-sync step,
  * heads left apart, dirt no leftover names, or a step that throws — ends it
  * `failed`.
  */

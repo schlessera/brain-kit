@@ -1703,11 +1703,13 @@ keeps its status and exit code and puts the cause in `reason`. This covers:
   the remote does not have, so in that case content waits too.
 - An edit of the working file that is invalid, not a regular file, or staged
   in another version. It stays uncommitted, and stays yours: see below.
-- A changed mode of the file, or another JSON format of it, that Git or a
-  commit hook refuses to commit while `HEAD` has every operation. Otherwise
-  sync commits a changed mode, as it does that of a note. A hook can also
+- A checkpoint that Git or a commit hook refuses to commit, or that a hook
+  takes out of the commit or changes in it. The file goes back to what it was,
+  the operations stay in the index, and every sync tries again. A hook can
   format the file as it is committed: the same operations in the same order
-  count as committed, and the hook's format stays.
+  count as committed, and the hook's format stays. The same applies to a
+  changed mode or JSON format of the file alone. Otherwise sync commits a
+  changed mode, as it does that of a note.
 - A checkpoint that Git would not store exactly as written, because a filter
   (such as `git-crypt`), a `working-tree-encoding` or a line-ending rule of
   yours covers it. Every clone must read the committed bytes, so sync commits
@@ -1725,9 +1727,9 @@ keeps its status and exit code and puts the cause in `reason`. This covers:
 - A checkpoint that sync cannot read or write, for example in a read-only
   `.brain-cache`. The operations stay in the index, and the next sync after
   you correct the permissions publishes them. Content waits too when the
-  pull itself must write the checkpoint, when `main` lacks an operation that
-  sync cannot restore, and when Git refuses the commit or a failed write
-  changed the file. A pull that must write a checkpoint that Git would not
+  pull itself must commit the checkpoint, when a failed write changed the file,
+  and, for the push alone, when `main` lacks an operation that sync cannot
+  restore. A pull that must write a checkpoint that Git would not
   store as written undoes its merge, so nothing is left half done. It can
   finish once either side has exempted the file.
 - A link or a file at `.brain-cache` where a directory belongs. Sync never

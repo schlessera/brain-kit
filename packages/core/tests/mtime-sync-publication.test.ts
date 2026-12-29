@@ -497,3 +497,60 @@ for (const how of ["Git ignores modes", "a hook refuses it"])
     expect(git(root, "ls-files", "-s", file)).toBe(index);
     expect(remoteText(remote)).toBe(valid.trim());
   });
+
+// ---- F51: a commit hook that refuses only the checkpoint ------------------
+
+for (const how of ["refuses", "leaves out"])
+  test(`a commit hook that ${how} the checkpoint holds back acknowledgements, not notes`, async () => {
+    const brain = brainWithRemote();
+    const { root, remote } = brain;
+    const peer = otherClone(brain);
+    await index(root);
+    const hook = join(root, ".git/hooks/pre-commit");
+    writeFileSync(
+      hook,
+      how === "refuses"
+        ? `#!/bin/sh\ngit diff --cached --quiet -- ${file} || { echo "no rope" >&2; exit 1; }\n`
+        : `#!/bin/sh\ngit rm --cached -q --ignore-unmatch -- ${file}\n`,
+      { mode: 0o755 },
+    );
+    await cli(root, "accept-mtime", FIELD_NOTE);
+    for (const title of ["Raft", "Oar"]) {
+      git(peer, "pull", "-q", "--ff-only");
+      commitAndPush(peer, { [`notes/peer-${title}.md`]: note(title) }, title);
+      write(root, `notes/${title}.md`, note(title));
+      const { code, body } = await syncJson(root, "run");
+      expect(code, body.reason).toBe(1);
+      expect(body.reason).toStartWith("checkpoint: ");
+      expect(body.reason).toContain(how === "refuses" ? "no rope" : "did not persist");
+      expect(body.checkpoint).toEqual({ operations: 1, boundary: "none", contentSynced: true });
+      expect(git(remote, "show", `main:notes/${title}.md`)).toBe(note(title).trim());
+      expect(existsSync(join(root, `notes/peer-${title}.md`))).toBe(true);
+      expect(git(root, "status", "--porcelain")).toBe("");
+    }
+    rmSync(hook);
+    await sync(root);
+    expect(parseCheckpoint(remoteText(remote))).toEqual(state(root).operations);
+  });
+
+test("a refused repair of main holds the push, and nothing before it", async () => {
+  const { brain, peer, stale, valid } = await revokedHistory();
+  const { root, remote } = brain;
+  write(root, file, stale);
+  git(root, "commit", "-qam", "Drop the revocation");
+  const hook = join(root, ".git/hooks/pre-commit");
+  writeFileSync(hook, `#!/bin/sh\ngit diff --cached --quiet -- ${file}\n`, { mode: 0o755 });
+  write(root, "notes/raft.md", note("Raft"));
+  const published = git(remote, "rev-parse", "main");
+  const { code, body } = await syncJson(root, "run");
+  expect(code).toBe(1);
+  expect(body.reason).toContain("Checkpoint commit failed");
+  expect(body.checkpoint.contentSynced).toBeUndefined();
+  expect(git(root, "show", "HEAD:notes/raft.md")).toBe(note("Raft").trim());
+  expect((await syncJson(root, "push")).code).toBe(1);
+  expect(git(remote, "rev-parse", "main")).toBe(published);
+  expect(git(peer, "rev-parse", "HEAD")).toBe(published);
+  rmSync(hook);
+  await sync(root);
+  expect(remoteText(remote)).toBe(valid.trim());
+});
