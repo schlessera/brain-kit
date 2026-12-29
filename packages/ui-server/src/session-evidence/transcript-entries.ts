@@ -1,11 +1,11 @@
 import { CallLookup } from "../db/evidence-workspace.js";
-import { PathVerdict, type CallVerdict } from "./config-paths.js";
+import { PathVerdict, TOOL_NAME, type CallVerdict } from "./config-paths.js";
 import { JsonCopier } from "./json-copier.js";
 import { JsonView, type Span } from "./json-view.js";
 import type { PiBranchIndex } from "./pi-index.js";
 import { TranscriptRecordWriter, type EntryIdentity, type RecordWriter } from "./records.js";
 
-/** The longest type, role or tool name this reads; a longer one is unknown. */
+/** The longest type or role this reads; a longer one is unknown. */
 const NAME = 256;
 
 interface EntryContext {
@@ -57,7 +57,7 @@ abstract class EntryMapper {
   }
 
   private verdict(name: Span, input: Span): CallVerdict {
-    const tool = this.view.string(name, NAME);
+    const tool = this.view.string(name, TOOL_NAME);
     if (tool === undefined) return "unverifiable-call";
     const paths = new PathVerdict(tool, this.context.settingsFiles);
     if (input.start >= 0)

@@ -237,6 +237,24 @@ describe("what a call must show before its result is exported", () => {
     ["mcp__harbour__open", { path: "keys/harbour.pem" }, "config-path"],
     ["mcp__harbour__open", { berth: 4 }, "kept"],
     ["Bash", { command: `echo ${long}` }, "kept"],
+    // What was cut off may name such a file, whatever the tool is.
+    ["mcp__harbour__open", { note: long, path: "ships/.env" }, "config-path", "unverifiable-call"],
+    ["mcp__harbour__open", { path: "ships/.env", note: long }, "config-path"],
+    ["mcp__harbour__open", { path: "ships/board.md", note: long }, "kept", "unverifiable-call"],
+    ["harbour_open", { note: long, path: "ships/.env" }, "config-path", "unverifiable-call"],
+    ["brain_add", { content: long, path: ".pi/note.md" }, "config-path", "unverifiable-call"],
+    // Another server's edit can take more than one path; the runtimes' own take one.
+    [
+      "mcp__harbour__edit_file",
+      { path: "ships/board.md", text: long, uri: "ships/.env" },
+      "config-path",
+      "unverifiable-call",
+    ],
+    ["mcp__harbour__bash", { note: long, path: "ships/.env" }, "config-path", "unverifiable-call"],
+    // Just as long, and whole.
+    ["mcp__harbour__open", { note: "oar".repeat(1_300), path: "ships/board.md" }, "kept"],
+    // The name does not say which tool it is.
+    [`harbour_${"oar".repeat(100)}`, { berth: 4 }, "unverifiable-call"],
   ];
   for (const runtime of ["claude", "pi"] as const)
     test(`in a ${runtime} transcript and in Activity`, async () => {
@@ -259,7 +277,7 @@ describe("what a call must show before its result is exported", () => {
   test("Activity without a call's stored input keeps only what no file reader returned", async () => {
     host.root();
     const store = createActivityStore(host.db);
-    const names = ["read_file", "grep", "Edit", "brain_search"];
+    const names = ["read_file", "grep", "Edit", "brain_search", "mcp__harbour__open", "Bash"];
     names.forEach((name, index) => {
       host.span({
         span_id: `span-${index}`,
@@ -277,8 +295,32 @@ describe("what a call must show before its result is exported", () => {
       withheld,
       withheld,
       withheld,
+      withheld,
+      withheld,
       kept,
     ]);
+  });
+
+  test("a span whose name cannot be read may be a tool's, so its output is withheld", async () => {
+    host.root();
+    const store = createActivityStore(host.db);
+    const names = [`execute_tool ${"oar".repeat(1_400)}`, Buffer.from("execute_tool Read"), "chat"];
+    names.forEach((name, index) => {
+      host.span({
+        span_id: `span-${index}`,
+        run_id: "run-1",
+        parent_span_id: "run-1-root",
+        name: name as string,
+        started_at: Date.parse("2026-07-12T08:01:00Z") + index,
+      });
+      store.appendEvent(`span-${index}`, "tool_output", SECRET, undefined, 4096);
+    });
+    const { records } = await host.prepare("");
+    expect(
+      records
+        .filter(({ dir }) => dir === "output")
+        .map(({ payload }) => (payload as { excluded?: string }).excluded ?? "kept"),
+    ).toEqual(["unverifiable-call", "unverifiable-call", "kept"]);
   });
 
   test("a settings file of this host is known by any path that leads to it", async () => {

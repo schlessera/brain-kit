@@ -13,11 +13,19 @@ const FILE_USES: readonly (readonly [RegExp, "content" | "search" | "edit"])[] =
   // The answer can quote the file around the change.
   [/^(?:edit|multiedit|write|notebookedit|edit_file|write_file)$/, "edit"],
 ];
+/** One of the runtimes' own tools, whose arguments are known, and not another server's. */
+const isOwnTool = (tool: string): boolean => !/^mcp__/i.test(tool);
+/** Takes a command and no path, so there is none a cut could hide. */
+const isShell = (tool: string): boolean => /^bash$/i.test(tool);
+
 type FileUse = "content" | "search" | "edit" | "other";
 export function fileUse(tool: string): FileUse {
   const name = tool.replace(/^mcp__.+__/i, "").toLowerCase();
   return FILE_USES.find(([names]) => names.test(name))?.[1] ?? "other";
 }
+
+/** The longest tool name the rules read; a longer one is an unknown tool. */
+export const TOOL_NAME = 256;
 
 /** The arguments that name a file, alone or in a list, under any of these tools. */
 const PATH_KEY = /^(?:file_path|filePath|notebook_path|path|paths|uri)(?:\[\])?$/;
@@ -53,9 +61,9 @@ export const moreCareful = (a: CallVerdict, b: CallVerdict): CallVerdict =>
 
 /**
  * Decides, from a call's own arguments, whether its result may be exported.
- * Any call that names a credential or settings file withholds it. A tool that
- * returns file content must also show which file that is; one that does not is
- * not guessed at.
+ * Any call that names a credential or settings file withholds it, and one that
+ * was cut off or not stored may have named one. A tool that returns file
+ * content must also show which file that is; one that does not is not guessed at.
  */
 export class PathVerdict {
   private paths = 0;
@@ -90,15 +98,15 @@ export class PathVerdict {
       case "content":
         return whole && this.paths > 0;
       case "edit":
-        // It names one file, so what was cut off after the path cannot name another.
-        return this.paths > 0;
+        // A runtime's own edit names one file, so what was cut off after it cannot name another.
+        return this.paths > 0 && (whole || isOwnTool(this.tool));
       case "search":
         // Claude's own search lists only file names unless it is asked for more. Pi's never does.
         return (
           whole && this.tool === "Grep" && this.outputMode !== null && this.outputMode !== "content"
         );
       case "other":
-        return true;
+        return whole || isShell(this.tool);
     }
   }
 }

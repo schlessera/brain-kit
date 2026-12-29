@@ -69,20 +69,23 @@ Exclusion rules, version 1:
    compared without regard to case. The arguments that count are `path`,
    `paths`, `file_path`, `filePath`, `notebook_path` and `uri`, at any depth.
 3. **Results that cannot be checked.** A result becomes
-   `{"excluded":"unverifiable-call","bytes":n}` when its call is missing, names
-   more than 64 paths, or names a path longer than 4 KiB. Tools that return
-   file content must also show which file it was:
+   `{"excluded":"unverifiable-call","bytes":n}` when its call is missing or was
+   cut off, has a tool name longer than 256 characters, names more than 64
+   paths, or names a path longer than 4 KiB. Tools that return file content
+   must also show which file it was:
    - A file reader (`read_file`, `brain_read`, `brain_read_base`,
-     `brain_read_many`, `Read`, any other `read_*`, `LSP`) must name a path, and
-     its stored call must be whole. `read_attachment` names only an id, so its
-     result is always left out.
+     `brain_read_many`, `Read`, any other `read_*`, `LSP`) must name a path.
+     `read_attachment` names only an id, so its result is always left out.
    - A search that returns lines (`grep`, or `Grep` with `output_mode: content`)
      can quote any file below its path, so its result is always left out. `Grep`
      that lists only names or counts is kept.
    - An edit or write must name a path, because its answer can quote the file.
 
    Activity keeps the first 4 KiB of a call's input, so a longer one is cut off
-   there even when the transcript has it whole. The file prefers leaving out a
+   there even when the transcript has it whole. Then Activity's copy of the
+   result is left out and the transcript's can stay. Two kinds of call need not
+   be whole: `Bash`, which takes a command and no path, and the runtimes' own
+   edits, once their one path was seen. The file prefers leaving out a
    harmless result to exporting an unchecked one.
 4. **Runtime configuration entries** are counted, without content.
 5. **Recorded thinking** is counted and its position kept. The text is never

@@ -6,7 +6,7 @@ import {
   type EvidenceRow,
 } from "../db/evidence-activity.js";
 import { SPAN_TOOL_NAME_PREFIX } from "@schlessera/brain-ui-sdk/protocol";
-import { fileUse, moreCareful, PathVerdict, type CallVerdict } from "./config-paths.js";
+import { moreCareful, PathVerdict, TOOL_NAME, type CallVerdict } from "./config-paths.js";
 import type { SessionExportOmission } from "@schlessera/brain-ui-sdk/protocol";
 import { JsonCopier, type JsonCopierOptions } from "./json-copier.js";
 import { SLOT_BYTES, type MemoryLedger } from "./memory.js";
@@ -92,12 +92,15 @@ export class ActivityPass {
    */
   private verdict(row: EvidenceRow): CallVerdict {
     const name = named(row, "name").value;
-    if (typeof name !== "string" || !name.startsWith(SPAN_TOOL_NAME_PREFIX)) return "safe";
+    // Too long to read, or not text: it may be a tool's.
+    if (typeof name !== "string") return "unverifiable-call";
+    if (!name.startsWith(SPAN_TOOL_NAME_PREFIX)) return "safe";
     const tool = name.slice(SPAN_TOOL_NAME_PREFIX.length);
+    if (tool.length > TOOL_NAME) return "unverifiable-call";
     let verdict: CallVerdict | undefined;
     for (let first = true; ; first = false) {
       const input = this.activity.toolInput(first);
-      if (!input) return verdict ?? (fileUse(tool) === "other" ? "safe" : "unverifiable-call");
+      if (!input) return verdict ?? new PathVerdict(tool, this.settingsFiles).result(false);
       verdict = moreCareful(verdict ?? "safe", this.inputVerdict(tool, input));
     }
   }
