@@ -102,7 +102,7 @@ const message = (role: "user" | "assistant", content: string): ChatMessage => ({
   timestamp: 0,
 });
 
-function setup(opts: { summarize?: boolean } = {}) {
+function setup(opts: { summarize?: boolean; holdHello?: boolean } = {}) {
   const root = createBrainUiRoot({ storage: null, storagePrefix: "handoff-test" });
   roots.push(root);
   Object.assign(root.api, {
@@ -117,6 +117,10 @@ function setup(opts: { summarize?: boolean } = {}) {
   root.connection.connect();
   const socket = FakeSocket.instances.at(-1)!;
   act(() => socket.open());
+  if (!opts.holdHello)
+    act(() =>
+      socket.deliver({ type: "server_hello", protocolRev: PROTOCOL_REV, capabilities: {} }),
+    );
   root.stores.provider.setState({
     available: [
       { id: "claude", label: "Claude Opus", backendId: "claude" },
@@ -437,6 +441,21 @@ describe("a configured profile that cannot run (#1044)", () => {
 });
 
 describe("starting the new chat", () => {
+  test("an open transport without hello cannot consume the reviewed handoff", async () => {
+    const { root, socket } = setup({ summarize: false, holdHello: true });
+    open(root);
+    await flush();
+    typeInto(textarea(), "Odysseus is sailing home.");
+    fireEvent.click(start());
+    expect(root.stores.handoff.getState().phase.kind).toBe("review");
+    expect(socket.frames().filter((f) => f.type === "chat_message")).toHaveLength(0);
+    act(() =>
+      socket.deliver({ type: "server_hello", protocolRev: PROTOCOL_REV, capabilities: {} }),
+    );
+    fireEvent.click(start());
+    expect(socket.frames().filter((f) => f.type === "chat_message")).toHaveLength(1);
+  });
+
   test("sends exactly the reviewed text and readable references, keyed by the handoff; a missing reference is listed, not sent", async () => {
     const { root, socket } = setup({ summarize: false });
     open(root);
@@ -520,10 +539,11 @@ describe("starting the new chat", () => {
     expect(screen.q.getByText(/Didn't hear back/)).toBeTruthy();
     // The client reconnects; everything sent from here on is new.
     act(() => {
-      root.connection.connect();
+      root.connection.reconnectNow();
       FakeSocket.instances.at(-1)!.open();
     });
     const next = FakeSocket.instances.at(-1)!;
+    act(() => next.deliver({ type: "server_hello", protocolRev: PROTOCOL_REV, capabilities: {} }));
     const before = next.frames().length;
     fireEvent.click(screen.q.getByRole("button", { name: "Check again" }));
     const after = () => next.frames().slice(before);

@@ -419,6 +419,8 @@ describe.skipIf(!executablePath)("device-local work context (#1014)", () => {
       await fixture(page, (f) => f.resume("odysseus-ithaca"));
       await ready(page);
 
+      // Save a row outside the initial eight. Restoration must widen the window.
+      await page.getByRole("button", { name: /16 hidden/ }).click();
       await fixture(page, (f) => f.scrollTo(900));
       await field(page).click();
       await field(page).fill(DRAFT);
@@ -453,6 +455,7 @@ describe.skipIf(!executablePath)("device-local work context (#1014)", () => {
       expect(before.place, "the fixture measures an actual visible message shell").not.toBeNull();
       await expectReadingPositionSaved(page, before.place, SESSION, "root:odysseus-local");
       expect(Number(before.place.anchor)).toBeGreaterThan(0);
+      expect(Number(before.place.anchor)).toBeLessThan(16);
       expect(before.place.scrollTop).toBeGreaterThan(0);
 
       await page.reload();

@@ -11,7 +11,7 @@ import type {
   ServerMessage,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { isUsablePrincipal, resolvePrincipal } from "../db/principals.js";
-import type { WSContext } from "../ws/clients.js";
+import { deliverSerialized, type WSContext } from "../ws/clients.js";
 import { MAX_WS_MESSAGE_BYTES } from "../ws/shrink.js";
 import type { AuthorizationContext } from "../ws/turns.js";
 import type { InboxStore, InboxStoreSnapshot } from "./store.js";
@@ -191,17 +191,12 @@ export function createInboxStream(
     closeConnection(entry, 1008, "Sessions invalidated");
     return false;
   }
-  function send(entry: Connection, data: string): boolean {
+  function send(entry: Connection, json: string, bytes = Buffer.byteLength(json, "utf8")): boolean {
     if (!authorized(entry)) return false;
     try {
-      const raw = entry.ws.raw as { send?: (data: string) => number } | undefined;
-      // Hono discards Bun's return value. Zero means a dropped frame; -1 is
-      // queued backpressure. Preserve that distinction and recover by snapshot.
-      if (raw && typeof raw.send === "function") {
-        if (raw.send(data) === 0) throw new Error("Socket dropped inbox frame");
-      } else {
-        entry.ws.send(data);
-      }
+      // A dropped frame leaves a gap; the client recovers by a new snapshot.
+      if (!deliverSerialized(entry.ws, { json, bytes }))
+        throw new Error("Socket dropped inbox frame");
       return true;
     } catch {
       closeConnection(entry, 1011, "Inbox delivery failed; reconnect");
@@ -257,11 +252,12 @@ export function createInboxStream(
             }
             for (const view of views) {
               const data = JSON.stringify({ type: "inbox_delta", view, change });
-              if (Buffer.byteLength(data, "utf8") > MAX_WS_MESSAGE_BYTES) {
+              const bytes = Buffer.byteLength(data, "utf8");
+              if (bytes > MAX_WS_MESSAGE_BYTES) {
                 tooLarge(entry);
                 break;
               }
-              if (!send(entry, data)) break;
+              if (!send(entry, data, bytes)) break;
             }
           }
           cursor = change.changeId;
