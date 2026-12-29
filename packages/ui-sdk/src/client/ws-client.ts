@@ -39,6 +39,10 @@ import {
   FOLLOW_UP_QUEUE_CAPABILITY,
   HISTORY_PAGING_CAPABILITY,
   IMAGE_MARKUP_CAPABILITY,
+  COMPACT_HISTORY_CAPABILITY,
+  INCREMENTAL_HISTORY_CAPABILITY,
+  HELLO_BOOTSTRAP_CAPABILITY,
+  INBOX_CATCH_UP_CAPABILITY,
   SECRET_CAPTURE_CAPABILITY,
   NETWORK_APPROVAL_SCOPES_CAPABILITY,
   NETWORK_GRANTS_CAPABILITY,
@@ -49,6 +53,7 @@ import {
   PROTOCOL_REV_CLIENT_ECHO,
 } from "../protocol.js";
 import type {
+  ClientBootstrap,
   ClientMessage,
   ConsumerServerMessage,
   UnreadableGoogleApproval,
@@ -132,7 +137,16 @@ export interface WebSocketClose {
 }
 
 export interface BrainUiClientOptions {
-  url: string;
+  /** A function is asked again for every connection attempt. */
+  url: string | (() => string);
+  /**
+   * The requests to put into this connection's `client_hello` (#6278), asked
+   * once as it opens, or null for none. The consumer still sends each of them
+   * through `send` when it is due: one the host answers with the hello is not
+   * sent a second time, and a host that does not take them gets each frame the
+   * consumer sent, once, after its first valid frame.
+   */
+  bootstrap?: () => ClientBootstrap | null;
   handlers?: ServerFrameHandlers;
   onStatusChange?: (status: ConnectionStatus) => void;
   /**
@@ -265,6 +279,39 @@ function closedRequest(
   return null;
 }
 
+/**
+ * What a bootstrap request asks for, without how: a resume's proof and an
+ * inbox view's cursor only shorten the answer. A page of a chat is another
+ * request than its whole history. A safety read is its request ID.
+ */
+function requestKey(msg: ClientMessage): string | null {
+  switch (msg.type) {
+    case "session_resume":
+      return JSON.stringify([msg.type, msg.sessionId, msg.pageId]);
+    case "activity_subscribe":
+      return JSON.stringify([msg.type, msg.view, msg.sessionId, msg.runId]);
+    case "inbox_subscribe":
+      return JSON.stringify([msg.type, msg.view, msg.threadId]);
+    case "safety_read":
+    case "safety_subscribe":
+      return JSON.stringify([msg.type, msg.requestId]);
+    default:
+      return null;
+  }
+}
+
+/** What this connection's `client_hello` asked for, until the host's first frame is handled. */
+interface Offer {
+  principalKey: string;
+  /** Each request by its key, with the frame the consumer sent for it since. */
+  requests: Map<string, ClientMessage | null>;
+}
+
+const offerOf = ({ principalKey, requests }: ClientBootstrap): Offer => ({
+  principalKey,
+  requests: new Map(requests.map((request) => [requestKey(request)!, null])),
+});
+
 export class BrainUiClient {
   private ws: WebSocket | null = null;
   private reconnectAttempt = 0;
@@ -283,6 +330,7 @@ export class BrainUiClient {
   /** Sockets abandoned by `replace`; their late callbacks are ignored. */
   private readonly retired = new WeakSet<WebSocket>();
   private foreground = true;
+  private offer: Offer | null = null;
 
   /** Whether the current connection's host sent `server_hello` first. */
   hello: HelloState = "pending";
@@ -336,9 +384,8 @@ export class BrainUiClient {
     this.options.onStatusChange?.("connecting");
 
     try {
-      const ws = this.options.socketFactory
-        ? this.options.socketFactory(this.options.url)
-        : new WebSocket(this.options.url);
+      const url = typeof this.options.url === "function" ? this.options.url() : this.options.url;
+      const ws = this.options.socketFactory ? this.options.socketFactory(url) : new WebSocket(url);
       this.ws = ws;
       this.hello = "pending";
       let opened = false;
@@ -374,6 +421,8 @@ export class BrainUiClient {
         // decide which revision's rules apply to this connection; a host that
         // does not understand the frame ignores it, since unknown frame types
         // are not errors in either direction.
+        const bootstrap = this.options.bootstrap?.() ?? null;
+        this.offer = bootstrap && offerOf(bootstrap);
         try {
           ws.send(
             JSON.stringify({
@@ -400,7 +449,11 @@ export class BrainUiClient {
                 [NETWORK_APPROVAL_SCOPES_CAPABILITY]: true,
                 [NETWORK_GRANTS_CAPABILITY]: true,
                 [NETWORK_TURNS_CAPABILITY]: true,
+                [INCREMENTAL_HISTORY_CAPABILITY]: true,
+                [COMPACT_HISTORY_CAPABILITY]: true,
+                [INBOX_CATCH_UP_CAPABILITY]: true,
               },
+              ...(bootstrap ? { bootstrap } : {}),
             }),
           );
         } catch {
@@ -452,6 +505,7 @@ export class BrainUiClient {
       }
       this.arrived(kept);
       onUnreadable(kept);
+      this.settleOffer();
       return;
     }
     const frame = parsed.message;
@@ -474,7 +528,14 @@ export class BrainUiClient {
     }
 
     this.arrived(frame);
+    try {
+      this.dispatch(frame);
+    } finally {
+      this.settleOffer();
+    }
+  }
 
+  private dispatch(frame: ConsumerServerMessage): void {
     if (frame.type === "server_hello") {
       this.protocolRev = frame.protocolRev;
       this.capabilities = frame.capabilities ?? {};
@@ -519,6 +580,7 @@ export class BrainUiClient {
    */
   send(msg: ClientMessage): boolean {
     if (this.closed || this.ws?.readyState !== 1) return false;
+    if (this.offered(msg)) return true;
     const { frame, settles, unbound } = this.withTurnId(msg);
     if (unbound && this.hostRequiresEcho()) {
       this.options.onUnboundReply?.(msg);
@@ -534,6 +596,34 @@ export class BrainUiClient {
     // answer's receipt says whether it is (#5436): see closedRequest.
     if (settles && !this.awaitsReceipt(msg)) this.turnByRequest.delete(settles);
     return true;
+  }
+
+  /**
+   * Whether the hello already asked for this (#6278), so no frame is needed
+   * yet. The offer lasts until the host's first valid frame has been handled:
+   * a request made after that is a new one.
+   */
+  private offered(msg: ClientMessage): boolean {
+    const key = this.offer && requestKey(msg);
+    if (!key || !this.offer!.requests.has(key)) return false;
+    this.offer!.requests.set(key, msg);
+    return true;
+  }
+
+  /**
+   * The host's first frame says whether it answers the hello's requests. One
+   * that does not is sent the frames the consumer sent meanwhile, once each.
+   */
+  private settleOffer(): void {
+    const offer = this.offer;
+    if (!offer || this.hello === "pending") return;
+    this.offer = null;
+    if (
+      this.capabilities[HELLO_BOOTSTRAP_CAPABILITY] === true &&
+      this.principalKey === offer.principalKey
+    )
+      return;
+    for (const msg of offer.requests.values()) if (msg) this.send(msg);
   }
 
   /**

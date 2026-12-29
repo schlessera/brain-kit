@@ -84,6 +84,8 @@ export async function startAccountHost(options: {
   sessionTitle?: () => string;
   listedAt?: number;
   history?: SessionHistoryMessage[];
+  /** In place of the turn that ends at once in the chat it was sent to. */
+  startTurn?: AgentBackend["startTurn"];
   afterFetch?: (req: Request, response: Response) => Promise<Response>;
   /** What one suite adds to the scripted backend. */
   extendBackend?: (backend: AgentBackend) => AgentBackend;
@@ -117,7 +119,9 @@ export async function startAccountHost(options: {
         numTurns: 12,
       })),
     getHistory: async () => structuredClone(options.history ?? transcript),
-    async startTurn({ bridge, sessionId }) {
+    async startTurn(turn) {
+      if (options.startTurn) return options.startTurn(turn);
+      const { bridge, sessionId } = turn;
       bridge.emit({ type: "session_info", sessionId: sessionId ?? SESSION, isNew: false });
       bridge.emit({
         type: "result",

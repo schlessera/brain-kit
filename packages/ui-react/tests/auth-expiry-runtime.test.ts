@@ -12,6 +12,7 @@ import {
   type BrowserContextOptions,
   type Page,
 } from "playwright";
+import { until as untilHost } from "../../../tests/helpers/until";
 import { launchTestBrowser } from "../../../tests/helpers/browser-launch";
 import {
   createRecordingObservability,
@@ -19,6 +20,12 @@ import {
 } from "@schlessera/brain-ui-server";
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
 import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/native-app-fixture.js";
+import type {
+  ClientChatMessage,
+  ClientMessage,
+  ServerMessage,
+} from "@schlessera/brain-ui-sdk/protocol";
+import { resultFrame } from "../../ui-server/tests/helpers/fake-backend.js";
 import { chromePath } from "./fixtures/runtime-host";
 import {
   type Host,
@@ -63,6 +70,8 @@ const listReads: {
   cache: string | null;
 }[] = [];
 let host: Host | undefined;
+/** The text of every turn the host started. */
+const turns: string[] = [];
 
 async function startHost(db: string) {
   const next = await startAccountHost({
@@ -76,6 +85,12 @@ async function startHost(db: string) {
     sessionTitle: () => sessionTitle,
     listedAt,
     history: db.includes("window") ? [...transcript.slice(8), ...transcript] : transcript,
+    async startTurn({ bridge, sessionId, prompt }) {
+      turns.push(prompt);
+      const id = sessionId ?? "odysseus-new";
+      bridge.emit({ type: "session_info", sessionId: id, isNew: !sessionId });
+      bridge.emit(resultFrame(id));
+    },
     async afterFetch(req, res) {
       const path = new URL(req.url).pathname;
       if (req.method !== "GET" || !path.startsWith("/api/")) return res;
@@ -1202,6 +1217,7 @@ async function traceWire(page: Page) {
         for (const deliver of trace.pending.splice(0)) deliver();
       },
       legacy: false,
+      separate: false,
       overflow: location.search.includes("overflow"),
       mismatch: location.search.includes("mismatch"),
       foreign: location.search.includes("foreign"),
@@ -1230,6 +1246,8 @@ async function traceWire(page: Page) {
           const deliver = () => {
             if (frame.type === "server_hello" && ((first && trace.mismatch) || trace.foreign))
               frame.principalKey = "another-login";
+            if (frame.type === "server_hello" && trace.separate)
+              delete frame.capabilities.draftSaveAndSend;
             if (frame.type !== "server_hello" || !trace.legacy) inject(JSON.stringify(frame));
             if (frame.type === "server_hello" && first) {
               for (const code of ["ITHACA_ONE", "ITHACA_TWO"])
@@ -1246,7 +1264,11 @@ async function traceWire(page: Page) {
         });
       }
       override send(data: Parameters<WebSocket["send"]>[0]) {
-        if (typeof data === "string") trace.sent.push(JSON.parse(data));
+        if (typeof data === "string") {
+          const frame = JSON.parse(data);
+          // A hello's requests are run like frames of their own (#6278).
+          trace.sent.push(frame, ...(frame.bootstrap?.requests ?? []));
+        }
         super.send(data);
       }
     };
@@ -1348,7 +1370,9 @@ describe.skipIf(!executablePath)("authenticated parallel startup", () => {
         await page.evaluate<unknown>("__local.reask()");
         expect(await field.inputValue()).toBe(DRAFT);
         expect(
-          await page.evaluate<unknown>("__wire.sent.filter(m=>m.type==='chat_message')"),
+          await page.evaluate<unknown>(
+            "__wire.sent.filter(m=>m.type==='chat_message'||m.type==='draft_save_and_send')",
+          ),
         ).toEqual([]);
         await page.evaluate<unknown>("__wire.release()");
         await until(
@@ -1356,13 +1380,20 @@ describe.skipIf(!executablePath)("authenticated parallel startup", () => {
           'document.querySelector(\'[aria-label="Send"]\')?.getAttribute("aria-disabled")!=="true"',
         );
         await field.press("Enter");
-        await until(page, "window.__wire.sent.some(m=>m.type==='chat_message')");
-        const sent = (await page.evaluate<unknown>(
-          "__wire.sent.find(m=>m.type==='chat_message')",
-        )) as Record<string, unknown>;
-        expect(sent.text).toBe(DRAFT);
-        expect(!!sent.requestId).toBe(!legacy);
-        expect(!!sent.draftRef).toBe(!legacy);
+        await until(
+          page,
+          "window.__wire.sent.some(m=>m.type==='chat_message'||m.type==='draft_save_and_send')",
+        );
+        const sent = await page.evaluate<ClientMessage>(
+          "__wire.sent.find(m=>m.type==='chat_message'||m.type==='draft_save_and_send')",
+        );
+        // A host with drafts gets the message with its save (#6281), an older one the message alone.
+        expect(sent.type).toBe(legacy ? "chat_message" : "draft_save_and_send");
+        const message =
+          sent.type === "draft_save_and_send" ? sent.message : (sent as ClientChatMessage);
+        expect(message.text).toBe(DRAFT);
+        expect(!!message.requestId).toBe(!legacy);
+        expect(message.draftRef).toBeUndefined();
       } finally {
         await page.close();
       }
@@ -1468,6 +1499,10 @@ describe.skipIf(!executablePath)("provisional startup isolation", () => {
 
   test("a held snapshot cannot dispatch on the replacement before hello", async () => {
     const page = await startupPage("held");
+    // The save is a request of its own only for a host without the combined command (#6281).
+    await page.addInitScript(() => {
+      (window as unknown as { __wire: { separate: boolean } }).__wire.separate = true;
+    });
     const release = Promise.withResolvers<void>(),
       held = Promise.withResolvers<void>();
     await page.route("**/api/drafts/*", async (route) => {
@@ -1491,7 +1526,9 @@ describe.skipIf(!executablePath)("provisional startup isolation", () => {
       release.resolve();
       await until(page, "f.acknowledged()");
       expect(
-        await page.evaluate<unknown>("__wire.sent.filter(m=>m.type==='chat_message')"),
+        await page.evaluate<unknown>(
+          "__wire.sent.filter(m=>m.type==='chat_message'||m.type==='draft_save_and_send')",
+        ),
       ).toEqual([]);
       await page.evaluate<unknown>("__wire.release()");
       await until(page, "window.__wire.sent.some(m=>m.type==='chat_message')");
@@ -1637,7 +1674,7 @@ describe.skipIf(!executablePath)("startup authority across recovery", () => {
         else
           expect(
             await page.evaluate<unknown>(
-              "__wire.sent.filter(m=>m.type==='session_resume'||m.type==='chat_message')",
+              "__wire.sent.filter(m=>m.type==='session_resume'||m.type==='chat_message'||m.type==='draft_save_and_send')",
             ),
           ).toEqual([]);
       } finally {
@@ -2019,7 +2056,7 @@ describe.skipIf(!executablePath)("startup authority across recovery", () => {
         expect(await page.evaluate<unknown>("__local.titles()")).toEqual([]);
         expect(
           await page.evaluate<unknown>(
-            "__wire.sent.filter(m=>m.type==='session_resume'||m.type==='chat_message')",
+            "__wire.sent.filter(m=>m.type==='session_resume'||m.type==='chat_message'||m.type==='draft_save_and_send')",
           ),
         ).toEqual([]);
         if (channel === "pagination") expect(reads).toBe(2);
@@ -2792,6 +2829,146 @@ describe.skipIf(!executablePath)(
     }
   },
 );
+
+// A Send is one command (#6281), so the login can end on either side of it.
+describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () => {
+  const text = "Telemachus asks which ship to take";
+  /** A phone whose socket passes `relay`, which sees each command before the host does. */
+  async function phone(relay: {
+    up(frame: ClientMessage, pass: () => void): void;
+    down(frame: ServerMessage): boolean;
+  }) {
+    const context = await browser!.newContext({
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+      isMobile: true,
+    });
+    await context.routeWebSocket("ws://127.0.0.1:*/**", (socket) => {
+      const server = socket.connectToServer();
+      socket.onMessage((raw) =>
+        relay.up(JSON.parse(String(raw)) as ClientMessage, () => server.send(raw)),
+      );
+      server.onMessage((raw) => {
+        if (relay.down(JSON.parse(String(raw)) as ServerMessage)) socket.send(raw);
+      });
+    });
+    const page = await context.newPage();
+    await boot(page);
+    turns.length = 0;
+    return { context, page };
+  }
+  const end = () => {
+    seedServingDb(host!.app.db, (seeding) =>
+      seeding.run("UPDATE principals SET revoked_at = ? WHERE kind = 'owner'", [Date.now()]),
+    );
+    const ids = host!.app.db.query("SELECT id FROM principals WHERE kind='owner'").all() as {
+      id: string;
+    }[];
+    host!.app.wsHost.revokePrincipals(
+      ids.map(({ id }) => id),
+      1008,
+      "Principal revoked",
+    );
+  };
+
+  /** A chat this host started, so that it takes the next message too. */
+  async function started(page: Page) {
+    await page.evaluate("__local.newChat()");
+    await field(page).fill("Mentor rigs the ship");
+    await field(page).press("Enter");
+    await until(
+      page,
+      "f.activeSessionId() === 'odysseus-new' && !f.streaming() && f.sends().every(([, state]) => state === 'accepted')",
+    );
+    await untilTurns(1);
+  }
+  async function untilTurns(count: number) {
+    await untilHost(
+      () => turns.length >= count,
+      () => turns,
+      15_000,
+    );
+    expect(turns).toHaveLength(count);
+  }
+  const savedDrafts = () =>
+    JSON.stringify(host!.app.db.query("SELECT * FROM session_drafts").all()).includes(text);
+
+  test("before it: the host saves nothing and starts nothing, and the next message goes through", async () => {
+    let armed = false;
+    let commands = 0;
+    const { context, page } = await phone({
+      up(frame, pass) {
+        // The command reaches a host that has just ended the login.
+        if (armed && frame.type === "draft_save_and_send" && ++commands === 1) end();
+        pass();
+      },
+      down: () => true,
+    });
+    try {
+      await started(page);
+      armed = true;
+      await field(page).fill(text);
+      await field(page).press("Enter");
+      await until(page, "f.phase() === 'locked' && f.accountKey() === null");
+      expect(commands).toBe(1);
+      expect(turns).toHaveLength(1);
+      expect(savedDrafts()).toBe(false);
+      expect(await page.locator("body").textContent()).not.toContain(text);
+      await page.waitForTimeout(400); // login entrance settled
+      await loginForm(page);
+      await until(page, "f.phase() === 'active' && f.connected()");
+      await field(page).waitFor();
+      // Signing in sends nothing by itself: the next turn is the next message's.
+      // The text does not come back, because no device record keeps a message on
+      // its way (#6776).
+      await field(page).fill("Eumaeus keeps the gate");
+      await field(page).press("Enter");
+      await untilTurns(2);
+      expect(turns).toEqual(["Mentor rigs the ship", "Eumaeus keeps the gate"]);
+    } finally {
+      await context.close();
+    }
+  }, 120_000);
+
+  test("after it, with every answer lost: the page finds its message accepted and never sends it again", async () => {
+    let armed = false;
+    let deaf = false;
+    const { context, page } = await phone({
+      up(frame, pass) {
+        if (armed && frame.type === "draft_save_and_send") deaf = true;
+        pass();
+      },
+      down: () => !deaf,
+    });
+    try {
+      await started(page);
+      armed = true;
+      await field(page).fill(text);
+      await field(page).press("Enter");
+      await untilTurns(2);
+      end();
+      await until(page, "f.phase() === 'locked' && f.accountKey() === null");
+      expect(await page.locator("body").textContent()).not.toContain(text);
+      deaf = false;
+      await page.waitForTimeout(400); // login entrance settled
+      await loginForm(page);
+      await until(page, "f.phase() === 'active' && f.connected()");
+      await field(page).waitFor();
+      // The host says the message was accepted, so nothing is left to send or to ask about.
+      await until(page, "f.connected() && f.sends().every(([, state]) => state === 'accepted')");
+      expect(await field(page).inputValue()).toBe("");
+      expect(await page.getByRole("button", { name: /^(Check|Send again)/ }).count()).toBe(0);
+      expect(savedDrafts()).toBe(false);
+      // A turn after it: one started by signing in would precede it.
+      await field(page).fill("Eumaeus keeps the gate");
+      await field(page).press("Enter");
+      await untilTurns(3);
+      expect(turns).toEqual(["Mentor rigs the ship", text, "Eumaeus keeps the gate"]);
+    } finally {
+      await context.close();
+    }
+  }, 120_000);
+});
 
 // Only a refresh made as the page opens may take the list read at boot.
 describe.skipIf(!executablePath)("a first list refresh after the page has opened", () => {

@@ -1,8 +1,8 @@
 // History pages (#6706) of a chat that is being checked or deleted (#3231).
 // A page belongs to the read that asked for it, so it must meet that read
 // again once the host says the chat is live, and never a closed one.
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import type { ClientMessage, SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.js";
 import { until } from "../../../tests/helpers/until.js";
 
@@ -14,9 +14,15 @@ class Socket {
   readyState = 0;
   onopen: (() => void) | null = null;
   onmessage: ((event: MessageEvent) => void) | null = null;
-  onclose = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
   onerror = null;
-  sent: { type: string; sessionId?: string; pageId?: string; beforeIndex?: number }[] = [];
+  sent: {
+    type: string;
+    sessionId?: string;
+    pageId?: string;
+    beforeIndex?: number;
+    bootstrap?: { requests: { type: string; view?: string; sessionId?: string }[] };
+  }[] = [];
   constructor() {
     Socket.last = this;
   }
@@ -63,20 +69,47 @@ beforeEach(() => {
     },
   });
   root.connection.connect();
-  Socket.last.readyState = 1;
-  Socket.last.onopen?.();
-  Socket.last.deliver({
-    type: "server_hello",
-    protocolRev: 5,
-    principalKey: "odysseus",
-    capabilities: { chatDeletion: true, historyPaging: true },
-  });
+  greeted();
 });
 afterEach(() => {
   root.dispose();
   if (native) Object.defineProperty(globalThis, "WebSocket", native);
   else Reflect.deleteProperty(globalThis, "WebSocket");
 });
+
+function greeted() {
+  Socket.last.readyState = 1;
+  Socket.last.onopen?.();
+  Socket.last.deliver({
+    type: "server_hello",
+    protocolRev: 5,
+    principalKey: "odysseus",
+    capabilities: {
+      chatDeletion: true,
+      historyPaging: true,
+      activity: true,
+      draftSaveAndSend: true,
+    },
+  });
+}
+/** The next connection, and what its hello asks for about a chat. */
+function reconnected() {
+  const old = Socket.last;
+  old.readyState = 3;
+  old.onclose?.({ code: 1006, reason: "" } as CloseEvent);
+  root.connection.reconnectNow();
+  expect(Socket.last, "ANOTHER_SOCKET").not.toBe(old);
+  greeted();
+  const requests = Socket.last.sent[0]!.bootstrap?.requests ?? [];
+  return requests.filter((r) => r.sessionId).map((r) => r.type);
+}
+const deleted = () =>
+  Socket.last.deliver({
+    type: "chat_retired",
+    sessionId: SHIP,
+    historyOwnerIds: [],
+    generation: 1,
+  });
 
 const buffer = () => root.stores.chat.getState().buffers[SHIP];
 const drawn = () => buffer()?.messages.map((m) => m.content);
@@ -175,13 +208,7 @@ for (const ending of ["deleted elsewhere", "put under a check"] as const)
     const off = root.stores.chat.subscribe((s) => {
       seen.push(s.buffers[SHIP]?.messages.length ?? 0);
     });
-    if (ending === "deleted elsewhere")
-      Socket.last.deliver({
-        type: "chat_retired",
-        sessionId: SHIP,
-        historyOwnerIds: [],
-        generation: 1,
-      });
+    if (ending === "deleted elsewhere") deleted();
     else void root.stores.deletions.validate([SHIP]);
     // Any next frame ends the staging, also one for another chat.
     Socket.last.deliver({ type: "status", sessionId: LOOM, status: "thinking" });
@@ -197,14 +224,52 @@ test("a page still arriving when its chat is deleted leaves nothing behind", () 
   open();
   readEarlier();
   Socket.last.deliver(older({ messages: voyage.slice(100, 150) }));
-  Socket.last.deliver({
-    type: "chat_retired",
-    sessionId: SHIP,
-    historyOwnerIds: [],
-    generation: 1,
-  });
+  deleted();
   Socket.last.deliver(older({ append: true, chunkIndex: 150, messages: voyage.slice(150, 200) }));
   idle();
   expect(buffer(), "NO_TRANSCRIPT").toBeUndefined();
   expect(readEarlier(), "NO_FURTHER_READ").toBe(false);
+});
+
+// What a connection asks for in its hello (#6278) leaves before any other
+// frame, and past the fence every other frame meets.
+test("a reconnect asks for the chat in view, and only for its history while it is checked", () => {
+  open();
+  expect(reconnected(), "LIVE_CHAT").toEqual(["session_resume", "activity_subscribe"]);
+  Socket.last.deliver({ type: "session_history", sessionId: SHIP, messages: voyage });
+  idle();
+  void root.stores.deletions.validate([SHIP]);
+  expect(reconnected(), "CHECKED_CHAT").toEqual(["session_resume"]);
+});
+
+for (const ending of ["deleted elsewhere", "being deleted here"] as const)
+  test(`a reconnect asks for nothing of a chat ${ending} that is still selected`, () => {
+    open();
+    if (ending === "deleted elsewhere") deleted();
+    else spyOn(root.stores.deletions, "hidden").mockImplementation((key) => key === SHIP);
+    root.stores.chat.setState({ activeSessionId: SHIP });
+    expect(reconnected()).toEqual([]);
+  });
+
+test("a message saved and sent in one frame meets the deletion fence as any other", async () => {
+  open();
+  const text = "Row on";
+  const requestId = "row-on";
+  const send = () =>
+    root.connection.send({
+      type: "draft_save_and_send",
+      draftId: "draft-ship",
+      ifMatch: 0,
+      idempotencyKey: "save-1",
+      save: { sessionId: SHIP, text: "", attachmentIds: [], snapshots: [] },
+      message: { type: "chat_message", sessionId: SHIP, text, requestId },
+    } as ClientMessage);
+  const left = () => Socket.last.sent.filter((f) => f.type === "draft_save_and_send").length;
+  void root.stores.deletions.validate([SHIP]);
+  expect(send(), "CHECKED_CHAT").toBe(false);
+  await live();
+  expect(send(), "LIVE_CHAT").toBe(true);
+  deleted();
+  expect(send(), "DELETED_CHAT").toBe(false);
+  expect(left(), "SENT_ONCE").toBe(1);
 });

@@ -198,6 +198,71 @@ Why it looks as it does:
 Wire shape: [wire.md](wire.md#network-tallies-per-turn-additive-0470-6570).
 This ships in a minor.
 
+<a id="incremental-history-additive-0470-6277"></a>
+
+## Incremental history (additive, 0.47.0, #6277)
+
+`@schlessera/brain-ui-sdk/protocol` adds `INCREMENTAL_HISTORY_CAPABILITY`,
+`historyDigestSession` and `historyDigestRow`: the text both peers hash with
+SHA-256. `ClientSessionResume` gains optional `sinceIndex` and `headDigest`;
+`ServerSessionHistory` gains optional `incremental`, `unchanged`, `startIndex`,
+`totalMessages` and `headDigest`. `BrainUiClient` declares the capability in its
+hello. It neither offers a proof nor completes a partial reply: a consumer that
+sends no proof only ever receives full histories. The React client does both.
+See [the wire contract](wire.md#incremental-history-additive-0470-6277).
+
+<a id="compact-history-additive-0470-6280"></a>
+
+## Compact history (additive, 0.47.0, #6280)
+
+`@schlessera/brain-ui-sdk/protocol` adds `COMPACT_HISTORY_CAPABILITY`,
+`compactHistoryRow` and `CompactHistoryMessage`. `parseServerMessage` restores
+compact rows before it validates them, so its result and `SessionHistoryMessage`
+do not change. `BrainUiClient` declares the capability in its hello. A client
+that reads frames without `parseServerMessage` must not declare it.
+See [the wire contract](wire.md#compact-history-additive-0470-6280).
+
+<a id="requests-in-the-hello-and-inbox-catch-up-additive-0470-6278"></a>
+
+## Requests in the hello and inbox catch-up (additive, 0.47.0, #6278)
+
+`@schlessera/brain-ui-sdk/protocol` adds `HELLO_BOOTSTRAP_CAPABILITY`,
+`MAX_BOOTSTRAP_REQUESTS`, `EXPLICIT_RESUME_PARAM`, `ClientBootstrap`,
+`BootstrapRequest`, `INBOX_CATCH_UP_CAPABILITY` and `InboxCatchUp`;
+`ClientHello` gains optional `bootstrap`, `ClientInboxSubscribe` optional
+`sinceCursor` and `baseline`, and `InboxSnapshot` optional `baseline`.
+`@schlessera/brain-ui-sdk/schemas` adds `inboxCatchUpSchema`.
+
+`BrainUiClientOptions.url` also accepts a function, asked for every connection
+attempt. The new `bootstrap` option returns the requests for the connection
+that just opened, or null. The consumer still calls `send` for each of them
+when it is due: `send` reports success without a frame while the hello's
+requests are unsettled, and the client sends the ones a host did not take once
+after its first valid frame. A consumer without the option sends the hello and
+the frames it always sent.
+
+`BrainUiClient` declares `inboxCatchUp`. It neither keeps a baseline nor sends
+a cursor: a consumer that sends none only ever receives snapshots. The React
+client uses all three.
+See [requests in the hello](wire.md#requests-in-the-hello-additive-0470-6278)
+and [inbox catch-up](wire.md#inbox-catch-up-additive-0470-6278).
+
+<a id="save-and-send-additive-0470-6281"></a>
+
+## Save and send in one frame (additive, 0.47.0, #6281)
+
+`@schlessera/brain-ui-sdk/protocol` adds `DRAFT_SAVE_AND_SEND_CAPABILITY`,
+`ClientDraftSaveAndSend`, `DraftSendMessage`, `ServerDraftSaveReceipt` and
+`DraftSaveFailure`; `ClientMessage` and `ServerMessage` gain the two frames.
+`@schlessera/brain-ui-sdk/schemas` adds `clientDraftSaveAndSendSchema` and
+`draftSaveReceiptSchema`. The client schema checks the message and leaves the
+save to the host, which answers a bad one with a receipt.
+
+`BrainUiClient` sends the frame as any other and does not check the
+capability: a consumer reads `BrainUiClient.capabilities` first. The React
+client does so by itself, and its public API does not change.
+See [the wire contract](wire.md#save-and-send-additive-0470-6281).
+
 ## Deferred questions (additive, 0.46.0, #5691)
 
 `@schlessera/brain-ui-sdk/tool-contracts` adds `ASK_GRACE_WINDOW_MS`,

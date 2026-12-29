@@ -1,3 +1,4 @@
+import { carriedFrames } from "./fixtures/client-frames.ts";
 import { chromePath, startRuntimeHost, type RuntimeHost } from "./fixtures/runtime-host";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
@@ -118,7 +119,9 @@ for (const scenario of ["same draft", "new chat B", "existing conversation"] as 
         attachments?: unknown[];
       }> = [];
       page.on("websocket", (socket) =>
-        socket.on("framesent", ({ payload }) => sent.push(JSON.parse(String(payload)))),
+        socket.on("framesent", ({ payload }) =>
+          sent.push(...carriedFrames<(typeof sent)[number]>(payload)),
+        ),
       );
       await page.goto(`${origin}/?scenario=${encodeURIComponent(scenario)}`);
       await until(page, "window.shareDraft.connected()");

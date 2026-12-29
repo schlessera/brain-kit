@@ -19,8 +19,8 @@ class StubSocket {
   onmessage: ((event: MessageEvent) => void) | null = null;
   onclose: ((event: CloseEvent) => void) | null = null;
   onerror = null;
-  sent: { type: string }[] = [];
-  constructor() {
+  sent: { type: string; bootstrap?: unknown }[] = [];
+  constructor(readonly url: string) {
     StubSocket.all.push(this);
   }
   open() {
@@ -31,7 +31,7 @@ class StubSocket {
     this.onmessage?.({ data: JSON.stringify(frame) } as MessageEvent);
   }
   send(raw: string) {
-    this.sent.push(JSON.parse(raw) as { type: string });
+    this.sent.push(JSON.parse(raw) as StubSocket["sent"][number]);
   }
   close() {
     this.readyState = 3;
@@ -39,6 +39,14 @@ class StubSocket {
   drop() {
     this.readyState = 3;
     this.onclose?.({ code: 1006, reason: "" } as CloseEvent);
+  }
+  greet(principalKey = LOGIN) {
+    this.deliver({
+      type: "server_hello",
+      protocolRev: 5,
+      capabilities: { helloBootstrap: true, inbox: true },
+      principalKey,
+    });
   }
 }
 
@@ -614,5 +622,100 @@ describe("the list read at boot", () => {
       [false, false],
     ]);
     expect(root.stores.sessions.getState().warning).toBeNull();
+  });
+});
+
+describe("what a connection asks for in its hello (#6278)", () => {
+  const FLAG = "?explicitResume=1";
+  const bootstrap = (socket: StubSocket) => socket.sent[0]!.bootstrap;
+  const select = (id: string | null) => root.stores.chat.getState().setActiveSession(id);
+  // Nothing of the chat is held yet, so it is asked for as a page (#6706).
+  const resume = (sessionId: string) => ({
+    type: "session_resume",
+    sessionId,
+    pageId: expect.any(String),
+    limit: 100,
+  });
+  const inbox = ["actions", "queue"].map((view) => ({ type: "inbox_subscribe", view }));
+
+  /** The boot socket has opened and been greeted; `meanwhile`, then the page connects. */
+  async function connected(meanwhile: () => void = () => {}) {
+    open();
+    const boot = StubSocket.all[0]!;
+    boot.open();
+    boot.greet();
+    expect(boot.sent, "NOTHING_BEFORE_THE_PAGE").toEqual([]);
+    meanwhile();
+    root.connection.connect();
+    await task();
+    return boot;
+  }
+
+  for (const [name, before, after, url, requests] of [
+    ["the chat it restores", "s1", "s1", FLAG, [resume("s1")]],
+    ["a chat selected since", null, "s1", "", [resume("s1")]],
+    ["no chat once it was left", "s1", null, FLAG, undefined],
+  ] as const)
+    test(`the socket opened at boot is kept, and asks for ${name}`, async () => {
+      select(before);
+      const boot = await connected(() => select(after));
+      expect(StubSocket.all).toHaveLength(1);
+      expect(new URL(boot.url).search).toBe(url);
+      expect(bootstrap(boot)).toEqual(requests && { principalKey: LOGIN, requests });
+      const frames = boot.sent.slice(1).map((frame) => frame.type);
+      expect(frames).not.toContain("session_resume");
+    });
+
+  test("a later connection asks for the login's subscriptions too, but not for another login's", async () => {
+    select("s1");
+    const boot = await connected();
+    boot.readyState = 3;
+    boot.onclose!({ code: 1006, reason: "" } as CloseEvent);
+    root.connection.reconnectNow();
+    const next = StubSocket.all[1]!;
+    next.open();
+    expect(bootstrap(next)).toEqual({ principalKey: LOGIN, requests: [resume("s1"), ...inbox] });
+    // Nothing of this login's is asked of a host that greets another one.
+    next.greet("circe-login");
+    expect(next.sent).toHaveLength(1);
+  });
+
+  test("nothing is asked for while the account is not settled, or once it is another one", async () => {
+    select("s1");
+    const startup = beginStartup(root, false)!;
+    root.connection.connect();
+    const first = StubSocket.all[1]!;
+    first.open();
+    expect(bootstrap(first), "UNSETTLED").toBeUndefined();
+    first.greet();
+    first.readyState = 3;
+    first.onclose!({ code: 1006, reason: "" } as CloseEvent);
+    root.connection.reconnectNow();
+    const second = StubSocket.all[2]!;
+    second.open();
+    expect(bootstrap(second), "GREETED_BUT_UNSETTLED").toBeUndefined();
+    // Settled as this login after another one was greeted: its offers are not this one's.
+    second.greet("circe-login");
+    second.readyState = 3;
+    second.onclose!({ code: 1006, reason: "" } as CloseEvent);
+    startup.validate(ACCOUNT, LOGIN);
+    probe("connected", ACCOUNT);
+    root.connection.reconnectNow();
+    StubSocket.all[3]!.open();
+    expect(bootstrap(StubSocket.all[3]!)).toEqual({
+      principalKey: LOGIN,
+      requests: [resume("s1")],
+    });
+  });
+
+  test("a socket opened after the account changed asks for nothing", async () => {
+    select("s1");
+    const boot = await connected();
+    boot.readyState = 3;
+    boot.onclose!({ code: 1006, reason: "" } as CloseEvent);
+    probe("connected", "circe-account");
+    root.connection.reconnectNow();
+    StubSocket.all[1]?.open();
+    expect(StubSocket.all[1] && bootstrap(StubSocket.all[1])).toBeUndefined();
   });
 });

@@ -16,6 +16,7 @@ import {
   GOOGLE_CALENDAR_ANSWERED_SCHEMA,
   GOOGLE_READ_ANSWERED_SCHEMA,
 } from "./tool-contracts/google-wire.js";
+import { restoreHistoryRow } from "./compact-history.js";
 import type {
   HygieneAction,
   HygieneDiff,
@@ -145,6 +146,7 @@ import type {
   ServerFollowUpRefused,
   ServerFollowUpText,
   QueuedFollowUpView,
+  BootstrapRequest,
   ClientHello,
   QueueAddRequest,
   QueueAddResult,
@@ -168,6 +170,11 @@ import type {
   InboxItem,
   InboxChange,
   InboxSnapshot,
+  InboxCatchUp,
+  ClientDraftSaveAndSend,
+  DraftSaveRequest,
+  DraftSendMessage,
+  ServerDraftSaveReceipt,
   InboxDelta,
   ClientRetryTurn,
   ClientRetryStatus,
@@ -292,6 +299,7 @@ import {
   HANDOFF_MAX_CHARS,
   HANDOFF_MAX_REFERENCES,
   ALLOWED_IMAGE_MEDIA_TYPES,
+  MAX_BOOTSTRAP_REQUESTS,
   MAX_IMAGES_PER_MESSAGE,
   MAX_IMAGE_BYTES,
   MAX_TOTAL_IMAGE_BYTES,
@@ -479,6 +487,16 @@ export const clientHelloSchema = /* @__PURE__ */ lazySchema(() =>
     type: z.literal("client_hello"),
     protocolRev: z.number(),
     capabilities: z.record(z.string(), z.boolean()).optional(),
+    // The host reads each request as a frame of its own, so a bad one is
+    // refused alone (#6278).
+    bootstrap: z
+      .looseObject({
+        principalKey: id,
+        requests: z
+          .array(z.custom<BootstrapRequest>((value) => typeof value === "object" && value !== null))
+          .max(MAX_BOOTSTRAP_REQUESTS),
+      })
+      .optional(),
   }),
 ) satisfies z.ZodType<ClientHello>;
 
@@ -642,6 +660,22 @@ export const clientChatMessageSchema = /* @__PURE__ */ lazySchema(() =>
       message: "A share start cannot also create a handoff",
     }),
 ) satisfies z.ZodType<ClientChatMessage>;
+
+/** The save is checked as `PUT /api/drafts/:draftId` checks it, so a bad one gets that answer (#6281). */
+export const clientDraftSaveAndSendSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    type: z.literal("draft_save_and_send"),
+    draftId: id,
+    ifMatch: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+    idempotencyKey: id,
+    save: z.custom<DraftSaveRequest>(
+      (value) => typeof value === "object" && value !== null && !Array.isArray(value),
+    ),
+    message: clientChatMessageSchema.refine((message) => message.requestId !== undefined, {
+      message: "A combined send needs a requestId",
+    }) as unknown as z.ZodType<DraftSendMessage>,
+  }),
+) satisfies z.ZodType<ClientDraftSaveAndSend>;
 
 const approvalChannelSchema = /* @__PURE__ */ lazySchema(() =>
   z.enum(["card", "voice"]),
@@ -872,6 +906,9 @@ export const clientFollowUpMoveSchema = /* @__PURE__ */ lazySchema(() =>
   }),
 ) satisfies z.ZodType<ClientFollowUpMove>;
 
+/** `historyDigestRow`'s SHA-256, as it travels (#6277). */
+const historyDigest = /* @__PURE__ */ lazySchema(() => z.string().regex(/^[0-9a-f]{64}$/));
+
 export const clientSessionResumeSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     type: z.literal("session_resume"),
@@ -883,6 +920,9 @@ export const clientSessionResumeSchema = /* @__PURE__ */ lazySchema(() =>
       .regex(/^[0-9a-f]{64}$/)
       .optional(),
     sessionId: id,
+    // An unusable proof asks for the full replay, never an error (#6277).
+    sinceIndex: byteCount.optional().catch(undefined),
+    headDigest: historyDigest.optional().catch(undefined),
   }),
 ) satisfies z.ZodType<ClientSessionResume>;
 
@@ -1724,6 +1764,8 @@ export const clientInboxSubscribeSchema = /* @__PURE__ */ lazySchema(() =>
     type: z.literal("inbox_subscribe"),
     view: inboxViewSchema,
     threadId: id.optional(),
+    sinceCursor: inboxSeq.optional(),
+    baseline: id.optional(),
   }),
 ) satisfies z.ZodType<ClientInboxSubscribe>;
 export const clientInboxUnsubscribeSchema = /* @__PURE__ */ lazySchema(() =>
@@ -1918,6 +1960,7 @@ export const clientMessageSchema = /* @__PURE__ */ lazySchema(() =>
     clientInboxResolveSchema,
     clientInboxSnoozeSchema,
     clientInboxSubscribeSchema,
+    clientDraftSaveAndSendSchema,
     clientInboxUnsubscribeSchema,
     clientSafetyReadSchema,
     clientSafetySubscribeSchema,
@@ -1982,6 +2025,7 @@ const clientFrameSchemas: Record<ClientMessage["type"], z.ZodType<ClientMessage>
   inbox_resolve: clientInboxResolveSchema,
   inbox_snooze: clientInboxSnoozeSchema,
   inbox_subscribe: clientInboxSubscribeSchema,
+  draft_save_and_send: clientDraftSaveAndSendSchema,
   inbox_unsubscribe: clientInboxUnsubscribeSchema,
   safety_read: clientSafetyReadSchema,
   safety_subscribe: clientSafetySubscribeSchema,
@@ -2452,6 +2496,19 @@ export const draftSaveResponseSchema = /* @__PURE__ */ lazySchema(() =>
   }),
 ) satisfies z.ZodType<DraftSaveResponse>;
 
+export const draftSaveReceiptSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    type: z.literal("draft_save_receipt"),
+    draftId: id,
+    requestId: id,
+    status: z.number().int().min(100).max(599),
+    saved: draftSaveResponseSchema.optional(),
+    error: z.looseObject({ error: z.string() }).optional(),
+    currentOmitted: z.literal(true).optional(),
+    repeated: z.literal(true).optional(),
+  }),
+) satisfies z.ZodType<ServerDraftSaveReceipt>;
+
 // --- Photo-set HTTP responses (#6581) ---
 
 export const photoSetPhotoSchema = /* @__PURE__ */ lazySchema(() =>
@@ -2841,8 +2898,6 @@ export const serverSessionHistorySchema = /* @__PURE__ */ lazySchema(() =>
     type: z.literal("session_history"),
     pageId: id.optional(),
     mode: z.enum(["replace", "prepend"]).optional(),
-    startIndex: z.number().int().nonnegative().optional(),
-    totalMessages: z.number().int().nonnegative().optional(),
     chunkIndex: z.number().int().nonnegative().optional(),
     hasMore: z.boolean().optional(),
     rangeDigest: z
@@ -2851,6 +2906,12 @@ export const serverSessionHistorySchema = /* @__PURE__ */ lazySchema(() =>
       .optional(),
     messages: z.array(historyMessageSchema),
     append: z.boolean().optional(),
+    // Not forgiven: a partial reply read as a full one would drop the rest (#6277).
+    incremental: z.boolean().optional(),
+    unchanged: z.boolean().optional(),
+    startIndex: byteCount.optional(),
+    totalMessages: byteCount.optional(),
+    headDigest: historyDigest.optional().catch(undefined),
     stateRoom: stateRoomObservationSchema.optional().catch(undefined),
     contextSize: contextSizeObservationSchema.optional().catch(undefined),
     ...sessionScoped,
@@ -3513,8 +3574,21 @@ export const inboxSnapshotSchema = /* @__PURE__ */ lazySchema(() =>
     highWaterSeq: z.record(z.string(), inboxSeq),
     cursor: inboxSeq,
     append: z.boolean().optional(),
+    baseline: id.optional(),
   }),
 ) satisfies z.ZodType<InboxSnapshot>;
+export const inboxCatchUpSchema = /* @__PURE__ */ lazySchema(() =>
+  z.looseObject({
+    type: z.literal("inbox_catch_up"),
+    view: inboxViewSchema,
+    sinceCursor: inboxSeq,
+    changes: z.array(inboxChangeSchema),
+    highWaterSeq: z.record(z.string(), inboxSeq),
+    cursor: inboxSeq,
+    append: z.literal(true).optional(),
+    complete: z.literal(true).optional(),
+  }),
+) satisfies z.ZodType<InboxCatchUp>;
 export const inboxDeltaSchema = /* @__PURE__ */ lazySchema(() =>
   z.looseObject({
     type: z.literal("inbox_delta"),
@@ -4253,6 +4327,8 @@ export const serverMessageSchema = /* @__PURE__ */ lazySchema(() =>
     serverHandoffDraftSchema,
     serverHandoffReceiptSchema,
     inboxSnapshotSchema,
+    inboxCatchUpSchema,
+    draftSaveReceiptSchema,
     inboxDeltaSchema,
     serverToolResolutionSchema,
     serverSessionQueueSchema,
@@ -4317,6 +4393,8 @@ const serverFrameSchemas: Record<ServerMessage["type"], z.ZodType<ServerMessage>
   handoff_draft: serverHandoffDraftSchema,
   handoff_receipt: serverHandoffReceiptSchema,
   inbox_snapshot: inboxSnapshotSchema,
+  inbox_catch_up: inboxCatchUpSchema,
+  draft_save_receipt: draftSaveReceiptSchema,
   inbox_delta: inboxDeltaSchema,
   tool_resolution: serverToolResolutionSchema,
   session_queue: serverSessionQueueSchema,
@@ -4338,6 +4416,42 @@ const serverFrameSchemas: Record<ServerMessage["type"], z.ZodType<ServerMessage>
   network_turns: serverNetworkTurnsSchema,
   network_rule_review: serverNetworkRuleReviewSchema,
 };
+
+const isScopeId = (value: unknown): value is string | undefined =>
+  value === undefined || (typeof value === "string" && value.length <= MAX_ID_CHARS);
+
+/**
+ * A streamed text or tool-input frame that is exactly what its schema
+ * describes (#6280): these are most of a turn's frames. It accepts only the
+ * known keys with the types and bounds of `serverTextDeltaSchema`,
+ * `serverThinkingDeltaSchema` and `serverToolInputDeltaSchema`, and builds what
+ * they would. Anything else, an additive key included, is null: the schema
+ * decides, and words the error.
+ */
+function streamedDelta(json: Record<string, unknown>): ServerMessage | null {
+  const { type, text, toolUseId, partialJson, sessionId, turnId } = json;
+  if (!isScopeId(sessionId) || !isScopeId(turnId)) return null;
+  let known = 2;
+  let delta: Extract<ServerMessage, { type: "text_delta" | "thinking_delta" | "tool_input_delta" }>;
+  if (type === "text_delta" || type === "thinking_delta") {
+    if (typeof text !== "string") return null;
+    delta = { type, text };
+  } else if (type === "tool_input_delta") {
+    if (toolUseId === undefined || !isScopeId(toolUseId) || typeof partialJson !== "string")
+      return null;
+    delta = { type, toolUseId, partialJson };
+    known = 3;
+  } else return null;
+  if (sessionId !== undefined) {
+    delta.sessionId = sessionId;
+    known++;
+  }
+  if (turnId !== undefined) {
+    delta.turnId = turnId;
+    known++;
+  }
+  return Object.keys(json).length === known ? delta : null;
+}
 
 /**
  * Parse + validate one inbound SERVER frame. Never throws.
@@ -4368,6 +4482,16 @@ export function parseServerMessage(
           : "type: Invalid input",
     };
   }
+  if (serverType === "session_history") {
+    const { messages } = json as { messages?: unknown };
+    if (Array.isArray(messages))
+      for (const [index, row] of messages.entries()) {
+        const problem = restoreHistoryRow(row);
+        if (problem) return { ok: false, error: `messages.${index}.elided: ${problem}` };
+      }
+  }
+  const delta = streamedDelta(json as Record<string, unknown>);
+  if (delta) return { ok: true, message: delta };
   const parsed = frameSchema.safeParse(json);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
@@ -4378,7 +4502,11 @@ export function parseServerMessage(
     };
   }
   const message = parsed.data as ServerMessage;
-  if (message.type === "inbox_snapshot" || message.type === "activity_snapshot") {
+  if (
+    message.type === "inbox_snapshot" ||
+    message.type === "inbox_catch_up" ||
+    message.type === "activity_snapshot"
+  ) {
     // Zod records skip __proto__ before validating its value. These scalar
     // maps carry arbitrary IDs, so validate and restore that own entry at the
     // wire boundary without changing the exported record schema declarations.
@@ -4386,9 +4514,9 @@ export function parseServerMessage(
     const input = (json as { highWaterSeq: Record<string, unknown> }).highWaterSeq;
     if (Object.hasOwn(input, "__proto__")) {
       const valueSchema =
-        message.type === "inbox_snapshot"
-          ? inboxSnapshotSchema.shape.highWaterSeq.valueType
-          : serverActivitySnapshotSchema.shape.highWaterSeq.valueType;
+        message.type === "activity_snapshot"
+          ? serverActivitySnapshotSchema.shape.highWaterSeq.valueType
+          : inboxSnapshotSchema.shape.highWaterSeq.valueType;
       const sequence = valueSchema.safeParse(input["__proto__"]);
       if (!sequence.success) {
         return {

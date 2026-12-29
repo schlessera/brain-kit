@@ -92,11 +92,12 @@ export function createSessionSlice(
         return { restoreFailures };
       }),
 
-    startDraftTurn: () => {
+    startDraftTurn: (given) => {
       const id =
-        typeof crypto !== "undefined" && "randomUUID" in crypto
+        given ??
+        (typeof crypto !== "undefined" && "randomUUID" in crypto
           ? crypto.randomUUID()
-          : `draft-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+          : `draft-${Date.now()}-${Math.random().toString(36).slice(2)}`);
       set({ pendingDraftId: id });
       return id;
     },
