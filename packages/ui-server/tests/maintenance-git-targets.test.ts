@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import {
   chmodSync,
   cpSync,
@@ -10,6 +10,7 @@ import {
   rmSync,
   symlinkSync,
   unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +24,98 @@ import { createRecordingObservability } from "../src/observability/index.js";
 import * as sdk from "@schlessera/brain-host-runtime/internal";
 import { createFixtureWorkerStartupView } from "../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 import { runMirrorSync } from "../src/brain/sync-mirror.js";
+
+// The fixtures are not Btrfs subvolumes. A test of the managed-root check itself restores this.
+let managed: ReturnType<typeof spyOn<typeof startup, "isManagedBrainRoot">>;
+beforeEach(() => {
+  managed = spyOn(startup, "isManagedBrainRoot").mockReturnValue(true);
+});
+afterEach(() => managed.mockRestore());
+
+for (const operation of ["run", "launch", "sync-run"] as const)
+  test(`maintenance ${operation} on a path that is not the managed brain creates no Git target`, async () => {
+    managed.mockRestore();
+    const root = mkdtempSync(join(tmpdir(), "odysseus-unmanaged-git-targets-")),
+      // Never the managed shape, on any filesystem: the last segment is not "brain".
+      brain = join(root, "stale-ithaca");
+    mkdirSync(join(brain, ".git"), { recursive: true });
+    writeFileSync(join(brain, ".git/config"), "[core]\n\tbare = false\n");
+    try {
+      const boundary = createHostBoundary({
+        brainPath: brain,
+        dbPath: join(root, "ui.db"),
+        nativeManager: {} as never,
+        workerHost: () => ({ ok: true }),
+      });
+      const command = {
+        argv: [process.execPath, "--version"],
+        env: {},
+        credentials: false,
+        gate: "none" as const,
+        purpose: "Odysseus unmanaged path",
+      };
+      const failure = await (
+        operation === "launch"
+          ? boundary.launch(command)
+          : boundary.run({ ...command, sync: operation === "sync-run" })
+      ).then(
+        () => undefined,
+        (error: Error) => error,
+      );
+      expect(failure?.message, "UNMANAGED_PATH_IS_REFUSED").toContain(
+        "require the configured native Btrfs managed brain",
+      );
+      expect(readdirSync(join(brain, ".git")), "UNMANAGED_PATH_GETS_NO_GIT_TARGET").toEqual([
+        "config",
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+test("targets created under umask 0077 stay searchable by the worker identity", () => {
+  const brain = mkdtempSync(join(tmpdir(), "odysseus-umask-git-targets-")),
+    metadata = join(brain, ".git"),
+    names = ["hooks", "info", "modules"];
+  expect(Bun.spawnSync(["git", "init", "-q", "--template=", brain]).exitCode).toBe(0);
+  const before = process.umask(0o077);
+  try {
+    prepareMaintenanceGitTargets(brain);
+  } finally {
+    process.umask(before);
+  }
+  try {
+    const modes = names.map((name) => (lstatSync(join(metadata, name)).mode & 0o7777).toString(8));
+    // The worker runs as another UID, which this test cannot. Give this UID
+    // exactly what "other" got, then collect as the worker does.
+    for (const name of names) {
+      const target = join(metadata, name);
+      chmodSync(target, (lstatSync(target).mode & 0o7) << 6);
+    }
+    const info = lstatSync(brain);
+    const child = Bun.spawnSync(
+      [
+        process.execPath,
+        "--config=/dev/null",
+        "--no-env-file",
+        join(import.meta.dir, "../src/brain/maintenance-git-source.ts"),
+        Bun.which("git")!,
+        String(1024 ** 2),
+        `${info.dev}:${info.ino}`,
+      ],
+      { cwd: brain, env: { PATH: "/usr/bin:/bin", HOME: brain }, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(
+      [child.exitCode, child.stderr.toString()],
+      "SOURCE_COLLECTION_READS_THE_NEW_TARGETS",
+    ).toEqual([0, ""]);
+    expect(modes, "NEW_GIT_TARGET_MODE_IGNORES_THE_UMASK").toEqual(["755", "755", "755"]);
+  } finally {
+    for (const name of names)
+      if (existsSync(join(metadata, name))) chmodSync(join(metadata, name), 0o700);
+    rmSync(brain, { recursive: true, force: true });
+  }
+});
 
 for (const operation of ["run", "launch", "sync-run", "sync-launch"] as const)
   test(`maintenance ${operation} prepares missing fixed Git targets before checkpoint acquisition without a boot probe`, async () => {
@@ -290,8 +383,14 @@ test("maintenance target preparation preserves existing private target modes", (
     hooks = join(brain, ".git/hooks");
   mkdirSync(hooks, { recursive: true });
   chmodSync(hooks, 0);
+  const facts = () => {
+    const { ino, mode, mtimeNs, ctimeNs } = lstatSync(hooks, { bigint: true });
+    return { ino, mode, mtimeNs, ctimeNs };
+  };
+  const before = facts();
   try {
     prepareMaintenanceGitTargets(brain);
+    expect(facts(), "EXISTING_GIT_TARGET_KEEPS_INODE_AND_TIMESTAMPS").toEqual(before);
     expect(lstatSync(hooks).mode & 0o7777, "EXISTING_PRIVATE_GIT_TARGET_NEVER_WIDENED").toBe(0);
     expect(readdirSync(join(brain, ".git")).sort()).toEqual(["hooks", "info", "modules"]);
   } finally {

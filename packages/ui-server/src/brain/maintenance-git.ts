@@ -4,6 +4,7 @@ import {
   closeSync,
   constants,
   existsSync,
+  fchmodSync,
   fstatSync,
   lstatSync,
   openSync,
@@ -16,6 +17,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
+  isManagedBrainRoot,
   maintenanceGitEntry,
   mountPointsUnder,
   nativeWorkerStartupInput,
@@ -390,7 +392,27 @@ export async function prepareMaintenanceGit(
   return spec;
 }
 
-/** Prepare only fixed empty mask targets, as their owner, before sealing inputs. */
+/**
+ * Give a directory this process just created mode 0755 whatever its umask is:
+ * under umask 0077 the worker identity could not open it. Never called for a
+ * target that already existed.
+ */
+function openToWorkers(target: string, flags: number): void {
+  const created = openSync(target, flags);
+  try {
+    if (fstatSync(created).uid !== process.getuid?.())
+      throw Error("Changed maintenance Git target");
+    fchmodSync(created, 0o755);
+  } finally {
+    closeSync(created);
+  }
+}
+
+/**
+ * Prepare only fixed empty mask targets, as their owner, before sealing inputs.
+ * It writes only below the managed brain root: for any other path it does
+ * nothing, and the startup view acquired next refuses that path.
+ */
 export function prepareMaintenanceGitTargets(brain: string): void {
   const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
   const root = openSync(brain, flags);
@@ -403,6 +425,8 @@ export function prepareMaintenanceGitTargets(brain: string): void {
     if (node.isDirectory() && node.uid !== process.getuid?.()) return;
     if (mountPointsUnder(join(brain, ".git")).length)
       throw Error("Maintenance Git targets contain a mount point");
+    // Checked on the held root, so a path swapped after the check gets no write.
+    if (!isManagedBrainRoot(`/proc/self/fd/${root}`)) return;
     const metadata = openSync(path, flags);
     try {
       const held = fstatSync(metadata);
@@ -413,6 +437,7 @@ export function prepareMaintenanceGitTargets(brain: string): void {
         if (!lstatSync(target, { throwIfNoEntry: false })) {
           try {
             mkdirSync(target, { mode: 0o755 });
+            openToWorkers(target, flags);
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
           }

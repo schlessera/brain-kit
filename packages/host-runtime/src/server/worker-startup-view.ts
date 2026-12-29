@@ -157,6 +157,16 @@ export function retainWorkerStartupView(view: WorkerStartupView): WorkerStartupV
 }
 
 /**
+ * Whether `path` has the shape of the configured managed brain: a Btrfs
+ * directory named `brain`. Acquisition refuses any other path, so a caller
+ * that writes before acquisition asks this first and writes nothing on `false`.
+ */
+export function isManagedBrainRoot(path: string): boolean {
+  const brain = realpathSync(path);
+  return statfsSync(brain).type === 0x9123683e && brain === join(dirname(brain), "brain");
+}
+
+/**
  * Acquire a complete RO view from the one configured trusted manager. No discovery,
  * filesystem scan, byte-copy fallback or repository execution occurs here.
  * The owner keeps this view only for the approved turn/maintenance input lifetime.
@@ -171,7 +181,7 @@ export async function prepareNativeWorkerStartupView(
   signal?.throwIfAborted();
   const brain = realpathSync(brainPath),
     id = randomUUID();
-  if (statfsSync(brain).type !== 0x9123683e || brain !== join(dirname(brain), "brain")) {
+  if (!isManagedBrainRoot(brain)) {
     throw new Error(
       "Immutable worker inputs require the configured native Btrfs managed brain; full-copy fallback is unavailable.",
     );

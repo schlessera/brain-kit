@@ -252,6 +252,7 @@ export {
   type MaintenanceTempKind,
 } from "./server/maintenance-temp-budget.js";
 export {
+  isManagedBrainRoot,
   prepareNativeWorkerStartupView,
   retainWorkerStartupView,
   nativeWorkerStartupInput,
