@@ -1778,6 +1778,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         ? [
             statement("DELETE FROM turn_journal_code_failures WHERE turn_id=?", turnId),
             statement("DELETE FROM turn_journal_code_receipts WHERE turn_id=?", turnId),
+            // The outcome keeps the operation's identity from being used again;
+            // its diffs and paths are history and go with it (#4373).
+            statement(
+              `UPDATE turn_journal_code_reverts SET result=json_object('id',id,'status',
+                CASE WHEN json_valid(result) THEN json_extract(result,'$.status') ELSE 'unknown' END)
+                WHERE turn_id=? AND result IS NOT NULL`,
+              turnId,
+            ),
           ]
         : []),
       ...(db.query("SELECT 1 FROM journal.sqlite_schema WHERE name='turn_journal_path_peers'").get()

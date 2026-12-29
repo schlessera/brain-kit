@@ -53,16 +53,37 @@ export function createCodeChangeHistory(
   },
 ) {
   const { journal } = options;
-  const pending = new Map<string, Promise<Result>>();
+  const pending = new Map<string, { selection: string; work: Promise<Result> }>(),
+    shutdown = new AbortController();
+  const select = (...parts: [principalId: string, sessionId: string, turnId: string]) =>
+    JSON.stringify(parts);
   function read(id: string, principalId: string, sessionId: string, turnId: string): Result | null {
-    if (!codeReceiptTablesExist(db)) return null;
-    const row = db
-      .query(
-        "SELECT * FROM turn_journal_code_reverts WHERE id=? AND principal_id=? AND session_id=? AND turn_id=?",
-      )
-      .get(id, principalId, sessionId, turnId) as Row | null;
-    if (!row) return null;
-    if (row.result) return JSON.parse(row.result) as Result;
+    const row = codeReceiptTablesExist(db)
+      ? (db
+          .query(
+            "SELECT * FROM turn_journal_code_reverts WHERE id=? AND principal_id=? AND session_id=? AND turn_id=?",
+          )
+          .get(id, principalId, sessionId, turnId) as Row | null)
+      : null;
+    // Queued behind running turns: not recorded yet, and not refused either.
+    if (!row)
+      return pending.get(id)?.selection === select(principalId, sessionId, turnId)
+        ? {
+            id,
+            status: "unknown",
+            error: "Operation is waiting to start; read this identity again.",
+          }
+        : null;
+    if (row.result) {
+      const result = JSON.parse(row.result) as Result;
+      return journal.summary(turnId).state === "expired"
+        ? {
+            id,
+            status: result.status,
+            error: "The turn's history expired; only this operation's outcome is kept.",
+          }
+        : result;
+    }
     return {
       id,
       status: "unknown",
@@ -79,7 +100,7 @@ export function createCodeChangeHistory(
     checkout: string,
   ): Promise<Result> {
     if (pending.has(id)) {
-      await pending.get(id);
+      await pending.get(id)!.work;
       return revert(id, principalId, sessionId, turnId, checkout);
     }
     const existing = codeReceiptTablesExist(db)
@@ -93,10 +114,10 @@ export function createCodeChangeHistory(
         existing.checkout !== checkout
       )
         throw Error("History operation identity belongs to another selection");
-      return pending.get(id) ?? read(id, principalId, sessionId, turnId)!;
+      return read(id, principalId, sessionId, turnId)!;
     }
     const work = perform(id, principalId, sessionId, turnId, checkout);
-    pending.set(id, work);
+    pending.set(id, { selection: select(principalId, sessionId, turnId), work });
     try {
       return await work;
     } finally {
@@ -110,12 +131,20 @@ export function createCodeChangeHistory(
     turnId: string,
     checkout: string,
   ): Promise<Result> {
-    const hold = await options.gate.acquire("exclusive", `code-revert:${id}`, { queueTurns: true });
+    const hold = await options.gate.acquire("exclusive", `code-revert:${id}`, {
+      queueTurns: true,
+      signal: shutdown.signal,
+    });
     let recorded = false;
+    const { signal } = shutdown,
+      locked = <T>(key: string, work: () => Promise<T>) =>
+        options.lock.withLock(key, work, { signal });
     try {
-      return await options.lock.withLock(BRAIN_LOCK_KEY, () =>
-        options.lock.withLock(GIT_LOCK_KEY, () =>
+      return await locked(BRAIN_LOCK_KEY, () =>
+        locked(GIT_LOCK_KEY, () =>
           journal.withCodeEvidence(sessionId, turnId, checkout, async (receipt, pack) => {
+            // Nothing is recorded or started once the server is closing.
+            signal.throwIfAborted();
             if (!["interactive", "user"].includes(journal.summary(turnId).actor ?? ""))
               throw Error("This turn is not available for a user history operation.");
             if (
@@ -272,8 +301,10 @@ export function createCodeChangeHistory(
   return {
     read,
     revert,
-    async settled() {
-      await Promise.allSettled([...pending.values()]);
+    /** Ends what still waits to start; an effect already under way settles first. */
+    async close() {
+      shutdown.abort(new Error("server_shutdown"));
+      await Promise.allSettled([...pending.values()].map(({ work }) => work));
     },
   };
 }

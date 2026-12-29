@@ -1681,6 +1681,171 @@ test("code history rejects voice-turn receipts before dispatching a filesystem e
   }
 });
 
+/** A user history over the journal fixture, whose checkout effect is `effect` instead of a worker. */
+function userHistory(
+  f: ReturnType<typeof inBrainCodeJournal>,
+  gate: ReturnType<typeof createWriterGate>,
+  effect: () => Promise<object>,
+) {
+  return createCodeChangeHistory(f.db, {
+    brainPath: f.brain,
+    journal: f.journal,
+    gate,
+    lock: createKeyedLock(),
+    nativeManager: f.native.client,
+    maintenance: f.maintenance,
+    boundary: {
+      run: async () => ({ exitCode: 0, stdout: JSON.stringify(await effect()), stderr: "" }),
+    } as unknown as Parameters<typeof createCodeChangeHistory>[1]["boundary"],
+    isAuthorized: () => true,
+  });
+}
+
+test("expiry keeps only a revert's outcome, and an effect under way keeps its turn", async () => {
+  const f = inBrainCodeJournal(6 * 1026 * 1024),
+    gate = createWriterGate(f.db, f.brain),
+    started = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  let hold = false;
+  const history = userHistory(f, gate, async () => {
+    if (hold) {
+      started.resolve();
+      await release.promise;
+    }
+    return {
+      status: "conflict",
+      current: { files: [{ path: "scylla-strait.md" }] },
+      currentPreview: { inline: true, diff: "+Scylla waits\n" },
+    };
+  });
+  const row = (id: string) =>
+    f.db.query("SELECT state,result FROM turn_journal_code_reverts WHERE id=?").get(id) as {
+      state: string;
+      result: string;
+    };
+  const crowd = async (turn: string) => {
+    await f.journal.begin(turn, codeMetadata, () => {});
+    writeFileSync(join(f.brain, "cargo.bin"), randomBytes(1_000_000));
+    await f.journal.finish(turn);
+  };
+  let applying: Promise<unknown> | undefined;
+  try {
+    await f.journal.begin("sail", codeMetadata, () => {});
+    writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+    await f.journal.finish("sail");
+    const id = crypto.randomUUID(),
+      other = crypto.randomUUID(),
+      revert = (operation: string) =>
+        history.revert(operation, "odysseus", "ithaca", "sail", "workspaces/argo");
+    expect(await revert(id)).toMatchObject({ id, status: "conflict" });
+    expect(row(id).result, "RESULT_HOLDS_HISTORY_BEFORE_EXPIRY").toContain("Scylla waits");
+    hold = true;
+    applying = revert(other);
+    await started.promise;
+    // The applying effect's source turn outlives newer turns; one of those goes first.
+    const crowded: string[] = [],
+      collected = () => crowded.some((turn) => f.journal.summary(turn).state !== "complete");
+    while (crowded.length < 12 && !collected()) {
+      crowded.push(`crowd-${crowded.length}`);
+      await crowd(crowded.at(-1)!);
+    }
+    expect(collected(), "THE_CAP_COLLECTED_A_NEWER_TURN").toBe(true);
+    expect(f.journal.summary("sail").state, "AN_APPLYING_REVERT_KEEPS_ITS_TURN").toBe("complete");
+    release.resolve();
+    expect(await applying).toMatchObject({ id: other, status: "conflict" });
+    // Stop at the first collection: a later one removes the expired turn itself.
+    for (let more = 0; more < 12 && f.journal.summary("sail").state === "complete"; more++)
+      await crowd(`more-${more}`);
+    expect(f.journal.summary("sail").state, "THE_SETTLED_TURN_EXPIRES").toBe("expired");
+    for (const operation of [id, other]) {
+      expect(JSON.parse(row(operation).result), "EXPIRY_KEEPS_ONLY_THE_OUTCOME").toEqual({
+        id: operation,
+        status: "conflict",
+      });
+      expect(
+        history.read(operation, "odysseus", "ithaca", "sail"),
+        "THE_ANSWER_SAYS_THE_HISTORY_EXPIRED",
+      ).toEqual({
+        id: operation,
+        status: "conflict",
+        error: "The turn's history expired; only this operation's outcome is kept.",
+      });
+    }
+  } finally {
+    release.resolve();
+    await applying?.catch(() => {});
+    await history.close();
+    await gate.settled();
+    await f.close();
+  }
+});
+
+test("closing ends a revert that waits for its turn, and settles one already under way", async () => {
+  const f = inBrainCodeJournal(),
+    gate = createWriterGate(f.db, f.brain, { pollMs: 5 }),
+    started = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
+  let effects = 0;
+  const effect = async () => {
+    effects++;
+    started.resolve();
+    await release.promise;
+    return { status: "restored" };
+  };
+  try {
+    await f.journal.begin("sail", codeMetadata, () => {});
+    writeFileSync(join(f.checkout, "chart.md"), "Scheria\n");
+    await f.journal.finish("sail");
+    const select = ["odysseus", "ithaca", "sail"] as const,
+      queued = crypto.randomUUID(),
+      waiting = userHistory(f, gate, effect),
+      turn = await gate.acquire("shared", "a running turn");
+    try {
+      const refused = waiting.revert(queued, ...select, "workspaces/argo").then(
+        () => "settled",
+        (error) => String(error),
+      );
+      expect(waiting.read(queued, ...select), "A_QUEUED_REVERT_READS_AS_WAITING").toEqual({
+        id: queued,
+        status: "unknown",
+        error: "Operation is waiting to start; read this identity again.",
+      });
+      expect(
+        waiting.read(queued, "athena", "ithaca", "sail"),
+        "A_QUEUED_REVERT_IS_ITS_OWNERS_ALONE",
+      ).toBeNull();
+      // The running turn never releases the gate during this close.
+      await waiting.close();
+      expect(await refused, "CLOSE_ENDS_THE_WAIT").toContain("server_shutdown");
+      expect(waiting.read(queued, ...select), "AN_ENDED_WAIT_READS_AS_NOT_STARTED").toBeNull();
+    } finally {
+      await turn.release();
+    }
+    expect(effects, "AN_ENDED_WAIT_NEVER_REACHES_THE_CHECKOUT").toBe(0);
+
+    const running = userHistory(f, gate, effect),
+      id = crypto.randomUUID(),
+      work = running.revert(id, ...select, "workspaces/argo");
+    await started.promise;
+    let closed = false;
+    const closing = running.close().then(() => {
+      closed = true;
+    });
+    await Bun.sleep(20);
+    expect(closed, "CLOSE_WAITS_FOR_AN_EFFECT_UNDER_WAY").toBe(false);
+    release.resolve();
+    await closing;
+    expect(await work, "AN_EFFECT_UNDER_WAY_KEEPS_ITS_OUTCOME").toMatchObject({
+      id,
+      status: "restored",
+    });
+  } finally {
+    release.resolve();
+    await gate.settled();
+    await f.close();
+  }
+});
+
 import * as fs from "node:fs";
 import { randomBytes } from "node:crypto";
 test("large endpoint capture and previous-pack reads yield to the event loop without synchronous pack I/O", async () => {

@@ -20,6 +20,7 @@ const APP_DISPOSAL_ORDER = [
   "storage-removal",
   "storage-maintenance",
   "inbox",
+  "code-history",
   "requests",
   "host",
   "dialogue",
@@ -38,7 +39,6 @@ const APP_DISPOSAL_ORDER = [
   "storage-history",
   "scratch-prune",
   "scratch-pins",
-  "code-history",
   "reverts",
   // An index flush hands its causing turns to the keyed refresh.
   "index-batch",

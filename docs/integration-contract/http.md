@@ -118,7 +118,11 @@ From the same authenticated turn-history entry:
   `failed`); a conflict includes `expected`, `current` endpoint facts and a bounded
   `currentPreview` (`{ inline, diff?, reason? }`) for
   owner review. Reusing an identity never dispatches its effect again. Lost
-  responses read the original identity; interrupted effects stay unknown.
+  responses read the original identity; interrupted effects stay unknown. An
+  operation still waiting for running turns reads as `unknown` with an `error`
+  that says so. One that a closing server ended before it started has no record
+  and reads as 404. After the turn's history expires, a result keeps only its
+  `id` and `status`, with an `error` that names the expiry.
 
 These UI history transports do not introduce an Activity record kind. Receipt
 facts never enter a provider's history. Existing tool definitions remain

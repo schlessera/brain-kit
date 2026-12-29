@@ -1617,7 +1617,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         );
       },
     });
-    disposal.own("code-history", () => codeHistory.settled());
+    disposal.own("code-history", () => codeHistory.close());
     const reverts = createTurnReverts(db, {
       brainPath: config.brainPath,
       journal,
