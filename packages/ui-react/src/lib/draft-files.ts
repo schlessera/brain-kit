@@ -43,9 +43,13 @@ function registry(root: BrainUiServices): Registry {
   return reg;
 }
 
+/** Every queue a reload would lose: the parked ones come back with their login or its account. */
+const allQueues = (reg: Registry): Entry[] =>
+  [reg.entries, ...reg.parked.values()].flatMap((entries) => [...entries.values()]);
+
 function guardLeaving(reg: Registry) {
   if (typeof window === "undefined") return;
-  const queued = [...reg.entries.values()].some((entry) => entry.queue.files.length > 0);
+  const queued = allQueues(reg).some((entry) => entry.queue.files.length > 0);
   if (queued && !reg.leaving) {
     reg.leaving = (event) => {
       event.preventDefault();
@@ -160,8 +164,7 @@ export function disposeFiles(root: BrainUiServices): void {
   disposeFrames(root);
   const reg = registries.get(root.stores);
   if (!reg) return;
-  for (const entries of [reg.entries, ...reg.parked.values()])
-    for (const entry of entries.values()) entry.queue.dispose();
+  for (const entry of allQueues(reg)) entry.queue.dispose();
   reg.entries.clear();
   reg.parked.clear();
   guardLeaving(reg);
@@ -172,11 +175,10 @@ export function parkFiles(root: BrainUiServices, login: string, all: boolean): v
   const reg = registries.get(root.stores);
   if (!reg) return;
   const away = new Map([...reg.entries].filter(([key]) => all || key.startsWith("draft:")));
-  for (const [key, entry] of away) {
-    entry.queue.setOnline(false);
-    reg.entries.delete(key);
-  }
+  for (const key of away.keys()) reg.entries.delete(key);
+  // Before any of them reports its stop: the page keeps asking for all of them.
   reg.parked.set(login, away);
+  for (const entry of away.values()) entry.queue.setOnline(false);
   guardLeaving(reg);
   for (const watch of reg.watchers) watch();
 }
@@ -188,13 +190,14 @@ export function unparkFiles(root: BrainUiServices, login: string): void {
   if (!reg || !back) return;
   reg.parked.delete(login);
   for (const [key, entry] of back) {
-    if (reg.entries.get(key)?.queue.files.length) {
+    // A view opened meanwhile keeps its queue: its composer adds to that one.
+    const shown = reg.entries.get(key);
+    if (shown) {
+      shown.queue.adopt(entry.queue.files);
       entry.queue.dispose();
-      continue;
-    }
-    reg.entries.set(key, entry);
-    entry.queue.setOnline(true);
+    } else reg.entries.set(key, entry);
   }
+  for (const key of back.keys()) reg.entries.get(key)?.queue.setOnline(true);
   guardLeaving(reg);
   for (const watch of reg.watchers) watch();
 }
@@ -209,10 +212,11 @@ export function dropSnapshotUploads(root: BrainUiServices, snapshotId: string): 
 export function retireFiles(root: BrainUiServices, sessionId: string) {
   const reg = registries.get(root.stores);
   if (!reg) return;
-  for (const [key, entry] of reg.entries)
-    if (entry.sessionId === sessionId || key === `session:${sessionId}`) {
-      entry.queue.dispose();
-      reg.entries.delete(key);
-    }
+  for (const entries of [reg.entries, ...reg.parked.values()])
+    for (const [key, entry] of entries)
+      if (entry.sessionId === sessionId || key === `session:${sessionId}`) {
+        entry.queue.dispose();
+        entries.delete(key);
+      }
   guardLeaving(reg);
 }

@@ -844,8 +844,12 @@ export type Device = {
  * tab-only staged-track path, which the cases that prove it (#1112, #1150)
  * need; on a host with composer files a track is a draft-bound original
  * instead (#3155).
+ *
+ * As another login (#3231): the hello names `signedIn.login`, and the account
+ * check answers `signedIn.account`, or 503 while that is null.
  */
-async function withoutComposerFiles(context: BrowserContext) {
+export type SignedIn = { login: string; account: string | null };
+async function asHost(context: BrowserContext, legacy: boolean, signedIn?: SignedIn) {
   await context.routeWebSocket(`${origin.replace("http", "ws")}/**`, (socket) => {
     const host = socket.connectToServer();
     host.onMessage((message) => {
@@ -855,26 +859,37 @@ async function withoutComposerFiles(context: BrowserContext) {
           capabilities?: Record<string, boolean>;
         };
         if (frame.type === "server_hello") {
-          const { attachmentLimits: _limits, ...rest } = frame;
+          const { attachmentLimits: _limits, ...older } = frame;
           const { composerFiles: _files, ...capabilities } = frame.capabilities ?? {};
-          socket.send(JSON.stringify({ ...rest, capabilities }));
+          const hello = legacy ? { ...older, capabilities } : frame;
+          const login = signedIn && { principalKey: signedIn.login };
+          socket.send(JSON.stringify({ ...hello, ...login }));
           return;
         }
       }
       socket.send(message);
     });
   });
+  if (signedIn)
+    await context.route("**/api/vpn-check", (route) =>
+      route.fulfill(
+        signedIn.account === null
+          ? { status: 503 }
+          : { json: { vpn: true, accountKey: signedIn.account } },
+      ),
+    );
 }
 
 export async function device(
   run: Run,
-  opts: { clock?: boolean; update?: boolean; legacyHost?: boolean } = {},
+  opts: { clock?: boolean; update?: boolean; legacyHost?: boolean; signedIn?: SignedIn } = {},
 ): Promise<Device> {
   const context = await browser!.newContext(run.options);
   await context.route("**/*", (route) =>
     new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
   );
-  if (opts.legacyHost) await withoutComposerFiles(context);
+  if (opts.legacyHost || opts.signedIn)
+    await asHost(context, opts.legacyHost === true, opts.signedIn);
   // The whole app applies the root's stored theme to the document, so the
   // run's theme is stored under the fixture root's prefix before it loads.
   await context.addInitScript((theme) => {

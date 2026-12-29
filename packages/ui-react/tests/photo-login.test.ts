@@ -8,6 +8,7 @@ import {
   photosHold,
   removePhotos,
   takePhotos,
+  unstoredCount,
   unstoredPhotos,
 } from "../src/lib/draft-photos.ts";
 import type { PhotoCamera } from "../src/lib/photo-camera.ts";
@@ -361,6 +362,7 @@ describe("photos on their way when the login changes", () => {
       expect(foreign(page)).toEqual([]);
       expect(photosFor(page.ui, id)).toBeUndefined();
       expect(unstoredPhotos(page.ui), "no photo is named to another login").toEqual([]);
+      expect(unstoredCount(page.ui), "a sign-out still warns of them").toBeGreaterThan(0);
       expect(page.drafts().drafts[id], "and no draft is made for that answer").toBeUndefined();
       expect(photosBusy(page.ui), "a new version still waits for them").toBe(true);
       expect(outcome).toEqual({ sent: [], refused: [] });

@@ -52,9 +52,16 @@ function registry(root: BrainUiServices): Registry {
   return reg;
 }
 
+/** Every queue a reload would lose: the parked ones come back with their login or its account. */
+const allQueues = (reg: Registry): Entry[] =>
+  [reg.entries, ...reg.parked.values()].flatMap((entries) => [...entries.values()]);
+
+const stagedIn = (reg: Registry): number =>
+  allQueues(reg).reduce((count, entry) => count + entry.uploads.files.length, 0);
+
 /**
  * Staged tracks live in this page only, so while any queue of this root
- * holds one, in any view and any upload state, leaving the page asks the
+ * holds one, in any view or none and any upload state, leaving the page asks the
  * browser to confirm (#1150): a reload, closing the tab, navigating away.
  * The browser draws its own words, and may skip the prompt on a page the
  * user never interacted with. Owned by the root rather than a mounted
@@ -63,7 +70,7 @@ function registry(root: BrainUiServices): Registry {
  */
 function guardLeaving(reg: Registry) {
   if (typeof window === "undefined") return;
-  const staged = [...reg.entries.values()].some((entry) => entry.uploads.files.length > 0);
+  const staged = stagedIn(reg) > 0;
   if (staged && !reg.leaving) {
     reg.leaving = (event) => {
       event.preventDefault();
@@ -160,9 +167,11 @@ export function trackRefs(root: BrainUiServices, key: string): SharedFileMeta[] 
   return entry ? entry.uploads.files.filter(trackReady).map((t) => t.meta!) : [];
 }
 
+/** How many tracks a reload would lose. Those of an earlier login count, and are in no view. */
+export const stagedTrackCount = (root: BrainUiServices): number => stagedIn(registry(root));
+
 /** Any queue of this root holds a track: a reload would lose it. */
-export const anyStagedTracks = (root: BrainUiServices): boolean =>
-  stagedTrackViews(root).length > 0;
+export const anyStagedTracks = (root: BrainUiServices): boolean => stagedTrackCount(root) > 0;
 
 /** Called on every change to any of this root's queues, including a queue moving to its session. */
 export function subscribeAllTracks(root: BrainUiServices, fn: () => void): () => void {
@@ -184,8 +193,7 @@ export function removeTracks(root: BrainUiServices, key: string, ids: readonly s
 export function disposeTracks(root: BrainUiServices): void {
   const reg = registries.get(root.stores);
   if (!reg) return;
-  for (const entries of [reg.entries, ...reg.parked.values()])
-    for (const entry of entries.values()) entry.uploads.dispose();
+  for (const entry of allQueues(reg)) entry.uploads.dispose();
   reg.entries.clear();
   reg.parked.clear();
   changed(reg);
@@ -196,11 +204,10 @@ export function parkTracks(root: BrainUiServices, login: string, all: boolean): 
   const reg = registries.get(root.stores);
   if (!reg) return;
   const away = new Map([...reg.entries].filter(([key]) => all || key.startsWith("draft:")));
-  for (const [key, entry] of away) {
-    entry.uploads.setOnline(false);
-    reg.entries.delete(key);
-  }
+  for (const key of away.keys()) reg.entries.delete(key);
+  // Before any of them reports its stop: an update reload waits for all of them.
   reg.parked.set(login, away);
+  for (const entry of away.values()) entry.uploads.setOnline(false);
   changed(reg);
 }
 
@@ -211,13 +218,15 @@ export function unparkTracks(root: BrainUiServices, login: string): void {
   if (!reg || !back) return;
   reg.parked.delete(login);
   for (const [key, entry] of back) {
-    if (reg.entries.get(key)?.uploads.files.length) {
+    // A view opened meanwhile keeps its queue: its composer adds to that one.
+    const shown = reg.entries.get(key);
+    if (shown) {
+      shown.uploads.adopt(entry.uploads.files);
       entry.uploads.dispose();
-      continue;
-    }
-    reg.entries.set(key, entry);
-    entry.uploads.setOnline(true);
+    } else reg.entries.set(key, entry);
   }
+  // Once all of them are in view: one that starts reports it, and a reload waits for the others.
+  for (const key of back.keys()) reg.entries.get(key)?.uploads.setOnline(true);
   changed(reg);
 }
 
@@ -233,10 +242,12 @@ export function moveTracks(root: BrainUiServices, from: string, to: string): voi
 
 export function retireTracks(root: BrainUiServices, sessionId: string) {
   const reg = registries.get(root.stores);
+  if (!reg) return;
   const key = trackKey(sessionId, "");
-  const entry = reg?.entries.get(key);
-  if (!reg || !entry) return;
-  entry.uploads.dispose();
-  reg.entries.delete(key);
-  changed(reg);
+  let gone = false;
+  for (const entries of [reg.entries, ...reg.parked.values()]) {
+    entries.get(key)?.uploads.dispose();
+    gone = entries.delete(key) || gone;
+  }
+  if (gone) changed(reg);
 }

@@ -399,9 +399,11 @@ export function unstoredPhotos(
   });
 }
 
-/** How many photos only this page has, whatever message they are for. */
-export const unstoredCount = (root: BrainUiServices): number =>
-  [...registry(root).entries].reduce((sum, entry) => sum + unstored(entry).length, 0);
+/** How many photos only this page has, whatever message and login they are for. */
+export const unstoredCount = (root: BrainUiServices): number => {
+  const { entries, parked } = registry(root);
+  return [...entries, ...parked].reduce((sum, entry) => sum + unstored(entry).length, 0);
+};
 
 /** A reload waits while photos are taken, or are only in this page. */
 export function photosBusy(root: BrainUiServices): boolean {
