@@ -22,7 +22,7 @@ import { WsHost } from "../src/ws/host";
 import { readSessionRecovery } from "../src/ws/recovery";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { createChatDeletion } from "../src/ws/chat-deletion";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
 
@@ -53,14 +53,7 @@ function world() {
           transcript.push({ role: "user", content: req.prompt, toolCalls: [] });
           finish = () => {
             transcript.push({ role: "assistant", content: `${MARKER}, answered.`, toolCalls: [] });
-            req.bridge.emit({
-              type: "result",
-              sessionId: "voyage",
-              numTurns: 1,
-              durationMs: 1,
-              isError: false,
-              outcome: "success",
-            });
+            req.bridge.emit(resultFrame("voyage", { costUsd: undefined }));
             resolve();
           };
         }),

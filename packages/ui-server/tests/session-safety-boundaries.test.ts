@@ -21,7 +21,7 @@ import { createSessionCatalog } from "../src/ws/session-catalog";
 import { prepareRelayedEgress } from "../src/ws/session-run/backend-entry";
 import type { TurnBudget } from "../src/ws/session-run/budget";
 import type { TurnRun } from "../src/ws/session-run/types";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
 
 function fixture() {
@@ -279,13 +279,7 @@ test("queued handoff turns retain the original inherited evidence without copyin
             releaseAuthorization() {},
           });
       }
-      request.bridge.emit({
-        type: "result",
-        sessionId: "destination",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      request.bridge.emit(resultFrame("destination", { outcome: undefined, costUsd: undefined }));
     },
   });
   const store = createActivityStore(f.db),

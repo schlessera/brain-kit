@@ -11,7 +11,7 @@ import { createStaticBackendRegistry } from "../src/agent/backend";
 import { createPrincipal, revokePrincipal } from "../src/db/principals";
 import { createDraftStore } from "../src/drafts/store";
 import { MAX_WS_MESSAGE_BYTES } from "../src/ws/shrink";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { httpContractApp, type HttpContractApp } from "./helpers/http-contract-app";
 import { seedServingDb } from "./helpers/serving-seed.js";
 
@@ -45,7 +45,7 @@ function heldBackend() {
       if (req.prompt.includes(PROBE)) {
         const sessionId = `probe-${++probes}`;
         req.bridge.emit({ type: "session_info", sessionId, isNew: true });
-        req.bridge.emit({ type: "result", sessionId, durationMs: 1, numTurns: 1, isError: false });
+        req.bridge.emit(resultFrame(sessionId, { outcome: undefined, costUsd: undefined }));
         return;
       }
       starts.push(req);
@@ -66,7 +66,7 @@ function heldBackend() {
       if (req.signal.aborted) return;
       const sessionId = req.sessionId ?? `voyage-${++sessions}`;
       req.bridge.emit({ type: "session_info", sessionId, isNew: !req.sessionId });
-      req.bridge.emit({ type: "result", sessionId, durationMs: 1, numTurns: 1, isError: false });
+      req.bridge.emit(resultFrame(sessionId, { outcome: undefined, costUsd: undefined }));
     },
   });
   return { backend, starts, release: () => releases.shift()?.() };
