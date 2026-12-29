@@ -859,10 +859,7 @@ describe("downloads", () => {
     expect((await reader.read()).value).toHaveLength(64 * 1024);
     host.clock.advance(1);
     await expect(reader.read()).rejects.toThrow("deadline");
-    await until(
-      () => stateOf(service, TELEMACHUS, id)!.transfer?.state !== "active",
-      "the download to be recorded",
-    );
+    // No wait: whoever learns that it stopped may act on it at once.
     expect(service.status(TELEMACHUS, id)).toMatchObject({
       state: "ready",
       transfer: { state: "incomplete", bytesSent: 128 * 1024 },
@@ -897,10 +894,7 @@ describe("downloads", () => {
       if (process.platform === "linux") expect(handles()).toBe(1);
       await act(service, id, abort);
       await expect(read(stream)).rejects.toThrow();
-      await until(
-        () => stateOf(service, PENELOPE, id)!.transfer?.state !== "active",
-        "the download to be recorded",
-      );
+      // No wait: whoever learns that it stopped may act on it at once.
       expect(stateOf(service, PENELOPE, id)!.transfer).toMatchObject({
         state: "incomplete",
         bytesSent: 0,
@@ -919,10 +913,7 @@ describe("downloads", () => {
     writeFileSync(file, changed);
     const { stream } = await opened(service.open(TELEMACHUS, id));
     await expect(read(stream)).rejects.toThrow("artifact-lost");
-    await until(
-      () => stateOf(service, TELEMACHUS, id)!.state !== "ready",
-      "the loss to be recorded",
-    );
+    // No wait: whoever learns that it stopped may act on it at once.
     expect(stateOf(service, TELEMACHUS, id)!.outcome?.code).toBe("artifact-lost");
     expect(host.files()).toEqual([]);
     const next = await host.finish(service);

@@ -555,7 +555,6 @@ export class SessionExports {
       (ended ??= (async () => {
         clearDeadline();
         signal?.removeEventListener("abort", disconnect);
-        if (code) controller?.error(new ExportTransferStopped(code));
         await file?.close().catch(() => {});
         this.transfers.delete(transferId);
         try {
@@ -563,6 +562,9 @@ export class SessionExports {
         } catch (error) {
           this.report(error);
         }
+        if (code === "artifact-lost") this.lose(row.id);
+        // Last: whoever reads that it stopped finds the slot free and the loss recorded.
+        if (code) controller?.error(new ExportTransferStopped(code));
       })());
     const disconnect = () => void finish("incomplete", "cancelled");
     this.transfers.set(transferId, {
@@ -621,9 +623,7 @@ export class SessionExports {
       hash.update(chunk);
       // The last chunk goes out only if the file is still what was validated.
       if (filled < chunk.length || (sent + filled === bytes && hash.digest("hex") !== row.sha256)) {
-        await finish("incomplete", "artifact-lost");
-        this.lose(row.id);
-        return;
+        return finish("incomplete", "artifact-lost");
       }
       sent += filled;
       controller!.enqueue(chunk);
