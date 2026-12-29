@@ -7,6 +7,7 @@ import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { installFaultNetwork, type FaultNetwork } from "./offline/fault-network.ts";
+import { showHeldMessages } from "./transcript-window.ts";
 
 // A reload that kept the selected session's id and none of its transcript
 // (#1328), in the real ChatPage: the welcome screen must not show while the
@@ -291,37 +292,106 @@ test("390: a late first page clears the visible timeout and releases the compose
   expect(chatMessages(s)[0]).toMatchObject({ text: DRAFT, sessionId });
 });
 
-test("390: the idle handoff review takes all 300 messages after paging", async (ctx) => {
-  const s = await scene(ctx, 390, true);
+function deliverPage(s: Scene, start: number) {
   const socket = s.net.socket()!;
-  const messages = Array.from({ length: 300 }, (_, i) => ({
-    ...HISTORY[i % 2]!,
-    content: `Crossing ${i}`,
-  }));
-  for (const start of [200, 100, 0]) {
-    const read = resumes(s).at(-1)!;
-    socket.deliver({
-      type: "session_history",
-      sessionId: OGYGIA,
-      mode: start === 200 ? "replace" : "prepend",
-      pageId: read.pageId,
-      startIndex: start,
-      chunkIndex: start,
-      totalMessages: 300,
-      hasMore: start > 0,
-      ...(start ? { rangeDigest: "a".repeat(64) } : {}),
-      messages: messages.slice(start, start + 100),
-    });
-    if (start === 200) {
-      socket.deliver({ type: "status", sessionId: OGYGIA, status: "idle" });
-      flushSync(() => s.ui.stores.handoff.getState().open(OGYGIA, "h-ogygia-review-0001"));
+  const read = resumes(s).at(-1)!;
+  socket.deliver({
+    type: "session_history",
+    sessionId: OGYGIA,
+    mode: start === 200 ? "replace" : "prepend",
+    pageId: read.pageId,
+    startIndex: start,
+    chunkIndex: start,
+    totalMessages: 300,
+    hasMore: start > 0,
+    ...(start ? { rangeDigest: "a".repeat(64) } : {}),
+    messages: Array.from({ length: 100 }, (_, i) => ({
+      ...HISTORY[i % 2]!,
+      content: `Crossing ${i + start}`,
+    })),
+  });
+  if (start === 200) socket.deliver({ type: "status", sessionId: OGYGIA, status: "idle" });
+}
+
+for (const action of ["handoff", "late handoff", "Find"] as const) {
+  test(`390: ${action} reaches all 300 messages with one request per page`, async (ctx) => {
+    const s = await scene(ctx, 390, true);
+    flushSync(() => deliverPage(s, 200));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      if (action === "Find") {
+        const find = page
+          .getByRole("button", { name: "Show all for Find" })
+          .element() as HTMLElement;
+        flushSync(() => find.click());
+      } else {
+        flushSync(() => s.ui.stores.handoff.getState().open(OGYGIA, "h-ogygia-review-0001"));
+      }
+      for (const start of [100, 0]) {
+        const read = resumes(s).at(-1)!;
+        expect(read.beforeIndex).toBe(start + 100);
+        if (action !== "handoff") {
+          flushSync(() => vi.advanceTimersByTime(20_000));
+          expect(s.ui.stores.chat.getState().buffers[OGYGIA]?.historyPage?.status).toBe("failed");
+          flushSync(() => vi.advanceTimersByTime(1000));
+          expect(resumes(s).at(-1)!.pageId).toBe(read.pageId);
+        }
+        flushSync(() => deliverPage(s, start));
+        expect(s.ui.stores.chat.getState().buffers[OGYGIA]?.messages).toHaveLength(300 - start);
+      }
+    } finally {
+      vi.useRealTimers();
     }
-    if (start) await expect.poll(() => resumes(s).at(-1)?.beforeIndex).toBe(start);
+    if (action === "Find") {
+      expect(s.host.querySelector('[data-transcript-anchor="0"]')?.textContent).toContain(
+        "Crossing 0",
+      );
+      expect(s.host.textContent).toContain("Crossing 299");
+      expect(s.host.textContent).not.toContain("Show all for Find");
+    } else {
+      const sheet = () => document.querySelector('[role="dialog"]')?.textContent;
+      await expect.poll(sheet).toContain("the rest of this chat (300 messages)");
+      expect(sheet()).toContain("Answer: Crossing 299");
+      expect(sheet()).not.toContain("a running reply");
+    }
+    expect(resumes(s)).toHaveLength(3);
+    expect(s.ui.stores.chat.getState().runStates[OGYGIA]).toBeUndefined();
+  });
+}
+
+test("390: a late manual page reveals earlier rows and keeps the reading position", async (ctx) => {
+  const s = await scene(ctx, 390, true);
+  flushSync(() => deliverPage(s, 200));
+  await showHeldMessages(s.host);
+  const paint = () =>
+    new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+  await paint();
+  const scroller = s.host.querySelector("[data-reading-column]")!.parentElement!;
+  scroller.scrollTop = 0;
+  await paint();
+  expect(scroller.scrollTop).toBe(0);
+  const top = () =>
+    s.host.querySelector('[data-transcript-anchor="200"]')!.getBoundingClientRect().top;
+  const before = top();
+  const earlier = page
+    .getByRole("button", { name: "Show earlier messages" })
+    .element() as HTMLElement;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    flushSync(() => earlier.click());
+    expect(resumes(s).at(-1)?.beforeIndex).toBe(200);
+    flushSync(() => vi.advanceTimersByTime(20_000));
+    expect(s.host.textContent).toContain("Retry earlier messages");
+    flushSync(() => vi.advanceTimersByTime(1000));
+    flushSync(() => deliverPage(s, 100));
+  } finally {
+    vi.useRealTimers();
   }
-  const sheet = () => document.querySelector('[role="dialog"]')?.textContent;
-  await expect.poll(sheet).toContain("the rest of this chat (300 messages)");
-  expect(sheet()).toContain("Answer: Crossing 299");
-  expect(sheet()).not.toContain("a running reply");
-  expect(resumes(s)).toHaveLength(3);
-  expect(s.ui.stores.chat.getState().runStates[OGYGIA]).toBeUndefined();
+  await paint();
+  expect(s.host.textContent).not.toContain("Retry earlier messages");
+  expect(s.host.querySelector('[data-transcript-anchor="160"]')?.textContent ?? "").toContain(
+    "Crossing 160",
+  );
+  expect(Math.abs(top() - before)).toBeLessThan(2);
+  expect(resumes(s)).toHaveLength(2);
 });

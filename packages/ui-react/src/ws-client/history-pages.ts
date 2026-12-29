@@ -39,10 +39,12 @@ export function createHistoryPages(
     const { buffers } = chat.getState();
     const buffer = buffers[sessionId];
     if (buffer?.historyPage !== base) return;
+    // A turn can finish before the first frame arrives, even after Retry
+    // becomes available. Keep its original boundary while the read is valid.
     const liveFrom =
-      status !== "loading"
-        ? undefined
-        : (base.liveFrom ?? buffer.messages.length - (buffer.messages.at(-1)?.isStreaming ? 1 : 0));
+      status === "loading" || active?.base === base
+        ? (base.liveFrom ?? buffer.messages.length - (buffer.messages.at(-1)?.isStreaming ? 1 : 0))
+        : undefined;
     const historyPage = { ...base, status, progress: partial, liveFrom };
     // Update the identity guard before synchronous store subscribers run.
     if (active?.base === base) active.base = historyPage;
@@ -50,12 +52,16 @@ export function createHistoryPages(
     return historyPage;
   }
 
-  function cancel(failed = false) {
+  function retire() {
     const read = active;
-    if (!read) return;
     active = undefined;
-    clearTimeout(read.timer);
-    if (read.base) mark(read.sessionId, read.base, failed ? "failed" : undefined);
+    clearTimeout(read?.timer);
+    return read;
+  }
+
+  function cancel(failed = false) {
+    const read = retire();
+    if (read?.base) mark(read.sessionId, read.base, failed ? "failed" : undefined);
   }
 
   const unsubscribe = chat.subscribe((state) => {
@@ -87,7 +93,12 @@ export function createHistoryPages(
         buffer.historyPage.status === "loading")
     )
       return false;
-    if (active?.sessionId === sessionId) cancel();
+    if (active?.sessionId === sessionId) {
+      // Retry replaces the unanswered request on this exact range. Do not
+      // publish an idle cursor or invalidate the base before marking it.
+      if (earlier) retire();
+      else cancel();
+    }
     // A cold selection can leave immediately after client_hello. Older
     // servers ignore additive keys. Never offer an index on reattachment.
     if (
@@ -103,16 +114,17 @@ export function createHistoryPages(
     }
     const pageId = crypto.randomUUID();
     const base = earlier ? mark(sessionId, buffer!.historyPage!, "loading") : undefined;
-    active = {
-      sessionId,
-      pageId,
-      base,
-      fallback,
-      // The restoration driver reports a slow cold open and blocks sends.
-      // Keep just its request identity for a late reply on this socket.
-      // Older reads and staged chunks still expire after silence.
-      timer: base ? setTimeout(() => cancel(true), RESTORE_DEADLINE_MS) : undefined,
-    };
+    const read: Read = { sessionId, pageId, base, fallback };
+    active = read;
+    // The restoration driver reports a slow cold open. For an older read,
+    // offer Retry after the same wait but accept a late first frame until
+    // superseded. Once a chunk is staged, silence discards the whole read.
+    if (base)
+      read.timer = setTimeout(() => {
+        if (active !== read) return;
+        read.timer = undefined;
+        mark(sessionId, base, "failed");
+      }, RESTORE_DEADLINE_MS);
     const sent = client.send({
       type: "session_resume",
       sessionId,
@@ -194,8 +206,7 @@ export function createHistoryPages(
       else progress(read.sessionId);
       return;
     }
-    active = undefined;
-    clearTimeout(read.timer);
+    retire();
     deliver(read.first!);
   }
 

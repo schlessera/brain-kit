@@ -842,6 +842,9 @@ export function ChatPage() {
   const historyPage = useChatStore((s) => activeChat(s).historyPage);
   const historyStart = historyPage?.startIndex ?? 0;
   const historyLoading = historyPage?.status === "loading";
+  // Retry can be visible while the original request can still deliver.
+  // Keep the reading position until that request completes or is retired.
+  const historyInFlight = historyPage?.liveFrom !== undefined;
   const historySettling = useChatStore((s) => !!sessionId && !!s.historyReplaying[sessionId]);
   const reviewing = useHandoffStore((s) => !!sessionId && s.sheet?.sourceSessionId === sessionId);
   const restoreOrdinal = root.localWork
@@ -911,7 +914,7 @@ export function ChatPage() {
     const first = firstKey ? entries.findIndex((entry) => containsSource(entry, firstKey)) : -1;
     // A click can span several pages of position records. A notice before
     // the first message can give it a nonzero index even before any arrive.
-    if (!connected || !(backend ? historyLoading : loadingEarlier)) setEarlierRead(null);
+    if (!connected || !(backend ? historyInFlight : loadingEarlier)) setEarlierRead(null);
     if (first >= 0) {
       const start = connected && received ? Math.max(0, first - WINDOW_STEP) : first;
       activeVisibleCount = Math.max(received ? WINDOW_SIZE : visibleCount, entries.length - start);
@@ -1184,7 +1187,7 @@ export function ChatPage() {
       }
       placement.current = { anchor, page: dialoguePage, top: el.scrollTop };
       trackScroll(el);
-      if (historyLoading || (pendingPage && (loadingEarlier || !autoScrollRef.current)))
+      if (historyInFlight || (pendingPage && (loadingEarlier || !autoScrollRef.current)))
         scrollAnchorRef.current = anchor;
     }
   }, [
@@ -1192,7 +1195,7 @@ export function ChatPage() {
     dialoguePage,
     entries,
     latestMissing,
-    historyLoading,
+    historyInFlight,
     loadingEarlier,
     pendingPage,
     readingIndex,

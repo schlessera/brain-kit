@@ -3081,6 +3081,179 @@ test("a failed older read can be retried without accepting the first response", 
   expect(buffer(root).messages).toHaveLength(200);
 });
 
+for (const delay of [19_000, 21_000]) {
+  test(`older replies after ${delay} ms each can reach the first message without retries`, () => {
+    vi.useFakeTimers();
+    const opened = openTail();
+    const { socket, root } = opened;
+    const reply = { ...olderReply(opened, "prepend"), rangeDigest: "b".repeat(64) };
+    for (const start of [100, 0]) {
+      const read = resumeFrame(socket);
+      expect(read.beforeIndex).toBe(start + 100);
+      vi.advanceTimersByTime(Math.min(delay, 19_999));
+      expect(buffer(root).historyPage?.status).toBe("loading");
+      if (delay > 20_000) {
+        vi.advanceTimersByTime(1);
+        expect(buffer(root).historyPage?.status).toBe("failed");
+        vi.advanceTimersByTime(delay - 20_000);
+      }
+      expect(resumeFrame(socket).pageId).toBe(read.pageId);
+      const frame = {
+        ...reply,
+        pageId: read.pageId,
+        startIndex: start,
+        chunkIndex: start,
+        hasMore: start > 0,
+        messages: voyage.slice(start, start + 100),
+      };
+      socket.deliver(frame);
+      socket.deliver(frame);
+      expect(buffer(root).messages).toHaveLength(300 - start);
+      if (start) {
+        expect(buffer(root).historyPage?.status).toBeUndefined();
+        expect(
+          root.connection.send({
+            type: "session_resume",
+            sessionId: "s1",
+            beforeIndex: start,
+            limit: 100,
+          }),
+        ).toBe(true);
+        expect(resumeFrame(socket).rangeDigest).toBe(reply.rangeDigest);
+      }
+    }
+    expect(buffer(root).historyPage).toBeUndefined();
+    expect(buffer(root).messages.map((m) => m.content)).toEqual(voyage.map((m) => m.content));
+    expect(socket.frames().filter((f) => f.type === "session_resume")).toHaveLength(3);
+    expect(root.stores.chat.getState().runStates.s1).toBeUndefined();
+  });
+}
+
+test("Retry supersedes an unanswered older request at the same verified range", () => {
+  vi.useFakeTimers();
+  const opened = openTail();
+  const { root, socket, earlier, page } = opened;
+  const stale = olderReply(opened, "prepend");
+  vi.advanceTimersByTime(60_000);
+  expect(buffer(root).historyPage?.status).toBe("failed");
+  expect(resumeFrame(socket).pageId).toBe(stale.pageId);
+  expect(earlier()).toBe(true);
+  const retry = resumeFrame(socket);
+  expect(retry).toMatchObject({ beforeIndex: 200, rangeDigest: page.rangeDigest });
+  expect(retry.pageId).not.toBe(stale.pageId);
+  socket.deliver(stale);
+  expect(buffer(root).historyPage?.status).toBe("loading");
+  expect(buffer(root).messages).toHaveLength(100);
+  vi.advanceTimersByTime(21_000);
+  socket.deliver({ ...stale, pageId: retry.pageId });
+  expect(buffer(root).messages).toHaveLength(200);
+});
+
+for (const mode of ["prepend", "replace"] as const) {
+  test(`a late ${mode} keeps the current run state and live text`, () => {
+    vi.useFakeTimers();
+    const opened = openTail();
+    const { socket, root } = opened;
+    const reply = olderReply(opened, mode);
+    socket.deliver({ type: "status", sessionId: "s1", status: "thinking" });
+    socket.deliver({ type: "text_delta", sessionId: "s1", text: "Sail " });
+    vi.advanceTimersByTime(21_000);
+    socket.deliver(reply);
+    expect(buffer(root).messages).toHaveLength(301 - reply.startIndex);
+    expect(root.stores.chat.getState().runStates.s1).toBe("streaming");
+    socket.deliver({ type: "text_delta", sessionId: "s1", text: "for Ithaca." });
+    expect(buffer(root).messages.at(-1)?.content).toBe("Sail for Ithaca.");
+  });
+
+  test(`a late chunked ${mode} keeps an exchange completed while waiting`, () => {
+    vi.useFakeTimers();
+    const opened = openTail();
+    const { root, socket } = opened;
+    const chat = root.stores.chat.getState();
+    chat.addUserMessage("s1", "Where next?");
+    chat.startAssistantMessage("s1", "sail");
+    const reply = olderReply(opened, mode);
+    chat.appendText("s1", "Sail home.");
+    chat.finishAssistantMessage("s1");
+    vi.advanceTimersByTime(21_000);
+    expect(buffer(root).historyPage?.status).toBe("failed");
+    socket.deliver({ ...reply, messages: reply.messages.slice(0, 40) });
+    expect(buffer(root).historyPage).toMatchObject({
+      status: "loading",
+      progress: { received: 40, total: reply.messages.length },
+    });
+    vi.advanceTimersByTime(19_999);
+    expect(buffer(root).messages).toHaveLength(102);
+    socket.deliver({
+      ...reply,
+      append: true,
+      chunkIndex: reply.startIndex + 40,
+      messages: reply.messages.slice(40),
+    });
+    expect(buffer(root).messages.map((m) => m.content)).toEqual([
+      ...voyage.slice(reply.startIndex).map((m) => m.content),
+      "Where next?",
+      "Sail home.",
+    ]);
+    expect(buffer(root).isStreaming).toBe(false);
+    expect(root.stores.chat.getState().runStates.s1).toBeUndefined();
+  });
+}
+
+test("silence after a late first chunk still discards the incomplete older page", () => {
+  vi.useFakeTimers();
+  const opened = openTail();
+  const { socket, root } = opened;
+  const reply = olderReply(opened, "prepend");
+  vi.advanceTimersByTime(21_000);
+  socket.deliver({ ...reply, messages: voyage.slice(100, 140) });
+  expect(buffer(root).historyPage?.progress?.received).toBe(40);
+  vi.advanceTimersByTime(20_000);
+  expect(buffer(root).historyPage?.status).toBe("failed");
+  expect(buffer(root).historyPage?.progress).toBeUndefined();
+  socket.deliver({ ...reply, append: true, chunkIndex: 140, messages: voyage.slice(140, 200) });
+  expect(buffer(root).messages).toHaveLength(100);
+  expect(resumeFrame(socket).pageId).toBe(reply.pageId);
+});
+
+for (const boundary of ["disconnect", "session", "eviction", "account", "refusal"] as const) {
+  test(`a late first frame stays obsolete after ${boundary}`, async () => {
+    vi.useFakeTimers();
+    const opened = openTail();
+    const { socket, root } = opened;
+    const reply = olderReply(opened, "prepend");
+    vi.advanceTimersByTime(21_000);
+    expect(buffer(root).historyPage?.status).toBe("failed");
+    const chat = root.stores.chat;
+    if (boundary === "disconnect") socket.drop();
+    if (boundary === "session") {
+      chat.getState().setActiveSession("s2");
+      chat.getState().setActiveSession("s1");
+    }
+    if (boundary === "eviction") {
+      // Even if the exact range object comes back, the read was retired.
+      const saved = buffer(root);
+      chat.setState({ buffers: {} });
+      chat.setState({ buffers: { s1: saved } });
+    }
+    if (boundary === "account") {
+      await root.authLock.expire();
+      root.authLock.dropContext();
+    }
+    if (boundary === "refusal")
+      socket.deliver({
+        type: "error",
+        code: "SESSION_LOAD_ERROR",
+        sessionId: "s1",
+        message: "Try again",
+      });
+    socket.deliver(reply);
+    root.connection.handleServerMessage(JSON.parse(JSON.stringify(reply)));
+    if (boundary === "account") expect(buffer(root)).toBeUndefined();
+    else expect(buffer(root).messages).toHaveLength(100);
+  });
+}
+
 test("a slow replacement stays live on contiguous chunks and publishes atomically", () => {
   vi.useFakeTimers();
   const { root, socket, earlier, page } = openTail();
