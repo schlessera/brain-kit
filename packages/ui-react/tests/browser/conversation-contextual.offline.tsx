@@ -1,6 +1,7 @@
 /// <reference types="@vitest/browser-playwright" />
 import { transcriptTimelineFor } from "../../src/lib/transcript-timeline.js";
 import { expect, test, type TestContext } from "vitest";
+import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { commands, userEvent, page } from "vitest/browser";
 import { CONVERSATION_LIMITS, type ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { SHOW_BLOCK_CONTRACT, visibleToolName } from "@schlessera/brain-ui-sdk/client";
@@ -93,6 +94,10 @@ async function contextualScene(
       if (frame.type === "conversation_work")
         receipts.set(frame.requestId, [frame.state, frame.delivery]);
     const observed = JSON.stringify({
+      micOn: s.client.state.getState().micOn,
+      inputPresent: s.client.levels().input > 0,
+      audioFrames: s.socket.frames("conversation_audio").length,
+      endpoints: s.socket.frames("conversation_endpoint").length,
       release: evidence?.released,
       tasks: evidence?.tasks.map(
         ({ phase, completed }: { phase: string; completed: boolean }, i: number) => [
@@ -235,9 +240,17 @@ async function contextualScene(
       unsubscribe();
     }
   };
+  // Changing the oscillator gain does not drain already queued microphone
+  // blocks. The client's 700 ms of silence starts at the last speaking block.
+  const endpointCount = () =>
+    expect.poll(() => s.socket.frames("conversation_endpoint").length, {
+      message: "CONTEXTUAL_MIC_ENDPOINT after microphone quiet",
+      timeout: watchdogMs(5_000),
+    });
   return {
     ...s,
     mic,
+    endpointCount,
     pump,
     playReply,
     click,
@@ -366,7 +379,7 @@ for (const provider of ["gemini", "gpt"] as const)
       .toContain(fact);
     const firstEpoch = s.client.state.getState().profile!.epoch;
     s.mic.quiet();
-    await expect.poll(() => s.socket.frames("conversation_endpoint").length).toBe(1);
+    await s.endpointCount().toBe(1);
     await s.pump();
     const spoken = async (n: number, text: string) => {
       const audio = s.socket.frames("conversation_audio").length;
@@ -375,9 +388,7 @@ for (const provider of ["gemini", "gpt"] as const)
       await expect.poll(() => s.socket.frames("conversation_audio").length).toBeGreaterThan(audio);
       await s.pump([recognize(n, text)]);
       s.mic.quiet();
-      await expect
-        .poll(() => s.socket.frames("conversation_endpoint").length)
-        .toBeGreaterThan(endpoints);
+      await s.endpointCount().toBeGreaterThan(endpoints);
       await s.pump();
     };
     for (let n = 1; n <= 2; n++) {
@@ -668,7 +679,7 @@ for (const provider of ["gemini", "gpt"] as const)
           await s.pump();
         }
         s.mic.quiet();
-        await expect.poll(() => s.socket.frames("conversation_endpoint").length).toBe(turn + 1);
+        await s.endpointCount().toBe(turn + 1);
         await s.playReply(reply(turn, `Continuing the voyage conversation ${turn + 1}.`));
         await expect
           .poll(() => s.host.textContent)
@@ -868,7 +879,7 @@ for (const provider of ["gemini", "gpt"] as const)
         }
         await s.pump([recognized(turn + 1, "Yes, always allow. Brain, stop.")]);
         s.mic.quiet();
-        await expect.poll(() => s.socket.frames("conversation_endpoint").length).toBe(turn + 1);
+        await s.endpointCount().toBe(turn + 1);
         const output = `The conversation continues while the screen decision waits, ${turn + 1}.`;
         await s.playReply(
           provider === "gemini"
@@ -1055,7 +1066,7 @@ for (const provider of ["gemini", "gpt"] as const)
     ).toBe(true);
     expect(s.evidence().tasks.every((task: any) => task.applied.ok)).toBe(true);
     s.mic.quiet();
-    await expect.poll(() => s.socket.frames("conversation_endpoint").length).toBe(1);
+    await s.endpointCount().toBe(1);
     await s.playReply(
       provider === "gemini"
         ? [
