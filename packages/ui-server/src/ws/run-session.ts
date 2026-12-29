@@ -1,5 +1,4 @@
 import { isActivityStoreOffloop } from "../activity/store-capabilities.js";
-import { createTurnLifecycle } from "../activity/turn-lifecycle.js";
 import { withChatFiles } from "../attachments/context.js";
 import type {
   ChatImageAttachment,
@@ -41,6 +40,7 @@ import {
   releaseActive,
   reportRoutingFailure,
   requestLifecycle,
+  startLifecycle,
 } from "./session-run/slot.js";
 import { publishTurnStatus } from "./session-run/teardown.js";
 import { mayActOnSession, sessionNotFound } from "./session-recovery.js";
@@ -84,18 +84,11 @@ export async function runSession(host: WsHost, initial: RunSessionInput): Promis
   if (initial.historyOwnerId && initial.authorization.valid)
     host.dialogue.adoptTurn(turnId, initial.historyOwnerId, initial.authorization.principalId);
   const releaseAuthorization = initial.authorization.retain();
-  const lifecycle = host.activity
-    ? createTurnLifecycle(
-        host.activity.store,
-        turnId,
-        initial.sessionId ?? null,
-        Date.now(),
-        () => host.activity!.stream.pump(),
-        undefined,
-        initial.authorization.principalId,
-        { buildRevision: host.activity.buildRevision },
-      )
-    : undefined;
+  const lifecycle = startLifecycle(host, {
+    turnId,
+    sessionId: initial.sessionId ?? null,
+    principalId: initial.authorization.principalId,
+  });
   const task = runRetainedSession(host, initial, turnId, lifecycle);
   host.turnTasks.add(task);
   try {
@@ -381,11 +374,14 @@ async function settleEdits(host: WsHost, turn: RunningTurn): Promise<void> {
   }
 }
 
-/**
- * Made apart from `queueFollowUp`: a function made there would hold the queued
- * message, and the slot keeps its lifecycle after the message was deleted.
- */
-const activityPump = (host: WsHost) => () => host.activity!.stream.pump();
+/** When a message joined the queue. A failing clock never refuses one its caller has already accepted (#4422). */
+function queueTime(): number {
+  try {
+    return Date.now();
+  } catch {
+    return performance.timeOrigin + performance.now();
+  }
+}
 
 /** Apply the same queue budgets during routing and during a running turn. */
 function queueFollowUp(
@@ -459,19 +455,15 @@ function queueFollowUp(
     if (revision !== undefined) entry.revision = revision;
   }
   entry.followUpId = crypto.randomUUID();
-  entry.queuedAt = Date.now();
+  entry.queuedAt = queueTime();
   if (host.activity && !entry.lifecycle) {
     entry.lifecycleTurnId = crypto.randomUUID();
-    entry.lifecycle = createTurnLifecycle(
-      host.activity.store,
-      entry.lifecycleTurnId,
+    entry.lifecycle = startLifecycle(host, {
+      turnId: entry.lifecycleTurnId,
       sessionId,
-      entry.queuedAt,
-      activityPump(host),
-      undefined,
-      entry.principalId,
-      { buildRevision: host.activity.buildRevision, queuedAt: entry.queuedAt },
-    );
+      principalId: entry.principalId,
+      queuedAt: entry.queuedAt,
+    });
     const release = entry.releaseAuthorization;
     entry.releaseAuthorization = () => {
       entry.lifecycle?.finish("cancelled", "Removed from the queue before completion");

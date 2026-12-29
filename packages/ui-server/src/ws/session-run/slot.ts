@@ -184,6 +184,49 @@ export function firstRequest(
 }
 
 /**
+ * A turn's lifecycle, or none when it cannot be created: it only describes the
+ * turn, so a clock or store that throws never refuses one or strands the
+ * authorization its caller has just retained (#4422). It holds only these
+ * strings: a callback made beside a queued message would keep the message after
+ * it was deleted.
+ */
+export function startLifecycle(
+  host: WsHost,
+  turn: {
+    turnId: string;
+    sessionId: string | null;
+    principalId: string;
+    queuedAt?: number | undefined;
+  },
+): TurnLifecycle | undefined {
+  const { activity } = host;
+  if (!activity) return undefined;
+  try {
+    return createTurnLifecycle(
+      activity.store,
+      turn.turnId,
+      turn.sessionId,
+      turn.queuedAt ?? Date.now(),
+      () => activity.stream.pump(),
+      undefined,
+      turn.principalId,
+      { buildRevision: activity.buildRevision, queuedAt: turn.queuedAt },
+    );
+  } catch (error) {
+    try {
+      host.log.emit({
+        severityText: "WARN",
+        body: "turn lifecycle could not be created; the turn runs without one",
+        attributes: { "turn.id": turn.turnId, error: String(error) },
+      });
+    } catch {
+      /* diagnostic only */
+    }
+    return undefined;
+  }
+}
+
+/**
  * The lifecycle a request's turn reports on: the slot's own for its first
  * turn, the one the queue created for a follow-up, or a new one.
  */
@@ -196,18 +239,12 @@ export function requestLifecycle(
   if (turn.turnId === slot.firstTurnId) return initialLifecycle;
   return (
     current.lifecycle ??
-    (host.activity
-      ? createTurnLifecycle(
-          host.activity.store,
-          turn.turnId,
-          turn.sessionId,
-          current.queuedAt ?? Date.now(),
-          () => host.activity!.stream.pump(),
-          undefined,
-          current.principalId,
-          { buildRevision: host.activity.buildRevision, queuedAt: current.queuedAt },
-        )
-      : undefined)
+    startLifecycle(host, {
+      turnId: turn.turnId,
+      sessionId: turn.sessionId,
+      principalId: current.principalId,
+      queuedAt: current.queuedAt,
+    })
   );
 }
 
