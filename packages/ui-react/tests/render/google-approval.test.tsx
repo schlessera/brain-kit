@@ -2,8 +2,6 @@ import { registerGoogleApprovalDom, unregisterGoogleApprovalDom } from "./google
 registerGoogleApprovalDom();
 import { afterAll, afterEach, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
-import * as framerMotion from "framer-motion";
-import type { ReactNode } from "react";
 import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
 import {
   GOOGLE_MAIL_APPROVAL_SCHEMA,
@@ -40,17 +38,6 @@ import { hostBrain } from "../../../ui-server/tests/helpers/host-brain.js";
 import { testAuthorization, testPrincipal } from "../../../ui-server/tests/helpers/principal.js";
 
 const roots: BrainUiRoot[] = [];
-/**
- * The root's provider with animations skipped, as `gmail-tools.test.tsx` draws it: a row that settles
- * animates its details closed, and happy-dom rejects a cancelled animation's `finished` promise, which a
- * test that ends mid-animation would leave to the next. Read through the namespace, for the reason given there.
- */
-const MotionConfig = (framerMotion as Partial<typeof framerMotion>).MotionConfig;
-const Provided = ({ root, children }: { root: BrainUiRoot; children: ReactNode }) => (
-  <BrainUiProvider root={root}>
-    {MotionConfig ? <MotionConfig skipAnimations>{children}</MotionConfig> : children}
-  </BrainUiProvider>
-);
 /** A Google read card's choice, or a mail card's standing flag, as a card hands it to the reply path. */
 type Choice = boolean | { choice: string; forSession?: boolean };
 /** The request the store holds under `id` now: what a card drawn from the current store hands the reply path. */
@@ -621,10 +608,10 @@ function socketScene(
     ) : null;
   }
   const view = render(
-    <Provided root={root}>
+    <BrainUiProvider root={root}>
       <View />
       <textarea data-composer />
-    </Provided>,
+    </BrainUiProvider>,
   );
   if (surface === "timeline") expectTimelineApproval(view.container, "google-card");
   const answers = () =>
@@ -2773,9 +2760,9 @@ test.each([
       );
     }
     const view = render(
-      <Provided root={root}>
+      <BrainUiProvider root={root}>
         <View />
-      </Provided>,
+      </BrainUiProvider>,
     );
     const row = openTimelineRow(
       view.container,

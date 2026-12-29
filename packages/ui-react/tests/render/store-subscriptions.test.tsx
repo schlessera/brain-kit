@@ -15,9 +15,9 @@ import {
 
 registerStoreSubscriptionsDom();
 
-import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, render } from "@testing-library/react";
-import { createElement, forwardRef, Profiler, type ReactNode } from "react";
+import { Profiler } from "react";
 import type { ActivitySpan } from "@schlessera/brain-ui-sdk/protocol";
 
 import { ActivityPage } from "../../src/components/activity/activity-page.js";
@@ -28,34 +28,6 @@ import { ConversationField } from "../../src/components/voice/conversation-field
 import { ConversationStartCard } from "../../src/components/voice/start-card.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
-
-// As in answer-suggestions.test.tsx: motion elements are plain DOM wrappers,
-// so an animation that outlives its element cannot fail a test.
-const motionElements = new Map<string, ReturnType<typeof motionElement>>();
-function motionElement(tag: string) {
-  return forwardRef<HTMLElement, Record<string, unknown>>(
-    (
-      { initial: _initial, animate: _animate, exit: _exit, transition: _transition, ...props },
-      ref,
-    ) => createElement(tag, { ...props, ref }),
-  );
-}
-mock.module("framer-motion", () => ({
-  useReducedMotion: () => true,
-  AnimatePresence: ({ children }: { children?: ReactNode }) => children,
-  motion: new Proxy(
-    {},
-    {
-      get: (_target, tag: string) => {
-        const existing = motionElements.get(tag);
-        if (existing) return existing;
-        const element = motionElement(tag);
-        motionElements.set(tag, element);
-        return element;
-      },
-    },
-  ),
-}));
 
 const IN_VIEW = "odysseus-sirens";
 const AWAY = "odysseus-cyclops";

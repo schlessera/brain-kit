@@ -14,8 +14,6 @@ registerToolResultCutDom();
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render as mount, within } from "@testing-library/react";
-import * as framerMotion from "framer-motion";
-import type { ReactNode } from "react";
 import { GET_CURRENT_LOCATION_CONTRACT, visibleToolName } from "@schlessera/brain-ui-sdk/client";
 import type { ServerMessage, SessionHistoryMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { GITHUB_TOOL_NAMES, GMAIL_TOOL_NAMES } from "@schlessera/brain-ui-sdk/tool-contracts";
@@ -43,19 +41,6 @@ afterAll(async () => {
   await act(async () => cleanup());
   await unregisterToolResultCutDom();
 });
-
-/**
- * The root's provider, with animations skipped: a row that opens animates its
- * height, and happy-dom rejects a cancelled animation's `finished` promise.
- * Read through the namespace: another render test in the same worker may have
- * replaced framer-motion with plain elements and no `MotionConfig`.
- */
-const MotionConfig = (framerMotion as Partial<typeof framerMotion>).MotionConfig;
-const Provided = ({ root, children }: { root: BrainUiRoot; children: ReactNode }) => (
-  <BrainUiProvider root={root}>
-    {MotionConfig ? <MotionConfig skipAnimations>{children}</MotionConfig> : children}
-  </BrainUiProvider>
-);
 
 /** The transcript as the chat draws it: each stored message through its own `MessageBubble`. */
 function Transcript() {
@@ -105,9 +90,9 @@ function replay(toolCalls: HistoryCall[], backend?: "claude" | "pi") {
     ],
   } as unknown as ServerMessage);
   const view = mount(
-    <Provided root={root}>
+    <BrainUiProvider root={root}>
       <Transcript />
-    </Provided>,
+    </BrainUiProvider>,
   );
   return { view, root };
 }

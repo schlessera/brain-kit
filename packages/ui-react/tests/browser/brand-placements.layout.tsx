@@ -54,11 +54,8 @@ async function mount(width: number, theme: string, node: ReactNode, animated = t
   await document.fonts.ready;
   await settle();
   await settle();
-  // framer-motion fades both screens in; wait for the end state before measuring.
-  if (animated)
-    await expect
-      .poll(() => getComputedStyle(host!.firstElementChild!.firstElementChild!).opacity)
-      .toBe("1");
+  // Wait for CSS entry keyframes on the login or welcome panel, if enabled.
+  if (animated) await Promise.all(host.getAnimations({ subtree: true }).map((a) => a.finished));
 }
 
 /**

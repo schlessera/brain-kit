@@ -9,42 +9,14 @@ import { registerTaskContextRowDom, unregisterTaskContextRowDom } from "./task-c
 
 registerTaskContextRowDom();
 
-import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, render } from "@testing-library/react";
-import { createElement, forwardRef, type ReactNode } from "react";
 
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import type { ChatMessage } from "../../src/stores/chat-state.js";
 import type { ConversationRecognition } from "../../src/voice/conversation-client.js";
-
-// As in store-subscriptions.test.tsx: motion elements are plain DOM wrappers.
-const motionElements = new Map<string, ReturnType<typeof motionElement>>();
-function motionElement(tag: string) {
-  return forwardRef<HTMLElement, Record<string, unknown>>(
-    (
-      { initial: _initial, animate: _animate, exit: _exit, transition: _transition, ...props },
-      ref,
-    ) => createElement(tag, { ...props, ref }),
-  );
-}
-mock.module("framer-motion", () => ({
-  useReducedMotion: () => true,
-  AnimatePresence: ({ children }: { children?: ReactNode }) => children,
-  motion: new Proxy(
-    {},
-    {
-      get: (_target, tag: string) => {
-        const existing = motionElements.get(tag);
-        if (existing) return existing;
-        const element = motionElement(tag);
-        motionElements.set(tag, element);
-        return element;
-      },
-    },
-  ),
-}));
 
 const SESSION = "odysseus-aeolus";
 

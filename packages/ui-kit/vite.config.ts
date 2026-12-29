@@ -28,7 +28,6 @@ export function createViteBaseConfig() {
         "tldts",
         "mermaid",
         "clsx",
-        "framer-motion",
         "graphology-layout-forceatlas2/defaults.js",
         "graphology-layout-forceatlas2/helpers.js",
         "graphology-layout-forceatlas2/iterate.js",

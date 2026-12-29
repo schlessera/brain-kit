@@ -23,8 +23,7 @@ import {
   within,
   type RenderResult,
 } from "@testing-library/react";
-import * as framerMotion from "framer-motion";
-import type { ReactElement, ReactNode } from "react";
+import type { ReactElement } from "react";
 import {
   visibleToolName,
   type ToolCallView,
@@ -127,29 +126,12 @@ function makeRoot(options: { api?: boolean } = {}): BrainUiRoot {
   return root;
 }
 
-/**
- * The root's provider, with animations skipped: a row that opens animates its
- * height, and happy-dom rejects a cancelled animation's `finished` promise,
- * which unmounting mid-animation would leave unhandled.
- *
- * Read through the namespace: `mock.module` is process-wide, so a render test
- * that ran earlier in the same worker may have replaced framer-motion with
- * plain elements and no `MotionConfig`, and a named import would then fail to
- * link. Those elements never animate, so there is nothing to skip.
- */
-const MotionConfig = (framerMotion as Partial<typeof framerMotion>).MotionConfig;
-const Provided = ({ root, children }: { root: BrainUiRoot; children: ReactNode }) => (
-  <BrainUiProvider root={root}>
-    {MotionConfig ? <MotionConfig skipAnimations>{children}</MotionConfig> : children}
-  </BrainUiProvider>
-);
-
 function render(ui: ReactElement, session: string | null = SESSION) {
   const root = makeRoot();
   // A session, so the rest of a body is possible: a test that sees no request
   // has proved the card did not ask, not that it could not.
   if (session) root.stores.chat.setState({ activeSessionId: session });
-  return { view: mount(<Provided root={root}>{ui}</Provided>), root };
+  return { view: mount(<BrainUiProvider root={root}>{ui}</BrainUiProvider>), root };
 }
 
 type Tool = "search" | "read";
@@ -285,9 +267,9 @@ function transcript(
     ],
   } as unknown as ServerMessage);
   const view = mount(
-    <Provided root={root}>
+    <BrainUiProvider root={root}>
       <Transcript />
-    </Provided>,
+    </BrainUiProvider>,
   );
   // History mounts collapsed: the run's summary row opens it, then the call's own row.
   fireEvent.click(view.getByRole("button", { name: "1 step" }));
@@ -1607,7 +1589,7 @@ describe("a failed load of the rest reports its cause (#5444)", () => {
     const { name, renderer: r } = renderer("read");
     const Output = r.Output!;
     const view = mount(
-      <Provided root={root}>
+      <BrainUiProvider root={root}>
         {list.map(([key, message]) => (
           <div key={key} data-card={key}>
             <Output
@@ -1617,7 +1599,7 @@ describe("a failed load of the rest reports its cause (#5444)", () => {
             />
           </div>
         ))}
-      </Provided>,
+      </BrainUiProvider>,
     );
     const box = (key: string) => view.container.querySelector<HTMLElement>(`[data-card='${key}']`)!;
     const showRest = (key: string) =>
@@ -1786,10 +1768,10 @@ describe("a failed load of the rest reports its cause (#5444)", () => {
     const second = makeRoot();
     for (const root of [first, second]) root.stores.chat.setState({ activeSessionId: SESSION });
     const heard = [reportsOf(first), reportsOf(second)];
-    const view = mount(<Provided root={first}>{card}</Provided>);
+    const view = mount(<BrainUiProvider root={first}>{card}</BrainUiProvider>);
     await act(async () => fireEvent.click(showTheRest(view)));
     expect(detailState(view), "the first root's request is in flight").toEqual(["loading"]);
-    await act(async () => view.rerender(<Provided root={second}>{card}</Provided>));
+    await act(async () => view.rerender(<BrainUiProvider root={second}>{card}</BrainUiProvider>));
     expect(signals[0]?.aborted, "GMAIL_DETAIL_NEW_ROOT_CANCELS_THE_OLD_REQUEST").toBe(true);
     expect(detailState(view), "GMAIL_DETAIL_NEW_ROOT_OFFERS_THE_REST_AGAIN").toEqual(["idle"]);
     await act(async () => late.resolve(SHAPES.proxy.reply()));

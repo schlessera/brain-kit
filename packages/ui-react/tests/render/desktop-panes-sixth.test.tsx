@@ -12,7 +12,6 @@ registerDesktopPanesDom();
 
 import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { createElement, forwardRef, type ReactNode } from "react";
 import type { GraphNodePayload } from "@schlessera/brain-ui-sdk/protocol";
 
 import { FilePanel } from "../../src/components/files/file-panel.js";
@@ -30,29 +29,6 @@ import { useActivityStore } from "../../src/stores/activity-store.js";
 import { useGraphStore } from "../../src/stores/graph-store.js";
 import { useUIStore } from "../../src/stores/ui-store.js";
 
-function createMotionElement(tag: string) {
-  return forwardRef<HTMLElement, Record<string, unknown>>(
-    ({ initial: _i, animate: _a, exit: _e, transition: _t, ...props }, ref) =>
-      createElement(tag, { ...props, ref }),
-  );
-}
-const motionElements = new Map<string, ReturnType<typeof createMotionElement>>();
-mock.module("framer-motion", () => ({
-  useReducedMotion: () => true,
-  AnimatePresence: ({ children }: { children?: ReactNode }) => children,
-  motion: new Proxy(
-    {},
-    {
-      get: (_target, tag: string) => {
-        const existing = motionElements.get(tag);
-        if (existing) return existing;
-        const element = createMotionElement(tag);
-        motionElements.set(tag, element);
-        return element;
-      },
-    },
-  ),
-}));
 // happy-dom has no WebGL; the canvas is runtime-tested in a real browser.
 mock.module("../../src/components/graph/graph-canvas.js", () => ({
   default: () => <div data-testid="graph-canvas" />,

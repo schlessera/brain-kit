@@ -19,6 +19,9 @@ import { createRoot } from "react-dom/client";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import { ToolMessage } from "../tool-message.js";
+import { MessageBubble } from "../../src/components/chat/message-bubble.js";
+import { WelcomeState } from "../../src/components/chat/welcome-state.js";
+import { ConnectionGate } from "../../src/components/connectivity/connection-gate.js";
 import type { ToolCall } from "../../src/stores/chat-store.js";
 
 let styles: HTMLStyleElement;
@@ -151,4 +154,87 @@ test('a data-motion="reduce" ancestor stills the row as the media query does', a
   expect.soft(started, "DATA_MOTION_HOVER_STARTS_NO_TRANSITION").toEqual([]);
   expect.soft(running(row), "DATA_MOTION_ROW_RUNS_NO_ANIMATION").toEqual([]);
   expect.soft(getComputedStyle(row).transitionDuration, "DATA_MOTION_ROW_LENGTH_ZERO").toBe("0s");
+});
+
+/** Sample at insertion, before the first paint or any async probe response. */
+function entries(ctx: TestContext) {
+  const ui = createBrainUiRoot({
+    storage: null,
+    request: async () => {
+      throw new Error("offline");
+    },
+  });
+  ui.stores.connection.setState({ vpnStatus: "connected" });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const renderer = createRoot(host);
+  ctx.onTestFinished(() => {
+    flushSync(() => renderer.unmount());
+    ui.dispose();
+    host.remove();
+  });
+  flushSync(() =>
+    renderer.render(
+      <BrainUiProvider root={ui}>
+        <ConnectionGate>
+          <WelcomeState onAction={() => {}} />
+          <MessageBubble
+            message={{
+              id: "voyage",
+              role: "user",
+              timestamp: Date.UTC(2026, 6, 12),
+              content: "Check the raft.",
+              parts: [],
+              toolCalls: [],
+              isStreaming: false,
+            }}
+            onToolApproval={() => {}}
+            onAskUserSubmit={() => {}}
+            onAskUserCancel={() => {}}
+            onAskUserListSubmit={() => {}}
+          />
+        </ConnectionGate>
+      </BrainUiProvider>,
+    ),
+  );
+  flushSync(() => ui.stores.connection.setState({ vpnStatus: "unreachable" }));
+  return host;
+}
+
+test("reduced motion shows the bubble, welcome and offline banner at rest on insertion", (ctx) => {
+  expect(matchMedia("(prefers-reduced-motion: reduce)").matches).toBe(true);
+  const host = entries(ctx);
+  for (const selector of [".bk-enter-message", ".bk-enter-fade-up", ".bk-enter-banner"]) {
+    const node = host.querySelector(selector);
+    expect(node, selector).not.toBeNull();
+    const style = getComputedStyle(node!);
+    expect.soft(style.opacity, selector).toBe("1");
+    expect.soft(style.transform, selector).toBe("none");
+  }
+  expect(document.getAnimations()).toHaveLength(0);
+});
+
+test("normal motion animates the new message bubble", async (ctx) => {
+  await commands.dictationMotion("no-preference");
+  ctx.onTestFinished(() => commands.dictationMotion("reduce"));
+  const bubble = entries(ctx).querySelector<HTMLElement>(".bk-enter-message")!;
+  expect(running(bubble)).toContain("bk-fade-up-6 running");
+});
+
+test("a tool detail has its full height from insertion without intrinsic size interpolation", async (ctx) => {
+  await commands.dictationMotion("no-preference");
+  ctx.onTestFinished(() => commands.dictationMotion("reduce"));
+  const row = await mount(ctx);
+  const entry = row.closest<HTMLElement>("[data-tool-call]")!;
+  // Use only numeric interpolation, as in engines without interpolate-size.
+  entry.style.setProperty("interpolate-size", "numeric-only");
+  flushSync(() => row.click());
+  const detail = entry.querySelector<HTMLElement>(".bk-enter-detail")!;
+  const height = detail.getBoundingClientRect().height;
+  expect(height).toBeGreaterThan(0);
+  expect(detail.clientHeight).toBeGreaterThanOrEqual(detail.scrollHeight);
+  await Promise.all(detail.getAnimations().map((a) => a.finished));
+  expect(detail.getBoundingClientRect().height).toBe(height);
+  flushSync(() => row.click());
+  expect(detail.isConnected).toBe(false);
 });

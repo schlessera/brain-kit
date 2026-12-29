@@ -13,9 +13,8 @@ import {
 } from "./answer-suggestions-dom.js";
 registerAnswerSuggestionsDom();
 
-import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
-import { createElement, forwardRef, type ReactNode } from "react";
 import { SHOW_BLOCK_CONTRACT, visibleToolName, type Block } from "@schlessera/brain-ui-sdk/client";
 import type {
   MessageSource,
@@ -34,36 +33,6 @@ import {
 } from "../../src/lib/answer-suggestions.js";
 import type { ChatMessage } from "../../src/stores/chat-state.js";
 import { SUGGESTIONS } from "../block-fixtures.js";
-
-// happy-dom rejects an animation's `finished` promise when a message
-// unmounts mid-animation, and the rejection fails whichever test is running.
-// These tests are about what the transcript draws, not the animation engine,
-// so motion elements are plain DOM wrappers, as in smoke-harness.tsx.
-const motionElements = new Map<string, ReturnType<typeof motionElement>>();
-function motionElement(tag: string) {
-  return forwardRef<HTMLElement, Record<string, unknown>>(
-    (
-      { initial: _initial, animate: _animate, exit: _exit, transition: _transition, ...props },
-      ref,
-    ) => createElement(tag, { ...props, ref }),
-  );
-}
-mock.module("framer-motion", () => ({
-  useReducedMotion: () => true,
-  AnimatePresence: ({ children }: { children?: ReactNode }) => children,
-  motion: new Proxy(
-    {},
-    {
-      get: (_target, tag: string) => {
-        const existing = motionElements.get(tag);
-        if (existing) return existing;
-        const element = motionElement(tag);
-        motionElements.set(tag, element);
-        return element;
-      },
-    },
-  ),
-}));
 
 afterEach(cleanup);
 afterAll(unregisterAnswerSuggestionsDom);

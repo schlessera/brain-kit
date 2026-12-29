@@ -6,9 +6,8 @@
 import { registerHandoffEntryDom, unregisterHandoffEntryDom } from "./handoff-entry-dom.js";
 registerHandoffEntryDom();
 
-import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
-import { createElement, forwardRef, type ReactNode } from "react";
 
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
@@ -18,36 +17,6 @@ import { SessionsPane } from "../../src/components/chat/sessions-pane.js";
 import { DesktopPalette } from "../../src/components/layout/desktop-palette.js";
 import { HandoffCard, useBackendName } from "../../src/components/chat/handoff-links.js";
 import { composeHandoffText } from "@schlessera/brain-ui-sdk/protocol";
-
-// happy-dom rejects an animation's `finished` promise when an element
-// unmounts mid-animation, and the rejection fails whichever test is running.
-// These tests are about the entry, not the animation engine, so motion
-// elements are plain DOM wrappers, as in answer-suggestions.test.tsx.
-const motionElements = new Map<string, ReturnType<typeof motionElement>>();
-function motionElement(tag: string) {
-  return forwardRef<HTMLElement, Record<string, unknown>>(
-    (
-      { initial: _initial, animate: _animate, exit: _exit, transition: _transition, ...props },
-      ref,
-    ) => createElement(tag, { ...props, ref }),
-  );
-}
-mock.module("framer-motion", () => ({
-  useReducedMotion: () => true,
-  AnimatePresence: ({ children }: { children?: ReactNode }) => children,
-  motion: new Proxy(
-    {},
-    {
-      get: (_target, tag: string) => {
-        const existing = motionElements.get(tag);
-        if (existing) return existing;
-        const element = motionElement(tag);
-        motionElements.set(tag, element);
-        return element;
-      },
-    },
-  ),
-}));
 
 afterEach(cleanup);
 afterAll(unregisterHandoffEntryDom);
