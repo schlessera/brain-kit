@@ -79,6 +79,10 @@ const fault: {
   /** Answer the authenticated status with this body. */
   status?: unknown;
   history?: Promise<void>;
+  /** Hold every replay back until it is let go on its own, by its place here. */
+  steps?: Array<() => void>;
+  /** Keep a turn's message out of the stored conversation until the turn ends. */
+  unsaved?: boolean;
 } = {
   refuse: false,
   silent: false,
@@ -87,6 +91,8 @@ const fault: {
 let waiting = 0;
 let replays = 0;
 let endTurn: (() => void) | undefined;
+/** The running turn reports what it does, then says a little more. */
+let work: (() => void) | undefined;
 function hold() {
   const { promise, resolve } = Promise.withResolvers<void>();
   fault.history = promise;
@@ -192,13 +198,17 @@ beforeAll(async () => {
         waiting++;
         await fault.history.finally(() => waiting--);
       }
+      const { steps } = fault;
+      if (steps) await new Promise<void>((go) => steps.push(go));
       replays++;
-      return structuredClone(transcripts.get(sessionId) ?? []);
+      const stored = transcripts.get(sessionId) ?? [];
+      return structuredClone(fault.unsaved && endTurn ? stored.slice(0, -2) : stored);
     },
-    async startTurn({ prompt, bridge }) {
-      bridge.emit({ type: "session_info", sessionId: WIND, isNew: true });
+    async startTurn({ prompt, bridge, sessionId: resumed }) {
+      bridge.emit({ type: "session_info", sessionId: WIND, isNew: !resumed });
       const answer: SessionHistoryMessage = { role: "assistant", content: "", toolCalls: [] };
       transcripts.set(WIND, [
+        ...(resumed ? transcripts.get(WIND)! : []),
         { role: "user", content: prompt.split("\n", 1)[0]!, toolCalls: [] },
         answer,
       ]);
@@ -206,9 +216,20 @@ beforeAll(async () => {
         answer.content += text;
         bridge.emit({ type: "text_delta", sessionId: WIND, text });
       };
-      say("The wind turns. ");
-      await new Promise<void>((done) => (endTurn = done));
-      say("Ithaca is in sight.");
+      const ended = new Promise<void>((done) => (endTurn = done));
+      work = () => {
+        bridge.emit({
+          type: "status",
+          status: "tool_executing",
+          sessionId: WIND,
+          detail: "Reading the winds",
+        });
+        say("East by north. ");
+      };
+      say(resumed ? "The tide turns. " : "The wind turns. ");
+      await ended;
+      endTurn = work = undefined;
+      say(resumed ? "The harbour is near." : "Ithaca is in sight.");
       bridge.emit({
         type: "result",
         sessionId: WIND,
@@ -301,15 +322,73 @@ async function withPage(run: (page: Page) => Promise<void>, options = {}) {
     fault.probe = undefined;
     fault.status = undefined;
     fault.history = undefined;
+    fault.unsaved = undefined;
+    for (const go of fault.steps?.splice(0) ?? []) go();
+    fault.steps = undefined;
     endTurn?.();
     endTurn = undefined;
     await context.close();
   }
 }
-/** Cut every socket the host holds, without a close frame. */
+/** Another client of this account, whose socket no fault touches. */
+let ally: HostSocket | undefined;
+/** Cut every socket the page holds, without a close frame. */
 const cut = () => {
-  for (const socket of [...sockets]) socket.terminate();
+  for (const socket of [...sockets]) if (socket !== ally) socket.terminate();
 };
+/** Another client of this account, connected before the page loses its socket. */
+async function anotherClient() {
+  const before = new Set(sockets);
+  const socket = new WebSocket(`${origin.replace("http", "ws")}/ws`);
+  await until(() => socket.readyState === WebSocket.OPEN, "the other client", 20_000);
+  ally = [...sockets].find((one) => !before.has(one))!;
+  return {
+    /** Ask in the wind conversation, and wait for the turn to run. */
+    async ask(text: string) {
+      socket.send(JSON.stringify({ type: "chat_message", text, sessionId: WIND }));
+      await until(() => endTurn !== undefined, "the other client's turn", 20_000);
+    },
+    leave() {
+      ally = undefined;
+      socket.close();
+    },
+  };
+}
+/** How many replays the host has ended on the page's sockets from now on. */
+function closings(page: Page) {
+  let seen = 0;
+  page.on("websocket", (socket) =>
+    socket.on("framereceived", ({ payload }) => {
+      if (/"detail":"Session (in progress|loaded)"/.test(String(payload))) seen++;
+    }),
+  );
+  return (count: number) => until(() => seen >= count, `${count} replays ended`, 20_000);
+}
+/** The page loses its socket, and another client starts a turn before it is back. */
+async function turnDuringOutage(page: Page, run: (from: number) => Promise<void>) {
+  await openWind(page);
+  const other = await anotherClient();
+  try {
+    const from = await last(page);
+    fault.refuse = true;
+    cut();
+    await event(page, "closed", from);
+    await other.ask("And the tide?");
+    await run(from);
+  } finally {
+    other.leave();
+  }
+}
+/** A finished conversation in view, started from the page. */
+async function openWind(page: Page) {
+  const composer = page.locator("textarea[data-composer]");
+  await composer.fill("Which way does the wind blow?");
+  await composer.press("Enter");
+  await page.getByText("The wind turns.").waitFor();
+  endTurn!();
+  await page.getByText("Ithaca is in sight.").waitFor();
+  await inSync(page);
+}
 /** The voyage opened from the page, and ready. */
 async function openVoyage(page: Page) {
   await page.evaluate((id) => {
@@ -401,6 +480,91 @@ describe.skipIf(!executablePath)("session readiness in the mounted app", () => {
       await inSync(page);
       expect(await readies(page, from)).toHaveLength(1);
       expect(await recovery(page)).toMatchObject({ state: "measured", atLeast: false });
+    }));
+
+  test("a turn begun during the outage is ready only after the replay that follows its end", () =>
+    withPage((page) =>
+      turnDuringOutage(page, async (from) => {
+        fault.unsaved = true;
+        const ended = closings(page);
+        fault.refuse = false;
+        // The snapshot of the running turn, and the answer to the page's resume.
+        await ended(2);
+        work!();
+        await page.getByText("East by north.").waitFor();
+        expect(await page.getByText("The tide turns.").count(), "said to nobody here").toBe(0);
+        expect((await log(page)).live.session).toBe("resync");
+        expect(await recovery(page)).toEqual({ state: "pending" });
+        const release = hold();
+        try {
+          endTurn!();
+          await held();
+          await page.getByText("The harbour is near.").waitFor();
+          expect(await readies(page, from)).toEqual([]);
+        } finally {
+          release();
+        }
+        await inSync(page);
+        await page.getByText("The tide turns.").waitFor();
+        await ended(3);
+        const ready = await readies(page, from);
+        expect(ready).toHaveLength(1);
+        const loss = (await log(page)).events.find((e) => e.seq > from && e.type === "closed")!;
+        expect(await recovery(page)).toMatchObject({
+          state: "measured",
+          ms: expect.closeTo(ready[0]!.mono - loss.mono, 3),
+        });
+      }),
+    ));
+
+  test("a live status during the reconnect does not end the snapshot or the resume", () =>
+    withPage((page) =>
+      turnDuringOutage(page, async (from) => {
+        const steps: Array<() => void> = (fault.steps = []);
+        const ended = closings(page);
+        const reading = (count: number) =>
+          until(() => steps.length >= count, `${count} reads held`, 20_000);
+        fault.refuse = false;
+        await reading(2);
+        work!();
+        await page.getByText("East by north.").waitFor();
+        endTurn!();
+        await page.getByText("The harbour is near.").waitFor();
+        // The host reads once more for its own record of the turn, and both replays wait
+        // for that. The turn's end then makes it read both again, each let go on its own.
+        await reading(3);
+        for (const go of steps.splice(0)) go();
+        await reading(2);
+        steps.shift()!();
+        await ended(1);
+        await page.getByText("The tide turns.").waitFor();
+        expect((await log(page)).live.session, "one of two").toBe("resync");
+        expect(await readies(page, from)).toEqual([]);
+        steps.shift()!();
+        await inSync(page);
+        expect(await readies(page, from)).toHaveLength(1);
+        expect(await recovery(page)).toMatchObject({ state: "measured" });
+      }),
+    ));
+
+  test("a snapshot with nothing stored yet is over at the host's own closing status", () =>
+    withPage(async (page) => {
+      fault.unsaved = true;
+      const composer = page.locator("textarea[data-composer]");
+      await composer.fill("Which way does the wind blow?");
+      await composer.press("Enter");
+      await page.getByText("The wind turns.").waitFor();
+      const from = await last(page);
+      const ended = closings(page);
+      cut();
+      await event(page, "open", from);
+      await ended(2);
+      work!();
+      await page.getByText("East by north.").waitFor();
+      expect((await log(page)).live.session).toBe("resync");
+      endTurn!();
+      await inSync(page);
+      expect(await readies(page, from)).toHaveLength(1);
     }));
 
   test("a page with no session in view reports none", () =>

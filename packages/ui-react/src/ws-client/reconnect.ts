@@ -25,6 +25,12 @@ export function createReconnectHealing(
   let reattachSessionId: string | null = null;
   /** Sessions whose started follow-up needs history to be whole (#1002). */
   const followUpRefresh = new Set<string>();
+  /**
+   * Sessions whose replay on this socket stopped at a running turn (#577).
+   * What the turn said before this socket opened was streamed to nobody here,
+   * and a backend may keep it only once the turn ends, so its end replays again.
+   */
+  const runningReplays = new Set<string>();
 
   /**
    * Read a session's history again for a started follow-up that arrived
@@ -42,9 +48,11 @@ export function createReconnectHealing(
   }
 
   function resyncIfNeeded(sessionId: string | null): void {
+    if (!sessionId) return;
+    const cutShort = runningReplays.delete(sessionId);
     if (refreshFollowUpHistory(sessionId)) return;
-    if (!resyncSessionId || !sessionId || sessionId !== resyncSessionId) return;
-    resyncSessionId = null;
+    if (sessionId === resyncSessionId) resyncSessionId = null;
+    else if (!cutShort) return;
     send({ type: "session_resume", sessionId });
   }
 
@@ -65,6 +73,8 @@ export function createReconnectHealing(
   function disconnected(): void {
     wasDisconnected = true;
     reattachSessionId = null;
+    // The next socket's own replay says whether the turn still runs.
+    runningReplays.clear();
   }
 
   function connected(): void {
@@ -100,12 +110,18 @@ export function createReconnectHealing(
     refreshAfterTurn(sessionId: string): void {
       followUpRefresh.add(sessionId);
     },
+    /** A replay ended: at a running turn, whose end then replays again, or whole. */
+    replayEnded(sessionId: string, running: boolean): void {
+      if (running) runningReplays.add(sessionId);
+      else runningReplays.delete(sessionId);
+    },
     /** A replay of this session is still due: now, or once its turn ends. */
     pending(sessionId: string): boolean {
       return (
         sessionId === resyncSessionId ||
         sessionId === reattachSessionId ||
-        followUpRefresh.has(sessionId)
+        followUpRefresh.has(sessionId) ||
+        runningReplays.has(sessionId)
       );
     },
     reattaching(): string | null {
@@ -117,6 +133,7 @@ export function createReconnectHealing(
     /** The account's context was dropped: nothing pending survives it. */
     drop(): void {
       followUpRefresh.clear();
+      runningReplays.clear();
       resyncSessionId = null;
     },
     dispose(): void {

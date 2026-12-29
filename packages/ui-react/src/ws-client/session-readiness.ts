@@ -8,19 +8,34 @@ interface Asked {
   pageId?: string;
   /** The host's `session_info` for it arrived. */
   announced: boolean;
-  /** Its page was given up for a newer read, so its history will not be drawn. */
+  /** Its page was given up, so its history will not be drawn and nothing waits for it. */
   superseded: boolean;
 }
 
 interface Replays {
   asked: Asked[];
-  /** A connect snapshot's `session_info` arrived, and its status has not. */
+  /** A connect snapshot's `session_info` arrived, and the end of its replay has not. */
   snapshot: boolean;
   /** A history was drawn, and the status that ends its replay has not arrived. */
   drawn: { answers?: Asked } | null;
   /** This socket brought the session's whole state, or created the session. */
   proven: boolean;
+  /** A replay failed, and none has been asked for since. */
+  failed: boolean;
 }
+
+/**
+ * The host's words on the status that ends a replay (`handleSessionResume`
+ * and `createWsHandlers`, `packages/ui-server/src/ws/`). They matter only for
+ * a replay that drew no history: a snapshot of a session with nothing stored
+ * yet, or a page this client gave up. A turn's own status looks the same
+ * otherwise, and must not pass for the end of a replay. Without these words
+ * such a replay stays due, which never reads as ready.
+ */
+const REPLAY_ENDS: ReadonlySet<string | undefined> = new Set([
+  "Session in progress",
+  "Session loaded",
+]);
 
 /**
  * Whether the selected session's state is whole again on this socket (#577).
@@ -28,8 +43,8 @@ interface Replays {
  * the host's replay has to end (its scoped status follows the history), with
  * no other replay, reattach or final replay after a live turn still due.
  *
- * It only watches what the client already sends and receives, and writes its
- * conclusion to the connection log.
+ * It watches what the client sends and receives, writes its conclusion to the
+ * connection log, and tells the reconnect healing how each replay ended.
  */
 export function createSessionReadiness(
   root: Pick<BrainUiServices, "stores" | "authLock">,
@@ -37,12 +52,16 @@ export function createSessionReadiness(
     log: Pick<ConnectionLog, "session">;
     /** Reconnect healing still owes the session a replay. */
     healing: (sessionId: string) => boolean;
+    /** A replay ended, at a turn that still runs or with the session's whole state. */
+    replayEnded: (sessionId: string, running: boolean) => void;
     /** A voice conversation owns the session's history, so nothing replays it. */
     voiceOwned: (sessionId: string) => boolean;
   },
 ) {
   let open = false;
   let heard = false;
+  /** The host's greeting arrived: an unscoped idle, or a snapshot of the one running session. */
+  let greeted = false;
   /** Inside one frame, where a replay can be over before its successor is asked for. */
   let busy = false;
   let sessions = new Map<string, Replays>();
@@ -52,7 +71,7 @@ export function createSessionReadiness(
   const of = (sessionId: string): Replays => {
     let replays = sessions.get(sessionId);
     if (!replays) {
-      replays = { asked: [], snapshot: false, drawn: null, proven: false };
+      replays = { asked: [], snapshot: false, drawn: null, proven: false, failed: false };
       sessions.set(sessionId, replays);
     }
     return replays;
@@ -67,7 +86,7 @@ export function createSessionReadiness(
     if (
       !heard ||
       restoration ||
-      replays?.asked.length ||
+      replays?.asked.some((one) => !one.superseded) ||
       replays?.snapshot ||
       replays?.drawn ||
       deps.healing(sessionId)
@@ -87,7 +106,7 @@ export function createSessionReadiness(
   }
 
   function reset(): void {
-    open = heard = false;
+    open = heard = greeted = false;
     sessions = new Map();
   }
 
@@ -97,13 +116,19 @@ export function createSessionReadiness(
       requestId?: string;
       turnId?: string;
     };
-    if (!sessionId) return;
+    if (!sessionId) {
+      if (msg.type === "status") greeted = true;
+      return;
+    }
     if (msg.type === "session_info") {
       const replays = of(sessionId);
       if (msg.isNew) replays.proven = true;
       else if (requestId) return;
-      else if (turnId) replays.snapshot = true;
-      else {
+      else if (turnId) {
+        // Later ones announce a turn of their own, and no history follows them.
+        if (!greeted) replays.snapshot = true;
+        greeted = true;
+      } else {
         const asked = replays.asked.find((one) => !one.announced);
         if (asked) asked.announced = true;
       }
@@ -114,29 +139,41 @@ export function createSessionReadiness(
         ? replays.asked.find((one) => one.pageId === msg.pageId)
         : replays.snapshot
           ? undefined
-          : replays.asked.find((one) => one.announced);
+          : (replays.asked.find((one) => one.announced && !one.superseded) ??
+            replays.asked.find((one) => one.announced));
       // A page nobody is waiting for is an earlier range, not a replay.
       if (msg.pageId && !answers) return;
       replays.drawn = { answers };
     } else if (msg.type === "status" && msg.status !== "queued") {
       const replays = of(sessionId);
-      const ended =
-        replays.drawn?.answers ??
-        (replays.drawn || replays.snapshot
-          ? undefined
-          : replays.asked.find((one) => one.announced && one.superseded));
-      if (replays.drawn) replays.proven = true;
+      const { drawn } = replays;
+      // A status that ends no replay is a turn's own: it settles nothing due.
+      if (!drawn && !REPLAY_ENDS.has(msg.detail)) return;
+      const ended = drawn
+        ? drawn.answers
+        : replays.asked.find((one) => one.announced && one.superseded);
       if (ended) replays.asked = replays.asked.filter((one) => one !== ended);
+      else replays.snapshot = false;
       replays.drawn = null;
-      replays.snapshot = false;
+      if (!drawn) return;
+      // The history of a turn that still runs is not the whole answer yet.
+      const running = msg.status !== "idle" && msg.status !== "cancelled";
+      replays.proven = !running && !replays.failed;
+      if (!deps.voiceOwned(sessionId)) deps.replayEnded(sessionId, running);
     } else if (msg.type === "error" && !requestId && !turnId) {
       const replays = of(sessionId);
-      if (msg.code === "SESSION_NOT_FOUND") sessions.delete(sessionId);
-      else if (msg.code === "SESSION_LOAD_ERROR" && (replays.asked.length || replays.snapshot)) {
-        if (replays.snapshot) replays.snapshot = false;
-        else replays.asked.shift();
+      if (msg.code === "SESSION_NOT_FOUND") {
+        sessions.delete(sessionId);
+        deps.replayEnded(sessionId, false);
+      } else if (msg.code === "SESSION_LOAD_ERROR" && (replays.asked.length || replays.snapshot)) {
+        // It names no request. Whichever replay it was, one fewer is due. One
+        // still waited for leaves the state unknown until a later ask is answered.
+        const lost = replays.asked.find((one) => one.superseded) ?? replays.asked[0];
+        if (lost) replays.asked = replays.asked.filter((one) => one !== lost);
+        else replays.snapshot = false;
         replays.drawn = null;
         replays.proven = false;
+        replays.failed ||= !lost?.superseded;
       }
     }
   }
@@ -167,7 +204,9 @@ export function createSessionReadiness(
     },
     /** A `session_resume` for the newest state left on this socket. */
     asked(sessionId: string, pageId?: string): void {
-      of(sessionId).asked.push({ pageId, announced: false, superseded: false });
+      const replays = of(sessionId);
+      replays.asked.push({ pageId, announced: false, superseded: false });
+      replays.failed = false;
       publish();
     },
     superseded(sessionId: string, pageId: string): void {

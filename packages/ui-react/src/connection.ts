@@ -151,6 +151,7 @@ export function createWebSocketClient(root: BrainUiServices) {
   const readiness = createSessionReadiness(root, {
     log,
     healing: (sessionId) => healing.pending(sessionId),
+    replayEnded: (sessionId, running) => healing.replayEnded(sessionId, running),
     voiceOwned: (sessionId) => conversation.historyOwnerFor(sessionId) !== undefined,
   });
   const restoration = createRestorationDriver(root, { send, disposed: () => disposed });

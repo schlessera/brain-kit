@@ -80,12 +80,28 @@ const status = (status: string, sessionId: string | undefined = VOYAGE, more = {
   ...more,
 });
 const greeting = { type: "status", status: "idle" };
+const WIND = { turnId: "wind-turn" };
+/** The host's status at the end of a replay, and one of the running turn's own. */
+const loaded = status("idle", VOYAGE, { detail: "Session loaded" });
+const running = status("thinking", VOYAGE, { ...WIND, detail: "Session in progress" });
+const working = status("tool_executing", VOYAGE, { ...WIND, detail: "Reading the winds" });
+/** The host greets with a snapshot instead of an idle while one turn runs. */
+const snapshot = info(VOYAGE, WIND);
+const result = {
+  type: "result",
+  sessionId: VOYAGE,
+  ...WIND,
+  outcome: "success",
+  durationMs: 1,
+  numTurns: 1,
+  isError: false,
+};
 
-function open(capabilities = {}): Socket {
+function open(capabilities = {}, greet: unknown = greeting): Socket {
   const socket = Socket.instances.at(-1)!;
   socket.readyState = 1;
   socket.onopen?.();
-  socket.deliver({ type: "server_hello", protocolRev: PROTOCOL_REV, capabilities }, greeting);
+  socket.deliver({ type: "server_hello", protocolRev: PROTOCOL_REV, capabilities }, greet);
   return socket;
 }
 /** The voyage in view, replayed and ready. */
@@ -109,11 +125,11 @@ function ready() {
   expect(now()).toBe("resync");
   socket.deliver(info(), history(), status("idle"));
   expect(now()).toBe("ready");
-  const reconnect = () => {
+  const reconnect = (greet?: unknown) => {
     Socket.instances.at(-1)!.drop();
     expect(now()).toBe("none");
     root.connection.reconnectNow();
-    return open();
+    return open({}, greet);
   };
   return { root, socket, log, now, states, recovery, reconnect };
 }
@@ -173,9 +189,9 @@ test("a reconnect in a running turn is ready only after the replay that follows 
   chat.appendText(VOYAGE, "The wind turns");
   expect(now()).toBe("ready");
   socket.deliver(status("thinking", VOYAGE, { turnId: "wind-turn" }));
-  const next = reconnect();
   // The host's snapshot of the running turn comes beside the answer to the resume.
-  next.deliver(info(VOYAGE, { turnId: "wind-turn" }), info());
+  const next = reconnect(snapshot);
+  next.deliver(info());
   next.deliver(history(), status("thinking", VOYAGE, { turnId: "wind-turn" }));
   expect(now()).toBe("resync");
   next.deliver(history(), status("thinking", VOYAGE, { turnId: "wind-turn" }));
@@ -185,6 +201,135 @@ test("a reconnect in a running turn is ready only after the replay that follows 
   expect([now(), recovery()]).toEqual(["resync", "pending"]);
   next.deliver(info(), history(), status("idle"));
   expect([now(), recovery()]).toEqual(["ready", "measured"]);
+});
+
+describe("a turn that began while the socket was down", () => {
+  /** Whatever ends the turn, and the host's own status after it. */
+  const ends: Array<[string, unknown[]]> = [
+    ["its result", [result, status("idle", VOYAGE, { ...WIND, hostTurnComplete: true })]],
+    ["a cancel", [status("cancelled", VOYAGE, WIND), status("idle", VOYAGE, WIND)]],
+  ];
+  for (const [end, frames] of ends)
+    test(`is ready once, after the replay that follows ${end}`, () => {
+      const { reconnect, now, states, recovery } = ready();
+      const before = states().filter(({ state }) => state === "ready").length;
+      const socket = reconnect(snapshot);
+      socket.deliver(info(), history(), running, history(), running);
+      expect([now(), recovery()]).toEqual(["resync", "pending"]);
+      socket.deliver(working, { type: "text_delta", sessionId: VOYAGE, ...WIND, text: "East" });
+      expect([now(), socket.resumes().length]).toEqual(["resync", 1]);
+      socket.deliver(...frames);
+      expect(socket.resumes(), "the turn's end asks once for the whole answer").toHaveLength(2);
+      expect([now(), recovery()]).toEqual(["resync", "pending"]);
+      socket.deliver(info(), history(), loaded);
+      expect([now(), recovery()]).toEqual(["ready", "measured"]);
+      expect(states().filter(({ state }) => state === "ready")).toHaveLength(before + 1);
+      expect(socket.resumes()).toHaveLength(2);
+    });
+
+  test("a final replay that meets the next turn waits for that one's end too", () => {
+    const { reconnect, now } = ready();
+    const socket = reconnect(snapshot);
+    socket.deliver(info(), history(), running, history(), running, result);
+    const next = { turnId: "tide-turn" };
+    socket.deliver(info(), history(), status("thinking", VOYAGE, next));
+    expect(now()).toBe("resync");
+    socket.deliver({ ...result, ...next });
+    expect(socket.resumes()).toHaveLength(3);
+    socket.deliver(info(), history(), loaded);
+    expect(now()).toBe("ready");
+  });
+
+  test("a queue report beside a replay does not ask for another", () => {
+    const { reconnect, now } = ready();
+    const socket = reconnect(snapshot);
+    const queue = { type: "session_queue", sessionId: VOYAGE, followUps: [] };
+    socket.deliver(info(), history(), queue, running, history(), queue, running, queue);
+    expect([now(), socket.resumes().length]).toEqual(["resync", 1]);
+  });
+
+  test("losing the socket again drops the replay the turn owed", () => {
+    const { reconnect, now } = ready();
+    reconnect(snapshot).deliver(info(), history(), running, history(), running);
+    const socket = reconnect();
+    socket.deliver(info(), history(), loaded);
+    expect([now(), socket.resumes().length]).toEqual(["ready", 1]);
+  });
+
+  test("a background session's owed replay is not carried to a socket that asked for none", () => {
+    const { root, reconnect, now } = ready();
+    root.stores.chat.getState().setActiveSession(LOOM);
+    reconnect().deliver(
+      info(LOOM),
+      history(LOOM),
+      status("thinking", LOOM, { ...WIND, detail: "Session in progress" }),
+    );
+    expect(now()).toBe("resync");
+    root.stores.chat.getState().setActiveSession(VOYAGE);
+    reconnect().deliver(info(), history(), loaded);
+    root.stores.chat.getState().setActiveSession(LOOM);
+    expect(now()).toBe("none");
+  });
+});
+
+describe("a turn's own status between the frames of a replay", () => {
+  test("does not end the connect snapshot, so the resume still waits for its own", () => {
+    const { reconnect, now, states, recovery } = ready();
+    const before = states().filter(({ state }) => state === "ready").length;
+    const socket = reconnect(snapshot);
+    // The turn ends before either read is answered, so both find the host idle.
+    socket.deliver(working, info(), working, result, status("idle", VOYAGE, WIND));
+    socket.deliver(history(), loaded);
+    expect([now(), recovery()], "one of two").toEqual(["resync", "pending"]);
+    socket.deliver(history(), loaded);
+    expect([now(), recovery()]).toEqual(["ready", "measured"]);
+    expect(states().filter(({ state }) => state === "ready")).toHaveLength(before + 1);
+  });
+
+  test("leaves an empty snapshot to the host's own closing status", () => {
+    const { reconnect, now } = ready();
+    const socket = reconnect(snapshot);
+    socket.deliver(info(), working);
+    socket.deliver(running, history(), running, result);
+    expect(now()).toBe("resync");
+    socket.deliver(info(), history(), loaded);
+    expect(now()).toBe("ready");
+  });
+
+  test("a turn announced after the greeting is no snapshot", () => {
+    const { socket, now } = ready();
+    socket.deliver(snapshot, working);
+    expect(now()).toBe("ready");
+  });
+
+  test("a page given up is ended by its own status, and holds nothing back", () => {
+    const { root, now } = ready();
+    Socket.instances.at(-1)!.drop();
+    root.connection.reconnectNow();
+    const socket = open({ [HISTORY_PAGING_CAPABILITY]: true }, info(LOOM, WIND));
+    root.stores.chat.getState().setActiveSession(LOOM);
+    const { pageId } = socket.resumes().at(-1)!;
+    const tail = { ...WIND, detail: "Session in progress" };
+    // The snapshot's whole history takes the place of the page.
+    socket.deliver(info(LOOM), status("tool_executing", LOOM, WIND));
+    socket.deliver(history(LOOM), status("thinking", LOOM, tail));
+    socket.deliver(
+      history(LOOM, { pageId, mode: "replace", startIndex: 0, totalMessages: 2, chunkIndex: 0 }),
+      status("thinking", LOOM, tail),
+    );
+    expect(now(), "the turn still runs").toBe("resync");
+    socket.deliver({ ...result, sessionId: LOOM });
+    socket.deliver(info(LOOM), history(LOOM), { ...loaded, sessionId: LOOM });
+    expect(now()).toBe("ready");
+  });
+
+  test("a failed snapshot beside a good replay reports no readiness", () => {
+    const { reconnect, now } = ready();
+    const socket = reconnect(snapshot);
+    const error = { type: "error", code: "SESSION_LOAD_ERROR", message: "", sessionId: VOYAGE };
+    socket.deliver(info(), error, loaded, history(), loaded);
+    expect(now()).toBe("none");
+  });
 });
 
 describe("changing the session", () => {
