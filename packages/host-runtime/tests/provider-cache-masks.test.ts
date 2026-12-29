@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LEGACY_SIDECAR_CACHES } from "@schlessera/brain-common/internal/cache-location";
 import { SIDECAR_CACHES } from "../../core/src/lib/cache-attributes.js";
+import { MTIME_FILE } from "../../core/src/lib/mtime-checkpoint.js";
 import {
   PROVIDER_CACHE_DIR,
   PROVIDER_CACHE_FILES,
@@ -32,7 +33,8 @@ function brain() {
 
 test("the masked cache directory holds core's committed caches, and the masked files are core's legacy names", () => {
   expect(
-    SIDECAR_CACHES.filter((path) => !path.startsWith(`${PROVIDER_CACHE_DIR}/`)),
+    // The checkpoint names documents of every folder, masked ones included.
+    [...SIDECAR_CACHES, MTIME_FILE].filter((path) => !path.startsWith(`${PROVIDER_CACHE_DIR}/`)),
     "CORE_WRITES_INTO_THE_MASKED_DIRECTORY",
   ).toEqual([]);
   expect([...PROVIDER_CACHE_FILES], "LEGACY_LIST_MATCHES_CORE").toEqual(
