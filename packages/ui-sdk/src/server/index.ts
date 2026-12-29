@@ -200,6 +200,14 @@ export type {
 export type { TurnTempAccess } from "./turn-temp-access.js";
 export { BRIDGE_TOOL_POSTURE } from "../tool-contracts/bridge.js";
 export {
+  BRIDGE_TOOL_HANDLERS,
+  bridgeToolAvailabilityRefusal,
+  bridgeToolOutsideCapabilities,
+  INTERACTIVE_BRIDGE_TOOLS,
+  VISUAL_BRIDGE_TOOLS,
+} from "./bridge-tool-availability.js";
+export type { BridgeToolAvailabilityOptions, BridgeToolTurn } from "./bridge-tool-availability.js";
+export {
   EXEC_KILLER_ENV,
   EXEC_WRAPPER_ENV,
   validateExecWrapper,

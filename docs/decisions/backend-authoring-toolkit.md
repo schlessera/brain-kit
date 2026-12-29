@@ -1,5 +1,8 @@
 # The supported backend-authoring toolkit
 
+> **2026-12-29:** which bridge tools a turn can run is one public check
+> ([the ruling](bridge-tool-availability.md)).
+
 > **2026-12-29:** the worker helpers both backends share are public on the host
 > runtime, and the boundary test covers its `/internal` entries too
 > ([the ruling](host-runtime-toolkit.md)).

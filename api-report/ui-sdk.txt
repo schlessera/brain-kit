@@ -3239,6 +3239,7 @@ export "./server" (./src/server/index.ts)
   BRAIN_UI_SYSTEM_PROMPT_APPEND
   BRIDGE_MCP_PREFIX
   BRIDGE_TOOL_CONTRACTS
+  BRIDGE_TOOL_HANDLERS
   BRIDGE_TOOL_POSTURE
   BUDGET_COMPUTE_CAPABILITY
   type BackendActivityEvent
@@ -3278,7 +3279,9 @@ export "./server" (./src/server/index.ts)
   type BrainReadBaseWhole
   type BrainSearchResult
   type BrainStats
+  type BridgeToolAvailabilityOptions
   type BridgeToolName
+  type BridgeToolTurn
   type BudgetObservation
   type BudgetScope
   CACHE_LIFETIME_FALLBACK_MS
@@ -3782,6 +3785,7 @@ export "./server" (./src/server/index.ts)
   INBOX_LIST_CONTRACT
   INBOX_LIST_INPUT_SCHEMA
   INBOX_TOOL_CONTRACTS
+  INTERACTIVE_BRIDGE_TOOLS
   type ImageMarkupCounts
   type ImageMarkupPayload
   type ImageMaskPayload
@@ -4269,6 +4273,7 @@ export "./server" (./src/server/index.ts)
   type UnreadableGoogleApproval
   type UnreadableSubtreesStatus
   type V1ResolutionEffect
+  VISUAL_BRIDGE_TOOLS
   type VersionProbeOptions
   type VersionProbeResult
   type VersionRequirement
@@ -4328,7 +4333,9 @@ export "./server" (./src/server/index.ts)
   brainReadBaseInput
   brainReadBaseResult
   bridgeContractForToolName
+  bridgeToolAvailabilityRefusal
   bridgeToolNameFor
+  bridgeToolOutsideCapabilities
   bridgeToolPrefixProblem
   buildSystemPromptAppend
   checkEditedApproval
@@ -7851,6 +7858,8 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>>, import("./contract.js").ToolContract<"brain_compute_collect", z.ZodObject<{
         job: z.ZodString;
     }, z.core.$strict>>];
+  BRIDGE_TOOL_HANDLERS (packages/ui-sdk/src/server/bridge-tool-availability.ts)
+    const BRIDGE_TOOL_HANDLERS: Readonly<Record<string, keyof BackendBridge>>;
   BRIDGE_TOOL_POSTURE (packages/ui-sdk/src/tool-contracts/bridge.ts)
     const BRIDGE_TOOL_POSTURE: Readonly<{
         allowedTools(prefix: string): readonly string[];
@@ -8389,8 +8398,21 @@ signatures (every public export and the types it is made of)
         };
         onLiveness?: (event: LivenessEvent) => void;
     }
+  BridgeToolAvailabilityOptions (packages/ui-sdk/src/server/bridge-tool-availability.ts)
+    export interface BridgeToolAvailabilityOptions {
+        calledAs?: string;
+        handlers?: Readonly<Record<string, keyof BackendBridge>>;
+    }
   BridgeToolName (packages/ui-sdk/src/tool-contracts/bridge.ts)
     export type BridgeToolName = (typeof BRIDGE_TOOL_CONTRACTS)[number]["name"];
+  BridgeToolTurn (packages/ui-sdk/src/server/bridge-tool-availability.ts)
+    export interface BridgeToolTurn {
+        readonly autonomous?: AutonomousTurnOptions;
+        readonly noGrantSurface?: boolean;
+        readonly posture?: "voice";
+        readonly bridge: BackendBridge | null;
+        readonly capabilities?: readonly DeploymentCapability[];
+    }
   BudgetObservation (packages/ui-sdk/src/turn-budgets.ts)
     export interface BudgetObservation {
         scope: BudgetScope;
@@ -17497,6 +17519,8 @@ signatures (every public export and the types it is made of)
         }, z.core.$strict>], "disposition">>;
         receiptIds: z.ZodArray<z.ZodString>;
     }, z.core.$strict>>];
+  INTERACTIVE_BRIDGE_TOOLS (packages/ui-sdk/src/server/bridge-tool-availability.ts)
+    const INTERACTIVE_BRIDGE_TOOLS: ReadonlySet<string>;
   ImageMarkupCounts (packages/ui-sdk/src/tool-contracts/bridge.ts)
     export interface ImageMarkupCounts {
         pen: number;
@@ -22810,6 +22834,8 @@ signatures (every public export and the types it is made of)
     export type V1ResolutionEffect = Exclude<ResolutionEffect, {
         kind: "write_policy" | "open_session";
     }>;
+  VISUAL_BRIDGE_TOOLS (packages/ui-sdk/src/server/bridge-tool-availability.ts)
+    const VISUAL_BRIDGE_TOOLS: ReadonlySet<string>;
   VersionProbeOptions (packages/ui-sdk/src/server/version-probe.ts)
     export interface VersionProbeOptions {
         signal?: AbortSignal;
@@ -23258,8 +23284,12 @@ signatures (every public export and the types it is made of)
     }, budget?: number): BrainReadBaseResult;
   bridgeContractForToolName (packages/ui-sdk/src/tool-contracts/bridge.ts)
     export function bridgeContractForToolName(name: string, prefix: string): (typeof BRIDGE_TOOL_CONTRACTS)[number] | undefined;
+  bridgeToolAvailabilityRefusal (packages/ui-sdk/src/server/bridge-tool-availability.ts)
+    export function bridgeToolAvailabilityRefusal(turn: BridgeToolTurn, sharedToolName: string, options?: BridgeToolAvailabilityOptions): string | undefined;
   bridgeToolNameFor (packages/ui-sdk/src/tool-contracts/bridge-names.ts)
     export function bridgeToolNameFor(visibleName: string, prefix: string | null): string | null;
+  bridgeToolOutsideCapabilities (packages/ui-sdk/src/server/bridge-tool-availability.ts)
+    export function bridgeToolOutsideCapabilities(sharedToolName: string, capabilities: readonly DeploymentCapability[] | undefined): boolean;
   bridgeToolPrefixProblem (packages/ui-sdk/src/tool-contracts/bridge-names.ts)
     export function bridgeToolPrefixProblem(prefix: unknown): string | null;
   buildSystemPromptAppend (packages/ui-sdk/src/server/system-prompt.ts)

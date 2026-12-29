@@ -525,6 +525,14 @@ promises.
   host bridge. Its host must derive trust, scope and current authority, and
   require an exact approved session/Action binding for resolution; an
   auto-allowed tool name supplies none of that authority.
+- **Bridge tools in this turn** (#2490). Before a remembered grant or an
+  approval card, ask `bridgeToolAvailabilityRefusal(turn, name)`, with the name
+  stripped of your prefix. A returned text is the tool's error: a voice turn, or
+  one with nothing to answer a card, runs no tool from `VISUAL_BRIDGE_TOOLS` or
+  `INTERACTIVE_BRIDGE_TOOLS`, and no tool runs without its bridge method
+  (`BRIDGE_TOOL_HANDLERS`) or outside the session's capabilities
+  (`bridgeToolOutsideCapabilities`). Pass tools only your backend routes through
+  the bridge as `handlers`.
 - **Subprocesses.** Read the wrapper with `validateExecWrapper` from
   `EXEC_WRAPPER_ENV` (the killer from `EXEC_KILLER_ENV`), launch through
   `wrapCommand`, and cancel with `killWrapped`. Build every child environment

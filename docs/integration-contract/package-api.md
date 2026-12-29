@@ -2402,6 +2402,14 @@ that backend. A test (`packages/ui-sdk/tests/backend-toolkit.test.ts`) fails
 when a name on the SDK's `/internal` is imported by both backends, or by one
 backend alone without the SDK, the host server or the host runtime sharing it.
 
+**Additive (0.47.0, #2490): which bridge tools a turn can run.**
+`@schlessera/brain-ui-sdk/server` gains `bridgeToolAvailabilityRefusal` with
+`BridgeToolTurn` and `BridgeToolAvailabilityOptions`,
+`bridgeToolOutsideCapabilities`, `VISUAL_BRIDGE_TOOLS`,
+`INTERACTIVE_BRIDGE_TOOLS` and `BRIDGE_TOOL_HANDLERS`, all `@experimental`
+([the ruling](../decisions/bridge-tool-availability.md)). Both shipped backends
+decide with it; which tools a posture refuses is unchanged.
+
 **Additive (0.47.0, #2489): the rest of the shared worker toolkit.** What both
 shipped backends still imported from `@schlessera/brain-host-runtime/internal`
 is public and `@experimental` until 1.0
