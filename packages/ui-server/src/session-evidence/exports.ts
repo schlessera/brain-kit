@@ -513,9 +513,7 @@ export class SessionExports {
     if (signal.aborted) return signal.reason as SessionExportRefusal;
     if (error instanceof EvidenceRefused) return error.refusal;
     if (error instanceof ExportStoreUnavailable) return this.storeRefusal(error);
-    const code = (error as { code?: unknown } | null)?.code;
-    if (code === "ENOSPC" || code === "EDQUOT" || code === "SQLITE_FULL")
-      return refusal("storage-full", true);
+    if (isDiskFull(error)) return refusal("storage-full", true);
     this.report(error);
     return refusal("preparation-failed", true);
   }
@@ -644,6 +642,8 @@ export class SessionExports {
 
   private storeRefusal(error: unknown): SessionExportRefusal {
     this.report(error);
+    if (isDiskFull((error as { cause?: unknown } | null)?.cause))
+      return refusal("storage-full", true);
     const reason = error instanceof ExportStoreUnavailable ? error.reason : "io";
     return refusal("store-unavailable", reason !== "no-database-file", { reason });
   }
@@ -681,6 +681,11 @@ function filename({ session_id: session, sha256 }: ExportRow): string {
   const short = session.replace(/[^A-Za-z0-9]/g, "").slice(0, 8);
   return `session-${short}-${sha256!.slice(0, 8)}.jsonl`;
 }
+
+const isDiskFull = (error: unknown): boolean =>
+  /^(?:ENOSPC|EDQUOT|SQLITE_FULL)$/.test(
+    String((error as { code?: unknown } | null | undefined)?.code),
+  );
 
 const lost = (): EvidenceRefused => new EvidenceRefused(refusal("interrupted", true));
 

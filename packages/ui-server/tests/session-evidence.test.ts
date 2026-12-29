@@ -1,3 +1,5 @@
+import { Database } from "bun:sqlite";
+import { attachWorkspace, CallLookup } from "../src/db/evidence-workspace.js";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -394,6 +396,21 @@ describe("limits", () => {
       ).toEqual({ code: "cancelled", retry: true });
       expect(stream.closed).toBeGreaterThan(0);
     }
+  });
+
+  test("a lookup larger than SQLite's cache still leaves a file the paging cursor can use", () => {
+    const workspace = host.workspace(),
+      lookup = new CallLookup(workspace),
+      key = new Uint8Array(16);
+    for (let at = 0; at < 150_000; at++) {
+      new DataView(key.buffer).setUint32(0, Math.imul(at, 0x9e3779b1));
+      lookup.record(key, "safe");
+    }
+    lookup.finish();
+    using db = new Database(":memory:");
+    attachWorkspace(db, workspace, lookup.grantedBytes);
+    expect(db.query("SELECT count(*) AS n FROM job.calls").get()).toEqual({ n: 150_000 });
+    expect(db.query("PRAGMA job.quick_check").get()).toEqual({ quick_check: "ok" });
   });
 
   test("the lookup file is private to the server", async () => {

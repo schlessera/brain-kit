@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   chmodSync,
@@ -13,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { open, type FileHandle } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { SessionExportRefusalCode } from "@schlessera/brain-ui-sdk/protocol";
 import { until } from "../../../tests/helpers/until";
 import { ExportLedger } from "../src/db/export-ledger.js";
@@ -413,6 +414,86 @@ describe("the disk pool", () => {
     expect((await host.finish(watched)).state).toBe("ready");
     expect(during).toBe(RESERVED + MIB);
     expect(used(service)).toBeLessThan(RESERVED);
+  });
+});
+
+describe("a full disk", () => {
+  /** The databases closed since, by file, and SQLite's own refusal of a statement it has no page for. */
+  function fullDisk(statement: string) {
+    const { query, close, exec } = Database.prototype;
+    const closed: string[] = [];
+    let refused = 0;
+    const pages = (db: Database, limit: string) => {
+      const [name] = Object.values(query.call(db, "PRAGMA page_count").get() as object);
+      query.call(db, `PRAGMA max_page_count = ${limit || name}`).get();
+    };
+    Database.prototype.query = function (this: Database, sql: string) {
+      if (sql.startsWith(statement)) {
+        refused++;
+        pages(this, "");
+      }
+      return query.call(this, sql);
+    } as never;
+    Database.prototype.exec = function (this: Database, sql: string) {
+      if (sql === statement) {
+        refused++;
+        throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
+      }
+      return exec.call(this, sql);
+    } as never;
+    Database.prototype.close = function (this: Database, ...how: []) {
+      closed.push(basename(this.filename));
+      return close.call(this, ...how);
+    };
+    return {
+      closed,
+      refused: () => refused,
+      restore: () => Object.assign(Database.prototype, { query, close, exec }),
+    };
+  }
+
+  for (const [when, statement] of [
+    ["takes no more calls", "INSERT INTO calls"],
+    ["cannot be committed", "COMMIT"],
+  ] as const)
+    test(`a lookup that ${when} refuses as storage-full and leaves nothing open`, async () => {
+      host.source.text = lines(
+        Array.from({ length: 2_000 }, (_, at) =>
+          claudeLine("assistant", `a${at}`, null, 1, [
+            { type: "tool_use", id: `ship-${at}`, name: "Bash", input: {} },
+          ]),
+        ),
+      );
+      const service = host.service();
+      const disk = fullDisk(statement);
+      try {
+        const { id, state, outcome } = await host.finish(service);
+        expect(disk.refused()).toBeGreaterThan(0);
+        expect([state, outcome]).toEqual(["refused", { code: "storage-full", retry: true }]);
+        for (const name of [`${id}.work`, basename(host.host.dbPath)])
+          expect([name, disk.closed.filter((file) => file === name).length]).toEqual([name, 1]);
+      } finally {
+        disk.restore();
+      }
+      expect(host.log).toEqual([]);
+      expect([host.files(), used(service)]).toEqual([[], 0]);
+      expect((await host.finish(service)).state).toBe("ready");
+    });
+
+  test("a ledger that cannot grow says that the disk is full, not that its folder is at fault", () => {
+    const service = host.service();
+    expect(service.list(TELEMACHUS)).toMatchObject({ exports: [] });
+    expect(used(service)).toBe(0);
+    const disk = fullDisk("INSERT INTO exports");
+    const sessionId = "ithaca".repeat(20_000);
+    try {
+      expect(service.start({ ...TELEMACHUS, sessionId })).toEqual({
+        refused: { code: "storage-full", retry: true },
+      });
+      expect(disk.refused()).toBe(1);
+    } finally {
+      disk.restore();
+    }
   });
 });
 

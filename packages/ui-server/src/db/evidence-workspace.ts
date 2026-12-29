@@ -104,10 +104,21 @@ export class CallLookup {
     return this.growth?.bytes ?? 0;
   }
 
+  /** Leaves a whole database behind: the paging cursor goes into the same file. */
+  finish(): void {
+    try {
+      this.db?.exec("COMMIT");
+    } finally {
+      this.close();
+    }
+  }
+
+  /**
+   * Lets go of the file. A job that failed keeps nothing of it, and SQLite may
+   * already have ended the transaction itself, as it does on a full disk.
+   */
   close(): void {
-    if (!this.db) return;
-    this.db.exec("COMMIT");
-    this.db.close();
+    this.db?.close();
     this.db = undefined;
   }
 

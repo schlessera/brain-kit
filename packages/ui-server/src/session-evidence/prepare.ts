@@ -134,7 +134,7 @@ export async function prepareEvidence(
     );
     const afterTranscript = records.seq + 1;
     coverage.lookupKeys = lookup.keys;
-    lookup.close();
+    lookup.finish();
     await stream.close();
     checkpoints.run("transcript-dropped");
 
@@ -178,10 +178,13 @@ export async function prepareEvidence(
     if (error instanceof WorkspaceFull) refuse("artifact-capacity", { retry: true });
     throw error;
   } finally {
-    // Each step runs whatever the others do; the first failure is the caller's.
+    // Each step runs whatever the others do, and none hides why the job ended.
     await stream?.close().catch(() => {});
-    lookup?.close();
-    opened?.close();
+    try {
+      lookup?.close();
+    } finally {
+      opened?.close();
+    }
   }
 }
 
