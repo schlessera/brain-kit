@@ -2835,6 +2835,53 @@ describe("a live turn's frames before the reconnect's history", () => {
     return { root, socket: reconnect(root, socket, true) };
   }
 
+  test("reconnected tool input flushes by call before status and history", () => {
+    const { root, socket } = between();
+    const raf = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
+    Object.defineProperty(globalThis, "requestAnimationFrame", {
+      configurable: true,
+      value: () => 1,
+    });
+    try {
+      socket.deliver(frames[1]!);
+      socket.deliver({ ...frames[1]!, toolUseId: "chart" });
+      const chunk = (turn: string, id: string, text: string) =>
+        socket.deliver(of(turn, { type: "tool_input_delta", toolUseId: id, partialJson: text }));
+      const inputs = () =>
+        buffer(root)
+          .messages.at(-1)!
+          .toolCalls.map((t) => [t.id, t.inputJson]);
+      chunk("t2", TOOL.id, "Str");
+      chunk("t1", TOOL.id, "Late");
+      chunk("t2", "chart", "Ithaca");
+      chunk("t2", TOOL.id, "ait");
+      expect(inputs()).toEqual([
+        [TOOL.id, ""],
+        ["chart", ""],
+      ]);
+      socket.deliver(of("t2", { type: "status", status: "thinking" }));
+      expect(inputs()).toEqual([
+        [TOOL.id, "Strait"],
+        ["chart", "Ithaca"],
+      ]);
+      chunk("t2", "chart", "!");
+      socket.deliver({
+        type: "session_history",
+        sessionId: "s1",
+        messages: [...history("Noted."), ASKED, said(1)],
+      });
+      socket.deliver(of("t2", { type: "status", status: "thinking" }));
+      expect(buffer(root).messages[1]!.toolCalls).toEqual([]);
+      expect(inputs()).toEqual([
+        [TOOL.id, "Strait"],
+        ["chart", "Ithaca!"],
+      ]);
+    } finally {
+      if (raf) Object.defineProperty(globalThis, "requestAnimationFrame", raf);
+      else Reflect.deleteProperty(globalThis, "requestAnimationFrame");
+    }
+  });
+
   test("a tool joins the answer that the history already shows", () => {
     const { root, socket } = between();
     socket.deliver({
@@ -2852,7 +2899,11 @@ describe("a live turn's frames before the reconnect's history", () => {
     root.stores.chat.getState().stampTurn("s1", "t1");
     socket.deliver(frames[0]!);
     socket.deliver(frames[1]!);
+    socket.deliver(
+      of("t2", { type: "tool_input_delta", toolUseId: TOOL.id, partialJson: "Strait" }),
+    );
     expect(buffer(root).messages.map((m) => m.toolCalls.length)).toEqual([0, 1]);
+    expect(buffer(root).messages[1]!.toolCalls[0]!.inputJson).toBe("Strait");
   });
 
   test("a tool opens its turn's answer below a message that is still drawn", () => {

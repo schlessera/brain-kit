@@ -506,13 +506,13 @@ export const chatFrameHandlers = {
       unownedReplyIndex(chat.messages, context.frameTurnId) === -1
     )
       context.state.startAssistantMessage(context.key, context.frameTurnId);
-    context.state.startToolCall(context.key, msg.toolUseId, msg.toolName);
+    context.state.startToolCall(context.key, msg.toolUseId, msg.toolName, context.frameTurnId);
     // As a delta does: a tool-only reply still belongs to its turn (#4565).
     if (context.frameTurnId)
       context.state.stampToolTurn(context.key, msg.toolUseId, context.frameTurnId);
   },
   tool_input_delta: (msg, context) => {
-    context.enqueueDelta(context.key, "tool", msg.partialJson, msg.toolUseId);
+    context.enqueueDelta(context.key, "tool", msg.partialJson, msg.toolUseId, context.frameTurnId);
   },
   tool_use_complete: (msg, context) => {
     // Subagent tool calls render nested (activity stream), and the flat

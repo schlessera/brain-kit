@@ -779,8 +779,8 @@ export interface ChatState {
     saved: LocalExchangeState["saved"],
     reason?: string,
   ) => void;
-  startToolCall: (key: ChatKey, toolUseId: string, toolName: string) => void;
-  appendToolInput: (key: ChatKey, partialJson: string, toolUseId?: string) => void;
+  startToolCall: (key: ChatKey, toolUseId: string, toolName: string, turnId?: string) => void;
+  appendToolInput: (key: ChatKey, partialJson: string, toolUseId?: string, turnId?: string) => void;
   completeToolCall: (
     key: ChatKey,
     toolUseId: string,

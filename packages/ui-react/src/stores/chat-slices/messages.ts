@@ -3,9 +3,14 @@
  * thinking and tool calls, and the per-message annotations a turn adds
  * while it runs.
  */
-import type { ChatState, SessionChat } from "../chat-state.js";
+import type { ChatState, SessionChat, ToolCall } from "../chat-state.js";
 import type { ChatSliceContext } from "./buffers.js";
 import { appendPart, withoutRetry } from "./buffers.js";
+
+// A reconnected answer may still bear a previous turn's stamp. Keep the
+// tool's own start on the live call through immutable updates, out of JSON.
+const inputTurn = Symbol("inputTurn");
+type LiveTool = ToolCall & { [inputTurn]?: string };
 
 type MessagesSliceSlice = Pick<
   ChatState,
@@ -152,7 +157,7 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
         parts: appendPart(last.parts, "thinking", text),
       })),
 
-    startToolCall: (key, toolUseId, toolName) =>
+    startToolCall: (key, toolUseId, toolName, turnId) =>
       mutateLastAssistant(key, (last) => ({
         ...last,
         parts: [...last.parts, { kind: "tool", toolIndex: last.toolCalls.length }],
@@ -163,20 +168,26 @@ export function createMessagesSlice(ctx: ChatSliceContext): MessagesSliceSlice {
             name: toolName,
             input: {},
             inputJson: "",
+            ...(turnId ? { [inputTurn]: turnId } : {}),
             status: "streaming",
             startedAt: Date.now(),
           },
         ],
       })),
 
-    appendToolInput: (key, partialJson, toolUseId) =>
+    appendToolInput: (key, partialJson, toolUseId, turnId) =>
       mutateLastAssistant(key, (last) => {
         // Direct store callers can still append to the last call. A socket
         // delta always names its target and cannot fall back to another call.
         const index =
           toolUseId === undefined
             ? last.toolCalls.length - 1
-            : last.toolCalls.findLastIndex((t) => t.id === toolUseId && t.status === "streaming");
+            : last.toolCalls.findLastIndex(
+                (t: LiveTool) =>
+                  t.id === toolUseId &&
+                  t.status === "streaming" &&
+                  (!turnId || !t[inputTurn] || t[inputTurn] === turnId),
+              );
         if (index < 0) return last;
         const tools = [...last.toolCalls];
         const tool = tools[index]!;
