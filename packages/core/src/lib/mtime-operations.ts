@@ -17,12 +17,18 @@ function hasOperations(db: Database): boolean {
     .get();
 }
 
-export function readOperations(db: Database): MtimeOperation[] {
+/** As stored, so `observed` is JSON text. */
+type OperationRow = Omit<MtimeOperation, "observed"> & { observed: string };
+
+export function operationRows(db: Database): OperationRow[] {
   if (!hasOperations(db)) return []; // Read-only, before schema 18.
-  const rows = db
+  return db
     .query("SELECT id, path, hash, kind, observed FROM mtime_operations ORDER BY id")
-    .all() as (Omit<MtimeOperation, "observed"> & { observed: string })[];
-  return rows.map((row) => ({ ...row, observed: JSON.parse(row.observed) }));
+    .all() as OperationRow[];
+}
+
+export function readOperations(db: Database): MtimeOperation[] {
+  return operationRows(db).map((row) => ({ ...row, observed: JSON.parse(row.observed) }));
 }
 
 /** Add operations from outside this database. All or none: a reused ID, or an

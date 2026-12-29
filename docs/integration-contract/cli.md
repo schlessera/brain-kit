@@ -1658,9 +1658,20 @@ keeps its status and exit code and puts the cause in `reason`. This covers:
 
 - An index that cannot be opened or read, or whose operations are invalid or
   contradict `HEAD`. Sync never changes it for that reason. The report counts
-  the committed operations with the boundary `none`. Rebuild the index with
-  `brain index`, deleting a file that is not a database first. Operations
-  recorded only in it are lost.
+  the committed operations with the boundary `none`. The recovery depends on
+  the cause:
+  - Invalid operations: run `brain index --force`. It discards only those,
+    says how many on stderr, and keeps every other one. A revocation whose
+    list of observed IDs is damaged is repaired, not discarded. Plain
+    `brain index` keeps them all and warns.
+  - Operations that contradict `HEAD`: either side can be the wrong one, so
+    `brain index --force` keeps both and warns. An ID keeps the meaning it was
+    published with. So delete the index database, run `brain index`, which
+    takes what `HEAD` has, and repeat any acknowledgement or revocation that
+    is then missing.
+  - A file that is not a database: delete it and run `brain index`.
+
+  Deleting the database loses the operations recorded only in it.
 - An invalid checkpoint in `HEAD` that the fetched main has too, or that only
   this clone committed. Its bytes stay as they are, since they can be a newer
   format. Correct or delete the file and sync again: the valid versions behind
@@ -1688,7 +1699,9 @@ of checkout mtime. Deleting the database loses a later acceptance (the edit
 can be flagged again) or a later revocation (a committed acceptance can
 apply again). An unreadable or invalid checkpoint produces a warning on
 stderr. So does one whose observed ID names anything but a revocation of the
-same path and hash in the database: no operation of it is kept.
+same path and hash in the database: no operation of it is kept. Only `--force`
+discards operations in the index, and only [invalid
+ones](#invalid-checkpoints).
 Document indexing continues with the existing local operations and
 the usual JSON counters. The private hygiene repair index also preserves
 local operations when a checkpoint conflicts with them.

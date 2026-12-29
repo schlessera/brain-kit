@@ -11,7 +11,7 @@ import {
   MTIME_FILE,
   parseCheckpoint,
   unionOperations,
-  validatedOperations,
+  malformedOperations,
 } from "../mtime-checkpoint.js";
 import { mergeOperations, readOperations, type MtimeOperation } from "../mtime-operations.js";
 import { inCanonicalDir, writeFileSafely } from "../safe-path.js";
@@ -295,19 +295,29 @@ export function captureOperations(root: string): {
   const local = recoverable(root, "HEAD");
   const path = indexDbPath(root);
   if (!existsSync(path)) return { operations: local, problem: null };
+  const without = (problem: string) => ({
+    operations: local,
+    problem: `acknowledgements in the index were not exported: ${problem}`,
+  });
   try {
     const db = openDatabase(path, { readonly: true });
     try {
-      const pending = validatedOperations(readOperations(db));
-      return { operations: unionOperations(local, pending), problem: null };
+      if (malformedOperations(db).length)
+        return without(
+          `Invalid operations for ${MTIME_FILE}; \`brain index --force\` discards them`,
+        );
+      return { operations: unionOperations(local, readOperations(db)), problem: null };
     } finally {
       db.close();
     }
   } catch (error) {
-    return {
-      operations: local,
-      problem: `acknowledgements in the index were not exported: ${(error as Error).message}`,
-    };
+    const { message } = error as Error;
+    // Which side is right is the owner's to say: either may hold a revocation.
+    return without(
+      error instanceof InvalidCheckpoint
+        ? `${message}: the index and the committed file disagree. Delete the index database and run \`brain index\` to take the file, then repeat what it lacks`
+        : message,
+    );
   }
 }
 
@@ -474,10 +484,8 @@ export function droppedOperations(root: string, head: string): string | null {
 
 /** Validate the fetched history before Git moves any local commit. */
 export function checkIncoming(root: string, snapshot?: MtimeOperation[]): MtimeOperation[] {
-  return unionOperations(
-    snapshot ?? captureOperations(root).operations,
-    committedOperations(root, true),
-  );
+  const own = snapshot ?? captureOperations(root).operations;
+  return unionOperations(own, committedOperations(root, true));
 }
 
 /** A file deletion or a replay can look clean to Git while dropping known

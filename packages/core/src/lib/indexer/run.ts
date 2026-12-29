@@ -27,7 +27,11 @@ import type { Database } from "bun:sqlite";
 import { checkGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
 import { geminiEmbeddingRecipient } from "../../providers/embeddings/gemini.js";
 
-import { restoreCheckpoint } from "../mtime-checkpoint.js";
+import {
+  discardMalformedOperations,
+  malformedOperations,
+  restoreCheckpoint,
+} from "../mtime-checkpoint.js";
 import { runGraphPrecompute, runGraphPrecomputeIfChanged } from "../graph/precompute.js";
 import { indexAssets, indexCoversAssets } from "./assets.js";
 import { planFtsTokenizer } from "./fts.js";
@@ -220,6 +224,13 @@ async function runPipeline(run: IndexRun, options: IndexOptions): Promise<IndexS
   // --- scan ---------------------------------------------------------------
   // A damaged checkpoint must not prevent a rebuild of the documents.
   try {
+    const count = run.force
+      ? discardMalformedOperations(run.db)
+      : malformedOperations(run.db).length;
+    if (count)
+      run.warn(
+        `  ${run.force ? "Discarded" : "The index holds"} ${count} invalid mechanical-edit acknowledgement(s)${run.force ? "" : ", which hold back the others from sync; `brain index --force` discards them"}`,
+      );
     restoreCheckpoint(run.db, run.root);
   } catch (error) {
     run.warn(`  Could not restore mechanical-edit acknowledgements: ${(error as Error).message}`);

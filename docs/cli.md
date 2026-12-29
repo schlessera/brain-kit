@@ -184,7 +184,9 @@ revocation, sync before intentionally acknowledging the edit again.
 A damaged index or checkpoint does not stop notes from syncing, also in the
 hosted app. The run ends
 as failed and names the cause until you rebuild the index or correct the
-[checkpoint](integration-contract/cli.md#invalid-checkpoints).
+[checkpoint](integration-contract/cli.md#invalid-checkpoints). Invalid
+acknowledgements in the index need `brain index --force`, which discards only
+those.
 
 Acknowledgements of gitignored markdown, and of content you have not
 committed, stay in the local index. Sync writes neither their paths nor their
