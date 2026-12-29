@@ -36,6 +36,22 @@ export const usableReceipt = (row: { receipt: string; usable: number }): CodeCha
 export const DAMAGED_CODE_RECEIPT = "Retained checkout receipt is unusable.";
 export const DAMAGED_CODE_RECEIPT_CLASS = "code_receipt_malformed";
 
+/**
+ * The row a checkout's next capture starts from: its latest complete receipt,
+ * unless a later one was damaged (`usable` 0). A damaged receipt counts both
+ * while it is stored and once `quarantineReceipts` has replaced it with its
+ * cause; a cause that cannot be read counts as one. Bind the checkout twice.
+ */
+export const LATEST_CODE_ENDPOINT = `SELECT * FROM (
+    SELECT c.receipt,c.pack_hash,t.started_at,${USABLE_CODE_RECEIPT} AS usable
+      FROM turn_journal_code_receipts c JOIN turn_journal_turns t USING(turn_id) WHERE checkout=?
+    UNION ALL
+    SELECT NULL,NULL,t.started_at,0
+      FROM turn_journal_code_failures f JOIN turn_journal_turns t USING(turn_id) WHERE checkout=?
+      AND CASE WHEN json_valid(cause) THEN json_extract(cause,'$.errorClass') IS '${DAMAGED_CODE_RECEIPT_CLASS}' ELSE 1 END)
+  WHERE CASE WHEN usable THEN json_extract(receipt,'$.state')='complete' ELSE 1 END
+  ORDER BY started_at DESC,usable LIMIT 1`;
+
 const statement = (sql: string, ...params: SQLQueryBindings[]): JournalStatement => ({
   sql,
   params,

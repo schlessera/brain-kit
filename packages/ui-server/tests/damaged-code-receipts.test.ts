@@ -1,12 +1,14 @@
 /** Checkout receipts damaged outside the product, wherever the journal still reads them (#4430). */
 import { afterEach, expect, test } from "bun:test";
-import { rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { git } from "../../core/tests/git-fixture";
+import { createCodeChangeHistory } from "../src/brain/code-change-history.js";
 import { JournalStorageUnavailable } from "../src/brain/journal-accounting.js";
 import { JournalCapacityError } from "../src/brain/journal-objects.js";
 import type { createTurnJournal } from "../src/brain/turn-journal.js";
-import { SELF } from "../src/brain/writer-gate.js";
+import { createWriterGate, SELF } from "../src/brain/writer-gate.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import {
   codeMetadata,
@@ -155,6 +157,147 @@ test("after a damaged endpoint a checkout starts from its own commit, not from a
   const [receipt] = f.journal.details("ithaca", "scheria")!.codeChanges!;
   expect(receipt!.tree_before, "THE_STARTING_COMMIT_IS_THE_BASELINE").toBe(
     git(f.checkout, "rev-parse", "HEAD^{tree}").trim(),
+  );
+  await f.journal.finish("scheria");
+});
+
+const treeOf = (checkout: string) => git(checkout, "rev-parse", "HEAD^{tree}").trim();
+const receiptOf = (journal: Journal, turn: string, checkout = CHECKOUT) =>
+  journal.details("ithaca", turn)!.codeChanges!.find((item) => item.checkout === checkout)!;
+
+/** The owner's revert of one turn, run by the real capture program on the fixture's checkout. */
+async function revert(f: ReturnType<typeof fixture>, turn: string) {
+  const gate = createWriterGate(f.db, f.brain);
+  const history = createCodeChangeHistory(f.db, {
+    brainPath: f.brain,
+    journal: f.journal,
+    gate,
+    lock: createKeyedLock(),
+    nativeManager: f.native.client,
+    maintenance: f.maintenance,
+    boundary: {
+      run: async ({ argv, env, stdin }: { argv: string[]; env: object; stdin: string }) => {
+        const child = Bun.spawnSync(
+          argv.map((arg) => (arg === `@output/${CHECKOUT}` ? f.checkout : arg)),
+          { env: env as Record<string, string>, stdin: Buffer.from(stdin) },
+        );
+        return {
+          exitCode: child.exitCode,
+          stdout: child.stdout.toString(),
+          stderr: child.stderr.toString(),
+        };
+      },
+    } as unknown as Parameters<typeof createCodeChangeHistory>[1]["boundary"],
+    isAuthorized: () => true,
+  });
+  try {
+    return await history.revert(crypto.randomUUID(), "odysseus", "ithaca", turn, CHECKOUT);
+  } finally {
+    await gate.settled();
+  }
+}
+
+test("a damaged endpoint set aside at restart still breaks the baseline: capture and revert stay with the new turn", async () => {
+  const f = fixture(),
+    raft = join(f.brain, "workspaces/raft");
+  cpSync(f.checkout, raft, { recursive: true });
+  await f.sail("troy");
+  // The turn whose receipt is lost also commits its work.
+  await f.journal.begin("ogygia", codeMetadata, () => {});
+  writeFileSync(join(f.checkout, "chart.md"), "ogygia\n");
+  writeFileSync(join(raft, "chart.md"), "raft at ogygia\n");
+  git(f.checkout, "commit", "-qam", "Leave Ogygia");
+  await f.journal.finish("ogygia");
+  const peer = receiptOf(f.journal, "ogygia", "workspaces/raft").tree_after;
+  await f.journal.writeOperation([
+    {
+      sql: "UPDATE turn_journal_code_receipts SET receipt='{' WHERE turn_id='ogygia' AND checkout=?",
+      params: [CHECKOUT],
+    },
+  ]);
+  await f.reopen();
+  expect(f.turns("code_failures"), "THE_DAMAGED_ROW_IS_GONE").toEqual(["ogygia"]);
+
+  await f.journal.begin("scheria", codeMetadata, () => {});
+  writeFileSync(join(f.checkout, "oar.md"), "Scheria\n");
+  await f.journal.finish("scheria");
+  const receipt = receiptOf(f.journal, "scheria");
+  expect(receipt.tree_before, "A_SET_ASIDE_RECEIPT_BREAKS_THE_BASELINE").toBe(treeOf(f.checkout));
+  expect(receipt.paths, "ONLY_THE_NEW_TURN_IS_CHARGED").toEqual([
+    { path: "oar.md", kind: "added", untracked: true },
+  ]);
+  expect(
+    receiptOf(f.journal, "scheria", "workspaces/raft").tree_before,
+    "ANOTHER_CHECKOUT_KEEPS_ITS_OWN_ENDPOINT",
+  ).toBe(peer);
+
+  // A complete receipt after the damage is an endpoint again, across restarts too.
+  await f.reopen();
+  await f.journal.begin("ithaca", codeMetadata, () => {});
+  expect(receiptOf(f.journal, "ithaca").tree_before, "A_LATER_ENDPOINT_COUNTS_AGAIN").toBe(
+    receipt.tree_after,
+  );
+  await f.journal.finish("ithaca");
+
+  expect((await revert(f, "scheria")).status).toBe("restored");
+  expect(existsSync(join(f.checkout, "oar.md")), "REVERT_REMOVES_THE_NEW_TURNS_FILE").toBe(false);
+  expect(
+    readFileSync(join(f.checkout, "chart.md"), "utf8"),
+    "REVERT_LEAVES_THE_DAMAGED_TURNS_WORK",
+  ).toBe("ogygia\n");
+});
+
+test("only a damaged receipt's cause breaks the baseline, and one that cannot be read counts as damage", async () => {
+  const f = fixture();
+  await f.sail("troy");
+  const endpoint = receiptOf(f.journal, "troy").tree_after;
+  await f.sail("ogygia");
+  await f.damage("ogygia", "'{'");
+  await f.reopen();
+  const next = async (turn: string, cause: string) => {
+    await f.journal.writeOperation([
+      { sql: "UPDATE turn_journal_code_failures SET cause=?", params: [cause] },
+    ]);
+    await f.journal.begin(turn, codeMetadata, () => {});
+    const before = receiptOf(f.journal, turn).tree_before;
+    // Interrupted, so no later endpoint decides the next case.
+    await f.journal.finish(turn);
+    await f.damage(turn, "json_set(receipt,'$.state','partial')");
+    return before;
+  };
+  expect(await next("scylla", '{"errorClass":"CheckoutCaptureRefused"}'), "OTHER_CAUSE").toBe(
+    endpoint,
+  );
+  expect(await next("circe", "{"), "UNREADABLE_CAUSE").toBe(treeOf(f.checkout));
+});
+
+test("retention removes a damaged turn's marker only with the older endpoint it guards against", async () => {
+  const f = fixture();
+  await f.sail("troy");
+  await f.sail("ogygia");
+  await f.damage("ogygia", "'{'");
+  let pressure = 0;
+  const writer = refusing(f, (name) =>
+    name === "reserveBatch" && pressure-- > 0 ? new JournalCapacityError() : undefined,
+  );
+  await f.reopen({ writer });
+  // A full journal frees one turn: the oldest.
+  await f.journal.begin("notes", NOTES, () => {});
+  pressure = 2; // The batch, then the reservation alone.
+  writeFileSync(join(f.brain, "note.md"), "Return to Ithaca\n");
+  await f.journal.observe();
+  await f.journal.finish("notes");
+  expect([f.turns("code_receipts"), f.turns("code_failures")], "THE_OLDER_TURN_GOES_FIRST").toEqual(
+    [[], ["ogygia"]],
+  );
+  await f.journal.writeOperation([
+    { sql: "UPDATE turn_journal_turns SET ended_at=1 WHERE turn_id='ogygia'", params: [] },
+  ]);
+  await f.journal.maintain();
+  expect(f.turns("code_failures")).toEqual([]);
+  await f.journal.begin("scheria", codeMetadata, () => {});
+  expect(receiptOf(f.journal, "scheria").tree_before, "NO_OLDER_ENDPOINT_COMES_BACK").toBe(
+    treeOf(f.checkout),
   );
   await f.journal.finish("scheria");
 });

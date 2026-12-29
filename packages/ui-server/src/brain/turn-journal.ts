@@ -46,6 +46,7 @@ import {
   DAMAGED_CODE_RECEIPT,
   DAMAGED_CODE_RECEIPT_CLASS,
   quarantineReceipts,
+  LATEST_CODE_ENDPOINT,
   USABLE_CODE_RECEIPT,
   usableReceipt,
 } from "./code-receipt-store.js";
@@ -1042,17 +1043,16 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       checkpointAttempted = false;
     try {
       await admitReceiptTables();
-      // A damaged receipt may have been the latest complete one. An older
+      // A damaged receipt, set aside or not, may have been the latest complete one. An older
       // endpoint would charge this turn with changes made since, so it starts
       // from the checkout's own commit instead (#4430).
       const stored = held
         ? null
-        : (db
-            .query(`SELECT * FROM (SELECT c.receipt,c.pack_hash,t.started_at,${USABLE_CODE_RECEIPT} AS usable
-              FROM turn_journal_code_receipts c JOIN turn_journal_turns t USING(turn_id) WHERE checkout=?)
-              WHERE CASE WHEN usable THEN json_extract(receipt,'$.state')='complete' ELSE 1 END
-              ORDER BY started_at DESC LIMIT 1`)
-            .get(checkout) as { receipt: string; pack_hash: string; usable: number } | null);
+        : (db.query(LATEST_CODE_ENDPOINT).get(checkout, checkout) as {
+            receipt: string;
+            pack_hash: string;
+            usable: number;
+          } | null);
       const earlier = held?.receipt ?? (stored && usableReceipt(stored)) ?? undefined;
       const previousHash = held?.hash ?? (earlier ? stored?.pack_hash : undefined);
       checkpointAttempted = true;
