@@ -52,7 +52,7 @@ test("an unreadable index does not hold back content, and nothing overwrites it"
   expect(body.status).toBe("failed");
   expect(body.reason).toContain("acknowledgements");
   expect(body.reason).toContain("file is not a database");
-  expect(body.checkpoint).toEqual({ operations: 2, boundary: "none" });
+  expect(body.checkpoint).toEqual({ operations: 2, boundary: "none", contentSynced: true });
   expect(body.steps.push.at(-1).status).toBe("pushed");
   expect(holds(brain.remote, LOCAL)).toBe(true);
   expect(existsSync(join(root, PEER))).toBe(true);

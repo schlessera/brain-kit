@@ -1538,7 +1538,7 @@ hit or miss at every k, with `hit_at` null exactly for the `no-answer` class.
 #### Mechanical-edit checkpoints
 
 `brain sync run --json` and the `run` of bare `brain sync --json` report
-`checkpoint: { operations: number, boundary: "none" | "local" | "remote" }`
+`checkpoint: { operations: number, boundary: "none" | "local" | "remote", contentSynced?: true }`
 when checkpointing operations or reporting an export failure. The count
 covers the attempted snapshot, including operations merged or still to be
 merged from the fetched main. It excludes later local writes, which remain
@@ -1559,6 +1559,16 @@ On a hosted sync the worker's mirror is intermediate. A refused local
 publication reports `none`. A successful local publication followed by a
 failed outward push reports `local` for the worker's committed snapshot.
 The mirror push alone cannot establish `remote`.
+
+`contentSynced` is present only on a `failed` run whose content completed and
+that withheld nothing but [acknowledgements it could not
+read](#invalid-checkpoints). An index that could not be read cannot be
+refreshed after the sync either, and that counts as the same cause. The text
+report then has the line `Content synced; only acknowledgements were
+withheld`. A hosted sync publishes such a run to the outward remote as it does
+a complete one, and still fails. It removes the field when its own
+publication or outward push fails. A worker without the field is not
+published, as for any other failure.
 
 <a id="withheld-operations"></a>
 
@@ -1605,6 +1615,12 @@ Malformed UTF-8, different payloads for one ID and unsupported data make a
 checkpoint [invalid](#invalid-checkpoints). An accept cannot observe itself. Each observed ID present
 in the union must identify a revoke of the same path and hash.
 
+Under the default [`sync.pull: "rebase"`](../configuration.md#sync), local
+commits that wrote the checkpoint are rebased while the fetched main has not
+written it since the merge base, `HEAD` has every operation and no local
+commit is a merge. Otherwise replaying them could drop an operation, so sync
+merges, as it does when a rebase stops.
+
 Both full sync and `brain sync pull` validate incoming records before moving
 HEAD. A pull preserves the committed union even without a database, including
 when one side omits the file. If a fast-forward would drop an operation,
@@ -1616,12 +1632,6 @@ committing a resolution, sync checks for conflicting IDs in pending local
 operations. A standalone pull or conclusion leaves these database writes
 for the next full sync. Revocations remain
 indefinitely.
-
-Under the default [`sync.pull: "rebase"`](../configuration.md#sync), local
-commits that wrote the checkpoint are rebased while the fetched main has not
-written it since the merge base, `HEAD` has every operation and no local
-commit is a merge. Otherwise replaying them could drop an operation, so sync
-merges, as it does when a rebase stops.
 
 The union covers the two heads, their merge base and every version committed
 since, so two heads with the same stale copy cannot discard a revocation,

@@ -139,7 +139,7 @@ test("checkpoint failures distinguish an uncommitted export from a rejected push
   symlinkSync("../.git/saved", join(root, file));
   const failed = await runSync(env);
   expect(failed.status).toBe("failed");
-  expect(failed.checkpoint).toEqual({ boundary: "none", operations: 2 });
+  expect(failed.checkpoint).toEqual({ boundary: "none", operations: 2, contentSynced: true });
   expect(failed.reason).toContain("regular file");
   expect(readFileSync(join(root, file), "utf8")).toBe(old);
   expect(git(root, "show", "HEAD:" + file)).toBe(old.trim());

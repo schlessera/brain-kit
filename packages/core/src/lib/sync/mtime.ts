@@ -21,6 +21,8 @@ import { blobHashes, git, ORIGIN_MAIN, refExists } from "./git.js";
 export interface CheckpointReport {
   operations: number;
   boundary: "none" | "local" | "remote";
+  /** Set when the run failed only because acknowledgements were withheld. */
+  contentSynced?: true;
 }
 
 function encode(operations: MtimeOperation[]): string {
@@ -422,9 +424,9 @@ function storedForms(root: string, paths: Set<string>): Map<string, string> {
     const one = git(root, ["hash-object", "--stdin", `--path=${path}`], { stdin: bytes });
     if (one.code === 0) forms.set(path, one.stdout);
   }
+  return forms;
 }
 
-  return forms;
 /** Describe every operation this sync would publish, and the best commit
  * that alone holds them all. */
 export function reportCheckpoint(
@@ -540,8 +542,6 @@ export function stageCheckpointUnion(
   stageCheckpoint(root, bytes);
 }
 
-function stageCheckpoint(root: string, bytes: string): void {
-  ensureCacheDir(root);
 /** Whether `staged` is invalid only because Git joined the parents' versions by
  * line, as the owner's `merge` attribute can ask for. Nobody wrote that. */
 function joinedByGit(root: string, parents: string[], staged: string): boolean {
@@ -551,6 +551,8 @@ function joinedByGit(root: string, parents: string[], staged: string): boolean {
   return merged.code <= 1 && ifValid(() => checkpointAt(root, tree)) === staged;
 }
 
+function stageCheckpoint(root: string, bytes: string): void {
+  ensureCacheDir(root);
   writeFileSafely(inCanonicalDir(join(root, MTIME_FILE)), bytes);
   const added = git(root, ["add", "--", MTIME_FILE]);
   if (added.code !== 0 || stagedFile(root) !== bytes)

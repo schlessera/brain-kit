@@ -18,6 +18,8 @@ export function renderReport(run: RunEnvelope): string {
     lines.push(
       `Mechanical-edit checkpoint: ${run.checkpoint.boundary} (${run.checkpoint.operations} operations)`,
     );
+  if (run.checkpoint?.contentSynced)
+    lines.push("Content synced; only acknowledgements were withheld");
 
   const commits: string[] = [];
   for (const assess of steps.assess) {

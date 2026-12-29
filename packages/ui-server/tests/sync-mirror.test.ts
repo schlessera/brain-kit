@@ -1009,6 +1009,114 @@ test("an unrelated hosted conflict retains a checkpoint already on the fetched m
   }
 }, 120_000);
 
+for (const { damage, output, refused } of [
+  { damage: "checkpoint", output: "json", refused: false },
+  { damage: "checkpoint", output: "human", refused: false },
+  { damage: "checkpoint", output: "json", refused: true },
+  { damage: "index", output: "json", refused: false },
+] as const)
+  test(`hosted sync publishes content past a damaged ${damage} (${output}, push refused: ${refused})`, async () => {
+    const f = fixture();
+    seedCheckpoint(f.brain);
+    if (damage === "checkpoint") {
+      git(f.brain, "pull", "--no-rebase", "--no-edit", "origin", "main");
+      writeFileSync(join(f.brain, checkpointFile), "{mast\n");
+      git(f.brain, "add", checkpointFile);
+      git(f.brain, "commit", "-m", "Merge by hand");
+      git(f.brain, "push", "origin", "main");
+    } else {
+      mkdirSync(join(f.brain, ".brain-index"), { recursive: true });
+      writeFileSync(join(f.brain, ".brain-index/brain.db"), Buffer.alloc(8192, 0x41));
+    }
+    writeFileSync(
+      join(f.brain, "notes/raft.md"),
+      "---\ntitle: Raft\ntype: note\ncreated: 2026-07-12\nupdated: 2026-07-12\n---\n\nLash the logs.\n",
+    );
+    const requests: string[] = [];
+    const server = fixtureRemote(f.root, f.remote, requests, refused);
+    git(f.brain, "remote", "set-url", "origin", `${server.url}remote.git`);
+    try {
+      const boundary = createHostBoundary({
+        brainPath: f.brain,
+        nativeManager: f.nativeManager,
+        dbPath: f.dbPath,
+      });
+      const result = await boundary.run({
+        argv: [join(f.brain, "node_modules/.bin/brain"), "sync", `--${output}`],
+        env: { PATH: process.env.PATH },
+        credentials: false,
+        gate: "exclusive",
+        sync: true,
+        purpose: "damaged acknowledgement sync",
+      });
+      expect(result.exitCode, result.stdout + result.stderr).toBe(1);
+      expect(requests).toContain("POST /remote.git/git-receive-pack");
+      expect(git(f.remote, "ls-tree", "main", "--", "notes/raft.md") === "").toBe(refused);
+      if (output === "human") {
+        expect(result.stdout).toContain("checkpoint: ");
+        return;
+      }
+      const { run } = JSON.parse(result.stdout);
+      expect(run.status).toBe("failed");
+      expect(run.checkpoint.contentSynced).toBe(refused ? undefined : true);
+      expect(run.reason).toContain(refused ? "host Git transport failed" : "checkpoint: ");
+      expect(run.checkpoint.boundary).not.toBe("remote");
+    } finally {
+      server.stop(true);
+    }
+  }, 120_000);
+
+test("an incoming policy edit still pauses for review past a damaged checkpoint", async () => {
+  const f = fixture();
+  seedCheckpoint(f.brain);
+  git(f.brain, "pull", "--no-rebase", "--no-edit", "origin", "main");
+  mkdirSync(join(f.brain, "context/policies"), { recursive: true });
+  const policy = "context/policies/governance.md";
+  const before = "---\nschema_version: 1\n---\nOdysseus decides what leaves Ithaca.\n";
+  const after = before + "Penelope decides while Odysseus is at sea.\n";
+  writeFileSync(join(f.brain, policy), before);
+  writeFileSync(join(f.brain, checkpointFile), "{mast\n");
+  git(f.brain, "add", policy, checkpointFile);
+  git(f.brain, "commit", "-m", "Merge by hand");
+  git(f.brain, "push", "origin", "main");
+  const other = join(f.root, "other");
+  git(other, "pull", "--quiet", "origin", "main");
+  writeFileSync(join(other, policy), after);
+  git(other, "commit", "-am", "Let Penelope decide");
+  git(other, "push", "origin", "main");
+  const requests: string[] = [];
+  const server = fixtureRemote(f.root, f.remote, requests);
+  git(f.brain, "remote", "set-url", "origin", `${server.url}remote.git`);
+  try {
+    const changes: string[] = [];
+    const boundary = createHostBoundary({
+      brainPath: f.brain,
+      nativeManager: f.nativeManager,
+      dbPath: f.dbPath,
+    });
+    const proc = await boundary.launch({
+      argv: [join(f.brain, "node_modules/.bin/brain"), "sync", "--json"],
+      env: { PATH: process.env.PATH },
+      credentials: false,
+      gate: "exclusive",
+      sync: true,
+      purpose: "damaged checkpoint policy sync",
+      onPolicyChange: (change) => {
+        changes.push(new TextDecoder().decode(change.content));
+      },
+    });
+    const stdout = new Response(proc.stdout).text();
+    const stderr = new Response(proc.stderr).text();
+    expect(await proc.exited, await stderr).toBe(1);
+    expect(changes).toEqual([after]);
+    expect(await stdout).not.toContain("contentSynced");
+    expect(readFileSync(join(f.brain, policy), "utf8")).toBe(before);
+    expect(requests).not.toContain("POST /remote.git/git-receive-pack");
+  } finally {
+    server.stop(true);
+  }
+}, 120_000);
+
 test("a successful local mirror workflow reports failure when the external push is refused", async () => {
   const f = fixture();
   seedCheckpoint(f.brain);

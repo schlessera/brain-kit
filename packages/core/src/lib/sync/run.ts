@@ -680,6 +680,7 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
   let snapshot: MtimeOperation[] = [];
   let uncaptured: string | null = null;
   let unexported: string | null = null;
+  let contentSynced = false;
   const checkpoint: CheckpointReport = { operations: 0, boundary: "none" };
   let exporting = false;
   let captured = false;
@@ -735,12 +736,13 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
     if (uncaptured !== null) checkpoint.boundary = "none";
     withheld ??= unexported;
     if (withheld !== null) {
+      if (contentSynced) checkpoint.contentSynced = true;
       if (status === "complete") status = "failed";
       reason = [reason, `checkpoint: ${withheld}`].filter(Boolean).join("; ");
     }
     const envelope: RunEnvelope = {
       status,
-      ...(exporting || checkpoint.operations ? { checkpoint } : {}),
+      ...(exporting || checkpoint.operations || checkpoint.contentSynced ? { checkpoint } : {}),
       ...(reason === undefined ? {} : { reason }),
       steps,
       leftovers: {
@@ -918,7 +920,11 @@ export async function runSync(env: SyncEnv): Promise<RunEnvelope> {
         .flatMap((assess) => ("skipped" in assess ? [] : assess.files))
         .filter((file) => file.class !== "TRACK" && file.class !== "DERIVED")
         .map((file) => file.path),
+      ...(unexported === null ? [] : [MTIME_FILE]),
     ]);
+    // An index that could not be read cannot be refreshed either.
+    const content = uncaptured === null ? post : { ...post, index: "" };
+    contentSynced = unresolved.length === 0 && postSyncFailure(content, listed) === null;
     const failure = postSyncFailure(post, listed);
     if (failure) return finish("failed", failure);
     if (unresolved.length > 0)

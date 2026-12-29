@@ -252,6 +252,19 @@ export interface IncomingPolicyChange {
 /** Larger than the policy writer's 1 MiB bound, so an oversize policy is refused there, by name. */
 const INCOMING_POLICY_READ_BOUND = 1024 * 1024 + 1;
 
+const CONTENT_SYNCED = /^Content synced; only acknowledgements were withheld$/m;
+
+/** Whether a failed local workflow withheld only acknowledgements. Its content
+ * is complete, so it is published as after a success, and the sync still fails. */
+function contentSynced(local: ExecutionResult): boolean {
+  try {
+    const result = JSON.parse(local.stdout);
+    return (result?.run ?? result)?.checkpoint?.contentSynced === true;
+  } catch {
+    return CONTENT_SYNCED.test(local.stdout);
+  }
+}
+
 /** The worker pushes to a disposable mirror. Only publication of its
  * outputs proves a local commit, and only outward transport proves remote
  * durability. Keep the text report in step with the machine envelope. */
@@ -260,16 +273,18 @@ function unpublishedCheckpoint(
   boundary: "none" | "local",
 ): ExecutionResult {
   const report = (text: string) =>
-    text.replace(
-      /^(Mechanical-edit checkpoint: )(remote|local)(?= \(\d+ operations\))/gm,
-      `$1${boundary}`,
-    );
+    text
+      .replace(
+        /^(Mechanical-edit checkpoint: )(remote|local)(?= \(\d+ operations\))/gm,
+        `$1${boundary}`,
+      )
+      .replace(CONTENT_SYNCED, "Content was not published");
   try {
     const result = JSON.parse(local.stdout);
     const run = result?.run ?? result;
-    if (run?.checkpoint?.boundary !== "remote" && run?.checkpoint?.boundary !== "local")
-      return local;
-    run.checkpoint.boundary = boundary;
+    if (!run?.checkpoint) return local;
+    delete run.checkpoint.contentSynced;
+    if (run.checkpoint.boundary !== "none") run.checkpoint.boundary = boundary;
     if (typeof run.report === "string") run.report = report(run.report);
     return { ...local, stdout: JSON.stringify(result) };
   } catch {
@@ -412,7 +427,11 @@ async function runLocalSync(
     try {
       await outputs.publish();
     } catch (error) {
-      if (!(error instanceof ProtectedMaintenanceOutputError) || result.exitCode !== 0) throw error;
+      if (
+        !(error instanceof ProtectedMaintenanceOutputError) ||
+        (result.exitCode !== 0 && !contentSynced(result))
+      )
+        throw error;
       return await protectedRefusal(result, error, { onPolicyChange, upstream, verify });
     }
     return result;
@@ -564,7 +583,7 @@ async function executeMirrorSync(
       input.log,
       input.unreadableSubtrees,
     );
-    if (last.exitCode !== 0) {
+    if (last.exitCode !== 0 && !contentSynced(last)) {
       // A conflict can stop before any mirror push. If its tip is still
       // the fetched main, the worker's remote receipt applies upstream.
       return upstream && mirrorHead(mirror) === upstream

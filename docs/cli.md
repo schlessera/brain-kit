@@ -181,7 +181,8 @@ database still exists. Erasing it loses later operations, so a warning can
 return or an uncommitted revocation can be lost. After a concurrent
 revocation, sync before intentionally acknowledging the edit again.
 
-A damaged index or checkpoint does not stop notes from syncing. The run ends
+A damaged index or checkpoint does not stop notes from syncing, also in the
+hosted app. The run ends
 as failed and names the cause until you rebuild the index or correct the
 [checkpoint](integration-contract/cli.md#invalid-checkpoints).
 
@@ -272,8 +273,9 @@ newlines, and rename destinations. Untracked directories are expanded so
 sensitive files inside them receive their own classification.
 
 Divergent sync pulls try rebasing unpublished local commits by default and
-report `rebased` on success. A stopped rebase is aborted before the existing
-merge path runs, keeping conflict stages local as OURS and remote as THEIRS.
+report `rebased` on success. Sync merges instead when a replay could drop a
+[mechanical-edit acknowledgement](configuration.md#sync). A stopped rebase is
+aborted before the existing merge path runs, keeping conflict stages local as OURS and remote as THEIRS.
 [`sync.pull: "merge"`](configuration.md#sync) selects merge-only pulls for
 `sync pull`, `sync run` and bare `sync`.
 
