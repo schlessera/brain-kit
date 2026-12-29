@@ -16,7 +16,7 @@ import { WsHost } from "../src/ws/host";
 import { CONVERSATION_LIMITS } from "@schlessera/brain-ui-sdk/protocol";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { ConversationHost } from "../src/ws/conversation";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import { fakeLiveProvider, SILENCE, type FakeLiveSession } from "./helpers/live-conversation";
 import { testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
@@ -66,14 +66,7 @@ function setup(
         turns.push({ req, sessionId, answer: resolve, fail: reject }),
       );
       req.bridge.emit({ type: "text_delta", text });
-      req.bridge.emit({
-        type: "result",
-        sessionId,
-        outcome: "success",
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      req.bridge.emit(resultFrame(sessionId, { costUsd: undefined }));
     },
   });
   if (options.listProfiles) backend.listProfiles = options.listProfiles;
@@ -1136,14 +1129,7 @@ describe("fifth review pass: cancellation and follow-up boundaries", () => {
         });
         const text = await new Promise<string>((resolve) => turns.push({ req, answer: resolve }));
         req.bridge.emit({ type: "text_delta", text });
-        req.bridge.emit({
-          type: "result",
-          sessionId: "sess-hall",
-          outcome: "success",
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        req.bridge.emit(resultFrame("sess-hall", { costUsd: undefined }));
       },
     });
     const host = new WsHost({
@@ -1421,14 +1407,7 @@ describe("permission authority stays with the host", () => {
           toolName: "Write",
           input: { path: "notes/bow.md" },
         });
-        req.bridge.emit({
-          type: "result",
-          sessionId: "sess-hall",
-          outcome: "success",
-          durationMs: 1,
-          numTurns: 1,
-          isError: false,
-        });
+        req.bridge.emit(resultFrame("sess-hall", { costUsd: undefined }));
       },
     });
     const host = new WsHost({

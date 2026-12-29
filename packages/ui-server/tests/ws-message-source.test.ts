@@ -8,7 +8,7 @@ import type {
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import type { WSContext } from "../src/ws/clients";
 import { attachMessageSources, saveMessageSource } from "../src/ws/message-sources";
-import { makeFakeBackend } from "./helpers/fake-backend";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 import {
   closeDb,
   getDb,
@@ -67,14 +67,7 @@ function transcriptBackend(options: { sessionId: string; followUp?: boolean }) {
       transcript.push({ role: "user", content: request.prompt, toolCalls: [] });
       if (hold) await hold;
       transcript.push({ role: "assistant", content: "Noted.", toolCalls: [] });
-      request.bridge.emit({
-        type: "result",
-        sessionId: options.sessionId,
-        costUsd: 0,
-        durationMs: 1,
-        numTurns: 1,
-        isError: false,
-      });
+      request.bridge.emit(resultFrame(options.sessionId, { outcome: undefined }));
     },
     ...(options.followUp
       ? {
