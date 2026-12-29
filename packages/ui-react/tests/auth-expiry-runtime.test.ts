@@ -2967,6 +2967,7 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
   test("after it, with every answer lost: the page finds its message accepted and never sends it again", async () => {
     let armed = false;
     let deaf = false;
+    let release = () => {};
     const { context, page } = await phone({
       up(frame, pass) {
         if (armed && frame.type === "draft_save_and_send") deaf = true;
@@ -2980,18 +2981,32 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
       await field(page).fill(text);
       await field(page).press("Enter");
       await untilTurns(2);
+      // The agent starts just before the host settles the message's saved copy.
+      await untilHost(() => !savedDrafts(), savedDrafts, 15_000);
       end();
       await until(page, "f.phase() === 'locked' && f.accountKey() === null");
       expect(await page.locator("body").textContent()).not.toContain(text);
       deaf = false;
       await page.waitForTimeout(400); // login entrance settled
+      // The new login first asks whether this chat still exists (#3231). Its
+      // cover has a "Check again" of its own, about the chat and no message.
+      const held = new Promise<void>((resolve) => (release = resolve));
+      rewrite = async (path, res) => {
+        if (path === "/api/sessions") await held;
+        return res;
+      };
+      const buttons = page.getByRole("button", { name: /^(Check|Send again)/ });
       await loginForm(page);
-      await until(page, "f.phase() === 'active' && f.connected()");
+      await until(page, "f.phase() === 'active' && f.connected() && f.checking()");
+      await page.getByText("Checking whether this chat is still available…").waitFor();
+      expect(await buttons.allTextContents(), "ASKS_ABOUT_THE_CHAT").toEqual(["Check again"]);
+      release();
+      await until(page, "f.connected() && !f.checking()");
       await field(page).waitFor();
       // The host says the message was accepted, so nothing is left to send or to ask about.
-      await until(page, "f.connected() && f.sends().every(([, state]) => state === 'accepted')");
+      await until(page, "f.sends().every(([, state]) => state === 'accepted')");
       expect(await field(page).inputValue()).toBe("");
-      expect(await page.getByRole("button", { name: /^(Check|Send again)/ }).count()).toBe(0);
+      expect(await buttons.count(), "NOTHING_LEFT_TO_ASK").toBe(0);
       expect(savedDrafts()).toBe(false);
       // A turn after it: one started by signing in would precede it.
       await field(page).fill("Eumaeus keeps the gate");
@@ -2999,6 +3014,8 @@ describe.skipIf(!executablePath)("a login that ends around a send (#6269)", () =
       await untilTurns(3);
       expect(turns).toEqual(["Mentor rigs the ship", text, "Eumaeus keeps the gate"]);
     } finally {
+      release();
+      rewrite = undefined;
       await context.close();
     }
   }, 120_000);
