@@ -366,18 +366,32 @@ for (const detail of [false, true]) {
       const row = () => host.querySelector('button[aria-label="Open run Check the sails"]');
       await expect.poll(row).not.toBeNull();
       const reads = () => net.requests.filter(({ url }) => url.includes("/activity/runs/voyage"));
+      const lastIndex = () =>
+        socket
+          .frames("activity_subscribe")
+          .filter((s) => s.view === "index")
+          .at(-1);
+      const full = () =>
+        socket.frames("activity_subscribe").filter((s) => s.view === "run" && s.runId === runId);
+      await expect
+        .poll(lastIndex)
+        .toEqual({ type: "activity_subscribe", view: "index", spansOnly: true });
+      expect(full()).toHaveLength(0);
       if (detail) {
         await userEvent.click(row()!);
         await expect.poll(() => reads().length).toBe(1);
         await userEvent.click(page.getByText(/^done 4$/));
         await expect.poll(row).toBeNull();
+        await expect
+          .poll(lastIndex)
+          .toEqual({ type: "activity_subscribe", view: "index", rootsOnly: true });
+        expect(full()).toHaveLength(1);
       }
-      // Only a matching scope can deliver a step. No session on this socket
-      // is subscribed to this run. The index asks only for roots.
+      // The list needs spans alone. Only an open detail may ask for events.
       const scopes = socket.frames("activity_subscribe");
       expect(scopes.some((s) => s.view === "session")).toBe(false);
       expect(socket.frames("activity_unsubscribe").some((s) => s.runId === runId)).toBe(false);
-      if (scopes.some((s) => s.view === "run" && s.runId === runId)) {
+      if (lastIndex()?.spansOnly || full().length) {
         socket.deliver({
           type: "activity_delta",
           runId,
@@ -418,7 +432,7 @@ for (const detail of [false, true]) {
           .toBe("Every knot holds");
         expect(socket.frames("activity_unsubscribe").some((s) => s.runId === runId)).toBe(false);
       }
-      expect(socket.frames("activity_subscribe").filter((s) => s.runId === runId)).toHaveLength(1);
+      expect(full()).toHaveLength(detail ? 1 : 0);
     } finally {
       net.restore();
       history.replaceState(previous.state, "", previous.url);

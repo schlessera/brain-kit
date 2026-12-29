@@ -83,7 +83,8 @@ type Subscription = Omit<ClientActivitySubscribe, "type">;
 
 function allowsPayloads(sub: Subscription) {
   return (
-    sub.view === "run" || (sub.view === "session" ? sub.includePayloads !== false : !sub.rootsOnly)
+    sub.view === "run" ||
+    (sub.view === "session" ? sub.includePayloads !== false : !sub.rootsOnly && !sub.spansOnly)
   );
 }
 
@@ -383,6 +384,7 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
               if (!matches(s, change.runId, span)) return false;
               if (s.view === "index" && s.rootsOnly)
                 return change.kind === "span" && change.span.parentSpanId === null;
+              if (s.view === "index" && s.spansOnly) return change.kind === "span";
               if (change.kind !== "event" || !isPayload(change.event) || allowsPayloads(s))
                 return true;
               // A matching full view still wins, regardless of scope order.
@@ -472,14 +474,17 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
     } else {
       // Candidate discovery has no authority over a later row or floor.
       const seen = new Set<string>();
+      const steps = sub.spansOnly && !sub.rootsOnly;
       for (const root of store.openRootSpans()) {
         if (!shown(root.runId) || seen.has(root.runId)) continue;
         seen.add(root.runId);
-        const snap = store.snapshotRun(root.runId, true);
-        if (!snap) continue;
-        spans.push(
-          ...snap.spans.filter((span) => span.parentSpanId === null && span.outcome === null),
-        );
+        const snap = store.snapshotRun(root.runId, !steps, false);
+        // The root could have closed since the candidate read. Only an
+        // open root in this snapshot can bring its children or floor.
+        if (!snap?.spans.some((span) => span.parentSpanId === null && span.outcome === null))
+          continue;
+        for (const span of snap.spans)
+          if (steps || (span.parentSpanId === null && span.outcome === null)) spans.push(span);
         highWater[snap.runId] = snap.highWaterSeq;
       }
       // Snapshot roots can cover changes already passed by the shared pump.
@@ -634,7 +639,7 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
               includeLifecycleSubPhases: msg.includeLifecycleSubPhases,
             }
           : msg.view === "index"
-            ? { view: msg.view, rootsOnly: msg.rootsOnly }
+            ? { view: msg.view, rootsOnly: msg.rootsOnly, spansOnly: msg.spansOnly }
             : { view: msg.view, runId: msg.runId };
       const identity = ws.raw ?? ws;
       const existing = subscriptions.get(identity);

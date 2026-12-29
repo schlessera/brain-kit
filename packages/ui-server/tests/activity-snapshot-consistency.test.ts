@@ -1076,3 +1076,155 @@ test("slim snapshots and deltas use the union per socket, replacing options by s
     db.close();
   }
 });
+
+test("the spans-only index catches up live steps without reading tool payloads or hiding owed events", () => {
+  const db = createUiDb(":memory:");
+  const store = createActivityStore(db);
+  const runId = "crossing";
+  const root = rootInput(runId);
+  const step = { ...root, spanId: "rigging", kind: "tool" as const, parentSpanId: root.spanId };
+  store.startSpan(root);
+  store.startSpan(step);
+  store.appendEvent(step.spanId, "tool_input", "I".repeat(4096));
+  const reads: Array<Parameters<typeof store.snapshotRun>> = [];
+  const client = connection({
+    ...store,
+    snapshotRun(...args) {
+      reads.push(args);
+      return store.snapshotRun(...args);
+    },
+  });
+  const index = { type: "activity_subscribe", view: "index", spansOnly: true } as const;
+  const subscribe = (msg: Parameters<typeof client.stream.handleSubscribe>[1]) => {
+    client.stream.handleSubscribe(client.ws, msg, "odysseus", false, everyRun("odysseus"));
+    return client.frames.at(-1);
+  };
+  try {
+    const snapshot = subscribe(index);
+    expect(snapshot.spans.map((s: { spanId: string }) => s.spanId).sort()).toEqual([
+      "rigging",
+      root.spanId,
+    ]);
+    expect(snapshot.events).toEqual([]);
+    expect(reads).toEqual([[runId, false, false]]);
+    expect(store.snapshotRun(runId, false, false)?.events).toEqual([]);
+    const start = client.frames.length;
+    store.appendEvent(step.spanId, "tool_output", "O".repeat(8192));
+    store.appendEvent(step.spanId, "note", "harbour");
+    store.startSpan({ ...step, spanId: "rope" });
+    client.stream.pump();
+    expect(client.frames.slice(start).map((f) => f.span?.spanId)).toEqual(["rope"]);
+
+    // Neither the list snapshot nor its shared floor may swallow a full
+    // reader's pending payload. A full run always wins over a list.
+    const detail = subscribe({ type: "activity_subscribe", view: "run", runId });
+    expect(detail.events.map((e: { eventType: string }) => e.eventType)).toEqual([
+      "tool_input",
+      "tool_output",
+      "note",
+    ]);
+    store.appendEvent("rope", "tool_input", "knot");
+    const list = subscribe(index);
+    expect(list.events).toEqual([]);
+    expect(list.highWaterSeq[runId]).toBe(detail.highWaterSeq[runId]);
+    client.stream.pump();
+    expect(client.mirror.getState().events.rope?.map((e) => e.payload)).toEqual(["knot"]);
+    client.stream.handleUnsubscribe(client.ws, {
+      type: "activity_unsubscribe",
+      view: "run",
+      runId,
+    });
+
+    // A slim session still gets hints. The overlapping list cannot turn
+    // that session's own snapshot or a later hint into a payload.
+    const session = subscribe({
+      type: "activity_subscribe",
+      view: "session",
+      sessionId: root.sessionId,
+      includePayloads: false,
+    });
+    expect(session.events.map((e: { eventType: string }) => e.eventType)).toEqual(["note"]);
+    store.appendEvent("rope", "tool_output", "holds");
+    client.stream.pump();
+    expect(client.frames.at(-1).payloadSpanId).toBe("rope");
+    expect(client.frames.at(-1).event).toBeUndefined();
+    const hidden = subscribe({ ...index, rootsOnly: true });
+    expect(hidden.spans.map((s: { spanId: string }) => s.spanId)).toEqual([root.spanId]);
+    subscribe({ type: "activity_subscribe", view: "index" });
+    store.appendEvent("rope", "tool_output", "legacy");
+    client.stream.pump();
+    expect(client.frames.filter((f) => f.event?.payload === "legacy")).toHaveLength(1);
+  } finally {
+    client.close();
+    db.close();
+  }
+});
+
+test("a span list skips closed and hidden compute runs, including their children and floors", () => {
+  const db = createUiDb(":memory:");
+  const store = createActivityStore(db);
+  for (const runId of ["harbour", "compute:sails"]) {
+    const root = rootInput(runId);
+    store.startSpan(root);
+    store.startSpan({ ...root, spanId: runId + "-child", parentSpanId: root.spanId, kind: "tool" });
+  }
+  const client = connection({
+    ...store,
+    snapshotRun(...args) {
+      if (args[0] === "harbour") store.endSpan("root-harbour", { outcome: "success" });
+      return store.snapshotRun(...args);
+    },
+  });
+  const index = { type: "activity_subscribe", view: "index", spansOnly: true } as const;
+  try {
+    client.stream.handleSubscribe(client.ws, index, "odysseus", false, everyRun("odysseus"));
+    expect(client.frames[0].spans).toEqual([]);
+    expect(client.frames[0].highWaterSeq).toEqual({});
+    client.stream.handleSubscribe(client.ws, index, "odysseus", true, everyRun("odysseus"));
+    expect(
+      client.frames
+        .at(-1)
+        .spans.map((s: { spanId: string }) => s.spanId)
+        .sort(),
+    ).toEqual(["compute:sails-child", "root-compute:sails"]);
+  } finally {
+    client.close();
+    db.close();
+  }
+});
+
+test("the spans-only index carries later steps in append frames without any events", () => {
+  const db = createUiDb(":memory:");
+  const store = createActivityStore(db);
+  const root = rootInput("crossing");
+  store.startSpan(root);
+  for (let i = 1; i <= 100; i++) {
+    const spanId = `sail-${i}`;
+    store.startSpan({
+      ...root,
+      spanId,
+      parentSpanId: root.spanId,
+      kind: "tool",
+      startedAt: root.startedAt + i,
+    });
+    store.appendEvent(spanId, "tool_input", "rigging");
+  }
+  const client = connection(store);
+  try {
+    client.stream.handleSubscribe(
+      client.ws,
+      { type: "activity_subscribe", view: "index", spansOnly: true },
+      "odysseus",
+      false,
+      everyRun("odysseus"),
+    );
+    expect(client.frames.map((f) => f.spans.length)).toEqual([100, 1]);
+    expect(client.frames[1].append).toBe(true);
+    expect(client.frames.flatMap((f) => f.events)).toEqual([]);
+    expect(Object.keys(client.mirror.getState().spans.crossing!)).toHaveLength(101);
+    expect(client.mirror.getState().events).toEqual({});
+  } finally {
+    client.close();
+    db.close();
+  }
+});

@@ -16,8 +16,10 @@ options keep full history. See the [negotiation and assembly rules](wire.md#opti
 ## Activity subscriptions
 
 `ClientActivitySubscribe` and its SDK schema accept optional boolean
-`includePayloads`, `includeLifecycleSubPhases` (session) and `rootsOnly`
-(index). See the [wire defaults and overlap rules](wire.md#activity-stream-rev-3-additive).
+`includePayloads`, `includeLifecycleSubPhases` (session), `rootsOnly` and
+`spansOnly` (index). The span list includes existing and new child steps
+without requesting span events. A root-only request takes precedence.
+See the [wire defaults and overlap rules](wire.md#activity-stream-rev-3-additive).
 `ServerActivityDelta` and its SDK schema accept an optional `payloadSpanId`
 hint for a slim session. The React activity store's `loadSpanPayloads` reads
 live spans, shares concurrent requests per span and rejects a failed read
@@ -7341,12 +7343,14 @@ its `highWaterSeq` from one read transaction, or null when absent. The built-in
 store provides it. Without either atomic lifecycle reader, REST and the stream
 read the sequence through the store before its lifecycle row; REST still returns
 that conservative `lifecycleSeq` for prior store implementations.
-`ActivityStore.snapshotRun(runId, rootOnly?)` optionally reads only open roots
-with the full run sequence from the same transaction. The index stream lowers
-that floor only before a run change above the shared pump cursor, whose normal
-delta will reach that socket. It keeps the full floor for already-passed
-changes, including reconnects. Older stores returning full run snapshots
-remain supported.
+`ActivityStore.snapshotRun(runId, rootOnly?, includeEvents?)` optionally
+reads only open roots with the full run sequence from the same transaction.
+The default reads all spans and events. Passing `false` for `includeEvents`
+skips the event query while retaining the spans. A root-only read always
+omits events. The index stream lowers that floor only before a run change
+above the shared pump cursor, whose normal delta will reach that socket.
+It keeps the full floor for already-passed changes, including reconnects.
+Older stores returning full run snapshots remain supported.
 
 The internal startup observer's `missing(name, omitted?)` accepts an optional
 positive omitted observation count. The safe observer wrapper forwards that

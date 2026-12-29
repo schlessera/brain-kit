@@ -1250,20 +1250,24 @@ Session subscriptions may set `includePayloads: false` to omit
 `includeLifecycleSubPhases: false` to omit `subPhases` and `openSubPhases`
 on snapshots, append frames, private repairs and live changes. Both default
 to true. Index subscriptions may set `rootsOnly: true` to receive live
-roots and lifecycles without child spans or events. The default index
-still receives live children and events. Run subscriptions always get full
-detail. Older hosts may ignore the options.
+roots and lifecycles without child spans or events. For a live list,
+`spansOnly: true` includes the children of open roots in the snapshot
+and sends live spans and lifecycles without any span events. If both
+options are true, `rootsOnly` wins. The default index still receives
+live children and events. Run subscriptions always get full detail.
+Older hosts may ignore the options.
 
 A new subscription replaces the options for that view and scope on that
 socket. Unsubscribe removes only that scope. A matching live change is
 sent once with the union of requested detail. Session snapshots also take
-that union before advancing shared floors. Index snapshots still carry
-only open roots and lifecycles, with the pending-change floor above.
+that union before advancing shared floors. Index snapshots carry open
+roots and lifecycles, plus child spans only for the span list above.
+All index projections use the same pending-change floor.
 When only a slim session wants a live tool event, `activity_delta` carries
 `payloadSpanId` in place of `event` at the original sequence. It carries no
 payload. A matching full view still receives just the event. An index with
-`rootsOnly` alone receives neither. The hint does not establish a snapshot
-floor. For omitted payloads use the authorized run detail with
+either list filter alone receives neither. The hint does not establish a
+snapshot floor. For omitted payloads use the authorized run detail with
 `include=payloads` and optionally `payloadSpanId` to select one tool.
 Payload events can be merged by span and event index even across a newer
 span update, without applying a stale span or advancing a live floor.

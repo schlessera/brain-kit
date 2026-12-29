@@ -9497,6 +9497,7 @@ signatures (every public export and the types it is made of)
         includePayloads?: boolean;
         includeLifecycleSubPhases?: boolean;
         rootsOnly?: boolean;
+        spansOnly?: boolean;
     }
   ClientActivityUnsubscribe (packages/ui-sdk/src/protocol.ts)
     export interface ClientActivityUnsubscribe {

@@ -264,8 +264,7 @@ describe("ActivityPage lifecycle", () => {
       expect(hashListeners.size).toBe(1);
       expect(pageTimers(), "the live row's ticker is running").toHaveLength(1);
       expect(activityMessages(socket)).toEqual([
-        { type: "activity_subscribe", view: "run", runId: "run-live" },
-        { type: "activity_subscribe", view: "index", rootsOnly: true },
+        { type: "activity_subscribe", view: "index", spansOnly: true },
       ]);
 
       page.unmount();
@@ -274,10 +273,8 @@ describe("ActivityPage lifecycle", () => {
       expect(hashListeners.size).toBe(0);
       expect(pageTimers(), "and goes with the page").toHaveLength(0);
       expect(activityMessages(socket)).toEqual([
-        { type: "activity_subscribe", view: "run", runId: "run-live" },
-        { type: "activity_subscribe", view: "index", rootsOnly: true },
+        { type: "activity_subscribe", view: "index", spansOnly: true },
         { type: "activity_unsubscribe", view: "index" },
-        { type: "activity_unsubscribe", view: "run", runId: "run-live" },
       ]);
     } finally {
       page?.unmount();
@@ -291,7 +288,7 @@ describe("ActivityPage lifecycle", () => {
     }
   });
 
-  test("only visible runs outside session coverage and open live details get a run subscription", async () => {
+  test("only uncovered visible rows ask for child spans, and only open traces subscribe to full runs", async () => {
     installActivityFetch((url) =>
       url.includes("/activity/runs/return?")
         ? Response.json(activityDetail("return", "Return"))
@@ -332,12 +329,27 @@ describe("ActivityPage lifecycle", () => {
         activityMessages(socket).filter((m) => (m as { view: string }).view === "run");
       const watch = (runId: string) => ({ type: "activity_subscribe", view: "run", runId });
       const stop = (runId: string) => ({ type: "activity_unsubscribe", view: "run", runId });
-      expect(runMessages()).toEqual([watch("harbour")]);
+      const steps = { type: "activity_subscribe", view: "index", spansOnly: true };
+      const roots = { type: "activity_subscribe", view: "index", rootsOnly: true };
+      expect(activityMessages(socket)).toEqual([steps]);
+      act(() => useActivityStore.getState().bumpConnectionEpoch());
+      await act(flushPromises);
+      expect(activityMessages(socket)).toEqual([
+        steps,
+        { type: "activity_unsubscribe", view: "index" },
+        steps,
+      ]);
+      socket.sent.length = 0;
+      act(() => useActivityStore.getState().markSubscribed("pier"));
+      expect(activityMessages(socket)).toEqual([roots]);
+      act(() => useActivityStore.getState().resetSubscriptions());
+      expect(activityMessages(socket)).toEqual([roots, steps]);
+      act(() => useActivityStore.getState().markSubscribed("ithaca"));
       fireEvent.click(page.getByText(/^done 0$/));
-      expect(runMessages()).toEqual([watch("harbour"), stop("harbour")]);
+      expect(activityMessages(socket)).toEqual([roots, steps, roots]);
       act(() => setHash("#/activity/loom"));
       await act(flushPromises);
-      expect(runMessages()).toEqual([watch("harbour"), stop("harbour"), watch("loom")]);
+      expect(runMessages()).toEqual([watch("loom")]);
       socket.sent.length = 0;
       act(() => useActivityStore.getState().bumpConnectionEpoch());
       await act(flushPromises);

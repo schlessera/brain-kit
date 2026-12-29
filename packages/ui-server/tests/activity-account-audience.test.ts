@@ -369,6 +369,28 @@ test("another login of the owner's account receives every row and delta of the o
   ).toBe(true);
 });
 
+test("the spans-only index shows an authorized live tool without its events", async () => {
+  const f = fixture();
+  const { runId } = await startOwnersTurn(f);
+  const own = await f.device(f.home);
+  const other = await f.device(f.penelope);
+  const index = { view: "index", spansOnly: true };
+  const visible = await own.subscribe(index);
+  const hidden = await other.subscribe(index);
+  expect(visible.spans.map((s: Frame) => s.kind).sort()).toEqual(["tool", "turn"]);
+  expect(visible.events).toEqual([]);
+  expect(hidden.spans).toEqual([]);
+  expect(hidden.highWaterSeq).toEqual({});
+  f.release();
+  await until(() => f.store.openRootSpans().length === 0);
+  f.stream.pump();
+  expect(own.deltas().some((d) => d.span?.kind === "tool" && d.span.outcome === "success")).toBe(
+    true,
+  );
+  expect(own.deltas().some((d) => d.event || d.payloadSpanId)).toBe(false);
+  expectNothingOfTheRun([other], runId);
+});
+
 test("the REST run list returns none of the owner's runs to another account", async () => {
   const f = fixture();
   const { runId } = await startOwnersTurn(f);

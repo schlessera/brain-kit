@@ -420,18 +420,12 @@ export function ActivityPage() {
     setMissed(null);
   }, [root]);
 
-  // Reconnects heal the REST snapshot and establish a new subscription.
-  // Cleanup also invalidates responses from the old root or request generation.
+  // Reconnects heal the REST snapshot. A change to the live list's
+  // projection alone should never restart these reads.
   useEffect(() => {
     refresh();
-    if (supported)
-      root.connection.send({ type: "activity_subscribe", view: "index", rootsOnly: true });
-    const invalidate = () => {
-      request.current++;
-    };
     return () => {
-      invalidate();
-      if (supported) root.connection.send({ type: "activity_unsubscribe", view: "index" });
+      request.current++;
     };
   }, [supported, connectionEpoch, root, refresh]);
 
@@ -901,25 +895,45 @@ export function ActivityPage() {
   const openDetail =
     detailRunId !== null || missed !== null || detailActionId !== null || queueReceiptId !== null;
 
-  // The index supplies roots only. A visible live row also needs children,
-  // already included in a subscribed chat. An open trace needs events too,
-  // even when the list is hidden or the reader changes lenses.
-  const watchedRuns = new Set<string>();
-  if (supported) {
-    if (lens === "running" && !queueOpen && (desktop || !openDetail)) {
-      for (const span of liveRoots)
-        if (!span.sessionId || !subscribed[span.sessionId]) watchedRuns.add(span.runId);
-    }
-    // A linked run can already have children before its root is recorded.
-    // Only skip a known result or a selection the root change will clear.
-    if (
-      detailRunId &&
-      previousRoot.current === root &&
-      !known.has(detailRunId) &&
-      !settled.has(detailRunId)
-    )
-      watchedRuns.add(detailRunId);
-  }
+  // A chat subscription already supplies that row's steps. While other
+  // rows are visible, replace the same index scope with spans but no events.
+  // Its snapshot catches up steps recorded while the list was hidden.
+  const showSteps =
+    lens === "running" &&
+    !queueOpen &&
+    (desktop || !openDetail) &&
+    liveRoots.some((span) => !span.sessionId || !subscribed[span.sessionId]);
+  useEffect(() => {
+    if (!supported) return;
+    return () => {
+      root.connection.send({ type: "activity_unsubscribe", view: "index" });
+    };
+  }, [root, supported, connectionEpoch]);
+  useEffect(() => {
+    if (supported)
+      root.connection.send({
+        type: "activity_subscribe",
+        view: "index",
+        ...(showSteps ? { spansOnly: true } : { rootsOnly: true }),
+      });
+  }, [root, supported, connectionEpoch, showSteps]);
+
+  // Only an open trace needs events. A linked run can already have
+  // children before its root is recorded, even on a different lens.
+  const watchRun =
+    detailRunId &&
+    previousRoot.current === root &&
+    !known.has(detailRunId) &&
+    !settled.has(detailRunId)
+      ? detailRunId
+      : null;
+  useEffect(() => {
+    if (!supported || !watchRun) return;
+    root.connection.send({ type: "activity_subscribe", view: "run", runId: watchRun });
+    return () => {
+      root.connection.send({ type: "activity_unsubscribe", view: "run", runId: watchRun });
+    };
+  }, [root, supported, connectionEpoch, watchRun]);
 
   // Pressing Actions while it is shown (D52 N3). Every column it draws goes
   // to its top: the list, the detail, and the evidence rail. Nothing closes.
@@ -1028,9 +1042,6 @@ export function ActivityPage() {
 
   return (
     <div ref={pageRef} className="flex h-full min-h-0 flex-1 flex-col laptop:flex-row">
-      {[...watchedRuns].map((runId) => (
-        <WatchRun key={runId} runId={runId} />
-      ))}
       {/* Hosted here like GraphPage does: the chat page (the usual host) is
           hidden while this view is active, so the staleness deep-link below
           needs its own panel mount. */}
@@ -1586,20 +1597,6 @@ export function ActivityPage() {
       )}
     </div>
   );
-}
-
-/** One subscription per run across row and detail. The run snapshot fills
- * steps missed before the row appeared, including across reconnects. */
-function WatchRun({ runId }: { runId: string }) {
-  const root = useBrainUiRoot();
-  const connectionEpoch = useActivityStore((s) => s.connectionEpoch);
-  useEffect(() => {
-    root.connection.send({ type: "activity_subscribe", view: "run", runId });
-    return () => {
-      root.connection.send({ type: "activity_unsubscribe", view: "run", runId });
-    };
-  }, [root, runId, connectionEpoch]);
-  return null;
 }
 
 /** How many watched-and-ended runs wait for a REST refresh at most. */

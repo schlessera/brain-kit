@@ -4924,6 +4924,9 @@ export interface ClientActivitySubscribe {
   includeLifecycleSubPhases?: boolean;
   /** Index view only. Omit live child spans and events when true. */
   rootsOnly?: boolean;
+  /** Index only. Include open runs' child spans, without span events.
+   *  rootsOnly takes precedence when both are true. */
+  spansOnly?: boolean;
 }
 
 export interface ClientActivityUnsubscribe {
