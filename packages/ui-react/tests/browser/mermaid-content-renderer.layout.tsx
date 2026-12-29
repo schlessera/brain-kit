@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { commands } from "vitest/browser";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
@@ -14,6 +14,8 @@ import { mermaidContentPack } from "../../src/content-renderers/mermaid.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { MermaidBlock } from "../../src/components/chat/mermaid-block.js";
+import { MarkdownContentView } from "../../src/components/chat/markdown-content-view.js";
+import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { FileViewer } from "../../src/components/files/file-viewer.js";
 
 const source = "graph LR; Troy-->Ithaca";
@@ -330,3 +332,63 @@ test("generated diagram CSS prints white over explicit dark themes and fits actu
   expect(getComputedStyle(text).fill).toBe("rgb(35, 31, 26)");
   expect(getComputedStyle(svg).colorScheme).toBe("light");
 });
+
+test(
+  "a completed stream prints its current source on white until its own paper diagram arrives",
+  async () => {
+    document.documentElement.dataset.theme = "dark";
+    root = createBrainUiRoot({ storage: null, request: async () => Response.json({}) });
+    root.stores.ui.setState({ theme: "dark" });
+    host = document.createElement("div");
+    document.body.append(host);
+    renderer = createRoot(host);
+    const draw = (text: string, streaming: boolean) =>
+      flushSync(() =>
+        renderer.render(
+          <BrainUiProvider root={root}>
+            <MarkdownContentView content={"```mermaid\n" + text + "\n```"} streaming={streaming} />
+          </BrainUiProvider>,
+        ),
+      );
+    const paper = () => host.querySelector<HTMLElement>("[data-mermaid-print]");
+    const screen = () => host.querySelector<SVGElement>("div.cursor-zoom-in svg");
+    const timeout = watchdogMs(15000);
+    draw(source, false);
+    await expect.poll(() => paper()?.querySelector("svg"), { timeout }).toBeTruthy();
+    const final = "graph LR; Ogygia-->Scheria-->Ithaca";
+    // Warm only the screen cache, then hold the real paper render in flight.
+    expect(await renderMermaidSvg(final, "dark")).toBeTruthy();
+    const mermaid = (await import("mermaid")).default;
+    const render = mermaid.render.bind(mermaid);
+    const gate = Promise.withResolvers<void>();
+    const pending = vi.spyOn(mermaid, "render").mockImplementation(async (...args) => {
+      await gate.promise;
+      return render(...args);
+    });
+    try {
+      draw(final, true);
+      await expect.poll(() => screen()?.textContent, { timeout }).toContain("Scheria");
+      draw(final, false);
+      await commands.mermaidMedia("print");
+      await expect.poll(() => pending.mock.calls.length, { timeout }).toBe(1);
+      expect(paper(), "NO_STALE_PAPER").toBeNull();
+      expect(screen()!.getClientRects()).toHaveLength(0);
+      const code = host.querySelector("pre")!;
+      expect(code.textContent?.trim()).toBe(final);
+      expect(code.getBoundingClientRect().height).toBeGreaterThan(0);
+      expect(getComputedStyle(code).backgroundColor).toBe("rgb(255, 255, 255)");
+      gate.resolve();
+      await expect.poll(() => paper()?.textContent, { timeout }).toContain("Scheria");
+      expect(paper()!.getBoundingClientRect().height).toBeGreaterThan(0);
+      expect(getComputedStyle(paper()!.querySelector("svg")!).backgroundColor).toBe(
+        "rgb(255, 255, 255)",
+      );
+      expect(screen()!.getClientRects()).toHaveLength(0);
+      expect(host.querySelector("pre")).toBeNull();
+    } finally {
+      gate.resolve();
+      pending.mockRestore();
+    }
+  },
+  watchdogMs(60000),
+);
