@@ -622,9 +622,21 @@ for (const width of [320, 390, 900] as const) {
     ]);
     rowGeometry(s, true);
     // Also cover the rows fallback without content-based field sizing.
-    if (width === 320) composer(s).style.setProperty("field-sizing", "fixed", "important");
+    if (width === 320) {
+      // The controlled field replaces its inline style on the first input.
+      const sheet = document.createElement("style");
+      sheet.textContent = "[data-composer] textarea { field-sizing: fixed !important; }";
+      document.head.append(sheet);
+      ctx.onTestFinished(() => sheet.remove());
+    }
+    const oneLine = rect(composer(s)).height;
     // Four lines: the row hides first, and the transcript keeps its height.
     await userEvent.fill(composer(s), "Line one\nLine two\nLine three\nLine four");
+    if (width === 320) {
+      expect(getComputedStyle(composer(s)).getPropertyValue("field-sizing")).toBe("fixed");
+      expect(composer(s).rows).toBe(4);
+      expect(rect(composer(s)).height).toBeGreaterThan(3 * oneLine);
+    }
     await expect
       .poll(() => stripItems(s).length + pendingItems(s).length, { message: "R4: the row hides" })
       .toBe(0);
@@ -641,6 +653,11 @@ for (const width of [320, 390, 900] as const) {
         message: "send clears the field and the row returns",
       })
       .not.toBeNull();
+    if (width === 320) {
+      expect(getComputedStyle(composer(s)).getPropertyValue("field-sizing")).toBe("fixed");
+      expect(composer(s).rows).toBe(1);
+      expect(rect(composer(s)).height).toBe(oneLine);
+    }
     expect(document.activeElement).toBe(composer(s));
   });
 }
