@@ -144,6 +144,8 @@ test("an uncorrected malformed HEAD still syncs content, and a local correction 
   expect(body.checkpoint.boundary).toBe("none");
   expect(holds(remote, LOCAL)).toBe(true);
   expect(existsSync(join(root, PEER))).toBe(true);
+  // There is no checkpoint to join, so the content is rebased as usual.
+  expect(git(root, "rev-list", "--merges", "HEAD~2..HEAD")).toBe("");
   expect(remoteText(remote)).toBe(BAD.trim());
   expect(state(root).operations).toEqual(pending);
   // The owner's correction is stale. History still supplies the revocation.
