@@ -85,6 +85,13 @@ const WIND = { turnId: "wind-turn" };
 const loaded = status("idle", VOYAGE, { detail: "Session loaded" });
 const running = status("thinking", VOYAGE, { ...WIND, detail: "Session in progress" });
 const working = status("tool_executing", VOYAGE, { ...WIND, detail: "Reading the winds" });
+/** The host could not read the conversation. It does not say for which request. */
+const unread = {
+  type: "error",
+  code: "SESSION_LOAD_ERROR",
+  message: "No tablet",
+  sessionId: VOYAGE,
+};
 /** The host greets with a snapshot instead of an idle while one turn runs. */
 const snapshot = info(VOYAGE, WIND);
 const result = {
@@ -323,12 +330,146 @@ describe("a turn's own status between the frames of a replay", () => {
     expect(now()).toBe("ready");
   });
 
-  test("a failed snapshot beside a good replay reports no readiness", () => {
-    const { reconnect, now } = ready();
+  test("a failed snapshot does not take the good replay with it", () => {
+    const { reconnect, now, recovery } = ready();
     const socket = reconnect(snapshot);
-    const error = { type: "error", code: "SESSION_LOAD_ERROR", message: "", sessionId: VOYAGE };
-    socket.deliver(info(), error, loaded, history(), loaded);
+    // The host closes a snapshot it could not read at once; the resume is still being read.
+    socket.deliver(info(), unread, loaded);
+    expect([now(), recovery()]).toEqual(["none", "unreported"]);
+    socket.deliver(history(), loaded);
+    expect([now(), recovery()]).toEqual(["ready", "measured"]);
+  });
+
+  test("a good snapshot does not stand in for a failed replay", () => {
+    const { reconnect, now, recovery } = ready();
+    const socket = reconnect(snapshot);
+    socket.deliver(info(), unread);
+    expect([now(), recovery()]).toEqual(["resync", "pending"]);
+    socket.deliver(history(), loaded);
+    expect([now(), recovery()]).toEqual(["none", "unreported"]);
+  });
+});
+
+describe("a replay that failed while the page was drawing an answer", () => {
+  function streaming() {
+    const page = ready();
+    const chat = page.root.stores.chat.getState();
+    chat.startAssistantMessage(VOYAGE);
+    chat.appendText(VOYAGE, "The wind turns");
+    page.socket.deliver(status("thinking", VOYAGE, WIND));
+    return page;
+  }
+  for (const [name, frames] of [
+    ["the history read", [info(), unread]],
+    ["the conversation's check", [unread]],
+    ["the conversation, which is gone", [{ ...unread, code: "SESSION_NOT_FOUND" }]],
+  ] as Array<[string, unknown[]]>)
+    test(`waits for nothing: ${name}`, () => {
+      const { reconnect, now, recovery } = streaming();
+      const socket = reconnect();
+      expect([now(), recovery()]).toEqual(["resync", "pending"]);
+      socket.deliver(...frames);
+      expect([now(), recovery()]).toEqual(["none", "unreported"]);
+    });
+
+  test("still reads the whole answer when the turn it could not see ends", () => {
+    const { reconnect, now, recovery } = streaming();
+    const socket = reconnect();
+    socket.deliver(info(), unread, working);
     expect(now()).toBe("none");
+    socket.deliver(result);
+    expect(socket.resumes()).toHaveLength(2);
+    expect([now(), recovery()]).toEqual(["resync", "pending"]);
+    socket.deliver(info(), history(), loaded);
+    expect([now(), recovery()]).toEqual(["ready", "measured"]);
+  });
+
+  test("keeps waiting for a turn the host's snapshot says is running", () => {
+    const { reconnect, now, recovery } = streaming();
+    const socket = reconnect(snapshot);
+    socket.deliver(info(), history(), running, unread);
+    expect([now(), recovery()]).toEqual(["resync", "pending"]);
+    socket.deliver(result);
+    expect(socket.resumes()).toHaveLength(2);
+    socket.deliver(info(), history(), loaded);
+    expect([now(), recovery()]).toEqual(["ready", "measured"]);
+  });
+
+  test("a load error of another session changes nothing here", () => {
+    const { reconnect, now, recovery } = streaming();
+    reconnect().deliver(info(), { ...unread, sessionId: LOOM });
+    expect([now(), recovery()]).toEqual(["resync", "pending"]);
+  });
+});
+
+describe("a turn whose error may be the last thing it sends", () => {
+  const denied = {
+    type: "error",
+    code: "WORKER_HOST_UNAVAILABLE",
+    message: "No crew",
+    sessionId: VOYAGE,
+    ...WIND,
+  };
+  /** A reconnect whose replay found the turn already there. */
+  function met() {
+    const page = ready();
+    const socket = page.reconnect();
+    socket.deliver(info(), history(), running);
+    expect([page.now(), page.recovery()]).toEqual(["resync", "pending"]);
+    return { ...page, socket };
+  }
+
+  test("one refused at admission is ready after the read that follows its error", () => {
+    const { socket, now, recovery } = met();
+    socket.deliver(denied);
+    expect(socket.resumes(), "the host is asked what is left").toHaveLength(2);
+    expect([now(), recovery()]).toEqual(["resync", "pending"]);
+    socket.deliver(info(), history(), loaded);
+    expect([now(), recovery()]).toEqual(["ready", "measured"]);
+    expect(socket.resumes()).toHaveLength(2);
+  });
+
+  test("one refused under an answer still being drawn settles after one more read", () => {
+    const { root, reconnect, now, recovery } = ready();
+    const chat = root.stores.chat.getState();
+    chat.startAssistantMessage(VOYAGE);
+    chat.appendText(VOYAGE, "The wind turns");
+    const socket = reconnect(snapshot);
+    socket.deliver(info(), history(), running, history(), running, denied);
+    expect(socket.resumes()).toHaveLength(2);
+    socket.deliver(info(), history(), loaded);
+    expect([now(), recovery()]).toEqual(["ready", "measured"]);
+  });
+
+  test("one that runs on after a diagnostic still owes the read at its end", () => {
+    const { socket, now, recovery } = met();
+    socket.deliver(denied, info(), history(), running);
+    expect([now(), recovery()]).toEqual(["resync", "pending"]);
+    expect(socket.resumes()).toHaveLength(2);
+    socket.deliver(result);
+    expect(socket.resumes()).toHaveLength(3);
+    socket.deliver(info(), history(), loaded);
+    expect([now(), recovery()]).toEqual(["ready", "measured"]);
+  });
+
+  test("a failed read after the error is unknown, and the turn's end still brings one", () => {
+    const { socket, now, recovery } = met();
+    socket.deliver(denied, info(), unread);
+    expect([now(), recovery()]).toEqual(["none", "unreported"]);
+    socket.deliver(result);
+    expect(socket.resumes()).toHaveLength(3);
+    socket.deliver(info(), history(), loaded);
+    expect([now(), recovery()]).toEqual(["ready", "measured"]);
+  });
+
+  test("errors that are not this turn's ask for nothing", () => {
+    const { socket, now } = met();
+    socket.deliver(
+      { ...denied, turnId: "tide-turn" },
+      { ...denied, sessionId: LOOM },
+      { ...denied, turnId: undefined, requestId: "ask-the-tide" },
+    );
+    expect([now(), socket.resumes().length]).toEqual(["resync", 1]);
   });
 });
 

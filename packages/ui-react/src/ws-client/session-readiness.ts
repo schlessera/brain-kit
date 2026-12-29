@@ -2,6 +2,7 @@ import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiServices } from "../root.js";
 import { restorationOf } from "../stores/chat-state.js";
 import type { ConnectionLog, SessionEvidence } from "../stores/connection-log.js";
+import type { ReconnectHealing } from "./reconnect.js";
 
 /** One `session_resume` this socket sent, until its replay has ended. */
 interface Asked {
@@ -20,8 +21,10 @@ interface Replays {
   drawn: { answers?: Asked } | null;
   /** This socket brought the session's whole state, or created the session. */
   proven: boolean;
-  /** A replay failed, and none has been asked for since. */
+  /** A replay failed, and no reply to a resume has been whole since. */
   failed: boolean;
+  /** The resume counted as failed while a snapshot was due too: its reply may still come. */
+  doubted?: Asked;
 }
 
 /**
@@ -50,10 +53,8 @@ export function createSessionReadiness(
   root: Pick<BrainUiServices, "stores" | "authLock">,
   deps: {
     log: Pick<ConnectionLog, "session">;
-    /** Reconnect healing still owes the session a replay. */
-    healing: (sessionId: string) => boolean;
-    /** A replay ended, at a turn that still runs or with the session's whole state. */
-    replayEnded: (sessionId: string, running: boolean) => void;
+    /** What the reconnect healing still owes a session, and where it learns how each replay ended. */
+    healing: () => Pick<ReconnectHealing, "pending" | "running" | "replayEnded" | "turnFailed">;
     /** A voice conversation owns the session's history, so nothing replays it. */
     voiceOwned: (sessionId: string) => boolean;
   },
@@ -89,9 +90,13 @@ export function createSessionReadiness(
       replays?.asked.some((one) => !one.superseded) ||
       replays?.snapshot ||
       replays?.drawn ||
-      deps.healing(sessionId)
+      deps.healing().running(sessionId)
     )
       return "resync";
+    // The replay failed, so nothing says whether a turn runs whose end would
+    // bring another. The healing stays armed for one; it is not waited for.
+    if (replays?.failed) return "none";
+    if (deps.healing().pending(sessionId)) return "resync";
     return replays?.proven ? "ready" : "none";
   }
 
@@ -140,9 +145,13 @@ export function createSessionReadiness(
         : replays.snapshot
           ? undefined
           : (replays.asked.find((one) => one.announced && !one.superseded) ??
-            replays.asked.find((one) => one.announced));
+            replays.asked.find((one) => one.announced) ??
+            replays.doubted);
       // A page nobody is waiting for is an earlier range, not a replay.
       if (msg.pageId && !answers) return;
+      // A failed snapshot is closed before anything else is sent, so a history
+      // that comes while one is due shows the resume was the one that failed.
+      replays.doubted = undefined;
       replays.drawn = { answers };
     } else if (msg.type === "status" && msg.status !== "queued") {
       const replays = of(sessionId);
@@ -158,22 +167,26 @@ export function createSessionReadiness(
       if (!drawn) return;
       // The history of a turn that still runs is not the whole answer yet.
       const running = msg.status !== "idle" && msg.status !== "cancelled";
+      if (ended && !ended.superseded) replays.failed = false;
       replays.proven = !running && !replays.failed;
-      if (!deps.voiceOwned(sessionId)) deps.replayEnded(sessionId, running);
+      if (!deps.voiceOwned(sessionId)) deps.healing().replayEnded(sessionId, running, turnId);
+    } else if (msg.type === "error" && turnId) {
+      deps.healing().turnFailed(sessionId, turnId);
     } else if (msg.type === "error" && !requestId && !turnId) {
       const replays = of(sessionId);
       if (msg.code === "SESSION_NOT_FOUND") {
         sessions.delete(sessionId);
-        deps.replayEnded(sessionId, false);
+        deps.healing().replayEnded(sessionId, false);
       } else if (msg.code === "SESSION_LOAD_ERROR" && (replays.asked.length || replays.snapshot)) {
         // It names no request. Whichever replay it was, one fewer is due. One
-        // still waited for leaves the state unknown until a later ask is answered.
+        // still waited for leaves the state unknown until a resume is answered whole.
         const lost = replays.asked.find((one) => one.superseded) ?? replays.asked[0];
         if (lost) replays.asked = replays.asked.filter((one) => one !== lost);
         else replays.snapshot = false;
         replays.drawn = null;
         replays.proven = false;
         replays.failed ||= !lost?.superseded;
+        if (replays.snapshot && lost && !lost.superseded) replays.doubted = lost;
       }
     }
   }

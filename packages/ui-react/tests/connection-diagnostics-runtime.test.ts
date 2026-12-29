@@ -5,7 +5,7 @@
  * its pongs, or stops listening, and Chrome goes offline. Hiding and freezing
  * the page go through the document's own events.
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -23,6 +23,7 @@ import { watchdogMs } from "../../../scripts/test-deadlines.ts";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.ts";
 import { testServerConfig } from "../../ui-server/tests/helpers/test-config.js";
 import { createFixtureApp as createApp } from "../../ui-server/tests/helpers/native-app-fixture.js";
+import * as workerHost from "../../ui-server/src/agent/worker-host.js";
 import type { ConnectionMetrics } from "../src/lib/connection-metrics.js";
 import type { ConnectionLogSnapshot } from "../src/stores/connection-log.js";
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases";
@@ -81,6 +82,8 @@ const fault: {
   history?: Promise<void>;
   /** Hold every replay back until it is let go on its own, by its place here. */
   steps?: Array<() => void>;
+  /** Fail every read of a stored conversation. */
+  unreadable?: boolean;
   /** Keep a turn's message out of the stored conversation until the turn ends. */
   unsaved?: boolean;
 } = {
@@ -200,6 +203,7 @@ beforeAll(async () => {
       }
       const { steps } = fault;
       if (steps) await new Promise<void>((go) => steps.push(go));
+      if (fault.unreadable) throw new Error("The tablet is lost");
       replays++;
       const stored = transcripts.get(sessionId) ?? [];
       return structuredClone(fault.unsaved && endTurn ? stored.slice(0, -2) : stored);
@@ -322,7 +326,7 @@ async function withPage(run: (page: Page) => Promise<void>, options = {}) {
     fault.probe = undefined;
     fault.status = undefined;
     fault.history = undefined;
-    fault.unsaved = undefined;
+    fault.unsaved = fault.unreadable = undefined;
     for (const go of fault.steps?.splice(0) ?? []) go();
     fault.steps = undefined;
     endTurn?.();
@@ -342,10 +346,13 @@ async function anotherClient() {
   const socket = new WebSocket(`${origin.replace("http", "ws")}/ws`);
   await until(() => socket.readyState === WebSocket.OPEN, "the other client", 20_000);
   ally = [...sockets].find((one) => !before.has(one))!;
+  const send = (text: string) =>
+    socket.send(JSON.stringify({ type: "chat_message", text, sessionId: WIND }));
   return {
+    send,
     /** Ask in the wind conversation, and wait for the turn to run. */
     async ask(text: string) {
-      socket.send(JSON.stringify({ type: "chat_message", text, sessionId: WIND }));
+      send(text);
       await until(() => endTurn !== undefined, "the other client's turn", 20_000);
     },
     leave() {
@@ -363,6 +370,18 @@ function closings(page: Page) {
     }),
   );
   return (count: number) => until(() => seen >= count, `${count} replays ended`, 20_000);
+}
+/** Until the page has received an error with this code, from now on. */
+function errors(page: Page) {
+  const seen = new Set<string>();
+  page.on("websocket", (socket) =>
+    socket.on("framereceived", ({ payload }) => {
+      const frame = JSON.parse(String(payload)) as { type: string; code: string };
+      if (frame.type === "error") seen.add(frame.code);
+    }),
+  );
+  return (code: string) =>
+    until(() => seen.has(code), `${code}, not only ${[...seen].join()}`, 20_000);
 }
 /** The page loses its socket, and another client starts a turn before it is back. */
 async function turnDuringOutage(page: Page, run: (from: number) => Promise<void>) {
@@ -565,6 +584,85 @@ describe.skipIf(!executablePath)("session readiness in the mounted app", () => {
       endTurn!();
       await inSync(page);
       expect(await readies(page, from)).toHaveLength(1);
+    }));
+
+  test("a failed reattach waits for nothing, and a later whole replay counts", () =>
+    withPage(async (page) => {
+      const composer = page.locator("textarea[data-composer]");
+      await composer.fill("Which way does the wind blow?");
+      await composer.press("Enter");
+      await page.getByText("The wind turns.").waitFor();
+      const from = await last(page);
+      fault.refuse = true;
+      cut();
+      const closed = await event(page, "closed", from);
+      // The turn ends for nobody here, and its conversation cannot be read.
+      endTurn!();
+      await until(() => endTurn === undefined, "the turn's end", 20_000);
+      fault.unreadable = true;
+      const failures = errors(page);
+      fault.refuse = false;
+      await failures("SESSION_LOAD_ERROR");
+      await page.waitForFunction(
+        () =>
+          (window as unknown as { __diagnostics: Probe }).__diagnostics.log().live.session ===
+          "none",
+      );
+      expect((await log(page)).live.transport).toBe("open");
+      expect(await readies(page, closed.seq)).toEqual([]);
+      expect(await recovery(page)).toEqual({ state: "unreported" });
+      fault.unreadable = undefined;
+      const again = await last(page);
+      cut();
+      await event(page, "closed", again);
+      await inSync(page);
+      await page.getByText("Ithaca is in sight.").waitFor();
+      expect(await readies(page, from)).toHaveLength(1);
+      expect(await recovery(page)).toMatchObject({ state: "measured" });
+    }));
+
+  test("a turn the host refuses to admit is over at the read that follows its error", () =>
+    withPage(async (page) => {
+      await openWind(page);
+      const other = await anotherClient();
+      const refused = Promise.withResolvers<never>();
+      // The host's own gate before every turn: it is still deciding while the page reconnects.
+      const gate = spyOn(workerHost, "requireWorkerHostRecorded").mockImplementation(
+        () => refused.promise,
+      );
+      refused.promise.catch(() => {});
+      try {
+        const from = await last(page);
+        fault.refuse = true;
+        cut();
+        await event(page, "closed", from);
+        other.send("And the tide?");
+        await until(() => gate.mock.calls.length > 0, "the turn's admission", 20_000);
+        const ended = closings(page);
+        const failures = errors(page);
+        fault.refuse = false;
+        // The snapshot of the turn being admitted, and the answer to the page's resume.
+        await ended(2);
+        expect((await log(page)).live.session).toBe("resync");
+        expect(await recovery(page)).toEqual({ state: "pending" });
+        const release = hold();
+        try {
+          refused.reject(new Error("No crew for this voyage"));
+          await failures("BACKEND_ERROR");
+          await held();
+          expect(await readies(page, from)).toEqual([]);
+        } finally {
+          release();
+        }
+        await inSync(page);
+        await ended(3);
+        expect(await readies(page, from)).toHaveLength(1);
+        expect(await recovery(page)).toMatchObject({ state: "measured" });
+      } finally {
+        refused.reject(new Error("The test is over"));
+        gate.mockRestore();
+        other.leave();
+      }
     }));
 
   test("a page with no session in view reports none", () =>

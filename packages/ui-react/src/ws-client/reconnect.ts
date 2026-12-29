@@ -29,8 +29,9 @@ export function createReconnectHealing(
    * Sessions whose replay on this socket stopped at a running turn (#577).
    * What the turn said before this socket opened was streamed to nobody here,
    * and a backend may keep it only once the turn ends, so its end replays again.
+   * `running` until that turn reports an error, which may be all it ever sends.
    */
-  const runningReplays = new Set<string>();
+  const runningReplays = new Map<string, { turnId?: string; running: boolean }>();
 
   /**
    * Read a session's history again for a started follow-up that arrived
@@ -57,6 +58,8 @@ export function createReconnectHealing(
   }
 
   function markHistoryReplaced(key: ChatKey): void {
+    // The read a turn's error asked for: the status after it says anew whether a turn runs.
+    if (key !== null && runningReplays.get(key)?.running === false) runningReplays.delete(key);
     // A replay of a transcript that was streaming is not the whole answer
     // yet (a backend may keep it only once it ends, and a first chunk may
     // stop before it): the turn's end replays again.
@@ -111,9 +114,25 @@ export function createReconnectHealing(
       followUpRefresh.add(sessionId);
     },
     /** A replay ended: at a running turn, whose end then replays again, or whole. */
-    replayEnded(sessionId: string, running: boolean): void {
-      if (running) runningReplays.add(sessionId);
+    replayEnded(sessionId: string, running: boolean, turnId?: string): void {
+      if (running) runningReplays.set(sessionId, { turnId, running });
       else runningReplays.delete(sessionId);
+    },
+    /**
+     * The turn a replay stopped at reported an error. A turn the host refuses
+     * to admit sends nothing after it, while a diagnostic error leaves its turn
+     * running, and the frame does not say which. So the host is asked, and what
+     * the turn's end owes stays owed until the answer.
+     */
+    turnFailed(sessionId: string, turnId: string): void {
+      const stopped = runningReplays.get(sessionId);
+      if (!stopped?.running || (stopped.turnId && stopped.turnId !== turnId)) return;
+      stopped.running = false;
+      send({ type: "session_resume", sessionId });
+    },
+    /** The host said a turn of this session runs, and that turn has reported no end or error. */
+    running(sessionId: string): boolean {
+      return runningReplays.get(sessionId)?.running === true;
     },
     /** A replay of this session is still due: now, or once its turn ends. */
     pending(sessionId: string): boolean {
