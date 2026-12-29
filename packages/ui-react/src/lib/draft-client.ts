@@ -12,6 +12,7 @@ import { createDraftApi, type DraftApi, type DraftCallResult } from "./draft-api
 import {
   bindableFiles,
   draftSnapshots,
+  savedSnapshots,
   hasContent,
   holdsSnapshots,
   snapshotSaveList,
@@ -269,7 +270,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       d.text.length > 0 ||
       d.attachments.length > 0 ||
       bindableFiles(d).length > 0 ||
-      draftSnapshots(d).length > 0
+      savedSnapshots(d).length > 0
     );
   }
 
@@ -420,7 +421,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
       // come back to the composer, and the chat shows the queue-full notice.
       const d = store.drafts[draftId];
       const acked = new Set((d?.host?.snapshots ?? []).map((x) => x.snapshotId));
-      const created = draftSnapshots(d)
+      const created = savedSnapshots(d)
         .filter((x) => !acked.has(x.snapshotId) && !x.retiring && !x.replaces)
         .map((x) => x.snapshotId);
       if (created.length > 0)
@@ -641,7 +642,8 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     }
     const fileIds = bindableFiles(d).map((f) => f.file.fileId);
     // The whole snapshot list on every save, once the draft has one (#3588).
-    const list = store.snapshotsOn && holdsSnapshots(d) ? snapshotSaveList(d) : null;
+    const listed = savedSnapshots(d).length > 0 || (d.host?.snapshots?.length ?? 0) > 0;
+    const list = store.snapshotsOn && listed ? snapshotSaveList(d) : null;
     const body = {
       // A save never moves a draft: a bound one stays its host session's until a bind.
       sessionId: d.host ? d.host.sessionId : d.sessionId,
@@ -753,7 +755,7 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
     // A new or changed snapshot's originals may be the refused ones (the host
     // checks only those): they are not the composer's to leave out.
     const acked = new Map((d.host?.snapshots ?? []).map((s) => [s.snapshotId, s.fileIds.join()]));
-    return draftSnapshots(d).some(
+    return savedSnapshots(d).some(
       (s) => s.files.length > 0 && acked.get(s.snapshotId) !== s.files.map((f) => f.fileId).join(),
     )
       ? []
@@ -1725,11 +1727,15 @@ export function createDraftClient(root: BrainUiServices, options: DraftClientOpt
         requestId: nextRequestId,
         message: { ...template, requestId: nextRequestId },
       });
-      root.stores.trackers.getState().rekeyRequest(requestId, nextRequestId);
+      // Its files went with a draft the host no longer has: it is the reader's again, unsent (#6771).
+      const replaced = draftSnapshots(drafts.getState().drafts[draftId]).some(
+        (s) => s.requestId === nextRequestId,
+      );
+      if (replaced) root.stores.trackers.getState().rekeyRequest(requestId, nextRequestId);
       // The old request is abandoned here: an answer for it now finds nothing.
       drafts.getState().abandonSend(requestId);
-      schedule(draftId, 0);
-      return true;
+      if (replaced) schedule(draftId, 0);
+      return replaced;
     },
 
     /**

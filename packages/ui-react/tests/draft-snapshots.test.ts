@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test, vi } from "bun:test";
 import { until } from "../../../tests/helpers/until.js";
-import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
+import type { ClientMessage, Draft } from "@schlessera/brain-ui-sdk/protocol";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.ts";
+import { draftHold } from "../src/lib/composer-send.ts";
 import {
   createDraftStore,
+  draftSnapshots,
   snapshotSaveList,
   type ComposerSnapshot,
 } from "../src/stores/draft-state.ts";
@@ -694,5 +696,231 @@ describe("the draft client", () => {
         .filter((s) => s.status === 200)
         .map((s) => s.body.snapshots!.map((x) => `${x.requestId}:${x.state}`).join()),
     ).toEqual(["r1:returned", `${frame.requestId}:dispatched`]);
+  });
+
+  /** A message the host accepted, and the socket lost before it could say so (#6771). */
+  async function lostAcceptance(
+    host: SnapshotHost,
+    before?: (page: ReturnType<typeof boot>) => void,
+    files: (draftId: string) => ComposerSnapshot["files"] = () => [],
+  ) {
+    const page = boot(host);
+    const { socket, drafts, id } = page;
+    drafts().createSnapshot(
+      id(),
+      SESSION,
+      snap({ snapshotId: "s1", requestId: "r1", files: files(id()) }),
+      "",
+    );
+    await until(() => socket.messages().length === 1, "the message is sent");
+    const draftId = socket.messages()[0]!.draftRef!.draftId;
+    expect(host.accept(socket.messages()[0]!)).toBe("consumed");
+    before?.(page);
+    socket.close();
+    expect(drafts().sends.r1).toMatchObject({ state: "unconfirmed" });
+    const saves = host.calls.filter((c) => c.startsWith("PUT")).length;
+    await until(() => FixtureSocket.last !== socket, "the page reconnects");
+    const next = FixtureSocket.last!;
+    next.open();
+    next.deliver(HELLO);
+    next.deliver({ type: "session_history", sessionId: SESSION, messages: [] });
+    next.deliver({ type: "status", sessionId: SESSION, status: "idle" });
+    await until(() => !drafts().drafts[draftId]?.host, "the page knows its draft is gone");
+    // The loop had no delay: a few rounds of every timer show it.
+    for (let i = 0; i < 20; i++) await Bun.sleep(1);
+    return {
+      ...page,
+      socket: next,
+      draftId,
+      saves: () => host.calls.filter((c) => c.startsWith("PUT")).slice(saves),
+    };
+  }
+
+  test("an accepted message whose answer was lost is not saved again and again", async () => {
+    const host = snapshotHost();
+    const { drafts, id, draftId, saves } = await lostAcceptance(host);
+    expect(saves().length).toBeLessThanOrEqual(1);
+    expect(id()).not.toBe(draftId);
+    expect(drafts().sends.r1).toMatchObject({ state: "unconfirmed" });
+    expect(draftSnapshots(drafts().drafts[id()]).map((s) => [s.requestId, s.text])).toEqual([
+      ["r1", "Row past the Sirens."],
+    ]);
+  });
+
+  test("text typed after the loss is saved in its chat, without the lost message, and may be sent", async () => {
+    const host = snapshotHost();
+    const { ui, drafts, id, draftId, saves } = await lostAcceptance(host);
+    const known = saves().length;
+    drafts().edit(id(), SESSION, { text: "Wax for every ear" });
+    await until(() => saves().length > known, "the new text is saved");
+    await until(() => drafts().drafts[id()]?.host?.edit === drafts().drafts[id()]?.edit, "stored");
+    expect(saves().length).toBe(known + 1);
+    const row = host.rows.get(id())!;
+    expect(row).toMatchObject({ sessionId: SESSION, text: "Wax for every ear" });
+    expect(row.snapshots ?? []).toEqual([]);
+    expect(host.rows.get(draftId)?.deleted).toBe(true);
+    expect(drafts().sends.r1).toMatchObject({ state: "unconfirmed" });
+    expect(draftSnapshots(drafts().drafts[id()])).toHaveLength(1);
+    // The lost message does not hold the next one.
+    expect(draftHold(ui, drafts().drafts[id()])).toMatchObject({ waitsForLastMessage: false });
+  });
+
+  test("text typed before the page learns of the loss stays in its chat, under a new id", async () => {
+    const host = snapshotHost();
+    const { drafts, id, draftId } = await lostAcceptance(host, (page) =>
+      page.drafts().edit(page.id(), SESSION, { text: "Wax for every ear" }),
+    );
+    await until(() => host.rows.get(id())?.text === "Wax for every ear", "saved");
+    expect(id()).not.toBe(draftId);
+    expect(host.rows.get(id())!.sessionId).toBe(SESSION);
+    expect(draftSnapshots(drafts().drafts[id()]).map((s) => s.requestId)).toEqual(["r1"]);
+  });
+
+  test("Send again after the loss reaches the host once, under a new request and a new draft", async () => {
+    const host = snapshotHost();
+    const { ui, socket, drafts, id, draftId, saves } = await lostAcceptance(host);
+    const known = saves().length;
+    expect(ui.connection.drafts.resendSnapshot("r1")).toBe(true);
+    await until(() => socket.messages().length > 0, "the new request is sent");
+    for (let i = 0; i < 20; i++) await Bun.sleep(1);
+    expect(socket.messages()).toHaveLength(1);
+    const frame = socket.messages()[0]!;
+    expect(frame.requestId).not.toBe("r1");
+    expect(frame.text).toBe("Row past the Sirens.");
+    expect(frame.draftRef!.draftId).toBe(id());
+    expect(frame.draftRef!.draftId).not.toBe(draftId);
+    expect(saves()).toHaveLength(known + 1);
+    expect(host.snapshotsOf(id()).map((s) => s.requestId)).toEqual([frame.requestId!]);
+    expect(host.accept(frame)).toBe("consumed");
+    socket.deliver({
+      type: "session_info",
+      sessionId: SESSION,
+      isNew: false,
+      requestId: frame.requestId,
+    });
+    await until(() => drafts().sends[frame.requestId!]?.state === "accepted", "accepted");
+    expect(draftSnapshots(drafts().drafts[id()])).toEqual([]);
+  });
+
+  test("a message with files cannot be sent again from here: it returns, its files to be chosen again", async () => {
+    const file = photoSetFile(2);
+    const store = createDraftStore();
+    const s = () => store.getState();
+    s().createSnapshot(
+      s().idFor(SESSION),
+      SESSION,
+      snap({ snapshotId: "s1", requestId: "r1", files: [{ fileId: file.fileId, file }] }),
+      "",
+    );
+    const old = s().idFor(SESSION);
+    s().beginSnapshotSend({
+      requestId: "r1",
+      draftId: old,
+      sessionId: SESSION,
+      text: "Row past the Sirens.",
+      attachments: [],
+      snapshotId: "s1",
+      draftRef: null,
+      message: snap({ snapshotId: "s1", requestId: "r1" }).message!,
+      unconfirmedAs: "disconnected",
+    });
+    s().hostGone(old);
+    const now = s().idFor(SESSION);
+    expect(now).not.toBe(old);
+    s().resendSnapshot(now, "s1", {
+      snapshotId: "s2",
+      requestId: "r2",
+      message: snap({ snapshotId: "s2", requestId: "r2" }).message!,
+    });
+    const [kept, ...rest] = draftSnapshots(s().drafts[now]);
+    expect(rest).toEqual([]);
+    expect(kept).toMatchObject({ snapshotId: "s1", state: "returned", why: { kind: "failed" } });
+    expect(snapshotSaveList(s().drafts[now]!).writes).toEqual([]);
+    expect(s().editSnapshot(now, "s1")).toBe(true);
+    // The original belongs to the draft that is gone, so it reads as one to choose again.
+    expect(s().drafts[now]!.files).toEqual([{ file, lineage: old }]);
+  });
+
+  test("a message the host never stored is still saved and sent when its draft is gone", async () => {
+    const host = snapshotHost();
+    const { socket, drafts, id } = boot(host);
+    drafts().edit(id(), SESSION, { text: "Wax for every ear" });
+    await until(() => !!drafts().drafts[id()]?.host, "stored");
+    const old = id();
+    host.rows.get(old)!.deleted = true;
+    drafts().createSnapshot(
+      old,
+      SESSION,
+      snap({ snapshotId: "s1", requestId: "r1" }),
+      "Wax for every ear",
+    );
+    await until(() => socket.messages().length === 1, "the message is sent");
+    expect(socket.messages()[0]!.draftRef!.draftId).not.toBe(old);
+    expect(host.snapshotsOf(id()).map((s) => s.requestId)).toEqual(["r1"]);
+  });
+
+  test("Send again of a lost message with files gives it back to the reader, and sends nothing", async () => {
+    const host = snapshotHost();
+    const { ui, socket, drafts, id, draftId, saves } = await lostAcceptance(
+      host,
+      undefined,
+      (draft) => {
+        const fileId = host.storeFile(draft, "harbours.txt");
+        const { draftId: _lineage, ...file } = host.files.get(fileId)!;
+        return [{ fileId, file }];
+      },
+    );
+    const known = saves().length;
+    expect(ui.connection.drafts.resendSnapshot("r1")).toBe(false);
+    for (let i = 0; i < 20; i++) await Bun.sleep(1);
+    expect(socket.messages()).toEqual([]);
+    expect(saves()).toHaveLength(known);
+    expect(drafts().sends.r1).toBeUndefined();
+    expect(drafts().editSnapshot(id(), "s1")).toBe(true);
+    expect(drafts().drafts[id()]).toMatchObject({
+      text: "Row past the Sirens.",
+      files: [{ lineage: draftId }],
+    });
+  });
+
+  test("a lost message stays through the next one's acceptance and another device's edit", async () => {
+    const host = snapshotHost();
+    const { socket, drafts, id } = await lostAcceptance(host);
+    const lost = () => draftSnapshots(drafts().drafts[id()]).map((s) => s.requestId);
+    drafts().createSnapshot(id(), SESSION, snap({ snapshotId: "s3", requestId: "r3" }), "");
+    await until(() => socket.messages().length === 1, "the next message is sent");
+    expect(host.accept(socket.messages()[0]!)).toBe("consumed");
+    socket.deliver({ type: "session_info", sessionId: SESSION, isNew: false, requestId: "r3" });
+    await until(() => drafts().sends.r3?.state === "accepted", "accepted");
+    expect(lost()).toEqual(["r1"]);
+    drafts().edit(id(), SESSION, { text: "Wax" });
+    await until(
+      () => drafts().drafts[id()]?.host?.edit === drafts().drafts[id()]?.edit,
+      "its text is stored",
+    );
+    host.rows.get(id())!.revision++;
+    host.rows.get(id())!.text = "Wax for every ear";
+    drafts().restore(
+      (await (await host.request(`https://x.invalid/api/drafts/${id()}`)).json()) as Draft,
+    );
+    expect(drafts().drafts[id()]!.text).toBe("Wax for every ear");
+    expect(lost()).toEqual(["r1"]);
+  });
+
+  test("a full queue gives back the new message, never the lost one", async () => {
+    const host = snapshotHost({ limit: 1 });
+    const { drafts, id } = await lostAcceptance(host);
+    host.seed("draft-pylos", [
+      { snapshotId: "s9", requestId: "r9", text: "Which wind for Pylos?", state: "held" },
+    ]);
+    drafts().createSnapshot(
+      id(),
+      SESSION,
+      snap({ snapshotId: "s3", requestId: "r3", text: "Mind the rocks" }),
+      "",
+    );
+    await until(() => drafts().outgoingFull !== null, "the queue is full");
+    const mine = Object.values(drafts().drafts).find((d) => d.text === "Mind the rocks")!;
+    expect(draftSnapshots(mine).map((s) => s.requestId)).toEqual(["r1"]);
   });
 });
