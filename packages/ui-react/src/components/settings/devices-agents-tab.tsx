@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { PrincipalSummary } from "../../lib/api-client.js";
 import { useBrainApi, useBrainUiRoot } from "../../root-context.js";
 import { formatRelativeTime } from "../../lib/format-time.js";
+import { verifiedLogin } from "../../ws-client/startup.js";
 import { usePrincipalStore } from "../../stores/principal-store.js";
 import { PrincipalList } from "./principal-list.js";
 import { settingsCacheScope, settingsTabCache, writeSettingsTabCache } from "./settings-cache.js";
@@ -129,6 +130,8 @@ export function DevicesAgentsTab({ active }: { active: boolean }) {
     request.current++;
     const cacheScope = settingsCacheScope(root);
     setError(null);
+    // Read it first: the lock can end this page's login during the request.
+    const login = verifiedLogin(root)?.principal;
     try {
       await api.principalRevoke(principal.id);
       if (generation !== lifetime.current) return;
@@ -144,7 +147,7 @@ export function DevicesAgentsTab({ active }: { active: boolean }) {
         // This device's principal is gone: its queued answers must not
         // replay under whoever signs in next (#910). Another tab may already
         // have signed in again, and keeps its own.
-        await root.answers.logout(false);
+        await root.answers.logout(false, login);
         window.location.reload();
       }
     } catch (err) {

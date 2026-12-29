@@ -2001,6 +2001,79 @@ describe.skipIf(!executablePath)("startup authority across recovery", () => {
       }
     }, 60_000);
 
+  // The page check verifies this tab's login, but no socket ever opens for it.
+  for (const ending of [
+    "a sign-out that gets no answer",
+    "a sign-out refused with 401 after the page locked",
+    "revoking its own device",
+  ] as const)
+    for (const newer of [true, false])
+      test(`${ending} in a tab with no socket ${newer ? "keeps a newer login's answers" : "clears its own login's answers from another tab"}`, async () => {
+        await (await startupPage("no-socket")).close();
+        const context = await browser!.newContext({ viewport: { width: 900, height: 700 } });
+        const [old, fresh] = [await context.newPage(), await context.newPage()];
+        try {
+          await traceWire(old);
+          await traceWire(fresh);
+          // As behind a proxy that refuses the upgrade.
+          await old.addInitScript(() => {
+            window.WebSocket = class extends EventTarget {
+              close() {}
+              send() {}
+            } as unknown as typeof WebSocket;
+          });
+          await signIn(old);
+          await old.goto(`${origin}/?devices`);
+          await until(old, "f.phase()==='active' && f.listed()===1 && f.accountKey()!==null");
+          const revoke = old.getByRole("button", { name: /^Revoke / }).first();
+          await revoke.waitFor();
+
+          if (newer) await signIn(fresh);
+          await fresh.goto(origin);
+          await until(fresh, "f.connected() && f.listed()===1");
+          const now = await fresh.evaluate<string>("__wire.login");
+          await fresh.evaluate<unknown>(`__local.seedFresh(${JSON.stringify(now)},2)`);
+          expect(await old.evaluate<unknown>("[__wire.hellos,__local.connected()]")).toEqual([
+            0,
+            false,
+          ]);
+
+          // The host goes down, so it takes no saved answer. Each outcome is given below.
+          await stopHost(host);
+          host = undefined;
+          await until(fresh, "!f.connected()");
+          expect(await fresh.evaluate<unknown>("__local.savedOwners()")).toEqual([now, now]);
+
+          const reload = old.waitForEvent("framenavigated", { timeout: 20_000 });
+          if (ending === "revoking its own device") {
+            await old.route("**/api/auth/principals/*", (route) =>
+              route.fulfill({ json: { ok: true } }),
+            );
+            old.on("dialog", (dialog) => void dialog.accept());
+            await revoke.click();
+          } else {
+            await old.route("**/api/auth/logout", async (route) => {
+              if (ending !== "a sign-out refused with 401 after the page locked")
+                return route.abort();
+              // Another request learns first that the login is over, and locks the page.
+              await old.route("**/api/auth/principals", (list) =>
+                list.fulfill({ status: 401, json: { error: "unauthorized" } }),
+              );
+              await old.evaluate<unknown>("void __local.listDevices()");
+              await until(old, "f.phase()!=='active'");
+              await route.fulfill({ status: 401, json: { error: "unauthorized" } });
+            });
+            await old.evaluate<unknown>("void __local.signOut()");
+          }
+          await reload;
+          expect(await fresh.evaluate<unknown>("__local.savedOwners()")).toEqual(
+            newer ? [now, now] : [],
+          );
+        } finally {
+          await context.close();
+        }
+      }, 60_000);
+
   for (const channel of ["pagination", "replacement", "reconnect"] as const)
     test(`a new login cookie during ${channel} cannot inherit the first account context`, async () => {
       const page = await startupPage("cookie");

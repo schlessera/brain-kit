@@ -875,24 +875,28 @@ export function createAnswerDelivery(options: AnswerDeliveryOptions) {
   /**
    * Logout: no principal may replay what another submitted. `device` says the
    * browser's own login ended, so everything goes. Without it only this tab's
-   * login did, and a newer login in another tab keeps its answers.
+   * login did, and a newer login in another tab keeps its answers. `login` is
+   * the login the page check verified, for a tab whose socket never opened.
    */
-  async function logout(device: boolean = true): Promise<void> {
-    const mine = proved;
+  async function logout(device: boolean = true, login?: string): Promise<void> {
     ended = true;
     epoch++;
     for (const entry of [...entries.values()]) signOut(entry);
     cancelled.clear();
     principal = claimed = null;
-    if (device || !mine) tabs?.post({ type: "cleared" });
+    if (device) tabs?.post({ type: "cleared" });
     try {
       // Under the admission lock: a Submit already writing either finishes
       // first and is cleared here, or sees the new epoch and takes it back.
       const store = storage;
       if (store)
         await exclusive(async () => {
-          if (device || !mine) return store.clear();
-          if ((await store.getPrincipalKey()) === mine) {
+          if (device) return store.clear();
+          await began;
+          // With no known login, a new record since the page began is not ours.
+          // With nothing to compare at all, clear, as a sign-out must.
+          const mine = proved ?? login ?? newestSeen;
+          if (mine === undefined || (await store.getPrincipalKey()) === mine) {
             tabs?.post({ type: "cleared" });
             return store.clear();
           }

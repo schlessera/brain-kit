@@ -1587,6 +1587,37 @@ describe("verified queue admission", () => {
     expect(owners(storage)).toEqual([]);
   });
 
+  for (const known of [true, false])
+    test(`a tab with no hello and ${known ? "a login from the page check" : "no known login"} spares a newer login when it ends its own`, async () => {
+      const storage = createMemoryAnswerStorage();
+      await storage.setPrincipalKey(PENELOPE);
+      using t = await twoLogins(storage, onlyHellos(storage), onlyHellos(storage));
+      await settled(t.a);
+      t.b.connect();
+      await settled(t.b);
+      expect(await t.b.submit()).toBe("admitted");
+      await storage.put(saved(PENELOPE, "own"));
+      t.events.length = 0;
+      await t.a.queue.logout(false, known ? PENELOPE : undefined);
+      expect(owners(storage)).toEqual([ODYSSEUS]);
+      expect(t.b.queue.held()).toHaveLength(1);
+      expect(t.events.some((event) => event.type === "cleared")).toBe(false);
+    });
+
+  test("a tab with no hello clears the device when another tab recorded the same login", async () => {
+    const storage = createMemoryAnswerStorage();
+    await storage.setPrincipalKey(PENELOPE);
+    using t = await twoLogins(storage, onlyHellos(storage), onlyHellos(storage));
+    await settled(t.a);
+    t.b.connect();
+    await settled(t.b);
+    expect(await t.b.submit()).toBe("admitted");
+    // Opened before that login was recorded, but verified as the same login.
+    await t.a.queue.logout(false, ODYSSEUS);
+    expect(owners(t.storage)).toEqual([]);
+    expect(t.b.queue.held()).toEqual([]);
+  });
+
   for (const failure of ["the login record", "one deletion"] as const)
     test(`a failure to write ${failure} keeps the old answers until it can be repeated`, async () => {
       const storage = createMemoryAnswerStorage();

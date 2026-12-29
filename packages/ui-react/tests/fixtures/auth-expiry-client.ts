@@ -48,6 +48,7 @@ Object.assign(window, {
   __local: {
     observed: () => observed,
     listLoading: () => root.stores.sessions.getState().loading,
+    listDevices: () => outcome(root.api.principals()),
     refresh: () => root.stores.sessions.getState().refresh(),
     warning: () => root.stores.sessions.getState().warning,
     titles: () => root.stores.sessions.getState().sessions.map(s=>s.title),
