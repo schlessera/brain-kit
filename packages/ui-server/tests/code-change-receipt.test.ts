@@ -9,7 +9,7 @@ import { expectRejection } from "./helpers/expect-rejection.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import { expect, test } from "bun:test";
 import { git } from "../../core/tests/git-fixture";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync } from "node:fs";
+import { linkSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { CheckoutCaptureRefused } from "../src/brain/code-change-worker.js";
 import {
@@ -530,6 +530,71 @@ test("inspection-only turns invoke no checkout maintenance and write no receipt"
         .all(),
       "INSPECTION_NEVER_ALLOCATES_RECEIPT_TABLES",
     ).toEqual([]);
+  } finally {
+    await journal.close();
+    await native.close();
+    db.close();
+    f.close();
+  }
+});
+
+test("a failed checkout's mask widens to the directories that share its hard-linked files, and to no other", async () => {
+  const f = fixture(),
+    brain = join(f.root, "brain"),
+    dbPath = join(f.root, "ui.db"),
+    at = (path: string) => join(brain, "workspaces", path);
+  mkdirSync(at("ithaca"), { recursive: true });
+  renameSync(f.checkout, at("argo"));
+  for (const name of ["zeus", "circe"]) cpSync(at("argo"), at(name), { recursive: true });
+  // `zeus` cannot be captured. `argo` is a healthy checkout and `ithaca` a plain
+  // directory; both hold another name of a file in it. `circe` holds none.
+  writeFileSync(at("zeus/.gitattributes"), "*.md filter=lfs\n");
+  linkSync(at("zeus/chart.md"), at("argo/shared.md"));
+  linkSync(at("argo/lost.md"), at("ithaca/lost.md"));
+  const native = createNativeJournalFixture(brain, f.root),
+    db = createUiDb(dbPath);
+  const journal = createTurnJournal(db, {
+    nativeManager: native.manager,
+    brainPath: brain,
+    dbPath,
+    objectsRoot: join(f.root, "objects"),
+    codeChanges: { maintenance: createFixtureMaintenanceHost(brain) },
+  });
+  try {
+    await journal.begin(
+      "writer",
+      {
+        sessionId: "ithaca",
+        actor: "interactive",
+        model: null,
+        profile: "governed",
+        policyHash: null,
+        workspaceReadOnly: false,
+        workspacesWritable: true,
+      },
+      () => {},
+    );
+    const linked = ["workspaces/argo", "workspaces/ithaca", "workspaces/zeus"];
+    expect(journal.restrictedCheckouts("writer"), "NO_WRITABLE_ALIAS_OF_A_FAILED_CHECKOUT").toEqual(
+      linked,
+    );
+    expect(journal.runningRestrictedCheckouts(), "STATUS_SEES_THE_RUNNING_TURN").toEqual(linked);
+    await journal.finish("writer");
+    const details = journal.details("ithaca", "writer")!,
+      cause = (path: string) =>
+        details.missing.find((item) => item.path === path)?.reason ?? "no cause";
+    expect(cause("workspaces/argo"), "WIDENED_CAUSE_OUTLIVES_THE_TURN").toContain(
+      "hard-linked files with workspaces/zeus",
+    );
+    expect(cause("workspaces/ithaca"), "WIDENING_FOLLOWS_A_CHAIN").toContain(
+      "hard-linked files with workspaces/argo",
+    );
+    expect(
+      details.codeChanges?.map((item) => [item.checkout, item.state]),
+      "THE_UNLINKED_CHECKOUT_KEEPS_ITS_RECEIPT",
+    ).toContainEqual(["workspaces/circe", "complete"]);
+    expect(details.summary.state, "WIDENED_TURN_IS_PARTIAL").toBe("partial");
+    expect(journal.runningRestrictedCheckouts(), "AN_ENDED_TURN_RESTRICTS_NOTHING").toEqual([]);
   } finally {
     await journal.close();
     await native.close();

@@ -77,6 +77,7 @@ import {
   type WorkerPrivateStateEvent,
 } from "@schlessera/brain-host-runtime/internal";
 import { createCodeChangeHistory } from "./brain/code-change-history.js";
+import { withRestrictedCheckouts } from "./brain/checkout-restrictions.js";
 import { createTurnJournal } from "./brain/turn-journal.js";
 import { createJournalRoutes } from "./routes/journal.js";
 import { createTurnReverts } from "./brain/turn-revert.js";
@@ -2661,7 +2662,15 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           const snapshot = {
             ...recorded,
             ...(current && recorded.workerHost
-              ? { workerHost: { ...recorded.workerHost, governed: current } }
+              ? {
+                  workerHost: {
+                    ...recorded.workerHost,
+                    governed: withRestrictedCheckouts(
+                      current,
+                      journal.runningRestrictedCheckouts(),
+                    ),
+                  },
+                }
               : {}),
             ...(skipped.count ? { unqualifiedLaunches: skipped } : {}),
             compute: computeHost.status(),

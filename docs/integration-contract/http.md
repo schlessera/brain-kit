@@ -1835,8 +1835,12 @@ strict turn is refused rather than run without the proxy (#3314).
 `TurnJournal.restrictedCheckouts(turnId)` returns checkout paths with recorded
 capture failures for that turn, including before a new session is bound. Only
 a checkout-local refusal with a durable cause and an enforceable mask admits
-the remaining turn. The host masks that checkout before worker
-launch and retains its cause in journal detail `missing` entries. Shared
+the remaining turn. The host masks that checkout, and any other workspace
+directory that shares or may share a hard-linked file with it, before worker
+launch. The masks need no governed check in a strict turn. The worker note and,
+while such a turn runs, `runtime.workerHost.governed.protectedPaths` list each
+one as `mask_directory` with a reason that names the failed capture
+(`TurnJournal.runningRestrictedCheckouts()`, #4504). The host retains its cause in journal detail `missing` entries. Shared
 capacity, object-store, maintenance-input, checkpoint and retained-pack failures
 refuse admission with their original cause. A completed turn with a checkout
 capture gap remains partial. Non-repository `.git` entries stay under ordinary

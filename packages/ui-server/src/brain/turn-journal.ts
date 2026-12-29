@@ -35,6 +35,7 @@ import {
 } from "./code-change-worker.js";
 import { observeDiagnostic } from "@schlessera/brain-ui-sdk/internal";
 import {
+  scanForOutsideLinks,
   type MaintenanceHost,
   type WorkerStartupView,
 } from "@schlessera/brain-host-runtime/internal";
@@ -76,7 +77,7 @@ import {
   type ReferenceWorktreeCheckpointLedger,
   type ReferenceWorktreeJournalPool,
 } from "./reference-worktree-journal.js";
-import { constants, lstatSync, realpathSync } from "node:fs";
+import { constants, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { open, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -991,6 +992,61 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       if (checkpointAttempted) await releaseCodeCheckpoint(checkpointId, manager);
     }
   }
+  /**
+   * A mask hides a checkout's own names. A workspace directory that shares a
+   * hard-linked file with it would keep a writable alias, so it is restricted
+   * too, with its own recorded cause (#4504). A shared inode is an outside link
+   * from both sides, so a directory whose links could not all be read counts
+   * as sharing with every other that has one.
+   */
+  async function restrictLinkedCheckouts(
+    turnId: string,
+    refuse: (path: string, message: string, callSite: string) => Promise<void>,
+  ): Promise<void> {
+    if (!active.get(turnId)?.restrictedCheckout) return;
+    const restricted = (
+      db
+        .query("SELECT checkout FROM turn_journal_code_failures WHERE turn_id=? ORDER BY checkout")
+        .all(turnId) as { checkout: string }[]
+    ).map((row) => row.checkout);
+    const links = new Map<string, Set<string> | "unverified">();
+    const linksOf = (path: string) => {
+      const known = links.get(path);
+      if (known) return known;
+      const scan = scanForOutsideLinks(options.brainPath, join(options.brainPath, path));
+      const found =
+        scan.unverified !== undefined || scan.overLimit || scan.brainInside
+          ? ("unverified" as const)
+          : new Set(scan.aliases.map((alias) => alias.inode));
+      links.set(path, found);
+      return found;
+    };
+    const has = (found: Set<string> | "unverified") => found === "unverified" || found.size > 0;
+    const shares = (a: Set<string> | "unverified", b: Set<string> | "unverified") =>
+      a === "unverified" || b === "unverified"
+        ? has(a) && has(b)
+        : [...a].some((inode) => b.has(inode));
+    let others: string[] | undefined;
+    // `restricted` grows as it is walked: a widened directory's own links count.
+    for (const path of restricted) {
+      const own = linksOf(path);
+      if (!has(own)) continue;
+      others ??= readdirSync(join(options.brainPath, "workspaces"), { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => `workspaces/${entry.name}`);
+      for (const other of others) {
+        if (restricted.includes(other) || !shares(own, linksOf(other))) continue;
+        await refuse(
+          other,
+          `It shares, or may share, hard-linked files with ${path}, whose changes cannot be captured`,
+          "restrictLinkedCheckouts",
+        );
+        // Its worker sees an empty mask, so a later capture must not replace the cause.
+        checkouts.delete(checkoutKey(turnId, other));
+        restricted.push(other);
+      }
+    }
+  }
   async function attachBrainCheckouts(turnId: string, signal?: AbortSignal): Promise<void> {
     const id = randomUUID();
     try {
@@ -1045,6 +1101,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         if (checkouts.has(checkoutKey(turnId, path)) || refusedRules.has(path)) continue;
         await refuse(path, `Checkout discovery is uncertain: ${cause}`, "listCodeCheckouts");
       }
+      await restrictLinkedCheckouts(turnId, refuse);
     } finally {
       await releaseCodeCheckpoint(id, options.nativeManager);
     }
@@ -3200,6 +3257,13 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
               .all(turnId) as { checkout: string }[]
           ).map((row) => row.checkout)
         : [];
+    },
+    /** Every checkout some running turn sees masked now, for the owner's status. */
+    runningRestrictedCheckouts(): string[] {
+      const paths = [...active]
+        .filter(([, turn]) => turn.restrictedCheckout)
+        .flatMap(([turnId]) => this.restrictedCheckouts(turnId));
+      return [...new Set(paths)].sort();
     },
     /** The principal recorded for this session turn, or null when absent or unattributed. */
     turnPrincipal(sessionId: string, turnId: string): string | null {
