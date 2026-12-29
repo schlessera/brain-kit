@@ -74,6 +74,8 @@ export interface FetchOptions {
    * `Response` before the body is read, and that body has no deadline.
    */
   timeoutMs?: number;
+  /** Set false to return the first redirect response without contacting its target. */
+  followRedirects?: boolean;
   retries?: number;
   retryDelayMs?: number;
   headers?: Record<string, string>;
@@ -330,9 +332,10 @@ async function readBody(
 }
 
 /**
- * The error for a non-2xx response, carrying its body as the diagnostic. A
- * body past `maxBytes`, or one still arriving at the request's deadline, is
- * not read further and the error says so in its place.
+ * The error for a non-2xx response, carrying its body as the diagnostic. The
+ * status is the answer and is known before the body is read, so a body that
+ * cannot be read (past `maxBytes`, late, or cut off) never hides it: the
+ * error names the read failure in the body's place and keeps it as `cause`.
  */
 async function httpFailure(
   response: Response,
@@ -340,14 +343,12 @@ async function httpFailure(
   maxBytes: number | undefined,
   deadline: BodyDeadline,
 ): Promise<Error> {
-  let detail: string;
+  const failure = `HTTP ${response.status} from ${url}: `;
   try {
-    detail = await readBody(response, maxBytes, deadline);
-  } catch (error) {
-    if (!(error instanceof BodyTooLargeError) && !deadline.signal?.aborted) throw error;
-    detail = `(${(error as Error).message})`;
+    return new Error(failure + (await readBody(response, maxBytes, deadline)));
+  } catch (cause) {
+    return new Error(`${failure}(${(cause as Error).message})`, { cause });
   }
-  return new Error(`HTTP ${response.status} from ${url}: ${detail}`);
 }
 
 export class ScrapeClient {
@@ -439,7 +440,7 @@ export class ScrapeClient {
       const location = REDIRECT_STATUSES.has(response.status)
         ? response.headers.get("location")
         : null;
-      if (!location) return servedFrom(response, current);
+      if (!location || opts.followRedirects === false) return servedFrom(response, current);
 
       await response.body?.cancel().catch(() => {});
       if (hops === MAX_REDIRECTS) {

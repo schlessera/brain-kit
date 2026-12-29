@@ -48,6 +48,8 @@ export interface CommandContext<C = unknown> {
    * @experimental Until 1.0; follows the shared integration contract.
    */
   completions?: BrainConfig["completions"];
+  /** Resolve the CLI's validated geo settings and contained cache path on demand. */
+  geoConfig?(): import("@schlessera/brain-geo").GeoConfig;
   /**
    * The module's durable state directory, `.brain-ui/modules/<module-name>/`
    * under `root`, created on first call (#3380). It is gitignored by its own

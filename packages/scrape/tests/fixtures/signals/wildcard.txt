@@ -1,0 +1,4 @@
+User-agent: *
+Content-Signal: ai-train=no, search=yes, ai-input=yes # Public facts
+Disallow: /ships/
+Content-Signal: /ithaca/*/maps$ ai-input=no
