@@ -296,6 +296,20 @@ describe("chat deletion on a verified login", () => {
     await settled();
   });
 
+  test("a boot list still on its way answers the first check when it arrives", async () => {
+    let answer = () => {};
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    await firstCheck(() => {
+      pages = async () => {
+        await held;
+        return { sessions: [{ id: "s1", title }], retainedConversations: [] };
+      };
+      void refresh();
+      setTimeout(answer, 20);
+    });
+    expect(reads.length, "ONE_READ_FOR_BOTH").toBe(1);
+  });
+
   test("a list read long before the first connection does not answer its check", async () => {
     await firstCheck(() => setSystemTime(Date.now() + 10_001));
     expect(reads.length, "AN_OLD_LIST_ASKS_AGAIN").toBe(1);
