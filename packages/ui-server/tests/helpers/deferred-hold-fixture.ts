@@ -2,7 +2,11 @@
 import { readFileSync } from "node:fs";
 import type { ActivityTurnHold } from "@schlessera/brain-ui-sdk/protocol";
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
-import { startEgressProxy, startInferenceRelay } from "@schlessera/brain-host-runtime/internal";
+import {
+  type EgressRecord,
+  startEgressProxy,
+  startInferenceRelay,
+} from "@schlessera/brain-host-runtime/internal";
 import { scopeFixture } from "./scope-fixture.js";
 
 type Worker = Parameters<NonNullable<StartTurnRequest["workerStarted"]>>[0];
@@ -44,7 +48,7 @@ const stopped = (pid: number) => state(pid) === "T";
 export async function deferredHoldFixture(
   options: {
     scope?: Parameters<typeof scopeFixture>[0];
-    respond?: (body: string) => Response;
+    respond?: (body: string) => Response | Promise<Response>;
     /** What the worker's stop control reports; by default a confirmed stop. */
     freeze?: (stop: () => boolean) => boolean | void;
   } = {},
@@ -55,7 +59,9 @@ export async function deferredHoldFixture(
   );
   const holds: ActivityTurnHold[] = [],
     events: WorkerEvent[] = [],
-    sent: { body: string; at: number; workerStopped: boolean }[] = [];
+    sent: { body: string; at: number; workerStopped: boolean }[] = [],
+    /** The terminal egress record of every request. */
+    records: EgressRecord[] = [];
   const listeners = new Set<() => void>();
   const changed = () => [...listeners].forEach((listener) => listener());
   /** Settles on the condition; the test's own timeout is the only watchdog. */
@@ -78,7 +84,7 @@ export async function deferredHoldFixture(
       const body = await request.text();
       sent.push({ body, at: Date.now(), workerStopped: pid > 0 && stopped(pid) });
       changed();
-      return options.respond?.(body) ?? new Response(`Penelope answers ${body}`);
+      return (await options.respond?.(body)) ?? new Response(`Penelope answers ${body}`);
     },
   });
   const proxy = await startEgressProxy({
@@ -88,15 +94,17 @@ export async function deferredHoldFixture(
     outwardHosts: [],
     maxBytes: 200_000_000,
     signal: controller.signal,
-    observe() {},
+    observe: (record) => void records.push(record),
   });
-  let refusing = false;
+  let refusing = false,
+    losing = false;
   const credentials: number[] = [];
   const relay = startInferenceRelay({
     upstream: upstream.url.origin,
     routes: ["/v1/messages"],
     async credentials() {
       credentials.push(Date.now());
+      if (losing) throw new Error("no credential");
       return {};
     },
     egress: {
@@ -182,6 +190,7 @@ export async function deferredHoldFixture(
     holds,
     events,
     sent,
+    records,
     /** When the relay resolved each request's credential. */
     credentials,
     until,
@@ -205,6 +214,11 @@ export async function deferredHoldFixture(
         gate.resolve();
       };
       return openCheckpoints;
+    },
+    /** The upstream goes away with every request it holds. */
+    loseUpstream: () => upstream.stop(true),
+    loseCredentials() {
+      losing = true;
     },
     refuseAdmission() {
       refusing = true;

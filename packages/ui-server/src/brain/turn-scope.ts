@@ -176,6 +176,9 @@ export function createTurnScope(
             void save(turnId, turn, false);
           }
         }
+        // A pause no row holds cannot be read back or answered (#4401).
+        if (stored !== true && isPaused(turn))
+          unrecorded(turnId, new Error("no row holds this turn's scope pause"));
         return stored === true;
       },
       (error) => {

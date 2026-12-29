@@ -1723,7 +1723,9 @@ export async function prepareTurnEgress(options: {
   };
   return {
     ...proxy,
-    ...(options.resultHold ? { resultHold: options.resultHold } : {}),
+    ...(options.resultHold
+      ? { resultHold: { ...options.resultHold, recorded: settleRecords } }
+      : {}),
     stop() {
       releaseTrust?.();
       proxy.stop();

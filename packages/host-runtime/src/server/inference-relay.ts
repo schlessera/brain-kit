@@ -409,6 +409,11 @@ export interface InferenceRelayOptions {
       dispatching(): Promise<void> | undefined;
       /** The worker is about to be answered without a send. */
       answering(): void;
+      /**
+       * Settles once what the turn's requests recorded has committed or
+       * failed. A request refused after it waited here is answered only then.
+       */
+      recorded?(): Promise<void>;
     };
   } & Partial<Pick<Awaited<ReturnType<typeof startEgressProxy>>, "remainingBytes">>;
   /** Called for every request, forwarded or refused. Values are never logged. */
@@ -467,7 +472,8 @@ export interface InferenceRelayEvent {
    * what it recorded (a turn's Google audit line) settled: the wait for it met its bound, the request was cancelled or
    * the relay stopped. Additively since #5612 (item 46), also on a refusal at admission whose operation reports it
    * (`recording()`): the host's own wait for that line met its bound or ended with the request. The request was
-   * refused and nothing was sent; the record may still land, or never.
+   * refused and nothing was sent; the record may still land, or never. Since #4401 also on a request refused while it
+   * waited for a tool result's observation (`resultHold`).
    */
   recording?: "unsettled";
   /**
@@ -671,10 +677,19 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
         signal.removeEventListener("abort", stop);
       }
     };
-    const unpermitted = () => {
+    /** Nothing was sent, so the refusal waits for its own record (#4401), bounded as at the dispatch boundary. */
+    const unpermitted = async () => {
       const cause = captureEgressFailure(signal, operation);
       operation?.finish(cause.outcome, "client_disconnected");
-      return chargeDenied(cause.failure ?? { ok: false, reason: "cancelled" });
+      const recorded = options.egress?.resultHold?.recorded;
+      const settled = await recordingSettled(
+        recorded && { pendingRecording: () => [recorded()] },
+        request.signal,
+      );
+      return chargeDenied(
+        cause.failure ?? { ok: false, reason: "cancelled" },
+        settled ? undefined : "unsettled",
+      );
     };
     const initialAdmissionFailure = await admitFailure();
     if (initialAdmissionFailure)

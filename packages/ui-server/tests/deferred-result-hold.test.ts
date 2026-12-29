@@ -284,6 +284,55 @@ test("a cap found by the observation is recorded and pauses the turn before the 
     expect(await (await later).text()).toBe("Penelope answers later");
   }));
 
+test("a cap pause whose save matches no row stops the turn as unrecorded", () =>
+  using({ scope: { max_files_changed: 1 } }, async (f) => {
+    await f.converse();
+    write(f, "voyage");
+    const open = f.holdCheckpoints(),
+      observed = f.tool("shell");
+    f.send("continuation");
+    await f.until(() => f.sent.length === 2);
+    f.db.exec("DELETE FROM turn_scope WHERE turn_id='voyage'");
+    open();
+    await observed.catch(() => {});
+    // A pause that went unnoticed keeps its worker, so the wait has its own end.
+    await Promise.race([f.exited, Bun.sleep(5_000)]);
+    expect(f.turnStopped, "UNSTORED_PAUSE_IS_UNRECORDED").toContain("could not be recorded");
+    expect(f.received("continuation", "first"), "NO_RESPONSE_AFTER_AN_UNRECORDED_PAUSE").toBe(
+      undefined,
+    );
+  }));
+
+test("an upstream lost during a capped observation is recorded as that, and the pause stands", () =>
+  using(
+    {
+      scope: { max_files_changed: 1 },
+      respond: (body) =>
+        body === "opening"
+          ? new Response("Penelope answers opening")
+          : new Promise<Response>(() => {}),
+    },
+    async (f) => {
+      await f.converse();
+      write(f, "voyage");
+      const open = f.holdCheckpoints(),
+        observed = f.tool("shell");
+      f.send("continuation");
+      await f.until(() => f.sent.length === 2);
+      await f.loseUpstream();
+      open();
+      await observed;
+      expect(f.receipt()).toMatchObject({ dimension: "files_changed", state: "paused" });
+      expect(f.records.at(-1), "THE_REQUEST_LEFT_AND_FAILED_UPSTREAM").toMatchObject({
+        outcome: "failed",
+        reason: "upstream_unreachable",
+      });
+      expect(f.turnStopped).toBe("");
+      expect(f.workerStopped(), "THE_FAILURE_IS_NOT_READ_WHILE_PAUSED").toBe(true);
+      expect(f.received("continuation", "first")).toBeUndefined();
+    },
+  ));
+
 test("a failed observation stops the turn and its response is never read", () =>
   using({}, async (f) => {
     await f.converse();
@@ -300,6 +349,10 @@ test("a failed observation stops the turn and its response is never read", () =>
     expect(f.received("continuation", "first"), "NO_RESPONSE_AFTER_A_FAILURE").toBeUndefined();
     expect((await second).status, "A_WAITING_REQUEST_IS_REFUSED").toBeGreaterThanOrEqual(400);
     expect(f.sent).toHaveLength(2);
+    expect(
+      f.records.map((record) => record.reason),
+      "THE_WAITING_REQUEST_RECORDS_THE_TURNS_STOP",
+    ).toContain("turn_cancelled");
   }));
 
 test("a request that ends while it waits is not sent", () =>
@@ -333,6 +386,14 @@ const answers: [string, (f: Fixture) => Promise<Response>, number][] = [
       return f.ask("continuation");
     },
     403,
+  ],
+  [
+    "a lost credential",
+    (f) => {
+      f.loseCredentials();
+      return f.ask("continuation");
+    },
+    502,
   ],
 ];
 for (const [name, ask, status] of answers)
