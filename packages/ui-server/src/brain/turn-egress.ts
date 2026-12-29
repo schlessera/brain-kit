@@ -34,6 +34,7 @@ import type {
   NetworkApprovalScope,
   NetworkRuleConfirm,
 } from "@schlessera/brain-ui-sdk/protocol";
+import type { ResultHold } from "./deferred-hold.js";
 import type { NetworkRuleBinding, Receipt } from "./trust-settings.js";
 import { networkRuleAuthority } from "./network-recipient-rules.js";
 import type { Database } from "bun:sqlite";
@@ -296,6 +297,8 @@ export async function prepareTurnEgress(options: {
    * `taint.judge.mode: jev` beside `taint.classifier: heuristics`.
    */
   extractionJudge?: ExtractionJudge;
+  /** When this turn's model requests may leave after a tool result (#4292), asked by its relay. */
+  resultHold?: ResultHold;
   /**
    * The turn's own check for each inference request its relay would send
    * (#5547). `admit` is asked ahead of every other admission step, each time
@@ -1720,6 +1723,7 @@ export async function prepareTurnEgress(options: {
   };
   return {
     ...proxy,
+    ...(options.resultHold ? { resultHold: options.resultHold } : {}),
     stop() {
       releaseTrust?.();
       proxy.stop();

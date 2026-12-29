@@ -395,6 +395,21 @@ export interface InferenceRelayOptions {
   /** Concrete turn proxy: share its destination admission, application-byte ceiling and audit. */
   egress?: {
     inference(method: string, target: URL, signal: AbortSignal): InferenceRelayOperation;
+    /**
+     * When a request may leave after a tool result whose observation is still
+     * to come (#4292). Absent: at once, as for a turn nothing observes.
+     */
+    resultHold?: {
+      /** Settles once the turn is no longer paused; undefined when it is not. */
+      paused(): Promise<void> | undefined;
+      /**
+       * Asked in the same tick as the send. A promise: nothing may leave; ask
+       * again once it settled, and never send if it rejected.
+       */
+      dispatching(): Promise<void> | undefined;
+      /** The worker is about to be answered without a send. */
+      answering(): void;
+    };
   } & Partial<Pick<Awaited<ReturnType<typeof startEgressProxy>>, "remainingBytes">>;
   /** Called for every request, forwarded or refused. Values are never logged. */
   observe?(event: InferenceRelayEvent): void;
@@ -549,22 +564,24 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
       ...({ idleTimeout: 0 } as object),
       async fetch(request) {
         const slot = capacity.enter();
-        if (!slot)
-          return refuse(
-            request.method,
-            new URL(request.url).pathname,
-            503,
-            "Inference relay busy",
-            "relay_busy",
-          );
         // A streamed answer leaves the relay when its stream ends; anything else on return.
         let streaming = false;
         try {
+          if (!slot)
+            return refuse(
+              request.method,
+              new URL(request.url).pathname,
+              503,
+              "Inference relay busy",
+              "relay_busy",
+            );
           return await handle(request, slot, () => {
             streaming = true;
           });
         } finally {
-          if (!streaming) slot.leave();
+          // Every answer leaves here, a thrown one's 500 too. After a send this finds nothing left to take.
+          options.egress?.resultHold?.answering();
+          if (!streaming) slot?.leave();
         }
       },
     });
@@ -637,6 +654,27 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
         operation?.finish("denied", "egress_unavailable");
         return false;
       }
+    };
+    /** False once the wait ended without permission to send: the request, or the observation it waited for, failed. */
+    const permitted = async (wait: Promise<void>): Promise<boolean> => {
+      const { promise: stopped, reject } = Promise.withResolvers<never>();
+      const stop = () => reject(new Error("request ended"));
+      signal.addEventListener("abort", stop, { once: true });
+      if (signal.aborted) stop();
+      try {
+        await Promise.race([wait, stopped]);
+        return true;
+      } catch {
+        if (!signal.aborted) operation?.finish("denied", "egress_unavailable");
+        return false;
+      } finally {
+        signal.removeEventListener("abort", stop);
+      }
+    };
+    const unpermitted = () => {
+      const cause = captureEgressFailure(signal, operation);
+      operation?.finish(cause.outcome, "client_disconnected");
+      return chargeDenied(cause.failure ?? { ok: false, reason: "cancelled" });
     };
     const initialAdmissionFailure = await admitFailure();
     if (initialAdmissionFailure)
@@ -737,6 +775,9 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
         ].join("\n")
       : "";
     let credentials: Readonly<Record<string, string>>;
+    // An owner may take long to answer a cap: the credential is resolved after that.
+    for (let paused; (paused = options.egress?.resultHold?.paused());)
+      if (!(await permitted(paused))) return unpermitted();
     if (signal.aborted) {
       const cause = captureEgressFailure(signal, operation);
       operation?.finish(cause.outcome, "client_disconnected");
@@ -773,14 +814,22 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
       headers,
     );
     if (requestChargeFailure) return chargeDenied(requestChargeFailure);
-    // Body/credential waits may have crossed an input-recording failure.
-    // Re-enter the concrete host admission at the last dispatch boundary.
-    const finalAdmissionFailure = await admitFailure();
-    if (finalAdmissionFailure) return chargeDenied(finalAdmissionFailure, operation?.recording?.());
-    const dispatchDecision = operation?.prepare();
-    if (dispatchDecision && !dispatchDecision.ok) return chargeDenied(dispatchDecision);
-    if (!(await waitRecording()))
-      return chargeDenied(operation?.failure() ?? { ok: false, reason: "unavailable" });
+    for (;;) {
+      // Body/credential waits may have crossed an input-recording failure.
+      // Re-enter the concrete host admission at the last dispatch boundary.
+      const finalAdmissionFailure = await admitFailure();
+      if (finalAdmissionFailure)
+        return chargeDenied(finalAdmissionFailure, operation?.recording?.());
+      const dispatchDecision = operation?.prepare();
+      if (dispatchDecision && !dispatchDecision.ok) return chargeDenied(dispatchDecision);
+      if (!(await waitRecording()))
+        return chargeDenied(operation?.failure() ?? { ok: false, reason: "unavailable" });
+      // The worker is stopped here, with its whole request read, and nothing is
+      // awaited from here to the send below (#4292). A wait admits again.
+      const wait = options.egress?.resultHold?.dispatching();
+      if (!wait) break;
+      if (!(await permitted(wait))) return unpermitted();
+    }
     let response: Response;
     try {
       // Never follow a redirect: the upstream must not choose another host.

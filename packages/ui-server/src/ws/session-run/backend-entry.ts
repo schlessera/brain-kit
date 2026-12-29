@@ -678,6 +678,7 @@ export async function prepareRelayedEgress(
       stopTurnForHost(host, turn, run.turnId, abortController, "egress_record", error),
     cancelled: () => turn.turnId === run.turnId && turn.cancelled,
     turnId: turn.turnId,
+    ...(host.journal?.resultHold ? { resultHold: host.journal.resultHold(turn.turnId) } : {}),
     sessionId: () => turn.sessionId ?? null,
     model: () => run.mainModel,
     networkRefusal: (toolUseId) => host.coordinator.networkRefusal(turn.turnId, toolUseId),

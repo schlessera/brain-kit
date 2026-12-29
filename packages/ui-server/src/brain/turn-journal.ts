@@ -1,4 +1,5 @@
 import { scheduledJobsPrincipalThroughWrites, startCronSpan } from "../cron/activity.js";
+import { createDeferredHolds, type ResultHold } from "./deferred-hold.js";
 import type { JournalScrubResult } from "./journal-scrub.js";
 import {
   FINISH_REFERENCE_CLEANUP,
@@ -223,6 +224,15 @@ export interface TurnJournalOptions {
     turnId: string | null,
     toolUseId?: string,
   ) => PhaseTimer | undefined;
+}
+/** Who stops and resumes the workers around an observation. */
+export interface JournalHoldObserver {
+  before(hold?: JournalHold): void;
+  after(completed: boolean, hold?: JournalHold): void;
+  /** Every active turn's live workers confirmed their stop, and this turn has one. */
+  stopped?(turnId: string): boolean;
+  /** Settles when the turn leaves its pause at a scope cap; undefined when it is not paused. */
+  paused?(turnId: string): Promise<void> | undefined;
 }
 /** Internal shared interval; scope records each turn's control acknowledgements. */
 export interface JournalHold {
@@ -1120,6 +1130,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     operation: () => Promise<T>,
     waited?: ReturnType<PhaseTimer>,
   ): Promise<T> {
+    deferred.take();
     const snapshot: QueueAhead | undefined = waited?.annotate
       ? { count: pendingOperations.size, kinds: [] }
       : undefined;
@@ -1153,10 +1164,19 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       }
     }
   }
-  const periodicObservers = new Set<{
-    before(hold?: JournalHold): void;
-    after(completed: boolean, hold?: JournalHold): void;
-  }>();
+  const periodicObservers = new Set<JournalHoldObserver>();
+  /** Anything else that holds, admits, starts or ends takes an armed result's hold first (#4292). */
+  const deferred = createDeferredHolds({
+    stopped: (turnId) =>
+      periodicObservers.size > 0 &&
+      [...periodicObservers].every((holder) => holder.stopped?.(turnId) === true),
+    paused(turnId) {
+      for (const holder of periodicObservers) {
+        const paused = holder.paused?.(turnId);
+        if (paused) return paused;
+      }
+    },
+  });
   const evidence = new Map<
     string,
     { record: (hold: ActivityTurnHold) => void; inference: () => boolean }
@@ -1206,6 +1226,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       hold?: ActivityTurnHold;
     } = { kind: "scope", turnId: null },
   ): Promise<T> {
+    deferred.take();
     const holdId = cause.hold?.holdId ?? crypto.randomUUID(),
       requestedAt = Date.now();
     const interval: JournalHold = {
@@ -1282,8 +1303,30 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       waited,
     );
   }
+  /**
+   * Whether only this turn's next model request can follow the result that just
+   * arrived. Anything pending, unknown or in flight says no, and the hold is
+   * taken at the result.
+   */
+  function deferrable(turnId: string): boolean {
+    return (
+      active.has(turnId) &&
+      !failures.has(turnId) &&
+      deferred.relays(turnId) &&
+      // No sibling, no subagent's parent and no other turn's call.
+      calls.size === 0 &&
+      // No other turn may still be writing behind a finished call.
+      ![...lasting].some((id) => id !== turnId) &&
+      // A hold in progress has already stopped the workers.
+      holds === 0 &&
+      // A request in flight could answer the worker before the hold.
+      journal.inferenceInFlight(turnId) === false &&
+      [...periodicObservers].every((holder) => holder.paused?.(turnId) === undefined)
+    );
+  }
   /** The turn is partial at once; its durable marker commits after. */
   async function fail(turnId: string, error: unknown, final = false) {
+    deferred.take();
     const turn = active.get(turnId);
     if (turn?.finalCheckpoint) turn.finalCheckpoint.multipleFailures = true;
     else if (turn && final && error instanceof ChangingWorktreeCheckpoint)
@@ -2161,6 +2204,10 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       diagnostic(() => sink.record(record));
       return record;
     },
+    /** @internal What the turn's inference relay asks before it sends or answers (#4292). */
+    resultHold: (turnId: string): ResultHold => deferred.relay(turnId),
+    /** @internal Takes an armed result's hold now, before a new writer is admitted (#4292). */
+    takeResultHold: (): void => deferred.take(),
     inferenceInFlight(turnId: string): boolean | null {
       return diagnostic(() => evidence.get(turnId)?.inference() ?? false) ?? null;
     },
@@ -2186,10 +2233,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           observationToolUseId?: string;
         },
       ) => void,
-      periodic?: {
-        before(hold?: JournalHold): void;
-        after(completed: boolean, hold?: JournalHold): void;
-      },
+      periodic?: JournalHoldObserver,
     ) {
       observers.add(observer);
       if (periodic) periodicObservers.add(periodic);
@@ -2385,6 +2429,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
      * or another name, makes that call unproven.
      */
     toolStarted(turnId: string, toolUseId: string, name: string, start: boolean): void {
+      deferred.take();
       if (!active.has(turnId)) return;
       const key = callKey(turnId, toolUseId),
         call = calls.get(key);
@@ -2404,6 +2449,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
      * @internal A call's result: observed, unless the call is proven read-only, no
      * other call is still running and no active turn ran a call whose effects
      * may outlast it. A call that could write is observed after its own result.
+     * The hold is taken here, or with the turn's next model request when nothing
+     * but that request can follow (`deferrable`, #4292).
      */
     toolEnded(turnId: string, toolUseId: string): Promise<void> {
       const key = callKey(turnId, toolUseId),
@@ -2412,13 +2459,15 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       const effect = call ? toolObservation(call.name, call.path) : "unproven";
       if (effect === "unproven" && active.has(turnId)) lasting.add(turnId);
       if (effect === "read" && !lasting.size && !calls.size) return Promise.resolve();
-      return held(
-        (timing) => observe(false, timing),
-        false,
-        traceFor("tool", turnId, toolUseId),
-        undefined,
-        { kind: "tool", turnId, toolUseId },
-      );
+      const observed = () =>
+        held(
+          (timing) => observe(false, timing),
+          false,
+          traceFor("tool", turnId, toolUseId),
+          undefined,
+          { kind: "tool", turnId, toolUseId },
+        );
+      return call && deferrable(turnId) ? deferred.arm(turnId, observed) : observed();
     },
     /**
      * Cover one managed worktree (#2430) for an active turn before any of its
@@ -2671,6 +2720,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             counters.delete(turnId);
             codeScopeFacts.delete(turnId);
             lasting.delete(turnId);
+            deferred.forget(turnId);
             for (const [key, call] of calls) if (call.turnId === turnId) calls.delete(key);
             let step = [...worktrees.values()].some((root) => root.turnId === turnId)
               ? timing?.("finish_worktrees")
@@ -3339,6 +3389,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     maintain,
     async close() {
       closing = true;
+      deferred.take();
       clearInterval(idleTimer);
       shutdown.abort(new Error("turn journal closed"));
       clearTimeout(worktreeRetryTimer);

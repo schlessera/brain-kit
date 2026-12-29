@@ -18,7 +18,7 @@ import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
 import { setup, url } from "./turn-scope-writes.js";
 import { CODE_CHECKOUT_BYTES } from "./code-change-worker.js";
 import type { ActivityTurnHold } from "@schlessera/brain-ui-sdk/protocol";
-import type { JournalHold, TurnJournal } from "./turn-journal.js";
+import type { JournalHold, JournalHoldObserver, TurnJournal } from "./turn-journal.js";
 
 type Worker = Parameters<NonNullable<StartTurnRequest["workerStarted"]>>[0];
 type Live = {
@@ -759,8 +759,32 @@ export function createTurnScope(
     }
     holdRecords.delete(turnId);
     scopeCapRecords.delete(turnId);
+    unpause(turnId);
   }
-  const periodic = {
+  /** Model requests that wait for the owner's answer to a cap (#4292). */
+  const pauses = new Map<string, PromiseWithResolvers<void>>();
+  const unpause = (turnId: string) => {
+    pauses.get(turnId)?.resolve();
+    pauses.delete(turnId);
+  };
+  const isPaused = (turn: Live | undefined) =>
+    turn?.summary.receipts.some((receipt) => receipt.state === "paused") ?? false;
+  const periodic: JournalHoldObserver = {
+    stopped(turnId) {
+      const turn = active.get(turnId);
+      return (
+        turn !== undefined &&
+        turn.current() &&
+        turn.workers.size > 0 &&
+        [...active.values()].every((other) => [...other.workers].every(confirmed))
+      );
+    },
+    paused(turnId) {
+      if (!isPaused(active.get(turnId))) return;
+      let pause = pauses.get(turnId);
+      if (!pause) pauses.set(turnId, (pause = Promise.withResolvers<void>()));
+      return pause.promise;
+    },
     before(hold?: JournalHold) {
       if (hold) intervals.add(hold);
       if (observationHolds++ > 0) {
@@ -899,6 +923,7 @@ export function createTurnScope(
         killWorker(worker);
         return;
       }
+      options.journal.takeResultHold?.();
       turn.workers.add(worker);
       void worker.exited
         .finally(() => {
@@ -953,9 +978,7 @@ export function createTurnScope(
       check(turnId, turn, { toolUseId });
     },
     isPaused(turnId: string) {
-      return (
-        active.get(turnId)?.summary.receipts.some((receipt) => receipt.state === "paused") ?? false
-      );
+      return isPaused(active.get(turnId));
     },
     /**
      * Settles once every scope write the turn made before the decision has
@@ -1010,6 +1033,7 @@ export function createTurnScope(
       active.delete(turnId);
       holdRecords.delete(turnId);
       scopeCapRecords.delete(turnId);
+      unpause(turnId);
       return done;
     },
     close() {
