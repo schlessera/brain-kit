@@ -342,7 +342,7 @@ async function decidePiToolPermissionUnchecked(
     observe(effective, "refused");
     return { behavior: "deny", message: note };
   }
-  // pi's readers query the index directly, in the worker or in process: an
+  // pi's readers query the index from the worker or a child it owns: an
   // admitted one runs only once the host indexed every application committed
   // before it. A failed update refuses it rather than serve stale results.
   if (turn.bridge?.awaitIndex) {

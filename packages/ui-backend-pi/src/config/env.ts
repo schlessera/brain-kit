@@ -2,13 +2,11 @@
  * Environment chokepoint — the ONLY file in this package allowed to touch
  * `process.env` (enforced by `scripts/checks/check-env-access.ts`).
  *
- * This package's sole read is data-driven: the brain config names the
- * variable holding the embedding provider's API key (`embeddings.apiKeyEnv`,
- * default GEMINI_API_KEY), so it goes through `readEnvVar()` at call time —
- * never cache the result at module scope. `ENV_VARS` lists the default name;
- * `DYNAMIC_ENV_READS` documents the family. Both are the runtime-
- * introspectable contract the env parity gate diffs against the package's
- * env documentation.
+ * `ENV_VARS` lists the variables read by a fixed name; `DYNAMIC_ENV_READS`
+ * documents the families whose names are data. Those go through
+ * `readEnvVar()` at call time — never cache the result at module scope. Both
+ * are the runtime-introspectable contract the env parity gate diffs against
+ * the package's env documentation.
  */
 
 import { readFileSync, statSync, type BigIntStats } from "fs";
@@ -96,14 +94,6 @@ export const ENV_VARS: readonly EnvVarSpec[] = [
     required: false,
   },
   {
-    name: "GEMINI_API_KEY",
-    description:
-      "Default API key gating the brain's embedding provider (default name " +
-      "only — a config `apiKeyEnv` can point elsewhere). Absent key degrades " +
-      "search to FTS-only.",
-    required: false,
-  },
-  {
     name: "BRAIN_UI_REVERSE_GEOCODE",
     description:
       '"0"/"off"/"false" disables reverse geocoding in the location tool ' +
@@ -175,12 +165,6 @@ export const DYNAMIC_ENV_READS: readonly DynamicEnvReadSpec[] = [
       "unusable. Values are never read out.",
   },
   {
-    source: "brain.config `embeddings.apiKeyEnv`",
-    description:
-      "API key presence check for the configured embedding provider, read at " +
-      "call time under whatever name the config declares (default: GEMINI_API_KEY).",
-  },
-  {
     source: "pi provider API key for a restricted autonomous turn",
     description:
       "The selected provider's key from pi's own environment variable, or a " +
@@ -190,7 +174,7 @@ export const DYNAMIC_ENV_READS: readonly DynamicEnvReadSpec[] = [
   {
     source: "filtered environment snapshot (`subprocessEnv`)",
     description:
-      "At each tool spawn, forwards the SDK agent allowlist plus valid operator " +
+      "At each tool or brain command spawn, forwards the SDK agent allowlist plus valid operator " +
       "names from BRAIN_UI_SUBPROCESS_ENV_EXTRA and explicitly admitted per-spawn " +
       "names. The control variable itself is never forwarded. This is internal " +
       "transport, not unrestricted inheritance or additional supported configuration.",

@@ -1,47 +1,28 @@
 /**
- * Pi's read-only bridge to the brain index. Native search and context open a
- * read-only database per call. Search falls back to FTS without a configured
- * embedding key. Application writes belong to the server.
+ * Pi's read-only bridge to the brain, over core's supported surfaces (#1398):
+ * search and document parts through `brain` commands, the context briefing
+ * through `brain mcp`, and listings and the link graph through the public
+ * query entry. Core alone resolves configuration, embeddings and reranking.
+ * Application writes belong to the server.
  */
 
-import type { Database } from "bun:sqlite";
-import { existsSync } from "fs";
-
-import { readEnvVar } from "./config/env.js";
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
 import {
   resolveContainedSync,
   type ContainmentPolicy,
 } from "@schlessera/brain-common/internal/safe-path";
+import type { ExecWrapperConfig } from "@schlessera/brain-ui-sdk/server";
 
-// Native-handle search/context remain first-party internals (#534).
 // Loaded lazily on first brain tool execution so worker boot does not pay for
 // @schlessera/brain until a brain tool actually runs (#6081).
-import type { EmbeddingProvider } from "@schlessera/brain";
-import type {
-  BrainContext,
-  ContextCoverage,
-  ContextScopeInput,
-  LineSearchOptions,
-  LineSearchResponse,
-  SearchOptions,
-  SearchResponse,
-} from "@schlessera/brain/internal";
+import type { SearchResult } from "@schlessera/brain";
 import type { DocumentPage, QueryCode, QueryResult } from "@schlessera/brain/queries";
 
-type BrainInternalModule = typeof import("@schlessera/brain/internal");
+import { createBrainProcess } from "./brain-process.js";
+
 type BrainQueriesModule = typeof import("@schlessera/brain/queries");
 
-let brainInternalPromise: Promise<BrainInternalModule> | undefined;
 let brainQueriesPromise: Promise<BrainQueriesModule> | undefined;
-
-/** Lazily load @schlessera/brain/internal on first brain tool execution. */
-export function loadBrainInternal(): Promise<BrainInternalModule> {
-  return (brainInternalPromise ??= import("@schlessera/brain/internal").catch((error) => {
-    brainInternalPromise = undefined;
-    throw error;
-  }));
-}
 
 function loadBrainQueries(): Promise<BrainQueriesModule> {
   return (brainQueriesPromise ??= import("@schlessera/brain/queries").catch((error) => {
@@ -80,26 +61,114 @@ export interface BrainAccess {
   readonly dbPath: string;
   /** Resolve a repo-relative path, refusing anything that escapes the repo. */
   resolveInRepo(relPath: string): string | null;
-  search(opts: SearchOptions): Promise<SearchResponse>;
+  search(opts: SearchOptions, signal?: AbortSignal): Promise<SearchResponse>;
   /** Grep or semantic grep over the documents the index covers (#6026). */
-  lineSearch(opts: LineSearchOptions): Promise<LineSearchResponse>;
+  lineSearch(opts: LineSearchOptions, signal?: AbortSignal): Promise<LineSearchResponse>;
   /**
    * A token-limited, retrieval-focused context block for a query (markdown).
-   * `options.include`/`exclude` scope every lane (#3644); with a scope and a
-   * `coverage` record, the record is filled with what the block covers.
+   * A scope restricts every lane (#3644) and adds what the block covers.
    */
-  context(query: string, maxTokens?: number, options?: ContextOptions): Promise<string>;
+  context(
+    query: string,
+    maxTokens?: number,
+    scope?: ContextScope,
+    signal?: AbortSignal,
+  ): Promise<ContextBlock>;
+  /** One section of a document, or its outline when the text is over `maxTokens`. */
+  readPart(opts: DocumentPart, signal?: AbortSignal): Promise<string>;
+  /** Core's bounded multi-read, for the `brain_read_many` input as the model sent it (#3642). */
+  readMany(input: unknown, signal?: AbortSignal): Promise<ReadManyResult>;
   /** Metadata-filtered listing (no query) — mirrors the brain_list MCP tool. */
   list(opts: ListOptions): Promise<ListedDocument[]>;
   /** One bounded page of the paged inventory — mirrors brain_list's path_prefix/overview/cursor (#3643). */
   page(opts: PageOptions): Promise<DocumentPage>;
   /** Wiki-link graph traversal from a document, with the documents it touches — mirrors brain_graph. */
   graph(opts: GraphOptions): Promise<GraphResult>;
+  /** Stops every child process this access started. A later search, read part or context fails. */
+  close(): Promise<void>;
 }
 
-export interface ContextOptions extends ContextScopeInput {
-  /** Filled for a scoped call; untouched for an unscoped one. */
-  coverage?: ContextCoverage;
+/** The `brain search` options this bridge passes on. */
+interface SearchFilters {
+  query: string;
+  type?: string;
+  tag?: string;
+  limit?: number;
+  updatedSince?: string;
+  updatedBefore?: string;
+  deadlineFrom?: string;
+  deadlineTo?: string;
+}
+
+export type SearchSort = "score" | "updated" | "deadline";
+
+export interface SearchOptions extends SearchFilters {
+  mode?: "fts" | "vector" | "hybrid";
+  sort?: SearchSort;
+  /** Overrides the brain's configured reranker. */
+  rerank?: "none" | "heuristic" | "jev";
+}
+
+/** `brain search --json`. */
+export interface SearchResponse {
+  results: SearchResult[];
+  warnings: string[];
+}
+
+export type LineSearchMode = "grep" | "semantic-grep";
+
+export interface LineSearchOptions extends SearchFilters {
+  mode: LineSearchMode;
+  /** `grep` only: the query is a JavaScript regular expression. */
+  regex?: boolean;
+}
+
+interface LineMatch {
+  path: string;
+  line: number;
+  text: string;
+  before: string[];
+  after: string[];
+}
+
+interface PassageMatch {
+  path: string;
+  heading: string;
+  start_line: number | null;
+  end_line: number | null;
+  content: string;
+}
+
+/** `brain search --json --mode grep|semantic-grep`: the array of its mode. */
+export interface LineSearchResponse {
+  matches?: LineMatch[];
+  passages?: PassageMatch[];
+  warnings: string[];
+}
+
+export interface ContextScope {
+  include?: readonly string[];
+  exclude?: readonly string[];
+}
+
+export interface ContextBlock {
+  /** The block, led by the warnings that fit its budget; empty when nothing matched. */
+  text: string;
+  /** What a scoped block holds and leaves out: core's record, and its note for the reader. */
+  coverage?: { details: unknown; note: string };
+}
+
+export interface DocumentPart {
+  path: string;
+  section?: string;
+  maxTokens?: number;
+}
+
+/** `brain read-many --json`, as printed: its size is the budget the caller asked for. */
+export interface ReadManyResult {
+  text: string;
+  items: number;
+  truncated: boolean;
 }
 
 export interface ListOptions {
@@ -169,54 +238,74 @@ function queryValue<T>(result: QueryResult<T>): T {
   return result.value;
 }
 
-export function createBrainAccess(brainPath: string): BrainAccess {
-  let ctx: BrainContext | undefined;
-  let ctxPromise: Promise<BrainContext> | undefined;
-  let embeddings: EmbeddingProvider | undefined;
-  let resolved = false;
+/** Core's token estimate, for the room a context block leaves for its warnings. */
+const estimateTokens = (text: string): number => Math.ceil(text.length / 4);
 
-  async function ensureContext(): Promise<BrainContext> {
-    if (ctx) return ctx;
-    return (ctxPromise ??= (async () => {
-      // KNOWN LIMIT, and the one place the exec wrapper does not reach.
-      //
-      // `initContext` `await import`s the repository's `brain.config.ts`, which
-      // is executable TypeScript owned by the brain, evaluated IN THIS PROCESS.
-      // Every other subprocess in the three packages can be routed through
-      // BRAIN_UI_EXEC_WRAPPER and run as somebody else; this one cannot, because
-      // it is not a subprocess at all. A host that drops privileges for the
-      // agent's children still evaluates this file as the server user.
-      //
-      // What it costs: the wrapper bounds what the agent's TOOLS can do, not
-      // what the brain's own config can do. Anyone who can write
-      // `brain.config.ts` in the repository already has the server's privileges,
-      // wrapper or not.
-      //
-      // Why it is still here: closing it means search and context assembly
-      // going out through the CLI as a subprocess, which is a different design
-      // for this package rather than a
-      // patch to it. Tracked separately; see the exec-wrapper section of the
-      // README.
-      const brainInternal = await loadBrainInternal();
-      const loaded = await brainInternal.initContext({ root: brainPath });
-      if (!resolved) {
-        embeddings = resolveEmbeddings(brainInternal, loaded);
-        resolved = true;
-      }
-      ctx = loaded;
-      return loaded;
-    })().catch((error) => {
-      ctxPromise = undefined;
-      throw error;
-    }));
+/**
+ * The flags with a value, as `brain` arguments. The CLI reads a value that
+ * looks like one of its own switches as that switch, so it is refused here.
+ */
+function flagArguments(flags: Record<string, string | number | undefined>): string[] {
+  return Object.entries(flags).flatMap(([name, value]) => {
+    if (value === undefined) return [];
+    const text = String(value);
+    if (text.startsWith("--") || text === "-h")
+      throw new Error(`${name.replaceAll("-", "_")} cannot be ${JSON.stringify(text)}`);
+    return [`--${name}`, text];
+  });
+}
+
+function searchArguments(opts: SearchFilters, flags: Record<string, string | undefined>) {
+  return flagArguments({
+    limit: opts.limit,
+    type: opts.type,
+    tag: opts.tag,
+    "updated-since": opts.updatedSince,
+    "updated-before": opts.updatedBefore,
+    "deadline-from": opts.deadlineFrom,
+    "deadline-to": opts.deadlineTo,
+    ...flags,
+  });
+}
+
+export function createBrainAccess(
+  brainPath: string,
+  options: { exec?: ExecWrapperConfig } = {},
+): BrainAccess {
+  const dbPath = indexDbPath(brainPath);
+  const brain = createBrainProcess(brainPath, dbPath, options.exec);
+
+  /**
+   * Refuses an index the briefing cannot read, in the words the other index
+   * reads use. `brain mcp` opens the index writable: it would create a missing
+   * one and migrate an older one, and a read tool must do neither.
+   */
+  async function requireCurrentIndex(): Promise<void> {
+    const [{ listIndexDocuments }, { SCHEMA_VERSION }] = await Promise.all([
+      loadBrainQueries(),
+      import("@schlessera/brain"),
+    ]);
+    const probe = listIndexDocuments({ brainPath, limit: 1 });
+    queryValue(probe);
+    if (probe.ok && probe.snapshot.schemaVersion < SCHEMA_VERSION)
+      throw new Error(QUERY_ERRORS.incompatible_index);
   }
 
-  function openRead(brainInternal: BrainInternalModule, dbPath: string): Database {
-    if (!existsSync(dbPath)) {
-      throw new Error("Brain database not found — run `brain index` first.");
+  /** `brain search`, with its database refusals in the words the other index reads use. */
+  async function search(args: string[], query: string, signal?: AbortSignal): Promise<string> {
+    try {
+      return await brain.run(["search", "--json", ...args, "--", query], { signal });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      if (message.startsWith("Database not found."))
+        throw new Error(QUERY_ERRORS.missing_index, { cause: error });
+      // The CLI names its flag; the model sent the input of the same name.
+      const named = message
+        .replace(/^--mode (\S+) needs a query$/, "$1 needs a query")
+        .replace(/^--([a-z-]+) /, (_, flag: string) => `${flag.replaceAll("-", "_")} `)
+        .replace(/^(\w+) needs a date written /, "$1 must be a date written ");
+      throw named === message ? error : new Error(named, { cause: error });
     }
-    const db = brainInternal.openDatabase(dbPath, { readonly: true });
-    return db;
   }
 
   return {
@@ -224,83 +313,88 @@ export function createBrainAccess(brainPath: string): BrainAccess {
       return brainPath;
     },
     get dbPath() {
-      return ctx?.dbPath ?? indexDbPath(brainPath);
+      return dbPath;
     },
 
     resolveInRepo(relPath: string): string | null {
       return safeResolveInRepo(brainPath, relPath);
     },
 
-    async search(opts: SearchOptions): Promise<SearchResponse> {
-      const [c, brainInternal] = await Promise.all([ensureContext(), loadBrainInternal()]);
-      const db = openRead(brainInternal, c.dbPath);
-      try {
-        // Read path: load the extension so stored vectors are queryable on
-        // this connection. Without an embedding provider we stay FTS-only
-        // (hybridSearch degrades + warns).
-        await brainInternal.loadVecSupport(db);
-        // The brain's reranker as `brain search` selects it (config,
-        // BRAIN_RERANK_MODE, key availability); a caller's explicit mode wins.
-        const setup = brainInternal.rerankSetup(c.config?.reranker, opts.rerank);
-        const response = await brainInternal.hybridSearch(
-          db,
-          { ...opts, rerank: setup.rerank },
-          { embeddings, taxonomy: c.taxonomy, ...setup.deps },
-        );
-        if (setup.warning) response.warnings.unshift(setup.warning);
-        return response;
-      } finally {
-        db.close();
-      }
+    async search(opts, signal) {
+      const args = searchArguments(opts, {
+        mode: opts.mode,
+        sort: opts.sort,
+        rerank: opts.rerank,
+      });
+      return JSON.parse(await search(args, opts.query, signal)) as SearchResponse;
     },
 
-    async lineSearch(opts: LineSearchOptions): Promise<LineSearchResponse> {
-      const [c, brainInternal] = await Promise.all([ensureContext(), loadBrainInternal()]);
-      const db = openRead(brainInternal, c.dbPath);
-      try {
-        if (opts.mode === "semantic-grep") await brainInternal.loadVecSupport(db);
-        return await brainInternal.lineSearch(db, opts, { root: c.root, embeddings });
-      } finally {
-        db.close();
-      }
+    async lineSearch(opts, signal) {
+      const args = searchArguments(opts, { mode: opts.mode });
+      if (opts.regex) args.push("--regex");
+      return JSON.parse(await search(args, opts.query, signal)) as LineSearchResponse;
     },
 
-    async context(query: string, maxTokens = 4000, options: ContextOptions = {}): Promise<string> {
-      const [c, brainInternal] = await Promise.all([ensureContext(), loadBrainInternal()]);
-      const db = openRead(brainInternal, c.dbPath);
-      try {
-        await brainInternal.loadVecSupport(db);
-        // Identity / current-focus are intentionally NOT included here: the pi
-        // session already loads AGENTS.md / CLAUDE.md (and the Layer-1 contract)
-        // into its system context via the resource loader, so repeating them in
-        // every brain_context call would only burn budget. Everything else is
-        // core's assembler, so pi's hits read exactly like `brain context`'s.
-        const warnings: string[] = [];
-        const block = await brainInternal.assembleContext(db, c, {
+    async context(query, maxTokens = 4000, scope = {}, signal) {
+      await requireCurrentIndex();
+      // Identity / current-focus are intentionally NOT included here: the pi
+      // session already loads AGENTS.md / CLAUDE.md (and the Layer-1 contract)
+      // into its system context via the resource loader, so repeating them in
+      // every brain_context call would only burn budget. Only the MCP tool can
+      // leave them out; `brain context` always adds them.
+      const result = await brain.callTool(
+        "brain_context",
+        {
           query,
-          maxTokens,
-          includeIdentity: false,
-          includeCurrentFocus: false,
-          embeddings,
-          rerank: brainInternal.rerankSetup(c.config?.reranker),
-          warnings,
-          scope: { include: options.include, exclude: options.exclude },
-          coverage: options.coverage,
-        });
-        // Warnings lead the block, in whatever budget the block left over.
-        let budget = maxTokens - (block ? brainInternal.estimateTokens(block) : 0);
-        const lines: string[] = [];
-        for (const w of warnings) {
-          const line = `> ${w.replace(/\s+/g, " ")}`;
-          const cost = brainInternal.estimateTokens(`${line}\n\n`);
-          if (cost > budget) break;
-          lines.push(line);
-          budget -= cost;
-        }
-        return [...lines, ...(block ? [block] : [])].join("\n\n");
-      } finally {
-        db.close();
+          max_tokens: maxTokens,
+          include_identity: false,
+          include_current_focus: false,
+          ...(scope.include ? { include: scope.include } : {}),
+          ...(scope.exclude ? { exclude: scope.exclude } : {}),
+        },
+        { signal },
+      );
+      const {
+        context: block,
+        warnings,
+        coverage,
+      } = result.structuredContent as { context: string; warnings: string[]; coverage?: unknown };
+      // Warnings lead the block, in whatever budget the block left over.
+      let budget = maxTokens - estimateTokens(block);
+      const lines: string[] = [];
+      for (const w of warnings) {
+        const line = `> ${w.replace(/\s+/g, " ")}`;
+        const cost = estimateTokens(`${line}\n\n`);
+        if (cost > budget) break;
+        lines.push(line);
+        budget -= cost;
       }
+      const text = [...lines, ...(block ? [block] : [])].join("\n\n");
+      if (!coverage) return { text };
+      // Core's note is the result's last text block.
+      const note = (result.content as Array<{ text: string }>).at(-1)!.text;
+      return { text, coverage: { details: coverage, note } };
+    },
+
+    async readPart({ path, section, maxTokens }, signal) {
+      const flags = flagArguments({ section, "max-tokens": maxTokens });
+      const output = await brain.run(["read", "--human", ...flags, "--", path], { signal });
+      // The command prints the text and one newline. Its outline names the
+      // CLI's own way to ask for a section; the model has this tool's.
+      const text = output.replace(/\n$/, "");
+      const outline = `over the ${maxTokens}-token limit. Its outline follows; read one section with `;
+      return text.replace(`${outline}--section "<heading>".`, `${outline}section: "<heading>".`);
+    },
+
+    async readMany(input, signal) {
+      const text = (
+        await brain.run(["read-many", "--stdin", "--json"], {
+          stdin: JSON.stringify(input),
+          signal,
+        })
+      ).replace(/\n$/, "");
+      const { items, truncated } = JSON.parse(text) as { items: unknown[]; truncated: boolean };
+      return { text, items: items.length, truncated };
     },
 
     async list(opts: ListOptions): Promise<ListedDocument[]> {
@@ -328,28 +422,7 @@ export function createBrainAccess(brainPath: string): BrainAccess {
       if (!result.ok && result.error.code === "not_found") return { edges: [], nodes: [] };
       return queryValue(result);
     },
-  };
-}
 
-/**
- * Resolve the brain's configured embedding provider, but only when its API key
- * is present in the environment. Any resolution error (bad built-in name,
- * missing key) degrades to undefined → FTS-only search, never a throw.
- */
-function resolveEmbeddings(
-  brainInternal: BrainInternalModule,
-  ctx: BrainContext,
-): EmbeddingProvider | undefined {
-  const embCfg = ctx.config?.embeddings;
-  try {
-    if (embCfg && typeof embCfg.provider !== "string") {
-      // Custom provider value — used as-is, no key gating.
-      return brainInternal.resolveEmbeddingProvider(embCfg);
-    }
-    const keyEnv = embCfg?.apiKeyEnv ?? "GEMINI_API_KEY";
-    if (readEnvVar(keyEnv)) return brainInternal.resolveEmbeddingProvider(embCfg);
-  } catch {
-    /* degrade to FTS-only */
-  }
-  return undefined;
+    close: () => brain.close(),
+  };
 }
