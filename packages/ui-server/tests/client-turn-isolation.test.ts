@@ -323,54 +323,84 @@ test("server timing reads preserve unknown optional keys while client writes rej
   }
 });
 
+/** Teardown of `turn-ithaca` over a store whose terminal lifecycle write `terminal` answers. */
+async function teardownOver(
+  store: ReturnType<typeof createActivityStore>,
+  terminal: (write: () => boolean | void) => unknown,
+  outcome: { lifecycle: "success"; work: "completed"; cancelledBeforeStart: false } = {
+    lifecycle: "success",
+    work: "completed",
+    cancelledBeforeStart: false,
+  },
+) {
+  const { teardownTurn, publishTurnStatus } = await import("../src/ws/session-run/teardown.js");
+  const { watchdogMs } = await import("../../../scripts/test-deadlines.ts");
+  const frames: Record<string, unknown>[] = [];
+  const state = { released: false };
+  const writes = Object.create(store) as import("../src/activity/store.js").AwaitableActivityStore;
+  writes.writeLifecycle = (record, owner) =>
+    record.endedAt === null
+      ? store.writeLifecycle(record, owner)
+      : (terminal(() => store.writeLifecycle(record, owner)) as never);
+  const lifecycle = createTurnLifecycle(
+    writes,
+    "turn-ithaca",
+    "ithaca",
+    1000,
+    () => {},
+    () => 1100,
+    "odysseus",
+  );
+  const timeoutHandle = setTimeout(() => {}, watchdogMs(30000));
+  const run = {
+    host: {
+      activity: { store: writes },
+      dialogue: { retireTurn() {} },
+      log: { emit() {} },
+      sendToTurnAudience: (_principalId: unknown, frame: Record<string, unknown>) =>
+        frames.push(frame),
+    },
+    turnId: "turn-ithaca",
+    turn: { turnId: "turn-ithaca", sessionId: "ithaca" },
+    slot: {
+      releaseActive() {
+        state.released = true;
+      },
+    },
+    current: { principalId: "odysseus" },
+    held: {},
+    stops: {},
+    failureRecording: { async finish() {} },
+    lifecycle,
+    timeoutHandle,
+  } as unknown as import("../src/ws/session-run/types.js").TurnRun;
+  const done = teardownTurn(run, outcome)
+    .then(() => publishTurnStatus(run, outcome))
+    .finally(() => clearTimeout(timeoutHandle));
+  return { done, frames, lifecycle, state };
+}
+
 for (const asynchronous of [false, true]) {
   test(`${asynchronous ? "asynchronous" : "synchronous"} terminal timing failure cannot change in-memory host completion`, async () => {
-    const { publishTurnStatus } = await import("../src/ws/session-run/teardown.js");
     const db = createUiDb(":memory:");
     const store = createActivityStore(db);
-    const frames: unknown[] = [];
+    let refused = 0;
     try {
-      const writes = Object.create(
-        store,
-      ) as import("../src/activity/store.js").AwaitableActivityStore;
-      writes.writeLifecycle = (record, owner) => {
-        if (record.endedAt !== null) {
-          if (asynchronous) return Promise.reject(new Error("terminal write refused"));
-          throw new Error("terminal write refused");
-        }
-        return store.writeLifecycle(record, owner);
-      };
-      const lifecycle = createTurnLifecycle(
-        writes,
-        "turn-ithaca",
-        "ithaca",
-        1000,
-        () => {},
-        () => 1100,
-        "odysseus",
-      );
-      lifecycle.finish("success");
-      await lifecycle.settled();
-      const host = {
-        activity: { store },
-        sendToTurnAudience: (_principalId: unknown, frame: unknown) => frames.push(frame),
-        log: { emit() {} },
-      } as unknown as WsHost;
-      const run = {
-        host,
-        turn: { turnId: "turn-ithaca", sessionId: "ithaca" } as never,
-        clientReceiptEligible: true,
-      };
-      publishTurnStatus(run, { cancelledBeforeStart: false });
+      const turn = await teardownOver(store, () => {
+        refused++;
+        if (asynchronous) return Promise.reject(new Error("terminal write refused"));
+        throw new Error("terminal write refused");
+      });
+      await turn.done;
+      await turn.lifecycle.settled();
+      expect(refused, "TERMINAL_WRITE_WAS_TRIED").toBeGreaterThan(0);
       expect(store.lifecycle("turn-ithaca")?.endedAt).toBeNull();
-      expect(frames).toEqual([expect.objectContaining({ type: "status", status: "idle" })]);
-      expect(frames[0]).toHaveProperty("hostTurnComplete", true);
-      completed(store, "turn-troy");
-      publishTurnStatus(
-        { ...run, turn: { turnId: "turn-troy", sessionId: "ithaca" } as never },
-        { cancelledBeforeStart: false },
+      expect(turn.state.released, "SLOT_RELEASED").toBe(true);
+      expect(turn.frames).toEqual([expect.objectContaining({ type: "status", status: "idle" })]);
+      expect(turn.frames[0], "TEARDOWN_KEEPS_RECEIPT_ELIGIBILITY").toHaveProperty(
+        "hostTurnComplete",
+        true,
       );
-      expect(frames[1]).toHaveProperty("hostTurnComplete", true);
     } finally {
       db.close();
     }
@@ -441,80 +471,84 @@ test("receipt corruption limits count bytes rather than UTF-16 characters", () =
   }
 });
 
-test("stalled lifecycle timing cannot hold final idle or the next queued turn", async () => {
-  const { teardownTurn, publishTurnStatus } = await import("../src/ws/session-run/teardown.js");
+test("a stalled terminal write cannot hold idle or the queued follow-up", async () => {
+  const { WsHost: Host } = await import("../src/ws/host.js");
+  const { handleChatMessage, runSession } = await import("../src/ws/run-session.js");
+  const { testAuthorization } = await import("./helpers/principal.js");
+  const { watchdogMs } = await import("../../../scripts/test-deadlines.ts");
   const db = createUiDb(":memory:"),
-    store = createActivityStore(db);
+    store = createActivityStore(db),
+    stream = createActivityStream(store);
   const terminal = Promise.withResolvers<void>(),
-    entered = Promise.withResolvers<void>();
-  const frames: unknown[] = [];
-  let done = false,
-    nextStarted = false,
-    released = false;
-  const writes = Object.create(store) as import("../src/activity/store.js").AwaitableActivityStore;
-  writes.writeLifecycle = (record, owner) => {
-    if (record.endedAt !== null) {
-      entered.resolve();
-      return terminal.promise.then(() => store.writeLifecycle(record, owner));
-    }
-    return store.writeLifecycle(record, owner);
-  };
+    successor = Promise.withResolvers<"started">();
+  let stalled = false,
+    turns = 0;
+  const writes = Object.create(store) as typeof store;
+  Object.defineProperty(writes, "writeLifecycle", {
+    value: (...args: Parameters<typeof store.writeLifecycle>) => {
+      if (args[0].endedAt === null || turns !== 1) return store.writeLifecycle(...args);
+      stalled = true;
+      return terminal.promise.then(() => store.writeLifecycle(...args));
+    },
+  });
   // Missing receipt support is deliberate: telemetry cannot delay either host.
   Object.defineProperty(writes, "writeClientReceipt", { value: undefined });
-  const lifecycle = createTurnLifecycle(
-    writes,
-    "turn-ithaca",
-    "ithaca",
-    1000,
-    () => {},
-    () => 1100,
-    "odysseus",
-  );
-  const host = {
-    activity: { store: writes },
-    dialogue: { retireTurn() {} },
-    log: { emit() {} },
-    sendToTurnAudience: (_principalId: unknown, frame: unknown) => frames.push(frame),
-  } as unknown as WsHost;
-  const { watchdogMs } = await import("../../../scripts/test-deadlines.ts");
-  const timeoutHandle = setTimeout(() => {}, watchdogMs(30000));
-  const run = {
-    host,
-    turn: { turnId: "turn-ithaca", sessionId: "ithaca" },
-    slot: {
-      releaseActive() {
-        released = true;
-      },
+  const frames: { type: string; status?: string; hostTurnComplete?: boolean }[] = [];
+  const ws: WSContext = { send: (text) => frames.push(JSON.parse(text)) };
+  const authorization = testAuthorization("odysseus");
+  const idle = () => frames.filter((frame) => frame.status === "idle");
+  let idleBefore = -1;
+  const backend = makeFakeBackend({
+    id: "odyssey",
+    async startTurn(request) {
+      turns++;
+      if (turns > 1) {
+        idleBefore = idle().length;
+        return successor.resolve("started");
+      }
+      request.bridge.emit({ type: "session_info", sessionId: "ithaca", isNew: false });
+      await handleChatMessage(host, ws, {
+        authorization,
+        sessionId: "ithaca",
+        text: "Then plan Scheria",
+        attachments: [],
+        requestId: "scheria",
+      });
     },
-    current: {},
-    held: {},
-    stops: {},
-    failureRecording: { async finish() {} },
-    lifecycle,
-    timeoutHandle,
-  } as unknown as import("../src/ws/session-run/types.js").TurnRun;
-  const task = teardownTurn(run, {
-    lifecycle: "success",
-    work: "completed",
-    cancelledBeforeStart: false,
-  }).then(() => {
-    publishTurnStatus(run, { cancelledBeforeStart: false });
-    done = true;
-    nextStarted = true;
+  });
+  const catalog = createSessionCatalog(() => db);
+  catalog.persistSessionStub("ithaca", "Plan Ithaca", null, backend.id);
+  await catalog.settled?.();
+  const host = new Host({
+    registry: createStaticBackendRegistry([backend], backend.id),
+    catalog,
+    activity: { store: writes, stream },
+  });
+  host.clients.add(ws, "odysseus");
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  const session = runSession(host, {
+    authorization,
+    sessionId: "ithaca",
+    text: "Plan Ithaca",
+    attachments: [],
   });
   try {
-    await entered.promise;
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(released).toBe(true);
-    expect(done).toBe(true);
-    expect(nextStarted).toBe(true);
-    expect(frames[0]).toMatchObject({ type: "status", status: "idle" });
-    expect(frames[0]).not.toHaveProperty("hostTurnComplete");
+    const first = await Promise.race([
+      successor.promise,
+      new Promise<"held">((resolve) => {
+        watchdog = setTimeout(resolve, watchdogMs(10_000), "held");
+      }),
+    ]);
+    expect(stalled, "TERMINAL_WRITE_IS_STALLED").toBe(true);
+    expect(first, "SUCCESSOR_STARTS_WHILE_THE_WRITE_STALLS").toBe("started");
+    expect(idleBefore, "IDLE_PRECEDES_THE_SUCCESSOR").toBe(1);
+    expect(idle()[0]).not.toHaveProperty("hostTurnComplete");
   } finally {
+    clearTimeout(watchdog);
     terminal.resolve();
-    await task;
-    await lifecycle.settled();
-    clearTimeout(timeoutHandle);
+    await session;
+    await host.close();
+    stream.close();
     db.close();
   }
 });
