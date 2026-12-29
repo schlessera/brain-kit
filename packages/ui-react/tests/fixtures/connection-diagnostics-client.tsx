@@ -33,6 +33,8 @@ Object.assign(window, {
     select: (sessionId: string) => root.connection.send({ type: "session_resume", sessionId }),
     activate: (sessionId: string) => root.stores.chat.getState().setActiveSession(sessionId),
     messages: () => root.stores.chat.getState().buffers[root.stores.chat.getState().activeSessionId ?? ""]?.messages.length ?? 0,
+    /** The sent messages the host still keeps a draft copy of, as the page read them. */
+    copies: () => Object.values(root.stores.drafts.getState().drafts).flatMap((d) => (d.snapshots ?? []).map((s) => s.text)),
     settings: (tab: "devices" | "appearance" = "devices") => root.stores.ui.getState().openSettings(tab),
     dispose: () => root.dispose(),
     freeze: (frozen: boolean) => document.dispatchEvent(new Event(frozen ? "freeze" : "resume")),

@@ -48,7 +48,12 @@ export function withoutUnsaved(
     if (!whole && at >= history.length && rest.length >= history.length) rest.push(...missing);
     else unsaved.push({ at, rows: missing });
   };
-  const turnEnd = () => {
+  const turnEnd = (i: number) => {
+    if (reached === 0) {
+      // No prompt before it is in both. It goes above the next one that is.
+      const next = rows.slice(i + 1).find((row) => row.role === "user" && find(row) >= 0);
+      return next ? find(next) : history.length;
+    }
     const next = history.findIndex((row, at) => at >= reached && row.role === "user");
     return next < 0 ? history.length : next;
   };
@@ -65,7 +70,7 @@ export function withoutUnsaved(
     if (row === failed) {
       // Another client's turn, whose message this page never had. History can
       // end at that message, and may hold the text already drawn here.
-      const end = turnEnd();
+      const end = turnEnd(i);
       if (named || (row.content && history.slice(end).some((saved) => continues(saved, row))))
         rest.push(row);
       else setAside(end === history.length - 1 ? end + 1 : end, row);
@@ -78,7 +83,7 @@ export function withoutUnsaved(
       .slice(i - 1)
       .filter((later) => later.role === "user" && samePrompt(later, row)).length;
     if (!named && held < drawn && !row.fromHistory) {
-      setAside(turnEnd(), row, failed!);
+      setAside(turnEnd(i), row, failed!);
       continue;
     }
     const at = find(row);

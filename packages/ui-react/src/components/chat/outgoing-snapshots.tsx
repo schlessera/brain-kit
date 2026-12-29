@@ -93,7 +93,11 @@ function head(b: Bubble): string {
   }
 }
 
-function kindOf(s: ComposerSnapshot, send: DraftSend | undefined): BubbleKind | null {
+function kindOf(
+  s: ComposerSnapshot,
+  send: DraftSend | undefined,
+  drawn: readonly string[],
+): BubbleKind | null {
   if (s.retiring) return null;
   if (s.state === "held") return s.paused ? "paused" : "held";
   if (s.state === "returned")
@@ -101,6 +105,9 @@ function kindOf(s: ComposerSnapshot, send: DraftSend | undefined): BubbleKind | 
   if (send?.state === "unconfirmed") return "unconfirmed";
   // Waiting on the host's answer: the transcript's row stands for it.
   if (send?.state === "pending") return null;
+  // Accepted, but the host keeps its copy until the turn says something, which a
+  // turn it refused to admit never does (#577).
+  if (drawn.includes(s.requestId)) return null;
   return "sending";
 }
 
@@ -167,6 +174,18 @@ export function OutgoingSnapshots() {
     useShallow((s) => chatDrafts(s.drafts, sessionId, s.fresh).map((d) => draftSnapshots(d))),
   );
   const sends = useRootStore("drafts", (s) => s.sends);
+  const accepted = snapshotLists
+    .flat()
+    .filter((s) => s.state === "dispatched" && sends[s.requestId]?.state === "accepted")
+    .map((s) => s.requestId);
+  /** The accepted ones whose message the transcript shows. */
+  const drawn = useChatStore(
+    useShallow((s) => {
+      if (!accepted.length || sessionId === null) return accepted.slice(0, 0);
+      const rows = s.buffers[sessionId]?.messages ?? [];
+      return accepted.filter((id) => rows.some((m) => m.role === "user" && m.requestId === id));
+    }),
+  );
   const viewId = useRootStore("drafts", (s) => s.idFor(sessionId));
   const reviewText = useVoiceStore((s) => s.reviewText);
   const [deleting, setDeleting] = useState<{ draftId: string; snapshotId: string } | null>(null);
@@ -187,17 +206,18 @@ export function OutgoingSnapshots() {
     const map = new Map<string, BubbleKind | "pending">();
     if (!on) return map;
     for (const list of snapshotLists) {
-      for (const s of list) map.set(s.snapshotId, kindOf(s, sends[s.requestId]) ?? "pending");
+      for (const s of list)
+        map.set(s.snapshotId, kindOf(s, sends[s.requestId], drawn) ?? "pending");
     }
     return map;
-  }, [on, snapshotLists, sends]);
+  }, [on, snapshotLists, sends, drawn]);
   const bubbles = useMemo<Bubble[]>(() => {
     if (!on) return [];
     const list: Bubble[] = [];
     for (const [index, draftId] of draftIds.entries()) {
       for (const s of snapshotLists[index] ?? []) {
         const send = sends[s.requestId];
-        const kind = kindOf(s, send);
+        const kind = kindOf(s, send, drawn);
         if (kind) list.push({ draftId, s, kind, ...(send ? { send } : {}) });
       }
     }
@@ -206,7 +226,7 @@ export function OutgoingSnapshots() {
       .map((b, i) => ({ b, i }))
       .sort((x, y) => (x.b.s.createdAt ?? Infinity) - (y.b.s.createdAt ?? Infinity) || x.i - y.i)
       .map((x) => x.b);
-  }, [on, draftIds, snapshotLists, sends]);
+  }, [on, draftIds, snapshotLists, sends, drawn]);
 
   // Background changes, announced once each; the first look at a chat says nothing.
   const [announceState, setAnnounceState] = useState<{

@@ -184,6 +184,24 @@ describe("a failed turn the history does not hold", () => {
   });
 });
 
+describe("a turn that failed before the page had any history", () => {
+  test("goes below the history that arrives, and above what was sent after it", () => {
+    fail();
+    replay([news()]);
+    expect(drawn()).toEqual([...NEWS, ASK, "!"]);
+    answered("And the tide?", "It turns.");
+    replay([[...news(), you("And the tide?"), it("It turns.")]]);
+    expect(drawn()).toEqual([...NEWS, ASK, "!", "And the tide?", "It turns."]);
+  });
+
+  test("goes above the first message both have", () => {
+    fail();
+    answered("And the tide?", "It turns.");
+    replay([[...news(), you("And the tide?"), it("It turns.")]]);
+    expect(drawn()).toEqual([...NEWS, ASK, "!", "And the tide?", "It turns."]);
+  });
+});
+
 describe("a failed turn the history does hold", () => {
   beforeEach(() => replay([news()]));
 

@@ -137,3 +137,52 @@ describe("the outgoing snapshots while the reader types", () => {
     expect(commits(), "OUTGOING_SNAPSHOTS_IDLE_UNDER_A_RETURNED_BUBBLE").toBe(0);
   });
 });
+
+describe("the host's copy of a send it accepted (#577)", () => {
+  const COPY = '[data-outgoing-snapshot="s-sent"]';
+  /** Sent and accepted; then a draft read brings back the copy the host still keeps. */
+  function accepted(r: BrainUiRoot, drawn: boolean) {
+    const chat = r.stores.chat.getState();
+    const drafts = r.stores.drafts.getState();
+    if (drawn)
+      chat.addUserMessage(SESSION, "Row past the Sirens.", "typed", undefined, {
+        requestId: "r-sent",
+      });
+    addSnapshot(r, snap({ snapshotId: "s-sent", requestId: "r-sent", state: "dispatched" }));
+    r.stores.drafts.setState({
+      sends: {
+        "r-sent": {
+          requestId: "r-sent",
+          draftId: drafts.idFor(SESSION),
+          sessionId: SESSION,
+          text: "Row past the Sirens.",
+          attachments: [],
+          snapshotId: "s-sent",
+          draftRef: null,
+          message: { type: "chat_message", content: "Row past the Sirens." } as never,
+          state: "accepted",
+          sentAt: 1,
+        },
+      },
+    });
+  }
+
+  test("is not drawn as sending while the transcript shows the message", async () => {
+    const r = fixture();
+    accepted(r, true);
+    const { view, commits } = await mounted(r);
+    expect(view.container.querySelectorAll(COPY).length).toBe(0);
+    act(() => r.stores.chat.getState().startAssistantMessage(SESSION));
+    act(() => r.stores.chat.getState().appendText(SESSION, "Wax for the crew."));
+    expect(commits(), "AN_ANSWER_COMMITS_NOTHING_HERE").toBe(0);
+    act(() => r.stores.chat.setState({ buffers: {} }));
+    expect(view.container.querySelectorAll(COPY).length, "the only copy left is shown").toBe(1);
+  });
+
+  test("is drawn when the transcript does not show the message", async () => {
+    const r = fixture();
+    accepted(r, false);
+    const { view } = await mounted(r);
+    expect(view.container.querySelectorAll(COPY).length).toBe(1);
+  });
+});

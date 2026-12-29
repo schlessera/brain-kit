@@ -295,6 +295,7 @@ type Probe = {
   settings(tab?: "devices" | "appearance"): void;
   dispose(): void;
   hide(hidden: boolean): void;
+  copies(): string[];
   freeze(frozen: boolean): void;
 };
 const probe = <T>(page: Page, fn: (p: Probe) => T) =>
@@ -702,12 +703,22 @@ describe.skipIf(!executablePath)("session readiness in the mounted app", () => {
         const card = page.getByText("No crew for this voyage");
         const both = async () => [await sent.count(), await card.count()];
         expect(await both()).toEqual([1, 1]);
-        // The same at every later reconnect: nothing the host says replaces it.
+        // The same at every later reconnect: nothing the host says replaces it, and the copy
+        // of the draft it still keeps is not drawn as a second message being sent.
         const again = await last(page);
         cut();
         await event(page, "closed", again);
         await inSync(page);
+        await page.waitForFunction(() =>
+          (window as unknown as { __diagnostics: Probe }).__diagnostics
+            .copies()
+            .includes("Set sail for Scylla"),
+        );
+        await page.evaluate(
+          () => new Promise((done) => requestAnimationFrame(() => setTimeout(done))),
+        );
         expect(await both()).toEqual([1, 1]);
+        expect(await page.locator("[data-outgoing-snapshot]").count()).toBe(0);
         expect(await page.getByText("Ithaca is in sight.").count()).toBe(1);
         expect(gate).toHaveBeenCalledTimes(1);
         expect(transcripts.get(WIND)).toEqual(stored);
