@@ -1,9 +1,11 @@
 import { expect, setSystemTime, test } from "bun:test";
 import { mkdirSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { initContext } from "../src/lib/context";
 import { openDatabase } from "../src/lib/db";
 import { mergeOperations, readOperations, recordMtimes } from "../src/lib/mtime-operations";
 import { silentEditCandidates } from "../src/lib/hygiene";
+import { repairDetection } from "../src/lib/hygiene-repair";
 import { cleanup, makeTempBrain } from "./cli-harness";
 import { runCliInProcess } from "./cli-in-process-runner";
 
@@ -164,14 +166,21 @@ test("a date baseline survives a migration that clears hashes, in the index and 
       old.close();
       openDatabase(file).close();
     };
+    const repaired = async () => {
+      const brain = await initContext({ root });
+      const { findings } = await repairDetection(brain, new Date("2026-07-12T12:00:00Z"));
+      return [...findings.values()]
+        .filter((finding) => finding.category === "silent-edit")
+        .map((finding) => finding.path);
+    };
     write(note, "2026-07-12");
     expect((await runCliInProcess(root, ["index", "--json"])).code).toBe(0);
+    expect(await repaired()).toEqual([path]);
     downgrade();
     const db = openDatabase(file, { readonly: true });
     expect(db.query("SELECT content_hash FROM documents").get()).toEqual({ content_hash: null });
     db.close();
-    const scan = await runCliInProcess(root, ["hygiene", "check", "--json"]);
-    expect(scan.stdout).not.toContain("silent");
+    expect(await repaired()).toEqual([]);
     expect((await runCliInProcess(root, ["index", "--json"])).code).toBe(0);
     expect(flagged()).toEqual([]);
     // A later edit is still flagged, also when it precedes the first index run.

@@ -96,6 +96,18 @@ test("an acknowledgement waits for its exact bytes to be committed, then follows
   expect(remoteOps(remote).some((op) => op.path === "notes/raft.md")).toBe(true);
 });
 
+test("an acknowledgement of committed bytes is published while the working copy differs", async () => {
+  const { root, remote } = brainWithRemote();
+  const committed = readFileSync(join(root, FIELD_NOTE), "utf8");
+  await index(root);
+  await cli(root, "accept-mtime", FIELD_NOTE);
+  write(root, FIELD_NOTE, committed + "\nHidden draft.\n");
+  git(root, "update-index", "--skip-worktree", FIELD_NOTE);
+  await sync(root);
+  expect(remoteOps(remote)).toHaveLength(1);
+  expect(remoteOps(remote)).toEqual(state(root).operations);
+});
+
 test("a tracked note that Git's filters rewrite still publishes its acknowledgement", async () => {
   const { root, remote } = brainWithRemote();
   write(root, ".gitattributes", "health/*.md text eol=crlf\n");

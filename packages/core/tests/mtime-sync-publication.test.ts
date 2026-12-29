@@ -109,7 +109,7 @@ test("a rebase does not follow a remote that wrote and withdrew the same checkpo
   commitAndPush(peer, { [file]: grown }, "Revoke another");
   commitAndPush(peer, { [file]: valid }, "Withdraw it");
   write(root, file, grown);
-  git(root, "commit", "-qam", "Revoke another");
+  git(root, "commit", "-qam", "Revoke it here too");
   const { code, body } = await syncJson(root, "pull");
   expect(code, body.reason).toBe(0);
   expect(body.status).toBe("merged");
@@ -189,3 +189,21 @@ for (const resume of [false, true])
     expect(parseCheckpoint(remoteText(brain.remote))).toHaveLength(4);
     expect(git(root, "status", "--porcelain")).toBe("");
   });
+
+test("an invalid checkpoint the owner staged in a merge still waits for the owner", async () => {
+  const { brain, peer, stale, valid } = await revokedHistory();
+  const root = brain.root;
+  commitAndPush(peer, { [file]: stale }, "Drop the revocation");
+  write(root, "notes/oar.md", note("Oar"));
+  git(root, "add", "notes/oar.md");
+  git(root, "commit", "-qm", "Describe an oar");
+  git(root, "fetch", "-q");
+  git(root, "merge", "-q", "--no-ff", "--no-commit", "origin/main");
+  write(root, file, "{mast\n");
+  git(root, "add", file);
+  const { code, body } = await syncJson(root, "run");
+  expect(code).toBe(1);
+  expect(body.reason).toContain("Invalid or unsupported");
+  expect(readFileSync(join(root, file), "utf8")).toBe("{mast\n");
+  expect(git(root, "show", "HEAD:" + file)).toBe(valid.trim());
+});
