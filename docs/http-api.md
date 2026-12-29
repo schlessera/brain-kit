@@ -3119,7 +3119,8 @@ The authenticated status response also includes `journalCleanup` (#3815):
 current retained-checkpoint counts and bytes, plus `lastFailure`, a durable
 historical cause even when cleanup failed before the first turn. The historical
 record survives successful cleanup; current retained charges are reported
-separately. It is never part of public `/health`.
+separately, and `deferredRecovery` counts the records whose startup recovery is
+still being retried (#4437). It is never part of public `/health`.
 
 ## Human trust Settings publication
 

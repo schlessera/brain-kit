@@ -342,54 +342,70 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     writer.offloop &&
     (db.query("PRAGMA query_only").get() as { query_only: number }).query_only !== 1;
   if (guarded()) installEscapeGuard(db);
+  const settingsWrites = createSettingsWrites(db, writer);
   let recoveryStatus: JournalRecoveryStatus = { unresolvedRecords: 0, firstCause: null };
-  const recoverAtOpen = async (
-    step: string,
-    recover: () => Promise<unknown>,
-    context: { turnId?: string; checkout?: string } = {},
-  ): Promise<"recovered" | "full" | "unavailable"> => {
-    try {
-      await recover();
-      return "recovered";
-    } catch (error) {
-      if (!(error instanceof JournalCapacityError || error instanceof JournalStorageUnavailable))
-        throw error;
-      // Recovery cannot make an uncertain historical row clean. Keep it for
-      // the next open while serving other history and the durable diagnosis.
-      const notice = {
+  type DeferredRecovery = {
+    step: string;
+    turnId?: string;
+    checkout?: string;
+    at: number;
+    errorClass: string;
+    cause: string;
+  };
+  /** Records whose recovery storage refused, by step and record. Idle maintenance retries them (#4437). */
+  let deferredRecovery = new Map<string, DeferredRecovery>();
+  const warn = (body: string, attributes: Record<string, string>) =>
+    diagnostic(() => options.log?.emit({ severityText: "WARN", body, attributes }));
+  /**
+   * Settles rows an ended process left behind. A refused record keeps its row
+   * and is counted until a later pass settles it; other history stays served.
+   * Returns the turns it ended.
+   */
+  async function recoverRows(callSite: string): Promise<string[]> {
+    const deferred: typeof deferredRecovery = new Map(),
+      endedTurns: string[] = [];
+    const defer = async (key: string, record: DeferredRecovery) => {
+      const known = deferredRecovery.get(key);
+      const repeated = known?.errorClass === record.errorClass && known.cause === record.cause;
+      deferred.set(key, repeated ? known : record);
+      // A repeat says nothing new, and would replace a later failure's record.
+      if (repeated) return;
+      await settingsWrites.setSetting("journal.cleanup.lastFailure", {
         kind: "journal_recovery_deferred",
         scope: "journal_recovery",
-        step,
-        ...context,
-        at: now(),
-        errorClass: error.constructor.name,
-        cause: error.message.slice(0, 2000),
-        callSite: "turn-journal.ready",
+        ...record,
+        callSite,
         retrying: true,
-      };
-      await createSettingsWrites(db, writer).setSetting("journal.cleanup.lastFailure", notice);
-      diagnostic(() =>
-        options.log?.emit({
-          severityText: "WARN",
-          body: "Journal startup recovery deferred until the next open",
-          attributes: {
-            "journal.recovery.step": step,
-            "error.type": notice.errorClass,
-            "error.message": notice.cause,
-          },
-        }),
-      );
-      return error instanceof JournalCapacityError ? "full" : "unavailable";
-    }
-  };
-  /** Startup recovery settles before later writes; deferred storage work retries on the next open. */
-  const ready = (async () => {
-    await ledger.ready;
-    if (guarded()) installEscapeGuard(db);
-    recoveryStatus = await ledger.call("recover");
-    // Governance events live in the UI database; a commit split between the
-    // two files is completed from the journal's rows (#2789).
-    await createGovernanceWrites(db, writer).replaySteering();
+      });
+      warn("Journal recovery deferred until storage accepts it", {
+        "journal.recovery.step": record.step,
+        "error.type": record.errorClass,
+        "error.message": record.cause,
+      });
+    };
+    const attempt = async (
+      step: string,
+      recover: () => Promise<unknown>,
+      record: { turnId?: string; checkout?: string } = {},
+      id = JSON.stringify([record.turnId, record.checkout]),
+    ): Promise<"recovered" | "full" | "unavailable"> => {
+      try {
+        await recover();
+        return "recovered";
+      } catch (error) {
+        if (!(error instanceof JournalCapacityError || error instanceof JournalStorageUnavailable))
+          throw error;
+        // Recovery cannot make an uncertain historical row clean.
+        await defer(`${step}:${id}`, {
+          step,
+          ...record,
+          at: now(),
+          errorClass: error.constructor.name,
+          cause: error.message.slice(0, 2000),
+        });
+        return error instanceof JournalCapacityError ? "full" : "unavailable";
+      }
+    };
     const interrupted = (
       db
         .query(
@@ -405,14 +421,14 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             { path: ".", reason: "interrupted_observation" },
           ]
         : [...parsed.entries, { path: ".", reason: "interrupted_observation" }];
-      const recovered = await recoverAtOpen(
+      const recovered = await attempt(
         "interrupted_turn",
         () =>
           ledger.call("statements", [
             statement(
               parsed.malformed
-                ? "UPDATE turn_journal_turns SET state='partial',ended_at=?,missing=?,failure=CASE WHEN trim(failure)='' THEN 'missing_json_malformed' ELSE failure END WHERE turn_id=?"
-                : "UPDATE turn_journal_turns SET state='partial',ended_at=?,missing=? WHERE turn_id=?",
+                ? "UPDATE turn_journal_turns SET state='partial',ended_at=?,missing=?,failure=CASE WHEN trim(failure)='' THEN 'missing_json_malformed' ELSE failure END WHERE turn_id=? AND ended_at IS NULL"
+                : "UPDATE turn_journal_turns SET state='partial',ended_at=?,missing=? WHERE turn_id=? AND ended_at IS NULL",
               now(),
               JSON.stringify(nextMissing),
               row.turn_id,
@@ -420,7 +436,9 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           ]),
         { turnId: row.turn_id },
       );
-      if (parsed.malformed && recovered === "recovered") {
+      if (recovered !== "recovered") continue;
+      endedTurns.push(row.turn_id);
+      if (parsed.malformed) {
         const notice = {
           kind: "turn_missing_invalid",
           scope: "retained_turn_missing",
@@ -428,10 +446,10 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           at: now(),
           errorClass: FIRST_PARTY_FAILURE_CLASSES.journal_unavailable,
           cause: "Retained interrupted turn missing-observations JSON is unusable.",
-          callSite: "turn-journal.ready",
+          callSite,
           retrying: false,
         };
-        await createSettingsWrites(db, writer).setSetting("journal.cleanup.lastFailure", notice);
+        await settingsWrites.setSetting("journal.cleanup.lastFailure", notice);
         diagnostic(() =>
           options.log?.emit({
             severityText: "ERROR",
@@ -448,20 +466,33 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           .all() as { turn_id: string; checkout: string }[])
       : [];
     // One commit each, so a refusal keeps what is already set aside. A full
-    // journal leaves the rest for the next open; their readers skip them.
+    // journal is not asked again for the rest; their readers skip them.
     let quarantined = 0,
       row: (typeof invalidReceipts)[number] | undefined;
-    for (const damaged of invalidReceipts) {
-      const outcome = await recoverAtOpen(
+    for (const [index, damaged] of invalidReceipts.entries()) {
+      const outcome = await attempt(
         "receipt_quarantine",
         () =>
           ledger.call(
             "statements",
-            quarantineReceipts(damaged.turn_id, now(), "turn-journal.ready", damaged.checkout),
+            quarantineReceipts(damaged.turn_id, now(), callSite, damaged.checkout),
           ),
         { turnId: damaged.turn_id, checkout: damaged.checkout },
       );
-      if (outcome === "full") break;
+      if (outcome === "full") {
+        const { cause, errorClass, at } = [...deferred.values()].at(-1)!;
+        for (const rest of invalidReceipts.slice(index + 1)) {
+          const record = { turnId: rest.turn_id, checkout: rest.checkout };
+          deferred.set(`receipt_quarantine:${JSON.stringify([record.turnId, record.checkout])}`, {
+            step: "receipt_quarantine",
+            ...record,
+            at,
+            errorClass,
+            cause,
+          });
+        }
+        break;
+      }
       if (outcome !== "recovered") continue;
       quarantined++;
       row = damaged;
@@ -476,11 +507,11 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         at: now(),
         errorClass: DAMAGED_CODE_RECEIPT_CLASS,
         cause: DAMAGED_CODE_RECEIPT,
-        callSite: "turn-journal.ready",
+        callSite,
         invalidReceipts: quarantined,
         retrying: false,
       };
-      await createSettingsWrites(db, writer).setSetting("journal.cleanup.lastFailure", notice);
+      await settingsWrites.setSetting("journal.cleanup.lastFailure", notice);
       diagnostic(() =>
         options.log?.emit({
           severityText: "ERROR",
@@ -499,7 +530,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       codeReceiptTablesExist(db) &&
       db.query(`SELECT 1 FROM turn_journal_code_receipts WHERE ${recordingReceipt} LIMIT 1`).get()
     ) {
-      await recoverAtOpen("recording_receipts", () =>
+      await attempt("recording_receipts", () =>
         ledger.call("statements", [
           statement(
             `UPDATE turn_journal_code_receipts SET receipt=json_set(receipt,'$.state','partial') WHERE ${recordingReceipt}`,
@@ -515,7 +546,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
           .all() as { id: string; turn_id: string; pid: number; pid_start: string }[])
       : []) {
       if (processAlive(row.pid, row.pid_start)) continue;
-      await recoverAtOpen(
+      await attempt(
         "interrupted_code_revert",
         () =>
           ledger.call("statements", [
@@ -533,19 +564,20 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
             ),
           ]),
         { turnId: row.turn_id },
+        row.id,
       );
     }
     // Index bytes earlier releases retained are purged once, a step per
     // commit, after interrupted turns have ended (#2903). A refused step is
-    // left for the next open; until then history already presents them as
+    // left for the next pass; until then history already presents them as
     // metadata-only.
-    await recoverAtOpen("purge_index_versions", async () => {
+    await attempt("purge_index_versions", async () => {
       while (await ledger.call("purgeIndexVersions"));
     });
     // Per-turn configuration arrays recorded before #3257 move into stored
-    // sets, a batch per commit. A refused step is left for the next open;
+    // sets, a batch per commit. A refused step is left for the next pass;
     // readers understand the arrays until then.
-    await recoverAtOpen("configuration_sets", async () => {
+    await attempt("configuration_sets", async () => {
       while (
         db
           .query("SELECT 1 FROM turn_journal_turns WHERE steering_inventory_missing!='[]' LIMIT 1")
@@ -553,6 +585,18 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       )
         await ledger.call("migrateConfigurationSets");
     });
+    deferredRecovery = deferred;
+    return endedTurns;
+  }
+  /** Startup recovery settles before later writes; what storage refused is retried while idle. */
+  const ready = (async () => {
+    await ledger.ready;
+    if (guarded()) installEscapeGuard(db);
+    recoveryStatus = await ledger.call("recover");
+    // Governance events live in the UI database; a commit split between the
+    // two files is completed from the journal's rows (#2789).
+    await createGovernanceWrites(db, writer).replaySteering();
+    await recoverRows("turn-journal.ready");
   })();
   ready.catch(() => {});
   // Every later call passes through `ready` the same way, so calls reach the
@@ -660,7 +704,6 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     },
   };
   const cleanupActivity = createOffloopActivityStore(db, writer);
-  const cleanupSettings = createSettingsWrites(db, writer);
   /** Superseded checkpoint cleanup reclaims space; its committed observation remains valid. */
   const releaseFailed = (error: unknown, checkpointId: string) => {
     const notice = {
@@ -683,7 +726,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       },
     });
     tracked(
-      Promise.resolve(cleanupSettings.setSetting("journal.cleanup.lastFailure", notice)),
+      Promise.resolve(settingsWrites.setSetting("journal.cleanup.lastFailure", notice)),
     ).catch(() => {});
     // The root span is kept with the turn in authenticated Activity, even
     // though its observation is complete and its workers keep running.
@@ -817,7 +860,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       }),
     );
     if (!codeReceiptTablesExist(db)) {
-      await createSettingsWrites(db, writer).setSetting("journal.cleanup.lastFailure", {
+      await settingsWrites.setSetting("journal.cleanup.lastFailure", {
         kind: "code_capture_failed",
         scope: "checkout",
         turnId,
@@ -1909,6 +1952,11 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       // Refresh the authenticated status once the existing recovery path settles.
       recoveryStatus = await call("recover");
       await retryFinishes();
+      if (deferredRecovery.size)
+        await recoverRows("turn-journal.maintain").then(
+          (ended) => ended.forEach(publish),
+          (error) => warn("Deferred journal recovery failed", { "error.message": String(error) }),
+        );
       await scrub().catch(() => {});
       if (active.size) return;
       await capture.initialize(shutdown.signal, { workspaces: false });
@@ -2730,6 +2778,10 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       return {
         retained,
         lastFailure: getSetting<unknown>(db, "journal.cleanup.lastFailure", null),
+        deferredRecovery: {
+          unresolvedRecords: deferredRecovery.size,
+          firstCause: deferredRecovery.values().next().value ?? null,
+        },
       };
     },
     /** @internal Settles once every previous checkpoint handed to release so far has been attempted (#2872). */

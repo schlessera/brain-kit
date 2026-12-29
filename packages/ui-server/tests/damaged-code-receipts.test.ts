@@ -1,5 +1,5 @@
 /** Checkout receipts damaged outside the product, wherever the journal still reads them (#4430). */
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { git } from "../../core/tests/git-fixture";
@@ -7,9 +7,11 @@ import { JournalStorageUnavailable } from "../src/brain/journal-accounting.js";
 import { JournalCapacityError } from "../src/brain/journal-objects.js";
 import type { createTurnJournal } from "../src/brain/turn-journal.js";
 import { SELF } from "../src/brain/writer-gate.js";
-import { journalDatabasePath } from "../src/db/journal-database.js";
-import { codeMetadata, inBrainCodeJournal } from "./helpers/code-checkout-journal.js";
-import { openTestSqliteWriter as openSqliteWriter } from "./helpers/seed-ui-db.js";
+import {
+  codeMetadata,
+  inBrainCodeJournal,
+  refusingWriter,
+} from "./helpers/code-checkout-journal.js";
 
 type Journal = ReturnType<typeof createTurnJournal>;
 const cleanups: (() => unknown)[] = [];
@@ -68,34 +70,11 @@ function fixture() {
       ).map((row) => row.id),
   };
 }
-/** A write worker whose calls `refuse` may turn away. */
-function refusing(
-  f: ReturnType<typeof fixture>,
-  refuse: (name: string, statements: { sql: string }[]) => Error | undefined,
-) {
-  const writer = openSqliteWriter(f.db, {
-    attach: [{ schema: "journal", path: journalDatabasePath(f.dbPath) }],
-  });
-  const channel = writer.channel.bind(writer);
-  const spy = spyOn(writer, "channel").mockImplementation((module, options, revive) => {
-    const real = channel(module, options, revive);
-    return {
-      ...real,
-      call(name, ...args) {
-        const refusal = refuse(
-          String(name),
-          name === "statements" ? (args[0] as { sql: string }[]) : [],
-        );
-        return refusal ? Promise.reject(refusal) : real.call(name, ...args);
-      },
-    };
-  });
-  cleanups.unshift(async () => {
-    spy.mockRestore();
-    await writer.close();
-  });
+const refusing = (f: ReturnType<typeof fixture>, refuse: Parameters<typeof refusingWriter>[1]) => {
+  const { writer, close } = refusingWriter(f, refuse);
+  cleanups.unshift(close);
   return writer;
-}
+};
 const quarantines = (statements: { sql: string }[]) =>
   statements.some((entry) => entry.sql.includes("INTO turn_journal_code_failures"));
 
@@ -179,7 +158,7 @@ test("after a damaged endpoint a checkout starts from its own commit, not from a
   await f.journal.finish("scheria");
 });
 
-test("a full journal keeps what it already set aside and leaves the rest for the next open", async () => {
+test("a full journal keeps what it already set aside and leaves the rest for later", async () => {
   const f = fixture();
   const turns = ["aeaea", "ogygia", "scheria"];
   for (const turn of turns) await f.sail(turn);
@@ -197,6 +176,10 @@ test("a full journal keeps what it already set aside and leaves the rest for the
     step: "receipt_quarantine",
     turnId: "ogygia",
   });
+  expect(
+    journal.cleanupStatus().deferredRecovery.unresolvedRecords,
+    "EVERY_RECEIPT_LEFT_IS_COUNTED",
+  ).toBe(2);
   await f.reopen();
   expect([f.turns("code_receipts"), f.turns("code_failures")]).toEqual([[], turns]);
 });

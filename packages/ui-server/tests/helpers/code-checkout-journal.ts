@@ -1,10 +1,13 @@
+import { spyOn } from "bun:test";
+import type { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { git } from "../../../core/tests/git-fixture";
 import { createFixtureMaintenanceHost } from "../../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
+import { journalDatabasePath } from "../../src/db/journal-database.js";
 import { createTurnJournal, type TurnJournalOptions } from "../../src/brain/turn-journal.js";
 import { createNativeJournalFixture } from "./native-journal-fixture.js";
-import { createTestUiDb as createUiDb } from "./seed-ui-db.js";
+import { createTestUiDb as createUiDb, openTestSqliteWriter } from "./seed-ui-db.js";
 
 /** A Git checkout outside any brain, with one commit. */
 export function codeCheckout(format = "sha1") {
@@ -73,3 +76,37 @@ export const codeMetadata = {
   workspaceReadOnly: false,
   workspacesWritable: true,
 };
+
+/** A write worker whose calls `refuse` may turn away, and the modules it opened a channel for. */
+export function refusingWriter(
+  f: { db: Database; dbPath: string },
+  refuse: (name: string, statements: { sql: string }[]) => Error | undefined,
+) {
+  const writer = openTestSqliteWriter(f.db, {
+    attach: [{ schema: "journal", path: journalDatabasePath(f.dbPath) }],
+  });
+  const channel = writer.channel.bind(writer),
+    opened: string[] = [];
+  const spy = spyOn(writer, "channel").mockImplementation((module, options, revive) => {
+    opened.push(module.url);
+    const real = channel(module, options, revive);
+    return {
+      ...real,
+      call(name, ...args) {
+        const refusal = refuse(
+          String(name),
+          name === "statements" ? (args[0] as { sql: string }[]) : [],
+        );
+        return refusal ? Promise.reject(refusal) : real.call(name, ...args);
+      },
+    };
+  });
+  return {
+    writer,
+    opened,
+    async close() {
+      spy.mockRestore();
+      await writer.close();
+    },
+  };
+}
