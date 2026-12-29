@@ -288,14 +288,76 @@ for (const theme of ["dark", "light"])
         .toBeGreaterThan(0);
       await audioCommitted;
       await settled();
+      // Stop first drains the encoder and commits the final index. A tap
+      // returning does not mean React has been asked to dismiss the sheet.
+      // Latch the transitions before tapping, even if they all finish in tap.
+      const store = c.root.recordings!;
+      const voice = c.root.stores.voice;
+      const sheet = () => c.host.querySelector("[data-local-recording-sheet]");
+      let last = "audio committed",
+        pending = "tap",
+        handled = false,
+        stopped = false;
+      const offVoice = voice.subscribe(({ local }, previous) => {
+        if (local === previous.local) return;
+        if (local === "stopping") handled = true;
+        last = local;
+      });
+      const offStore = store.onEvent(({ kind }) => {
+        if (kind === "stopped") stopped = true;
+        last = kind;
+      });
+      ctx.onTestFinished(() => {
+        offVoice();
+        offStore();
+        if (ctx.task.result?.state === "fail" && pending !== "done")
+          throw new Error(
+            `LOCAL_RECORDING_STOP ${JSON.stringify({
+              last,
+              pending,
+              handled,
+              stopped,
+              local: voice.getState().local,
+              active: !!store.active(),
+              mounted: !!sheet(),
+              error: !!sheet()?.querySelector('[role="alert"]'),
+            })}`,
+          );
+      });
       await tap(button(c.host, "Stop and save"));
-      await expect.poll(() => c.host.querySelector("[data-local-recording-sheet]")).toBeNull();
+      expect(handled, "Stop entered the stopping state").toBe(true);
+      pending = "final recording event";
+      await expect
+        .poll(() => stopped, {
+          message: "Stop finishes the local recording",
+          timeout: watchdogMs(5_000),
+        })
+        .toBe(true);
+      pending = "capture idle";
+      await expect.poll(() => voice.getState().local).toBe("idle");
+      pending = "sheet dismissal";
+      await expect.poll(sheet, { message: "Stop dismisses the recording sheet" }).toBeNull();
+      last = "sheet dismissed";
+      pending = "mic focus";
       await expect
         .poll(() => document.activeElement?.getAttribute("aria-label"), {
           message: "Stop returns focus to mic",
         })
         .toBe("Record on this device");
-      expect(await c.root.recordings!.list("account:odysseus")).toHaveLength(1);
+      last = "mic focused";
+      pending = "saved recording";
+      const saved = await store.list("account:odysseus");
+      expect(saved.length, "Stop saves exactly one recording").toBe(1);
+      const first = saved[0]!;
+      expect(first.state).toBe("saved");
+      expect(first.bytes).toBeGreaterThan(0);
+      const index = await c.partitions.open(first.partition).get(`recording:index:${first.id}`);
+      expect((index as { state?: string } | undefined)?.state, "durable recording state").toBe(
+        "saved",
+      );
+      pending = "done";
+      offVoice();
+      offStore();
       await expect
         .poll(() => button(c.host, "Record on this device"), {
           message: "the asynchronous microphone support probe exposes the local recording action",
@@ -317,6 +379,9 @@ for (const theme of ["dark", "light"])
           message: "discard only removes current capture",
         })
         .toBe(1);
+      expect(!!(await store.get(first.partition, first.id)), "Discard keeps the saved take").toBe(
+        true,
+      );
     });
   }
 
