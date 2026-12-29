@@ -15,7 +15,8 @@ import type { SessionChat } from "../stores/chat-store.js";
 import { dispatchServerMessage } from "../hooks/websocket-handlers/index.js";
 import { isOlderHistory, runStateForFrame } from "../hooks/websocket-handlers/chat.js";
 import type { DispatchContext } from "../hooks/websocket-handlers/types.js";
-import type { createHistoryPages } from "./history-pages.js";
+import type { HistoryPages } from "./history-pages.js";
+import { sessionActivity } from "./session-activity.js";
 import type { DeltaBuffer } from "./delta-buffer.js";
 import type { ReconnectHealing } from "./reconnect.js";
 import type { RestorationDriver } from "./restoration.js";
@@ -34,7 +35,7 @@ interface InboundDeps {
   disposed: () => boolean;
   conversation: InboundConversation;
   deltas: DeltaBuffer;
-  pages?: Pick<ReturnType<typeof createHistoryPages>, "receive">;
+  pages?: Pick<HistoryPages, "receive">;
   healing: ReconnectHealing;
   restoration: Pick<RestorationDriver, "restoreIfNeeded">;
   retries: Pick<TurnRetries, "receipt">;
@@ -42,6 +43,8 @@ interface InboundDeps {
   services: AccountServices;
   /** The gated outbound path. */
   send: (message: ClientMessage) => boolean;
+  /** The host continues an inbox view from a cursor (#6278). */
+  catchesUpInbox: () => boolean;
   /** The raw socket, for the activity subscription the host expects unconditionally. */
   socketSend: (message: ClientMessage) => void;
   requestBrowserLocation: (msg: ServerLocationRequest) => void;
@@ -66,7 +69,9 @@ const CONNECTION_WIDE = new Set<ServerMessage["type"]>([
   "activity_snapshot",
   "activity_delta",
   "inbox_snapshot",
+  "inbox_catch_up",
   "inbox_delta",
+  "draft_save_receipt",
   "local_exchange_result",
   "handoff_draft",
   "handoff_receipt",
@@ -113,26 +118,21 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
     const activity = root.stores.activity.getState();
     if (!activity.supported || activity.subscribed[sessionId]) return;
     activity.markSubscribed(sessionId);
-    deps.socketSend({
-      type: "activity_subscribe",
-      view: "session",
-      sessionId,
-      includePayloads: false,
-      includeLifecycleSubPhases: false,
-    });
-    // The subscription snapshot carries OPEN runs; finished runs (history
-    // timing, past fan-outs) come from the REST side.
-    void root.stores.activity.loadSessionActivityHistory(sessionId);
+    // Its snapshot carries OPEN runs and has the finished ones read (`applySessionSnapshot`).
+    deps.socketSend(sessionActivity(sessionId));
   }
 
   /**
-   * Durable Queue/Actions (#684). Repeating a subscribe re-snapshots it. It
+   * Durable Queue/Actions (#684). Repeating a subscribe re-snapshots it, or
+   * has the host send what changed since the last one (#6278). It
    * goes through the client's public `send`, the same path a card's decision
    * frame takes, so both share one transport and one connected check.
    */
-  function subscribeInbox(view: InboxView): void {
-    if (!root.stores.inbox.getState().supported) return;
-    deps.send({ type: "inbox_subscribe", view });
+  function subscribeInbox(view: InboxView, fresh = false): void {
+    const inbox = root.stores.inbox.getState();
+    if (!inbox.supported) return;
+    const since = !fresh && deps.catchesUpInbox() ? inbox.continuation(view) : undefined;
+    deps.send({ type: "inbox_subscribe", view, ...since });
   }
 
   function context(
@@ -175,6 +175,7 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
             );
         deps.services.answers.receipt(msg);
       },
+      draftSaved: (msg) => deps.services.drafts.saveReceipt(msg),
       queueReport: deps.followUps.queueReport,
       followUpEdits: deps.followUps.edits,
       conversation: deps.conversation.receive,
