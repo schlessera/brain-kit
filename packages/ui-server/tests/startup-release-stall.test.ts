@@ -186,6 +186,47 @@ describe("on a controlled clock", () => {
     await queue.close();
   });
 
+  test("excluded retries that keep failing never starve the ones behind them (#4359)", async () => {
+    const results: StartupReleaseResult[] = [];
+    const queue = createNativeStartupReleases((result) => results.push(result), RETRY_MS);
+    let running = 0,
+      most = 0;
+    for (const isle of ["scylla", "charybdis", "ithaca", "scheria", "ogygia"])
+      queue.adoptFailed(
+        `voyage-${isle}`,
+        {
+          root: `/odysseus/checkpoints/${isle}`,
+          async cleanup() {
+            most = Math.max(most, ++running);
+            try {
+              await Promise.resolve();
+              if (["scylla", "charybdis"].includes(isle)) throw new TypeError("EBUSY");
+            } finally {
+              running--;
+            }
+          },
+        } as WorkerStartupView,
+        new TypeError("EBUSY"),
+      );
+    await flush();
+    const released = () =>
+      results.filter((item) => item.outcome === "released").map((item) => item.checkpointId);
+    // Five entries, two a pass: each has had its turn after three passes.
+    const after: string[][] = [];
+    for (let pass = 0; pass < 3; pass++) {
+      jest.advanceTimersByTime(RETRY_MS);
+      await flush();
+      after.push(released());
+    }
+    expect(most, "CONCURRENT_FAILED_RETRIES_STAY_BOUNDED").toBe(STARTUP_RELEASE_BACKLOG);
+    expect(after, "EVERY_FAILED_ENTRY_GETS_ITS_TURN").toEqual([
+      [],
+      ["ithaca", "scheria"],
+      ["ithaca", "scheria", "ogygia"],
+    ]);
+    expect(queue.pending(), "ONLY_THE_FAILING_ONES_REMAIN").toBe(2);
+  });
+
   test("cancellation still ends a stalled wait at once, with its own reason", async () => {
     const { queue, heal } = await failingReleases();
     const abort = new AbortController(),

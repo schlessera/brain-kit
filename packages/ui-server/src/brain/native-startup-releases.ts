@@ -208,6 +208,10 @@ export function createNativeStartupReleases(
         async (error) => {
           entry.error = error;
           entry.failedClass = errorClass(error);
+          // To the back: a pass runs only so many excluded retries, and the
+          // ones that keep failing must not take every one of them (#4359).
+          pending.delete(key);
+          pending.set(key, entry);
           // Excluded consumers already owned their view. A failed retry keeps
           // that owner without consuming an ordinary admission release slot.
           if (!entry.ordinary) {
