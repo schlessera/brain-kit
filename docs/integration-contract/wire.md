@@ -1189,8 +1189,17 @@ Hosts that record agent activity advertise `capabilities.activity` on
 without a matching subscription. Ordering: a snapshot carries per-run
 high-water `seq`, every delta carries its `seq`, and the client discards
 deltas at or below the snapshot's high-water for that run. Snapshots use
-the existing count-based span/event chunks, with the complete scope watermark
-map in every append frame. There are no pagination or refetch marker fields.
+the existing count-based span/event chunks. While the scope watermark map
+(`highWaterSeq`) is at most 65,536 serialized bytes, every frame repeats it
+whole. A larger map is spread over the frames (#4341), so none exceeds the
+512,000-byte frame cap: each frame then names the runs its own rows belong to,
+and runs without a row follow in further `append` frames. The map of a
+non-append frame is therefore the first chunk of the scope, not all of it. A
+client that evicts the live runs it omits keeps them, with their cached
+children, until the next non-append `session` or `index` snapshot, and restores
+any that a continuation names. An older client evicts on the first frame: after
+a spread `index` snapshot it shows every open run again, but without the
+children it had cached. There are no pagination or refetch marker fields.
 Lifecycle/floor pairs and index roots come from consistent store reads. An
 index floor is the full run sequence unless a run change is still above the
 shared pump cursor; then it stops immediately before that pending change.

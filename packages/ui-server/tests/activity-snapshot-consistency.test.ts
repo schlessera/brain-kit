@@ -855,3 +855,83 @@ test("index reconnect accounts for the full pending tail across change batches",
     db.close();
   }
 });
+
+for (const [ids, letter] of [
+  ["ASCII", "i"],
+  ["multi-byte", "Ἰ"],
+  ["escaped", "\u0001"],
+] as const)
+  test(`1000 open roots with the longest ${ids} IDs stay below the frame cap and keep cached children`, () => {
+    const db = createUiDb(":memory:"),
+      store = createActivityStore(db);
+    const long = (name: string) => name.padEnd(256, letter);
+    const root = (i: number) => ({
+      ...rootInput(long(`run-${i}-`), 1000 + i),
+      spanId: long(`root-${i}-`),
+      sessionId: long("ithaca-"),
+    });
+    const child = (i: number) => ({
+      ...root(i),
+      spanId: long(`child-${i}-`),
+      parentSpanId: root(i).spanId,
+      kind: "tool" as const,
+    });
+    for (let i = 0; i < 1000; i++) store.startSpan(root(i));
+    for (const i of [0, 999]) store.startSpan(child(i));
+    createTurnLifecycle(store, "turn-ithaca", long("ithaca-"), 1000, () => {});
+    // This root's row is gone when it is read; its floor still arrives.
+    const read = store.snapshotRun;
+    store.snapshotRun = (runId, ...rest) => {
+      const snap = read(runId, ...rest);
+      return snap && runId === root(5).runId ? { ...snap, spans: [] } : snap;
+    };
+    const client = connection(store);
+    const sizes: number[] = [];
+    const ws = {
+      send(text: string) {
+        sizes.push(Buffer.byteLength(text));
+        client.ws.send(text);
+      },
+    };
+    const held = (i: number, seq: number, span: ReturnType<typeof root | typeof child>) =>
+      client.mirror
+        .getState()
+        .applyDelta({ type: "activity_delta", runId: root(i).runId, seq, span });
+    for (const i of [0, 5, 999, 1000]) {
+      held(i, 1, root(i));
+      held(i, 2, child(i));
+    }
+    try {
+      client.stream.handleSubscribe(
+        ws,
+        { type: "activity_subscribe", view: "index" },
+        "odysseus",
+        false,
+        everyRun("odysseus"),
+      );
+      expect(Math.max(...sizes), "NO_FRAME_ABOVE_THE_CAP").toBeLessThanOrEqual(
+        MAX_WS_MESSAGE_BYTES,
+      );
+      const state = client.mirror.getState();
+      expect(client.frames.map((frame) => Boolean(frame.append))).toEqual(
+        client.frames.map((_, index) => index > 0),
+      );
+      const open = Array.from({ length: 1000 }, (_, i) => root(i).runId);
+      expect(Object.keys(state.spans).sort(), "EVERY_OPEN_RUN_AND_NO_GHOST").toEqual(
+        [...open].sort(),
+      );
+      for (const i of [0, 5, 999])
+        expect(
+          state.spans[root(i).runId]![child(i).spanId],
+          "CONTINUATION_KEEPS_CACHED_CHILDREN",
+        ).toBeDefined();
+      for (const frame of client.frames)
+        for (const span of frame.spans)
+          expect(frame.highWaterSeq, "A_ROW_ARRIVES_WITH_ITS_FLOOR").toHaveProperty([span.runId]);
+      expect(state.lifecycles["turn-ithaca"]).toBeDefined();
+      expect(state.highWater["lifecycle:turn-ithaca"], "EVERY_FLOOR_ARRIVES").toBeGreaterThan(0);
+    } finally {
+      client.close();
+      db.close();
+    }
+  });

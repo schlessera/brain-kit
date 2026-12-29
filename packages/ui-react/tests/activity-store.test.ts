@@ -210,6 +210,55 @@ describe("snapshot-then-delta (AE6 client half)", () => {
     expect(state.spans.rt!["done-root"]).toBeDefined();
   });
 
+  test("a continuation restores a run the first chunk evicted, with its cached children", () => {
+    const s = useActivityStore.getState();
+    const root = span({ spanId: "raft-root", runId: "raft", sessionId: "ogygia" });
+    const chunk = (append: boolean, highWaterSeq: Record<string, number>, spans = [root]) =>
+      s.applySnapshot({
+        type: "activity_snapshot",
+        view: "index",
+        spans,
+        events: [],
+        highWaterSeq,
+        ...(append ? { append: true } : {}),
+      });
+    chunk(false, { raft: 1 });
+    s.applyDelta({
+      type: "activity_delta",
+      runId: "raft",
+      seq: 4,
+      span: span({ spanId: "raft-mast", runId: "raft", parentSpanId: "raft-root" }),
+    });
+    s.applyDelta({
+      type: "activity_delta",
+      runId: "raft",
+      seq: 5,
+      event: { spanId: "raft-mast", eventIndex: 0, ts: 1, eventType: "progress" },
+    });
+
+    // The first chunk of the next snapshot names another run only.
+    chunk(false, { loom: 1 }, []);
+    expect(useActivityStore.getState().spans.raft).toBeUndefined();
+    // The continuation is older than the delta already applied: it restores, never regresses.
+    chunk(true, { raft: 3 }, [{ ...root, name: "older" }]);
+    const restored = useActivityStore.getState();
+    expect(restored.spans.raft, "CONTINUATION_RESTORES_THE_RUN").toMatchObject({
+      "raft-root": { name: root.name },
+      "raft-mast": { spanId: "raft-mast" },
+    });
+    expect(restored.events["raft-mast"], "CONTINUATION_RESTORES_ITS_EVENTS").toHaveLength(1);
+    expect(restored.spanRun["raft-mast"]).toBe("raft");
+    expect(restored.deltaSeq.raft, "CONTINUATION_KEEPS_THE_APPLIED_SEQ").toBe(5);
+
+    // A run the whole snapshot omitted is gone once the next one begins.
+    chunk(false, {}, []);
+    chunk(false, {}, []);
+    chunk(true, { raft: 6 });
+    expect(Object.keys(useActivityStore.getState().spans.raft!), "NEXT_SNAPSHOT_FORGETS").toEqual([
+      "raft-root",
+    ]);
+  });
+
   test("newer-delta state survives a subsequent equal-high-water append frame", () => {
     const s = useActivityStore.getState();
     s.applySnapshot({

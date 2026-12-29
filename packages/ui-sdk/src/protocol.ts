@@ -5023,7 +5023,10 @@ export interface ServerActivitySnapshot {
   runId?: string;
   spans: ActivitySpan[];
   events: ActivitySpanEvent[];
-  /** Per-run high-water seq at snapshot time, keyed by runId. */
+  /**
+   * Per-run high-water seq at snapshot time, keyed by runId. In a non-append
+   * frame this is the first chunk of the scope; `append` frames may name more.
+   */
   highWaterSeq: Record<string, number>;
   /** True when this frame continues the previous snapshot frame. */
   append?: boolean;
