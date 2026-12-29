@@ -4,7 +4,11 @@ import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs
 import { join } from "node:path";
 import { createUiDb } from "../src/db/client.js";
 import { JOURNAL_SCHEMA, journalDatabasePath } from "../src/db/journal-database.js";
-import { createJournalAccounting } from "../src/brain/journal-accounting.js";
+import {
+  createJournalAccounting,
+  JournalStorageUnavailable,
+} from "../src/brain/journal-accounting.js";
+import { JournalCapacityError } from "../src/brain/journal-objects.js";
 import { openSqliteWriter } from "../src/db/write-worker.js";
 import { createTurnJournal } from "../src/brain/turn-journal.js";
 import { SELF } from "../src/brain/writer-gate.js";
@@ -55,7 +59,10 @@ test("upgrading a near-cap journal preserves writes and admits receipt tables on
         ),
       "NEAR_CAP_RECEIPT_UPGRADE_WRITES_REMAIN_USABLE",
     ).not.toThrow();
-    expect(accounting.ensureCodeReceiptTables(), "NEAR_CAP_RECEIPT_SCHEMA_IS_REFUSED").toBe(false);
+    expect(
+      () => accounting.ensureCodeReceiptTables(),
+      "NEAR_CAP_RECEIPT_SCHEMA_IS_REFUSED",
+    ).toThrow(JournalCapacityError);
     expect(
       () => accounting.write(() => {}),
       "RECEIPT_SCHEMA_REFUSAL_LEAVES_WRITES_USABLE",
@@ -112,7 +119,9 @@ test("upgrading a near-cap journal preserves writes and admits receipt tables on
             call(name, ...args) {
               if (name === "ensureCodeReceiptTables" && !refused) {
                 refused = true;
-                return Promise.resolve(false as never);
+                return Promise.reject(
+                  new JournalStorageUnavailable("checkout_receipt_schema_not_admitted"),
+                );
               }
               return channel.call(name, ...args);
             },
@@ -209,7 +218,7 @@ for (const admitted of [false, true, "legacy"] as const)
     let restored: ReturnType<typeof createUiDb> | undefined;
     try {
       if (admitted) {
-        expect(accounting.ensureCodeReceiptTables()).toBe(true);
+        accounting.ensureCodeReceiptTables();
         accounting.write(() => {
           db.query(
             "INSERT INTO turn_journal_turns(turn_id,actor,profile,started_at,state) VALUES ('sail','interactive','governed',0,'partial')",

@@ -251,7 +251,7 @@ test("deleting an unused object searches checkout receipts through their pack in
   try {
     const store = f.store();
     expect(present(f.db, PACK_INDEX), "NO_RECEIPT_TABLE_NO_INDEX").toBe(false);
-    expect(store.ensureCodeReceiptTables(), "RECEIPT_TABLES_ADMITTED").toBe(true);
+    store.ensureCodeReceiptTables();
     expect(present(f.db, PACK_INDEX), "RECEIPT_TABLES_BRING_THEIR_PACK_INDEX").toBe(true);
     // Voyage 0 keeps a checkout pack; voyage 1 expires and leaves its note unused.
     const pack = sha(f.notes[0]!),
@@ -286,7 +286,7 @@ test("a near-cap journal keeps recording without the pack index and admits it la
   try {
     // An earlier release created the receipt tables without this index.
     const ledger = f.ledger();
-    expect(ledger.ensureCodeReceiptTables(), "EARLIER_RECEIPT_TABLES").toBe(true);
+    ledger.ensureCodeReceiptTables();
     const bounded = f.store({ capBytes: ledger.usage() + 8_192 });
     expect(present(f.db, PACK_INDEX), "NEAR_CAP_DECLINES_PACK_INDEX").toBe(false);
     expect(

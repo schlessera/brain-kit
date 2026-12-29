@@ -338,7 +338,7 @@ test("the replayed journal of every kind of turn is what the per-turn reads retu
   // A code receipt: its paths count as changed and kept files.
   f.turn("code", 6);
   f.change("code", 1, "notes/loom.md");
-  expect(f.ledger.ensureCodeReceiptTables()).toBe(true);
+  f.ledger.ensureCodeReceiptTables();
   const pack = await f.objects.putBytes(Buffer.from("Penelope's loom"), ["code"]);
   f.ledger.write(() =>
     f.db

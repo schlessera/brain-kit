@@ -266,10 +266,9 @@ export function setup(db: Database, options: JournalStoreOptions) {
     });
   return {
     ensureCodeReceiptTables() {
-      if (!accounting.ensureCodeReceiptTables()) return false;
+      accounting.ensureCodeReceiptTables();
       // Optional: a refused index only makes object deletes slower.
       accounting.ensureCodePackIndex();
-      return true;
     },
     /** Statements in order, as one accounted transaction; the changes each made. */
     statements(list: JournalStatement[]): number[] {

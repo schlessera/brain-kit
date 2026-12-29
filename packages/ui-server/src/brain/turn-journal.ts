@@ -918,6 +918,8 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       /* The preallocated turn failure slot remains authoritative. */
     }
   }
+  /** The first capture creates these tables, reclaiming ended turns as any other write does. */
+  const admitReceiptTables = () => retain(() => call("ensureCodeReceiptTables"));
   async function captureCheckout(
     turnId: string,
     checkout: string,
@@ -940,8 +942,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       previousBody: ReadableStream<Uint8Array> | undefined,
       checkpointAttempted = false;
     try {
-      if (!(await call("ensureCodeReceiptTables")))
-        throw new JournalStorageUnavailable("checkout_receipt_schema_not_admitted");
+      await admitReceiptTables();
       // A damaged receipt may have been the latest complete one. An older
       // endpoint would charge this turn with changes made since, so it starts
       // from the checkout's own commit instead (#4430).
@@ -1126,8 +1127,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       /** Restricts a checkout before any capture of it, naming where its cause was found. */
       const refuse = async (path: string, message: string, callSite: string) => {
         const error = new CheckoutCaptureRefused(message);
-        if (!(await call("ensureCodeReceiptTables")))
-          throw new JournalStorageUnavailable("checkout_receipt_schema_not_admitted");
+        await admitReceiptTables();
         await recordCheckoutFailure(turnId, path, error, { callSite });
         restrict(path, error);
       };

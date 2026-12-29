@@ -1,5 +1,5 @@
 import { spyOn } from "bun:test";
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { git } from "../../../core/tests/git-fixture";
@@ -22,8 +22,19 @@ export function codeCheckout(format = "sha1") {
   git(checkout, "commit", "-qm", "Set sail");
   return { root, checkout, close: () => rmSync(root, { recursive: true, force: true }) };
 }
+/** A UI database whose journal file was created elsewhere, with `pageSize` bytes to a page. */
+export function openUiDb(dbPath: string, pageSize?: number) {
+  if (pageSize !== undefined) {
+    const file = new Database(journalDatabasePath(dbPath));
+    file.exec(
+      `PRAGMA page_size=${pageSize}; PRAGMA auto_vacuum=INCREMENTAL; CREATE TABLE voyage(day); DROP TABLE voyage`,
+    );
+    file.close();
+  }
+  return createUiDb(dbPath);
+}
 /** A brain whose `workspaces/argo` is that checkout, with a journal and a fixture worker launch. */
-export function inBrainCodeJournal(capBytes?: number) {
+export function inBrainCodeJournal(capBytes?: number, pageSize?: number) {
   const f = codeCheckout(),
     brain = join(f.root, "brain"),
     dbPath = join(f.root, "ui.db");
@@ -32,7 +43,7 @@ export function inBrainCodeJournal(capBytes?: number) {
   renameSync(f.checkout, checkout);
   const native = createNativeJournalFixture(brain, f.root),
     maintenance = createFixtureMaintenanceHost(brain),
-    db = createUiDb(dbPath);
+    db = openUiDb(dbPath, pageSize);
   db.query(
     "INSERT INTO sessions(id,title,created_at,last_active_at) VALUES ('ithaca','Voyage',0,0)",
   ).run();

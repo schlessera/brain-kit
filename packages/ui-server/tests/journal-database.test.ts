@@ -394,7 +394,7 @@ test("the operational backup carries the journal file, from the app or the recov
     );
     expect(ledger.ensureObjectRefIndex(), "BACKUP_SOURCE_HAS_ADMITTED_INDEX").toBe(true);
     expect(ledger.ensureChangePathIndex(), "BACKUP_SOURCE_HAS_ADMITTED_PATH_INDEX").toBe(true);
-    expect(ledger.ensureCodeReceiptTables(), "BACKUP_SOURCE_HAS_RECEIPT_TABLES").toBe(true);
+    ledger.ensureCodeReceiptTables();
     expect(ledger.ensureCodePackIndex(), "BACKUP_SOURCE_HAS_ADMITTED_PACK_INDEX").toBe(true);
     const at = Date.now();
     const snapshot = await exportInboxSnapshot(db, source, at);
