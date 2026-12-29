@@ -135,15 +135,14 @@ export async function scene(
       </BrainUiProvider>,
     ),
   );
-  await settle();
-  if (
-    width >= 1280 &&
-    sceneUi.stores.inbox.getState().items &&
-    Object.values(sceneUi.stores.inbox.getState().items).some(
-      (i) => i.queue === "actions" && i.status === "pending",
-    )
-  )
-    await page.getByRole("button", { name: /^Open finding:/ }).click();
+  if (patch.start === false || patch.mode === "blocked") {
+    // These scenes open without a finding and start the review themselves.
+    await settle();
+  } else {
+    // The socket becoming online does not mean the review GET has rendered.
+    if (width >= 1280) await page.getByRole("button", { name: /^Open finding:/ }).click();
+    await expect.poll(() => current()?.dataset.hygieneId).toBeTruthy();
+  }
   return sceneHost;
 }
 export const current = () =>
