@@ -155,6 +155,10 @@ Object.assign(window, {
       return !!chat.activeSessionId && !!chat.buffers[chat.activeSessionId]?.isStreaming;
     },
     text: () => draft()?.text ?? "",
+    /** What the New chat button does. */
+    newChat: () => { root.stores.chat.getState().clearMessages(); root.stores.chat.getState().setActiveSession(null); },
+    /** Every message this page has sent and not seen settled, as text and state. */
+    sends: () => Object.values(root.stores.drafts.getState().sends).map((s) => [s.text, s.state]),
     // Legacy inline images by their frame; image originals (#3155) by the stored record that names their bytes.
     images: () => [...(draft()?.attachments ?? []).map((a) => ({ data: a.attachment.data, mediaType: a.attachment.mediaType, name: a.name })),
       ...(draft()?.files ?? []).filter((f) => f.file.kind === "image").map((f) => ({ data: `${f.file.fileId}:${f.file.sha256}:${f.file.bytes}`, mediaType: f.file.mediaType, name: f.file.incomingName || f.file.name }))],

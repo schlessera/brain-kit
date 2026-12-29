@@ -3059,7 +3059,9 @@ signatures (every public export and the types it is made of)
     };
   WSContext (packages/ui-server/src/ws/clients.ts)
     export type WSContext = {
-        send: (data: string) => void;
+        send: (data: string, options?: {
+            compress: boolean;
+        }) => void;
         close?: (code?: number, reason?: string) => void;
         raw?: unknown;
     };

@@ -1051,7 +1051,7 @@ export interface ChatState {
    */
   bindDraftSession: (sessionId: string) => void;
   /** Mint and remember the correlation id for a draft turn about to be sent. */
-  startDraftTurn: () => string;
+  startDraftTurn: (id?: string) => string;
   /** Switch the view to a session (creating an empty buffer if none), or to the draft (null). */
   setActiveSession: (sessionId: string | null) => void;
   /**

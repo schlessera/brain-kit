@@ -951,6 +951,12 @@ and restored or unioned with the integrated cache. If an abort cannot restore
 the original HEAD and clear operation state, the pull reports `merge-failed`
 with a reason and leaves that operation for its owner.
 
+Sync also uses the merge path when a replay could drop an acknowledgement of
+a [mechanical edit](cli.md#acknowledging-a-mechanical-edit): both sides wrote
+the [checkpoint](integration-contract/cli.md#mechanical-edit-checkpoints), a
+local merge combined versions of it, or a side lacks an operation. An
+acknowledgement that only this clone recorded is rebased like other commits.
+
 The two judgments are whether an `UNKNOWN` file is an artifact or content to
 track, and how two edits of one passage relate: the same fact, one replacing
 the other, or both worth keeping. Each answer is used only when its

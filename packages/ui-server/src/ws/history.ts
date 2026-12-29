@@ -1,12 +1,55 @@
 import { createHash } from "node:crypto";
-import type {
-  ClientSessionResume,
-  ContextSizeObservation,
-  SessionHistoryMessage,
-  StateRoomObservation,
+import {
+  type ClientSessionResume,
+  compactHistoryRow,
+  type ContextSizeObservation,
+  historyDigestRow,
+  historyDigestSession,
+  type SessionHistoryMessage,
+  type StateRoomObservation,
 } from "@schlessera/brain-ui-sdk/protocol";
-import { type WSContext, sendSerialized } from "./clients.js";
+import { forgetJournal, type WSContext, sendSerialized } from "./clients.js";
 import { HISTORY_CHUNK_BYTES, MAX_WS_MESSAGE_BYTES, shrinkAndSerialize } from "./shrink.js";
+
+type EncodedRow = ReturnType<typeof shrinkAndSerialize<SessionHistoryMessage>>;
+
+/** The row's compact encoding, when it has one: the parts it repeats are the bounded row's own. */
+function compactRow(row: EncodedRow): EncodedRow {
+  const compact = compactHistoryRow(row.value);
+  if (compact === row.value) return row;
+  const json = JSON.stringify(compact);
+  return { value: row.value, json, bytes: Buffer.byteLength(json) };
+}
+
+/**
+ * What an opted-in client gets instead of a plain full replay (#6277): the
+ * digest of the whole bounded transcript and, when the rows it offered are
+ * exactly the first `sinceIndex` of it, only the rows after them. Every row
+ * takes part, so an edit anywhere in the offered prefix is a full replay.
+ */
+function incrementalReply(
+  sessionId: string,
+  rows: readonly EncodedRow[],
+  { sinceIndex, headDigest }: Pick<ClientSessionResume, "sinceIndex" | "headDigest">,
+) {
+  const hash = createHash("sha256").update(historyDigestSession(sessionId));
+  let startIndex = 0;
+  rows.forEach((row, index) => {
+    hash.update(historyDigestRow(row.value));
+    if (index + 1 === sinceIndex && hash.copy().digest("hex") === headDigest)
+      startIndex = sinceIndex;
+  });
+  return {
+    ...(startIndex === 0
+      ? {}
+      : startIndex === rows.length
+        ? { unchanged: true }
+        : { incremental: true }),
+    startIndex,
+    totalMessages: rows.length,
+    headDigest: hash.digest("hex"),
+  };
+}
 
 // A cursor only attests the exact bounded suffix already sent to this
 // account. A fresh publication may have changed any row within that range.
@@ -31,17 +74,17 @@ function historyPage(
   // Verify the published suffix and build its replacement in one pass. Keep
   // only the page being sent, bounded even when all 100 rows are near the
   // message limit. Exceptional pages remeasure the overflow as they stream.
-  const measured = new Map<number, { json: string; bytes: number }>();
+  const measured = new Map<number, EncodedRow>();
   let remaining = 4 * HISTORY_CHUNK_BYTES;
   if (next || previous) {
     for (let i = next ? candidateStart : candidateEnd; i < totalMessages; i++) {
-      const { json, bytes } = shrinkAndSerialize(messages[i]!, HISTORY_CHUNK_BYTES - 2);
-      if (i >= candidateEnd) previous?.update(json);
-      else if (bytes <= remaining) {
-        measured.set(i, { json, bytes });
-        remaining -= bytes;
+      const row = shrinkAndSerialize(messages[i]!, HISTORY_CHUNK_BYTES - 2);
+      if (i >= candidateEnd) previous?.update(row.json);
+      else if (row.bytes <= remaining) {
+        measured.set(i, row);
+        remaining -= row.bytes;
       }
-      next?.update(json);
+      next?.update(row.json);
     }
   }
   const prepend = previous !== undefined && previous.digest("hex") === rangeDigest;
@@ -76,6 +119,12 @@ function historyPage(
  * demux it: a history load for a background session must never replace the
  * transcript in view (a reconnect or an out-of-order getHistory otherwise
  * silently overwrites the wrong pane).
+ *
+ * `resume` is the request of a client that declared `incrementalHistory`
+ * (#6277, `incrementalReply`); without it the frames are the full replay every
+ * earlier client reads. `compact` leaves out text a row's parts repeat, for a
+ * client that declared `compactHistory` (#6280); digests and size bounds are
+ * those of the whole rows.
  */
 export function sendSessionHistory(
   ws: WSContext,
@@ -85,12 +134,21 @@ export function sendSessionHistory(
   contextSize?: ContextSizeObservation,
   request?: ClientSessionResume,
   owner: string | null = null,
+  {
+    resume,
+    compact = false,
+  }: { resume?: Pick<ClientSessionResume, "sinceIndex" | "headDigest">; compact?: boolean } = {},
 ): void {
   // Its age on the host's clock as it is sent, so a client can place it on its own (#5695).
   if (contextSize)
     contextSize = { ...contextSize, ageMs: Math.max(0, Date.now() - contextSize.observedAt) };
   const page = request && historyPage(messages, sessionId, owner, request);
-  let chunkIndex = page?.fields.startIndex ?? 0;
+  // A page is not an answer to a proof. One that opens a chat with all of its
+  // rows still carries their digest, so a later resume can prove them.
+  const digested = page && (page.fields.startIndex || request.beforeIndex) ? undefined : resume;
+  const rows = digested && messages.map((m) => shrinkAndSerialize(m, HISTORY_CHUNK_BYTES - 2));
+  const reply = rows && incrementalReply(sessionId, rows, page ? {} : digested);
+  let chunkIndex = page?.fields.startIndex ?? reply?.startIndex ?? 0;
   let batch: string[] = [];
   let batchBytes = 2; // The empty messages array, including its brackets.
   // Reserve the entire envelope first. Exceptional metadata leaves a
@@ -102,6 +160,7 @@ export function sendSessionHistory(
       sessionId,
       messages: [] as SessionHistoryMessage[],
       ...(page ? { ...page.fields, chunkIndex } : {}),
+      ...(first ? reply : {}),
       ...(first && stateRoom ? { stateRoom } : {}),
       ...(first && contextSize ? { contextSize } : {}),
       ...(first ? {} : { append: true }),
@@ -123,16 +182,26 @@ export function sendSessionHistory(
 
   for (let i = chunkIndex; i < (page?.end ?? messages.length); i++) {
     const original = messages[i]!;
-    let message = page?.measured.get(i) ?? shrinkAndSerialize(original, HISTORY_CHUNK_BYTES - 2);
-    if (batch.length && batchBytes + 1 + message.bytes > limit()) {
+    let message =
+      rows?.[i] ?? page?.measured.get(i) ?? shrinkAndSerialize(original, HISTORY_CHUNK_BYTES - 2);
+    // A digested row is sent as digested: exceptional metadata on the first
+    // frame leaves it to the next one instead of cutting it further. A page
+    // has no empty chunk, so there the cut row makes the digest unusable.
+    if (
+      batch.length
+        ? batchBytes + 1 + message.bytes > limit()
+        : rows && !page && message.bytes + 2 > limit()
+    ) {
       flush();
       frame = envelope(false);
     }
     if (message.bytes + 2 > limit() && limit() < HISTORY_CHUNK_BYTES)
       message = shrinkAndSerialize(original, limit() - 2);
     if (message.bytes + 2 > limit()) throw new RangeError("History message exceeds byte limit");
+    if (compact) message = compactRow(message);
     batchBytes += message.bytes + (batch.length ? 1 : 0);
     batch.push(message.json);
   }
   flush();
+  forgetJournal(ws, sessionId);
 }

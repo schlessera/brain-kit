@@ -584,6 +584,28 @@ describe("a stale index", () => {
     }
   });
 
+  test("a note with an invalid byte is fresh once indexed, and another invalid byte is a change", async () => {
+    const path = join(stale, "health", "knee-injury.md");
+    const text = readFileSync(path);
+    // Both decode to U+FFFD, so only the bytes tell them apart.
+    const put = (byte: number) =>
+      writeFileSync(path, Buffer.concat([text, Buffer.from([10, byte, 10])]));
+    const score = () => runCliInProcess(stale, ["eval", "--mode", "fts", "--json"]);
+    const fresh = async (...args: string[]) => {
+      expect((await runCliInProcess(stale, ["index", ...args, "--json"])).code).toBe(0);
+      const scored = await score();
+      expect(scored.code, scored.stderr).toBe(0);
+    };
+    put(0xff);
+    await fresh();
+    await fresh("--force");
+    put(0xfe);
+    const refused = await score();
+    expect(refused.code).toBe(2);
+    expect(refused.stderr).toContain("health/knee-injury.md: changed since it was indexed");
+    await fresh();
+  });
+
   // Root reads through any mode, so the file cannot be made unreadable there.
   test.skipIf(process.getuid?.() === 0)(
     "an indexed file that cannot be read is refused, naming it",

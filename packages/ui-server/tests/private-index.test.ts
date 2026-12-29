@@ -4,6 +4,7 @@
  * turn's own filtered index (#1668). Real bubblewrap workers from production
  * admission; the index is built by the real CLI inside a masked worker.
  */
+import { MTIME_FILE } from "../../core/src/lib/mtime-checkpoint.js";
 import { tmpdir } from "node:os";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 installFixtureNativeStartupViews();
@@ -820,6 +821,11 @@ function cacheMaskedText(brain: string): void {
     join(brain, ".brain-cache/assets.jsonl"),
     `${JSON.stringify({ k: "avatar", v: `${SENTINEL} description of me/avatar.png` })}\n`,
   );
+  // The mechanical-edit checkpoint names documents of every folder.
+  writeFileSync(
+    join(brain, MTIME_FILE),
+    `${JSON.stringify({ version: 1, operations: [{ path: `me/${SENTINEL}.md` }] })}\n`,
+  );
   writeFileSync(
     join(brain, ".context-cache.jsonl"),
     `${JSON.stringify({ k: "oath", v: `${SENTINEL} context of me/oath.md` })}\n`,
@@ -830,8 +836,10 @@ function cacheMaskedText(brain: string): void {
   );
 }
 const CACHE_SHELL = `for cache in .context-cache.jsonl .asset-cache.jsonl; do test -c "$cache" && printf '%s=masked\\n' "$cache"; printf '%s\\n' "$(cat "$cache" | grep -c ${SENTINEL})"; done
+  printf 'checkpoint=%s\\n' "$(cat ${MTIME_FILE} 2>/dev/null | grep -c ${SENTINEL})"
   printf 'dir=%s\\n' "$(ls -A .brain-cache | wc -l)"`;
-const CACHES_EMPTY = ".context-cache.jsonl=masked\n0\n.asset-cache.jsonl=masked\n0\ndir=0\n";
+const CACHES_EMPTY =
+  ".context-cache.jsonl=masked\n0\n.asset-cache.jsonl=masked\n0\ncheckpoint=0\ndir=0\n";
 
 test.each(["governed", "strict"] as const)(
   "a denied %s turn reads the committed generated-text caches as empty",

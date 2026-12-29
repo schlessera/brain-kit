@@ -3,7 +3,7 @@ import type { BrainUiServices } from "../root.js";
 import {
   bindableFiles,
   draftFiles,
-  draftSnapshots,
+  savedSnapshots,
   type ComposerDraft,
   type ComposerSnapshot,
 } from "../stores/draft-state.js";
@@ -46,7 +46,7 @@ export function queuedHold(
 function waitsForLastMessage(root: BrainUiServices, d: ComposerDraft): boolean {
   return (
     root.stores.drafts.getState().deletingDrafts[d.draftId] === true ||
-    draftSnapshots(d).some((x) => !d.host?.snapshots?.some((h) => h.snapshotId === x.snapshotId))
+    savedSnapshots(d).some((x) => !d.host?.snapshots?.some((h) => h.snapshotId === x.snapshotId))
   );
 }
 
