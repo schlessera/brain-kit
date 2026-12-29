@@ -129,7 +129,8 @@ The server prepares the whole file, reads it back to check it, and only then
 offers it. What is offered never changes.
 
 - **One preparation at a time.** A second request is refused with
-  `preparation-busy` before anything is read. Nothing is queued.
+  `preparation-busy` before anything is read. Nothing is queued. A cancelled
+  preparation keeps the slot until it has really stopped.
 - **Storage.** Finished files and the one being prepared share 512 MiB in the
   private directory `<DB_PATH>.exports`. A preparation first reserves the
   largest file it may write (128 MiB and 64 KiB for bookkeeping), which leaves

@@ -169,8 +169,6 @@ export class SessionExports {
   start(requester: ExportRequester): SessionExportStatus | ExportRefused {
     if (!this.options.authorize(requester)) return { refused: refusal("not-permitted", false) };
     if (this.closed) return { refused: refusal("store-unavailable", true, { reason: "closing" }) };
-    // A cancelled job gives its ledger row up before it has stopped.
-    if (this.jobs.size > 0) return { refused: refusal("preparation-busy", true) };
     const { policy, poolBytes, ttlMs } = this.options.settings;
     const id = newId();
     try {
@@ -414,9 +412,16 @@ export class SessionExports {
     };
   }
 
+  /**
+   * Whoever reads that a job is over may start the next one at once. So its
+   * last commit comes after everything it still had to wait for, and nothing
+   * runs between that commit and the slot being free.
+   */
   private async run(job: Job): Promise<void> {
     try {
-      await this.publish(job);
+      const result = await this.publish(job);
+      this.check(job);
+      if (!this.ledger.ready(job.id, job.epoch, result)) throw lost();
     } catch (error) {
       const outcome = this.jobRefusal(job, error);
       try {
@@ -436,11 +441,11 @@ export class SessionExports {
   }
 
   /**
-   * Prepare, validate by reading the file back, then publish. A crash between
-   * any two steps leaves a row that is not `ready`, and such a row is never
-   * promoted.
+   * Prepare, validate by reading the file back, then give it its final name.
+   * `run` makes the row `ready` after that. A crash between any two steps
+   * leaves a row that is not `ready`, and such a row is never promoted.
    */
-  private async publish(job: Job): Promise<void> {
+  private async publish(job: Job): Promise<Parameters<ExportLedger["ready"]>[2]> {
     const { id, epoch, requester, abort } = job;
     const { policy, poolBytes } = this.options.settings;
     const { signal } = abort;
@@ -486,13 +491,7 @@ export class SessionExports {
       await syncDirectory(this.ledger.directory!);
       const charged = diskBytes(await file.stat()) + EXPORT_METADATA_BYTES;
       if (!this.ledger.dropWorkspace(id)) throw new Error("the lookup file could not be removed");
-      this.check(job);
-      const ready = this.ledger.ready(id, epoch, {
-        charged,
-        validatedAt,
-        coverage: prepared.coverage,
-      });
-      if (!ready) throw lost();
+      return { charged, validatedAt, coverage: prepared.coverage };
     } finally {
       await file.close();
     }

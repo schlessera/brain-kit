@@ -35,7 +35,10 @@ export interface ExportRow {
   readonly owner: string;
   readonly epoch: number;
   readonly state: ExportRowState;
-  /** 1 until the job that writes the files has let go of them. */
+  /**
+   * 1 until the job that writes the files has let go of them. It is what holds
+   * the preparation slot: a cancelled job's `state` is over before the job is.
+   */
   readonly working: number;
   /** Disk this row holds in the pool: its reservation, then what its file really uses. */
   readonly charged: number;
@@ -128,8 +131,7 @@ export class ExportLedger {
   admit(input: AdmitExport): Admission {
     return this.write((db) => {
       const stray = this.reconcile(db);
-      if (db.query("SELECT 1 FROM exports WHERE state IN ('preparing', 'publishing')").get())
-        return { kind: "busy" };
+      if (db.query("SELECT 1 FROM exports WHERE working = 1").get()) return { kind: "busy" };
       const heldBytes = this.held(db) + stray;
       if (heldBytes + input.reservation > input.poolBytes)
         return {
@@ -233,7 +235,11 @@ export class ExportLedger {
     );
   }
 
-  /** Ends an export that is not over yet. Its disk stays counted until `reclaim` confirms it is free. */
+  /**
+   * Ends an export that is not over yet. Its disk stays counted until `reclaim`
+   * confirms it is free. Only the job itself gives its `epoch`, once it has
+   * stopped, and so frees the slot.
+   */
   end(
     id: string,
     state: "refused" | "cancelled",
@@ -243,8 +249,9 @@ export class ExportLedger {
     return this.write((db) => {
       const ended = db
         .query(
-          `UPDATE exports SET state = ?, outcome = ?, ended_at = ?, epoch = epoch + 1 WHERE id = ?
-             AND epoch = coalesce(?, epoch) AND state IN ('preparing', 'publishing', 'ready')
+          `UPDATE exports SET state = ?1, outcome = ?2, ended_at = ?3, epoch = epoch + 1,
+             working = CASE WHEN ?5 IS NULL THEN working ELSE 0 END WHERE id = ?4
+             AND epoch = coalesce(?5, epoch) AND state IN ('preparing', 'publishing', 'ready')
              RETURNING id`,
         )
         .get(state, JSON.stringify(outcome), this.now(), id, epoch ?? null);
@@ -384,17 +391,18 @@ export class ExportLedger {
     db.query(
       "UPDATE exports SET state = 'expired', ended_at = expires_at WHERE state = 'ready' AND expires_at <= ?",
     ).run(now);
+    // A job that was just cancelled may still write, and keeps the slot until it stops.
+    for (const row of db
+      .query("SELECT id, owner FROM exports WHERE working = 1")
+      .all() as ExportRow[])
+      if (!working(row)) db.query("UPDATE exports SET working = 0 WHERE id = ?").run(row.id);
     for (const row of db
       .query(
-        `SELECT id, owner, working FROM exports WHERE charged > 0 AND state IN ('refused', 'cancelled', 'expired')
-           AND NOT EXISTS (SELECT 1 FROM transfers WHERE export_id = exports.id AND state = 'active')`,
+        `SELECT id FROM exports WHERE charged > 0 AND working = 0
+           AND state IN ('refused', 'cancelled', 'expired') AND NOT EXISTS (SELECT 1 FROM transfers WHERE export_id = exports.id AND state = 'active')`,
       )
       .all() as ExportRow[])
-      // A job that was just cancelled may still write; it reclaims when it stops.
-      if (
-        !(row.working && working(row)) &&
-        this.removeFiles(row.id, ["work", "work-journal", "part", "jsonl"])
-      )
+      if (this.removeFiles(row.id, ["work", "work-journal", "part", "jsonl"]))
         db.query("UPDATE exports SET charged = 0 WHERE id = ?").run(row.id);
     db.query(
       `DELETE FROM exports WHERE charged = 0 AND (ended_at <= ? OR rowid IN (

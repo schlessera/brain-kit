@@ -12,6 +12,7 @@ import {
   truncateSync,
   writeFileSync,
 } from "node:fs";
+import { open, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import type { SessionExportRefusalCode } from "@schlessera/brain-ui-sdk/protocol";
 import { until } from "../../../tests/helpers/until";
@@ -55,9 +56,9 @@ describe("one preparation at a time", () => {
     // Both surfaces share the slot.
     const second = service.start({ ...PENELOPE, surface: "bridge" });
     expect(second).toEqual({ refused: { code: "preparation-busy", retry: true } });
-    await Bun.sleep(0);
-    expect(host.source.opened).toBeLessThanOrEqual(1);
-    expect(host.files().every((name) => name.startsWith(first.id))).toBe(true);
+    await until(() => host.source.opened > 0, "the first preparation to read");
+    expect(host.source.opened).toBe(1);
+    expect(host.files()).toEqual([`${first.id}.part`]);
     expect(used(service)).toBe(RESERVED);
     host.source.release();
     expect((await host.settled(service, first.id)).state).toBe("ready");
@@ -86,6 +87,105 @@ describe("one preparation at a time", () => {
     host.source.release();
     await host.settled(one, first.id);
     expect((await host.finish(two, PENELOPE)).state).toBe("ready");
+  });
+
+  /** Holds the close of the file a preparation wrote, which the store does last. */
+  async function holdClose() {
+    const probe = await open(host.host.dbPath, "r");
+    const handles = Object.getPrototypeOf(probe) as FileHandle;
+    await probe.close();
+    const close = handles.close;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const held = { closing: false, release, restore: () => void (handles.close = close) };
+    handles.close = async function (this: FileHandle) {
+      const { ino } = await this.stat();
+      const ours = host.files().some((name) => statSync(join(host.store, name)).ino === ino);
+      if (ours) {
+        held.closing = true;
+        await gate;
+      }
+      return close.call(this);
+    };
+    return held;
+  }
+
+  test("an export is ready only once the slot it held is free, for every server process", async () => {
+    const one = host.service(),
+      two = host.service();
+    const held = await holdClose();
+    try {
+      const { id } = admitted(one.start(TELEMACHUS));
+      await until(() => held.closing, "the finished file to be closed");
+      for (const service of [one, two])
+        expect([
+          service.status(TELEMACHUS, id)!.state,
+          refusedCode(service.start(PENELOPE)),
+        ]).toEqual(["preparing", "preparation-busy"]);
+      held.release();
+      expect((await host.settled(two, id)).state).toBe("ready");
+    } finally {
+      held.release();
+      held.restore();
+    }
+    expect((await host.finish(two, PENELOPE)).state).toBe("ready");
+    expect((await host.finish(one)).state).toBe("ready");
+  });
+
+  for (const [end, method] of [
+    ["ready", "ready"],
+    ["refused", "end"],
+  ] as const)
+    test(`nothing runs between the ${end} commit and the slot being free`, async () => {
+      const service = host.service();
+      if (end === "refused") host.source.missing = true;
+      const { ledger } = service as unknown as { ledger: ExportLedger };
+      const commit = ledger[method] as (...input: unknown[]) => boolean;
+      let next: ReturnType<SessionExports["start"]> | undefined;
+      (ledger as unknown as Record<string, unknown>)[method] = (...input: unknown[]) => {
+        const committed = commit.apply(ledger, input);
+        // The first moment at which any reader could see the new state.
+        if (!next) queueMicrotask(() => (next ??= service.start(PENELOPE)));
+        return committed;
+      };
+      const first = admitted(service.start(TELEMACHUS));
+      await until(() => next !== undefined, "the commit");
+      expect(service.status(TELEMACHUS, first.id)!.state).toBe(end);
+      expect(admitted(next!).state).toBe("preparing");
+      await host.settled(service, admitted(next!).id, PENELOPE);
+    });
+
+  test("a preparation another process cancelled keeps the slot until its own has stopped", async () => {
+    const one = host.service(),
+      two = host.service();
+    host.source.hold();
+    const { id } = admitted(one.start(TELEMACHUS));
+    await until(() => host.source.opened === 1, "the first preparation to read");
+    expect((await two.cancel(TELEMACHUS, id))!.state).toBe("cancelled");
+    // The first process has not noticed: it still reads, and still has its file.
+    for (const service of [one, two])
+      expect(refusedCode(service.start(PENELOPE))).toBe("preparation-busy");
+    expect(host.files()).toEqual([`${id}.part`]);
+    host.source.release();
+    await until(() => host.files().length === 0, "the first process to stop");
+    expect(host.source.opened).toBe(1);
+    expect((await host.finish(two, PENELOPE)).state).toBe("ready");
+  });
+
+  test("a file that cannot be removed holds its disk, not the slot", async () => {
+    const one = host.service(),
+      two = host.service();
+    host.source.hold();
+    const { id } = admitted(one.start(TELEMACHUS));
+    await until(() => host.files().length === 1, "the file");
+    const part = join(host.store, `${id}.part`);
+    rmSync(part);
+    mkdirSync(part);
+    await one.cancel(TELEMACHUS, id);
+    host.source.release();
+    expect(used(two)).toBe(RESERVED);
+    expect((await host.finish(two, PENELOPE)).state).toBe("ready");
+    rmSync(part, { recursive: true });
   });
 
   const ENDINGS: readonly [
@@ -122,7 +222,7 @@ describe("one preparation at a time", () => {
       const service = host.service();
       host.source.hold();
       const { id } = admitted(service.start(TELEMACHUS));
-      await Bun.sleep(5);
+      await until(() => host.source.opened > 0, "the preparation to read");
       expect(host.source.opened).toBe(1);
       expect(host.files()).toEqual([`${id}.part`]);
       await act(service, id);
@@ -397,7 +497,7 @@ describe("interruption and restart", () => {
     const service = host.service();
     host.source.hold();
     const { id } = admitted(service.start(TELEMACHUS));
-    await Bun.sleep(5);
+    await until(() => host.source.opened > 0, "the preparation to read");
     // What another process does once it has seen this one's lock free.
     const other = ledgerOf("b");
     other.end(id, "refused", { code: "interrupted", retry: true });
@@ -427,7 +527,7 @@ describe("interruption and restart", () => {
     const transfer = await opened(service.open(TELEMACHUS, ready.id));
     host.source.hold();
     const running = admitted(service.start(TELEMACHUS));
-    await Bun.sleep(5);
+    await until(() => host.source.opened === 2, "the preparation to read");
     await service.close();
     await expect(read(transfer.stream)).rejects.toThrow("interrupted");
     expect(refusedCode(service.start(TELEMACHUS))).toBe("store-unavailable");
@@ -527,7 +627,10 @@ describe("downloads", () => {
     expect((await reader.read()).value).toHaveLength(64 * 1024);
     host.clock.advance(1);
     await expect(reader.read()).rejects.toThrow("deadline");
-    await Bun.sleep(5);
+    await until(
+      () => service.status(TELEMACHUS, id)!.transfer?.state !== "active",
+      "the download to be recorded",
+    );
     expect(service.status(TELEMACHUS, id)).toMatchObject({
       state: "ready",
       transfer: { state: "incomplete", bytesSent: 128 * 1024 },
@@ -562,7 +665,10 @@ describe("downloads", () => {
       if (process.platform === "linux") expect(handles()).toBe(1);
       await act(service, id, abort);
       await expect(read(stream)).rejects.toThrow();
-      await Bun.sleep(10);
+      await until(
+        () => service.status(PENELOPE, id)!.transfer?.state !== "active",
+        "the download to be recorded",
+      );
       expect(service.status(PENELOPE, id)!.transfer).toMatchObject({
         state: "incomplete",
         bytesSent: 0,
@@ -581,7 +687,7 @@ describe("downloads", () => {
     writeFileSync(file, changed);
     const { stream } = await opened(service.open(TELEMACHUS, id));
     await expect(read(stream)).rejects.toThrow("artifact-lost");
-    await Bun.sleep(10);
+    await until(() => service.status(TELEMACHUS, id)!.state !== "ready", "the loss to be recorded");
     expect(service.status(TELEMACHUS, id)!.outcome?.code).toBe("artifact-lost");
     expect(host.files()).toEqual([]);
     const next = await host.finish(service);
