@@ -3,7 +3,9 @@
  * repositories (#4296), under the tool that failed, with the switch.
  *
  * It appears only for a turn that started read only, whatever the chat may do
- * by now: a turn that could change repositories failed for another reason.
+ * by now: a turn that could change repositories failed for another reason. This
+ * page saw the turn start, or the host said so in the failure itself; when
+ * neither tells, nothing is shown.
  * Allowing it, here or in the settings, applies from the next message, and the
  * notice stays to say so.
  */
@@ -12,7 +14,7 @@ import { ReadOnlyNotice } from "@schlessera/brain-ui-kit";
 
 import { useChatPolicyPanel, useChatProfileSlot } from "./chat-policy-state.js";
 
-export function ReadOnlyOffer() {
+export function ReadOnlyOffer({ readOnlyTurn }: { readOnlyTurn: boolean }) {
   const code = useChatProfileSlot()?.value?.chat.code;
   const panel = useChatPolicyPanel();
   const notice = useRef<HTMLElement>(null);
@@ -26,7 +28,7 @@ export function ReadOnlyOffer() {
     if (!document.activeElement || document.activeElement === document.body)
       notice.current?.focus({ preventScroll: true });
   }, [allowed]);
-  if (!code?.mode || code.turnMode !== "read") return null;
+  if (!code?.mode || (code.turnMode ?? (readOnlyTurn ? "read" : null)) !== "read") return null;
   return (
     <ReadOnlyNotice
       noticeRef={notice}

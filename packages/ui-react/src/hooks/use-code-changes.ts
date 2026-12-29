@@ -26,9 +26,9 @@ function runningCodeMode(
 
 /**
  * The access the latest turn started with, running or finished: the choice
- * last confirmed before it was asked, or the first one this page heard of for
- * a turn older than that. A choice that moved while the turn was starting
- * leaves it unknown. What the chat may do next never decides it.
+ * last confirmed before it was asked. It is unknown for a turn older than the
+ * first answer this page heard, and for one that was starting when the choice
+ * moved. What the chat may do now never decides it.
  */
 function turnCodeMode(
   spans: readonly Span[],
@@ -36,17 +36,24 @@ function turnCodeMode(
   seenAt: number | null,
 ): ChatCodeMode | undefined {
   if (askedAt === null || seenAt === null) return undefined;
-  const at = Math.max(
-    0,
-    spans.findLastIndex((s) => s.from <= askedAt),
-  );
+  const at = spans.findLastIndex((s) => s.from <= askedAt);
+  if (at < 0) return undefined;
   const next = spans[at + 1];
   return next && next.from <= seenAt ? undefined : spans[at]?.mode;
 }
 
-/** The chat's facts, and the access its latest turn started with. */
+/** The chat's facts, and the access its latest turn started with, when this page saw it start. */
 export interface ChatCodeState extends ChatCodeFacts {
   turnMode?: ChatCodeMode;
+}
+
+/** The access one turn started with, kept once known. */
+interface TurnAccess {
+  /** Null for a new chat, whose first turn keeps its messages when it gets its session. */
+  sessionId: string | null;
+  askId: string;
+  turnId?: string;
+  mode: ChatCodeMode;
 }
 
 interface Confirmed {
@@ -112,11 +119,34 @@ export function useCodeChanges(
     return last?.role === "assistant" ? last.timestamp : null;
   });
   const running = useChatStore((s) => Boolean(activeChat(s).messages.at(-1)?.isStreaming));
-  const askedAt = useChatStore((s) =>
-    seenAt === null
-      ? null
-      : (activeChat(s).messages.findLast((m) => m.role === "user")?.timestamp ?? null),
+  const ask = useChatStore((s) =>
+    seenAt === null ? undefined : activeChat(s).messages.findLast((m) => m.role === "user"),
   );
+  const askedAt = ask?.timestamp ?? null;
+  const askId = ask?.id;
+  const turnId = useChatStore((s) => {
+    const last = activeChat(s).messages.at(-1);
+    return last?.role === "assistant" ? (last.turnId ?? last.streamTurnId) : undefined;
+  });
+  // A first turn's chat gets its session, and a reconnect starts the choice's
+  // record again: what was known about the turn stands.
+  const [turns, setTurns] = useState<readonly TurnAccess[]>([]);
+  const known = turns.findLast(
+    (t) =>
+      (t.sessionId === null || t.sessionId === sessionId) &&
+      // A retry answers the same message in another turn.
+      (t.turnId === undefined ? t.askId === askId : t.turnId === turnId),
+  );
+  const turnMode = known?.mode ?? turnCodeMode(current.spans, askedAt, seenAt);
+  if (
+    turnMode &&
+    askId !== undefined &&
+    !(known?.askId === askId && known.turnId === turnId && known.sessionId === sessionId)
+  )
+    setTurns([
+      ...turns.filter((t) => t !== known).slice(-15),
+      { sessionId, askId, turnId, mode: turnMode },
+    ]);
 
   useEffect(() => {
     const generation = ++version.current;
@@ -185,7 +215,7 @@ export function useCodeChanges(
   const code: ChatCodeState = {
     mode,
     runningMode: running ? runningCodeMode(current.spans, askedAt, seenAt) : undefined,
-    turnMode: turnCodeMode(current.spans, askedAt, seenAt),
+    turnMode,
     disabledReason,
     saving: current.saving,
     error: current.error,

@@ -31,6 +31,7 @@ import { LazyChunkBoundary } from "../layout/lazy-chunk-boundary.js";
 import { ZoomableImage } from "../images/zoomable-image.js";
 import { AttachmentCount, ThinkingBlock, TurnHeader, UserTurn } from "./transcript-turn.js";
 import { ReadOnlyOffer } from "./read-only-offer.js";
+import { saysReadOnlyTurn } from "../../lib/refused-write.js";
 import { TurnNotice } from "./turn-notice.js";
 import { TurnJournal } from "./turn-journal.js";
 import { clockTime } from "../../lib/format-time.js";
@@ -618,7 +619,13 @@ function AssistantContent({
               />
             ));
             return refusedWrite && group.toolCalls.includes(refusedWrite)
-              ? [...steps, <ReadOnlyOffer key={`read-only:${refusedWrite.id}`} />]
+              ? [
+                  ...steps,
+                  <ReadOnlyOffer
+                    key={`read-only:${refusedWrite.id}`}
+                    readOnlyTurn={saysReadOnlyTurn(refusedWrite)}
+                  />,
+                ]
               : steps;
           }
           case "block":
