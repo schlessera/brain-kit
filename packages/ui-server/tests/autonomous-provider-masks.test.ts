@@ -5,6 +5,7 @@
  * bridge refuses masked paths (#2690), and unsupported selectors refuse by
  * name before any worker starts. Real bubblewrap restricted workers.
  */
+import { autonomousCapabilities } from "./helpers/fake-backend.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 installFixtureNativeStartupViews();
 import { afterEach, expect, test } from "bun:test";
@@ -192,18 +193,7 @@ function restrictedBackend(
 ): AgentBackend {
   return {
     id: "claude",
-    capabilities: {
-      autonomous: true,
-      restrictedAutonomous: true,
-      resume: false,
-      permissions: true,
-      thinking: false,
-      attachments: false,
-      askUser: false,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    capabilities: autonomousCapabilities(),
     brainApplicationPolicy: () => ({
       available: ["write", "edit", "add", "update", "archive", "staged"],
       autoAllowed: [],

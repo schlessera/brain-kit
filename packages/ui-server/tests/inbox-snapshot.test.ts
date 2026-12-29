@@ -58,7 +58,7 @@ import { testServerConfig } from "./helpers/test-config.js";
 import { until } from "../../../tests/helpers/until";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createRecordingObservability } from "../src/observability/index.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { autonomousCapabilities, makeFakeBackend } from "./helpers/fake-backend.js";
 import * as modelPricing from "../src/pricing/model-pricing.js";
 
 const cleanup: (() => void | Promise<void>)[] = [];
@@ -645,18 +645,7 @@ test("restored resolution replay mints no second follow-up and a fixture dispatc
     writes = 0;
   const backend: AgentBackend = {
     id: "fixture",
-    capabilities: {
-      autonomous: true,
-      restrictedAutonomous: true,
-      resume: false,
-      permissions: true,
-      thinking: false,
-      attachments: false,
-      askUser: false,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    capabilities: autonomousCapabilities(),
     listProfiles: () => [],
     listSessions: async () => [],
     getHistory: async () => [],

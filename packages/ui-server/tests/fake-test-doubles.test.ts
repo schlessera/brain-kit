@@ -4,7 +4,12 @@
  */
 import { describe, expect, test } from "bun:test";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
-import { resultFrame } from "./helpers/fake-backend";
+import {
+  interactiveCapabilities,
+  autonomousCapabilities,
+  resultFrame,
+  makeFakeBackend,
+} from "./helpers/fake-backend";
 import { fakeClient } from "./helpers/fake-socket";
 
 describe("resultFrame", () => {
@@ -51,4 +56,30 @@ describe("fakeClient", () => {
     expect(frames("status")).toEqual([status as never]);
     expect(frames("error")).toEqual([]);
   });
+});
+
+test("scripted capabilities keep defaults, explicit false and fresh objects", () => {
+  const interactive = interactiveCapabilities({ followUp: true, concurrentSessions: false });
+  expect(interactive).toEqual({
+    resume: true,
+    permissions: true,
+    thinking: true,
+    attachments: true,
+    askUser: true,
+    costReporting: true,
+    concurrentSessions: false,
+    followUp: true,
+  });
+  const autonomous = autonomousCapabilities({ autonomous: false, restrictedAutonomous: false });
+  expect(autonomous).toEqual({
+    ...makeFakeBackend({ id: "ithaca" }).capabilities,
+    autonomous: false,
+    restrictedAutonomous: false,
+    resume: false,
+    permissions: true,
+  });
+  interactive.permissions = false;
+  expect(interactiveCapabilities().permissions).toBe(true);
+  expect("autonomous" in interactiveCapabilities()).toBe(false);
+  expect("historyRemoval" in autonomous).toBe(false);
 });

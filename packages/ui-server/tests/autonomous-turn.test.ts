@@ -1,3 +1,4 @@
+import { autonomousCapabilities } from "./helpers/fake-backend.js";
 import { createTestUiDb as createUiDb } from "./helpers/seed-ui-db.js";
 import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js";
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
@@ -71,18 +72,7 @@ function setup(
   });
   const backend: AgentBackend = {
     id: "fixture",
-    capabilities: {
-      autonomous,
-      restrictedAutonomous: autonomous,
-      resume: false,
-      permissions: true,
-      thinking: false,
-      attachments: false,
-      askUser: false,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    capabilities: autonomousCapabilities({ autonomous, restrictedAutonomous: autonomous }),
     startTurn,
     listProfiles: () => [],
     listSessions: async () => [],

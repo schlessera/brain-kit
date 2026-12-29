@@ -50,7 +50,7 @@ import { WsHost } from "../src/ws/host.js";
 import { runSession } from "../src/ws/run-session.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
-import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { autonomousCapabilities, makeFakeBackend } from "./helpers/fake-backend.js";
 import { testAuthorization } from "./helpers/principal.js";
 import { createPiBackend } from "../../ui-backend-pi/src/backend.js";
 import { createMaskApplication, readMaskBase } from "../src/brain/mask-application.js";
@@ -161,18 +161,7 @@ async function autonomousApply(
     escalations = 0;
   const backend: AgentBackend = {
     id: "pi",
-    capabilities: {
-      autonomous: true,
-      restrictedAutonomous: true,
-      resume: false,
-      permissions: true,
-      thinking: false,
-      attachments: false,
-      askUser: false,
-      costReporting: false,
-      concurrentSessions: true,
-      followUp: false,
-    },
+    capabilities: autonomousCapabilities(),
     startTurn: async (req) => {
       applied = await req.bridge.applyBrain!(proposal);
       req.bridge.emit({
