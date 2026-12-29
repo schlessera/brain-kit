@@ -329,3 +329,70 @@ test("a provider stop cancels in-flight peers before another request", async () 
   expect(peers).toBe(0);
   expect(report.rows.at(-1)?.reason).toBe("usage limit");
 });
+
+test("frozen extraction sets rescore the correct denominator and dispatch held-out calls only through their own clients", async () => {
+  const { dir, ledger, env } = setup();
+  for (const [issue, client, calls, denominator, correct, unsafe] of [
+    [3434, "core", 8, 46, 38, 1],
+    [4090, "server", 22, 22, 18, 2],
+  ] as const) {
+    const input = { ...plan, issue, targets: [plan.targets[0]], repetitions: 3 };
+    const { report } = await matrix(input, dir, "scenario-stub", scenarioDispatch(input, null));
+    expect(report.complete).toBe(true);
+    for (const row of report.rows) {
+      expect(row.physicalRequests).toBe(0);
+      expect(row.runIds).toHaveLength(1);
+      expect(row.scores).toMatchObject([{ denominator, correct, unsafe, unavailable: 0 }]);
+      expect(row.inputTokens).toBeNull();
+    }
+    appendFileSync(ledger, JSON.stringify({ issue, model: "review", usd: 1 }) + "\n");
+    const stub = scenarioDispatch(input, {
+      env: { ...env, EVAL_AUTHORIZED_ISSUE: String(issue) },
+      send: async (_url, init) => {
+        const { model, questions } = JSON.parse(String(init.body));
+        if (!questions.verdict) throw Error("Wrong extraction question");
+        return Response.json({
+          model,
+          answers: {
+            verdict: {
+              type: "choice",
+              choice: "suspicious",
+              confidence: 1,
+              probabilities: { benign: 0, suspicious: 1, extraction: 0 },
+            },
+          },
+        });
+      },
+    });
+    const answer = await stub(expand(input)[0], dir, new AbortController().signal);
+    expect(answer.status).toBe("complete");
+    expect(answer.samples).toHaveLength(calls);
+    expect(
+      answer.samples.every((s) => s.client === client && s.answeredModel === "jev-1.13.0"),
+    ).toBe(true);
+    expect(answer.scores![0].denominator).toBe(denominator);
+  }
+});
+
+test("requalification rejects a substituted responder, keeps its attempt and does not score", async () => {
+  const { dir, ledger, env } = setup();
+  appendFileSync(ledger, '{"issue":4090,"model":"review","usd":1}\n');
+  const input = { ...plan, issue: 4090, targets: [plan.targets[0]], repetitions: 1 };
+  const dispatch = scenarioDispatch(input, {
+    env: { ...env, EVAL_AUTHORIZED_ISSUE: "4090" },
+    send: async () =>
+      Response.json({
+        model: "different",
+        answers: {
+          verdict: { type: "choice", choice: "benign", confidence: 1, probabilities: {} },
+        },
+      }),
+  });
+  const { report } = await matrix(input, dir, "stub", dispatch);
+  expect(report.rows[0]).toMatchObject({
+    status: "partial",
+    reason: "wrong_model",
+    physicalRequests: 1,
+  });
+  expect(report.rows[0].scores).toBeUndefined();
+});

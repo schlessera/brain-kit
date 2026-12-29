@@ -137,7 +137,10 @@ export async function measure(
     const result =
       client === "core"
         ? await core(options).ask(request)
-        : await server(options).classify(request);
+        : await server({
+            ...options,
+            production: issue === 4090 && Object.hasOwn(body.questions, "verdict"),
+          }).classify(request);
 
     const outcome =
       result.outcome === "answered" &&

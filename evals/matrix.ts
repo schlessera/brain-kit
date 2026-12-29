@@ -87,6 +87,21 @@ export function expand(input: Plan) {
     "evals/3445-propagation-triage/score.ts",
     "evals/3445-propagation-triage/changes.ts",
   ];
+  if ([3434, 4090].includes(plan.issue)) {
+    const corpus = "packages/core/fixtures/corpus/";
+    sources.push(
+      "evals/extraction.ts",
+      "packages/ui-server/src/governance/extraction-classifier.ts",
+      "packages/ui-server/src/governance/extraction-judge.ts",
+      "packages/common/src/governance-policy.ts",
+      ...["run", "requalify", "classify", "signals", "request", "score"].map(
+        (name) => "evals/3434-extraction-classifier/" + name + ".ts",
+      ),
+      ...Array.from(new Bun.Glob("**/*.md").scanSync({ cwd: join(repo, corpus) }))
+        .sort()
+        .map((path) => corpus + path),
+    );
+  }
   const code = sources.map((p) => [p, sha256(readFileSync(join(repo, p)))]);
 
   const cells: Cell[] = [];

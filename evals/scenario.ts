@@ -1,4 +1,5 @@
-/** Two classifier experiments with frozen inputs and no tuning during dispatch. */
+/** Classifier experiments with frozen inputs and no tuning during dispatch. */
+import { extractionDispatch } from "./extraction";
 import { discover, verifiedBytes } from "./catalog";
 import { gate, metrics, type Label, type Row } from "./3445-propagation-triage/score";
 import { sourceChanges } from "./3445-propagation-triage/changes";
@@ -10,9 +11,10 @@ import { incomplete, type Dispatch, type Plan } from "./matrix";
 
 type Provider = { env: Record<string, string | undefined>; send: FetchLike };
 export function scenarioDispatch(plan: Plan, provider: Provider | null): Dispatch {
-  const set = discover()
-    .flatMap((s) => s.sets)
-    .find((set) => set.issue === plan.issue);
+  const home = discover().find((home) => home.sets.some((set) => set.issue === plan.issue));
+  if (home && (plan.issue === 3434 || plan.issue === 4090))
+    return extractionDispatch(home, plan.issue, provider);
+  const set = home?.sets.find((set) => set.issue === plan.issue);
   if (!set || ![3445, 3452].includes(plan.issue))
     return async () =>
       incomplete("No frozen classifier request adapter for this case set", "unavailable");

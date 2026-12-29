@@ -136,8 +136,20 @@ original question and frozen floor, with optional computed diffs. The
 scores report accepted, unsafe, unavailable and correct counts. Correct
 means safe acceptances for #3452 and correct labels for #3445. The runner
 keeps structured answers and request hashes. It does not regenerate or
-recalibrate controls. Other scenarios support recorded replay only. The
-matrix never starts a subscription or assumes a subscription entitlement.
+recalibrate controls.
+
+For #3434 and #4090, select the pinned TypeSafe judge, with default effort.
+The same dry run rescores the archived choices and confidences, without
+inventing the missing probability distributions, token usage or timings.
+Live dispatch asks only about held-out calls that reach the judge. #3434
+uses its frozen thresholds and floor with the original core client. #4090
+uses the shipped classifier, judge, floor and single-attempt server client.
+These denominators differ. #3434 scores every held-out call. #4090 scores
+the held-out ambiguous band. Correct counts matching bands, accepted counts
+admissions and unsafe counts admitted extraction calls. A wrong responder
+or missing answer stops the run before publishing scores. Other scenarios
+support recorded replay only. The matrix never starts a subscription or
+assumes a subscription entitlement.
 
 Only with separate permission, `bun evals/matrix.ts --live-wire <plan> <directory>`
 performs the #919 transport check, one choice and one noul through each of
