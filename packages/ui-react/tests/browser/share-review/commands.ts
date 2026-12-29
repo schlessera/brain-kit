@@ -62,6 +62,19 @@ async function decided(page: Page, since = 0) {
   }, since);
 }
 
+/**
+ * Every review this tab asked for has run to its end. `decided` also accepts one
+ * still queued, and a reloaded page can be queued behind the document it replaced.
+ */
+async function settled(page: Page) {
+  await page.waitForFunction(() => {
+    const { requested, settled } = (
+      window as unknown as { shareProof: { admission(): Admission } }
+    ).shareProof.admission();
+    return requested > 0 && settled === requested;
+  });
+}
+
 async function pendingReviews(page: Page, count: number) {
   await page.waitForFunction(
     async (expected) =>
@@ -292,7 +305,7 @@ export const shareReview: BrowserCommand<[Scenario], string> = async (ctx, scena
       faulty.searchParams.set("copyFailure", "yes");
       await page.goto(faulty.href);
       await ready(page);
-      await decided(page);
+      await settled(page);
       assert.deepEqual(
         await action(page, "queue"),
         [],
@@ -318,7 +331,7 @@ export const shareReview: BrowserCommand<[Scenario], string> = async (ctx, scena
       const other = await context.newPage();
       await other.goto(`${origin}/?account=odysseus-sparta`);
       await ready(other);
-      await decided(other);
+      await settled(other);
       assert.deepEqual(
         await action(other, "queue"),
         [],
@@ -644,16 +657,48 @@ export const shareReview: BrowserCommand<[Scenario], string> = async (ctx, scena
       );
       assert.equal(uploads, 0);
     } else if (scenario === "ttl") {
+      const [{ id }] = await action<[Original]>(page, "inventory");
+      // Another account's share, as old as it is, is not this account's to remove.
+      const sibling = await context.newPage();
+      await sibling.goto(`${origin}/?account=odysseus-sparta`);
+      await ready(sibling);
+      const theirs = new URL(await action<string>(sibling, "stash"));
+      theirs.searchParams.set("account", "odysseus-sparta");
+      await sibling.goto(theirs.href);
+      await ready(sibling);
+      await queue(sibling);
+      await action(sibling, "expireRecord");
+      // Consent given before it expired does not outlive it.
+      await action(page, "confirm");
       await action(page, "expireRecord");
+      // The lock a reload can still find held, by the document it replaces.
+      const before = await context.newPage();
+      await before.goto(`${origin}/api/blank`);
+      await before.evaluate((name) => {
+        void navigator.locks.request(
+          name,
+          () => new Promise<void>((release) => Object.assign(window, { release })),
+        );
+      }, `brain-ui:share-review:${id}`);
       await page.reload();
       await ready(page);
-      await decided(page);
+      await pendingReviews(page, 1);
+      await original(page);
+      assert.deepEqual(await action(page, "queue"), [], "nothing is admitted ahead of the lock");
+      await before.evaluate(() => (window as unknown as { release(): void }).release());
+      await settled(page);
       assert.deepEqual(await action(page, "queue"), [], "expired account reviews are not admitted");
       assert.deepEqual(
         await action(page, "inventory"),
         [],
         "existing TTL bounds retained originals",
       );
+      await action(page, "resume");
+      await page.reload();
+      await ready(page);
+      assert.deepEqual(await action(page, "inventory"), [], "nor is it back after a reload");
+      await original(sibling);
+      assert.equal((await action<string[]>(sibling, "queue")).length, 1);
       assert.equal(uploads, 0);
     } else if (scenario === "partial") {
       await action(page, "resume");
