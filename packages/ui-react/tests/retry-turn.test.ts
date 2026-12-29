@@ -217,9 +217,9 @@ test("reload with an unacknowledged send queries delivery and cannot blindly res
     state: "accepted",
   });
   expect(b.root.stores.chat.getState().turnRetries.s1).toBeUndefined();
-  // Selecting s1 read its history (#1328); the recovered receipt heals from history once more.
+  // Selection offers a first page while hello is pending. A recovered receipt needs full replay.
   expect(b.socket.frames().filter((f) => f.type === "session_resume")).toEqual([
-    { type: "session_resume", sessionId: "s1" },
+    { type: "session_resume", sessionId: "s1", limit: 100, pageId: expect.any(String) },
     { type: "session_resume", sessionId: "s1" },
   ]);
   expect([...data.values()].join("\n")).not.toContain("Original");

@@ -172,6 +172,7 @@ import { createBrainRoutes } from "./routes/brain.js";
 import { createOwnerPolicyReviews, OwnerPolicyReviewError } from "./brain/owner-policy-reviews.js";
 import { createSessionProfiles } from "./ws/session-profiles.js";
 import { createSessionProfileRoutes } from "./routes/session-profiles.js";
+import { bootstrapReads } from "./routes/bootstrap.js";
 import { createSessionRoutes } from "./routes/sessions.js";
 import { createComputeRoutes } from "./routes/compute.js";
 import { createChatDeletionRoutes } from "./routes/chat-deletions.js";
@@ -2491,6 +2492,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // route's: it keeps its own header (#5604 item 74), `immutable` under the
     // embedder's `staticImmutablePrefix`, `no-cache` otherwise.
     const privateNoStore = [
+      "/api/bootstrap",
       "/api/files/links/*",
       // Google: every route under these two (#5604 item 59).
       "/api/google/*",
@@ -2752,9 +2754,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // another account's earlier voice records (#5940). A read that fails refuses that chat, logged by class.
     const ownsSession = (sessionId: string, principalId: string) =>
       mayActOnSession(host, sessionId, principalId);
+    const bootstrap = bootstrapReads(
+      app,
+      (principal) => host.isPrincipalValid(principal),
+      indexBatch,
+    );
     app.route("/api", createSessionProfileRoutes(sessionProfiles, ownsSession));
-    app.route(
-      "/api",
+    bootstrap.mount(
       createSessionRoutes({
         registry,
         db,
@@ -3135,7 +3141,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       activity.pushSender,
     );
     disposal.own("storage-sampling", () => storageSampling.close());
-    app.route("/api", createStorageRoutes(storage, storageGuidance));
+    bootstrap.mount(createStorageRoutes(storage, storageGuidance));
     const storageMaintenance = createStorageMaintenance(db, {
       writer,
       brainPath: config.brainPath,
@@ -3231,8 +3237,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       "/api",
       createSessionSafetyRoutes(safetyHistory, (principal) => host.isPrincipalValid(principal)),
     );
-    app.route(
-      "/api",
+    bootstrap.mount(
       createNetworkGrantRoutes({
         db,
         governanceWrites: activity.governanceWrites,
@@ -3247,7 +3252,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       "/api",
       createAgentPolicyRoutes(host, () => activity.runtime.snapshot().workerHost?.limits ?? null),
     );
-    app.route("/api", createDraftRoutes(drafts));
+    bootstrap.mount(createDraftRoutes(drafts));
     // The markup layer's own bounded upload (#3975): too large for a socket frame.
     app.route("/api", createMarkupRoutes(host.coordinator));
     app.route("/api", createSecretRoutes(secretStore, auth.trustProxy, googleOwner));
@@ -3282,11 +3287,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       }),
     );
     // Only where server_hello advertises attachmentReads (#3589).
-    if (host.attachmentLimits) app.route("/api", createAttachmentReadRoutes(host));
+    if (host.attachmentLimits) bootstrap.mount(createAttachmentReadRoutes(host));
     // Behind the guard by mount position, like /api/status: the activity
     // record leaks strictly more (session activity, errors, spend).
-    app.route(
-      "/api",
+    bootstrap.mount(
       createActivityRoutes({
         db,
         settingsWrites,
@@ -3303,8 +3307,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       "/api",
       createPushRoutes({ sender: activity.pushSender, notices: activity.actionNotices }),
     );
-    app.route(
-      "/api",
+    bootstrap.mount(
       createVoiceRoutes({ voice: config.voice, keyterms, speechProviders, db, settingsWrites }),
     );
     app.route(
@@ -3325,8 +3328,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       "/api",
       createTranscriptionRoutes({ store: transcriptions, keyterms, speechProviders, db }),
     );
-    app.route(
-      "/api",
+    bootstrap.mount(
       createFilesRoutes({
         brainRoot: config.brainPath,
         log: observability.logger("files"),
@@ -3363,7 +3365,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       }),
     );
     app.route("/api", createRenderRoutes(options.renderer, observability.logger("render"), brain));
-    app.route("/api", createProviderRoutes({ registry }));
+    bootstrap.mount(createProviderRoutes({ registry }));
+    app.get("/api/bootstrap", bootstrap.handler);
     app.route(
       "/api",
       createModelRoutes({

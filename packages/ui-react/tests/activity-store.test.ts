@@ -565,3 +565,96 @@ test("terminal lifecycle eviction also bounds its independent sequence indexes",
   expect(held.highWater["lifecycle:ithaca-0"]).toBeUndefined();
   expect(held.lifecycles["ithaca-100"]).toBeDefined();
 });
+
+test("live payload backfill deduplicates reads and merges only immutable events across newer deltas", async () => {
+  const { createBrainUiRoot } = await import("../src/root.js");
+  const reads: string[] = [];
+  const pending = Promise.withResolvers<Response>();
+  const runId = "voyage",
+    spanId = "sail";
+  const tool = span({ spanId, runId, parentSpanId: "turn" });
+  const input = { spanId, eventIndex: 0, eventType: "tool_input", ts: 101, payload: "reef" };
+  const output = { ...input, eventIndex: 1, eventType: "tool_output", payload: "done" };
+  const root = createBrainUiRoot({
+    storage: null,
+    request: async (url) => {
+      reads.push(url);
+      if (reads.length === 1) return pending.promise;
+      if (reads.length === 2) return new Response(null, { status: 503 });
+      return Response.json({ runId, spans: [tool], events: [input, output], highWaterSeq: 5 });
+    },
+  });
+  const store = root.stores.activity;
+  try {
+    store.getState().applySnapshot({
+      type: "activity_snapshot",
+      view: "session",
+      sessionId: "ithaca",
+      spans: [span({ spanId: "turn", runId, kind: "turn" }), tool],
+      events: [],
+      highWaterSeq: { voyage: 1 },
+    });
+    const first = store.loadSpanPayloads(spanId),
+      concurrent = store.loadSpanPayloads(spanId);
+    store.getState().applyDelta({
+      type: "activity_delta",
+      runId,
+      seq: 4,
+      span: { ...tool, outcome: "success", endedAt: 104 },
+    });
+    pending.resolve(Response.json({ runId, spans: [tool], events: [input], highWaterSeq: 2 }));
+    await Promise.all([first, concurrent]);
+    expect(reads).toEqual([
+      "/api/activity/runs/voyage?activityCompute=1&include=payloads&payloadSpanId=sail",
+    ]);
+    expect(store.getState().spans.voyage?.sail?.outcome).toBe("success");
+    expect(payloadEventsFor(store.getState(), spanId)).toEqual([input]);
+    await expect(store.loadSpanPayloads(spanId)).rejects.toMatchObject({ status: 503 });
+    store.getState().applyDelta({ type: "activity_delta", runId, seq: 5, event: output });
+    await store.loadSpanPayloads(spanId);
+    expect(payloadEventsFor(store.getState(), spanId)).toEqual([input, output]);
+    expect(store.getState().highWater.voyage).toBe(1);
+  } finally {
+    root.dispose();
+  }
+});
+
+test("late tool events cannot restore a cleared, evicted, reconnected or disposed row", async () => {
+  const { createBrainUiRoot } = await import("../src/root.js");
+  for (const action of ["clear", "evict", "reconnect", "dispose"]) {
+    const pending = Promise.withResolvers<Response>();
+    const root = createBrainUiRoot({ storage: null, request: async () => pending.promise });
+    const store = root.stores.activity,
+      runId = "voyage",
+      spanId = "sail";
+    const spans = [span({ runId, spanId, kind: "tool", sessionId: "ithaca" })];
+    const snapshot = {
+      type: "activity_snapshot",
+      view: "session",
+      sessionId: "ithaca",
+      spans,
+      events: [],
+      highWaterSeq: { voyage: 1 },
+    } as const;
+    try {
+      store.getState().applySnapshot({ ...snapshot, events: [] });
+      const read = store.loadSpanPayloads(spanId).catch(() => {});
+      if (action === "clear") store.getState().clear();
+      if (action === "reconnect") store.getState().bumpConnectionEpoch();
+      if (action === "evict")
+        store.getState().applySnapshot({ ...snapshot, events: [], spans: [], highWaterSeq: {} });
+      if (action === "dispose") store.dispose();
+      pending.resolve(
+        Response.json({
+          runId,
+          spans,
+          events: [{ spanId, eventIndex: 0, eventType: "tool_output", payload: "gone", ts: 1 }],
+        }),
+      );
+      await read;
+      expect(store.getState().events).toEqual({});
+    } finally {
+      root.dispose();
+    }
+  }
+});

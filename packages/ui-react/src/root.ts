@@ -1,3 +1,4 @@
+import { bootstrapTransport } from "./lib/bootstrap.js";
 import { browserRequest, type ProgressRequestInit } from "./lib/upload-request.js";
 import { createToolRendererRegistry } from "@schlessera/brain-ui-sdk/internal/client";
 import {
@@ -147,8 +148,18 @@ export function createRoot(
   asr = createAsrClientRegistry(),
 ): BrainUiRoot {
   registerBuiltinContentRenderers();
-  const transport = options.request ?? browserRequest;
+  const apiBase = () => apiBaseFor(config);
   let authLock: ReturnType<typeof createAuthLock> | undefined;
+  let connectionStore: ReturnType<typeof createBrainStores>["connection"] | undefined;
+  const scope = () => {
+    if (!authLock || !connectionStore) return null;
+    const phase = authLock.state.getState().phase;
+    if (phase !== "active" && phase !== "restoring") return null;
+    const conn = connectionStore.getState();
+    if (conn.vpnStatus === "forbidden" || conn.vpnStatus === "unauthorized") return null;
+    return `${phase}:${authLock.epoch()}:${conn.accountKey ?? ""}`;
+  };
+  const transport = bootstrapTransport(options.request ?? browserRequest, apiBase, scope);
   const request = async (url: string, init?: ProgressRequestInit): Promise<Response> => {
     const path = new URL(url, "http://localhost").pathname;
     const authRoute =
@@ -186,16 +197,7 @@ export function createRoot(
       },
     });
   };
-  let connectionStore: ReturnType<typeof createBrainStores>["connection"] | undefined;
-  bindApiCoalescingScope(request, () => {
-    if (!authLock || !connectionStore) return null;
-    const phase = authLock.state.getState().phase;
-    if (phase !== "active" && phase !== "restoring") return null;
-    const conn = connectionStore.getState();
-    if (conn.vpnStatus === "forbidden" || conn.vpnStatus === "unauthorized") return null;
-    return `${phase}:${authLock.epoch()}:${conn.accountKey ?? ""}`;
-  });
-  const apiBase = () => apiBaseFor(config);
+  bindApiCoalescingScope(request, scope);
   // Injected clients (including the legacy default application API) have
   // their own transports. Apply the same lifetime guard at their boundary.
   const api = options.api
